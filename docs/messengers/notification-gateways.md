@@ -227,21 +227,21 @@ find the cause, fix it and check that calls go through again, with `muster bridg
 A person's phone is quiet at night unless something rings or buzzes it. A Mention in a Thread reply pushes to a phone
 in Mattermost, Slack and Telegram with the person's default settings, but not through Do Not Disturb or a Focus mode of
 the phone, while a Notification gateway reaches a person whatever their phone and messenger do. The pushes were
-checked on a locked phone, with the app in the background and the desktop client not in use:
+checked on a locked phone with the app in the background, and in Mattermost and Slack with the desktop client closed:
 
 - **Mattermost**, with the server's push notifications on through a push proxy: under `PushNotificationContents`
   `full`, a Mention in a Thread reply pushed at once with the text of the post, whether the person followed the Thread
-  or not (F-143); under `generic` the push shows a fixed text such as "… mentioned you." instead (F-115). Do Not
-  Disturb kept a direct message from pushing (F-146).
+  or not (F-143); under `generic` the push shows a fixed text such as "… mentioned you." instead (F-115, read in
+  Mattermost's source). Do Not Disturb kept a direct message from pushing (F-146).
 - **Slack**, with the person's default notification settings: a Mention in a Thread reply pushed whether they followed
   the Thread or not (F-150); with their notifications paused, a direct message made no push (F-153).
 - **Telegram**: a comment that mentioned an ordinary member of the discussion group pushed at once, even with the
-  channel and the group muted, while a comment without a Mention did not (F-130); in a Focus mode of the phone a push
-  came without sound (F-134).
+  channel and the group muted, while a comment without a Mention did not (F-130); in a Focus mode of the phone, the
+  push of a private message came without sound (F-134).
 
-An edit made no push in any of them (F-012, F-146, F-153), so every Page is a new Thread reply. A messenger may notify
-a desktop in use instead of the phone, by the person's settings, and Muster cannot see whether a push arrived. What the
-server and the person need for the push is in [Mattermost](mattermost.md#who-gets-notified),
+An edit made no push in any of them (F-012, F-134, F-146, F-153), so every Page by Mention is a new Thread reply. A
+messenger may notify a desktop in use instead of the phone, by the person's settings, and Muster cannot see whether a
+push arrived. What the server and the person need for the push is in [Mattermost](mattermost.md#who-gets-notified),
 [Slack](slack.md#who-gets-notified) and [Telegram](telegram.md#join-the-discussion-group-and-mute-the-channel).
 
 So, for anybody who must be reached at night whatever their phone and messenger do, connect a Notification gateway,
