@@ -327,9 +327,8 @@ delivered.
     them (F-012, F-134, F-146, F-153), so every Page by Mention is a new Thread reply. The pushes were measured on a
     locked phone with the app in the background, and in Mattermost and Slack with the desktop client closed; a
     messenger may notify a desktop in use instead of the phone, by the person's settings for mobile notifications.
-    Muster cannot see whether a push arrived. For people
-    who must be reached whatever their phone and messenger do — at night, for example — add a call through a
-    Notification gateway. See [At night](../messengers/notification-gateways.md#at-night), and what each messenger
+    Muster cannot see whether a push arrived. For people who must be reached whatever their phone and messenger do —
+    at night, for example — add a call through a Notification gateway. See [At night](../messengers/notification-gateways.md#at-night), and what each messenger
     needs for the push: [Mattermost](../messengers/mattermost.md#who-gets-notified),
     [Slack](../messengers/slack.md#who-gets-notified) and
     [Telegram](../messengers/telegram.md#join-the-discussion-group-and-mute-the-channel).

@@ -169,10 +169,10 @@ For the people on call:
   Someone who only subscribed to the channel sees the Root messages, but not what happens to them later.
 - Muting does not hide a Mention from an ordinary member: on a locked phone, with the channel and the discussion group
   both muted, a comment that mentioned the member pushed at once, while a comment without a Mention did not (F-130);
-  F-129 had seen a Mention ring such a member who muted the group on the desktop and on the phone. In a Focus mode of
-  the phone, a push came at once but without sound (F-134, checked for a private message). The creator of the group,
-  who is anonymous in it, was not rung by a Mention in a group they had muted, so a person who created the discussion
-  group or is anonymous in it should not mute it. The Destination check cannot see that.
+  F-129 had seen a Mention ring such a member, who had muted the group, on the desktop and on the phone. In a Focus
+  mode of the phone, a push came at once but without sound (F-134, checked for a private message). The creator of the
+  group, who is anonymous in it, was not rung by a Mention in a group they had muted, so a person who created the
+  discussion group or is anonymous in it should not mute it. The Destination check cannot see that.
 
 Telegram mentions only people, by a link to their account; a Destination's
 [Mention entries](../concepts/mentions.md#telegram) offer a person and "On-call of a Team", and no group, Team or
