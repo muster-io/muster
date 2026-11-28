@@ -121,11 +121,14 @@ Names in the form `area.setting` refer to rows of [defaults.md](../l1/defaults.m
 - **C-30.FR-11** The documentation covers writing a gateway bridge — the role, `sendNotification`, the answer during a
   call in the push mode, `notification_acknowledged` — setting it up in Muster, confirming a contact, and that a
   Mention pushes to a phone in Mattermost, Slack and Telegram with the person's default settings, but not through Do
-  Not Disturb or a Focus mode of the phone, while a Notification gateway reaches a person whatever their phone and
-  messenger do. _Revised for L2 (2026-11-28, #745, journal D765):_ the push of Mentions in Threads was verified
+  Not Disturb, and that in a Focus mode of the phone Telegram's push of a private message came at once but without
+  sound ([F-134](../../facts.md#private-chats)), while a comment, Mattermost and Slack were not checked in one; a
+  Notification gateway reaches a person whatever their phone and messenger do. _Revised for L2 (2026-11-28, #745,
+  journal D765):_ the push of Mentions in Threads was verified
   ([F-130](../../facts.md#members-and-mentions-in-the-discussion-group),
   [F-143](../../facts.md#edits-and-notifications), [F-150](../../facts.md#threads), with F-134, F-146 and F-153 for
   the quiet settings); the statement "only a Notification gateway is reliable at night" became the one above.
+  _Revised for L2 (2026-11-28, journal D766):_ "not through a Focus mode of the phone" became what F-134 measured.
 
 ## UI
 
