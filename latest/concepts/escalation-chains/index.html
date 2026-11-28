@@ -3747,17 +3747,17 @@ delivered: @petr has no linked Mattermost account" instead, which mentions nobod
 <tr>
 <td>Mattermost</td>
 <td>a Thread reply with <code>@username</code></td>
-<td>they have an Account link for the Connection</td>
+<td>they have an Account link for the Connection; with the server's push notifications on through a push proxy and the person's default settings, the Mention pushes to their phone whether they follow the Thread or not (F-143), but not through Do Not Disturb (F-146)</td>
 </tr>
 <tr>
 <td>Slack</td>
 <td>a Thread reply with <code>&lt;@U…&gt;</code></td>
-<td>they have an Account link for the Connection</td>
+<td>they have an Account link for the Connection; with their default settings, the Mention pushes to their phone whether they follow the Thread or not (F-150), but not while their notifications are paused (F-153)</td>
 </tr>
 <tr>
 <td>Telegram</td>
 <td>a comment in the discussion group with a <code>tg://user?id=</code> link</td>
-<td>they have a Telegram Account link and are in the discussion group</td>
+<td>they have a Telegram Account link and are in the discussion group (F-014); the Mention pushes to an ordinary member's phone even through a muted channel and group (F-130), and without sound in a Focus mode of the phone (F-134, measured for a private message); the creator of the group, anonymous in it, who muted it was not rung by a Mention (F-129)</td>
 </tr>
 <tr>
 <td>Bridge</td>
@@ -3798,12 +3798,20 @@ whole Team" by its slug and name; the template mode gives them to the "reply in 
 One whose "reply in thread" request was removed after the Page was queued sends nothing, and that reply ends Not
 delivered.</p>
 <div class="admonition warning">
-<p class="admonition-title">At night, only a Notification gateway is reliable</p>
-<p>A Mention in a Thread may or may not reach a person's phone as a push notification: it depends on the messenger,
-on its app, on the settings of the person's phone and on the push mode of the messenger. Muster cannot see whether a
-push arrived. For Pages that must wake someone at night, rely on a call through a Notification gateway, and treat a
-Mention as the record in the Thread that the person was named, not as a promise that a phone rang. See
-<a href="../../messengers/notification-gateways/#at-night">At night</a>.</p>
+<p class="admonition-title">At night</p>
+<p>A Page by Mention reaches a phone as a push in Mattermost, Slack and Telegram when the person keeps their default
+settings, the app out of Do Not Disturb and the phone out of a Focus mode, and, in Mattermost, the server's push
+notifications are on. None rings through the person's own Do Not Disturb or Focus settings: in Mattermost, Do Not
+Disturb kept a direct message from pushing (F-146); in Slack, paused notifications did (F-153); and a Focus mode of
+the phone made Telegram's push of a private message come without sound (F-134). An edit made no push in any of
+them (F-012, F-134, F-146, F-153), so every Page by Mention is a new Thread reply. The pushes were measured on a
+locked phone with the app in the background, and in Mattermost and Slack with the desktop client closed; a
+messenger may notify a desktop in use instead of the phone, by the person's settings for mobile notifications.
+Muster cannot see whether a push arrived. For people who must be reached whatever their phone and messenger do —
+at night, for example — add a call through a Notification gateway. See <a href="../../messengers/notification-gateways/#at-night">At night</a>, and what each messenger
+needs for the push: <a href="../../messengers/mattermost/#who-gets-notified">Mattermost</a>,
+<a href="../../messengers/slack/#who-gets-notified">Slack</a> and
+<a href="../../messengers/telegram/#join-the-discussion-group-and-mute-the-channel">Telegram</a>.</p>
 </div>
 <h2 id="calls-through-a-notification-gateway">Calls through a Notification gateway<a class="headerlink" href="#calls-through-a-notification-gateway" title="Permanent link">&para;</a></h2>
 <p>A step "Call through a Notification gateway" (<code>call</code>) calls the On-call of its Schedule at that moment, or each person

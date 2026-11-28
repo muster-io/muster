@@ -3360,10 +3360,11 @@ Destination do not make them an Assignee. Their calls are not affected: a call n
 not an Account link.</p>
 <p>An Identity space is all of Telegram, one Mattermost Connection, one Slack Connection or one Bridge. A person with
 Account links in several of them is Mentioned in each Destination whose Connection lies in one of their spaces, and a
-person linked in one Mattermost Connection is not Mentioned in the Destinations of another. Even where they are
-Mentioned, a Mention is a message in a chat: whether it also pushes a notification to the phone depends on the
-messenger, its app, the phone's settings and the push mode, so at night only a call through a Notification gateway is
-reliable (<a href="../../messengers/notification-gateways/#at-night">At night</a>).</p>
+person linked in one Mattermost Connection is not Mentioned in the Destinations of another. Where they are Mentioned,
+the Mention pushes to their phone in Mattermost, Slack and Telegram with their default settings, but not through Do Not
+Disturb or a Focus mode of the phone, and Muster cannot see whether the push arrived; a call through a Notification
+gateway reaches them whatever their phone and messenger do
+(<a href="../../messengers/notification-gateways/#at-night">At night</a>).</p>
 <h2 id="calls-in-rules">Calls in rules<a class="headerlink" href="#calls-in-rules" title="Permanent link">&para;</a></h2>
 <p>When an <a href="../escalation-chains/">Escalation step</a> Pages a person normally or importantly, their rule of that name runs:
 its Mentions are Thread replies in the chain's Threads, and each call action is a call through its gateway to their

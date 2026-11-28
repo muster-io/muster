@@ -416,10 +416,19 @@ characters; a long one drops its description first, then its Alerts, its summary
   the post shows its title once. What a notification shows follows from that: an email notification shows no content;
   a push notification, when the server's **PushNotificationContents** is `full`, and a desktop notification show the
   attachment's summary line — the status, `#N` and the title — which Muster sets as its `fallback` and the channel does
-  not show; a push notification under `generic` shows a fixed text such as "… notified the channel." An edit removes
-  the line of Mentions. A reply in the
+  not show. An edit removes the line of Mentions. A reply in the
   Thread carries its Mentions in its own text. A `{{ mention "channel" }}` in a Route's template shows in the post as
   text and, on a Loud Root message or Thread reply, adds its Mention to the line of Mentions.
+- **Pushes to phones** need the server's push notifications on, with a push proxy: the checks used Mattermost's hosted
+  push notification service (F-143), chosen in the System Console under **Environment → Push Notification Server**.
+  With it and the person's default settings, a Mention in a Thread reply pushes to their phone whether they follow the
+  Thread or not, and once they follow a Thread, a reply without a Mention pushes too (F-143). Under
+  **PushNotificationContents** `full` a push shows the sender and the text of the post — for a Root message, its
+  summary line, as above; under `generic` every push shows a fixed text instead, such as "… mentioned you." or
+  "… notified the channel." (F-115, read in Mattermost's source). Do Not Disturb kept a direct message from pushing,
+  and an edit made no push (F-146), as an edit makes no notification (F-029). The checks were made with the person's
+  desktop client closed; Mattermost may hold a phone's push back while the person is active on a desktop, by their
+  notification preferences. Whether a muted channel lets a Mention through was not checked.
 - Alert data never mention anyone: an `@` in a label or annotation is shown as text and notifies nobody.
 - The footer of a Root message — "Acknowledged by", "Snoozed by", "Resolved by" — writes a person with an Account link
   for the Connection as `@username`, so that Mattermost shows their name with their profile; a person without one is
@@ -601,10 +610,12 @@ For the people on call:
   replies under it.
 - Only members of the discussion group are notified about the replies in a Thread — even a reply that mentions them.
   Someone who only subscribed to the channel sees the Root messages, but not what happens to them later.
-- Muting the discussion group does not hide a Mention from an ordinary member: a Mention in a comment rang a member who
-  had muted the group, on the desktop and on the phone (F-129). The creator of the group, who is anonymous in it, was
-  not rung by a Mention in a group they had muted, so a person who created the discussion group or is anonymous in it
-  should not mute it. The Destination check cannot see that.
+- Muting does not hide a Mention from an ordinary member: on a locked phone, with the channel and the discussion group
+  both muted, a comment that mentioned the member pushed at once, while a comment without a Mention did not (F-130);
+  F-129 had seen a Mention ring such a member, who had muted the group, on the desktop and on the phone. In a Focus
+  mode of the phone, a push came at once but without sound (F-134, checked for a private message). The creator of the
+  group, who is anonymous in it, was not rung by a Mention in a group they had muted, so a person who created the
+  discussion group or is anonymous in it should not mute it. The Destination check cannot see that.
 
 Telegram mentions only people, by a link to their account; a Destination's
 [Mention entries](https://muster-io.github.io/muster/latest/concepts/mentions.md#telegram) offer a person and "On-call of a Team", and no group, Team or
@@ -1238,6 +1249,12 @@ the channel and the Thread. So, as in Mattermost, **Quiet** means "without a Men
   by", "Resolved by" — writes a person with an Account link for the Connection as their Mention, which Slack shows as
   their name, in an edit as in a new message; a person without one is their display name as text.
 - **Thread replies** stay in the Thread: Muster never also broadcasts them to the channel.
+- **Pushes to phones.** With the person's default notification settings, a Mention in a Thread reply pushes to their
+  phone whether they follow the Thread or not, and once they follow a Thread a reply without a Mention pushes too
+  (F-150). An edit made no push, and a direct message made none while their notifications were paused, which is
+  Slack's Do Not Disturb (F-153). The checks were made with the person's desktop app quit; Slack may hold a phone's
+  push back while the person is active on a desktop, by their notification preferences. A channel set to notify about
+  Mentions only, and a muted channel, were not checked.
 - **Alert data and template text never mention anyone.** An `&`, `<` or `>` in a label or an annotation is escaped, and
   so is `@`. A literal `<!here>` or `<@U…>` written in a template is shown as text and notifies nobody. Only the
   Destination's Mention entries, `{{ mention "here" }}` and its siblings, and linked people notify.
@@ -4582,16 +4599,31 @@ find the cause, fix it and check that calls go through again, with `muster bridg
 
 ## At night
 
-A person's phone is quiet at night unless something rings or buzzes it. Whether a Mention in a Thread reply reaches a
-phone as a push, in Mattermost, Slack and Telegram, depends on the messenger, its app, the settings of the person's
-phone and the mode of the push notifications: a push may arrive, or may not, and Muster cannot see which. A Mention
-shows the person that they were named; **only a Notification gateway is reliable at night**, because a call or an SMS
-does not depend on any of that.
+A person's phone is quiet at night unless something rings or buzzes it. A Mention in a Thread reply pushes to a phone
+in Mattermost, Slack and Telegram with the person's default settings, but not through Do Not Disturb or a Focus mode of
+the phone, while a Notification gateway reaches a person whatever their phone and messenger do. The pushes were
+checked on a locked phone with the app in the background, and in Mattermost and Slack with the desktop client closed:
 
-So, for anybody who must be reached at night, connect a Notification gateway, have them [confirm a
-contact](https://muster-io.github.io/muster/latest/messengers/notification-gateways.md#contact-for-calls-and-sms), put a call in their important [Notification rule](https://muster-io.github.io/muster/latest/concepts/notification-rules.md#the-switch)
-or in a step of the [Escalation chain](https://muster-io.github.io/muster/latest/concepts/escalation-chains.md#calls-through-a-notification-gateway), and do
-not count on a Mention alone. [How an alert reaches people](https://muster-io.github.io/muster/latest/concepts/how-an-alert-reaches-people.md) shows a Page by
+- **Mattermost**, with the server's push notifications on through a push proxy: under `PushNotificationContents`
+  `full`, a Mention in a Thread reply pushed at once with the text of the post, whether the person followed the Thread
+  or not (F-143); under `generic` the push shows a fixed text such as "… mentioned you." instead (F-115, read in
+  Mattermost's source). Do Not Disturb kept a direct message from pushing (F-146).
+- **Slack**, with the person's default notification settings: a Mention in a Thread reply pushed whether they followed
+  the Thread or not (F-150); with their notifications paused, a direct message made no push (F-153).
+- **Telegram**: a comment that mentioned an ordinary member of the discussion group pushed at once, even with the
+  channel and the group muted, while a comment without a Mention did not (F-130); in a Focus mode of the phone, the
+  push of a private message came without sound (F-134).
+
+An edit made no push in any of them (F-012, F-134, F-146, F-153), so every Page by Mention is a new Thread reply. A
+messenger may notify a desktop in use instead of the phone, by the person's settings, and Muster cannot see whether a
+push arrived. What the server and the person need for the push is in [Mattermost](https://muster-io.github.io/muster/latest/messengers/mattermost.md#who-gets-notified),
+[Slack](https://muster-io.github.io/muster/latest/messengers/slack.md#who-gets-notified) and [Telegram](https://muster-io.github.io/muster/latest/messengers/telegram.md#join-the-discussion-group-and-mute-the-channel).
+
+So, for anybody who must be reached at night whatever their phone and messenger do, connect a Notification gateway,
+have them [confirm a contact](https://muster-io.github.io/muster/latest/messengers/notification-gateways.md#contact-for-calls-and-sms), put a call in their important
+[Notification rule](https://muster-io.github.io/muster/latest/concepts/notification-rules.md#the-switch) or in a step of the
+[Escalation chain](https://muster-io.github.io/muster/latest/concepts/escalation-chains.md#calls-through-a-notification-gateway), and do not count on a
+Mention alone. [How an alert reaches people](https://muster-io.github.io/muster/latest/concepts/how-an-alert-reaches-people.md) shows a Page by
 Mention and by call side by side.
 
 <!-- Source: https://muster-io.github.io/muster/latest/messengers/account-links.md -->
