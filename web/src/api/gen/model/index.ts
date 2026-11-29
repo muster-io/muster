@@ -683,6 +683,7 @@ export * from './webhookEscalationStep';
 export * from './webhookEventName';
 export * from './webhookEventsConfig';
 export * from './webhookMentionTarget';
+export * from './webhookMentionTargetToken';
 export * from './webhookMentionTargetType';
 export * from './webhookPage';
 export * from './webhookTeam';
