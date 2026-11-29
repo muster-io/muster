@@ -4564,6 +4564,30 @@ func (e WebhookEventName) Valid() bool {
 	}
 }
 
+// Defines values for WebhookMentionTargetToken.
+const (
+	WebhookMentionTargetTokenAll      WebhookMentionTargetToken = "all"
+	WebhookMentionTargetTokenChannel  WebhookMentionTargetToken = "channel"
+	WebhookMentionTargetTokenEveryone WebhookMentionTargetToken = "everyone"
+	WebhookMentionTargetTokenHere     WebhookMentionTargetToken = "here"
+)
+
+// Valid indicates whether the value is a known member of the WebhookMentionTargetToken enum.
+func (e WebhookMentionTargetToken) Valid() bool {
+	switch e {
+	case WebhookMentionTargetTokenAll:
+		return true
+	case WebhookMentionTargetTokenChannel:
+		return true
+	case WebhookMentionTargetTokenEveryone:
+		return true
+	case WebhookMentionTargetTokenHere:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for WebhookMentionTargetType.
 const (
 	WebhookMentionTargetTypeEveryone WebhookMentionTargetType = "everyone"
@@ -8378,7 +8402,7 @@ type OutgoingWebhookEvent struct {
 	// Event One of the lifecycle event names (see `LifecycleEvent`) or `test`, which only a Destination test sends. New names are added within `version` 1; receivers ignore names they do not know.
 	Event WebhookEventName `json:"event"`
 
-	// Mentions The Mentions of a Loud event as data (C-15.FR-11), empty on a Quiet one. On `paged` they are the people of the Page as `user` targets, or for a step "Page the whole Team" its Team as a `team` target or everyone in the chat as an `everyone` target, never the Destination's Mention entries.
+	// Mentions The Mentions of a Loud event as data (C-15.FR-11), empty on a Quiet one. On `paged` they are the people of the Page as `user` targets, or for a step "Page the whole Team" its Team as a `team` target or everyone in the chat as an `everyone` target with the step's `token`, never the Destination's Mention entries.
 	Mentions []WebhookMentionTarget `json:"mentions"`
 
 	// Notify True exactly when the event is Loud.
@@ -11315,15 +11339,21 @@ type WebhookEventsConfig struct {
 	Url string `json:"url"`
 }
 
-// WebhookMentionTarget A resolved Mention as data (C-15.FR-11). `everyone` has no other fields, `group` has `name`, `user` has `id`, `name` and `login` — the On-call of a Team and the people that `paged` Pages are `user` targets — and `team` has `slug` and `name`, one per Team of the Alert Group for "Team from the label", or the Team of a step "Page the whole Team" on `paged`.
+// WebhookMentionTarget A resolved Mention as data (C-15.FR-11). `everyone` has `token`, the symbolic name of everyone in the chat that the Mention entry or the step "Page the whole Team" chose, once per `token`; `group` has `name`, `user` has `id`, `name` and `login` — the On-call of a Team and the people that `paged` Pages are `user` targets — and `team` has `slug` and `name`, one per Team of the Alert Group for "Team from the label", or the Team of a step "Page the whole Team" on `paged`. The fields of the other types are left out.
 type WebhookMentionTarget struct {
 	// Id A `public_id` in the format of `PublicId`, or null.
 	Id    nullable.Nullable[NullablePublicId] `json:"id,omitempty"`
 	Login nullable.Nullable[string]           `json:"login,omitempty"`
 	Name  nullable.Nullable[string]           `json:"name,omitempty"`
 	Slug  nullable.Nullable[string]           `json:"slug,omitempty"`
-	Type  WebhookMentionTargetType            `json:"type"`
+
+	// Token With `everyone` only, the symbolic name of everyone in the chat, as a template reads it in the `Everyone` of `.Mentions`; left out for the other types.
+	Token *WebhookMentionTargetToken `json:"token,omitempty"`
+	Type  WebhookMentionTargetType   `json:"type"`
 }
+
+// WebhookMentionTargetToken With `everyone` only, the symbolic name of everyone in the chat, as a template reads it in the `Everyone` of `.Mentions`; left out for the other types.
+type WebhookMentionTargetToken string
 
 // WebhookMentionTargetType defines model for WebhookMentionTarget.Type.
 type WebhookMentionTargetType string
