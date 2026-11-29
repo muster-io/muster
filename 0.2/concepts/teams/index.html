@@ -1,0 +1,3634 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Alert grouping and on-call after Alertmanager">
+      
+      
+      
+        <link rel="canonical" href="https://muster-io.github.io/muster/concepts/teams/">
+      
+      
+      
+        <link rel="prev" href="../broken-destinations/">
+      
+      
+        <link rel="next" href="../routing-to-teams/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../brand/muster-mark-tile.svg">
+      <meta name="generator" content="zensical-0.0.73">
+    
+    
+      
+        <title>Teams - Muster</title>
+      
+    
+    
+      
+        
+      
+      <link rel="stylesheet" href="../../assets/stylesheets/modern/main.4ab2de0c.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/screenshots.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce(((e,t)=>(e<<5)-e+t.charCodeAt(0)),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer" aria-hidden="true"></label>
+    <div data-md-component="skip">
+      <a href="#__skip" class="md-skip">
+        Skip to content
+      </a>
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+      <div data-md-color-scheme="default" data-md-component="outdated" hidden>
+        
+      </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Muster" class="md-header__button md-logo" aria-label="Muster" data-md-component="logo">
+      
+  <img src="../../brand/muster-mark.svg" alt="Muster">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-menu" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16"/></svg>
+      <span class="md-visually-hidden">Navigation</span>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Muster
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Teams
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg>
+          <span class="md-visually-hidden">Search</span>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog" aria-label="Search">
+  <button type="button" class="md-search__button">
+    Search
+  </button>
+</div>
+      
+    
+    <div class="md-header__source">
+      
+        <a href="https://github.com/muster-io/muster" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.3.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2026 Fonticons, Inc.--><path fill="currentColor" d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    muster-io/muster
+  </div>
+</a>
+      
+    </div>
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Muster" class="md-nav__button md-logo" aria-label="Muster" data-md-component="logo">
+      
+  <img src="../../brand/muster-mark.svg" alt="Muster">
+
+    </a>
+    Muster
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/muster-io/muster" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.3.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2026 Fonticons, Inc.--><path fill="currentColor" d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    muster-io/muster
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Home
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../quick-start/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Quick start
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../first-alert/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  First alert in a messenger
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Install
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_4">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Install
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/helm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Install with Helm
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/database/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The database
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/versions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Requirements and tested versions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Configure
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_5">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Configure
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configure/messages-and-templates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Messages and templates
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configure/organization/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Organization settings
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configure/api-tokens/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  API tokens and automation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Integrations
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_6">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Integrations
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../integrations/alertmanager/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect Alertmanager
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../integrations/grafana/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect Grafana
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../integrations/heartbeat/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Heartbeat
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../messengers/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Messengers
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_7" id="__nav_7_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_7">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Messengers
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/mattermost/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect Mattermost
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/telegram/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect Telegram
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/telegram-restricted-networks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Telegram in restricted networks
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/slack/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect Slack
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/proxies/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Proxies
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/bridge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect a messenger through a bridge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/write-a-bridge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Write a bridge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/notification-gateways/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Notification gateways
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/account-links/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Link your messenger accounts
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Outgoing webhooks
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_8">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Outgoing webhooks
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../outgoing-webhooks/events/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Outgoing webhook: events mode
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../outgoing-webhooks/templates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Outgoing webhook: template mode
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../outgoing-webhooks/recipes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Recipes
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../sign-in/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sign-in
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_9" id="__nav_9_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_9">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Sign-in
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sign-in/oidc-keycloak/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sign-in with Keycloak
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sign-in/oidc-gitlab/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sign-in with GitLab
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sign-in/totp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  TOTP
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sign-in/closed-networks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Closed networks
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_10" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Concepts
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="true">
+            <label class="md-nav__title" for="__nav_10">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Concepts
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../alert-groups/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Alert Groups
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../routes-and-group-keys/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Routes and Group keys
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../snapshot-semantics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Snapshot semantics
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../loud-and-quiet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Loud and Quiet
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../statuses-and-commands/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Statuses and commands
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../broken-destinations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Broken Destinations
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Teams
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="././" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Teams
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#in-the-web-ui" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        In the web UI
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-a-team-is" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        What a Team is
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#which-alerts-belong-to-a-team" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Which Alerts belong to a Team
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#values-without-a-team" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Values without a Team
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#people" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        People
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#schedules" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Schedules
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#membership-from-the-identity-provider" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Membership from the identity provider
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#team-mentions" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Team mentions
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#working-hours" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Working hours
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../routing-to-teams/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Routing to Teams
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../how-an-alert-reaches-people/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  How an alert reaches people
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../what-critical-changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  What critical changes
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../schedules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Schedules
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../notification-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Notification rules
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../escalation-chains/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Escalation chains
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mentions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Whom a message mentions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Operations
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_11">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Operations
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/backup-and-restore/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Backup and restore
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/upgrades/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Upgrades
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/key-rotation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Key rotation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/high-availability/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  High availability
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/monitoring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Monitoring
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/outgoing-heartbeat/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Outgoing heartbeat
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The command line
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/request-log/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Request log
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_11_9" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../operations/runbooks/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Runbooks
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_11_9" id="__nav_11_9_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        
+          <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_11_9_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_11_9">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Runbooks
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterDown/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterDown
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterNoLeader/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterNoLeader
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterDeliveryFailing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterDeliveryFailing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterDestinationBroken/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterDestinationBroken
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterHeartbeatLost/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterHeartbeatLost
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterNotificationGatewayBroken/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterNotificationGatewayBroken
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterDeliverySlow/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterDeliverySlow
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterDeliveryQueueGrowing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterDeliveryQueueGrowing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterIngestBacklog/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterIngestBacklog
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterIngestRejected/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterIngestRejected
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterIngestSnapshotFailed/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterIngestSnapshotFailed
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterTemplateError/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterTemplateError
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterClockSkew/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterClockSkew
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterLoginFailures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterLoginFailures
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterScheduleGap/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterScheduleGap
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterSnapshotTruncated/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterSnapshotTruncated
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterOIDCSecretExpiring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterOIDCSecretExpiring
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../reference/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reference
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_12" id="__nav_12_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_12_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_12">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Reference
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/metrics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Metrics
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/log-events/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Log events
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/internal-alerts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Internal alerts
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/environment/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Environment variables
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/chart-values/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Chart values
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  API
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/bridge-protocol/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Bridge protocol
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  
+                    
+                    
+                    
+                      
+                    
+                    
+                      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+                      <div class="md-sidebar-button__wrapper">
+                        <label class="md-sidebar-button" for="__toc"></label>
+                      </div>
+                    
+                  
+                  <div class="md-sidebar__inner">
+                    
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#in-the-web-ui" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        In the web UI
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-a-team-is" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        What a Team is
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#which-alerts-belong-to-a-team" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Which Alerts belong to a Team
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#values-without-a-team" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Values without a Team
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#people" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        People
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#schedules" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Schedules
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#membership-from-the-identity-provider" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Membership from the identity provider
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#team-mentions" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Team mentions
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#working-hours" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Working hours
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                <a id="__skip" tabindex="-1"></a>
+                
+                  
+
+  
+  
+
+
+<h1 id="teams">Teams<a class="headerlink" href="#teams" title="Permanent link">&para;</a></h1>
+<p>A <strong>Team</strong> says who owns what: Routes and Destinations may name the Team that owns them, so that each team finds its
+own configuration with a filter. Alerts and Alert Groups belong to Teams by their labels, so that each team finds its
+Alert Groups. A Route may also deliver to the Destinations of the Teams of its Alerts
+(<a href="../routing-to-teams/">Routing to Teams</a>). Teams are managed in the web UI, under <strong>Teams</strong> in the main navigation, and
+through the API under <code>/api/v1/teams</code>.</p>
+<p>A Team costs nothing to start with. It may have no people and no Destinations and only name Alerts: it then groups and
+filters them, and you add people, Destinations and Routes when you want them.</p>
+<h2 id="in-the-web-ui">In the web UI<a class="headerlink" href="#in-the-web-ui" title="Permanent link">&para;</a></h2>
+<p><strong>Teams</strong> lists the Teams with the people in each, and above them the Team label, and below them the values of it that name no
+Team (<a href="#values-without-a-team">Values without a Team</a>). <strong>New Team</strong> makes a Team; a value without a Team has its own
+<strong>Create Team</strong>.</p>
+<p><img alt="The Teams list with the Teams payments and search, and the values checkout and Payments of the Team label that name no Team" class="screenshot" src="../../assets/screenshots/concepts/teams/01-teams-list.png" /></p>
+<p>A Team's page has its people, its identity provider groups, its Working hours, its Destinations, its
+<a href="../schedules/">Schedules</a> with who is On-call now, and <strong>Which Alerts
+belong to this Team</strong>: the Team label with its slug and the Team matchers, with an example of what an Alert gets.</p>
+<p><img alt="The people of the Team payments: alice and bob added by hand, petr through the identity provider group" class="screenshot" src="../../assets/screenshots/concepts/teams/02-team-people.png" /></p>
+<p>The Destinations of a Team are the Destinations of the team, each with a
+<a href="../routing-to-teams/#severity-conditions">Severity condition</a>. They receive the Alert Groups of the Routes that deliver
+to the Teams, and nothing else: owning a Destination is another thing.</p>
+<p><img alt="The Destinations of the Team payments: payments-critical for critical Alert Groups and payments-notice for the rest" class="screenshot" src="../../assets/screenshots/concepts/teams/04-team-destinations.png" /></p>
+<h2 id="what-a-team-is">What a Team is<a class="headerlink" href="#what-a-team-is" title="Permanent link">&para;</a></h2>
+<p>A Team has:</p>
+<ul>
+<li>a <strong>name</strong>, unique in the Organization, compared without regard to case;</li>
+<li>a <strong>slug</strong>, such as <code>payments</code>. A slug is 1 to 63 characters — lowercase letters, digits, <code>-</code>, <code>_</code> and <code>.</code> — and
+  starts with a letter or a digit (<code>team.slug_format</code>), so <code>Payments</code> and <code>-x</code> are refused. It is unique in the
+  Organization and compared exactly;</li>
+<li>a <strong>description</strong>;</li>
+<li>its <strong>Team matchers</strong>, which pick the Alerts that belong to it beside its slug;</li>
+<li>the <strong>people</strong> in it, which may be nobody, added by hand or through the groups of the identity provider;</li>
+<li>its <strong>Team mentions</strong>, the group that mentions it in each messenger (<a href="#team-mentions">Team mentions</a>);</li>
+<li>its <strong>Working hours</strong>: its own, else the Organization's.</li>
+</ul>
+<dl>
+<dt>What a Team owns</dt>
+<dd>A Route or a Destination names its owning Team in the field <code>owning_team_id</code>; reads carry it as <code>owning_team</code>,
+with the Team's id, name and slug. <code>listRoutes</code> and <code>listDestinations</code> take the parameter <code>team</code>: a Team's id, or
+<code>mine</code> for the Teams you are in ("My Teams"). The owner only organizes: owning a Destination does not make it
+deliver to the Team, and a Route's owning Team adds no delivery.</dd>
+<dt>What a Team does not grant</dt>
+<dd>A Team grants no Permission and limits none: Roles stay the same for the whole Organization. A Responder in a Team
+cannot change the Team, and a Viewer in a Team is refused Acknowledge as any Viewer is. Only an Admin creates,
+edits and deletes Teams and adds people to them; every Role reads them.</dd>
+<dt>Deleting a Team</dt>
+<dd>The people leave it, its Working hours, Team matchers and Team mentions are removed, and the Routes and
+Destinations it owned have no owner from then on, each with a new version. Its slug and name are free at once for a
+new Team, and its slug no longer gives Alerts the Team. The Team itself is kept, marked deleted, for what still
+names it: the Alert Groups that had it among their Teams list it by its name, with <code>deleted</code> true.</dd>
+</dl>
+<p>Every change of a Team and of the people in it is recorded in the Audit log, and the metric <code>muster_team_info</code> has
+one series per Team that is not deleted, with its name (<a href="../../reference/metrics/">Metrics</a>). The operations are listed
+in the <a href="../../reference/api/">API reference</a>.</p>
+<h2 id="which-alerts-belong-to-a-team">Which Alerts belong to a Team<a class="headerlink" href="#which-alerts-belong-to-a-team" title="Permanent link">&para;</a></h2>
+<p>An Alert belongs to a Team in two ways, and may belong to several Teams.</p>
+<dl>
+<dt>By the Team label</dt>
+<dd>The Team label is an Organization setting, <code>team</code> by default (<code>organization.team_label</code>, <code>team_label</code> of the
+Organization's settings). An Alert whose value of the Team label, with the Static labels of its Integration,
+equals a Team's slug exactly belongs to that Team: with the Team "payments", <code>team="payments"</code> belongs to it and
+<code>team="Payments"</code> does not. The Team label cannot be a label that an Internal alert sets itself, such as
+<code>alertname</code>, <code>severity</code>, <code>integration</code>, <code>schedule</code> or <code>team_id</code>: such a label is refused with <code>422</code>
+<code>reserved_label</code>.</dd>
+<dt>By Team matchers</dt>
+<dd>A Team's <code>matchers</code> use the syntax of Route Matchers on any label — <code>=</code>, <code>!=</code>, <code>=~</code> and <code>!~</code>, regular expressions
+anchored at both ends, a missing label counting as empty — and each is enough on its own: an Alert that any one of
+them picks belongs to the Team. The Team with the matchers <code>namespace=~"checkout|billing"</code> and
+<code>pod=~"checkout-.*"</code> gets an Alert with <code>namespace="billing"</code> and one with <code>pod="checkout-api-1"</code>, and not one
+with <code>namespace="search"</code>. Matchers are saved with the Team, with <code>If-Match</code>, and replaced as a whole; an update
+that omits them keeps them. An expression that is not RE2 is refused with <code>422</code> <code>invalid_regex</code> at its pointer.
+A matcher with only a negative operator, such as <code>env!="prod"</code>, picks every Alert that lacks the label, Internal
+alerts included, because a missing label counts as empty.</dd>
+</dl>
+<p>Muster decides the Teams of an Alert when it starts firing — its first firing, and each firing after it resolved —
+and records them on the Alert with the rule that matched: <code>label</code>, or <code>matcher</code> with the matcher's text. The Alerts
+view of an Integration shows them as <code>teams</code>: the Teams of the Alert's latest firing, which replace those of an earlier
+one. A Continuation is not a new firing and decides nothing. Saving a Team or the Team label also evaluates the Alerts
+that are firing in open Alert Groups again, and only adds Teams to them
+(<a href="#values-without-a-team">Values without a Team</a>).</p>
+<p>The Teams of an Alert Group are those of every Alert that ever joined it. They only grow: a Team stays among them
+after its Alerts resolve. Each Team that joins records the Quiet lifecycle event <code>team_joined</code> in the Timeline, naming
+the Team and the rule that brought it; <code>getAlertGroup</code> and <code>listAlertGroups</code> carry the Teams as <code>teams</code>, and outgoing
+webhooks in events mode carry them in <code>alert_group.teams</code> (<a href="../../outgoing-webhooks/events/">Events mode</a>). An event
+carries the state of the Alert Group, not a change: each <code>team_joined</code> lists every Team the Alert Group has at that
+moment, the new one included. The
+parameter <code>team</code> of <code>listAlertGroups</code> and <code>getAlertGroupCounts</code> takes a Team's id, or <code>mine</code> for the Alert Groups of
+the Teams you are in ("My Teams"). The Teams of an Alert Group exist whatever its Route says: they do not change where
+it is delivered.</p>
+<dl>
+<dt>A worked example</dt>
+<dd>A rule generator sets <code>category</code>, <code>team</code> and <code>system</code> on every alert rule, so that the rule for a container that
+was killed for lack of memory, <code>KubernetesContainerOOMKilled</code>, reaches Muster with the labels
+<code>category="infra"</code>, <code>team="payments"</code> and <code>system="k8s"</code>. With the Team label <code>team</code> (the default), the slug of
+each Team is the value its rules carry: the Teams <code>payments</code>, <code>checkout</code> and <code>search</code> pick up their Alerts with no
+Team matcher at all, and the Alerts with <code>team="payments"</code> have <code>payments</code> among the Teams of their Alert Group.
+The labels <code>category</code> and <code>system</code> belong to the Route: <code>category="infra"</code> is the Matcher of the Route
+"Infrastructure" (<a href="../routing-to-teams/#operations-and-team-destinations-by-severity">Routing to Teams</a>), and <code>system</code>
+is a label to group by. A Team matcher is for Alerts that carry no Team label, or a wrong one: the Team <code>devops</code>
+with the matcher <code>category="infra"</code> also gets every infrastructure Alert, whichever <code>team</code> it says: they belong to it.</dd>
+<dt>Teams without people</dt>
+<dd>A Team does not need people to be useful. A Team with nobody in it, such as <code>search</code> above, still names its Alerts
+and Alert Groups, so that the list of Alert Groups filters by it and an outgoing webhook event carries it in
+<code>alert_group.teams</code>, and may still have Destinations that receive the Alert Groups of its Alerts. People join it
+later, by hand or through the identity provider, and nothing has to be redone.</dd>
+<dt>Test clusters with one shared namespace</dt>
+<dd>When every team deploys into the same namespace of a test cluster, <code>namespace</code> does not tell them apart. Match
+another label instead: the Pod name (<code>pod=~"checkout-.*"</code>), an app label the workloads carry
+(<code>app_kubernetes_io_part_of="checkout"</code>), or put the Team label itself on the workloads, so that their Alerts carry
+<code>team="checkout"</code>. In the first two ways the Team <code>checkout</code> has the Team matchers <code>pod=~"checkout-.*"</code> and
+<code>app_kubernetes_io_part_of="checkout"</code>, and an Alert that either one picks belongs to it. In the third, no matcher
+is needed, and the Alerts of a production cluster and a test cluster reach the same Team. The Route
+<a href="../routing-to-teams/#a-route-for-test-clusters">for test clusters</a> then sends them to the team's own Destinations.</dd>
+</dl>
+<h2 id="values-without-a-team">Values without a Team<a class="headerlink" href="#values-without-a-team" title="Permanent link">&para;</a></h2>
+<p>A value of the Team label that names no Team — a typo, a team without a Team yet, or a case that differs, such as
+<code>Payments</code> — adds nothing to the Alert Group: it is delivered to its Route's Destinations as before. Its Timeline
+records the Quiet lifecycle event <code>unknown_team_value</code> with the value, once per value and Alert Group, and outgoing
+webhooks in events mode receive it. Create a Team with that value as its slug, or add a Team matcher that picks those
+Alerts, and the Alerts that start firing from then on belong to it. A value that is not a valid slug, such as
+<code>Payments</code>, reaches a Team only through a Team matcher.</p>
+<p>The values of the Team label seen without a Team in the last 14 days (<code>organization.team_values_window</code>) are listed by
+<code>listTeamLabelValues</code> (<code>GET /api/v1/team-label-values</code>, Permission <code>teams:read</code>), the most recently seen first, each
+with when it was last seen, how many Alerts carried it and <code>valid_slug</code>, false for a value that is not a valid slug.</p>
+<p>Saving a Team — creating one, or changing its slug or its Team matchers — or saving a new Team label evaluates the
+Alerts that are firing in open Alert Groups again, and only adds:</p>
+<ul>
+<li>An Alert that the save now brings to a Team records that Team, and the Team joins the Alert's Alert Group with a
+  Quiet <code>team_joined</code>. The Root messages are updated Quietly, with no new message and no Mention, and no Escalation
+  chain starts.</li>
+<li>A Team that an Alert no longer belongs to stays where it is, on the Alert and in its Alert Group.</li>
+<li>Saving the name, the description, the people or the Working hours of a Team evaluates nothing. A new name edits the
+  Root messages of the open Alert Groups that have the Team once, Quietly, so that their field Teams shows it.</li>
+</ul>
+<p>So "Create Team" for a value without a Team brings the Team the open Alert Groups of that value at once: with an open,
+firing Alert Group of <code>team="checkout"</code> and no such Team, creating the Team with the slug <code>checkout</code> adds it to the
+Alert Group, and <code>checkout</code> leaves the list of values without a Team. The evaluation runs on any replica shortly after
+the save; a replica that stops during it leaves the rest to another one, which goes on where it stopped. It records no
+<code>unknown_team_value</code> and leaves an Alert Group that gets no new Team as it is.</p>
+<p>With the default Team label <code>team</code> and no Teams defined yet, every Alert that carries a <code>team</code> label records
+<code>unknown_team_value</code> in its Alert Group's Timeline and sends it to outgoing webhooks in events mode. Create the Teams,
+or change the Team label to a label your Alerts do not use for something else, to avoid it.</p>
+<h2 id="people">People<a class="headerlink" href="#people" title="Permanent link">&para;</a></h2>
+<p>An Admin adds Users to a Team by hand and removes them, through the API (<code>addTeamUser</code>, <code>removeTeamUser</code>). A User may be
+in several Teams. The list of a Team's people shows each person's Role, how they are in the Team — <code>by_hand</code> for a
+person an Admin added, <code>idp</code> for a person the identity provider put in it — and the messengers they linked.</p>
+<ul>
+<li>Disabling a User keeps them in their Teams.</li>
+<li>Deleting a User takes them out of every Team.</li>
+</ul>
+<h2 id="schedules">Schedules<a class="headerlink" href="#schedules" title="Permanent link">&para;</a></h2>
+<p>A Team may have Schedules that say who in it is On-call. The Team's On-call is the On-call of its main Schedule, which
+Mentions of the Team's On-call use, and a Team that has Schedules cannot be deleted. The Team page lists its Schedules
+and shows who is On-call now. See <a href="../schedules/">Schedules</a>: Rotation layers, several Schedules, Overrides, gaps and the
+iCal feed.</p>
+<p>A Team may also name <a href="../escalation-chains/#naming-chains-on-routes-and-teams">Escalation chains</a>, which Page its people
+and its On-call while an Alert Group of the Team stays firing, in the Threads of the Team's own Destinations that have
+the Root message and, where none has, of the Route. The
+Team page lists them under "Escalation chain of the Team". <a href="../how-an-alert-reaches-people/">How an alert reaches people</a>
+follows one Alert of a Team from its Route to the people its chains Page.</p>
+<h2 id="membership-from-the-identity-provider">Membership from the identity provider<a class="headerlink" href="#membership-from-the-identity-provider" title="Permanent link">&para;</a></h2>
+<p>A Team may name groups of the identity provider in <code>idp_entries</code>; the people in those groups who sign in through
+OIDC are in the Team. Each entry has a group and, optionally, the claim it reads:</p>
+<p><img alt="The identity provider groups of the Team payments: the entry teams/payments/*, which reads the groups claim of the OIDC settings" class="screenshot" src="../../assets/screenshots/concepts/teams/03-team-idp.png" /></p>
+<dl>
+<dt>The claim of an entry</dt>
+<dd>An entry reads its own claim, by its exact name, or, without one, the groups claim of the OIDC settings. Muster
+reads it from the ID token, and from userinfo when the ID token lacks it, as for the Role mapping; GitLab, for
+example, puts its role claims such as <code>https://gitlab.org/claims/groups/maintainer</code> in userinfo
+(<a href="../../sign-in/oidc-gitlab/#3-map-groups-to-roles">Sign-in with GitLab</a>).</dd>
+<dt>Exact groups and subtrees</dt>
+<dd>An entry <code>teams/payments</code> matches that group exactly, letter case included. A subtree <code>teams/payments/*</code> matches
+<code>teams/payments</code> and every group below it, such as <code>teams/payments/oncall</code>, at <code>/</code> boundaries only: never
+<code>teams/paymentsx</code>. There are no other wildcards; a <code>*</code> anywhere else is refused.</dd>
+<dt>Sign-in and re-checks</dt>
+<dd>At every OIDC sign-in, and at every successful background re-check, a person joins each Team with an entry that
+matches them and leaves each Team they are in only through entries that no longer match. This happens whether or
+not <strong>Sync Role at sign-in</strong> is on, and never changes a Role. A re-check reads only the refreshed ID token: a claim
+it lacks counts as no groups once an earlier re-check found it in a refreshed ID token, and until then — as for a
+claim found only in userinfo — an entry of that claim keeps the person as the last sign-in left them. A refused or failed re-check changes no membership.</dd>
+<dt>People added by hand</dt>
+<dd>The identity provider never takes out a person an Admin added. A person added by hand whom an entry matches has
+both sources, <code>by_hand</code> and <code>idp</code>, and the entries that matched them. Removing such a person by hand takes away
+only <code>by_hand</code>: they stay in the Team through the identity provider until a sign-in finds that no entry matches
+them; removing by hand a person who is in the Team only through the identity provider is refused with <code>404</code>.</dd>
+<dt>Identity providers without an offline token</dt>
+<dd>GitLab, and any provider that grants no offline token, cannot be re-checked in the background, so its people join
+and leave Teams only when they sign in.</dd>
+</dl>
+<p>A change of a Team's entries changes nobody's membership at once: each person follows the new entries at their next
+sign-in or re-check. Every change the identity provider makes is recorded in the Audit log as <code>team.user_added</code> or
+<code>team.user_removed</code> by the system, with the source <code>idp</code> and the entry that matched.</p>
+<p>For example, a Team whose people are the members of the GitLab group <code>corp/payments</code> and its subgroups:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">"idp_entries"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">"group"</span><span class="p">:</span><span class="w"> </span><span class="s2">"corp/payments/*"</span><span class="p">}]</span>
+</code></pre></div>
+<p>With the groups claim <code>groups</code>, which GitLab fills with a person's groups and the groups below them, this takes in a
+person of <code>corp/payments/oncall</code> and nobody of <code>corp/paymentsx</code>. Subtree entries are safe here, also with a role claim:
+a Team grants no Permission and no Role.</p>
+<h2 id="team-mentions">Team mentions<a class="headerlink" href="#team-mentions" title="Permanent link">&para;</a></h2>
+<p>A <strong>Team mention</strong> is the group that mentions a Team through one Connection: when a message mentions the Team in a
+channel of that Connection, it mentions that group, whose members the messenger notifies. A Team has at most one Team
+mention per Connection, in <code>team_mentions</code>, each with its Connection and its group:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">"team_mentions"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">  </span><span class="p">{</span><span class="nt">"connection_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"CNAGK7M3QX9P2R"</span><span class="p">,</span><span class="w"> </span><span class="nt">"group"</span><span class="p">:</span><span class="w"> </span><span class="s2">"payments_team"</span><span class="p">},</span>
+<span class="w">  </span><span class="p">{</span><span class="nt">"connection_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"CNB4R8J2M6Q1TX"</span><span class="p">,</span><span class="w"> </span><span class="nt">"group"</span><span class="p">:</span><span class="w"> </span><span class="s2">"payments-team"</span><span class="p">,</span><span class="w"> </span><span class="nt">"group_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"S0FAKEPAYTEAM"</span><span class="p">}</span>
+<span class="p">]</span>
+</code></pre></div>
+<p>The Team page edits them in the section <strong>How to mention the Team</strong>, and a Destination's entry "Team" mentions them:
+<a href="../mentions/">Whom a message mentions</a> says which entries, and what each messenger supports.</p>
+<p>What each messenger takes:</p>
+<dl>
+<dt>Mattermost</dt>
+<dd>The name of a Mattermost group, as <code>@payments_team</code> mentions it: its members are mentioned in a Root message and in
+a Thread reply, and a custom group can always be mentioned. A bot with the role Member and no added permission
+reads the groups of the server, so <strong>Check connection</strong> reads them in its step <strong>Groups</strong>, and the API lists them
+for the Team mention (<code>listConnectionGroups</code>). A server that does not list them to the bot fails nothing: the step
+says so, and a Team mention is still saved by the name you type. This was checked on Mattermost 11.2.2 with the
+Entry licence; groups synced from LDAP were not checked (F-121, F-122, F-123).</dd>
+<dt>Slack</dt>
+<dd>A Slack user group, chosen from those the Connection lists, by its handle and its id. <code>&lt;!subteam^…&gt;</code> mentions the
+group's members in a Root message and in a Thread reply (F-126). The bot needs the optional scope
+<code>usergroups:read</code>; until the Connection's check has found it, a Team mention for a Slack Connection is refused.
+See <a href="../../messengers/slack/#the-scopes">The scopes</a>. A workspace may let only its Admins and Owners create user
+groups (F-125), so ask one of them for the group.</dd>
+<dt>Bridge</dt>
+<dd>A group name of the bridge's messenger, when the bridge declares group mentions in its <code>info</code>
+(<code>group_mentions</code>). Muster does not list the groups of a bridge: you type the name.</dd>
+<dt>Telegram</dt>
+<dd>Telegram has no group mentions, so a Telegram Connection takes no Team mention. The Team's On-call is still
+mentioned, as a person, by the entry "On-call of a Team".</dd>
+</dl>
+<p>Saving a Team mention for a Connection that cannot carry one — Telegram, a Slack Connection without <code>usergroups:read</code>,
+a bridge that declares no group mentions, or a Notification gateway — is refused with <code>422</code> and the code
+<code>group_mentions_unsupported</code> at the entry's <code>connection_id</code>. A read of a Team lists under <code>mention_connections</code> every
+Connection that may have a Destination, with the Team's Team mention for it or none, and for those that cannot mention
+a group the reason: <code>telegram_no_groups</code>, <code>usergroups_read_missing</code> or <code>bridge_no_group_mentions</code>. A Notification
+gateway is not listed.</p>
+<p>A Team without a Team mention for a Connection is mentioned as nobody through it: Muster never mentions the Team's
+On-call instead. A Team mention whose Connection later loses the ability — a Slack app reinstalled without
+<code>usergroups:read</code>, a bridge that stops declaring group mentions — stays, reads <code>available</code> false with the reason, and
+mentions nobody until the ability is back. A save that sends it again unchanged, with the same Connection, group and
+user group id, keeps it and is not refused; only a new or changed Team mention is checked against what its Connection
+can mention. Deleting a Connection deletes its Team mentions, each recorded in the Audit
+log of its Team; a change of a Team's Team mentions is recorded in its Audit log as every other change of the Team.</p>
+<p>Which buttons a Destination's messages show is a separate setting of the Destination:
+<a href="../statuses-and-commands/#button-sets">Button sets</a>.</p>
+<h2 id="working-hours">Working hours<a class="headerlink" href="#working-hours" title="Permanent link">&para;</a></h2>
+<p>Working hours are days of the week, a start and an end on the 24-hour clock, and a time zone. The end is later than
+the start on the same day: Working hours never span midnight. Holidays are not part of them.</p>
+<dl>
+<dt>The Organization's Working hours</dt>
+<dd>Monday to Friday, from the start of the working day — the time at which the Snooze presets end, <code>09:00</code> by
+default — to <code>18:00</code>, in the Organization's time zone (<code>organization.working_hours</code>). An Admin changes the days
+(<code>working_days</code>) and the end (<code>workday_end</code>) with the Organization's settings; an end that is not later than the
+start is refused.</dd>
+<dt>A Team's Working hours</dt>
+<dd>A Team's own Working hours, with days, a start, an end and an IANA time zone such as <code>Europe/Berlin</code>
+(<code>own_working_hours</code>), else the Organization's. A Team without its own moves with the Organization: a new start of
+the working day moves the Team's start too.</dd>
+</dl>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-circle-arrow-up" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4M12 16V8"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Copyright The Muster Authors
+    </div>
+  
+  
+    Made with
+    <a href="https://zensical.org/" target="_blank" rel="noopener">
+      Zensical
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog" role="status" aria-atomic="true">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      
+      
+        
+        
+      <script id="__config" type="application/json">{"annotate":null,"base":"../..","features":["navigation.sections","navigation.indexes","navigation.top","search.suggest","search.highlight","content.code.copy"],"redirect":null,"search":"../../assets/javascripts/workers/search.c47bb847.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"provider":"mike"}}</script>
+    
+    
+  
+  
+      <script src="../../assets/javascripts/bundle.77dd0ce9.min.js"></script>
+      
+    
+
+  </body>
+</html>

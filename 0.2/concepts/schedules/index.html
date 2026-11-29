@@ -1,0 +1,3645 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Alert grouping and on-call after Alertmanager">
+      
+      
+      
+        <link rel="canonical" href="https://muster-io.github.io/muster/concepts/schedules/">
+      
+      
+      
+        <link rel="prev" href="../what-critical-changes/">
+      
+      
+        <link rel="next" href="../notification-rules/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../brand/muster-mark-tile.svg">
+      <meta name="generator" content="zensical-0.0.73">
+    
+    
+      
+        <title>Schedules - Muster</title>
+      
+    
+    
+      
+        
+      
+      <link rel="stylesheet" href="../../assets/stylesheets/modern/main.4ab2de0c.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/screenshots.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce(((e,t)=>(e<<5)-e+t.charCodeAt(0)),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer" aria-hidden="true"></label>
+    <div data-md-component="skip">
+      <a href="#__skip" class="md-skip">
+        Skip to content
+      </a>
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+      <div data-md-color-scheme="default" data-md-component="outdated" hidden>
+        
+      </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Muster" class="md-header__button md-logo" aria-label="Muster" data-md-component="logo">
+      
+  <img src="../../brand/muster-mark.svg" alt="Muster">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-menu" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16"/></svg>
+      <span class="md-visually-hidden">Navigation</span>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Muster
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Schedules
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg>
+          <span class="md-visually-hidden">Search</span>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog" aria-label="Search">
+  <button type="button" class="md-search__button">
+    Search
+  </button>
+</div>
+      
+    
+    <div class="md-header__source">
+      
+        <a href="https://github.com/muster-io/muster" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.3.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2026 Fonticons, Inc.--><path fill="currentColor" d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    muster-io/muster
+  </div>
+</a>
+      
+    </div>
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Muster" class="md-nav__button md-logo" aria-label="Muster" data-md-component="logo">
+      
+  <img src="../../brand/muster-mark.svg" alt="Muster">
+
+    </a>
+    Muster
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/muster-io/muster" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.3.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2026 Fonticons, Inc.--><path fill="currentColor" d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    muster-io/muster
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Home
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../quick-start/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Quick start
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../first-alert/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  First alert in a messenger
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Install
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_4">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Install
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/helm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Install with Helm
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/database/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The database
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/versions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Requirements and tested versions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Configure
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_5">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Configure
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configure/messages-and-templates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Messages and templates
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configure/organization/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Organization settings
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configure/api-tokens/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  API tokens and automation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Integrations
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_6">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Integrations
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../integrations/alertmanager/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect Alertmanager
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../integrations/grafana/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect Grafana
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../integrations/heartbeat/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Heartbeat
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../messengers/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Messengers
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_7" id="__nav_7_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_7">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Messengers
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/mattermost/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect Mattermost
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/telegram/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect Telegram
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/telegram-restricted-networks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Telegram in restricted networks
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/slack/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect Slack
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/proxies/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Proxies
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/bridge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect a messenger through a bridge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/write-a-bridge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Write a bridge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/notification-gateways/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Notification gateways
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/account-links/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Link your messenger accounts
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Outgoing webhooks
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_8">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Outgoing webhooks
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../outgoing-webhooks/events/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Outgoing webhook: events mode
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../outgoing-webhooks/templates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Outgoing webhook: template mode
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../outgoing-webhooks/recipes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Recipes
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../sign-in/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sign-in
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_9" id="__nav_9_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_9">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Sign-in
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sign-in/oidc-keycloak/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sign-in with Keycloak
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sign-in/oidc-gitlab/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sign-in with GitLab
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sign-in/totp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  TOTP
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sign-in/closed-networks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Closed networks
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_10" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Concepts
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="true">
+            <label class="md-nav__title" for="__nav_10">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Concepts
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../alert-groups/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Alert Groups
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../routes-and-group-keys/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Routes and Group keys
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../snapshot-semantics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Snapshot semantics
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../loud-and-quiet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Loud and Quiet
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../statuses-and-commands/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Statuses and commands
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../broken-destinations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Broken Destinations
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../teams/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Teams
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../routing-to-teams/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Routing to Teams
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../how-an-alert-reaches-people/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  How an alert reaches people
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../what-critical-changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  What critical changes
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Schedules
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="././" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Schedules
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#what-a-schedule-is" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        What a Schedule is
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#rotation-layers" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Rotation layers
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#a-worked-example" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        A worked example
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#several-schedules" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Several Schedules
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#overrides" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Overrides
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#ical-feed" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        iCal feed
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#gaps-and-the-internal-alert" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Gaps and the Internal alert
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#on-call-now" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        On call now
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#unreachable-on-calls" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Unreachable On-calls
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../notification-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Notification rules
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../escalation-chains/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Escalation chains
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mentions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Whom a message mentions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Operations
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_11">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Operations
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/backup-and-restore/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Backup and restore
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/upgrades/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Upgrades
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/key-rotation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Key rotation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/high-availability/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  High availability
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/monitoring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Monitoring
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/outgoing-heartbeat/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Outgoing heartbeat
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The command line
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/request-log/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Request log
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_11_9" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../operations/runbooks/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Runbooks
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_11_9" id="__nav_11_9_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        
+          <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_11_9_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_11_9">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Runbooks
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterDown/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterDown
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterNoLeader/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterNoLeader
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterDeliveryFailing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterDeliveryFailing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterDestinationBroken/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterDestinationBroken
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterHeartbeatLost/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterHeartbeatLost
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterNotificationGatewayBroken/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterNotificationGatewayBroken
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterDeliverySlow/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterDeliverySlow
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterDeliveryQueueGrowing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterDeliveryQueueGrowing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterIngestBacklog/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterIngestBacklog
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterIngestRejected/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterIngestRejected
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterIngestSnapshotFailed/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterIngestSnapshotFailed
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterTemplateError/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterTemplateError
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterClockSkew/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterClockSkew
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterLoginFailures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterLoginFailures
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterScheduleGap/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterScheduleGap
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterSnapshotTruncated/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterSnapshotTruncated
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterOIDCSecretExpiring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterOIDCSecretExpiring
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../reference/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reference
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_12" id="__nav_12_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_12_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_12">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Reference
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/metrics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Metrics
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/log-events/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Log events
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/internal-alerts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Internal alerts
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/environment/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Environment variables
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/chart-values/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Chart values
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  API
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/bridge-protocol/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Bridge protocol
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  
+                    
+                    
+                    
+                      
+                    
+                    
+                      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+                      <div class="md-sidebar-button__wrapper">
+                        <label class="md-sidebar-button" for="__toc"></label>
+                      </div>
+                    
+                  
+                  <div class="md-sidebar__inner">
+                    
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#what-a-schedule-is" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        What a Schedule is
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#rotation-layers" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Rotation layers
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#a-worked-example" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        A worked example
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#several-schedules" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Several Schedules
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#overrides" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Overrides
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#ical-feed" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        iCal feed
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#gaps-and-the-internal-alert" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Gaps and the Internal alert
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#on-call-now" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        On call now
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#unreachable-on-calls" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Unreachable On-calls
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                <a id="__skip" tabindex="-1"></a>
+                
+                  
+
+  
+  
+
+
+<h1 id="schedules">Schedules<a class="headerlink" href="#schedules" title="Permanent link">&para;</a></h1>
+<p>A <strong>Schedule</strong> says who in a Team is On-call and when. It is made of Rotation layers, in which people take Shifts in
+turn, with Overrides on top. Schedules are managed through the API under <code>/api/v1/schedules</code>; nothing about a Schedule
+sends a message. The On-call of a Schedule is whom a Mention of the Team's On-call names and whom a step of an
+<a href="../escalation-chains/">Escalation chain</a> Pages; <a href="../how-an-alert-reaches-people/">How an alert reaches people</a> shows
+where that happens on the way of an Alert.</p>
+<h2 id="what-a-schedule-is">What a Schedule is<a class="headerlink" href="#what-a-schedule-is" title="Permanent link">&para;</a></h2>
+<p>A Schedule belongs to one Team and has:</p>
+<ul>
+<li>a <strong>name</strong>, unique in the Team, compared without regard to case;</li>
+<li>a <strong>time zone</strong>, such as <code>Europe/Berlin</code>. A Schedule created without one takes the Organization's time zone of that
+  moment and keeps it when the Organization's changes later (<code>schedule.time_zone</code>);</li>
+<li>its <strong>Rotation layers</strong>, from the lowest to the highest;</li>
+<li>its <strong>Overrides</strong>;</li>
+<li>its <strong>gap alert</strong>, whether it reports its gaps as an Internal alert (see
+  <a href="#gaps-and-the-internal-alert">Gaps and the Internal alert</a>).</li>
+</ul>
+<p>The <strong>On-call</strong> of a Schedule at a moment is the person of its Override then; otherwise the person on Shift in the
+highest Rotation layer that has a Shift then; otherwise nobody, which is a <strong>gap</strong>. <code>getScheduleOnCall</code> gives the
+<strong>Result</strong> of a period — by default from now to 14 days ahead (<code>schedule.gap_view</code>), at most 67 days — cut into
+segments, each with the person On-call or nobody, together with the Shifts of each Rotation layer and the Overrides.
+Muster computes it on its own clock, so the development clock moves it.</p>
+<p>Only Admins create, change and delete Schedules (<code>schedules:write</code>); everyone reads them (<code>schedules:read</code>). Every
+change is recorded in the Audit log, and the metric <code>muster_schedule_info</code> has one series per Schedule, with its name
+(<a href="../../reference/metrics/">Metrics</a>). The operations are listed in the <a href="../../reference/api/">API reference</a>.</p>
+<h2 id="rotation-layers">Rotation layers<a class="headerlink" href="#rotation-layers" title="Permanent link">&para;</a></h2>
+<p>A Schedule has at most 20 Rotation layers. A Rotation layer has a name and the people who take Shifts in turn, in
+order, at most 100. A Shift lasts:</p>
+<ul>
+<li>a <strong>day</strong>, handed over every day at the handover time;</li>
+<li>a <strong>week</strong>, handed over on a day of the week at the handover time;</li>
+<li>a number of <strong>whole hours</strong>, given as <code>shift_seconds</code>, a multiple of 3600 such as 43200 for 12 hours, up to 28 days.</li>
+</ul>
+<p>The first Shift starts on the start date, a day from 2000-01-01 to 2100-12-31, at the handover time, with the first
+person of the list. Times are wall-clock times in the Schedule's time zone, so a handover at 10:00 stays at 10:00 when
+the clocks change. A time that the clocks skip when they move forward, such as 02:30 on the night of the change, is
+the moment they move; a time that happens twice when they move back is its first occurrence.</p>
+<p>A Rotation layer may be <strong>limited</strong> to some days of the week and, optionally, a time of day, such as Monday to Friday
+11:00–19:00. Outside the limits it has no Shift. A time of day whose end is earlier than its start crosses midnight,
+and each window belongs to the day it starts on: Friday 19:00–09:00 runs from Friday 19:00 to Saturday 09:00.</p>
+<p>A higher Rotation layer wins wherever it has a Shift. <a href="#a-worked-example">A worked example</a> follows.</p>
+<p>A Rotation layer may only add people who can be Paged: Users in the Team who are neither Viewers nor disabled. Adding
+anyone else is refused with <code>422</code> <code>not_pageable</code> at the person, with the reason <code>viewer</code>, <code>disabled</code> or <code>not_in_team</code>.
+Someone who becomes one of these later stays in the Rotation layer: their Shifts are skipped — the Rotation layer
+below, or a gap, takes the time — and the Result lists a warning about them until an Admin removes them.</p>
+<h2 id="a-worked-example">A worked example<a class="headerlink" href="#a-worked-example" title="Permanent link">&para;</a></h2>
+<p>The Schedule "Main" of the Team "payments", in the time zone <code>Europe/Berlin</code>, has two Rotation layers. Both hand over
+on Monday at 10:00, and week 1 below is a week in which both lists are at their first person:</p>
+<dl>
+<dt>Around the clock, below</dt>
+<dd>Weekly Shifts handed over on Monday at 10:00 among Petr, Sergey and Olga.</dd>
+<dt>Working hours 11–19, above</dt>
+<dd>Weekly Shifts handed over on Monday at 10:00, limited to weekdays from 11:00 to 19:00, among Olga and Petr.</dd>
+</dl>
+<p>Each week the next person of each list is on Shift:</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>Week 1</th>
+<th>Week 2</th>
+<th>Week 3</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Around the clock, below</td>
+<td>Petr</td>
+<td>Sergey</td>
+<td>Olga</td>
+</tr>
+<tr>
+<td>Working hours 11–19, above</td>
+<td>Olga</td>
+<td>Petr</td>
+<td>Olga</td>
+</tr>
+</tbody>
+</table>
+<p>Who is On-call on a Wednesday of week 1:</p>
+<ul>
+<li><strong>At 15:00</strong> both Rotation layers have a Shift, and the upper one wins: <strong>Olga</strong> is On-call.</li>
+<li><strong>At 21:00</strong> the upper Rotation layer has no Shift, as its Shifts end at 19:00, so the lower one has it: <strong>Petr</strong>
+  is On-call. He is also On-call on the Saturday at 15:00, as the upper Rotation layer has no Shifts at the weekend.</li>
+</ul>
+<p>In week 2 the same Wednesday gives Petr at 15:00 and Sergey at 21:00. The handover of each Rotation layer is at 10:00
+on the Monday, so on the Monday of week 2 Petr is still On-call until 10:00, then Sergey until 11:00, and from 11:00
+Petr, who is on Shift in the upper Rotation layer.</p>
+<p>The page of the Schedule shows the two weeks, with a row for each Rotation layer, the row "Overrides" and, below them,
+the row "Result — who is On-call", which is what Muster uses. In the picture, Sergey has been disabled: his Shifts in
+the lower Rotation layer are hatched, and the evenings, nights and the weekend of week 2, when only he is on Shift
+there, are gaps in red, as is the hour from 10:00 to 11:00 of its Monday, after his handover and before the upper
+Rotation layer begins. The section "Warnings" lists them. <a href="#gaps-and-the-internal-alert">Gaps</a> says what happens
+then.</p>
+<p><img alt="The page of the Schedule Main of the Team payments: who is On-call now, and the Warnings with the disabled Sergey and the gaps" class="screenshot" src="../../assets/screenshots/concepts/schedules/01-schedule-page.png" /></p>
+<p><img alt="The two-week view of the Schedule Main: the rows of the Rotation layers Working hours 11–19 and Around the clock, the Overrides and the row Result, with the gaps of week 2 in red" class="screenshot" src="../../assets/screenshots/concepts/schedules/02-schedule-view.png" /></p>
+<h2 id="several-schedules">Several Schedules<a class="headerlink" href="#several-schedules" title="Permanent link">&para;</a></h2>
+<p>A Team may have several Schedules, such as a first and a second line. One of them is its <strong>main Schedule</strong>, whose
+On-call is the Team's On-call: the first Schedule of a Team is its main one, and an Admin makes another one main with
+<code>main</code> set to true, which takes the mark off the previous one. The main Schedule cannot be unmarked on its own; deleting
+it leaves the Team without one until an Admin marks another.</p>
+<p>For example, "payments" has its "Main" Schedule, whose On-call is the Team's, and a Schedule "Second line" with one
+Rotation layer, "Second line, working hours", of the people who back the first line up. A Mention of the Team's On-call
+(<a href="../mentions/">Mentions</a>) names the person of "Main"; an <a href="../escalation-chains/">Escalation chain</a> whose step Pages the
+On-call of a Schedule names the Schedule itself, so a step can Page "Second line" while the Team's On-call stays that of
+"Main".</p>
+<p>Each Schedule has its own Rotation layers, Overrides and gap alert: a Schedule that is not main reports its gaps only
+when an Admin turns its gap alert on (see <a href="#gaps-and-the-internal-alert">Gaps and the Internal alert</a>). "On call now"
+(<a href="#on-call-now">below</a>) shows the main Schedule of each Team only.</p>
+<p>A Team that has Schedules cannot be deleted: <code>deleteTeam</code> answers <code>409</code> <code>team_in_use</code> and names them.</p>
+<h2 id="overrides">Overrides<a class="headerlink" href="#overrides" title="Permanent link">&para;</a></h2>
+<p>An <strong>Override</strong> makes one person On-call from one time to another, on top of every Rotation layer: within its span it
+wins over all of them, and so it also closes a gap. It may name the person whose Shift it takes, which changes nothing
+in the On-call. Where Overrides overlap, the one created last wins.</p>
+<dl>
+<dt>Who may make them</dt>
+<dd>Responders and Admins (<code>schedule-overrides:write</code>). A Responder must be in the Schedule's Team, else <code>409</code>
+<code>not_in_team</code>; an Admin need not. The person who takes the Shift must be able to be Paged, else <code>422</code>
+<code>not_pageable</code> at <code>user_id</code>; the person whose Shift it takes may be anyone.</dd>
+<dt>When</dt>
+<dd>An Override may be planned any time ahead, but it may not rewrite the past. It starts at most 5 minutes before now
+(<code>422</code> <code>out_of_range</code> at <code>start</code>), ends after its start and after now, and lasts at most 31 days (<code>422</code>
+<code>out_of_range</code> at <code>end</code>). A span that would overlap 1000 other Overrides of the Schedule is refused the same way.</dd>
+<dt>Changing and deleting</dt>
+<dd>Before an Override begins, everything in it may change, and deleting it removes it. Once it has begun, only its end
+may change — another start or person is refused with <code>422</code> <code>unsupported</code> — and deleting it ends it now: the part
+that has passed stays in the Schedule. Once it has ended, it can be neither changed nor deleted (<code>409</code>
+<code>override_ended</code>), so the past stays as it was.</dd>
+<dt>No messages</dt>
+<dd>Overrides need no approval and send no message, and neither do Shifts: who is On-call is shown by Muster and its
+API, and every Override is recorded in the Audit log with its people and span.</dd>
+</dl>
+<p>Olga, who is On-call on Wednesday from 11:00 to 19:00 in the example above, gives that Shift to Petr. On the page of
+the Schedule she selects "Add Override", chooses "I give my Shift to…", selects her segment in the row "Result" and
+Petr as the person who takes it. The Override is exactly that segment: the Result shows Petr On-call on Wednesday from
+11:00 to 19:00, and nothing else changes. "I take the Shift of…" is the form the other way round: the person who makes
+the Override takes the Shift, and chooses whose Shift it is.</p>
+<p><img alt="The Override form of olga: the mode I give my Shift to..., the segment of Wednesday 11:00 to 19:00 chosen in the row Result, and petr as the person who takes it" class="screenshot" src="../../assets/screenshots/concepts/schedules/03-override-form.png" /></p>
+<h2 id="ical-feed">iCal feed<a class="headerlink" href="#ical-feed" title="Permanent link">&para;</a></h2>
+<p>Each User may subscribe a calendar application to a personal <strong>iCal feed</strong> of the times when they are On-call. The
+feed has one event for each span in which the User is On-call in a Schedule of any of their Teams, named
+"{Team} · {Schedule}", from 7 days back to 60 days ahead (<code>ical.window</code>), counted in whole days in UTC:</p>
+<ul>
+<li>It follows the Result: where a higher Rotation layer or someone else's Override has the time, it is not in the feed.
+  With the two Rotation layers above, a week in which Petr has the lower Rotation layer shows only its nights and its
+  weekend.</li>
+<li>An Override that makes the User On-call is an event of its own span; adjacent spans of one Schedule are otherwise
+  one event, so a Rotation layer limited to Friday 19:00–09:00 is one event from Friday 19:00 to Saturday 09:00.</li>
+<li>Times are in UTC, so a calendar application shows them in its own time zone, across the changes of the clocks too.</li>
+</ul>
+<dl>
+<dt>The link</dt>
+<dd><code>issueMyIcalFeed</code> (<code>POST /api/v1/me/ical-feed</code>) gives the link, <code>MUSTER_PUBLIC_URL/ical/{token}.ics</code>, from the web
+session only. It is shown once: Muster keeps only a hash of its token (<code>ical.token</code>, starting with <code>mstr_cal_</code>), so
+copy it at once. <code>getMyIcalFeed</code> tells whether a feed exists and when it was issued.</dd>
+<dt>A new link revokes the old one</dt>
+<dd>Each User has one feed. Issuing a new link stops the old one at once, and <code>revokeMyIcalFeed</code> stops the current one;
+a stopped link, and the link of a disabled or deleted User, answers <code>404</code>. Deleting a User deletes their feed.
+After a link stops, calendar applications keep showing the copy they last fetched.</dd>
+<dt>An Admin revokes the feed of a User</dt>
+<dd>If a link leaked, an Admin revokes it for the User: "Revoke iCal feed" on the User's page, or <code>revokeUserIcalFeed</code>
+(<code>DELETE /api/v1/users/{user_id}/ical-feed</code>, permission <code>users:write</code>). The link stops at once on every replica,
+the Audit log records <code>ical_feed.revoked</code> with the reason <code>revoked_by_admin</code>, and the User can issue a new link
+from the profile.</dd>
+<dt>Counting the fetches</dt>
+<dd><code>muster_ical_feed_requests_total{outcome}</code> counts the fetches: <code>served</code>, <code>not_found</code> (a malformed, unknown or
+revoked token, or a disabled or deleted User's) and <code>failed</code>. It has no label for the token or the User.</dd>
+</dl>
+<p>Calendar applications fetch the link without signing in, so treat it as a password: anyone who has it sees the times.
+Muster never writes it to its logs, which show the path as <code>/ical/[redacted].ics</code>; a reverse proxy or ingress in
+front of Muster records the real path in its own access log, so keep that log private or mask <code>/ical/</code> there.
+Schedules are not imported from iCal: the feed only shows what the Schedules say.</p>
+<h2 id="gaps-and-the-internal-alert">Gaps and the Internal alert<a class="headerlink" href="#gaps-and-the-internal-alert" title="Permanent link">&para;</a></h2>
+<p>A <strong>gap</strong> is a time when no Override and no Rotation layer has a Shift with a person who may be Paged, so nobody is
+On-call. The people whose Shifts are skipped are Viewers, disabled Users and Users who are no longer in the Team — after
+the groups of the identity provider changed, for example: the Rotation layer below takes their time, or a gap does.
+<code>getScheduleOnCall</code> lists a warning <code>gap</code> with its <code>start</code> and <code>end</code> for each gap of the period, besides the warnings
+<code>disabled</code>, <code>viewer</code> and <code>not_in_team</code> about those people, and every Schedule carries <code>next_gap</code>, the first gap of the
+next 14 days (<code>schedule.gap_view</code>), or null. A Rotation layer limited to Friday 19:00–09:00 alone has its gaps from
+Saturday 09:00 to Friday 19:00; the night from Friday to Saturday is no gap.</p>
+<p>A Schedule may report its gaps as the Internal alert <code>MusterScheduleGap</code> (<code>schedule.gap_alert</code>):</p>
+<dl>
+<dt><code>by_default</code></dt>
+<dd>The default: on while the Schedule is its Team's main one, off otherwise. When an Admin makes another Schedule
+main, the alert follows it at the next scan.</dd>
+<dt><code>on</code></dt>
+<dd>On whether or not the Schedule is main.</dd>
+<dt><code>off</code></dt>
+<dd>Never.</dd>
+</dl>
+<p><code>gap_alert_active</code> says whether it is on now. Every 5 minutes (<code>schedule.gap_scan_interval</code>) the Leader looks at the
+next 7 days (<code>schedule.gap_alert_horizon</code>) of each Schedule whose gap alert is active. A gap now, or one that starts
+within those 7 days, raises <code>MusterScheduleGap</code> with the Schedule's and its Team's id and name, the Team's slug under
+the Organization's Team label, so that the alert belongs to the Team, and the start of the nearest gap in the annotation
+<code>gap_start</code>. The alert stays raised while the gap lasts and resolves at the next scan once no gap is current or within
+the 7 days — an Override or a change of the Rotation layers closed it, or it is past — and when the gap alert is turned
+off or the Schedule is deleted. Renaming the Schedule or its Team updates the open alert. The metric
+<code>muster_schedule_gap</code> is 1 for each Schedule with such a gap and 0 for the others, and the chart rule of the same name
+is the backup for the Internal alert; its <a href="../../operations/runbooks/MusterScheduleGap/">runbook</a> says how to fill a gap.</p>
+<p>In the worked example, with Sergey disabled, nobody is On-call in the evenings, nights and weekend of week 2, nor in the hour after his Monday handover: the upper
+Rotation layer has no Shift then and the lower one belongs to Sergey, whose Shifts are skipped. A Responder of the Team
+fills the gaps with Overrides, or an Admin replaces Sergey in the Rotation layer; once no gap is left within the next
+7 days, the alert resolves at the next scan.</p>
+<p>A Schedule that covers only part of the day on purpose, such as a second line in working hours, has gaps every evening:
+keep its gap alert off. With <code>by_default</code> it already is, as long as it is not its Team's main Schedule.</p>
+<h2 id="on-call-now">On call now<a class="headerlink" href="#on-call-now" title="Permanent link">&para;</a></h2>
+<p><code>getOnCallNow</code> lists every Team by name — or with <code>teams=mine</code> the Teams of the caller — with the On-call of its main
+Schedule now: the person and the Rotation layer whose Shift it is, until when, and what follows, a person or a gap,
+within the next 14 days. A Team without a main Schedule has <code>no_schedule</code> true. The Home page shows it as "On call
+now", and the Team page shows the same for its Team.</p>
+<p><img alt="On call now on the Home page: devops with @ivan, payments with @olga until Tuesday 19:00 marked unreachable in Mattermost, and search with No Schedule" class="screenshot" src="../../assets/screenshots/concepts/schedules/04-on-call-now.png" /></p>
+<p>In the picture the On-call of "payments" is Olga, whose account is not linked in Mattermost, so the row says
+"unreachable in Mattermost" (<a href="#unreachable-on-calls">Unreachable On-calls</a>); "search" has no Schedule.</p>
+<h2 id="unreachable-on-calls">Unreachable On-calls<a class="headerlink" href="#unreachable-on-calls" title="Permanent link">&para;</a></h2>
+<p>A Mention of the On-call notifies them only where it reaches them. For each segment of the period in which someone is
+On-call, <code>getScheduleOnCall</code> lists a warning <code>unreachable</code> for each <a href="../routing-to-teams/">Destination of their
+Team</a> that a Mention of the person cannot reach, whatever its Severity condition, with the
+Destination, its <code>messenger</code> and the <code>reason</code>; <code>getOnCallNow</code> lists the same, for the On-call now, in <code>unreachable</code>.
+The warnings also cover the Destinations of the <a href="../escalation-chains/">Escalation chains</a> that Page the Schedule: a
+chain with a step that Pages its On-call writes in the Threads of the Destinations of the Routes and Teams that name it
+(<a href="../escalation-chains/#where-chains-page">Where chains Page</a>), so each of those Destinations is warned about too, with
+the same reasons, whatever its Severity condition; a Destination that the Team and a chain both name is listed once. A
+step that calls the On-call through a Notification gateway writes nothing in a Thread and adds no Destination. When
+none of a Team's Destinations has the Root message of an Alert Group, the Team's chain Pages at run time in the
+Route's Destinations instead; which Route that is depends on the Alert Group, so the warnings do not cover that
+fallback. The warning changes nothing that Muster sends: it says ahead of time what a Mention would not do.</p>
+<dl>
+<dt><code>no_account_link</code></dt>
+<dd>The person has no Account link where the Destination posts: a Mattermost, Slack or Bridge Destination needs a link
+through its Connection, a Telegram one a Telegram link. The person links their account in their profile
+(<a href="../../messengers/account-links/">Link your messenger accounts</a>); the warning goes once the link is made.</dd>
+<dt><code>bridge_no_native_mentions</code></dt>
+<dd>The bridge of a Bridge Destination does not declare <code>native_mentions</code> in its
+<a href="../../messengers/write-a-bridge/#getinfo">info</a>, or Muster has not read its info yet, so a Mention is the person's
+name in plain text, which notifies nobody, linked or not. A bridge that renders Mentions declares it; check the
+Connection again once it does.</dd>
+<dt><code>webhook_no_thread_reply</code></dt>
+<dd>An <a href="../../outgoing-webhooks/templates/">outgoing webhook in template mode</a> has no <strong>Reply in thread</strong> request, so
+the follow-ups that carry Mentions are never sent. Add the request; an outgoing webhook in events mode mentions
+nobody and gets no warning.</dd>
+<dt><code>not_in_discussion_group</code></dt>
+<dd>The last Destination check of a Telegram Destination saw the person outside the discussion group of its channel,
+and Telegram notifies only the members of the group about the replies in a Thread, a reply that mentions them
+included. The person joins the discussion group
+(<a href="../../messengers/telegram/#join-the-discussion-group-and-mute-the-channel">Join the discussion group</a>), and
+then someone selects <strong>Check</strong> on the Destination page, or saves the Destination.</dd>
+</dl>
+<p>The check of a Telegram Destination — on save, on <strong>Check</strong> and in <code>muster doctor</code>, which prints the people it found
+outside the group without recording them — asks Telegram, with <code>getChatMember</code>, about every active person of the Teams
+that name the Destination who has a Telegram Account link and is not a Viewer (a disabled User or a Viewer is never
+On-call), and lists those outside the group in its item <strong>Members of the discussion group</strong>, which always passes. On
+save and on <strong>Check</strong> it also asks about the people with a Telegram Account link whom a chain Paging in the
+Destination can Page: those in a Rotation layer of a Schedule whose On-call a step of the chain Pages by Mention (a
+<code>page_on_call</code> step; a step that calls the On-call does not count), or with an Override of it that has not ended. It
+makes one request per person, once for a person of both, one after the other, limited by the Connection's limiter,
+not by the Destination's, as it sends nothing to the chat; on save and on <strong>Check</strong> it stops after 10 seconds
+(<code>destination.telegram.group_people_budget</code>), and <code>muster doctor</code> paces its requests at the Connection's limiter and
+stops after as long. A Team with hundreds of linked people may so leave some unasked.</p>
+<p>The warning is as old as the last check. A leave reaches Telegram's answer only some time later, about a minute
+(F-128), so a check right after someone left the group may still see them in it, and a person who left may show as
+unreachable only later; check again later. A person the check could not
+tell — Telegram answered with an error, did not answer in time, or was not asked before the check stopped — keeps what
+the check before saw: the warning of someone who was outside the group stays until a check sees them in it, and
+someone never seen outside it gets no warning.</p>
+<p>For an ordinary member, muting the discussion group did not hide a Mention: a Mention in a comment, written as a
+<code>tg://user?id=</code> link, notified a member who had muted it, on the desktop and on the phone (F-129 of the verified facts in
+<code>design/facts.md</code> of the repository), so such an On-call may mute the discussion group.</p>
+<p>One case the warning cannot see: the creator of the discussion group, who is anonymous there, was not notified of a
+Mention in a group they had muted (F-129). The check sees the creator in the group, so they get no warning; an On-call
+who created the discussion group, or is anonymous in it, should not mute it. That one a Destination check cannot see.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-circle-arrow-up" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4M12 16V8"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Copyright The Muster Authors
+    </div>
+  
+  
+    Made with
+    <a href="https://zensical.org/" target="_blank" rel="noopener">
+      Zensical
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog" role="status" aria-atomic="true">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      
+      
+        
+        
+      <script id="__config" type="application/json">{"annotate":null,"base":"../..","features":["navigation.sections","navigation.indexes","navigation.top","search.suggest","search.highlight","content.code.copy"],"redirect":null,"search":"../../assets/javascripts/workers/search.c47bb847.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"provider":"mike"}}</script>
+    
+    
+  
+  
+      <script src="../../assets/javascripts/bundle.77dd0ce9.min.js"></script>
+      
+    
+
+  </body>
+</html>
