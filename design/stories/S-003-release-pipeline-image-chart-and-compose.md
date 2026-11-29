@@ -105,11 +105,13 @@ issue: 3
 - **Compose example** (`deploy/compose/`): services `postgres` (PostgreSQL 17) and `muster` (the released image).
   PostgreSQL gets a container memory limit and its settings on the command line — `mem_limit: 768m`,
   `shared_buffers=32MB`, `work_mem=2MB`, `maintenance_work_mem=32MB`, `max_connections=30` — sized for evaluation and
-  small installations, checked with 50,000 to 100,000 Alert Groups under light load and through an upgrade with
-  migrations at about 65,000 (the starting value `160m` lost PostgreSQL processes to the OOM killer at 50,000); the
-  nightly load test reports the footprint of NFR-3 with them (P-43) and fails when the kernel kills a PostgreSQL
-  process. `.env.example` holds the master key placeholder that S-007 refuses and the bootstrap Admin;
-  `make compose-check` runs `docker compose config`.
+  small installations, checked on 8 CPUs while building up to 118,000 Alert Groups and under light load: 30 minutes
+  after an upgrade from 0.1.4 to 0.2.0 with migrations at 52,000, and 10 minutes at 118,000 (the starting value
+  `160m` lost PostgreSQL processes to the OOM killer at 50,000); the nightly load test reports the footprint of NFR-3
+  with them (P-43) and fails when the kernel kills a PostgreSQL process, at its own 1,000 Alert Groups (#767 adds a
+  check at the dataset size).
+  `.env.example` holds the master key placeholder that S-007 refuses and the bootstrap Admin; `make compose-check` runs
+  `docker compose config`.
 - **Trivy** (C-01.FR-11): CI builds the image with goreleaser's snapshot mode and scans it; high and critical
   vulnerabilities with a fix fail the job.
 
@@ -189,8 +191,8 @@ The GitHub release lists the four archives, the checksums, and an SBOM per archi
   GitHub App for release-please (variable `RELEASE_PLEASE_APP_CLIENT_ID`, secret `RELEASE_PLEASE_APP_PRIVATE_KEY`),
   because a tag created with `GITHUB_TOKEN` starts no workflow.
 - How the footprint is measured stays provisional (P-43): S-004's nightly load test reports it with the compose
-  example's values. The values themselves were sized against a dataset of 50,000 to 100,000 Alert Groups, not
-  against that footprint; changing them changes the compose file, the expected values of CI's compose-check job and
+  example's values. The values themselves were sized for at least 100,000 Alert Groups (C-01.FR-15) and checked with
+  up to 118,000, not against that footprint; changing them changes the compose file, the expected values of CI's compose-check job and
   the database page of the install guide together.
 
 ## Coverage
