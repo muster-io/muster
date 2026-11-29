@@ -118,11 +118,10 @@ Names in the form `area.setting` refer to rows of [defaults.md](../l1/defaults.m
 - **C-30.FR-10** The Request log (C-23) records the requests to a gateway like those to any bridge, with contacts
   masked. `gateway` joins the `transport` values of `muster_commands_total`, and calls are counted by
   `muster_gateway_calls_total{connection,outcome}`; `muster_gateway_call_delay_seconds{connection}` observes, once per
-  call at its first attempt that is made, the time from when the call could first be made — its queueing or, for a
-  later call, the later of its queueing and the end of the person's previous call through the gateway plus
-  `gateway.combine_window`, which is not counted — to that attempt, so that a wait for the gateway's limiter, a
-  `RetryAfter` hold or the sender shows; a call without any attempt is not observed; the stories register their log
-  events.
+  call at its first attempt that is made, the time from when the call could first be made — the later of its queueing
+  and the end of the person's previous call through the gateway plus `gateway.combine_window`, which is not counted —
+  to that attempt, so that a wait for the gateway's limiter, a `RetryAfter` hold or the sender shows; a call without
+  any attempt is not observed; the stories register their log events.
 - **C-30.FR-11** The documentation covers writing a gateway bridge — the role, `sendNotification`, the answer during a
   call in the push mode, `notification_acknowledged` — setting it up in Muster, confirming a contact, and that a
   Mention pushes to a phone in Mattermost, Slack and Telegram with the person's default settings, but not through Do

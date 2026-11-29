@@ -821,7 +821,7 @@ func (s *Sender) send(ctx context.Context, c *call) error {
 		Language: c.language, Action: &delivery.NotificationAction{Data: data,
 			Label: messages.T(c.language, "gatewayCall.action", nil)}})
 	if first && !out.NotSent {
-		// A notification that Muster refused without reaching the gateway (NotSent) made no attempt.
+		// A notification that Muster refused (NotSent) never reached the gateway.
 		metrics.GatewayCallDelay.With(c.row.ConnectionPublicID).Update(delay)
 	}
 	if mayStop(out) {

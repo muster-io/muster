@@ -604,19 +604,18 @@ var GatewayCalls = newCounter(Definition{
 })
 
 // GatewayCallDelay observes, once per call through a Notification gateway, the time from when it could first be made
-// to its first attempt, on the business clock, by gateway (C-30.FR-10): from its not_before — its queueing for the
-// first call of a person, for a later one the later of its queueing and the end of the person's previous call through
-// the gateway plus gateway.combine_window, which is not counted — to the attempt that is really made, so that the
-// waits for the gateway's limiter, a RetryAfter hold and the sender's own throughput are counted. A call put back to
-// waiting before it was made (UnstartCall) is observed at its real attempt, and one that ends without any attempt —
-// a notification that Muster refused without reaching the gateway (NotSent) included — is not observed. A call resent
-// with the same key because the replica that made its first attempt died, lost its lease or could not record the
-// answer is observed again by the replica that resends it.
+// to its first attempt, on the business clock, by gateway (C-30.FR-10): from its not_before — the later of its
+// queueing and the end of the person's previous call through the gateway plus gateway.combine_window, which is not
+// counted — to the attempt that is really made, so that the waits for the gateway's limiter, a RetryAfter hold and the
+// sender's own throughput are counted. A call put back to waiting before it was made (UnstartCall) is observed at its
+// real attempt; one that ends without any attempt, and one whose first notification Muster refused so that it never
+// reached the gateway (NotSent), are not observed. A call resent with the same key because the replica that made its
+// first attempt died, lost its lease or could not record the answer is observed again by the replica that resends it.
 var GatewayCallDelay = newHistogram(Definition{
 	Name: "muster_gateway_call_delay_seconds",
-	Help: "Time from when a call through a Notification gateway could first be made — its queueing, or for a later " +
-		"call the later of its queueing and the end of the person's previous call through the gateway plus " +
-		"gateway.combine_window — to its first attempt, one per call with an attempt, by the gateway's Connection.",
+	Help: "Time from when a call through a Notification gateway could first be made — the later of its queueing and " +
+		"the end of the person's previous call through the gateway plus gateway.combine_window — to its first " +
+		"attempt, one per call with an attempt, by the gateway's Connection.",
 	Labels:     []Label{entity("connection")},
 	Buckets:    []float64{0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300, 900},
 	Capability: "C-30",
