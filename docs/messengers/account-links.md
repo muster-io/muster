@@ -87,11 +87,11 @@ A new request replaces your earlier one. You can request 5 codes an hour, and 3 
 account receives at most 10 codes an hour whoever asks, and a request beyond them is answered as if its code were sent,
 but nothing is sent.
 
-The bot can send the code only while the Messages tab of its app is on. Slack documents that with it off it refuses the
-direct message, and then Muster answers that the Messages tab of the Slack app is turned off; the problem is
-`messages_tab_disabled`. Ask the admin of the Slack app to turn the tab on under **App Home**, then request a new code.
-The refused request still counts toward the limits above, so if you tried several times before the tab was on, you may
-have to wait up to an hour. See [Connect Slack](slack.md#what-the-manifest-sets).
+The bot can send the code only while the Messages tab of its app is on. With it off, Slack refuses the direct message,
+and then Muster answers that the Messages tab of the Slack app is turned off; the problem is `messages_tab_disabled`.
+Ask the admin of the Slack app to turn the tab on under **App Home**, then request a new code. The refused request
+still counts toward the limits above, so if you tried several times before the tab was on, you may have to wait up to
+an hour. See [Connect Slack](slack.md#what-the-manifest-sets).
 
 ## Link through a Bridge
 

@@ -220,8 +220,9 @@ Names in the form `area.setting` refer to rows of [defaults.md](defaults.md); id
   stores the account's user id, its name and its display name — `profile.display_name`, else `profile.real_name` — which names the account where Muster
   shows the link; Mentions and the footer write it as `<@U…>` (FR-6). The
   link-making messages are interactive calls (C-18.FR-11). The app's Messages tab stays on and read-only, so the person
-  sees the code and cannot write to the bot (F-096); Slack documents that with the tab off it refuses the direct message
-  (`messages_tab_disabled`; not yet seen on the stand, [Pending](../../facts.md#pending)), and then the request is
+  sees the code and cannot write to the bot (F-096); with the tab off, Slack refuses the direct message with
+  `messages_tab_disabled`, sent to the account's `U…` id or to the `D…` of a direct chat opened before, while
+  `conversations.open` still answers `ok` ([F-152](../../facts.md#users-and-direct-messages)), and then the request is
   refused with the problem `messages_tab_disabled` (`409`), still counted toward the limits above.
 - **C-24.FR-13** The Destination test and preview of C-16 apply. "Send test message" posts one message marked "🧪 Test
   message" with the buttons of its status, through the interactive path. It shows that delivery works and cannot show
