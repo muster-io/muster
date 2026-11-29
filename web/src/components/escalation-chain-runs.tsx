@@ -54,7 +54,10 @@ function peopleOf(page: UndeliveredPage): string {
  * What the text of an undelivered Page reads: its kind, the people it names, its reason and the types of the
  * Destinations it wrote in.
  */
-export type UndeliveredPage = Pick<EscalationRunPage, "kind" | "users" | "reason" | "destination_types">;
+export type UndeliveredPage = Pick<
+  EscalationRunPage,
+  "kind" | "users" | "reason" | "destination_types"
+>;
 
 /** What stopped a run, or that it runs on or ran out. */
 export function runEnd(t: TFunction, run: EscalationRun): string {
