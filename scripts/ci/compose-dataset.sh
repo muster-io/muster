@@ -59,7 +59,7 @@ sql() { compose exec -T postgres psql -U muster -d muster -Atc "$1"; }
 # facts prints the dataset as the database holds it, one Markdown table cell each: the Alert Groups by status, the
 # Timeline entries, the database's size and the schema.
 facts() {
-  printf '%s|%s|%s|%s\n' \
+  printf '%s | %s | %s | %s\n' \
     "$(sql "SELECT coalesce(string_agg(status || ' ' || n, ', ' ORDER BY status), 'none') || ' (' ||
       coalesce(sum(n), 0) || ')' FROM (SELECT status, count(*) AS n FROM alert_groups GROUP BY 1) s" || echo n/a)" \
     "$(sql 'SELECT count(*) FROM timeline_entries' || echo n/a)" \
@@ -196,8 +196,8 @@ summary() {
     printf '| Migrations logged by the image under test | %s |\n' "${migrations:-n/a}"
     printf '| Image of the muster container at the end | `%s` |\n\n' "${image_after:-n/a}"
     printf '### Dataset\n\n| | Alert Groups | Timeline entries | Database | Schema |\n|---|---|---|---|---|\n'
-    printf '| After the dataset | %s |\n| At the end | %s |\n\n' "${facts_dataset:-n/a|n/a|n/a|n/a}" \
-      "${facts_end:-n/a|n/a|n/a|n/a}"
+    printf '| After the dataset | %s |\n| At the end | %s |\n\n' "${facts_dataset:-n/a | n/a | n/a | n/a}" \
+      "${facts_end:-n/a | n/a | n/a | n/a}"
     printf '### Phases\n\n| Phase | Duration |\n|---|---|\n'
     printf '| Start of the previous release | %s |\n| Dataset | %s |\n' "$(took start dataset)" "$(took dataset light)"
     printf '| Light load before the upgrade | %s |\n| Upgrade until /health/ready | %s |\n' \
