@@ -140,6 +140,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   await i18n.changeLanguage("en");
 });
@@ -271,13 +272,21 @@ describe("the preview Where alerts go", () => {
         release = () =>
           resolve(reply(200, previewOf(deliveryOf({ alert_groups: [DEVOPS_GROUP] }), 1)));
       });
+    // The pause runs on a clock the test moves, so a slow runner cannot end it in the middle of the burst.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await page.getByRole("button", { name: "warning" }).click();
+    vi.advanceTimersByTime(PREVIEW_PAUSE - 1);
+    // A change before the pause ends starts it again; nothing is asked before it ends, and the list stays.
     await page.getByRole("button", { name: "critical" }).click();
-    // Nothing is asked before the pause ends; the list stays.
+    vi.advanceTimersByTime(PREVIEW_PAUSE - 1);
     expect(server.bodies).toHaveLength(1);
     expect(groups().elements()).toHaveLength(2);
-    await vi.waitFor(() => expect(server.bodies).toHaveLength(2), { timeout: PREVIEW_PAUSE * 10 });
+    vi.advanceTimersByTime(1);
+    await vi.waitFor(() => expect(server.bodies).toHaveLength(2));
     expect(server.bodies[1]?.minimum_severity).toBe("critical");
+    // The Query notifications the fake clock holds run before the real clock takes over again.
+    vi.runOnlyPendingTimers();
+    vi.useRealTimers();
     await expect.element(page.getByText("Updating…")).toBeVisible();
     expect(groups().elements()).toHaveLength(2);
     release?.();
