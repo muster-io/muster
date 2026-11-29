@@ -446,7 +446,7 @@ type ClaimDueDeliveriesRow struct {
 // pending delivery due by @due, probing each one's range of deliveries_destination_pending_idx for its first row, and
 // claims nothing without one: a Var-free condition, a one-time filter that skips the whole choice and leaves its row
 // estimates as they are. Any delivery the claim could take passes the probe, which ignores the rank, the lease, the
-// Storm and a deletion, so the probe only spares work. It costs about 2 µs per healthy Destination outside the lists
+// Storm and a deletion, so the probe only spares work. It costs about 1.5 µs per healthy Destination outside the lists
 // that it probes before it finds due work: 2 ms with 1,279 idle Destinations against 0.2 ms without the probe. The
 // ORDER BY of the probe keeps it on that index: a LIMIT 1 alone lets a plan that expects every row to match take any
 // index. A claim of one rank still reads past the skipped rows when the Destinations outside the lists have due work of
@@ -670,7 +670,7 @@ type ClaimDueWebhookEventsRow struct {
 // has a pending event, probing each one's range of webhook_events_head_idx for its first row, and claims nothing
 // without one, a one-time filter as in ClaimDueDeliveries: with its only Destination skipped, it read every due event
 // to come back empty, 0.04 s under a custom plan and 0.09 s under a generic one for 120,000 pending events, and now
-// reads none. The probe ignores the due time, the lease and the head, so it only spares work, at about 2 µs per
+// reads none. The probe ignores the due time, the lease and the head, so it only spares work, at about 1 µs per
 // Destination it probes. Its ORDER BY keeps it on that index: with every event on one Destination, a plan that expects
 // any Destination to match took LIMIT 1 of another index and read every pending event for each Destination it
 // probed, 11 s for 251 of them. Each event comes back with its Destination and Alert Group, whose event in flight the
@@ -4633,10 +4633,12 @@ type NextDeliveryWorkRow struct {
 // deliveries a Storm holds, and those of a deleted Destination other than its final edits, are not work, nor is the
 // work of @skip_destinations and of the Destinations of @skip_connections, whose limiters refused a take and which
 // the worker leaves alone until it wakes for their tokens (Round); NULL skips none. The skip lists are CASEs on NULL,
-// as in ClaimDueDeliveries: a generic plan took `<> ALL` of a coalesce to keep no row with one Connection, and with a
-// skip list read the deliveries of every Destination through its pending range and probed the head of every Thread
-// reply, 0.4 s for 400,000 pending deliveries against 0.3 s with the CASE, and 22 ms against 1.5 ms for a skipped
-// Destination beside idle ones. A custom plan folds the CASE to true or to the `<> ALL` of its array.
+// as in ClaimDueDeliveries, which a custom plan folds to true or to the `<> ALL` of its array. A generic plan took
+// `<> ALL` of a coalesce to keep almost no row: with the only Connection skipped it probed the head of each of
+// 120,000 pending webhook events one at a time, 0.4 s against 0.3 s with the CASE, and with one Destination skipped
+// beside 1,252 idle ones it read the due Thread replies once per Destination, 22 ms against 1.7 ms. Without a skip
+// list its loop over the Destinations read 400,000 pending deliveries in 1.0 s where the CASE's hash join takes 0.8 s
+// on PostgreSQL 14 and 1.2 s on PostgreSQL 17, with a third of the buffers.
 func (q *Queries) NextDeliveryWork(ctx context.Context, arg NextDeliveryWorkParams) (NextDeliveryWorkRow, error) {
 	row := q.db.QueryRow(ctx, nextDeliveryWork,
 		arg.Now,
