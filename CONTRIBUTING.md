@@ -132,10 +132,11 @@ changes to the API spec, and the `codeql` workflow analyses the Go and TypeScrip
 `MUTATION_SHARD=i/2`, each report kept as an artifact), `vulncheck`, `e2e-two-replicas` (`make e2e-go E2E_REPLICAS=2`),
 `e2e-web` (`make e2e-web`) and `load-test`: the load test against `muster dev`, then against the compose example
 started with the build under test, with the peak memory of its Muster and PostgreSQL containers in the job summary.
-The weekly `compose-dataset` workflow runs `scripts/ci/compose-dataset.sh`: the compose example on the previous release
-with 50,000 Alert Groups built by the load test's `dataset` scenario, then 30 minutes of its `light` scenario with an
-upgrade to the build under test; it fails when PostgreSQL loses a process to the OOM killer or a request fails outside
-the restart, and the job summary shows the dataset and PostgreSQL's peak memory.
+The weekly `compose-dataset` workflow runs `scripts/ci/compose-dataset.sh`: the compose example on the newest release
+whose schema is older than the build's, with 50,000 Alert Groups built by the load test's `dataset` scenario, then 30
+minutes of its `light` scenario with an upgrade to the build under test, which migrates; it fails when PostgreSQL loses
+a process to the OOM killer, the migrations do not run or a request fails outside the restart, and the job summary
+shows the dataset and PostgreSQL's peak memory.
 Pushes to other branches run nothing: open a pull request, a draft one if the work is not ready, to get the checks.
 
 ## Releases

@@ -5,36 +5,45 @@
 # Checks the compose example's PostgreSQL limits with a dataset of Alert Groups through an upgrade, as the weekly
 # workflow compose-dataset runs it; it runs the same way on any Linux host with Docker, Go, curl, jq and openssl:
 #
-#   scripts/ci/compose-dataset.sh <image of the previous release> <image under test>
+#   scripts/ci/compose-dataset.sh <image under test>
 #
-# 1. The compose example, deploy/compose/docker-compose.yml with an override that only publishes its app and internal
+# 1. The previous release is the newest release tag vX.Y.Z of the repository whose newest migration is older than this
+#    checkout's and whose image is published, so that the upgrade migrates; COMPOSE_DATASET_PREVIOUS names one instead.
+#    Only when no release qualifies does it take the version release-please last released, and the upgrade runs no
+#    migration, which the summary says.
+# 2. The compose example, deploy/compose/docker-compose.yml with an override that only publishes its app and internal
 #    listeners on loopback, starts on a fresh volume with the previous release.
-# 2. A sampler reads the memory cgroup of the PostgreSQL container every second: memory.current, anon, shmem, file and
+# 3. A sampler reads the memory cgroup of the PostgreSQL container every second: memory.current, anon, shmem, file and
 #    kernel of memory.stat, and oom_kill of memory.events.
-# 3. The load test's dataset scenario builds the Alert Groups (50,000 by default) and acknowledges 40 % and resolves
+# 4. The load test's dataset scenario builds the Alert Groups (50,000 by default) and acknowledges 40 % and resolves
 #    30 % of them through the public API.
-# 4. Its light scenario then runs (30 minutes by default). After 3 minutes the muster service is upgraded as compose
+# 5. Its light scenario then runs (30 minutes by default). After 3 minutes the muster service is upgraded as compose
 #    upgrades it: its container is recreated with the image under test, which migrates on start. The restart window
-#    runs from just before the upgrade until 15 s after /health/ready answers again.
-# 5. It fails when the dataset scenario failed, when a request of the light load failed outside the restart window,
-#    when the schema is dirty or not at the newest migration of this checkout or Muster did not log it, when the muster
+#    runs from just before the upgrade until 15 s after /health/ready answers again. The light load's requests go one
+#    after another, each with a timeout of 15 s, so an outage shows as a few failed requests, not as one per second.
+# 6. It fails when the dataset scenario failed, when a request of the light load failed outside the restart window,
+#    when the schema is not the previous release's before the upgrade or not at the newest migration of this checkout
+#    after it, or dirty, when the image under test did not log the migrations from the one to the other, when the muster
 #    container does not run the image under test, when PostgreSQL lost a process to the OOM killer
 #    (scripts/ci/compose-oom-check.sh), or when no memory sample was taken.
 #
 # It writes the summary (summary.md, Markdown) and the logs to report/ under COMPOSE_DATASET_DIR, by default
 # compose-dataset under $RUNNER_TEMP or bin/, and stops the example and removes its volume at the end. Settings:
-# COMPOSE_DATASET_PROJECT (the compose project, muster-dataset), COMPOSE_DATASET_APP_PORT (8080),
-# COMPOSE_DATASET_INTERNAL_PORT (8082), COMPOSE_DATASET_GROUPS (50000), COMPOSE_DATASET_FLAGS (more flags of the dataset
-# scenario), COMPOSE_DATASET_LIGHT (30m), COMPOSE_DATASET_UPGRADE_AFTER (180 seconds) and COMPOSE_DATASET_KEEP=1, which
-# leaves the example running.
+# COMPOSE_DATASET_PREVIOUS (a release tag vX.Y.Z), COMPOSE_DATASET_PROJECT (the compose project, muster-dataset),
+# COMPOSE_DATASET_APP_PORT (8080), COMPOSE_DATASET_INTERNAL_PORT (8082), COMPOSE_DATASET_GROUPS (50000),
+# COMPOSE_DATASET_SETTLE (how long the dataset scenario waits for processing after its last webhook, 45m),
+# COMPOSE_DATASET_FLAGS (more flags of the dataset scenario), COMPOSE_DATASET_LIGHT (30m), COMPOSE_DATASET_UPGRADE_AFTER
+# (180 seconds) and COMPOSE_DATASET_KEEP=1, which leaves the example running.
 
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+repository=ghcr.io/muster-io/muster
 project=${COMPOSE_DATASET_PROJECT:-muster-dataset}
 app_port=${COMPOSE_DATASET_APP_PORT:-8080}
 internal_port=${COMPOSE_DATASET_INTERNAL_PORT:-8082}
 groups=${COMPOSE_DATASET_GROUPS:-50000}
+settle=${COMPOSE_DATASET_SETTLE:-45m}
 light=${COMPOSE_DATASET_LIGHT:-30m}
 upgrade_after=${COMPOSE_DATASET_UPGRADE_AFTER:-180}
 # grace is how long after /health/ready answers again the restart window still runs, in seconds.
@@ -43,6 +52,55 @@ grace=15
 # now is the time in the format of the light load's failures: RFC 3339 in UTC with milliseconds, of a fixed width, so
 # that times compare as strings.
 now() { date -u +%Y-%m-%dT%H:%M:%S.%3NZ; }
+
+# newest_migration prints the number of the newest migration in the commit or tag $2 of the Git repository $1, or of
+# its working tree without $2.
+newest_migration() {
+  if [ -n "${2:-}" ]; then
+    git -C "$1" ls-tree --name-only "$2" internal/db/migrations/ 2>/dev/null
+  else
+    (cd "$1" && printf '%s\n' internal/db/migrations/*.up.sql)
+  fi | sed -n 's|^internal/db/migrations/0*\([0-9][0-9]*\)_.*\.up\.sql$|\1|p' | sort -n | tail -n 1
+}
+
+published() { docker manifest inspect "$repository:$1" >/dev/null 2>&1; }
+
+# resolve_previous chooses the previous release for the repository $1, whose working tree has the newest migration
+# $2, and prints its tag, its newest migration and how it was chosen. $3 names a release instead; else it is the newest
+# published release tag whose newest migration is older than $2, or, when there is none, the version of
+# .release-please-manifest.json. It fails on a release that is not a tag vX.Y.Z of the repository or not published.
+resolve_previous() {
+  local repo=$1 newest=$2 tag=${3:-} n
+  if [ -n "$tag" ]; then
+    if ! [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || ! n=$(newest_migration "$repo" "$tag") || [ -z "$n" ]; then
+      echo "the previous release $tag is not a release tag vX.Y.Z of the repository" >&2
+      return 1
+    fi
+    if ! published "$tag"; then
+      echo "$repository:$tag is not published" >&2
+      return 1
+    fi
+    echo "$tag $n named by COMPOSE_DATASET_PREVIOUS"
+    return 0
+  fi
+  while read -r tag; do
+    if ! [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then continue; fi
+    n=$(newest_migration "$repo" "$tag")
+    if [ -z "$n" ] || [ "$n" -ge "$newest" ]; then continue; fi
+    if published "$tag"; then
+      echo "$tag $n the newest published release with an older schema"
+      return 0
+    fi
+    echo "skipping $tag: $repository:$tag is not published yet" >&2
+  done < <(git -C "$repo" tag -l 'v*' --sort=-v:refname)
+  tag=v$(jq -r '."."' "$repo/.release-please-manifest.json")
+  n=$(newest_migration "$repo" "$tag" || true)
+  if [ -z "$n" ] || ! published "$tag"; then
+    echo "no release has an older schema, and the last release $tag has no tag or no published image" >&2
+    return 1
+  fi
+  echo "$tag $n the last release, as no release has an older schema: no migration runs"
+}
 
 # failures_outside prints the failures of the light load's JSON-lines file $1 that ended before $2 or after $3.
 failures_outside() {
@@ -183,12 +241,21 @@ summary() {
     printf '## Compose example with a dataset through an upgrade: %s\n\n' "$ok"
     printf '`%s` with %s Alert Groups, then %s of light load with the upgrade to `%s` after %s s.\n\n' \
       "$previous" "$groups" "$light" "$under_test" "$upgrade_after"
+    if [ "$previous_schema" = "$expected" ]; then
+      printf '**No migration ran**: no published release has an older schema than this checkout (%s).\n\n' "$expected"
+    fi
     if [ "${#failures[@]}" -gt 0 ]; then
       printf 'Failed checks:\n\n'
       printf -- '- %s\n' "${failures[@]}"
       printf '\n'
     fi
     printf '| Checked | Result |\n|---|---|\n'
+    printf '| Previous release | `%s`, schema %s: %s |\n' "$previous_tag" "$previous_schema" "$chosen_why"
+    if [ "$previous_schema" = "$expected" ]; then
+      printf '| Migrations of the upgrade | none |\n'
+    else
+      printf '| Migrations of the upgrade | %s → %s |\n' "$previous_schema" "$expected"
+    fi
     printf '| Failed requests of the light load outside the restart window (%s to %s) | %s, %s inside |\n' \
       "${window_start:-n/a}" "${window_end:-n/a}" "${outside:-n/a}" "${inside:-n/a}"
     printf '| Schema before, after the dataset, after the upgrade (expected) | %s, %s, %s (%s) |\n' \
@@ -220,18 +287,20 @@ summary() {
 }
 
 main() {
-  previous=${1:?usage: compose-dataset.sh <image of the previous release> <image under test>}
-  under_test=${2:?usage: compose-dataset.sh <image of the previous release> <image under test>}
+  under_test=${1:?usage: compose-dataset.sh <image under test>}
   work=${COMPOSE_DATASET_DIR:-${RUNNER_TEMP:-$root/bin}/compose-dataset}
   report=$work/report
   declare -gA marks=()
   failures=()
-  expected=0
-  for f in "$root"/internal/db/migrations/[0-9]*.up.sql; do
-    n=${f##*/}
-    n=$((10#${n%%_*}))
-    if [ "$n" -gt "$expected" ]; then expected=$n; fi
-  done
+  expected=$(newest_migration "$root")
+  local chosen
+  if ! chosen=$(resolve_previous "$root" "$expected" "${COMPOSE_DATASET_PREVIOUS:-}"); then
+    echo "no previous release to upgrade from" >&2
+    exit 1
+  fi
+  read -r previous_tag previous_schema chosen_why <<<"$chosen"
+  previous=$repository:$previous_tag
+  echo "previous release: $previous, schema $previous_schema, $chosen_why; this checkout's schema: $expected"
 
   mkdir -p "$work"
   rm -rf "$report" "$work/sampler.stop" "$work/state.json"
@@ -270,13 +339,16 @@ main() {
   mark dataset
   if [ "${#failures[@]}" -eq 0 ]; then
     # shellcheck disable=SC2086 # COMPOSE_DATASET_FLAGS is a list of flags
-    if ! load -scenario dataset -groups "$groups" -state "$work/state.json" ${COMPOSE_DATASET_FLAGS:-} 2>&1 |
-      tee "$report/dataset.log"; then
+    if ! load -scenario dataset -groups "$groups" -settle "$settle" -state "$work/state.json" \
+      ${COMPOSE_DATASET_FLAGS:-} 2>&1 | tee "$report/dataset.log"; then
       fail "the dataset scenario failed"
     fi
   fi
   facts_dataset=$(facts)
   schema_dataset=$(schema || echo n/a)
+  if [ "$schema_dataset" != "$previous_schema clean" ]; then
+    fail "the schema of $previous_tag is $schema_dataset, not $previous_schema clean"
+  fi
 
   if [ "${#failures[@]}" -eq 0 ]; then
     mark light
@@ -327,10 +399,11 @@ main() {
       jq -R -r 'fromjson? | select(.event == "migrations_applied" or .event == "migrations_current") |
         if .event == "migrations_applied" then "migrations_applied \(.from) to \(.to)"
         else "migrations_current \(.version)" end' | paste -sd ';' - || true)
-    case "$migrations" in
-      "migrations_applied "*" to $expected" | "migrations_current $expected") ;;
-      *) fail "the image under test logged ${migrations:-no migration event}, not schema version $expected" ;;
-    esac
+    want="migrations_applied $previous_schema to $expected"
+    if [ "$previous_schema" = "$expected" ]; then want="migrations_current $expected"; fi
+    if [ "$migrations" != "$want" ]; then
+      fail "the image under test logged ${migrations:-no migration event}, not $want"
+    fi
     image_after=$(docker inspect -f '{{.Config.Image}}' "$(compose ps -q muster)" 2>/dev/null || echo n/a)
     if [ "$image_after" != "$under_test" ]; then
       fail "the muster container runs $image_after, not $under_test"

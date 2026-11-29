@@ -3,21 +3,27 @@
 
 # The compose example's PostgreSQL limits (C-01.FR-15) are sized for installations of at least 100,000 Alert Groups,
 # but the nightly load test runs them at only about 1,000, where PostgreSQL stays far below its limit. Every week, this
-# workflow builds a dataset on the previous release and upgrades it to the build under test as compose does, so that a
+# workflow builds a dataset on a previous release and upgrades it to the build under test as compose does, so that a
 # regression that shows only with a real dataset, such as larger cached plans per connection or a heavier ANALYZE of
 # alert_groups, fails a job. scripts/ci/compose-dataset.sh runs the whole check: the compose example on a fresh volume
-# with the previous release; 50,000 Alert Groups through ingestion, 40 % acknowledged and 30 % resolved through the
-# public API; 30 minutes of light load, one webhook and two API reads every 3 s, with the upgrade after 3 minutes, which
-# recreates the muster container and migrates on start. It fails when a request of the light load failed outside the
-# restart window, when the schema is not at the newest migration or dirty, and when the kernel killed a PostgreSQL
-# process for memory, on the same signals as the nightly load test. The job summary shows the dataset, the phases and
-# the peak memory of PostgreSQL's cgroup; the logs are an artifact.
+# with the newest published release whose schema is older than the build's, so that the upgrade migrates; 50,000 Alert
+# Groups through ingestion, 40 % acknowledged and 30 % resolved through the public API; 30 minutes of light load, one
+# webhook and two API reads every 3 s, with the upgrade after 3 minutes, which recreates the muster container and
+# migrates on start. It fails when a request of the light load failed outside the restart window, when the migrations
+# did not run from the previous release's schema to the newest or left it dirty, and when the kernel killed a
+# PostgreSQL process for memory, on the same signals as the nightly load test. The job summary shows the previous
+# release, the migrations, the dataset, the phases and the peak memory of PostgreSQL's cgroup; the logs are an artifact.
 name: compose-dataset
 
 on:
   schedule:
     - cron: '41 4 * * 0'
   workflow_dispatch:
+    inputs:
+      previous:
+        description: The release tag to upgrade from, such as v0.1.4; empty chooses it as the schedule does.
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -26,11 +32,13 @@ jobs:
   compose-dataset:
     name: compose-dataset
     runs-on: ubuntu-latest
-    # About an hour on a 4-vCPU runner: the build, the dataset in up to 20 minutes and the light load's 30.
+    # About an hour on a 4-vCPU runner: the build, the dataset in up to 30 minutes and the light load's 30.
     timeout-minutes: 120
     steps:
+      # The release tags and their migrations choose the previous release.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: pull Docker Hub images through the mirror
         run: ./scripts/ci/docker-hub-mirror.sh
@@ -54,17 +62,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/image/linux/amd64"
           cp bin/muster "$RUNNER_TEMP/image/linux/amd64/muster"
           docker build --platform linux/amd64 -f Dockerfile -t muster:under-test "$RUNNER_TEMP/image"
-      # The previous release is the version release-please last released, whose image the release workflow published.
-      - name: find the previous release
-        id: previous
-        run: |
-          set -euo pipefail
-          version=$(jq -r '."."' .release-please-manifest.json)
-          echo "image=ghcr.io/muster-io/muster:v$version" >>"$GITHUB_OUTPUT"
+      # The script chooses the previous release, or checks the one the input names, which must be a published vX.Y.Z.
       - name: build a dataset on the previous release and upgrade it under light load
         env:
-          PREVIOUS_IMAGE: ${{ steps.previous.outputs.image }}
-        run: ./scripts/ci/compose-dataset.sh "$PREVIOUS_IMAGE" muster:under-test
+          COMPOSE_DATASET_PREVIOUS: ${{ inputs.previous }}
+        run: ./scripts/ci/compose-dataset.sh muster:under-test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
