@@ -222,7 +222,7 @@ Always 1, one series per Escalation chain; the labels carry its public_id and na
 
 histogram · labels: `connection` · C-30 · exported by every replica
 
-Time from when a call through a Notification gateway could first be made — its queueing, or for a later call the end of the previous one plus gateway.combine_window — to its first attempt, one per call that was made, by the gateway's Connection.
+Time from when a call through a Notification gateway could first be made — its queueing, or for a later call the later of its queueing and the end of the person's previous call through the gateway plus gateway.combine_window — to its first attempt, one per call with an attempt, by the gateway's Connection.
 
 Buckets (`le`): 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300, 900.
 

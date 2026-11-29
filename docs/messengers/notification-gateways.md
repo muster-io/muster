@@ -172,8 +172,9 @@ Alert Group it is about is removed by `retention.alert_group_summaries`.
 
 `muster_gateway_calls_total{connection,outcome}` counts the attempts of calls.
 `muster_gateway_call_delay_seconds{connection}` shows how long calls wait for their first attempt: once per call, the
-time from when it could first be made — its queueing or, for a later call, the end of the previous one plus the 60
-seconds of `gateway.combine_window`, which are not counted — to its first attempt. A wait for the gateway's limiter,
+time from when it could first be made — its queueing or, for a later call, the later of its queueing and the end of
+the person's previous call through the gateway plus the 60 seconds of `gateway.combine_window`, which are not counted
+— to its first attempt. A wait for the gateway's limiter,
 for a gateway that asked to wait, or for a sender that falls behind shows there; a call that ends without any attempt
 is not counted. `muster_notification_gateway_broken` is 1 while a gateway is Broken, and the log has the events
 `gateway_call_queued`, `gateway_call_attempted`, `gateway_call_not_delivered`, `gateway_call_dropped`,

@@ -815,11 +815,15 @@ func (s *Sender) send(ctx context.Context, c *call) error {
 	if stopped, err := s.gated(ctx, c); stopped || err != nil {
 		return err
 	}
-	s.observeDelay(c)
+	delay, first := s.callDelay(c)
 	out := s.Gateway.Notify(ctx, delivery.Call{Class: outbound.ClassDelivery,
 		Key: c.key()}, delivery.Notification{Connection: c.row.ConnectionID, Contact: c.contact, Text: c.text,
 		Language: c.language, Action: &delivery.NotificationAction{Data: data,
 			Label: messages.T(c.language, "gatewayCall.action", nil)}})
+	if first && !out.NotSent {
+		// A notification that Muster refused without reaching the gateway (NotSent) made no attempt.
+		metrics.GatewayCallDelay.With(c.row.ConnectionPublicID).Update(delay)
+	}
 	if mayStop(out) {
 		lower := c.gate.raise()
 		defer lower()
@@ -870,16 +874,17 @@ func (s *Sender) gated(ctx context.Context, c *call) (bool, error) {
 	return false, nil
 }
 
-// observeDelay observes muster_gateway_call_delay_seconds for the call c, whose attempt is made now, when no attempt of
-// it ended before — none was counted and no RetryAfter answered one —, so once per call: the time since its not_before
-// on the business clock, as not_before is, at least 0 for a replica whose clock is behind. A call that its
-// preparation started and then put back to waiting (unstart) is observed at the attempt that is really made.
-func (s *Sender) observeDelay(c *call) {
+// callDelay is the value of muster_gateway_call_delay_seconds for the call c, whose attempt is made now: the seconds
+// since its not_before on the business clock, as not_before is, at least 0 for a replica whose clock is behind; first
+// is true when no attempt of c ended before — none was counted and no RetryAfter answered one —, so that a call is
+// observed once. A call that its preparation started and then put back to waiting (unstart) is observed at the attempt
+// that is really made.
+func (s *Sender) callDelay(c *call) (delay float64, first bool) {
 	if c.row.Attempts > 0 || c.row.FirstFailedAt.Valid {
-		return
+		return 0, false
 	}
 	now := s.Lease.Clocks.Business.Now().UTC()
-	metrics.GatewayCallDelay.With(c.row.ConnectionPublicID).Update(max(now.Sub(c.notBefore).Seconds(), 0))
+	return max(now.Sub(c.notBefore).Seconds(), 0), true
 }
 
 // unstart undoes the start that the preparation of the call c made, which was never attempted, so that c waits again,

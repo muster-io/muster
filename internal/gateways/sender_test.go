@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/muster-io/muster/internal/bridge"
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/db"
@@ -656,7 +657,8 @@ func TestSenderRetryAfter(t *testing.T) {
 // gateway.combine_window observes only the time after the window; a call that waited for a limiter token observes the
 // wait; a call whose start was kept, as a Page queued a call behind it, observes the time until the attempt made once
 // it was due again; a call whose first attempt the gateway asked to wait, or failed transiently, observes that attempt
-// and not its retry; a call dropped before any attempt, and one Not delivered without an attempt, are not observed.
+// and not its retry; a call dropped before any attempt, one Not delivered without an attempt, and one that Muster
+// refused without reaching the gateway (NotSent) are not observed.
 func TestSenderCallDelay(t *testing.T) {
 	const gw, second = "CN00000000GW10", "CN00000000GW11"
 	e := newSender(t)
@@ -745,6 +747,15 @@ func TestSenderCallDelay(t *testing.T) {
 	}
 	if d, o := delaysOf(t, gw).since(before), delaysOf(t, second).since(other); d.count != 0 || o.count != 0 {
 		t.Errorf("calls without an attempt observed %+v and %+v", d, o)
+	}
+
+	e = newSender(t)
+	e.gw.script(delivery.Outcome{Kind: delivery.OutcomeFatal, Error: bridge.MessageNotGateway, NotSent: true})
+	before = delaysOf(t, gw)
+	e.page(t, 1, 10, 1)
+	e.round(t)
+	if d := delaysOf(t, gw).since(before); e.callOf(0).reason.String != groups.PageGatewayDeleted || d.count != 0 {
+		t.Errorf("a call that Muster refused without reaching the gateway: %+v, observed %+v", e.callOf(0), d)
 	}
 }
 
