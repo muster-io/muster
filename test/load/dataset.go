@@ -418,11 +418,25 @@ func (s setup) bulkFiring(ctx context.Context, command apiclient.BulkCommandRequ
 	if err := errors.Join(errs...); err != nil {
 		return formatTally(tally), err
 	}
-	if tally[string(apiclient.BulkOutcomeDone)] < want {
-		return formatTally(tally), fmt.Errorf("%s: %d of %d Alert Groups done", command,
-			tally[string(apiclient.BulkOutcomeDone)], want)
+	if n := reached(command, tally); n < want {
+		return formatTally(tally), fmt.Errorf("%s: %d of %d Alert Groups done", command, n, want)
 	}
 	return formatTally(tally), nil
+}
+
+// reached counts the Alert Groups of a bulk command's tally that are as the command asks: done, or already so, which
+// they are when an earlier attempt of a retried call committed. Then Acknowledge answers unchanged, and Resolve refuses
+// them as already resolved.
+func reached(command apiclient.BulkCommandRequestCommand, tally map[string]int) int {
+	n := tally[string(apiclient.BulkOutcomeDone)] + tally[string(apiclient.BulkOutcomeUnchanged)]
+	already := map[apiclient.BulkCommandRequestCommand]string{
+		apiclient.BulkCommandRequestCommandAcknowledge: "already_acknowledged",
+		apiclient.BulkCommandRequestCommandResolve:     "already_resolved",
+	}
+	if code, ok := already[command]; ok {
+		n += tally[string(apiclient.BulkOutcomeRefused)+" "+code]
+	}
+	return n
 }
 
 // bulk runs one bulk command.

@@ -163,6 +163,72 @@ func TestShares(t *testing.T) {
 	}
 }
 
+func TestReached(t *testing.T) {
+	ack, resolve := apiclient.BulkCommandRequestCommandAcknowledge, apiclient.BulkCommandRequestCommandResolve
+	tests := []struct {
+		name    string
+		command apiclient.BulkCommandRequestCommand
+		tally   map[string]int
+		want    int
+	}{
+		{name: "all done", command: ack, tally: map[string]int{"done": 100}, want: 100},
+		{name: "acknowledged by an earlier attempt", command: ack,
+			tally: map[string]int{"done": 60, "unchanged": 40}, want: 100},
+		{name: "refused as acknowledged", command: ack,
+			tally: map[string]int{"done": 60, "refused already_acknowledged": 40}, want: 100},
+		{name: "resolved by an earlier attempt", command: resolve,
+			tally: map[string]int{"done": 30, "refused already_resolved": 70}, want: 100},
+		{name: "a resolve refusal does not count for Acknowledge", command: ack,
+			tally: map[string]int{"done": 30, "refused already_resolved": 70}, want: 30},
+		{name: "other refusals and failures do not count", command: resolve, want: 90,
+			tally: map[string]int{"done": 90, "refused owner_must_be_user": 5, "failed not_found": 3, "skipped": 2}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := reached(tt.command, tt.tally); got != tt.want {
+				t.Errorf("reached = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestBulkFiringCountsAnEarlierAttempt runs a bulk Resolve whose first call committed but answered 503, so that the
+// retry finds every Alert Group resolved already.
+func TestBulkFiringCountsAnEarlierAttempt(t *testing.T) {
+	retryDelay = time.Millisecond
+	t.Cleanup(func() { retryDelay = time.Second })
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/alert-groups":
+			_, _ = io.WriteString(w, `{"items":[{"id":"AG0000000000A1"},{"id":"AG0000000000A2"}],"next_cursor":null}`)
+		case "/api/v1/alert-groups/bulk-commands":
+			calls++
+			if calls == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, `{}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"results":[
+				{"alert_group_id":"AG0000000000A1","outcome":"refused","code":"already_resolved"},
+				{"alert_group_id":"AG0000000000A2","outcome":"refused","code":"already_resolved"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c, err := apiclient.NewClientWithResponses(srv.URL+"/api/v1", apiclient.WithHTTPClient(httpClient))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := setup{api: c, auth: bearer("pat"), route: "RT1"}
+	tally, err := s.bulkFiring(t.Context(), apiclient.BulkCommandRequestCommandResolve, 2)
+	if err != nil || tally != "refused already_resolved 2" || calls != 2 {
+		t.Errorf("bulkFiring = %q, %v after %d calls; want the refusals counted after 2 calls", tally, err, calls)
+	}
+}
+
 func TestClassify(t *testing.T) {
 	at := time.Date(2026, 11, 29, 18, 4, 5, 0, time.FixedZone("UTC+3", 3*3600))
 	refused := errors.New("dial tcp 127.0.0.1:8080: connect: connection refused")
