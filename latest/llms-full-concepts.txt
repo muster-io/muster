@@ -3020,7 +3020,11 @@ Thread of the Root message.
 "How it went" lists the recent Alert Groups the chain ran on, with their Pages, the steps it skipped and what stopped
 it. Each Page has its outcome, and each person it names one of their own: where these differ, as for a Page delivered
 to one person and not to another who has no linked account, the Page lists its people, each with theirs and the
-reason it did not reach them. The screenshot is of two runs that a person acknowledged:
+reason it did not reach them. A person without an Account link is named with the messengers of the Destinations the
+Page wrote in, such as "no linked Mattermost or Telegram account". A run keeps the steps its chain had when it
+started, so a skipped step reads with the condition it had then, such as "Step 3 skipped: only for critical", even
+after the chain was changed; the Timeline of the Alert Group says the same. The screenshot is of two runs that a
+person acknowledged:
 
 ![How it went on the chain page of payments: an Alert Group whose Page did not reach petr, and one whose Page reached petr and not olga, each Stopped: acknowledged](https://muster-io.github.io/muster/latest/assets/screenshots/concepts/escalation-chains/03-how-it-went.png){ .screenshot }
 

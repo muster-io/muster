@@ -15291,13 +15291,16 @@ components:
           - type: 'null'
     EscalationRunStep:
       type: object
-      description: A step a run made or skipped, with the reason of a skip and the Pages of a made step.
+      description: A step a run made or skipped, with the condition it had when the run started, the reason of a skip and
+        the Pages of a made step.
       required:
       - number
       - kind
       - at
       - outcome
       - reason
+      - severity_condition
+      - working_hours_only
       - pages
       properties:
         number:
@@ -15315,6 +15318,15 @@ components:
           - skipped
         reason:
           $ref: '#/components/schemas/EscalationSkipReason'
+        severity_condition:
+          $ref: '#/components/schemas/NullableSeverityCondition'
+        working_hours_only:
+          type:
+          - boolean
+          - 'null'
+          description: Whether the step was limited to Working hours (C-25.FR-9), which an `outside_working_hours` skip
+            did not meet, as the run's own copy of the chain's steps has it (C-32.FR-16, P-73), whatever the chain says
+            since; null for a `wait` or a `repeat` step, which take no limit.
         pages:
           type: array
           description: The Pages the step made, in the order they were made — its first Mentions, then the later
@@ -15343,6 +15355,7 @@ components:
       - team
       - everyone
       - gateway
+      - destination_types
       - outcome
       - reason
       properties:
@@ -15378,6 +15391,8 @@ components:
           - type: 'null'
         everyone:
           $ref: '#/components/schemas/PageEveryone'
+        destination_types:
+          $ref: '#/components/schemas/PageDestinationTypes'
         outcome:
           type: string
           enum:
@@ -15386,6 +15401,15 @@ components:
           - not_delivered
         reason:
           $ref: '#/components/schemas/PageNotDeliveredReason'
+    PageDestinationTypes:
+      type: array
+      description: 'The types of the Destinations a Page by Mention wrote its Thread replies in, each once, in
+        alphabetical order: the Destinations of the run that had the Root message of the Alert Group when the Page was
+        made (C-32.FR-8), Broken ones included; the SPA names their messengers when a person has no Account link. Empty
+        for a call, for a Page that wrote no Thread reply, as one that ended `no_root_message`, and once the retention
+        of the details of the Alert Group (`retention.alert_details`) removed its Thread replies.'
+      items:
+        $ref: '#/components/schemas/DestinationType'
     EscalationRunPagePerson:
       type: object
       description: 'A person a Page names, with the outcome of the Page for them (C-32.FR-10, FR-12): `pending` until a
@@ -16223,6 +16247,23 @@ components:
             - 'null'
             minimum: 1
             description: The number of the step of the chain; null for an event of no chain.
+          severity_condition:
+            $ref: '#/components/schemas/NullableSeverityCondition'
+          working_hours_only:
+            type:
+            - boolean
+            - 'null'
+            description: Whether the step of the event was limited to Working hours (C-25.FR-9), as the run's own copy
+              of the chain's steps has it (C-32.FR-16, P-73), whatever the chain says since; null for a `wait` or a
+              `repeat` step and for an event of no step of a chain.
+          destination_types:
+            description: For `paged` and `page_not_delivered` of a Page by Mention, the types of the Destinations its
+              Page wrote its Thread replies in; empty for the other events. The Page of an event is the Page by Mention
+              of its run's step, made at or before it, whose people include those it names — each not reached for its
+              `reason`, for `page_not_delivered` — that was made or ended last at or before the event, so that a
+              `page_not_delivered` recorded when the Thread replies of a Page ended names that Page, even when a later
+              Page of the same step also missed the person.
+            $ref: '#/components/schemas/PageDestinationTypes'
           skip_reason:
             $ref: '#/components/schemas/EscalationSkipReason'
           destination:
@@ -18183,6 +18224,18 @@ components:
       - any
       - critical
       - below_critical
+    NullableSeverityCondition:
+      type:
+      - string
+      - 'null'
+      description: The Severity condition of a step of a run (C-32.FR-3) as the run's own copy of the chain's steps has
+        it (C-32.FR-16, P-73), whatever the chain says since, which a `severity` skip did not meet; null for a `wait` or a
+        `repeat` step, which take no condition, and for an event of no step of a chain.
+      enum:
+      - any
+      - critical
+      - below_critical
+      - null
     DestinationEntry:
       type: object
       description: A Destination of a Route or a Team with its Severity condition.
