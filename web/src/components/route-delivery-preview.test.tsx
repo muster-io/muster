@@ -8,7 +8,7 @@
 // shows its loading, empty, refused and failed states, in English and in Russian.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useState } from "react";
+import { act, useState } from "react";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -177,6 +177,22 @@ async function renderPreview(props: Parameters<typeof Harness>[0] = {}) {
   );
 }
 
+/**
+ * Moves the fake clock, and lets React render what the timers that ran changed and run its effects, the preview's
+ * request included, before it returns.
+ */
+async function advance(ms: number) {
+  const previous: unknown = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  try {
+    await act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  } finally {
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
+}
+
 const groups = () => page.getByTestId("delivery-group");
 
 describe("the preview Where alerts go", () => {
@@ -275,16 +291,16 @@ describe("the preview Where alerts go", () => {
     // The pause runs on a clock the test moves, so a slow runner cannot end it in the middle of the burst.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await page.getByRole("button", { name: "warning" }).click();
-    vi.advanceTimersByTime(PREVIEW_PAUSE - 1);
+    await advance(PREVIEW_PAUSE - 1);
     // A change before the pause ends starts it again; nothing is asked before it ends, and the list stays.
     await page.getByRole("button", { name: "critical" }).click();
-    vi.advanceTimersByTime(PREVIEW_PAUSE - 1);
+    await advance(PREVIEW_PAUSE - 1);
     expect(server.bodies).toHaveLength(1);
     expect(groups().elements()).toHaveLength(2);
-    vi.advanceTimersByTime(1);
-    await vi.waitFor(() => expect(server.bodies).toHaveLength(2));
+    await advance(1);
+    expect(server.bodies).toHaveLength(2);
     expect(server.bodies[1]?.minimum_severity).toBe("critical");
-    // The Query notifications the fake clock holds run before the real clock takes over again.
+    // The Query notifications that wait on the fake clock run before the real clock takes over again.
     vi.runOnlyPendingTimers();
     vi.useRealTimers();
     await expect.element(page.getByText("Updating…")).toBeVisible();
