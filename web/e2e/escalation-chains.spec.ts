@@ -552,8 +552,8 @@ test("the chain page and How it went read in Russian and fit 360 px", async ({ b
   await page.goto(`/escalation-chains/${runChain}`);
   await expect(page.getByRole("heading", { name: "Как прошла" })).toBeVisible();
   await expect(page.getByTestId("run-page-person")).toHaveText([
-    `@${IVAN} — доставлен`,
-    `@${PETR} — не доставлен: нет привязки к Mattermost`,
+    `@${IVAN} — доставлено`,
+    `@${PETR} — не доставлено: нет привязки к Mattermost`,
   ]);
   await expect(page.getByTestId("run-step-skipped")).toHaveText(
     "Шаг 3 пропущен: только для critical",

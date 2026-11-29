@@ -759,14 +759,14 @@ func (r *Runs) runPages(ctx context.Context, q runQueries, ids []int64, index ma
 }
 
 // personOf is the person of a row of ListRunPages with the outcome of the Page for them, as page_users holds it: a
-// person still pending on a Page that ended — that of a call that was not made because its chain or rule stopped
-// first (C-30.FR-4), which ends the Page without settling its person — is not delivered, without a reason, as the
-// Page is.
+// person still pending on a Page that ended not delivered — that of a call that ended without a reason, as when its
+// chain or rule stopped first (C-30.FR-4), which ends the Page without settling its person — is not delivered,
+// without a reason, as the Page is.
 func personOf(row dbgen.ListRunPagesRow) RunPagePerson {
 	p := RunPagePerson{User: UserRef{PublicID: row.UserPublicID.String, Name: row.UserName.String,
 		Login: row.UserLogin.String, Status: row.UserStatus.String}, Outcome: row.UserOutcome.String,
 		Reason: row.UserReason.String}
-	if p.Outcome == groups.PagePending && row.State != groups.PagePending {
+	if p.Outcome == groups.PagePending && row.State == groups.PageNotDelivered {
 		p.Outcome = groups.PageNotDelivered
 	}
 	return p

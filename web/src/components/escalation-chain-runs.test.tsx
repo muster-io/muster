@@ -10,7 +10,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 
-import type { EscalationRun } from "../api/gen/model";
+import type { EscalationRun, EscalationRunPagePerson } from "../api/gen/model";
 import i18n from "../i18n";
 import {
   type ChainApi,
@@ -24,7 +24,7 @@ import {
   runStep,
 } from "../test/fixtures/escalation-chains";
 import { OLGA, PETR, SERGEY, hasText, reply } from "../test/fixtures/schedules";
-import { EscalationChainRuns } from "./escalation-chain-runs";
+import { EscalationChainRuns, personText } from "./escalation-chain-runs";
 
 let api: ChainApi;
 
@@ -70,8 +70,8 @@ const personTexts = (): (string | null)[] =>
 
 /**
  * The run of a step whose Pages did not reach all their people alike (C-32.FR-10, FR-12): the first was delivered to
- * sergey, and petr has no Account link; the second missed petr without a link and olga, whose Thread replies ended Not
- * delivered; the third reached sergey and still waits for olga.
+ * sergey, and petr has no Account link; the second missed petr without a link and olga, whom no Thread reply reached;
+ * the third reached sergey and still waits for olga.
  */
 function peopleRun(): EscalationRun {
   return run({
@@ -237,7 +237,7 @@ describe("the runs", () => {
         "@sergey — delivered",
         "@petr — not delivered: no linked Mattermost account",
         "@petr — not delivered: no linked Mattermost account",
-        "@olga — not delivered: the Thread replies ended Not delivered",
+        "@olga — not delivered: no Thread reply reached them",
         "@sergey — delivered",
         "@olga — pending",
       ]),
@@ -304,14 +304,56 @@ describe("the runs", () => {
     await renderRuns();
     await vi.waitFor(() =>
       expect(personTexts()).toEqual([
-        "@sergey — доставлен",
-        "@petr — не доставлен: нет привязки к Mattermost",
-        "@petr — не доставлен: нет привязки к Mattermost",
-        "@olga — не доставлен: ответы в треде не доставлены",
-        "@sergey — доставлен",
+        "@sergey — доставлено",
+        "@petr — не доставлено: нет привязки к Mattermost",
+        "@petr — не доставлено: нет привязки к Mattermost",
+        "@olga — не доставлено: ни один ответ в треде не дошёл",
+        "@sergey — доставлено",
         "@olga — ожидает",
       ]),
     );
+  });
+
+  test("say every catalogued reason of a person in words, in English and Russian", async () => {
+    const reasons: Exclude<EscalationRunPagePerson["reason"], null>[] = [
+      "no_account_link",
+      "no_root_message",
+      "not_delivered",
+      "call_refused",
+      "call_unknown",
+      "call_budget_used",
+      "no_confirmed_contact",
+      "gateway_deleted",
+      "gateway_broken",
+    ];
+    const texts = () =>
+      reasons.map((r) => personText(i18n.t, runPerson(PETR, "not_delivered", r), [MATTERMOST]));
+    expect(texts()).toEqual([
+      "@petr — not delivered: no linked Mattermost account",
+      "@petr — not delivered: no Root message in the chain's Destinations",
+      "@petr — not delivered: no Thread reply reached them",
+      "@petr — not delivered: the gateway refused the call",
+      "@petr — not delivered: the gateway answered something Muster cannot classify",
+      "@petr — not delivered: the gateway kept failing until the retries ran out",
+      "@petr — not delivered: no confirmed contact at the gateway",
+      "@petr — not delivered: the gateway was deleted before the call was sent",
+      "@petr — not delivered: the gateway was Broken when the call came due",
+    ]);
+    expect(personText(i18n.t, runPerson(PETR, "not_delivered", "no_account_link"), [])).toBe(
+      "@petr — not delivered: no linked account",
+    );
+    await i18n.changeLanguage("ru");
+    expect(texts()).toEqual([
+      "@petr — не доставлено: нет привязки к Mattermost",
+      "@petr — не доставлено: в местах доставки цепочки нет корневого сообщения",
+      "@petr — не доставлено: ни один ответ в треде не дошёл",
+      "@petr — не доставлено: шлюз отказал в звонке",
+      "@petr — не доставлено: шлюз ответил то, что Muster не может разобрать",
+      "@petr — не доставлено: шлюз отвечал ошибками, пока не кончились повторы",
+      "@petr — не доставлено: нет подтверждённого контакта у шлюза",
+      "@petr — не доставлено: шлюз удалили до отправки звонка",
+      "@petr — не доставлено: шлюз был в состоянии Broken, когда подошло время звонка",
+    ]);
   });
 
   test("show what a later version adds as it is, and never an empty reason", async () => {

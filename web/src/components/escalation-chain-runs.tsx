@@ -167,10 +167,7 @@ export function notDeliveredText(
   }
 }
 
-/**
- * Why a Page did not reach a person, in words; undefined for none. Only a Page by Mention lists its people, and only
- * when they missed it for different reasons or some were reached: a Page without a Root message misses them all.
- */
+/** Why a Page did not reach a person, in words; undefined for none. */
 function personReason(
   t: TFunction,
   reason: EscalationRunPagePerson["reason"],
@@ -183,13 +180,27 @@ function personReason(
         ? t("escalation.pages.person.noAccountLinkHere")
         : t("escalation.pages.person.noAccountLink", { messenger });
     }
+    case "no_root_message":
+      return t("escalation.pages.person.noRootMessage");
     case "not_delivered":
       return t("escalation.pages.person.threadNotDelivered");
+    case "call_refused":
+      return t("escalation.pages.person.callRefused");
+    case "call_unknown":
+      return t("escalation.pages.person.callUnknown");
+    case "call_budget_used":
+      return t("escalation.pages.person.callBudgetUsed");
+    case "no_confirmed_contact":
+      return t("escalation.pages.person.noConfirmedContact");
+    case "gateway_deleted":
+      return t("escalation.pages.person.gatewayDeleted");
+    case "gateway_broken":
+      return t("escalation.pages.person.gatewayBroken");
     case null:
     case undefined:
       return undefined;
     default:
-      // Any other reason, such as one a later version added, shows as it is.
+      // A reason a later version added shows as it is.
       return reason;
   }
 }

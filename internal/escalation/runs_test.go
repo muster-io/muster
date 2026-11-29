@@ -1006,7 +1006,8 @@ func TestChainRunsPages(t *testing.T) {
 // its people with the outcome and the reason of the Page for each, as page_users holds them — on a Page delivered to
 // ivan, petr without an Account link; on a Page still pending, ivan reached by one reply and petr still pending —,
 // the person of a call that ended delivered or with its reason has the call's, the person still pending on a call
-// that ended without being made is not delivered without a reason, as the call is, and a Page of a Team names nobody.
+// that ended without being made is not delivered without a reason, as the call is, while one pending on a Page
+// delivered is left pending, and a Page of a Team names nobody.
 func TestChainRunsPagePeople(t *testing.T) {
 	e := newRunsEnv(t)
 	e.chain(1, "devops", true, page(schedMain), team(), wait(600))
@@ -1021,6 +1022,7 @@ func TestChainRunsPagePeople(t *testing.T) {
 		e.pageRow(3, run, 1, 1, 2*time.Minute, groups.PageDelivered, "", 23),
 		e.pageRow(4, run, 1, 1, 3*time.Minute, groups.PageNotDelivered, groups.PageNoConfirmedContact, 22),
 		e.pageRow(5, run, 1, 1, 4*time.Minute, groups.PageNotDelivered, "", 24),
+		e.pageRow(7, run, 1, 1, 5*time.Minute, groups.PageDelivered, "", 22, 24),
 		e.pageRow(6, run, 2, 2, 0, groups.PageDelivered, ""),
 	} {
 		rows = append(rows, r...)
@@ -1029,6 +1031,8 @@ func TestChainRunsPagePeople(t *testing.T) {
 	settle(rows, 2, "ivan", groups.PageDelivered, "")
 	// A call not made, as its chain stopped first, ends the Page and leaves its person pending (callSettled).
 	settle(rows, 5, "dora", groups.PagePending, "")
+	// Only a Page not delivered makes its pending people not delivered: one delivered leaves them as they are.
+	settle(rows, 7, "dora", groups.PagePending, "")
 	for i := range rows {
 		switch rows[i].ID {
 		case 3, 4, 5:
@@ -1060,7 +1064,7 @@ func TestChainRunsPagePeople(t *testing.T) {
 	want := "1: mention/delivered/[ivan=delivered/ petr=not_delivered/no_account_link] " +
 		"mention/pending/[ivan=delivered/ petr=pending/] call/delivered/[vic=delivered/] " +
 		"call/not_delivered/no_confirmed_contact[ivan=not_delivered/no_confirmed_contact] " +
-		"call/not_delivered/[dora=not_delivered/]\n" +
+		"call/not_delivered/[dora=not_delivered/] mention/delivered/[ivan=delivered/ dora=pending/]\n" +
 		"2: mention/delivered/[]\n" +
 		"3:\n"
 	if s := b.String(); s != want {

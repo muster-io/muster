@@ -204,8 +204,9 @@ test("shows the Alert Group with its Assignees and chains, the chain page and Ho
   });
 
   // petr loses his Mattermost Account link, so that the Page of a second warning Alert of payments, CheckoutQueueBacklog,
-  // is not delivered: "How it went" then shows the line "Page not delivered: @petr has no linked Mattermost account",
-  // as the first Alert Group, where petr is linked, does not.
+  // reaches neither him nor olga, who has none: "How it went" then shows the line "Page not delivered: @olga, @petr have
+  // no linked Mattermost account". The Page of the first Alert Group, delivered to petr while he was linked and not to
+  // olga, lists its people each with their outcome instead.
   const petrApi = await Api.signIn(assign.logins.petr, TEAM_SPEC_PASSWORD);
   try {
     await removeAccountLinks(petrApi, "mattermost");

@@ -624,9 +624,9 @@ func (e *callEnv) callStep(t *testing.T, group, run int64, step int, user int64)
 // its run, combined with the call that waits for the person; right before the first attempt the call drops the Alert
 // Group whose run started over, though it still fires, and is about the other; the accepted call makes the person an
 // Assignee of its chain, recording assignees_changed, and delivers its Page, while the Page dropped ends without a
-// record; a call that ends Not delivered records page_not_delivered with the chain, the step, the person, the gateway
-// and the reason and leaves the Assignees as they were; a call being retried ends its retries once its run stopped. No
-// Alert Group here has a Destination or a Root message.
+// record and leaves its person pending; a call that ends Not delivered records page_not_delivered with the chain, the
+// step, the person, the gateway and the reason and leaves the Assignees as they were; a call being retried ends its
+// retries once its run stopped. No Alert Group here has a Destination or a Root message.
 func TestIntegrationCallPages(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, srv dbtest.Server) {
 		e := setupCalls(t, srv, 2)
@@ -674,6 +674,13 @@ func TestIntegrationCallPages(t *testing.T) {
 			AND reason IS NULL`, g2); n != 1 || e.count(t, `SELECT count(*) FROM timeline_entries
 			WHERE alert_group_id = $1 AND event IN ('page_not_delivered', 'assignees_changed')`, g2) != 0 {
 			t.Errorf("the dropped page: %d", n)
+		}
+		// Its person stays pending: the Page ends without settling them, and the runs of the chain read them as not
+		// delivered without a reason, as the Page is.
+		if n := e.count(t, `SELECT count(*) FROM pages p JOIN page_users u ON u.page_id = p.id
+			WHERE p.alert_group_id = $1 AND u.user_id = $2 AND u.outcome = 'pending' AND u.reason IS NULL`, g2,
+			p1); n != 1 {
+			t.Errorf("%d people of the dropped page still pending", n)
 		}
 
 		// Step 4 calls p2, and the gateway refuses it: page_not_delivered with the chain and the step.
