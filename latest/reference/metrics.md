@@ -218,6 +218,16 @@ Always 1, one series per Escalation chain; the labels carry its public_id and na
 - `chain` (entity): the public_id of the chain
 - `name` (info): the name of the Escalation chain
 
+### `muster_gateway_call_delay_seconds`
+
+histogram · labels: `connection` · C-30 · exported by every replica
+
+Time from when a call through a Notification gateway could first be made — the later of its queueing and the end of the person's previous call through the gateway plus gateway.combine_window — to its first attempt, one per call with an attempt, by the gateway's Connection.
+
+Buckets (`le`): 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300, 900.
+
+- `connection` (entity): the public_id of the connection
+
 ### `muster_gateway_calls_total`
 
 counter · labels: `connection`, `outcome` · C-30 · exported by every replica
