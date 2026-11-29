@@ -168,16 +168,20 @@ RETURNING purpose, link_user_id, link_session_id, nonce, code_verifier_ciphertex
     expires_at;
 
 -- PruneAuthRequests deletes up to batch_size requests that expired before @before. A request being taken is skipped
--- and goes at the next run.
+-- and goes at the next run. The batch is chosen once, in a materialized CTE, as PruneLinkRequests does: a subquery
+-- that a plan scans again for each deleted row skips the rows the statement already deleted, as locked by itself, and
+-- takes more than the batch.
 -- name: PruneAuthRequests :execrows
-DELETE FROM oidc_auth_requests r
-WHERE r.org_id = @org_id AND r.state_hash IN (
+WITH doomed AS MATERIALIZED (
     SELECT o.state_hash FROM oidc_auth_requests o
     WHERE o.org_id = @org_id AND o.expires_at < @before::timestamptz
     ORDER BY o.state_hash
     LIMIT @batch_size
     FOR UPDATE SKIP LOCKED
-);
+)
+DELETE FROM oidc_auth_requests r
+USING doomed d
+WHERE r.org_id = @org_id AND r.state_hash = d.state_hash;
 
 -- GetIdentityUser finds the account that holds an OIDC identity, with whether it has TOTP and the Organization's TOTP
 -- policy.
