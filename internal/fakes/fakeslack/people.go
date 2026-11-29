@@ -196,24 +196,50 @@ func conversationsOpen(w http.ResponseWriter, c caller, scopes, users string) {
 	}
 }
 
-// directTarget reports whether the channel of chat.postMessage is a user id, which posts into the bot's direct chat
-// with that person (F-096).
-func directTarget(channel string) bool {
-	return strings.HasPrefix(channel, "U") || strings.HasPrefix(channel, "W")
+// dmPerson is the person of the app's people, not a bot, whose direct chat with the bot is the channel id, a D… as
+// DMChannel names it; false for any other id. A bot has no direct chat with the bot, since conversations.open answers
+// it cannot_dm_bot (F-096), so its D… is no direct chat.
+func dmPerson(app App, id string) (Person, bool) {
+	if !strings.HasPrefix(id, "D") {
+		return Person{}, false
+	}
+	all := People(app)
+	i := slices.IndexFunc(all, func(p Person) bool { return !p.IsBot && DMChannel(p.ID) == id })
+	if i < 0 {
+		return Person{}, false
+	}
+	return all[i], true
 }
 
-// postDirect answers chat.postMessage to the user id of one of the app's people (F-096): the message lands in the
-// bot's direct chat with the person, DMChannel, and the answer names that channel. A bot, the app's own bot user
-// included, is cannot_dm_bot and a deleted account user_not_found, as conversations.open answers them; an id that is
-// not one of the people stays channel_not_found, and a person of an app in messages_tab_off is messages_tab_disabled.
-// The model of the direct chat is the fake's own: F-096 verified the delivery to a user id and the errors of
-// conversations.open only.
+// directTarget reports whether the channel of chat.postMessage names the bot's direct chat with a person of the app:
+// a user id, U… or W…, or the D… of that direct chat (F-096, F-152).
+func directTarget(app App, channel string) bool {
+	if strings.HasPrefix(channel, "U") || strings.HasPrefix(channel, "W") {
+		return true
+	}
+	_, ok := dmPerson(app, channel)
+	return ok
+}
+
+// postDirect answers chat.postMessage to the bot's direct chat with one of the app's people, named by the person's
+// user id or by the D… of the chat (F-096), after the token's scopes: the message lands in that direct chat,
+// DMChannel, and the answer names that channel. By its user id a bot, the app's own bot user included, is
+// cannot_dm_bot, as conversations.open answers it; a bot's D…, which conversations.open never hands out, is no direct
+// chat (dmPerson) and stays channel_not_found, as does an id that is not one of the people. A deleted account is
+// user_not_found by either id, the D… of a chat opened before the account was deleted included; a person of an app in
+// messages_tab_off is messages_tab_disabled by either id, though conversations.open still answers ok with the D…
+// (F-152); the content is checked last. The model is the fake's own where the facts are silent: F-096 verified the
+// delivery to both ids and the errors of conversations.open, F-152 the answers of a Messages tab turned off, and
+// neither checked a deactivated user.
 func (f *Fake) postDirect(w http.ResponseWriter, c caller, scopes string, a chatArgs) {
 	if !chatCaller(w, c, scopes) {
 		return
 	}
 	id, _ := a.text("channel")
 	p, ok := personOf(c.app, id)
+	if !ok {
+		p, ok = dmPerson(c.app, id)
+	}
 	switch {
 	case !ok:
 		writeError(w, "channel_not_found")
