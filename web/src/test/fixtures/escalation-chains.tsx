@@ -24,12 +24,14 @@ import type {
   EscalationChain,
   EscalationRun,
   EscalationRunPage,
+  EscalationRunPagePerson,
   EscalationRunStep,
   EscalationStep,
   Permission,
   Schedule,
   Team,
   User,
+  UserRef,
 } from "../../api/gen/model";
 import i18n from "../../i18n";
 import { PETR, reply, schedule, seedSession } from "./schedules";
@@ -137,17 +139,37 @@ export function chain(overrides: Partial<EscalationChain> = {}): EscalationChain
   };
 }
 
+/**
+ * A Page of a run. Its users are those of its people when a test names only these; its people, unless the test names
+ * them, are its users with the Page's outcome and reason.
+ */
 export function runPage(overrides: Partial<EscalationRunPage> = {}): EscalationRunPage {
-  return {
+  const page: EscalationRunPage = {
     kind: "mention",
     gateway: null,
-    users: [PETR],
+    users: overrides.people?.map((p) => p.user) ?? [PETR],
+    people: [],
     team: null,
     everyone: null,
     outcome: "delivered",
     reason: null,
     ...overrides,
   };
+  return overrides.people === undefined
+    ? {
+        ...page,
+        people: page.users.map((u) => ({ user: u, outcome: page.outcome, reason: page.reason })),
+      }
+    : page;
+}
+
+/** A person of a Page with the outcome of the Page for them. */
+export function runPerson(
+  who: UserRef,
+  outcome: EscalationRunPagePerson["outcome"],
+  reason: EscalationRunPagePerson["reason"] = null,
+): EscalationRunPagePerson {
+  return { user: who, outcome, reason };
 }
 
 export function runStep(

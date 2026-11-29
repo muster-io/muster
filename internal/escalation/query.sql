@@ -476,19 +476,21 @@ FROM escalation_run_steps
 WHERE org_id = @org_id AND run_id = ANY(@run_ids::bigint[])
 ORDER BY run_id, seq;
 
--- ListRunPages reads the Pages by Mention of the runs, in the order they were made, one row per person a Page names
--- and one row with no person for a Page of a Team or of everyone in the chat (C-32.FR-18): each with the run step it
--- belongs to — that of the rule run of a later Mention of a Notification rule, which the step that started it made,
--- else its own; null for a Page or a rule run written before migration 0050 —, when that step was made at the latest
--- — the start of the rule run of a later Mention or of a call action, else the Page's own time —, its Team, the
--- Notification gateway of a call, deleted ones included, and its outcome: Pages by Mention and calls.
+-- ListRunPages reads the Pages by Mention of the runs, in the order they were made, one row per person a Page names,
+-- with the outcome and the reason of the Page for them, and one row with no person for a Page of a Team or of everyone
+-- in the chat (C-32.FR-18): each with the run step it belongs to — that of the rule run of a later Mention of a
+-- Notification rule, which the step that started it made, else its own; null for a Page or a rule run written before
+-- migration 0050 —, when that step was made at the latest — the start of the rule run of a later Mention or of a call
+-- action, else the Page's own time —, its Team, the Notification gateway of a call, deleted ones included, and its
+-- outcome: Pages by Mention and calls.
 -- name: ListRunPages :many
 SELECT p.id, p.escalation_run_id::bigint AS run_id, p.step_number, coalesce(rr.run_step_seq, p.run_step_seq) AS run_step_seq,
        coalesce(rr.started_at, p.created_at)::timestamptz AS step_at,
        p.kind, p.everyone, p.state, p.reason, p.created_at, t.public_id AS team_public_id, t.name AS team_name,
        t.slug AS team_slug, coalesce(t.deleted_at IS NOT NULL, false)::boolean AS team_deleted,
        c.public_id AS gateway_public_id, c.name AS gateway_name,
-       u.public_id AS user_public_id, u.name AS user_name, u.login AS user_login, u.status AS user_status
+       u.public_id AS user_public_id, u.name AS user_name, u.login AS user_login, u.status AS user_status,
+       pu.outcome AS user_outcome, pu.reason AS user_reason
 FROM pages p
 LEFT JOIN notification_rule_runs rr ON rr.org_id = p.org_id AND rr.id = p.notification_rule_run_id
 LEFT JOIN teams t ON t.org_id = p.org_id AND t.id = p.team_id

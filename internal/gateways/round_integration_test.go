@@ -200,6 +200,7 @@ func TestIntegrationRoundRetryAfter(t *testing.T) {
 					WHERE NOT l.granted AND a.datname = current_database()`) > 0
 			})
 		}}
+		before := delaysOf(t, "CN0000000000G1")
 		e.round(t, s)
 		until := e.business.Now().Add(30 * time.Second)
 		if got := gw.called(); !slices.Equal(got, []string{"+10000000001"}) {
@@ -240,6 +241,11 @@ func TestIntegrationRoundRetryAfter(t *testing.T) {
 		if n := e.count(t, `SELECT count(*) FROM gateway_calls WHERE user_id = $1 AND state = 'accepted'
 			AND attempts = 1 AND first_attempt_at = $2`, e.users[1], e.business.Now()); n != 1 {
 			t.Error("B's first attempt is not the one after the hold")
+		}
+		// muster_gateway_call_delay_seconds: A's first attempt at once, not its retry, and B's once, after the hold.
+		if d := delaysOf(t, "CN0000000000G1").since(before); d.count != 2 ||
+			!near(d.sum, (30*time.Second+SenderTokenMargin).Seconds()) {
+			t.Errorf("observed %+v", d)
 		}
 		if n := e.count(t, `SELECT count(*) FROM gateway_call_items WHERE alert_group_id = $1
 			AND dropped_at IS NOT NULL`, gb); n != 1 {

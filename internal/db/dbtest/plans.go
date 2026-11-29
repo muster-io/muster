@@ -131,9 +131,9 @@ func UpdateScans(t testing.TB, connString, mode string, f func(ctx context.Conte
 
 // RowsRead runs f on a connection to the database at connString that plans every prepared statement as mode, a
 // plan_cache_mode, says and sends the executed plan of every statement back as a notice (auto_explain with
-// log_analyze); it returns how many rows of relation the scans under alias read in all those plans together, every
-// loop counted: those they returned and those their filters removed. A claim whose plan cannot see its limit and
-// misjudges its filters reads every due row to choose a batch.
+// log_analyze); it returns how many rows of relation the scans under alias, or under any alias when alias is empty,
+// read in all those plans together, every loop counted: those they returned and those their filters removed. A claim
+// whose plan cannot see its limit and misjudges its filters reads every due row to choose a batch.
 func RowsRead(t testing.TB, connString, mode, relation, alias string,
 	f func(ctx context.Context, conn *pgx.Conn)) float64 {
 	t.Helper()
@@ -145,7 +145,8 @@ func RowsRead(t testing.TB, connString, mode, relation, alias string,
 	return read
 }
 
-// rowsRead is the rows the scans of relation under alias at the plan node raw and below it read, every loop counted.
+// rowsRead is the rows the scans of relation under alias, any alias when it is empty, at the plan node raw and below
+// it read, every loop counted.
 func rowsRead(t testing.TB, raw json.RawMessage, relation, alias string) float64 {
 	var node struct {
 		Relation string            `json:"Relation Name"`
@@ -159,7 +160,7 @@ func rowsRead(t testing.TB, raw json.RawMessage, relation, alias string) float64
 		t.Fatalf("plan node %s: %v", raw, err)
 	}
 	read := 0.0
-	if node.Relation == relation && node.Alias == alias {
+	if node.Relation == relation && (alias == "" || node.Alias == alias) {
 		read = (node.Rows + node.Removed) * node.Loops
 	}
 	for _, child := range node.Plans {

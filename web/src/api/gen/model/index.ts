@@ -195,6 +195,8 @@ export * from './escalationRunList';
 export * from './escalationRunPage';
 export * from './escalationRunPageKind';
 export * from './escalationRunPageOutcome';
+export * from './escalationRunPagePerson';
+export * from './escalationRunPagePersonOutcome';
 export * from './escalationRunSource';
 export * from './escalationRunSourceKind';
 export * from './escalationRunState';
