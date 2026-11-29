@@ -108,8 +108,9 @@ issue: 3
   small installations, checked on 8 CPUs while building up to 118,000 Alert Groups and under light load: 30 minutes
   after an upgrade from 0.1.4 to 0.2.0 with migrations at 52,000, and 10 minutes at 118,000 (the starting value
   `160m` lost PostgreSQL processes to the OOM killer at 50,000); the nightly load test reports the footprint of NFR-3
-  with them (P-43) and fails when the kernel kills a PostgreSQL process, at its own 1,000 Alert Groups (#767 adds a
-  check at the dataset size).
+  with them (P-43) and fails when the kernel kills a PostgreSQL process, at its own 1,000 Alert Groups; the weekly
+  `compose-dataset` workflow fails on such a kill, and on a failed request outside the restart, with 50,000 Alert
+  Groups through an upgrade from an earlier release with migrations.
   `.env.example` holds the master key placeholder that S-007 refuses and the bootstrap Admin; `make compose-check` runs
   `docker compose config`.
 - **Trivy** (C-01.FR-11): CI builds the image with goreleaser's snapshot mode and scans it; high and critical

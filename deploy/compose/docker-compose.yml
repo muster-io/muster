@@ -16,8 +16,9 @@ services:
     # workers of about 35 MiB each (maintenance_work_mem, or the rows ANALYZE samples), plus about 35 MiB for the other
     # processes and the kernel: about 675 MiB of the 768 MiB limit. Checked on 8 CPUs without an OOM kill while building
     # up to 118,000 Alert Groups and under light load: 30 minutes after an upgrade from 0.1.4 to 0.2.0 with migrations
-    # at 52,000, and 10 minutes at 118,000. The nightly load test runs these values with its own 1,000 Alert Groups and
-    # fails when the kernel kills a PostgreSQL process.
+    # at 52,000, and 10 minutes at 118,000. The nightly load test runs these values with its own 1,000 Alert Groups, and
+    # the weekly compose-dataset workflow with 50,000 through an upgrade from an earlier release with migrations; both
+    # fail when the kernel kills a PostgreSQL process.
     command:
       - postgres
       - -c
