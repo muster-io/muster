@@ -197,17 +197,17 @@ function personReason(
 /** A person a Page names, with the outcome of the Page for them and, when it did not reach them, why. */
 export function personText(
   t: TFunction,
-  person: EscalationRunPagePerson,
+  paged: EscalationRunPagePerson,
   destinations: readonly DestinationRef[],
 ): string {
-  const name = nameOf(person.user);
-  switch (person.outcome) {
+  const name = nameOf(paged.user);
+  switch (paged.outcome) {
     case "delivered":
       return t("escalation.pages.person.delivered", { person: name });
     case "pending":
       return t("escalation.pages.person.pending", { person: name });
     default: {
-      const reason = personReason(t, person.reason, destinations);
+      const reason = personReason(t, paged.reason, destinations);
       return reason === undefined
         ? t("escalation.pages.person.notDelivered", { person: name })
         : t("escalation.pages.person.notDeliveredWhy", { person: name, reason });
@@ -281,18 +281,18 @@ function PageLine({
       )}
       {!asPage && (
         <ul className="flex min-w-0 flex-col gap-0.5" data-testid="run-page-people">
-          {page.people.map((person, i) => (
+          {page.people.map((paged, i) => (
             <li
-              key={`${person.user.id}-${i}`}
+              key={`${paged.user.id}-${i}`}
               className={
-                person.outcome === "not_delivered"
+                paged.outcome === "not_delivered"
                   ? "text-destructive wrap-anywhere"
                   : "text-muted-foreground wrap-anywhere"
               }
               data-testid="run-page-person"
-              data-outcome={person.outcome}
+              data-outcome={paged.outcome}
             >
-              {personText(t, person, destinations)}
+              {personText(t, paged, destinations)}
             </li>
           ))}
         </ul>
