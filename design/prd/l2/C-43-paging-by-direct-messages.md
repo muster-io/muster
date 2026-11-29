@@ -555,11 +555,12 @@ with a person's phone where it matters, before the stories that rely on them, an
   answers `ok` ([F-152](../../facts.md#users-and-direct-messages)); `chat.postMessage` allows about one message a second
   per channel and `chat.update` is tier 3 ([F-099](../../facts.md#rate-limits)).
 - To verify: the real `block_actions` payload of a press (F-093 is from the documentation only, no press was seen live,
-  and the Pending list holds it); Block Kit buttons in the app's direct chat with the tab read-only, a press
-  arriving with `channel.id` `D…` and a `response_url` that answers in that chat; whether `chat.update` of a direct
-  message notifies, and the workspace's edit window (F-084, Pending); whether a message of the bot to a person in
-  Do-not-disturb pushes; the budget of `chat.postMessage` to many different direct chats at once, since the
-  Connection's 50 requests a minute is the documented floor of `chat.update`, not of `chat.postMessage`.
+  and the Pending list holds it); what Slack answers about a deactivated user (F-152); Block Kit buttons in the app's
+  direct chat with the tab read-only, a press arriving with `channel.id` `D…` and a `response_url` that answers in that
+  chat; whether `chat.update` of a direct message notifies, and the workspace's edit window (F-084, Pending); whether a
+  message of the bot to a person in Do-not-disturb pushes; the budget of `chat.postMessage` to many different direct
+  chats at once, since the Connection's 50 requests a minute is the documented floor of `chat.update`, not of
+  `chat.postMessage`.
 
 **Bridges.**
 - Verified: the capability `direct_messages` with `bot_can_start` and `sendDirectMessage` (with an `Idempotency-Key`,
