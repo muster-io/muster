@@ -634,17 +634,25 @@ type RunStepView struct {
 	seq     int
 }
 
-// RunPageView is a Page a step of a run made (EscalationRunPage): its kind, the people it names, or the Team or the
-// word for everyone in the chat of a page_team step, the Notification gateway of a call, and its outcome with the
-// reason it was not delivered.
+// RunPageView is a Page a step of a run made (EscalationRunPage): its kind, the people it names with the outcome of
+// each, or the Team or the word for everyone in the chat of a page_team step, the Notification gateway of a call, and
+// its outcome with the reason it was not delivered.
 type RunPageView struct {
 	Kind     string
-	Users    []UserRef
+	People   []RunPagePerson
 	Team     *TeamRef
 	Everyone string
 	Gateway  *GatewayRef
 	Outcome  string
 	Reason   string
+}
+
+// RunPagePerson is a person a Page names with the outcome of the Page for them and the reason it did not reach them
+// (EscalationRunPagePerson, C-32.FR-10, FR-12).
+type RunPagePerson struct {
+	User    UserRef
+	Outcome string
+	Reason  string
 }
 
 // RunPosition is the place of a run in the list of a chain's runs, newest first.
@@ -744,11 +752,24 @@ func (r *Runs) runPages(ctx context.Context, q runQueries, ids []int64, index ma
 			}
 		}
 		if cur != nil && row.UserPublicID.Valid {
-			cur.Users = append(cur.Users, UserRef{PublicID: row.UserPublicID.String, Name: row.UserName.String,
-				Login: row.UserLogin.String, Status: row.UserStatus.String})
+			cur.People = append(cur.People, personOf(row))
 		}
 	}
 	return nil
+}
+
+// personOf is the person of a row of ListRunPages with the outcome of the Page for them, as page_users holds it: a
+// person still pending on a Page that ended — that of a call that was not made because its chain or rule stopped
+// first (C-30.FR-4), which ends the Page without settling its person — is not delivered, without a reason, as the
+// Page is.
+func personOf(row dbgen.ListRunPagesRow) RunPagePerson {
+	p := RunPagePerson{User: UserRef{PublicID: row.UserPublicID.String, Name: row.UserName.String,
+		Login: row.UserLogin.String, Status: row.UserStatus.String}, Outcome: row.UserOutcome.String,
+		Reason: row.UserReason.String}
+	if p.Outcome == groups.PagePending && row.State != groups.PagePending {
+		p.Outcome = groups.PageNotDelivered
+	}
+	return p
 }
 
 // stepOfPage is the step of steps, those of the Page's run in the order of their seqs, that made the Page row: the one
@@ -786,7 +807,7 @@ func stepOfPage(steps []RunStepView, row dbgen.ListRunPagesRow) *RunStepView {
 
 // pageOf is the Page of a row of ListRunPages, without its people.
 func pageOf(row dbgen.ListRunPagesRow) RunPageView {
-	p := RunPageView{Kind: row.Kind, Users: []UserRef{}, Everyone: row.Everyone.String, Outcome: row.State,
+	p := RunPageView{Kind: row.Kind, People: []RunPagePerson{}, Everyone: row.Everyone.String, Outcome: row.State,
 		Reason: row.Reason.String}
 	if row.TeamPublicID.Valid {
 		p.Team = &TeamRef{PublicID: row.TeamPublicID.String, Name: row.TeamName.String, Slug: row.TeamSlug.String,

@@ -846,7 +846,8 @@ func TestChainRunsHideRemovedDetails(t *testing.T) {
 	}
 }
 
-// pageRow is a Page of ListRunPages: its rows, one per person of people, or one without a person.
+// pageRow is a Page of ListRunPages: its rows, one per person of people, each with the Page's outcome and reason, or
+// one without a person.
 func (e *runsEnv) pageRow(id, run int64, step, seq int32, at time.Duration, state, reason string,
 	people ...int64) []dbgen.ListRunPagesRow {
 	row := dbgen.ListRunPagesRow{ID: id, RunID: run, StepNumber: step, RunStepSeq: pgtype.Int4{Int32: seq,
@@ -863,8 +864,19 @@ func (e *runsEnv) pageRow(id, run int64, step, seq int32, at time.Duration, stat
 			pgtype.Text{String: u.Name, Valid: true}
 		out[i].UserLogin, out[i].UserStatus = pgtype.Text{String: u.Login, Valid: true},
 			pgtype.Text{String: u.Status, Valid: true}
+		out[i].UserOutcome, out[i].UserReason = pgtype.Text{String: state, Valid: true}, row.Reason
 	}
 	return out
+}
+
+// settle gives the person login of the rows of the Page id the outcome and the reason of the Page for them.
+func settle(rows []dbgen.ListRunPagesRow, id int64, login, outcome, reason string) {
+	for i := range rows {
+		if rows[i].ID == id && rows[i].UserLogin.String == login {
+			rows[i].UserOutcome = pgtype.Text{String: outcome, Valid: true}
+			rows[i].UserReason = pgtype.Text{String: reason, Valid: reason != ""}
+		}
+	}
 }
 
 // pagesOf renders the Pages of the steps of a run, a step per line as number/outcome: and its Pages as
@@ -875,8 +887,8 @@ func pagesOf(r ChainRun) string {
 		fmt.Fprintf(&b, "%d/%s:", st.Number, st.Outcome)
 		for _, p := range st.Pages {
 			fmt.Fprintf(&b, " %s/%s/%s", p.Kind, p.Outcome, p.Reason)
-			for _, u := range p.Users {
-				b.WriteString("/" + u.Login)
+			for _, u := range p.People {
+				b.WriteString("/" + u.User.Login)
 			}
 			if p.Team != nil {
 				b.WriteString("/team:" + p.Team.Slug)
@@ -977,8 +989,8 @@ func TestChainRunsPages(t *testing.T) {
 	if len(got.Runs[0].Steps) != 0 {
 		t.Errorf("a run without steps %+v", got.Runs[0])
 	}
-	if p := got.Runs[1].Steps[1].Pages[0]; p.Team == nil || p.Team.PublicID != teamPay || len(p.Users) != 0 ||
-		p.Users == nil {
+	if p := got.Runs[1].Steps[1].Pages[0]; p.Team == nil || p.Team.PublicID != teamPay || len(p.People) != 0 ||
+		p.People == nil {
 		t.Errorf("a page of a team %+v", p)
 	}
 
@@ -987,6 +999,79 @@ func TestChainRunsPages(t *testing.T) {
 	got, err = e.runs.ChainRuns(t.Context(), e.q.chains[1].PublicID, nil, 10)
 	if err != nil || len(got.Runs) != 2 || len(got.Runs[1].Steps) != 0 || len(e.q.pageCalls) != 1 {
 		t.Errorf("details removed %+v, %v, pages read %v", got.Runs, err, e.q.pageCalls)
+	}
+}
+
+// TestChainRunsPagePeople is C-32.FR-10, FR-12 and FR-18 for the people of the Pages of "How it went": each Page names
+// its people with the outcome and the reason of the Page for each, as page_users holds them — on a Page delivered to
+// ivan, petr without an Account link; on a Page still pending, ivan reached by one reply and petr still pending —,
+// the person of a call that ended delivered or with its reason has the call's, the person still pending on a call
+// that ended without being made is not delivered without a reason, as the call is, and a Page of a Team names nobody.
+func TestChainRunsPagePeople(t *testing.T) {
+	e := newRunsEnv(t)
+	e.chain(1, "devops", true, page(schedMain), team(), wait(600))
+	e.source(1, 0, ConditionAny)
+	e.start(t, groups.ChainStart{All: true})
+	run := e.q.runs[0].id
+	e.fire(t, run)
+	var rows []dbgen.ListRunPagesRow
+	for _, r := range [][]dbgen.ListRunPagesRow{
+		e.pageRow(1, run, 1, 1, 0, groups.PageDelivered, "", 22, 21),
+		e.pageRow(2, run, 1, 1, time.Minute, groups.PagePending, "", 22, 21),
+		e.pageRow(3, run, 1, 1, 2*time.Minute, groups.PageDelivered, "", 23),
+		e.pageRow(4, run, 1, 1, 3*time.Minute, groups.PageNotDelivered, groups.PageNoConfirmedContact, 22),
+		e.pageRow(5, run, 1, 1, 4*time.Minute, groups.PageNotDelivered, "", 24),
+		e.pageRow(6, run, 2, 2, 0, groups.PageDelivered, ""),
+	} {
+		rows = append(rows, r...)
+	}
+	settle(rows, 1, "petr", groups.PageNotDelivered, groups.PageNoAccountLink)
+	settle(rows, 2, "ivan", groups.PageDelivered, "")
+	// A call not made, as its chain stopped first, ends the Page and leaves its person pending (callSettled).
+	settle(rows, 5, "dora", groups.PagePending, "")
+	for i := range rows {
+		switch rows[i].ID {
+		case 3, 4, 5:
+			rows[i].Kind = groups.PageKindCall
+		case 6:
+			rows[i].Everyone = pgtype.Text{String: "here", Valid: true}
+		}
+	}
+	e.q.pages = rows
+	got, err := e.runs.ChainRuns(t.Context(), e.q.chains[1].PublicID, nil, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for _, st := range got.Runs[0].Steps {
+		fmt.Fprintf(&b, "%d:", st.Number)
+		for _, p := range st.Pages {
+			fmt.Fprintf(&b, " %s/%s/%s[", p.Kind, p.Outcome, p.Reason)
+			for i, u := range p.People {
+				if i > 0 {
+					b.WriteString(" ")
+				}
+				fmt.Fprintf(&b, "%s=%s/%s", u.User.Login, u.Outcome, u.Reason)
+			}
+			b.WriteString("]")
+		}
+		b.WriteString("\n")
+	}
+	want := "1: mention/delivered/[ivan=delivered/ petr=not_delivered/no_account_link] " +
+		"mention/pending/[ivan=delivered/ petr=pending/] call/delivered/[vic=delivered/] " +
+		"call/not_delivered/no_confirmed_contact[ivan=not_delivered/no_confirmed_contact] " +
+		"call/not_delivered/[dora=not_delivered/]\n" +
+		"2: mention/delivered/[]\n" +
+		"3:\n"
+	if s := b.String(); s != want {
+		t.Errorf("people\n%s\nwant\n%s", s, want)
+	}
+	if p := got.Runs[0].Steps[0].Pages[0].People[0].User; p.PublicID != userIvan || p.Name != "Ivan" ||
+		p.Status != "active" {
+		t.Errorf("the person %+v", p)
+	}
+	if p := got.Runs[0].Steps[1].Pages[0]; p.People == nil {
+		t.Errorf("a page of everyone %+v, want no people", p)
 	}
 }
 
