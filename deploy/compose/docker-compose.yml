@@ -11,12 +11,13 @@ services:
       POSTGRES_USER: muster
       POSTGRES_DB: muster
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-    # Sized for evaluation and small installations, checked with 50,000 to 100,000 Alert Groups under light load and
-    # through an upgrade with migrations at about 65,000: about 55 MiB of shared memory (shared_buffers and the rest),
-    # plus 30 connections of about 16 MiB each (a connection's cached plans grow over the hour it lives), plus 3
-    # autovacuum workers of about 35 MiB each (maintenance_work_mem, or the rows ANALYZE samples), plus about 35 MiB
-    # for the other processes and the kernel: about 675 MiB of the 768 MiB limit. The nightly load test fails when the
-    # kernel kills a PostgreSQL process.
+    # Sized for evaluation and small installations: about 55 MiB of shared memory (shared_buffers and the rest), plus
+    # 30 connections of about 16 MiB each (a connection's cached plans grow over the hour it lives), plus 3 autovacuum
+    # workers of about 35 MiB each (maintenance_work_mem, or the rows ANALYZE samples), plus about 35 MiB for the other
+    # processes and the kernel: about 675 MiB of the 768 MiB limit. Checked without an OOM kill with 50,000 to 118,000
+    # Alert Groups under light load, 30 minutes of it after an upgrade from 0.1.4 to 0.2.0 with migrations at 52,000.
+    # The nightly load test runs these values with its own 1,000 Alert Groups and fails when the kernel kills a
+    # PostgreSQL process.
     command:
       - postgres
       - -c
