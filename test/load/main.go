@@ -11,7 +11,9 @@
 // exceeds 5 s (NFR-2); both are read from the histogram buckets on /metrics before and after the run. When nothing
 // listens at the ingestion endpoint it reports that it skipped. With -scenario l2 the storm goes to -teams Teams whose
 // Escalation chains Page their people by Mention and through the Notification gateway of `muster dev`, and the run
-// also reports Pages, calls, statistics and the database's load (l2.go).
+// also reports Pages, calls, statistics and the database's load (l2.go). The scenarios dataset and light build a
+// dataset of Alert Groups, some acknowledged and resolved, and keep a light load on it, for the compose example's check
+// through an upgrade (dataset.go).
 package main
 
 import (
@@ -86,6 +88,9 @@ type options struct {
 	destination               string
 	scenario                  string
 	teams, teamUsers          int
+	groupsPerWebhook          int
+	integrations              int
+	state, failures           string
 	publicURL, ingestURL      string
 	metricsURL, mattermost    string
 	adminEmail, adminPassword string
@@ -107,15 +112,29 @@ func parse(args []string, stderr io.Writer) (options, int) {
 	flags.DurationVar(&o.settle, "settle", 5*time.Minute, "how long at most to wait for processing and delivery after sending")
 	flags.StringVar(&o.scenario, "scenario", scenarioL1,
 		"`l1` sends the storm alone; l2 also pages the people of -teams Teams through Escalation chains, Notification "+
-			"rules and the Notification gateway, and reports Pages, calls, statistics and the database's load")
+			"rules and the Notification gateway, and reports Pages, calls, statistics and the database's load; dataset "+
+			"builds -groups Alert Groups (50,000 by default), then acknowledges 40 % and resolves 30 % of them; light "+
+			"sends one webhook and reads the API twice every 3 s for -duration (30m by default) on that dataset")
 	flags.IntVar(&o.teams, "teams", 200, "Teams of the l2 scenario, each with its Escalation chain; group g belongs to Team g mod -teams")
 	flags.IntVar(&o.teamUsers, "team-users", 1, "Users of each Team in the l2 scenario, all Paged by its chain")
+	flags.IntVar(&o.groupsPerWebhook, "groups-per-webhook", datasetGroupsPerWebhook,
+		"Alert Groups in each webhook of the dataset scenario, which the Route's Group key splits its Snapshot into")
+	flags.IntVar(&o.integrations, "integrations", datasetIntegrations,
+		"Integrations of the dataset scenario, its webhooks spread over them; a replica processes up to 4 at a time")
+	flags.StringVar(&o.state, "state", "",
+		"the `file` that the dataset scenario writes and the light scenario reads: the run's token, Integration and Route")
+	flags.StringVar(&o.failures, "failures", "",
+		"the JSON-lines `file` of the light scenario's failed requests, each with its time and name")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return o, 0
 		}
 		return o, 2
 	}
+	set := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	o.scenarioDefaults(set)
+	storm := o.scenario == scenarioL1 || o.scenario == scenarioL2
 	switch {
 	case o.rate <= 0 || o.duration <= 0 || o.settle < 0 || o.groups <= 0 || o.alerts <= 0 || flags.NArg() > 0:
 		fmt.Fprintln(stderr, "load test: -rate, -duration, -groups and -alerts must be positive, and there are no arguments")
@@ -123,17 +142,26 @@ func parse(args []string, stderr io.Writer) (options, int) {
 	case o.destination != destinationMattermost && o.destination != destinationNone:
 		fmt.Fprintln(stderr, "load test: -destination is mattermost or none")
 		return o, 2
-	case o.scenario != scenarioL1 && o.scenario != scenarioL2:
-		fmt.Fprintln(stderr, "load test: -scenario is l1 or l2")
+	case !storm && o.scenario != scenarioDataset && o.scenario != scenarioLight:
+		fmt.Fprintln(stderr, "load test: -scenario is l1, l2, dataset or light")
 		return o, 2
 	case o.scenario == scenarioL2 && (o.teams <= 0 || o.teamUsers <= 0 || o.teamUsers > maxTeamUsers ||
 		o.destination != destinationMattermost):
 		fmt.Fprintf(stderr, "load test: -scenario l2 needs -teams, -team-users from 1 to %d and -destination mattermost\n",
 			maxTeamUsers)
 		return o, 2
-	case o.webhooks() < o.groups || o.webhooks()%o.groups != 0 || o.alerts%o.groups != 0:
+	case storm && (o.webhooks() < o.groups || o.webhooks()%o.groups != 0 || o.alerts%o.groups != 0):
 		fmt.Fprintf(stderr, "load test: the %d webhooks of -rate × -duration must be a multiple of -groups (%d), and "+
 			"-alerts (%d) too\n", o.webhooks(), o.groups, o.alerts)
+		return o, 2
+	case o.scenario == scenarioDataset && (o.groupsPerWebhook <= 0 || o.groups%o.groupsPerWebhook != 0 ||
+		o.alerts%o.groups != 0 || o.integrations <= 0 || o.state == ""):
+		fmt.Fprintf(stderr, "load test: -scenario dataset needs -state, positive -groups-per-webhook and -integrations, "+
+			"-groups (%d) a multiple of -groups-per-webhook (%d) and -alerts (%d) of -groups\n", o.groups,
+			o.groupsPerWebhook, o.alerts)
+		return o, 2
+	case o.scenario == scenarioLight && (o.state == "" || o.failures == ""):
+		fmt.Fprintln(stderr, "load test: -scenario light needs -state, written by the dataset scenario, and -failures")
 		return o, 2
 	}
 	o.publicURL = strings.TrimSuffix(env("MUSTER_PUBLIC_URL", devmode.PublicURL), "/")
@@ -157,6 +185,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "load test: %v\n", err)
 		return 1
+	}
+	switch o.scenario {
+	case scenarioDataset:
+		return runDataset(ctx, o, endpoint, stdout, stderr)
+	case scenarioLight:
+		return runLight(ctx, o, endpoint, stdout, stderr)
 	}
 	fake := fakealertmanager.New()
 	if err := fake.Start(ctx, "127.0.0.1:0"); err != nil {
@@ -252,12 +286,13 @@ var httpClient = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
-// setup is what provision created: the Integration token, and the public_ids of the Integration, the Route and the
-// Destination, empty with -destination=none. session is the Admin's web session, which api.rate_limit does not limit.
+// setup is what provision created: the Personal access token, which auth sends, the Integration token, and the
+// public_ids of the Integration, the Route and the Destination, empty with -destination=none. session is the Admin's
+// web session, which api.rate_limit does not limit.
 type setup struct {
 	api                             *apiclient.ClientWithResponses
 	auth, session                   apiclient.RequestEditorFn
-	token                           string
+	pat, token                      string
 	integration, route, destination string
 }
 
@@ -284,28 +319,11 @@ func provision(ctx context.Context, o options, name string) (setup, error) {
 	if err = check("create the Personal access token", pat, err, pat != nil && pat.JSON201 != nil); err != nil {
 		return setup{}, err
 	}
-	s := setup{api: c, session: withSession, auth: func(_ context.Context, req *http.Request) error {
-		req.Header.Set("Authorization", "Bearer "+pat.JSON201.Value)
-		return nil
-	}}
+	s := setup{api: c, session: withSession, pat: pat.JSON201.Value, auth: bearer(pat.JSON201.Value)}
 
-	integration, err := c.CreateIntegrationWithResponse(ctx, apiclient.IntegrationInput{
-		Name:                   name,
-		ConnectionMode:         apiclient.IntegrationInputConnectionModeWebhookOnly,
-		StaticLabels:           apiclient.Labels{},
-		DuplicateWindowSeconds: duplicateWindowSeconds,
-		Heartbeat:              apiclient.HeartbeatSettingsInput{Enabled: false},
-	}, s.auth)
-	if err = check("create the Integration", integration, err, integration != nil && integration.JSON201 != nil); err != nil {
+	if s.integration, s.token, err = s.createIntegration(ctx, name); err != nil {
 		return setup{}, err
 	}
-	s.integration = integration.JSON201.Id
-	token, err := c.CreateIntegrationTokenWithResponse(ctx, s.integration, apiclient.IntegrationTokenCreate{Name: &name},
-		s.auth)
-	if err = check("create the Integration token", token, err, token != nil && token.JSON201 != nil); err != nil {
-		return setup{}, err
-	}
-	s.token = token.JSON201.Value
 
 	if o.destination == destinationMattermost {
 		if s.destination, err = s.mattermostDestination(ctx, o, name); err != nil {
@@ -316,6 +334,35 @@ func provision(ctx context.Context, o options, name string) (setup, error) {
 		return setup{}, err
 	}
 	return s, nil
+}
+
+// bearer adds the token to a request as Authorization: Bearer.
+func bearer(token string) apiclient.RequestEditorFn {
+	return func(_ context.Context, req *http.Request) error {
+		req.Header.Set("Authorization", "Bearer "+token)
+		return nil
+	}
+}
+
+// createIntegration creates an Integration for Alertmanager webhooks and its token, and returns its public_id and the
+// token.
+func (s setup) createIntegration(ctx context.Context, name string) (id, token string, err error) {
+	integration, err := s.api.CreateIntegrationWithResponse(ctx, apiclient.IntegrationInput{
+		Name:                   name,
+		ConnectionMode:         apiclient.IntegrationInputConnectionModeWebhookOnly,
+		StaticLabels:           apiclient.Labels{},
+		DuplicateWindowSeconds: duplicateWindowSeconds,
+		Heartbeat:              apiclient.HeartbeatSettingsInput{Enabled: false},
+	}, s.auth)
+	if err = check("create the Integration", integration, err, integration != nil && integration.JSON201 != nil); err != nil {
+		return "", "", err
+	}
+	created, err := s.api.CreateIntegrationTokenWithResponse(ctx, integration.JSON201.Id,
+		apiclient.IntegrationTokenCreate{Name: &name}, s.auth)
+	if err = check("create the Integration token", created, err, created != nil && created.JSON201 != nil); err != nil {
+		return "", "", err
+	}
+	return integration.JSON201.Id, created.JSON201.Value, nil
 }
 
 // signIn signs in with a password and returns what adds the session to a request: its cookie and its CSRF token.
@@ -500,6 +547,20 @@ func (p plan) next(fake *fakealertmanager.Fake, j int) ([]byte, fakealertmanager
 // send sends the plan's webhooks at rate per second, each in its own goroutine at a steady tick, and waits for the
 // sends in flight. A cancelled ctx stops it early.
 func (p plan) send(ctx context.Context, fake *fakealertmanager.Fake, rate int) (fakealertmanager.LoadReport, error) {
+	return sendWebhooks(ctx, fake, rate, p.webhooks(), func(j int) ([]byte, fakealertmanager.Endpoint, error) {
+		return p.next(fake, j)
+	}, func(j int, at time.Time) {
+		if p.began != nil && j < p.groups {
+			p.began(j, at)
+		}
+	})
+}
+
+// sendWebhooks sends webhooks 0 to n-1, which next prepares, at rate per second, each in its own goroutine at a
+// steady tick; began learns when each was sent. It waits for the sends in flight; a cancelled ctx stops it early.
+func sendWebhooks(ctx context.Context, fake *fakealertmanager.Fake, rate, n int,
+	next func(j int) ([]byte, fakealertmanager.Endpoint, error), began func(j int, at time.Time),
+) (fakealertmanager.LoadReport, error) {
 	var (
 		mu        sync.Mutex
 		report    fakealertmanager.LoadReport
@@ -508,20 +569,18 @@ func (p plan) send(ctx context.Context, fake *fakealertmanager.Fake, rate int) (
 	)
 	ticker := time.NewTicker(max(time.Second/time.Duration(rate), time.Microsecond))
 	defer ticker.Stop()
-	for j := range p.webhooks() {
+	for j := range n {
 		if j > 0 && !tick(ctx, ticker) {
 			break
 		}
-		body, endpoint, err := p.next(fake, j)
+		body, endpoint, err := next(j)
 		if err != nil {
 			wg.Wait()
 			return report, fmt.Errorf("prepare webhook %d: %w", j, err)
 		}
 		wg.Go(func() {
 			begin := time.Now()
-			if p.began != nil && j < p.groups {
-				p.began(j, begin)
-			}
+			began(j, begin)
 			status, err := fake.Send(ctx, endpoint, body)
 			took := time.Since(begin)
 			mu.Lock()
