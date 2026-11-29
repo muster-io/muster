@@ -255,8 +255,9 @@ func TestIntegrationClaimChoicesReadTheirBatch(t *testing.T) {
 		} {
 			l.exec(t, stmt, l.orgID, now)
 		}
-		// Outside the Connection: a Broken outgoing webhook with due work of each kind, five Alert Groups' worth, and
-		// a healthy channel of a second Connection whose deliveries come due only in an hour.
+		// Outside the Connection: a Broken outgoing webhook with work of each kind due a second ago, after the
+		// batches above, five Alert Groups' worth, and a healthy channel of a second Connection whose deliveries
+		// come due only in an hour.
 		var conn2 int64
 		if err := l.d.Pool.QueryRow(t.Context(), `INSERT INTO connections (org_id, public_id, type, name,
 			mattermost_server_url, bot_token_ciphertext, bot_token_key_id, bot_token_updated_at, limiter_limit,
@@ -279,19 +280,19 @@ func TestIntegrationClaimChoicesReadTheirBatch(t *testing.T) {
 			`INSERT INTO deliveries (org_id, destination_id, alert_group_id, state, next_attempt_at, published_at,
 				created_at, updated_at)
 			SELECT g.org_id, ds.id, g.id, 'pending', $2::timestamptz + CASE WHEN ds.name = 'later'
-			       THEN interval '1 hour' ELSE - interval '1 hour' END, $2, $2, $2
+			       THEN interval '1 hour' ELSE - interval '1 second' END, $2, $2, $2
 			FROM alert_groups g JOIN destinations ds ON ds.org_id = g.org_id AND ds.name IN ('broken', 'later')
 			WHERE g.org_id = $1 AND g.title = 'batch' AND g.number <= 100005`,
 			`INSERT INTO webhook_events (org_id, destination_id, alert_group_id, sequence, webhook_id, event, notify,
 				occurred_at, body, state, next_attempt_at, created_at)
 			SELECT g.org_id, ds.id, g.id, 1, 'broken-' || g.id, 'created', false, $2, '{}', 'pending',
-			       $2::timestamptz - interval '1 hour', $2
+			       $2::timestamptz - interval '1 second', $2
 			FROM alert_groups g JOIN destinations ds ON ds.org_id = g.org_id AND ds.name = 'broken'
 			WHERE g.org_id = $1 AND g.title = 'batch' AND g.number <= 100005`,
 			`INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event, event_seqs,
 				loudness, state, next_attempt_at, created_at)
 			SELECT x.org_id, x.id, x.alert_group_id, x.destination_id, 'alerts_added', '{1}', 'quiet', 'pending',
-			       $2::timestamptz - interval '1 hour', $2
+			       $2::timestamptz - interval '1 second', $2
 			FROM deliveries x JOIN destinations ds ON ds.org_id = x.org_id AND ds.id = x.destination_id
 			WHERE x.org_id = $1 AND ds.name = 'broken'`,
 		} {
