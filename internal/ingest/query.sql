@@ -522,16 +522,21 @@ FROM organizations
 WHERE id = @org_id;
 
 -- DeleteExpiredAlerts deletes at most @batch_size Alerts resolved before @cutoff, with their presences (the foreign
--- key cascades); rows another transaction holds wait for the next run.
+-- key cascades); rows another transaction holds wait for the next run. The batch is chosen once, in a materialized
+-- CTE, as PruneLinkRequests does: a subquery that a plan scans again for each deleted row skips the rows the statement
+-- already deleted, as locked by itself, and takes more than the batch.
 -- name: DeleteExpiredAlerts :execrows
-DELETE FROM alerts a
-WHERE a.org_id = @org_id AND a.id IN (
+WITH doomed AS MATERIALIZED (
     SELECT e.id
     FROM alerts e
     WHERE e.org_id = @org_id AND e.status = 'resolved' AND e.resolved_at < @cutoff::timestamptz
     ORDER BY e.resolved_at
     LIMIT @batch_size
-    FOR UPDATE SKIP LOCKED);
+    FOR UPDATE SKIP LOCKED
+)
+DELETE FROM alerts a
+USING doomed d
+WHERE a.org_id = @org_id AND a.id = d.id;
 
 -- LockIntegrationName locks the Integration's row and reads its current name, before a Snapshot that changed the
 -- truncation of a groupKey counts the truncated groupKeys: the lanes of the Integration decide MusterSnapshotTruncated

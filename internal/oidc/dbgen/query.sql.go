@@ -881,14 +881,16 @@ func (q *Queries) LoginTaken(ctx context.Context, arg LoginTakenParams) (bool, e
 }
 
 const pruneAuthRequests = `-- name: PruneAuthRequests :execrows
-DELETE FROM oidc_auth_requests r
-WHERE r.org_id = $1 AND r.state_hash IN (
+WITH doomed AS MATERIALIZED (
     SELECT o.state_hash FROM oidc_auth_requests o
     WHERE o.org_id = $1 AND o.expires_at < $2::timestamptz
     ORDER BY o.state_hash
     LIMIT $3
     FOR UPDATE SKIP LOCKED
 )
+DELETE FROM oidc_auth_requests r
+USING doomed d
+WHERE r.org_id = $1 AND r.state_hash = d.state_hash
 `
 
 type PruneAuthRequestsParams struct {
@@ -898,7 +900,9 @@ type PruneAuthRequestsParams struct {
 }
 
 // PruneAuthRequests deletes up to batch_size requests that expired before @before. A request being taken is skipped
-// and goes at the next run.
+// and goes at the next run. The batch is chosen once, in a materialized CTE, as PruneLinkRequests does: a subquery
+// that a plan scans again for each deleted row skips the rows the statement already deleted, as locked by itself, and
+// takes more than the batch.
 func (q *Queries) PruneAuthRequests(ctx context.Context, arg PruneAuthRequestsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, pruneAuthRequests, arg.OrgID, arg.Before, arg.BatchSize)
 	if err != nil {

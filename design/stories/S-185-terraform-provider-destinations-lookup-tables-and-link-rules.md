@@ -9,6 +9,9 @@ depends_on: [S-184]
 covers: [C-33.FR-5, C-33.FR-7, C-33.FR-9, C-33.FR-10, C-33.FR-13, C-33.FR-14, C-33.FR-19, C-33.AC-7]
 files_touched:
   - internal/provider/provider.go
+  - internal/provider/provider_test.go
+  - internal/provider/resourcekit.go
+  - internal/provider/singleton.go
   - internal/provider/destination_common.go
   - internal/provider/destination_common_test.go
   - internal/provider/resource_mattermost_destination.go
@@ -40,8 +43,8 @@ files_touched:
   - examples/resources/muster_link_rule/resource.tf
   - examples/resources/muster_link_rule/import.sh
 acceptance:
-  - "[C-33.FR-5, C-33.FR-7, C-33.FR-13, C-33.FR-19] `muster_mattermost_destination` on a `muster_mattermost_connection` of S-184 and the channel `ch-alerts` creates, updates and deletes a Destination with its Mention entries — everyone in the chat for `ack_timeout`, a User for `storm_started` — its button set and its limiter, each write with `managed_by` `terraform`; a second plan shows no change; the acceptance tests of this story pass on the four CLI versions; `mentions`, `health`, `mention_warnings`, `routes` and `teams` are not attributes; the Destinations of Telegram, Bridges and Slack do the same on the fake servers' chats (`TestAccMattermostDestination_*`, `TestAccTelegramDestination_*`, `TestAccBridgeDestination_*`, `TestAccSlackDestination_*`)."
-  - "[C-33.FR-5, C-33.FR-10] `muster_webhook_destination` in the template mode with request templates for `create` and `update` applies; its `signing_secret` is sensitive, set by the create and unknown after an import; `secrets` sets the named Secrets `api_key` and `region` with `setDestinationSecret`, removing `region` from the map deletes it, and a Secret named in Muster but not in the map is deleted by the next apply; `secrets_wo` with `secrets_wo_version` sends them only when the version changes and keeps them out of the state file (`TestAccWebhookDestination_*`)."
+  - "[C-33.FR-5, C-33.FR-7, C-33.FR-13, C-33.FR-19] `muster_mattermost_destination` on a `muster_mattermost_connection` of S-184 and the channel `ch-alerts` creates, updates and deletes a Destination with its Mention entries — everyone in the chat for `ack_timeout`, a User for `storm_started` — its button set and its limiter, each write with `managed_by` `terraform`; a second plan shows no change; the acceptance tests of this story pass on the four CLI versions; `mentions`, `health`, `mention_warnings`, `routes` and `teams` are not attributes; the Destinations of Telegram, Bridges and Slack do the same on the fake servers' chats, with Users where the messenger cannot mention everyone, which Muster refuses with `mention_unsupported` (`TestAccMattermostDestination_*`, `TestAccTelegramDestination_*`, `TestAccBridgeDestination_*`, `TestAccSlackDestination_*`)."
+  - "[C-33.FR-5, C-33.FR-10] `muster_webhook_destination` in the template mode with request templates for `create` and `update` applies; its `signing_secret` is sensitive, set by the create and null after an import; `secrets` sets the named Secrets `api_key` and `region` with `setDestinationSecret`, removing `region` from the map deletes it, and a Secret named in Muster but not in the map is deleted by the next apply; `secrets_wo` with `secrets_wo_version` sends them only when the version changes and keeps them out of the state file (`TestAccWebhookDestination_*`)."
   - "[C-33.FR-7] A template of a webhook Destination that fails the server's dry run is refused with a diagnostic at `template.create.body`, carrying `template_syntax` with its line and column (`TestAccWebhookDestination_badTemplate`)."
   - "[C-33.FR-5] `muster_lookup_table` with two columns and three entries and `muster_link_rule` with Matchers, a scope and a URL template that reads the table apply, change and delete (`TestAccLookupTable_basic`, `TestAccLinkRule_basic`)."
   - "[C-33.FR-14] The built-in Link rule \"Explore\" imported into `muster_link_rule` takes a changed URL template; its destroy leaves it in Muster, clears its `managed_by` and warns that it stays (`TestAccLinkRule_builtin`)."
@@ -79,13 +82,22 @@ issue: 703
   `update`, `open_thread`, `reply_in_thread` request templates) and `proxy` with its `password` pair — and, shared,
   `name`, `mention_entries` (each `target` with its `kind` and the fields of `MentionTargetInput`, and `events`),
   `owning_team_id`, `buttons` (not on outgoing webhooks, whose input has none) and `limiter`. Computed `id`, `etag`.
+  - Where the API has no default `limiter`, the default is fixed per type: Mattermost 5 per 1 s, Telegram 10 per 60 s,
+    Bridge 30 per 60 s, Slack 30 per 60 s, outgoing webhook 5 per 1 s.
+  - Values that Muster stores nothing for — button `items` with `source` `organization`, the `events` or `template`
+    of a mode that sends none — stay in the state as configured; after an import, a configuration that sets them plans
+    one update.
 - **Named Secrets** (`listDestinationSecrets`, `setDestinationSecret`, `deleteDestinationSecret`): `secrets`, a
   sensitive map from name to value, or `secrets_wo`, a write-only map with `secrets_wo_version`; the resource is
   authoritative over the names — a name that Muster has and the configuration does not is deleted. Reads use the names
-  and `set` of `listDestinationSecrets`; the ETag of that list goes as `If-Match` on its writes.
+  and `set` of `listDestinationSecrets`, kept in the computed `secret_names`, so that a name only Muster has shows in
+  the plan in either mode. The Secrets share the Destination's version: their writes are made against the ETag that
+  the state, or the create or update of the same apply, holds, so that a change in Muster since the plan ends in the
+  error of C-33.FR-8. With `secrets_wo`, a configured name that Muster lacks is sent whatever the version.
 - **Signing secret**: `signing_secret`, sensitive and computed, from `DestinationCreated.signing_secret`; null after
   an import.
-- **`muster_lookup_table`**: `name`, `description`, `columns`, `entries`; **`muster_link_rule`**: `name`, `matchers`,
+- **`muster_lookup_table`**: `name`, `description`, `columns`, `entries` (a set: Muster orders the rows by key);
+  **`muster_link_rule`**: `name`, `matchers`,
   `scope`, `url_template`. The built-in rule — `builtin` in its read — is imported, never created; its destroy uses the
   forget path of `singleton.go` (S-183).
 
@@ -104,11 +116,16 @@ In a clone of the provider, with `eval "$(test/muster-dev.sh up)"` and the provi
 
 ```sh
 cat > main.tf <<'EOF'
+terraform {
+  required_providers {
+    muster = { source = "muster-io/muster" }
+  }
+}
 data "muster_connection" "mm" { name = "Example Mattermost" }
 resource "muster_mattermost_destination" "alerts" {
   name          = "tf-alerts"
   connection_id = data.muster_connection.mm.id
-  team_id       = "team-1"
+  team_id       = "team-dev"
   channel_id    = "ch-alerts"
   mention_entries = [{ target = { kind = "everyone", everyone = "channel" }, events = ["ack_timeout"] }]
 }

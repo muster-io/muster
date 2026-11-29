@@ -1237,10 +1237,11 @@ WHERE id = @org_id;
 -- before @cutoff, the details of those Alert Groups ("How it went"); the runs stay with their summary rows. It starts
 -- from the steps still present that were made before the cutoff (escalation_run_steps_at_idx) — a step is made while
 -- its Alert Group fires, so before it resolves — and not from every Alert Group resolved long ago, whose steps are
--- mostly gone. Rows another transaction holds wait for the next run.
+-- mostly gone. Rows another transaction holds wait for the next run. The batch is chosen once, in a materialized CTE,
+-- as PruneLinkRequests does: a subquery that a plan scans again for each deleted row skips the rows the statement
+-- already deleted, as locked by itself, and takes more than the batch.
 -- name: DeleteExpiredRunSteps :execrows
-DELETE FROM escalation_run_steps s
-WHERE s.org_id = @org_id AND (s.run_id, s.seq) IN (
+WITH doomed AS MATERIALIZED (
     SELECT x.run_id, x.seq
     FROM escalation_run_steps x
     JOIN escalation_runs r ON r.org_id = x.org_id AND r.id = x.run_id
@@ -1248,26 +1249,34 @@ WHERE s.org_id = @org_id AND (s.run_id, s.seq) IN (
     WHERE x.org_id = @org_id AND x.at < @cutoff::timestamptz AND g.status = 'resolved'
       AND g.resolved_at < @cutoff::timestamptz
     LIMIT @batch_size
-    FOR UPDATE OF x SKIP LOCKED);
+    FOR UPDATE OF x SKIP LOCKED
+)
+DELETE FROM escalation_run_steps s
+USING doomed d
+WHERE s.org_id = @org_id AND s.run_id = d.run_id AND s.seq = d.seq;
 
 -- DeleteExpiredMemberships deletes at most @batch_size Alerts inside Alert Groups that ended before @cutoff; rows
--- another transaction holds wait for the next run.
+-- another transaction holds wait for the next run. The batch is chosen once, in a materialized CTE, as
+-- PruneLinkRequests does.
 -- name: DeleteExpiredMemberships :execrows
-DELETE FROM alert_group_alerts m
-WHERE m.org_id = @org_id AND m.id IN (
+WITH doomed AS MATERIALIZED (
     SELECT e.id
     FROM alert_group_alerts e
     WHERE e.org_id = @org_id AND e.state <> 'firing' AND e.ended_at < @cutoff::timestamptz
     ORDER BY e.ended_at
     LIMIT @batch_size
-    FOR UPDATE SKIP LOCKED);
+    FOR UPDATE SKIP LOCKED
+)
+DELETE FROM alert_group_alerts m
+USING doomed d
+WHERE m.org_id = @org_id AND m.id = d.id;
 
 -- DeleteExpiredGroups deletes at most @batch_size summary rows resolved before @cutoff. A summary row that an Alert
 -- inside another Alert Group still names as where it moved waits for the details of that one to go first; a later
--- Alert Group that fires again after it keeps its row, without the reference (ON DELETE SET NULL).
+-- Alert Group that fires again after it keeps its row, without the reference (ON DELETE SET NULL). The batch is
+-- chosen once, in a materialized CTE, as PruneLinkRequests does.
 -- name: DeleteExpiredGroups :execrows
-DELETE FROM alert_groups g
-WHERE g.org_id = @org_id AND g.id IN (
+WITH doomed AS MATERIALIZED (
     SELECT e.id
     FROM alert_groups e
     WHERE e.org_id = @org_id AND e.status = 'resolved' AND e.resolved_at < @cutoff::timestamptz
@@ -1276,7 +1285,11 @@ WHERE g.org_id = @org_id AND g.id IN (
                       WHERE m.org_id = @org_id AND m.moved_to_alert_group_id = e.id)
     ORDER BY e.resolved_at
     LIMIT @batch_size
-    FOR UPDATE SKIP LOCKED);
+    FOR UPDATE SKIP LOCKED
+)
+DELETE FROM alert_groups g
+USING doomed d
+WHERE g.org_id = @org_id AND g.id = d.id;
 
 -- GetSnapshotReceivedAt reads when the Stored Snapshot behind a change was received, for the latency of its delivery.
 -- name: GetSnapshotReceivedAt :one

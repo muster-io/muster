@@ -82,6 +82,9 @@ LICENSES_CHECKED_BY_HAND := github.com/oapi-codegen/nullable
 # The core packages of the mutation report; those that do not exist yet are skipped.
 MUTATION_PKGS ?= internal/groups internal/routing internal/delivery internal/timers
 MUTATION_DIR := $(BIN)/mutation
+# MUTATION_SHARD=i/n mutates only shard i of n of each package's own files, chosen by scripts/ci/mutation-shard.sh; the
+# nightly workflow splits the largest packages so.
+MUTATION_SHARD ?=
 
 # make helm-check renders the chart for this Kubernetes version and validates it against its schemas; the Gateway API,
 # ServiceMonitor, PrometheusRule, VMRule, GrafanaDashboard, ExternalSecret and SealedSecret schemas come from a pinned
@@ -303,24 +306,44 @@ vulncheck: $(GOVULNCHECK) ## Find vulnerable code that is called (govulncheck) a
 	done; \
 	exit $$failed
 
-# One JSON report and one log per package and a summary.txt in $(MUTATION_DIR). There are no thresholds: only a
-# gremlins error fails the target. A mutant's timeout is a multiple of the coverage run's duration, so -count=1 keeps
-# that run out of the test cache, which would shrink the timeout to almost nothing.
+# One JSON report and one log per package and a summary.txt in $(MUTATION_DIR). There are no thresholds: only failing
+# tests or a gremlins error fail the target. A mutant's timeout is a multiple of the duration of gremlins' coverage run,
+# so the same run goes first as a warm-up that compiles the package and its tests: the run gremlins times then measures
+# the tests and the link, and a mutant gets the same timeout on a fresh runner as with a warm build cache. -count=1
+# keeps both runs out of the test cache, which would shrink the timeout to almost nothing.
+# With MUTATION_SHARD the file names get the suffix -i-of-n, so that shards never share one, and gremlins gets three
+# --exclude-files. A list on the command line replaces the exclude-files of .gremlins.yaml, as a flag that is set wins
+# over the configuration file, so '/' (any file in a subdirectory) and '\.gen\.go$' stand in for it: the generated code
+# of the core packages lives in their dbgen/ and gen/ subdirectories. The third pattern is the files of the other
+# shards. The only hand-written code in a subdirectory, the test helpers of internal/delivery/deliverytest, is mutated
+# only without MUTATION_SHARD.
 mutation: $(GREMLINS) ## Run mutation testing over the core packages, report only
 	@rm -rf $(MUTATION_DIR); mkdir -p $(MUTATION_DIR); \
 	summary=$(MUTATION_DIR)/summary.txt; : >$$summary; failed=0; ran=0; \
 	for pkg in $(MUTATION_PKGS); do \
 		if [ ! -d "$$pkg" ]; then echo "$$pkg: does not exist yet, skipped" >>$$summary; continue; fi; \
-		ran=1; name=$$(echo "$$pkg" | tr / -); \
-		echo "$(GREMLINS) unleash --config .gremlins.yaml --output $(MUTATION_DIR)/$$name.json ./$$pkg"; \
-		if GOFLAGS="$(GOFLAGS) -count=1" $(GREMLINS) unleash --config .gremlins.yaml \
+		ran=1; name=$$(echo "$$pkg" | tr / -); label=$$pkg; set --; \
+		if [ -n "$(MUTATION_SHARD)" ]; then \
+			name=$$name-$(subst /,-of-,$(MUTATION_SHARD)); label="$$pkg (shard $(MUTATION_SHARD))"; \
+			if ! exclude=$$(scripts/ci/mutation-shard.sh $(MUTATION_SHARD) $$pkg); then \
+				failed=1; echo "$$label: scripts/ci/mutation-shard.sh failed" >>$$summary; continue; \
+			fi; \
+			set -- --exclude-files '/' --exclude-files '\.gen\.go$$' --exclude-files "$$exclude"; \
+		fi; \
+		echo "$(GO) test -cover -coverprofile=$(MUTATION_DIR)/$$name.warmup.cover ./$$pkg/..."; \
+		if ! GOFLAGS="$(GOFLAGS) -count=1" $(GO) test -cover -coverprofile=$(MUTATION_DIR)/$$name.warmup.cover \
+			./$$pkg/... >$(MUTATION_DIR)/$$name.warmup.log 2>&1; then \
+			failed=1; echo "$$label: the tests fail, see $(MUTATION_DIR)/$$name.warmup.log" >>$$summary; continue; \
+		fi; \
+		echo "$(GREMLINS) unleash --config .gremlins.yaml$${1+ $$*} --output $(MUTATION_DIR)/$$name.json ./$$pkg"; \
+		if GOFLAGS="$(GOFLAGS) -count=1" $(GREMLINS) unleash --config .gremlins.yaml "$$@" \
 			--output $(abspath $(MUTATION_DIR))/$$name.json \
 			$(CURDIR)/$$pkg >$(MUTATION_DIR)/$$name.log 2>&1; then \
-			echo "$$pkg:" >>$$summary; \
+			echo "$$label:" >>$$summary; \
 			grep -E '^(Killed|Timed out|Test efficacy|Mutator coverage):' $(MUTATION_DIR)/$$name.log | \
 				sed 's/^/  /' >>$$summary; \
 		else \
-			failed=1; echo "$$pkg: gremlins failed, see $(MUTATION_DIR)/$$name.log" >>$$summary; \
+			failed=1; echo "$$label: gremlins failed, see $(MUTATION_DIR)/$$name.log" >>$$summary; \
 		fi; \
 	done; \
 	if [ $$ran -eq 0 ]; then echo "no core package exists yet, nothing to mutate" >>$$summary; fi; \
@@ -562,14 +585,15 @@ demo: dev-db build web-browsers ## Record the README demo into docs/assets/demo.
 # Playwright recommends for Chromium, the checkout at its own path and the caller's user id;
 # docs-screenshots-environment, its only prerequisite, refuses anything else before dev-db and build run, also under -j. One Playwright run takes every spec but
 # the *.clock.spec.ts ones, which each run alone, as they move the development clock; each run starts a muster dev on a
-# fresh database. The specs write under bin/docs-screenshots/images/<page path>/; only when every run passed does each
-# page directory written replace its own under docs/assets/screenshots/, and, when GUIDES is empty, the page
-# directories no spec wrote go. The images are committed by hand; the nightly job runs this without committing.
+# fresh database and keeps its test output in bin/docs-screenshots/results/<run>/: specs for the plain run, the spec's
+# name without .spec.ts for a clock run. The specs write under bin/docs-screenshots/images/<page path>/; only when every
+# run passed does each page directory written replace its own under docs/assets/screenshots/, and, when GUIDES is empty,
+# the page directories no spec wrote go. The images are committed by hand; the nightly job runs this without committing.
 DOCS_SCREENSHOTS_DIR := $(BIN)/docs-screenshots
 SCREENSHOTS_DIR := docs/assets/screenshots
 DOCS_SCREENSHOTS_RUN = $(DOCKER) run --rm --init --ipc=host --network host --user "$$(id -u):$$(id -g)" \
 	-v "$(CURDIR):$(CURDIR)" -w "$(CURDIR)/web" -e HOME=/tmp -e MUSTER_DOCS_SCREENSHOTS=1 -e MUSTER_E2E_BINARY=$(abspath $(BIN)/muster) \
-	-e MUSTER_E2E_DATABASE_URL -e CI $(PLAYWRIGHT_IMAGE) ./node_modules/.bin/playwright test \
+	-e MUSTER_E2E_DATABASE_URL -e CI -e MUSTER_DOCS_SCREENSHOTS_RUN $(PLAYWRIGHT_IMAGE) ./node_modules/.bin/playwright test \
 	--config playwright.screenshots.config.ts
 
 docs-screenshots-environment:
@@ -603,11 +627,11 @@ docs-screenshots: docs-screenshots-environment ## Take the documentation screens
 	failed=0; \
 	if [ -n "$$plain" ]; then \
 		echo "screenshots: $$plain" | tr '\n' ' '; echo; \
-		$(DOCS_SCREENSHOTS_RUN) $$(printf 'e2e/screenshots/%s ' $$plain) || failed=1; \
+		MUSTER_DOCS_SCREENSHOTS_RUN=specs $(DOCS_SCREENSHOTS_RUN) $$(printf 'e2e/screenshots/%s ' $$plain) || failed=1; \
 	fi; \
 	for c in $$clocks; do \
 		echo "screenshots, on a muster dev of its own: $$c"; \
-		$(DOCS_SCREENSHOTS_RUN) "e2e/screenshots/$$c" || failed=1; \
+		MUSTER_DOCS_SCREENSHOTS_RUN=$${c%.spec.ts} $(DOCS_SCREENSHOTS_RUN) "e2e/screenshots/$$c" || failed=1; \
 	done; \
 	if [ $$failed -ne 0 ]; then \
 		echo "a screenshot spec failed: no image under $(SCREENSHOTS_DIR)/ changed; see $(DOCS_SCREENSHOTS_DIR)/"; \
