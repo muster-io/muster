@@ -169,9 +169,9 @@ Thread of the Root message.
 "How it went" lists the recent Alert Groups the chain ran on, with their Pages, the steps it skipped and what stopped
 it. Each Page has its outcome, and each person it names one of their own: where these differ, as for a Page delivered
 to one person and not to another who has no linked account, the Page lists its people, each with theirs and the
-reason it did not reach them. The screenshot is of a run that a person acknowledged:
+reason it did not reach them. The screenshot is of two runs that a person acknowledged:
 
-![How it went on the chain page of payments: the Alert Group, step 1 with its Page not delivered, and Stopped: acknowledged](../assets/screenshots/concepts/escalation-chains/03-how-it-went.png){ .screenshot }
+![How it went on the chain page of payments: an Alert Group whose Page did not reach petr, and one whose Page reached petr and not olga, each Stopped: acknowledged](../assets/screenshots/concepts/escalation-chains/03-how-it-went.png){ .screenshot }
 
 ## When chains run
 
