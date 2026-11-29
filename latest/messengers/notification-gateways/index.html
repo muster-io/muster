@@ -3523,9 +3523,10 @@ bridge are not affected, nor the other way round.</p>
 find the cause, fix it and check that calls go through again, with <code>muster bridge check</code> and its <code>--contact</code> flag.</p>
 <h2 id="at-night">At night<a class="headerlink" href="#at-night" title="Permanent link">&para;</a></h2>
 <p>A person's phone is quiet at night unless something rings or buzzes it. A Mention in a Thread reply pushes to a phone
-in Mattermost, Slack and Telegram with the person's default settings, but not through Do Not Disturb or a Focus mode of
-the phone, while a Notification gateway reaches a person whatever their phone and messenger do. The pushes were
-checked on a locked phone with the app in the background, and in Mattermost and Slack with the desktop client closed:</p>
+in Mattermost, Slack and Telegram with the person's default settings, but not through Do Not Disturb. In a Focus mode of
+the phone, Telegram's push of a private message came at once but without sound (F-134); a comment, Mattermost and
+Slack were not checked in one. A Notification gateway reaches a person whatever their phone and messenger do. The
+pushes were checked on a locked phone with the app in the background, and in Mattermost and Slack with the desktop client closed:</p>
 <ul>
 <li><strong>Mattermost</strong>, with the server's push notifications on through a push proxy: under <code>PushNotificationContents</code>
   <code>full</code>, a Mention in a Thread reply pushed at once with the text of the post, whether the person followed the Thread
