@@ -1027,11 +1027,13 @@ RETURNING id;
 -- work of @skip_destinations and of the Destinations of @skip_connections, whose limiters refused a take and which
 -- the worker leaves alone until it wakes for their tokens (Round); NULL skips none. The skip lists are CASEs on NULL,
 -- as in ClaimDueDeliveries, which a custom plan folds to true or to the `<> ALL` of its array; under the default
--- plan_cache_mode the statement goes generic after five executions with either form. A generic plan took `<> ALL` of
--- a coalesce to keep almost no row: with the only Connection skipped it probed the head of each of 120,000 pending
--- webhook events one at a time, 0.36 s where the CASE keeps the custom plan at 0.16 s, and with one Destination
--- skipped beside 1,251 idle healthy ones it read the due Thread replies once per healthy Destination, 22 ms against
--- 1.7 ms. Without a skip list, or with a few Destinations skipped, the generic plan of the CASE reads 400,000 pending
+-- plan_cache_mode a connection's statement goes generic after five executions without a skip list, with either form,
+-- and keeps that plan for its later rounds with skip lists. A generic plan took `<> ALL` of a coalesce to keep almost
+-- no row: with the only Connection skipped it probed the head of each of 120,000 pending webhook events one at a time,
+-- 0.40 s against 0.30 s for the generic plan of the CASE, and with one Destination skipped beside 1,251 idle healthy
+-- ones it read the due Thread replies once per healthy Destination, 22 ms against 1.7 ms. Only a connection whose
+-- first executions all ran with the Connection skipped keeps the custom plan of the CASE, 0.16 s against 0.36 s.
+-- Without a skip list, or with a few Destinations skipped, the generic plan of the CASE reads 400,000 pending
 -- deliveries through a hash join in place of a loop over the Destinations, with 29 to 45 % of the buffers: 17 to 23 %
 -- slower on PostgreSQL 17, 0.98 s against 0.84 s, and 16 to 18 % faster on PostgreSQL 14; at 30,000 it is faster on
 -- both.
