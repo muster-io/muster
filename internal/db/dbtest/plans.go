@@ -89,11 +89,12 @@ func DeletesBatchOnce(t testing.TB, pool *pgxpool.Pool, tables []string, seed fu
 		if loops >= 0 {
 			chose = fmt.Sprintf(", chose it %d times", loops)
 		}
-		t.Logf("%s: deleted %d of a batch of %d%s; %d of %d eligible rows left, %d of %d kept", how, o.n, batch, chose,
-			o.left, backlog, o.still, stay)
 		if o.err != nil || o.n != batch || o.left != backlog-batch || o.still != stay || (loops >= 0 && loops != 1) {
 			t.Errorf("%s: deleted %d of a batch of %d%s, %v; %d of %d eligible rows left, %d of %d kept", how, o.n,
 				batch, chose, o.err, o.left, backlog, o.still, stay)
+		} else {
+			t.Logf("%s: deleted %d of a batch of %d%s; %d of %d eligible rows left, %d of %d kept", how, o.n, batch,
+				chose, o.left, backlog, o.still, stay)
 		}
 	}
 	for i, stats := range []string{"statistics from before the backlog", "statistics of the backlog"} {
