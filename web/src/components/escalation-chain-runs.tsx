@@ -4,9 +4,10 @@
 // "How it went" on the Escalation chain page (C-32.FR-18, AC-17): the recent runs of the chain, newest first, each with
 // its Alert Group, the steps it made with their Pages — by Mention in the Threads, and calls through a Notification
 // gateway with the gateway's name —, the Pages that were not delivered with the reason, the steps it skipped with the
-// reason, and what stopped it: the Command and the person, or that it ran out. A Page has one outcome for all the
-// people it names. A step shows the condition the chain has now, which is all the run's `severity` skip reason can be
-// told by.
+// reason, and what stopped it: the Command and the person, or that it ran out. A Page has an outcome of its own, and
+// each person it names one of theirs (C-32.FR-10, FR-12): when one of them differs from the Page's, as for a Page
+// delivered to one person and not to another, the Page lists its people each with theirs. A step shows the condition
+// the chain has now, which is all the run's `severity` skip reason can be told by.
 
 import { Link } from "@tanstack/react-router";
 import type { TFunction } from "i18next";
@@ -19,8 +20,10 @@ import type {
   DestinationRef,
   EscalationRun,
   EscalationRunPage,
+  EscalationRunPagePerson,
   EscalationRunStep,
   EscalationStep,
+  UserRef,
 } from "../api/gen/model";
 import { problemText } from "../lib/api";
 import { kindName } from "../lib/escalation-steps";
@@ -38,11 +41,16 @@ function person(t: TFunction, actor: ActorRef | null): string {
   return actor.deactivated ? t("alertGroups.deactivated", { name: text }) : text;
 }
 
-function peopleOf(page: EscalationRunPage): string {
-  return page.users
-    .map((u) => (u.login !== undefined && u.login !== "" ? `@${u.login}` : u.name))
-    .join(", ");
+function nameOf(u: UserRef): string {
+  return u.login !== undefined && u.login !== "" ? `@${u.login}` : u.name;
 }
+
+function peopleOf(page: UndeliveredPage): string {
+  return page.users.map(nameOf).join(", ");
+}
+
+/** What the text of an undelivered Page reads: its kind, the people it names and its reason. */
+export type UndeliveredPage = Pick<EscalationRunPage, "kind" | "users" | "reason">;
 
 /** What stopped a run, or that it runs on or ran out. */
 export function runEnd(t: TFunction, run: EscalationRun): string {
@@ -121,7 +129,7 @@ function messengerOf(t: TFunction, destinations: readonly DestinationRef[]): str
 /** A Page that was not delivered, with its reason: one reason for all the people it names. */
 export function notDeliveredText(
   t: TFunction,
-  page: EscalationRunPage,
+  page: UndeliveredPage,
   destinations: readonly DestinationRef[],
 ): string {
   const people = peopleOf(page);
@@ -159,6 +167,61 @@ export function notDeliveredText(
   }
 }
 
+/**
+ * Why a Page did not reach a person, in words; undefined for none. Only a Page by Mention lists its people, and only
+ * when they missed it for different reasons or some were reached: a Page without a Root message misses them all.
+ */
+function personReason(
+  t: TFunction,
+  reason: EscalationRunPagePerson["reason"],
+  destinations: readonly DestinationRef[],
+): string | undefined {
+  switch (reason) {
+    case "no_account_link": {
+      const messenger = messengerOf(t, destinations);
+      return messenger === undefined
+        ? t("escalation.pages.person.noAccountLinkHere")
+        : t("escalation.pages.person.noAccountLink", { messenger });
+    }
+    case "not_delivered":
+      return t("escalation.pages.person.threadNotDelivered");
+    case null:
+    case undefined:
+      return undefined;
+    default:
+      // Any other reason, such as one a later version added, shows as it is.
+      return reason;
+  }
+}
+
+/** A person a Page names, with the outcome of the Page for them and, when it did not reach them, why. */
+export function personText(
+  t: TFunction,
+  person: EscalationRunPagePerson,
+  destinations: readonly DestinationRef[],
+): string {
+  const name = nameOf(person.user);
+  switch (person.outcome) {
+    case "delivered":
+      return t("escalation.pages.person.delivered", { person: name });
+    case "pending":
+      return t("escalation.pages.person.pending", { person: name });
+    default: {
+      const reason = personReason(t, person.reason, destinations);
+      return reason === undefined
+        ? t("escalation.pages.person.notDelivered", { person: name })
+        : t("escalation.pages.person.notDeliveredWhy", { person: name, reason });
+    }
+  }
+}
+
+/** Whether every person of the Page has the Page's outcome and reason, so that the Page alone tells it. */
+export function peopleAsPage(page: EscalationRunPage): boolean {
+  return page.people.every(
+    (p) => p.outcome === page.outcome && (p.reason ?? null) === (page.reason ?? null),
+  );
+}
+
 /** What a Page is: who it names, and the gateway of a call. */
 function pageWhat(t: TFunction, page: EscalationRunPage): string {
   if (page.kind === "call") {
@@ -188,6 +251,7 @@ function PageLine({
   destinations: readonly DestinationRef[];
 }) {
   const { t } = useTranslation();
+  const asPage = peopleAsPage(page);
   return (
     <li
       className="flex min-w-0 flex-col gap-0.5 text-sm"
@@ -210,10 +274,28 @@ function PageLine({
               : t("escalation.pages.notDelivered")}
         </span>
       </span>
-      {page.outcome === "not_delivered" && (
+      {page.outcome === "not_delivered" && asPage && (
         <span className="text-destructive wrap-anywhere" data-testid="run-page-reason">
           {notDeliveredText(t, page, destinations)}
         </span>
+      )}
+      {!asPage && (
+        <ul className="flex min-w-0 flex-col gap-0.5" data-testid="run-page-people">
+          {page.people.map((person, i) => (
+            <li
+              key={`${person.user.id}-${i}`}
+              className={
+                person.outcome === "not_delivered"
+                  ? "text-destructive wrap-anywhere"
+                  : "text-muted-foreground wrap-anywhere"
+              }
+              data-testid="run-page-person"
+              data-outcome={person.outcome}
+            >
+              {personText(t, person, destinations)}
+            </li>
+          ))}
+        </ul>
       )}
     </li>
   );

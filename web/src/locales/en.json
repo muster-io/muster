@@ -1543,6 +1543,15 @@
       "notDelivered": "not delivered",
       "other": "Page not delivered: {{reason}}",
       "pending": "pending",
+      "person": {
+        "delivered": "{{person}} — delivered",
+        "noAccountLink": "no linked {{messenger}} account",
+        "noAccountLinkHere": "no linked account",
+        "notDelivered": "{{person}} — not delivered",
+        "notDeliveredWhy": "{{person}} — not delivered: {{reason}}",
+        "pending": "{{person}} — pending",
+        "threadNotDelivered": "the Thread replies ended Not delivered"
+      },
       "severalReasons": "Page not delivered: {{people}} were missed for several reasons",
       "team": "Team mention: {{team}}",
       "threadNotDelivered": "Page not delivered: the Thread replies ended Not delivered"

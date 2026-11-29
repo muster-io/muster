@@ -1595,6 +1595,15 @@
       "notDelivered": "не доставлен",
       "other": "Призыв не доставлен: {{reason}}",
       "pending": "ожидает",
+      "person": {
+        "delivered": "{{person}} — доставлен",
+        "noAccountLink": "нет привязки к {{messenger}}",
+        "noAccountLinkHere": "нет привязки",
+        "notDelivered": "{{person}} — не доставлен",
+        "notDeliveredWhy": "{{person}} — не доставлен: {{reason}}",
+        "pending": "{{person}} — ожидает",
+        "threadNotDelivered": "ответы в треде не доставлены"
+      },
       "severalReasons": "Призыв не доставлен: {{people}} — по нескольким причинам",
       "team": "Упоминание команды: {{team}}",
       "threadNotDelivered": "Призыв не доставлен: ответы в треде не доставлены"
