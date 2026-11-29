@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/muster-io/muster/internal/bridge"
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/db"
@@ -224,6 +226,52 @@ func (e *senderEnv) page(t *testing.T, user, gateway, group int64) {
 // counted is the value of muster_gateway_calls_total for the gateway 10 and outcome.
 func counted(outcome string) uint64 {
 	return metrics.GatewayCalls.With("CN00000000GW10", outcome).Get()
+}
+
+// delays is muster_gateway_call_delay_seconds of one gateway's Connection as /metrics serves it: the observations,
+// their sum and the cumulative count of each bucket by its le.
+type delays struct {
+	count, sum float64
+	le         map[string]float64
+}
+
+// delaysOf reads delays of the gateway's Connection publicID from /metrics.
+func delaysOf(t *testing.T, publicID string) delays {
+	t.Helper()
+	name := "muster_gateway_call_delay_seconds"
+	labels := `{connection="` + publicID + `"}`
+	d := delays{le: map[string]float64{}}
+	for line := range strings.Lines(scrape(t)) {
+		series, value, ok := strings.Cut(strings.TrimSpace(line), " ")
+		v, err := strconv.ParseFloat(value, 64)
+		if !ok || err != nil {
+			continue
+		}
+		switch series {
+		case name + "_count" + labels:
+			d.count = v
+		case name + "_sum" + labels:
+			d.sum = v
+		}
+		if le, ok := strings.CutPrefix(series, name+`_bucket{connection="`+publicID+`",le="`); ok {
+			d.le[strings.TrimSuffix(le, `"}`)] = v
+		}
+	}
+	return d
+}
+
+// since is what d observed after before.
+func (d delays) since(before delays) delays {
+	out := delays{count: d.count - before.count, sum: d.sum - before.sum, le: map[string]float64{}}
+	for le, n := range d.le {
+		out.le[le] = n - before.le[le]
+	}
+	return out
+}
+
+// near reports whether the sum of seconds got is want, within the rounding of floats.
+func near(got, want float64) bool {
+	return math.Abs(got-want) < 1e-6
 }
 
 // TestSenderCombining is C-30.AC-3 and FR-2, FR-5 on a manual clock: of three Pages to one person within
@@ -601,6 +649,113 @@ func TestSenderRetryAfter(t *testing.T) {
 	e.round(t)
 	if e.gw.count() != 1 || !strings.Contains(e.gw.last().n.Text, "2 Alert Groups") {
 		t.Errorf("with a token: %+v", e.gw.sent)
+	}
+}
+
+// TestSenderCallDelay is muster_gateway_call_delay_seconds on a manual clock: observed once per call, at the first
+// attempt that is made, from the call's not_before. A call made at once observes 0; a later call held by
+// gateway.combine_window observes only the time after the window; a call that waited for a limiter token observes the
+// wait; a call whose start was kept, as a Page queued a call behind it, observes the time until the attempt made once
+// it was due again; a call whose first attempt the gateway asked to wait, or failed transiently, observes that attempt
+// and not its retry; a call dropped before any attempt, one Not delivered without an attempt, and one that Muster
+// refused without reaching the gateway (NotSent) are not observed.
+func TestSenderCallDelay(t *testing.T) {
+	const gw, second = "CN00000000GW10", "CN00000000GW11"
+	e := newSender(t)
+	before := delaysOf(t, gw)
+	e.page(t, 1, 10, 1)
+	e.round(t)
+	if d := delaysOf(t, gw).since(before); e.gw.count() != 1 || d.count != 1 || d.sum != 0 || d.le["0.1"] != 1 {
+		t.Fatalf("a call made at once observed %+v", d)
+	}
+
+	// The first call ended at c0: the next one may go at c0 + CombineWindow, and goes 2 s later.
+	e.advance(10 * time.Second)
+	e.page(t, 1, 10, 2)
+	before = delaysOf(t, gw)
+	e.round(t)
+	if d := delaysOf(t, gw).since(before); e.gw.count() != 1 || d.count != 0 {
+		t.Fatalf("within the window: %d sent, observed %+v", e.gw.count(), d)
+	}
+	e.advance(CombineWindow - 10*time.Second + 2*time.Second)
+	e.round(t)
+	if d := delaysOf(t, gw).since(before); e.gw.count() != 2 || d.count != 1 || !near(d.sum, 2) ||
+		d.le["1"] != 0 || d.le["2.5"] != 1 {
+		t.Errorf("a call held by the window observed %+v", d)
+	}
+
+	e = newSender(t)
+	e.lim.deny, e.lim.due = true, c0.Add(time.Second)
+	before = delaysOf(t, gw)
+	e.page(t, 1, 10, 1)
+	e.round(t)
+	e.lim.deny = false
+	e.advance(time.Second + SenderTokenMargin)
+	e.round(t)
+	if d := delaysOf(t, gw).since(before); e.gw.count() != 1 || d.count != 1 ||
+		!near(d.sum, (time.Second+SenderTokenMargin).Seconds()) {
+		t.Errorf("a call that waited for a token observed %+v", d)
+	}
+
+	e = newSender(t)
+	before = delaysOf(t, gw)
+	e.page(t, 1, 10, 1)
+	rows, err := e.f.ClaimDueCalls(t.Context(), claimParams(e.s))
+	if err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	c, err := e.s.prepare(t.Context(), rows[0])
+	if err != nil || c == nil {
+		t.Fatal(c, err)
+	}
+	e.page(t, 1, 10, 2)
+	if err := e.s.unstart(t.Context(), c, c0.Add(5*time.Second)); err != nil || e.callOf(0).state != CallSending {
+		t.Fatalf("the start was not kept: %+v, %v", e.callOf(0), err)
+	}
+	e.advance(5 * time.Second)
+	e.round(t)
+	if d := delaysOf(t, gw).since(before); e.gw.count() != 1 || e.callOf(0).state != CallAccepted || d.count != 1 ||
+		!near(d.sum, 5) {
+		t.Errorf("a call whose start was kept observed %+v", d)
+	}
+
+	for _, first := range []delivery.Outcome{
+		{Kind: delivery.OutcomeRetryAfter, RetryAfter: 30 * time.Second, Scope: delivery.ScopeDestination},
+		{Kind: delivery.OutcomeTransient, Error: "unavailable"},
+	} {
+		e = newSender(t)
+		e.gw.script(first)
+		before = delaysOf(t, gw)
+		e.page(t, 1, 10, 1)
+		e.round(t)
+		e.advance(e.callOf(0).nextAttempt.Time.Sub(e.business.Now()))
+		e.round(t)
+		if d := delaysOf(t, gw).since(before); e.gw.count() != 2 || e.callOf(0).state != CallAccepted ||
+			d.count != 1 || d.sum != 0 {
+			t.Errorf("after %s: %d sent, %+v, observed %+v", first.Kind, e.gw.count(), e.callOf(0), d)
+		}
+	}
+
+	e = newSender(t)
+	before, other := delaysOf(t, gw), delaysOf(t, second)
+	e.page(t, 1, 10, 1)
+	e.f.setStatus(1, "acknowledged")
+	e.page(t, 2, 11, 2)
+	e.round(t)
+	if e.gw.count() != 0 || e.callOf(0).state != CallDropped || e.callOf(1).reason.String != groups.PageNoConfirmedContact {
+		t.Fatalf("%d sent, %+v, %+v", e.gw.count(), e.callOf(0), e.callOf(1))
+	}
+	if d, o := delaysOf(t, gw).since(before), delaysOf(t, second).since(other); d.count != 0 || o.count != 0 {
+		t.Errorf("calls without an attempt observed %+v and %+v", d, o)
+	}
+
+	e = newSender(t)
+	e.gw.script(delivery.Outcome{Kind: delivery.OutcomeFatal, Error: bridge.MessageNotGateway, NotSent: true})
+	before = delaysOf(t, gw)
+	e.page(t, 1, 10, 1)
+	e.round(t)
+	if d := delaysOf(t, gw).since(before); e.callOf(0).reason.String != groups.PageGatewayDeleted || d.count != 0 {
+		t.Errorf("a call that Muster refused without reaching the gateway: %+v, observed %+v", e.callOf(0), d)
 	}
 }
 
