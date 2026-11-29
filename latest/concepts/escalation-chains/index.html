@@ -3600,8 +3600,10 @@ chains, and the Team page names a Team's chains. Under "Normal and important" th
 Notification rules decide what exactly a Page does, and that Muster sends no direct messages: a Page is a Mention in the
 Thread of the Root message.</p>
 <p>"How it went" lists the recent Alert Groups the chain ran on, with their Pages, the steps it skipped and what stopped
-it. The screenshot is of a run that a person acknowledged:</p>
-<p><img alt="How it went on the chain page of payments: the Alert Group, step 1 with its Page not delivered, and Stopped: acknowledged" class="screenshot" src="../../assets/screenshots/concepts/escalation-chains/03-how-it-went.png" /></p>
+it. Each Page has its outcome, and each person it names one of their own: where these differ, as for a Page delivered
+to one person and not to another who has no linked account, the Page lists its people, each with theirs and the
+reason it did not reach them. The screenshot is of two runs that a person acknowledged:</p>
+<p><img alt="How it went on the chain page of payments: an Alert Group whose Page did not reach petr, and one whose Page reached petr and not olga, each Stopped: acknowledged" class="screenshot" src="../../assets/screenshots/concepts/escalation-chains/03-how-it-went.png" /></p>
 <h2 id="when-chains-run">When chains run<a class="headerlink" href="#when-chains-run" title="Permanent link">&para;</a></h2>
 <p>The chains that run on an Alert Group are those its Route names and — where the Route has "Also to the Teams from the
 label" (<code>deliver_to_teams</code>) and "Run the Teams' Escalation chains" (<code>run_team_chains</code>) on — those that each of its Teams
