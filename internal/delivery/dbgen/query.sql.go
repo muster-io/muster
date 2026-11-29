@@ -372,6 +372,23 @@ WITH due AS MATERIALIZED (
       AND (ds.connection_id IS NULL
            OR CASE WHEN $9::bigint[] IS NULL THEN true
                    ELSE ds.connection_id <> ALL ($9::bigint[]) END)
+      AND CASE WHEN $8::bigint[] IS NULL
+                    AND $9::bigint[] IS NULL THEN true
+               ELSE EXISTS (SELECT 1
+                            FROM destinations h
+                            CROSS JOIN LATERAL (SELECT 1
+                                                FROM deliveries y
+                                                WHERE y.org_id = h.org_id AND y.destination_id = h.id
+                                                  AND y.state = 'pending' AND y.next_attempt_at <= $4::timestamptz
+                                                ORDER BY y.next_attempt_at
+                                                LIMIT 1) w
+                            WHERE h.org_id = $3 AND h.health = 'healthy'
+                              AND CASE WHEN $8::bigint[] IS NULL THEN true
+                                       ELSE h.id <> ALL ($8::bigint[]) END
+                              AND (h.connection_id IS NULL
+                                   OR CASE WHEN $9::bigint[] IS NULL THEN true
+                                           ELSE h.connection_id <> ALL ($9::bigint[])
+                                      END)) END
     ORDER BY x.next_attempt_at, x.last_delivered_at NULLS FIRST, x.id
     LIMIT $10
     FOR UPDATE OF x SKIP LOCKED
@@ -423,30 +440,43 @@ type ClaimDueDeliveriesRow struct {
 // token's time plus TokenMargin. Their rows are left untouched, so a spent limiter costs a round at most one claimed
 // batch of refused takes of the work that is not Urgent, and of the Urgent work one per visit of the Urgent ranks and
 // one per batch due now that finds its token due; NULL skips none. It is a filter, not part of the index range: the
-// claim reads past the skipped rows due before the others. Within one replica no row takes a token that a refused row
-// of an earlier rank waits for; within a rank the order is by due time, and a refused row is due at its token's time
-// plus TokenMargin. Configuration edits wait as long as the work before them uses up the limiter — Alert Groups that
-// keep flapping, for one — and none is dropped: an edit that waits is carried by the next change of its Alert Group,
-// which ends the mark, and a delivered edit ends it too. A claimed edit without a token is released at once, due when
-// the token is (RescheduleDelivery), so a claimed batch never holds a token or a lease against the work before it. A
-// delivery a Storm holds waits for its Storm, and one of a deleted Destination is claimed only for its final edit or,
-// never published there, to end it (prepare): an Enqueue that read the Destination's entries before its deletion
-// committed can create one after the deletion ended the others, and a Publication claimed before it committed can fail
-// meanwhile (C-11.FR-14). The choice is a materialized CTE, run once: as a subquery in FROM, PostgreSQL may plan it as
-// the inner side of a nested loop over every delivery, run once per row. The two equalities bound a range of
-// deliveries_due_v2_idx, read in next_attempt_at order; an OR of ranks would be a filter over every pending delivery.
-// The skip lists are each a CASE on NULL, not a coalesce: a generic plan, which sees neither array, takes `<> ALL` of
-// an array for ten values it does not know, each kept by 1 − 1/n of a column with n distinct values, so with one
-// Connection it expected no Destination to pass, looped over every Destination through its pending deliveries and
-// sorted them all to keep a batch; it takes the CASE for half the rows and reads deliveries_due_v2_idx in order, while
-// a custom plan folds it to true or to the `<> ALL` of its array, estimated as before.
+// claim reads past the skipped rows due before the others, and with nothing else due it read every due row of its rank
+// to come back empty, 0.4 s under a custom plan and 0.9 s under a generic one for 320,000 due rows of the only
+// Connection held. So, with a skip list, the claim first looks for a healthy Destination outside the lists with a
+// pending delivery due by @due, probing each one's range of deliveries_destination_pending_idx for its first row, and
+// claims nothing without one: a Var-free condition, a one-time filter that skips the whole choice and leaves its row
+// estimates as they are. Any delivery the claim could take passes the probe, which ignores the rank, the lease, the
+// Storm and a deletion, so the probe only spares work. It costs 1.4 to 2.4 µs for each healthy Destination outside
+// the lists that it probes before it finds due work, 2 buffers each and 3 behind the index of 400,000 pending
+// deliveries: 1.5 to 2.5 ms more per claim for 1,000 to 1,251 idle Destinations, and a round makes several such
+// claims, one per rank and batch, while a limiter holds. The ORDER BY of the probe keeps it on that index: a LIMIT 1
+// alone lets a plan that expects every row to match take any index, and with every delivery on one Destination it
+// read each of them for each idle Destination it probed. A claim of one rank still reads past the skipped rows when
+// the Destinations outside the lists have due work of other ranks only. Within one replica no row takes a token that
+// a refused row of an earlier rank waits for; within a rank the order is by due time, and a refused row is due at its
+// token's time plus TokenMargin. Configuration edits wait as long as the work before them uses up the limiter — Alert
+// Groups that keep flapping, for one — and none is dropped: an edit that waits is carried by the next change of its
+// Alert Group, which ends the mark, and a delivered edit ends it too. A claimed edit without a token is released at
+// once, due when the token is (RescheduleDelivery), so a claimed batch never holds a token or a lease against the work
+// before it. A delivery a Storm holds waits for its Storm, and one of a deleted Destination is claimed only for its
+// final edit or, never published there, to end it (prepare): an Enqueue that read the Destination's entries before its
+// deletion committed can create one after the deletion ended the others, and a Publication claimed before it committed
+// can fail meanwhile (C-11.FR-14). The choice is a materialized CTE, run once: as a subquery in FROM, PostgreSQL may
+// plan it as the inner side of a nested loop over every delivery, run once per row. The two equalities bound a range
+// of deliveries_due_v2_idx, read in next_attempt_at order; an OR of ranks would be a filter over every pending
+// delivery. The skip lists are each a CASE on NULL, not a coalesce: a generic plan, which sees neither array, takes
+// `<> ALL` of an array for ten values it does not know, each kept by 1 − 1/n of a column with n distinct values, so
+// with one Connection it expected no Destination to pass, looped over every Destination through its pending
+// deliveries and sorted them all to keep a batch; it takes the CASE for half the rows and reads deliveries_due_v2_idx
+// in order, while a custom plan folds it to true or to the `<> ALL` of its array, estimated as before.
 // The update finds the chosen rows by their primary key, as one array of ids the choice yields once: joined to the
 // CTE, a plan that expects many chosen rows, as a generic plan does, which cannot know @lim and expects a tenth of the
 // due rows, may hash the choice against a sequential scan of the whole table. The rows come back in no particular
 // order, not that of the choice; the worker sorts them. The claims of ClaimDueReplies, ClaimDueWebhookEvents and
 // ClaimBrokenProbes here, of ClaimDueTimers (internal/timers), ClaimDueCalls and ClaimGatewayProbes
 // (internal/gateways), ClaimOpenGroupUpdate (internal/groups) and ClaimIntegrations (internal/ingest) copy this shape,
-// without the ranks, which only Root messages have; a fix of it applies to them too.
+// without the ranks, which only Root messages have; a fix of it applies to them too. Only ClaimDueReplies and
+// ClaimDueWebhookEvents have skip lists, and so a gate of their own.
 func (q *Queries) ClaimDueDeliveries(ctx context.Context, arg ClaimDueDeliveriesParams) ([]ClaimDueDeliveriesRow, error) {
 	rows, err := q.db.Query(ctx, claimDueDeliveries,
 		arg.Owner,
@@ -492,6 +522,17 @@ WITH due AS MATERIALIZED (
       AND (ds.connection_id IS NULL
            OR CASE WHEN $7::bigint[] IS NULL THEN true
                    ELSE ds.connection_id <> ALL ($7::bigint[]) END)
+      AND CASE WHEN $6::bigint[] IS NULL
+                    AND $7::bigint[] IS NULL THEN true
+               ELSE EXISTS (SELECT 1
+                            FROM destinations h
+                            WHERE h.org_id = $3 AND h.health = 'healthy'
+                              AND CASE WHEN $6::bigint[] IS NULL THEN true
+                                       ELSE h.id <> ALL ($6::bigint[]) END
+                              AND (h.connection_id IS NULL
+                                   OR CASE WHEN $7::bigint[] IS NULL THEN true
+                                           ELSE h.connection_id <> ALL ($7::bigint[])
+                                      END)) END
       AND NOT EXISTS (SELECT 1
                       FROM thread_replies p
                       WHERE p.org_id = x.org_id AND p.delivery_id = x.delivery_id AND p.state = 'pending'
@@ -531,8 +572,12 @@ type ClaimDueRepliesRow struct {
 // Destinations of @skip_destinations and of the Connections of @skip_connections as ClaimDueDeliveries does
 // (ClaimDueDeliveries, Round). The choice is a materialized CTE, run once, as in ClaimDueDeliveries: planned as the
 // inner side of a nested loop over every reply, it ran once per row and took seconds once replies had piled up. The
-// skip lists are CASEs on NULL, as there. Each reply comes back with its delivery, whose attempt in flight the worker
-// waits for before it prepares the reply (Round).
+// skip lists are CASEs on NULL, as there. With a skip list the claim first looks for a healthy Destination outside the
+// lists and claims nothing without one, a one-time filter as in ClaimDueDeliveries: when the lists cover every healthy
+// Destination, the only Connection held for one, it read every due reply to come back empty, 0.1 s for 106,600 of
+// them, and now reads none. No index finds the replies of one Destination, so it looks for no due reply there, and a
+// Destination outside the lists with no due reply still lets the claim read past the skipped ones. Each reply comes
+// back with its delivery, whose attempt in flight the worker waits for before it prepares the reply (Round).
 func (q *Queries) ClaimDueReplies(ctx context.Context, arg ClaimDueRepliesParams) ([]ClaimDueRepliesRow, error) {
 	rows, err := q.db.Query(ctx, claimDueReplies,
 		arg.Owner,
@@ -572,6 +617,17 @@ WITH due AS MATERIALIZED (
       AND ds.deleted_at IS NULL
       AND CASE WHEN $6::bigint[] IS NULL THEN true
                ELSE x.destination_id <> ALL ($6::bigint[]) END
+      AND CASE WHEN $6::bigint[] IS NULL THEN true
+               ELSE EXISTS (SELECT 1
+                            FROM destinations h
+                            CROSS JOIN LATERAL (SELECT 1
+                                                FROM webhook_events y
+                                                WHERE y.org_id = h.org_id AND y.destination_id = h.id
+                                                  AND y.state = 'pending'
+                                                ORDER BY y.alert_group_id, y.sequence
+                                                LIMIT 1) w
+                            WHERE h.org_id = $3 AND h.health = 'healthy' AND h.deleted_at IS NULL
+                              AND h.id <> ALL ($6::bigint[])) END
       AND NOT EXISTS (SELECT 1
                       FROM webhook_events p
                       WHERE p.org_id = x.org_id AND p.destination_id = x.destination_id
@@ -612,8 +668,15 @@ type ClaimDueWebhookEventsRow struct {
 // bucket with its Root requests, which a change of configuration can re-render. The choice is a materialized CTE, run
 // once, as in ClaimDueDeliveries, and the skip list a CASE on NULL as there: with one webhook Destination, a generic
 // plan expected `<> ALL` of the array it cannot see to keep no event, and probed the head of every due event before
-// sorting them. Each event comes back with its Destination and Alert Group, whose event in flight the worker waits for
-// before it prepares the next (Round).
+// sorting them. With a skip list the claim first looks for a healthy Destination outside it that is not deleted and
+// has a pending event, probing each one's range of webhook_events_head_idx for its first row, and claims nothing
+// without one, a one-time filter as in ClaimDueDeliveries: with its only Destination skipped, it read every due event
+// to come back empty, 0.04 s under a custom plan and 0.09 s under a generic one for 120,000 pending events, and now
+// reads none. The probe ignores the due time, the lease and the head, so it only spares work, at about 1 µs per
+// Destination it probes. Its ORDER BY keeps it on that index: with every event on one Destination, a plan that expects
+// any Destination to match took LIMIT 1 of another index and read every pending event for each Destination it
+// probed, 11 s for 251 of them. Each event comes back with its Destination and Alert Group, whose event in flight the
+// worker waits for before it prepares the next (Round).
 func (q *Queries) ClaimDueWebhookEvents(ctx context.Context, arg ClaimDueWebhookEventsParams) ([]ClaimDueWebhookEventsRow, error) {
 	rows, err := q.db.Query(ctx, claimDueWebhookEvents,
 		arg.Owner,

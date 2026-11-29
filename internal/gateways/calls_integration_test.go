@@ -369,6 +369,43 @@ func TestIntegrationCalls(t *testing.T) {
 	})
 }
 
+// TestIntegrationCallDelay is muster_gateway_call_delay_seconds on PostgreSQL, from the not_before that GetLeasedCall
+// reads: the first call to a person, made at once, observes 0; the next one, held by gateway.combine_window, observes
+// only the time after the window; a call dropped before any attempt is not observed. TestIntegrationRoundRetryAfter
+// shows a call held by the gateway's RetryAfter.
+func TestIntegrationCallDelay(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, srv dbtest.Server) {
+		const id = "CN0000000000G1"
+		e := setupCalls(t, srv, 2)
+		s := e.sender("r1", e.gateway)
+		p1, p2 := e.users[0], e.users[1]
+		before := delaysOf(t, id)
+		e.page(t, p1, e.group(t, "Disk1", "warning"))
+		e.round(t, s)
+		if d := delaysOf(t, id).since(before); len(e.gateway.sentTexts()) != 1 || d.count != 1 || d.sum != 0 {
+			t.Fatalf("the first call observed %+v", d)
+		}
+		e.business.Advance(10 * time.Second)
+		e.page(t, p1, e.group(t, "Disk2", "warning"))
+		e.business.Advance(CombineWindow - 10*time.Second + 2*time.Second)
+		e.round(t, s)
+		if d := delaysOf(t, id).since(before); len(e.gateway.sentTexts()) != 2 || d.count != 2 || !near(d.sum, 2) {
+			t.Fatalf("the call held by the window observed %+v", d)
+		}
+
+		g := e.group(t, "Disk3", "warning")
+		e.page(t, p2, g)
+		e.ack(t, g)
+		e.round(t, s)
+		if n := e.count(t, `SELECT count(*) FROM gateway_calls WHERE user_id = $1 AND state = 'dropped'`, p2); n != 1 {
+			t.Fatalf("%d calls dropped", n)
+		}
+		if d := delaysOf(t, id).since(before); len(e.gateway.sentTexts()) != 2 || d.count != 2 {
+			t.Errorf("the dropped call: %d sent, observed %+v", len(e.gateway.sentTexts()), d)
+		}
+	})
+}
+
 // TestIntegrationTwoSenders is C-30.FR-4 and NFR-4 on PostgreSQL: two senders of two replicas round concurrently over
 // the calls to many people and send each once; a replica that lost its lease during a slow call — here, whose outcome
 // never committed — is followed by the other, which sends again with the same Idempotency-Key and text, gets the

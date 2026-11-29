@@ -9,6 +9,8 @@ depends_on: [S-185]
 covers: [C-33.FR-5, C-33.FR-6, C-33.FR-7, C-33.FR-8, C-33.FR-9, C-33.FR-13, C-33.FR-15, C-33.FR-16, C-33.FR-17, C-33.FR-19, C-33.AC-7, C-33.AC-10, C-33.AC-11, C-33.AC-14]
 files_touched:
   - internal/provider/provider.go
+  - internal/provider/provider_test.go
+  - internal/provider/resourcekit.go
   - internal/provider/resource_team.go
   - internal/provider/resource_team_test.go
   - internal/provider/teamlist.go
@@ -35,8 +37,8 @@ files_touched:
   - examples/data-sources/muster_team/data-source.tf
 acceptance:
   - "[C-33.FR-5, C-33.FR-7, C-33.FR-13, C-33.FR-19] `muster_team` creates, updates and deletes a Team, each write with `managed_by` `terraform`, with its slug, description, Working hours of its own, Team matchers, identity provider entries (`claim`, `group`, subtrees `a/b/*` included) and a Team mention on the second Mattermost Connection of S-184; a second plan shows no change; `destination_entries`, `chain_entries`, `user_count`, `mention_connections` and the derived reads are not attributes, and the resource never sends `destination_entries` or `chain_entries` (`TestAccTeam_*`)."
-  - "[C-33.FR-8, C-33.FR-16, C-33.AC-11] A `muster_mattermost_destination` owned by the Team (`owning_team_id`) and named in the Team's `muster_team_destinations` with the condition `critical` applies in one apply without a cycle; a Destination entry added to the Team through the API shows in the next plan and is removed by the apply; renaming the Team by `muster_team` and changing its list in the same apply keeps both, run ten times with `-parallelism=10`; destroying `muster_team_destinations` empties the list and leaves the Team (`TestAccTeamDestinations_*`)."
-  - "[C-33.FR-15, C-33.AC-10] With alice added by `muster_team_member` and bob in the Team through an identity provider entry matched at his sign-in with the fake OIDC server: an apply and a destroy of alice's resource leave bob in the Team; alice, also matched by the identity provider, stays with the source `idp` after her resource is destroyed; carol, added by hand through the API, is untouched; a `muster_team_member` for a User already added by hand takes the addition over without a change; removing alice's addition through the API makes the next plan add her again (`TestAccTeamMember_*`)."
+  - "[C-33.FR-8, C-33.FR-16, C-33.AC-11] A `muster_mattermost_destination` owned by the Team (`owning_team_id`) and named in the Team's `muster_team_destinations` with the condition `critical` applies in one apply without a cycle; a Destination entry added to the Team through the API shows in the next plan and is removed by the apply; renaming the Team by `muster_team` and changing its list in the same apply keeps both, run ten times at the default parallelism of 10, with the list naming the Team through `data.muster_team` so that both write at once; destroying `muster_team_destinations` empties the list and leaves the Team (`TestAccTeamDestinations_*`)."
+  - "[C-33.FR-15, C-33.AC-10] With alice added by `muster_team_member` and bob in the Team through an identity provider entry matched at his sign-in with the fake OIDC server, both Users created by that sign-in, since Muster never merges accounts by login: an apply and a destroy of alice's resource leave bob in the Team; alice, also matched by the identity provider, stays with the source `idp` after her resource is destroyed; carol, added by hand through the API, is untouched; a `muster_team_member` for a User already added by hand takes the addition over without a change; removing alice's addition through the API makes the next plan add her again (`TestAccTeamMember_*`)."
   - "[C-33.FR-5, C-33.AC-14] `muster_schedule` with two Rotation layers — weekly and daily, with people from `data.muster_user` — applies; a change of the second layer's people keeps both layers' ids; an Override created through the API stays after the next apply and shows no change; `main` makes it the Team's main Schedule; `next_gap`, `gap_alert_active` and the On-call are not attributes (`TestAccSchedule_*`)."
   - "[C-33.FR-17] Destroying a `muster_team` whose Schedule is not managed by Terraform is refused by the server, and the diagnostic carries its code (`TestAccTeam_refusedDelete`)."
   - "[C-33.FR-6] `data.muster_user` finds alice by `login`, by `email` and by `id`, answering `id`, `name`, `login`, `email`, `role` and `status`; `data.muster_team` finds a Team by `slug` and by `id`; a value that matches nothing, or more than one User, is an error that names it (`TestAccDataSourceUser`, `TestAccDataSourceTeam`)."
@@ -65,13 +67,18 @@ issue: 704
 ## Contracts
 
 - **`muster_team`** (Team operations): `name`, `slug`, `description`, `own_working_hours`, `working_hours`,
-  `matchers`, `idp_entries` (`claim`, `group`), `team_mentions` (`connection_id`, `group`); computed `id`, `etag`.
-  An update sends these fields and leaves out `destination_entries` and `chain_entries`, which the API then keeps.
+  `matchers`, `idp_entries` (`claim`, `group`), `team_mentions` (`connection_id`, `group`, `group_id`); computed `id`,
+  `etag`. `team_mentions` and the `days` of Working hours are sets, since Muster returns them in its own order;
+  `working_hours` is required exactly when `own_working_hours` is true, checked at plan time, since Muster reads it
+  only then. An update sends these fields and leaves out `destination_entries` and `chain_entries`, which the API then
+  keeps.
   Because the Team's lists write the same object, its update and delete use the shared-object path of `resourcekit`
   (S-182): the Team's lock, a fresh read, the comparison of these fields with the prior state, and the ETag of the
   read.
-- **`muster_team_destinations`** (`getTeam`, `updateTeam`): `team_id` (forces a replacement), `entries` — a list of
-  `destination_id` and `severity_condition` (`any` by default) — authoritative; computed `etag` for the plan only.
+- **`muster_team_destinations`** (`getTeam`, `updateTeam`): `team_id` (forces a replacement), `entries` — a set of
+  `destination_id` and `severity_condition` (`any` by default), since Muster reads the entries in `public_id` order —
+  authoritative; computed `etag` for the plan only. Muster adds a `team` Mention entry to a Destination that the
+  Team's list names (C-28.FR-6), so that Destination's configuration carries it, or the next plan removes it.
   `teamlist.go`: Create, Update and Delete take the Team's lock, read the Team, compare its list with the prior state
   (an Update whose list changed in Muster since the refresh gets the error of C-33.FR-8), replace only
   `destination_entries` — with an empty list on Delete — and send the ETag of that read. Read compares the Team's list
@@ -83,7 +90,11 @@ issue: 704
   `name`, `time_zone`, `main`, `gap_alert`, `rotation_layers` — each `name`, `user_ids`, `shift_length`,
   `shift_seconds`, `handover_time`, `handover_day`, `start_date`, `limits`, with the computed `id` that the next update
   sends back so that a layer keeps its identity; a layer is matched to the state by its position. Computed `id`,
-  `etag`. `main` false on the main Schedule is refused by the server (C-27.FR-12), as Muster gives it.
+  `etag`. `main` false on the main Schedule is refused by the server (C-27.FR-12), as Muster gives it. `time_zone` and
+  `main` have no fixed default: left out, they take Muster's value (the Organization's time zone at creation), so a
+  change made elsewhere is not undone. Making a Schedule main changes the previous main Schedule in Muster, so a write
+  or a destroy of that one in the same apply ends in the error of C-33.FR-8. A Rotation layer's people must be in the
+  Team (`422` `not_pageable`), so a configuration orders the Schedule after its `muster_team_member` resources.
 - **`data.muster_user`** (`listUsers` with `q`, then an exact match; `getUser`): one of `login`, `email`, `id`.
   **`data.muster_team`** (`listTeams`, `getTeam`): one of `slug`, `id`.
 
@@ -97,12 +108,18 @@ issue: 704
 
 ## Verification
 
-In a clone of the provider, with `eval "$(test/muster-dev.sh up)"` and the provider installed as in S-182; the Users
-alice and bob created through the API, and bob signed in once through the fake OIDC server with the group `payments`
-(`/_fake/next-user`), as in S-117's Verification:
+In a clone of the provider, with `eval "$(test/muster-dev.sh up)"` and the provider installed as in S-182; alice
+signed in once through the fake OIDC server (`/_fake/next-user`), as in S-117's Verification, which creates her User,
+since Muster never merges accounts by login; bob signs in with the group `payments` after the first apply, since
+identity provider entries apply at the next sign-in:
 
 ```sh
 cat > main.tf <<'EOF'
+terraform {
+  required_providers {
+    muster = { source = "muster-io/muster" }
+  }
+}
 data "muster_user" "alice" { login = "alice" }
 data "muster_connection" "mm" { name = "Example Mattermost" }
 resource "muster_team" "payments" {
@@ -117,18 +134,20 @@ resource "muster_team_member" "alice" {
 resource "muster_mattermost_destination" "payments" {
   name           = "payments-critical"
   connection_id  = data.muster_connection.mm.id
-  team_id        = "team-1"
+  team_id        = "team-dev"
   channel_id     = "ch-payments-critical"
   owning_team_id = muster_team.payments.id
+  mention_entries = [{ target = { kind = "team", team_id = muster_team.payments.id } }]
 }
 resource "muster_team_destinations" "payments" {
   team_id = muster_team.payments.id
   entries = [{ destination_id = muster_mattermost_destination.payments.id, severity_condition = "critical" }]
 }
 resource "muster_schedule" "main" {
-  team_id   = muster_team.payments.id
-  name      = "Main"
-  time_zone = "Europe/Berlin"
+  depends_on = [muster_team_member.alice]
+  team_id    = muster_team.payments.id
+  name       = "Main"
+  time_zone  = "Europe/Berlin"
   rotation_layers = [{
     name = "Weekly", user_ids = [data.muster_user.alice.id], shift_length = "week",
     handover_time = "10:00", handover_day = "monday", start_date = "2026-11-23"
@@ -136,11 +155,12 @@ resource "muster_schedule" "main" {
 }
 EOF
 terraform apply -auto-approve && terraform plan -detailed-exitcode; echo "exit=$?"                     # exit=0
+# bob signs in through the fake OIDC server with the group payments
 A=(-H "Authorization: Bearer $MUSTER_TOKEN"); API=$MUSTER_ENDPOINT/api/v1
 T=$(terraform state show -no-color muster_team.payments | awk '$1=="id"{print $3}' | tr -d '"')
 curl -s "${A[@]}" $API/teams/$T/users | jq -c '[.items[] | {l: .user.login, s: .sources}]'
 # [{"l":"alice","s":["by_hand"]},{"l":"bob","s":["idp"]}]
-terraform destroy -target=muster_team_member.alice -auto-approve > /dev/null
+terraform destroy -target=muster_team_member.alice -auto-approve > /dev/null   # the Schedule depends on it: 2 destroyed
 curl -s "${A[@]}" $API/teams/$T/users | jq -c '[.items[].user.login]'                                  # ["bob"]
 curl -s "${A[@]}" $API/teams/$T | jq -c '{d: [.destination_entries[] | .severity_condition], m: .managed_by}'
 # {"d":["critical"],"m":"terraform"}

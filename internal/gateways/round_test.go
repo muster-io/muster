@@ -333,6 +333,46 @@ func TestSenderRoundHeldCall(t *testing.T) {
 	}
 }
 
+// TestSenderRoundCallDelay is muster_gateway_call_delay_seconds for calls held by the gateway's RetryAfter among calls
+// attempted at once, on a manual clock. The call asked to wait observes its first attempt and not its retry; the call
+// that its preparation started before the answer was recorded, and that then waited again, unstarted, is observed
+// once, at the attempt made after the hold, with the hold; so is the call that got no token during the hold; the call
+// through the other gateway observes its own wait, by its own Connection.
+func TestSenderRoundCallDelay(t *testing.T) {
+	const gw, second = "CN00000000GW10", "CN00000000GW11"
+	e := newSender(t)
+	lim := newBucket(10)
+	held := make(chan struct{})
+	lim.held = func() { close(held) }
+	g := gatedRound(t, e, lim, func() { <-held })
+	g.answer = answerA(delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: 30 * time.Second})
+	before, other := delaysOf(t, gw), delaysOf(t, second)
+	e.round(t)
+	lim.held = nil
+	// A, queued at c0, and C, queued at c0 + 2 s through the other gateway, are made at c0 + 3 s.
+	if d := delaysOf(t, gw).since(before); d.count != 1 || !near(d.sum, 3) || !unstarted(e.callOf(1)) {
+		t.Fatalf("before the hold: observed %+v, B %+v", d, e.callOf(1))
+	}
+	if o := delaysOf(t, second).since(other); o.count != 1 || !near(o.sum, 1) {
+		t.Errorf("through the other gateway: observed %+v", o)
+	}
+
+	hold := 30*time.Second + SenderTokenMargin
+	e.advance(hold)
+	e.round(t)
+	// After the hold, at c0 + 3 s + hold: B, queued at c0 + 1 s, and D, queued at c0 + 3 s; A's retry is not observed.
+	want := 3 + (hold + 2*time.Second).Seconds() + hold.Seconds()
+	if d := delaysOf(t, gw).since(before); len(g.called()) != 5 || d.count != 3 || !near(d.sum, want) ||
+		d.le["30"] != 1 || d.le["60"] != 3 {
+		t.Errorf("after the hold: %d calls made, observed %+v, want 3 with the sum %v", len(g.called()), d, want)
+	}
+	for i := range 4 {
+		if c := e.callOf(i); c.state != CallAccepted {
+			t.Errorf("call %d %+v", i, c)
+		}
+	}
+}
+
 // TestSenderRoundBroken is a Fatal answer among calls attempted at once: once the round recorded that one call made the
 // gateway Broken, no call of the round prepared before goes through it. The call that its preparation started before
 // is not made and waits again, unstarted, due at once, and the sender is woken: its next preparation reads the Broken
