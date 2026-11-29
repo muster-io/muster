@@ -2267,8 +2267,8 @@ func TestDirectMessages(t *testing.T) {
 // TestMessagesTabOff covers messages_tab_off in /_fake/config (F-152): a direct message of an app whose Messages tab is
 // off, to the person's user id or to the D… of the direct chat, is messages_tab_disabled and kept nowhere, while
 // conversations.open still answers ok with the same D…, and the other app and a channel of the same app still post;
-// the bot and deleted refusals come first; an unknown app is refused, changing nothing; null leaves the list as it is;
-// with the tab on again, both ids post.
+// the bot and deleted refusals come before the tab, and the tab before the content; an unknown app is refused, changing
+// nothing; null leaves the list as it is; with the tab on again, both ids post.
 func TestMessagesTabOff(t *testing.T) {
 	f := start(t)
 	if a := putConfig(t, f, `{"messages_tab_off":["b"]}`); a.status != http.StatusOK ||
@@ -2279,6 +2279,7 @@ func TestMessagesTabOff(t *testing.T) {
 	for _, to := range []string{fakeslack.UserAlice, dm} {
 		slackError(t, post(t, f, map[string]any{"channel": to, "text": "code 1"}), "messages_tab_disabled")
 	}
+	slackError(t, post(t, f, map[string]any{"channel": dm}), "messages_tab_disabled")
 	a := chat(t, f, "conversations.open", botB, map[string]any{"users": fakeslack.UserAlice})
 	if ch, _ := a.body["channel"].(map[string]any); a.body["ok"] != true || ch["id"] != dm {
 		t.Errorf("conversations.open with the tab off = %s", a.raw)

@@ -596,7 +596,9 @@ func userOf(c caller) string {
 }
 
 // channelOf is the channel id of the caller's app, answered channel_not_found when it is unknown — a #name, a direct
-// chat and a user included — or private without the bot (F-098); false when it answered.
+// chat and a user included — or private without the bot (F-098); false when it answered. chat.postMessage sends a
+// user id and a person's D… to postDirect instead (people.go), so the rule holds for its other ids and for
+// chat.update, chat.delete and chat.postEphemeral.
 func channelOf(w http.ResponseWriter, c caller, cfg Config, id string) (Channel, bool) {
 	ch, ok := cfg.Channels[c.app.Key][id]
 	if !ok || ch.Private && !ch.Member {

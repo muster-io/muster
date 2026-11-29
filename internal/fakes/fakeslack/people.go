@@ -211,8 +211,8 @@ func dmPerson(app App, id string) (Person, bool) {
 	return all[i], true
 }
 
-// directTarget reports whether the channel of chat.postMessage names the bot's direct chat with a person of the app:
-// a user id, U… or W…, or the D… of that direct chat (F-096, F-152).
+// directTarget reports whether chat.postMessage goes to postDirect: for a user id, U… or W…, which postDirect resolves
+// or refuses, or the D… of a person's direct chat with the bot (F-096, F-152).
 func directTarget(app App, channel string) bool {
 	if strings.HasPrefix(channel, "U") || strings.HasPrefix(channel, "W") {
 		return true
