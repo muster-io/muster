@@ -6,6 +6,7 @@ import type { EntityRef } from './entityRef';
 import type { EscalationRunPageKind } from './escalationRunPageKind';
 import type { EscalationRunPageOutcome } from './escalationRunPageOutcome';
 import type { EscalationRunPagePerson } from './escalationRunPagePerson';
+import type { PageDestinationTypes } from './pageDestinationTypes';
 import type { PageEveryone } from './pageEveryone';
 import type { PageNotDeliveredReason } from './pageNotDeliveredReason';
 import type { TeamRef } from './teamRef';
@@ -26,6 +27,7 @@ export interface EscalationRunPage {
   /** The Team whose Team mention a `page_team` step wrote; null otherwise. */
   team: TeamRef | null;
   everyone: PageEveryone | null;
+  destination_types: PageDestinationTypes;
   outcome: EscalationRunPageOutcome;
   reason: PageNotDeliveredReason | null;
 }
