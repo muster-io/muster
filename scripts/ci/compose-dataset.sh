@@ -339,7 +339,7 @@ main() {
   facts_end=$(facts)
   if ! "$root/scripts/ci/compose-oom-check.sh" -p "$project" --env-file "$work/env" \
     -f "$root/deploy/compose/docker-compose.yml" -f "$work/ports.yml" 2>&1 | tee "$report/oom-check.txt"; then
-    fail "PostgreSQL lost a process to the OOM killer"
+    fail "the OOM check failed: PostgreSQL lost a process to the OOM killer, or its container is missing"
   fi
   signal9=$(compose logs --no-color postgres 2>/dev/null | grep -c -F 'terminated by signal 9' || true)
   if [ ! -s "$report/memory.log" ]; then
