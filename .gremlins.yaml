@@ -8,9 +8,9 @@ unleash:
   workers: 0 # one per CPU
   test-cpu: 0 # each test run may use every CPU
   # A mutant times out after this multiple of the coverage run's duration, which make mutation's warm-up leaves to the
-  # tests and the link: on 4 CPUs about 80 s for internal/groups, 150 s for delivery, 45 s for routing and 40 s for
-  # timers, where a healthy mutant takes at most about 15 s. gremlins has no absolute timeout, and a hanging mutant
-  # holds a worker for the whole timeout.
+  # tests and the link: on 4 CPUs 1.8 s for internal/groups, 3.5 s for delivery, 0.9 s for routing and 0.7 s for timers,
+  # so timeouts of about 90, 175, 45 and 35 s, where a healthy mutant takes at most about 15 s. gremlins has no absolute
+  # timeout, and a hanging mutant holds a worker for the whole timeout.
   timeout-coefficient: 50
   integration: false
   exclude-files: # generated code, as regular expressions on the path relative to the package, e.g. dbgen/query.sql.go
