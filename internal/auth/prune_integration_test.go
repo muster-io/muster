@@ -185,9 +185,9 @@ func TestIntegrationShortLivedPruning(t *testing.T) {
 }
 
 // TestIntegrationPruneBatchOnce is #741 for PruneSessions and PruneSignInThrottles: over a backlog of more than two
-// batches, on analyzed tables, a statement deletes exactly its batch of the Organization's rows past their pruning,
-// also planned as a nested loop over the table it deletes from, choosing its batch once; live rows and those of
-// another Organization stay.
+// batches, on tables analyzed before and after it arrived, a statement deletes exactly its batch of the
+// Organization's rows past their pruning, also planned as a nested loop over the table it deletes from, choosing its
+// batch once; live rows and those of another Organization stay.
 func TestIntegrationPruneBatchOnce(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		ctx := t.Context()
@@ -245,12 +245,14 @@ func TestIntegrationPruneBatchOnce(t *testing.T) {
 					FROM generate_series($8::int, $8::int + $9::int - 1) AS i`,
 					org, user, now.Add(-20*day), idle, now.Add(day), end, reason, first, n)
 			}
-			sessions(orgID, userID, 1, 7, true)
-			sessions(orgID, userID, 8, 2, false)
-			sessions(otherOrg, otherUser, 10, 3, true)
 			pruned := `SELECT count(*) FROM sessions WHERE org_id = $1
 				AND LEAST(ended_at, idle_expires_at, expires_at) < $2`
 			dbtest.DeletesBatchOnce(t, d.Pool, []string{"sessions"},
+				func() {
+					sessions(orgID, userID, 1, 7, true)
+					sessions(orgID, userID, 8, 2, false)
+					sessions(otherOrg, otherUser, 10, 3, true)
+				},
 				func(q dbtest.Querier) int64 { return count(q, pruned, orgID, now) },
 				func(q dbtest.Querier) int64 {
 					return count(q, `SELECT count(*) FROM sessions WHERE org_id = $1 AND ended_at IS NULL`, orgID) +
@@ -276,13 +278,15 @@ func TestIntegrationPruneBatchOnce(t *testing.T) {
 					SELECT $1, 'address', '192.0.2.' || i, 4, $2, NULL
 					FROM generate_series($3::int, $3::int + $4::int - 1) AS i`, org, failed, first, n)
 			}
-			throttles(orgID, 1, 7, true)
-			throttles(orgID, 8, 2, false)
-			throttles(otherOrg, 10, 3, true)
 			before := now.Add(-24 * time.Hour)
 			pruned := `SELECT count(*) FROM sign_in_throttles WHERE org_id = $1 AND last_failure_at < $2
 				AND (blocked_until IS NULL OR blocked_until < $2)`
 			dbtest.DeletesBatchOnce(t, d.Pool, []string{"sign_in_throttles"},
+				func() {
+					throttles(orgID, 1, 7, true)
+					throttles(orgID, 8, 2, false)
+					throttles(otherOrg, 10, 3, true)
+				},
 				func(q dbtest.Querier) int64 { return count(q, pruned, orgID, before) },
 				func(q dbtest.Querier) int64 {
 					return count(q, `SELECT count(*) FROM sign_in_throttles WHERE org_id = $1 AND last_failure_at >= $2`,

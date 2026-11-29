@@ -41,19 +41,26 @@ type Querier interface {
 }
 
 // DeletesBatchOnce checks del, a statement that deletes at most a batch of rows chosen with LIMIT … FOR UPDATE SKIP
-// LOCKED, over a backlog of more than two batches, with tables analyzed: run on a connection of pool, and on one that
-// plans it as a nested loop over the table it deletes from (LockRowsLoops), each in a transaction rolled back after
-// it, it deletes exactly the batch of the rows that eligible counts and none of those that kept counts, and the second
-// run chooses its batch once. A batch chosen in a subquery that a plan scans again for each row it deletes skips the
-// rows the statement already deleted, as locked by itself, and takes more than the batch.
-func DeletesBatchOnce(t testing.TB, pool *pgxpool.Pool, tables []string, eligible, kept func(q Querier) int64,
-	del func(ctx context.Context, q Querier, batch int32) (int64, error)) {
+// LOCKED, over the backlog of more than two batches that seed inserts into tables: with the statistics of tables
+// analyzed before seed, as muster migrate leaves them until autovacuum analyzes them again, and with those of the
+// backlog, run on a connection of pool and on one that plans it as a nested loop over the table it deletes from
+// (LockRowsLoops), each in a transaction rolled back after it, it deletes exactly the batch of the rows that eligible
+// counts and none of those that kept counts, and the run planned as a nested loop chooses its batch once. A batch
+// chosen in a subquery that a plan scans again for each row it deletes, as one that expects a single row to delete
+// does, skips the rows the statement already deleted, as locked by itself, and takes more than the batch.
+func DeletesBatchOnce(t testing.TB, pool *pgxpool.Pool, tables []string, seed func(),
+	eligible, kept func(q Querier) int64, del func(ctx context.Context, q Querier, batch int32) (int64, error)) {
 	t.Helper()
 	const batch = 3
 	ctx := t.Context()
-	if _, err := pool.Exec(ctx, "ANALYZE "+strings.Join(tables, ", ")); err != nil {
-		t.Fatal(err)
+	analyze := func() {
+		t.Helper()
+		if _, err := pool.Exec(ctx, "ANALYZE "+strings.Join(tables, ", ")); err != nil {
+			t.Fatal(err)
+		}
 	}
+	analyze()
+	seed()
 	backlog, stay := eligible(pool), kept(pool)
 	if backlog <= 2*batch || stay == 0 {
 		t.Fatalf("a backlog of %d rows and %d to keep, want more than %d and some", backlog, stay, 2*batch)
@@ -89,12 +96,17 @@ func DeletesBatchOnce(t testing.TB, pool *pgxpool.Pool, tables []string, eligibl
 				batch, chose, o.err, o.left, backlog, o.still, stay)
 		}
 	}
-	check("on a pool connection", run(ctx, pool.Begin), -1)
-	var nested outcome
-	loops := LockRowsLoops(t, pool.Config().ConnString(), func(ctx context.Context, c *pgx.Conn) {
-		nested = run(ctx, c.Begin)
-	})
-	check("planned as a nested loop", nested, loops)
+	for i, stats := range []string{"statistics from before the backlog", "statistics of the backlog"} {
+		if i > 0 {
+			analyze()
+		}
+		check(stats+", on a pool connection", run(ctx, pool.Begin), -1)
+		var nested outcome
+		loops := LockRowsLoops(t, pool.Config().ConnString(), func(ctx context.Context, c *pgx.Conn) {
+			nested = run(ctx, c.Begin)
+		})
+		check(stats+", planned as a nested loop", nested, loops)
+	}
 }
 
 // UpdateScans runs f on a connection to the database at connString that plans every prepared statement as mode, a

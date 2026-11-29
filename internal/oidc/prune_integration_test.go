@@ -15,9 +15,9 @@ import (
 )
 
 // TestIntegrationPruneAuthRequestsBatchOnce is #741 for PruneAuthRequests: over a backlog of more than two batches, on
-// an analyzed table, the statement deletes exactly its batch of the Organization's requests that expired, also planned
-// as a nested loop over the table it deletes from, choosing its batch once; requests still running and those of
-// another Organization stay.
+// a table analyzed before and after it arrived, the statement deletes exactly its batch of the Organization's requests
+// that expired, also planned as a nested loop over the table it deletes from, choosing its batch once; requests still
+// running and those of another Organization stay.
 func TestIntegrationPruneAuthRequestsBatchOnce(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		ctx := t.Context()
@@ -51,11 +51,13 @@ func TestIntegrationPruneAuthRequestsBatchOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		requests(w.orgID, 1, 7, now.Add(-10*time.Minute))
-		requests(w.orgID, 8, 2, now.Add(10*time.Minute))
-		requests(other, 10, 3, now.Add(-10*time.Minute))
 		expired := `SELECT count(*) FROM oidc_auth_requests WHERE org_id = $1 AND expires_at < $2`
 		dbtest.DeletesBatchOnce(t, w.d.Pool, []string{"oidc_auth_requests"},
+			func() {
+				requests(w.orgID, 1, 7, now.Add(-10*time.Minute))
+				requests(w.orgID, 8, 2, now.Add(10*time.Minute))
+				requests(other, 10, 3, now.Add(-10*time.Minute))
+			},
 			func(q dbtest.Querier) int64 { return count(q, expired, w.orgID, now) },
 			func(q dbtest.Querier) int64 {
 				return count(q, `SELECT count(*) FROM oidc_auth_requests WHERE org_id = $1 AND expires_at >= $2`,

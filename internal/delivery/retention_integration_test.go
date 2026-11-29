@@ -144,182 +144,220 @@ func TestPruneDeliveriesLive(t *testing.T) {
 	})
 }
 
+// batchEnv is the delivery runtime of setupLive with another Organization, its built-in Integration, its Default route
+// and a Destination, for the statements of a retention 90 days long.
+type batchEnv struct {
+	l                            *live
+	other, otherDest             int64
+	now, realNow                 time.Time
+	cutoff, old, recent, earlier time.Time
+	// number numbers the summary rows it inserts.
+	number int
+}
+
+func setupBatch(t *testing.T, s dbtest.Server) *batchEnv {
+	t.Helper()
+	ctx := t.Context()
+	b := &batchEnv{l: setupLive(t, s), number: 300000}
+	b.now, b.realNow = b.l.business.Now(), b.l.real.Now()
+	b.cutoff = b.now.AddDate(0, 0, -90)
+	b.old, b.recent, b.earlier = b.cutoff.AddDate(0, 0, -10), b.cutoff.AddDate(0, 0, 1), b.cutoff.AddDate(0, 0, -11)
+	b.other = b.id(t, `INSERT INTO organizations (public_id, name, time_zone, severity_label, severity_mapping,
+		severity_styles, critical_is_urgent, instance_labels, retention_stored_snapshots_days,
+		retention_alert_details_days, retention_alert_group_summaries_days, retention_audit_log_days, totp_required,
+		oidc_token_grace_seconds, created_at, updated_at)
+		VALUES ('RG0000000000BB', 'Other', 'UTC', 'severity', '[]', '[]', true, '{}', 14, 90, 730, 365, 'nobody',
+		604800, $1, $1) RETURNING id`, t0)
+	if err := integrations.EnsureBuiltin(ctx, integrations.NewStore(b.l.d.Pool), b.other, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := routing.EnsureDefault(ctx, routing.NewStore(b.l.d.Pool), b.other, t0); err != nil {
+		t.Fatal(err)
+	}
+	conn := b.id(t, `INSERT INTO connections (org_id, public_id, type, name, mattermost_server_url,
+		bot_token_ciphertext, bot_token_key_id, bot_token_updated_at, limiter_limit, limiter_per_seconds, created_at,
+		updated_at) VALUES ($1, 'CNAAAAAAAAAAB9', 'mattermost', 'bot', 'https://mm.example.org', '\x00', 'k1', $2,
+		1000, 1, $2, $2) RETURNING id`, b.other, t0)
+	b.otherDest = b.id(t, `INSERT INTO destinations (org_id, public_id, type, name, connection_id, mattermost_team_id,
+		mattermost_channel_id, mentions, limiter_limit, limiter_per_seconds, health, created_at, updated_at)
+		VALUES ($1, 'DSAAAAAAAAAAB9', 'mattermost', 'ops', $2, 'team', 'chan9', '{}', 1000, 1, 'healthy', $3, $3)
+		RETURNING id`, b.other, conn, t0)
+	return b
+}
+
+func (b *batchEnv) id(t *testing.T, sql string, args ...any) int64 {
+	t.Helper()
+	var v int64
+	if err := b.l.d.Pool.QueryRow(t.Context(), sql, args...).Scan(&v); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+	return v
+}
+
+func (b *batchEnv) countOn(t *testing.T, q dbtest.Querier, sql string, args ...any) int64 {
+	t.Helper()
+	var n int64
+	if err := q.QueryRow(t.Context(), sql, args...).Scan(&n); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+	return n
+}
+
+// summaryRow inserts a summary row of org on its Default route with the title, resolved at resolved or firing.
+func (b *batchEnv) summaryRow(t *testing.T, org int64, title string, resolved *time.Time) int64 {
+	t.Helper()
+	b.number++
+	status, by, reason, created := "firing", any(nil), any(nil), b.earlier
+	if resolved != nil {
+		status, by, reason, created = "resolved", "system", "resolved", resolved.Add(-time.Hour)
+	}
+	return b.id(t, `INSERT INTO alert_groups (org_id, public_id, number, route_id, group_key_labels, group_key_values,
+		group_key_sha256, title, summary, common_labels, common_annotations, integration_ids, status, severity_level,
+		urgent, resolved_at, resolved_by_kind, resolve_reason, created_at, last_changed_at)
+		VALUES ($1, $2, $3, (SELECT id FROM routes WHERE org_id = $1 AND is_default), '{alertname}', '{}',
+		        sha256(convert_to($2::text, 'UTF8')), $4, '', '{}', '{}',
+		        ARRAY[(SELECT id FROM integrations WHERE org_id = $1 ORDER BY id LIMIT 1)], $5, 'warning', false, $6,
+		        $7, $8, $9, $9)
+		RETURNING id`, org, fmt.Sprintf("AGRB%010d", b.number), b.number, title, status, resolved, by, reason,
+		created)
+}
+
+// deliveryRow inserts a delivery of the Alert Group to the Destination in the state, last changed at updated.
+func (b *batchEnv) deliveryRow(t *testing.T, org, dest, group int64, state string, updated time.Time) int64 {
+	t.Helper()
+	return b.id(t, `INSERT INTO deliveries (org_id, destination_id, alert_group_id, state, next_attempt_at,
+		created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $5, $5) RETURNING id`, org, dest, group, state, updated)
+}
+
+// replyRow inserts a Thread reply of the delivery in the state, created at created.
+func (b *batchEnv) replyRow(t *testing.T, org, delivery int64, state string, created time.Time) {
+	t.Helper()
+	b.l.exec(t, `INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event, event_seqs,
+		loudness, state, next_attempt_at, created_at)
+		SELECT org_id, id, alert_group_id, destination_id, 'alerts_added', '{1}', 'quiet', $3, $4, $4
+		FROM deliveries WHERE org_id = $1 AND id = $2`, org, delivery, state, created)
+}
+
+// eventRow inserts the outgoing webhook event seq of the Alert Group to the Destination in the state, created at
+// created.
+func (b *batchEnv) eventRow(t *testing.T, org, dest, group int64, seq int, state string, created time.Time) {
+	t.Helper()
+	b.l.exec(t, `INSERT INTO webhook_events (org_id, destination_id, alert_group_id, sequence, webhook_id, event,
+		notify, occurred_at, body, state, next_attempt_at, created_at)
+		VALUES ($1, $2, $3, $4, $5, 'created', false, $6, '{}', $7, $6, $6)`, org, dest, group, seq,
+		fmt.Sprintf("batch-%d-%d-%d", org, group, seq), created, state)
+}
+
 // TestRetentionBatchOnceLive is #741 for the three statements of the retention of deliveries, Thread replies and
-// outgoing webhook events: over a backlog of more than two batches, on analyzed tables, each deletes exactly its batch
-// of the Organization's rows past the cutoff, also planned as a nested loop over the table it deletes from, choosing
-// its batch once; the rows the statement must keep and those of another Organization stay.
+// outgoing webhook events: over a backlog of more than two batches, on tables analyzed before and after it arrived,
+// each deletes exactly its batch of the Organization's rows past the cutoff, also planned as a nested loop over the
+// table it deletes from, choosing its batch once; the rows the statement must keep and those of another Organization
+// stay.
 func TestRetentionBatchOnceLive(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
-		l := setupLive(t, s)
-		ctx := t.Context()
-		now, realNow := l.business.Now(), l.real.Now()
-		cutoff := now.AddDate(0, 0, -90)
-		old, recent := cutoff.AddDate(0, 0, -10), cutoff.AddDate(0, 0, 1)
-		count := func(q dbtest.Querier, sql string, args ...any) int64 {
-			t.Helper()
-			var n int64
-			if err := q.QueryRow(ctx, sql, args...).Scan(&n); err != nil {
-				t.Fatalf("%s: %v", sql, err)
-			}
-			return n
-		}
-		id := func(sql string, args ...any) int64 {
-			t.Helper()
-			var v int64
-			if err := l.d.Pool.QueryRow(ctx, sql, args...).Scan(&v); err != nil {
-				t.Fatalf("%s: %v", sql, err)
-			}
-			return v
-		}
-		// Another Organization with its built-in Integration, its Default route and a Destination.
-		other := id(`INSERT INTO organizations (public_id, name, time_zone, severity_label, severity_mapping,
-			severity_styles, critical_is_urgent, instance_labels, retention_stored_snapshots_days,
-			retention_alert_details_days, retention_alert_group_summaries_days, retention_audit_log_days,
-			totp_required, oidc_token_grace_seconds, created_at, updated_at)
-			VALUES ('RG0000000000BB', 'Other', 'UTC', 'severity', '[]', '[]', true, '{}', 14, 90, 730, 365, 'nobody',
-			604800, $1, $1) RETURNING id`, t0)
-		if err := integrations.EnsureBuiltin(ctx, integrations.NewStore(l.d.Pool), other, t0); err != nil {
-			t.Fatal(err)
-		}
-		if err := routing.EnsureDefault(ctx, routing.NewStore(l.d.Pool), other, t0); err != nil {
-			t.Fatal(err)
-		}
-		otherConn := id(`INSERT INTO connections (org_id, public_id, type, name, mattermost_server_url,
-			bot_token_ciphertext, bot_token_key_id, bot_token_updated_at, limiter_limit, limiter_per_seconds,
-			created_at, updated_at) VALUES ($1, 'CNAAAAAAAAAAB9', 'mattermost', 'bot', 'https://mm.example.org',
-			'\x00', 'k1', $2, 1000, 1, $2, $2) RETURNING id`, other, t0)
-		otherDest := id(`INSERT INTO destinations (org_id, public_id, type, name, connection_id, mattermost_team_id,
-			mattermost_channel_id, mentions, limiter_limit, limiter_per_seconds, health, created_at, updated_at)
-			VALUES ($1, 'DSAAAAAAAAAAB9', 'mattermost', 'ops', $2, 'team', 'chan9', '{}', 1000, 1, 'healthy', $3, $3)
-			RETURNING id`, other, otherConn, t0)
-		number := 300000
-		// group inserts a summary row of org on its Default route with the title, resolved at resolved or firing.
-		group := func(org int64, title string, resolved *time.Time) int64 {
-			t.Helper()
-			number++
-			status, by, reason, created := "firing", any(nil), any(nil), old.AddDate(0, 0, -1)
-			if resolved != nil {
-				status, by, reason, created = "resolved", "system", "resolved", resolved.Add(-time.Hour)
-			}
-			return id(`INSERT INTO alert_groups (org_id, public_id, number, route_id, group_key_labels,
-				group_key_values, group_key_sha256, title, summary, common_labels, common_annotations, integration_ids,
-				status, severity_level, urgent, resolved_at, resolved_by_kind, resolve_reason, created_at,
-				last_changed_at)
-				VALUES ($1, $2, $3, (SELECT id FROM routes WHERE org_id = $1 AND is_default), '{alertname}', '{}',
-				        sha256(convert_to($2::text, 'UTF8')), $4, '', '{}', '{}',
-				        ARRAY[(SELECT id FROM integrations WHERE org_id = $1 ORDER BY id LIMIT 1)], $5, 'warning', false,
-				        $6, $7, $8, $9, $9)
-				RETURNING id`, org, fmt.Sprintf("AGRB%010d", number), number, title, status, resolved, by, reason,
-				created)
-		}
-		// deliver inserts a delivery of the Alert Group to the Destination in the state, last changed at updated.
-		deliver := func(org, dest, g int64, state string, updated time.Time) int64 {
-			t.Helper()
-			return id(`INSERT INTO deliveries (org_id, destination_id, alert_group_id, state, next_attempt_at,
-				created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $5, $5) RETURNING id`, org, dest, g, state, updated)
-		}
-		// reply inserts a Thread reply of the delivery in the state, created at created.
-		reply := func(org, delivery int64, state string, created time.Time) {
-			t.Helper()
-			l.exec(t, `INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event,
-				event_seqs, loudness, state, next_attempt_at, created_at)
-				SELECT org_id, id, alert_group_id, destination_id, 'alerts_added', '{1}', 'quiet', $3, $4, $4
-				FROM deliveries WHERE org_id = $1 AND id = $2`, org, delivery, state, created)
-		}
-		// event inserts the outgoing webhook event seq of the Alert Group to the Destination in the state, created at
-		// created.
-		event := func(org, dest, g int64, seq int, state string, created time.Time) {
-			t.Helper()
-			l.exec(t, `INSERT INTO webhook_events (org_id, destination_id, alert_group_id, sequence, webhook_id, event,
-				notify, occurred_at, body, state, next_attempt_at, created_at)
-				VALUES ($1, $2, $3, $4, $5, 'created', false, $6, '{}', $7, $6, $6)`, org, dest, g, seq,
-				fmt.Sprintf("batch-%d-%d-%d", org, g, seq), created, state)
-		}
-
 		t.Run("DeleteExpiredDeliveries", func(t *testing.T) {
-			for range 7 {
-				deliver(l.orgID, l.dests[0], group(l.orgID, "doomed", &old), "delivered", old)
-			}
-			// Kept: a pending delivery, one with a Thread reply still collecting, and one of a firing Alert Group.
-			deliver(l.orgID, l.dests[0], group(l.orgID, "kept", &old), "pending", old)
-			reply(l.orgID, deliver(l.orgID, l.dests[0], group(l.orgID, "kept", &old), "delivered", old), "collecting",
-				old)
-			deliver(l.orgID, l.dests[0], group(l.orgID, "kept", nil), "delivered", old)
-			for range 3 {
-				deliver(other, otherDest, group(other, "other", &old), "delivered", old)
-			}
+			b := setupBatch(t, s)
+			org, dest := b.l.orgID, b.l.dests[0]
 			expired := `SELECT count(*) FROM deliveries d
 				JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 				WHERE d.org_id = $1 AND d.state <> 'pending' AND d.updated_at < $2
 				  AND (d.lease_owner IS NULL OR d.lease_until <= $3) AND g.status = 'resolved' AND g.resolved_at < $2
 				  AND NOT EXISTS (SELECT 1 FROM thread_replies r WHERE r.org_id = $1 AND r.delivery_id = d.id
 				                  AND r.state IN ('collecting', 'pending'))`
-			dbtest.DeletesBatchOnce(t, l.d.Pool, []string{"deliveries", "alert_groups", "thread_replies"},
-				func(q dbtest.Querier) int64 { return count(q, expired, l.orgID, cutoff, realNow) },
+			dbtest.DeletesBatchOnce(t, b.l.d.Pool, []string{"deliveries", "alert_groups", "thread_replies"},
+				func() {
+					for range 7 {
+						b.deliveryRow(t, org, dest, b.summaryRow(t, org, "doomed", &b.old), "delivered", b.old)
+					}
+					// Kept: a pending delivery, one with a Thread reply still collecting, and one of a firing Alert
+					// Group.
+					b.deliveryRow(t, org, dest, b.summaryRow(t, org, "kept", &b.old), "pending", b.old)
+					b.replyRow(t, org, b.deliveryRow(t, org, dest, b.summaryRow(t, org, "kept", &b.old), "delivered",
+						b.old), "collecting", b.old)
+					b.deliveryRow(t, org, dest, b.summaryRow(t, org, "kept", nil), "delivered", b.old)
+					for range 3 {
+						b.deliveryRow(t, b.other, b.otherDest, b.summaryRow(t, b.other, "other", &b.old), "delivered",
+							b.old)
+					}
+				},
+				func(q dbtest.Querier) int64 { return b.countOn(t, q, expired, org, b.cutoff, b.realNow) },
 				func(q dbtest.Querier) int64 {
-					return count(q, `SELECT count(*) FROM deliveries d JOIN alert_groups g ON g.id = d.alert_group_id
-						WHERE d.org_id = $1 AND g.title = 'kept'`, l.orgID) + count(q, expired, other, cutoff, realNow)
+					return b.countOn(t, q, `SELECT count(*) FROM deliveries d JOIN alert_groups g
+						ON g.id = d.alert_group_id WHERE d.org_id = $1 AND g.title = 'kept'`, org) +
+						b.countOn(t, q, expired, b.other, b.cutoff, b.realNow)
 				},
 				func(ctx context.Context, q dbtest.Querier, batch int32) (int64, error) {
 					return deliverydb.New(q).DeleteExpiredDeliveries(ctx, deliverydb.DeleteExpiredDeliveriesParams{
-						OrgID: l.orgID, Cutoff: cutoff, RealNow: realNow, BatchSize: batch})
+						OrgID: org, Cutoff: b.cutoff, RealNow: b.realNow, BatchSize: batch})
 				})
 		})
 
 		t.Run("DeleteExpiredReplies", func(t *testing.T) {
-			d := deliver(l.orgID, l.dests[1], group(l.orgID, "replies", nil), "delivered", now)
-			for range 7 {
-				reply(l.orgID, d, "sent", old)
-			}
-			// Kept: replies sent after the cutoff, and one still pending.
-			for range 2 {
-				reply(l.orgID, d, "sent", recent)
-			}
-			reply(l.orgID, d, "pending", old)
-			od := deliver(other, otherDest, group(other, "other replies", nil), "delivered", now)
-			for range 3 {
-				reply(other, od, "sent", old)
-			}
+			b := setupBatch(t, s)
+			org := b.l.orgID
+			var delivery int64
 			expired := `SELECT count(*) FROM thread_replies WHERE org_id = $1
 				AND state IN ('sent', 'dropped', 'not_delivered') AND created_at < $2`
-			dbtest.DeletesBatchOnce(t, l.d.Pool, []string{"thread_replies"},
-				func(q dbtest.Querier) int64 { return count(q, expired, l.orgID, cutoff) },
+			dbtest.DeletesBatchOnce(t, b.l.d.Pool, []string{"thread_replies"},
+				func() {
+					delivery = b.deliveryRow(t, org, b.l.dests[1], b.summaryRow(t, org, "replies", nil), "delivered",
+						b.now)
+					for range 7 {
+						b.replyRow(t, org, delivery, "sent", b.old)
+					}
+					// Kept: replies sent after the cutoff, and one still pending.
+					for range 2 {
+						b.replyRow(t, org, delivery, "sent", b.recent)
+					}
+					b.replyRow(t, org, delivery, "pending", b.old)
+					od := b.deliveryRow(t, b.other, b.otherDest, b.summaryRow(t, b.other, "other", nil), "delivered",
+						b.now)
+					for range 3 {
+						b.replyRow(t, b.other, od, "sent", b.old)
+					}
+				},
+				func(q dbtest.Querier) int64 { return b.countOn(t, q, expired, org, b.cutoff) },
 				func(q dbtest.Querier) int64 {
-					return count(q, `SELECT count(*) FROM thread_replies WHERE org_id = $1 AND delivery_id = $2
-						AND (state = 'pending' OR created_at >= $3)`, l.orgID, d, cutoff) +
-						count(q, expired, other, cutoff)
+					return b.countOn(t, q, `SELECT count(*) FROM thread_replies WHERE org_id = $1 AND delivery_id = $2
+						AND (state = 'pending' OR created_at >= $3)`, org, delivery, b.cutoff) +
+						b.countOn(t, q, expired, b.other, b.cutoff)
 				},
 				func(ctx context.Context, q dbtest.Querier, batch int32) (int64, error) {
 					return deliverydb.New(q).DeleteExpiredReplies(ctx, deliverydb.DeleteExpiredRepliesParams{
-						OrgID: l.orgID, Cutoff: cutoff, BatchSize: batch})
+						OrgID: org, Cutoff: b.cutoff, BatchSize: batch})
 				})
 		})
 
 		t.Run("DeleteExpiredWebhookEvents", func(t *testing.T) {
-			g := group(l.orgID, "events", nil)
-			for seq := 1; seq <= 7; seq++ {
-				event(l.orgID, l.dests[1], g, seq, "delivered", old)
-			}
-			// Kept: events delivered or not delivered after the cutoff, and one still pending.
-			event(l.orgID, l.dests[1], g, 8, "delivered", recent)
-			event(l.orgID, l.dests[1], g, 9, "not_delivered", recent)
-			event(l.orgID, l.dests[1], g, 10, "pending", old)
-			og := group(other, "other events", nil)
-			for seq := 1; seq <= 3; seq++ {
-				event(other, otherDest, og, seq, "delivered", old)
-			}
+			b := setupBatch(t, s)
+			org, dest := b.l.orgID, b.l.dests[1]
+			var group int64
 			expired := `SELECT count(*) FROM webhook_events WHERE org_id = $1 AND state <> 'pending'
 				AND created_at < $2`
-			dbtest.DeletesBatchOnce(t, l.d.Pool, []string{"webhook_events"},
-				func(q dbtest.Querier) int64 { return count(q, expired, l.orgID, cutoff) },
+			dbtest.DeletesBatchOnce(t, b.l.d.Pool, []string{"webhook_events"},
+				func() {
+					group = b.summaryRow(t, org, "events", nil)
+					for seq := 1; seq <= 7; seq++ {
+						b.eventRow(t, org, dest, group, seq, "delivered", b.old)
+					}
+					// Kept: events delivered or not delivered after the cutoff, and one still pending.
+					b.eventRow(t, org, dest, group, 8, "delivered", b.recent)
+					b.eventRow(t, org, dest, group, 9, "not_delivered", b.recent)
+					b.eventRow(t, org, dest, group, 10, "pending", b.old)
+					og := b.summaryRow(t, b.other, "other", nil)
+					for seq := 1; seq <= 3; seq++ {
+						b.eventRow(t, b.other, b.otherDest, og, seq, "delivered", b.old)
+					}
+				},
+				func(q dbtest.Querier) int64 { return b.countOn(t, q, expired, org, b.cutoff) },
 				func(q dbtest.Querier) int64 {
-					return count(q, `SELECT count(*) FROM webhook_events WHERE org_id = $1 AND alert_group_id = $2
-						AND (state = 'pending' OR created_at >= $3)`, l.orgID, g, cutoff) +
-						count(q, expired, other, cutoff)
+					return b.countOn(t, q, `SELECT count(*) FROM webhook_events WHERE org_id = $1 AND alert_group_id = $2
+						AND (state = 'pending' OR created_at >= $3)`, org, group, b.cutoff) +
+						b.countOn(t, q, expired, b.other, b.cutoff)
 				},
 				func(ctx context.Context, q dbtest.Querier, batch int32) (int64, error) {
 					return deliverydb.New(q).DeleteExpiredWebhookEvents(ctx,
-						deliverydb.DeleteExpiredWebhookEventsParams{OrgID: l.orgID, Cutoff: cutoff, BatchSize: batch})
+						deliverydb.DeleteExpiredWebhookEventsParams{OrgID: org, Cutoff: b.cutoff, BatchSize: batch})
 				})
 		})
 	})

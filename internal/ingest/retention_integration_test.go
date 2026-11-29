@@ -16,9 +16,9 @@ import (
 )
 
 // TestIntegrationDeleteExpiredAlertsBatchOnce is #741 for DeleteExpiredAlerts: over a backlog of more than two
-// batches, on an analyzed table, the statement deletes exactly its batch of the Organization's Alerts resolved before
-// the cutoff, also planned as a nested loop over the table it deletes from, choosing its batch once; Alerts resolved
-// later, firing ones and those of another Organization stay.
+// batches, on a table analyzed before and after it arrived, the statement deletes exactly its batch of the
+// Organization's Alerts resolved before the cutoff, also planned as a nested loop over the table it deletes from,
+// choosing its batch once; Alerts resolved later, firing ones and those of another Organization stay.
 func TestIntegrationDeleteExpiredAlertsBatchOnce(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		ctx := t.Context()
@@ -54,10 +54,6 @@ func TestIntegrationDeleteExpiredAlertsBatchOnce(t *testing.T) {
 			}
 		}
 		old, recent := cutoff.Add(-24*time.Hour), cutoff.Add(24*time.Hour)
-		alerts(e.orgID, 1, 7, &old)
-		alerts(e.orgID, 8, 2, &recent)
-		alerts(e.orgID, 10, 1, nil)
-		alerts(other, 11, 3, &old)
 		count := func(q dbtest.Querier, sql string, args ...any) int64 {
 			t.Helper()
 			var n int64
@@ -68,6 +64,12 @@ func TestIntegrationDeleteExpiredAlertsBatchOnce(t *testing.T) {
 		}
 		expired := `SELECT count(*) FROM alerts WHERE org_id = $1 AND status = 'resolved' AND resolved_at < $2`
 		dbtest.DeletesBatchOnce(t, e.d.Pool, []string{"alerts"},
+			func() {
+				alerts(e.orgID, 1, 7, &old)
+				alerts(e.orgID, 8, 2, &recent)
+				alerts(e.orgID, 10, 1, nil)
+				alerts(other, 11, 3, &old)
+			},
 			func(q dbtest.Querier) int64 { return count(q, expired, e.orgID, cutoff) },
 			func(q dbtest.Querier) int64 {
 				return count(q, `SELECT count(*) FROM alerts WHERE org_id = $1 AND (status = 'firing'

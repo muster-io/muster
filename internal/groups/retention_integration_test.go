@@ -133,9 +133,9 @@ func (p *pruneEnv) countOn(t *testing.T, q dbtest.Querier, sql string, args ...a
 }
 
 // TestIntegrationRetentionBatchOnce is #741 for the three statements of the retention of Alert Groups: over a backlog
-// of more than two batches, on analyzed tables, each deletes exactly its batch of the Organization's rows past the
-// cutoff, also planned as a nested loop over the table it deletes from, choosing its batch once; the rows the
-// statement must keep and those of another Organization stay.
+// of more than two batches, on tables analyzed before and after it arrived, each deletes exactly its batch of the
+// Organization's rows past the cutoff, also planned as a nested loop over the table it deletes from, choosing its
+// batch once; the rows the statement must keep and those of another Organization stay.
 func TestIntegrationRetentionBatchOnce(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		cutoff := t0.Add(-90 * 24 * time.Hour)
@@ -143,22 +143,24 @@ func TestIntegrationRetentionBatchOnce(t *testing.T) {
 
 		t.Run("DeleteExpiredMemberships", func(t *testing.T) {
 			p := setupPrune(t, s)
-			g := p.group(t, p.orgID, "resolved", &old)
-			for range 7 {
-				p.member(t, p.orgID, g, &old)
-			}
-			// Kept: Alerts that ended after the cutoff and one still firing.
-			for range 2 {
-				p.member(t, p.orgID, g, &recent)
-			}
-			p.member(t, p.orgID, p.group(t, p.orgID, "firing", nil), nil)
-			og := p.group(t, p.other, "other", &old)
-			for range 3 {
-				p.member(t, p.other, og, &old)
-			}
 			ended := `SELECT count(*) FROM alert_group_alerts WHERE org_id = $1 AND state <> 'firing'
 				AND ended_at < $2`
 			dbtest.DeletesBatchOnce(t, p.d.Pool, []string{"alert_group_alerts"},
+				func() {
+					g := p.group(t, p.orgID, "resolved", &old)
+					for range 7 {
+						p.member(t, p.orgID, g, &old)
+					}
+					// Kept: Alerts that ended after the cutoff and one still firing.
+					for range 2 {
+						p.member(t, p.orgID, g, &recent)
+					}
+					p.member(t, p.orgID, p.group(t, p.orgID, "firing", nil), nil)
+					og := p.group(t, p.other, "other", &old)
+					for range 3 {
+						p.member(t, p.other, og, &old)
+					}
+				},
 				func(q dbtest.Querier) int64 { return p.countOn(t, q, ended, p.orgID, cutoff) },
 				func(q dbtest.Querier) int64 {
 					return p.countOn(t, q, `SELECT count(*) FROM alert_group_alerts WHERE org_id = $1
@@ -174,16 +176,20 @@ func TestIntegrationRetentionBatchOnce(t *testing.T) {
 		t.Run("DeleteExpiredRunSteps", func(t *testing.T) {
 			p := setupPrune(t, s)
 			stepAt := old.Add(-time.Hour)
-			p.run(t, p.orgID, p.group(t, p.orgID, "resolved", &old), 7, stepAt)
-			// Kept: the steps of an Alert Group resolved after the cutoff, and of one still firing, made before it.
-			kept := []int64{p.run(t, p.orgID, p.group(t, p.orgID, "resolved later", &recent), 2, stepAt),
-				p.run(t, p.orgID, p.group(t, p.orgID, "firing", nil), 1, stepAt)}
-			p.run(t, p.other, p.group(t, p.other, "other", &old), 3, stepAt)
+			var kept []int64
 			expired := `SELECT count(*) FROM escalation_run_steps x
 				JOIN escalation_runs r ON r.org_id = x.org_id AND r.id = x.run_id
 				JOIN alert_groups g ON g.org_id = r.org_id AND g.id = r.alert_group_id
 				WHERE x.org_id = $1 AND x.at < $2 AND g.status = 'resolved' AND g.resolved_at < $2`
 			dbtest.DeletesBatchOnce(t, p.d.Pool, []string{"escalation_run_steps", "escalation_runs", "alert_groups"},
+				func() {
+					p.run(t, p.orgID, p.group(t, p.orgID, "resolved", &old), 7, stepAt)
+					// Kept: the steps of an Alert Group resolved after the cutoff, and of one still firing, made
+					// before it.
+					kept = []int64{p.run(t, p.orgID, p.group(t, p.orgID, "resolved later", &recent), 2, stepAt),
+						p.run(t, p.orgID, p.group(t, p.orgID, "firing", nil), 1, stepAt)}
+					p.run(t, p.other, p.group(t, p.other, "other", &old), 3, stepAt)
+				},
 				func(q dbtest.Querier) int64 { return p.countOn(t, q, expired, p.orgID, cutoff) },
 				func(q dbtest.Querier) int64 {
 					return p.countOn(t, q, `SELECT count(*) FROM escalation_run_steps WHERE org_id = $1
@@ -197,29 +203,31 @@ func TestIntegrationRetentionBatchOnce(t *testing.T) {
 
 		t.Run("DeleteExpiredGroups", func(t *testing.T) {
 			p := setupPrune(t, s)
-			for range 7 {
-				p.group(t, p.orgID, "doomed", &old)
-			}
-			// Kept: summary rows resolved after the cutoff, a firing one, and one resolved before it that an Alert
-			// inside the firing one names as where it moved.
-			for range 2 {
-				p.group(t, p.orgID, "kept", &recent)
-			}
-			firing := p.group(t, p.orgID, "kept", nil)
-			target := p.group(t, p.orgID, "kept", &old)
-			if _, err := p.d.Pool.Exec(t.Context(), `INSERT INTO alert_group_alerts (org_id, alert_group_id,
-				alert_id, episode, state, joined_at, starts_at, annotations, ended_at, moved_to_alert_group_id)
-				VALUES ($1, $2, $3, 1, 'moved', $4, $4, '{}', $4, $5)`, p.orgID, firing, p.alert(t, p.orgID), recent,
-				target); err != nil {
-				t.Fatal(err)
-			}
-			for range 3 {
-				p.group(t, p.other, "other", &old)
-			}
 			expired := `SELECT count(*) FROM alert_groups e WHERE e.org_id = $1 AND e.status = 'resolved'
 				AND e.resolved_at < $2 AND NOT EXISTS (SELECT 1 FROM alert_group_alerts m
 					WHERE m.org_id = $1 AND m.moved_to_alert_group_id = e.id)`
 			dbtest.DeletesBatchOnce(t, p.d.Pool, []string{"alert_groups", "alert_group_alerts"},
+				func() {
+					for range 7 {
+						p.group(t, p.orgID, "doomed", &old)
+					}
+					// Kept: summary rows resolved after the cutoff, a firing one, and one resolved before it that an
+					// Alert inside the firing one names as where it moved.
+					for range 2 {
+						p.group(t, p.orgID, "kept", &recent)
+					}
+					firing := p.group(t, p.orgID, "kept", nil)
+					target := p.group(t, p.orgID, "kept", &old)
+					if _, err := p.d.Pool.Exec(t.Context(), `INSERT INTO alert_group_alerts (org_id, alert_group_id,
+						alert_id, episode, state, joined_at, starts_at, annotations, ended_at, moved_to_alert_group_id)
+						VALUES ($1, $2, $3, 1, 'moved', $4, $4, '{}', $4, $5)`, p.orgID, firing, p.alert(t, p.orgID),
+						recent, target); err != nil {
+						t.Fatal(err)
+					}
+					for range 3 {
+						p.group(t, p.other, "other", &old)
+					}
+				},
 				func(q dbtest.Querier) int64 { return p.countOn(t, q, expired, p.orgID, cutoff) },
 				func(q dbtest.Querier) int64 {
 					return p.countOn(t, q, `SELECT count(*) FROM alert_groups WHERE org_id = $1 AND title = 'kept'`,
