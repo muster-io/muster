@@ -443,10 +443,11 @@ FROM escalation_chains
 WHERE org_id = @org_id AND public_id = @public_id;
 
 -- ListChainRuns reads a page of the runs of a chain, newest first, after a position, with their Alert Groups — with
--- when they resolved and retention.alert_details, which decide whether their details are removed — and what stopped
--- them: the Command and its actor, from the lifecycle event that stopped them.
+-- when they resolved and retention.alert_details, which decide whether their details are removed —, what stopped
+-- them: the Command and its actor, from the lifecycle event that stopped them, and the steps the chain had when they
+-- started (P-73), which give the condition of each of their steps.
 -- name: ListChainRuns :many
-SELECT r.id, r.public_id, r.state, r.started_at, r.ended_at, r.stop_command, g.public_id AS group_public_id,
+SELECT r.id, r.public_id, r.state, r.started_at, r.ended_at, r.stop_command, r.steps, g.public_id AS group_public_id,
        g.number AS group_number, g.title AS group_title, g.severity_level AS group_severity,
        g.resolved_at AS group_resolved_at, o.retention_alert_details_days,
        coalesce(e.actor_kind, '')::text AS actor_kind, u.public_id AS user_public_id, u.name AS user_name,
@@ -481,14 +482,20 @@ ORDER BY run_id, seq;
 -- in the chat (C-32.FR-18): each with the run step it belongs to — that of the rule run of a later Mention of a
 -- Notification rule, which the step that started it made, else its own; null for a Page or a rule run written before
 -- migration 0050 —, when that step was made at the latest — the start of the rule run of a later Mention or of a call
--- action, else the Page's own time —, its Team, the Notification gateway of a call, deleted ones included, and its
--- outcome: Pages by Mention and calls.
+-- action, else the Page's own time —, its Team, the Notification gateway of a call, deleted ones included, the types of
+-- the Destinations of its Thread replies, each once in alphabetical order, deleted ones included, and its outcome:
+-- Pages by Mention and calls.
 -- name: ListRunPages :many
 SELECT p.id, p.escalation_run_id::bigint AS run_id, p.step_number, coalesce(rr.run_step_seq, p.run_step_seq) AS run_step_seq,
        coalesce(rr.started_at, p.created_at)::timestamptz AS step_at,
        p.kind, p.everyone, p.state, p.reason, p.created_at, t.public_id AS team_public_id, t.name AS team_name,
        t.slug AS team_slug, coalesce(t.deleted_at IS NOT NULL, false)::boolean AS team_deleted,
        c.public_id AS gateway_public_id, c.name AS gateway_name,
+       ARRAY(SELECT DISTINCT d.type
+             FROM thread_replies r
+             JOIN destinations d ON d.org_id = r.org_id AND d.id = r.destination_id
+             WHERE r.org_id = p.org_id AND r.page_id = p.id
+             ORDER BY d.type)::text[] AS destination_types,
        u.public_id AS user_public_id, u.name AS user_name, u.login AS user_login, u.status AS user_status,
        pu.outcome AS user_outcome, pu.reason AS user_reason
 FROM pages p

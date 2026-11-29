@@ -1799,9 +1799,10 @@ FROM destinations
 WHERE org_id = @org_id AND id = ANY(@ids::bigint[]);
 
 -- ListTimelineChains names the chains of the escalation entries by their runs: the chain with its owning Team, null
--- once deleted, and the name of the chain when the run started.
+-- once deleted, and the name of the chain and its steps when the run started (P-73), which give the condition of the
+-- step of an entry.
 -- name: ListTimelineChains :many
-SELECT r.id AS run_id, r.chain_name, c.public_id AS chain_public_id, c.name AS chain_name_now,
+SELECT r.id AS run_id, r.chain_name, r.steps, c.public_id AS chain_public_id, c.name AS chain_name_now,
        t.public_id AS team_public_id, t.name AS team_name, t.slug AS team_slug,
        (t.deleted_at IS NOT NULL)::boolean AS team_deleted
 FROM escalation_runs r
@@ -1815,6 +1816,30 @@ WHERE r.org_id = @org_id AND r.id = ANY(@ids::bigint[]);
 UPDATE alert_groups
 SET chain_generation = @chain_generation
 WHERE org_id = @org_id AND id = @id;
+
+-- ListTimelinePages reads the Pages by Mention of the runs of the paged and page_not_delivered entries of a page of
+-- the Timeline, made at or before @until, which entryPages links the entries to: each with its step, when it was made,
+-- its Team or token, the people it names with the reason it did not reach each, empty while it may, and the types of
+-- the Destinations of its Thread replies, each once in alphabetical order, deleted ones included.
+-- name: ListTimelinePages :many
+SELECT p.id, p.escalation_run_id::bigint AS run_id, p.step_number, p.created_at, p.team_id, p.everyone,
+       ARRAY(SELECT pu.user_id
+             FROM page_users pu
+             WHERE pu.org_id = p.org_id AND pu.page_id = p.id
+             ORDER BY pu.user_id)::bigint[] AS user_ids,
+       ARRAY(SELECT coalesce(pu.reason, '')
+             FROM page_users pu
+             WHERE pu.org_id = p.org_id AND pu.page_id = p.id
+             ORDER BY pu.user_id)::text[] AS user_reasons,
+       ARRAY(SELECT DISTINCT d.type
+             FROM thread_replies r
+             JOIN destinations d ON d.org_id = r.org_id AND d.id = r.destination_id
+             WHERE r.org_id = p.org_id AND r.page_id = p.id
+             ORDER BY d.type)::text[] AS destination_types
+FROM pages p
+WHERE p.org_id = @org_id AND p.escalation_run_id = ANY(@run_ids::bigint[]) AND p.kind = 'mention'
+  AND p.created_at <= @until::timestamptz
+ORDER BY p.escalation_run_id, p.created_at, p.id;
 
 -- ListTimelineGateways names the Notification gateways of the escalation entries of calls, deleted ones included.
 -- name: ListTimelineGateways :many

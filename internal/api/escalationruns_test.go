@@ -66,12 +66,14 @@ func newFakeChainRuns() *fakeChainRuns {
 				StoppedBy: &escalation.StoppedBy{Command: "acknowledge", Actor: &escalation.Actor{Kind: "user",
 					PublicID: bobPublicID, Name: "Petr", Login: "petr"}},
 				Steps: []escalation.RunStepView{{Number: 1, Kind: "page_on_call", At: t0, Outcome: "made",
+					Condition: &groups.StepCondition{Severity: "any"},
 					Pages: []escalation.RunPageView{
 						{Kind: "mention", People: []escalation.RunPagePerson{
 							{User: escalation.UserRef{PublicID: bobPublicID, Name: "Petr", Login: "petr", Status: "active"},
 								Outcome: "delivered"},
 							{User: escalation.UserRef{PublicID: ivanPublicID, Name: "Ivan", Login: "ivan", Status: "active"},
-								Outcome: "not_delivered", Reason: "no_account_link"}}, Outcome: "delivered"},
+								Outcome: "not_delivered", Reason: "no_account_link"}}, Outcome: "delivered",
+							DestinationTypes: []string{"mattermost", "telegram"}},
 						{Kind: "mention", People: []escalation.RunPagePerson{
 							{User: escalation.UserRef{PublicID: bobPublicID, Name: "Petr", Login: "petr", Status: "deleted"},
 								Outcome: "not_delivered", Reason: "no_account_link"}}, Outcome: "not_delivered",
@@ -85,7 +87,9 @@ func newFakeChainRuns() *fakeChainRuns {
 						{Kind: "mention", People: []escalation.RunPagePerson{}, Team: owner, Outcome: "pending"},
 						{Kind: "mention", People: []escalation.RunPagePerson{}, Everyone: "here", Outcome: "delivered"}}},
 					{Number: 3, Kind: "page_people", At: t0, Outcome: "skipped", Reason: "severity",
-						Pages: []escalation.RunPageView{}}}},
+						Condition: &groups.StepCondition{Severity: "critical", WorkingHoursOnly: true},
+						Pages:     []escalation.RunPageView{}},
+					{Number: 4, Kind: "wait", At: t0, Outcome: "made", Pages: []escalation.RunPageView{}}}},
 			{PublicID: "ER0000000000R4", Group: escalation.RunGroup{PublicID: groupID, Number: 412, Title: "DiskFull",
 				Severity: "warning"}, State: "stopped", StartedAt: t0, EndedAt: &ended,
 				StoppedBy: &escalation.StoppedBy{Command: "resolve"}, Steps: []escalation.RunStepView{}},
@@ -110,32 +114,40 @@ func TestEscalationChainRunsAPI(t *testing.T) {
 	stop := r.StoppedBy.MustGet()
 	if r.Id != "ER0000000000R3" || r.AlertGroup.Number != 412 || r.State != "stopped" || r.EndedAt.IsNull() ||
 		stop.Command != "acknowledge" || stop.Actor.MustGet().Name != "Petr" || *stop.Actor.MustGet().Login != "petr" ||
-		!stop.Destination.IsNull() || len(r.Steps) != 3 || !r.Steps[0].Reason.IsNull() ||
+		!stop.Destination.IsNull() || len(r.Steps) != 4 || !r.Steps[0].Reason.IsNull() ||
 		r.Steps[2].Reason.MustGet() != "severity" || r.Steps[2].Outcome != "skipped" {
 		t.Errorf("run %s", a.body)
 	}
 	// The Pages of each step (C-32.AC-17, FR-18): their outcome and reason, and their people, in users and in people
 	// with the outcome and the reason of each (C-32.FR-10, FR-12) — on a Page delivered to one of them, the other not
-	// delivered —, a call with its person, a Team and a word for everyone with nobody, none for a skipped step.
+	// delivered —, the types of the Destinations of its Thread replies, a call with its person, a Team and a word for
+	// everyone with nobody, none for a skipped step; and the condition of each step as its run's copy has it
+	// (C-32.FR-16), none for a step without one, such as a wait.
 	petr := `{"deactivated":false,"id":"` + bobPublicID + `","login":"petr","name":"Petr"}`
 	gone := `{"deactivated":true,"id":"` + bobPublicID + `","login":"petr","name":"Petr"}`
 	ivan := `{"deactivated":false,"id":"` + ivanPublicID + `","login":"ivan","name":"Ivan"}`
 	for _, want := range []string{
-		`"pages":[{"everyone":null,"gateway":null,"kind":"mention","outcome":"delivered",` +
+		`"pages":[{"destination_types":["mattermost","telegram"],"everyone":null,"gateway":null,"kind":"mention",` +
+			`"outcome":"delivered",` +
 			`"people":[{"outcome":"delivered","reason":null,"user":` + petr + `},` +
 			`{"outcome":"not_delivered","reason":"no_account_link","user":` + ivan + `}],` +
 			`"reason":null,"team":null,"users":[` + petr + `,` + ivan + `]},` +
-			`{"everyone":null,"gateway":null,"kind":"mention","outcome":"not_delivered",` +
+			`{"destination_types":[],"everyone":null,"gateway":null,"kind":"mention","outcome":"not_delivered",` +
 			`"people":[{"outcome":"not_delivered","reason":"no_account_link","user":` + gone + `}],` +
 			`"reason":"no_account_link","team":null,"users":[` + gone + `]},` +
-			`{"everyone":null,"gateway":{"id":"CN00000000GW01","name":"Example Gateway"},"kind":"call",` +
-			`"outcome":"not_delivered","people":[{"outcome":"not_delivered","reason":"no_confirmed_contact",` +
-			`"user":` + ivan + `}],"reason":"no_confirmed_contact","team":null,"users":[` + ivan + `]}]`,
-		`"pages":[{"everyone":null,"gateway":null,"kind":"mention","outcome":"pending","people":[],"reason":null,` +
+			`{"destination_types":[],"everyone":null,"gateway":{"id":"CN00000000GW01","name":"Example Gateway"},` +
+			`"kind":"call","outcome":"not_delivered","people":[{"outcome":"not_delivered",` +
+			`"reason":"no_confirmed_contact","user":` + ivan + `}],"reason":"no_confirmed_contact","team":null,` +
+			`"users":[` + ivan + `]}],"reason":null,"severity_condition":"any","working_hours_only":false}`,
+		`"pages":[{"destination_types":[],"everyone":null,"gateway":null,"kind":"mention","outcome":"pending",` +
+			`"people":[],"reason":null,` +
 			`"team":{"deleted":false,"id":"` + teamID + `","name":"Payments","slug":"payments"},"users":[]},` +
-			`{"everyone":"here","gateway":null,"kind":"mention","outcome":"delivered","people":[],"reason":null,` +
-			`"team":null,"users":[]}]`,
-		`"outcome":"skipped","pages":[]`,
+			`{"destination_types":[],"everyone":"here","gateway":null,"kind":"mention","outcome":"delivered",` +
+			`"people":[],"reason":null,"team":null,"users":[]}],"reason":null,"severity_condition":null,` +
+			`"working_hours_only":null}`,
+		`"outcome":"skipped","pages":[],"reason":"severity","severity_condition":"critical","working_hours_only":true}`,
+		`"kind":"wait","number":4,"outcome":"made","pages":[],"reason":null,"severity_condition":null,` +
+			`"working_hours_only":null}`,
 	} {
 		if !strings.Contains(string(a.body), want) {
 			t.Errorf("pages: no %s in %s", want, a.body)
@@ -241,14 +253,16 @@ func TestTimelineEscalationEntries(t *testing.T) {
 		Event: string(groups.EventEscalationStepSkipped), Loudness: groups.Quiet, Mentions: []string{},
 		Actor: groups.TimelineActor{Kind: "system", Transport: "system"}, Reason: &skip, Step: &step,
 		ChainName: "payments", Chain: &groups.ChainRef{PublicID: chainID, Name: "payments"},
-		PagedUsers: []*groups.ActorRef{vic}})
+		PagedUsers: []*groups.ActorRef{vic}, Condition: &groups.StepCondition{Severity: "critical",
+			WorkingHoursOnly: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	v, err := e.AsTimelineEscalationEntry()
 	if err != nil || v.Event != gen.LifecycleEventEscalationStepSkipped || v.SkipReason.MustGet() != "viewer" ||
 		!v.Reason.IsNull() || v.Step.MustGet() != 3 || v.Chain.MustGet().Name != "payments" ||
-		len(v.PagedUsers) != 1 || v.PagedUsers[0].Name != "Vic" {
+		len(v.PagedUsers) != 1 || v.PagedUsers[0].Name != "Vic" || v.SeverityCondition.MustGet() != "critical" ||
+		!v.WorkingHoursOnly.MustGet() || v.DestinationTypes == nil || len(*v.DestinationTypes) != 0 {
 		t.Errorf("skipped %+v, %v", v, err)
 	}
 	e, err = timelineEntryOf(groups.TimelineEntry{PublicID: "TEAAAAAAAAAAB2", At: t0, Kind: groups.KindEscalation,
@@ -259,8 +273,24 @@ func TestTimelineEscalationEntries(t *testing.T) {
 	}
 	v, _ = e.AsTimelineEscalationEntry()
 	if v.Reason.MustGet() != "call_refused" || !v.SkipReason.IsNull() || !v.Step.IsNull() || !v.Chain.IsNull() ||
-		v.Destination != nil {
+		v.Destination != nil || !v.SeverityCondition.IsNull() || !v.WorkingHoursOnly.IsNull() {
 		t.Errorf("page not delivered %+v", v)
+	}
+	// A Page by Mention not delivered names the types of the Destinations its Page wrote in, as JSON too.
+	link := "no_account_link"
+	e, err = timelineEntryOf(groups.TimelineEntry{PublicID: "TEAAAAAAAAAAB4", At: t0, Kind: groups.KindEscalation,
+		Event: string(groups.EventPageNotDelivered), Loudness: groups.Quiet, Mentions: []string{},
+		Actor: groups.TimelineActor{Kind: "system", Transport: "system"}, Reason: &link, Step: &step,
+		ChainName: "payments", Condition: &groups.StepCondition{Severity: "any"},
+		DestinationTypes: []string{"mattermost", "telegram"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := e.MarshalJSON()
+	if err != nil || !strings.Contains(string(body), `"destination_types":["mattermost","telegram"]`) ||
+		!strings.Contains(string(body), `"severity_condition":"any"`) ||
+		!strings.Contains(string(body), `"working_hours_only":false`) {
+		t.Errorf("a page by mention not delivered %s, %v", body, err)
 	}
 	step = 1
 	e, err = timelineEntryOf(groups.TimelineEntry{PublicID: "TEAAAAAAAAAAB3", At: t0, Kind: groups.KindEscalation,

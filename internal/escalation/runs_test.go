@@ -319,7 +319,7 @@ func (f *fakeRuns) ListChainRuns(_ context.Context, arg dbgen.ListChainRunsParam
 			continue
 		}
 		row := dbgen.ListChainRunsRow{ID: r.id, PublicID: r.PublicID, State: r.state, StartedAt: r.Now,
-			EndedAt: r.endedAt, StopCommand: r.stop, GroupPublicID: "AG0000000000G1", GroupNumber: 1,
+			EndedAt: r.endedAt, StopCommand: r.stop, Steps: r.Steps, GroupPublicID: "AG0000000000G1", GroupNumber: 1,
 			GroupTitle: "OOM", GroupSeverity: "warning", RetentionAlertDetailsDays: 90,
 			GroupResolvedAt: pgtype.Timestamptz{Time: f.resolved, Valid: !f.resolved.IsZero()}}
 		if r.stopSeq.Valid {
@@ -846,6 +846,51 @@ func TestChainRunsHideRemovedDetails(t *testing.T) {
 	}
 }
 
+// TestChainRunsStepCondition is C-32.FR-16, FR-18 and P-73 in "How it went": each step of a run gives the condition
+// its run's own copy of the chain's steps has — a step for any severity, one for critical only that was skipped, none
+// for a wait —, so a change of the chain's steps after the run started changes none of them.
+func TestChainRunsStepCondition(t *testing.T) {
+	e := newRunsEnv(t)
+	e.chain(1, "payments", true, page(schedMain), critical(people(21)), wait(600), workingHours(page(schedMain)))
+	e.source(1, 0, ConditionAny)
+	e.start(t, groups.ChainStart{All: true})
+	e.fire(t, e.q.runs[0].id)
+	// The chain's steps change: step 2 is for below critical only, and step 1 only in the Working hours.
+	e.q.steps[1][0].WorkingHoursOnly, e.q.steps[1][1].SeverityCondition = true, ConditionBelowCritical
+	got, err := e.runs.ChainRuns(t.Context(), e.q.chains[1].PublicID, nil, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := got.Runs[0].Steps
+	if len(steps) != 3 || steps[1].Outcome != OutcomeSkipped || steps[1].Reason != groups.SkipSeverity {
+		t.Fatalf("steps %+v", steps)
+	}
+	for i, want := range []*groups.StepCondition{{Severity: ConditionAny}, {Severity: ConditionCritical}, nil} {
+		if c := steps[i].Condition; (c == nil) != (want == nil) || (c != nil && *c != *want) {
+			t.Errorf("the condition of step %d: %+v, want %+v", steps[i].Number, c, want)
+		}
+	}
+}
+
+// TestConditionOf: the condition of a step of a run's own copy by its number, with a Severity condition of any when
+// the copy has none, and the limit to Working hours; none for a wait, a repeat or a number it does not have.
+func TestConditionOf(t *testing.T) {
+	steps := []runStep{{Number: 1, Kind: KindPageTeam, WorkingHoursOnly: true}, {Number: 2, Kind: KindWait},
+		{Number: 3, Kind: KindRepeat}, {Number: 4, Kind: KindWebhook, Condition: ConditionBelowCritical}}
+	if c := conditionOf(steps, 1); c == nil || *c != (groups.StepCondition{Severity: ConditionAny,
+		WorkingHoursOnly: true}) {
+		t.Errorf("step 1: %+v", c)
+	}
+	if c := conditionOf(steps, 4); c == nil || *c != (groups.StepCondition{Severity: ConditionBelowCritical}) {
+		t.Errorf("step 4: %+v", c)
+	}
+	for _, n := range []int{2, 3, 5} {
+		if c := conditionOf(steps, n); c != nil {
+			t.Errorf("step %d: %+v", n, c)
+		}
+	}
+}
+
 // pageRow is a Page of ListRunPages: its rows, one per person of people, each with the Page's outcome and reason, or
 // one without a person.
 func (e *runsEnv) pageRow(id, run int64, step, seq int32, at time.Duration, state, reason string,
@@ -957,6 +1002,7 @@ func TestChainRunsPages(t *testing.T) {
 			rows[i].TeamPublicID, rows[i].TeamName = pgtype.Text{String: teamPay, Valid: true},
 				pgtype.Text{String: "payments", Valid: true}
 			rows[i].TeamSlug = pgtype.Text{String: "payments", Valid: true}
+			rows[i].DestinationTypes = []string{"mattermost", "telegram"}
 		case 9:
 			rows[i].Everyone = pgtype.Text{String: "here", Valid: true}
 		case 11:
@@ -990,8 +1036,12 @@ func TestChainRunsPages(t *testing.T) {
 		t.Errorf("a run without steps %+v", got.Runs[0])
 	}
 	if p := got.Runs[1].Steps[1].Pages[0]; p.Team == nil || p.Team.PublicID != teamPay || len(p.People) != 0 ||
-		p.People == nil {
+		p.People == nil || !slices.Equal(p.DestinationTypes, []string{"mattermost", "telegram"}) {
 		t.Errorf("a page of a team %+v", p)
+	}
+	// A Page whose Thread replies the query finds none of has no types, never nil.
+	if p := got.Runs[1].Steps[0].Pages[0]; p.DestinationTypes == nil || len(p.DestinationTypes) != 0 {
+		t.Errorf("a page without replies %+v", p)
 	}
 
 	// Once the details are removed, neither the steps nor the Pages are read.

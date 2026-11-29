@@ -49,6 +49,36 @@ type fakePages struct {
 	runEnded   map[int64]time.Time
 	ruleEnded  map[int64]time.Time
 	ruleStates map[int64]string
+	// types are the types of the Destinations of the Thread replies of each Page, which delivery writes.
+	types map[int64][]string
+}
+
+// ListTimelinePages reads the Pages by Mention of the runs made at or before arg.Until, in the order they were made,
+// with their people sorted by id and the types of their Thread replies' Destinations.
+func (f *fakeDB) ListTimelinePages(_ context.Context, arg dbgen.ListTimelinePagesParams) (
+	[]dbgen.ListTimelinePagesRow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("ListTimelinePages"); err != nil || arg.OrgID != orgID {
+		return nil, err
+	}
+	var out []dbgen.ListTimelinePagesRow
+	for _, p := range f.pages.list {
+		if p.Kind != PageKindMention || !slices.Contains(arg.RunIds, p.EscalationRunID.Int64) ||
+			p.Now.After(arg.Until) {
+			continue
+		}
+		users := slices.Clone(p.users)
+		slices.SortFunc(users, func(a, b *fakePageUser) int { return cmp.Compare(a.id, b.id) })
+		row := dbgen.ListTimelinePagesRow{ID: p.id, RunID: p.EscalationRunID.Int64, StepNumber: p.StepNumber,
+			CreatedAt: p.Now, TeamID: p.TeamID, Everyone: p.Everyone, UserIds: []int64{}, UserReasons: []string{},
+			DestinationTypes: f.pages.types[p.id]}
+		for _, u := range users {
+			row.UserIds, row.UserReasons = append(row.UserIds, u.id), append(row.UserReasons, u.reason)
+		}
+		out = append(out, row)
+	}
+	return out, nil
 }
 
 func (p *fakePages) byID(id int64) *fakePage {

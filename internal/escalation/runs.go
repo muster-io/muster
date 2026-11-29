@@ -4,6 +4,7 @@
 package escalation
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -622,29 +623,48 @@ type Actor struct {
 	Deactivated bool
 }
 
-// RunStepView is a step a run made or skipped, with the reason of a skip and the Pages of a made step; seq is its place
-// among the steps the run made, repeated ones included (escalation_run_steps.seq).
+// RunStepView is a step a run made or skipped, with its condition, the reason of a skip and the Pages of a made step;
+// seq is its place among the steps the run made, repeated ones included (escalation_run_steps.seq).
 type RunStepView struct {
-	Number  int
-	Kind    string
-	At      time.Time
-	Outcome string
-	Reason  string
-	Pages   []RunPageView
-	seq     int
+	Number    int
+	Kind      string
+	At        time.Time
+	Outcome   string
+	Reason    string
+	Condition *groups.StepCondition
+	Pages     []RunPageView
+	seq       int
+}
+
+// conditionOf is the condition of the step number in steps, a run's own copy of its chain's steps, whatever the chain
+// says since (C-32.FR-16, P-73); nil for a wait or a repeat step, which take none, and for a number the copy does not
+// have.
+func conditionOf(steps []runStep, number int) *groups.StepCondition {
+	for _, st := range steps {
+		if st.Number != number {
+			continue
+		}
+		if st.Kind == KindWait || st.Kind == KindRepeat {
+			return nil
+		}
+		return &groups.StepCondition{Severity: cmp.Or(st.Condition, ConditionAny),
+			WorkingHoursOnly: st.WorkingHoursOnly}
+	}
+	return nil
 }
 
 // RunPageView is a Page a step of a run made (EscalationRunPage): its kind, the people it names with the outcome of
-// each, or the Team or the word for everyone in the chat of a page_team step, the Notification gateway of a call, and
-// its outcome with the reason it was not delivered.
+// each, or the Team or the word for everyone in the chat of a page_team step, the Notification gateway of a call, the
+// types of the Destinations its Thread replies went to, and its outcome with the reason it was not delivered.
 type RunPageView struct {
-	Kind     string
-	People   []RunPagePerson
-	Team     *TeamRef
-	Everyone string
-	Gateway  *GatewayRef
-	Outcome  string
-	Reason   string
+	Kind             string
+	People           []RunPagePerson
+	Team             *TeamRef
+	Everyone         string
+	Gateway          *GatewayRef
+	DestinationTypes []string
+	Outcome          string
+	Reason           string
 }
 
 // RunPagePerson is a person a Page names with the outcome of the Page for them and the reason it did not reach them
@@ -668,9 +688,9 @@ type RunPage struct {
 }
 
 // ChainRuns lists a page of the recent runs of the chain publicID, newest first, after the position after (C-32.FR-18,
-// "How it went"), each step with its Pages, without the steps — and so the Pages — of a run whose Alert Group's details
-// are removed (C-09.FR-16); an unknown chain is ErrNotFound. It reads the runs, then their steps, then their Pages, one
-// query each per page of runs.
+// "How it went"), each step with its condition and its Pages, without the steps — and so the Pages — of a run whose
+// Alert Group's details are removed (C-09.FR-16); an unknown chain is ErrNotFound. It reads the runs with their own
+// copies of the steps, then their steps, then their Pages, one query each per page of runs.
 func (r *Runs) ChainRuns(ctx context.Context, publicID string, after *RunPosition, limit int) (RunPage, error) {
 	q := r.queries(r.db)
 	id, err := q.GetChainID(ctx, dbgen.GetChainIDParams{OrgID: r.s.orgID, PublicID: publicID})
@@ -698,6 +718,7 @@ func (r *Runs) ChainRuns(ctx context.Context, publicID string, after *RunPositio
 	}
 	ids := make([]int64, 0, len(rows))
 	index := make(map[int64]int, len(rows))
+	copies := make(map[int64][]runStep, len(rows))
 	page.Runs = make([]ChainRun, len(rows))
 	now := r.s.clock.Now()
 	for i, row := range rows {
@@ -707,8 +728,13 @@ func (r *Runs) ChainRuns(ctx context.Context, publicID string, after *RunPositio
 		if detailsRemoved(row.GroupResolvedAt, row.RetentionAlertDetailsDays, now) {
 			continue
 		}
+		var copied []runStep
+		if err := json.Unmarshal(row.Steps, &copied); err != nil {
+			return RunPage{}, fmt.Errorf("read the steps of run %s: %w", row.PublicID, err)
+		}
 		ids = append(ids, row.ID)
 		index[row.ID] = i
+		copies[row.ID] = copied
 	}
 	if len(ids) == 0 {
 		return page, nil
@@ -719,8 +745,11 @@ func (r *Runs) ChainRuns(ctx context.Context, publicID string, after *RunPositio
 	}
 	for _, st := range steps {
 		run := &page.Runs[index[st.RunID]]
+		// The condition is that of the run's own copy of the step, which a change of the chain since leaves as it was
+		// (C-32.FR-16, P-73).
 		run.Steps = append(run.Steps, RunStepView{Number: int(st.Number), Kind: st.Kind, At: st.At.UTC(),
-			Outcome: st.Outcome, Reason: st.Reason.String, Pages: []RunPageView{}, seq: int(st.Seq)})
+			Outcome: st.Outcome, Reason: st.Reason.String, Condition: conditionOf(copies[st.RunID], int(st.Number)),
+			Pages: []RunPageView{}, seq: int(st.Seq)})
 	}
 	if err := r.runPages(ctx, q, ids, index, page.Runs); err != nil {
 		return RunPage{}, fmt.Errorf("list the pages of the runs of the escalation chain %s: %w", publicID, err)
@@ -808,7 +837,10 @@ func stepOfPage(steps []RunStepView, row dbgen.ListRunPagesRow) *RunStepView {
 // pageOf is the Page of a row of ListRunPages, without its people.
 func pageOf(row dbgen.ListRunPagesRow) RunPageView {
 	p := RunPageView{Kind: row.Kind, People: []RunPagePerson{}, Everyone: row.Everyone.String, Outcome: row.State,
-		Reason: row.Reason.String}
+		Reason: row.Reason.String, DestinationTypes: row.DestinationTypes}
+	if p.DestinationTypes == nil {
+		p.DestinationTypes = []string{}
+	}
 	if row.TeamPublicID.Valid {
 		p.Team = &TeamRef{PublicID: row.TeamPublicID.String, Name: row.TeamName.String, Slug: row.TeamSlug.String,
 			Deleted: row.TeamDeleted}

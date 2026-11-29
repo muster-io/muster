@@ -4885,7 +4885,7 @@ func (q *Queries) ListTimelineAsc(ctx context.Context, arg ListTimelineAscParams
 }
 
 const listTimelineChains = `-- name: ListTimelineChains :many
-SELECT r.id AS run_id, r.chain_name, c.public_id AS chain_public_id, c.name AS chain_name_now,
+SELECT r.id AS run_id, r.chain_name, r.steps, c.public_id AS chain_public_id, c.name AS chain_name_now,
        t.public_id AS team_public_id, t.name AS team_name, t.slug AS team_slug,
        (t.deleted_at IS NOT NULL)::boolean AS team_deleted
 FROM escalation_runs r
@@ -4902,6 +4902,7 @@ type ListTimelineChainsParams struct {
 type ListTimelineChainsRow struct {
 	RunID         int64
 	ChainName     string
+	Steps         []byte
 	ChainPublicID pgtype.Text
 	ChainNameNow  pgtype.Text
 	TeamPublicID  pgtype.Text
@@ -4911,7 +4912,8 @@ type ListTimelineChainsRow struct {
 }
 
 // ListTimelineChains names the chains of the escalation entries by their runs: the chain with its owning Team, null
-// once deleted, and the name of the chain when the run started.
+// once deleted, and the name of the chain and its steps when the run started (P-73), which give the condition of the
+// step of an entry.
 func (q *Queries) ListTimelineChains(ctx context.Context, arg ListTimelineChainsParams) ([]ListTimelineChainsRow, error) {
 	rows, err := q.db.Query(ctx, listTimelineChains, arg.OrgID, arg.Ids)
 	if err != nil {
@@ -4924,6 +4926,7 @@ func (q *Queries) ListTimelineChains(ctx context.Context, arg ListTimelineChains
 		if err := rows.Scan(
 			&i.RunID,
 			&i.ChainName,
+			&i.Steps,
 			&i.ChainPublicID,
 			&i.ChainNameNow,
 			&i.TeamPublicID,
@@ -5331,6 +5334,79 @@ func (q *Queries) ListTimelineNotes(ctx context.Context, arg ListTimelineNotesPa
 			&i.ActorServiceAccountID,
 			&i.TokenName,
 			&i.Transport,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTimelinePages = `-- name: ListTimelinePages :many
+SELECT p.id, p.escalation_run_id::bigint AS run_id, p.step_number, p.created_at, p.team_id, p.everyone,
+       ARRAY(SELECT pu.user_id
+             FROM page_users pu
+             WHERE pu.org_id = p.org_id AND pu.page_id = p.id
+             ORDER BY pu.user_id)::bigint[] AS user_ids,
+       ARRAY(SELECT coalesce(pu.reason, '')
+             FROM page_users pu
+             WHERE pu.org_id = p.org_id AND pu.page_id = p.id
+             ORDER BY pu.user_id)::text[] AS user_reasons,
+       ARRAY(SELECT DISTINCT d.type
+             FROM thread_replies r
+             JOIN destinations d ON d.org_id = r.org_id AND d.id = r.destination_id
+             WHERE r.org_id = p.org_id AND r.page_id = p.id
+             ORDER BY d.type)::text[] AS destination_types
+FROM pages p
+WHERE p.org_id = $1 AND p.escalation_run_id = ANY($2::bigint[]) AND p.kind = 'mention'
+  AND p.created_at <= $3::timestamptz
+ORDER BY p.escalation_run_id, p.created_at, p.id
+`
+
+type ListTimelinePagesParams struct {
+	OrgID  int64
+	RunIds []int64
+	Until  time.Time
+}
+
+type ListTimelinePagesRow struct {
+	ID               int64
+	RunID            int64
+	StepNumber       int32
+	CreatedAt        time.Time
+	TeamID           pgtype.Int8
+	Everyone         pgtype.Text
+	UserIds          []int64
+	UserReasons      []string
+	DestinationTypes []string
+}
+
+// ListTimelinePages reads the Pages by Mention of the runs of the paged and page_not_delivered entries of a page of
+// the Timeline, made at or before @until, which entryPages links the entries to: each with its step, when it was made,
+// its Team or token, the people it names with the reason it did not reach each, empty while it may, and the types of
+// the Destinations of its Thread replies, each once in alphabetical order, deleted ones included.
+func (q *Queries) ListTimelinePages(ctx context.Context, arg ListTimelinePagesParams) ([]ListTimelinePagesRow, error) {
+	rows, err := q.db.Query(ctx, listTimelinePages, arg.OrgID, arg.RunIds, arg.Until)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListTimelinePagesRow{}
+	for rows.Next() {
+		var i ListTimelinePagesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.RunID,
+			&i.StepNumber,
+			&i.CreatedAt,
+			&i.TeamID,
+			&i.Everyone,
+			&i.UserIds,
+			&i.UserReasons,
+			&i.DestinationTypes,
 		); err != nil {
 			return nil, err
 		}

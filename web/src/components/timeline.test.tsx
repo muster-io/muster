@@ -35,7 +35,6 @@ import { formatDateTime } from "../lib/time";
 import { telegramConnection } from "../test/fixtures/connections";
 import { assignee } from "../test/fixtures/alert-groups";
 import { telegramDestination } from "../test/fixtures/destinations";
-import { chain, paymentsSteps } from "../test/fixtures/escalation-chains";
 import { Timeline, actorText, entryText, kindLabel } from "./timeline";
 
 const AT = "2026-10-07T09:00:00Z";
@@ -189,7 +188,7 @@ function noteEntry(body: string): TimelineEntry {
 }
 
 const dateTime = (iso: string) => formatDateTime(iso, ZONE, "en");
-const text = (entry: TimelineEntry) => entryText(i18n.t, entry, dateTime);
+const text = (entry: TimelineEntry) => entryText(i18n.t, entry, dateTime, i18n.language);
 
 let entries: TimelineEntry[] = [];
 let requests: URL[] = [];
@@ -215,14 +214,6 @@ beforeEach(async () => {
         url.pathname === "/api/v1/destinations" ? lists.destinations : lists.connections;
       return Promise.resolve(
         new Response(JSON.stringify({ items, next_cursor: null }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
-      );
-    }
-    if (url.pathname.startsWith("/api/v1/escalation-chains/")) {
-      return Promise.resolve(
-        new Response(JSON.stringify(chain()), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         }),
@@ -396,7 +387,7 @@ describe("entryText", () => {
     expect(text(refused)).toBe("Шаг 2 · payments: Звонок не доставлен: шлюз отказал");
   });
 
-  test("says a Page that was not delivered with its reason, naming the messenger when the chain says it", async () => {
+  test("says a Page that was not delivered with its reason, naming the messengers its Page wrote in", async () => {
     const undelivered = escalation("page_not_delivered", {
       chain: PAYMENTS_CHAIN,
       chain_name: "payments",
@@ -407,23 +398,33 @@ describe("entryText", () => {
     expect(text(undelivered)).toBe(
       "Step 1 · payments: Page not delivered: @petr has no linked account",
     );
-    const chainRead = {
-      steps: [],
-      destinations: [{ ...SEARCH_NOTICE }],
-    };
-    expect(entryText(i18n.t, undelivered, dateTime, chainRead)).toBe(
+    const mattermost = escalation("page_not_delivered", {
+      ...undelivered,
+      destination_types: ["mattermost"],
+    });
+    expect(text(mattermost)).toBe(
       "Step 1 · payments: Page not delivered: @petr has no linked Mattermost account",
+    );
+    const mixed = escalation("page_not_delivered", {
+      ...undelivered,
+      destination_types: ["mattermost", "telegram"],
+    });
+    expect(text(mixed)).toBe(
+      "Step 1 · payments: Page not delivered: @petr has no linked Mattermost or Telegram account",
     );
     expect(
       text(escalation("page_not_delivered", { ...undelivered, reason: "no_root_message" })),
     ).toBe("Step 1 · payments: Page not delivered: no Root message in the chain's Destinations");
     await i18n.changeLanguage("ru");
-    expect(entryText(i18n.t, undelivered, dateTime, chainRead)).toBe(
+    expect(text(mattermost)).toBe(
       "Шаг 1 · payments: Призыв не доставлен: у @petr нет привязки к Mattermost",
+    );
+    expect(text(mixed)).toBe(
+      "Шаг 1 · payments: Призыв не доставлен: у @petr нет привязки к Mattermost или Telegram",
     );
   });
 
-  test("says a step that was skipped with its reason, the condition read from the chain", async () => {
+  test("says a step that was skipped with its reason, the condition its run's copy of the step had", async () => {
     const skipped = escalation("escalation_step_skipped", {
       chain: PAYMENTS_CHAIN,
       chain_name: "payments",
@@ -431,9 +432,12 @@ describe("entryText", () => {
       skip_reason: "severity",
     });
     expect(text(skipped)).toBe("Step 3 skipped: its Severity condition was not met");
-    expect(entryText(i18n.t, skipped, dateTime, { steps: paymentsSteps(), destinations: [] })).toBe(
-      "Step 3 skipped: only for critical",
-    );
+    const critical = escalation("escalation_step_skipped", {
+      ...skipped,
+      severity_condition: "critical",
+      working_hours_only: false,
+    });
+    expect(text(critical)).toBe("Step 3 skipped: only for critical");
     expect(
       text(
         escalation("escalation_step_skipped", { ...skipped, skip_reason: "outside_working_hours" }),
@@ -443,9 +447,7 @@ describe("entryText", () => {
       text(escalation("escalation_step_skipped", { ...skipped, skip_reason: "schedule_gap" })),
     ).toBe("Step 3 skipped: the Schedule has a gap");
     await i18n.changeLanguage("ru");
-    expect(entryText(i18n.t, skipped, dateTime, { steps: paymentsSteps(), destinations: [] })).toBe(
-      "Шаг 3 пропущен: только для critical",
-    );
+    expect(text(critical)).toBe("Шаг 3 пропущен: только для critical");
   });
 
   test("says a skipped step without a number when the entry has none", async () => {
@@ -934,7 +936,7 @@ describe("Timeline", () => {
     await screen.getByLabelText("Order").selectOptions("asc");
     await expect.poll(() => requests.at(-1)?.searchParams.get("order")).toBe("asc");
   });
-  test("shows the entries of Escalation chains under their kind filter, with the words the chain gives a skipped step", async () => {
+  test("shows the entries of Escalation chains under their kind filter, with the words the entries give, never reading the chain", async () => {
     entries = [
       status("created"),
       escalation("paged", {
@@ -953,6 +955,7 @@ describe("Timeline", () => {
         step: 1,
         paged_users: [IVAN],
         reason: "no_account_link",
+        destination_types: ["mattermost", "telegram"],
       }),
       escalation("escalation_step_skipped", {
         id: "TE3",
@@ -960,6 +963,8 @@ describe("Timeline", () => {
         chain_name: "payments",
         step: 3,
         skip_reason: "severity",
+        severity_condition: "critical",
+        working_hours_only: false,
       }),
       escalation("assignees_changed", { id: "TE4", assignees: [assignee("petr", "payments")] }),
     ];
@@ -970,7 +975,11 @@ describe("Timeline", () => {
     await expect.poll(() => item("Alert Group created").elements().length).toBe(0);
     await expect.element(item("Step 1 · payments: Paged @petr, normal")).toBeVisible();
     await expect
-      .element(item("Step 1 · payments: Page not delivered: @ivan has no linked"))
+      .element(
+        item(
+          "Step 1 · payments: Page not delivered: @ivan has no linked Mattermost or Telegram account",
+        ),
+      )
       .toBeVisible();
     await expect.element(item("Step 3 skipped: only for critical")).toBeVisible();
     await expect.element(item("Assignees: @petr (payments)")).toBeVisible();
@@ -978,6 +987,8 @@ describe("Timeline", () => {
       .element(item("Step 3 skipped").getByTestId("escalation-chain"))
       .toHaveTextContent("payments");
     await expect.element(item("Paged @petr").getByTestId("timeline-loud")).toBeVisible();
+    // The words come from the entries alone: the chain, which may have changed since, is never read.
+    expect(requests.filter((u) => u.pathname.startsWith("/api/v1/escalation-chains"))).toEqual([]);
   });
 
   test("gives a delivery entry the full label of its Destination as tooltip and description", async () => {

@@ -140,8 +140,9 @@ export function chain(overrides: Partial<EscalationChain> = {}): EscalationChain
 }
 
 /**
- * A Page of a run. Its users are those of its people when a test names only these; its people, unless the test names
- * them, are its users with the Page's outcome and reason.
+ * A Page of a run, by default one by Mention that wrote its Thread reply in a Mattermost Destination. Its users are
+ * those of its people when a test names only these; its people, unless the test names them, are its users with the
+ * Page's outcome and reason.
  */
 export function runPage(overrides: Partial<EscalationRunPage> = {}): EscalationRunPage {
   const page: EscalationRunPage = {
@@ -151,6 +152,7 @@ export function runPage(overrides: Partial<EscalationRunPage> = {}): EscalationR
     people: [],
     team: null,
     everyone: null,
+    destination_types: overrides.kind === "call" ? [] : ["mattermost"],
     outcome: "delivered",
     reason: null,
     ...overrides,
@@ -172,16 +174,24 @@ export function runPerson(
   return { user: who, outcome, reason };
 }
 
+/**
+ * A step of a run, with the condition its run's copy of the step has: for any severity at any time by default, none
+ * for a wait or a repeat.
+ */
 export function runStep(
   number: number,
   overrides: Partial<EscalationRunStep> = {},
 ): EscalationRunStep {
+  const kind = overrides.kind ?? "page_on_call";
+  const limited = kind !== "wait" && kind !== "repeat";
   return {
     number,
-    kind: "page_on_call",
+    kind,
     at: "2026-11-17T03:20:00Z",
     outcome: "made",
     reason: null,
+    severity_condition: limited ? "any" : null,
+    working_hours_only: limited ? false : null,
     pages: [],
     ...overrides,
   };

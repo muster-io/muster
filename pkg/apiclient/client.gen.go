@@ -2764,6 +2764,30 @@ func (e NullableResolveReason) Valid() bool {
 	}
 }
 
+// Defines values for NullableSeverityCondition.
+const (
+	NullableSeverityConditionAny           NullableSeverityCondition = "any"
+	NullableSeverityConditionBelowCritical NullableSeverityCondition = "below_critical"
+	NullableSeverityConditionCritical      NullableSeverityCondition = "critical"
+	NullableSeverityConditionLessThannil   NullableSeverityCondition = "<nil>"
+)
+
+// Valid indicates whether the value is a known member of the NullableSeverityCondition enum.
+func (e NullableSeverityCondition) Valid() bool {
+	switch e {
+	case NullableSeverityConditionAny:
+		return true
+	case NullableSeverityConditionBelowCritical:
+		return true
+	case NullableSeverityConditionCritical:
+		return true
+	case NullableSeverityConditionLessThannil:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NullableStatusChangeReason.
 const (
 	NullableStatusChangeReasonGone                NullableStatusChangeReason = "gone"
@@ -6436,6 +6460,9 @@ type EscalationRunList struct {
 
 // EscalationRunPage A Page a step of a run made (C-32.FR-18): its kind, the people it names with the outcome of each, or the Team or the word for everyone in the chat of a `page_team` step, the Notification gateway of a call, and its outcome (C-32.FR-10): `pending` until every Thread reply of it ended, even after one reached someone; then `delivered` when one reached a person it names (or, for a Team or everyone in the chat, when one was delivered), else `not_delivered`. A Page that could reach nobody when it was made ends `not_delivered` at once. A call is `pending` until it ends, `delivered` once the gateway accepted it, and `not_delivered` when it ended Not delivered, with its reason, or when it was not made because the chain or the rule that Paged stopped first, as on an acknowledgement, without one (C-30.FR-4). `reason`, only with `not_delivered`: for a Page of people that ended at once, the one reason all its people missed it for, such as `no_account_link`, null when they missed it for several; for one whose Thread replies ended without reaching anyone, `not_delivered`; for a call, why it ended Not delivered, such as `call_refused`; null for a Page of a Team or of everyone in the chat.
 type EscalationRunPage struct {
+	// DestinationTypes The types of the Destinations a Page by Mention wrote its Thread replies in, each once, in alphabetical order: the Destinations of the chain that had the Root message of the Alert Group when the Page was made (C-32.FR-8), Broken ones included, whose messengers "has no linked … account" names. Empty for a call, for a Page that wrote no Thread reply, as one that ended `no_root_message`, and once the retention of the details of the Alert Group (`retention.alert_details`) removed its Thread replies.
+	DestinationTypes PageDestinationTypes `json:"destination_types"`
+
 	// Everyone The word for everyone in the chat that a `page_team` step wrote instead of a Team mention; null otherwise.
 	Everyone nullable.Nullable[PageEveryone] `json:"everyone"`
 
@@ -6493,7 +6520,7 @@ type EscalationRunSourceKind string
 // EscalationRunState The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve.
 type EscalationRunState string
 
-// EscalationRunStep A step a run made or skipped, with the reason of a skip and the Pages of a made step.
+// EscalationRunStep A step a run made or skipped, with the condition it had when the run started, the reason of a skip and the Pages of a made step.
 type EscalationRunStep struct {
 	At time.Time `json:"at"`
 
@@ -6507,6 +6534,12 @@ type EscalationRunStep struct {
 
 	// Reason Why a step was skipped (`escalation_step_skipped`, C-32.FR-14): outside the Working hours of its chain (`outside_working_hours`), for a Severity level its condition does not meet (`severity`), in a gap of the Schedule it Pages (`schedule_gap`), for a person it names who became a Viewer (`viewer`) or was disabled (`disabled`) since it was saved, or for a step "Send to an outgoing webhook" whose Destination was deleted (`destination_deleted`) or is no longer an outgoing webhook in the mode events or both (`webhook_events_required`), or for a step "Page the whole Team" that none of its chain's Destinations can mention, as a Telegram channel cannot (`no_mention_possible`), or for a step "Call through a Notification gateway" or a call action of a Notification rule whose gateway was deleted or is no Notification gateway any more (`gateway_deleted`), or for a person it would call who has no confirmed contact there (`no_confirmed_contact`), with the person in `paged_users` (C-32.FR-14, C-30.FR-9, C-31.FR-3). Null when the step was made. Later versions add reasons; clients show an unknown one as it is.
 	Reason nullable.Nullable[EscalationSkipReason] `json:"reason"`
+
+	// SeverityCondition The Severity condition of a step of a run (C-32.FR-3) as the run's own copy of the chain's steps has it (C-32.FR-16, P-73), whatever the chain says since, which a `severity` skip did not meet; null for a `wait` or a `repeat` step, which take no condition, and for an event of no step of a chain.
+	SeverityCondition nullable.Nullable[NullableSeverityCondition] `json:"severity_condition"`
+
+	// WorkingHoursOnly Whether the step was limited to Working hours (C-25.FR-9), which an `outside_working_hours` skip did not meet, as the run's own copy of the chain's steps has it (C-32.FR-16, P-73), whatever the chain says since; null for a `wait` or a `repeat` step, which take no limit.
+	WorkingHoursOnly nullable.Nullable[bool] `json:"working_hours_only"`
 }
 
 // EscalationRunStepOutcome defines model for EscalationRunStep.Outcome.
@@ -7962,6 +7995,9 @@ type NullableRequestErrorCode string
 // NullableResolveReason Why an Alert resolved; null while it fires.
 type NullableResolveReason string
 
+// NullableSeverityCondition The Severity condition of a step of a run (C-32.FR-3) as the run's own copy of the chain's steps has it (C-32.FR-16, P-73), whatever the chain says since, which a `severity` skip did not meet; null for a `wait` or a `repeat` step, which take no condition, and for an event of no step of a chain.
+type NullableSeverityCondition string
+
 // NullableStatusChangeReason The stable code of the reason of an automatic status change: why the Alert that resolved the Alert Group resolved (`resolved`, `gone`, `stale`, `integration_deleted`), why the Owner was released (`owner_disabled`, `owner_deleted`), `reminders_unanswered` when nobody answered the last two Reminders and the Alert Group was unacknowledged automatically, or `minimum_severity` when the Severity level was raised by the Minimum severity of the Route. Null when the entry has no reason or its reason has no code.
 type NullableStatusChangeReason string
 
@@ -8460,6 +8496,9 @@ type OutgoingWebhookEvent struct {
 
 // OutgoingWebhookEventVersion defines model for OutgoingWebhookEvent.Version.
 type OutgoingWebhookEventVersion int
+
+// PageDestinationTypes The types of the Destinations a Page by Mention wrote its Thread replies in, each once, in alphabetical order: the Destinations of the chain that had the Root message of the Alert Group when the Page was made (C-32.FR-8), Broken ones included, whose messengers "has no linked … account" names. Empty for a call, for a Page that wrote no Thread reply, as one that ended `no_root_message`, and once the retention of the details of the Alert Group (`retention.alert_details`) removed its Thread replies.
+type PageDestinationTypes = []DestinationType
 
 // PageEveryone The word for everyone in the chat that a `page_team` step wrote instead of a Team mention; null otherwise.
 type PageEveryone string
@@ -10804,6 +10843,9 @@ type TimelineEscalationEntry struct {
 	// Destination The outgoing webhook Destination the step sent to, for `escalation_webhook`.
 	Destination *DestinationRef `json:"destination,omitempty"`
 
+	// DestinationTypes For `paged` and `page_not_delivered` of a Page by Mention, the types of the Destinations its Page wrote its Thread replies in; empty for the other events. The Page of a `page_not_delivered` is the latest Page by Mention of its run's step, made at or before it, whose people include those it names, each not reached for its `reason`.
+	DestinationTypes *PageDestinationTypes `json:"destination_types,omitempty"`
+
 	// Event Lifecycle event names, exactly as in the lifecycle event tables (every row is one Timeline entry with the row's kind, loudness and Mentions).
 	// The Timeline kind of each event is given in `x-event-kinds`.
 	Event LifecycleEvent `json:"event"`
@@ -10829,6 +10871,9 @@ type TimelineEscalationEntry struct {
 	// Reason Why a Page reached its person nowhere (`page_not_delivered`): the Notification gateway refused the call (`call_refused`), answered what Muster cannot classify (`call_unknown`), or kept failing until the retry budget was used (`call_budget_used`); the person had no confirmed contact at the gateway at the first attempt (`no_confirmed_contact`); the gateway was deleted, or is no Notification gateway any more, before the call was sent (`gateway_deleted`); or the call came due while the gateway was Broken, and is never sent (`gateway_broken`). A Page by Mention (C-32.FR-10): none of its chain's Destinations has the Alert Group's Root message (`no_root_message`), the person has no Account link in the Identity space of any of them (`no_account_link`), or every Thread reply that would mention them ended Not delivered, was withheld while its Destination was Broken, or was never sent because its Root message ended Not delivered (`not_delivered`). Null for the other events of the kind. Later versions add reasons; clients show an unknown one as it is.
 	Reason nullable.Nullable[PageNotDeliveredReason] `json:"reason,omitempty"`
 
+	// SeverityCondition The Severity condition of a step of a run (C-32.FR-3) as the run's own copy of the chain's steps has it (C-32.FR-16, P-73), whatever the chain says since, which a `severity` skip did not meet; null for a `wait` or a `repeat` step, which take no condition, and for an event of no step of a chain.
+	SeverityCondition nullable.Nullable[NullableSeverityCondition] `json:"severity_condition,omitempty"`
+
 	// SkipReason Why a step was skipped (`escalation_step_skipped`, C-32.FR-14): outside the Working hours of its chain (`outside_working_hours`), for a Severity level its condition does not meet (`severity`), in a gap of the Schedule it Pages (`schedule_gap`), for a person it names who became a Viewer (`viewer`) or was disabled (`disabled`) since it was saved, or for a step "Send to an outgoing webhook" whose Destination was deleted (`destination_deleted`) or is no longer an outgoing webhook in the mode events or both (`webhook_events_required`), or for a step "Page the whole Team" that none of its chain's Destinations can mention, as a Telegram channel cannot (`no_mention_possible`), or for a step "Call through a Notification gateway" or a call action of a Notification rule whose gateway was deleted or is no Notification gateway any more (`gateway_deleted`), or for a person it would call who has no confirmed contact there (`no_confirmed_contact`), with the person in `paged_users` (C-32.FR-14, C-30.FR-9, C-31.FR-3). Null when the step was made. Later versions add reasons; clients show an unknown one as it is.
 	SkipReason nullable.Nullable[EscalationSkipReason] `json:"skip_reason,omitempty"`
 
@@ -10837,6 +10882,9 @@ type TimelineEscalationEntry struct {
 
 	// Team The Team whose Team mention a `page_team` step wrote, for its `paged`; null otherwise.
 	Team nullable.Nullable[TeamRef] `json:"team,omitempty"`
+
+	// WorkingHoursOnly Whether the step of the event was limited to Working hours (C-25.FR-9), as the run's own copy of the chain's steps has it (C-32.FR-16, P-73), whatever the chain says since; null for a `wait` or a `repeat` step and for an event of no step of a chain.
+	WorkingHoursOnly nullable.Nullable[bool] `json:"working_hours_only,omitempty"`
 }
 
 // TimelineEscalationEntryKind defines model for TimelineEscalationEntry.Kind.

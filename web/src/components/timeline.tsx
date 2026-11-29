@@ -19,11 +19,7 @@ import {
   getAlertGroupTimeline,
   getGetAlertGroupTimelineQueryKey,
 } from "../api/gen/endpoints/alert-groups/alert-groups";
-import { useGetEscalationChain } from "../api/gen/endpoints/escalation-chains/escalation-chains";
 import {
-  type DestinationRef,
-  type EscalationRunStep,
-  type EscalationStep,
   type GetAlertGroupTimelineParams,
   type NullableStatusChangeReason,
   TimelineKind,
@@ -37,7 +33,6 @@ import { problemText } from "../lib/api";
 import { eventName, notDeliveredReasonText, targetLabel } from "../lib/mention-entries";
 import { useTimeFormat } from "../lib/time";
 import { assigneesText } from "./alert-group-header";
-import { useCan } from "./app-shell";
 import { notDeliveredText, skipText, type UndeliveredPage } from "./escalation-chain-runs";
 import { reasonLabel } from "./integration-alerts";
 import { useDestinationLabels } from "./destination-label";
@@ -178,12 +173,6 @@ function fallbackText(t: TFunction, detail: string | null | undefined): string {
       });
 }
 
-/** What the chain of an escalation entry says about itself now: the words of a skipped step and of an undelivered Page. */
-export interface ChainContext {
-  steps: readonly EscalationStep[];
-  destinations: readonly DestinationRef[];
-}
-
 function handles(users: readonly UserRef[]): string {
   return users
     .map((u) => (u.login !== undefined && u.login !== "" ? `@${u.login}` : u.name))
@@ -212,12 +201,12 @@ function pagedText(t: TFunction, entry: TimelineEscalationEntry): string {
   });
 }
 
-/** The text of an entry of the kind "Escalation chains": a Page, an undelivered Page, a skipped step, a webhook or the Assignees. */
-function escalationText(
-  t: TFunction,
-  entry: TimelineEscalationEntry,
-  chain?: ChainContext,
-): string {
+/**
+ * The text of an entry of the kind "Escalation chains": a Page, an undelivered Page, a skipped step, a webhook or the
+ * Assignees. It reads the entry alone, never the chain: the condition of a skipped step is the one its run's own copy
+ * of the step had, and the messengers of an undelivered Page those of the Destinations its Page wrote in.
+ */
+function escalationText(t: TFunction, language: string, entry: TimelineEscalationEntry): string {
   const name = entry.chain?.name ?? entry.chain_name ?? null;
   const step = entry.step ?? null;
   const within = (text: string) =>
@@ -232,30 +221,21 @@ function escalationText(
         kind: entry.gateway === null || entry.gateway === undefined ? "mention" : "call",
         users: entry.paged_users,
         reason: entry.reason ?? null,
+        destination_types: entry.destination_types ?? [],
       };
-      return within(notDeliveredText(t, page, chain?.destinations ?? []));
+      return within(notDeliveredText(t, language, page));
     }
     case "escalation_step_skipped": {
-      const steps = chain?.steps ?? [];
-      const number = step ?? 0;
-      const skipped: EscalationRunStep = {
-        number,
-        kind: steps.find((s) => s.number === number)?.kind ?? "wait",
-        at: entry.at,
-        outcome: "skipped",
-        reason: entry.skip_reason ?? null,
-        pages: [],
-      };
+      const reason = entry.skip_reason ?? null;
+      const words = () => skipText(t, reason, entry.severity_condition);
       if (step === null) {
-        return skipped.reason === null
+        return reason === null
           ? t("timeline.escalation.stepSkippedUnnumberedNoReason")
-          : t("timeline.escalation.stepSkippedUnnumbered", {
-              reason: skipText(t, skipped, steps),
-            });
+          : t("timeline.escalation.stepSkippedUnnumbered", { reason: words() });
       }
-      return skipped.reason === null
-        ? t("escalation.runs.stepSkippedNoReason", { number })
-        : t("escalation.runs.stepSkipped", { number, reason: skipText(t, skipped, steps) });
+      return reason === null
+        ? t("escalation.runs.stepSkippedNoReason", { number: step })
+        : t("escalation.runs.stepSkipped", { number: step, reason: words() });
     }
     case "escalation_webhook":
       return within(
@@ -272,12 +252,15 @@ function escalationText(
   }
 }
 
-/** The text of an entry, in the language of the page; times in the user's time zone through dateTime. */
+/**
+ * The text of an entry in the language of the page, which t translates to and lists such as "Mattermost or Telegram"
+ * are written in; times in the user's time zone through dateTime.
+ */
 export function entryText(
   t: TFunction,
   entry: TimelineEntry,
   dateTime: (iso: string) => string,
-  chain?: ChainContext,
+  language: string,
 ): string {
   switch (entry.kind) {
     case "status": {
@@ -409,7 +392,7 @@ export function entryText(
       }
     }
     case "escalation":
-      return escalationText(t, entry, chain);
+      return escalationText(t, language, entry);
     default:
       switch (entry.system_event) {
         case "moved_to_default_route":
@@ -603,25 +586,6 @@ function soundOf(entry: TimelineEntry): { loud: boolean; quiet: boolean; mention
   return { loud, quiet, mentions: entry.mentions };
 }
 
-/**
- * What the chain of an escalation entry holds that its words need: the condition of a step skipped for its Severity,
- * and the Destinations that tell the messenger of a Page without an Account link. Read only for those entries, and only
- * with the Permission to read chains; without it the words stay general.
- */
-function useChainContext(entry: TimelineEntry): ChainContext | undefined {
-  const canRead = useCan("escalation-chains:read");
-  const chainId = entry.kind === "escalation" ? (entry.chain?.id ?? null) : null;
-  const needed =
-    entry.kind === "escalation" &&
-    (entry.skip_reason === "severity" || entry.reason === "no_account_link");
-  const read = useGetEscalationChain(chainId ?? "", {
-    query: { enabled: canRead && needed && chainId !== null, staleTime: 60_000 },
-  });
-  return read.data === undefined
-    ? undefined
-    : { steps: read.data.steps, destinations: read.data.destinations };
-}
-
 export function TimelineItem({
   entry,
   destinationLabel,
@@ -630,9 +594,8 @@ export function TimelineItem({
   /** The full label of a delivery entry's Destination, when the Destinations list shows it. */
   destinationLabel?: string;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { dateTime } = useTimeFormat();
-  const chain = useChainContext(entry);
   const descriptionId = useId();
   const { loud, quiet, mentions } = soundOf(entry);
   const label = entry.kind === "delivery" ? destinationLabel : undefined;
@@ -656,7 +619,7 @@ export function TimelineItem({
         title={label}
         aria-describedby={label === undefined ? undefined : descriptionId}
       >
-        {entryText(t, entry, dateTime, chain)}
+        {entryText(t, entry, dateTime, i18n.language)}
       </p>
       {label !== undefined && (
         <span id={descriptionId} hidden>

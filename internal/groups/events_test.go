@@ -942,7 +942,14 @@ func (f *fakeDB) ListTimelineGateways(_ context.Context, arg dbgen.ListTimelineG
 	return out, nil
 }
 
-// ListTimelineChains names the run runID of the escalation_step_skipped tests: its chain chainID, and no other.
+// runSteps is the run runID's own copy of the steps of payments, as escalation writes it: step 1 Pages people for any
+// severity, step 2 waits, step 3 Pages for critical only in Working hours.
+const runSteps = `[{"number":1,"kind":"page_people","user_ids":[1],"severity_condition":"any"},` +
+	`{"number":2,"kind":"wait","wait_seconds":600,"severity_condition":"any"},` +
+	`{"number":3,"kind":"page_people","user_ids":[1],"working_hours_only":true,"severity_condition":"critical"}]`
+
+// ListTimelineChains names the run runID of the escalation_step_skipped tests: its chain chainID with its steps, and no
+// other.
 func (f *fakeDB) ListTimelineChains(_ context.Context, arg dbgen.ListTimelineChainsParams) (
 	[]dbgen.ListTimelineChainsRow, error) {
 	f.mu.Lock()
@@ -954,14 +961,14 @@ func (f *fakeDB) ListTimelineChains(_ context.Context, arg dbgen.ListTimelineCha
 	for _, id := range arg.Ids {
 		switch id {
 		case runID:
-			out = append(out, dbgen.ListTimelineChainsRow{RunID: id, ChainName: "payments",
+			out = append(out, dbgen.ListTimelineChainsRow{RunID: id, ChainName: "payments", Steps: []byte(runSteps),
 				ChainPublicID: pgtype.Text{String: "EC0000000000PA", Valid: true},
 				ChainNameNow:  pgtype.Text{String: "payments", Valid: true},
 				TeamPublicID:  pgtype.Text{String: "TM0000000000PA", Valid: true},
 				TeamName:      pgtype.Text{String: "Payments", Valid: true},
 				TeamSlug:      pgtype.Text{String: "payments", Valid: true}})
 		case deletedRunID:
-			out = append(out, dbgen.ListTimelineChainsRow{RunID: id, ChainName: "gone"})
+			out = append(out, dbgen.ListTimelineChainsRow{RunID: id, ChainName: "gone", Steps: []byte(`[]`)})
 		}
 	}
 	return out, nil

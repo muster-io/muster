@@ -6,8 +6,9 @@
 // gateway with the gateway's name —, the Pages that were not delivered with the reason, the steps it skipped with the
 // reason, and what stopped it: the Command and the person, or that it ran out. A Page has an outcome of its own, and
 // each person it names one of theirs (C-32.FR-10, FR-12): when one of them differs from the Page's, as for a Page
-// delivered to one person and not to another, the Page lists its people each with theirs. A step shows the condition
-// the chain has now, which is all the run's `severity` skip reason can be told by.
+// delivered to one person and not to another, the Page lists its people each with theirs. Everything comes from the
+// run alone: a skipped step names the condition its run's own copy of the step had (C-32.FR-16), whatever the chain
+// says since, and a person without an Account link the messengers of the Destinations the Page wrote in.
 
 import { Link } from "@tanstack/react-router";
 import type { TFunction } from "i18next";
@@ -17,12 +18,12 @@ import { useTranslation } from "react-i18next";
 import { useListEscalationChainRuns } from "../api/gen/endpoints/escalation-chains/escalation-chains";
 import type {
   ActorRef,
-  DestinationRef,
+  DestinationType,
   EscalationRun,
   EscalationRunPage,
   EscalationRunPagePerson,
   EscalationRunStep,
-  EscalationStep,
+  NullableSeverityCondition,
   UserRef,
 } from "../api/gen/model";
 import { problemText } from "../lib/api";
@@ -49,8 +50,11 @@ function peopleOf(page: UndeliveredPage): string {
   return page.users.map(nameOf).join(", ");
 }
 
-/** What the text of an undelivered Page reads: its kind, the people it names and its reason. */
-export type UndeliveredPage = Pick<EscalationRunPage, "kind" | "users" | "reason">;
+/**
+ * What the text of an undelivered Page reads: its kind, the people it names, its reason and the types of the
+ * Destinations it wrote in.
+ */
+export type UndeliveredPage = Pick<EscalationRunPage, "kind" | "users" | "reason" | "destination_types">;
 
 /** What stopped a run, or that it runs on or ran out. */
 export function runEnd(t: TFunction, run: EscalationRun): string {
@@ -76,26 +80,24 @@ export function runEnd(t: TFunction, run: EscalationRun): string {
 }
 
 /**
- * Why a step was skipped, in words. The reason `severity` does not say which condition failed, so the words read it
- * from the chain's step of that number while it still is of that kind.
+ * Why a step was skipped, in words. The reason `severity` names the Severity condition the run's own copy of the step
+ * had, which a change of the chain since leaves as it was.
  */
 export function skipText(
   t: TFunction,
-  step: EscalationRunStep,
-  current: readonly EscalationStep[],
+  reason: EscalationRunStep["reason"],
+  condition: NullableSeverityCondition | undefined,
 ): string {
-  switch (step.reason) {
+  switch (reason) {
     case "outside_working_hours":
       return t("escalation.skip.outsideWorkingHours");
-    case "severity": {
-      const now = current.find((s) => s.number === step.number && s.kind === step.kind);
-      if (now?.severity_condition === "critical") {
+    case "severity":
+      if (condition === "critical") {
         return t("escalation.skip.onlyCritical");
       }
-      return now?.severity_condition === "below_critical"
+      return condition === "below_critical"
         ? t("escalation.skip.onlyBelowCritical")
         : t("escalation.skip.severity");
-    }
     case "schedule_gap":
       return t("escalation.skip.scheduleGap");
     case "viewer":
@@ -114,29 +116,39 @@ export function skipText(
       return t("escalation.skip.noConfirmedContact");
     default:
       // A reason a later version added shows as it is.
-      return step.reason === null ? t("escalation.skip.unknown") : step.reason;
+      return reason === null || reason === undefined ? t("escalation.skip.unknown") : reason;
   }
 }
 
-/** The messenger a chain's Pages by Mention go through, when all its Destinations are of one type. */
-function messengerOf(t: TFunction, destinations: readonly DestinationRef[]): string | undefined {
-  const type = destinations[0]?.type;
-  return type !== undefined && destinations.every((d) => d.type === type)
-    ? messengerName(t, type)
-    : undefined;
+/**
+ * The messengers of the Destinations a Page wrote its Thread replies in, as a list in the reader's language —
+ * "Mattermost or Telegram" —, each once; undefined when it wrote in none that has Account links, as an outgoing webhook.
+ */
+export function messengersText(
+  t: TFunction,
+  language: string,
+  types: readonly DestinationType[] | undefined,
+): string | undefined {
+  const names = [...new Set(types ?? [])]
+    .filter((type) => type !== "webhook")
+    .map((type) => messengerName(t, type));
+  if (names.length === 0) {
+    return undefined;
+  }
+  try {
+    return new Intl.ListFormat(language, { type: "disjunction" }).format(names);
+  } catch {
+    return names.join(", ");
+  }
 }
 
 /** A Page that was not delivered, with its reason: one reason for all the people it names. */
-export function notDeliveredText(
-  t: TFunction,
-  page: UndeliveredPage,
-  destinations: readonly DestinationRef[],
-): string {
+export function notDeliveredText(t: TFunction, language: string, page: UndeliveredPage): string {
   const people = peopleOf(page);
   const count = Math.max(1, page.users.length);
   switch (page.reason) {
     case "no_account_link": {
-      const messenger = messengerOf(t, destinations);
+      const messenger = messengersText(t, language, page.destination_types);
       return messenger === undefined
         ? t("escalation.pages.noAccountLinkHere", { people, count })
         : t("escalation.pages.noAccountLink", { people, messenger, count });
@@ -170,12 +182,13 @@ export function notDeliveredText(
 /** Why a Page did not reach a person, in words; undefined for none. */
 function personReason(
   t: TFunction,
+  language: string,
   reason: EscalationRunPagePerson["reason"],
-  destinations: readonly DestinationRef[],
+  types: readonly DestinationType[],
 ): string | undefined {
   switch (reason) {
     case "no_account_link": {
-      const messenger = messengerOf(t, destinations);
+      const messenger = messengersText(t, language, types);
       return messenger === undefined
         ? t("escalation.pages.person.noAccountLinkHere")
         : t("escalation.pages.person.noAccountLink", { messenger });
@@ -205,11 +218,15 @@ function personReason(
   }
 }
 
-/** A person a Page names, with the outcome of the Page for them and, when it did not reach them, why. */
+/**
+ * A person a Page names, with the outcome of the Page for them and, when it did not reach them, why; types are those of
+ * the Destinations the Page wrote in.
+ */
 export function personText(
   t: TFunction,
+  language: string,
   paged: EscalationRunPagePerson,
-  destinations: readonly DestinationRef[],
+  types: readonly DestinationType[],
 ): string {
   const name = nameOf(paged.user);
   switch (paged.outcome) {
@@ -218,7 +235,7 @@ export function personText(
     case "pending":
       return t("escalation.pages.person.pending", { person: name });
     default: {
-      const reason = personReason(t, paged.reason, destinations);
+      const reason = personReason(t, language, paged.reason, types);
       return reason === undefined
         ? t("escalation.pages.person.notDelivered", { person: name })
         : t("escalation.pages.person.notDeliveredWhy", { person: name, reason });
@@ -254,14 +271,8 @@ function pageWhat(t: TFunction, page: EscalationRunPage): string {
   return String(page.kind);
 }
 
-function PageLine({
-  page,
-  destinations,
-}: {
-  page: EscalationRunPage;
-  destinations: readonly DestinationRef[];
-}) {
-  const { t } = useTranslation();
+function PageLine({ page }: { page: EscalationRunPage }) {
+  const { t, i18n } = useTranslation();
   const asPage = peopleAsPage(page);
   return (
     <li
@@ -287,7 +298,7 @@ function PageLine({
       </span>
       {page.outcome === "not_delivered" && asPage && (
         <span className="text-destructive wrap-anywhere" data-testid="run-page-reason">
-          {notDeliveredText(t, page, destinations)}
+          {notDeliveredText(t, i18n.language, page)}
         </span>
       )}
       {!asPage && (
@@ -303,7 +314,7 @@ function PageLine({
               data-testid="run-page-person"
               data-outcome={paged.outcome}
             >
-              {personText(t, paged, destinations)}
+              {personText(t, i18n.language, paged, page.destination_types)}
             </li>
           ))}
         </ul>
@@ -312,15 +323,7 @@ function PageLine({
   );
 }
 
-function StepLine({
-  step,
-  current,
-  destinations,
-}: {
-  step: EscalationRunStep;
-  current: readonly EscalationStep[];
-  destinations: readonly DestinationRef[];
-}) {
+function StepLine({ step }: { step: EscalationRunStep }) {
   const { t } = useTranslation();
   const { time } = useTimeFormat();
   return (
@@ -332,7 +335,7 @@ function StepLine({
               ? t("escalation.runs.stepSkippedNoReason", { number: step.number })
               : t("escalation.runs.stepSkipped", {
                   number: step.number,
-                  reason: skipText(t, step, current),
+                  reason: skipText(t, step.reason, step.severity_condition),
                 })}
           </span>
         ) : (
@@ -345,7 +348,7 @@ function StepLine({
       {step.pages.length > 0 && (
         <ul className="ml-3 flex flex-col gap-1 border-l pl-3">
           {step.pages.map((page, i) => (
-            <PageLine key={`${page.kind}-${i}`} page={page} destinations={destinations} />
+            <PageLine key={`${page.kind}-${i}`} page={page} />
           ))}
         </ul>
       )}
@@ -353,15 +356,7 @@ function StepLine({
   );
 }
 
-function Run({
-  run,
-  current,
-  destinations,
-}: {
-  run: EscalationRun;
-  current: readonly EscalationStep[];
-  destinations: readonly DestinationRef[];
-}) {
+function Run({ run }: { run: EscalationRun }) {
   const { t } = useTranslation();
   const { dateTime } = useTimeFormat();
   return (
@@ -386,12 +381,7 @@ function Run({
       ) : (
         <ol className="flex flex-col gap-2">
           {run.steps.map((step, i) => (
-            <StepLine
-              key={`${step.number}-${i}`}
-              step={step}
-              current={current}
-              destinations={destinations}
-            />
+            <StepLine key={`${step.number}-${i}`} step={step} />
           ))}
         </ol>
       )}
@@ -404,13 +394,9 @@ function Run({
 
 export interface EscalationChainRunsProps {
   chainId: string;
-  /** The chain's steps now, which tell a `severity` skip what the condition was. */
-  steps: readonly EscalationStep[];
-  /** The Destinations the chain writes in, which tell the messenger of an undelivered Mention. */
-  destinations: readonly DestinationRef[];
 }
 
-export function EscalationChainRuns({ chainId, steps, destinations }: EscalationChainRunsProps) {
+export function EscalationChainRuns({ chainId }: EscalationChainRunsProps) {
   const { t } = useTranslation();
   const id = useId();
   const runs = useListEscalationChainRuns(
@@ -442,7 +428,7 @@ export function EscalationChainRuns({ chainId, steps, destinations }: Escalation
       ) : (
         <ol className="flex flex-col gap-3">
           {runs.data.items.map((run) => (
-            <Run key={run.id} run={run} current={steps} destinations={destinations} />
+            <Run key={run.id} run={run} />
           ))}
         </ol>
       )}
