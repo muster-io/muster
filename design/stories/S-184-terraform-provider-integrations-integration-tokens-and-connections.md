@@ -9,6 +9,7 @@ depends_on: [S-182]
 covers: [C-33.FR-5, C-33.FR-6, C-33.FR-7, C-33.FR-8, C-33.FR-9, C-33.FR-10, C-33.FR-13, C-33.FR-17, C-33.FR-19, C-33.AC-5, C-33.AC-6, C-33.AC-7, C-33.AC-8, C-33.AC-9, C-33.AC-13]
 files_touched:
   - internal/provider/provider.go
+  - internal/provider/provider_test.go
   - internal/provider/resource_integration.go
   - internal/provider/resource_integration_test.go
   - internal/provider/resource_integration_token.go
@@ -27,6 +28,7 @@ files_touched:
   - examples/resources/muster_integration/resource.tf
   - examples/resources/muster_integration/import.sh
   - examples/resources/muster_integration_token/resource.tf
+  - examples/resources/muster_integration_token/import.sh
   - examples/resources/muster_mattermost_connection/resource.tf
   - examples/resources/muster_mattermost_connection/import.sh
   - examples/resources/muster_telegram_connection/resource.tf
@@ -41,11 +43,11 @@ acceptance:
   - "[C-33.FR-10, C-33.AC-9] `muster_integration_token` gives `value` and `alertmanager_snippet`, sensitive, to another resource after its create; a change of `name` replaces it; after an import both are null and the plan shows no change; destroying it revokes the token, and an ingestion request with its value then answers `401` (`TestAccIntegrationToken_basic`, `_import`)."
   - "[C-33.FR-8, C-33.AC-6] With a saved plan that renames an Integration, a change of the Integration through the API before `terraform apply` makes the apply fail with \"Integration \\\"…\\\" changed in Muster since Terraform last read it.\" and change nothing; a new plan and apply succeed (`TestAccIntegration_concurrentChange`)."
   - "[C-33.FR-7, C-33.AC-5] A Static label added through the API shows in the next plan and is removed by the apply; `warnings`, `snapshot_count`, `open_alert_group_count` and `last_snapshot_at` are not attributes (`TestAccIntegration_drift`)."
-  - "[C-33.FR-5, C-33.FR-10, C-33.AC-8] `muster_mattermost_connection` on the second fake Mattermost server with `bot_token` keeps it in the state, hidden in the plan; with `bot_token_wo` and its version, the state file does not contain the token, raising the version records `secret_changed` in the Audit log and the Connection check passes with the new token, and an apply without raising it sends nothing; setting both fails validation; on Terraform 1.10 and OpenTofu 1.10 `bot_token_wo` fails validation naming 1.11; with `bot_token`, a token cleared through the API is set again by the next apply (`TestAccMattermostConnection_*`)."
+  - "[C-33.FR-5, C-33.FR-10, C-33.AC-8] `muster_mattermost_connection` on the second fake Mattermost server with `bot_token` keeps it in the state, hidden in the plan; with `bot_token_wo` and its version, the state file does not contain the token, raising the version records `secret_changed` in the Audit log and the Connection check answers the second bot, and an apply without raising it sends nothing; setting both fails validation; on Terraform 1.10 and OpenTofu 1.10 `bot_token_wo` fails validation naming 1.11; a change of `server_url` with `bot_token` applies, the token sent again as the API requires; with its sensitive attribute, the proxy password cleared through the API is set again by the next apply, as is the Bridge's `push_secret`, which a save in `poll` mode clears; the API cannot clear a bot token (`TestAccMattermostConnection_*`, `TestAccBridgeConnection_*`)."
   - "[C-33.FR-5, C-33.FR-10] `muster_telegram_connection`, `muster_bridge_connection` and `muster_slack_connection` create, update, import and delete Connections on the fake Telegram server, the fake bridge and the fake Slack server with the published second bots of `muster dev`, each Secret — `bot_token`, `push_secret`, `app_token`, `slack_signing_secret`, the proxy `password` — in both ways (`TestAccTelegramConnection_*`, `TestAccBridgeConnection_*`, `TestAccSlackConnection_*`)."
-  - "[C-33.FR-6] `data.muster_connection` finds the demo Connection \"Example Gateway\" by `name` and by `id`, answering its `id`, `type` and the bridge roles; a name that matches nothing is an error that names it (`TestAccDataSourceConnection`)."
+  - "[C-33.FR-6] `data.muster_connection` finds the demo Connection \"Example Gateway\" by `name` and by `id`, answering its `id`, `type` and the Connection's `roles`; a name that matches nothing is an error that names it (`TestAccDataSourceConnection`)."
   - "[C-33.FR-9, C-33.AC-7] Each resource of this story imported by `public_id` plans without changes but the Secrets that the configuration holds (`TestAcc*_import`)."
-  - "[C-33.FR-17, C-33.AC-13] Deleting through the API the Integration of a `muster_integration` makes the next plan create it again; a Connection used by a Destination made through the API refuses `terraform destroy` with a diagnostic carrying the code `in_use` (`TestAccMattermostConnection_inUse`)."
+  - "[C-33.FR-17, C-33.AC-13] Deleting through the API the Integration of a `muster_integration` makes the next plan create it again; a Connection used by a Destination made through the API refuses `terraform destroy` with a diagnostic carrying the code `in_use` (`TestAccIntegration_drift`, `TestAccMattermostConnection_inUse`)."
 verify: "make ci testacc"
 operator_attention: false
 issue: 702
@@ -72,8 +74,10 @@ issue: 702
 ## Contracts
 
 - **`muster_integration`** (Integration operations): `name`, `description`, `connection_mode`, `static_labels`,
-  `duplicate_window_seconds`, `heartbeat` (`enabled`, `timeout_seconds`); computed `id`, `ingest_url`, `etag`. The
-  built-in "Muster" Integration is refused at import with a diagnostic that it cannot be managed (C-33.FR-14).
+  `duplicate_window_seconds`, `heartbeat` (`enabled`, `timeout_seconds`); computed `id`, `ingest_url`, `etag`. Left
+  out, they take the defaults of `defaults.md`: no description, `webhook_only`, no Static labels, 45 s, and the
+  Heartbeat off with 300 s. The built-in "Muster" Integration is refused at import with a diagnostic that it cannot be
+  managed (C-33.FR-14).
 - **`muster_integration_token`** (`createIntegrationToken`, `listIntegrationTokens`, `revokeIntegrationToken`):
   `integration_id`, `name` (both force a replacement); computed `id`, `created_at`, and the sensitive `value`,
   `alertmanager_snippet` and `heartbeat_snippet`, set only by the create (C-33.FR-10). Read finds the token in
@@ -86,8 +90,16 @@ issue: 702
   `slack_signing_secret` (Slack), `proxy.password`. Computed `id`, `etag`; not `health`, `info`, the check results, the
   callback addresses or the Broken state. A type change is impossible: each resource reads only its type, and an
   import of another type's id fails naming it.
-- **`data.muster_connection`**: `name` or `id`, exactly one; answers `id`, `name`, `type`, `roles` (Bridge `info`
-  roles, empty for other types).
+  - The API requires `limiter`; left out, it is the web form's default of the type: Mattermost 5 per 1 s, Telegram 15
+    per 1 s, Bridge 10 per 1 s, Slack 50 per 60 s.
+  - `proxy` is optional, not computed, since it holds a write-only attribute. Left out, it is no proxy, its username
+    and password cleared. In a configured proxy, a left-out `type`, `address` or `password` keeps Muster's value: the
+    API cannot clear `type`, and a disabled proxy keeps its `type` and `address`.
+  - A change of `server_url` (Mattermost), `bot_api_base_url` (Telegram) or `base_url` (Bridge) sends the bot token
+    again, since the API refuses a new address without it.
+  - The Bridge's `push_secret` is refused at validation unless `event_delivery` is `push`.
+- **`data.muster_connection`**: `name` or `id`, exactly one; answers `id`, `name`, `type`, `roles` (the Bridge
+  Connection's `roles`, `["messenger"]` until its `info` is known; empty for other types).
 - **Tests**: against the fakes of `muster dev` — the second Mattermost server `127.0.0.1:18066`, the fake Telegram
   server, the fake bridge and the fake Slack server — with the published second bots (`muster-dev-mattermost-token-b`,
   `234567:dev-telegram-token-b`, `muster-dev-bridge-token-b`, `xoxb-muster-dev-slack-token-b` with its app-level token
@@ -108,6 +120,11 @@ In a clone of the provider, with `eval "$(test/muster-dev.sh up)"` and the provi
 
 ```sh
 cat > main.tf <<'EOF'
+terraform {
+  required_providers {
+    muster = { source = "muster-io/muster" }
+  }
+}
 resource "muster_integration" "am" { name = "alertmanager-prod" }
 resource "muster_integration_token" "am" {
   integration_id = muster_integration.am.id
@@ -140,7 +157,9 @@ curl -s "${A[@]}" $API/integrations/$ID | jq -r .managed_by                     
 sed -i.bak 's/"alertmanager-prod"/"alertmanager-production"/' main.tf && terraform plan -out=p.plan > /dev/null
 E=$(curl -s "${A[@]}" $API/integrations/$ID | jq -r .etag)
 curl -s -o /dev/null "${A[@]}" -H "If-Match: $E" -X PUT \
-  -d "$(curl -s "${A[@]}" $API/integrations/$ID | jq -c '{name, description: "changed by hand"}')" $API/integrations/$ID
+  -d "$(curl -s "${A[@]}" $API/integrations/$ID | jq -c '{name, description: "changed by hand", connection_mode,
+    static_labels, duplicate_window_seconds, heartbeat: {enabled: .heartbeat.enabled,
+    timeout_seconds: .heartbeat.timeout_seconds}}')" $API/integrations/$ID
 terraform apply p.plan 2>&1 | grep -o 'changed in Muster since Terraform last read it'
 # changed in Muster since Terraform last read it
 curl -s "${A[@]}" $API/integrations/$ID | jq -r .name                                                       # alertmanager-prod
