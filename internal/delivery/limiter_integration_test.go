@@ -173,53 +173,134 @@ func TestIntegrationSkipsOfRefusedLimiters(t *testing.T) {
 				t.Errorf("%s: work at %v, want some %v", c.name, at, c.want)
 			}
 		}
-		claim := func(dests, conns []int64) int {
+		// Each claim is rolled back, so that the next one finds the same work, after the work it is given, if any,
+		// is added in the same transaction.
+		type work struct {
+			sql  string
+			args []any
+		}
+		inTx := func(adds []work, claim func(tq *dbgen.Queries) (int, error)) int {
 			t.Helper()
-			rows, err := q.ClaimDueReplies(ctx, dbgen.ClaimDueRepliesParams{OrgID: l.orgID, Owner: "skips",
-				LeaseUntil: l.real.Now().Add(time.Minute), Due: l.business.Now(), Now: l.real.Now(),
-				SkipDestinations: dests, SkipConnections: conns, Lim: 10})
+			tx, err := l.d.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return len(rows)
+			defer func() { _ = tx.Rollback(ctx) }()
+			for _, w := range adds {
+				if _, err := tx.Exec(ctx, w.sql, w.args...); err != nil {
+					t.Fatalf("%s: %v", w.sql, err)
+				}
+			}
+			n, err := claim(dbgen.New(tx))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		claim := func(dests, conns []int64, adds ...work) int {
+			t.Helper()
+			return inTx(adds, func(tq *dbgen.Queries) (int, error) {
+				rows, err := tq.ClaimDueReplies(ctx, dbgen.ClaimDueRepliesParams{OrgID: l.orgID, Owner: "skips",
+					LeaseUntil: l.real.Now().Add(time.Minute), Due: l.business.Now(), Now: l.real.Now(),
+					SkipDestinations: dests, SkipConnections: conns, Lim: 10})
+				return len(rows), err
+			})
 		}
 		if n, m := claim([]int64{dest}, nil), claim(nil, []int64{l.conn}); n != 0 || m != 0 {
 			t.Errorf("claimed %d Thread replies with the channel skipped and %d with its Connection skipped", n, m)
 		}
+		// The channel is a healthy Destination outside the skip list, so the claim goes on and finds its reply.
+		if n := claim([]int64{hook}, nil); n != 1 {
+			t.Errorf("claimed %d Thread replies with the webhook skipped, want 1", n)
+		}
 		if n := claim(nil, nil); n != 1 {
 			t.Errorf("claimed %d Thread replies without skips, want 1", n)
 		}
-		claimDeliveries := func(dests, conns []int64) int {
+		claimDeliveries := func(dests, conns []int64, adds ...work) int {
 			t.Helper()
-			rows, err := q.ClaimDueDeliveries(ctx, dbgen.ClaimDueDeliveriesParams{OrgID: l.orgID, Owner: "skips",
-				LeaseUntil: l.real.Now().Add(time.Minute), Due: l.business.Now(), Now: l.real.Now(),
-				SkipDestinations: dests, SkipConnections: conns, Lim: 10})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return len(rows)
+			return inTx(adds, func(tq *dbgen.Queries) (int, error) {
+				rows, err := tq.ClaimDueDeliveries(ctx, dbgen.ClaimDueDeliveriesParams{OrgID: l.orgID, Owner: "skips",
+					LeaseUntil: l.real.Now().Add(time.Minute), Due: l.business.Now(), Now: l.real.Now(),
+					SkipDestinations: dests, SkipConnections: conns, Lim: 10})
+				return len(rows), err
+			})
 		}
 		if n, m := claimDeliveries([]int64{dest}, nil), claimDeliveries(nil, []int64{l.conn}); n != 0 || m != 0 {
 			t.Errorf("claimed %d deliveries with the channel skipped and %d with its Connection skipped", n, m)
+		}
+		// The probe for due work finds the channel outside the skip list.
+		if n := claimDeliveries([]int64{hook}, nil); n != 1 {
+			t.Errorf("claimed %d deliveries with the webhook skipped, want 1", n)
 		}
 		if n := claimDeliveries(nil, nil); n != 1 {
 			t.Errorf("claimed %d deliveries without skips, want 1", n)
 		}
 		claimEvents := func(dests []int64) int {
 			t.Helper()
-			rows, err := q.ClaimDueWebhookEvents(ctx, dbgen.ClaimDueWebhookEventsParams{OrgID: l.orgID,
-				Owner: "skips", LeaseUntil: l.real.Now().Add(time.Minute), Due: l.business.Now(), Now: l.real.Now(),
-				SkipDestinations: dests, Lim: 10})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return len(rows)
+			return inTx(nil, func(tq *dbgen.Queries) (int, error) {
+				rows, err := tq.ClaimDueWebhookEvents(ctx, dbgen.ClaimDueWebhookEventsParams{OrgID: l.orgID,
+					Owner: "skips", LeaseUntil: l.real.Now().Add(time.Minute), Due: l.business.Now(),
+					Now: l.real.Now(), SkipDestinations: dests, Lim: 10})
+				return len(rows), err
+			})
 		}
 		if n := claimEvents([]int64{hook}); n != 0 {
 			t.Errorf("claimed %d webhook events with the webhook skipped", n)
 		}
+		// The probe for pending events finds the webhook outside the skip list.
+		if n := claimEvents([]int64{dest}); n == 0 {
+			t.Error("claimed no webhook event with the channel skipped")
+		}
 		if n := claimEvents(nil); n == 0 {
 			t.Error("claimed no webhook event without skips")
+		}
+
+		// #723: the only claimable delivery or Thread reply lies outside the skip lists, in each shape the claims
+		// take that the gates must not lose: on a Destination without a Connection while the Connection is skipped,
+		// the final edit or a reply of a deleted Destination, and a delivery whose lease ran out. The other fixture
+		// channel, on the Connection, is the deleted one, or holds the expired lease.
+		other, now, realNow := l.dests[1], l.business.Now(), l.real.Now()
+		// deliveryOn adds a due delivery to dest, extra its desired_retire, lease_owner and lease_until.
+		deliveryOn := func(dest int64, extra string, args ...any) work {
+			return work{`INSERT INTO deliveries (org_id, destination_id, alert_group_id, state, next_attempt_at,
+				published_at, desired_retire, lease_owner, lease_until, created_at, updated_at)
+				SELECT $1, $2, min(g.id), 'pending', $3::timestamptz - interval '1 second', $3, ` + extra + `, $3, $3
+				FROM alert_groups g WHERE g.org_id = $1`, append([]any{l.orgID, dest, now}, args...)}
+		}
+		replyOn := func(dest int64) work {
+			return work{`WITH d AS (INSERT INTO deliveries (org_id, destination_id, alert_group_id, state,
+					next_attempt_at, published_at, created_at, updated_at)
+				SELECT $1, $2, min(g.id), 'delivered', $3, $3, $3, $3 FROM alert_groups g WHERE g.org_id = $1
+				RETURNING id, alert_group_id, destination_id)
+				INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event, event_seqs,
+					loudness, state, next_attempt_at, created_at)
+				SELECT $1, d.id, d.alert_group_id, d.destination_id, 'alerts_added', '{1}', 'quiet', 'pending',
+				       $3::timestamptz - interval '1 second', $3
+				FROM d`, []any{l.orgID, dest, now}}
+		}
+		deleted := work{`UPDATE destinations SET deleted_at = $3 WHERE org_id = $1 AND id = $2`,
+			[]any{l.orgID, other, now}}
+		for _, c := range []struct {
+			name         string
+			dests, conns []int64
+			adds         []work
+			claim        func(dests, conns []int64, adds ...work) int
+		}{
+			{"a delivery on a Destination without a Connection, the Connection skipped", nil, []int64{l.conn},
+				[]work{deliveryOn(hook, "false, NULL, NULL::timestamptz")}, claimDeliveries},
+			{"the final edit of a deleted Destination, the channel skipped", []int64{dest}, nil,
+				[]work{deleted, deliveryOn(other, "true, NULL, NULL::timestamptz")}, claimDeliveries},
+			{"a delivery whose lease ran out, the channel skipped", []int64{dest}, nil,
+				[]work{deliveryOn(other, "false, 'r2', $4::timestamptz - interval '1 second'", realNow)},
+				claimDeliveries},
+			{"a Thread reply on a Destination without a Connection, the Connection skipped", nil, []int64{l.conn},
+				[]work{replyOn(hook)}, claim},
+			{"a Thread reply of a deleted Destination, the channel and the webhook skipped", []int64{dest, hook}, nil,
+				[]work{deleted, replyOn(other)}, claim},
+		} {
+			if n := c.claim(c.dests, c.conns, c.adds...); n != 1 {
+				t.Errorf("%s: claimed %d, want 1", c.name, n)
+			}
 		}
 	})
 }
