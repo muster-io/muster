@@ -1817,28 +1817,26 @@ UPDATE alert_groups
 SET chain_generation = @chain_generation
 WHERE org_id = @org_id AND id = @id;
 
--- ListTimelinePages reads the Pages by Mention of the runs of the paged and page_not_delivered entries of a page of
--- the Timeline, made at or before @until, which entryPages links the entries to: each with its step, when it was made,
--- its Team or token, the people it names with the reason it did not reach each, empty while it may, and the types of
--- the Destinations of its Thread replies, each once in alphabetical order, deleted ones included.
+-- ListTimelinePages reads the Pages by Mention of the runs and steps of the paged and page_not_delivered entries of a
+-- page of the Timeline, made at or before @until, which entryPages links the entries to: each with its step, when it
+-- was made and when it ended, its Team or token, the people it names with the reason it did not reach each, empty
+-- while it may, and the types of the Destinations of its Thread replies, each once in alphabetical order, deleted ones
+-- included.
 -- name: ListTimelinePages :many
-SELECT p.id, p.escalation_run_id::bigint AS run_id, p.step_number, p.created_at, p.team_id, p.everyone,
-       ARRAY(SELECT pu.user_id
-             FROM page_users pu
-             WHERE pu.org_id = p.org_id AND pu.page_id = p.id
-             ORDER BY pu.user_id)::bigint[] AS user_ids,
-       ARRAY(SELECT coalesce(pu.reason, '')
-             FROM page_users pu
-             WHERE pu.org_id = p.org_id AND pu.page_id = p.id
-             ORDER BY pu.user_id)::text[] AS user_reasons,
+SELECT p.id, p.escalation_run_id::bigint AS run_id, p.step_number, p.created_at, p.ended_at, p.team_id, p.everyone,
+       coalesce(u.user_ids, '{}')::bigint[] AS user_ids, coalesce(u.user_reasons, '{}')::text[] AS user_reasons,
        ARRAY(SELECT DISTINCT d.type
              FROM thread_replies r
              JOIN destinations d ON d.org_id = r.org_id AND d.id = r.destination_id
              WHERE r.org_id = p.org_id AND r.page_id = p.id
              ORDER BY d.type)::text[] AS destination_types
 FROM pages p
-WHERE p.org_id = @org_id AND p.escalation_run_id = ANY(@run_ids::bigint[]) AND p.kind = 'mention'
-  AND p.created_at <= @until::timestamptz
+LEFT JOIN LATERAL (SELECT array_agg(pu.user_id ORDER BY pu.user_id) AS user_ids,
+                          array_agg(coalesce(pu.reason, '') ORDER BY pu.user_id) AS user_reasons
+                   FROM page_users pu
+                   WHERE pu.org_id = p.org_id AND pu.page_id = p.id) u ON true
+WHERE p.org_id = @org_id AND p.escalation_run_id = ANY(@run_ids::bigint[])
+  AND p.step_number = ANY(@steps::integer[]) AND p.kind = 'mention' AND p.created_at <= @until::timestamptz
 ORDER BY p.escalation_run_id, p.created_at, p.id;
 
 -- ListTimelineGateways names the Notification gateways of the escalation entries of calls, deleted ones included.

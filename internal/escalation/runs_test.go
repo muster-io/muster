@@ -872,22 +872,28 @@ func TestChainRunsStepCondition(t *testing.T) {
 	}
 }
 
-// TestConditionOf: the condition of a step of a run's own copy by its number, with a Severity condition of any when
-// the copy has none, and the limit to Working hours; none for a wait, a repeat or a number it does not have.
-func TestConditionOf(t *testing.T) {
-	steps := []runStep{{Number: 1, Kind: KindPageTeam, WorkingHoursOnly: true}, {Number: 2, Kind: KindWait},
-		{Number: 3, Kind: KindRepeat}, {Number: 4, Kind: KindWebhook, Condition: ConditionBelowCritical}}
-	if c := conditionOf(steps, 1); c == nil || *c != (groups.StepCondition{Severity: ConditionAny,
-		WorkingHoursOnly: true}) {
+// TestRunStepConditionsOfTheCopy: groups.RunStepConditions reads the copy of the steps a run writes (runStep), so the
+// two cannot drift apart: a step's Severity condition and its limit to Working hours, none for a wait.
+func TestRunStepConditionsOfTheCopy(t *testing.T) {
+	copied, err := json.Marshal([]runStep{
+		{Number: 1, Kind: KindPageTeam, WorkingHoursOnly: true, Condition: ConditionCritical},
+		{Number: 2, Kind: KindWait, WaitSeconds: 600, Condition: ConditionAny},
+		{Number: 3, Kind: KindWebhook, Condition: ConditionAny}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := groups.RunStepConditions(copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := got[1]; c == nil || *c != (groups.StepCondition{Severity: ConditionCritical, WorkingHoursOnly: true}) {
 		t.Errorf("step 1: %+v", c)
 	}
-	if c := conditionOf(steps, 4); c == nil || *c != (groups.StepCondition{Severity: ConditionBelowCritical}) {
-		t.Errorf("step 4: %+v", c)
+	if c := got[3]; c == nil || *c != (groups.StepCondition{Severity: ConditionAny}) {
+		t.Errorf("step 3: %+v", c)
 	}
-	for _, n := range []int{2, 3, 5} {
-		if c := conditionOf(steps, n); c != nil {
-			t.Errorf("step %d: %+v", n, c)
-		}
+	if c, ok := got[2]; ok {
+		t.Errorf("a wait: %+v", c)
 	}
 }
 

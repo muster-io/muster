@@ -697,10 +697,16 @@ func TestPageOfEntry(t *testing.T) {
 	team.TeamID = pgtype.Int8{Int64: 3, Valid: true}
 	here := row(5, runID, 2, 0, []int64{}, []string{})
 	here.Everyone = pgtype.Text{String: "here", Valid: true}
+	// Two Pages of step 1 that both missed alice once their replies ended: the first made at +2m and ended at +6m, the
+	// second, a later Mention of her rule, made at +3m and ended at +9m.
+	first := row(6, runID, 1, 2*time.Minute, []int64{owner}, []string{PageRepliesFailed})
+	first.EndedAt = pgtype.Timestamptz{Time: t0.Add(6 * time.Minute), Valid: true}
+	second := row(7, runID, 1, 3*time.Minute, []int64{owner}, []string{PageRepliesFailed})
+	second.EndedAt = pgtype.Timestamptz{Time: t0.Add(9 * time.Minute), Valid: true}
 	pages := []dbgen.ListTimelinePagesRow{
 		row(1, runID, 1, 0, []int64{owner, bobID}, []string{"", PageNoAccountLink}),
 		team, here, row(4, deletedRunID, 1, 0, []int64{bobID}, []string{""}),
-		row(2, runID, 1, time.Minute, []int64{bobID}, []string{PageRepliesFailed}),
+		row(2, runID, 1, time.Minute, []int64{bobID}, []string{PageRepliesFailed}), first, second,
 	}
 	entry := func(event Event, at time.Duration, reason string, ids ...int64) TimelineEntry {
 		e := TimelineEntry{Kind: KindEscalation, Event: string(event), At: t0.Add(at), Step: ptr(1), runID: runID,
@@ -732,6 +738,11 @@ func TestPageOfEntry(t *testing.T) {
 		{entry(EventPageNotDelivered, 0, PageRepliesFailed, owner), 0},
 		{entry(EventPaged, -time.Minute, "", bobID), 0},
 		{entry(EventPaged, 0, ""), 0},
+		// The end of the first Page's replies at +6m is its own, though the second was made since and missed her too.
+		{entry(EventPageNotDelivered, 6*time.Minute, PageRepliesFailed, owner), 6},
+		{entry(EventPageNotDelivered, 9*time.Minute, PageRepliesFailed, owner), 7},
+		{entry(EventPaged, 2*time.Minute, "", owner), 6},
+		{entry(EventPaged, 3*time.Minute, "", owner), 7},
 	} {
 		var got int64
 		if p := pageOfEntry(pages, c.e); p != nil {
@@ -749,21 +760,28 @@ func TestPageOfEntry(t *testing.T) {
 	}
 }
 
-// TestStepConditionOf: the condition of a step of a run's own copy by its number, any when the copy has none; none
-// for a wait, a repeat and a number the copy does not have.
-func TestStepConditionOf(t *testing.T) {
-	steps := []runStepCopy{{Number: 1, Kind: "page_team", WorkingHoursOnly: true}, {Number: 2, Kind: "wait"},
-		{Number: 3, Kind: "repeat"}, {Number: 4, Kind: "call", Severity: "below_critical"}}
-	if c := stepConditionOf(steps, 1); c == nil || *c != (StepCondition{Severity: "any", WorkingHoursOnly: true}) {
+// TestRunStepConditions: the conditions of the steps of a run's own copy by their numbers, any when the copy has none;
+// none for a wait, a repeat and a number the copy does not have; a copy that is no JSON array of steps fails.
+func TestRunStepConditions(t *testing.T) {
+	got, err := RunStepConditions([]byte(`[{"number":1,"kind":"page_team","working_hours_only":true},` +
+		`{"number":2,"kind":"wait","wait_seconds":600,"severity_condition":"any"},{"number":3,"kind":"repeat"},` +
+		`{"number":4,"kind":"call","severity_condition":"below_critical"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := got[1]; c == nil || *c != (StepCondition{Severity: "any", WorkingHoursOnly: true}) {
 		t.Errorf("step 1: %+v", c)
 	}
-	if c := stepConditionOf(steps, 4); c == nil || *c != (StepCondition{Severity: "below_critical"}) {
+	if c := got[4]; c == nil || *c != (StepCondition{Severity: "below_critical"}) {
 		t.Errorf("step 4: %+v", c)
 	}
 	for _, n := range []int{2, 3, 5} {
-		if c := stepConditionOf(steps, n); c != nil {
+		if c := got[n]; c != nil {
 			t.Errorf("step %d: %+v", n, c)
 		}
+	}
+	if _, err := RunStepConditions([]byte(`{`)); err == nil {
+		t.Error("a broken copy")
 	}
 }
 

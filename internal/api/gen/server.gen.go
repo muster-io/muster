@@ -6458,7 +6458,7 @@ type EscalationRunList struct {
 
 // EscalationRunPage A Page a step of a run made (C-32.FR-18): its kind, the people it names with the outcome of each, or the Team or the word for everyone in the chat of a `page_team` step, the Notification gateway of a call, and its outcome (C-32.FR-10): `pending` until every Thread reply of it ended, even after one reached someone; then `delivered` when one reached a person it names (or, for a Team or everyone in the chat, when one was delivered), else `not_delivered`. A Page that could reach nobody when it was made ends `not_delivered` at once. A call is `pending` until it ends, `delivered` once the gateway accepted it, and `not_delivered` when it ended Not delivered, with its reason, or when it was not made because the chain or the rule that Paged stopped first, as on an acknowledgement, without one (C-30.FR-4). `reason`, only with `not_delivered`: for a Page of people that ended at once, the one reason all its people missed it for, such as `no_account_link`, null when they missed it for several; for one whose Thread replies ended without reaching anyone, `not_delivered`; for a call, why it ended Not delivered, such as `call_refused`; null for a Page of a Team or of everyone in the chat.
 type EscalationRunPage struct {
-	// DestinationTypes The types of the Destinations a Page by Mention wrote its Thread replies in, each once, in alphabetical order: the Destinations of the chain that had the Root message of the Alert Group when the Page was made (C-32.FR-8), Broken ones included, whose messengers "has no linked … account" names. Empty for a call, for a Page that wrote no Thread reply, as one that ended `no_root_message`, and once the retention of the details of the Alert Group (`retention.alert_details`) removed its Thread replies.
+	// DestinationTypes The types of the Destinations a Page by Mention wrote its Thread replies in, each once, in alphabetical order: the Destinations of the run that had the Root message of the Alert Group when the Page was made (C-32.FR-8), Broken ones included; the SPA names their messengers when a person has no Account link. Empty for a call, for a Page that wrote no Thread reply, as one that ended `no_root_message`, and once the retention of the details of the Alert Group (`retention.alert_details`) removed its Thread replies.
 	DestinationTypes PageDestinationTypes `json:"destination_types"`
 
 	// Everyone The word for everyone in the chat that a `page_team` step wrote instead of a Team mention; null otherwise.
@@ -8495,7 +8495,7 @@ type OutgoingWebhookEvent struct {
 // OutgoingWebhookEventVersion defines model for OutgoingWebhookEvent.Version.
 type OutgoingWebhookEventVersion int
 
-// PageDestinationTypes The types of the Destinations a Page by Mention wrote its Thread replies in, each once, in alphabetical order: the Destinations of the chain that had the Root message of the Alert Group when the Page was made (C-32.FR-8), Broken ones included, whose messengers "has no linked … account" names. Empty for a call, for a Page that wrote no Thread reply, as one that ended `no_root_message`, and once the retention of the details of the Alert Group (`retention.alert_details`) removed its Thread replies.
+// PageDestinationTypes The types of the Destinations a Page by Mention wrote its Thread replies in, each once, in alphabetical order: the Destinations of the run that had the Root message of the Alert Group when the Page was made (C-32.FR-8), Broken ones included; the SPA names their messengers when a person has no Account link. Empty for a call, for a Page that wrote no Thread reply, as one that ended `no_root_message`, and once the retention of the details of the Alert Group (`retention.alert_details`) removed its Thread replies.
 type PageDestinationTypes = []DestinationType
 
 // PageEveryone The word for everyone in the chat that a `page_team` step wrote instead of a Team mention; null otherwise.
@@ -10841,7 +10841,7 @@ type TimelineEscalationEntry struct {
 	// Destination The outgoing webhook Destination the step sent to, for `escalation_webhook`.
 	Destination *DestinationRef `json:"destination,omitempty"`
 
-	// DestinationTypes For `paged` and `page_not_delivered` of a Page by Mention, the types of the Destinations its Page wrote its Thread replies in; empty for the other events. The Page of a `page_not_delivered` is the latest Page by Mention of its run's step, made at or before it, whose people include those it names, each not reached for its `reason`.
+	// DestinationTypes For `paged` and `page_not_delivered` of a Page by Mention, the types of the Destinations its Page wrote its Thread replies in; empty for the other events. The Page of an event is the Page by Mention of its run's step, made at or before it, whose people include those it names — each not reached for its `reason`, for `page_not_delivered` — that was made or ended last at or before the event, so that a `page_not_delivered` recorded when the Thread replies of a Page ended names that Page, even when a later Page of the same step also missed the person.
 	DestinationTypes *PageDestinationTypes `json:"destination_types,omitempty"`
 
 	// Event Lifecycle event names, exactly as in the lifecycle event tables (every row is one Timeline entry with the row's kind, loudness and Mentions).

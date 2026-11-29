@@ -4,7 +4,6 @@
 package escalation
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -636,23 +635,6 @@ type RunStepView struct {
 	seq       int
 }
 
-// conditionOf is the condition of the step number in steps, a run's own copy of its chain's steps, whatever the chain
-// says since (C-32.FR-16, P-73); nil for a wait or a repeat step, which take none, and for a number the copy does not
-// have.
-func conditionOf(steps []runStep, number int) *groups.StepCondition {
-	for _, st := range steps {
-		if st.Number != number {
-			continue
-		}
-		if st.Kind == KindWait || st.Kind == KindRepeat {
-			return nil
-		}
-		return &groups.StepCondition{Severity: cmp.Or(st.Condition, ConditionAny),
-			WorkingHoursOnly: st.WorkingHoursOnly}
-	}
-	return nil
-}
-
 // RunPageView is a Page a step of a run made (EscalationRunPage): its kind, the people it names with the outcome of
 // each, or the Team or the word for everyone in the chat of a page_team step, the Notification gateway of a call, the
 // types of the Destinations its Thread replies went to, and its outcome with the reason it was not delivered.
@@ -718,7 +700,7 @@ func (r *Runs) ChainRuns(ctx context.Context, publicID string, after *RunPositio
 	}
 	ids := make([]int64, 0, len(rows))
 	index := make(map[int64]int, len(rows))
-	copies := make(map[int64][]runStep, len(rows))
+	conditions := make(map[int64]map[int]*groups.StepCondition, len(rows))
 	page.Runs = make([]ChainRun, len(rows))
 	now := r.s.clock.Now()
 	for i, row := range rows {
@@ -728,13 +710,13 @@ func (r *Runs) ChainRuns(ctx context.Context, publicID string, after *RunPositio
 		if detailsRemoved(row.GroupResolvedAt, row.RetentionAlertDetailsDays, now) {
 			continue
 		}
-		var copied []runStep
-		if err := json.Unmarshal(row.Steps, &copied); err != nil {
-			return RunPage{}, fmt.Errorf("read the steps of run %s: %w", row.PublicID, err)
+		c, err := groups.RunStepConditions(row.Steps)
+		if err != nil {
+			return RunPage{}, fmt.Errorf("read the conditions of run %s: %w", row.PublicID, err)
 		}
 		ids = append(ids, row.ID)
 		index[row.ID] = i
-		copies[row.ID] = copied
+		conditions[row.ID] = c
 	}
 	if len(ids) == 0 {
 		return page, nil
@@ -748,7 +730,7 @@ func (r *Runs) ChainRuns(ctx context.Context, publicID string, after *RunPositio
 		// The condition is that of the run's own copy of the step, which a change of the chain since leaves as it was
 		// (C-32.FR-16, P-73).
 		run.Steps = append(run.Steps, RunStepView{Number: int(st.Number), Kind: st.Kind, At: st.At.UTC(),
-			Outcome: st.Outcome, Reason: st.Reason.String, Condition: conditionOf(copies[st.RunID], int(st.Number)),
+			Outcome: st.Outcome, Reason: st.Reason.String, Condition: conditions[st.RunID][int(st.Number)],
 			Pages: []RunPageView{}, seq: int(st.Seq)})
 	}
 	if err := r.runPages(ctx, q, ids, index, page.Runs); err != nil {

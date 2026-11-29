@@ -21,6 +21,7 @@ import (
 	"github.com/muster-io/muster/internal/metrics"
 	"github.com/muster-io/muster/internal/organization"
 	"github.com/muster-io/muster/internal/publicid"
+	"github.com/muster-io/muster/internal/routing"
 )
 
 // readQueries are the queries of the reads and of muster_alert_groups.
@@ -667,28 +668,36 @@ type StepCondition struct {
 	WorkingHoursOnly bool
 }
 
-// runStepCopy is a step of a run's own copy of its chain's steps, escalation_runs.steps, as escalation writes it
-// (escalation.runStep), with what the condition of the step of an entry needs.
-type runStepCopy struct {
-	Number           int    `json:"number"`
-	Kind             string `json:"kind"`
-	WorkingHoursOnly bool   `json:"working_hours_only"`
-	Severity         string `json:"severity_condition"`
-}
+// The kinds of the steps of a chain that take no condition (C-32.FR-3), which escalation names its kinds by.
+const (
+	StepKindWait   = "wait"
+	StepKindRepeat = "repeat"
+)
 
-// stepConditionOf is the condition of the step number in steps, a run's own copy of its chain's steps; nil for a
-// wait or a repeat step, which take none, and for a number the copy does not have.
-func stepConditionOf(steps []runStepCopy, number int) *StepCondition {
-	for _, st := range steps {
-		if st.Number != number {
+// RunStepConditions reads the conditions of the steps of a run's own copy of its chain's steps, escalation_runs.steps
+// as escalation writes it, by step number, whatever the chain says since (C-32.FR-16, P-73): the Severity condition of
+// each, any when the copy has none, and whether it is limited to Working hours. A wait or a repeat step takes none
+// and is not in the map, nor is a number the copy does not have. Both the runs of escalation and the Timeline read
+// them here, so that the two say the same.
+func RunStepConditions(steps []byte) (map[int]*StepCondition, error) {
+	var copied []struct {
+		Number           int    `json:"number"`
+		Kind             string `json:"kind"`
+		WorkingHoursOnly bool   `json:"working_hours_only"`
+		Severity         string `json:"severity_condition"`
+	}
+	if err := json.Unmarshal(steps, &copied); err != nil {
+		return nil, fmt.Errorf("read the steps of a run: %w", err)
+	}
+	out := make(map[int]*StepCondition, len(copied))
+	for _, st := range copied {
+		if st.Kind == StepKindWait || st.Kind == StepKindRepeat {
 			continue
 		}
-		if st.Kind == "wait" || st.Kind == "repeat" {
-			return nil
-		}
-		return &StepCondition{Severity: cmp.Or(st.Severity, "any"), WorkingHoursOnly: st.WorkingHoursOnly}
+		out[st.Number] = &StepCondition{Severity: cmp.Or(st.Severity, string(routing.ConditionAny)),
+			WorkingHoursOnly: st.WorkingHoursOnly}
 	}
-	return nil
+	return out, nil
 }
 
 // TimelineDestination is the Destination of a Timeline entry with its type and health, deleted or not.
@@ -1140,14 +1149,14 @@ func (s *Service) entryChains(ctx context.Context, entries []TimelineEntry) erro
 		return fmt.Errorf("read the escalation chains of the timeline: %w", err)
 	}
 	byRun := make(map[int64]dbgen.ListTimelineChainsRow, len(rows))
-	copies := make(map[int64][]runStepCopy, len(rows))
+	conditions := make(map[int64]map[int]*StepCondition, len(rows))
 	for _, r := range rows {
 		byRun[r.RunID] = r
-		var steps []runStepCopy
-		if err := json.Unmarshal(r.Steps, &steps); err != nil {
-			return fmt.Errorf("read the steps of run %d of the timeline: %w", r.RunID, err)
+		c, err := RunStepConditions(r.Steps)
+		if err != nil {
+			return fmt.Errorf("read the conditions of run %d of the timeline: %w", r.RunID, err)
 		}
-		copies[r.RunID] = steps
+		conditions[r.RunID] = c
 	}
 	for i := range entries {
 		r, ok := byRun[entries[i].runID]
@@ -1156,7 +1165,7 @@ func (s *Service) entryChains(ctx context.Context, entries []TimelineEntry) erro
 		}
 		entries[i].ChainName = r.ChainName
 		if entries[i].Step != nil {
-			entries[i].Condition = stepConditionOf(copies[r.RunID], *entries[i].Step)
+			entries[i].Condition = conditions[r.RunID][*entries[i].Step]
 		}
 		if !r.ChainPublicID.Valid {
 			continue
@@ -1181,10 +1190,12 @@ func pageEntry(e TimelineEntry) bool {
 // Page wrote its Thread replies in (C-32.FR-8, FR-19), in one query for a page of the Timeline.
 func (s *Service) entryPages(ctx context.Context, entries []TimelineEntry) error {
 	var runs []int64
+	var steps []int32
 	var until time.Time
 	for _, e := range entries {
 		if pageEntry(e) {
 			runs = append(runs, e.runID)
+			steps = append(steps, int32(*e.Step)) //nolint:gosec // G115: a step number is at most 20
 			until = maxTime(until, e.At)
 		}
 	}
@@ -1192,8 +1203,9 @@ func (s *Service) entryPages(ctx context.Context, entries []TimelineEntry) error
 		return nil
 	}
 	slices.Sort(runs)
+	slices.Sort(steps)
 	rows, err := s.store.ListTimelinePages(ctx, dbgen.ListTimelinePagesParams{OrgID: s.orgID,
-		RunIds: slices.Compact(runs), Until: until})
+		RunIds: slices.Compact(runs), Steps: slices.Compact(steps), Until: until})
 	if err != nil {
 		return fmt.Errorf("read the pages of the timeline: %w", err)
 	}
@@ -1216,12 +1228,13 @@ func maxTime(a, b time.Time) time.Time {
 }
 
 // pageOfEntry is the Page among pages, in the order they were made, of the paged or page_not_delivered e, which does
-// not name it: the latest Page by Mention of its run and step made at or before it that names everyone e names — for
-// a page_not_delivered, each not reached for e's reason — or, for a Team or everyone in the chat, its Team or token;
-// nil for none. A Page and the entries of its making are written in one change, the Page first, so they find it. A
-// page_not_delivered that the end of the replies records comes later, when a later Page of the same person and step,
-// such as a later Mention of their Notification rule, may also have missed them: that Page wrote in the Destinations
-// of the same run.
+// not name it: among the Pages by Mention of its run and step made at or before it that name everyone e names — for a
+// page_not_delivered, each not reached for e's reason — or, for a Team or everyone in the chat, its Team or token, the
+// one whose latest moment at or before e is the latest, nil for none. That moment is when it ended, if at or before e,
+// else when it was made. A Page and the entries of a change that makes or ends it are written in one transaction, the
+// Page's time read first, so e finds the Page of its own change: the one made then, as for no_account_link, or the one
+// that ended then, as for a not_delivered that the end of its replies records, even when a later Page of the same
+// person and step, such as a later Mention of their Notification rule or a repeat, was made since and missed them too.
 func pageOfEntry(pages []dbgen.ListTimelinePagesRow, e TimelineEntry) *dbgen.ListTimelinePagesRow {
 	missed := e.Event == string(EventPageNotDelivered)
 	reason := ""
@@ -1234,10 +1247,15 @@ func pageOfEntry(pages []dbgen.ListTimelinePagesRow, e TimelineEntry) *dbgen.Lis
 		return j >= 0 && (!missed || (j < len(p.UserReasons) && p.UserReasons[j] == reason))
 	}
 	var found *dbgen.ListTimelinePagesRow
+	var latest time.Time
 	for i := range pages {
 		p := &pages[i]
 		if p.RunID != e.runID || int(p.StepNumber) != *e.Step || p.CreatedAt.After(e.At) {
 			continue
+		}
+		moment := p.CreatedAt
+		if p.EndedAt.Valid && !p.EndedAt.Time.After(e.At) {
+			moment = maxTime(moment, p.EndedAt.Time)
 		}
 		var ok bool
 		switch {
@@ -1248,8 +1266,9 @@ func pageOfEntry(pages []dbgen.ListTimelinePagesRow, e TimelineEntry) *dbgen.Lis
 		default:
 			ok = len(e.pagedIDs) > 0 && !slices.ContainsFunc(e.pagedIDs, func(id int64) bool { return !names(p, id) })
 		}
-		if ok {
-			found = p
+		// Pages come in the order they were made, so of two at the same moment the later one wins.
+		if ok && (found == nil || !moment.Before(latest)) {
+			found, latest = p, moment
 		}
 	}
 	return found
