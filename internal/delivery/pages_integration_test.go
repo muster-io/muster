@@ -598,3 +598,87 @@ func TestIntegrationBrokenPageReplies(t *testing.T) {
 		}
 	})
 }
+
+// TestIntegrationPagePeopleReachedInOneDestination is C-32.FR-10 and FR-12 on PostgreSQL for the outcome of each person
+// of a Page by Mention (#656): the Page of alice and bob has a reply in each of two Destinations; the one in the first
+// is sent and mentions alice alone, the one in the second mentions both and ends Not delivered. Once both ended, the
+// worker settles the Page through the dispatcher: alice, reached in one Destination and not in the other, is
+// delivered, as a reached person is for the Assignees; bob is not delivered with not_delivered, which
+// page_not_delivered records for him alone; and the Page is delivered.
+func TestIntegrationPagePeopleReachedInOneDestination(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupLive(t, s)
+		ctx := t.Context()
+		l.fire(t, "two-places", "TwoPlaces/a")
+		l.round(t, l.a)
+		var group, del, alice, bob int64
+		if err := l.d.Pool.QueryRow(ctx, `SELECT a.id, x.id, (SELECT id FROM users WHERE login = 'alice')
+			FROM alert_groups a JOIN deliveries x ON x.alert_group_id = a.id
+			WHERE a.public_id = $1 AND x.destination_id = $2`, l.group(t, "TwoPlaces"), l.dests[0]).Scan(&group,
+			&del, &alice); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.d.Pool.QueryRow(ctx, `INSERT INTO users (org_id, public_id, login, name, role, source, status,
+			created_at, updated_at) VALUES ($1, 'SRBBBBBBBBBBB1', 'bob', 'bob', 'responder', 'local', 'active', $2, $2)
+			RETURNING id`, l.orgID, t0).Scan(&bob); err != nil {
+			t.Fatal(err)
+		}
+		var page int64
+		if err := l.d.Pool.QueryRow(ctx, `INSERT INTO pages (org_id, alert_group_id, step_number, kind, state,
+			importance, created_at) VALUES ($1, $2, 1, 'mention', 'pending', 'normal', $3) RETURNING id`, l.orgID,
+			group, t0).Scan(&page); err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range []int64{alice, bob} {
+			l.exec(t, `INSERT INTO page_users (org_id, page_id, user_id, outcome) VALUES ($1, $2, $3, 'pending')`,
+				l.orgID, page, u)
+		}
+		for _, r := range []struct {
+			dest  int64
+			state string
+			paged []int64
+		}{{l.dests[0], "sent", []int64{alice}}, {l.dests[1], "not_delivered", []int64{alice, bob}}} {
+			l.exec(t, `INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event,
+				event_seqs, loudness, mentions, state, next_attempt_at, created_at, page_id, paged_user_ids, page_source)
+				VALUES ($1, $2, $3, $4, 'paged', '{1}', 'loud', '{paged}', $5, $6, $6, $7, $8, 'route')`, l.orgID, del,
+				group, r.dest, r.state, l.business.Now(), page, r.paged)
+		}
+		w := l.worker("r1")
+		w.Pages = l.groups
+		l.round(t, w)
+		outcomes := map[int64]string{}
+		rows, err := l.d.Pool.Query(ctx, `SELECT user_id, outcome || '/' || coalesce(reason, '') FROM page_users
+			WHERE page_id = $1`, page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var id int64
+			var o string
+			if err := rows.Scan(&id, &o); err != nil {
+				t.Fatal(err)
+			}
+			outcomes[id] = o
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if outcomes[alice] != "delivered/" || outcomes[bob] != "not_delivered/not_delivered" {
+			t.Errorf("alice %q, bob %q; want alice delivered and bob not delivered with not_delivered",
+				outcomes[alice], outcomes[bob])
+		}
+		if n := l.count(t, `SELECT count(*) FROM pages WHERE id = $1 AND state = 'delivered' AND reason IS NULL
+			AND ended_at IS NOT NULL`, page); n != 1 {
+			t.Error("the page did not end delivered")
+		}
+		if n := l.count(t, `SELECT count(*) FROM timeline_entries WHERE alert_group_id = $1
+			AND event = 'page_not_delivered'`, group); n != 1 {
+			t.Errorf("%d page_not_delivered entries, want 1", n)
+		}
+		if n := l.count(t, `SELECT count(*) FROM timeline_entries WHERE alert_group_id = $1
+			AND event = 'page_not_delivered' AND reason = 'not_delivered' AND paged_user_ids = ARRAY[$2::bigint]`,
+			group, bob); n != 1 {
+			t.Error("page_not_delivered does not name bob alone with not_delivered")
+		}
+	})
+}

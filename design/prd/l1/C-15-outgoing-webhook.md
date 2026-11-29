@@ -105,6 +105,9 @@ Names in the form `area.setting` refer to rows of [defaults.md](defaults.md).
   `@all`, the group name, or `@` and the login — for the template to wrap in the receiver's syntax.
   _Revised for L2 (2026-10-26):_ the Mention entries of C-28.FR-1 apply: a Team is a target of its own with its slug and
   name, and the On-call of a Team and the people that `paged` names are `user` targets.
+  _Revised for L2 (2026-11-29, #657):_ the event body's `everyone` target carries the word its entry or step chose as
+  `{"type": "everyone", "token": …}` — `channel`, `here`, `all` or `everyone`, as `.Mentions` gives it in templates —
+  once per word; the other types have no `token`.
 - **C-15.FR-12** Deleting an outgoing webhook Destination (C-11.FR-14): in events mode its queued events are abandoned
   and end as Not delivered, no final event is sent, and its secrets — the Signing secrets, the Secrets and the proxy
   password — are wiped at once; in template mode the final edit goes out through the "update" request first and the

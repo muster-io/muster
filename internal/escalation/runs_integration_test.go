@@ -632,15 +632,18 @@ func TestIntegrationRunOwningTeam(t *testing.T) {
 }
 
 // runPagesOf renders the steps of a run with their Pages, a step per line as number/outcome: and each Page as
-// kind/outcome/reason/logins/team/everyone.
+// kind/outcome/reason/people/team/everyone, each person as login=outcome, with :reason when there is one.
 func runPagesOf(r escalation.ChainRun) string {
 	var b strings.Builder
 	for _, st := range r.Steps {
 		fmt.Fprintf(&b, "%d/%s:", st.Number, st.Outcome)
 		for _, p := range st.Pages {
 			fmt.Fprintf(&b, " %s/%s/%s", p.Kind, p.Outcome, p.Reason)
-			for _, u := range p.Users {
-				b.WriteString("/" + u.Login)
+			for _, u := range p.People {
+				b.WriteString("/" + u.User.Login + "=" + u.Outcome)
+				if u.Reason != "" {
+					b.WriteString(":" + u.Reason)
+				}
 			}
 			if p.Team != nil {
 				b.WriteString("/team:" + p.Team.Slug)
@@ -659,11 +662,12 @@ func runPagesOf(r escalation.ChainRun) string {
 
 // TestIntegrationRunPages is C-32.FR-18, C-32.AC-17 and C-09.FR-16 on PostgreSQL: "How it went" lists with each step
 // the run made its Pages by Mention, by the run step they carry — a Page of a step's first Mentions its own, a later
-// Mention of a Notification rule that of its rule run, so on the step that started the rule — with their people,
-// the Team or the word for everyone of a Page of a Team, and their outcome and reason; a Page or a rule run written
-// before migration 0050, without a run step, goes to the latest step of its number made at or before it; a call
-// through a Notification gateway is a Page of its step with its gateway; and the Pages of an Alert Group whose details
-// are removed are hidden with its steps.
+// Mention of a Notification rule that of its rule run, so on the step that started the rule — with their people, each
+// with the outcome and the reason of the Page for them (C-32.FR-10, FR-12), the Team or the word for everyone of a Page
+// of a Team, and their outcome and reason; a Page or a rule run written before migration 0050, without a run step, goes
+// to the latest step of its number made at or before it; a call through a Notification gateway is a Page of its step
+// with its gateway and its person, not delivered without a reason when the call was not made; and the Pages of an
+// Alert Group whose details are removed are hidden with its steps.
 func TestIntegrationRunPages(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		e := setupRuns(t, s)
@@ -712,8 +716,9 @@ func TestIntegrationRunPages(t *testing.T) {
 			everyone   any
 			at         time.Duration
 			people     []string
-			// missed are those of people the Page did not reach, with the reason not_delivered.
-			missed []string
+			// missed are those of people the Page did not reach, with the reason not_delivered; pending those it left
+			// pending, as a call that was not made does.
+			missed, pending []string
 		}
 		insert := func(p pg) {
 			t.Helper()
@@ -734,8 +739,11 @@ func TestIntegrationRunPages(t *testing.T) {
 			}
 			for _, login := range p.people {
 				outcome, reason := p.state, p.reason
-				if slices.Contains(p.missed, login) {
+				switch {
+				case slices.Contains(p.missed, login):
 					outcome, reason = "not_delivered", "not_delivered"
+				case slices.Contains(p.pending, login):
+					outcome, reason = "pending", nil
 				}
 				e.exec(t, `INSERT INTO page_users (org_id, page_id, user_id, outcome, reason)
 					SELECT $1::bigint, $2::bigint, id, $3::text, $4::text FROM users WHERE public_id = $5`, e.orgID, id,
@@ -743,7 +751,7 @@ func TestIntegrationRunPages(t *testing.T) {
 			}
 		}
 		for _, p := range []pg{
-			// Delivered, though it did not reach petr: the outcome is the Page's, not a person's.
+			// Delivered, though it did not reach petr: the Page has its outcome, and each person their own.
 			{group: g1, run: r1, step: 1, seq: 1, state: "delivered", people: []string{"vic", "petr"},
 				missed: []string{"petr"}},
 			{group: g1, run: r1, step: 3, rule: rule(g1, r1, 3), state: "not_delivered", reason: "no_account_link",
@@ -755,6 +763,9 @@ func TestIntegrationRunPages(t *testing.T) {
 			{group: g1, run: r1, step: 3, seq: 3, team: e.env.payments.ID, state: "delivered", at: 10 * time.Minute},
 			{group: g1, run: r1, step: 3, seq: 3, everyone: "here", state: "not_delivered", at: 10 * time.Minute},
 			{group: g1, run: r1, step: 1, seq: 1, kind: "call", state: "delivered", people: []string{"petr"}},
+			// A call not made, as its chain stopped first: the Page ended without a reason, its person left pending.
+			{group: g1, run: r1, step: 1, seq: 1, kind: "call", state: "not_delivered", people: []string{"petr"},
+				pending: []string{"petr"}},
 			{group: g2, run: r2, step: 1, seq: 1, state: "delivered", people: []string{"petr"}},
 		} {
 			insert(p)
@@ -784,19 +795,22 @@ func TestIntegrationRunPages(t *testing.T) {
 			}
 		}
 		if got := strings.Join(cols, " "); got !=
-			"1/1/0s 1/1/0s 1/0/1m0s 3/3/10m0s 3/3/10m0s 3/3/10m0s 3/3/10m0s 3/0/10m0s" {
+			"1/1/0s 1/1/0s 1/1/0s 1/0/1m0s 3/3/10m0s 3/3/10m0s 3/3/10m0s 3/3/10m0s 3/0/10m0s" {
 			t.Errorf("the rows of the pages %s", got)
 		}
 		runs := read()
 		// A call through a Notification gateway is a Page of its step too, with its gateway.
-		want := "1/made: mention/delivered//petr/vic call/delivered//petr/gw:gateway mention/delivered//petr\n" +
+		want := "1/made: mention/delivered//petr=not_delivered:not_delivered/vic=delivered " +
+			"call/delivered//petr=delivered/gw:gateway call/not_delivered//petr=not_delivered/gw:gateway " +
+			"mention/delivered//petr=delivered\n" +
 			"2/made:\n" +
-			"3/made: mention/pending//petr mention/delivered//team:payments mention/not_delivered//everyone:here " +
-			"mention/not_delivered/no_account_link/petr mention/delivered//petr\n"
+			"3/made: mention/pending//petr=pending mention/delivered//team:payments " +
+			"mention/not_delivered//everyone:here mention/not_delivered/no_account_link/petr=not_delivered:no_account_link " +
+			"mention/delivered//petr=delivered\n"
 		if got := runPagesOf(runs[40]); got != want {
 			t.Errorf("pages\n%s\nwant\n%s", got, want)
 		}
-		if got := runPagesOf(runs[41]); got != "1/made: mention/delivered//petr\n2/made:\n3/made:\n" {
+		if got := runPagesOf(runs[41]); got != "1/made: mention/delivered//petr=delivered\n2/made:\n3/made:\n" {
 			t.Errorf("pages of the second run\n%s", got)
 		}
 
