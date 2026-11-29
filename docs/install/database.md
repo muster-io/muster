@@ -60,11 +60,12 @@ the container to 768 MiB of memory and sets PostgreSQL to fit inside the limit:
 - `maintenance_work_mem=32MB`
 - `max_connections=30`
 
-They were checked with 50,000 to 118,000 Alert Groups under a light load of alerts and API reads, 30 minutes of it
-right after an upgrade of Muster from 0.1.4 to 0.2.0 with migrations at 52,000: PostgreSQL lost no process to the
-kernel's out-of-memory killer, which ends a process that would take the container past its limit. Once the database
-outgrows the limit, `docker stats` shows the container close to it: that is the page cache of the database files, which
-the kernel frees before it kills anything.
+They were checked on a machine with 8 CPUs, while building up to 118,000 Alert Groups from alerts, acknowledgements and
+resolutions, and under a light load of alerts and API reads: 30 minutes of it right after an upgrade of Muster from
+0.1.4 to 0.2.0 with migrations at 52,000, and 10 minutes at 118,000. PostgreSQL lost no process to the kernel's
+out-of-memory killer, which ends a process that would take the container past its limit. Once the database outgrows
+the limit, `docker stats` shows the container close to it: that is the page cache of the database files, which the
+kernel frees before it kills anything.
 
 For a larger installation, edit the `postgres` service in `docker-compose.yml`: raise `mem_limit` and the settings
 under `command` together, so that the settings still fit inside the limit. Count `shared_buffers` and about 20 MiB more
