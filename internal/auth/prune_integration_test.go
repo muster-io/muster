@@ -183,3 +183,119 @@ func TestIntegrationShortLivedPruning(t *testing.T) {
 		}
 	})
 }
+
+// TestIntegrationPruneBatchOnce is #741 for PruneSessions and PruneSignInThrottles: over a backlog of more than two
+// batches, on tables analyzed before and after it arrived, a statement deletes exactly its batch of the
+// Organization's rows past their pruning, also planned as a nested loop over the table it deletes from, choosing its
+// batch once; live rows and those of another Organization stay.
+func TestIntegrationPruneBatchOnce(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		ctx := t.Context()
+		d, orgID := setup(t, s)
+		now := t0.Add(30 * 24 * time.Hour)
+		day := 24 * time.Hour
+		exec := func(sql string, args ...any) {
+			t.Helper()
+			if _, err := d.Pool.Exec(ctx, sql, args...); err != nil {
+				t.Fatalf("%s: %v", sql, err)
+			}
+		}
+		count := func(q dbtest.Querier, sql string, args ...any) int64 {
+			t.Helper()
+			var n int64
+			if err := q.QueryRow(ctx, sql, args...).Scan(&n); err != nil {
+				t.Fatalf("%s: %v", sql, err)
+			}
+			return n
+		}
+		var otherOrg, userID, otherUser int64
+		if err := d.Pool.QueryRow(ctx, `SELECT id FROM users WHERE org_id = $1`, orgID).Scan(&userID); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Pool.QueryRow(ctx, `INSERT INTO organizations (public_id, name, time_zone, severity_label,
+			severity_mapping, severity_styles, critical_is_urgent, instance_labels, retention_stored_snapshots_days,
+			retention_alert_details_days, retention_alert_group_summaries_days, retention_audit_log_days,
+			totp_required, oidc_token_grace_seconds, created_at, updated_at)
+			SELECT 'RG0000000000ZZ', 'Other', time_zone, severity_label, severity_mapping, severity_styles,
+				critical_is_urgent, instance_labels, retention_stored_snapshots_days, retention_alert_details_days,
+				retention_alert_group_summaries_days, retention_audit_log_days, totp_required,
+				oidc_token_grace_seconds, created_at, updated_at
+			FROM organizations WHERE id = $1
+			RETURNING id`, orgID).Scan(&otherOrg); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Pool.QueryRow(ctx, `INSERT INTO users (org_id, public_id, login, name, role, source, status,
+			created_at, updated_at) VALUES ($1, 'SRAAAAAAAAAAP1', 'pat', 'Pat', 'responder', 'local', 'active', $2, $2)
+			RETURNING id`, otherOrg, t0).Scan(&otherUser); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Run("PruneSessions", func(t *testing.T) {
+			// Sessions numbered from first: those that ended 10 days before now, or live ones.
+			sessions := func(org, user int64, first, n int, ended bool) {
+				t.Helper()
+				end, idle, reason := any(now.Add(-10*day)), now.Add(-10*day), any("sign_out")
+				if !ended {
+					end, idle, reason = nil, now.Add(time.Hour), nil
+				}
+				exec(`INSERT INTO sessions (org_id, public_id, user_id, token_hash, state, method, created_at,
+					last_used_at, idle_expires_at, expires_at, ended_at, end_reason)
+					SELECT $1, 'SN' || lpad(i::text, 12, '0'), $2, sha256(('batch' || i)::bytea), 'active', 'local',
+						$3, $3, $4, $5, $6, $7
+					FROM generate_series($8::int, $8::int + $9::int - 1) AS i`,
+					org, user, now.Add(-20*day), idle, now.Add(day), end, reason, first, n)
+			}
+			pruned := `SELECT count(*) FROM sessions WHERE org_id = $1
+				AND LEAST(ended_at, idle_expires_at, expires_at) < $2`
+			dbtest.DeletesBatchOnce(t, d.Pool, []string{"sessions"},
+				func() {
+					sessions(orgID, userID, 1, 7, true)
+					sessions(orgID, userID, 8, 2, false)
+					sessions(otherOrg, otherUser, 10, 3, true)
+				},
+				func(q dbtest.Querier) int64 { return count(q, pruned, orgID, now) },
+				func(q dbtest.Querier) int64 {
+					return count(q, `SELECT count(*) FROM sessions WHERE org_id = $1 AND ended_at IS NULL`, orgID) +
+						count(q, pruned, otherOrg, now)
+				},
+				func(ctx context.Context, q dbtest.Querier, batch int32) (int64, error) {
+					return dbgen.New(q).PruneSessions(ctx, dbgen.PruneSessionsParams{OrgID: orgID, Before: now,
+						BatchSize: batch})
+				})
+		})
+
+		t.Run("PruneSignInThrottles", func(t *testing.T) {
+			// Throttles of source addresses numbered from first: those without a failure for 25 hours, unblocked, or
+			// those that failed an hour ago.
+			throttles := func(org int64, first, n int, stale bool) {
+				t.Helper()
+				failed := now.Add(-time.Hour)
+				if stale {
+					failed = now.Add(-25 * time.Hour)
+				}
+				exec(`INSERT INTO sign_in_throttles (org_id, subject_kind, subject, consecutive_failures,
+					last_failure_at, blocked_until)
+					SELECT $1, 'address', '192.0.2.' || i, 4, $2, NULL
+					FROM generate_series($3::int, $3::int + $4::int - 1) AS i`, org, failed, first, n)
+			}
+			before := now.Add(-24 * time.Hour)
+			pruned := `SELECT count(*) FROM sign_in_throttles WHERE org_id = $1 AND last_failure_at < $2
+				AND (blocked_until IS NULL OR blocked_until < $2)`
+			dbtest.DeletesBatchOnce(t, d.Pool, []string{"sign_in_throttles"},
+				func() {
+					throttles(orgID, 1, 7, true)
+					throttles(orgID, 8, 2, false)
+					throttles(otherOrg, 10, 3, true)
+				},
+				func(q dbtest.Querier) int64 { return count(q, pruned, orgID, before) },
+				func(q dbtest.Querier) int64 {
+					return count(q, `SELECT count(*) FROM sign_in_throttles WHERE org_id = $1 AND last_failure_at >= $2`,
+						orgID, before) + count(q, pruned, otherOrg, before)
+				},
+				func(ctx context.Context, q dbtest.Querier, batch int32) (int64, error) {
+					return dbgen.New(q).PruneSignInThrottles(ctx, dbgen.PruneSignInThrottlesParams{OrgID: orgID,
+						Before: before, BatchSize: batch})
+				})
+		})
+	})
+}

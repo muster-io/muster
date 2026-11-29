@@ -8,13 +8,17 @@
 // three events, and an Alert Group whose Loud message could not mention petr, who has no Mattermost account link. It
 // then adds a Telegram Connection and its Destination "alerts". The Admin reads the Mentions of the Mattermost
 // Destination with its warning, the list of targets that the Telegram Destination offers, and the section "How to
-// mention the Team" of payments. It deletes what it created.
+// mention the Team" of payments. The names of the set-up and the Alert's label team carry the key of the spec, which
+// the images show without it, so that no other spec reads them. It deletes what it created, the local Users ivan,
+// petr and oleg included.
 
 import { expect, test } from "@playwright/test";
 
 import {
   adminApi,
   ftg,
+  ON_CALL,
+  onCallNames,
   removeConnection,
   removeMentions,
   seedMentions,
@@ -26,7 +30,16 @@ import {
 import { capture } from "./capture";
 
 const MENTIONS = "concepts/mentions";
-const PREFIX = "";
+const KEY = "mndocs-";
+const NAMES = onCallNames(KEY);
+/** What the images show instead of the names that carry the key, the longest first. */
+const SHOWN: [string, string][] = [
+  [NAMES.destination, "payments-notice"],
+  [NAMES.connection, "oncall-mm"],
+  [NAMES.payments, "payments"],
+  [NAMES.devops, "devops"],
+  [NAMES.search, "search"],
+];
 const TELEGRAM = "Telegram";
 /** The fake's channel with comments enabled, its discussion group, and the second bot. */
 const CHANNEL_ID = -1001000000001;
@@ -39,7 +52,17 @@ async function cleanUp(): Promise<void> {
   const admin = await adminApi();
   try {
     await removeConnection(admin, TELEGRAM);
-    await removeMentions(admin, PREFIX);
+    await removeMentions(admin, KEY);
+    // The local Users of the seed carry no key; a later spec signs a petr in through the identity provider.
+    for (const login of [ON_CALL.ivan, ON_CALL.petr, ON_CALL.oleg]) {
+      const found = await admin.call<{ items: { id: string; login?: string }[] }>(
+        "GET",
+        `/api/v1/user-directory?q=${encodeURIComponent(login)}`,
+      );
+      for (const u of found.items.filter((x) => x.login === login)) {
+        await admin.call("DELETE", `/api/v1/users/${u.id}`);
+      }
+    }
   } finally {
     await admin.dispose();
   }
@@ -65,7 +88,7 @@ test.beforeAll(async () => {
   test.setTimeout(240_000);
   await cleanUp();
   await prepareChannel();
-  const seeded = await seedMentions(PREFIX);
+  const seeded = await seedMentions(KEY);
   mattermostDestination = seeded.destinationId;
   paymentsTeam = seeded.teams.payments;
   const admin = await adminApi();
@@ -121,7 +144,11 @@ test("shows the Mentions of a Destination, the targets of Telegram and the Team 
     "Mention not delivered: @petr, On-call of the Team from the label, has no linked Mattermost account",
   );
   await expect(section.getByTestId("mention-header")).toBeVisible();
-  await capture(page, MENTIONS, "01-mentions-grid", { locator: section, padding: 16 });
+  await capture(page, MENTIONS, "01-mentions-grid", {
+    locator: section,
+    padding: 16,
+    replace: SHOWN,
+  });
 
   // The Telegram Destination: the list that "Add" opens, with what Telegram cannot mention greyed and its reason.
   await page.goto(`/destinations/${telegramDestination}`);
@@ -134,11 +161,12 @@ test("shows the Mentions of a Destination, the targets of Telegram and the Team 
   await capture(page, MENTIONS, "02-telegram-mentions", {
     locator: telegram.getByTestId("mention-add"),
     padding: 4,
+    replace: SHOWN,
   });
 
   // The Team page of payments: the Mattermost Connection with its group, and the Connections that cannot mention a group, each with its reason.
   await page.goto(`/teams/${paymentsTeam}`);
   const team = page.getByTestId("team-mentions-section");
   await expect(team.getByTestId("team-mention-reason").first()).toBeVisible();
-  await capture(page, MENTIONS, "03-team-mentions", { locator: team, padding: 16 });
+  await capture(page, MENTIONS, "03-team-mentions", { locator: team, padding: 16, replace: SHOWN });
 });

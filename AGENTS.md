@@ -191,7 +191,7 @@ Go version (go.mod), Node version (`.node-version`) and pnpm version (`packageMa
 | `make clean` | remove `bin/`: the binary, the coverage profile and the installed tools | S-001 |
 | `make licenses` | check dependency licences for shipped artifacts (binary, SPA bundle) and report tooling licences | S-002 |
 | `make vulncheck` | find vulnerable Go code that is called (govulncheck) and high and critical advisories in the SPA's production dependencies (pnpm audit) | S-002 |
-| `make mutation` | run mutation testing over the core packages; the nightly workflow uploads the report as an artifact | S-002 |
+| `make mutation` | run mutation testing over the core packages; the nightly workflow runs it per package, `internal/groups` and `internal/delivery` in two halves (`MUTATION_SHARD=i/n`), and uploads each report as an artifact | S-002 |
 | `make helm-check`, `make compose-check` | render and validate the chart and check its rules and dashboard against reference.md and the metric catalogue (`chartcheck`); check the compose example | S-003, S-059 |
 | `make rules-test` | render the chart's alert rules and run their unit tests (`deploy/helm/muster/tests/rules/`) with promtool | S-059 |
 | `make dev-db`, `make dev` | the development PostgreSQL; PostgreSQL, build and `muster dev` | S-004 |
