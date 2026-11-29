@@ -310,7 +310,7 @@ while the schema is still dirty.
       replica without it also lets such a tool's stale ETag pass: its ETag is the version, which a save of the mark
       alone does not move, so a tag read on it before such a save still passes on it after.
 
-    **Breaking changes in 0.2.0.** Four changes can break an installation or a client that worked on 0.1; check them
+    **Breaking changes in 0.2.0.** Five changes can break an installation or a client that worked on 0.1; check them
     before you upgrade:
 
     - **The Route profile id `on_call` is now `paging`.** A client that types the enum of `listRouteProfiles` or looks
@@ -322,6 +322,11 @@ while the schema is still dirty.
       it now matches `platform` and every group below it, so it can give a Role to people it did not before. Review
       each entry that ends in `/*` before the upgrade. An entry with `*` anywhere else is refused with `422` when you
       save the OIDC settings. See "Role mapping entries with `*`" below.
+    - **A Bridge push secret has at least 24 bytes.** Saving a Bridge Connection in push mode with a `push_secret`
+      whose key is shorter is refused with `422` `invalid_format` at `/push_secret`, and `muster bridge check` refuses
+      such a `--push-secret-file`. A shorter push secret saved on 0.1 keeps working and is warned about: the
+      Connection lists `push_secret_too_short`, and `muster doctor` prints a `WARN` line. Save a new one in Muster and
+      in the bridge ([the push secret](../messengers/bridge.md#create-the-connection)).
     - **Marking a Route urgent and "critical is Urgent" stop acting.** An Alert Group is Urgent exactly when its
       Severity level is critical, and a Route raises the level with its Minimum severity. Routes marked urgent got the
       Minimum severity critical; an Organization that had turned "critical is Urgent" off now has Urgent critical Alert
@@ -334,6 +339,30 @@ while the schema is still dirty.
     workspace, as Slack asks: the reinstall keeps the bot token, so the Connection needs no change; check it again and
     it records the scope
     ([Add usergroups:read to an installed app](../messengers/slack.md#add-usergroupsread-to-an-installed-app)).
+
+    **Mattermost buttons posted before the upgrade are refreshed at their first press.** They carry no callback
+    secret, which 0.2.0 checks on every press
+    ([How Muster knows a press came from Mattermost](../messengers/mattermost.md#how-muster-knows-a-press-came-from-mattermost)).
+    The first press on such a Root message changes nothing: the person reads "These buttons are out of date and are
+    being updated; nothing was changed. Press again in a moment.", and Muster edits the Root message, Quietly, so that
+    the next press works. The buttons of older Thread replies, such as a Reminder's, stay refused. During the rollout,
+    a 0.1 replica still accepts presses without a secret.
+
+    **The compose example gives PostgreSQL more memory.** Its `postgres` service has `mem_limit: 768m`, up from `160m`,
+    and `maintenance_work_mem=32MB`: the connections of 0.2.0 cache larger plans, and at 160 MiB the kernel killed an
+    `ANALYZE` of `alert_groups`. If you keep the compose file of 0.1 and change only `MUSTER_IMAGE`, take these values
+    into it before you upgrade, or size the service as [The compose example](database.md#the-compose-example) says.
+
+    **Retention removes the deliveries of old Alert Groups.** The Leader's Alert Group retention now also removes the
+    delivery state of each Destination of the Alert Groups resolved more than `retention.alert_details` ago, as
+    [Retention](../configure/organization.md#retention) says; 0.1 kept those rows until the summary row of the Alert
+    Group went (`retention.alert_group_summaries`). Its first run after the upgrade removes what 0.1 left, in batches
+    of 5,000, and counts the rows in `details` of
+    [`alert_groups_purged`](../reference/log-events.md#alert_groups_purged).
+
+    **The Terraform provider needs 0.2.0.** The Terraform provider for Muster, released on its own, supports Muster
+    0.2.0 and newer, which carry the `managed_by` mark of migration 0056; against 0.1.x it stops and names both
+    versions.
 
     **The Route for Muster's own alerts groups by more labels.** An installation that accepted the suggestion "Send
     Muster's own alerts to a Destination" in 0.1 has a Route "Muster internal alerts" whose Group key is `alertname`,
