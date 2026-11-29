@@ -3490,13 +3490,17 @@ field, for example <code>/events/headers/0/value</code>: the value is shown to e
 <dt><code>notify</code></dt>
 <dd><code>true</code> exactly when the event is Loud.</dd>
 <dt><code>mentions</code></dt>
-<dd>Who the event mentions under the Destination's Mention entries, as data: <code>{"type": "everyone"}</code>,
+<dd>Who the event mentions under the Destination's Mention entries, as data: <code>{"type": "everyone", "token": …}</code>,
 <code>{"type": "group", "name": …}</code>, <code>{"type": "user", "id": …, "name": …, "login": …}</code> — the On-call of a Team too —
 or <code>{"type": "team", "slug": …, "name": …}</code>, with one target per Team of the Alert Group for "Team from the label".
-Always <code>[]</code> for a Quiet event. A Team is a target of the Destination's
+Always <code>[]</code> for a Quiet event. The <code>token</code> of everyone in the chat is the word its entry chose — <code>channel</code>,
+<code>here</code>, <code>all</code> or <code>everyone</code> — for the receiver to pick its own mention of the chat, as the template mode's
+<code>Everyone</code> does; two entries with different words are two targets. A target leaves out the fields of the other
+types: only <code>everyone</code> has <code>token</code>. A Team is a target of the Destination's
 <a href="../../concepts/mentions/#what-each-messenger-supports">Mention entries</a>, given by its <code>team_id</code>, and the receiver
 gets its slug and name. On <code>paged</code> they are not the Destination's Mention entries but the people of the Page, each
-a <code>user</code> target, or for a step "Page the whole Team" its Team as a <code>team</code> target or <code>{"type": "everyone"}</code>.</dd>
+a <code>user</code> target, or for a step "Page the whole Team" its Team as a <code>team</code> target or everyone in the chat with the
+step's word, such as <code>{"type": "everyone", "token": "here"}</code>.</dd>
 <dt><code>sequence</code></dt>
 <dd>The Alert Group's lifecycle event number. It grows with every lifecycle event of the Alert Group, may have gaps,
 and does not start at 1 for a Destination added to the Route later: rely only on "greater means newer".</dd>
@@ -3590,7 +3594,8 @@ Destination, named in <code>destination</code> (<a href="../../concepts/routing-
 or everyone in the chat by a Mention in the Threads of the chain's Destinations
 (<a href="../../concepts/escalation-chains/#where-chains-page">Where chains Page</a>). It carries the people of the Page as
 <code>user</code> targets of <code>mentions</code> — every one of them, whether or not they have an Account link — or the Team of a step
-"Page the whole Team" as a <code>team</code> target, or <code>{"type": "everyone"}</code> for everyone in the chat, and the Page in
+"Page the whole Team" as a <code>team</code> target, or everyone in the chat as an <code>everyone</code> target with the step's word in
+<code>token</code> (<code>{"type": "everyone", "token": "here"}</code> for <code>here</code>), and the Page in
 <code>page</code>, with its chain, step and importance. The receiver acts on it to reach them
 (<a href="../../concepts/escalation-chains/#how-a-page-reaches-a-person">How a Page reaches a person</a>). An events-mode
 Destination has no Root message and takes no reply, so it receives <code>paged</code> only when the Page replies in another
