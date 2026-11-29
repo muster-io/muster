@@ -185,7 +185,7 @@ async function advance(ms: number) {
   const previous: unknown = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
   try {
-    await act(() => {
+    await act(async () => {
       vi.advanceTimersByTime(ms);
     });
   } finally {
