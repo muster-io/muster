@@ -245,10 +245,17 @@ describe("the runs", () => {
     // The people say why, so the Pages give no reason of their own, nor "for several reasons".
     expect(document.querySelectorAll('[data-testid="run-page-reason"]')).toHaveLength(0);
     expect(
-      Array.from(document.querySelectorAll('[data-testid="run-page-person"]')).map(
-        (el) => el.getAttribute("data-outcome"),
+      Array.from(document.querySelectorAll('[data-testid="run-page-person"]')).map((el) =>
+        el.getAttribute("data-outcome"),
       ),
-    ).toEqual(["delivered", "not_delivered", "not_delivered", "not_delivered", "delivered", "pending"]);
+    ).toEqual([
+      "delivered",
+      "not_delivered",
+      "not_delivered",
+      "not_delivered",
+      "delivered",
+      "pending",
+    ]);
   });
 
   test("list no people when they all have the Page's outcome", async () => {

@@ -158,18 +158,18 @@ export function runPage(overrides: Partial<EscalationRunPage> = {}): EscalationR
   return overrides.people === undefined
     ? {
         ...page,
-        people: page.users.map((user) => ({ user, outcome: page.outcome, reason: page.reason })),
+        people: page.users.map((u) => ({ user: u, outcome: page.outcome, reason: page.reason })),
       }
     : page;
 }
 
 /** A person of a Page with the outcome of the Page for them. */
 export function runPerson(
-  user: UserRef,
+  who: UserRef,
   outcome: EscalationRunPagePerson["outcome"],
   reason: EscalationRunPagePerson["reason"] = null,
 ): EscalationRunPagePerson {
-  return { user, outcome, reason };
+  return { user: who, outcome, reason };
 }
 
 export function runStep(
