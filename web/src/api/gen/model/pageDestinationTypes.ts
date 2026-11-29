@@ -5,6 +5,6 @@
 import type { DestinationType } from './destinationType';
 
 /**
- * The types of the Destinations a Page by Mention wrote its Thread replies in, each once, in alphabetical order: the Destinations of the chain that had the Root message of the Alert Group when the Page was made (C-32.FR-8), Broken ones included, whose messengers "has no linked … account" names. Empty for a call, for a Page that wrote no Thread reply, as one that ended `no_root_message`, and once the retention of the details of the Alert Group (`retention.alert_details`) removed its Thread replies.
+ * The types of the Destinations a Page by Mention wrote its Thread replies in, each once, in alphabetical order: the Destinations of the run that had the Root message of the Alert Group when the Page was made (C-32.FR-8), Broken ones included; the SPA names their messengers when a person has no Account link. Empty for a call, for a Page that wrote no Thread reply, as one that ended `no_root_message`, and once the retention of the details of the Alert Group (`retention.alert_details`) removed its Thread replies.
  */
 export type PageDestinationTypes = DestinationType[];

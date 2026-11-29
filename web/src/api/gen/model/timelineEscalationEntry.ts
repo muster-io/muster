@@ -51,7 +51,7 @@ export type TimelineEscalationEntry = TimelineEntryBase & TimelineLifecycleField
      * @nullable
      */
   working_hours_only?: boolean | null;
-  /** For `paged` and `page_not_delivered` of a Page by Mention, the types of the Destinations its Page wrote its Thread replies in; empty for the other events. The Page of a `page_not_delivered` is the latest Page by Mention of its run's step, made at or before it, whose people include those it names, each not reached for its `reason`. */
+  /** For `paged` and `page_not_delivered` of a Page by Mention, the types of the Destinations its Page wrote its Thread replies in; empty for the other events. The Page of an event is the Page by Mention of its run's step, made at or before it, whose people include those it names — each not reached for its `reason`, for `page_not_delivered` — that was made or ended last at or before the event, so that a `page_not_delivered` recorded when the Thread replies of a Page ended names that Page, even when a later Page of the same step also missed the person. */
   destination_types?: PageDestinationTypes;
   skip_reason?: EscalationSkipReason | null;
   /** The outgoing webhook Destination the step sent to, for `escalation_webhook`. */
