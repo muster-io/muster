@@ -495,6 +495,9 @@ type call struct {
 	dropped bool
 	// firstAttempt is when the call made its first attempt, this one for a call that waited (business clock).
 	firstAttempt time.Time
+	// notBefore is when the call could first be made (business clock), which muster_gateway_call_delay_seconds counts
+	// from.
+	notBefore time.Time
 	// gate is the gate of the call's gateway in the round that attempts it, nil outside a round, and breaks how many
 	// Broken states of the gateway the round had recorded when the call was prepared.
 	gate   *gate
@@ -586,10 +589,15 @@ func (s *Sender) prepare(ctx context.Context, r dbgen.ClaimDueCallsRow) (*call, 
 			kept = live
 		}
 		next := &call{row: row, groups: kept, contact: row.Contact.String, text: row.Text.String,
-			language: row.Language.String, data: row.ActionData.String, firstAttempt: row.FirstAttemptAt.Time.UTC()}
+			language: row.Language.String, data: row.ActionData.String, firstAttempt: row.FirstAttemptAt.Time.UTC(),
+			notBefore: row.NotBefore.Time.UTC()}
 		if row.State == CallWaiting {
 			// This preparation makes the first attempt (StartCall).
 			next.firstAttempt = now
+		}
+		if !row.NotBefore.Valid {
+			// As StartCall sets it.
+			next.notBefore = now
 		}
 		if !row.Contact.Valid {
 			next.unsent = groups.PageNoConfirmedContact
@@ -807,6 +815,7 @@ func (s *Sender) send(ctx context.Context, c *call) error {
 	if stopped, err := s.gated(ctx, c); stopped || err != nil {
 		return err
 	}
+	s.observeDelay(c)
 	out := s.Gateway.Notify(ctx, delivery.Call{Class: outbound.ClassDelivery,
 		Key: c.key()}, delivery.Notification{Connection: c.row.ConnectionID, Contact: c.contact, Text: c.text,
 		Language: c.language, Action: &delivery.NotificationAction{Data: data,
@@ -859,6 +868,18 @@ func (s *Sender) gated(ctx context.Context, c *call) (bool, error) {
 		return true, nil
 	}
 	return false, nil
+}
+
+// observeDelay observes muster_gateway_call_delay_seconds for the call c, whose attempt is made now, when no attempt of
+// it ended before — none was counted and no RetryAfter answered one —, so once per call: the time since its not_before
+// on the business clock, as not_before is, at least 0 for a replica whose clock is behind. A call that its
+// preparation started and then put back to waiting (unstart) is observed at the attempt that is really made.
+func (s *Sender) observeDelay(c *call) {
+	if c.row.Attempts > 0 || c.row.FirstFailedAt.Valid {
+		return
+	}
+	now := s.Lease.Clocks.Business.Now().UTC()
+	metrics.GatewayCallDelay.With(c.row.ConnectionPublicID).Update(max(now.Sub(c.notBefore).Seconds(), 0))
 }
 
 // unstart undoes the start that the preparation of the call c made, which was never attempted, so that c waits again,
