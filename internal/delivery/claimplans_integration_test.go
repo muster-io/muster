@@ -267,7 +267,7 @@ func TestIntegrationClaimChoicesReadTheirBatch(t *testing.T) {
 		}
 		l.exec(t, `INSERT INTO destinations (org_id, public_id, type, name, connection_id, mattermost_team_id,
 				mattermost_channel_id, mentions, limiter_limit, limiter_per_seconds, health, created_at, updated_at)
-			VALUES ($1, 'DSAAAAAAAAAALT', 'mattermost', 'later', $3, 'team', 'later', '{}', 1000, 1, 'healthy', $2, $2)`,
+			VALUES ($1, 'DSAAAAAAAAAAXT', 'mattermost', 'later', $3, 'team', 'later', '{}', 1000, 1, 'healthy', $2, $2)`,
 			l.orgID, now, conn2)
 		for _, stmt := range []string{
 			`INSERT INTO destinations (org_id, public_id, type, name, webhook_mode, webhook_events_config,
