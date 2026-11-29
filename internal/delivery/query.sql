@@ -254,7 +254,17 @@ SELECT pg_notify(@channel::text, '');
 -- token's time plus TokenMargin. Their rows are left untouched, so a spent limiter costs a round at most one claimed
 -- batch of refused takes of the work that is not Urgent, and of the Urgent work one per visit of the Urgent ranks and
 -- one per batch due now that finds its token due; NULL skips none. It is a filter, not part of the index range: the
--- claim reads past the skipped rows due before the others. Within one replica no row takes a token that a refused row
+-- claim reads past the skipped rows due before the others, and with nothing else due it read every due row of its rank
+-- to come back empty, 0.4 s under a custom plan and 0.9 s under a generic one for 320,000 due rows of the only
+-- Connection held. So, with a skip list, the claim first looks for a healthy Destination outside the lists with a
+-- pending delivery due by @due, probing each one's range of deliveries_destination_pending_idx for its first row, and
+-- claims nothing without one: a Var-free condition, a one-time filter that skips the whole choice and leaves its row
+-- estimates as they are. Any delivery the claim could take passes the probe, which ignores the rank, the lease, the
+-- Storm and a deletion, so the probe only spares work. It costs about 2 µs per healthy Destination outside the lists
+-- that it probes before it finds due work: 2 ms with 1,279 idle Destinations against 0.2 ms without the probe. The
+-- ORDER BY of the probe keeps it on that index: a LIMIT 1 alone lets a plan that expects every row to match take any
+-- index. A claim of one rank still reads past the skipped rows when the Destinations outside the lists have due work of
+-- other ranks only. Within one replica no row takes a token that a refused row
 -- of an earlier rank waits for; within a rank the order is by due time, and a refused row is due at its token's time
 -- plus TokenMargin. Configuration edits wait as long as the work before them uses up the limiter — Alert Groups that
 -- keep flapping, for one — and none is dropped: an edit that waits is carried by the next change of its Alert Group,
@@ -277,7 +287,8 @@ SELECT pg_notify(@channel::text, '');
 -- order, not that of the choice; the worker sorts them. The claims of ClaimDueReplies, ClaimDueWebhookEvents and
 -- ClaimBrokenProbes here, of ClaimDueTimers (internal/timers), ClaimDueCalls and ClaimGatewayProbes
 -- (internal/gateways), ClaimOpenGroupUpdate (internal/groups) and ClaimIntegrations (internal/ingest) copy this shape,
--- without the ranks, which only Root messages have; a fix of it applies to them too.
+-- without the ranks, which only Root messages have; a fix of it applies to them too. Only ClaimDueReplies and
+-- ClaimDueWebhookEvents have skip lists, and so a gate of their own.
 -- name: ClaimDueDeliveries :many
 WITH due AS MATERIALIZED (
     SELECT x.id
@@ -293,6 +304,23 @@ WITH due AS MATERIALIZED (
       AND (ds.connection_id IS NULL
            OR CASE WHEN sqlc.narg('skip_connections')::bigint[] IS NULL THEN true
                    ELSE ds.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]) END)
+      AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL
+                    AND sqlc.narg('skip_connections')::bigint[] IS NULL THEN true
+               ELSE EXISTS (SELECT 1
+                            FROM destinations h
+                            CROSS JOIN LATERAL (SELECT 1
+                                                FROM deliveries y
+                                                WHERE y.org_id = h.org_id AND y.destination_id = h.id
+                                                  AND y.state = 'pending' AND y.next_attempt_at <= @due::timestamptz
+                                                ORDER BY y.next_attempt_at
+                                                LIMIT 1) w
+                            WHERE h.org_id = @org_id AND h.health = 'healthy'
+                              AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
+                                       ELSE h.id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
+                              AND (h.connection_id IS NULL
+                                   OR CASE WHEN sqlc.narg('skip_connections')::bigint[] IS NULL THEN true
+                                           ELSE h.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[])
+                                      END)) END
     ORDER BY x.next_attempt_at, x.last_delivered_at NULLS FIRST, x.id
     LIMIT @lim
     FOR UPDATE OF x SKIP LOCKED
@@ -820,8 +848,12 @@ WHERE org_id = @org_id AND subject_kind = @subject_kind AND subject_id = @subjec
 -- Destinations of @skip_destinations and of the Connections of @skip_connections as ClaimDueDeliveries does
 -- (ClaimDueDeliveries, Round). The choice is a materialized CTE, run once, as in ClaimDueDeliveries: planned as the
 -- inner side of a nested loop over every reply, it ran once per row and took seconds once replies had piled up. The
--- skip lists are CASEs on NULL, as there. Each reply comes back with its delivery, whose attempt in flight the worker
--- waits for before it prepares the reply (Round).
+-- skip lists are CASEs on NULL, as there. With a skip list the claim first looks for a healthy Destination outside the
+-- lists and claims nothing without one, a one-time filter as in ClaimDueDeliveries: when the lists cover every healthy
+-- Destination, the only Connection held for one, it read every due reply to come back empty, 0.1 s for 107,000 of
+-- them, and now reads none. No index finds the replies of one Destination, so it looks for no due reply there, and a
+-- Destination outside the lists with no due reply still lets the claim read past the skipped ones. Each reply comes
+-- back with its delivery, whose attempt in flight the worker waits for before it prepares the reply (Round).
 -- name: ClaimDueReplies :many
 WITH due AS MATERIALIZED (
     SELECT x.id
@@ -836,6 +868,17 @@ WITH due AS MATERIALIZED (
       AND (ds.connection_id IS NULL
            OR CASE WHEN sqlc.narg('skip_connections')::bigint[] IS NULL THEN true
                    ELSE ds.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]) END)
+      AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL
+                    AND sqlc.narg('skip_connections')::bigint[] IS NULL THEN true
+               ELSE EXISTS (SELECT 1
+                            FROM destinations h
+                            WHERE h.org_id = @org_id AND h.health = 'healthy'
+                              AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
+                                       ELSE h.id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
+                              AND (h.connection_id IS NULL
+                                   OR CASE WHEN sqlc.narg('skip_connections')::bigint[] IS NULL THEN true
+                                           ELSE h.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[])
+                                      END)) END
       AND NOT EXISTS (SELECT 1
                       FROM thread_replies p
                       WHERE p.org_id = x.org_id AND p.delivery_id = x.delivery_id AND p.state = 'pending'
@@ -980,7 +1023,11 @@ RETURNING id;
 -- when there is none. A Broken Destination marked for its next due delivery wakes the worker when that one is due;
 -- deliveries a Storm holds, and those of a deleted Destination other than its final edits, are not work, nor is the
 -- work of @skip_destinations and of the Destinations of @skip_connections, whose limiters refused a take and which
--- the worker leaves alone until it wakes for their tokens (Round); NULL skips none.
+-- the worker leaves alone until it wakes for their tokens (Round); NULL skips none. The skip lists are CASEs on NULL,
+-- as in ClaimDueDeliveries: a generic plan took `<> ALL` of a coalesce to keep no row with one Connection, and with a
+-- skip list read the deliveries of every Destination through its pending range and probed the head of every Thread
+-- reply, 0.4 s for 400,000 pending deliveries against 0.3 s with the CASE, and 22 ms against 1.5 ms for a skipped
+-- Destination beside idle ones. A custom plan folds the CASE to true or to the `<> ALL` of its array.
 -- name: NextDeliveryWork :one
 WITH due AS (
     SELECT x.next_attempt_at AS at, x.lease_until
@@ -989,9 +1036,11 @@ WITH due AS (
     WHERE x.org_id = @org_id AND x.state = 'pending' AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
       AND x.held_by_storm_id IS NULL
       AND (ds.deleted_at IS NULL OR x.desired_retire OR x.published_at IS NULL)
-      AND x.destination_id <> ALL (coalesce(sqlc.narg('skip_destinations')::bigint[], '{}'))
+      AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
+               ELSE x.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
       AND (ds.connection_id IS NULL
-           OR ds.connection_id <> ALL (coalesce(sqlc.narg('skip_connections')::bigint[], '{}')))
+           OR CASE WHEN sqlc.narg('skip_connections')::bigint[] IS NULL THEN true
+                   ELSE ds.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]) END)
     UNION ALL
     SELECT b.next_probe_at, NULL::timestamptz
     FROM destinations b
@@ -1007,9 +1056,11 @@ WITH due AS (
     JOIN destinations ds ON ds.org_id = y.org_id AND ds.id = y.destination_id
     WHERE y.org_id = @org_id AND y.state IN ('collecting', 'pending') AND d.published_at IS NOT NULL
       AND ds.health = 'healthy'
-      AND y.destination_id <> ALL (coalesce(sqlc.narg('skip_destinations')::bigint[], '{}'))
+      AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
+               ELSE y.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
       AND (ds.connection_id IS NULL
-           OR ds.connection_id <> ALL (coalesce(sqlc.narg('skip_connections')::bigint[], '{}')))
+           OR CASE WHEN sqlc.narg('skip_connections')::bigint[] IS NULL THEN true
+                   ELSE ds.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]) END)
       AND NOT EXISTS (SELECT 1
                       FROM thread_replies p
                       WHERE p.org_id = y.org_id AND p.delivery_id = y.delivery_id AND p.state = 'pending'
@@ -1020,7 +1071,8 @@ WITH due AS (
     JOIN destinations ds ON ds.org_id = e.org_id AND ds.id = e.destination_id
     WHERE e.org_id = @org_id AND e.state = 'pending' AND ds.deleted_at IS NULL
       AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
-      AND e.destination_id <> ALL (coalesce(sqlc.narg('skip_destinations')::bigint[], '{}'))
+      AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
+               ELSE e.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
       AND NOT EXISTS (SELECT 1
                       FROM webhook_events p
                       WHERE p.org_id = e.org_id AND p.destination_id = e.destination_id
@@ -2172,8 +2224,15 @@ ON CONFLICT (destination_id, alert_group_id, sequence) DO NOTHING;
 -- bucket with its Root requests, which a change of configuration can re-render. The choice is a materialized CTE, run
 -- once, as in ClaimDueDeliveries, and the skip list a CASE on NULL as there: with one webhook Destination, a generic
 -- plan expected `<> ALL` of the array it cannot see to keep no event, and probed the head of every due event before
--- sorting them. Each event comes back with its Destination and Alert Group, whose event in flight the worker waits for
--- before it prepares the next (Round).
+-- sorting them. With a skip list the claim first looks for a healthy Destination outside it that is not deleted and
+-- has a pending event, probing each one's range of webhook_events_head_idx for its first row, and claims nothing
+-- without one, a one-time filter as in ClaimDueDeliveries: with its only Destination skipped, it read every due event
+-- to come back empty, 0.04 s under a custom plan and 0.09 s under a generic one for 120,000 pending events, and now
+-- reads none. The probe ignores the due time, the lease and the head, so it only spares work, at about 2 µs per
+-- Destination it probes. Its ORDER BY keeps it on that index: with every event on one Destination, a plan that expects
+-- any Destination to match took LIMIT 1 of another index and read every pending event for each Destination it
+-- probed, 11 s for 251 of them. Each event comes back with its Destination and Alert Group, whose event in flight the
+-- worker waits for before it prepares the next (Round).
 -- name: ClaimDueWebhookEvents :many
 WITH due AS MATERIALIZED (
     SELECT x.id
@@ -2184,6 +2243,17 @@ WITH due AS MATERIALIZED (
       AND ds.deleted_at IS NULL
       AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
                ELSE x.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
+      AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
+               ELSE EXISTS (SELECT 1
+                            FROM destinations h
+                            CROSS JOIN LATERAL (SELECT 1
+                                                FROM webhook_events y
+                                                WHERE y.org_id = h.org_id AND y.destination_id = h.id
+                                                  AND y.state = 'pending'
+                                                ORDER BY y.alert_group_id, y.sequence
+                                                LIMIT 1) w
+                            WHERE h.org_id = @org_id AND h.health = 'healthy' AND h.deleted_at IS NULL
+                              AND h.id <> ALL (sqlc.narg('skip_destinations')::bigint[])) END
       AND NOT EXISTS (SELECT 1
                       FROM webhook_events p
                       WHERE p.org_id = x.org_id AND p.destination_id = x.destination_id

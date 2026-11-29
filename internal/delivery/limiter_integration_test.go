@@ -173,50 +173,73 @@ func TestIntegrationSkipsOfRefusedLimiters(t *testing.T) {
 				t.Errorf("%s: work at %v, want some %v", c.name, at, c.want)
 			}
 		}
-		claim := func(dests, conns []int64) int {
+		// Each claim is rolled back, so that the next one finds the same work.
+		inTx := func(claim func(tq *dbgen.Queries) (int, error)) int {
 			t.Helper()
-			rows, err := q.ClaimDueReplies(ctx, dbgen.ClaimDueRepliesParams{OrgID: l.orgID, Owner: "skips",
-				LeaseUntil: l.real.Now().Add(time.Minute), Due: l.business.Now(), Now: l.real.Now(),
-				SkipDestinations: dests, SkipConnections: conns, Lim: 10})
+			tx, err := l.d.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return len(rows)
+			defer func() { _ = tx.Rollback(ctx) }()
+			n, err := claim(dbgen.New(tx))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		claim := func(dests, conns []int64) int {
+			t.Helper()
+			return inTx(func(tq *dbgen.Queries) (int, error) {
+				rows, err := tq.ClaimDueReplies(ctx, dbgen.ClaimDueRepliesParams{OrgID: l.orgID, Owner: "skips",
+					LeaseUntil: l.real.Now().Add(time.Minute), Due: l.business.Now(), Now: l.real.Now(),
+					SkipDestinations: dests, SkipConnections: conns, Lim: 10})
+				return len(rows), err
+			})
 		}
 		if n, m := claim([]int64{dest}, nil), claim(nil, []int64{l.conn}); n != 0 || m != 0 {
 			t.Errorf("claimed %d Thread replies with the channel skipped and %d with its Connection skipped", n, m)
+		}
+		// The channel is a healthy Destination outside the skip list, so the claim goes on and finds its reply.
+		if n := claim([]int64{hook}, nil); n != 1 {
+			t.Errorf("claimed %d Thread replies with the webhook skipped, want 1", n)
 		}
 		if n := claim(nil, nil); n != 1 {
 			t.Errorf("claimed %d Thread replies without skips, want 1", n)
 		}
 		claimDeliveries := func(dests, conns []int64) int {
 			t.Helper()
-			rows, err := q.ClaimDueDeliveries(ctx, dbgen.ClaimDueDeliveriesParams{OrgID: l.orgID, Owner: "skips",
-				LeaseUntil: l.real.Now().Add(time.Minute), Due: l.business.Now(), Now: l.real.Now(),
-				SkipDestinations: dests, SkipConnections: conns, Lim: 10})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return len(rows)
+			return inTx(func(tq *dbgen.Queries) (int, error) {
+				rows, err := tq.ClaimDueDeliveries(ctx, dbgen.ClaimDueDeliveriesParams{OrgID: l.orgID, Owner: "skips",
+					LeaseUntil: l.real.Now().Add(time.Minute), Due: l.business.Now(), Now: l.real.Now(),
+					SkipDestinations: dests, SkipConnections: conns, Lim: 10})
+				return len(rows), err
+			})
 		}
 		if n, m := claimDeliveries([]int64{dest}, nil), claimDeliveries(nil, []int64{l.conn}); n != 0 || m != 0 {
 			t.Errorf("claimed %d deliveries with the channel skipped and %d with its Connection skipped", n, m)
+		}
+		// The probe for due work finds the channel outside the skip list.
+		if n := claimDeliveries([]int64{hook}, nil); n != 1 {
+			t.Errorf("claimed %d deliveries with the webhook skipped, want 1", n)
 		}
 		if n := claimDeliveries(nil, nil); n != 1 {
 			t.Errorf("claimed %d deliveries without skips, want 1", n)
 		}
 		claimEvents := func(dests []int64) int {
 			t.Helper()
-			rows, err := q.ClaimDueWebhookEvents(ctx, dbgen.ClaimDueWebhookEventsParams{OrgID: l.orgID,
-				Owner: "skips", LeaseUntil: l.real.Now().Add(time.Minute), Due: l.business.Now(), Now: l.real.Now(),
-				SkipDestinations: dests, Lim: 10})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return len(rows)
+			return inTx(func(tq *dbgen.Queries) (int, error) {
+				rows, err := tq.ClaimDueWebhookEvents(ctx, dbgen.ClaimDueWebhookEventsParams{OrgID: l.orgID,
+					Owner: "skips", LeaseUntil: l.real.Now().Add(time.Minute), Due: l.business.Now(),
+					Now: l.real.Now(), SkipDestinations: dests, Lim: 10})
+				return len(rows), err
+			})
 		}
 		if n := claimEvents([]int64{hook}); n != 0 {
 			t.Errorf("claimed %d webhook events with the webhook skipped", n)
+		}
+		// The probe for pending events finds the webhook outside the skip list.
+		if n := claimEvents([]int64{dest}); n == 0 {
+			t.Error("claimed no webhook event with the channel skipped")
 		}
 		if n := claimEvents(nil); n == 0 {
 			t.Error("claimed no webhook event without skips")

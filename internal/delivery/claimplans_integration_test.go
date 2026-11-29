@@ -198,7 +198,11 @@ func TestIntegrationClaimsUpdateByKey(t *testing.T) {
 // head of every pending webhook event or Thread reply, before sorting them. The backlog: 300 Destinations on one
 // Connection, 30,000 deliveries, two in five due, 9,000 webhook events of one Destination, three per Alert Group, those
 // of two in five Alert Groups due, and 3,000 due Thread replies of one Destination, thirty per delivery, the first of
-// each delivery due first; the due times spread over the last hour.
+// each delivery due first; the due times spread over the last hour. It is #723 too: a claim whose skip lists leave no
+// Destination with due work, the only Connection or the only webhook Destination held, comes back empty without
+// reading the rows it skips, where it read every due row of its kind; and the probe for due work of the webhook
+// claim keeps to its index on events that all have one destination_id, with which a LIMIT 1 alone read every pending
+// event for each idle Destination it probed.
 func TestIntegrationClaimChoicesReadTheirBatch(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		l := setupLive(t, s)
@@ -251,46 +255,76 @@ func TestIntegrationClaimChoicesReadTheirBatch(t *testing.T) {
 			l.exec(t, stmt, l.orgID, now)
 		}
 		l.exec(t, `ANALYZE destinations, alert_groups, deliveries, webhook_events, thread_replies`)
+		var batch []int64
+		if err := l.d.Pool.QueryRow(t.Context(), `SELECT array_agg(id ORDER BY public_id) FROM destinations
+			WHERE org_id = $1 AND name LIKE 'batch%'`, l.orgID).Scan(&batch); err != nil {
+			t.Fatal(err)
+		}
+		first, second := batch[0], batch[1]
 
 		org, lease := l.orgID, now.Add(time.Minute)
+		type skips struct {
+			name         string
+			dests, conns []int64
+			want         int
+		}
 		for _, c := range []struct {
 			name, table string
-			claim       func(ctx context.Context, tx pgx.Tx) (int, error)
+			claim       func(ctx context.Context, tx pgx.Tx, dests, conns []int64) (int, error)
+			skips       []skips
 		}{
-			{"ClaimDueDeliveries", "deliveries", func(ctx context.Context, tx pgx.Tx) (int, error) {
+			{"ClaimDueDeliveries", "deliveries", func(ctx context.Context, tx pgx.Tx, dests, conns []int64) (int,
+				error) {
 				rows, err := deliverydb.New(tx).ClaimDueDeliveries(ctx, deliverydb.ClaimDueDeliveriesParams{
-					Owner: "r1", LeaseUntil: lease, OrgID: org, Due: now, Now: now, Lim: 10})
+					Owner: "r1", LeaseUntil: lease, OrgID: org, Due: now, Now: now, SkipDestinations: dests,
+					SkipConnections: conns, Lim: 10})
 				return len(rows), err
-			}},
-			{"ClaimDueWebhookEvents", "webhook_events", func(ctx context.Context, tx pgx.Tx) (int, error) {
+			}, []skips{{"nothing skipped", nil, nil, 10}, {"a Destination skipped", []int64{first}, nil, 10},
+				{"the Connection skipped", nil, []int64{l.conn}, 0},
+				{"every Destination with due work skipped beside idle ones", batch, nil, 0}}},
+			{"ClaimDueWebhookEvents", "webhook_events", func(ctx context.Context, tx pgx.Tx, dests, _ []int64) (int,
+				error) {
 				rows, err := deliverydb.New(tx).ClaimDueWebhookEvents(ctx, deliverydb.ClaimDueWebhookEventsParams{
-					Owner: "r1", LeaseUntil: lease, OrgID: org, Due: now, Now: now, Lim: 10})
+					Owner: "r1", LeaseUntil: lease, OrgID: org, Due: now, Now: now, SkipDestinations: dests, Lim: 10})
 				return len(rows), err
-			}},
-			{"ClaimDueReplies", "thread_replies", func(ctx context.Context, tx pgx.Tx) (int, error) {
+			}, []skips{{"nothing skipped", nil, nil, 10}, {"another Destination skipped", []int64{second}, nil, 10},
+				{"the only Destination with events skipped", []int64{first}, nil, 0}}},
+			{"ClaimDueReplies", "thread_replies", func(ctx context.Context, tx pgx.Tx, dests, conns []int64) (int,
+				error) {
 				rows, err := deliverydb.New(tx).ClaimDueReplies(ctx, deliverydb.ClaimDueRepliesParams{
-					Owner: "r1", LeaseUntil: lease, OrgID: org, Due: now, Now: now, Lim: 10})
+					Owner: "r1", LeaseUntil: lease, OrgID: org, Due: now, Now: now, SkipDestinations: dests,
+					SkipConnections: conns, Lim: 10})
 				return len(rows), err
-			}},
+			}, []skips{{"nothing skipped", nil, nil, 10}, {"another Destination skipped", []int64{second}, nil, 10},
+				{"the Connection skipped", nil, []int64{l.conn}, 0}}},
 		} {
-			for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
-				claimed := 0
-				read := dbtest.RowsRead(t, l.d.Pool.Config().ConnString(), mode, c.table, "x",
-					func(ctx context.Context, conn *pgx.Conn) {
-						tx, err := conn.Begin(ctx)
-						if err != nil {
-							t.Fatal(err)
-						}
-						defer func() { _ = tx.Rollback(ctx) }()
-						if claimed, err = c.claim(ctx, tx); err != nil {
-							t.Fatalf("%s: %v", c.name, err)
-						}
-					})
-				if claimed != 10 {
-					t.Errorf("%s, %s: claimed %d rows, want 10", c.name, mode, claimed)
-				}
-				if read > 100 {
-					t.Errorf("%s, %s: the choice of 10 rows reads %.0f rows of %s", c.name, mode, read, c.table)
+			for _, k := range c.skips {
+				for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+					// A full batch is counted in the scans of its choice; an empty one in every scan of the table,
+					// the probes for due work included.
+					alias, most := "x", 100.0
+					if k.want == 0 {
+						alias, most = "", 10
+					}
+					claimed := 0
+					read := dbtest.RowsRead(t, l.d.Pool.Config().ConnString(), mode, c.table, alias,
+						func(ctx context.Context, conn *pgx.Conn) {
+							tx, err := conn.Begin(ctx)
+							if err != nil {
+								t.Fatal(err)
+							}
+							defer func() { _ = tx.Rollback(ctx) }()
+							if claimed, err = c.claim(ctx, tx, k.dests, k.conns); err != nil {
+								t.Fatalf("%s, %s: %v", c.name, k.name, err)
+							}
+						})
+					if claimed != k.want {
+						t.Errorf("%s, %s, %s: claimed %d rows, want %d", c.name, k.name, mode, claimed, k.want)
+					}
+					if read > most {
+						t.Errorf("%s, %s, %s: the choice of %d rows reads %.0f rows of %s", c.name, k.name, mode,
+							k.want, read, c.table)
+					}
 				}
 			}
 		}
