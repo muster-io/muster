@@ -4,7 +4,7 @@
  */
 
 /**
- * With `everyone` only, the symbolic name of everyone in the chat, as a template reads it in the `Everyone` of `.Mentions`; left out for the other types.
+ * With `everyone` only, the word of everyone in the chat, as a template reads it in the `Everyone` of `.Mentions`; left out for the other types.
  */
 export type WebhookMentionTargetToken = typeof WebhookMentionTargetToken[keyof typeof WebhookMentionTargetToken];
 

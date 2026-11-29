@@ -7,11 +7,11 @@ import type { WebhookMentionTargetToken } from './webhookMentionTargetToken';
 import type { WebhookMentionTargetType } from './webhookMentionTargetType';
 
 /**
- * A resolved Mention as data (C-15.FR-11). `everyone` has `token`, the symbolic name of everyone in the chat that the Mention entry or the step "Page the whole Team" chose, once per `token`; `group` has `name`, `user` has `id`, `name` and `login` — the On-call of a Team and the people that `paged` Pages are `user` targets — and `team` has `slug` and `name`, one per Team of the Alert Group for "Team from the label", or the Team of a step "Page the whole Team" on `paged`. The fields of the other types are left out.
+ * A resolved Mention as data (C-15.FR-11). `everyone` has `token`, the word of everyone in the chat that the Mention entry or the step "Page the whole Team" chose; `group` has `name`, `user` has `id`, `name` and `login` — the On-call of a Team and the people that `paged` Pages are `user` targets — and `team` has `slug` and `name`, one per Team of the Alert Group for "Team from the label", or the Team of a step "Page the whole Team" on `paged`. The fields of the other types are left out.
  */
 export interface WebhookMentionTarget {
   type: WebhookMentionTargetType;
-  /** With `everyone` only, the symbolic name of everyone in the chat, as a template reads it in the `Everyone` of `.Mentions`; left out for the other types. */
+  /** With `everyone` only, the word of everyone in the chat, as a template reads it in the `Everyone` of `.Mentions`; left out for the other types. */
   token?: WebhookMentionTargetToken;
   id?: NullablePublicId | null;
   /** @nullable */
