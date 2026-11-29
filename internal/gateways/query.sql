@@ -335,12 +335,13 @@ RETURNING c.id, c.public_id, c.connection_id, c.user_id, c.critical,
 -- Broken — it is Broken, or the call's due time lies before the end of its last Broken state, which another replica
 -- ended after this one claimed the call (P-68); this holds within the replicas' clock skew, so a Page made on a
 -- replica whose clock is behind by δ, within δ after the end, may be ended too, accepted as NTP keeps δ to
--- milliseconds and MusterClockSkew fires above 2 s — its User and, from its first attempt, its contact while that is
+-- milliseconds and MusterClockSkew fires above 2 s — when it could first go (not_before, which
+-- muster_gateway_call_delay_seconds counts from), its User and, from its first attempt, its contact while that is
 -- still confirmed and its signed action data, null for a call that a replica of an earlier version started. No row
 -- when the lease ran out or went to another replica, or the call ended.
 -- name: GetLeasedCall :one
 SELECT g.id, g.public_id, g.connection_id, g.user_id, g.state, g.critical, g.language, g.text, g.attempts,
-       g.first_failed_at, g.first_attempt_at, g.action_data, c.public_id AS connection_public_id,
+       g.first_failed_at, g.first_attempt_at, g.not_before, g.action_data, c.public_id AS connection_public_id,
        c.name AS connection_name,
        (c.deleted_at IS NULL AND c.type = 'bridge' AND coalesce(c.bridge_info->'roles' @> '["gateway"]'::jsonb, false))::boolean
            AS gateway,

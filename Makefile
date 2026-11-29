@@ -66,6 +66,13 @@ LDFLAGS := -s -w -X $(MODULE)/internal/buildinfo.Version=$(VERSION) -X $(MODULE)
 
 COVER_PROFILE := $(BIN)/cover.out
 
+# TEST_SHARD=i/n runs only shard i of n of the tests, chosen by scripts/ci/test-shard.sh; CI splits e2e-go and
+# test-integration this way. The shell of the recipe computes the -run pattern from the go list arguments $(1), so that
+# make echoes the command and not the pattern of some 25 KB, and stops when the script fails.
+TEST_SHARD ?=
+SHARD_PATTERN = $(if $(TEST_SHARD),pattern=$$(GO=$(GO) scripts/ci/test-shard.sh $(TEST_SHARD) $(1)) && )
+SHARD_RUN = $(if $(TEST_SHARD), -run "$$pattern")
+
 # Stands for the installed SPA dependencies: pnpm keeps its install state in this file, and the rule touches it.
 WEB_DEPS := web/node_modules/.modules.yaml
 
@@ -210,9 +217,10 @@ web-browsers: $(WEB_DEPS)
 	$(PNPM) --dir web exec playwright install $(PLAYWRIGHT_INSTALL_FLAGS) chromium
 
 # The tests with the integration tag, on PostgreSQL 14 and 17 in containers that testcontainers starts from pinned
-# images (internal/db/dbtest); they need a running Docker daemon. The unit tests run with them.
-test-integration: ## Run the integration tests on PostgreSQL 14 and 17 (needs Docker)
-	$(GO) test -tags integration -count=1 -timeout 15m ./...
+# images (internal/db/dbtest); they need a running Docker daemon. The unit tests run with them. TEST_SHARD=i/n runs
+# shard i of n of them, as the CI jobs test-integration (i/3) do.
+test-integration: ## Run the integration tests on PostgreSQL 14 and 17 (needs Docker); TEST_SHARD=i/n runs shard i of n
+	$(call SHARD_PATTERN,-tags integration ./...)$(GO) test -tags integration -count=1 -timeout 15m$(SHARD_RUN) ./...
 
 # The Go outputs and the reference pages are removed first, as orval cleans its own, so that a file the generators no
 # longer write goes away.
@@ -539,7 +547,7 @@ dev: dev-db build ## Start the development PostgreSQL, build and run muster dev
 # Each run gets a fresh database on the development PostgreSQL, which it drops at the end: the Go suite, then the
 # Playwright specs of the SPA (web/e2e) on a muster dev of their own. make e2e runs both, the second even when the first
 # fails; e2e-go and e2e-web run one each. Both use the fixed ports of muster dev, so one machine runs one at a time; CI
-# runs them as two jobs side by side.
+# runs them as jobs side by side, the Go suite in two shards.
 E2E_GO = MUSTER_E2E_BINARY=$(abspath $(BIN)/muster) E2E_REPLICAS=$(E2E_REPLICAS) $(GO) test -tags e2e -count=1 -timeout 20m ./test/e2e/...
 E2E_WEB = MUSTER_E2E_BINARY=$(abspath $(BIN)/muster) $(PNPM) --dir web run e2e
 
@@ -550,8 +558,8 @@ e2e: dev-db build web-browsers ## Run the end-to-end suites (Go, then Playwright
 	done; \
 	exit $$failed
 
-e2e-go: dev-db build ## Run the Go end-to-end suite; E2E_REPLICAS=2 runs it with two replicas
-	$(E2E_GO)
+e2e-go: dev-db build ## Run the Go end-to-end suite; E2E_REPLICAS=2 with two replicas, TEST_SHARD=i/n shard i of n
+	$(call SHARD_PATTERN,-tags e2e ./test/e2e/...)$(E2E_GO)$(SHARD_RUN)
 
 e2e-web: dev-db build web-browsers ## Run the Playwright specs of the SPA (web/e2e)
 	$(E2E_WEB)

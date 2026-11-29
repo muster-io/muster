@@ -1177,7 +1177,7 @@ before, both answered `messages_tab_disabled`, while `conversations.open` with h
 `D…`: only a send tells that the tab is off. `chat.postMessage` with `channel` set to a `U…` id that names no user
 answered `channel_not_found`, and `conversations.open` with it, or with a malformed id, `user_not_found`. Not checked: a
 deactivated user. — _2026-11-22 · the tab turned off in App Home and back to read-only afterwards · the free
-workspace_ · Used in C-43.FR-12, C-43.FR-17.
+workspace_ · Used in C-24.FR-12, C-43.FR-12, C-43.FR-17.
 
 **F-153. The push of a direct message, and of its edit.** A `chat.update` of the bot's message in the direct chat made
 no push to `alice`'s locked phone. With her notifications paused in the app (Slack's Do Not Disturb), a new direct
