@@ -53,7 +53,7 @@ The Makefile is the only entry point:
 | `make dev-db` | starts the development PostgreSQL on `127.0.0.1:55432` with Docker Compose |
 | `make dev` | starts the development PostgreSQL, builds the binary and runs `muster dev` |
 | `make e2e` | builds the binary and runs the end-to-end suites on `muster dev`, Go and then Playwright; `E2E_REPLICAS=2` runs the Go suite with two replicas |
-| `make e2e-go`, `make e2e-web` | runs one of the two suites: the Go suite, or the Playwright specs of the SPA |
+| `make e2e-go`, `make e2e-web` | runs one of the two suites: the Go suite, or the Playwright specs of the SPA; `TEST_SHARD=i/n` runs shard i of n of the Go suite, as CI does |
 | `make load-test` | runs the load test against a running `muster dev`; `LOAD_TEST_FLAGS` passes `-rate` and `-duration` |
 | `make ci` | runs the pull-request tier locally: `lint`, `lint-arch`, `generate-check`, `licenses`, `test-race`, `build` |
 | `make clean` | removes `bin/`: the binary, the coverage profile and the installed tools |
@@ -123,13 +123,15 @@ In CI, the `ci` workflow runs the jobs `lint`, `lint-arch`, `test`, `build`, `ge
 `licenses`, `vulncheck`, `helm-check` (`make helm-check rules-test`), `compose-check` (`make compose-check`, then the
 example's PostgreSQL settings) and `image-scan` (a snapshot release whose images are checked and scanned with Trivy) on
 every pull request, with `make test-race` in `test`, and on every push to `master`, with `make test`. A pull request
-also runs the end-to-end suites as the jobs `e2e-go` (`make e2e-go`) and `e2e-web` (`make e2e-web`) side by side,
-which the `e2e` job requires to pass, and gets the non-blocking `oasdiff` report of breaking changes to the API spec,
-and the `codeql` workflow analyses the Go and TypeScript code. The `nightly` workflow runs `mutation` (`make mutation`:
-one job per core package, `internal/groups` and `internal/delivery` in two halves with `MUTATION_SHARD=i/2`, each
-report kept as an artifact), `vulncheck`, `e2e-two-replicas` (`make e2e-go E2E_REPLICAS=2`), `e2e-web`
-(`make e2e-web`) and `load-test`: the load test against `muster dev`, then against the compose example started with
-the build under test, with the peak memory of its Muster and PostgreSQL containers in the job summary.
+also runs the integration tests in three shards by test name, the jobs `test-integration (i/3)`
+(`make test-integration TEST_SHARD=i/3`), which the `test-integration` job requires to pass, and the end-to-end suites
+side by side: the Go suite in two shards, the jobs `e2e-go (i/2)` (`make e2e-go TEST_SHARD=i/2`), and `e2e-web`
+(`make e2e-web`), which the `e2e` job requires to pass. It also gets the non-blocking `oasdiff` report of breaking
+changes to the API spec, and the `codeql` workflow analyses the Go and TypeScript code. The `nightly` workflow runs
+`mutation` (`make mutation`: one job per core package, `internal/groups` and `internal/delivery` in two halves with
+`MUTATION_SHARD=i/2`, each report kept as an artifact), `vulncheck`, `e2e-two-replicas` (`make e2e-go E2E_REPLICAS=2`),
+`e2e-web` (`make e2e-web`) and `load-test`: the load test against `muster dev`, then against the compose example
+started with the build under test, with the peak memory of its Muster and PostgreSQL containers in the job summary.
 Pushes to other branches run nothing: open a pull request, a draft one if the work is not ready, to get the checks.
 
 ## Releases
