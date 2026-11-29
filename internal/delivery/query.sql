@@ -1025,18 +1025,7 @@ RETURNING id;
 -- when there is none. A Broken Destination marked for its next due delivery wakes the worker when that one is due;
 -- deliveries a Storm holds, and those of a deleted Destination other than its final edits, are not work, nor is the
 -- work of @skip_destinations and of the Destinations of @skip_connections, whose limiters refused a take and which
--- the worker leaves alone until it wakes for their tokens (Round); NULL skips none. The skip lists are CASEs on NULL,
--- as in ClaimDueDeliveries, which a custom plan folds to true or to the `<> ALL` of its array; under the default
--- plan_cache_mode a connection's statement goes generic after five executions without a skip list, with either form,
--- and keeps that plan for its later rounds with skip lists. A generic plan took `<> ALL` of a coalesce to keep almost
--- no row: with the only Connection skipped it probed the head of each of 120,000 pending webhook events one at a time,
--- 0.40 s against 0.30 s for the generic plan of the CASE, and with one Destination skipped beside 1,251 idle healthy
--- ones it read the due Thread replies once per healthy Destination, 22 ms against 1.7 ms. Only a connection whose
--- first executions all ran with the Connection skipped keeps the custom plan of the CASE, 0.16 s against 0.36 s.
--- Without a skip list, or with a few Destinations skipped, the generic plan of the CASE reads 400,000 pending
--- deliveries through a hash join in place of a loop over the Destinations, with 29 to 45 % of the buffers: 17 to 23 %
--- slower on PostgreSQL 17, 0.98 s against 0.84 s, and 16 to 18 % faster on PostgreSQL 14; at 30,000 it is faster on
--- both.
+-- the worker leaves alone until it wakes for their tokens (Round); NULL skips none.
 -- name: NextDeliveryWork :one
 WITH due AS (
     SELECT x.next_attempt_at AS at, x.lease_until
@@ -1045,11 +1034,9 @@ WITH due AS (
     WHERE x.org_id = @org_id AND x.state = 'pending' AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
       AND x.held_by_storm_id IS NULL
       AND (ds.deleted_at IS NULL OR x.desired_retire OR x.published_at IS NULL)
-      AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
-               ELSE x.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
+      AND x.destination_id <> ALL (coalesce(sqlc.narg('skip_destinations')::bigint[], '{}'))
       AND (ds.connection_id IS NULL
-           OR CASE WHEN sqlc.narg('skip_connections')::bigint[] IS NULL THEN true
-                   ELSE ds.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]) END)
+           OR ds.connection_id <> ALL (coalesce(sqlc.narg('skip_connections')::bigint[], '{}')))
     UNION ALL
     SELECT b.next_probe_at, NULL::timestamptz
     FROM destinations b
@@ -1065,11 +1052,9 @@ WITH due AS (
     JOIN destinations ds ON ds.org_id = y.org_id AND ds.id = y.destination_id
     WHERE y.org_id = @org_id AND y.state IN ('collecting', 'pending') AND d.published_at IS NOT NULL
       AND ds.health = 'healthy'
-      AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
-               ELSE y.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
+      AND y.destination_id <> ALL (coalesce(sqlc.narg('skip_destinations')::bigint[], '{}'))
       AND (ds.connection_id IS NULL
-           OR CASE WHEN sqlc.narg('skip_connections')::bigint[] IS NULL THEN true
-                   ELSE ds.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]) END)
+           OR ds.connection_id <> ALL (coalesce(sqlc.narg('skip_connections')::bigint[], '{}')))
       AND NOT EXISTS (SELECT 1
                       FROM thread_replies p
                       WHERE p.org_id = y.org_id AND p.delivery_id = y.delivery_id AND p.state = 'pending'
@@ -1080,8 +1065,7 @@ WITH due AS (
     JOIN destinations ds ON ds.org_id = e.org_id AND ds.id = e.destination_id
     WHERE e.org_id = @org_id AND e.state = 'pending' AND ds.deleted_at IS NULL
       AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
-      AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
-               ELSE e.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
+      AND e.destination_id <> ALL (coalesce(sqlc.narg('skip_destinations')::bigint[], '{}'))
       AND NOT EXISTS (SELECT 1
                       FROM webhook_events p
                       WHERE p.org_id = e.org_id AND p.destination_id = e.destination_id
