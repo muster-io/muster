@@ -382,9 +382,9 @@ func (f *fakeCalls) GetLeasedCall(_ context.Context, a dbgen.GetLeasedCallParams
 	gw, u := f.gateways[c.conn], f.users[c.user]
 	row := dbgen.GetLeasedCallRow{ID: c.id, PublicID: c.publicID, ConnectionID: c.conn, UserID: c.user,
 		State: c.state, Critical: c.critical, Language: c.language, Text: c.text, Attempts: c.attempts,
-		FirstFailedAt: c.firstFailed, FirstAttemptAt: c.firstAttempt, ActionData: c.actionData,
-		ConnectionPublicID: gw.publicID,
-		ConnectionName:     gw.name, UserPublicID: u.publicID, UserName: u.name, UserLogin: u.login,
+		FirstFailedAt: c.firstFailed, FirstAttemptAt: c.firstAttempt, NotBefore: c.notBefore,
+		ActionData: c.actionData, ConnectionPublicID: gw.publicID,
+		ConnectionName: gw.name, UserPublicID: u.publicID, UserName: u.name, UserLogin: u.login,
 		UserLanguage: u.language, Gateway: gw.gateway, GatewayBroken: f.broken[c.conn] != nil ||
 			(c.nextAttempt.Valid && c.nextAttempt.Time.Before(f.recovered[c.conn]))}
 	for _, k := range f.contacts {

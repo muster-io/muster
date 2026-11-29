@@ -898,22 +898,26 @@ func (q *Queries) CountRecentGroups(ctx context.Context, arg CountRecentGroupsPa
 }
 
 const deleteExpiredDeliveries = `-- name: DeleteExpiredDeliveries :execrows
+WITH doomed AS MATERIALIZED (
+    SELECT d.id
+    FROM deliveries d
+    JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
+    WHERE d.org_id = $1 AND d.state <> 'pending'
+      AND d.alert_group_id IS NOT NULL AND d.updated_at < $2::timestamptz
+      AND (d.lease_owner IS NULL OR d.lease_until <= $3::timestamptz)
+      AND g.org_id = $1 AND g.status = 'resolved'
+      AND g.resolved_at < $2::timestamptz
+      AND NOT EXISTS (SELECT 1
+                      FROM thread_replies r
+                      WHERE r.org_id = $1 AND r.delivery_id = d.id
+                        AND r.state IN ('collecting', 'pending'))
+    ORDER BY d.updated_at, d.id
+    LIMIT $4
+    FOR UPDATE OF d SKIP LOCKED
+)
 DELETE FROM deliveries t
-WHERE t.org_id = $1 AND t.id IN (SELECT d.id
-                                      FROM deliveries d
-                                      JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
-                                      WHERE d.org_id = $1 AND d.state <> 'pending'
-                                        AND d.alert_group_id IS NOT NULL AND d.updated_at < $2::timestamptz
-                                        AND (d.lease_owner IS NULL OR d.lease_until <= $3::timestamptz)
-                                        AND g.org_id = $1 AND g.status = 'resolved'
-                                        AND g.resolved_at < $2::timestamptz
-                                        AND NOT EXISTS (SELECT 1
-                                                        FROM thread_replies r
-                                                        WHERE r.org_id = $1 AND r.delivery_id = d.id
-                                                          AND r.state IN ('collecting', 'pending'))
-                                      ORDER BY d.updated_at, d.id
-                                      LIMIT $4
-                                      FOR UPDATE OF d SKIP LOCKED)
+USING doomed x
+WHERE t.org_id = $1 AND t.id = x.id
 `
 
 type DeleteExpiredDeliveriesParams struct {
@@ -932,7 +936,9 @@ type DeleteExpiredDeliveriesParams struct {
 // of its Alert Group. It walks deliveries_retention_idx by updated_at, whose rows before @cutoff are almost all
 // deleted, instead of every Alert Group resolved before @cutoff, whose summary rows stay for
 // retention.alert_group_summaries; a final edit after the resolution only defers its delivery by as long. The
-// deliveries of Storm summaries go with their Storms.
+// deliveries of Storm summaries go with their Storms. The batch is chosen once, in a materialized CTE, as
+// PruneLinkRequests does: a subquery that a plan scans again for each deleted row skips the rows the statement already
+// deleted, as locked by itself, and takes more than the batch.
 func (q *Queries) DeleteExpiredDeliveries(ctx context.Context, arg DeleteExpiredDeliveriesParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteExpiredDeliveries,
 		arg.OrgID,
@@ -947,14 +953,18 @@ func (q *Queries) DeleteExpiredDeliveries(ctx context.Context, arg DeleteExpired
 }
 
 const deleteExpiredReplies = `-- name: DeleteExpiredReplies :execrows
+WITH doomed AS MATERIALIZED (
+    SELECT r.id
+    FROM thread_replies r
+    WHERE r.org_id = $1 AND r.state IN ('sent', 'dropped', 'not_delivered')
+      AND r.created_at < $2
+    ORDER BY r.created_at, r.id
+    LIMIT $3
+    FOR UPDATE SKIP LOCKED
+)
 DELETE FROM thread_replies t
-WHERE t.org_id = $1 AND t.id IN (SELECT r.id
-                                  FROM thread_replies r
-                                  WHERE r.org_id = $1 AND r.state IN ('sent', 'dropped', 'not_delivered')
-                                    AND r.created_at < $2
-                                  ORDER BY r.created_at, r.id
-                                  LIMIT $3
-                                  FOR UPDATE SKIP LOCKED)
+USING doomed d
+WHERE t.org_id = $1 AND t.id = d.id
 `
 
 type DeleteExpiredRepliesParams struct {
@@ -964,7 +974,8 @@ type DeleteExpiredRepliesParams struct {
 }
 
 // DeleteExpiredReplies deletes at most @batch_size Thread replies that are sent, dropped or not delivered and were
-// created before @cutoff, skipping rows another transaction holds.
+// created before @cutoff, skipping rows another transaction holds. The batch is chosen once, in a materialized CTE, as
+// PruneLinkRequests does.
 func (q *Queries) DeleteExpiredReplies(ctx context.Context, arg DeleteExpiredRepliesParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteExpiredReplies, arg.OrgID, arg.Cutoff, arg.BatchSize)
 	if err != nil {
@@ -974,13 +985,17 @@ func (q *Queries) DeleteExpiredReplies(ctx context.Context, arg DeleteExpiredRep
 }
 
 const deleteExpiredWebhookEvents = `-- name: DeleteExpiredWebhookEvents :execrows
+WITH doomed AS MATERIALIZED (
+    SELECT e.id
+    FROM webhook_events e
+    WHERE e.org_id = $1 AND e.state <> 'pending' AND e.created_at < $2
+    ORDER BY e.created_at, e.id
+    LIMIT $3
+    FOR UPDATE SKIP LOCKED
+)
 DELETE FROM webhook_events t
-WHERE t.org_id = $1 AND t.id IN (SELECT e.id
-                                      FROM webhook_events e
-                                      WHERE e.org_id = $1 AND e.state <> 'pending' AND e.created_at < $2
-                                      ORDER BY e.created_at, e.id
-                                      LIMIT $3
-                                      FOR UPDATE SKIP LOCKED)
+USING doomed d
+WHERE t.org_id = $1 AND t.id = d.id
 `
 
 type DeleteExpiredWebhookEventsParams struct {
@@ -990,7 +1005,8 @@ type DeleteExpiredWebhookEventsParams struct {
 }
 
 // DeleteExpiredWebhookEvents deletes at most @batch_size events that are delivered or Not delivered and were created
-// before @cutoff, skipping rows another transaction holds.
+// before @cutoff, skipping rows another transaction holds. The batch is chosen once, in a materialized CTE, as
+// PruneLinkRequests does.
 func (q *Queries) DeleteExpiredWebhookEvents(ctx context.Context, arg DeleteExpiredWebhookEventsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteExpiredWebhookEvents, arg.OrgID, arg.Cutoff, arg.BatchSize)
 	if err != nil {

@@ -1329,36 +1329,47 @@ WHERE id = @org_id;
 -- of its Alert Group. It walks deliveries_retention_idx by updated_at, whose rows before @cutoff are almost all
 -- deleted, instead of every Alert Group resolved before @cutoff, whose summary rows stay for
 -- retention.alert_group_summaries; a final edit after the resolution only defers its delivery by as long. The
--- deliveries of Storm summaries go with their Storms.
+-- deliveries of Storm summaries go with their Storms. The batch is chosen once, in a materialized CTE, as
+-- PruneLinkRequests does: a subquery that a plan scans again for each deleted row skips the rows the statement already
+-- deleted, as locked by itself, and takes more than the batch.
 -- name: DeleteExpiredDeliveries :execrows
+WITH doomed AS MATERIALIZED (
+    SELECT d.id
+    FROM deliveries d
+    JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
+    WHERE d.org_id = @org_id AND d.state <> 'pending'
+      AND d.alert_group_id IS NOT NULL AND d.updated_at < @cutoff::timestamptz
+      AND (d.lease_owner IS NULL OR d.lease_until <= @real_now::timestamptz)
+      AND g.org_id = @org_id AND g.status = 'resolved'
+      AND g.resolved_at < @cutoff::timestamptz
+      AND NOT EXISTS (SELECT 1
+                      FROM thread_replies r
+                      WHERE r.org_id = @org_id AND r.delivery_id = d.id
+                        AND r.state IN ('collecting', 'pending'))
+    ORDER BY d.updated_at, d.id
+    LIMIT @batch_size
+    FOR UPDATE OF d SKIP LOCKED
+)
 DELETE FROM deliveries t
-WHERE t.org_id = @org_id AND t.id IN (SELECT d.id
-                                      FROM deliveries d
-                                      JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
-                                      WHERE d.org_id = @org_id AND d.state <> 'pending'
-                                        AND d.alert_group_id IS NOT NULL AND d.updated_at < @cutoff::timestamptz
-                                        AND (d.lease_owner IS NULL OR d.lease_until <= @real_now::timestamptz)
-                                        AND g.org_id = @org_id AND g.status = 'resolved'
-                                        AND g.resolved_at < @cutoff::timestamptz
-                                        AND NOT EXISTS (SELECT 1
-                                                        FROM thread_replies r
-                                                        WHERE r.org_id = @org_id AND r.delivery_id = d.id
-                                                          AND r.state IN ('collecting', 'pending'))
-                                      ORDER BY d.updated_at, d.id
-                                      LIMIT @batch_size
-                                      FOR UPDATE OF d SKIP LOCKED);
+USING doomed x
+WHERE t.org_id = @org_id AND t.id = x.id;
 
 -- DeleteExpiredReplies deletes at most @batch_size Thread replies that are sent, dropped or not delivered and were
--- created before @cutoff, skipping rows another transaction holds.
+-- created before @cutoff, skipping rows another transaction holds. The batch is chosen once, in a materialized CTE, as
+-- PruneLinkRequests does.
 -- name: DeleteExpiredReplies :execrows
+WITH doomed AS MATERIALIZED (
+    SELECT r.id
+    FROM thread_replies r
+    WHERE r.org_id = @org_id AND r.state IN ('sent', 'dropped', 'not_delivered')
+      AND r.created_at < @cutoff
+    ORDER BY r.created_at, r.id
+    LIMIT @batch_size
+    FOR UPDATE SKIP LOCKED
+)
 DELETE FROM thread_replies t
-WHERE t.org_id = @org_id AND t.id IN (SELECT r.id
-                                  FROM thread_replies r
-                                  WHERE r.org_id = @org_id AND r.state IN ('sent', 'dropped', 'not_delivered')
-                                    AND r.created_at < @cutoff
-                                  ORDER BY r.created_at, r.id
-                                  LIMIT @batch_size
-                                  FOR UPDATE SKIP LOCKED);
+USING doomed d
+WHERE t.org_id = @org_id AND t.id = d.id;
 
 -- Storms (C-11.FR-6; storms, timers kind storm_calm_check, deliveries.storm_id and held_by_storm_id).
 
@@ -2385,15 +2396,20 @@ SET attempts         = 0,
 WHERE org_id = @org_id AND destination_id = @destination_id AND state = 'pending';
 
 -- DeleteExpiredWebhookEvents deletes at most @batch_size events that are delivered or Not delivered and were created
--- before @cutoff, skipping rows another transaction holds.
+-- before @cutoff, skipping rows another transaction holds. The batch is chosen once, in a materialized CTE, as
+-- PruneLinkRequests does.
 -- name: DeleteExpiredWebhookEvents :execrows
+WITH doomed AS MATERIALIZED (
+    SELECT e.id
+    FROM webhook_events e
+    WHERE e.org_id = @org_id AND e.state <> 'pending' AND e.created_at < @cutoff
+    ORDER BY e.created_at, e.id
+    LIMIT @batch_size
+    FOR UPDATE SKIP LOCKED
+)
 DELETE FROM webhook_events t
-WHERE t.org_id = @org_id AND t.id IN (SELECT e.id
-                                      FROM webhook_events e
-                                      WHERE e.org_id = @org_id AND e.state <> 'pending' AND e.created_at < @cutoff
-                                      ORDER BY e.created_at, e.id
-                                      LIMIT @batch_size
-                                      FOR UPDATE SKIP LOCKED);
+USING doomed d
+WHERE t.org_id = @org_id AND t.id = d.id;
 
 -- ReminderReached reports whether the Reminder recorded as the lifecycle event @seq of an Alert Group reached at least
 -- one Destination (C-17.FR-5, D298): a Thread reply carrying it was sent, or its reminder event was delivered to an
