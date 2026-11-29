@@ -12,10 +12,22 @@ permissions:
   contents: read
 
 jobs:
+  # One job per core package of MUTATION_PKGS in the Makefile, the two largest in two halves by files (MUTATION_SHARD):
+  # one after another they outlast a runner, and internal/groups alone takes over an hour.
   mutation:
-    name: mutation
+    name: mutation (${{ matrix.leg }})
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { leg: groups-1, package: groups, shard: 1/2 }
+          - { leg: groups-2, package: groups, shard: 2/2 }
+          - { leg: delivery-1, package: delivery, shard: 1/2 }
+          - { leg: delivery-2, package: delivery, shard: 2/2 }
+          - { leg: routing, package: routing, shard: '' }
+          - { leg: timers, package: timers, shard: '' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,13 +36,28 @@ jobs:
         with:
           go-version-file: go.mod
       - uses: ./.github/actions/cache-go-tools
-      - run: make mutation
+      - run: make mutation MUTATION_PKGS=internal/${{ matrix.package }} MUTATION_SHARD=${{ matrix.shard }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: mutation-report
+          name: mutation-report-${{ matrix.leg }}
           path: bin/mutation/
           retention-days: 30
+      - name: write the job summary
+        if: always()
+        env:
+          LEG: ${{ matrix.leg }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2016 # the backticks are the Markdown code fence
+          {
+            printf '## Mutation testing: %s\n\n' "$LEG"
+            if [ -f bin/mutation/summary.txt ]; then
+              printf '```\n%s\n```\n' "$(cat bin/mutation/summary.txt)"
+            else
+              printf 'No summary was written.\n'
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
 
   vulncheck:
     name: vulncheck
