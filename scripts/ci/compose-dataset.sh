@@ -73,11 +73,11 @@ resolve_previous() {
   local repo=$1 newest=$2 tag=${3:-} n
   if [ -n "$tag" ]; then
     if ! [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || ! n=$(newest_migration "$repo" "$tag") || [ -z "$n" ]; then
-      echo "the previous release $tag is not a release tag vX.Y.Z of the repository" >&2
+      printf 'the previous release %q is not a release tag vX.Y.Z of the repository\n' "$tag" >&2
       return 1
     fi
     if ! published "$tag"; then
-      echo "$repository:$tag is not published" >&2
+      echo "$repository:$tag is not found or unreachable" >&2
       return 1
     fi
     echo "$tag $n named by COMPOSE_DATASET_PREVIOUS"
@@ -91,7 +91,7 @@ resolve_previous() {
       echo "$tag $n the newest published release with an older schema"
       return 0
     fi
-    echo "skipping $tag: $repository:$tag is not published yet" >&2
+    echo "skipping $tag: $repository:$tag is not found or unreachable" >&2
   done < <(git -C "$repo" tag -l 'v*' --sort=-v:refname)
   tag=v$(jq -r '."."' "$repo/.release-please-manifest.json")
   n=$(newest_migration "$repo" "$tag" || true)
