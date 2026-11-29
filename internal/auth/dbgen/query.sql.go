@@ -488,14 +488,16 @@ func (q *Queries) MarkSignedIn(ctx context.Context, arg MarkSignedInParams) erro
 }
 
 const pruneSessions = `-- name: PruneSessions :execrows
-DELETE FROM sessions s
-WHERE s.org_id = $1 AND s.id IN (
+WITH doomed AS MATERIALIZED (
     SELECT e.id FROM sessions e
     WHERE e.org_id = $1 AND LEAST(e.ended_at, e.idle_expires_at, e.expires_at) < $2::timestamptz
     ORDER BY e.id
     LIMIT $3
     FOR UPDATE SKIP LOCKED
 )
+DELETE FROM sessions s
+USING doomed d
+WHERE s.org_id = $1 AND s.id = d.id
 `
 
 type PruneSessionsParams struct {
@@ -505,7 +507,9 @@ type PruneSessionsParams struct {
 }
 
 // PruneSessions deletes up to batch_size sessions that could no longer be used before @before: ended, past their idle
-// timeout or past their lifetime. A session row being used is skipped and taken at the next run.
+// timeout or past their lifetime. A session row being used is skipped and taken at the next run. The batch is chosen
+// once, in a materialized CTE, as PruneLinkRequests does: a subquery that a plan scans again for each deleted row
+// skips the rows the statement already deleted, as locked by itself, and takes more than the batch.
 func (q *Queries) PruneSessions(ctx context.Context, arg PruneSessionsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, pruneSessions, arg.OrgID, arg.Before, arg.BatchSize)
 	if err != nil {
@@ -515,8 +519,7 @@ func (q *Queries) PruneSessions(ctx context.Context, arg PruneSessionsParams) (i
 }
 
 const pruneSignInThrottles = `-- name: PruneSignInThrottles :execrows
-DELETE FROM sign_in_throttles t
-WHERE t.org_id = $1 AND (t.subject_kind, t.subject) IN (
+WITH doomed AS MATERIALIZED (
     SELECT o.subject_kind, o.subject FROM sign_in_throttles o
     WHERE o.org_id = $1 AND o.last_failure_at < $2::timestamptz
       AND (o.blocked_until IS NULL OR o.blocked_until < $2::timestamptz)
@@ -524,6 +527,9 @@ WHERE t.org_id = $1 AND (t.subject_kind, t.subject) IN (
     LIMIT $3
     FOR UPDATE SKIP LOCKED
 )
+DELETE FROM sign_in_throttles t
+USING doomed d
+WHERE t.org_id = $1 AND t.subject_kind = d.subject_kind AND t.subject = d.subject
 `
 
 type PruneSignInThrottlesParams struct {
@@ -533,7 +539,8 @@ type PruneSignInThrottlesParams struct {
 }
 
 // PruneSignInThrottles deletes up to batch_size throttle rows whose last failure, and whose block, are older than
-// @before. A row being counted is skipped and taken at the next run.
+// @before. A row being counted is skipped and taken at the next run. The batch is chosen once, in a materialized CTE,
+// as PruneLinkRequests does.
 func (q *Queries) PruneSignInThrottles(ctx context.Context, arg PruneSignInThrottlesParams) (int64, error) {
 	result, err := q.db.Exec(ctx, pruneSignInThrottles, arg.OrgID, arg.Before, arg.BatchSize)
 	if err != nil {
