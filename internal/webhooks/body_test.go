@@ -249,14 +249,18 @@ func TestBodyEveryoneToken(t *testing.T) {
 				t.Fatal(err)
 			}
 			var v any
-			_ = json.Unmarshal(raw, &v)
+			if err := json.Unmarshal(raw, &v); err != nil {
+				t.Fatal(err)
+			}
 			if err := schema.VisitJSON(v); err != nil {
 				t.Fatalf("%s/%s: %v\n%s", c.name, token, err, raw)
 			}
 			var b struct {
 				Mentions []map[string]any `json:"mentions"`
 			}
-			_ = json.Unmarshal(raw, &b)
+			if err := json.Unmarshal(raw, &b); err != nil {
+				t.Fatal(err)
+			}
 			if len(b.Mentions) != len(c.targets) {
 				t.Fatalf("%s/%s: mentions %s", c.name, token, raw)
 			}
