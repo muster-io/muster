@@ -6,9 +6,10 @@ import type { EscalationRunPage } from './escalationRunPage';
 import type { EscalationRunStepOutcome } from './escalationRunStepOutcome';
 import type { EscalationSkipReason } from './escalationSkipReason';
 import type { EscalationStepKind } from './escalationStepKind';
+import type { NullableSeverityCondition } from './nullableSeverityCondition';
 
 /**
- * A step a run made or skipped, with the reason of a skip and the Pages of a made step.
+ * A step a run made or skipped, with the condition it had when the run started, the reason of a skip and the Pages of a made step.
  */
 export interface EscalationRunStep {
   /** @minimum 1 */
@@ -17,6 +18,12 @@ export interface EscalationRunStep {
   at: string;
   outcome: EscalationRunStepOutcome;
   reason: EscalationSkipReason | null;
+  severity_condition: NullableSeverityCondition | null;
+  /**
+     * Whether the step was limited to Working hours (C-25.FR-9), which an `outside_working_hours` skip did not meet, as the run's own copy of the chain's steps has it (C-32.FR-16, P-73), whatever the chain says since; null for a `wait` or a `repeat` step, which take no limit.
+     * @nullable
+     */
+  working_hours_only: boolean | null;
   /** The Pages the step made, in the order they were made — its first Mentions, then the later Mentions of the Notification rules it started, which are Pages of the step that started them (C-31.FR-3); empty for a skipped step and for a step that Pages nobody, such as a wait. */
   pages: EscalationRunPage[];
 }

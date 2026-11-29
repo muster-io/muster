@@ -539,6 +539,15 @@ test.describe("running chains and Assignees", () => {
     page,
   }) => {
     const csp = watchCsp(page);
+    // The page reads no chain: the Timeline's words come from its entries, the condition of a skipped step from its
+    // run's own copy of the step and the messengers of an undelivered Page from the Destinations it wrote in.
+    const chainReads: string[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (/^\/api\/v1\/escalation-chains\/[^/]+$/.test(path)) {
+        chainReads.push(path);
+      }
+    });
     await signIn(page, assign.logins.ivan, TEAM_SPEC_PASSWORD);
     await page.goto(`/alert-groups/${assign.groupId}`);
 
@@ -599,6 +608,7 @@ test.describe("running chains and Assignees", () => {
     ).toHaveCount(1);
     await expect(timelineText(page, "Step 3 skipped: only for critical")).toHaveCount(1);
     await expect(timelineText(page, "Assignees: ").first()).toBeVisible();
+    expect(chainReads).toEqual([]);
     await shot(page, "alert-group-chains-and-assignees");
     expect(csp).toEqual([]);
   });

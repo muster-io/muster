@@ -827,3 +827,222 @@ func TestIntegrationRunPages(t *testing.T) {
 		}
 	})
 }
+
+// startPayments publishes a new warning Alert Group of the Route, which starts its chains, and returns the run of
+// payments and the Alert Group by id and public_id.
+func (e *runsEnv) startPayments(t *testing.T, number int64) (run, group int64, publicID string) {
+	t.Helper()
+	group, publicID = e.group(t, number, e.route.ID)
+	if err := e.groups.MarkPublished(t.Context(), group, e.clock.Now(), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.d.Pool.QueryRow(t.Context(), `SELECT id FROM escalation_runs WHERE alert_group_id = $1
+		AND chain_id = $2`, group, e.payments.ID).Scan(&run); err != nil {
+		t.Fatal(err)
+	}
+	return run, group, publicID
+}
+
+// stepConditions renders the steps of a run as number/outcome, with /severity/working hours when it has a condition.
+func stepConditions(r escalation.ChainRun) string {
+	parts := make([]string, len(r.Steps))
+	for i, st := range r.Steps {
+		parts[i] = fmt.Sprintf("%d/%s", st.Number, st.Outcome)
+		if c := st.Condition; c != nil {
+			parts[i] += fmt.Sprintf("/%s/%t", c.Severity, c.WorkingHoursOnly)
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+// TestIntegrationRunStepCondition is C-32.FR-16, FR-18 and P-73 on PostgreSQL: once a run of payments started, an
+// edit of the chain that makes its step 3 — skipped for this warning as for critical only — one for below critical
+// only in the Working hours changes neither the condition "How it went" gives the run's steps, read from the run's own
+// copy of them, nor that of the Timeline's escalation_step_skipped of step 3; a run that starts after the edit takes
+// the new condition.
+func TestIntegrationRunStepCondition(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setupRuns(t, s)
+		ctx := t.Context()
+		run, _, publicID := e.startPayments(t, 60)
+		fireRun(t, e, e.runs, run)
+		e.clock.Set(t0.Add(10 * time.Minute))
+		fireRun(t, e, e.runs, run)
+		if _, err := e.svc.Update(ctx, by, e.payments.PublicID, ptr(e.payments.Version), escalation.Input{
+			Name: "payments", OwningTeamID: ptr(e.env.payments.PublicID), Steps: []escalation.StepInput{
+				{Kind: escalation.KindPageOnCall, ScheduleID: ptr(e.main.PublicID), Importance: ptr("normal")},
+				{Kind: escalation.KindWait, WaitSeconds: ptr(600)},
+				{Kind: escalation.KindPagePeople, UserIDs: &[]string{e.people["petr"]}, Importance: ptr("important"),
+					Condition: ptr("below_critical"), WorkingHoursOnly: ptr(true)}}}); err != nil {
+			t.Fatal(err)
+		}
+		page, err := e.runs.ChainRuns(ctx, e.payments.PublicID, nil, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Runs) != 1 {
+			t.Fatalf("runs %+v", page.Runs)
+		}
+		if got := stepConditions(page.Runs[0]); got != "1/made/any/false 2/made 3/skipped/critical/false" {
+			t.Errorf("the steps of the run that started before the edit: %s", got)
+		}
+		timeline, err := e.groups.Timeline(ctx, publicID, groups.TimelineFilter{
+			Kinds: []groups.Kind{groups.KindEscalation}, Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var skipped []string
+		for _, en := range timeline.Entries {
+			if en.Event == string(groups.EventEscalationStepSkipped) && en.Condition != nil {
+				skipped = append(skipped, fmt.Sprintf("%d/%s/%s/%t", *en.Step, *en.Reason, en.Condition.Severity,
+					en.Condition.WorkingHoursOnly))
+			}
+		}
+		if !slices.Equal(skipped, []string{"3/severity/critical/false"}) {
+			t.Errorf("the skipped step in the timeline %v", skipped)
+		}
+
+		// A run that starts after the edit takes the chain's steps as they are now.
+		next, _, _ := e.startPayments(t, 61)
+		fireRun(t, e, e.runs, next)
+		e.clock.Set(t0.Add(20 * time.Minute))
+		fireRun(t, e, e.runs, next)
+		if page, err = e.runs.ChainRuns(ctx, e.payments.PublicID, nil, 10); err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Runs) != 2 || len(page.Runs[0].Steps) != 3 || page.Runs[0].Steps[2].Condition == nil ||
+			*page.Runs[0].Steps[2].Condition != (groups.StepCondition{Severity: "below_critical",
+				WorkingHoursOnly: true}) {
+			t.Errorf("the run that started after the edit: %+v", page.Runs)
+		}
+		if got := stepConditions(page.Runs[1]); got != "1/made/any/false 2/made 3/skipped/critical/false" {
+			t.Errorf("the run that started before the edit, read again: %s", got)
+		}
+	})
+}
+
+// pageTargets are the Destinations every Page of a test writes in.
+type pageTargets []groups.PageTarget
+
+func (p pageTargets) PageTargets(context.Context, groups.DBTX, *groups.Group, groups.PageRequest) (
+	[]groups.PageTarget, error) {
+	return p, nil
+}
+
+// TestIntegrationRunPageDestinationTypes is C-32.FR-8, FR-18 and FR-19 on PostgreSQL: a Page by Mention of payments
+// whose Destinations are a Mattermost and a Telegram Destination, with a Thread reply in each as delivery writes them,
+// names both their types, each once and in alphabetical order, in "How it went" and in the Timeline's paged and in
+// the page_not_delivered of the person without an Account link in either; a Page that wrote no Thread reply, as one
+// that ended no_root_message, names none, nor does its page_not_delivered.
+func TestIntegrationRunPageDestinationTypes(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setupRuns(t, s)
+		ctx := t.Context()
+		run, group, publicID := e.startPayments(t, 70)
+		fireRun(t, e, e.runs, run)
+		id := func(sql string, args ...any) int64 {
+			t.Helper()
+			var out int64
+			if err := e.d.Pool.QueryRow(ctx, sql, args...).Scan(&out); err != nil {
+				t.Fatalf("%s: %v", sql, err)
+			}
+			return out
+		}
+		mmConn := id(`INSERT INTO connections (org_id, public_id, type, name, mattermost_server_url,
+			bot_token_ciphertext, bot_token_key_id, bot_token_updated_at, limiter_limit, limiter_per_seconds,
+			created_at, updated_at) VALUES ($1, 'CNAAAAAAAAAAM1', 'mattermost', 'mm', 'https://mm.example.org',
+			'\x00', 'k1', $2, 1000, 1, $2, $2) RETURNING id`, e.orgID, t0)
+		tgConn := id(`INSERT INTO connections (org_id, public_id, type, name, telegram_bot_api_base_url,
+			telegram_update_mode, bot_token_ciphertext, bot_token_key_id, bot_token_updated_at, limiter_limit,
+			limiter_per_seconds, created_at, updated_at) VALUES ($1, 'CNAAAAAAAAAAT1', 'telegram', 'tg',
+			'https://api.telegram.org', 'long_polling', '\x00', 'k1', $2, 30, 1, $2, $2) RETURNING id`, e.orgID, t0)
+		mm := id(`INSERT INTO destinations (org_id, public_id, type, name, connection_id, mattermost_team_id,
+			mattermost_channel_id, mentions, limiter_limit, limiter_per_seconds, health, created_at, updated_at)
+			VALUES ($1, 'DSAAAAAAAAAAM1', 'mattermost', 'alerts-mm', $2, 'team', 'alerts', '{}', 1000, 1, 'healthy',
+			$3, $3) RETURNING id`, e.orgID, mmConn, t0)
+		tg := id(`INSERT INTO destinations (org_id, public_id, type, name, connection_id, telegram_channel_id,
+			mentions, limiter_limit, limiter_per_seconds, health, created_at, updated_at)
+			VALUES ($1, 'DSAAAAAAAAAAT1', 'telegram', 'alerts-tg', $2, '@alerts', '{}', 30, 1, 'healthy', $3, $3)
+			RETURNING id`, e.orgID, tgConn, t0)
+		olga := id(`INSERT INTO users (org_id, public_id, login, name, role, source, status, created_at, updated_at)
+			VALUES ($1, 'SR00000000000G', 'olga', 'olga', 'responder', 'local', 'active', $2, $2) RETURNING id`,
+			e.orgID, t0)
+		petr := id(`SELECT id FROM users WHERE public_id = $1`, e.people["petr"])
+		makePage := func(targets pageTargets, people ...int64) {
+			t.Helper()
+			e.groups.SetPageTargets(targets)
+			var after func(context.Context)
+			if err := pgx.BeginFunc(ctx, e.d.Pool, func(tx pgx.Tx) error {
+				var err error
+				after, err = e.groups.ChainStep(ctx, tx, group, func(context.Context, *groups.Group) (
+					groups.ChainProgress, error) {
+					return groups.ChainProgress{Pages: []groups.StepPage{{ChainEntry: groups.ChainEntry{Run: run,
+						Chain: e.payments.ID, ChainPublicID: e.payments.PublicID, ChainName: "payments", Step: 1},
+						Sources: []groups.PageSource{{Kind: groups.PageSourceRoute}}, People: people,
+						Importance: "normal", RunStepSeq: 1}}}, nil
+				})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if after != nil {
+				after(ctx)
+			}
+		}
+		// petr has an Account link in the Identity spaces of both Destinations, olga in neither.
+		makePage(pageTargets{{DestinationID: mm, Source: groups.PageSourceRoute, Linked: []int64{petr}},
+			{DestinationID: tg, Source: groups.PageSourceRoute, Linked: []int64{petr}}}, petr, olga)
+		e.clock.Set(t0.Add(time.Minute))
+		makePage(nil, petr)
+		mention := id(`SELECT id FROM pages WHERE escalation_run_id = $1 ORDER BY id LIMIT 1`, run)
+		// The Thread replies of the Page as delivery fans its paged out, one per Destination, and a second one in
+		// Telegram, to show that each type is named once.
+		deliveries := map[int64]int64{}
+		for _, d := range []int64{mm, tg} {
+			deliveries[d] = id(`INSERT INTO deliveries (org_id, destination_id, alert_group_id, state,
+				next_attempt_at, created_at, updated_at) VALUES ($1, $2, $3, 'delivered', $4, $4, $4) RETURNING id`,
+				e.orgID, d, group, t0)
+		}
+		for _, d := range []int64{tg, mm, tg} {
+			e.exec(t, `INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event,
+				event_seqs, loudness, mentions, state, next_attempt_at, sent_at, created_at, page_id, paged_user_ids,
+				page_source) VALUES ($1, $2, $3, $4, 'paged', '{1}', 'loud', '{paged}', 'sent', $5, $5, $5, $6, $7,
+				'route')`, e.orgID, deliveries[d], group, d, t0, mention, []int64{petr})
+		}
+
+		runs, err := e.runs.ChainRuns(ctx, e.payments.PublicID, nil, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, st := range runs.Runs[0].Steps {
+			for _, p := range st.Pages {
+				got = append(got, fmt.Sprintf("%d/%s/%s:%s", st.Number, p.Outcome, p.Reason,
+					strings.Join(p.DestinationTypes, ",")))
+			}
+		}
+		if !slices.Equal(got, []string{"1/pending/:mattermost,telegram", "1/not_delivered/no_root_message:"}) {
+			t.Errorf("the pages of how it went %v", got)
+		}
+		timeline, err := e.groups.Timeline(ctx, publicID, groups.TimelineFilter{
+			Kinds: []groups.Kind{groups.KindEscalation}, Limit: 50, Ascending: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = nil
+		for _, en := range timeline.Entries {
+			if en.Event != string(groups.EventPaged) && en.Event != string(groups.EventPageNotDelivered) {
+				continue
+			}
+			var reason string
+			if en.Reason != nil {
+				reason = *en.Reason
+			}
+			got = append(got, fmt.Sprintf("%s/%s:%s", en.Event, reason, strings.Join(en.DestinationTypes, ",")))
+		}
+		if !slices.Equal(got, []string{"paged/:mattermost,telegram",
+			"page_not_delivered/no_account_link:mattermost,telegram", "page_not_delivered/no_root_message:"}) {
+			t.Errorf("the timeline %v", got)
+		}
+	})
+}

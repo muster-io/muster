@@ -15,19 +15,21 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/escalation/dbgen"
+	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/publicid"
 	"github.com/muster-io/muster/internal/teams"
 )
 
-// The kinds of an Escalation step (C-32.FR-3).
+// The kinds of an Escalation step (C-32.FR-3). Those that take no condition are groups', which reads the conditions of
+// the steps of runs (groups.RunStepConditions).
 const (
 	KindPageOnCall = "page_on_call"
 	KindPagePeople = "page_people"
 	KindPageTeam   = "page_team"
 	KindCall       = "call"
-	KindWait       = "wait"
+	KindWait       = groups.StepKindWait
 	KindWebhook    = "webhook"
-	KindRepeat     = "repeat"
+	KindRepeat     = groups.StepKindRepeat
 )
 
 // The importance of a Page, and the targets of a call.

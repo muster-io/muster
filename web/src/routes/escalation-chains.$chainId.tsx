@@ -140,7 +140,7 @@ function ChainBody({ chain, reload }: { chain: EscalationChain; reload: () => vo
           return updated;
         }}
       />
-      <EscalationChainRuns chainId={base.id} steps={base.steps} destinations={base.destinations} />
+      <EscalationChainRuns chainId={base.id} />
       {canWrite && <DeleteChain chain={base} />}
     </div>
   );

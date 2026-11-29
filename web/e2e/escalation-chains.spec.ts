@@ -330,17 +330,18 @@ test("How it went lists the run of an Alert Group that was acknowledged, the out
   // ivan has a Mattermost account in the Identity space of the Route's Destination; petr has none.
   const ivan = await ensureLocalUser(admin, IVAN, "responder");
   await linkMattermost(IVAN, seed.connectionId, "ivan", "u-ivan");
-  const runChain = await createChain(admin, RUN_CHAIN, teamId, [
+  const runSteps = (condition: string) => [
     { kind: "page_people", user_ids: [petr, ivan], importance: "normal" },
     { kind: "wait", wait_seconds: 600 },
     {
       kind: "page_people",
       user_ids: [petr],
       importance: "important",
-      severity_condition: "critical",
+      severity_condition: condition,
     },
     { kind: "wait", wait_seconds: 1800 },
-  ]);
+  ];
+  const runChain = await createChain(admin, RUN_CHAIN, teamId, runSteps("critical"));
   const profiles = await admin.call<{ items: { id: string; policy: unknown }[] }>(
     "GET",
     "/api/v1/route-profiles",
@@ -415,6 +416,29 @@ test("How it went lists the run of an Alert Group that was acknowledged, the out
       return runs.items[0]?.state;
     })
     .toBe("stopped");
+  // The chain changes after the run: its step 3 is now for below critical only. The run keeps the steps it started
+  // with (C-32.FR-16), so the API and "How it went" give the condition step 3 had then, not the chain's now.
+  const now = await admin.call<{ etag: string }>("GET", `/api/v1/escalation-chains/${runChain}`);
+  await admin.call(
+    "PUT",
+    `/api/v1/escalation-chains/${runChain}`,
+    { name: RUN_CHAIN, owning_team_id: teamId, steps: runSteps("below_critical") },
+    { "If-Match": now.etag },
+  );
+  const kept = await admin.call<{
+    items: {
+      steps: {
+        number: number;
+        severity_condition: string | null;
+        working_hours_only: boolean | null;
+        pages: { destination_types: string[] }[];
+      }[];
+    }[];
+  }>("GET", `/api/v1/escalation-chains/${runChain}/runs`);
+  expect(
+    kept.items[0]?.steps.map((s) => `${s.number}:${s.severity_condition}:${s.working_hours_only}`),
+  ).toEqual(["1:any:false", "2:null:null", "3:critical:false", "4:null:null"]);
+  expect(kept.items[0]?.steps[0]?.pages[0]?.destination_types).toEqual(["mattermost"]);
 
   await signInAdmin(page);
   await page.goto(`/escalation-chains/${runChain}`);

@@ -5,7 +5,9 @@
 // Alert Groups, the Pages — by Mention, and calls through the gateway with its name —, the Pages that were not
 // delivered with their reason, the people of a Page with their own outcomes where these differ from the Page's
 // (C-32.FR-10, FR-12), the steps that were skipped with theirs, and the acknowledgement that stopped the chain, or that
-// it ran out — in English and in Russian, and the empty and failed reads.
+// it ran out — in English and in Russian, and the empty and failed reads. Everything is read from the runs alone: the
+// condition of a skipped step from its run's own copy of the step (C-32.FR-16), and the messengers of "no linked …
+// account" from the Destinations its Page wrote in.
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -16,7 +18,6 @@ import {
   type ChainApi,
   installChainApi,
   newChainApi,
-  paymentsSteps,
   renderWithApp,
   run,
   runPage,
@@ -24,16 +25,9 @@ import {
   runStep,
 } from "../test/fixtures/escalation-chains";
 import { OLGA, PETR, SERGEY, hasText, reply } from "../test/fixtures/schedules";
-import { EscalationChainRuns, personText } from "./escalation-chain-runs";
+import { EscalationChainRuns, messengersText, personText } from "./escalation-chain-runs";
 
 let api: ChainApi;
-
-const MATTERMOST = {
-  id: "DS0000000PAYNO",
-  name: "payments-notice",
-  type: "mattermost",
-  health: { state: "healthy" },
-} as const;
 
 beforeEach(async () => {
   api = newChainApi();
@@ -47,13 +41,7 @@ afterEach(async () => {
 });
 
 function renderRuns() {
-  return renderWithApp(
-    <EscalationChainRuns
-      chainId="EC0000000PAYM1"
-      steps={paymentsSteps()}
-      destinations={[MATTERMOST]}
-    />,
-  );
+  return renderWithApp(<EscalationChainRuns chainId="EC0000000PAYM1" />);
 }
 
 /** The texts of the skipped steps shown, in their order. */
@@ -120,7 +108,7 @@ function acknowledgedRun(): EscalationRun {
         ],
       }),
       runStep(2, { kind: "wait" }),
-      runStep(3, { outcome: "skipped", reason: "severity" }),
+      runStep(3, { outcome: "skipped", reason: "severity", severity_condition: "critical" }),
     ],
   });
 }
@@ -265,12 +253,21 @@ describe("the runs", () => {
     expect(document.querySelectorAll('[data-testid="run-page-people"]')).toHaveLength(0);
   });
 
-  test("read the reason of a skipped step from the condition the chain has", async () => {
+  test("read the reason of a skipped step from the condition its run's copy of the step has", async () => {
     api.runs = [
       run({
         steps: [
-          runStep(3, { outcome: "skipped", reason: "outside_working_hours" }),
+          runStep(3, {
+            outcome: "skipped",
+            reason: "outside_working_hours",
+            working_hours_only: true,
+          }),
           runStep(5, { outcome: "skipped", reason: "schedule_gap" }),
+          runStep(4, {
+            outcome: "skipped",
+            reason: "severity",
+            severity_condition: "below_critical",
+          }),
           runStep(2, { outcome: "skipped", reason: "severity", kind: "wait" }),
         ],
       }),
@@ -280,8 +277,56 @@ describe("the runs", () => {
       expect(skippedTexts()).toEqual([
         "Step 3 skipped: outside the working hours",
         "Step 5 skipped: the Schedule has a gap",
+        "Step 4 skipped: only below critical",
         "Step 2 skipped: its Severity condition was not met",
       ]),
+    );
+    // The chain is never read: the run says it all, whatever the chain's steps are now.
+    expect(api.calls.map((c) => c.url.split("?")[0])).not.toContain(
+      "/api/v1/escalation-chains/EC0000000PAYM1",
+    );
+  });
+
+  test("name every messenger a Page wrote in for a person without an Account link", async () => {
+    api.runs = [
+      run({
+        steps: [
+          runStep(1, {
+            kind: "page_people",
+            pages: [
+              runPage({
+                users: [PETR],
+                outcome: "not_delivered",
+                reason: "no_account_link",
+                destination_types: ["mattermost", "telegram"],
+              }),
+              runPage({
+                people: [
+                  runPerson(SERGEY, "delivered"),
+                  runPerson(OLGA, "not_delivered", "no_account_link"),
+                ],
+                destination_types: ["telegram", "mattermost", "telegram"],
+              }),
+            ],
+          }),
+        ],
+      }),
+    ];
+    await renderRuns();
+    await hasText(
+      page.getByTestId("run-page-reason"),
+      "Page not delivered: @petr has no linked Mattermost or Telegram account",
+    );
+    await vi.waitFor(() =>
+      expect(personTexts()).toEqual([
+        "@sergey — delivered",
+        "@olga — not delivered: no linked Telegram or Mattermost account",
+      ]),
+    );
+    await i18n.changeLanguage("ru");
+    await hasText(
+      page.getByTestId("run-page-reason"),
+      "Призыв не доставлен: у @petr нет привязки к Mattermost или Telegram",
     );
   });
 
@@ -327,7 +372,9 @@ describe("the runs", () => {
       "gateway_broken",
     ];
     const texts = () =>
-      reasons.map((r) => personText(i18n.t, runPerson(PETR, "not_delivered", r), [MATTERMOST]));
+      reasons.map((r) =>
+        personText(i18n.t, i18n.language, runPerson(PETR, "not_delivered", r), ["mattermost"]),
+      );
     expect(texts()).toEqual([
       "@petr — not delivered: no linked Mattermost account",
       "@petr — not delivered: no Root message in the chain's Destinations",
@@ -339,9 +386,12 @@ describe("the runs", () => {
       "@petr — not delivered: the gateway was deleted before the call was sent",
       "@petr — not delivered: the gateway was Broken when the call came due",
     ]);
-    expect(personText(i18n.t, runPerson(PETR, "not_delivered", "no_account_link"), [])).toBe(
-      "@petr — not delivered: no linked account",
-    );
+    // A Page that wrote in no Destination with Account links, as an outgoing webhook, names no messenger.
+    for (const types of [[], ["webhook"]] as const) {
+      expect(
+        personText(i18n.t, "en", runPerson(PETR, "not_delivered", "no_account_link"), types),
+      ).toBe("@petr — not delivered: no linked account");
+    }
     await i18n.changeLanguage("ru");
     expect(texts()).toEqual([
       "@petr — не доставлено: нет привязки к Mattermost",
@@ -406,7 +456,22 @@ describe("the runs", () => {
     await hasText(page.getByTestId("run-end"), "pause");
     await hasText(
       page.getByTestId("chain-runs"),
-      "Conditions of skipped steps are those the chain has now.",
+      "Each run keeps the steps the chain had when it started, so a skipped step reads as it was then.",
+    );
+  });
+
+  test("list the messengers in the reader's language, each once", () => {
+    expect(messengersText(i18n.t, "en", ["mattermost", "slack", "telegram"])).toBe(
+      "Mattermost, Slack, or Telegram",
+    );
+    expect(messengersText(i18n.t, "en", ["bridge", "bridge", "webhook"])).toBe("Bridge");
+    expect(messengersText(i18n.t, "ru", ["mattermost", "telegram"])).toBe(
+      "Mattermost или Telegram",
+    );
+    expect(messengersText(i18n.t, "en", undefined)).toBeUndefined();
+    // A language Intl does not know falls back to a plain list.
+    expect(messengersText(i18n.t, "not a language!", ["mattermost", "telegram"])).toBe(
+      "Mattermost, Telegram",
     );
   });
 

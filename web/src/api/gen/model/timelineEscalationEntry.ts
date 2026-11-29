@@ -8,6 +8,8 @@ import type { EntityRef } from './entityRef';
 import type { EscalationChainRef } from './escalationChainRef';
 import type { EscalationSkipReason } from './escalationSkipReason';
 import type { NullablePageImportance } from './nullablePageImportance';
+import type { NullableSeverityCondition } from './nullableSeverityCondition';
+import type { PageDestinationTypes } from './pageDestinationTypes';
 import type { PageEveryone } from './pageEveryone';
 import type { PageNotDeliveredReason } from './pageNotDeliveredReason';
 import type { TeamRef } from './teamRef';
@@ -43,6 +45,14 @@ export type TimelineEscalationEntry = TimelineEntryBase & TimelineLifecycleField
      * @nullable
      */
   step?: number | null;
+  severity_condition?: NullableSeverityCondition | null;
+  /**
+     * Whether the step of the event was limited to Working hours (C-25.FR-9), as the run's own copy of the chain's steps has it (C-32.FR-16, P-73), whatever the chain says since; null for a `wait` or a `repeat` step and for an event of no step of a chain.
+     * @nullable
+     */
+  working_hours_only?: boolean | null;
+  /** For `paged` and `page_not_delivered` of a Page by Mention, the types of the Destinations its Page wrote its Thread replies in; empty for the other events. The Page of an event is the Page by Mention of its run's step, made at or before it, whose people include those it names — each not reached for its `reason`, for `page_not_delivered` — that was made or ended last at or before the event, so that a `page_not_delivered` recorded when the Thread replies of a Page ended names that Page, even when a later Page of the same step also missed the person. */
+  destination_types?: PageDestinationTypes;
   skip_reason?: EscalationSkipReason | null;
   /** The outgoing webhook Destination the step sent to, for `escalation_webhook`. */
   destination?: DestinationRef;

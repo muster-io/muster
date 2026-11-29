@@ -1578,7 +1578,7 @@
       "alertGroup": "#{{number}} {{title}}",
       "byMuster": "Muster",
       "empty": "No Alert Group has run through this chain yet.",
-      "hint": "The recent Alert Groups this chain ran on: its Pages, the steps it skipped and what stopped it. Conditions of skipped steps are those the chain has now.",
+      "hint": "The recent Alert Groups this chain ran on: its Pages, the steps it skipped and what stopped it. Each run keeps the steps the chain had when it started, so a skipped step reads as it was then.",
       "noSteps": "No steps are kept for this run.",
       "ranOut": "Ran out: nobody acknowledged",
       "resolved": "Stopped: resolved by {{who}}",
