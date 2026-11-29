@@ -260,27 +260,29 @@ SELECT pg_notify(@channel::text, '');
 -- pending delivery due by @due, probing each one's range of deliveries_destination_pending_idx for its first row, and
 -- claims nothing without one: a Var-free condition, a one-time filter that skips the whole choice and leaves its row
 -- estimates as they are. Any delivery the claim could take passes the probe, which ignores the rank, the lease, the
--- Storm and a deletion, so the probe only spares work. It costs about 1.5 µs per healthy Destination outside the lists
--- that it probes before it finds due work: 2 ms with 1,279 idle Destinations against 0.2 ms without the probe. The
--- ORDER BY of the probe keeps it on that index: a LIMIT 1 alone lets a plan that expects every row to match take any
--- index. A claim of one rank still reads past the skipped rows when the Destinations outside the lists have due work of
--- other ranks only. Within one replica no row takes a token that a refused row
--- of an earlier rank waits for; within a rank the order is by due time, and a refused row is due at its token's time
--- plus TokenMargin. Configuration edits wait as long as the work before them uses up the limiter — Alert Groups that
--- keep flapping, for one — and none is dropped: an edit that waits is carried by the next change of its Alert Group,
--- which ends the mark, and a delivered edit ends it too. A claimed edit without a token is released at once, due when
--- the token is (RescheduleDelivery), so a claimed batch never holds a token or a lease against the work before it. A
--- delivery a Storm holds waits for its Storm, and one of a deleted Destination is claimed only for its final edit or,
--- never published there, to end it (prepare): an Enqueue that read the Destination's entries before its deletion
--- committed can create one after the deletion ended the others, and a Publication claimed before it committed can fail
--- meanwhile (C-11.FR-14). The choice is a materialized CTE, run once: as a subquery in FROM, PostgreSQL may plan it as
--- the inner side of a nested loop over every delivery, run once per row. The two equalities bound a range of
--- deliveries_due_v2_idx, read in next_attempt_at order; an OR of ranks would be a filter over every pending delivery.
--- The skip lists are each a CASE on NULL, not a coalesce: a generic plan, which sees neither array, takes `<> ALL` of
--- an array for ten values it does not know, each kept by 1 − 1/n of a column with n distinct values, so with one
--- Connection it expected no Destination to pass, looped over every Destination through its pending deliveries and
--- sorted them all to keep a batch; it takes the CASE for half the rows and reads deliveries_due_v2_idx in order, while
--- a custom plan folds it to true or to the `<> ALL` of its array, estimated as before.
+-- Storm and a deletion, so the probe only spares work. It costs 1.4 to 2.4 µs for each healthy Destination outside
+-- the lists that it probes before it finds due work, 2 buffers each and 3 behind the index of 400,000 pending
+-- deliveries: 1.5 to 2.5 ms more per claim for 1,000 to 1,251 idle Destinations, and a round makes several such
+-- claims, one per rank and batch, while a limiter holds. The ORDER BY of the probe keeps it on that index: a LIMIT 1
+-- alone lets a plan that expects every row to match take any index, and with every delivery on one Destination it
+-- read each of them for each idle Destination it probed. A claim of one rank still reads past the skipped rows when
+-- the Destinations outside the lists have due work of other ranks only. Within one replica no row takes a token that
+-- a refused row of an earlier rank waits for; within a rank the order is by due time, and a refused row is due at its
+-- token's time plus TokenMargin. Configuration edits wait as long as the work before them uses up the limiter — Alert
+-- Groups that keep flapping, for one — and none is dropped: an edit that waits is carried by the next change of its
+-- Alert Group, which ends the mark, and a delivered edit ends it too. A claimed edit without a token is released at
+-- once, due when the token is (RescheduleDelivery), so a claimed batch never holds a token or a lease against the work
+-- before it. A delivery a Storm holds waits for its Storm, and one of a deleted Destination is claimed only for its
+-- final edit or, never published there, to end it (prepare): an Enqueue that read the Destination's entries before its
+-- deletion committed can create one after the deletion ended the others, and a Publication claimed before it committed
+-- can fail meanwhile (C-11.FR-14). The choice is a materialized CTE, run once: as a subquery in FROM, PostgreSQL may
+-- plan it as the inner side of a nested loop over every delivery, run once per row. The two equalities bound a range
+-- of deliveries_due_v2_idx, read in next_attempt_at order; an OR of ranks would be a filter over every pending
+-- delivery. The skip lists are each a CASE on NULL, not a coalesce: a generic plan, which sees neither array, takes
+-- `<> ALL` of an array for ten values it does not know, each kept by 1 − 1/n of a column with n distinct values, so
+-- with one Connection it expected no Destination to pass, looped over every Destination through its pending
+-- deliveries and sorted them all to keep a batch; it takes the CASE for half the rows and reads deliveries_due_v2_idx
+-- in order, while a custom plan folds it to true or to the `<> ALL` of its array, estimated as before.
 -- The update finds the chosen rows by their primary key, as one array of ids the choice yields once: joined to the
 -- CTE, a plan that expects many chosen rows, as a generic plan does, which cannot know @lim and expects a tenth of the
 -- due rows, may hash the choice against a sequential scan of the whole table. The rows come back in no particular
@@ -850,7 +852,7 @@ WHERE org_id = @org_id AND subject_kind = @subject_kind AND subject_id = @subjec
 -- inner side of a nested loop over every reply, it ran once per row and took seconds once replies had piled up. The
 -- skip lists are CASEs on NULL, as there. With a skip list the claim first looks for a healthy Destination outside the
 -- lists and claims nothing without one, a one-time filter as in ClaimDueDeliveries: when the lists cover every healthy
--- Destination, the only Connection held for one, it read every due reply to come back empty, 0.1 s for 107,000 of
+-- Destination, the only Connection held for one, it read every due reply to come back empty, 0.1 s for 106,600 of
 -- them, and now reads none. No index finds the replies of one Destination, so it looks for no due reply there, and a
 -- Destination outside the lists with no due reply still lets the claim read past the skipped ones. Each reply comes
 -- back with its delivery, whose attempt in flight the worker waits for before it prepares the reply (Round).
@@ -1024,12 +1026,15 @@ RETURNING id;
 -- deliveries a Storm holds, and those of a deleted Destination other than its final edits, are not work, nor is the
 -- work of @skip_destinations and of the Destinations of @skip_connections, whose limiters refused a take and which
 -- the worker leaves alone until it wakes for their tokens (Round); NULL skips none. The skip lists are CASEs on NULL,
--- as in ClaimDueDeliveries, which a custom plan folds to true or to the `<> ALL` of its array. A generic plan took
--- `<> ALL` of a coalesce to keep almost no row: with the only Connection skipped it probed the head of each of
--- 120,000 pending webhook events one at a time, 0.4 s against 0.3 s with the CASE, and with one Destination skipped
--- beside 1,252 idle ones it read the due Thread replies once per Destination, 22 ms against 1.7 ms. Without a skip
--- list its loop over the Destinations read 400,000 pending deliveries in 1.0 s where the CASE's hash join takes 0.8 s
--- on PostgreSQL 14 and 1.2 s on PostgreSQL 17, with a third of the buffers.
+-- as in ClaimDueDeliveries, which a custom plan folds to true or to the `<> ALL` of its array; under the default
+-- plan_cache_mode the statement goes generic after five executions with either form. A generic plan took `<> ALL` of
+-- a coalesce to keep almost no row: with the only Connection skipped it probed the head of each of 120,000 pending
+-- webhook events one at a time, 0.36 s where the CASE keeps the custom plan at 0.16 s, and with one Destination
+-- skipped beside 1,251 idle healthy ones it read the due Thread replies once per healthy Destination, 22 ms against
+-- 1.7 ms. Without a skip list, or with a few Destinations skipped, the generic plan of the CASE reads 400,000 pending
+-- deliveries through a hash join in place of a loop over the Destinations, with 29 to 45 % of the buffers: 17 to 23 %
+-- slower on PostgreSQL 17, 0.98 s against 0.84 s, and 16 to 18 % faster on PostgreSQL 14; at 30,000 it is faster on
+-- both.
 -- name: NextDeliveryWork :one
 WITH due AS (
     SELECT x.next_attempt_at AS at, x.lease_until
