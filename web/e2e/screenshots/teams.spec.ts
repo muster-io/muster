@@ -8,8 +8,9 @@
 // teams/payments/*, and its two Destinations by Severity, and "search", with nobody in it and its notice channel, and
 // the Route "Infrastructure" with the option "Also to the Teams from the label". The fake Alertmanager then sends
 // Alerts of category=infra for payments (a warning), for search (a critical) and for two values of the Team label that
-// name no Team. The Admin reads the Teams list with its unknown values, the Team page of payments, the Route form with
-// the option and the preview, and the Alert Group of the payments Alert with its Teams. It deletes what it created.
+// name no Team. The Admin reads the Teams list with its unknown values, of which the image shows only these two and not
+// those that the Alerts of earlier specs of the run left, the Team page of payments, the Route form with the option and
+// the preview, and the Alert Group of the payments Alert with its Teams. It deletes what it created.
 
 import { expect, test, type Page } from "@playwright/test";
 
@@ -221,6 +222,9 @@ test("shows the Teams, the Team page, the Route form and the Alert Group", async
   await expect(page.getByTestId("team-label-values")).toContainText("Payments");
   await capture(page, TEAMS, "01-teams-list", {
     waitFor: page.getByRole("table", { name: "Teams" }).getByRole("link", { name: "payments" }),
+    hide: page.getByTestId("team-label-value").filter({
+      hasNot: page.locator("code", { hasText: /^team=(Payments|checkout)$/ }),
+    }),
   });
 
   // The Team page of payments: its people, by hand and through the identity provider group.

@@ -205,14 +205,17 @@ func (q *Queries) CountTruncatedGroups(ctx context.Context, arg CountTruncatedGr
 }
 
 const deleteExpiredAlerts = `-- name: DeleteExpiredAlerts :execrows
-DELETE FROM alerts a
-WHERE a.org_id = $1 AND a.id IN (
+WITH doomed AS MATERIALIZED (
     SELECT e.id
     FROM alerts e
     WHERE e.org_id = $1 AND e.status = 'resolved' AND e.resolved_at < $2::timestamptz
     ORDER BY e.resolved_at
     LIMIT $3
-    FOR UPDATE SKIP LOCKED)
+    FOR UPDATE SKIP LOCKED
+)
+DELETE FROM alerts a
+USING doomed d
+WHERE a.org_id = $1 AND a.id = d.id
 `
 
 type DeleteExpiredAlertsParams struct {
@@ -222,7 +225,9 @@ type DeleteExpiredAlertsParams struct {
 }
 
 // DeleteExpiredAlerts deletes at most @batch_size Alerts resolved before @cutoff, with their presences (the foreign
-// key cascades); rows another transaction holds wait for the next run.
+// key cascades); rows another transaction holds wait for the next run. The batch is chosen once, in a materialized
+// CTE, as PruneLinkRequests does: a subquery that a plan scans again for each deleted row skips the rows the statement
+// already deleted, as locked by itself, and takes more than the batch.
 func (q *Queries) DeleteExpiredAlerts(ctx context.Context, arg DeleteExpiredAlertsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteExpiredAlerts, arg.OrgID, arg.Cutoff, arg.BatchSize)
 	if err != nil {
