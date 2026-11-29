@@ -1752,7 +1752,7 @@ async function newMattermostCode(userId: string, before: number): Promise<string
 }
 
 /** Links the user with the login to the Mattermost user of the fake server through the Connection, as the person does in their profile. */
-async function linkMattermost(
+export async function linkMattermost(
   login: string,
   connectionId: string,
   username: string,

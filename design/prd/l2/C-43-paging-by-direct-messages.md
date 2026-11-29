@@ -550,15 +550,17 @@ with a person's phone where it matters, before the stories that rely on them, an
 **Slack.**
 - Verified: `conversations.open {users}` with the scope `im:write`, `chat.postMessage` to the `U…` id or the `D…`
   channel, the Messages tab read-only turning input off, `chat.delete` in the direct chat
-  ([F-096](../../facts.md#users-and-direct-messages)); `chat.postMessage` allows about one message a second per channel
-  and `chat.update` is tier 3 ([F-099](../../facts.md#rate-limits)).
+  ([F-096](../../facts.md#users-and-direct-messages)); with the Messages tab off, `chat.postMessage` to the `U…` id and
+  to the `D…` of a direct chat opened before both answer `messages_tab_disabled`, while `conversations.open` still
+  answers `ok` ([F-152](../../facts.md#users-and-direct-messages)); `chat.postMessage` allows about one message a second
+  per channel and `chat.update` is tier 3 ([F-099](../../facts.md#rate-limits)).
 - To verify: the real `block_actions` payload of a press (F-093 is from the documentation only, no press was seen live,
-  and the Pending list holds it); what `chat.postMessage` answers to a user id with the Messages tab off
-  (`messages_tab_disabled`, already Pending); Block Kit buttons in the app's direct chat with the tab read-only, a press
-  arriving with `channel.id` `D…` and a `response_url` that answers in that chat; whether `chat.update` of a direct
-  message notifies, and the workspace's edit window (F-084, Pending); whether a message of the bot to a person in
-  Do-not-disturb pushes; the budget of `chat.postMessage` to many different direct chats at once, since the
-  Connection's 50 requests a minute is the documented floor of `chat.update`, not of `chat.postMessage`.
+  and the Pending list holds it); what Slack answers about a deactivated user (F-152); Block Kit buttons in the app's
+  direct chat with the tab read-only, a press arriving with `channel.id` `D…` and a `response_url` that answers in that
+  chat; whether `chat.update` of a direct message notifies, and the workspace's edit window (F-084, Pending); whether a
+  message of the bot to a person in Do-not-disturb pushes; the budget of `chat.postMessage` to many different direct
+  chats at once, since the Connection's 50 requests a minute is the documented floor of `chat.update`, not of
+  `chat.postMessage`.
 
 **Bridges.**
 - Verified: the capability `direct_messages` with `bot_can_start` and `sendDirectMessage` (with an `Idempotency-Key`,

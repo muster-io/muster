@@ -1543,6 +1543,22 @@
       "notDelivered": "not delivered",
       "other": "Page not delivered: {{reason}}",
       "pending": "pending",
+      "person": {
+        "callBudgetUsed": "the gateway kept failing until the retries ran out",
+        "callRefused": "the gateway refused the call",
+        "callUnknown": "the gateway answered something Muster cannot classify",
+        "delivered": "{{person}} — delivered",
+        "gatewayBroken": "the gateway was Broken when the call came due",
+        "gatewayDeleted": "the gateway was deleted before the call was sent",
+        "noAccountLink": "no linked {{messenger}} account",
+        "noAccountLinkHere": "no linked account",
+        "noConfirmedContact": "no confirmed contact at the gateway",
+        "noRootMessage": "no Root message in the chain's Destinations",
+        "notDelivered": "{{person}} — not delivered",
+        "notDeliveredWhy": "{{person}} — not delivered: {{reason}}",
+        "pending": "{{person}} — pending",
+        "threadNotDelivered": "no Thread reply reached them"
+      },
       "severalReasons": "Page not delivered: {{people}} were missed for several reasons",
       "team": "Team mention: {{team}}",
       "threadNotDelivered": "Page not delivered: the Thread replies ended Not delivered"
