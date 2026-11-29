@@ -263,7 +263,8 @@ bot and a forward by hand · Bot API 10.4 or later_ · Used in C-43.FR-7, C-43.F
 her phone locked. With the app killed, the push came about 10 s after the send and showed the text; with the chat
 muted in the app, no push came; with a Focus mode of the phone on, the push came at once, without sound. An edit of a
 private message made no push, as F-012 found in a channel. — _2026-11-28 · three messages and one edit, watched on the
-phone · Bot API 10.4 or later, Telegram for iOS 13.3 (37637)_ · Used in C-43.FR-8, C-43.FR-13.
+phone · Bot API 10.4 or later, Telegram for iOS 13.3 (37637)_ · Used in C-30.FR-11, C-32.FR-11, C-32.FR-20,
+C-43.FR-8, C-43.FR-13.
 
 **F-135. A private chat passed about 1.4 requests a second for 30 s.** One client, sending one request after another,
 each with `disable_notification`, for 30 s: 43 `sendMessage` to one private chat and 39 `editMessageText` of one message
@@ -1372,6 +1373,11 @@ Before the stories of L2, these spikes check what L2 relies on:
   lacks the permission to create direct channels (F-145); a deactivated Slack user (F-152); the workspace's edit window
   for a direct message hours or days old (F-084); and `chat.postMessage` to many direct chats of one workspace at once,
   which F-154 could not try with one person. The bridges' part of C-43 is checked by its stories with the fake bridge.
+- **A desktop in use** (C-30.FR-11, C-32.FR-11, C-32.FR-20, C-43). The pushes of F-143, F-146, F-150 and F-153 were
+  watched on a locked phone with the desktop client closed or quit, and those of F-130 and F-134 on a locked phone. A
+  messenger may notify a desktop that the person is using instead of their phone, by the person's settings for mobile
+  notifications: whether a Mention in a Thread reply or a comment, and a direct message, still push to the phone while
+  the person is active in the desktop client of Mattermost, Slack or Telegram, and after how long, is not checked.
 
 Earlier pending checks:
 
