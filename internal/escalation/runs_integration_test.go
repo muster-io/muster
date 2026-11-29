@@ -965,7 +965,7 @@ func TestIntegrationRunPageDestinationTypes(t *testing.T) {
 			VALUES ($1, 'DSAAAAAAAAAAT1', 'telegram', 'alerts-tg', $2, '@alerts', '{}', 30, 1, 'healthy', $3, $3)
 			RETURNING id`, e.orgID, tgConn, t0)
 		olga := id(`INSERT INTO users (org_id, public_id, login, name, role, source, status, created_at, updated_at)
-			VALUES ($1, 'SR0000000000OL', 'olga', 'olga', 'responder', 'local', 'active', $2, $2) RETURNING id`,
+			VALUES ($1, 'SR00000000000G', 'olga', 'olga', 'responder', 'local', 'active', $2, $2) RETURNING id`,
 			e.orgID, t0)
 		petr := id(`SELECT id FROM users WHERE public_id = $1`, e.people["petr"])
 		makePage := func(targets pageTargets, people ...int64) {
