@@ -8,12 +8,14 @@ package dbtest
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // LockRowsLoops runs f on a connection to the database at connString that sends the executed plan of every statement
@@ -29,6 +31,70 @@ func LockRowsLoops(t testing.TB, connString string, f func(ctx context.Context, 
 		most = max(most, lockRowsLoops(t, p))
 	}
 	return most
+}
+
+// Querier is what the generated queries of every package run on: a pool, a connection or a transaction.
+type Querier interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// DeletesBatchOnce checks del, a statement that deletes at most a batch of rows chosen with LIMIT … FOR UPDATE SKIP
+// LOCKED, over a backlog of more than two batches, with tables analyzed: run on a connection of pool, and on one that
+// plans it as a nested loop over the table it deletes from (LockRowsLoops), each in a transaction rolled back after
+// it, it deletes exactly the batch of the rows that eligible counts and none of those that kept counts, and the second
+// run chooses its batch once. A batch chosen in a subquery that a plan scans again for each row it deletes skips the
+// rows the statement already deleted, as locked by itself, and takes more than the batch.
+func DeletesBatchOnce(t testing.TB, pool *pgxpool.Pool, tables []string, eligible, kept func(q Querier) int64,
+	del func(ctx context.Context, q Querier, batch int32) (int64, error)) {
+	t.Helper()
+	const batch = 3
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, "ANALYZE "+strings.Join(tables, ", ")); err != nil {
+		t.Fatal(err)
+	}
+	backlog, stay := eligible(pool), kept(pool)
+	if backlog <= 2*batch || stay == 0 {
+		t.Fatalf("a backlog of %d rows and %d to keep, want more than %d and some", backlog, stay, 2*batch)
+	}
+	type outcome struct {
+		n, left, still int64
+		err            error
+	}
+	// run deletes a batch in a transaction of begin, counts what is left in it and rolls it back.
+	run := func(ctx context.Context, begin func(context.Context) (pgx.Tx, error)) outcome {
+		tx, err := begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		var o outcome
+		o.n, o.err = del(ctx, tx, batch)
+		o.left, o.still = eligible(tx), kept(tx)
+		return o
+	}
+	// check reports o and fails t unless it deleted exactly the batch; loops, when not negative, is how many times
+	// the statement chose its batch.
+	check := func(how string, o outcome, loops int) {
+		t.Helper()
+		chose := ""
+		if loops >= 0 {
+			chose = fmt.Sprintf(", chose it %d times", loops)
+		}
+		t.Logf("%s: deleted %d of a batch of %d%s; %d of %d eligible rows left, %d of %d kept", how, o.n, batch, chose,
+			o.left, backlog, o.still, stay)
+		if o.err != nil || o.n != batch || o.left != backlog-batch || o.still != stay || (loops >= 0 && loops != 1) {
+			t.Errorf("%s: deleted %d of a batch of %d%s, %v; %d of %d eligible rows left, %d of %d kept", how, o.n,
+				batch, chose, o.err, o.left, backlog, o.still, stay)
+		}
+	}
+	check("on a pool connection", run(ctx, pool.Begin), -1)
+	var nested outcome
+	loops := LockRowsLoops(t, pool.Config().ConnString(), func(ctx context.Context, c *pgx.Conn) {
+		nested = run(ctx, c.Begin)
+	})
+	check("planned as a nested loop", nested, loops)
 }
 
 // UpdateScans runs f on a connection to the database at connString that plans every prepared statement as mode, a
