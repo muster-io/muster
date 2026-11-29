@@ -21,8 +21,8 @@
 #    container does not run the image under test, when PostgreSQL lost a process to the OOM killer
 #    (scripts/ci/compose-oom-check.sh), or when no memory sample was taken.
 #
-# It writes the summary (summary.md, Markdown) and the logs to report/ under COMPOSE_DATASET_DIR, $RUNNER_TEMP/
-# compose-dataset or bin/compose-dataset by default, and stops the example and removes its volume at the end. Settings:
+# It writes the summary (summary.md, Markdown) and the logs to report/ under COMPOSE_DATASET_DIR, by default
+# compose-dataset under $RUNNER_TEMP or bin/, and stops the example and removes its volume at the end. Settings:
 # COMPOSE_DATASET_PROJECT (the compose project, muster-dataset), COMPOSE_DATASET_APP_PORT (8080),
 # COMPOSE_DATASET_INTERNAL_PORT (8082), COMPOSE_DATASET_GROUPS (50000), COMPOSE_DATASET_FLAGS (more flags of the dataset
 # scenario), COMPOSE_DATASET_LIGHT (30m), COMPOSE_DATASET_UPGRADE_AFTER (180 seconds) and COMPOSE_DATASET_KEEP=1, which
@@ -194,7 +194,8 @@ summary() {
     printf '| Schema before, after the dataset, after the upgrade (expected) | %s, %s, %s (%s) |\n' \
       "${schema_before:-n/a}" "${schema_dataset:-n/a}" "${schema_after:-n/a}" "$expected"
     printf '| Migrations logged by the image under test | %s |\n' "${migrations:-n/a}"
-    printf '| Image of the muster container at the end | `%s` |\n\n' "${image_after:-n/a}"
+    printf '| Image of the muster container at the end | `%s` |\n' "${image_after:-n/a}"
+    printf '| PostgreSQL log lines with terminated by signal 9 | %s |\n\n' "${signal9:-n/a}"
     printf '### Dataset\n\n| | Alert Groups | Timeline entries | Database | Schema |\n|---|---|---|---|---|\n'
     printf '| After the dataset | %s |\n| At the end | %s |\n\n' "${facts_dataset:-n/a | n/a | n/a | n/a}" \
       "${facts_end:-n/a | n/a | n/a | n/a}"
@@ -235,6 +236,7 @@ main() {
   mkdir -p "$work"
   rm -rf "$report" "$work/sampler.stop" "$work/state.json"
   mkdir -p "$report"
+  : >"$report/memory.log"
   local key postgres_password
   key=$(openssl rand -base64 32)
   postgres_password=$(openssl rand -hex 16)
@@ -339,6 +341,7 @@ main() {
     -f "$root/deploy/compose/docker-compose.yml" -f "$work/ports.yml" 2>&1 | tee "$report/oom-check.txt"; then
     fail "PostgreSQL lost a process to the OOM killer"
   fi
+  signal9=$(compose logs --no-color postgres 2>/dev/null | grep -c -F 'terminated by signal 9' || true)
   if [ ! -s "$report/memory.log" ]; then
     fail "no memory sample of the PostgreSQL container was taken"
   fi
