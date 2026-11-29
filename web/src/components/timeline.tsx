@@ -22,7 +22,6 @@ import {
 import { useGetEscalationChain } from "../api/gen/endpoints/escalation-chains/escalation-chains";
 import {
   type DestinationRef,
-  type EscalationRunPage,
   type EscalationRunStep,
   type EscalationStep,
   type GetAlertGroupTimelineParams,
@@ -39,7 +38,7 @@ import { eventName, notDeliveredReasonText, targetLabel } from "../lib/mention-e
 import { useTimeFormat } from "../lib/time";
 import { assigneesText } from "./alert-group-header";
 import { useCan } from "./app-shell";
-import { notDeliveredText, skipText } from "./escalation-chain-runs";
+import { notDeliveredText, skipText, type UndeliveredPage } from "./escalation-chain-runs";
 import { reasonLabel } from "./integration-alerts";
 import { useDestinationLabels } from "./destination-label";
 import { unreachable } from "./destination-test-panel";
@@ -229,13 +228,9 @@ function escalationText(
     case "paged":
       return within(pagedText(t, entry));
     case "page_not_delivered": {
-      const page: EscalationRunPage = {
+      const page: UndeliveredPage = {
         kind: entry.gateway === null || entry.gateway === undefined ? "mention" : "call",
-        gateway: entry.gateway ?? null,
         users: entry.paged_users,
-        team: entry.team ?? null,
-        everyone: entry.everyone ?? null,
-        outcome: "not_delivered",
         reason: entry.reason ?? null,
       };
       return within(notDeliveredText(t, page, chain?.destinations ?? []));

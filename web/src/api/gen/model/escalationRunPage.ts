@@ -5,13 +5,14 @@
 import type { EntityRef } from './entityRef';
 import type { EscalationRunPageKind } from './escalationRunPageKind';
 import type { EscalationRunPageOutcome } from './escalationRunPageOutcome';
+import type { EscalationRunPagePerson } from './escalationRunPagePerson';
 import type { PageEveryone } from './pageEveryone';
 import type { PageNotDeliveredReason } from './pageNotDeliveredReason';
 import type { TeamRef } from './teamRef';
 import type { UserRef } from './userRef';
 
 /**
- * A Page a step of a run made (C-32.FR-18): its kind, the people it names, or the Team or the word for everyone in the chat of a `page_team` step, the Notification gateway of a call, and its outcome (C-32.FR-10): `pending` until every Thread reply of it ended, even after one reached someone; then `delivered` when one reached a person it names (or, for a Team or everyone in the chat, when one was delivered), else `not_delivered`. A Page that could reach nobody when it was made ends `not_delivered` at once. A call is `pending` until it ends, `delivered` once the gateway accepted it, and `not_delivered` when it ended Not delivered, with its reason, or when it was not made because the chain or the rule that Paged stopped first, as on an acknowledgement, without one (C-30.FR-4). `reason`, only with `not_delivered`: for a Page of people that ended at once, the one reason all its people missed it for, such as `no_account_link`, null when they missed it for several; for one whose Thread replies ended without reaching anyone, `not_delivered`; for a call, why it ended Not delivered, such as `call_refused`; null for a Page of a Team or of everyone in the chat.
+ * A Page a step of a run made (C-32.FR-18): its kind, the people it names with the outcome of each, or the Team or the word for everyone in the chat of a `page_team` step, the Notification gateway of a call, and its outcome (C-32.FR-10): `pending` until every Thread reply of it ended, even after one reached someone; then `delivered` when one reached a person it names (or, for a Team or everyone in the chat, when one was delivered), else `not_delivered`. A Page that could reach nobody when it was made ends `not_delivered` at once. A call is `pending` until it ends, `delivered` once the gateway accepted it, and `not_delivered` when it ended Not delivered, with its reason, or when it was not made because the chain or the rule that Paged stopped first, as on an acknowledgement, without one (C-30.FR-4). `reason`, only with `not_delivered`: for a Page of people that ended at once, the one reason all its people missed it for, such as `no_account_link`, null when they missed it for several; for one whose Thread replies ended without reaching anyone, `not_delivered`; for a call, why it ended Not delivered, such as `call_refused`; null for a Page of a Team or of everyone in the chat.
  */
 export interface EscalationRunPage {
   /** `mention`, a Page by Mention in the Threads of the chain's Destinations; `call`, a call through a Notification gateway to the confirmed contact of its person (C-30.FR-4), from a step "Call through a Notification gateway" or a call action of a Notification rule. Later versions add kinds; clients show an unknown one as it is. */
@@ -20,6 +21,8 @@ export interface EscalationRunPage {
   gateway: EntityRef | null;
   /** The people the Page names; empty for a Page of a Team or of everyone in the chat. */
   users: UserRef[];
+  /** The people the Page names, in the order of `users`, each with their own outcome; empty for a Page of a Team or of everyone in the chat. */
+  people: EscalationRunPagePerson[];
   /** The Team whose Team mention a `page_team` step wrote; null otherwise. */
   team: TeamRef | null;
   everyone: PageEveryone | null;

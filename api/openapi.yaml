@@ -15324,8 +15324,9 @@ components:
             $ref: '#/components/schemas/EscalationRunPage'
     EscalationRunPage:
       type: object
-      description: 'A Page a step of a run made (C-32.FR-18): its kind, the people it names, or the Team or the word for
-        everyone in the chat of a `page_team` step, the Notification gateway of a call, and its outcome (C-32.FR-10):
+      description: 'A Page a step of a run made (C-32.FR-18): its kind, the people it names with the outcome of each, or
+        the Team or the word for everyone in the chat of a `page_team` step, the Notification gateway of a call, and its
+        outcome (C-32.FR-10):
         `pending` until every Thread reply of it ended, even after one reached someone; then `delivered` when one
         reached a person it names (or, for a Team or everyone in the chat, when one was delivered), else
         `not_delivered`. A Page that could reach nobody when it was made ends `not_delivered` at once. A call is
@@ -15338,6 +15339,7 @@ components:
       required:
       - kind
       - users
+      - people
       - team
       - everyone
       - gateway
@@ -15363,6 +15365,12 @@ components:
           description: The people the Page names; empty for a Page of a Team or of everyone in the chat.
           items:
             $ref: '#/components/schemas/UserRef'
+        people:
+          type: array
+          description: The people the Page names, in the order of `users`, each with their own outcome; empty for a
+            Page of a Team or of everyone in the chat.
+          items:
+            $ref: '#/components/schemas/EscalationRunPagePerson'
         team:
           description: The Team whose Team mention a `page_team` step wrote; null otherwise.
           oneOf:
@@ -15370,6 +15378,32 @@ components:
           - type: 'null'
         everyone:
           $ref: '#/components/schemas/PageEveryone'
+        outcome:
+          type: string
+          enum:
+          - pending
+          - delivered
+          - not_delivered
+        reason:
+          $ref: '#/components/schemas/PageNotDeliveredReason'
+    EscalationRunPagePerson:
+      type: object
+      description: 'A person a Page names, with the outcome of the Page for them (C-32.FR-10, FR-12): `pending` until a
+        delivered Thread reply mentions them or every Thread reply of the Page ended; for a call, until the call ends;
+        `delivered` once a delivered Thread reply mentioned them, in any of the chain''s Destinations, even when a reply
+        in another one ended Not delivered, or, for a call, once the gateway accepted it; else `not_delivered`. A person
+        the Page could not reach when it was made is `not_delivered` at once. `reason`, only with `not_delivered`: why
+        the Page did not reach them, as the `page_not_delivered` of the Timeline names them for it, such as
+        `no_account_link`, `not_delivered` or, for a call, `no_confirmed_contact`; null for the person of a call that
+        ended without a reason, as when it was not made because the chain or the rule that Paged stopped first
+        (C-30.FR-4).'
+      required:
+      - user
+      - outcome
+      - reason
+      properties:
+        user:
+          $ref: '#/components/schemas/UserRef'
         outcome:
           type: string
           enum:
@@ -21147,10 +21181,11 @@ components:
       - test
     WebhookMentionTarget:
       type: object
-      description: A resolved Mention as data (C-15.FR-11). `everyone` has no other fields, `group` has `name`, `user`
-        has `id`, `name` and `login` — the On-call of a Team and the people that `paged` Pages are `user` targets —
-        and `team` has `slug` and `name`, one per Team of the Alert Group for "Team from the label", or the Team of a
-        step "Page the whole Team" on `paged`.
+      description: A resolved Mention as data (C-15.FR-11). `everyone` has `token`, the word of everyone in the chat
+        that the Mention entry or the step "Page the whole Team" chose; `group` has `name`, `user` has `id`, `name` and
+        `login` — the On-call of a Team and the people that `paged` Pages are `user` targets — and `team` has `slug`
+        and `name`, one per Team of the Alert Group for "Team from the label", or the Team of a step "Page the whole
+        Team" on `paged`. The fields of the other types are left out.
       required:
       - type
       properties:
@@ -21161,6 +21196,15 @@ components:
           - group
           - user
           - team
+        token:
+          type: string
+          description: With `everyone` only, the word of everyone in the chat, as a template reads it in the
+            `Everyone` of `.Mentions`; left out for the other types.
+          enum:
+          - channel
+          - here
+          - all
+          - everyone
         id:
           $ref: '#/components/schemas/NullablePublicId'
         name:
@@ -21471,9 +21515,10 @@ components:
           description: True exactly when the event is Loud.
         mentions:
           type: array
-          description: The Mentions of a Loud event as data (C-15.FR-11), empty on a Quiet one. On `paged` they are the
-            people of the Page as `user` targets, or for a step "Page the whole Team" its Team as a `team` target or
-            everyone in the chat as an `everyone` target, never the Destination's Mention entries.
+          description: The Mentions of a Loud event as data (C-15.FR-11), empty on a Quiet one; everyone in the chat
+            appears once per `token`. On `paged` they are the people of the Page as `user` targets, or for a step "Page
+            the whole Team" its Team as a `team` target or everyone in the chat as an `everyone` target with the step's
+            `token`, never the Destination's Mention entries.
           items:
             $ref: '#/components/schemas/WebhookMentionTarget'
         sequence:

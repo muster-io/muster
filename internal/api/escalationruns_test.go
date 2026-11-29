@@ -16,6 +16,9 @@ import (
 	"github.com/muster-io/muster/internal/groups"
 )
 
+// ivanPublicID is a second person the Pages of the runs name.
+const ivanPublicID = "SRIIIIIIIIIIII"
+
 // fakeChainRuns stands for the runs of internal/escalation: the runs of each Alert Group by public_id, and a page of
 // the runs of the chain chainID.
 type fakeChainRuns struct {
@@ -64,13 +67,23 @@ func newFakeChainRuns() *fakeChainRuns {
 					PublicID: bobPublicID, Name: "Petr", Login: "petr"}},
 				Steps: []escalation.RunStepView{{Number: 1, Kind: "page_on_call", At: t0, Outcome: "made",
 					Pages: []escalation.RunPageView{
-						{Kind: "mention", Users: []escalation.UserRef{{PublicID: bobPublicID, Name: "Petr", Login: "petr",
-							Status: "active"}}, Outcome: "delivered"},
-						{Kind: "mention", Users: []escalation.UserRef{{PublicID: bobPublicID, Name: "Petr", Login: "petr",
-							Status: "deleted"}}, Outcome: "not_delivered", Reason: "no_account_link"}}},
+						{Kind: "mention", People: []escalation.RunPagePerson{
+							{User: escalation.UserRef{PublicID: bobPublicID, Name: "Petr", Login: "petr", Status: "active"},
+								Outcome: "delivered"},
+							{User: escalation.UserRef{PublicID: ivanPublicID, Name: "Ivan", Login: "ivan", Status: "active"},
+								Outcome: "not_delivered", Reason: "no_account_link"}}, Outcome: "delivered"},
+						{Kind: "mention", People: []escalation.RunPagePerson{
+							{User: escalation.UserRef{PublicID: bobPublicID, Name: "Petr", Login: "petr", Status: "deleted"},
+								Outcome: "not_delivered", Reason: "no_account_link"}}, Outcome: "not_delivered",
+							Reason: "no_account_link"},
+						{Kind: "call", People: []escalation.RunPagePerson{
+							{User: escalation.UserRef{PublicID: ivanPublicID, Name: "Ivan", Login: "ivan", Status: "active"},
+								Outcome: "not_delivered", Reason: "no_confirmed_contact"}},
+							Gateway: &escalation.GatewayRef{PublicID: "CN00000000GW01", Name: "Example Gateway"},
+							Outcome: "not_delivered", Reason: "no_confirmed_contact"}}},
 					{Number: 2, Kind: "page_team", At: t0, Outcome: "made", Pages: []escalation.RunPageView{
-						{Kind: "mention", Users: []escalation.UserRef{}, Team: owner, Outcome: "pending"},
-						{Kind: "mention", Users: []escalation.UserRef{}, Everyone: "here", Outcome: "delivered"}}},
+						{Kind: "mention", People: []escalation.RunPagePerson{}, Team: owner, Outcome: "pending"},
+						{Kind: "mention", People: []escalation.RunPagePerson{}, Everyone: "here", Outcome: "delivered"}}},
 					{Number: 3, Kind: "page_people", At: t0, Outcome: "skipped", Reason: "severity",
 						Pages: []escalation.RunPageView{}}}},
 			{PublicID: "ER0000000000R4", Group: escalation.RunGroup{PublicID: groupID, Number: 412, Title: "DiskFull",
@@ -101,17 +114,27 @@ func TestEscalationChainRunsAPI(t *testing.T) {
 		r.Steps[2].Reason.MustGet() != "severity" || r.Steps[2].Outcome != "skipped" {
 		t.Errorf("run %s", a.body)
 	}
-	// The Pages of each step (C-32.AC-17, FR-18): people with their outcome and reason, a Team, a word for everyone,
-	// none for a skipped step.
+	// The Pages of each step (C-32.AC-17, FR-18): their outcome and reason, and their people, in users and in people
+	// with the outcome and the reason of each (C-32.FR-10, FR-12) — on a Page delivered to one of them, the other not
+	// delivered —, a call with its person, a Team and a word for everyone with nobody, none for a skipped step.
+	petr := `{"deactivated":false,"id":"` + bobPublicID + `","login":"petr","name":"Petr"}`
+	gone := `{"deactivated":true,"id":"` + bobPublicID + `","login":"petr","name":"Petr"}`
+	ivan := `{"deactivated":false,"id":"` + ivanPublicID + `","login":"ivan","name":"Ivan"}`
 	for _, want := range []string{
-		`"pages":[{"everyone":null,"gateway":null,"kind":"mention","outcome":"delivered","reason":null,"team":null,` +
-			`"users":[{"deactivated":false,"id":"` + bobPublicID + `","login":"petr","name":"Petr"}]},` +
-			`{"everyone":null,"gateway":null,"kind":"mention","outcome":"not_delivered","reason":"no_account_link",` +
-			`"team":null,"users":[{"deactivated":true,"id":"` + bobPublicID + `","login":"petr","name":"Petr"}]}]`,
-		`"pages":[{"everyone":null,"gateway":null,"kind":"mention","outcome":"pending","reason":null,` +
+		`"pages":[{"everyone":null,"gateway":null,"kind":"mention","outcome":"delivered",` +
+			`"people":[{"outcome":"delivered","reason":null,"user":` + petr + `},` +
+			`{"outcome":"not_delivered","reason":"no_account_link","user":` + ivan + `}],` +
+			`"reason":null,"team":null,"users":[` + petr + `,` + ivan + `]},` +
+			`{"everyone":null,"gateway":null,"kind":"mention","outcome":"not_delivered",` +
+			`"people":[{"outcome":"not_delivered","reason":"no_account_link","user":` + gone + `}],` +
+			`"reason":"no_account_link","team":null,"users":[` + gone + `]},` +
+			`{"everyone":null,"gateway":{"id":"CN00000000GW01","name":"Example Gateway"},"kind":"call",` +
+			`"outcome":"not_delivered","people":[{"outcome":"not_delivered","reason":"no_confirmed_contact",` +
+			`"user":` + ivan + `}],"reason":"no_confirmed_contact","team":null,"users":[` + ivan + `]}]`,
+		`"pages":[{"everyone":null,"gateway":null,"kind":"mention","outcome":"pending","people":[],"reason":null,` +
 			`"team":{"deleted":false,"id":"` + teamID + `","name":"Payments","slug":"payments"},"users":[]},` +
-			`{"everyone":"here","gateway":null,"kind":"mention","outcome":"delivered","reason":null,"team":null,` +
-			`"users":[]}]`,
+			`{"everyone":"here","gateway":null,"kind":"mention","outcome":"delivered","people":[],"reason":null,` +
+			`"team":null,"users":[]}]`,
 		`"outcome":"skipped","pages":[]`,
 	} {
 		if !strings.Contains(string(a.body), want) {

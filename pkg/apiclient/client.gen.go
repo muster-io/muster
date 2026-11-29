@@ -1078,6 +1078,27 @@ func (e EscalationRunPageOutcome) Valid() bool {
 	}
 }
 
+// Defines values for EscalationRunPagePersonOutcome.
+const (
+	EscalationRunPagePersonOutcomeDelivered    EscalationRunPagePersonOutcome = "delivered"
+	EscalationRunPagePersonOutcomeNotDelivered EscalationRunPagePersonOutcome = "not_delivered"
+	EscalationRunPagePersonOutcomePending      EscalationRunPagePersonOutcome = "pending"
+)
+
+// Valid indicates whether the value is a known member of the EscalationRunPagePersonOutcome enum.
+func (e EscalationRunPagePersonOutcome) Valid() bool {
+	switch e {
+	case EscalationRunPagePersonOutcomeDelivered:
+		return true
+	case EscalationRunPagePersonOutcomeNotDelivered:
+		return true
+	case EscalationRunPagePersonOutcomePending:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for EscalationRunSourceKind.
 const (
 	EscalationRunSourceKindRoute EscalationRunSourceKind = "route"
@@ -4564,6 +4585,30 @@ func (e WebhookEventName) Valid() bool {
 	}
 }
 
+// Defines values for WebhookMentionTargetToken.
+const (
+	WebhookMentionTargetTokenAll      WebhookMentionTargetToken = "all"
+	WebhookMentionTargetTokenChannel  WebhookMentionTargetToken = "channel"
+	WebhookMentionTargetTokenEveryone WebhookMentionTargetToken = "everyone"
+	WebhookMentionTargetTokenHere     WebhookMentionTargetToken = "here"
+)
+
+// Valid indicates whether the value is a known member of the WebhookMentionTargetToken enum.
+func (e WebhookMentionTargetToken) Valid() bool {
+	switch e {
+	case WebhookMentionTargetTokenAll:
+		return true
+	case WebhookMentionTargetTokenChannel:
+		return true
+	case WebhookMentionTargetTokenEveryone:
+		return true
+	case WebhookMentionTargetTokenHere:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for WebhookMentionTargetType.
 const (
 	WebhookMentionTargetTypeEveryone WebhookMentionTargetType = "everyone"
@@ -6389,7 +6434,7 @@ type EscalationRunList struct {
 	NextCursor nullable.Nullable[string] `json:"next_cursor"`
 }
 
-// EscalationRunPage A Page a step of a run made (C-32.FR-18): its kind, the people it names, or the Team or the word for everyone in the chat of a `page_team` step, the Notification gateway of a call, and its outcome (C-32.FR-10): `pending` until every Thread reply of it ended, even after one reached someone; then `delivered` when one reached a person it names (or, for a Team or everyone in the chat, when one was delivered), else `not_delivered`. A Page that could reach nobody when it was made ends `not_delivered` at once. A call is `pending` until it ends, `delivered` once the gateway accepted it, and `not_delivered` when it ended Not delivered, with its reason, or when it was not made because the chain or the rule that Paged stopped first, as on an acknowledgement, without one (C-30.FR-4). `reason`, only with `not_delivered`: for a Page of people that ended at once, the one reason all its people missed it for, such as `no_account_link`, null when they missed it for several; for one whose Thread replies ended without reaching anyone, `not_delivered`; for a call, why it ended Not delivered, such as `call_refused`; null for a Page of a Team or of everyone in the chat.
+// EscalationRunPage A Page a step of a run made (C-32.FR-18): its kind, the people it names with the outcome of each, or the Team or the word for everyone in the chat of a `page_team` step, the Notification gateway of a call, and its outcome (C-32.FR-10): `pending` until every Thread reply of it ended, even after one reached someone; then `delivered` when one reached a person it names (or, for a Team or everyone in the chat, when one was delivered), else `not_delivered`. A Page that could reach nobody when it was made ends `not_delivered` at once. A call is `pending` until it ends, `delivered` once the gateway accepted it, and `not_delivered` when it ended Not delivered, with its reason, or when it was not made because the chain or the rule that Paged stopped first, as on an acknowledgement, without one (C-30.FR-4). `reason`, only with `not_delivered`: for a Page of people that ended at once, the one reason all its people missed it for, such as `no_account_link`, null when they missed it for several; for one whose Thread replies ended without reaching anyone, `not_delivered`; for a call, why it ended Not delivered, such as `call_refused`; null for a Page of a Team or of everyone in the chat.
 type EscalationRunPage struct {
 	// Everyone The word for everyone in the chat that a `page_team` step wrote instead of a Team mention; null otherwise.
 	Everyone nullable.Nullable[PageEveryone] `json:"everyone"`
@@ -6400,6 +6445,9 @@ type EscalationRunPage struct {
 	// Kind `mention`, a Page by Mention in the Threads of the chain's Destinations; `call`, a call through a Notification gateway to the confirmed contact of its person (C-30.FR-4), from a step "Call through a Notification gateway" or a call action of a Notification rule. Later versions add kinds; clients show an unknown one as it is.
 	Kind    EscalationRunPageKind    `json:"kind"`
 	Outcome EscalationRunPageOutcome `json:"outcome"`
+
+	// People The people the Page names, in the order of `users`, each with their own outcome; empty for a Page of a Team or of everyone in the chat.
+	People []EscalationRunPagePerson `json:"people"`
 
 	// Reason Why a Page reached its person nowhere (`page_not_delivered`): the Notification gateway refused the call (`call_refused`), answered what Muster cannot classify (`call_unknown`), or kept failing until the retry budget was used (`call_budget_used`); the person had no confirmed contact at the gateway at the first attempt (`no_confirmed_contact`); the gateway was deleted, or is no Notification gateway any more, before the call was sent (`gateway_deleted`); or the call came due while the gateway was Broken, and is never sent (`gateway_broken`). A Page by Mention (C-32.FR-10): none of its chain's Destinations has the Alert Group's Root message (`no_root_message`), the person has no Account link in the Identity space of any of them (`no_account_link`), or every Thread reply that would mention them ended Not delivered, was withheld while its Destination was Broken, or was never sent because its Root message ended Not delivered (`not_delivered`). Null for the other events of the kind. Later versions add reasons; clients show an unknown one as it is.
 	Reason nullable.Nullable[PageNotDeliveredReason] `json:"reason"`
@@ -6416,6 +6464,20 @@ type EscalationRunPageKind string
 
 // EscalationRunPageOutcome defines model for EscalationRunPage.Outcome.
 type EscalationRunPageOutcome string
+
+// EscalationRunPagePerson A person a Page names, with the outcome of the Page for them (C-32.FR-10, FR-12): `pending` until a delivered Thread reply mentions them or every Thread reply of the Page ended; for a call, until the call ends; `delivered` once a delivered Thread reply mentioned them, in any of the chain's Destinations, even when a reply in another one ended Not delivered, or, for a call, once the gateway accepted it; else `not_delivered`. A person the Page could not reach when it was made is `not_delivered` at once. `reason`, only with `not_delivered`: why the Page did not reach them, as the `page_not_delivered` of the Timeline names them for it, such as `no_account_link`, `not_delivered` or, for a call, `no_confirmed_contact`; null for the person of a call that ended without a reason, as when it was not made because the chain or the rule that Paged stopped first (C-30.FR-4).
+type EscalationRunPagePerson struct {
+	Outcome EscalationRunPagePersonOutcome `json:"outcome"`
+
+	// Reason Why a Page reached its person nowhere (`page_not_delivered`): the Notification gateway refused the call (`call_refused`), answered what Muster cannot classify (`call_unknown`), or kept failing until the retry budget was used (`call_budget_used`); the person had no confirmed contact at the gateway at the first attempt (`no_confirmed_contact`); the gateway was deleted, or is no Notification gateway any more, before the call was sent (`gateway_deleted`); or the call came due while the gateway was Broken, and is never sent (`gateway_broken`). A Page by Mention (C-32.FR-10): none of its chain's Destinations has the Alert Group's Root message (`no_root_message`), the person has no Account link in the Identity space of any of them (`no_account_link`), or every Thread reply that would mention them ended Not delivered, was withheld while its Destination was Broken, or was never sent because its Root message ended Not delivered (`not_delivered`). Null for the other events of the kind. Later versions add reasons; clients show an unknown one as it is.
+	Reason nullable.Nullable[PageNotDeliveredReason] `json:"reason"`
+
+	// User A User. Used wherever the person must be a User: the Owner and the previous Owner.
+	User UserRef `json:"user"`
+}
+
+// EscalationRunPagePersonOutcome defines model for EscalationRunPagePerson.Outcome.
+type EscalationRunPagePersonOutcome string
 
 // EscalationRunSource What named the chain of a run on an Alert Group, its Route or one of its Teams.
 type EscalationRunSource struct {
@@ -8378,7 +8440,7 @@ type OutgoingWebhookEvent struct {
 	// Event One of the lifecycle event names (see `LifecycleEvent`) or `test`, which only a Destination test sends. New names are added within `version` 1; receivers ignore names they do not know.
 	Event WebhookEventName `json:"event"`
 
-	// Mentions The Mentions of a Loud event as data (C-15.FR-11), empty on a Quiet one. On `paged` they are the people of the Page as `user` targets, or for a step "Page the whole Team" its Team as a `team` target or everyone in the chat as an `everyone` target, never the Destination's Mention entries.
+	// Mentions The Mentions of a Loud event as data (C-15.FR-11), empty on a Quiet one; everyone in the chat appears once per `token`. On `paged` they are the people of the Page as `user` targets, or for a step "Page the whole Team" its Team as a `team` target or everyone in the chat as an `everyone` target with the step's `token`, never the Destination's Mention entries.
 	Mentions []WebhookMentionTarget `json:"mentions"`
 
 	// Notify True exactly when the event is Loud.
@@ -11315,15 +11377,21 @@ type WebhookEventsConfig struct {
 	Url string `json:"url"`
 }
 
-// WebhookMentionTarget A resolved Mention as data (C-15.FR-11). `everyone` has no other fields, `group` has `name`, `user` has `id`, `name` and `login` — the On-call of a Team and the people that `paged` Pages are `user` targets — and `team` has `slug` and `name`, one per Team of the Alert Group for "Team from the label", or the Team of a step "Page the whole Team" on `paged`.
+// WebhookMentionTarget A resolved Mention as data (C-15.FR-11). `everyone` has `token`, the word of everyone in the chat that the Mention entry or the step "Page the whole Team" chose; `group` has `name`, `user` has `id`, `name` and `login` — the On-call of a Team and the people that `paged` Pages are `user` targets — and `team` has `slug` and `name`, one per Team of the Alert Group for "Team from the label", or the Team of a step "Page the whole Team" on `paged`. The fields of the other types are left out.
 type WebhookMentionTarget struct {
 	// Id A `public_id` in the format of `PublicId`, or null.
 	Id    nullable.Nullable[NullablePublicId] `json:"id,omitempty"`
 	Login nullable.Nullable[string]           `json:"login,omitempty"`
 	Name  nullable.Nullable[string]           `json:"name,omitempty"`
 	Slug  nullable.Nullable[string]           `json:"slug,omitempty"`
-	Type  WebhookMentionTargetType            `json:"type"`
+
+	// Token With `everyone` only, the word of everyone in the chat, as a template reads it in the `Everyone` of `.Mentions`; left out for the other types.
+	Token *WebhookMentionTargetToken `json:"token,omitempty"`
+	Type  WebhookMentionTargetType   `json:"type"`
 }
+
+// WebhookMentionTargetToken With `everyone` only, the word of everyone in the chat, as a template reads it in the `Everyone` of `.Mentions`; left out for the other types.
+type WebhookMentionTargetToken string
 
 // WebhookMentionTargetType defines model for WebhookMentionTarget.Type.
 type WebhookMentionTargetType string
