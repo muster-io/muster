@@ -303,15 +303,22 @@ vulncheck: $(GOVULNCHECK) ## Find vulnerable code that is called (govulncheck) a
 	done; \
 	exit $$failed
 
-# One JSON report and one log per package and a summary.txt in $(MUTATION_DIR). There are no thresholds: only a
-# gremlins error fails the target. A mutant's timeout is a multiple of the coverage run's duration, so -count=1 keeps
-# that run out of the test cache, which would shrink the timeout to almost nothing.
+# One JSON report and one log per package and a summary.txt in $(MUTATION_DIR). There are no thresholds: only failing
+# tests or a gremlins error fail the target. A mutant's timeout is a multiple of the duration of gremlins' coverage run,
+# so the same run goes first as a warm-up that compiles the package and its tests: the run gremlins times then measures
+# the tests and the link, and a mutant gets the same timeout on a fresh runner as with a warm build cache. -count=1
+# keeps both runs out of the test cache, which would shrink the timeout to almost nothing.
 mutation: $(GREMLINS) ## Run mutation testing over the core packages, report only
 	@rm -rf $(MUTATION_DIR); mkdir -p $(MUTATION_DIR); \
 	summary=$(MUTATION_DIR)/summary.txt; : >$$summary; failed=0; ran=0; \
 	for pkg in $(MUTATION_PKGS); do \
 		if [ ! -d "$$pkg" ]; then echo "$$pkg: does not exist yet, skipped" >>$$summary; continue; fi; \
 		ran=1; name=$$(echo "$$pkg" | tr / -); \
+		echo "$(GO) test -cover -coverprofile=$(MUTATION_DIR)/$$name.warmup.cover ./$$pkg/..."; \
+		if ! GOFLAGS="$(GOFLAGS) -count=1" $(GO) test -cover -coverprofile=$(MUTATION_DIR)/$$name.warmup.cover \
+			./$$pkg/... >$(MUTATION_DIR)/$$name.warmup.log 2>&1; then \
+			failed=1; echo "$$pkg: the tests fail, see $(MUTATION_DIR)/$$name.warmup.log" >>$$summary; continue; \
+		fi; \
 		echo "$(GREMLINS) unleash --config .gremlins.yaml --output $(MUTATION_DIR)/$$name.json ./$$pkg"; \
 		if GOFLAGS="$(GOFLAGS) -count=1" $(GREMLINS) unleash --config .gremlins.yaml \
 			--output $(abspath $(MUTATION_DIR))/$$name.json \

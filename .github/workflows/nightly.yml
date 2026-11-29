@@ -12,10 +12,15 @@ permissions:
   contents: read
 
 jobs:
+  # One job per package of MUTATION_PKGS in the Makefile: in a row they outlast a runner; internal/groups takes an hour.
   mutation:
-    name: mutation
+    name: mutation (${{ matrix.package }})
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [groups, delivery, routing, timers]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,13 +29,28 @@ jobs:
         with:
           go-version-file: go.mod
       - uses: ./.github/actions/cache-go-tools
-      - run: make mutation
+      - run: make mutation MUTATION_PKGS=internal/${{ matrix.package }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: mutation-report
+          name: mutation-report-${{ matrix.package }}
           path: bin/mutation/
           retention-days: 30
+      - name: write the job summary
+        if: always()
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2016 # the backticks are the Markdown code fence
+          {
+            printf '## Mutation testing: internal/%s\n\n' "$PACKAGE"
+            if [ -f bin/mutation/summary.txt ]; then
+              printf '```\n%s\n```\n' "$(cat bin/mutation/summary.txt)"
+            else
+              printf 'No summary was written.\n'
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
 
   vulncheck:
     name: vulncheck
