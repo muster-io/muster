@@ -352,13 +352,21 @@ func escalationRunOf(r escalation.ChainRun) gen.EscalationRun {
 	return out
 }
 
-// escalationRunPageOf is the API form of a Page a step of a run made.
+// escalationRunPageOf is the API form of a Page a step of a run made: its people both as users and, each with the
+// outcome of the Page for them, as people.
 func escalationRunPageOf(p escalation.RunPageView) gen.EscalationRunPage {
-	out := gen.EscalationRunPage{Kind: gen.EscalationRunPageKind(p.Kind), Users: make([]gen.UserRef, len(p.Users)),
-		Outcome: gen.EscalationRunPageOutcome(p.Outcome)}
-	for i, u := range p.Users {
+	out := gen.EscalationRunPage{Kind: gen.EscalationRunPageKind(p.Kind), Users: make([]gen.UserRef, len(p.People)),
+		People: make([]gen.EscalationRunPagePerson, len(p.People)), Outcome: gen.EscalationRunPageOutcome(p.Outcome)}
+	for i, person := range p.People {
+		u := person.User
 		login := u.Login
 		out.Users[i] = gen.UserRef{Id: u.PublicID, Name: u.Name, Login: &login, Deactivated: u.Status == "deleted"}
+		out.People[i] = gen.EscalationRunPagePerson{User: out.Users[i],
+			Outcome: gen.EscalationRunPagePersonOutcome(person.Outcome)}
+		out.People[i].Reason.SetNull()
+		if person.Reason != "" {
+			out.People[i].Reason.Set(gen.PageNotDeliveredReason(person.Reason))
+		}
 	}
 	out.Team.SetNull()
 	if p.Team != nil {

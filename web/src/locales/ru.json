@@ -1595,6 +1595,22 @@
       "notDelivered": "не доставлен",
       "other": "Призыв не доставлен: {{reason}}",
       "pending": "ожидает",
+      "person": {
+        "callBudgetUsed": "шлюз отвечал ошибками, пока не кончились повторы",
+        "callRefused": "шлюз отказал в звонке",
+        "callUnknown": "шлюз ответил то, что Muster не может разобрать",
+        "delivered": "{{person}} — доставлено",
+        "gatewayBroken": "шлюз был в состоянии Broken, когда подошло время звонка",
+        "gatewayDeleted": "шлюз удалили до отправки звонка",
+        "noAccountLink": "нет привязки к {{messenger}}",
+        "noAccountLinkHere": "нет привязки",
+        "noConfirmedContact": "нет подтверждённого контакта у шлюза",
+        "noRootMessage": "в местах доставки цепочки нет корневого сообщения",
+        "notDelivered": "{{person}} — не доставлено",
+        "notDeliveredWhy": "{{person}} — не доставлено: {{reason}}",
+        "pending": "{{person}} — ожидает",
+        "threadNotDelivered": "ни один ответ в треде не дошёл"
+      },
       "severalReasons": "Призыв не доставлен: {{people}} — по нескольким причинам",
       "team": "Упоминание команды: {{team}}",
       "threadNotDelivered": "Призыв не доставлен: ответы в треде не доставлены"
