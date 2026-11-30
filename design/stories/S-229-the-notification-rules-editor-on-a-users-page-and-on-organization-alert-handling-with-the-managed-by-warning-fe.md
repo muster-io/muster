@@ -17,6 +17,7 @@ files_touched:
   - web/src/components/notification-rule-list.tsx
   - web/src/components/notification-rule-preview.tsx
   - web/src/components/notification-rule-preview.test.tsx
+  - web/src/components/notification-rules-section.tsx
   - web/src/lib/notification-rule-editor.ts
   - web/src/lib/notification-rule-editor.test.ts
   - web/src/test/fixtures/notification-rules.ts
@@ -87,7 +88,10 @@ issue: 836
   следуют этим правилам, сразу получат изменение.»; the preview's titles "What happens when {name} is Paged
   {importance}" / «Что произойдёт, когда пользователя {name} вызовут {importance}» and "What happens when someone who
   follows these rules is Paged {importance}" / «Что произойдёт, когда того, кто следует этим правилам, вызовут
-  {importance}»; the warning of the Alert handling page is S-181's; every other text is S-228's.
+  {importance}»; on a User's page the text of custom rules, which the User may also have set in their profile since
+  S-228, "These rules are custom: they were set by {name}, through the API or by an Admin." / «Эти правила особые: их
+  задали пользователь {name}, администратор или через API.», which `notification-rules-section.tsx` words; the warning
+  of the Alert handling page is S-181's; every other text is S-228's.
 
 ## Steps
 
