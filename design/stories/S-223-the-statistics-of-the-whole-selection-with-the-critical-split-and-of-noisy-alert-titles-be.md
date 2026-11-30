@@ -4,7 +4,7 @@ title: The statistics of the whole selection with the critical split, and the st
 capability: C-40
 kind: be
 layer: L2
-depends_on: [S-029, S-174, S-206, S-111]
+depends_on: [S-029, S-174, S-111]
 covers: [C-40.FR-2, C-40.FR-3, C-40.FR-4, C-40.FR-5, C-40.FR-7, C-40.FR-10, C-40.AC-1, C-40.AC-2, C-40.AC-5, C-40.AC-6]
 files_touched:
   - api/openapi.yaml
@@ -28,11 +28,11 @@ acceptance:
   - "[C-40.FR-2, C-40.FR-3, C-40.AC-6] `group_by=all` takes `from`, `to`, `time_zone` and every filter of the operation — `route`, `integration`, `severity`, `urgent`, `team` with `mine`, `reopened`, `label` and `first_acknowledged_by` — combined with AND and matched as the other `group_by` values match them; a Viewer's and a Responder's token read it as an Admin's does, and one without `alert-groups:read` gets `403` (`statistics_integration_test.go`, `alertgroups_test.go`)."
   - "[C-40.FR-7, C-40.AC-5] `getAlertTitleStatistics` (`/alert-title-statistics`) lists, for the Alert Groups that started in [`from`, `to`) and match the filters of `getAlertGroupStatistics`, the titles (C-09.FR-23) with more than one Alert Group, up to `dashboard.noisy_alerts` (10), most Alert Groups first, ties by the sum of their `reopen_count`, then by title: of three `KubePodCrashLooping` — one reopened twice, two resolved without an acknowledgement — two `NodeDown` with one Reopen between them, two `DiskFull` with none and one `CertExpiring`, it answers `KubePodCrashLooping` with 3 Alert Groups, 2 Reopens, 2 never acknowledged, then `NodeDown`, then `DiskFull`, and no `CertExpiring` (`titlestatistics_test.go`, `statistics_integration_test.go`)."
   - "[C-40.FR-7] Each title item has `alert_group_count`, `reopen_count`, `never_acknowledged_count` — the Alert Groups resolved with no `first_acknowledged_at` —, `time_to_resolve` (a `DurationStats` of the resolved ones, with null times and count 0 for none) and `routes`, the Routes the Alert Groups came through, by name, each an `EntityRef`; it reads summary rows only and never the Alerts inside Alert Groups, so a title is the Alert Group's `title` as stored and two Alert Groups of one title on two Routes count together (`titlestatistics_test.go`, `statistics_integration_test.go`)."
-  - "[C-40.FR-10] Both reads start from the Alert Groups that started in the period through `alert_groups_started_idx`, filter by `org_id` in every query (lint 1) and write nothing; an Alert Group attached to a main one is left out as `getAlertGroupStatistics` leaves it out (C-37, S-206); the plans are checked in S-224 on the data of P-96 (`statistics_integration_test.go`, `make lint-arch`)."
+  - "[C-40.FR-10] Both reads start from the Alert Groups that started in the period through `alert_groups_started_idx`, filter by `org_id` in every query (lint 1) and write nothing; an Alert Group resolved with its main one is left out of both by the exclusion of C-37.FR-14, which S-206 adds, and whichever of S-206 and this story merges second applies it to the reads of the other, as S-198 does for the rows of C-34; the plans are checked in S-224 on the data of P-96 (`statistics_integration_test.go`, `make lint-arch`)."
   - "[C-40.FR-3] `getAlertTitleStatistics` has `x-permission: alert-groups:read` and `x-listener: app`; without authentication it answers `401`, with an unknown `team` or `route` `422` `unknown_id`, as `getAlertGroupStatistics` does; the statistics page still builds against the regenerated client and shows the views By route, By integration, By team and By people as before (`alertgroups_test.go`, `make ci`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 830
 ---
 
 # S-223. The statistics of the whole selection with the critical split, and the statistics of noisy alert titles (BE)
@@ -129,14 +129,13 @@ statistics still shows By route with the numbers of S-174's fixtures.
 
 ## Open questions
 
-- **The shape of the additions.** The PRD names `group_by=all`, the per-day split by critical and below critical and the
-  hours of a period of a day or less, but not the field names; this story adds `critical_count` to `StatisticsDay` for
-  every `group_by`, `per_hour` beside `per_day`, and a nullable `subject`. Say if the review wants the split only on
-  `all` or other names, before the generated clients carry them (the Terraform provider and the statistics page read
-  this schema).
-- **Which Severity level is "critical".** C-40.FR-5 refers to C-26.FR-8 for the split; this story takes the
-  Organization's level that C-26 names critical, as the Minimum severity of a Route does. Confirm that no second level
-  counts as critical for the dashboard.
+- **The shape of the additions (settled).** The PRD names `group_by=all`, the per-day split by critical and below
+  critical and the hours of a period of a day or less, but not the field names; this story adds `critical_count` to
+  `StatisticsDay` for every `group_by`, `per_hour` beside `per_day`, and a nullable `subject`. Settled by the
+  maintainer (journal D764): the names of the 0.2.x stories are accepted.
+- **Which Severity level is "critical" (settled).** C-40.FR-5 refers to C-26.FR-8 for the split; this story takes the
+  Organization's level that C-26 names critical, as the Minimum severity of a Route does. Settled by the maintainer
+  (journal D768): critical is C-26.FR-8's level, and no second level counts as critical for the dashboard.
 
 ## Notes
 
@@ -147,8 +146,9 @@ statistics still shows By route with the numbers of S-174's fixtures.
   the measurements of S-224 call for comes with that story.
 - The counts of open Alert Groups are two calls of `getAlertGroupCounts` (the statuses, then `unclaimed=true`), as C-40
   says; the dashboard adds no operation for them, and neither period nor `first_acknowledged_by` is sent to it (S-225).
-- An Alert Group resolved together with its main one is left out of the statistics (S-206); the dashboard inherits it,
-  which the documentation of S-227 names.
+- An Alert Group resolved together with its main one is left out of the statistics (C-37.FR-14, S-206); the dashboard
+  inherits it, which the documentation of S-227 names. This story no longer depends on S-206: whichever of the two
+  merges second applies the exclusion to the reads of the other (`titlestatistics.go` is in S-206's files for that).
 
 ## Coverage
 

@@ -4,7 +4,7 @@ title: The "Kept back" banner, badge and filter on the Alert Group page and list
 capability: C-34
 kind: fe
 layer: L2
-depends_on: [S-194, S-192, S-159]
+depends_on: [S-194, S-243, S-159]
 covers: [C-34.FR-20, C-34.FR-13, C-34.FR-17, C-34.AC-16]
 files_touched:
   - web/src/routes/alert-groups.$alertGroupId.tsx
@@ -36,7 +36,7 @@ acceptance:
   - "[C-34.FR-17] The delivery state of a Destination where an Alert Group resolved during a window was never posted reads \"Not posted: resolved during a Maintenance window\" (`alert-group-deliveries.test.tsx`, `maintenance-windows.spec.ts`)."
 verify: "make ci e2e-web"
 operator_attention: false
-issue: null
+issue: 802
 ---
 
 # S-195. The "Kept back" banner, badge and filter on the Alert Group page and list, and the marks in the Timeline and delivery states (FE)
@@ -52,12 +52,13 @@ issue: null
 
 **OUT**
 
-- The sections of the Integration, Route and Team pages and the list of windows: S-194. The API: S-190 to S-192.
+- The sections of the Integration, Route and Team pages and the list of windows: S-194. The API: S-190 to S-192, S-242
+  and S-243.
 
 ## Contracts
 
 - **API used**: `getAlertGroup` (`kept_back`, `maintenance_windows`), `listAlertGroupDeliveries` (the `withheld_reason`
-  `resolved_in_maintenance` of an `AlertGroupDelivery`, added by S-192), `listAlertGroups` (`kept_back`),
+  `resolved_in_maintenance` of an `AlertGroupDelivery`, added by S-243), `listAlertGroups` (`kept_back`),
   `getAlertGroupTimeline` (the entries with `maintenance_window` and `cause`).
 - **Components**: `alert-group-kept-back.tsx` — the banner of the page, from `maintenance_windows`, with the window's
   object, end and a link to the object's page; `alert-group-header.tsx` shows it and the badge; `alert-group-table.tsx`
@@ -102,13 +103,14 @@ None.
 
 - Suggested commit: `feat(web): show kept-back alert groups on their page and in the list`.
 - Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases.
-- Placed after S-192 so that the delivery state exists in the API; it depends on S-194 for the specs' shared helpers.
+- Placed after S-243 so that the delivery state `withheld_reason` exists in the API, and so after S-242, whose batches
+  release an Alert Group when its window is closed; it depends on S-194 for the specs' shared helpers.
 
 ## Coverage
 
 | ID | Covered | Note |
 |---|---|---|
-| C-34.FR-13 | partial | the Timeline texts; the events are S-191, S-192 |
-| C-34.FR-17 | partial | the delivery state's text; the rule is S-192 |
+| C-34.FR-13 | partial | the Timeline texts; the events are S-191's and S-242's, their messenger effects S-192's and S-243's |
+| C-34.FR-17 | partial | the delivery state's text; the rule is S-243 |
 | C-34.FR-20 | partial | the Alert Group page and list; the Integration, Route and Team pages and the list of windows are completed by S-194 |
 | C-34.AC-16 | partial | the Alert Group page and list at 360 px; the other pages are completed by S-194 |

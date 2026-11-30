@@ -37,7 +37,7 @@ acceptance:
   - "[C-39.FR-2] Every new text exists in English and Russian, and a change of the theme in one tab reaches another open tab, or another browser, the next time it reads the profile (`theme-switch.test.tsx`, `theme.spec.ts`, the missing-key check of `make ci`)."
 verify: "make ci e2e-web docs-check"
 operator_attention: false
-issue: null
+issue: 828
 ---
 
 # S-221. The theme switch in the profile and the user menu, applied before the first paint, with the documentation (FE)

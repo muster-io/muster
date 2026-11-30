@@ -36,7 +36,7 @@ acceptance:
   - "[C-41.FR-10, C-41.AC-7] At 360 CSS pixels wide the editor on both pages is one rule under the other with the preview under each and works with the buttons alone, with no horizontal scrolling of the page, in English and in Russian; every new text exists in English and Russian with Russian plurals (`phone-width.spec.ts`, the missing-key check of `make ci`)."
 verify: "make ci e2e-web"
 operator_attention: false
-issue: null
+issue: 836
 ---
 
 # S-229. The Notification rules editor on a User's page and on Organization → Alert handling, with the Managed by warning (FE)
