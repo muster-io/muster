@@ -732,6 +732,10 @@ func TestMattermost(t *testing.T) {
 	e.notify("d1", "new alerts added")
 	g2 := e.groupOf("c2")
 	root2 := e.root(e.number(g2))
+	// The post is made before the delivery worker records its publication, which the Timeline lists.
+	eventually(t, "the publication of the second alert group", func() bool {
+		return slices.Contains(deliveryEvents(e.timeline(g2, "")), "publication")
+	})
 	entries, entries2 := len(e.timeline(g, "")), len(e.timeline(g2, ""))
 	e.callback(http.MethodPost, conn, press(root2.ID, ctx), pressAnswer(notVerified))
 	var statuses []int
