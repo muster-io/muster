@@ -174,6 +174,11 @@ event table](../l1/reference.md#lifecycle-events-added-in-l2).
   Alert Group that is not Urgent (C-11.FR-6). This Publication is its first Publication: where it is firing and nobody
   owns it, its ack timeout and its chains start at it, as C-17.FR-1 and C-32.FR-5 say; where no Destination can
   publish it, its chains start when it stops being kept back.
+
+  _Revised for L2 (2026-11-30, journal D768):_ the mark names an end only when a window's end, early close, change or
+  deletion stopped keeping the Alert Group back. When it stops being kept back for another cause — it became Urgent, a
+  Team joined, it moved to another Route, or an Attach or a Detach decided it (FR-8, FR-13) — no window ended, so the
+  mark reads "Published after a Maintenance window", without a time.
 - **C-34.FR-19** An open Alert Group that was already published when it became kept back has its Root messages brought
   to its current state, with the mark of FR-11 removed. Where it is firing and nobody owns it, one Loud Thread reply
   "The Maintenance window ended: still firing, {N} alerts" (FR-13) is sent in each of its Destinations, and its
@@ -182,6 +187,11 @@ event table](../l1/reference.md#lifecycle-events-added-in-l2).
   that it reached meanwhile — by a rise in Severity level or a Team that joined — records `destination_joined` instead:
   Loudly, with the Mentions of the entries for `new_alert_group`, if it is firing; Quietly if it is acknowledged or
   snoozed (ADR-0005, ADR-0018, C-26.FR-5; journal D512).
+
+  _Revised for L2 (2026-11-30, journal D768):_ the Thread reply says "The Maintenance window ended" only when a window's
+  end, early close, change or deletion stopped keeping the Alert Group back. For another cause — it became Urgent, a
+  Team joined, it moved to another Route, or an Attach or a Detach decided it — the reply is "No longer kept back by a
+  Maintenance window: still firing, {N} alerts".
 
 ### UI, API and observability
 
@@ -227,8 +237,10 @@ presets, "Reason", "Let Urgent Alert Groups through", "End now", "Change", "Dele
 until {time}: {N} Alert Groups kept back.", and on the Team page the hint of FR-20. Configuration → "Maintenance
 windows": the list of FR-20. Alert Group page → the banner of FR-20; Alert Group list → the filter and badge "Kept
 back". Root message → "In a Maintenance window until {time}" (FR-11) and "Published after a Maintenance window that
-ended at {time}" (FR-18); Thread reply → "The Maintenance window ended: still firing, {N} alerts" (FR-19). The approved
-mockups of the core show the windows on the Team and Route pages (L2 §5.2).
+ended at {time}", or "Published after a Maintenance window" when no window ended (FR-18); Thread reply → "The
+Maintenance window ended: still firing, {N} alerts", or "No longer kept back by a Maintenance window: still firing, {N}
+alerts" when no window ended (FR-19). The approved mockups of the core show the windows on the Team and Route pages
+(L2 §5.2).
 
 ## API surface
 

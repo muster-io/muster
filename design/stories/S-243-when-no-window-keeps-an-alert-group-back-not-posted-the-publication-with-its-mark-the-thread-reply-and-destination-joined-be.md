@@ -50,6 +50,7 @@ acceptance:
   - "[C-34.FR-13, C-34.FR-18, C-34.AC-5] An open Alert Group that stops being kept back and was never published is published in every Destination it reaches now, with the mark \"Published after a Maintenance window that ended at {time}\", in the rendered text and in the bridge `layout`: Loudly, with the Mentions of the entries for `new_alert_group`, when firing and nobody owns it, Quietly in its status when acknowledged or snoozed, without a `destination_joined` of its own; its first Publication starts its ack timeout and chains as C-17.FR-1 and C-32.FR-5 say (`publication_test.go`, `render_test.go`, `layout_test.go`, `test/e2e/maintenance_release_test.go`)."
   - "[C-34.FR-18, C-34.AC-5, C-11.FR-6] More Alert Groups than `route.storm_threshold` stopping at once are published each on its own through the limiters, Urgent first, and no Storm summary is posted, since a release never starts a Storm; a Storm of the Route still active holds those that are not Urgent (`storm_test.go`, `maintenance_integration_test.go`)."
   - "[C-34.FR-13, C-34.FR-19, C-34.AC-9, C-34.AC-12] An open Alert Group published before the window has its Root messages brought to their current state with the mark removed; where it is firing and nobody owns it one Loud Thread reply \"The Maintenance window ended: still firing, {N} alerts\" is sent in each of its Destinations and the lifecycle events recorded meanwhile are not sent one by one; one released because it became Urgent is published at once, Loudly (`threads_test.go`, `maintenance_integration_test.go`, `test/e2e/maintenance_release_test.go`)."
+  - "[C-34.FR-18, C-34.FR-19] A release whose cause is not a window's end says no window ended: an Alert Group never published that becomes Urgent under a window with `urgent_passes` is published with the mark \"Published after a Maintenance window\", and one published before the window that a joined Team releases while it is firing and nobody owns it gets the Thread reply \"No longer kept back by a Maintenance window: still firing, {N} alerts\", in English and in Russian (`render_test.go`, `threads_test.go`, `default_test.go`)."
   - "[C-34.FR-19, C-34.AC-13, C-26.FR-5] A Destination reached meanwhile by a rise in Severity level or a joined Team records `destination_joined` at the end — Loudly with the Mentions of `new_alert_group` if firing, Quietly if acknowledged or snoozed — for an Alert Group published before the window, and is part of the first Publication, with no `destination_joined`, for one never published (`membership_test.go`, `maintenance_integration_test.go`)."
   - "[C-34.FR-17, C-34.FR-18, C-34.FR-19] The release works the same whatever released the Alert Group — the end, the early close or the deletion of a window in S-242's batches, a rise to Urgent, a joining Team or a move at S-191's moments — since delivery decides it from the `groups.Rendering` of `maintenance_ended` (`maintenance_test.go`, `enqueue_test.go`)."
   - "[NFR-2] On one host, `make load-test` with `LOAD_TEST_FLAGS='-scenario l2 -maintenance-teams 20'` and with `LOAD_TEST_FLAGS='-scenario l2'` against the same `muster dev` built from this branch, interleaved ABBA with at least 3 runs per arm: P-44 (ingestion's 99th percentile at most 1 s) holds in every run, NFR-2 (delivery's 95th percentile at most 5 s), for the Alert Groups that no window kept back, passes in at least as many runs with the flag as without it, and the time from the close of the windows to the last Publication of a released Alert Group is reported, with no bound; the pull request carries the table of runs."
@@ -113,8 +114,11 @@ issue: 850
 - **Messages** (`internal/messages/texts/en.json` and `ru.json`, the built-in texts, both languages): the mark
   "Published after a Maintenance window that ended at {time}" as a `notice.*` key rendered like the existing notes
   (`render.go`, tested in `render_test.go` and `default_test.go`), and the Thread reply "The Maintenance window ended:
-  still firing, {N} alerts" as a `reply.*` key built in `replies.go`, with the time in the Destination's or the
-  Organization's time zone as other times of a Root message. The mark is part of the `layout` a bridge receives
+  still firing, {N} alerts" as a `reply.*` key built in `replies.go`; for a release whose cause is not a window's end
+  (`urgent`, `team_joined`, `moved`, `attached`, `detached`), the mark "Published after a Maintenance window" and the
+  reply "No longer kept back by a Maintenance window: still firing, {N} alerts" (C-34.FR-18, FR-19; Open question 3),
+  each its own key; the time is in the Destination's or the Organization's time zone as other times of a Root message.
+  The mark is part of the `layout` a bridge receives
   (`layout.go`, C-29.FR-8), as S-192's is.
 - **Load test** (`test/load/l2.go`; finding M5, journal D768): the flag `-maintenance-teams` of S-242 reports, after
   its wait for the release rows, the time from the close of the windows to the last Publication of a released Alert
@@ -181,12 +185,12 @@ which has no bound and is reported.
    `AlertGroupDelivery` (the existing schema has no reason of the `withheld` state at all), are named here, since the
    PRD names none; S-195 reads them.
    Settled by the maintainer (journal D764): the names of the 0.2.x stories are accepted.
-3. **The texts of a release that is not a window's end (non-blocking for everything else).** For a release with the
-   cause `urgent`, `team_joined`, `moved`, `attached` or `detached`, no window ended, so "Published after a Maintenance
-   window that ended at {time}" and "The Maintenance window ended: still firing, {N} alerts" are false. Recommended: for
-   those causes the mark reads "Published after a Maintenance window", without a time, and the Thread reply "No longer
-   kept back by a Maintenance window: still firing, {N} alerts". The maintainer confirms, and C-34.FR-18, C-34.FR-19
-   and reference.md get the texts then.
+3. **The texts of a release that is not a window's end (settled).** For a release with the cause `urgent`,
+   `team_joined`, `moved`, `attached` or `detached`, no window ended, so "Published after a Maintenance window that
+   ended at {time}" and "The Maintenance window ended: still firing, {N} alerts" would be false. Settled by the
+   maintainer (journal D768): for those causes the mark reads "Published after a Maintenance window", without a time,
+   and the Thread reply "No longer kept back by a Maintenance window: still firing, {N} alerts"; C-34.FR-18, C-34.FR-19
+   and reference.md carry the texts.
 
 ## Notes
 
