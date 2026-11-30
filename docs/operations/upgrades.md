@@ -21,7 +21,7 @@ The release that adds the Loud and Quiet settings of a Route changes nothing in 
 Route, the Default route included, keeps all seven Loud events and has **New Alerts remove the acknowledgement** off,
 whatever profile it was created with: the profiles are not stored, so Muster cannot tell an Informational Route from a
 Paging one. No Alert Group, Timeline entry or Root message changes. During a rolling update the replicas of the earlier
-version record every event as before, whatever a Route says that was edited on a new replica meanwhile.
+version record every event as before, whatever a Route edited meanwhile on a new replica says.
 
 After the upgrade, open the Routes that carry alerts nobody needs to act on at once, and untick the events in the
 section **Loud and Quiet** that should not ring, for example everything but **New Alert Group** on an Informational

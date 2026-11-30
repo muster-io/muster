@@ -147,8 +147,10 @@ One `POST` per lifecycle event, with the version 1 body as `application/json`:
 :   The lifecycle event, one of the names below.
 
 `notify`
-:   `true` exactly when the event is Loud. An event that its Route does not list as a Loud event is `false`, with no
-    `mentions` ([Loud and Quiet](../concepts/loud-and-quiet.md#set-per-route)).
+:   `true` exactly when the event is Loud. An event whose governing Loud event its Route does not list is `false`, with
+    `mentions` `[]`; a row about the Owner (`reopened` into acknowledged, or `urgency_raised` or `alerts_added` that
+    removes the acknowledgement) stays `true` and mentions only the Owner
+    ([Loud and Quiet](../concepts/loud-and-quiet.md#which-loud-event-governs-which-row)).
 
 `mentions`
 :   Who the event mentions under the Destination's Mention entries, as data: `{"type": "everyone", "token": …}`,
@@ -218,7 +220,7 @@ never sent.
 :   `notify`: true
 
 `alerts_added`
-:   `notify`: true while firing; false while acknowledged or snoozed
+:   `notify`: true while firing; false while acknowledged or snoozed; true when it removes the acknowledgement ([New Alerts remove the acknowledgement](../concepts/loud-and-quiet.md#new-alerts-remove-the-acknowledgement))
 
 `alert_replaced`, `alert_resolved`, `alert_continued`, `annotations_changed`, `severity_raised`
 :   `notify`: false

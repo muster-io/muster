@@ -150,8 +150,8 @@ attention:
 
 | The Alert Group is | A new Alert joining it is |
 |---|---|
-| firing | a Loud event, added to the Thread in batches |
-| acknowledged | a Quiet event; the acknowledgement stays, always |
+| firing | a Loud event, added to the Thread in batches; Quiet on a Route that does not list **New Alerts** ([Loud and Quiet](loud-and-quiet.md#set-per-route)) |
+| acknowledged | a Quiet event; the acknowledgement stays, unless the Route has [New Alerts remove the acknowledgement](loud-and-quiet.md#new-alerts-remove-the-acknowledgement) on |
 | snoozed | a Quiet update of the Root message only; what accumulated is listed when the Snooze ends |
 
 ### Replacements
@@ -183,7 +183,7 @@ The two ways to resolve differ in what happens when the problem returns:
 
 A reopen is keyed by the Route and the Group key values, not by one Alert: any Alert with the same values brings the
 Alert Group back, whether it is one of its own Alerts or a new one. How loud a reopen is depends on where it returns:
-Loud into firing, Loud into acknowledged but Mentioning only the Owner, Quiet into snoozed.
+Loud into firing (Quiet on a Route that does not list **Reopen**), Loud into acknowledged but Mentioning only the Owner, Quiet into snoozed.
 
 A person who resolved the wrong Alert Group presses **Unresolve** in the web UI or the API. Unresolve is not offered in
 messengers, and it works only on an Alert Group that a person resolved, not on one that reopens by itself.
