@@ -1164,13 +1164,14 @@ test("an Admin edits the Organization's default rules on Alert handling under th
     try {
       const audit = await checker.call<{
         items: { action: string; diff: { pointer: string; before: unknown; after: unknown }[] }[];
-      }>("GET", "/api/v1/audit-log?action=organization.updated&limit=1");
-      const change = audit.items[0]?.diff.find(
-        (d) => d.pointer === "/notification_rules/important",
-      );
-      expect(audit.items[0]?.action).toBe("organization.updated");
-      expect(JSON.stringify(change?.before)).toContain('"wait_seconds":600');
-      expect(JSON.stringify(change?.after)).toContain('"wait_seconds":300');
+      }>("GET", "/api/v1/audit-log?action=organization.updated&limit=5");
+      // The newest entry is the Instance labels' save; the rules' is the one before it.
+      const change = audit.items
+        .flatMap((e) => e.diff)
+        .find((d) => d.pointer === "/notification_rules/important");
+      expect(audit.items.every((e) => e.action === "organization.updated")).toBe(true);
+      expect(JSON.stringify(change?.before ?? null)).toContain('"wait_seconds":600');
+      expect(JSON.stringify(change?.after ?? null)).toContain('"wait_seconds":300');
     } finally {
       await checker.dispose();
     }
