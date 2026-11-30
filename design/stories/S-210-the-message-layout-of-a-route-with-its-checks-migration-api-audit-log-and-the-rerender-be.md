@@ -167,9 +167,9 @@ migration test (a Route that exists before the migration reads the default).
   layout like any other Route setting, but no story of C-33 (S-187) named `message_layout` among the attributes of
   `muster_route`, and the provider is released on its own. The maintainer added S-240 to C-33 (journal D764), worked
   in `muster-io/terraform-provider-muster` after this story merges, for `own_message_layout` and `message_layout`.
-- **The shape of `RouteMessageLayout`.** The PRD fixes the content of the layout and the names `own_message_layout` and
-  `message_layout` but not the property names inside it; this story names them as above. Say if the review wants
-  others before the generated clients carry them.
+- **The shape of `RouteMessageLayout` (settled).** The PRD fixes the content of the layout and the names
+  `own_message_layout` and `message_layout` but not the property names inside it; this story names them as above.
+  Settled by the maintainer (journal D764): the names of the 0.2.x stories are accepted.
 
 ## Notes
 

@@ -109,7 +109,8 @@ The bridge libraries for Go and Python and the example bridge are not in this re
 build them name their repository in `repository` (S-083, S-084, S-085) and describe its layout in their contracts;
 the generated files there — each library's models and lock file — are never listed either. Nor is the Terraform
 provider, which lives in `muster-io/terraform-provider-muster` under MIT without a CLA (ADR-0001, C-33); its stories
-(S-182 to S-188) name that repository, and its generated client, its `docs/` and its lock file are never listed.
+(S-182 to S-188, S-240 and S-244) name that repository, and its generated client, its `docs/` and its lock file are
+never listed.
 
 **Generated files are never listed** and are checked in: `internal/*/dbgen/` (sqlc), `internal/api/gen/` (the
 oapi-codegen strict server), `internal/bridge/gen/` (the models of the Bridge protocol, from S-073), `pkg/apiclient/`
@@ -143,9 +144,10 @@ under `docs/assets/screenshots/` — are generated and checked in too, and never
   C-28 and C-29), "L2 On call" (C-27, Team mentions and the Mention entries) and "L2 Paging" (C-30 – C-32); beside
   them, "L2 Statistics" (S-174 to S-176, for C-09) needs only the Teams of Alert Groups and runs in parallel. The
   capabilities specified after the core follow, the Terraform provider and then those of "L2 0.2.x", which start after
-  the tag of 0.2.0 and ship in its patch releases (C-34 from S-190, C-36 from S-197, C-37 from S-202, C-38 from
-  S-209, C-39 from S-220, C-40 from S-222, C-41 from S-228, C-42 from S-231). The
-  architecture lints of ADR-0016 exist from the first story that contains code.
+  the tag of 0.2.0 and ship in its patch releases (C-36 from S-197, then C-34 from S-190 and C-37 from S-202, in the
+  maintainer's order of journal D768, then C-38 from S-209, C-39 from S-220, C-40 from S-222, C-41 from S-228 and C-42
+  from S-231). C-43 and then C-35 are decomposed into stories after these, C-43 first since it extends C-41's editor.
+  The architecture lints of ADR-0016 exist from the first story that contains code.
 
 ## 4. Shared contracts
 
@@ -282,8 +284,8 @@ deployment, `docs` documentation. A story for another repository names it after 
 | L2 Statistics | the statistics by people and by Team that L2 adds to C-09 | S-174 – S-176 | 3 |
 | **L2 core** | 8 | | **68** |
 | L2 Terraform provider | C-33 | S-179 – S-189 | 11 |
-| L2 0.2.x | C-34, C-36, C-37, C-38, C-39, C-40, C-41, C-42, S-240 of C-33 | S-190 – S-240 | 51 |
-| **L2** | 17 | | **130** |
+| L2 0.2.x | C-34, C-36, C-37, C-38, C-39, C-40, C-41, C-42, S-240 and S-244 of C-33 | S-190 – S-244 | 55 |
+| **L2** | 17 | | **134** |
 
 ### Foundation
 
@@ -753,22 +755,25 @@ Registries resolve.
 
 | ID | Capability | Title | Kind | Depends on |
 |---|---|---|---|---|
-| [S-190](S-190-maintenance-windows-their-permissions-limits-api-audit-log-and-the-timer-rows-of-start-and-end-be.md) | C-34 | Maintenance windows with their Permissions, limits, API, Audit log and the timer rows of their start and end (BE) | be | S-115, S-118, S-169 |
-| [S-191](S-191-which-alert-groups-a-window-keeps-back-the-rules-the-state-and-maintenance-started-and-ended-be.md) | C-34 | Which Alert Groups a window keeps back — the rules of the three objects, Urgent, the Internal alerts of an Integration, and maintenance_started and maintenance_ended (BE) | be | S-190, S-111, S-118, S-121, S-169 |
-| [S-192](S-192-nothing-new-delivered-for-a-kept-back-alert-group-and-its-publication-with-the-mark-at-the-end-be.md) | C-34 | Nothing new delivered for a kept-back Alert Group, and its publication with the mark when the window ends (BE) | be | S-191, S-121, S-140, S-169, S-155 |
-| [S-193](S-193-chains-notification-rules-calls-the-ack-timeout-and-reminders-while-an-alert-group-is-kept-back-be.md) | C-34 | Escalation chains, Notification rules, calls, the ack timeout and Reminders while an Alert Group is kept back (BE) | be | S-192, S-169, S-155, S-156, S-157, S-168 |
-| [S-194](S-194-the-maintenance-windows-sections-of-the-integration-route-and-team-pages-and-the-list-of-windows-fe.md) | C-34 | The Maintenance windows sections of the Integration, Route and Team pages, and the list of windows (FE) | fe | S-190, S-191, S-123, S-120, S-158 |
-| [S-195](S-195-the-kept-back-banner-badge-and-filter-on-the-alert-group-page-and-list-and-the-marks-in-the-timeline-fe.md) | C-34 | The "Kept back" banner, badge and filter on the Alert Group page and list, and the marks in the Timeline and delivery states (FE) | fe | S-194, S-192, S-159 |
-| [S-196](S-196-documentation-maintenance-windows.md) | C-34 | Documentation: Maintenance windows | docs | S-193, S-194, S-195 |
 | [S-197](S-197-the-loud-and-quiet-settings-of-a-route-with-their-profiles-migration-and-api-be.md) | C-36 | The Loud and Quiet settings of a Route with their profiles, migration and API (BE) | be | S-162, S-140, S-154 |
 | [S-198](S-198-the-loudness-of-the-rows-that-a-routes-loud-events-govern-be.md) | C-36 | The loudness of the rows that a Route's Loud events govern (BE) | be | S-197, S-140, S-121, S-169, S-155, S-044 |
 | [S-199](S-199-new-alerts-remove-the-acknowledgement-and-start-chains-and-the-ack-timeout-over-be.md) | C-36 | New Alerts remove the acknowledgement, and start Escalation chains and the ack timeout over (BE) | be | S-198, S-169, S-155, S-173, S-174 |
 | [S-200](S-200-the-loud-and-quiet-section-of-the-route-form-fe.md) | C-36 | The "Loud and Quiet" section of the Route form (FE) | fe | S-197, S-198, S-199, S-112, S-123, S-158 |
 | [S-201](S-201-documentation-loud-and-quiet-per-route-and-new-alerts-that-remove-the-acknowledgement.md) | C-36 | Documentation: Loud and Quiet per Route, and new Alerts that remove the acknowledgement | docs | S-198, S-199, S-200 |
+| [S-190](S-190-maintenance-windows-their-permissions-limits-api-and-audit-log-be.md) | C-34 | Maintenance windows with their Permissions, limits, API and Audit log (BE) | be | S-115, S-118, S-169 |
+| [S-241](S-241-the-timer-rows-of-a-maintenance-windows-start-and-end-the-work-rows-they-leave-retention-and-the-cascade-be.md) | C-34 | The timer rows of a Maintenance window's start and end, the work rows they leave for its Alert Groups, retention and the cascade of a deleted object (BE) | be | S-190 |
+| [S-191](S-191-which-alert-groups-a-window-keeps-back-the-rules-the-state-and-maintenance-started-and-ended-be.md) | C-34 | Which Alert Groups a window keeps back — the rules of the three objects, Urgent, the Internal alerts of an Integration, and maintenance_started and maintenance_ended (BE) | be | S-190, S-111, S-118, S-121, S-169 |
+| [S-242](S-242-a-maintenance-windows-start-end-early-close-change-and-deletion-on-its-alert-groups-in-batches-be.md) | C-34 | A Maintenance window's start, end, early close, change and deletion on the Alert Groups it covers, in batches of work rows, with the log events of its start and end (BE) | be | S-191, S-241 |
+| [S-192](S-192-nothing-new-delivered-for-a-kept-back-alert-group-the-mark-on-its-root-messages-storms-and-events-mode-webhooks-be.md) | C-34 | Nothing new delivered for a kept-back Alert Group, the mark on its Root messages, Storms and events-mode webhooks (BE) | be | S-191, S-242, S-121, S-140, S-169, S-155 |
+| [S-243](S-243-when-no-window-keeps-an-alert-group-back-not-posted-the-publication-with-its-mark-the-thread-reply-and-destination-joined-be.md) | C-34 | When no window keeps an Alert Group back any more: Not posted, the publication with its mark, the Thread reply of the end and destination_joined (BE) | be | S-192, S-242 |
+| [S-193](S-193-chains-notification-rules-calls-the-ack-timeout-and-reminders-while-an-alert-group-is-kept-back-be.md) | C-34 | Escalation chains, Notification rules, calls, the ack timeout and Reminders while an Alert Group is kept back (BE) | be | S-243, S-169, S-155, S-156, S-157, S-168 |
+| [S-194](S-194-the-maintenance-windows-sections-of-the-integration-route-and-team-pages-and-the-list-of-windows-fe.md) | C-34 | The Maintenance windows sections of the Integration, Route and Team pages, and the list of windows (FE) | fe | S-190, S-191, S-123, S-120, S-158 |
+| [S-195](S-195-the-kept-back-banner-badge-and-filter-on-the-alert-group-page-and-list-and-the-marks-in-the-timeline-fe.md) | C-34 | The "Kept back" banner, badge and filter on the Alert Group page and list, and the marks in the Timeline and delivery states (FE) | fe | S-194, S-243, S-159 |
+| [S-196](S-196-documentation-maintenance-windows.md) | C-34 | Documentation: Maintenance windows | docs | S-193, S-194, S-195 |
 | [S-202](S-202-attach-and-detach-commands-with-their-permission-refusals-limit-state-and-audit-log-be.md) | C-37 | The Commands Attach and Detach with their Permission, refusals, limit, state and Audit log (BE) | be | S-198, S-169, S-168, S-174, S-173, S-197 |
 | [S-203](S-203-attached-alert-groups-follow-their-main-alert-group-and-the-attachment-ends-on-a-resolve-be.md) | C-37 | Attached Alert Groups follow their main Alert Group, and the attachment ends on a resolve (BE) | be | S-202, S-199, S-173, S-169, S-063 |
-| [S-204](S-204-chains-notification-rules-calls-the-ack-timeout-and-reminders-stop-on-attach-and-start-over-on-detach-be.md) | C-37 | Escalation chains, Notification rules, calls, the ack timeout and Reminders stop on Attach and start over on Detach (BE) | be | S-203, S-169, S-155, S-157, S-168 |
-| [S-205](S-205-the-line-of-an-attached-alert-group-and-of-its-main-alert-group-in-every-messenger-and-bridge-be.md) | C-37 | The line of an attached Alert Group and of its main Alert Group in every messenger and bridge, with the Thread replies and the answers to presses (BE) | be | S-203, S-126, S-168, S-113, S-081, S-075, S-100, S-067 |
+| [S-204](S-204-chains-notification-rules-calls-the-ack-timeout-and-reminders-stop-on-attach-and-start-over-on-detach-be.md) | C-37 | Escalation chains, Notification rules, calls, the ack timeout and Reminders stop on Attach and start over on Detach (BE) | be | S-203, S-169, S-155, S-157, S-168, S-242, S-193 |
+| [S-205](S-205-the-line-of-an-attached-alert-group-and-of-its-main-alert-group-in-every-messenger-and-bridge-be.md) | C-37 | The line of an attached Alert Group and of its main Alert Group in every messenger and bridge, with the Thread replies and the answers to presses (BE) | be | S-203, S-126, S-168, S-113, S-081, S-075, S-100, S-067, S-204, S-243 |
 | [S-206](S-206-the-attached-filter-bulk-attach-the-alerts-of-attached-alert-groups-statistics-and-webhook-events-be.md) | C-37 | The attached filter and counts of the Alert Group list, bulk Attach, the Alerts of attached Alert Groups, statistics and webhook events (BE) | be | S-203, S-174, S-168, S-044 |
 | [S-207](S-207-the-attach-dialog-the-notice-and-section-on-the-alert-group-page-and-the-mark-filter-and-bulk-attach-of-the-list-fe.md) | C-37 | The Attach dialog, the notice and the section on the Alert Group page, and the mark, filter and bulk Attach of the list (FE) | fe | S-202, S-203, S-204, S-206, S-159, S-158 |
 | [S-208](S-208-documentation-attach-and-detach.md) | C-37 | Documentation: Attach and Detach | docs | S-204, S-205, S-206, S-207, S-201 |
@@ -786,7 +791,7 @@ Registries resolve.
 | [S-220](S-220-the-theme-of-a-person-in-the-profile-with-its-migration-and-api-be.md) | C-39 | The theme of a person in the profile, with its migration and API (BE) | be | S-010 |
 | [S-221](S-221-the-theme-switch-in-the-profile-and-the-user-menu-applied-before-the-first-paint-with-the-documentation-fe.md) | C-39 | The theme switch in the profile and the user menu, applied before the first paint, with the documentation (FE) | fe | S-220, S-014, S-072, S-010 |
 | [S-222](S-222-the-pages-record-whether-they-were-made-outside-working-hours-with-the-migration-be.md) | C-40 | The Pages record whether they were made outside Working hours, with the migration (BE) | be | S-154, S-155, S-157, S-169, S-177 |
-| [S-223](S-223-the-statistics-of-the-whole-selection-with-the-critical-split-and-of-noisy-alert-titles-be.md) | C-40 | The statistics of the whole selection with the critical split, and the statistics of noisy alert titles (BE) | be | S-029, S-174, S-206, S-111 |
+| [S-223](S-223-the-statistics-of-the-whole-selection-with-the-critical-split-and-of-noisy-alert-titles-be.md) | C-40 | The statistics of the whole selection with the critical split, and the statistics of noisy alert titles (BE) | be | S-029, S-174, S-111 |
 | [S-224](S-224-the-statistics-of-the-people-paged-the-load-test-data-of-the-dashboard-and-the-measured-indexes-be.md) | C-40 | The statistics of the people Paged, the load-test data of the dashboard and the measured indexes (BE) | be | S-222, S-223, S-178, S-157, S-174, S-004 |
 | [S-225](S-225-the-dashboard-section-of-the-home-page-with-the-period-the-filters-the-figures-and-the-chart-per-day-fe.md) | C-40 | The Dashboard section of the Home page with the period, the filters, the figures and the chart per day (FE) | fe | S-223, S-175, S-159, S-136, S-030 |
 | [S-226](S-226-who-was-paged-and-noisy-alerts-on-the-dashboard-with-the-empty-states-fe.md) | C-40 | The tables "Who was Paged" and "Noisy alerts" of the dashboard with their empty states (FE) | fe | S-225, S-223, S-224, S-158, S-159 |
@@ -804,6 +809,7 @@ Registries resolve.
 | [S-238](S-238-the-escalation-chains-timeline-of-the-destination-page-with-the-chains-offered-the-start-and-play-fe.md) | C-42 | The Escalation chains timeline of the Destination page with the chains offered, the start and "Play" (FE) | fe | S-236, S-235, S-237, S-158, S-135 |
 | [S-239](S-239-documentation-testing-a-destination.md) | C-42 | Documentation: testing a Destination — the Test message, the step-by-step test and the accelerated run of the chains | docs | S-237, S-238, S-234, S-233, S-232 |
 | [S-240](S-240-terraform-provider-maintenance-windows-and-the-message-layout-of-routes.md) | C-33 | muster_maintenance_window and the Route's message_layout in the Terraform provider (BE) — in `muster-io/terraform-provider-muster` | be | S-187, S-190, S-210 |
+| [S-244](S-244-terraform-provider-loud-and-quiet-settings-of-routes-and-direct-messages-of-the-organization.md) | C-33 | The Loud and Quiet settings of Routes, and direct messages in the Organization's settings and default rules, in the Terraform provider (BE) — in `muster-io/terraform-provider-muster` | be | S-183, S-187, S-197 |
 
 The stories of "L2 0.2.x" specify the items of [L2 §1.5](../prd/L2.md#15-specified-later-in-l2) that the maintainer
 settled after the core: C-34, C-36, C-37, C-38, C-39, C-40, C-41 and C-42, written in four batches. All of them start
@@ -817,17 +823,30 @@ story. A fact that a story's contract rests on and that only a messenger can set
 does for GitLab; and the pieces of a capability that belong to the bridge libraries are worked in their own
 repositories, as S-127 and S-128 are.
 
-S-190 to S-196 specify C-34, the first of them. The behaviour is cut at the contract boundaries of a window's life.
-S-190 is the object — the table, the Permissions, the limits, the API, the Audit
-log and the timer rows of the start and the end, whose handlers decide nothing yet. S-191 is the decision: which Alert
-Groups a window keeps back by the rules of the three objects, Urgent and the Internal alerts of an Integration, and the
-events `maintenance_started` and `maintenance_ended` that record it. S-192 builds delivery on that state — nothing new
-sent, the marks, Storms, events mode, and the publication at the end — and S-193 the chains, Notification rules,
-calls, ack timeout and Reminders, which stop and start over; the order keeps each story checkable live, with the
-interim on
-`edge` named in the Notes of S-191 to S-193. The frontend is two stories after the backend they show: S-194 the
-sections of the Integration, Route and Team pages and the list, S-195 the Alert Group page, list and Timeline, which
-follows S-192 for the delivery state. S-196 documents the capability and adds the documentation links of the web UI.
+The core of these patch releases is C-36, C-34 and C-37, implemented in that order, as the maintainer decided (journal
+D768); C-37 comes last because it builds on both, through the loudness rules of S-198 and S-199 and the keeping back
+that an attached Alert Group takes from its main Alert Group (S-204, S-205).
+
+S-190 to S-196 and S-241 to S-243 specify C-34, the first of them to be written. The behaviour is cut at the contract
+boundaries of a window's life; the plan review split three stories of the first cut (journal D768), so that no story
+passes about 40 files and no moment of a window runs over its Alert Groups in one transaction. S-190 is the object —
+the table, the Permissions, the limits, the API and the Audit log, with the state read from the business clock — and
+S-241 the timer rows of its start and end, which any replica claims, the durable work rows they leave in
+`open_group_updates` for the Alert Groups the window covers, the Leader's retention of ended windows and the cascade of
+a deleted object. S-191 is the decision at an Alert Group's own moments — creation, a move, a joining Alert or Team, a
+rise — by the rules of the three objects, Urgent and the Internal alerts of an Integration, with the events
+`maintenance_started` and `maintenance_ended` and a fast path that costs one index probe while no window is active;
+S-242 claims the work rows and applies a window's start, end, early close, change and deletion to its Alert Groups in
+batches of 50, with the log events of the start and the end. S-192 holds delivery — nothing new sent, the mark on the
+Root messages that exist, Storms and events mode — and S-243 releases it: "Not posted", the publication with its mark,
+the Thread reply of the end and `destination_joined`. S-193 takes the chains, Notification rules, calls, ack timeout
+and Reminders, which stop and start over. The order keeps each story checkable live, with the interim on `edge` named
+in the Notes of each, and S-191 and S-242 measure the load test of NFR-2 against `master` and with windows opened in a
+storm. The frontend is two stories after the backend they show: S-194 the sections of the Integration, Route and Team
+pages and the list, S-195 the Alert Group page, list and Timeline, which follows S-243 for the delivery state. S-196
+documents the capability and adds the documentation links of the web UI. An Alert Group attached to a main Alert Group
+is kept back exactly while its main Alert Group is (C-34.FR-8 as revised, journal D768): S-204 and S-205 carry that,
+after C-34.
 
 S-197 to S-201 specify C-36 and S-202 to S-208 specify C-37. C-36 is cut where the behaviour changes its meaning.
 S-197 is the setting — two columns with the migration that gives every existing Route the loudness of L1, the profiles
@@ -844,7 +863,10 @@ takes the chains, Notification rules, calls and timers that stop on Attach and s
 the Thread replies, the bridges' `layout` and the answers to presses in every messenger, and S-206 the list filter,
 the bulk Attach, the Alerts of attached Alert Groups, the statistics and the webhook events. S-207 is the frontend
 after the backend it shows and S-208 the documentation, with the documentation links of the dialog and the notice, so
-that `docslinkcheck` finds the page. C-37 depends on C-36 through S-198 and S-199.
+that `docslinkcheck` finds the page. C-37 depends on C-36 through S-198 and S-199, and on C-34 through S-204 and
+S-205, which keep an attached Alert Group back with its main Alert Group and hold and release its line. S-198 and
+S-203, which change the path of every Snapshot and lifecycle entry, measure the load test of NFR-2 against `master`
+on the common path, with no window and no attachment.
 
 S-209 to S-219 specify C-38 and S-220 and S-221 specify C-39. C-38 is cut at the contract boundaries of the layout's
 life. S-209 is the spike on the two messenger facts that P-94 and the Mattermost hint rely on, which the capability's
@@ -893,13 +915,27 @@ worked in `muster-io/terraform-provider-muster` once a release of Muster carries
 it pins: the resource `muster_maintenance_window`, with windows that end and are pruned by retention, and
 `own_message_layout` and `message_layout` on the Route resources of S-187.
 
-Migrations are ten, and an eleventh if the measurements of S-224 call for indexes; each takes the number the
-orchestrator assigns at dispatch, with each replaced CHECK re-versioned in the order the stories merge: C-34's three, in
-S-190 to S-192; S-197's, with no CHECK to re-version; S-202's, which replaces the event CHECKs of `timeline_entries`,
-`webhook_events` and `thread_replies` as C-34's do; S-210's `routes.message_layout`, which reuses the kind
-`route_message_settings` of `open_group_updates` and so replaces no CHECK; S-220's `users.theme`; S-222's nullable
-`pages.outside_working_hours`; and C-42's two, `destination_test_runs` in S-231 and `destination_test_presses` in S-234.
-Each story adds its spec parts, settings and log events in its own pull request, as every story does.
+S-244 is a second story of C-33 that the maintainer added (journal D768). C-36.FR-10 has a create without the Loud and
+Quiet settings take the Paging profile's values, and the provider's Routes are `informational` by default (S-187), so
+the provider sends both, from its profile, on every create and update, and its guide "Upgrading Muster" explains the
+first plan after the migration of C-36.FR-10; the same story adds `direct_messages` of C-43.FR-23 to
+`muster_organization` and refuses the action `direct_message` in the Organization's default rules (C-43.FR-3). It is
+worked in `muster-io/terraform-provider-muster` once a release of Muster carries S-197 and the story of C-43 that adds
+direct messages to the API, which the decomposition of C-43 names (its Open question 1).
+
+Migrations are twelve, and a thirteenth if the measurements of S-224 call for indexes; each takes the number the
+orchestrator assigns at dispatch, with each replaced CHECK re-versioned in the order the stories merge: C-34's five —
+S-190's table, S-241's timer and work rows, which replace the kind and subject CHECKs of `timers` and the kind CHECK of
+`open_group_updates`, S-191's state, which replaces the event CHECKs of `timeline_entries` and `webhook_events`,
+S-192's held deliveries and S-243's columns of the release, which replace the event CHECK of `thread_replies`;
+S-197's, with no CHECK to re-version; S-202's, which replaces the event CHECKs of `timeline_entries`, `webhook_events`
+and `thread_replies` as C-34's do; S-210's `routes.message_layout`, which reuses the kind `route_message_settings` of
+`open_group_updates` and so replaces no CHECK; S-220's `users.theme`; S-222's nullable `pages.outside_working_hours`;
+and C-42's two, `destination_test_runs` in S-231 and `destination_test_presses` in S-234. The migrations that build an
+index on a large table — S-191's and S-202's on `alert_groups`, S-192's on `deliveries` — build it in a transaction of
+its own with `SET LOCAL lock_timeout = '5s'` and `SET LOCAL statement_timeout = '5min'`, as `0053` to `0055` do, so
+that a busy table fails the migration fast instead of queueing Snapshots or delivery behind its lock. Each story adds
+its spec parts, settings and log events in its own pull request, as every story does.
 
 The backend stories of a stage follow the dependencies between capabilities in the
 [capability map](../prd/L1.md#13-capability-map): snapshot processing before routing, routing before the Alert Group
