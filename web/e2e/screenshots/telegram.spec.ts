@@ -7,7 +7,7 @@
 // "alerts" for the channel @muster_alerts, whose Destination check finds its discussion group, and sends a test message.
 // It removes what it created.
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 import {
   adminApi,
@@ -17,7 +17,7 @@ import {
   TELEGRAM_BOT_API,
   TG_SECOND_TOKEN,
 } from "../support";
-import { capture, cardOf, scrollToTop } from "./capture";
+import { capture, cardOf, scrollToTop, test } from "./capture";
 
 const DOCS = "messengers/telegram";
 const CONNECTION = "Telegram";

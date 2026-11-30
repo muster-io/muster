@@ -7,10 +7,10 @@
 // callback address; then adds the Destination "alerts" for the channel the bot is a member of and sends a test message,
 // whose button press reaches Muster at the callback address. It removes what it created.
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 import { adminApi, CHAT_URL, MM_SECOND_TOKEN, removeConnection, signInAdmin } from "../support";
-import { capture, cardOf, scrollToTop } from "./capture";
+import { capture, cardOf, scrollToTop, test } from "./capture";
 
 const DOCS = "messengers/mattermost";
 const CONNECTION = "Mattermost";
