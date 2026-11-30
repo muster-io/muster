@@ -269,7 +269,10 @@ describe("the Organization's rules", () => {
 
   test("Don't call edited to equal the Organization's current rules shows the note", async () => {
     // The Organization's rules changed after "Don't call" was chosen; the person edits theirs to equal them.
-    storeRules(api, "no_call", { normal: [mention, mention], important: api.organization.important });
+    storeRules(api, "no_call", {
+      normal: [mention, mention],
+      important: api.organization.important,
+    });
     await renderProfile();
     await open();
     expect(page.getByTestId("rules-equal").elements()).toHaveLength(0);

@@ -276,7 +276,7 @@ test("builds the important rule Mention, wait 3, call, wait 10, call with its pr
   await expect(moments(important)).toHaveText(BUILT);
   await expect(important.getByTestId("preview-stops")).toHaveText(STOPS);
   // One gateway: no choice of it; a person's rules have no "Managed by" marker.
-  await expect(editor.getByLabel("Call through")).toHaveCount(0);
+  await expect(editor.getByText("Call through", { exact: true })).toHaveCount(0);
   await expect(editor).not.toContainText("Managed by");
   await expect(editor.getByTestId("rules-first-save")).toHaveText(FIRST_SAVE);
   await shot(page, "rules-editor-built");
@@ -494,16 +494,18 @@ test("two gateways offer only the one with a contact; a call whose gateway was d
   await addAction(normal);
   const last = (await normal.getByTestId("rule-action").count()) - 1;
   await setKind(normal, last, "call");
-  const through = actionAt(normal, last).getByLabel("Call through");
+  // The visible label is "Call through"; the select is named by its action.
+  await expect(actionAt(normal, last).getByText("Call through", { exact: true })).toBeVisible();
+  const through = normal.getByRole("combobox", {
+    name: `Call through: action ${last + 1}`,
+    exact: true,
+  });
   await expect(through).toHaveValue(gatewayId);
   await expect(through.locator("option")).toHaveText([
     GATEWAY_NAME,
     `${BACKUP} — Confirm your contact for calls and SMS below first.`,
   ]);
   await expect(through.locator("option").nth(1)).toBeDisabled();
-  await expect(
-    normal.getByRole("combobox", { name: `Call through: action ${last + 1}`, exact: true }),
-  ).toHaveValue(gatewayId);
   await selectsFit(page, editor);
   await shot(page, "rules-editor-two-gateways");
   await editor.getByRole("button", { name: "Cancel" }).click();

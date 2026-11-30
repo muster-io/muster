@@ -126,13 +126,16 @@ describe("the actions of a rule", () => {
       "After 3 min",
       "After 13 min",
     ]);
-    const minutes = page.getByRole("spinbutton", { name: "Wait in minutes: action 3", exact: true });
+    const minutes = page.getByRole("spinbutton", {
+      name: "Wait in minutes: action 3",
+      exact: true,
+    });
     await expect
       .element(page.getByRole("spinbutton", { name: "Wait in minutes: action 5", exact: true }))
       .toHaveValue(10);
     await expect.element(minutes).toHaveValue(3);
     await hasText(row(2), "minutes");
-    expect(page.getByLabelText("Call through").elements()).toHaveLength(0);
+    expect(page.getByText("Call through", { exact: true }).elements()).toHaveLength(0);
     const buttons = row(1).getByRole("button").elements();
     expect(buttons.map((e) => e.textContent)).toEqual([
       "Move up",
@@ -270,7 +273,7 @@ describe("a call", () => {
       "unavailable: the Notification gateway was deleted",
     );
     expect(page.getByTestId("rule-action-problems").elements()).toHaveLength(0);
-    const through = page.getByLabelText("Call through");
+    const through = page.getByRole("combobox", { name: "Call through: action 2", exact: true });
     const options = through.element().querySelectorAll("option");
     expect([...options].map((o) => [o.textContent, o.disabled])).toEqual([
       ["Example Gateway", false],
