@@ -843,18 +843,29 @@ async function readOrganization(): Promise<OrganizationRead> {
 async function putOrganization(patch: Record<string, unknown>): Promise<void> {
   const admin = await adminApi();
   try {
+    const { body, etag } = await organizationUpdate(patch);
+    await admin.call("PUT", "/api/v1/organization", body, { "If-Match": etag });
+  } finally {
+    await admin.dispose();
+  }
+}
+
+/** A valid update of the Organization's settings at the version read: everything as read, the fields applied. */
+async function organizationUpdate(
+  patch: Record<string, unknown>,
+): Promise<{ body: Record<string, unknown>; etag: string }> {
+  const admin = await adminApi();
+  try {
     const res = await admin.context.get("/api/v1/organization");
     const org: Record<string, unknown> & { outgoing_heartbeat?: { proxy?: object } } =
       await res.json();
     const { id: _id, etag: _etag, critical_is_urgent: _urgent, outgoing_heartbeat, ...rest } = org;
     const proxy: Record<string, unknown> = { ...outgoing_heartbeat?.proxy };
     delete proxy.password_status;
-    await admin.call(
-      "PUT",
-      "/api/v1/organization",
-      { ...rest, ...patch, outgoing_heartbeat: { proxy } },
-      { "If-Match": res.headers().etag ?? "" },
-    );
+    return {
+      body: { ...rest, ...patch, outgoing_heartbeat: { proxy } },
+      etag: res.headers().etag ?? "",
+    };
   } finally {
     await admin.dispose();
   }
@@ -1157,11 +1168,12 @@ test("an Admin edits the Organization's default rules on Alert handling under th
     }
     const { ctx, csrf } = await session(PETR);
     try {
+      const { body, etag } = await organizationUpdate({ notification_rules: DEFAULTS });
       const put = await ctx.put("/api/v1/organization", {
-        data: { name },
-        headers: { "X-CSRF-Token": csrf, "If-Match": '"1"' },
+        data: body,
+        headers: { "X-CSRF-Token": csrf, "If-Match": etag },
       });
-      expect(put.status()).toBe(403);
+      expect(put.status(), await put.text()).toBe(403);
     } finally {
       await ctx.dispose();
     }
