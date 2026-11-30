@@ -132,12 +132,13 @@ const (
 )
 
 // Variant tells apart the rows of one event: the status an Alert Group had or returns to, or whether a rise to
-// Urgent removed an acknowledgement or a Snooze.
+// Urgent, or new Alerts, removed an acknowledgement or a Snooze.
 type Variant string
 
 // The variants of the rows of C-09.FR-22 and C-10.FR-15; VariantAny is an event with a single row. unacknowledged
 // has two: by the Command Unacknowledge, and when its Owner is disabled or deleted. paged has two: by Mention, and by a
-// call through a Notification gateway (VariantCall).
+// call through a Notification gateway (VariantCall). alerts_added has VariantRemoves for new Alerts that removed the
+// acknowledgement where the Route says so (C-36.FR-6), as urgency_raised has it for a rise that removed one.
 const (
 	VariantAny           Variant = ""
 	VariantFiring        Variant = "firing"
@@ -163,12 +164,15 @@ type Row struct {
 // a closed list:
 // every transition and change of an Alert Group records exactly one entry of one of its rows. The CHECKs of
 // timeline_entries back the kinds and Mentions. notices_missed has no Mentions of its own: its entry carries those of
-// the notices it stands for (ack_timeout or owner).
+// the notices it stands for (ack_timeout or owner). The loudness and Mentions are those of L1, which a Route that lists
+// all seven Loud events records; the Loud events of the Alert Group's Route make the rows they govern Quiet
+// (loudness.go, C-36.FR-2).
 var Table = []Row{
 	{EventCreated, VariantAny, KindStatus, Loud, []Mention{MentionNewAlertGroup}},
 	{EventAlertsAdded, VariantFiring, KindAlerts, Loud, []Mention{MentionNewAlerts}},
 	{EventAlertsAdded, VariantAcknowledged, KindAlerts, Quiet, nil},
 	{EventAlertsAdded, VariantSnoozed, KindAlerts, Quiet, nil},
+	{EventAlertsAdded, VariantRemoves, KindAlerts, Loud, []Mention{MentionOwner, MentionNewAlerts}},
 	{EventAlertReplaced, VariantAny, KindAlerts, Quiet, nil},
 	{EventAlertResolved, VariantAny, KindAlerts, Quiet, nil},
 	{EventAlertContinued, VariantAny, KindAlerts, Quiet, nil},
@@ -251,4 +255,11 @@ const (
 const (
 	ReasonMinimumSeverity     = "Minimum severity of the Route"
 	ReasonCodeMinimumSeverity = "minimum_severity"
+)
+
+// ReasonNewAlerts is the reason of the alerts_added that removes the acknowledgement (C-36.FR-6); ReasonCodeNewAlerts
+// is its code.
+const (
+	ReasonNewAlerts     = "New Alerts arrived"
+	ReasonCodeNewAlerts = "new_alerts"
 )

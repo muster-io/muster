@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -960,6 +961,120 @@ func testPagePlain(t *testing.T, h *Harness, e *mm, ivan, petr, devops, brConn, 
 		len(in.Mentions) != 1 || in.Mentions[0].ExternalId != "u-ivan" || strings.Contains(in.Body, "ppp") ||
 		strings.Contains(in.Body, "](muster-mention:m2)") {
 		t.Errorf("bridge %+v", in)
+	}
+}
+
+// TestPagesOutsideWorkingHours is S-222 against `muster dev`, as its Verification (C-40.FR-6, C-40.AC-4): the chain of
+// payments, whose Working hours are Monday to Friday 09:00 to 18:00 in Berlin, Pages petr importantly and calls him
+// through the demo Notification gateway, and his important rule Mentions him again and calls him 5 minutes later. On
+// the development clock, every Page of an Alert Group at Saturday 03:00 in Berlin is outside Working hours and every
+// Page of one at Monday 11:00 inside; once the Team's hours become 12:00 to 20:00, the Pages made keep their values and
+// the Pages of an Alert Group made then are outside.
+func TestPagesOutsideWorkingHours(t *testing.T) {
+	h := Start(t, DevProcess)
+	rep := h.Replicas[len(h.Replicas)-1]
+	e := &contactsEnv{mm: newMM(t, h, h.Replicas[0]), fb: h.Fakes.Bridge + "/_fake"}
+	r := &runs{mm: e.mm}
+	api := e.api
+	e.gw = e.connectionNamed(devmode.GatewayConnectionName)
+	const petrContact = "+10000000002"
+	e.secrets = append(e.secrets, petrContact)
+	petr := e.person("Petr", "petr")
+	e.confirmAt(petr, e.gw, petrContact, 3)
+	if a := e.putRules(petr.session, "/api/v1/me/notification-rules", `{"state":"custom",`+
+		`"normal":[{"kind":"mention"}],"important":[{"kind":"mention"},{"kind":"wait","wait_seconds":300},`+
+		`{"kind":"mention"},{"kind":"call","gateway_id":"`+e.gw+`"}]}`); a.status != http.StatusOK {
+		t.Fatalf("petr's rules = %d %s", a.status, a.body)
+	}
+	dest := e.destination("payments-notice", e.connection(200), "ch-payments-notice", nil, 100)
+	weekdays := []string{"monday", "tuesday", "wednesday", "thursday", "friday"}
+	hours := func(start, end string) map[string]any {
+		return map[string]any{"days": weekdays, "start": start, "end": end, "time_zone": "Europe/Berlin"}
+	}
+	b, _ := json.Marshal(map[string]any{"name": "payments", "slug": "payments", "own_working_hours": true,
+		"working_hours": hours("09:00", "18:00"), "destination_entries": []any{}})
+	tp := api.json(http.MethodPost, "/api/v1/teams", string(b), http.StatusCreated)["id"].(string)
+	cp := api.json(http.MethodPost, "/api/v1/escalation-chains", `{"name":"payments","owning_team_id":"`+tp+
+		`","steps":[{"kind":"page_people","user_ids":["`+petr.id+`"],"importance":"important"},`+
+		`{"kind":"call","call_target":"people","user_ids":["`+petr.id+`"],"gateway_id":"`+e.gw+`"}]}`,
+		http.StatusCreated)["id"].(string)
+	var profiles struct {
+		Items []struct {
+			ID     string         `json:"id"`
+			Policy map[string]any `json:"policy"`
+		} `json:"items"`
+	}
+	decode(t, api.do(http.MethodGet, "/api/v1/route-profiles", ""), &profiles)
+	var paging map[string]any
+	for _, p := range profiles.Items {
+		if p.ID == "paging" {
+			paging = p.Policy
+		}
+	}
+	b, _ = json.Marshal(map[string]any{"name": "Payments", "group_key": []string{"alertname", "system"},
+		"deliver_to_teams": false, "run_team_chains": false, "policy": paging,
+		"chain_entries": []map[string]string{{"chain_id": cp}}, "destination_entries": []map[string]string{
+			{"destination_id": dest, "severity_condition": "any"}},
+		"matchers": []map[string]string{{"label": "category", "op": "=", "value": "payments"}}})
+	api.json(http.MethodPost, "/api/v1/routes", string(b), http.StatusCreated)
+	fire := func(group string) string {
+		t.Helper()
+		e.group(group, "DiskFull")
+		e.alert(group, "a", fmt.Sprintf(`{"category":"payments","system":%q,"severity":"warning","cluster":%q}`,
+			group, group), "")
+		e.notify(group, "first notification")
+		return e.groupOf(group)
+	}
+	// pages are the Pages of the Alert Group g in their order, as kind, /again for a later Mention, and whether they
+	// were made outside Working hours.
+	pages := func(g string) string {
+		t.Helper()
+		return h.text(t, `SELECT coalesce(string_agg(p.kind || CASE WHEN p.again THEN '/again' ELSE '' END || ':' ||
+			coalesce(p.outside_working_hours::text, 'null'), ' ' ORDER BY p.id), '') FROM pages p
+			JOIN alert_groups a ON a.id = p.alert_group_id WHERE a.public_id = '`+g+`'`)
+	}
+	waitPages := func(what, g, want string) {
+		t.Helper()
+		eventually(t, what, func() bool { return pages(g) == want })
+	}
+
+	// The development clock only moves forward: to a Saturday 03:00 in Berlin, 7 to 13 days ahead.
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := readClock(t, rep).Now.In(berlin)
+	day := now.AddDate(0, 0, (13-((int(now.Weekday())+6)%7+1))%7+7)
+	saturday := time.Date(day.Year(), day.Month(), day.Day(), 3, 0, 0, 0, berlin)
+	if saturday.Weekday() != time.Saturday {
+		t.Fatalf("target %v", saturday)
+	}
+	advance(t, rep, int(saturday.Sub(readClock(t, rep).Now).Seconds())+1)
+
+	const atSaturday = "mention:true call:true mention/again:true call:true"
+	g1 := fire("w1")
+	waitPages("the Mention and the call at Saturday 03:00", g1, "mention:true call:true")
+	advance(t, rep, 300)
+	waitPages("the later Mention and the call of the rule at Saturday 03:05", g1, atSaturday)
+
+	// The Monday after, 11:00 in Berlin, by the calendar: a change to or from summer time that weekend moves it.
+	monday := time.Date(saturday.Year(), saturday.Month(), saturday.Day()+2, 11, 0, 0, 0, berlin)
+	advance(t, rep, int(monday.Sub(readClock(t, rep).Now).Seconds())+1)
+	const atMonday = "mention:false call:false mention/again:false call:false"
+	g2 := fire("w2")
+	waitPages("the Mention and the call at Monday 11:00", g2, "mention:false call:false")
+	advance(t, rep, 300)
+	waitPages("the later Mention and the call of the rule at Monday 11:05", g2, atMonday)
+
+	// The Team works from 12:00 now: the Pages made keep their values, and those made at 11:05 in Berlin are outside.
+	r.putTeam(tp, func(m map[string]any) { m["working_hours"] = hours("12:00", "20:00") })
+	if got1, got2 := pages(g1), pages(g2); got1 != atSaturday || got2 != atMonday {
+		t.Errorf("after the change of the Working hours: %s; %s", got1, got2)
+	}
+	g3 := fire("w3")
+	waitPages("the Mention and the call after the change", g3, "mention:true call:true")
+	if n := h.count(t, `SELECT count(*) FROM pages WHERE outside_working_hours IS NULL`); n != 0 {
+		t.Errorf("%d pages without the value", n)
 	}
 }
 

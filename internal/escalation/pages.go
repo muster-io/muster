@@ -13,6 +13,7 @@ import (
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/notificationrules"
 	"github.com/muster-io/muster/internal/schedules"
+	"github.com/muster-io/muster/internal/teams"
 )
 
 // The Pages of the steps of runs by Mention (C-32.FR-3, FR-8, FR-9; C-31.FR-3). A page_on_call step Pages the On-call
@@ -23,7 +24,8 @@ import (
 // by the token, in those of its chain's Destinations whose Connection can mention it, and is skipped with
 // no_mention_possible when none can. Each Page is a groups.StepPage, which the dispatcher records as paged and fans out
 // into Thread replies. A call step and the call actions of the rules are Pages by a call through a Notification
-// gateway (calls.go).
+// gateway (calls.go). Every Page records whether it was made outside the Working hours of its run's chain at the
+// business clock's now (C-40.FR-6): a step skipped outside them makes none.
 
 // RuleRuns are the runs of the Notification rules: (*notificationrules.Runs).
 type RuleRuns interface {
@@ -34,30 +36,57 @@ type RuleRuns interface {
 		*notificationrules.Due, error)
 }
 
+// RunWorkingHours reads the Working hours of a run in the transaction of its step: (*Service).WorkingHoursOfRun.
+type RunWorkingHours interface {
+	WorkingHoursOfRun(ctx context.Context, tx groups.DBTX, owningTeam int64) (teams.WorkingHours, error)
+}
+
 // Pages makes the Pages of the steps (StepPages).
 type Pages struct {
 	onCalls OnCalls
 	rules   RuleRuns
 	targets groups.PageTargets
 	calls   Calls
+	hours   RunWorkingHours
 	clock   clock.Clock
 }
 
 // PagesConfig is what the Pages need: the On-call of Schedules, the runs of the Notification rules, where a Page can
 // go — delivery's PageTargets, for a page_team step —, the queue of calls through Notification gateways, without which
-// nobody is called, and the business clock.
+// nobody is called, the Working hours of the runs, for the actions of the rules, without which their Pages count as
+// made inside Working hours, and the business clock.
 type PagesConfig struct {
 	OnCalls  OnCalls
 	Rules    RuleRuns
 	Targets  groups.PageTargets
 	Calls    Calls
+	Hours    RunWorkingHours
 	Business clock.Clock
 }
 
 // NewPages returns the Pages of cfg.
 func NewPages(cfg PagesConfig) *Pages {
-	return &Pages{onCalls: cfg.OnCalls, rules: cfg.Rules, targets: cfg.Targets, calls: cfg.Calls,
+	return &Pages{onCalls: cfg.OnCalls, rules: cfg.Rules, targets: cfg.Targets, calls: cfg.Calls, hours: cfg.Hours,
 		clock: cfg.Business}
+}
+
+// markOutside records on the Pages made whether they are made outside the Working hours that hours reads at the
+// business time at (C-40.FR-6): those of the run's chain at that moment, so that a later change of them changes no
+// Page made before. It reads them only when there is a Page; without hours every Page counts as inside.
+func markOutside(ctx context.Context, hours func(context.Context) (teams.WorkingHours, error), at time.Time,
+	pages []groups.StepPage) error {
+	if len(pages) == 0 || hours == nil {
+		return nil
+	}
+	wh, err := hours(ctx)
+	if err != nil {
+		return err
+	}
+	outside := !wh.Contains(at)
+	for i := range pages {
+		pages[i].OutsideWorkingHours = outside
+	}
+	return nil
 }
 
 // pageSources are the sources of a run as the Pages name them.
@@ -71,8 +100,25 @@ func pageSources(run RunRef) []groups.PageSource {
 
 // MakeStep makes the step of the run on g, locked in the dispatcher's transaction tx, with the people it may Page
 // (StepPages): the Page of a page_on_call, page_people or page_team step, or the reason to skip a page_team step
-// that no Destination of its chain can carry.
+// that no Destination of its chain can carry. Its Pages, the calls included, are inside or outside the run's Working
+// hours at the time of the firing, run.Now (markOutside).
 func (p *Pages) MakeStep(ctx context.Context, tx groups.DBTX, g *groups.Group, run RunRef, step StepRef,
+	people []int64) (StepMade, error) {
+	made, err := p.makeStep(ctx, tx, g, run, step, people)
+	if err != nil {
+		return StepMade{}, err
+	}
+	at := run.Now
+	if at.IsZero() && len(made.Pages) > 0 && run.WorkingHours != nil {
+		at = p.clock.Now().UTC()
+	}
+	if err := markOutside(ctx, run.WorkingHours, at, made.Pages); err != nil {
+		return StepMade{}, err
+	}
+	return made, nil
+}
+
+func (p *Pages) makeStep(ctx context.Context, tx groups.DBTX, g *groups.Group, run RunRef, step StepRef,
 	people []int64) (StepMade, error) {
 	page := groups.StepPage{ChainEntry: groups.ChainEntry{Run: run.ID, Chain: run.ChainID,
 		ChainPublicID: run.ChainPublicID, ChainName: run.ChainName, Step: step.Number}, Sources: pageSources(run),
@@ -168,7 +214,9 @@ type RuleDispatcher interface {
 // does nothing for a rule run that no longer runs or whose timer moved, and stops one whose Alert Group is no longer
 // firing. A Mention it made is a Page of the step recorded as paged, "again" when the rule run Mentioned the person
 // before, and each call it made a Page of the step by a call, or a skip of the person when its gateway or their
-// contact there is gone (ruleCall). It returns what to run once tx committed.
+// contact there is gone (ruleCall); each inside or outside the Working hours of the owning Team the run of its chain
+// had when it started, else the Organization's, at that moment (markOutside). It returns what to run once tx
+// committed.
 func (p *Pages) FireRule(ctx context.Context, d RuleDispatcher, tx groups.DBTX, id int64, deadline time.Time) (
 	func(context.Context), error) {
 	if p.rules == nil {
@@ -197,6 +245,14 @@ func (p *Pages) FireRule(ctx context.Context, d RuleDispatcher, tx groups.DBTX, 
 		for _, gw := range due.Calls {
 			c := notificationrules.Call{User: due.User, RuleRun: due.RuleRun, Gateway: gw}
 			if err := p.ruleCall(ctx, tx, g, page, c, &made); err != nil {
+				return groups.ChainProgress{}, err
+			}
+		}
+		if p.hours != nil && len(made.Pages) > 0 {
+			hours := func(ctx context.Context) (teams.WorkingHours, error) {
+				return p.hours.WorkingHoursOfRun(ctx, tx, due.OwningTeam)
+			}
+			if err := markOutside(ctx, hours, p.clock.Now().UTC(), made.Pages); err != nil {
 				return groups.ChainProgress{}, err
 			}
 		}

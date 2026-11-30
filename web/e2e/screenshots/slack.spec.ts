@@ -7,7 +7,7 @@
 // adds the Destination "alerts" for the channel #alerts the bot is in and sends a test message. The request line of
 // the test message, which names the fake server under muster dev, is masked. It removes what it created.
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 import {
   adminApi,
@@ -17,7 +17,7 @@ import {
   SLACK_SECOND_APP_TOKEN,
   SLACK_SECOND_BOT_TOKEN,
 } from "../support";
-import { capture, cardOf, scrollToTop } from "./capture";
+import { capture, cardOf, scrollToTop, test } from "./capture";
 
 const DOCS = "messengers/slack";
 const CONNECTION = "Slack";

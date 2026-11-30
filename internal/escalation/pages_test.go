@@ -11,9 +11,60 @@ import (
 	"time"
 
 	"github.com/muster-io/muster/internal/clock"
+	"github.com/muster-io/muster/internal/escalation/dbgen"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/notificationrules"
+	"github.com/muster-io/muster/internal/teams"
 )
+
+// The moments of the Pages of C-40.AC-4: Saturday 03:00 and the Monday after at 11:00 in Berlin.
+var (
+	berlin       = mustLoad("Europe/Berlin")
+	saturday0300 = time.Date(2026, 11, 21, 3, 0, 0, 0, berlin).UTC()
+	monday1100   = time.Date(2026, 11, 23, 11, 0, 0, 0, berlin).UTC()
+)
+
+func mustLoad(name string) *time.Location {
+	l, err := time.LoadLocation(name)
+	if err != nil {
+		panic(err)
+	}
+	return l
+}
+
+// berlinHours are Working hours of Monday to Friday, 09:00 to 18:00 in Berlin.
+var berlinHours = teams.WorkingHours{Days: []string{"monday", "tuesday", "wednesday", "thursday", "friday"},
+	Start: "09:00", End: "18:00", TimeZone: "Europe/Berlin"}
+
+// fakeRunHours are the Working hours of every run, and the owning Teams they were read for.
+type fakeRunHours struct {
+	hours  teams.WorkingHours
+	owners []int64
+	err    error
+}
+
+func (f *fakeRunHours) WorkingHoursOfRun(_ context.Context, _ groups.DBTX, owningTeam int64) (teams.WorkingHours,
+	error) {
+	f.owners = append(f.owners, owningTeam)
+	return f.hours, f.err
+}
+
+// countedHours is a run's WorkingHours that answers hours and counts its reads.
+func countedHours(hours teams.WorkingHours, reads *int) func(context.Context) (teams.WorkingHours, error) {
+	return func(context.Context) (teams.WorkingHours, error) {
+		*reads++
+		return hours, nil
+	}
+}
+
+// outsideOf is whether each Page is outside Working hours.
+func outsideOf(pages []groups.StepPage) []bool {
+	out := make([]bool, len(pages))
+	for i, p := range pages {
+		out[i] = p.OutsideWorkingHours
+	}
+	return out
+}
 
 // fakeRuleRuns are the runs of the Notification rules: the people whose first action is a Mention, and the later
 // Mention Advance makes.
@@ -218,5 +269,187 @@ func TestFireRule(t *testing.T) {
 	}
 	if err := p.StopRules(t.Context(), nil, 9, t0); err != nil || !slices.Equal(rules.stopped, []int64{9}) {
 		t.Errorf("stop %v %v", err, rules.stopped)
+	}
+}
+
+// TestMakeStepOutsideWorkingHours is C-40.FR-6 and C-40.AC-4 for the Pages by Mention of a step: the Page of a
+// page_on_call, a page_people and a page_team step made at Saturday 03:00 in the time zone of the run's Working hours
+// is outside them and the same Page made at Monday 11:00 inside, on the business clock at the moment of the Page; the
+// hours are read once for the Pages of a step and not at all for a step that makes none; a failing read fails the
+// step; a run without Working hours makes its Pages inside.
+func TestMakeStepOutsideWorkingHours(t *testing.T) {
+	business := clock.NewManual(saturday0300)
+	p := NewPages(PagesConfig{OnCalls: &fakeOnCalls{onCall: map[string]int64{schedMain: 21, "SC00000000GAP1": 0}},
+		Rules: &fakeRuleRuns{again: 300}, Targets: &fakePageTargets{}, Business: business})
+	g := &groups.Group{ID: 9}
+	reads := 0
+	run := pageRun
+	run.WorkingHours = countedHours(berlinHours, &reads)
+	steps := []StepRef{
+		{Number: 1, Kind: KindPageOnCall, Importance: ImportanceNormal, ScheduleID: 11, Schedule: schedMain},
+		{Number: 2, Kind: KindPagePeople, Importance: ImportanceImportant},
+		{Number: 3, Kind: KindPageTeam},
+		{Number: 4, Kind: KindPageTeam, Everyone: "here"},
+	}
+	for _, c := range []struct {
+		at   time.Time
+		want bool
+	}{{saturday0300, true}, {monday1100, false}, {monday1100.Add(7 * time.Hour), true}} {
+		business.Set(c.at)
+		for _, st := range steps {
+			reads = 0
+			made, err := p.MakeStep(t.Context(), nil, g, run, st, []int64{21, 22})
+			if err != nil || len(made.Pages) != 1 || made.Pages[0].OutsideWorkingHours != c.want || reads != 1 {
+				t.Errorf("%v, step %d: %+v %v, %d reads", c.at, st.Number, made, err, reads)
+			}
+		}
+	}
+	reads = 0
+	if made, err := p.MakeStep(t.Context(), nil, g, run, StepRef{Number: 5, Kind: KindPageOnCall,
+		Schedule: "SC00000000GAP1"}, nil); err != nil || made.Skip != groups.SkipScheduleGap || reads != 0 {
+		t.Errorf("a gap: %+v %v, %d reads", made, err, reads)
+	}
+	failing := run
+	failing.WorkingHours = func(context.Context) (teams.WorkingHours, error) {
+		return teams.WorkingHours{}, errors.New("boom")
+	}
+	if _, err := p.MakeStep(t.Context(), nil, g, failing, steps[1], []int64{21}); err == nil {
+		t.Error("a failing read of the working hours: no error")
+	}
+	business.Set(saturday0300)
+	if made, err := p.MakeStep(t.Context(), nil, g, pageRun, steps[1], []int64{21}); err != nil ||
+		!slices.Equal(outsideOf(made.Pages), []bool{false}) {
+		t.Errorf("without working hours %+v %v", made, err)
+	}
+	// The time of the firing, at which its skips were decided, decides, not a later reading of the clock.
+	at := run
+	at.Now = monday1100
+	if made, err := p.MakeStep(t.Context(), nil, g, at, steps[1], []int64{21}); err != nil ||
+		!slices.Equal(outsideOf(made.Pages), []bool{false}) {
+		t.Errorf("at the firing's Monday 11:00 with the clock at Saturday %+v %v", made, err)
+	}
+}
+
+// TestFireRuleOutsideWorkingHours is C-40.FR-6 and C-40.AC-4 for a later Mention of a Notification rule: made at
+// Saturday 03:00 it is outside the Working hours of the owning Team the run of its chain had when it started, read
+// for that Team in the step's transaction, and at Monday 11:00 inside; a rule run that makes nothing reads nothing; a
+// failing read fails the action; without the Working hours of the runs a later Mention is inside.
+func TestFireRuleOutsideWorkingHours(t *testing.T) {
+	rules := &fakeRuleRuns{group: 9, due: &notificationrules.Due{RuleRun: 70, User: 21, Run: 501, Chain: 1,
+		ChainPublicID: "EC000000000001", OwningTeam: 7, Step: 3, Importance: ImportanceImportant, Again: true,
+		Mention: true}}
+	hours := &fakeRunHours{hours: berlinHours}
+	business := clock.NewManual(saturday0300)
+	p := NewPages(PagesConfig{Rules: rules, Hours: hours, Business: business})
+	d := &fakeDispatcher{group: &groups.Group{ID: 9, Status: groups.StatusFiring}}
+	for i, c := range []struct {
+		at   time.Time
+		want bool
+	}{{saturday0300, true}, {monday1100, false}} {
+		business.Set(c.at)
+		if _, err := p.FireRule(t.Context(), d, nil, 70, c.at); err != nil {
+			t.Fatal(err)
+		}
+		if got := outsideOf(d.progress[i].Pages); !slices.Equal(got, []bool{c.want}) || !d.progress[i].Pages[0].Again {
+			t.Errorf("%v: %v", c.at, got)
+		}
+	}
+	if !slices.Equal(hours.owners, []int64{7, 7}) {
+		t.Errorf("read for the owning teams %v", hours.owners)
+	}
+	due := rules.due
+	rules.due = nil
+	if _, err := p.FireRule(t.Context(), d, nil, 70, t0); err != nil || len(hours.owners) != 2 {
+		t.Errorf("nothing due: %v, read for %v", err, hours.owners)
+	}
+	rules.due, hours.err = due, errors.New("boom")
+	if _, err := p.FireRule(t.Context(), d, nil, 70, t0); err == nil {
+		t.Error("a failing read of the working hours: no error")
+	}
+	business.Set(saturday0300)
+	d.progress = nil
+	if _, err := NewPages(PagesConfig{Rules: rules, Business: business}).FireRule(t.Context(), d, nil, 70,
+		t0); err != nil || !slices.Equal(outsideOf(d.progress[0].Pages), []bool{false}) {
+		t.Errorf("without working hours %+v %v", d.progress, err)
+	}
+}
+
+// countingRuns are the queries of the runs that count the reads of the Working hours.
+type countingRuns struct {
+	*fakeRuns
+	reads int
+}
+
+func (c *countingRuns) GetWorkingHours(ctx context.Context, arg dbgen.GetWorkingHoursParams) (
+	dbgen.GetWorkingHoursRow, error) {
+	c.reads++
+	return c.fakeRuns.GetWorkingHours(ctx, arg)
+}
+
+// TestStepPagesOutsideWorkingHours is C-40.FR-6 and C-40.AC-4 for the steps of a run: the Pages of the On-call, of a
+// person and of the Team that one firing makes are outside the Working hours of the run's chain — those of its owning
+// Team, else the Organization's — at Saturday 03:00 in Berlin and inside at Monday 11:00, those of the Team counting
+// for a chain it owns, and the firing reads the hours once, the check of a step limited to Working hours included; a
+// firing that makes no Page does not read them. A chain that loses or gains its owning Team after the run started
+// changes nothing: the owner the run had when it started decides (P-73).
+func TestStepPagesOutsideWorkingHours(t *testing.T) {
+	cases := []struct {
+		name    string
+		at      time.Time
+		owned   bool
+		steps   []dbgen.SnapshotStepsRow
+		want    []bool
+		reads   int
+		reowned bool
+	}{
+		// payments works on Mondays, 11:00 to 19:00 in Berlin; the Organization Monday to Friday, 09:00 to 18:00 UTC.
+		{"saturday, the team's", saturday0300, true, []dbgen.SnapshotStepsRow{page(schedMain), people(22), team()},
+			[]bool{true, true, true}, 1, false},
+		{"monday, the team's", monday1100, true, []dbgen.SnapshotStepsRow{page(schedMain), people(22), team()},
+			[]bool{false, false, false}, 1, false},
+		{"monday before the team's", monday1100.Add(-time.Minute), true,
+			[]dbgen.SnapshotStepsRow{page(schedMain)}, []bool{true}, 1, false},
+		{"saturday, the organization's", saturday0300, false, []dbgen.SnapshotStepsRow{people(22)}, []bool{true}, 1,
+			false},
+		{"monday, the organization's", monday1100, false, []dbgen.SnapshotStepsRow{people(22)}, []bool{false}, 1,
+			false},
+		{"a step limited to working hours first", monday1100, true,
+			[]dbgen.SnapshotStepsRow{workingHours(people(22)), page(schedMain)}, []bool{false, false}, 1, false},
+		{"no page", saturday0300, true, []dbgen.SnapshotStepsRow{page(schedSecond)}, nil, 0, false},
+		// At 10:59 in Berlin the Organization works and payments does not.
+		{"the chain lost its owner after the run started", monday1100.Add(-time.Minute), true,
+			[]dbgen.SnapshotStepsRow{people(22)}, []bool{true}, 1, true},
+		{"the chain gained an owner after the run started", monday1100.Add(-time.Minute), false,
+			[]dbgen.SnapshotStepsRow{people(22)}, []bool{false}, 1, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newRunsEnv(t)
+			e.onCalls.onCall[schedSecond] = 0
+			q := &countingRuns{fakeRuns: e.q}
+			e.runs.queries = func(DBTX) runQueries { return q }
+			e.runs.pages = NewPages(PagesConfig{OnCalls: e.onCalls, Rules: &fakeRuleRuns{},
+				Targets: &fakePageTargets{}, Business: e.clock})
+			e.chain(1, "payments", c.owned, slices.Clone(c.steps)...)
+			e.source(1, 0, ConditionAny)
+			e.clock.Set(c.at)
+			e.start(t, groups.ChainStart{All: true})
+			if c.reowned {
+				chain := e.q.chains[1]
+				chain.OwningTeamID.Int64, chain.OwningTeamID.Valid = 1, !chain.OwningTeamID.Valid
+				e.q.chains[1] = chain
+			}
+			e.fire(t, e.q.runs[0].id)
+			var pages []groups.StepPage
+			for _, p := range e.groups.progress {
+				pages = append(pages, p.Pages...)
+			}
+			if got := outsideOf(pages); !slices.Equal(got, c.want) {
+				t.Errorf("outside %v, want %v", got, c.want)
+			}
+			if q.reads != c.reads {
+				t.Errorf("%d reads of the working hours, want %d", q.reads, c.reads)
+			}
+		})
 	}
 }

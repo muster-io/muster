@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/muster-io/muster/internal/buttons"
+	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messages/dbgen"
 )
 
@@ -39,15 +40,16 @@ const (
 )
 
 // ReplyInput is a Thread reply to render: its lifecycle event, the number of the first event it stands for, the
-// fingerprints of the new Alerts it lists and how many it lists at most. An ack timeout notice renders the Route's
-// template for Markup, plain text when empty; a failing template is reported to Fallback with its detail, and what to
-// run once the transaction of the render committed — the counter and the log line of a failure — is handed to After,
-// or run at once when After is nil.
+// fingerprints of the new Alerts it lists and how many it lists at most, and the symbolic Mentions it carries. An ack
+// timeout notice renders the Route's template for Markup, plain text when empty; a failing template is reported to
+// Fallback with its detail, and what to run once the transaction of the render committed — the counter and the log
+// line of a failure — is handed to After, or run at once when After is nil.
 type ReplyInput struct {
 	Event        string
 	Seq          int64
 	Fingerprints []string
 	Listed       int
+	Mentions     []string
 	Markup       Markup
 	After        func(f func(context.Context))
 	Fallback     func(detail string)
@@ -81,6 +83,19 @@ func (r *Renderer) Reply(ctx context.Context, db DBTX, groupID int64, in ReplyIn
 		lines, err := r.newAlerts(ctx, q, src, in)
 		if err != nil {
 			return Message{}, err
+		}
+		// New Alerts that removed the acknowledgement (C-36.FR-6) are the only ones that mention the Owner, whom they
+		// always mention (C-36.FR-2), and whose entry changed the status from acknowledged: their reply says so first
+		// and names the Owner they removed, read from that entry, which no other reply of new Alerts needs.
+		if slices.Contains(in.Mentions, mentions.Owner) {
+			e, err := entry()
+			if err != nil {
+				return Message{}, err
+			}
+			if e.FromStatus == ColourAcknowledged {
+				lines = append([]string{T(lang, "reply.newAlertsRemoveAck", Args{"owner": Value(e.OwnerName)})},
+					lines...)
+			}
 		}
 		m.Lines = lines
 	case EventAlertReplaced:

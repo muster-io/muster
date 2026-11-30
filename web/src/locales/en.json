@@ -3693,6 +3693,19 @@
       "snapshotsOf": "Stored Snapshots of {{integration}}"
     }
   },
+  "theme": {
+    "dark": "Dark",
+    "hint": "Applies at once, on this device and in your profile.",
+    "light": "Light",
+    "status": {
+      "dark": "Always dark.",
+      "light": "Always light.",
+      "systemDark": "As in the system: now dark.",
+      "systemLight": "As in the system: now light."
+    },
+    "system": "System",
+    "title": "Theme"
+  },
   "timeline": {
     "actorFromCall": "{{actor}} from a call through {{gateway}}",
     "actorVia": "{{actor}} via {{transport}}",
@@ -3757,6 +3770,8 @@
       "alertResolved_other": "{{count}} alerts resolved",
       "alertsAdded_one": "{{count}} alert added",
       "alertsAdded_other": "{{count}} alerts added",
+      "alertsAddedRemovingAck_one": "{{count}} alert added, the acknowledgement removed: {{reason}}",
+      "alertsAddedRemovingAck_other": "{{count}} alerts added, the acknowledgement removed: {{reason}}",
       "annotationsChanged": "Annotations changed",
       "autoUnacknowledged": "Unacknowledged automatically",
       "autoUnacknowledgedWith": "Unacknowledged automatically: {{reason}}",
@@ -3809,6 +3824,7 @@
     "quiet": "Quiet",
     "reasons": {
       "minimumSeverity": "Minimum severity of the Route",
+      "newAlerts": "New Alerts arrived",
       "noAnswer": "No answer to the last two Reminders",
       "ownerDeleted": "the owner was deleted",
       "ownerDisabled": "the owner was disabled"

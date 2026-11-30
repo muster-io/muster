@@ -129,6 +129,7 @@
   "reply.alertsAdded": "New alerts ({count}):",
   "reply.autoUnacknowledged": "The acknowledgement was released: nobody answered the Reminders.",
   "reply.more": "…and {count} more — open in Muster",
+  "reply.newAlertsRemoveAck": "New Alerts arrived; the acknowledgement of {owner} is removed",
   "reply.noticesMissed_one": "{count} notice was missed while Muster was unavailable.",
   "reply.noticesMissed_other": "{count} notices were missed while Muster was unavailable.",
   "reply.ownerDeleted": "The owner was deleted — this Alert Group has no owner now.",

@@ -26,9 +26,9 @@ type recoveryQueries interface {
 // it was Broken are dropped; the waiting deliveries and Thread replies get a fresh Transient budget, which breaking it
 // left alone (breakDestination); an Alert Group never published there that resolved meanwhile is withheld; one never
 // published and still open is published now, Urgent first by the claim, Loud with new_alert_group when it is firing
-// and Quiet otherwise; a published Root message gets one edit to its current state. Deliveries a Storm holds wait for
-// their Storm. The waiting events of an outgoing webhook get a fresh Transient budget too and go out in order, none
-// dropped (C-11.FR-19).
+// and its Route lists new_alert_group at that moment, and Quiet otherwise (C-36.FR-2 to FR-4); a published Root
+// message gets one edit to its current state. Deliveries a Storm holds wait for their Storm. The waiting events of an
+// outgoing webhook get a fresh Transient budget too and go out in order, none dropped (C-11.FR-19).
 func recoverDestination(ctx context.Context, q queries, org, id int64, now time.Time) error {
 	if err := q.DropDueReplies(ctx, dbgen.DropDueRepliesParams{OrgID: org, DestinationID: id, Now: now}); err != nil {
 		return fmt.Errorf("drop the thread replies that came due: %w", err)

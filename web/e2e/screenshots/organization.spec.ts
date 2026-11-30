@@ -10,7 +10,7 @@
 // in before the changes puts every value back to what it read first, with the ETag it reads just before, and the spec
 // deletes the Connection.
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 import {
   adminApi,
@@ -21,7 +21,7 @@ import {
   removeConnection,
   signInAdmin,
 } from "../support";
-import { capture, cardOf, nav, organizationNav, scrollToTop } from "./capture";
+import { capture, cardOf, nav, organizationNav, scrollToTop, test } from "./capture";
 
 const ORGANIZATION = "configure/organization";
 const MONITORING = "operations/monitoring";

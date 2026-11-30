@@ -146,6 +146,8 @@ function changeReason(
       return reasonLabel(t, code);
     case "minimum_severity":
       return t("timeline.reasons.minimumSeverity");
+    case "new_alerts":
+      return t("timeline.reasons.newAlerts");
     case null:
     case undefined:
       return reason ? reason : null;
@@ -307,8 +309,15 @@ export function entryText(
     case "alerts": {
       const count = entry.fingerprints?.length ?? 0;
       switch (entry.event) {
-        case "alerts_added":
+        case "alerts_added": {
+          // Only new Alerts that removed the acknowledgement where the Route says so change the status (C-36.FR-6).
+          if (entry.from_status === "acknowledged") {
+            const reason =
+              changeReason(t, entry.reason_code, entry.reason) ?? t("timeline.reasons.newAlerts");
+            return t("timeline.events.alertsAddedRemovingAck", { count, reason });
+          }
           return t("timeline.events.alertsAdded", { count });
+        }
         case "alert_replaced":
           return t("timeline.events.alertReplaced");
         case "alert_resolved":

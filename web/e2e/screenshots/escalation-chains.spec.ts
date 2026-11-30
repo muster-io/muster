@@ -13,7 +13,7 @@
 // development clock does not move, so this is no clock spec. The spec removes what it created. The names carry the key
 // of the run, which the images show without it.
 
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 
 import {
   adminApi,
@@ -31,7 +31,7 @@ import {
   waitAssignees,
   type AssigneeSeed,
 } from "../support";
-import { capture } from "./capture";
+import { capture, test } from "./capture";
 
 const CHAINS = "concepts/escalation-chains";
 const KEY = "escdocs";

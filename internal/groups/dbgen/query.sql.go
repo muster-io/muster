@@ -1236,7 +1236,7 @@ func (q *Queries) GetRouteDeliverToTeams(ctx context.Context, arg GetRouteDelive
 
 const getRoutePolicy = `-- name: GetRoutePolicy :one
 SELECT id, public_id, is_default, minimum_severity, group_key, reopen_window_seconds, grace_period_seconds,
-       urgent_rise_removes_ack
+       urgent_rise_removes_ack, loud_events, new_alerts_remove_ack
 FROM routes
 WHERE org_id = $1 AND id = $2
 `
@@ -1255,9 +1255,13 @@ type GetRoutePolicyRow struct {
 	ReopenWindowSeconds  int64
 	GracePeriodSeconds   int64
 	UrgentRiseRemovesAck bool
+	LoudEvents           []string
+	NewAlertsRemoveAck   bool
 }
 
-// GetRoutePolicy reads the policy of a Route, deleted or not, that an existing Alert Group belongs to.
+// GetRoutePolicy reads the policy of a Route, deleted or not, that an existing Alert Group belongs to, with the Loud
+// events that decide the loudness of the rows it records (route.loud_events, C-36.FR-2) and whether new Alerts remove
+// the acknowledgement (route.new_alerts_remove_ack, C-36.FR-6).
 func (q *Queries) GetRoutePolicy(ctx context.Context, arg GetRoutePolicyParams) (GetRoutePolicyRow, error) {
 	row := q.db.QueryRow(ctx, getRoutePolicy, arg.OrgID, arg.ID)
 	var i GetRoutePolicyRow
@@ -1270,6 +1274,8 @@ func (q *Queries) GetRoutePolicy(ctx context.Context, arg GetRoutePolicyParams) 
 		&i.ReopenWindowSeconds,
 		&i.GracePeriodSeconds,
 		&i.UrgentRiseRemovesAck,
+		&i.LoudEvents,
+		&i.NewAlertsRemoveAck,
 	)
 	return i, err
 }
@@ -1315,7 +1321,7 @@ func (q *Queries) GetTeamsStamp(ctx context.Context, orgID int64) (GetTeamsStamp
 
 const getTimerPolicy = `-- name: GetTimerPolicy :one
 SELECT ack_timeout_enabled, ack_timeout_first_interval_seconds, reminders_enabled, reminders_first_interval_seconds,
-       reminders_cap_seconds, auto_unacknowledge
+       reminders_cap_seconds, auto_unacknowledge, loud_events
 FROM routes
 WHERE org_id = $1 AND id = $2
 `
@@ -1332,10 +1338,12 @@ type GetTimerPolicyRow struct {
 	RemindersFirstIntervalSeconds  int64
 	RemindersCapSeconds            int64
 	AutoUnacknowledge              bool
+	LoudEvents                     []string
 }
 
 // GetTimerPolicy reads the timer policy of a Route, deleted or not, at the time a timer is set or fires (C-17): the
-// ack timeout, the Reminders and auto-unacknowledge.
+// ack timeout, the Reminders and auto-unacknowledge, and the Loud events that decide the loudness of the notices
+// (route.loud_events, C-36.FR-2).
 func (q *Queries) GetTimerPolicy(ctx context.Context, arg GetTimerPolicyParams) (GetTimerPolicyRow, error) {
 	row := q.db.QueryRow(ctx, getTimerPolicy, arg.OrgID, arg.ID)
 	var i GetTimerPolicyRow
@@ -1346,6 +1354,7 @@ func (q *Queries) GetTimerPolicy(ctx context.Context, arg GetTimerPolicyParams) 
 		&i.RemindersFirstIntervalSeconds,
 		&i.RemindersCapSeconds,
 		&i.AutoUnacknowledge,
+		&i.LoudEvents,
 	)
 	return i, err
 }
@@ -1540,12 +1549,13 @@ func (q *Queries) InsertNote(ctx context.Context, arg InsertNoteParams) error {
 const insertPage = `-- name: InsertPage :one
 INSERT INTO pages (org_id, alert_group_id, escalation_run_id, notification_rule_run_id, step_number, kind, team_id,
                    everyone, importance, schedule_id, chain_team_id, again_seconds, again, state, reason, created_at,
-                   ended_at, run_step_seq, gateway_connection_id, destination_types)
+                   ended_at, run_step_seq, gateway_connection_id, destination_types, outside_working_hours)
 VALUES ($1, $2, $3, $4,
         $5, $6, $7, $8, $9,
         $10, $11, $12, $13, $14,
         $15, $16, $17, $18,
-        $19, coalesce($20::text[], '{}'))
+        $19, coalesce($20::text[], '{}'),
+        $21::boolean)
 RETURNING id
 `
 
@@ -1570,13 +1580,16 @@ type InsertPageParams struct {
 	RunStepSeq            pgtype.Int4
 	GatewayConnectionID   pgtype.Int8
 	DestinationTypes      []string
+	OutsideWorkingHours   bool
 }
 
 // InsertPage writes a Page of a step or of an action of a Notification rule (C-32.FR-9, schema.md §4.18): by Mention,
 // pending until its Thread replies end, or ended at once, as not_delivered for no_root_message; or a call through the
 // Notification gateway gateway_connection_id, pending until its call ends. The first Mentions of a step and the calls
 // of a call step carry the seq of its run step. destination_types are the types of the Destinations its Thread replies
-// go to, empty for none, never null, which marks a Page written before migration 0058.
+// go to, empty for none, never null here; null marks a Page written before migration 0058. outside_working_hours is
+// whether the Page was made outside the Working hours of its chain, which escalation decides, never null here; null
+// marks a Page written before migration 0061.
 func (q *Queries) InsertPage(ctx context.Context, arg InsertPageParams) (int64, error) {
 	row := q.db.QueryRow(ctx, insertPage,
 		arg.OrgID,
@@ -1599,6 +1612,7 @@ func (q *Queries) InsertPage(ctx context.Context, arg InsertPageParams) (int64, 
 		arg.RunStepSeq,
 		arg.GatewayConnectionID,
 		arg.DestinationTypes,
+		arg.OutsideWorkingHours,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -5598,7 +5612,7 @@ func (q *Queries) LockCounter(ctx context.Context, orgID int64) (int64, error) {
 
 const lockDefaultRoute = `-- name: LockDefaultRoute :one
 SELECT id, public_id, is_default, minimum_severity, group_key, reopen_window_seconds, grace_period_seconds,
-       urgent_rise_removes_ack
+       urgent_rise_removes_ack, loud_events, new_alerts_remove_ack
 FROM routes
 WHERE org_id = $1 AND is_default
 FOR SHARE
@@ -5613,6 +5627,8 @@ type LockDefaultRouteRow struct {
 	ReopenWindowSeconds  int64
 	GracePeriodSeconds   int64
 	UrgentRiseRemovesAck bool
+	LoudEvents           []string
+	NewAlertsRemoveAck   bool
 }
 
 // LockDefaultRoute locks the Default route FOR SHARE, for the Alerts whose Route was deleted meanwhile.
@@ -5628,6 +5644,8 @@ func (q *Queries) LockDefaultRoute(ctx context.Context, orgID int64) (LockDefaul
 		&i.ReopenWindowSeconds,
 		&i.GracePeriodSeconds,
 		&i.UrgentRiseRemovesAck,
+		&i.LoudEvents,
+		&i.NewAlertsRemoveAck,
 	)
 	return i, err
 }
@@ -5998,7 +6016,7 @@ func (q *Queries) LockRouteStorm(ctx context.Context, arg LockRouteStormParams) 
 
 const lockRoutes = `-- name: LockRoutes :many
 SELECT id, public_id, is_default, minimum_severity, group_key, reopen_window_seconds, grace_period_seconds,
-       urgent_rise_removes_ack
+       urgent_rise_removes_ack, loud_events, new_alerts_remove_ack
 FROM routes
 WHERE org_id = $1 AND id = ANY($2::bigint[]) AND deleted_at IS NULL
 ORDER BY id
@@ -6019,11 +6037,14 @@ type LockRoutesRow struct {
 	ReopenWindowSeconds  int64
 	GracePeriodSeconds   int64
 	UrgentRiseRemovesAck bool
+	LoudEvents           []string
+	NewAlertsRemoveAck   bool
 }
 
 // LockRoutes locks the Routes that are not deleted FOR SHARE before grouping creates or joins an Alert Group on
 // them, in id order: a deletion, which locks its Route FOR NO KEY UPDATE and then counts the open Alert Groups, waits
-// for the Snapshot, or commits first and leaves the Route out of the result.
+// for the Snapshot, or commits first and leaves the Route out of the result. Its columns are those of GetRoutePolicy,
+// in the same order, as are those of LockDefaultRoute: grouping reads all three as one policy.
 func (q *Queries) LockRoutes(ctx context.Context, arg LockRoutesParams) ([]LockRoutesRow, error) {
 	rows, err := q.db.Query(ctx, lockRoutes, arg.OrgID, arg.Ids)
 	if err != nil {
@@ -6042,6 +6063,8 @@ func (q *Queries) LockRoutes(ctx context.Context, arg LockRoutesParams) ([]LockR
 			&i.ReopenWindowSeconds,
 			&i.GracePeriodSeconds,
 			&i.UrgentRiseRemovesAck,
+			&i.LoudEvents,
+			&i.NewAlertsRemoveAck,
 		); err != nil {
 			return nil, err
 		}

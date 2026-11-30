@@ -588,9 +588,42 @@ func TestWebhookEventsPaged(t *testing.T) {
 	}
 }
 
+// TestWebhookEventsQuietRow is C-15.FR-2 revised by C-36.FR-3: an events-mode outgoing webhook takes notify from the
+// loudness an event was recorded with, so a row the Route made Quiet — alerts_added of a firing Alert Group on a Route
+// without new_alerts — goes out with notify false and no Mentions, the Destination's Mention entries not asked; the
+// same row recorded Loud goes out with notify true and the targets of its entries.
+func TestWebhookEventsQuietRow(t *testing.T) {
+	for _, loud := range []bool{false, true} {
+		t.Run(fmt.Sprint(loud), func(t *testing.T) {
+			m := &fakeMentioner{}
+			e := newEventsEnv(t, m)
+			ev := event(2, groups.EventAlertsAdded, groups.VariantFiring)
+			ev.Loudness = groups.Quiet
+			if loud {
+				ev.Loudness, ev.Mentions = groups.Loud, []groups.Mention{groups.MentionNewAlerts}
+			} else {
+				e.unlist(mentions.KindNewAlerts)
+			}
+			e.enqueue(t, e.group(groups.StatusFiring, "t"), groups.System, ev)
+			e.drain(t)
+			if len(e.sender.calls) != 1 || len(e.db.webhookEvents) != 1 || e.db.webhookEvents[0].notify != loud {
+				t.Fatalf("calls %d, events %+v", len(e.sender.calls), e.db.webhookEvents)
+			}
+			var b stubBody
+			if err := json.Unmarshal(e.sender.calls[0].Body, &b); err != nil {
+				t.Fatal(err)
+			}
+			if b.Notify != loud || (len(b.Mentions) == 1) != loud || (len(m.reqs) == 1) != loud {
+				t.Errorf("body %+v, requests %+v", b, m.reqs)
+			}
+		})
+	}
+}
+
 // TestWebhookEventsEveryRow is C-15.FR-2 and AC-11: every row of the lifecycle event tables produces exactly one
-// events-mode request whose event is the row's name and whose notify its loudness, Quiet rows and rows with nothing to
-// show in a messenger included, with version 1 and the event's number as sequence; delivery events are never sent.
+// events-mode request whose event is the row's name and whose notify the loudness the event was recorded with, Quiet
+// rows and rows with nothing to show in a messenger included, with version 1 and the event's number as sequence;
+// delivery events are never sent.
 func TestWebhookEventsEveryRow(t *testing.T) {
 	for i, row := range delivery.Table {
 		t.Run(fmt.Sprintf("%s/%s", row.Event, row.Variant), func(t *testing.T) {
@@ -602,11 +635,9 @@ func TestWebhookEventsEveryRow(t *testing.T) {
 					actor = groups.System
 				}
 			}
-			ev := groups.Recorded{Seq: int64(i + 1), Event: row.Event, Variant: v, Loudness: row.Loudness,
-				Mentions: row.Mentions}
-			if row.EventMentions {
-				ev.Mentions = []groups.Mention{groups.MentionOwner}
-			}
+			g := lifecycleRow(row)
+			ev := groups.Recorded{Seq: int64(i + 1), Event: row.Event, Variant: v, Loudness: g.Loudness,
+				Mentions: g.Mentions}
 			if row.Event == groups.EventEscalationWebhook {
 				// It goes to the Destination of its step only, here the Route's own.
 				ev.Destination = &groups.JoinedDestination{ID: destWH, PublicID: "DSAAAAAAAAAAEV", Type: "webhook"}
@@ -620,7 +651,7 @@ func TestWebhookEventsEveryRow(t *testing.T) {
 				t.Fatalf("events %d", len(e.db.webhookEvents))
 			}
 			we := e.db.webhookEvents[0]
-			if we.event != string(row.Event) || we.notify != (row.Loudness == groups.Loud) || we.seq != int64(i+1) ||
+			if we.event != string(row.Event) || we.notify != (g.Loudness == groups.Loud) || we.seq != int64(i+1) ||
 				!strings.HasPrefix(we.webhookID, "msg_") || len(we.webhookID) != 30 {
 				t.Fatalf("event %+v", we)
 			}
@@ -632,12 +663,11 @@ func TestWebhookEventsEveryRow(t *testing.T) {
 			if err := json.Unmarshal(e.sender.calls[0].Body, &b); err != nil {
 				t.Fatal(err)
 			}
-			loud := row.Loudness == groups.Loud
+			loud := g.Loudness == groups.Loud
 			if b.Version != 1 || b.Event != string(row.Event) || b.Notify != loud || b.Sequence != int64(i+1) {
 				t.Errorf("body %+v", b)
 			}
-			if wantMentions := loud && (len(row.Mentions) > 0 || row.EventMentions); (len(b.Mentions) > 0) !=
-				wantMentions {
+			if wantMentions := loud && len(g.Mentions) > 0; (len(b.Mentions) > 0) != wantMentions {
 				t.Errorf("mentions %+v", b.Mentions)
 			}
 			if c := e.sender.calls[0]; c.Class != outbound.ClassDelivery || c.WebhookID != we.webhookID ||

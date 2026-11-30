@@ -91,14 +91,9 @@ func (f *fakeRuns) run(id int64) *fakeRun {
 	return nil
 }
 
-func (f *fakeRuns) GetOrganizationWorkingHours(ctx context.Context, orgID int64) (
-	dbgen.GetOrganizationWorkingHoursRow, error) {
-	return f.store.GetOrganizationWorkingHours(ctx, orgID)
-}
-
-func (f *fakeRuns) GetTeamWorkingHours(ctx context.Context, arg dbgen.GetTeamWorkingHoursParams) (
-	dbgen.GetTeamWorkingHoursRow, error) {
-	return f.store.GetTeamWorkingHours(ctx, arg)
+func (f *fakeRuns) GetWorkingHours(ctx context.Context, arg dbgen.GetWorkingHoursParams) (dbgen.GetWorkingHoursRow,
+	error) {
+	return f.store.GetWorkingHours(ctx, arg)
 }
 
 func (f *fakeRuns) ListChainSources(context.Context, dbgen.ListChainSourcesParams) ([]dbgen.ListChainSourcesRow,

@@ -25,6 +25,22 @@ files_touched:
   - web/e2e/phone-width.spec.ts
   - web/e2e/screenshots/capture.ts
   - web/e2e/screenshots/access.spec.ts
+  - web/e2e/screenshots/account-links.spec.ts
+  - web/e2e/screenshots/alert-groups.clock.spec.ts
+  - web/e2e/screenshots/bridge.spec.ts
+  - web/e2e/screenshots/escalation-chains.spec.ts
+  - web/e2e/screenshots/first-alert.spec.ts
+  - web/e2e/screenshots/integrations.spec.ts
+  - web/e2e/screenshots/mattermost.spec.ts
+  - web/e2e/screenshots/mentions.spec.ts
+  - web/e2e/screenshots/notification-gateways.spec.ts
+  - web/e2e/screenshots/organization.spec.ts
+  - web/e2e/screenshots/outgoing-webhooks.spec.ts
+  - web/e2e/screenshots/routes-and-templates.spec.ts
+  - web/e2e/screenshots/schedules.clock.spec.ts
+  - web/e2e/screenshots/slack.spec.ts
+  - web/e2e/screenshots/teams.spec.ts
+  - web/e2e/screenshots/telegram.spec.ts
   - docs/sign-in/index.md
 acceptance:
   - "[C-39.FR-1, C-39.FR-2, C-39.AC-2] Profile → \"Theme\" shows the hint \"Applies at once, on this device and in your profile.\", three buttons side by side — \"System\", \"Light\", \"Dark\" — with the chosen one `aria-pressed`, and under them \"As in the system: now light.\" (or \"now dark.\"), \"Always light.\" or \"Always dark.\"; choosing a button saves it with `updateMe` and turns the page that way at once without a reload, and the user menu's \"Theme\" has the same three choices, one click from any page, re-reading the profile before it saves so that it never overwrites a newer name, time zone or language (`theme-switch.test.tsx`, `theme.spec.ts`, `profile.spec.ts`)."
@@ -60,7 +76,8 @@ issue: 828
 
 ## Contracts
 
-- **API used**: `getMe` (`theme` at the top level), `updateMe` (`name`, `time_zone`, `language`, `theme`).
+- **API used**: `getMe` (`theme` at the top level), `updateMe` (`name` and `theme`; a choice of the theme leaves out
+  `time_zone` and `language`, which `updateMe` keeps when omitted).
 - **Script** (`web/public/theme-init.js`, a classic script, with the licence header in its own comment syntax):
   reads `muster-theme` (`light` or `dark` or absent) from `localStorage` in a try/catch, resolves `system` with
   `matchMedia("(prefers-color-scheme: dark)")`, and sets `data-theme` on `<html>`; `index.html` loads it with
@@ -71,16 +88,20 @@ issue: 828
   profile's theme when `getMe` answers and writes the copy; sign-in and the pages without a profile apply the copy
   alone.
 - **Components**: `theme-switch.tsx` — three buttons with `aria-pressed` and the line under them, used by the profile's
-  section "Theme" and by the user menu's "Theme" (`user-menu.tsx`); the menu's choice reads the profile with
-  `getMe` before it calls `updateMe`, so that it sends the newest name, time zone and language and never overwrites
-  them (C-39 UI); a change in one tab reaches the others on their next read of the profile.
+  section "Theme" and by the user menu's "Theme" (`user-menu.tsx`); the choice reads the profile with `getMe` and
+  sends its newest `name` with `theme`, leaving out `time_zone` and `language`, which `updateMe` keeps when omitted,
+  so that it never overwrites a newer name, time zone or language (C-39 UI); a change in one tab reaches the others on
+  their next read of the profile.
 - **Styles** (`web/src/styles.css`): `@custom-variant dark` follows `:root[data-theme="dark"]` instead of the media
   query alone, the dark tokens sit under `:root[data-theme="dark"]` with the media query kept as the fallback of
-  `:root:not([data-theme])`, and `color-scheme` follows the theme (`light`, `dark`, or `light dark` for `system`), so
-  that native controls, scrollbars and menus follow it. No token value changes.
+  `:root:not([data-theme])`, and `color-scheme` follows the applied theme (`light` or `dark`; System is resolved and
+  re-applied on a change of the media query), `light dark` only for a document without a theme, so that native
+  controls, scrollbars and menus follow it. No token value changes.
 - **Capture** (`web/e2e/screenshots/capture.ts`, `access.spec.ts`): every context of the screenshots emulates the light
   scheme, clears the copy and answers `getMe` and `updateMe` with `theme` `light` whatever the screenshot User has,
-  so that the images are the same on any machine (C-39.FR-7).
+  so that the images are the same on any machine (C-39.FR-7). The screenshot specs take `test` from `capture.ts`, whose
+  automatic fixture does this for each test's context from its first load; a spec calls `lightTheme` for a context it
+  opens itself.
 - **Texts** (EN / RU; `en.json` and `ru.json` are the real files; a missing key fails CI): "Theme" / «Тема»; "System" /
   «Как в системе»; "Light" / «Светлая»; "Dark" / «Тёмная»; "Applies at once, on this device and in your profile." /
   «Применяется сразу, на этом устройстве и в вашем профиле.»; "As in the system: now light." / «Как в системе: сейчас

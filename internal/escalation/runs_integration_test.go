@@ -26,7 +26,10 @@ import (
 	"github.com/muster-io/muster/internal/escalation"
 	"github.com/muster-io/muster/internal/escalation/dbgen"
 	"github.com/muster-io/muster/internal/groups"
+	"github.com/muster-io/muster/internal/ingest"
+	"github.com/muster-io/muster/internal/integrations"
 	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/notificationrules"
 	"github.com/muster-io/muster/internal/routing"
 	"github.com/muster-io/muster/internal/teams"
 	"github.com/muster-io/muster/internal/timers"
@@ -475,6 +478,154 @@ func TestIntegrationStartOver(t *testing.T) {
 		// Unclaimed ends with the acknowledge that stops being firing (alert_groups_unclaimed_check).
 		if _, err := e.groups.Acknowledge(ctx, petr, publicID); err != nil {
 			t.Fatal(err)
+		}
+	})
+}
+
+// TestIntegrationNewAlertsStartOver is C-36.FR-7, C-36.AC-6, C-32.FR-5 and FR-12 on PostgreSQL: on the Route
+// "payments-critical" with new_alerts_remove_ack on and a chain whose step 1 Pages petr, its Page reaches him; he becomes
+// an Assignee; his Acknowledge stops the run and clears the Assignees; a new Alert of another service, grouped by
+// AlertChanges, removes the acknowledgement and starts the chain over at step 1 in a second start — the run of the first
+// keeping the stop of the acknowledgement, as a start-over marks started_over only a run still running — without
+// touching the Assignees, which the Page of the new run fills again; petr's next Acknowledge is an acknowledged, not a
+// takeover.
+func TestIntegrationNewAlertsStartOver(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setupRuns(t, s)
+		ctx := t.Context()
+		logger := logging.New(e.log, logging.LevelInfo)
+		d := e.pageDestinations(t)
+		targets := pageTargets{{DestinationID: d.mm, Type: "mattermost", Source: groups.PageSourceRoute,
+			Linked: []int64{d.petr}}}
+		rules := notificationrules.New(notificationrules.Config{OrgID: e.orgID,
+			Store: notificationrules.NewStore(e.d.Pool), Business: e.clock}).Runs(notificationrules.RunsConfig{
+			Business: e.clock, TimersChannel: groups.TimersChannel})
+		chains := escalation.New(escalation.Config{OrgID: e.orgID, Store: escalation.NewStore(e.d.Pool),
+			Audit: audit.NewWriter(logger, e.clock), Business: e.clock})
+		runs := chains.Runs(escalation.RunsConfig{DB: e.d.Pool, Groups: e.groups, OnCalls: e.schedules,
+			Pages: escalation.NewPages(escalation.PagesConfig{OnCalls: e.schedules, Rules: rules, Targets: targets,
+				Business: e.clock}), Log: logger})
+		e.groups.SetChainRuns(runs)
+		e.groups.SetPageTargets(targets)
+		// The wait keeps the run running after its Page, so that the acknowledgement stops it.
+		chain, err := chains.Create(ctx, by, escalation.Input{Name: "people", Steps: []escalation.StepInput{
+			{Kind: escalation.KindPagePeople, UserIDs: &[]string{e.people["petr"]}, Importance: ptr("normal")},
+			{Kind: escalation.KindWait, WaitSeconds: ptr(600)}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := e.newRoute(t, "payments-critical", false, chain.PublicID)
+		e.exec(t, `UPDATE routes SET new_alerts_remove_ack = true WHERE id = $1`, r.ID)
+		if err := integrations.EnsureBuiltin(ctx, integrations.NewStore(e.d.Pool), e.orgID, t0); err != nil {
+			t.Fatal(err)
+		}
+		integration := e.id(t, `SELECT id FROM integrations WHERE org_id = $1 ORDER BY id LIMIT 1`, e.orgID)
+		fire := func(service string) {
+			t.Helper()
+			id := e.id(t, `INSERT INTO alerts (org_id, integration_id, fingerprint, labels, annotations, status,
+				starts_at, fired_at, first_seen_at, last_seen_at, route_id, severity_level, updated_at)
+				VALUES ($1, $2, $3, $4::jsonb, '{}', 'firing', $5, $5, $5, $5, $6, 'warning', $5) RETURNING id`,
+				e.orgID, integration, "fp-"+service, fmt.Sprintf(`{"alertname":"PaymentsDown","service":%q}`, service),
+				e.clock.Now(), r.ID)
+			var routed ingest.Routed
+			if err := pgx.BeginFunc(ctx, e.d.Pool, func(tx pgx.Tx) error {
+				var err error
+				routed, err = e.groups.AlertChanges(ctx, tx, []ingest.AlertChange{{Kind: ingest.ChangeFired,
+					AlertID: id}})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if routed.Committed != nil {
+				routed.Committed(ctx)
+			}
+		}
+		fire("api")
+		group := e.id(t, `SELECT alert_group_id FROM alert_group_alerts ORDER BY id LIMIT 1`)
+		var publicID string
+		if err := e.d.Pool.QueryRow(ctx, `SELECT public_id FROM alert_groups WHERE id = $1`, group).
+			Scan(&publicID); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.groups.MarkPublished(ctx, group, t0, true); err != nil {
+			t.Fatal(err)
+		}
+		runOf := func(generation int) int64 {
+			t.Helper()
+			return e.id(t, `SELECT id FROM escalation_runs WHERE alert_group_id = $1 AND chain_id = $2
+				AND generation = $3`, group, chain.ID, generation)
+		}
+		// The Page of step 1 of a run reaches petr, as its delivered replies report.
+		reached := func(run int64) {
+			t.Helper()
+			fireRun(t, e, runs, run)
+			page := e.id(t, `SELECT id FROM pages WHERE escalation_run_id = $1 AND step_number = 1`, run)
+			var after func(context.Context)
+			if err := pgx.BeginFunc(ctx, e.d.Pool, func(tx pgx.Tx) error {
+				var err error
+				after, err = e.groups.SettlePage(ctx, tx, group, groups.PageOutcome{Page: page,
+					Reached: []int64{d.petr}, Ended: true, Delivered: true})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if after != nil {
+				after(ctx)
+			}
+		}
+		assignees := func() int {
+			return e.count(t, `SELECT count(*) FROM alert_group_assignees WHERE alert_group_id = $1`, group)
+		}
+		first := runOf(1)
+		reached(first)
+		if n := assignees(); n != 1 {
+			t.Fatalf("%d assignees after the first page", n)
+		}
+		petr := e.petr(t)
+		e.clock.Advance(time.Minute)
+		if _, err := e.groups.Acknowledge(ctx, petr, publicID); err != nil {
+			t.Fatal(err)
+		}
+		e.clock.Advance(time.Minute)
+		fire("web")
+		if n := e.count(t, `SELECT count(*) FROM alert_groups WHERE id = $1 AND status = 'firing'
+			AND owner_user_id IS NULL AND chain_generation = 2 AND first_acknowledged_by_user_id = $2`, group,
+			d.petr); n != 1 {
+			t.Fatal("the new alert did not remove the acknowledgement into a second start")
+		}
+		if n := e.count(t, `SELECT count(*) FROM timeline_entries WHERE alert_group_id = $1 AND event = 'alerts_added'
+			AND kind = 'alerts' AND from_status = 'acknowledged' AND to_status = 'firing'
+			AND previous_owner_user_id = $2 AND actor_kind = 'system' AND transport = 'system'`, group,
+			d.petr); n != 1 {
+			t.Errorf("%d removals in the timeline", n)
+		}
+		second := runOf(2)
+		if n := e.count(t, `SELECT count(*) FROM escalation_runs WHERE (id = $1 AND state = 'stopped'
+			AND stop_command = 'acknowledge') OR (id = $2 AND state = 'running')`, first, second); n != 2 {
+			t.Errorf("%d of 2 runs as expected after the removal", n)
+		}
+		if n := assignees(); n != 0 {
+			t.Errorf("the removal brought back %d assignees", n)
+		}
+		reached(second)
+		if n := e.count(t, `SELECT count(*) FROM timeline_entries WHERE alert_group_id = $1 AND event = 'paged'
+			AND escalation_run_id = $2 AND step_number = 1`, group, second); n != 1 {
+			t.Errorf("%d pages of step 1 of the second start", n)
+		}
+		if n := assignees(); n != 1 {
+			t.Errorf("%d assignees after the page of the second start", n)
+		}
+		e.clock.Advance(time.Minute)
+		if _, err := e.groups.Acknowledge(ctx, petr, publicID); err != nil {
+			t.Fatal(err)
+		}
+		if n := e.count(t, `SELECT count(*) FROM timeline_entries WHERE alert_group_id = $1
+			AND event = 'acknowledged'`, group); n != 2 {
+			t.Errorf("%d acknowledged entries", n)
+		}
+		if n := e.count(t, `SELECT count(*) FROM timeline_entries WHERE alert_group_id = $1 AND event = 'takeover'`,
+			group); n != 0 {
+			t.Errorf("%d takeovers", n)
 		}
 	})
 }

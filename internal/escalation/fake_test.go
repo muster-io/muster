@@ -21,6 +21,7 @@ import (
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/escalation/dbgen"
 	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/teams"
 )
 
 const orgID = 7
@@ -54,7 +55,7 @@ type fakeTeam struct {
 	id                   int64
 	publicID, name, slug string
 	deleted              bool
-	own                  *dbgen.GetTeamWorkingHoursRow
+	own                  *teams.WorkingHours
 }
 
 type fakeSchedule struct {
@@ -89,7 +90,7 @@ type fakeStore struct {
 	gateways     []dbgen.ListGatewaysRow
 	destinations []dbgen.ResolveDestinationsRow
 	userTeams    map[int64][]int64
-	org          dbgen.GetOrganizationWorkingHoursRow
+	org          teams.WorkingHours
 
 	chains     []dbgen.GetChainRow
 	steps      []fakeStep
@@ -108,12 +109,10 @@ type fakeStore struct {
 func newStore() *fakeStore {
 	s := &fakeStore{fail: map[string]error{}, nextID: 100, userTeams: map[int64][]int64{},
 		chainDests: map[int64][]dbgen.ListChainDestinationsRow{},
-		org: dbgen.GetOrganizationWorkingHoursRow{WorkingDays: []string{"monday", "tuesday", "wednesday", "thursday",
-			"friday"}, WorkdayStart: "09:00", WorkdayEnd: "18:00", TimeZone: "UTC"}}
+		org: teams.WorkingHours{Days: []string{"monday", "tuesday", "wednesday", "thursday", "friday"}, Start: "09:00",
+			End: "18:00", TimeZone: "UTC"}}
 	s.teams = []fakeTeam{{id: 1, publicID: teamPay, name: "payments", slug: "payments",
-		own: &dbgen.GetTeamWorkingHoursRow{OwnWorkingHours: true, WorkingDays: []string{"monday"},
-			WorkingStart: pgtype.Text{String: "11:00", Valid: true}, WorkingEnd: pgtype.Text{String: "19:00", Valid: true},
-			WorkingTimeZone: pgtype.Text{String: "Europe/Berlin", Valid: true}}},
+		own: &teams.WorkingHours{Days: []string{"monday"}, Start: "11:00", End: "19:00", TimeZone: "Europe/Berlin"}},
 		{id: 2, publicID: teamDev, name: "devops", slug: "devops"},
 		{id: 3, publicID: teamGone, name: "gone", slug: "gone", deleted: true}}
 	s.schedules = []fakeSchedule{{id: 11, publicID: schedMain, name: "Main", team: 1},
@@ -157,23 +156,22 @@ func (s *fakeStore) InTx(_ context.Context, f func(Queries) error) error {
 	return nil
 }
 
-func (s *fakeStore) GetOrganizationWorkingHours(context.Context, int64) (dbgen.GetOrganizationWorkingHoursRow, error) {
-	return s.org, s.err("GetOrganizationWorkingHours")
-}
-
-func (s *fakeStore) GetTeamWorkingHours(_ context.Context, arg dbgen.GetTeamWorkingHoursParams) (
-	dbgen.GetTeamWorkingHoursRow, error) {
-	if err := s.err("GetTeamWorkingHours"); err != nil {
-		return dbgen.GetTeamWorkingHoursRow{}, err
+// GetWorkingHours reads the Organization's Working hours and the own ones of the Team arg.TeamID, as the LEFT JOIN
+// does: none for no Team, a Team that is not there or one without its own.
+func (s *fakeStore) GetWorkingHours(_ context.Context, arg dbgen.GetWorkingHoursParams) (dbgen.GetWorkingHoursRow,
+	error) {
+	if err := s.err("GetWorkingHours"); err != nil || arg.OrgID != orgID {
+		return dbgen.GetWorkingHoursRow{}, cmp.Or(err, pgx.ErrNoRows)
 	}
-	t, ok := s.teamByID(arg.ID)
-	if !ok {
-		return dbgen.GetTeamWorkingHoursRow{}, pgx.ErrNoRows
+	r := dbgen.GetWorkingHoursRow{WorkingDays: s.org.Days, WorkdayStart: s.org.Start, WorkdayEnd: s.org.End,
+		TimeZone: s.org.TimeZone}
+	if t, ok := s.teamByID(arg.TeamID.Int64); arg.TeamID.Valid && ok && t.own != nil {
+		text := func(v string) pgtype.Text { return pgtype.Text{String: v, Valid: true} }
+		r.TeamOwnWorkingHours, r.TeamWorkingDays = true, t.own.Days
+		r.TeamWorkingStart, r.TeamWorkingEnd, r.TeamWorkingTimeZone = text(t.own.Start), text(t.own.End),
+			text(t.own.TimeZone)
 	}
-	if t.own == nil {
-		return dbgen.GetTeamWorkingHoursRow{}, nil
-	}
-	return *t.own, nil
+	return r, nil
 }
 
 // withTeam is a chain row with its owning Team's fields.

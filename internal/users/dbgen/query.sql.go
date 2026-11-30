@@ -181,7 +181,7 @@ const getUser = `-- name: GetUser :one
 SELECT u.id, u.public_id, u.login, u.name, u.email, u.role, u.source, u.status, (u.password_hash IS NOT NULL)::boolean AS has_password,
        (u.oidc_subject IS NOT NULL)::boolean AS has_oidc_identity,
        (u.oidc_offline_token_ciphertext IS NOT NULL)::boolean AS has_offline_token,
-       u.time_zone, u.language, u.last_sign_in_at, u.created_at, u.version,
+       u.time_zone, u.language, u.theme, u.last_sign_in_at, u.created_at, u.version,
        EXISTS (
            SELECT 1 FROM user_totp t
            WHERE t.org_id = u.org_id AND t.user_id = u.id AND t.enrolled_at IS NOT NULL
@@ -212,6 +212,7 @@ type GetUserRow struct {
 	HasOfflineToken bool
 	TimeZone        pgtype.Text
 	Language        pgtype.Text
+	Theme           string
 	LastSignInAt    pgtype.Timestamptz
 	CreatedAt       time.Time
 	Version         int64
@@ -238,6 +239,7 @@ func (q *Queries) GetUser(ctx context.Context, arg GetUserParams) (GetUserRow, e
 		&i.HasOfflineToken,
 		&i.TimeZone,
 		&i.Language,
+		&i.Theme,
 		&i.LastSignInAt,
 		&i.CreatedAt,
 		&i.Version,
@@ -284,7 +286,7 @@ const getUserByPublicID = `-- name: GetUserByPublicID :one
 SELECT u.id, u.public_id, u.login, u.name, u.email, u.role, u.source, u.status, (u.password_hash IS NOT NULL)::boolean AS has_password,
        (u.oidc_subject IS NOT NULL)::boolean AS has_oidc_identity,
        (u.oidc_offline_token_ciphertext IS NOT NULL)::boolean AS has_offline_token,
-       u.time_zone, u.language, u.last_sign_in_at, u.created_at, u.version,
+       u.time_zone, u.language, u.theme, u.last_sign_in_at, u.created_at, u.version,
        EXISTS (
            SELECT 1 FROM user_totp t
            WHERE t.org_id = u.org_id AND t.user_id = u.id AND t.enrolled_at IS NOT NULL
@@ -315,6 +317,7 @@ type GetUserByPublicIDRow struct {
 	HasOfflineToken bool
 	TimeZone        pgtype.Text
 	Language        pgtype.Text
+	Theme           string
 	LastSignInAt    pgtype.Timestamptz
 	CreatedAt       time.Time
 	Version         int64
@@ -340,6 +343,7 @@ func (q *Queries) GetUserByPublicID(ctx context.Context, arg GetUserByPublicIDPa
 		&i.HasOfflineToken,
 		&i.TimeZone,
 		&i.Language,
+		&i.Theme,
 		&i.LastSignInAt,
 		&i.CreatedAt,
 		&i.Version,
@@ -480,7 +484,7 @@ const listUsers = `-- name: ListUsers :many
 SELECT u.id, u.public_id, u.login, u.name, u.email, u.role, u.source, u.status, (u.password_hash IS NOT NULL)::boolean AS has_password,
        (u.oidc_subject IS NOT NULL)::boolean AS has_oidc_identity,
        (u.oidc_offline_token_ciphertext IS NOT NULL)::boolean AS has_offline_token,
-       u.time_zone, u.language, u.last_sign_in_at, u.created_at, u.version,
+       u.time_zone, u.language, u.theme, u.last_sign_in_at, u.created_at, u.version,
        EXISTS (
            SELECT 1 FROM user_totp t
            WHERE t.org_id = u.org_id AND t.user_id = u.id AND t.enrolled_at IS NOT NULL
@@ -529,6 +533,7 @@ type ListUsersRow struct {
 	HasOfflineToken bool
 	TimeZone        pgtype.Text
 	Language        pgtype.Text
+	Theme           string
 	LastSignInAt    pgtype.Timestamptz
 	CreatedAt       time.Time
 	Version         int64
@@ -571,6 +576,7 @@ func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]ListUse
 			&i.HasOfflineToken,
 			&i.TimeZone,
 			&i.Language,
+			&i.Theme,
 			&i.LastSignInAt,
 			&i.CreatedAt,
 			&i.Version,
@@ -879,26 +885,29 @@ func (q *Queries) SupersedePasswordSetups(ctx context.Context, arg SupersedePass
 
 const updateProfile = `-- name: UpdateProfile :execrows
 UPDATE users
-SET name = $1, time_zone = $2, language = $3, updated_at = $4,
-    version = version + 1
-WHERE org_id = $5 AND id = $6
+SET name = $1, time_zone = $2, language = $3,
+    theme = coalesce($4::text, theme), updated_at = $5, version = version + 1
+WHERE org_id = $6 AND id = $7
 `
 
 type UpdateProfileParams struct {
 	Name      string
 	TimeZone  pgtype.Text
 	Language  pgtype.Text
+	Theme     pgtype.Text
 	UpdatedAt time.Time
 	OrgID     int64
 	ID        int64
 }
 
-// UpdateProfile changes what the user edits in the profile: the display name, the time zone and the language.
+// UpdateProfile changes what the user edits in the profile: the display name, the time zone, the language and the
+// theme, which a null theme keeps.
 func (q *Queries) UpdateProfile(ctx context.Context, arg UpdateProfileParams) (int64, error) {
 	result, err := q.db.Exec(ctx, updateProfile,
 		arg.Name,
 		arg.TimeZone,
 		arg.Language,
+		arg.Theme,
 		arg.UpdatedAt,
 		arg.OrgID,
 		arg.ID,

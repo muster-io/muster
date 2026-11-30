@@ -29,7 +29,8 @@ const (
 )
 
 // timerPolicy is the timer policy of a Route as it is now (route.ack_timeout, route.reminders,
-// route.auto_unacknowledge): a timer reads it when it is set and again when it fires.
+// route.auto_unacknowledge): a timer reads it when it is set and again when it fires, with the Route's Loud events
+// (route.loud_events), which decide the loudness of the ack timeout notices it records then (C-36.FR-2, FR-4).
 type timerPolicy struct {
 	ackTimeout   bool
 	ackFirst     time.Duration
@@ -37,6 +38,7 @@ type timerPolicy struct {
 	reminderBase time.Duration
 	reminderCap  time.Duration
 	autoUnack    bool
+	loud         []string
 }
 
 // timerPolicy reads the timer policy of the Route id.
@@ -48,7 +50,8 @@ func (d *dispatcher) timerPolicy(ctx context.Context, q Queries, id int64) (time
 	return timerPolicy{ackTimeout: r.AckTimeoutEnabled,
 		ackFirst:  time.Duration(r.AckTimeoutFirstIntervalSeconds) * time.Second,
 		reminders: r.RemindersEnabled, reminderBase: time.Duration(r.RemindersFirstIntervalSeconds) * time.Second,
-		reminderCap: time.Duration(r.RemindersCapSeconds) * time.Second, autoUnack: r.AutoUnacknowledge}, nil
+		reminderCap: time.Duration(r.RemindersCapSeconds) * time.Second, autoUnack: r.AutoUnacknowledge,
+		loud: r.LoudEvents}, nil
 }
 
 // timerState is what the timer sync of the dispatcher compares before and after a change: with the Severity level
@@ -270,6 +273,11 @@ type ackNotice struct {
 	missed int64
 }
 
+// loudEvents are the Loud events of the Route, read with its timer policy when the timer fired (loudReader): an
+// ack_timeout, or a notices_missed that stands for ack timeout notices, is Quiet without Mentions on a Route that does
+// not list ack_timeout (C-36.FR-2).
+func (t *ackNotice) loudEvents() *loudSettings { return loudOf(t.policy.loud) }
+
 func (t *ackNotice) precondition(g *Group) error {
 	if g.Status != StatusFiring || g.AckTimeoutStartedAt == nil ||
 		g.AckTimeoutNoticesSent >= timers.AckTimeoutNotices || !t.policy.ackTimeout {
@@ -352,13 +360,16 @@ const (
 
 // StatusReasonCode is the code of the reason of an automatic status change, as the API gives it beside the reason
 // (reason_code): the reason itself where it is one already — why an Alert resolved, why an Owner was released — and
-// ReasonCodeNoAnswer for ReasonNoAnswer, ReasonCodeMinimumSeverity for ReasonMinimumSeverity; "" for any other reason.
+// ReasonCodeNoAnswer for ReasonNoAnswer, ReasonCodeMinimumSeverity for ReasonMinimumSeverity, ReasonCodeNewAlerts for
+// ReasonNewAlerts; "" for any other reason.
 func StatusReasonCode(reason string) string {
 	switch {
 	case reason == ReasonNoAnswer:
 		return ReasonCodeNoAnswer
 	case reason == ReasonMinimumSeverity:
 		return ReasonCodeMinimumSeverity
+	case reason == ReasonNewAlerts:
+		return ReasonCodeNewAlerts
 	case reason == ReasonOwnerDisabled, reason == ReasonOwnerDeleted, slices.Contains(ingest.ResolveReasons, reason):
 		return reason
 	}
