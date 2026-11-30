@@ -1140,9 +1140,10 @@ test("an Admin edits the Organization's default rules on Alert handling under th
     await page
       .getByRole("textbox", { name: /^Instance labels, entry \d+$/ })
       .last()
-      .fill("nre-zone");
+      .fill("nre_zone");
     const labelsSaved = page.waitForResponse(
       (r) => r.url().endsWith("/api/v1/organization") && r.request().method() === "PUT",
+      { timeout: 15_000 },
     );
     await page.getByRole("button", { name: "Save", exact: true }).first().click();
     expect((await labelsSaved).status()).toBe(200);
@@ -1150,7 +1151,7 @@ test("an Admin edits the Organization's default rules on Alert handling under th
     await expect(page.getByText(STALE_SETTINGS)).toHaveCount(0);
 
     const org = await readOrganization();
-    expect(org.instance_labels).toContain("nre-zone");
+    expect(org.instance_labels).toContain("nre_zone");
     expect(org.managed_by).toBe("terraform");
     expect(org.name).toBe(`${name} renamed`);
     expect(org.notification_rules.important.map((a) => a.wait_seconds ?? 0)).toEqual([0, 300, 0]);
