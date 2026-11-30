@@ -440,9 +440,11 @@
       "limiterPerSeconds": "Rate limit: period (seconds)",
       "lineTemplate": "Line template",
       "login": "Login",
+      "loudEvents": "Loud events",
       "messageLabels": "Labels in the message",
       "messageLanguage": "Message language",
       "name": "Name",
+      "newAlertsRemoveAck": "New Alerts remove the acknowledgement",
       "oidcEnabled": "OIDC sign-in",
       "ownMessageLabels": "Own labels in the message",
       "password": "Password",
@@ -2844,6 +2846,21 @@
       "stale": "Someone else changed the order. Reload to see it.",
       "teamsPlus": "+ Teams from the label",
       "templateError": "Template error"
+    },
+    "loudQuiet": {
+      "ackTimeout": "Ack timeout",
+      "ackTimeoutOff": "The ack timeout is off on this Route",
+      "alwaysLoud": "Pages of Escalation chains, Reminders, Takeovers and the Mention of an Owner who loses an acknowledgement are always Loud.",
+      "intro": "Which events of this Route are Loud. A Quiet event is still delivered, without Mentions and without a sound where the messenger allows it. Whom to mention is set on each Destination.",
+      "newAlertGroup": "New Alert Group",
+      "newAlerts": "New Alerts",
+      "newAlertsRemoveAck": "New Alerts remove the acknowledgement",
+      "newAlertsRemoveAckHint": "An acknowledged Alert Group becomes firing without an Owner when a new Alert joins it; its Escalation chains, or its ack timeout, start over.",
+      "reopen": "Reopen",
+      "riseToUrgent": "Rise to critical",
+      "snoozeEnded": "End of Snooze",
+      "stormStarted": "Start of a Storm",
+      "title": "Loud and Quiet"
     },
     "matchers": {
       "hint": "An alert must match every Matcher. =~ and !~ take an RE2 regular expression that must match the whole value.",
