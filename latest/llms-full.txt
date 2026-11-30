@@ -9,7 +9,7 @@ The full text of the documentation is split into one file per section of the nav
 - [Integrations](https://muster-io.github.io/muster/latest/llms-full-integrations.txt): 3 pages, 45452 bytes, about 11363 tokens.
 - [Messengers](https://muster-io.github.io/muster/latest/llms-full-messengers.txt): 10 pages, 281583 bytes, about 70395 tokens.
 - [Outgoing webhooks](https://muster-io.github.io/muster/latest/llms-full-outgoing-webhooks.txt): 3 pages, 55895 bytes, about 13973 tokens.
-- [Sign-in](https://muster-io.github.io/muster/latest/llms-full-sign-in.txt): 5 pages, 44939 bytes, about 11234 tokens.
+- [Sign-in](https://muster-io.github.io/muster/latest/llms-full-sign-in.txt): 5 pages, 45781 bytes, about 11445 tokens.
 - [Concepts](https://muster-io.github.io/muster/latest/llms-full-concepts.txt): 14 pages, 258052 bytes, about 64513 tokens.
 - [Operations](https://muster-io.github.io/muster/latest/llms-full-operations.txt): 26 pages, 128884 bytes, about 32221 tokens.
 - [Reference](https://muster-io.github.io/muster/latest/llms-full-reference.txt): 8 pages, 133855 bytes, about 33463 tokens.
