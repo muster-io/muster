@@ -295,11 +295,17 @@ func TestNewAlertsRemoveAck(t *testing.T) {
 			WHERE ag.public_id = '`+g+`' AND tm.kind = 'reminder'`); n != 0 {
 			t.Errorf("%d reminder timers after the removal", n)
 		}
-		advance(t, r, 899)
+		// The business clock also follows real time: ten seconds short of 15 minutes leave room for the requests.
+		advance(t, r, 890)
 		if got := e.rows(g, "timers"); !slices.Equal(got, []string{"reminder/loud/owner"}) {
 			t.Errorf("a notice before 15 minutes: %v", got)
 		}
-		advance(t, r, 1)
+		if n := e.h.count(t, `SELECT count(*) FROM timers tm JOIN alert_groups ag ON ag.id = tm.alert_group_id
+			WHERE ag.public_id = '`+g+`' AND tm.kind = 'ack_timeout' AND tm.notice_number = 1
+			AND tm.deadline = ag.ack_timeout_started_at + interval '15 minutes'`); n != 1 {
+			t.Errorf("%d ack timeout timers 15 minutes after the removal", n)
+		}
+		advance(t, r, 10)
 		e.waitRows(g, "timers", "reminder/loud/owner", "ack_timeout/loud/ack_timeout")
 		advance(t, r, 4*3600)
 		eventually(t, g+" to be unclaimed", func() bool { return e.alertGroup(g)["unclaimed"] == true })
