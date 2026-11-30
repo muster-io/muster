@@ -234,7 +234,8 @@ INSERT INTO routes (
     org_id, public_id, name, description, position, is_default, minimum_severity, urgent, group_key,
     reopen_window_seconds, grace_period_seconds, urgent_rise_removes_ack, snooze_durations_seconds,
     thread_batching_window_seconds, storm_threshold, language, ack_timeout_enabled, ack_timeout_first_interval_seconds,
-    reminders_enabled, reminders_first_interval_seconds, reminders_cap_seconds, auto_unacknowledge, created_at, updated_at
+    reminders_enabled, reminders_first_interval_seconds, reminders_cap_seconds, auto_unacknowledge, loud_events,
+    new_alerts_remove_ack, created_at, updated_at
 )
 VALUES (
     $1, $2, $3, $4, 0, true, $5, $5 = 'critical',
@@ -242,7 +243,7 @@ VALUES (
     $8, $9, $10::bigint[],
     $11, $12, $13, $14,
     $15, $16, $17, $18,
-    $19, $20, $20
+    $19, $20::text[], $21, $22, $22
 )
 ON CONFLICT (org_id) WHERE is_default DO NOTHING
 RETURNING public_id
@@ -268,6 +269,8 @@ type EnsureDefaultRouteParams struct {
 	RemindersFirstIntervalSeconds  int64
 	RemindersCapSeconds            int64
 	AutoUnacknowledge              bool
+	LoudEvents                     []string
+	NewAlertsRemoveAck             bool
 	Now                            time.Time
 }
 
@@ -294,6 +297,8 @@ func (q *Queries) EnsureDefaultRoute(ctx context.Context, arg EnsureDefaultRoute
 		arg.RemindersFirstIntervalSeconds,
 		arg.RemindersCapSeconds,
 		arg.AutoUnacknowledge,
+		arg.LoudEvents,
+		arg.NewAlertsRemoveAck,
 		arg.Now,
 	)
 	var public_id string
@@ -315,7 +320,7 @@ SELECT r.id, r.public_id, r.name, r.description, r.position, r.is_default, r.min
        s.started_at AS storm_since, s.alert_group_count AS storm_alert_group_count,
        r.owning_team_id, t.public_id AS owning_team_public_id, t.name AS owning_team_name, t.slug AS owning_team_slug,
        (t.deleted_at IS NOT NULL)::boolean AS owning_team_deleted, r.message_labels, org.severity_label, org.team_label,
-       r.deliver_to_teams, r.run_team_chains, r.managed_by
+       r.deliver_to_teams, r.run_team_chains, r.managed_by, r.loud_events, r.new_alerts_remove_ack
 FROM routes r
 JOIN organizations org ON org.id = r.org_id
 LEFT JOIN storms s ON s.org_id = r.org_id AND s.route_id = r.id AND s.ended_at IS NULL
@@ -371,6 +376,8 @@ type GetRouteRow struct {
 	DeliverToTeams                 bool
 	RunTeamChains                  bool
 	ManagedBy                      pgtype.Text
+	LoudEvents                     []string
+	NewAlertsRemoveAck             bool
 }
 
 // GetRoute reads a Route that is not deleted with its place in evaluation order, zero-based, its template error, its
@@ -421,6 +428,8 @@ func (q *Queries) GetRoute(ctx context.Context, arg GetRouteParams) (GetRouteRow
 		&i.DeliverToTeams,
 		&i.RunTeamChains,
 		&i.ManagedBy,
+		&i.LoudEvents,
+		&i.NewAlertsRemoveAck,
 	)
 	return i, err
 }
@@ -570,7 +579,7 @@ INSERT INTO routes (
     template_ack_timeout_notice,
     ack_timeout_enabled, ack_timeout_first_interval_seconds, reminders_enabled, reminders_first_interval_seconds,
     reminders_cap_seconds, auto_unacknowledge, owning_team_id, message_labels, deliver_to_teams, run_team_chains,
-    managed_by, created_at, updated_at
+    managed_by, loud_events, new_alerts_remove_ack, created_at, updated_at
 )
 SELECT $1, $2, $3, $4,
        coalesce((SELECT CASE WHEN $5::boolean THEN min(p.position) - 1 ELSE max(p.position) + 1 END
@@ -583,7 +592,7 @@ SELECT $1, $2, $3, $4,
        $18, $19, $20,
        $21, $22, $23,
        $24::bigint, $25::text[], $26, $27,
-       $28::text, $29, $29
+       $28::text, $29::text[], $30, $31, $31
 RETURNING id
 `
 
@@ -616,6 +625,8 @@ type InsertRouteParams struct {
 	DeliverToTeams                 bool
 	RunTeamChains                  bool
 	ManagedBy                      pgtype.Text
+	LoudEvents                     []string
+	NewAlertsRemoveAck             bool
 	Now                            time.Time
 }
 
@@ -651,6 +662,8 @@ func (q *Queries) InsertRoute(ctx context.Context, arg InsertRouteParams) (int64
 		arg.DeliverToTeams,
 		arg.RunTeamChains,
 		arg.ManagedBy,
+		arg.LoudEvents,
+		arg.NewAlertsRemoveAck,
 		arg.Now,
 	)
 	var id int64
@@ -1413,7 +1426,7 @@ SELECT r.id, r.public_id, r.name, r.description, r.position, r.is_default, r.min
        s.alert_group_count AS storm_alert_group_count, r.owning_team_id, t.public_id AS owning_team_public_id,
        t.name AS owning_team_name, t.slug AS owning_team_slug,
        (t.deleted_at IS NOT NULL)::boolean AS owning_team_deleted, r.message_labels, org.severity_label, org.team_label,
-       r.deliver_to_teams, r.run_team_chains, r.managed_by
+       r.deliver_to_teams, r.run_team_chains, r.managed_by, r.loud_events, r.new_alerts_remove_ack
 FROM routes r
 JOIN organizations org ON org.id = r.org_id
 LEFT JOIN storms s ON s.org_id = r.org_id AND s.route_id = r.id AND s.ended_at IS NULL
@@ -1464,6 +1477,8 @@ type ListRoutesRow struct {
 	DeliverToTeams                 bool
 	RunTeamChains                  bool
 	ManagedBy                      pgtype.Text
+	LoudEvents                     []string
+	NewAlertsRemoveAck             bool
 }
 
 // SPDX-License-Identifier: AGPL-3.0-only
@@ -1522,6 +1537,8 @@ func (q *Queries) ListRoutes(ctx context.Context, orgID int64) ([]ListRoutesRow,
 			&i.DeliverToTeams,
 			&i.RunTeamChains,
 			&i.ManagedBy,
+			&i.LoudEvents,
+			&i.NewAlertsRemoveAck,
 		); err != nil {
 			return nil, err
 		}
@@ -1925,8 +1942,9 @@ SET name = $1, description = $2, minimum_severity = $3,
     reminders_cap_seconds = $19, auto_unacknowledge = $20,
     owning_team_id = $21::bigint, message_labels = $22::text[],
     deliver_to_teams = $23, run_team_chains = $24,
-    managed_by = $25::text, updated_at = $26, version = version + 1
-WHERE org_id = $27 AND id = $28
+    managed_by = $25::text, loud_events = $26::text[],
+    new_alerts_remove_ack = $27, updated_at = $28, version = version + 1
+WHERE org_id = $29 AND id = $30
 `
 
 type UpdateRouteParams struct {
@@ -1955,6 +1973,8 @@ type UpdateRouteParams struct {
 	DeliverToTeams                 bool
 	RunTeamChains                  bool
 	ManagedBy                      pgtype.Text
+	LoudEvents                     []string
+	NewAlertsRemoveAck             bool
 	Now                            time.Time
 	OrgID                          int64
 	ID                             int64
@@ -1989,6 +2009,8 @@ func (q *Queries) UpdateRoute(ctx context.Context, arg UpdateRouteParams) error 
 		arg.DeliverToTeams,
 		arg.RunTeamChains,
 		arg.ManagedBy,
+		arg.LoudEvents,
+		arg.NewAlertsRemoveAck,
 		arg.Now,
 		arg.OrgID,
 		arg.ID,
