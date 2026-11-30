@@ -209,7 +209,9 @@ describe("RoutePolicyLoudQuiet", () => {
       name: "Learn more: Loud and Quiet (opens in a new tab)",
     });
     await expect.element(link).toHaveTextContent("Learn more");
-    await expect.element(link).toHaveAttribute("href", /\/concepts\/loud-and-quiet\/$/);
+    await expect
+      .element(link)
+      .toHaveAttribute("href", "https://muster-io.github.io/muster/latest/concepts/loud-and-quiet/");
     await expect.element(link).toHaveAttribute("data-docs", "field.loud_quiet");
   });
 

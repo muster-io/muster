@@ -7,6 +7,9 @@
 // and no `destination_ids`; the checks of the API are repeated before the send (a Destination named twice, more than 100
 // entries); a refusal lands at the entry it names; a conflict (412) shows the editor's one banner with Reload; the hint
 // under the Group key follows the option and "Add team to the key" ends it; the read-only editor shows the same as text.
+// The section "Loud and Quiet" (C-36.FR-9, FR-11, AC-1, AC-10): a new Route takes the ticks of its profile, turning the
+// ack timeout on ticks "Ack timeout" while a stored Route's first render ticks nothing, a save always sends both fields,
+// a refusal lands in the section, and without routes:write the section shows the same ticks, unavailable.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -20,7 +23,14 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import type { Permission, Route, RouteInput, Session } from "../api/gen/model";
+import type {
+  MentionEvent,
+  Permission,
+  Route,
+  RouteInput,
+  RoutePolicy,
+  Session,
+} from "../api/gen/model";
 import i18n from "../i18n";
 import { ApiError, SESSION_QUERY_KEY, type SessionRead } from "../lib/api";
 import { mattermostConnection } from "../test/fixtures/connections";
@@ -46,6 +56,17 @@ const OTHER = mattermostDestination({
   connection_id: CONNECTION.id,
   channel_name: "other",
 });
+
+/** The seven Loud events of the Paging profile, in the order of MentionEvent. */
+const ALL_LOUD: MentionEvent[] = [
+  "new_alert_group",
+  "new_alerts",
+  "reopen",
+  "ack_timeout",
+  "snooze_ended",
+  "rise_to_urgent",
+  "storm_started",
+];
 
 function routeOf(overrides: Partial<Route> = {}): Route {
   return {
@@ -92,6 +113,8 @@ function routeOf(overrides: Partial<Route> = {}): Route {
       ack_timeout: { enabled: true, first_interval_seconds: 900 },
       reminders: { enabled: true, first_interval_seconds: 14400, cap_seconds: 86400 },
       auto_unacknowledge: false,
+      loud_events: ALL_LOUD,
+      new_alerts_remove_ack: false,
     },
     ...overrides,
   };
@@ -139,6 +162,8 @@ async function renderForm(
     save?: Save;
     readOnly?: boolean;
     base?: RouteInput;
+    /** A new Route: the form starts from route as its base, with no stored Route. */
+    create?: boolean;
   } = {},
 ) {
   const save = vi.fn<Save>(options.save ?? (() => Promise.resolve({})));
@@ -170,7 +195,7 @@ async function renderForm(
     component: () => (
       <RouteForm
         base={options.base ?? route}
-        route={route}
+        route={options.create === true ? undefined : route}
         readOnly={options.readOnly}
         submitLabel="Save"
         save={save}
@@ -515,5 +540,190 @@ describe("the Route editor's Labels in the message", () => {
     ).toHaveLength(1);
     await page.getByRole("button", { name: "Reload" }).click();
     expect(onReload).toHaveBeenCalledOnce();
+  });
+});
+
+const LOUD_BOXES = [
+  "New Alert Group",
+  "New Alerts",
+  "Reopen",
+  "Ack timeout",
+  "End of Snooze",
+  "Rise to critical",
+  "Start of a Storm",
+];
+
+/** The Informational profile's policy: no ack timeout, no Reminders, Loud only for a new Alert Group. */
+function informational(policy: RoutePolicy): RoutePolicy {
+  return {
+    ...policy,
+    ack_timeout: { ...policy.ack_timeout, enabled: false },
+    reminders: { ...policy.reminders, enabled: false },
+    loud_events: ["new_alert_group"],
+    new_alerts_remove_ack: false,
+  };
+}
+
+describe("the Route editor's Loud and Quiet", () => {
+  const loudQuiet = () => page.getByTestId("route-loud-quiet");
+  const box = (name: string) => loudQuiet().getByRole("checkbox", { name, exact: true });
+  const removeAck = () => box("New Alerts remove the acknowledgement");
+  const ticks = () =>
+    LOUD_BOXES.map((name) => {
+      const input = box(name).element();
+      return input instanceof HTMLInputElement && input.checked;
+    });
+  const save = () => page.getByRole("button", { name: "Save", exact: true }).click();
+
+  test("a new Route from the Informational profile ticks only New Alert Group and stores it", async () => {
+    const route = routeOf();
+    const { save: saved } = await renderForm({ ...route, policy: informational(route.policy) }, {
+      create: true,
+    });
+    await expect.element(page.getByRole("group", { name: "Loud and Quiet" })).toBeVisible();
+    expect(ticks()).toEqual([true, false, false, false, false, false, false]);
+    await expect.element(box("Ack timeout")).toBeDisabled();
+    await expect
+      .element(box("Ack timeout"))
+      .toHaveAccessibleDescription("The ack timeout is off on this Route");
+    await expect.element(removeAck()).not.toBeChecked();
+    await save();
+    await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
+    expect(lastInput(saved).policy).toMatchObject({
+      loud_events: ["new_alert_group"],
+      new_alerts_remove_ack: false,
+    });
+  });
+
+  test("a new Route from the Paging profile ticks all seven and leaves the acknowledgement", async () => {
+    await renderForm(routeOf(), { create: true });
+    await expect.element(box("New Alert Group")).toBeChecked();
+    expect(ticks()).toEqual([true, true, true, true, true, true, true]);
+    await expect.element(removeAck()).not.toBeChecked();
+    await expect.element(box("Ack timeout")).toBeEnabled();
+  });
+
+  test("turning the ack timeout on ticks Ack timeout, which may be unticked before saving", async () => {
+    const route = routeOf();
+    const { save: saved } = await renderForm({ ...route, policy: informational(route.policy) }, {
+      create: true,
+    });
+    await expect.element(box("Ack timeout")).toBeDisabled();
+    await page.getByRole("switch", { name: "Ack timeout", exact: true }).click();
+    await expect.element(box("Ack timeout")).toBeEnabled();
+    await expect.element(box("Ack timeout")).toBeChecked();
+    await box("Ack timeout").click();
+    await expect.element(box("Ack timeout")).not.toBeChecked();
+    await save();
+    await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
+    expect(lastInput(saved).policy).toMatchObject({
+      ack_timeout: { enabled: true },
+      loud_events: ["new_alert_group"],
+    });
+  });
+
+  test("a stored Route keeps its Ack timeout tick as stored, with the ack timeout on or off", async () => {
+    const quietAck = ALL_LOUD.filter((e) => e !== "ack_timeout");
+    const route = routeOf();
+    const { save: saved } = await renderForm({
+      ...route,
+      policy: { ...route.policy, loud_events: quietAck, new_alerts_remove_ack: true },
+    });
+    await expect.element(box("Ack timeout")).toBeEnabled();
+    await expect.element(box("Ack timeout")).not.toBeChecked();
+    await expect.element(removeAck()).toBeChecked();
+    await save();
+    await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
+    expect(lastInput(saved).policy).toMatchObject({
+      loud_events: quietAck,
+      new_alerts_remove_ack: true,
+    });
+  });
+
+  test("an unavailable Ack timeout of a stored Route keeps its tick, and a change is saved", async () => {
+    const route = routeOf();
+    const { save: saved } = await renderForm({
+      ...route,
+      policy: { ...informational(route.policy), loud_events: ALL_LOUD },
+    });
+    await expect.element(box("Ack timeout")).toBeDisabled();
+    await expect.element(box("Ack timeout")).toBeChecked();
+    await box("Reopen").click();
+    await removeAck().click();
+    await save();
+    await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
+    expect(lastInput(saved).policy).toMatchObject({
+      ack_timeout: { enabled: false },
+      loud_events: ALL_LOUD.filter((e) => e !== "reopen"),
+      new_alerts_remove_ack: true,
+    });
+  });
+
+  test("a Route read without the two fields shows all seven Loud and saves both", async () => {
+    const route = routeOf();
+    const { loud_events: _loud, new_alerts_remove_ack: _remove, ...earlier } = route.policy;
+    const { save: saved } = await renderForm({ ...route, policy: earlier });
+    await expect.element(box("New Alert Group")).toBeChecked();
+    expect(ticks()).toEqual([true, true, true, true, true, true, true]);
+    await save();
+    await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
+    expect(lastInput(saved).policy).toMatchObject({
+      loud_events: ALL_LOUD,
+      new_alerts_remove_ack: false,
+    });
+  });
+
+  test("a refusal of the two fields lands in the section", async () => {
+    const save422 = vi.fn<Save>(() =>
+      Promise.reject(
+        new ApiError(
+          422,
+          {
+            type: "about:blank",
+            title: "Unprocessable",
+            status: 422,
+            code: "validation_failed",
+            errors: [
+              { pointer: "/policy/loud_events/1", code: "duplicate" },
+              { pointer: "/policy/new_alerts_remove_ack", code: "invalid" },
+            ],
+          },
+          undefined,
+        ),
+      ),
+    );
+    await renderForm(routeOf(), { save: save422 });
+    await expect.element(box("New Alert Group")).toBeChecked();
+    await save();
+    await expect
+      .element(loudQuiet().getByRole("alert"))
+      .toHaveTextContent("This value is listed twice.");
+    await expect.element(removeAck()).toHaveAttribute("aria-invalid", "true");
+    expect(page.getByRole("alert").elements()).toHaveLength(1);
+  });
+
+  test("without routes:write the section shows the same ticks, unavailable, with Learn more", async () => {
+    const route = routeOf();
+    await renderForm(
+      {
+        ...route,
+        policy: {
+          ...route.policy,
+          loud_events: ["new_alert_group", "reopen"],
+          new_alerts_remove_ack: true,
+        },
+      },
+      { readOnly: true },
+    );
+    await expect.element(page.getByTestId("route-read-only")).toBeVisible();
+    await expect.element(box("New Alert Group")).toBeChecked();
+    expect(ticks()).toEqual([true, false, true, false, false, false, false]);
+    for (const name of [...LOUD_BOXES, "New Alerts remove the acknowledgement"]) {
+      await expect.element(box(name)).toBeDisabled();
+    }
+    await expect.element(removeAck()).toBeChecked();
+    await expect
+      .element(loudQuiet().getByRole("link", { name: "Learn more: Loud and Quiet (opens in a new tab)" }))
+      .toBeVisible();
   });
 });
