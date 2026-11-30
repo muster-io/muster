@@ -5,12 +5,17 @@
 import type { DurationStats } from './durationStats';
 import type { EntityRef } from './entityRef';
 import type { StatisticsDay } from './statisticsDay';
+import type { StatisticsHour } from './statisticsHour';
 
 export interface AlertGroupStatisticsItem {
-  subject: EntityRef;
+  /** The Route, Integration or Team the item stands for; null for the one item of `group_by=all`, the whole selection. */
+  subject: EntityRef | null;
   alert_group_count: number;
   /** From the start of each Alert Group to its first acknowledgement. Takeover, Unacknowledge and Reopen do not change it; Alert Groups resolved without ever being acknowledged are left out, so `count` may be lower than `alert_group_count`. */
   time_to_acknowledge: DurationStats;
   time_to_resolve: DurationStats;
+  /** The days of start in the time zone with Alert Groups, oldest first; empty when `per_hour` is given. */
   per_day: StatisticsDay[];
+  /** With `group_by=all` for a period of one day or less, in place of `per_day`; absent otherwise. A period is one day or less when `to` is at most one calendar day after `from` in the time zone (25 hours on the day a clock goes back) or at most 24 hours after it (a window across the night a clock goes forward). The hours of start in the time zone that have Alert Groups, oldest first, so 25 at most. */
+  per_hour?: StatisticsHour[];
 }

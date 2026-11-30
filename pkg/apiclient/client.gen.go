@@ -114,6 +114,7 @@ func (e AlertGroupNoticeKind) Valid() bool {
 
 // Defines values for AlertGroupStatisticsGroupBy.
 const (
+	AlertGroupStatisticsGroupByAll         AlertGroupStatisticsGroupBy = "all"
 	AlertGroupStatisticsGroupByIntegration AlertGroupStatisticsGroupBy = "integration"
 	AlertGroupStatisticsGroupByRoute       AlertGroupStatisticsGroupBy = "route"
 	AlertGroupStatisticsGroupByTeam        AlertGroupStatisticsGroupBy = "team"
@@ -122,6 +123,8 @@ const (
 // Valid indicates whether the value is a known member of the AlertGroupStatisticsGroupBy enum.
 func (e AlertGroupStatisticsGroupBy) Valid() bool {
 	switch e {
+	case AlertGroupStatisticsGroupByAll:
+		return true
 	case AlertGroupStatisticsGroupByIntegration:
 		return true
 	case AlertGroupStatisticsGroupByRoute:
@@ -4740,6 +4743,7 @@ func (e AgSort) Valid() bool {
 
 // Defines values for GetAlertGroupStatisticsParamsGroupBy.
 const (
+	GetAlertGroupStatisticsParamsGroupByAll         GetAlertGroupStatisticsParamsGroupBy = "all"
 	GetAlertGroupStatisticsParamsGroupByIntegration GetAlertGroupStatisticsParamsGroupBy = "integration"
 	GetAlertGroupStatisticsParamsGroupByRoute       GetAlertGroupStatisticsParamsGroupBy = "route"
 	GetAlertGroupStatisticsParamsGroupByTeam        GetAlertGroupStatisticsParamsGroupBy = "team"
@@ -4748,6 +4752,8 @@ const (
 // Valid indicates whether the value is a known member of the GetAlertGroupStatisticsParamsGroupBy enum.
 func (e GetAlertGroupStatisticsParamsGroupBy) Valid() bool {
 	switch e {
+	case GetAlertGroupStatisticsParamsGroupByAll:
+		return true
 	case GetAlertGroupStatisticsParamsGroupByIntegration:
 		return true
 	case GetAlertGroupStatisticsParamsGroupByRoute:
@@ -5183,9 +5189,16 @@ type AlertGroupStatisticsGroupBy string
 
 // AlertGroupStatisticsItem defines model for AlertGroupStatisticsItem.
 type AlertGroupStatisticsItem struct {
-	AlertGroupCount int             `json:"alert_group_count"`
-	PerDay          []StatisticsDay `json:"per_day"`
-	Subject         EntityRef       `json:"subject"`
+	AlertGroupCount int `json:"alert_group_count"`
+
+	// PerDay The days of start in the time zone with Alert Groups, oldest first; empty when `per_hour` is given.
+	PerDay []StatisticsDay `json:"per_day"`
+
+	// PerHour With `group_by=all` for a period of one day or less, in place of `per_day`; absent otherwise. A period is one day or less when `to` is at most one calendar day after `from` in the time zone (25 hours on the day a clock goes back) or at most 24 hours after it (a window across the night a clock goes forward). The hours of start in the time zone that have Alert Groups, oldest first, so 25 at most.
+	PerHour *[]StatisticsHour `json:"per_hour,omitempty"`
+
+	// Subject The Route, Integration or Team the item stands for; null for the one item of `group_by=all`, the whole selection.
+	Subject nullable.Nullable[EntityRef] `json:"subject"`
 
 	// TimeToAcknowledge From the start of each Alert Group to its first acknowledgement. Takeover, Unacknowledge and Reopen do not change it; Alert Groups resolved without ever being acknowledged are left out, so `count` may be lower than `alert_group_count`.
 	TimeToAcknowledge DurationStats `json:"time_to_acknowledge"`
@@ -5211,6 +5224,36 @@ type AlertGroupTeam struct {
 
 // AlertState defines model for AlertState.
 type AlertState string
+
+// AlertTitleStatistics defines model for AlertTitleStatistics.
+type AlertTitleStatistics struct {
+	From time.Time `json:"from"`
+
+	// Items Complete up to `dashboard.noisy_alerts` titles, not paginated; see `getAlertTitleStatistics` for the order.
+	Items []AlertTitleStatisticsItem `json:"items"`
+	To    time.Time                  `json:"to"`
+}
+
+// AlertTitleStatisticsItem defines model for AlertTitleStatisticsItem.
+type AlertTitleStatisticsItem struct {
+	// AlertGroupCount The Alert Groups of the title; always more than one.
+	AlertGroupCount int `json:"alert_group_count"`
+
+	// NeverAcknowledgedCount Its Alert Groups that are resolved and were never acknowledged.
+	NeverAcknowledgedCount int `json:"never_acknowledged_count"`
+
+	// ReopenCount The sum of the Reopen counts of its Alert Groups.
+	ReopenCount int `json:"reopen_count"`
+
+	// Routes The Routes its Alert Groups came through, deleted ones included, by name.
+	Routes []EntityRef `json:"routes"`
+
+	// TimeToResolve From the start to the resolve of each of its resolved Alert Groups.
+	TimeToResolve DurationStats `json:"time_to_resolve"`
+
+	// Title The title of the Alert Groups (C-09.FR-23), as stored.
+	Title string `json:"title"`
+}
 
 // AlertmanagerAlert defines model for AlertmanagerAlert.
 type AlertmanagerAlert struct {
@@ -10048,8 +10091,26 @@ type SnoozeRequestNoEnd bool
 
 // StatisticsDay defines model for StatisticsDay.
 type StatisticsDay struct {
-	AlertGroupCount int                `json:"alert_group_count"`
-	Date            openapi_types.Date `json:"date"`
+	AlertGroupCount int `json:"alert_group_count"`
+
+	// CriticalCount The Alert Groups of the day whose Severity level is critical (C-26.FR-8), those that are Urgent; the ones below critical are `alert_group_count` − `critical_count`.
+	CriticalCount int                `json:"critical_count"`
+	Date          openapi_types.Date `json:"date"`
+
+	// TimeToAcknowledge From the start of each Alert Group to its first acknowledgement; see `AlertGroupStatisticsItem`.
+	TimeToAcknowledge DurationStats `json:"time_to_acknowledge"`
+	TimeToResolve     DurationStats `json:"time_to_resolve"`
+}
+
+// StatisticsHour One hour of start, as `StatisticsDay` is one day.
+type StatisticsHour struct {
+	AlertGroupCount int `json:"alert_group_count"`
+
+	// CriticalCount The Alert Groups of the hour whose Severity level is critical (C-26.FR-8).
+	CriticalCount int `json:"critical_count"`
+
+	// Hour The start of the hour in the time zone of the request, as an instant in UTC.
+	Hour time.Time `json:"hour"`
 
 	// TimeToAcknowledge From the start of each Alert Group to its first acknowledgement; see `AlertGroupStatisticsItem`.
 	TimeToAcknowledge DurationStats `json:"time_to_acknowledge"`
@@ -11691,6 +11752,9 @@ type StatisticsIntegration = []PublicId
 // StatisticsRoute defines model for StatisticsRoute.
 type StatisticsRoute = []PublicId
 
+// StatisticsTimeZone defines model for StatisticsTimeZone.
+type StatisticsTimeZone = string
+
 // StoredSnapshotId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 type StoredSnapshotId = PublicId
 
@@ -11843,7 +11907,7 @@ type GetAlertGroupCountsParams struct {
 
 // GetAlertGroupStatisticsParams defines parameters for GetAlertGroupStatistics.
 type GetAlertGroupStatisticsParams struct {
-	// GroupBy What one item stands for.
+	// GroupBy What one item stands for; `all` is one item for the whole selection.
 	GroupBy GetAlertGroupStatisticsParamsGroupBy `form:"group_by" json:"group_by"`
 
 	// Route Only the Alert Groups of these Routes (`public_id`); in `getAlertGroupStatistics` with `group_by=route` also the items.
@@ -11876,8 +11940,8 @@ type GetAlertGroupStatisticsParams struct {
 	// To End of the time range (RFC 3339, UTC).
 	To *To `form:"to,omitempty" json:"to,omitempty"`
 
-	// TimeZone IANA time zone that splits days; defaults to the Organization's.
-	TimeZone *string `form:"time_zone,omitempty" json:"time_zone,omitempty"`
+	// TimeZone IANA time zone that splits days, and the hours of `group_by=all`; defaults to the Organization's. A name that is not an IANA time zone is `422` `invalid_format`.
+	TimeZone *StatisticsTimeZone `form:"time_zone,omitempty" json:"time_zone,omitempty"`
 }
 
 // GetAlertGroupStatisticsParamsGroupBy defines parameters for GetAlertGroupStatistics.
@@ -12005,6 +12069,42 @@ type GetAlertGroupTimelineParams struct {
 
 // GetAlertGroupTimelineParamsOrder defines parameters for GetAlertGroupTimeline.
 type GetAlertGroupTimelineParamsOrder string
+
+// GetAlertTitleStatisticsParams defines parameters for GetAlertTitleStatistics.
+type GetAlertTitleStatisticsParams struct {
+	// Route Only the Alert Groups of these Routes (`public_id`); in `getAlertGroupStatistics` with `group_by=route` also the items.
+	Route *StatisticsRoute `form:"route,omitempty" json:"route,omitempty"`
+
+	// Integration Only the Alert Groups with Alerts from these Integrations (`public_id`); in `getAlertGroupStatistics` with `group_by=integration` also the items, of those Integrations only.
+	Integration *StatisticsIntegration `form:"integration,omitempty" json:"integration,omitempty"`
+
+	// Severity Only these Severity levels.
+	Severity *AgSeverity `form:"severity,omitempty" json:"severity,omitempty"`
+
+	// Urgent Only Urgent (true) or non-Urgent (false) Alert Groups. An Alert Group is Urgent exactly when its Severity level is critical.
+	Urgent *AgUrgent `form:"urgent,omitempty" json:"urgent,omitempty"`
+
+	// Team Only Alert Groups that have this Team among their Teams (C-25.FR-6), deleted or not, by its `public_id`; or `mine` for those that have any Team of the calling User ("My Teams"; `422` `unsupported` for a Service account token). An unknown Team is `422` `unknown_id`.
+	Team *AgTeam `form:"team,omitempty" json:"team,omitempty"`
+
+	// Reopened True: Reopen count above zero.
+	Reopened *AgReopened `form:"reopened,omitempty" json:"reopened,omitempty"`
+
+	// Label Label filter: one Alertmanager-syntax Matcher per repeat of the parameter, combined with AND. Each value is a whole matcher: `label=namespace%3D%22payments%22&label=pod%3D~%22api-.*%22` means `namespace="payments"` and `pod=~"api-.*"`. There is no per-label shorthand. On Alert Groups the Matchers are matched against the common labels — the labels every Alert of the group has with the same value — so the filter also works on summary rows after the Alerts were removed; a label the Alerts do not share counts as absent. On the Alerts view of an Integration they are matched against each Alert's labels.
+	Label *LabelMatchers `form:"label,omitempty" json:"label,omitempty"`
+
+	// FirstAcknowledgedBy Only Alert Groups whose first acknowledgement this User made (C-09.FR-27), by the User's `public_id`, deleted Users included; or `me`, the calling User (`422` `unsupported` for a Service account token). Only Users acknowledge (C-04.FR-2), so an id that names no User, a Service account's included, is `422` `unknown_id`.
+	FirstAcknowledgedBy *AgFirstAcknowledgedBy `form:"first_acknowledged_by,omitempty" json:"first_acknowledged_by,omitempty"`
+
+	// From Start of the time range (RFC 3339, UTC).
+	From *From `form:"from,omitempty" json:"from,omitempty"`
+
+	// To End of the time range (RFC 3339, UTC).
+	To *To `form:"to,omitempty" json:"to,omitempty"`
+
+	// TimeZone IANA time zone that splits days, and the hours of `group_by=all`; defaults to the Organization's. A name that is not an IANA time zone is `422` `invalid_format`.
+	TimeZone *StatisticsTimeZone `form:"time_zone,omitempty" json:"time_zone,omitempty"`
+}
 
 // ListAuditLogParams defines parameters for ListAuditLog.
 type ListAuditLogParams struct {
@@ -15001,7 +15101,7 @@ type ClientInterface interface {
 
 	// GetAlertGroupStatistics Read Alert Group statistics
 	//
-	// Number of Alert Groups, time to acknowledge and time to resolve (median and 95th percentile), as totals and per day of start, from the summary rows, one item per Route, per Integration or per Team as `group_by` says. The period selects the Alert Groups that started in [`from`, `to`), not those whose lifetime overlaps it, as the list's time range does. The filters `route`, `integration`, `severity`, `urgent`, `team`, `reopened`, `label` and `first_acknowledged_by` combine with AND, matched as `listAlertGroups` matches them, for every `group_by`; the filter of the kind of `group_by` also chooses the items (`team=mine` the caller's Teams). Without it every Route, Integration or Team that is not deleted is an item, and each deleted one with Alert Groups in the period. An Alert Group with Alerts from several Integrations counts for each, and one with several Teams for each Team; one without a Team counts for no Team.
+	// Number of Alert Groups, time to acknowledge and time to resolve (median and 95th percentile), as totals and per day of start, from the summary rows, one item per Route, per Integration or per Team as `group_by` says, or one item for the whole selection with `group_by=all`, its `subject` null. The period selects the Alert Groups that started in [`from`, `to`), not those whose lifetime overlaps it, as the list's time range does. The filters `route`, `integration`, `severity`, `urgent`, `team`, `reopened`, `label` and `first_acknowledged_by` combine with AND, matched as `listAlertGroups` matches them, for every `group_by`; the filter of the kind of `group_by` also chooses the items (`team=mine` the caller's Teams). Without it every Route, Integration or Team that is not deleted is an item, and each deleted one with Alert Groups in the period. An Alert Group with Alerts from several Integrations counts for each, and one with several Teams for each Team; one without a Team counts for no Team. An Alert Group has one Route, so the `alert_group_count` of `group_by=all` is the sum of those of `group_by=route` for the same period and filters, and with one `route` its item has the totals, medians and 95th percentiles of that Route's item. Each day counts the critical Alert Groups apart (`critical_count`); with `group_by=all` a period of one day or less, at most one calendar day in the time zone or at most 24 hours, is split by hour instead (`per_hour`).
 	//
 	// Corresponds with GET /alert-group-statistics (the `GetAlertGroupStatistics` operationId).
 	GetAlertGroupStatistics(ctx context.Context, params *GetAlertGroupStatisticsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -15159,6 +15259,13 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /alert-groups/{alert_group_id}/unsnooze (the `UnsnoozeAlertGroup` operationId).
 	UnsnoozeAlertGroup(ctx context.Context, alertGroupId AlertGroupId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetAlertTitleStatistics Read the statistics of noisy alert titles
+	//
+	// The noisy alerts (C-40.FR-7): the titles of the Alert Groups that started in [`from`, `to`) and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, each with the number of its Alert Groups, the sum of their Reopen counts, those resolved without any acknowledgement, time to resolve and the Routes they came through. A title is the `title` of the Alert Group as stored, whatever Route it came through; the figures come from the summary rows and never from the Alerts inside Alert Groups. A title with a single Alert Group is not listed. The items are complete up to `dashboard.noisy_alerts` titles and not paginated: by the number of Alert Groups, most first; a tie by the sum of the Reopen counts, most first, then by title. `time_zone` is taken as `getAlertGroupStatistics` takes it, so that one query string serves every read of the dashboard; the titles have no days to split, and it changes no number.
+	//
+	// Corresponds with GET /alert-title-statistics (the `GetAlertTitleStatistics` operationId).
+	GetAlertTitleStatistics(ctx context.Context, params *GetAlertTitleStatisticsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListAuditLog List Audit log entries
 	//
@@ -17167,7 +17274,7 @@ func (c *Client) GetAlertGroupCounts(ctx context.Context, params *GetAlertGroupC
 
 // GetAlertGroupStatistics Read Alert Group statistics
 //
-// Number of Alert Groups, time to acknowledge and time to resolve (median and 95th percentile), as totals and per day of start, from the summary rows, one item per Route, per Integration or per Team as `group_by` says. The period selects the Alert Groups that started in [`from`, `to`), not those whose lifetime overlaps it, as the list's time range does. The filters `route`, `integration`, `severity`, `urgent`, `team`, `reopened`, `label` and `first_acknowledged_by` combine with AND, matched as `listAlertGroups` matches them, for every `group_by`; the filter of the kind of `group_by` also chooses the items (`team=mine` the caller's Teams). Without it every Route, Integration or Team that is not deleted is an item, and each deleted one with Alert Groups in the period. An Alert Group with Alerts from several Integrations counts for each, and one with several Teams for each Team; one without a Team counts for no Team.
+// Number of Alert Groups, time to acknowledge and time to resolve (median and 95th percentile), as totals and per day of start, from the summary rows, one item per Route, per Integration or per Team as `group_by` says, or one item for the whole selection with `group_by=all`, its `subject` null. The period selects the Alert Groups that started in [`from`, `to`), not those whose lifetime overlaps it, as the list's time range does. The filters `route`, `integration`, `severity`, `urgent`, `team`, `reopened`, `label` and `first_acknowledged_by` combine with AND, matched as `listAlertGroups` matches them, for every `group_by`; the filter of the kind of `group_by` also chooses the items (`team=mine` the caller's Teams). Without it every Route, Integration or Team that is not deleted is an item, and each deleted one with Alert Groups in the period. An Alert Group with Alerts from several Integrations counts for each, and one with several Teams for each Team; one without a Team counts for no Team. An Alert Group has one Route, so the `alert_group_count` of `group_by=all` is the sum of those of `group_by=route` for the same period and filters, and with one `route` its item has the totals, medians and 95th percentiles of that Route's item. Each day counts the critical Alert Groups apart (`critical_count`); with `group_by=all` a period of one day or less, at most one calendar day in the time zone or at most 24 hours, is split by hour instead (`per_hour`).
 //
 // Corresponds with GET /alert-group-statistics (the `GetAlertGroupStatistics` operationId).
 func (c *Client) GetAlertGroupStatistics(ctx context.Context, params *GetAlertGroupStatisticsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -17526,6 +17633,23 @@ func (c *Client) UnresolveAlertGroup(ctx context.Context, alertGroupId AlertGrou
 // Corresponds with POST /alert-groups/{alert_group_id}/unsnooze (the `UnsnoozeAlertGroup` operationId).
 func (c *Client) UnsnoozeAlertGroup(ctx context.Context, alertGroupId AlertGroupId, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUnsnoozeAlertGroupRequest(c.Server, alertGroupId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetAlertTitleStatistics Read the statistics of noisy alert titles
+//
+// The noisy alerts (C-40.FR-7): the titles of the Alert Groups that started in [`from`, `to`) and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, each with the number of its Alert Groups, the sum of their Reopen counts, those resolved without any acknowledgement, time to resolve and the Routes they came through. A title is the `title` of the Alert Group as stored, whatever Route it came through; the figures come from the summary rows and never from the Alerts inside Alert Groups. A title with a single Alert Group is not listed. The items are complete up to `dashboard.noisy_alerts` titles and not paginated: by the number of Alert Groups, most first; a tie by the sum of the Reopen counts, most first, then by title. `time_zone` is taken as `getAlertGroupStatistics` takes it, so that one query string serves every read of the dashboard; the titles have no days to split, and it changes no number.
+//
+// Corresponds with GET /alert-title-statistics (the `GetAlertTitleStatistics` operationId).
+func (c *Client) GetAlertTitleStatistics(ctx context.Context, params *GetAlertTitleStatisticsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetAlertTitleStatisticsRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -23674,6 +23798,180 @@ func NewUnsnoozeAlertGroupRequest(server string, alertGroupId AlertGroupId) (*ht
 	}
 
 	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetAlertTitleStatisticsRequest constructs an http.Request for the GetAlertTitleStatistics method
+func NewGetAlertTitleStatisticsRequest(server string, params *GetAlertTitleStatisticsParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/alert-title-statistics")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Route != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "route", *params.Route, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "array", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Integration != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "integration", *params.Integration, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "array", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Severity != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "severity", *params.Severity, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "array", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Urgent != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "urgent", *params.Urgent, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Team != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "team", *params.Team, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Reopened != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "reopened", *params.Reopened, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Label != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "label", *params.Label, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "array", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.FirstAcknowledgedBy != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "first_acknowledged_by", *params.FirstAcknowledgedBy, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.From != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "from", *params.From, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "date-time"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.To != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "to", *params.To, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "date-time"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.TimeZone != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "time_zone", *params.TimeZone, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -32310,7 +32608,7 @@ type ClientWithResponsesInterface interface {
 
 	// GetAlertGroupStatisticsWithResponse Read Alert Group statistics
 	//
-	// Number of Alert Groups, time to acknowledge and time to resolve (median and 95th percentile), as totals and per day of start, from the summary rows, one item per Route, per Integration or per Team as `group_by` says. The period selects the Alert Groups that started in [`from`, `to`), not those whose lifetime overlaps it, as the list's time range does. The filters `route`, `integration`, `severity`, `urgent`, `team`, `reopened`, `label` and `first_acknowledged_by` combine with AND, matched as `listAlertGroups` matches them, for every `group_by`; the filter of the kind of `group_by` also chooses the items (`team=mine` the caller's Teams). Without it every Route, Integration or Team that is not deleted is an item, and each deleted one with Alert Groups in the period. An Alert Group with Alerts from several Integrations counts for each, and one with several Teams for each Team; one without a Team counts for no Team.
+	// Number of Alert Groups, time to acknowledge and time to resolve (median and 95th percentile), as totals and per day of start, from the summary rows, one item per Route, per Integration or per Team as `group_by` says, or one item for the whole selection with `group_by=all`, its `subject` null. The period selects the Alert Groups that started in [`from`, `to`), not those whose lifetime overlaps it, as the list's time range does. The filters `route`, `integration`, `severity`, `urgent`, `team`, `reopened`, `label` and `first_acknowledged_by` combine with AND, matched as `listAlertGroups` matches them, for every `group_by`; the filter of the kind of `group_by` also chooses the items (`team=mine` the caller's Teams). Without it every Route, Integration or Team that is not deleted is an item, and each deleted one with Alert Groups in the period. An Alert Group with Alerts from several Integrations counts for each, and one with several Teams for each Team; one without a Team counts for no Team. An Alert Group has one Route, so the `alert_group_count` of `group_by=all` is the sum of those of `group_by=route` for the same period and filters, and with one `route` its item has the totals, medians and 95th percentiles of that Route's item. Each day counts the critical Alert Groups apart (`critical_count`); with `group_by=all` a period of one day or less, at most one calendar day in the time zone or at most 24 hours, is split by hour instead (`per_hour`).
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -32494,6 +32792,15 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /alert-groups/{alert_group_id}/unsnooze (the `UnsnoozeAlertGroup` operationId).
 	UnsnoozeAlertGroupWithResponse(ctx context.Context, alertGroupId AlertGroupId, reqEditors ...RequestEditorFn) (*UnsnoozeAlertGroupResponse, error)
+
+	// GetAlertTitleStatisticsWithResponse Read the statistics of noisy alert titles
+	//
+	// The noisy alerts (C-40.FR-7): the titles of the Alert Groups that started in [`from`, `to`) and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, each with the number of its Alert Groups, the sum of their Reopen counts, those resolved without any acknowledgement, time to resolve and the Routes they came through. A title is the `title` of the Alert Group as stored, whatever Route it came through; the figures come from the summary rows and never from the Alerts inside Alert Groups. A title with a single Alert Group is not listed. The items are complete up to `dashboard.noisy_alerts` titles and not paginated: by the number of Alert Groups, most first; a tie by the sum of the Reopen counts, most first, then by title. `time_zone` is taken as `getAlertGroupStatistics` takes it, so that one query string serves every read of the dashboard; the titles have no days to split, and it changes no number.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /alert-title-statistics (the `GetAlertTitleStatistics` operationId).
+	GetAlertTitleStatisticsWithResponse(ctx context.Context, params *GetAlertTitleStatisticsParams, reqEditors ...RequestEditorFn) (*GetAlertTitleStatisticsResponse, error)
 
 	// ListAuditLogWithResponse List Audit log entries
 	//
@@ -36305,6 +36612,89 @@ func (r UnsnoozeAlertGroupResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r UnsnoozeAlertGroupResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// GetAlertTitleStatisticsResponse429Headers the declared response headers of an HTTP 429 response for GetAlertTitleStatistics
+type GetAlertTitleStatisticsResponse429Headers struct {
+	RetryAfter *int
+}
+
+type GetAlertTitleStatisticsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AlertTitleStatistics
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Unprocessable
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *TooManyRequests
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *GetAlertTitleStatisticsResponse429Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetAlertTitleStatisticsResponse) GetJSON200() *AlertTitleStatistics {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetAlertTitleStatisticsResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetAlertTitleStatisticsResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetAlertTitleStatisticsResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r GetAlertTitleStatisticsResponse) GetApplicationproblemJSON422() *Unprocessable {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetAlertTitleStatisticsResponse) GetApplicationproblemJSON429() *TooManyRequests {
+	return r.ApplicationproblemJSON429
+}
+
+// GetBody returns the raw response body bytes
+func (r GetAlertTitleStatisticsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetAlertTitleStatisticsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetAlertTitleStatisticsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetAlertTitleStatisticsResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -51863,7 +52253,7 @@ func (c *ClientWithResponses) GetAlertGroupCountsWithResponse(ctx context.Contex
 
 // GetAlertGroupStatisticsWithResponse Read Alert Group statistics
 //
-// Number of Alert Groups, time to acknowledge and time to resolve (median and 95th percentile), as totals and per day of start, from the summary rows, one item per Route, per Integration or per Team as `group_by` says. The period selects the Alert Groups that started in [`from`, `to`), not those whose lifetime overlaps it, as the list's time range does. The filters `route`, `integration`, `severity`, `urgent`, `team`, `reopened`, `label` and `first_acknowledged_by` combine with AND, matched as `listAlertGroups` matches them, for every `group_by`; the filter of the kind of `group_by` also chooses the items (`team=mine` the caller's Teams). Without it every Route, Integration or Team that is not deleted is an item, and each deleted one with Alert Groups in the period. An Alert Group with Alerts from several Integrations counts for each, and one with several Teams for each Team; one without a Team counts for no Team.
+// Number of Alert Groups, time to acknowledge and time to resolve (median and 95th percentile), as totals and per day of start, from the summary rows, one item per Route, per Integration or per Team as `group_by` says, or one item for the whole selection with `group_by=all`, its `subject` null. The period selects the Alert Groups that started in [`from`, `to`), not those whose lifetime overlaps it, as the list's time range does. The filters `route`, `integration`, `severity`, `urgent`, `team`, `reopened`, `label` and `first_acknowledged_by` combine with AND, matched as `listAlertGroups` matches them, for every `group_by`; the filter of the kind of `group_by` also chooses the items (`team=mine` the caller's Teams). Without it every Route, Integration or Team that is not deleted is an item, and each deleted one with Alert Groups in the period. An Alert Group with Alerts from several Integrations counts for each, and one with several Teams for each Team; one without a Team counts for no Team. An Alert Group has one Route, so the `alert_group_count` of `group_by=all` is the sum of those of `group_by=route` for the same period and filters, and with one `route` its item has the totals, medians and 95th percentiles of that Route's item. Each day counts the critical Alert Groups apart (`critical_count`); with `group_by=all` a period of one day or less, at most one calendar day in the time zone or at most 24 hours, is split by hour instead (`per_hour`).
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -52172,6 +52562,21 @@ func (c *ClientWithResponses) UnsnoozeAlertGroupWithResponse(ctx context.Context
 		return nil, err
 	}
 	return ParseUnsnoozeAlertGroupResponse(rsp)
+}
+
+// GetAlertTitleStatisticsWithResponse Read the statistics of noisy alert titles
+//
+// The noisy alerts (C-40.FR-7): the titles of the Alert Groups that started in [`from`, `to`) and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, each with the number of its Alert Groups, the sum of their Reopen counts, those resolved without any acknowledgement, time to resolve and the Routes they came through. A title is the `title` of the Alert Group as stored, whatever Route it came through; the figures come from the summary rows and never from the Alerts inside Alert Groups. A title with a single Alert Group is not listed. The items are complete up to `dashboard.noisy_alerts` titles and not paginated: by the number of Alert Groups, most first; a tie by the sum of the Reopen counts, most first, then by title. `time_zone` is taken as `getAlertGroupStatistics` takes it, so that one query string serves every read of the dashboard; the titles have no days to split, and it changes no number.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /alert-title-statistics (the `GetAlertTitleStatistics` operationId).
+func (c *ClientWithResponses) GetAlertTitleStatisticsWithResponse(ctx context.Context, params *GetAlertTitleStatisticsParams, reqEditors ...RequestEditorFn) (*GetAlertTitleStatisticsResponse, error) {
+	rsp, err := c.GetAlertTitleStatistics(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetAlertTitleStatisticsResponse(rsp)
 }
 
 // ListAuditLogWithResponse List Audit log entries
@@ -57317,6 +57722,80 @@ func ParseUnsnoozeAlertGroupResponse(rsp *http.Response) (*UnsnoozeAlertGroupRes
 	switch {
 	case rsp.StatusCode == 429:
 		var headers UnsnoozeAlertGroupResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseGetAlertTitleStatisticsResponse parses an HTTP response from a GetAlertTitleStatisticsWithResponse call
+func ParseGetAlertTitleStatisticsResponse(rsp *http.Response) (*GetAlertTitleStatisticsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetAlertTitleStatisticsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AlertTitleStatistics
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Unprocessable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers GetAlertTitleStatisticsResponse429Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {

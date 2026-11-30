@@ -25,8 +25,9 @@ import (
 )
 
 // statRow is one summary row of the statistics tests: when it started, its first acknowledgement after the start and
-// by whom (0 for nobody), who resolved it (a User, a Service account, or the system with resolvedBySystem), its
-// labels, Severity level, Teams, Integrations (the env's by default) and Reopen count.
+// by whom (0 for nobody), who resolved it (a User, a Service account, or the system with resolvedBySystem) and when
+// after the start (an hour after the acknowledgement unless resolve says), its labels, Severity level, Teams,
+// Integrations (the env's by default), Reopen count and title ("Stat" by default).
 type statRow struct {
 	id               int64
 	route            int64
@@ -34,10 +35,12 @@ type statRow struct {
 	reopens          int64
 	labels           map[string]string
 	severity         string
+	title            string
 	created          time.Time
 	ack              time.Duration
 	ackBy            int64
 	acked            bool
+	resolve          time.Duration
 	resolverUser     int64
 	resolverAccount  int64
 	resolvedBySystem bool
@@ -125,6 +128,12 @@ func (se *statEnv) insert(t *testing.T, r *statRow) {
 	if r.ints == nil {
 		r.ints = []int64{se.intID}
 	}
+	if r.title == "" {
+		r.title = "Stat"
+	}
+	if r.labels == nil {
+		r.labels = map[string]string{}
+	}
 	labels, _ := json.Marshal(r.labels)
 	var firstAck, ackBy, resolvedAt, kind, user, account, reason any
 	status := "firing"
@@ -135,7 +144,11 @@ func (se *statEnv) insert(t *testing.T, r *statRow) {
 		ackBy = r.ackBy
 	}
 	if r.resolverUser != 0 || r.resolverAccount != 0 || r.resolvedBySystem {
-		status, resolvedAt, kind = "resolved", r.created.Add(r.ack+time.Hour), "user"
+		after := r.ack + time.Hour
+		if r.resolve != 0 {
+			after = r.resolve
+		}
+		status, resolvedAt, kind = "resolved", r.created.Add(after), "user"
 		switch {
 		case r.resolvedBySystem:
 			kind, reason = "system", "resolved"
@@ -151,10 +164,10 @@ func (se *statEnv) insert(t *testing.T, r *statRow) {
 		integration_ids, status, severity_level, urgent, resolved_at, resolved_by_kind, resolved_by_user_id,
 		resolved_by_service_account_id, resolve_reason, first_acknowledged_at, first_acknowledged_by_user_id,
 		reopen_count, created_at, last_changed_at)
-		VALUES ($1, $2, $3, $4, '{alertname}', '{}', sha256(convert_to($2::text, 'UTF8')), 'Stat', $5, '{}', $6, $7,
+		VALUES ($1, $2, $3, $4, '{alertname}', '{}', sha256(convert_to($2::text, 'UTF8')), $18, $5, '{}', $6, $7,
 		        $8, false, $9, $10, $11, $12, $13, $14, $15, $16, $17, $17)
 		RETURNING id`, se.orgID, public, se.next, r.route, labels, r.ints, status, r.severity, resolvedAt,
-		kind, user, account, reason, firstAck, ackBy, r.reopens, r.created).Scan(&r.id); err != nil {
+		kind, user, account, reason, firstAck, ackBy, r.reopens, r.created, r.title).Scan(&r.id); err != nil {
 		t.Fatalf("insert %v: %v", r.labels, err)
 	}
 	for _, team := range r.teams {
@@ -312,6 +325,241 @@ func TestIntegrationActorStatistics(t *testing.T) {
 					t.Errorf("%+v = %v", c.f, err)
 				}
 			}
+		}
+	})
+}
+
+// itemStats is the totals of an item as count/acknowledged/median/p95/resolved/median/p95, "-" for a null time.
+func itemStats(it groups.StatisticsItem) string {
+	d := func(s groups.DurationStats) string {
+		if s.Median == nil {
+			return fmt.Sprintf("%d/-/-", s.Count)
+		}
+		return fmt.Sprintf("%d/%d/%d", s.Count, *s.Median, *s.P95)
+	}
+	return fmt.Sprintf("%d/%s/%s", it.AlertGroupCount, d(it.TimeToAcknowledge), d(it.TimeToResolve))
+}
+
+// TestIntegrationStatisticsAll is C-40.FR-4, FR-5, C-40.AC-1 and C-40.AC-2 on PostgreSQL: of 5 Alert Groups started in
+// the 7 days on two Routes, 2 critical, acknowledged after 2, 4 and 6 minutes and resolved after 10, 20, 40 and 60
+// minutes, and 2 in the 7 days before, group_by=all is one item without a subject with 5 Alert Groups, medians of 240
+// and 1800 seconds, and days with 2 critical and 3 below critical; its count is the sum of By route, and with one Route
+// chosen its totals, medians and 95th percentiles are that Route's. A period of a day goes per hour in the time zone:
+// on the half hour in Asia/Kolkata, and twice at 01:00 on the night America/New_York goes back.
+func TestIntegrationStatisticsAll(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		se := newStatEnv(t, e)
+		ctx := t.Context()
+		r2 := e.route(t, "stats2", "stats2", "alertname")
+		var r1Public string
+		if err := e.d.Pool.QueryRow(ctx, `SELECT public_id FROM routes WHERE id = $1`, se.route).Scan(
+			&r1Public); err != nil {
+			t.Fatal(err)
+		}
+		from, to := t0.Add(-7*24*time.Hour), t0
+		for _, r := range []*statRow{
+			{route: se.route, severity: "critical", created: from.Add(26 * time.Hour), ackBy: se.alice,
+				ack: 2 * time.Minute, resolve: 10 * time.Minute, resolverUser: se.bob},
+			{route: r2.ID, severity: "critical", created: from.Add(26*time.Hour + time.Minute), ackBy: se.bob,
+				ack: 4 * time.Minute, resolve: 20 * time.Minute, resolvedBySystem: true},
+			{route: se.route, created: from.Add(50 * time.Hour), acked: true, ack: 6 * time.Minute,
+				resolve: 40 * time.Minute, resolverAccount: se.terraform},
+			{route: r2.ID, severity: "info", created: from.Add(74 * time.Hour), resolve: time.Hour,
+				resolvedBySystem: true},
+			{route: se.route, created: from.Add(74*time.Hour + time.Minute)},
+			{created: from.Add(-time.Hour)},
+			{created: from.Add(-6 * 24 * time.Hour), severity: "critical"},
+		} {
+			se.insert(t, r)
+		}
+		read := func(groupBy string, f groups.Filter, zone string) groups.Statistics {
+			t.Helper()
+			st, err := e.groups.Statistics(ctx, groups.StatisticsRequest{GroupBy: groupBy, Filter: f, TimeZone: zone})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return st
+		}
+		st := read(groups.ByAll, groups.Filter{From: &from, To: &to}, "UTC")
+		if len(st.Items) != 1 || st.Items[0].Subject != nil || st.GroupBy != groups.ByAll {
+			t.Fatalf("all = %+v", st)
+		}
+		it := st.Items[0]
+		if got := itemStats(it); got != "5/3/240/348/4/1800/3420" || it.PerHour != nil {
+			t.Errorf("the 7 days = %s, per hour %v", got, it.PerHour)
+		}
+		var days []string
+		for _, d := range it.PerDay {
+			days = append(days, fmt.Sprintf("%s:%d:%d", d.Date.Format(time.DateOnly), d.AlertGroupCount,
+				d.CriticalCount))
+		}
+		if !slices.Equal(days, []string{"2026-10-01:2:2", "2026-10-02:1:0", "2026-10-03:2:0"}) {
+			t.Errorf("days %v", days)
+		}
+		before := from.Add(-7 * 24 * time.Hour)
+		if prev := read(groups.ByAll, groups.Filter{From: &before, To: &from}, ""); prev.Items[0].AlertGroupCount != 2 {
+			t.Errorf("the 7 days before = %+v", prev.Items[0])
+		}
+		// C-40.AC-2: the sum of By route, and one Route's item.
+		var sum int64
+		for _, r := range read(groups.ByRoute, groups.Filter{From: &from, To: &to}, "UTC").Items {
+			sum += r.AlertGroupCount
+		}
+		if sum != it.AlertGroupCount {
+			t.Errorf("by route %d, all %d", sum, it.AlertGroupCount)
+		}
+		for _, route := range []string{r1Public, r2.PublicID} {
+			f := groups.Filter{From: &from, To: &to, Routes: []string{route}}
+			all, one := read(groups.ByAll, f, "UTC").Items[0], read(groups.ByRoute, f, "UTC").Items[0]
+			if itemStats(all) != itemStats(one) || len(all.PerDay) != len(one.PerDay) ||
+				all.PerDay[0].CriticalCount != one.PerDay[0].CriticalCount {
+				t.Errorf("route %s: all %s %+v, by route %s %+v", route, itemStats(all), all.PerDay, itemStats(one),
+					one.PerDay)
+			}
+		}
+		// A day: per hour, in the zone.
+		dayFrom, dayTo := from.Add(24*time.Hour), from.Add(48*time.Hour)
+		for zone, want := range map[string]string{"UTC": "2026-10-01T14:00:00Z:2:2",
+			"Asia/Kolkata": "2026-10-01T13:30:00Z:2:2"} {
+			it := read(groups.ByAll, groups.Filter{From: &dayFrom, To: &dayTo}, zone).Items[0]
+			var hours []string
+			for _, h := range it.PerHour {
+				hours = append(hours, fmt.Sprintf("%s:%d:%d", h.Hour.Format(time.RFC3339), h.AlertGroupCount,
+					h.CriticalCount))
+			}
+			if !slices.Equal(hours, []string{want}) || len(it.PerDay) != 0 || it.AlertGroupCount != 2 {
+				t.Errorf("%s hours %v, days %v", zone, hours, it.PerDay)
+			}
+		}
+		// 01:30 EDT and 01:30 EST on 1 November 2026 are two hours of New York.
+		night := time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC)
+		se.insert(t, &statRow{created: night})
+		se.insert(t, &statRow{created: night.Add(time.Hour), severity: "critical"})
+		nightFrom, nightTo := night.Add(-90*time.Minute), night.Add(-90*time.Minute+24*time.Hour)
+		it = read(groups.ByAll, groups.Filter{From: &nightFrom, To: &nightTo}, "America/New_York").Items[0]
+		if len(it.PerHour) != 2 || !it.PerHour[0].Hour.Equal(night.Add(-30*time.Minute)) ||
+			!it.PerHour[1].Hour.Equal(night.Add(30*time.Minute)) || it.PerHour[1].CriticalCount != 1 {
+			t.Errorf("the night New York goes back = %+v", it.PerHour)
+		}
+		// That calendar day of New York lasts 25 hours and goes per hour, as does a 24-hour window across the night
+		// its clock goes forward; 24 hours and a microsecond of an ordinary day go per day.
+		york, err := time.LoadLocation("America/New_York")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dayFrom = time.Date(2026, 11, 1, 0, 0, 0, 0, york)
+		dayTo = dayFrom.AddDate(0, 0, 1)
+		it = read(groups.ByAll, groups.Filter{From: &dayFrom, To: &dayTo}, "America/New_York").Items[0]
+		if dayTo.Sub(dayFrom) != 25*time.Hour || len(it.PerHour) != 2 || len(it.PerDay) != 0 {
+			t.Errorf("the day New York goes back = %+v", it)
+		}
+		dayFrom = time.Date(2026, 3, 7, 12, 0, 0, 0, york)
+		dayTo = dayFrom.Add(24 * time.Hour)
+		if it := read(groups.ByAll, groups.Filter{From: &dayFrom, To: &dayTo}, "America/New_York").Items[0]; it.PerHour ==
+			nil {
+			t.Errorf("24 hours across the night New York goes forward = %+v", it)
+		}
+		dayFrom = from.Add(24 * time.Hour)
+		dayTo = dayFrom.Add(24*time.Hour + time.Microsecond)
+		if it := read(groups.ByAll, groups.Filter{From: &dayFrom, To: &dayTo}, "America/New_York").Items[0]; it.PerHour !=
+			nil || len(it.PerDay) == 0 {
+			t.Errorf("24 hours and a microsecond = %+v", it)
+		}
+	})
+}
+
+// TestIntegrationTitleStatistics is C-40.FR-7 and C-40.AC-5 on PostgreSQL: three KubePodCrashLooping — one reopened
+// twice, two resolved without an acknowledgement —, two NodeDown with one Reopen, on two Routes, two DiskFull and one
+// CertExpiring answer KubePodCrashLooping with 3, 2 Reopens and 2 never acknowledged, then NodeDown on both Routes,
+// then DiskFull, and no CertExpiring; a Route chosen narrows the titles. Of twelve titles of two Alert Groups and one
+// of three, the list stops at dashboard.noisy_alerts, ties by Reopens, then by title.
+func TestIntegrationTitleStatistics(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		se := newStatEnv(t, e)
+		ctx := t.Context()
+		r2 := e.route(t, "stats2", "stats2", "alertname")
+		var r1Public string
+		if err := e.d.Pool.QueryRow(ctx, `SELECT public_id FROM routes WHERE id = $1`, se.route).Scan(
+			&r1Public); err != nil {
+			t.Fatal(err)
+		}
+		from, to := t0.Add(-7*24*time.Hour), t0
+		for i, r := range []*statRow{
+			{title: "KubePodCrashLooping", reopens: 2},
+			{title: "KubePodCrashLooping", resolve: 10 * time.Minute, resolvedBySystem: true},
+			{title: "KubePodCrashLooping", resolve: 30 * time.Minute, resolverUser: se.bob},
+			{title: "NodeDown", reopens: 1, ackBy: se.alice, ack: time.Minute, resolve: 20 * time.Minute,
+				resolverUser: se.alice},
+			{title: "NodeDown", route: r2.ID},
+			{title: "DiskFull"},
+			{title: "DiskFull"},
+			{title: "CertExpiring", resolvedBySystem: true},
+			{title: "CertExpiring", created: from.Add(-time.Hour)},
+		} {
+			if r.created.IsZero() {
+				r.created = from.Add(time.Duration(i+1) * time.Hour)
+			}
+			se.insert(t, r)
+		}
+		read := func(f groups.Filter) []string {
+			t.Helper()
+			st, err := e.groups.TitleStatistics(ctx, f, "Europe/Berlin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out []string
+			for _, it := range st.Items {
+				var routes []string
+				for _, r := range it.Routes {
+					routes = append(routes, r.Name)
+				}
+				ttr := "-"
+				if it.TimeToResolve.Median != nil {
+					ttr = fmt.Sprintf("%d/%d/%d", it.TimeToResolve.Count, *it.TimeToResolve.Median,
+						*it.TimeToResolve.P95)
+				}
+				out = append(out, fmt.Sprintf("%s:%d:%d:%d:%s:%s", it.Title, it.AlertGroupCount, it.ReopenCount,
+					it.NeverAcknowledgedCount, ttr, strings.Join(routes, ",")))
+			}
+			return out
+		}
+		want := []string{"KubePodCrashLooping:3:2:2:2/1200/1740:stats", "NodeDown:2:1:0:1/1200/1200:stats,stats2",
+			"DiskFull:2:0:0:-:stats"}
+		if got := read(groups.Filter{From: &from, To: &to}); !slices.Equal(got, want) {
+			t.Errorf("titles\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		got := read(groups.Filter{From: &from, To: &to, Routes: []string{r1Public}})
+		if !slices.Equal(got, []string{"KubePodCrashLooping:3:2:2:2/1200/1740:stats", "DiskFull:2:0:0:-:stats"}) {
+			t.Errorf("titles of the route %v", got)
+		}
+		if got := read(groups.Filter{From: &from, To: &to, Routes: []string{r2.PublicID}}); len(got) != 0 {
+			t.Errorf("titles of the second route %v", got)
+		}
+		// The order and the limit, in the 7 days after.
+		later := to.Add(7 * 24 * time.Hour)
+		for i := range 12 {
+			title := fmt.Sprintf("T%02d", 12-i)
+			for j := range 2 {
+				r := &statRow{title: title, created: to.Add(time.Duration(2*i+j+1) * time.Minute)}
+				if i == 7 && j == 1 {
+					r.reopens = 1
+				}
+				se.insert(t, r)
+			}
+		}
+		for j := range 3 {
+			se.insert(t, &statRow{title: "Z", created: to.Add(time.Duration(30+j) * time.Minute)})
+		}
+		se.insert(t, &statRow{title: "Alone", created: to.Add(time.Hour)})
+		var titles []string
+		for _, it := range read(groups.Filter{From: &to, To: &later}) {
+			titles = append(titles, strings.SplitN(it, ":", 2)[0])
+		}
+		if !slices.Equal(titles, []string{"Z", "T05", "T01", "T02", "T03", "T04", "T06", "T07", "T08", "T09"}) ||
+			len(titles) != groups.NoisyAlerts {
+			t.Errorf("the order %v", titles)
 		}
 	})
 }
@@ -509,6 +757,13 @@ func TestIntegrationStatisticsPlans(t *testing.T) {
 				Reopened: p.Reopened, TeamSet: p.TeamSet, TeamIds: p.TeamIds, Contains: p.Contains,
 				FirstAcknowledgedBy: p.FirstAcknowledgedBy, IdsSet: p.IdsSet, Ids: p.Ids}
 		}
+		allParams := func(p dbgen.RouteStatisticsParams, hourly bool) dbgen.AllStatisticsParams {
+			return dbgen.AllStatisticsParams{Hourly: hourly, TimeZone: p.TimeZone, OrgID: p.OrgID,
+				RangeFrom: p.RangeFrom, RangeTo: p.RangeTo, RouteIds: p.RouteIds, IntegrationIds: p.IntegrationIds,
+				Severities: p.Severities, Urgent: p.Urgent, Reopened: p.Reopened, TeamSet: p.TeamSet,
+				TeamIds: p.TeamIds, Contains: p.Contains, FirstAcknowledgedBy: p.FirstAcknowledgedBy,
+				IdsSet: p.IdsSet, Ids: p.Ids}
+		}
 		// Every filter of SQL without the ids of the Matchers Go applies.
 		sql := all
 		sql.IdsSet, sql.Ids = false, []int64{}
@@ -521,6 +776,16 @@ func TestIntegrationStatisticsPlans(t *testing.T) {
 				{"route", func() { _, _ = q.RouteStatistics(ctx, p) }},
 				{"integration", func() { _, _ = q.IntegrationStatistics(ctx, dbgen.IntegrationStatisticsParams(p)) }},
 				{"team", func() { _, _ = q.TeamStatistics(ctx, dbgen.TeamStatisticsParams(p)) }},
+				{"all", func() { _, _ = q.AllStatistics(ctx, allParams(p, false)) }},
+				{"all per hour", func() { _, _ = q.AllStatistics(ctx, allParams(p, true)) }},
+				{"title", func() {
+					a := actor(p)
+					_, _ = q.TitleStatistics(ctx, dbgen.TitleStatisticsParams{OrgID: a.OrgID, RangeFrom: a.RangeFrom,
+						RangeTo: a.RangeTo, RouteIds: a.RouteIds, IntegrationIds: a.IntegrationIds,
+						Severities: a.Severities, Urgent: a.Urgent, Reopened: a.Reopened, TeamSet: a.TeamSet,
+						TeamIds: a.TeamIds, Contains: a.Contains, FirstAcknowledgedBy: a.FirstAcknowledgedBy,
+						IdsSet: a.IdsSet, Ids: a.Ids, Lim: groups.NoisyAlerts})
+				}},
 				{"people", func() { _, _ = q.ActorStatistics(ctx, actor(p)) }},
 				{"labels", func() {
 					a := actor(p)
@@ -694,6 +959,9 @@ func TestIntegrationStatisticsFilters(t *testing.T) {
 				v := m[key]
 				m[key] = [2]int{v[0] + ack, v[1] + resolved}
 			}
+			// The whole selection: count, acknowledged, critical, and for the title Stat the Reopens and the
+			// resolved ones never acknowledged.
+			var all, allAcked, critical, reopens, never int
 			for _, r := range rows {
 				if !inPeriod(r) || !c.keep(r) {
 					continue
@@ -701,6 +969,13 @@ func TestIntegrationStatisticsFilters(t *testing.T) {
 				ack := 0
 				if r.acked || r.ackBy != 0 {
 					ack = 1
+				}
+				all, allAcked, reopens = all+1, allAcked+ack, reopens+int(r.reopens)
+				if r.severity == "critical" {
+					critical++
+				}
+				if ack == 0 && (r.resolverUser != 0 || r.resolverAccount != 0 || r.resolvedBySystem) {
+					never++
 				}
 				add(byRoute, routeNames[r.route], 1, ack)
 				for _, id := range r.ints {
@@ -737,6 +1012,39 @@ func TestIntegrationStatisticsFilters(t *testing.T) {
 				if got, want := subjects(st), counted(v.want); !slices.Equal(got, want) {
 					t.Errorf("%s by %s: %v, want %v", c.name, v.groupBy, got, want)
 				}
+			}
+			// group_by=all, C-40.AC-2: the selection of the others, the days with their critical ones.
+			whole, err := e.groups.Statistics(ctx, groups.StatisticsRequest{GroupBy: groups.ByAll, Filter: f})
+			if err != nil {
+				t.Fatalf("%s of all: %v", c.name, err)
+			}
+			// The period is a day, so it goes per hour.
+			days := 0
+			for _, d := range whole.Items[0].PerDay {
+				days += int(d.CriticalCount)
+			}
+			for _, h := range whole.Items[0].PerHour {
+				days += int(h.CriticalCount)
+			}
+			if it := whole.Items[0]; it.AlertGroupCount != int64(all) || it.TimeToAcknowledge.Count != int64(allAcked) ||
+				days != critical {
+				t.Errorf("%s of all: %d/%d/%d, want %d/%d/%d", c.name, it.AlertGroupCount, it.TimeToAcknowledge.Count,
+					days, all, allAcked, critical)
+			}
+			ts, err := e.groups.TitleStatistics(ctx, f, "")
+			if err != nil {
+				t.Fatalf("%s per title: %v", c.name, err)
+			}
+			var titles, wantTitles []string
+			for _, it := range ts.Items {
+				titles = append(titles, fmt.Sprintf("%s:%d:%d:%d", it.Title, it.AlertGroupCount, it.ReopenCount,
+					it.NeverAcknowledgedCount))
+			}
+			if all > 1 {
+				wantTitles = []string{fmt.Sprintf("Stat:%d:%d:%d", all, reopens, never)}
+			}
+			if !slices.Equal(titles, wantTitles) {
+				t.Errorf("%s per title: %v, want %v", c.name, titles, wantTitles)
 			}
 			st, err := e.groups.ActorStatistics(ctx, f)
 			if err != nil {
