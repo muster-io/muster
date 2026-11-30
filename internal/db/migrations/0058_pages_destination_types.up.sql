@@ -13,14 +13,16 @@
 -- Expand only: a replica without this migration that still runs during a rolling update neither reads nor writes the
 -- column, and its Pages keep null, so they are read as before. The column is added in a transaction of its own, a
 -- change of the catalog only, so that the lock it takes on pages is not held while the second one fills the column,
--- which takes only the locks of the rows it updates, as other writes do.
+-- which takes only the locks of the rows it updates, as other writes do. Both run again: the column is added if it does
+-- not exist and only null columns are filled, so once a failed fill left the schema dirty at 58 with the column, the
+-- whole file runs again after the dirty flag is cleared.
 
 BEGIN;
 
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '5min';
 
-ALTER TABLE pages ADD COLUMN destination_types text[];
+ALTER TABLE pages ADD COLUMN IF NOT EXISTS destination_types text[];
 
 COMMIT;
 

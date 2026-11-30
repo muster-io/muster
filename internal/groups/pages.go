@@ -150,12 +150,11 @@ type PageTarget struct {
 // destinationTypes are the types of the targets of a Page, each once in alphabetical order, empty and not nil for
 // none, which the Page keeps (pages.destination_types): delivery writes one Thread reply of its paged in each target
 // and in no other Destination, withheld ones included, so these are the types of the Destinations of its replies,
-// which "How it went" and the Timeline name after the retention deleted the replies (C-32.FR-18, FR-19). A target
-// without a type is left out.
+// which "How it went" and the Timeline name after the retention deleted the replies (C-32.FR-18, FR-19).
 func destinationTypes(targets []PageTarget) []string {
 	out := make([]string, 0, len(targets))
 	for _, t := range targets {
-		if t.Type != "" && !slices.Contains(out, t.Type) {
+		if !slices.Contains(out, t.Type) {
 			out = append(out, t.Type)
 		}
 	}

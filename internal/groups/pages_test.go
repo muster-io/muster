@@ -692,9 +692,9 @@ func TestPageColumns(t *testing.T) {
 
 // TestPageDestinationTypes is C-32.FR-8, FR-18 and FR-19 for what a Page keeps (#763): a Page by Mention writes the
 // types of its targets, the Destinations delivery writes its Thread replies in, Broken ones included, each once in
-// alphabetical order, for people and for a Team; a target without a type is left out; a Page of people without any
-// target (no_root_message) and a call, which write no Thread reply, write an empty list, never null, which would read
-// as a Page written before migration 0058.
+// alphabetical order, for people and for a Team; a Page of people without any target (no_root_message) and a call,
+// which write no Thread reply, write an empty list, never null, which would read as a Page written before migration
+// 0058.
 func TestPageDestinationTypes(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -706,8 +706,8 @@ func TestPageDestinationTypes(t *testing.T) {
 		{"a Page of people", StepPage{People: []int64{owner}, Importance: "normal"}, false, []PageTarget{
 			{DestinationID: 11, Type: "telegram", Linked: []int64{owner}},
 			{DestinationID: 12, Type: "mattermost"},
-			{DestinationID: 13, Type: "mattermost", Linked: []int64{owner}, Withheld: true},
-			{DestinationID: 14}}, []string{"mattermost", "telegram"}},
+			{DestinationID: 13, Type: "mattermost", Linked: []int64{owner}, Withheld: true}},
+			[]string{"mattermost", "telegram"}},
 		{"a Page of a Team", StepPage{Team: 3}, false, []PageTarget{{DestinationID: 15, Type: "webhook"},
 			{DestinationID: 16, Type: "bridge"}}, []string{"bridge", "webhook"}},
 		{"a Page of people without a Destination", StepPage{People: []int64{owner}, Importance: "normal"}, false, nil,

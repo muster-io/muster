@@ -1150,7 +1150,7 @@ func TestDriver(t *testing.T) {
 		!strings.Contains(c.execs[170], "ALTER TABLE connections ADD COLUMN managed_by_version bigint") ||
 		c.execs[171] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (57, false)" ||
 		c.execs[172] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (58, true)" ||
-		!strings.Contains(c.execs[173], "ALTER TABLE pages ADD COLUMN destination_types text[]") ||
+		!strings.Contains(c.execs[173], "ALTER TABLE pages ADD COLUMN IF NOT EXISTS destination_types text[]") ||
 		!strings.Contains(c.execs[173], "UPDATE pages p\nSET destination_types = x.types") ||
 		c.execs[174] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (58, false)" {
 		t.Errorf("statements %q", c.execs)

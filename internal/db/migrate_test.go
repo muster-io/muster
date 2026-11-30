@@ -5891,8 +5891,8 @@ func TestIntegrationConnectionsManagedByVersion(t *testing.T) {
 // Mattermost and a Telegram Destination and three Pages by Mention: one with Thread replies in both, two of them in
 // Telegram, one with a reply in Telegram alone and one whose replies are gone. Up adds pages.destination_types, a
 // nullable text[] without a default, a CHECK or an index, and fills it from the replies each Page still has, each type
-// once in alphabetical order, leaving null the Page without any; down drops the column and keeps the Pages; up again
-// fills it again.
+// once in alphabetical order, leaving null the Page without any; the whole file runs again over the column, as after a
+// failed fill; down drops the column and keeps the Pages; up again fills it again.
 func TestIntegrationPagesDestinationTypes(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		e := newMigrationEnv(t, s, 57)
@@ -5990,6 +5990,16 @@ func TestIntegrationPagesDestinationTypes(t *testing.T) {
 		}
 		if got := filled(t); got != "1:mattermost,telegram 2:telegram 3:null" {
 			t.Errorf("after up: the pages read %s", got)
+		}
+		// A fill that failed, as on its statement_timeout, leaves the schema dirty at 58 with the column: once the
+		// version is set back, the whole file runs again.
+		e.exec(t, `UPDATE pages SET destination_types = NULL`)
+		if err := e.mm.Force(57); err != nil {
+			t.Fatal(err)
+		}
+		e.step(t, 1)
+		if got := filled(t); got != "1:mattermost,telegram 2:telegram 3:null" || column(t) != 1 {
+			t.Errorf("run again over the column: the pages read %s, %d columns", got, column(t))
 		}
 		e.exec(t, `INSERT INTO pages (org_id, alert_group_id, escalation_run_id, step_number, kind, importance, state,
 			created_at, destination_types)

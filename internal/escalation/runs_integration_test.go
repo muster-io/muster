@@ -983,14 +983,15 @@ func TestIntegrationRunPageDestinationTypesAfterRetention(t *testing.T) {
 		e.clock.Set(t0.Add(time.Minute))
 		e.makePage(t, run, group, d.both(), d.petr)
 		kept := e.id(t, `SELECT id FROM pages WHERE escalation_run_id = $1 ORDER BY id LIMIT 1`, run)
-		older := e.id(t, `SELECT id FROM pages WHERE escalation_run_id = $1 ORDER BY id DESC LIMIT 1`, run)
+		legacy := e.id(t, `SELECT id FROM pages WHERE escalation_run_id = $1 ORDER BY id DESC LIMIT 1`, run)
 		if got := e.id(t, `SELECT count(*) FROM pages WHERE id = ANY($1)
-			AND destination_types = '{mattermost,telegram}'`, []int64{kept, older}); got != 2 {
+			AND destination_types = '{mattermost,telegram}'`, []int64{kept, legacy}); got != 2 {
 			t.Fatalf("%d pages keep the types of their destinations, want 2", got)
 		}
-		e.exec(t, `UPDATE pages SET destination_types = NULL WHERE id = $1`, older)
+		// The second Page stands for one written before migration 0058, which keeps no types.
+		e.exec(t, `UPDATE pages SET destination_types = NULL WHERE id = $1`, legacy)
 		deliveries := e.deliveries(t, group, d.mm, d.tg)
-		for _, page := range []int64{kept, older} {
+		for _, page := range []int64{kept, legacy} {
 			for _, dest := range []int64{d.mm, d.tg} {
 				e.pageReply(t, deliveries[dest], group, dest, page, d.petr)
 			}
@@ -1009,7 +1010,7 @@ func TestIntegrationRunPageDestinationTypesAfterRetention(t *testing.T) {
 			t.Fatalf("the retention deleted %d thread replies, want 4: %v", n, err)
 		}
 		if got := e.id(t, `SELECT count(*) FROM thread_replies WHERE page_id = ANY($1)`,
-			[]int64{kept, older}); got != 0 {
+			[]int64{kept, legacy}); got != 0 {
 			t.Fatalf("%d thread replies of the pages left", got)
 		}
 		if got := e.id(t, `SELECT count(*) FROM alert_groups WHERE id = $1 AND status = 'firing'`, group); got != 1 {
