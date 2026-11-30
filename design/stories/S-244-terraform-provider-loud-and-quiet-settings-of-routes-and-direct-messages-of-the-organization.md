@@ -28,8 +28,8 @@ acceptance:
   - "[C-36.FR-8] A name outside `MentionEvent` in `loud_events` is a diagnostic at plan, before any request; values that the configuration sets are sent as written; a changed `profile` changes only the values the configuration leaves out; an import takes the profile whose values the Route shares most, the two fields counted, so a Route created from the Informational profile through the API imports as `informational` and plans no change (`TestRouteLoudEventsValidation`, `TestAccRoute_loudnessProfile`, `TestAccRoute_import`)."
   - "[C-36.FR-10] After Muster is upgraded to the release that brings the fields, the first plan of a `muster_route` whose configuration leaves them out under `informational` shows the change from the seven Loud events that C-36.FR-10's migration gave the Route to `[new_alert_group]`, which the apply makes; the guide \"Upgrading Muster\" says so, and that a configuration that wants the loudness of L1 lists all seven (`TestAccRoute_loudnessUpgrade`, on a Route whose fields were set to the migration's values through the API; `make docs-check`)."
   - "[C-36.FR-8, C-36.FR-10] Against a Muster older than the release that brings the fields, a `muster_route` that sets `loud_events` or `new_alerts_remove_ack` fails on plan with a diagnostic that names Muster's version and the version they need, and one that leaves both out plans as before and sends neither; a development build warns and goes on (`TestFeatureVersions` against a stub `getSystemStatus`, `TestRouteLoudnessOldMuster` against a stub server)."
-  - "`muster_organization` takes `direct_messages` (`organization.direct_messages`), optional and computed: set to false it applies, `getOrganization` reads it false and a second plan shows no change; left out, it keeps Muster's value; against a Muster without it, setting it fails on plan as the Route fields do (`TestAccOrganization_directMessages`, `TestFeatureVersions`)."
-  - "An action of the kind `direct_message` in the default `notification_rules` of `muster_organization` fails at plan with a diagnostic at the action that a direct message names a person's own Account link, which the Organization has none of; for a value unknown at plan, Muster's `422` `direct_message_not_allowed` becomes a diagnostic at the same action; a person's own rules stay out of the provider (`TestOrganizationDirectMessageAction`, `TestAccOrganization_directMessageRefused`)."
+  - "[C-43.FR-23] `muster_organization` takes `direct_messages` (`organization.direct_messages`), optional and computed: set to false it applies, `getOrganization` reads it false and a second plan shows no change; left out, it keeps Muster's value; against a Muster without it, setting it fails on plan as the Route fields do (`TestAccOrganization_directMessages`, `TestFeatureVersions`)."
+  - "[C-43.FR-3] An action of the kind `direct_message` in the default `notification_rules` of `muster_organization` fails at plan with a diagnostic at the action that a direct message names a person's own Account link, which the Organization has none of; for a value unknown at plan, Muster's `422` `direct_message_not_allowed` becomes a diagnostic at the same action; a person's own rules stay out of the provider (`TestOrganizationDirectMessageAction`, `TestAccOrganization_directMessageRefused`)."
 verify: "make ci testacc"
 operator_attention: false
 issue: null
@@ -157,9 +157,9 @@ the diagnostic of the Contracts. The pull request carries this output and the ac
 - Implementation starts after the release of Muster that carries S-197 and, for the Organization part, the story of
   C-43 (Open question 1), whose version the re-pin names; the provider releases it as a minor version of its own `0.x`
   (S-188).
-- The two acceptance statements of the Organization part name no ID: they prove `C-43.FR-3` and `C-43.FR-23`, which
-  the decomposition of C-43 adds to their brackets and to `covers`, as Open question 1 says; C-43 has no section in
-  coverage.md until then.
+- The two acceptance statements of the Organization part name `C-43.FR-23` and `C-43.FR-3`, which are not yet in
+  `covers`: the decomposition of C-43 adds them there and to coverage.md, as Open question 1 says; C-43 has no section
+  in coverage.md until then.
 
 ## Coverage
 
