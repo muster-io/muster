@@ -88,8 +88,15 @@ Group key (`route.group_key`)
 Reopen window and Grace period
 :   Paging: 15 minutes each · Informational: the same
 
+Loud events (`route.loud_events`)
+:   Paging: all seven · Informational: **New Alert Group** only
+
+New Alerts remove the acknowledgement (`route.new_alerts_remove_ack`)
+:   Paging: off · Informational: off
+
 Choose **Informational** for alerts nobody needs to act on at once, such as a certificate that expires in a month: no
-notices, no Reminders, and long Snooze durations. Choose **Paging** for the rest. See [Statuses and
+notices, no Reminders, long Snooze durations, and Quiet new Alerts, Reopens and ends of a Snooze (see [Loud and Quiet
+per Route](loud-and-quiet.md#set-per-route)). Choose **Paging** for the rest. See [Statuses and
 commands](statuses-and-commands.md#ack-timeouts-reminders-and-auto-unacknowledge) for what the timers do.
 
 ### Minimum severity

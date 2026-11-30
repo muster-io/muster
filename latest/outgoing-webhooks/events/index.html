@@ -3488,7 +3488,10 @@ field, for example <code>/events/headers/0/value</code>: the value is shown to e
 <dt><code>event</code></dt>
 <dd>The lifecycle event, one of the names below.</dd>
 <dt><code>notify</code></dt>
-<dd><code>true</code> exactly when the event is Loud.</dd>
+<dd><code>true</code> exactly when the event is Loud. An event whose governing Loud event its Route does not list is <code>false</code>, with
+<code>mentions</code> <code>[]</code>; a row about the Owner (<code>reopened</code> into acknowledged, or <code>urgency_raised</code> or <code>alerts_added</code> that
+removes the acknowledgement) stays <code>true</code> and mentions only the Owner
+(<a href="../../concepts/loud-and-quiet/#which-loud-event-governs-which-row">Loud and Quiet</a>).</dd>
 <dt><code>mentions</code></dt>
 <dd>Who the event mentions under the Destination's Mention entries, as data: <code>{"type": "everyone", "token": …}</code>,
 <code>{"type": "group", "name": …}</code>, <code>{"type": "user", "id": …, "name": …, "login": …}</code> — the On-call of a Team too —
@@ -3546,7 +3549,8 @@ never sent.</p>
 <dt><code>created</code></dt>
 <dd><code>notify</code>: true</dd>
 <dt><code>alerts_added</code></dt>
-<dd><code>notify</code>: true while firing; false while acknowledged or snoozed</dd>
+<dd><code>notify</code>: true while firing; false while acknowledged or snoozed; true when it removes the acknowledgement
+(<a href="../../concepts/loud-and-quiet/#new-alerts-remove-the-acknowledgement">New Alerts remove the acknowledgement</a>)</dd>
 <dt><code>alert_replaced</code>, <code>alert_resolved</code>, <code>alert_continued</code>, <code>annotations_changed</code>, <code>severity_raised</code></dt>
 <dd><code>notify</code>: false</dd>
 <dt><code>urgency_raised</code></dt>

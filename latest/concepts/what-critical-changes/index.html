@@ -3171,12 +3171,17 @@ for a Destination that an Alert Group joins during the Storm: unless the Alert G
 counts it in its Storm summary (<a href="../routing-to-teams/#one-alert-group-one-status">Routing to Teams</a>).</dd>
 <dt>The end of a Snooze or of an acknowledgement on a rise</dt>
 <dd>When a rise in Severity level makes an Alert Group Urgent, it ends a Snooze, unless the Snooze was set while the
-Alert Group was already Urgent. It also removes the acknowledgement where the Route's setting "Rise to Urgent
+Alert Group was already Urgent. It also removes the acknowledgement where the Route's setting "A rise to Urgent
 removes the acknowledgement" (<code>route.urgent_rise_removes_ack</code>) is on, which it is by default. The Alert Group is
-Firing again, and the change is Loud, with the reason. It Mentions the Owner it removed and the Destination's
-Mention entries for <code>rise_to_urgent</code> (<a href="../loud-and-quiet/#which-changes-are-loud">Loud and Quiet</a>,
+Firing again, with the reason. On a Route that lists <strong>Rise to critical</strong>, the change is Loud and Mentions the Owner
+it removed and the Destination's Mention entries for <code>rise_to_urgent</code>; on a Route that does not, a rise that ends a
+Snooze is Quiet, and one that removes the acknowledgement Mentions only the Owner
+(<a href="../loud-and-quiet/#which-changes-are-loud">Loud and Quiet</a>,
 <a href="../statuses-and-commands/#transitions-muster-makes-on-its-own">Statuses and commands</a>). A rise that changes
-nothing else is Quiet.</dd>
+nothing else is Quiet. The rise is checked first: where a Route also has <strong>New Alerts remove the acknowledgement</strong>
+on, an Alert that raises the Alert Group to Urgent and removes the acknowledgement does so as a rise, and not a second
+time as a new Alert (<a href="../loud-and-quiet/#the-order-against-the-rise-to-urgent">New Alerts remove the
+acknowledgement</a>).</dd>
 <dt>The filter and the column of the list</dt>
 <dd>The list of <a href="../alert-groups/#in-the-web-ui">Alert Groups</a> has the filter <strong>Urgent</strong>, which shows only the Urgent
 Alert Groups or only those that are not, and the column <strong>Urgent</strong>, which marks each Urgent Alert Group. The API

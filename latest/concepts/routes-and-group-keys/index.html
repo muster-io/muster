@@ -3501,9 +3501,14 @@ can change every field afterwards. There are two:</p>
 <dd>Paging: <code>alertname</code>, <code>severity</code>, <code>cluster</code> · Informational: the same</dd>
 <dt>Reopen window and Grace period</dt>
 <dd>Paging: 15 minutes each · Informational: the same</dd>
+<dt>Loud events (<code>route.loud_events</code>)</dt>
+<dd>Paging: all seven · Informational: <strong>New Alert Group</strong> only</dd>
+<dt>New Alerts remove the acknowledgement (<code>route.new_alerts_remove_ack</code>)</dt>
+<dd>Paging: off · Informational: off</dd>
 </dl>
 <p>Choose <strong>Informational</strong> for alerts nobody needs to act on at once, such as a certificate that expires in a month: no
-notices, no Reminders, and long Snooze durations. Choose <strong>Paging</strong> for the rest. See <a href="../statuses-and-commands/#ack-timeouts-reminders-and-auto-unacknowledge">Statuses and
+notices, no Reminders, long Snooze durations, and Quiet new Alerts, Reopens and ends of a Snooze (see <a href="../loud-and-quiet/#set-per-route">Loud and Quiet
+per Route</a>). Choose <strong>Paging</strong> for the rest. See <a href="../statuses-and-commands/#ack-timeouts-reminders-and-auto-unacknowledge">Statuses and
 commands</a> for what the timers do.</p>
 <h3 id="minimum-severity">Minimum severity<a class="headerlink" href="#minimum-severity" title="Permanent link">&para;</a></h3>
 <p>The <strong>Minimum severity</strong> of a Route (<code>route.minimum_severity</code>: none, <code>warning</code> or <code>critical</code>; none by default) is the

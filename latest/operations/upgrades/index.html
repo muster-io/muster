@@ -2030,6 +2030,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#loud-and-quiet-per-route" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Loud and Quiet per Route
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#upgrade-with-helm" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3146,6 +3157,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#loud-and-quiet-per-route" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Loud and Quiet per Route
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#upgrade-with-helm" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3224,6 +3246,15 @@ release is on the releases page of the repository, written from the commit messa
   that time, and run the old version on it. Everything written since is lost.</li>
 <li>Read the release notes of every version you skip. Settings that change are named there.</li>
 </ul>
+<h2 id="loud-and-quiet-per-route">Loud and Quiet per Route<a class="headerlink" href="#loud-and-quiet-per-route" title="Permanent link">&para;</a></h2>
+<p>The release that adds the Loud and Quiet settings of a Route changes nothing in what your Routes do. Every existing
+Route, the Default route included, keeps all seven Loud events and has <strong>New Alerts remove the acknowledgement</strong> off,
+whatever profile it was created with: the profiles are not stored, so Muster cannot tell an Informational Route from a
+Paging one. No Alert Group, Timeline entry or Root message changes. During a rolling update the replicas of the earlier
+version record every event as before, whatever a Route edited meanwhile on a new replica says.</p>
+<p>After the upgrade, open the Routes that carry alerts nobody needs to act on at once, and untick the events in the
+section <strong>Loud and Quiet</strong> that should not ring, for example everything but <strong>New Alert Group</strong> on an Informational
+Route. See <a href="../../concepts/loud-and-quiet/#set-per-route">Loud and Quiet</a>.</p>
 <h2 id="upgrade-with-helm">Upgrade with Helm<a class="headerlink" href="#upgrade-with-helm" title="Permanent link">&para;</a></h2>
 <ol>
 <li>Take a backup.</li>
