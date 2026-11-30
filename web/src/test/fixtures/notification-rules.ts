@@ -114,7 +114,10 @@ export function callThrough(gateway: { id: string }): NotificationRuleAction {
 export function storeRules(
   api: RulesApi,
   state: NotificationRules["state"],
-  rules: { normal: NotificationRuleAction[]; important: NotificationRuleAction[] } = api.organization,
+  rules: {
+    normal: NotificationRuleAction[];
+    important: NotificationRuleAction[];
+  } = api.organization,
 ): void {
   api.stored = {
     ...api.stored,

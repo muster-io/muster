@@ -84,12 +84,13 @@ function ownerApi(owner: RulesOwner): OwnerApi {
       return {
         queryKey: getGetMyNotificationRulesQueryKey(),
         read: () => getMyNotificationRules(),
-        save: (update, etag) => updateMyNotificationRules(update, { headers: { "If-Match": etag } }),
+        save: (update, etag) =>
+          updateMyNotificationRules(update, { headers: { "If-Match": etag } }),
         reset: () => resetMyNotificationRules(),
         noContact: (t) => t("notificationRules.noContact"),
       };
     default: {
-      const unknown: never = owner;
+      const unknown: never = owner.kind;
       return unknown;
     }
   }

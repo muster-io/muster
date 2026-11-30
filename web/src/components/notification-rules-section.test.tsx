@@ -317,9 +317,7 @@ describe("custom rules", () => {
       page.getByTestId("rules-custom"),
       "Эти правила особые: их задали вы, через API или администратор.",
     );
-    await expect
-      .element(page.getByRole("button", { name: "Редактировать цепочки" }))
-      .toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Редактировать цепочки" })).toBeVisible();
   });
 });
 

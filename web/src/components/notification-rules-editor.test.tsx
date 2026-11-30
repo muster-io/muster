@@ -87,6 +87,11 @@ const texts = (testId: string) =>
     .elements()
     .map((e) => e.textContent);
 
+/** "Add action" at the end of a rule. */
+async function addTo(name: "normal" | "important") {
+  await userEvent.click(rule(name).getByRole("button", { name: "Add action", exact: true }));
+}
+
 async function open() {
   await userEvent.click(button("Edit sequences"));
   await expect.element(editor()).toBeVisible();
@@ -140,10 +145,10 @@ describe("saving", () => {
     // The important rule becomes a Mention, a wait of 3 minutes, a call, a wait of 10 minutes and a call.
     await userEvent.fill(rows("important").nth(1).getByRole("spinbutton"), "3");
     await kindAt("important", 2, "call");
-    await userEvent.click(rule("important").getByRole("button", { name: "Add action", exact: true }));
+    await addTo("important");
     await kindAt("important", 3, "wait");
     await userEvent.fill(rows("important").nth(3).getByRole("spinbutton"), "10");
-    await userEvent.click(rule("important").getByRole("button", { name: "Add action", exact: true }));
+    await addTo("important");
     await kindAt("important", 4, "call");
     await expect
       .poll(() =>
@@ -214,7 +219,10 @@ describe("saving", () => {
 
 describe("the Organization's rules", () => {
   test("rules equal to them show the note and Reset, which returns the state organization", async () => {
-    storeRules(api, "custom", { normal: [mention, mention], important: api.organization.important });
+    storeRules(api, "custom", {
+      normal: [mention, mention],
+      important: api.organization.important,
+    });
     await renderProfile();
     await open();
     expect(page.getByTestId("rules-equal").elements()).toHaveLength(0);
@@ -228,9 +236,7 @@ describe("the Organization's rules", () => {
     await expect.element(editor()).not.toBeInTheDocument();
     expect(api.calls.some((c) => c.method === "POST" && c.url.endsWith("/reset"))).toBe(true);
     expect(api.stored.state).toBe("organization");
-    await expect
-      .element(page.getByRole("radio", { name: "As in the Organization" }))
-      .toBeChecked();
+    await expect.element(page.getByRole("radio", { name: "As in the Organization" })).toBeChecked();
   });
 
   test("a call of the Organization's rules without a confirmed contact is a problem until it is removed", async () => {
@@ -262,7 +268,7 @@ describe("calls that cannot run", () => {
       rule("important").getByTestId("rule-preview"),
       "At once: a Mention in the Thread and a call that reaches nobody: the Notification gateway was deleted",
     );
-    await userEvent.click(rule("normal").getByRole("button", { name: "Add action", exact: true }));
+    await addTo("normal");
     await expect.element(button("Save")).toBeEnabled();
     await userEvent.click(button("Save"));
     await expect.poll(() => puts().length).toBe(1);
@@ -291,7 +297,7 @@ describe("refusals", () => {
     storeRules(api, "custom", { normal: [mention], important: [mention] });
     await renderProfile();
     await open();
-    await userEvent.click(rule("normal").getByRole("button", { name: "Add action", exact: true }));
+    await addTo("normal");
     // Another tab saves first.
     storeRules(api, "custom", { normal: [mention, wait(2), mention], important: [mention] });
     await userEvent.click(button("Save"));
@@ -318,7 +324,7 @@ describe("refusals", () => {
     ];
     await renderProfile();
     await open();
-    await userEvent.click(rule("normal").getByRole("button", { name: "Add action", exact: true }));
+    await addTo("normal");
     await userEvent.click(button("Save"));
     await hasText(
       rows("important").nth(1).getByTestId("rule-action-problems"),
@@ -337,7 +343,7 @@ describe("leaving with unsaved edits", () => {
     const router = await renderProfile();
     await open();
     expect(unload()).toBe(false);
-    await userEvent.click(rule("normal").getByRole("button", { name: "Add action", exact: true }));
+    await addTo("normal");
     expect(unload()).toBe(true);
     router.history.push("/elsewhere");
     const dialog = page.getByRole("dialog", { name: "Leave without saving?" });
