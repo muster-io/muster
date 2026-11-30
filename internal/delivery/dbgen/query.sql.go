@@ -3046,8 +3046,9 @@ WITH oldest AS (
         lease_until      = $5::timestamptz,
         publication_loud = CASE
                                WHEN d.published_at IS NULL AND d.alert_group_id IS NOT NULL
-                                   THEN coalesce((SELECT g.status = 'firing'
+                                   THEN coalesce((SELECT g.status = 'firing' AND 'new_alert_group' = ANY(r.loud_events)
                                                   FROM alert_groups g
+                                                  JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
                                                   WHERE g.org_id = d.org_id AND g.id = d.alert_group_id), false)
                                ELSE d.publication_loud
                            END,
@@ -3076,7 +3077,7 @@ type LeaseOldestWaitingRow struct {
 // LeaseOldestWaiting is the probe's delivery: the oldest pending delivery of a Destination that no Storm holds, leased
 // to this replica when its lease is free. No row when nothing waits; free is false when it is leased elsewhere. A
 // first Publication of an Alert Group it leases follows the recovery rule: Loud only when the Alert Group is firing at
-// that moment, and without the late note (C-11.FR-19).
+// that moment and its Route lists new_alert_group then, and without the late note (C-11.FR-19, C-36.FR-2 to FR-4).
 func (q *Queries) LeaseOldestWaiting(ctx context.Context, arg LeaseOldestWaitingParams) (LeaseOldestWaitingRow, error) {
 	row := q.db.QueryRow(ctx, leaseOldestWaiting,
 		arg.Now,

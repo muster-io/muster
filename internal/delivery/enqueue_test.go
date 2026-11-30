@@ -2422,5 +2422,20 @@ func TestRecoveryRuleFollowsTheRoute(t *testing.T) {
 				t.Errorf("revived %+v", d)
 			}
 		})
+		// The probe of the Broken Destination publishes the oldest waiting delivery by the same rule, read when it
+		// leases it, the Alert Group created Loud before the Route dropped new_alert_group.
+		t.Run(fmt.Sprint("probe ", listed), func(t *testing.T) {
+			e := newEnv(t)
+			e.breakDest(destMM, "HTTP 403")
+			e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
+			if !listed {
+				e.unlist(mentions.KindNewAlertGroup)
+			}
+			e.business.Advance(delivery.BrokenProbeInterval)
+			e.round(t)
+			if c := e.published(t, destMM); (c.Loudness == groups.Loud) != listed || (len(c.Mentions) == 1) != listed {
+				t.Errorf("the probe's publication %+v", c)
+			}
+		})
 	}
 }

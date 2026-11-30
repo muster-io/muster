@@ -1998,8 +1998,11 @@ func TestIntegrationLoudEvents(t *testing.T) {
 		const s1, s2, s3 = "2026-10-07T11:00:00Z", "2026-10-07T12:10:00Z", "2026-10-07T12:20:00Z"
 		create("certificates", "certs", routing.Profiles()[1].Policy)
 		const ck = `{}:{alertname=\"CertExpiring\"}`
+		// The Alerts differ in a label that is no Instance label, so that the second joins as a new Alert rather than a
+		// Replacement.
 		cert := func(status, startsAt, pod string) string {
-			return alert(status, startsAt, "alertname", "CertExpiring", "team", "certs", "pod", pod)
+			return alert(status, startsAt, "alertname", "CertExpiring", "team", "certs", "pod", pod, "domain",
+				pod+".example.org")
 		}
 		e.process(t, ck, cert("firing", s1, "a"))
 		gc := e.groupOf(t, "a")
@@ -2025,19 +2028,20 @@ func TestIntegrationLoudEvents(t *testing.T) {
 		}
 		e.process(t, gk, disk("firing", s1))
 		gd := e.groupOf(t, "d")
-		cycle := func(startsAt string) {
+		// Each cycle resolves the Alert as it fires now and fires it again from a later start.
+		cycle := func(from, to string) {
 			t.Helper()
 			e.clock.Advance(time.Minute)
-			e.process(t, gk, disk("resolved", s1))
+			e.process(t, gk, disk("resolved", from))
 			e.clock.Advance(2 * time.Minute)
-			e.process(t, gk, disk("firing", startsAt))
+			e.process(t, gk, disk("firing", to))
 		}
-		cycle(s2)
+		cycle(s1, s2)
 		if _, err := e.d.Pool.Exec(ctx, `UPDATE routes SET loud_events = array_remove(loud_events, 'reopen')
 			WHERE id = $1`, databases.ID); err != nil {
 			t.Fatal(err)
 		}
-		cycle(s3)
+		cycle(s2, s3)
 		if got := rows(gd, groups.KindStatus); got != "created/loud/new_alert_group resolved/quiet/ "+
 			"reopened/loud/reopen resolved/quiet/ reopened/quiet/" {
 			t.Errorf("databases: %s", got)

@@ -132,14 +132,17 @@ func TestIntegrationLoudAndQuiet(t *testing.T) {
 			l.snapshotOf(t, "ro", "firing", "2026-10-07T11:00:00Z", "Ro/a")
 			g := l.group(t, "Ro")
 			l.round(t, l.a)
-			cycle := func(startsAt string) {
+			// Each cycle resolves the Alert as it fires now, sends what that queued, and fires it again from a later
+			// start, which queues the Reply of the Reopen.
+			cycle := func(from, to string) {
 				t.Helper()
 				l.business.Advance(time.Minute)
-				l.snapshotOf(t, "ro", "resolved", "2026-10-07T11:00:00Z", "Ro/a")
+				l.snapshotOf(t, "ro", "resolved", from, "Ro/a")
+				l.round(t, l.a)
 				l.business.Advance(2 * time.Minute)
-				l.snapshotOf(t, "ro", "firing", startsAt, "Ro/a")
+				l.snapshotOf(t, "ro", "firing", to, "Ro/a")
 			}
-			cycle("2026-10-07T13:00:00Z")
+			cycle("2026-10-07T11:00:00Z", "2026-10-07T13:00:00Z")
 			if got := l.replyOf(t, g, "reopened"); got != "loud/reopen" {
 				t.Fatalf("the reopen before the save %s", got)
 			}
@@ -163,7 +166,7 @@ func TestIntegrationLoudAndQuiet(t *testing.T) {
 				!slices.Equal(replies[0].Mentions, []groups.Mention{groups.MentionReopen}) {
 				t.Errorf("the reopen sent after the save %+v", replies)
 			}
-			cycle("2026-10-07T14:00:00Z")
+			cycle("2026-10-07T13:00:00Z", "2026-10-07T14:00:00Z")
 			if got := l.entryOf(t, g, "reopened") + " " + l.replyOf(t, g, "reopened"); got != "quiet/ quiet/" {
 				t.Errorf("the reopen after the save %s", got)
 			}

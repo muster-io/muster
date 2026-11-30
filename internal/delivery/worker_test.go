@@ -1920,7 +1920,8 @@ func (f *fakeDB) LeaseOldestWaiting(_ context.Context, arg dbgen.LeaseOldestWait
 	if free {
 		oldest.owner, oldest.until = arg.Owner, arg.LeaseUntil
 		if g := f.groups[oldest.group]; oldest.publishedAt == nil && oldest.storm == 0 && g != nil {
-			oldest.loud, oldest.lateNote = pgtype.Bool{Bool: g.status == "firing", Valid: true}, false
+			oldest.loud, oldest.lateNote = pgtype.Bool{Bool: g.status == "firing" &&
+				slices.Contains(f.routes[g.route].loudEvents(), mentions.KindNewAlertGroup), Valid: true}, false
 		}
 	}
 	return dbgen.LeaseOldestWaitingRow{ID: oldest.id, Free: free}, nil
