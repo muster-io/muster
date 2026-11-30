@@ -1130,9 +1130,9 @@ func TestOwnerAnswers(t *testing.T) {
 // Alert and of a released Owner being their own; any other reason has none.
 func TestStatusReasonCode(t *testing.T) {
 	for reason, want := range map[string]string{
-		ReasonNoAnswer: "reminders_unanswered", ReasonMinimumSeverity: "minimum_severity", ReasonNewAlerts: "new_alerts",
-		ReasonOwnerDisabled: "owner_disabled",
-		ReasonOwnerDeleted: "owner_deleted", ingest.ResolveResolved: "resolved", ingest.ResolveGone: "gone",
+		ReasonNoAnswer: "reminders_unanswered", ReasonMinimumSeverity: "minimum_severity",
+		ReasonNewAlerts: "new_alerts", ReasonOwnerDisabled: "owner_disabled", ReasonOwnerDeleted: "owner_deleted",
+		ingest.ResolveResolved: "resolved", ingest.ResolveGone: "gone",
 		ingest.ResolveStale: "stale", ingest.ResolveIntegrationDeleted: "integration_deleted",
 		"Integration prod-eu deleted": "", "": "",
 	} {
