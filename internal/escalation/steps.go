@@ -6,12 +6,10 @@ package escalation
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/escalation/dbgen"
@@ -781,31 +779,24 @@ func (s *Service) WorkingHoursOf(ctx context.Context, c Chain) (teams.WorkingHou
 
 // workingHoursQueries are the reads of the Working hours.
 type workingHoursQueries interface {
-	GetOrganizationWorkingHours(ctx context.Context, orgID int64) (dbgen.GetOrganizationWorkingHoursRow, error)
-	GetTeamWorkingHours(ctx context.Context, arg dbgen.GetTeamWorkingHoursParams) (dbgen.GetTeamWorkingHoursRow, error)
+	GetWorkingHours(ctx context.Context, arg dbgen.GetWorkingHoursParams) (dbgen.GetWorkingHoursRow, error)
 }
 
-// workingHoursOn is WorkingHoursOf read through q, such as the transaction of a step of a run.
+// workingHoursOn is WorkingHoursOf read through q, such as the transaction of a step of a run, in one query.
 func (s *Service) workingHoursOn(ctx context.Context, q workingHoursQueries, c Chain) (teams.WorkingHours, error) {
-	o, err := q.GetOrganizationWorkingHours(ctx, s.orgID)
+	arg := dbgen.GetWorkingHoursParams{OrgID: s.orgID}
+	if c.OwningTeam != nil {
+		arg.TeamID = pgtype.Int8{Int64: c.OwningTeam.ID, Valid: true}
+	}
+	r, err := q.GetWorkingHours(ctx, arg)
 	if err != nil {
-		return teams.WorkingHours{}, fmt.Errorf("read the working hours of the organization: %w", err)
+		return teams.WorkingHours{}, fmt.Errorf("read the working hours: %w", err)
 	}
-	org := teams.WorkingHours{Days: o.WorkingDays, Start: o.WorkdayStart, End: o.WorkdayEnd, TimeZone: o.TimeZone}
-	if c.OwningTeam == nil {
-		return org, nil
-	}
-	t, err := q.GetTeamWorkingHours(ctx, dbgen.GetTeamWorkingHoursParams{OrgID: s.orgID, ID: c.OwningTeam.ID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return org, nil
-	}
-	if err != nil {
-		return teams.WorkingHours{}, fmt.Errorf("read the working hours of the team %s: %w", c.OwningTeam.PublicID, err)
-	}
+	org := teams.WorkingHours{Days: r.WorkingDays, Start: r.WorkdayStart, End: r.WorkdayEnd, TimeZone: r.TimeZone}
 	var team teams.Team
-	if t.OwnWorkingHours {
-		team.Own = &teams.WorkingHours{Days: t.WorkingDays, Start: t.WorkingStart.String, End: t.WorkingEnd.String,
-			TimeZone: t.WorkingTimeZone.String}
+	if r.TeamOwnWorkingHours {
+		team.Own = &teams.WorkingHours{Days: r.TeamWorkingDays, Start: r.TeamWorkingStart.String,
+			End: r.TeamWorkingEnd.String, TimeZone: r.TeamWorkingTimeZone.String}
 	}
 	return teams.Effective(team, org), nil
 }

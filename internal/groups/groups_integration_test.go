@@ -2221,3 +2221,86 @@ func TestIntegrationNewAlertsRemoveAck(t *testing.T) {
 		}
 	})
 }
+
+// routeTarget is where the Pages of TestIntegrationPagesOutsideWorkingHours go: one Destination of the Route, where
+// everyone has an Account link, except for a Page of carol, which finds none.
+type routeTarget struct{ carol int64 }
+
+func (r routeTarget) PageTargets(_ context.Context, _ groups.DBTX, _ *groups.Group, req groups.PageRequest) (
+	[]groups.PageTarget, error) {
+	if slices.Contains(req.People, r.carol) {
+		return nil, nil
+	}
+	return []groups.PageTarget{{DestinationID: 1, Type: "mattermost", Source: groups.PageSourceRoute,
+		Linked: req.People}}, nil
+}
+
+// TestIntegrationPagesOutsideWorkingHours is C-40.FR-6 on PostgreSQL for the write of groups: a Page of people, a Page
+// of a Team and a Page of people without a Destination, which ends at once, keep whether escalation made them outside
+// Working hours, true or false and never null, and a Page written before migration 0061 keeps null.
+func TestIntegrationPagesOutsideWorkingHours(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		e.route(t, "db", "db", "alertname")
+		e.process(t, gk, alert("firing", "2026-10-07T11:00:00Z", "alertname", "DiskFull", "team", "db", "pod", "a"))
+		var group, team int64
+		if err := e.d.Pool.QueryRow(ctx, `SELECT id FROM alert_groups WHERE public_id = $1`,
+			e.groupOf(t, "a")).Scan(&group); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.d.Pool.QueryRow(ctx, `INSERT INTO teams (org_id, public_id, name, slug, created_at, updated_at)
+			VALUES ($1, 'TMAAAAAAAAAAP1', 'Payments', 'payments', $2, $2) RETURNING id`, e.orgID, t0).Scan(
+			&team); err != nil {
+			t.Fatal(err)
+		}
+		bob, carol := e.user(t, "SRAAAAAAAAAAB1", "bob"), e.user(t, "SRAAAAAAAAAAC1", "carol")
+		e.groups.SetPageTargets(routeTarget{carol: carol})
+		route := []groups.PageSource{{Kind: groups.PageSourceRoute}}
+		step := func(n int) groups.ChainEntry { return groups.ChainEntry{Step: n} }
+		pages := []groups.StepPage{
+			{ChainEntry: step(1), Sources: route, People: []int64{bob}, Importance: "important",
+				OutsideWorkingHours: true},
+			{ChainEntry: step(2), Sources: route, People: []int64{bob}, Importance: "normal"},
+			{ChainEntry: step(3), Sources: route, Team: team, OutsideWorkingHours: true},
+			{ChainEntry: step(4), Sources: route, Team: team},
+			{ChainEntry: step(5), Sources: route, People: []int64{carol}, Importance: "normal",
+				OutsideWorkingHours: true},
+		}
+		for i := range pages {
+			pages[i].Seq = i
+		}
+		var after func(context.Context)
+		if err := pgx.BeginFunc(ctx, e.d.Pool, func(tx pgx.Tx) error {
+			var err error
+			after, err = e.groups.ChainStep(ctx, tx, group, func(context.Context, *groups.Group) (
+				groups.ChainProgress, error) {
+				return groups.ChainProgress{Pages: pages}, nil
+			})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if after != nil {
+			after(ctx)
+		}
+		var got string
+		if err := e.d.Pool.QueryRow(ctx, `SELECT string_agg(step_number || ':' || state || ':'
+			|| coalesce(outside_working_hours::text, 'null'), ' ' ORDER BY id) FROM pages WHERE alert_group_id = $1`,
+			group).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if want := "1:pending:true 2:pending:false 3:pending:true 4:pending:false 5:not_delivered:true"; got != want {
+			t.Errorf("the pages %s, want %s", got, want)
+		}
+		// A Page written as an earlier binary writes it, without the column, keeps null.
+		if _, err := e.d.Pool.Exec(ctx, `INSERT INTO pages (org_id, alert_group_id, step_number, kind, importance,
+			state, created_at) VALUES ($1, $2, 6, 'mention', 'normal', 'pending', $3)`, e.orgID, group,
+			t0); err != nil {
+			t.Fatal(err)
+		}
+		if n := e.count(t, `SELECT count(*) FROM pages WHERE outside_working_hours IS NULL AND step_number = 6`); n != 1 {
+			t.Errorf("%d pages of an earlier binary with null", n)
+		}
+	})
+}

@@ -2765,18 +2765,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (60)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (61)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":60`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":61`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":60`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":61`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2792,10 +2792,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (60)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (61)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":60`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":61`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -6189,6 +6189,97 @@ func TestIntegrationUserTheme(t *testing.T) {
 		}
 		if got := system(t); got != 3 {
 			t.Errorf("up again: %d of the 3 Users read system", got)
+		}
+	})
+}
+
+// TestIntegrationPagesOutsideWorkingHours runs 0061 over a database at 60 with two Pages by Mention written before it.
+// Up adds pages.outside_working_hours, a nullable boolean without a default, a CHECK or an index, fills nothing, so
+// both read null, which the dashboard counts as inside Working hours, and leaves the constraints of pages as they
+// were; a Page written after it keeps true or false; down drops the column and keeps the Pages; up again adds it with
+// null on every Page.
+func TestIntegrationPagesOutsideWorkingHours(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, 60)
+		e.exec(t, `INSERT INTO routes (org_id, public_id, name, position, urgent, group_key, reopen_window_seconds,
+			grace_period_seconds, urgent_rise_removes_ack, snooze_durations_seconds, thread_batching_window_seconds,
+			storm_threshold, language, ack_timeout_enabled, ack_timeout_first_interval_seconds, reminders_enabled,
+			reminders_first_interval_seconds, reminders_cap_seconds, auto_unacknowledge, created_at, updated_at)
+			SELECT id, 'RT0000000000WH', 'r', 1, false, '{alertname}', 0, 0, true, '{}', 0, 10, 'en', true, 900,
+				false, 60, 60, false, '2026-11-30', '2026-11-30'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO alert_groups (org_id, public_id, number, route_id, group_key_labels, group_key_values,
+			group_key_sha256, title, common_labels, common_annotations, integration_ids, status, severity_level, urgent,
+			created_at, last_changed_at)
+			SELECT org_id, 'AG0000000000WH', 1, id, '{alertname}', '{}', sha256('g'), 't', '{}', '{}', '{}', 'firing',
+				'warning', false, '2026-11-30', '2026-11-30'
+			FROM routes`)
+		e.exec(t, `INSERT INTO escalation_runs (org_id, public_id, alert_group_id, chain_name, sources, steps, state,
+			generation, started_at)
+			SELECT org_id, 'ER0000000000WH', id, 'payments', '[{"kind":"route"}]', '[]', 'running', 1, '2026-11-30'
+			FROM alert_groups`)
+		e.exec(t, `INSERT INTO pages (org_id, alert_group_id, escalation_run_id, step_number, kind, importance, state,
+			created_at)
+			SELECT org_id, alert_group_id, id, n, 'mention', 'normal', 'pending', '2026-11-30'
+			FROM escalation_runs, generate_series(1, 2) AS n`)
+		column := func(t *testing.T) int {
+			t.Helper()
+			return e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
+				AND table_name = 'pages' AND column_name = 'outside_working_hours' AND data_type = 'boolean'
+				AND is_nullable = 'YES' AND column_default IS NULL`)
+		}
+		others := func(t *testing.T) int {
+			t.Helper()
+			return e.count(t, `SELECT (SELECT count(*) FROM information_schema.columns
+				WHERE table_schema = current_schema() AND column_name = 'outside_working_hours')
+				+ (SELECT count(*) FROM pg_constraint WHERE pg_get_constraintdef(oid) LIKE '%outside_working_hours%')
+				+ (SELECT count(*) FROM pg_indexes WHERE indexdef LIKE '%outside_working_hours%')`)
+		}
+		values := func(t *testing.T) string {
+			t.Helper()
+			var out string
+			if err := e.d.Pool.QueryRow(t.Context(), `SELECT string_agg(step_number || ':' ||
+				coalesce(outside_working_hours::text, 'null'), ' ' ORDER BY step_number) FROM pages`).Scan(
+				&out); err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		pages := []string{"pages"}
+		before := e.constraints(t, pages, "")
+		if got := others(t); got != 0 {
+			t.Fatalf("before 0061: %d columns, constraints or indexes name outside_working_hours", got)
+		}
+		e.step(t, 1)
+		if got, all := column(t), others(t); got != 1 || all != 1 {
+			t.Errorf("after up: %d columns outside_working_hours, %d columns, constraints or indexes name it", got, all)
+		}
+		if got := values(t); got != "1:null 2:null" {
+			t.Errorf("after up: the pages read %s", got)
+		}
+		if got := e.constraints(t, pages, ""); got != before {
+			t.Errorf("after up: the constraints of pages %s, before %s", got, before)
+		}
+		e.exec(t, `INSERT INTO pages (org_id, alert_group_id, escalation_run_id, step_number, kind, importance, state,
+			created_at, outside_working_hours)
+			SELECT org_id, alert_group_id, id, n + 2, 'mention', 'normal', 'pending', '2026-11-30', n = 1
+			FROM escalation_runs, generate_series(1, 2) AS n`)
+		if got := values(t); got != "1:null 2:null 3:true 4:false" {
+			t.Errorf("written after up: the pages read %s", got)
+		}
+		e.step(t, -1)
+		if got := others(t); got != 0 {
+			t.Errorf("after down: %d columns, constraints or indexes name outside_working_hours", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM pages`); got != 4 {
+			t.Errorf("after down: %d pages", got)
+		}
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 61 || column(t) != 1 {
+			t.Errorf("up again: version %d, dirty %v, %v, %d columns", v, dirty, err, column(t))
+		}
+		if got := values(t); got != "1:null 2:null 3:null 4:null" {
+			t.Errorf("up again: the pages read %s", got)
 		}
 	})
 }

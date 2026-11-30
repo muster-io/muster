@@ -245,8 +245,7 @@ type Pool interface {
 
 // Queries are the queries of the package, with the insert of the Audit log and the live hint.
 type Queries interface {
-	GetOrganizationWorkingHours(ctx context.Context, orgID int64) (dbgen.GetOrganizationWorkingHoursRow, error)
-	GetTeamWorkingHours(ctx context.Context, arg dbgen.GetTeamWorkingHoursParams) (dbgen.GetTeamWorkingHoursRow, error)
+	GetWorkingHours(ctx context.Context, arg dbgen.GetWorkingHoursParams) (dbgen.GetWorkingHoursRow, error)
 	ListChains(ctx context.Context, arg dbgen.ListChainsParams) ([]dbgen.ListChainsRow, error)
 	GetChain(ctx context.Context, arg dbgen.GetChainParams) (dbgen.GetChainRow, error)
 	LockChain(ctx context.Context, arg dbgen.LockChainParams) (int64, error)

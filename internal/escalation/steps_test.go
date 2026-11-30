@@ -272,11 +272,9 @@ func TestWorkingHoursOf(t *testing.T) {
 			t.Errorf("%s: %+v, %v", name, w, err)
 		}
 	}
-	for _, query := range []string{"GetOrganizationWorkingHours", "GetTeamWorkingHours"} {
-		store.fail = map[string]error{query: errBoom}
-		if _, err := svc.WorkingHoursOf(ctx, Chain{OwningTeam: &TeamRef{ID: 1}}); !errors.Is(err, errBoom) {
-			t.Errorf("%s fails: %v", query, err)
-		}
+	store.fail = map[string]error{"GetWorkingHours": errBoom}
+	if _, err := svc.WorkingHoursOf(ctx, Chain{OwningTeam: &TeamRef{ID: 1}}); !errors.Is(err, errBoom) {
+		t.Errorf("GetWorkingHours fails: %v", err)
 	}
 }
 

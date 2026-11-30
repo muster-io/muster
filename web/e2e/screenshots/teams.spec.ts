@@ -12,7 +12,7 @@
 // those that the Alerts of earlier specs of the run left, the Team page of payments, the Route form with the option and
 // the preview, and the Alert Group of the payments Alert with its Teams. It deletes what it created.
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 import {
   adminApi,
@@ -29,7 +29,7 @@ import {
   removeTeamsBySlug,
   signInAdmin,
 } from "../support";
-import { capture, nav } from "./capture";
+import { capture, lightTheme, nav, test } from "./capture";
 
 const TEAMS = "concepts/teams";
 const INTEGRATION = "infra-am";
@@ -207,6 +207,7 @@ test("shows the Teams, the Team page, the Route form and the Alert Group", async
 
   // petr signs in through the identity provider with a group that the entry of payments takes.
   const context = await browser.newContext();
+  await lightTheme(context);
   const petr = await context.newPage();
   await nextIdpUser(PETR_SUB, PETR, ["oncall", "teams/payments/oncall"]);
   await petr.goto("/sign-in");

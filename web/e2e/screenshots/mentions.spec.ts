@@ -12,7 +12,7 @@
 // the images show without it, so that no other spec reads them. It deletes what it created, the local Users ivan,
 // petr and oleg included.
 
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 
 import {
   adminApi,
@@ -27,7 +27,7 @@ import {
   TELEGRAM_BOT_API,
   TG_SECOND_TOKEN,
 } from "../support";
-import { capture } from "./capture";
+import { capture, test } from "./capture";
 
 const MENTIONS = "concepts/mentions";
 const KEY = "mndocs-";

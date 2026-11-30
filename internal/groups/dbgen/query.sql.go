@@ -1549,12 +1549,13 @@ func (q *Queries) InsertNote(ctx context.Context, arg InsertNoteParams) error {
 const insertPage = `-- name: InsertPage :one
 INSERT INTO pages (org_id, alert_group_id, escalation_run_id, notification_rule_run_id, step_number, kind, team_id,
                    everyone, importance, schedule_id, chain_team_id, again_seconds, again, state, reason, created_at,
-                   ended_at, run_step_seq, gateway_connection_id, destination_types)
+                   ended_at, run_step_seq, gateway_connection_id, destination_types, outside_working_hours)
 VALUES ($1, $2, $3, $4,
         $5, $6, $7, $8, $9,
         $10, $11, $12, $13, $14,
         $15, $16, $17, $18,
-        $19, coalesce($20::text[], '{}'))
+        $19, coalesce($20::text[], '{}'),
+        $21::boolean)
 RETURNING id
 `
 
@@ -1579,13 +1580,16 @@ type InsertPageParams struct {
 	RunStepSeq            pgtype.Int4
 	GatewayConnectionID   pgtype.Int8
 	DestinationTypes      []string
+	OutsideWorkingHours   bool
 }
 
 // InsertPage writes a Page of a step or of an action of a Notification rule (C-32.FR-9, schema.md §4.18): by Mention,
 // pending until its Thread replies end, or ended at once, as not_delivered for no_root_message; or a call through the
 // Notification gateway gateway_connection_id, pending until its call ends. The first Mentions of a step and the calls
 // of a call step carry the seq of its run step. destination_types are the types of the Destinations its Thread replies
-// go to, empty for none, never null, which marks a Page written before migration 0058.
+// go to, empty for none, never null here; null marks a Page written before migration 0058. outside_working_hours is
+// whether the Page was made outside the Working hours of its chain, which escalation decides, never null here; null
+// marks a Page written before migration 0061.
 func (q *Queries) InsertPage(ctx context.Context, arg InsertPageParams) (int64, error) {
 	row := q.db.QueryRow(ctx, insertPage,
 		arg.OrgID,
@@ -1608,6 +1612,7 @@ func (q *Queries) InsertPage(ctx context.Context, arg InsertPageParams) (int64, 
 		arg.RunStepSeq,
 		arg.GatewayConnectionID,
 		arg.DestinationTypes,
+		arg.OutsideWorkingHours,
 	)
 	var id int64
 	err := row.Scan(&id)

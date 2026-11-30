@@ -185,22 +185,25 @@ func (s *Service) SetPageTargets(t PageTargets) {
 // carries the seq of the step that started it: the order of the steps of a run, by which the Assignees change
 // (C-32.FR-12). Call makes it a Page of one person by a call through a Notification gateway instead (C-32.FR-3,
 // C-31.FR-3): a step "Call through a Notification gateway", or a call action of a rule run, RuleRun.
+// OutsideWorkingHours is whether the Page is made outside the Working hours of its chain at that moment, which the
+// Page keeps (C-40.FR-6); escalation decides it, as groups knows no Working hours.
 type StepPage struct {
 	ChainEntry
-	Sources      []PageSource
-	OwningTeam   int64
-	People       []int64
-	Team         int64
-	Everyone     string
-	Importance   string
-	Schedule     int64
-	AgainSeconds int
-	Again        bool
-	RuleRun      int64
-	After        int
-	Seq          int
-	RunStepSeq   int
-	Call         *StepCall
+	Sources             []PageSource
+	OwningTeam          int64
+	People              []int64
+	Team                int64
+	Everyone            string
+	Importance          string
+	Schedule            int64
+	AgainSeconds        int
+	Again               bool
+	RuleRun             int64
+	After               int
+	Seq                 int
+	RunStepSeq          int
+	Call                *StepCall
+	OutsideWorkingHours bool
 }
 
 // StepCall is the call of a Page through a Notification gateway (C-30.FR-4): the gateway, and Queue, which queues the
@@ -329,11 +332,11 @@ func outcomeOf(id int64, targets []PageTarget) (string, string) {
 // page makes one Page by Mention on the locked g in the change c (C-32.FR-8 to FR-10, FR-19): it asks PageTargets for
 // the Destinations of the run that can carry it. A page_team step that none can carry records escalation_step_skipped
 // with no_mention_possible; a Page of people without any records page_not_delivered with no_root_message for all of
-// them. Otherwise it writes the Page with its people and the types of its Destinations (destinationTypes) and records
-// the Loud paged, which delivery fans out into one Thread reply per Destination, in the same transaction, then
-// page_not_delivered for the people it cannot reach: no_account_link without an Account link in any Destination's
-// Identity space, not_delivered when every reply that would mention them is withheld. A Page that nobody can still be
-// reached by ends at once. ended collects the Pages that ended.
+// them. Otherwise it writes the Page with its people, the types of its Destinations (destinationTypes) and whether it
+// was made outside Working hours, and records the Loud paged, which delivery fans out into one Thread reply per
+// Destination, in the same transaction, then page_not_delivered for the people it cannot reach: no_account_link
+// without an Account link in any Destination's Identity space, not_delivered when every reply that would mention them
+// is withheld. A Page that nobody can still be reached by ends at once. ended collects the Pages that ended.
 func (t chainSteps) page(ctx context.Context, q Queries, g *Group, p StepPage, c *change) error {
 	chain := p.ChainEntry
 	targets, err := t.targets.PageTargets(ctx, q.DB(), g, PageRequest{Sources: p.Sources, Team: p.Team,
@@ -374,8 +377,9 @@ func (t chainSteps) page(ctx context.Context, q Queries, g *Group, p StepPage, c
 		ChainTeamID:  pgtype.Int8{Int64: p.chainTeam(), Valid: p.chainTeam() != 0},
 		AgainSeconds: pgtype.Int4{Int32: int32(p.AgainSeconds), Valid: p.AgainSeconds > 0}, //nolint:gosec // G115: at most an hour
 		Again:        p.Again, State: PagePending, Now: t.now, Kind: PageKindMention,
-		RunStepSeq:       pgtype.Int4{Int32: int32(p.RunStepSeq), Valid: p.RunStepSeq > 0}, //nolint:gosec // G115: at most MaxStepsPerRun
-		DestinationTypes: destinationTypes(targets)}
+		RunStepSeq:          pgtype.Int4{Int32: int32(p.RunStepSeq), Valid: p.RunStepSeq > 0}, //nolint:gosec // G115: at most MaxStepsPerRun
+		DestinationTypes:    destinationTypes(targets),
+		OutsideWorkingHours: p.OutsideWorkingHours}
 	outcome := ""
 	if !pending {
 		outcome = PageNotDelivered
@@ -435,8 +439,9 @@ func (t chainSteps) call(ctx context.Context, q Queries, g *Group, p StepPage, c
 		Importance: nonEmpty(p.Importance), ScheduleID: pgtype.Int8{Int64: p.Schedule, Valid: p.Schedule != 0},
 		ChainTeamID: pgtype.Int8{Int64: p.chainTeam(), Valid: p.chainTeam() != 0}, Again: p.Again,
 		State: PagePending, Now: t.now, GatewayConnectionID: pgtype.Int8{Int64: gw.ID, Valid: true},
-		RunStepSeq:       pgtype.Int4{Int32: int32(p.RunStepSeq), Valid: p.RunStepSeq > 0}, //nolint:gosec // G115: at most MaxStepsPerRun
-		DestinationTypes: []string{}})
+		RunStepSeq:          pgtype.Int4{Int32: int32(p.RunStepSeq), Valid: p.RunStepSeq > 0}, //nolint:gosec // G115: at most MaxStepsPerRun
+		DestinationTypes:    []string{},
+		OutsideWorkingHours: p.OutsideWorkingHours})
 	if err != nil {
 		return fmt.Errorf("write the call of step %d on alert group #%d: %w", p.Step, g.Number, err)
 	}

@@ -1855,16 +1855,19 @@ WHERE org_id = @org_id AND id = ANY(@ids::bigint[]);
 -- pending until its Thread replies end, or ended at once, as not_delivered for no_root_message; or a call through the
 -- Notification gateway gateway_connection_id, pending until its call ends. The first Mentions of a step and the calls
 -- of a call step carry the seq of its run step. destination_types are the types of the Destinations its Thread replies
--- go to, empty for none, never null, which marks a Page written before migration 0058.
+-- go to, empty for none, never null here; null marks a Page written before migration 0058. outside_working_hours is
+-- whether the Page was made outside the Working hours of its chain, which escalation decides, never null here; null
+-- marks a Page written before migration 0061.
 -- name: InsertPage :one
 INSERT INTO pages (org_id, alert_group_id, escalation_run_id, notification_rule_run_id, step_number, kind, team_id,
                    everyone, importance, schedule_id, chain_team_id, again_seconds, again, state, reason, created_at,
-                   ended_at, run_step_seq, gateway_connection_id, destination_types)
+                   ended_at, run_step_seq, gateway_connection_id, destination_types, outside_working_hours)
 VALUES (@org_id, @alert_group_id, sqlc.narg('escalation_run_id'), sqlc.narg('notification_rule_run_id'),
         @step_number, @kind, sqlc.narg('team_id'), sqlc.narg('everyone'), sqlc.narg('importance'),
         sqlc.narg('schedule_id'), sqlc.narg('chain_team_id'), sqlc.narg('again_seconds'), @again, @state,
         sqlc.narg('reason'), @now, sqlc.narg('ended_at'), sqlc.narg('run_step_seq'),
-        sqlc.narg('gateway_connection_id'), coalesce(@destination_types::text[], '{}'))
+        sqlc.narg('gateway_connection_id'), coalesce(@destination_types::text[], '{}'),
+        @outside_working_hours::boolean)
 RETURNING id;
 
 -- SetPageCall records the call through a Notification gateway that a Page of the kind call joined, whose end settles

@@ -1068,7 +1068,7 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 		notificationrules.RunsConfig{Business: p.clocks.Business, TimersChannel: groups.TimersChannel})
 	p.calls = gateways.NewCalls(orgID, p.clocks.Business, p.log)
 	p.pages = escalation.NewPages(escalation.PagesConfig{OnCalls: p.schedules, Rules: p.ruleRuns,
-		Targets: p.delivery, Calls: p.calls, Business: p.clocks.Business})
+		Targets: p.delivery, Calls: p.calls, Hours: p.chains, Business: p.clocks.Business})
 	p.groups.SetPageTargets(p.delivery)
 	p.chainRuns = p.chains.Runs(escalation.RunsConfig{DB: p.db.AccountLinksDB(), Groups: p.groups,
 		OnCalls: p.schedules, Pages: p.pages, Log: p.log})

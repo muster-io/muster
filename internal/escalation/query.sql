@@ -4,18 +4,17 @@
 -- Escalation chains (C-32): the chains with their steps and the people of their steps, what the steps name, the
 -- Routes and Teams that name a chain and the Destinations a chain writes in.
 
--- GetOrganizationWorkingHours reads the Organization's Working hours, which the steps of a chain without an owning
--- Team, or whose Team has none of its own, use.
--- name: GetOrganizationWorkingHours :one
-SELECT working_days, workday_start, workday_end, time_zone
-FROM organizations
-WHERE id = @org_id;
-
--- GetTeamWorkingHours reads the own Working hours of a Team, deleted ones included.
--- name: GetTeamWorkingHours :one
-SELECT own_working_hours, working_days, working_start, working_end, working_time_zone
-FROM teams
-WHERE org_id = @org_id AND id = @id;
+-- GetWorkingHours reads, in one round trip and without a lock, the Organization's Working hours and the own Working
+-- hours of the owning Team team_id of a chain, deleted Teams included, none for a chain without one: a step limited to
+-- Working hours and a Page use the Team's own when it has them, else the Organization's (C-25.FR-9).
+-- name: GetWorkingHours :one
+SELECT o.working_days, o.workday_start, o.workday_end, o.time_zone,
+       coalesce(t.own_working_hours, false)::boolean AS team_own_working_hours, t.working_days AS team_working_days,
+       t.working_start AS team_working_start, t.working_end AS team_working_end,
+       t.working_time_zone AS team_working_time_zone
+FROM organizations o
+LEFT JOIN teams t ON t.org_id = @org_id AND t.id = sqlc.narg('team_id')
+WHERE o.id = @org_id;
 
 -- ListChains reads a page of the chains by name, after a cursor, with their owning Teams; @q matches the name ignoring
 -- case, and @team_ids, when given, keeps the chains those Teams own.
