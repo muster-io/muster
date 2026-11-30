@@ -29,6 +29,7 @@ import (
 	"github.com/muster-io/muster/internal/ingest"
 	"github.com/muster-io/muster/internal/integrations"
 	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/notificationrules"
 	"github.com/muster-io/muster/internal/routing"
 	"github.com/muster-io/muster/internal/teams"
 	"github.com/muster-io/muster/internal/timers"
@@ -492,18 +493,27 @@ func TestIntegrationNewAlertsStartOver(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		e := setupRuns(t, s)
 		ctx := t.Context()
-		chain, err := escalation.New(escalation.Config{OrgID: e.orgID, Store: escalation.NewStore(e.d.Pool),
-			Audit: audit.NewWriter(logging.New(e.log, logging.LevelInfo), e.clock), Business: e.clock}).Create(ctx, by,
-			escalation.Input{Name: "people", Steps: []escalation.StepInput{{Kind: escalation.KindPagePeople,
-				UserIDs: &[]string{e.people["petr"]}, Importance: ptr("normal")}}})
+		logger := logging.New(e.log, logging.LevelInfo)
+		d := e.pageDestinations(t)
+		targets := pageTargets{{DestinationID: d.mm, Type: "mattermost", Source: groups.PageSourceRoute,
+			Linked: []int64{d.petr}}}
+		rules := notificationrules.New(notificationrules.Config{OrgID: e.orgID,
+			Store: notificationrules.NewStore(e.d.Pool), Business: e.clock}).Runs(notificationrules.RunsConfig{
+			Business: e.clock, TimersChannel: groups.TimersChannel})
+		chains := escalation.New(escalation.Config{OrgID: e.orgID, Store: escalation.NewStore(e.d.Pool),
+			Audit: audit.NewWriter(logger, e.clock), Business: e.clock})
+		runs := chains.Runs(escalation.RunsConfig{DB: e.d.Pool, Groups: e.groups, OnCalls: e.schedules,
+			Pages: escalation.NewPages(escalation.PagesConfig{OnCalls: e.schedules, Rules: rules, Targets: targets,
+				Business: e.clock}), Log: logger})
+		e.groups.SetChainRuns(runs)
+		e.groups.SetPageTargets(targets)
+		chain, err := chains.Create(ctx, by, escalation.Input{Name: "people", Steps: []escalation.StepInput{
+			{Kind: escalation.KindPagePeople, UserIDs: &[]string{e.people["petr"]}, Importance: ptr("normal")}}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		r := e.newRoute(t, "payments-critical", false, chain.PublicID)
 		e.exec(t, `UPDATE routes SET new_alerts_remove_ack = true WHERE id = $1`, r.ID)
-		d := e.pageDestinations(t)
-		e.groups.SetPageTargets(pageTargets{{DestinationID: d.mm, Type: "mattermost", Source: groups.PageSourceRoute,
-			Linked: []int64{d.petr}}})
 		if err := integrations.EnsureBuiltin(ctx, integrations.NewStore(e.d.Pool), e.orgID, t0); err != nil {
 			t.Fatal(err)
 		}
@@ -546,7 +556,7 @@ func TestIntegrationNewAlertsStartOver(t *testing.T) {
 		// The Page of step 1 of a run reaches petr, as its delivered replies report.
 		reached := func(run int64) {
 			t.Helper()
-			fireRun(t, e, e.runs, run)
+			fireRun(t, e, runs, run)
 			page := e.id(t, `SELECT id FROM pages WHERE escalation_run_id = $1 AND step_number = 1`, run)
 			var after func(context.Context)
 			if err := pgx.BeginFunc(ctx, e.d.Pool, func(tx pgx.Tx) error {
