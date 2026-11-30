@@ -88,6 +88,10 @@ function ownerApi(owner: RulesOwner): OwnerApi {
         reset: () => resetMyNotificationRules(),
         noContact: (t) => t("notificationRules.noContact"),
       };
+    default: {
+      const unknown: never = owner;
+      return unknown;
+    }
   }
 }
 

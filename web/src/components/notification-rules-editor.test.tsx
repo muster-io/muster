@@ -92,6 +92,13 @@ async function open() {
   await expect.element(editor()).toBeVisible();
 }
 
+/** Whether the page asks before it unloads: the browser's beforeunload is cancelled. */
+function unload(): boolean {
+  const event = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
 /** Presses a button from the keyboard. */
 async function press(locator: { element: () => Element }) {
   await expect.poll(() => locator.element()).toBeTruthy();
@@ -329,15 +336,10 @@ describe("leaving with unsaved edits", () => {
   test("asks first in the app and in the browser; Stay keeps the edits, Leave goes", async () => {
     const router = await renderProfile();
     await open();
-    const unload = () => {
-      const event = new Event("beforeunload", { cancelable: true });
-      window.dispatchEvent(event);
-      return event.defaultPrevented;
-    };
     expect(unload()).toBe(false);
     await userEvent.click(rule("normal").getByRole("button", { name: "Add action", exact: true }));
     expect(unload()).toBe(true);
-    void router.navigate({ to: "/elsewhere" });
+    router.history.push("/elsewhere");
     const dialog = page.getByRole("dialog", { name: "Leave without saving?" });
     await expect.element(dialog).toBeVisible();
     await hasText(dialog, "Your changes to the Notification rules are not saved.");
@@ -345,7 +347,7 @@ describe("leaving with unsaved edits", () => {
     await press(dialog.getByRole("button", { name: "Stay" }));
     await expect.element(dialog).not.toBeInTheDocument();
     expect(kinds("normal")).toEqual(["mention", "mention"]);
-    void router.navigate({ to: "/elsewhere" });
+    router.history.push("/elsewhere");
     await press(page.getByRole("dialog").getByRole("button", { name: "Leave", exact: true }));
     await expect.element(page.getByText("Elsewhere")).toBeVisible();
     expect(unload()).toBe(false);
@@ -354,7 +356,7 @@ describe("leaving with unsaved edits", () => {
   test("without edits it does not ask", async () => {
     const router = await renderProfile();
     await open();
-    void router.navigate({ to: "/elsewhere" });
+    router.history.push("/elsewhere");
     await expect.element(page.getByText("Elsewhere")).toBeVisible();
   });
 });

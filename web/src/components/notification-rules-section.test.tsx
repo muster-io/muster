@@ -339,7 +339,7 @@ describe("Edit sequences", () => {
     ["custom", ["mention", "mention"]],
   ] as const)(
     "in the state %s opens the editor of both rules from the sequence in effect",
-    async (state, important) => {
+    async (state, expected) => {
       api.contacts = [contactAt(GATEWAY, "+10000000002")];
       if (state === "call") {
         storeRules(api, state, { normal: [mention], important: withCall });
@@ -351,7 +351,7 @@ describe("Edit sequences", () => {
       await renderSection();
       const edit = page.getByRole("button", { name: "Edit sequences" });
       await userEvent.click(edit);
-      await expect.poll(() => editorKinds("important")).toEqual(important);
+      await expect.poll(() => editorKinds("important")).toEqual(expected);
       const normalKinds = state === "custom" ? ["mention", "mention"] : ["mention"];
       expect(editorKinds("normal")).toEqual(normalKinds);
       expect(page.getByTestId("rules-switch").elements()).toHaveLength(0);
