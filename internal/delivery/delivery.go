@@ -431,6 +431,9 @@ type queries interface {
 	CollectAlerts(ctx context.Context, arg dbgen.CollectAlertsParams) (bool, error)
 	NotifyDelivery(ctx context.Context, channel string) error
 	ClaimDueDeliveries(ctx context.Context, arg dbgen.ClaimDueDeliveriesParams) ([]dbgen.ClaimDueDeliveriesRow, error)
+	BrokenFronts(ctx context.Context, arg dbgen.BrokenFrontsParams) ([]dbgen.BrokenFrontsRow, error)
+	ClaimDueDeliveriesPastBroken(ctx context.Context, arg dbgen.ClaimDueDeliveriesPastBrokenParams) (
+		[]dbgen.ClaimDueDeliveriesPastBrokenRow, error)
 	GetLeasedDelivery(ctx context.Context, arg dbgen.GetLeasedDeliveryParams) (dbgen.GetLeasedDeliveryRow, error)
 	RenewDeliveryLease(ctx context.Context, arg dbgen.RenewDeliveryLeaseParams) error
 	RenewHeldDeliveryLease(ctx context.Context, arg dbgen.RenewHeldDeliveryLeaseParams) (int64, error)
