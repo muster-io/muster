@@ -8,6 +8,7 @@
 // edits; leaving with unsaved edits asks first; rules equal to the Organization's show their note and "Reset to the
 // Organization's rules"; a call of the Organization's rules without a contact is a problem until it is removed; a kept
 // call whose gateway was deleted saves; a 422 shows at its pointers; no "Managed by" marker — in English and Russian.
+// For every owner, "Learn more" opens the section of the editor in the documentation (C-41.FR-11).
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -703,5 +704,26 @@ describe("the Organization's default rules", () => {
         }),
       )
       .toBeVisible();
+  });
+});
+
+describe("Learn more", () => {
+  test.each([
+    { kind: "me" },
+    { kind: "user", ...PERSON },
+    { kind: "organization" },
+  ] as const)("about the editor of $kind opens the section of the editor", async (owner) => {
+    await renderEditor(owner);
+    const link = page.getByRole("link", {
+      name: "Learn more: Edit sequences (opens in a new tab)",
+      exact: true,
+    });
+    await expect
+      .element(link)
+      .toHaveAttribute(
+        "href",
+        "https://muster-io.github.io/muster/latest/concepts/notification-rules/#editor",
+      );
+    await expect.element(link).toHaveAttribute("target", "_blank");
   });
 });
