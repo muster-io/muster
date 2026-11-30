@@ -18,6 +18,7 @@ import (
 	"github.com/muster-io/muster/internal/devmode"
 	"github.com/muster-io/muster/internal/fakes/fakemattermost"
 	"github.com/muster-io/muster/internal/fakes/faketelegram"
+	"github.com/muster-io/muster/internal/groups"
 )
 
 // acFields are the fields of the layout of C-38.AC-2: Severity, Started, "Firing / total" and the label cluster.
@@ -152,6 +153,9 @@ func TestRouteMessageLayoutRender(t *testing.T) {
 	edits := len(c.patches(root.ID))
 	if _, err := conn.Exec(t.Context(), `INSERT INTO open_group_updates (org_id, kind, route_id, requested_at)
 		SELECT org_id, 'route_message_settings', id, now() FROM routes WHERE public_id = $1`, route); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(t.Context(), `SELECT pg_notify($1, '')`, groups.OpenGroupUpdatesChannel); err != nil {
 		t.Fatal(err)
 	}
 	c.settled()
