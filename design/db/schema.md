@@ -164,10 +164,15 @@
   events and false for every existing Route, C-36.FR-1, FR-10, [4.8](#48-routes)),
   [`0060_user_theme`](../../internal/db/migrations/0060_user_theme.up.sql)
   (`users.theme`, the theme of the web UI a User chose in the profile, `system` by default, C-39.FR-1, FR-2,
-  [4.3](#43-users-sign-in-and-sessions)) and
+  [4.3](#43-users-sign-in-and-sessions)),
   [`0061_pages_outside_working_hours`](../../internal/db/migrations/0061_pages_outside_working_hours.up.sql)
   (`pages.outside_working_hours`, whether a Page was made outside the Working hours of its chain, null for the Pages
-  made before it, C-40.FR-6, [4.18](#418-paging)), in
+  made before it, C-40.FR-6, [4.18](#418-paging)) and
+  [`0063_maintenance_window_timers`](../../internal/db/migrations/0063_maintenance_window_timers.up.sql)
+  (the timer kinds of the start and the end of a Maintenance window, `timers.maintenance_window_id`, and the work rows
+  their moments leave for its Alert Groups, the kinds `maintenance_window_keep_back` and `maintenance_window_release` of
+  `open_group_updates` with `maintenance_window_id`, `cause` and `affected_count`, C-34.FR-1, FR-16,
+  [4.10](#410-timers-and-storms), [4.20](#420-maintenance-windows)), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -293,14 +298,14 @@ the Pages with their people and the runs of the Notification rules, `pages`, `pa
 | Ingestion | `integrations`, `integration_tokens`, `ingest_claims`, **`stored_snapshots`**, **`snapshot_bodies`** | integrations, ingest | 14 days, daily partitions |
 | Snapshot semantics | `alertmanager_routes`, `alertmanager_groups`, `alerts`, `alert_presences`, `alert_teams` | ingest, routing; `alert_teams` routing, and `groups`, which only adds | 90 days after resolution, batched delete; `alert_teams` with its Alert |
 | Routing | `routes`, `route_matchers`, `route_destinations`, `route_escalation_chains`, `route_suggestion_dismissals` | routing; `teams` clears `routes.owning_team_id` when it deletes the Team | `route_escalation_chains` with its chain |
-| Open Alert Group updates | `open_group_updates` | routing, organization, destinations, teams, links, users, account links and tokens insert, `groups` claims and deletes | deleted with the last batch of its run |
+| Open Alert Group updates | `open_group_updates` | routing, organization, destinations, teams, links, users, account links, tokens and maintenance insert, `groups` claims and deletes | deleted with the last batch of its run; the rows of a Maintenance window with the window |
 | Teams | `teams`, `team_users`, `team_matchers`, `team_idp_entries`, `team_mentions`, `team_escalation_chains` | teams, called by OIDC at a sign-in or a re-check for the membership through the identity provider; users takes a deleted user out of `team_users` through the Teams; connections deletes the `team_mentions` of a Connection it deletes and gives each Team they belonged to a new `version` | deleted Teams kept, marked deleted; `team_mentions` with their Team or Connection |
 | Notification gateways | `gateway_contacts`, `gateway_contact_codes`, `gateway_calls`, `gateway_call_items` | gateways; users erases a deleted user's rows through the gateways | codes pruned a day after they expired, with the Account link requests; contacts with their removal or their User's deletion; items with their Alert Group, ended calls once they have none |
 | Paging | `notification_rules`, `escalation_chains`, `escalation_steps`, `escalation_step_users`, `escalation_runs`, `escalation_run_steps`, `notification_rule_runs`, `pages`, `page_users` | notificationrules, its rule runs in the dispatcher's transaction; users deletes a deleted user's row through the Notification rules; escalation, the runs in the dispatcher's transaction; `groups` deletes `escalation_run_steps` in the retention of the details, and writes `pages` and `page_users`, a Page as its dispatcher records it and its outcome as delivery reports it | `notification_rules` with "Reset to the Organization's rules" or the User's deletion; steps with their chain; run steps with the details (`retention.alert_details`, by the Leader task `alert_group_retention`); runs, rule runs and Pages with their Alert Group |
 | Schedules | `schedules`, `rotation_layers`, `rotation_layer_users`, `schedule_overrides`, `ical_feeds` | schedules; users deletes a deleted user's `ical_feeds` row through the Schedules | deleted with their Schedule; a feed with its revocation or its User's deletion |
-| Maintenance windows | `maintenance_windows` | maintenance | a planned window with its deletion; ended windows `retention.audit_log` after their end (C-34.FR-3) |
+| Maintenance windows | `maintenance_windows` | maintenance | a planned window with its deletion or its object's; ended windows `retention.audit_log` after their end, by the Leader task `maintenance_window_retention` (C-34.FR-3) |
 | Alert Groups | `alert_groups`, `alert_group_alerts`, `alert_group_teams`, `alert_group_assignees`, **`timeline_entries`**, `notes` | `groups` only | summaries, their Notes and their Teams 2 years; details 90 days; Assignees only while firing |
-| Timers and Storms | `timers`, `storms`, `storm_alert_groups` | `groups`, timers, delivery, escalation (the timers of runs), notificationrules (the timers of rule runs); `storm_alert_groups` delivery, as a Storm starts and joins | queue rows deleted when done; `storm_alert_groups` with its Storm or its Alert Group; the timer of a run or a rule run with its run |
+| Timers and Storms | `timers`, `storms`, `storm_alert_groups` | `groups`, timers, delivery, escalation (the timers of runs), notificationrules (the timers of rule runs), maintenance (the timers of windows); `storm_alert_groups` delivery, as a Storm starts and joins | queue rows deleted when done; `storm_alert_groups` with its Storm or its Alert Group; the timer of a run or a rule run with its run, of a window with its window |
 | Delivery | `deliveries`, `thread_replies`, `webhook_events`, **`delivery_events`**, `telegram_post_copies`, `rate_limit_buckets` | delivery | events 90 days, monthly partitions |
 | Request log | `request_log` | requestlog | newest `request_log.max_records` per owner and `request_log.max_age`; batched `DELETE` every minute |
 | Links | `lookup_tables`, `lookup_table_entries`, `link_rules`, `link_rule_matchers` | messages | — |
@@ -1565,7 +1570,18 @@ Serves C-09.FR-12, C-11.FR-6, C-17; [ADR-0006](../adr/0006-postgresql-only-stora
   same three transactions); `timers_notification_rule_run_key` on `(notification_rule_run_id) WHERE
   notification_rule_run_id IS NOT NULL` keeps one timer per rule run and serves the cascade of its deletion. The rule
   runs' own upsert in `internal/notificationrules` conflicts on that index, never `UpsertTimer`'s. A rule run cascades
-  from the run of its chain and from its Alert Group, and its timer from it.
+  from the run of its chain and from its Alert Group, and its timer from it. Migration 0063 adds the kinds
+  `maintenance_window_start` and `maintenance_window_end`, the start and the end of a Maintenance window (C-34.FR-1),
+  whose subject is the window, `maintenance_window_id` (`ON DELETE CASCADE`; `timers_maintenance_window_id_fkey`, added
+  `NOT VALID` and validated with the CHECKs), with `alert_group_id`, `storm_id`, `escalation_run_id` and
+  `notification_rule_run_id` null, and `maintenance_window_id` null on every other kind (`timers_subject_v4_check` and
+  `timers_kind_v4_check`, replacing the `_v3` CHECKs of 0049 in the same three transactions);
+  `timers_maintenance_window_key` on `(maintenance_window_id, kind) WHERE maintenance_window_id IS NOT NULL` keeps one
+  timer per window and kind and serves the cascade of a window's deletion. `internal/maintenance` writes them in the
+  transaction of each change of the window, with its own upsert on that index: a creation sets both, the start of a
+  window opened from now due at once; a change of a planned window moves both and of an active one its end; an early
+  close removes them, and a deleted window takes them with it. The claim returns `maintenance_window_id` with the row,
+  and the timer worker hands each kind to its handler in `internal/maintenance` ([section 5](#5-queues-and-claims)).
 - **`storms`** — a Storm per Route (`started_at`, `calm_since`, `ended_at`, counts); at most one active per Route. Storm
   summaries and the Alert Groups they stand for are delivery rows (4.11).
 - **`storm_alert_groups`** (migration 0043, C-28.FR-7) — the Alert Groups a Storm counts, primary key
@@ -2292,15 +2308,28 @@ Only `internal/maintenance` writes the table.
   and exactly the column of that type of `integration_id`, `route_id` and `team_id` is set
   (`maintenance_windows_object_check`). Each foreign key is `ON DELETE RESTRICT`: Integrations, Routes and Teams are
   deleted softly, and the domain that deletes one closes its active windows and deletes its planned ones in the same
-  transaction (S-241), so the key never acts. `starts_at < ends_at` (`maintenance_windows_span_check`); a window
-  opened from now starts at the business clock's now to the second, without its fraction, when it is created, so that
+  transaction, through the `WindowCloser` it declares (C-34.FR-3), so the key never acts. `starts_at < ends_at`
+  (`maintenance_windows_span_check`); a window opened from now starts at the business clock's now to the second, without its fraction, when it is created, so that
   a client sends the start it read back unchanged. `reason` is free text, `''` for none, and
   `urgent_passes` is `maintenance.urgent_passes`, false by default. Its maker is exactly one of `created_by_user_id`
   and `created_by_service_account_id` (`maintenance_windows_created_by_check`), as for Overrides. `closed_at` is set
   by an early close, which sets `ends_at` to the same business time. `released_at` is the moment the release of the
   Alert Groups the window kept back was queued — by its end, its early close or the close of its object — stamped under
-  the window's row lock in the transaction that inserts its release row (S-241); it stays null until then, and a window
+  the window's row lock, taken `FOR UPDATE`, in the transaction that inserts its release row and before it, so that a
+  reader that holds the window `FOR SHARE` delays the release until it commits; it stays null until then, and a window
   with `released_at` set keeps nothing back any more. `version` is the ETag.
+- **Moments** (C-34.FR-1, FR-16, migration 0063) — the start and the end of a window are its two timer rows
+  ([4.10](#410-timers-and-storms)); their handlers, the early close, a change of an active window that turns
+  `urgent_passes` on and the close of a deleted object each leave one work row in `open_group_updates` for the Alert
+  Groups the window covers ([section 5](#5-queues-and-claims)): `maintenance_window_keep_back` at the start, only while
+  the window is active at the business clock, and `maintenance_window_release` with the cause `window_ended`,
+  `window_closed`, `window_changed` or `window_deleted`. Every cause but `window_changed` stamps `released_at` first,
+  under the lock. The deletion of an object closes its active windows — `ends_at`, `closed_at` and `released_at` now,
+  the timers removed, a release row `window_deleted` — and deletes its planned ones, each recorded in the Audit log as
+  the deletion, its actor and its Transport; its ended windows stay. The Leader task `maintenance_window_retention`
+  deletes, in batches of 1,000, the windows that ended `retention.audit_log` before now and whose release is done —
+  `released_at` set and no work row of the window left in `open_group_updates` — with their timers by cascade; a
+  window whose release row still waits, or whose release was never queued, stays until a later run finds it done.
 - **State** — `planned` while the business clock is before `starts_at`, `active` from `starts_at` until `ends_at`,
   `ended` from `ends_at` (C-34.FR-1). It is never stored: every read computes it from `starts_at` and `ends_at` at the
   business clock's now passed from Go, and so does the filter `state` of `listMaintenanceWindows`, so the development
@@ -2311,7 +2340,9 @@ Only `internal/maintenance` writes the table.
   `getIntegration`, `getRoute` and `getTeam`) and the filter of the list by an object (`ListWindows`) name the object
   by the `public_id` of its type, resolve it to its id in that type's own table and compare the column of that type,
   so the index of that column applies, and the read of active windows bounds `ends_at` after now, so it never scans the
-  ended windows. `maintenance_windows_ends_at_idx` on `(org_id, ends_at)` serves the question whether any window has
+  ended windows. The cascade of a deleted object locks its windows with the query of its type (`LockIntegrationWindows`,
+  `LockRouteWindows`, `LockTeamWindows`), which compares that column alone, so its index serves the lock under any
+  plan. `maintenance_windows_ends_at_idx` on `(org_id, ends_at)` serves the question whether any window has
   not ended at a time, the pruning of the ended ones, and the read of an object's active windows under a generic plan,
   which does not know which object column is filtered.
 
@@ -2452,10 +2483,15 @@ NULL AND deleted_at IS NULL AND gateway_next_probe_at <= $business_now` whose `g
 out at `$real_now`, `FOR NO KEY UPDATE SKIP LOCKED`, setting the lease and bumping `gateway_next_probe_at` by
 `delivery.broken_probe_interval`; the outcome of its `getInfo` is recorded only while the lease is held. **OIDC re-checks**: the timer claim over
 `oidc_checks`, also with `org_id = $1`. All of these were checked to use their indexes (section 8).
-**Maintenance windows** (C-34.FR-1, migration 0062) are rows with a start and an end that nothing claims yet: their
-state is read from `starts_at` and `ends_at` at `$business_now` on every read, so a window starts and ends for its
-readers when the business clock passes its times, on every replica at once. The timer rows of its start and end, which
-act on its Alert Groups at those moments, are S-241's.
+**Maintenance windows** (C-34.FR-1, migrations 0062 and 0063) are rows with a start and an end: their state is read
+from `starts_at` and `ends_at` at `$business_now` on every read, so a window starts and ends for its readers when the
+business clock passes its times, on every replica at once. Its timer rows (`maintenance_window_start`,
+`maintenance_window_end`) act on its Alert Groups at those moments: they are claimed like any timer by any replica, with
+the window in `RETURNING`; the handler locks the window `FOR UPDATE` in the timer's transaction and checks it at the
+business clock, so a timer of a window moved, closed or deleted since changes nothing, and the start inserts a row
+`maintenance_window_keep_back`, the end stamps `released_at` and inserts a row `maintenance_window_release` with the
+cause `window_ended`, each `ON CONFLICT DO NOTHING` with a `NOTIFY` on `muster_open_group_updates`. With two replicas
+each moment fires once, under the lease, and a second insert while a row waits inserts nothing.
 
 **Open Alert Group updates** (C-26.FR-9): a change of configuration that must reach the open Alert Groups of its scope
 after the save — the Minimum severity of a Route (`route_minimum_severity`, with its Route in `route_id`), the button
@@ -2477,9 +2513,11 @@ requires, and the name of a Service account (`service_account_name`, with it in 
 names (C-12.FR-12); both foreign keys are `ON DELETE CASCADE`, as Users and Service accounts are deleted softly and a
 row without its person has nothing to render; and the Connection of a Destination (`destination_connection`, with the
 Destination in `destination_id`, which `open_group_updates_destination_connection_scope_check` requires) from
-migration 0041, which decides the identity space of the footers of its Root messages (C-12.FR-12) — more kinds as
-later stories add them to the kind `CHECK`, versioned `open_group_updates_kind_v9_check` since migration 0041 — is one
-row of
+migration 0041, which decides the identity space of the footers of its Root messages (C-12.FR-12), and the moments of
+a Maintenance window (`maintenance_window_keep_back` and `maintenance_window_release`, with the window in
+`maintenance_window_id`, which `open_group_updates_maintenance_window_scope_check` requires of these two kinds and
+refuses on every other) from migration 0063 (C-34.FR-16) — more kinds as later stories add them to the kind `CHECK`,
+versioned `open_group_updates_kind_v10_check` since migration 0063 — is one row of
 `open_group_updates`, inserted in the transaction of the change with a `NOTIFY` on `muster_open_group_updates`. The
 worker of every replica — not a Leader task — is woken at start, by that notification and by the development clock, and
 claims one row at a time:
@@ -2602,6 +2640,21 @@ one of the same Service account is, a row `route_minimum_severity` while one of 
 `route_message_labels` or `route_message_settings` while one of either kind of the same Route is: the run renders with
 the settings, the name, the rules, the tables, the links and the Route as they are then.
 
+The rows of a Maintenance window's moments (migration 0063, C-34.FR-16) are written by `internal/maintenance`: a row
+`maintenance_window_keep_back` walks the open Alert Groups that the window's object covers, published or not — those
+of its Route; those with an Alert of its Integration; those with its Team among their Teams —, and a row
+`maintenance_window_release` walks the Alert Groups that `alert_group_maintenance_windows` lists for the window and
+decides each again; the claim and the walk are S-242's, and until a replica handles these kinds the rows wait. `cause`
+is null on every row but a release row, which has `window_ended` (its end), `window_closed` (its early close),
+`window_changed` (`urgent_passes` turned on in an active window) or `window_deleted` (the deletion of its object), as
+`open_group_updates_cause_check` requires; `affected_count`, 0 when inserted, counts the Alert Groups its batches
+changed. Every insert is `ON CONFLICT DO NOTHING` against the unique partial index
+`open_group_updates_maintenance_window_key` on `(maintenance_window_id, kind, coalesce(cause, ''))`, so a moment
+inserted twice while its row waits leaves one row, and a release row of another cause is a row of its own; once a
+row's last batch has deleted it, the same moment can insert it again. `maintenance_window_id` cascades from the window
+(`ON DELETE CASCADE`); the retention of ended windows deletes a window only once none of its rows waits, so that a
+queued release is never dropped with it.
+
 Every walk also takes the resolved Alert Groups of its scope whose final edit still waits, those with a `pending`
 delivery — in its Destination for `destination_buttons` and `destination_connection`, in a Destination that follows
 the Organization for `organization_buttons`; for `user_name` and `account_links` those its User resolved
@@ -2688,6 +2741,7 @@ since the foreign-key check of a new item takes `FOR KEY SHARE` on its call. The
 | Deliveries of Alert Groups (the delivery state and the Root message's record) | `deliveries` with `alert_group_id` | — | `retention.alert_details` after their Alert Group resolved and after their last change, and longer while a worker still needs one: pending, under a lease that has not run out, or with a Thread reply collecting or pending; hidden from the Alert Group page once its details are removed | batched `DELETE` in the Leader task `alert_group_retention`, with their Thread replies by cascade; the cascade from the summary row for the rest. An Unresolve after that publishes a new Root message in each Destination its Route and Teams name then, instead of editing the old one |
 | Deliveries of Storm summaries | `deliveries` with `storm_id` | — | as long as their Storm | the cascade from the Storm; no retention removes Storms yet |
 | Short-lived state | sessions, OIDC requests, setup links, link requests, throttles, Telegram copies, handled Bridge event ids, stale replicas | — | until expiry; sessions `auth.session_prune_after` after they ended, throttles `auth.signin_throttle_prune_after` after the last failure, setup links `auth.password_setup_prune_after` after they expired, Account link requests `account_link.request_prune_after` after they expired, `bridge_events_seen` `bridge.event_dedup_window` after `seen_at` | batched `DELETE`; the hourly Leader task `short_lived_pruning` for sessions, throttles and setup links, each later short-lived table added by its story |
+| Maintenance windows | `maintenance_windows` | — | a planned window until its deletion or its object's; an ended window `retention.audit_log`, 1 year, after its end, once its release is done: `released_at` set and no work row waiting (C-34.FR-3) | batched `DELETE`, 1,000 rows per statement until a batch comes back short, by the hourly Leader task `maintenance_window_retention`, also when the development clock moves; its timers by cascade |
 | Request log | `request_log` | — (bounded per owner; ADR-0006 keeps partitions for tables that grow with their retention period) | the newest `request_log.max_records` of each Connection, each outgoing webhook Destination and the records without an owner, none older than `request_log.max_age` | batched `DELETE`, 5,000 rows per statement until a batch comes back short, by the Leader task `request_log_pruning` every minute and when the development clock moves |
 
 **Partition maintenance** is runtime work, never a migration ([ADR-0006](../adr/0006-postgresql-only-storage-and-queues.md),

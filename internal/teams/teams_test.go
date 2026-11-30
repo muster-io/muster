@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -834,6 +835,48 @@ func (s *fakeStore) InTx(_ context.Context, f func(Queries) error) error {
 }
 
 func (s *fakeStore) On(dbgen.DBTX) Queries { return s }
+
+func (s *fakeStore) DB() dbgen.DBTX { return nil }
+
+// fakeWindows records the closes of the Maintenance windows of deleted Teams.
+type fakeWindows struct {
+	closed []int64
+	by     Requester
+	err    error
+}
+
+func (w *fakeWindows) CloseOnDelete(_ context.Context, _ dbgen.DBTX, org, id int64, actor audit.Actor,
+	transport audit.Transport, address netip.Addr) error {
+	if org != orgID {
+		return errors.New("another organization")
+	}
+	w.closed, w.by = append(w.closed, id), Requester{Actor: actor, Transport: transport, Address: address}
+	return w.err
+}
+
+// TestDeleteClosesItsMaintenanceWindows is C-34.FR-3: the deletion of a Team closes its Maintenance windows in the
+// transaction of the deletion, with the actor and the Transport of the deletion; a failure there fails the deletion,
+// which changes nothing.
+func TestDeleteClosesItsMaintenanceWindows(t *testing.T) {
+	svc, store := newService(t)
+	windows := &fakeWindows{err: errBoom}
+	svc.windows = windows
+	ctx := t.Context()
+	team, err := svc.Create(ctx, by, Input{Name: "Payments", Slug: "payments"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Delete(ctx, by, team.PublicID, nil); !errors.Is(err, errBoom) || store.teams[0].deleted {
+		t.Errorf("a failed close = %v, deleted %v", err, store.teams[0].deleted)
+	}
+	windows.err = nil
+	if err := svc.Delete(ctx, by, team.PublicID, nil); err != nil || !store.teams[0].deleted {
+		t.Fatalf("delete = %v", err)
+	}
+	if id := store.teams[0].ID; !slices.Equal(windows.closed, []int64{id, id}) || windows.by != by {
+		t.Errorf("closed %v by %+v", windows.closed, windows.by)
+	}
+}
 
 func newService(t *testing.T) (*Service, *fakeStore) {
 	t.Helper()

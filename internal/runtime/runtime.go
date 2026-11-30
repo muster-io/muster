@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -40,6 +41,7 @@ import (
 	"github.com/muster-io/muster/internal/heartbeat"
 	"github.com/muster-io/muster/internal/ingest"
 	"github.com/muster-io/muster/internal/integrations"
+	integrationsdb "github.com/muster-io/muster/internal/integrations/dbgen"
 	"github.com/muster-io/muster/internal/keyring"
 	kdb "github.com/muster-io/muster/internal/keyring/dbgen"
 	"github.com/muster-io/muster/internal/leader"
@@ -67,6 +69,7 @@ import (
 	"github.com/muster-io/muster/internal/slack"
 	"github.com/muster-io/muster/internal/systemstatus"
 	"github.com/muster-io/muster/internal/teams"
+	teamsdb "github.com/muster-io/muster/internal/teams/dbgen"
 	"github.com/muster-io/muster/internal/telegram"
 	"github.com/muster-io/muster/internal/templates"
 	"github.com/muster-io/muster/internal/timers"
@@ -545,6 +548,9 @@ type process struct {
 	router *routing.Router
 	// teams holds the Teams, which own Routes and Destinations.
 	teams *teams.Service
+	// maintenance holds the Maintenance windows (C-34), kept in the main pool, whose timers start and end them and
+	// which the deletion of their Integration, Route or Team closes.
+	maintenance *maintenance.Service
 	// schedules holds the Schedules of the Teams, and icalFeeds the personal iCal feeds of their On-call times.
 	schedules *schedules.Service
 	// chains holds the Escalation chains (C-32), kept in the main pool, and chainRuns their runs on Alert Groups.
@@ -989,7 +995,12 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	}, p.clocks.Business, p.hub, p.log)
 	p.listener = db.NewListener(p.db.SessionListenConn, p.log)
 	p.policies = organization.NewOutboundPolicies(p.db.OrganizationStore(), orgID, p.clocks.Real)
-	p.teams = teams.New(teams.Config{OrgID: orgID, Store: p.db.TeamsStore(), Audit: w, Business: p.clocks.Business})
+	// The Maintenance windows are kept in the main pool (C-34), their state read at the business clock; the deletion of
+	// an Integration, a Route or a Team closes or deletes its windows in its transaction (C-34.FR-3).
+	p.maintenance = maintenance.New(maintenance.Config{OrgID: orgID, Store: maintenance.NewStore(p.db.AccountLinksDB()),
+		Audit: w, Business: p.clocks.Business})
+	p.teams = teams.New(teams.Config{OrgID: orgID, Store: p.db.TeamsStore(), Audit: w, Business: p.clocks.Business,
+		Windows: windowCloser[teamsdb.DBTX]{windows: p.maintenance, objectType: maintenance.ObjectTeam}})
 	// Every OIDC sign-in, link and successful re-check follows the identity provider entries of the Teams (C-25.FR-4).
 	signIn := oidc.NewService(oidc.Config{
 		OrgID: orgID, Store: p.db.OIDCStore(), Keyring: p.keyring, Audit: w, Clocks: p.clocks, Log: p.log,
@@ -1003,6 +1014,8 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	p.integrations = integrations.New(integrations.Config{
 		OrgID: orgID, Store: p.db.IntegrationsStore(), Audit: w, Business: p.clocks.Business, IngestURL: p.cfg.IngestURL,
 		RunbookBase: p.cfg.RunbookBaseURL.String(),
+		Windows: windowCloser[integrationsdb.DBTX]{windows: p.maintenance,
+			objectType: maintenance.ObjectIntegration},
 	})
 	p.snapshots = ingest.New(orgID, p.db.IngestStore(), p.clocks.Business)
 	p.signals = heartbeat.New(heartbeat.Config{OrgID: orgID, Store: p.db.HeartbeatStore(), Business: p.clocks.Business,
@@ -1010,7 +1023,8 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	alerts := ingest.NewAlertsView(orgID, p.db.ProcessStore(), p.clocks.Business)
 	p.router = routing.NewRouter(orgID)
 	p.routes = routing.New(routing.Config{OrgID: orgID, Store: p.db.RoutingStore(), Audit: w,
-		Business: p.clocks.Business, Real: p.clocks.Real, Router: p.router, Snapshots: p.snapshots, Log: p.log})
+		Business: p.clocks.Business, Real: p.clocks.Real, Router: p.router, Snapshots: p.snapshots, Log: p.log,
+		Windows: windowCloser[routingdb.DBTX]{windows: p.maintenance, objectType: maintenance.ObjectRoute}})
 	p.schedules = schedules.New(schedules.Config{OrgID: orgID, Store: p.db.SchedulesStore(), Audit: w,
 		Business: p.clocks.Business})
 	p.icalFeeds = schedules.NewFeeds(schedules.FeedsConfig{OrgID: orgID, Store: p.db.IcalFeedsStore(), Audit: w,
@@ -1278,14 +1292,12 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 		Schedules:  p.schedules,
 		IcalFeeds:  p.icalFeeds,
 		// The Escalation chains are kept in the main pool (C-32), with their runs.
-		EscalationChains: p.chains,
-		ChainRuns:        p.chainRuns,
-		// The Maintenance windows are kept in the main pool (C-34), their state read at the business clock.
-		MaintenanceWindows: maintenance.New(maintenance.Config{OrgID: orgID,
-			Store: maintenance.NewStore(p.db.AccountLinksDB()), Audit: w, Business: p.clocks.Business}),
-		TrustedProxies: p.cfg.TrustedProxies,
-		Log:            p.log,
-		Real:           p.clocks.Real,
+		EscalationChains:   p.chains,
+		ChainRuns:          p.chainRuns,
+		MaintenanceWindows: p.maintenance,
+		TrustedProxies:     p.cfg.TrustedProxies,
+		Log:                p.log,
+		Real:               p.clocks.Real,
 	})
 }
 
@@ -1352,9 +1364,10 @@ func (p *process) newKeeper() *leader.Keeper {
 			}
 			return p.groups.ExportGauges(ctx)
 		},
-		AlertGroupRetention:  p.alertGroupRetention,
-		DeliveryQueue:        p.deliveryQueue,
-		ThreadReplyRetention: p.threadReplyRetention,
+		AlertGroupRetention:        p.alertGroupRetention,
+		DeliveryQueue:              p.deliveryQueue,
+		ThreadReplyRetention:       p.threadReplyRetention,
+		MaintenanceWindowRetention: p.maintenanceWindowRetention,
 		WebhookEventRetention: func(ctx context.Context, orgID int64, now time.Time) (int64, error) {
 			if orgID != p.orgID {
 				return 0, nil
@@ -1490,6 +1503,28 @@ func (p *process) threadReplyRetention(ctx context.Context, orgID int64, now tim
 		return 0, nil
 	}
 	return p.delivery.PruneReplies(ctx, now)
+}
+
+// maintenanceWindowRetention is the Leader task maintenance_window_retention for the Organization orgID.
+func (p *process) maintenanceWindowRetention(ctx context.Context, orgID int64, now time.Time) (int64, error) {
+	if orgID != p.orgID {
+		return 0, nil
+	}
+	return p.maintenance.PruneEnded(ctx, now)
+}
+
+// windowCloser closes the Maintenance windows of an Integration, a Route or a Team, objectType, that its domain
+// deletes, in the transaction of the deletion (C-34.FR-3). Each domain declares the interface with the transaction type
+// of its own queries, T, so that maintenance imports none of them and they import no maintenance (ADR-0016).
+type windowCloser[T maintenance.DBTX] struct {
+	windows    *maintenance.Service
+	objectType string
+}
+
+func (c windowCloser[T]) CloseOnDelete(ctx context.Context, tx T, orgID, objectID int64, actor audit.Actor,
+	transport audit.Transport, address netip.Addr) error {
+	return c.windows.CloseOnDelete(ctx, tx, orgID, c.objectType, objectID,
+		maintenance.Requester{Actor: actor, Transport: transport, Address: address})
 }
 
 // startWork starts the Leader lock keeper, the clock skew check, the live updates — the Hub's session check, the
@@ -1735,6 +1770,10 @@ func (p *process) configureWorker() {
 			}
 			return p.pages.FireRule(ctx, p.groups, tx, *t.NotificationRuleRunID, t.Deadline)
 		},
+		// The timers of a Maintenance window's start and end name the window (schema.md §4.10); each leaves a work row
+		// for its Alert Groups in open_group_updates (C-34.FR-1, FR-16).
+		maintenance.TimerStart: p.maintenance.FireStart,
+		maintenance.TimerEnd:   p.maintenance.FireEnd,
 	}
 }
 

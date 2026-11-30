@@ -21,8 +21,8 @@ WITH due AS MATERIALIZED (
 UPDATE timers t
 SET lease_owner = @owner::text, lease_until = @lease_until::timestamptz, attempts = t.attempts + 1
 WHERE t.org_id = @org_id AND t.id = ANY (ARRAY(SELECT due.id FROM due))
-RETURNING t.id, t.alert_group_id, t.storm_id, t.escalation_run_id, t.notification_rule_run_id, t.kind, t.deadline,
-          t.attempts;
+RETURNING t.id, t.alert_group_id, t.storm_id, t.escalation_run_id, t.notification_rule_run_id,
+          t.maintenance_window_id, t.kind, t.deadline, t.attempts;
 
 -- HoldsTimer reports whether the lease of a claimed timer is still this replica's at now: a timer that was
 -- rescheduled meanwhile lost its lease.

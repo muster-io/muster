@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -410,6 +411,61 @@ func TestRun(t *testing.T) {
 }
 
 func pgInt8(v int64) pgtype.Int8 { return pgtype.Int8{Int64: v, Valid: true} }
+
+// TestMaintenanceWindowTimers is C-34.FR-1 and AC-9: the timers of a Maintenance window's start and end name the
+// window and no Alert Group; the claim carries the window with the row, and the worker hands each kind to its own
+// handler as it hands every kind, once with two replicas, when the business clock reaches it.
+func TestMaintenanceWindowTimers(t *testing.T) {
+	q := &fakeQueries{fail: map[string]error{}}
+	q.rows = append(q.rows,
+		&fakeTimer{ClaimDueTimersRow: dbgen.ClaimDueTimersRow{ID: 1, Kind: "maintenance_window_start",
+			Deadline: business0.Add(time.Minute), MaintenanceWindowID: pgInt8(41)}},
+		&fakeTimer{ClaimDueTimersRow: dbgen.ClaimDueTimersRow{ID: 2, Kind: "maintenance_window_end",
+			Deadline: business0.Add(time.Hour), MaintenanceWindowID: pgInt8(41)}})
+	var fired []string
+	var mu sync.Mutex
+	handler := func(_ context.Context, _ dbgen.DBTX, org int64, tm Timer) (func(context.Context), error) {
+		if org != 1 || tm.MaintenanceWindowID == nil || tm.AlertGroupID != nil || tm.StormID != nil ||
+			tm.EscalationRunID != nil || tm.NotificationRuleRunID != nil {
+			return nil, errors.New("wrong timer")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		fired = append(fired, tm.Kind+":"+strconv.FormatInt(*tm.MaintenanceWindowID, 10))
+		return nil, nil
+	}
+	a, b := newEnv(q, "a"), newEnv(q, "b")
+	for _, e := range []*env{a, b} {
+		e.w.Handlers = map[string]Handler{"maintenance_window_start": handler, "maintenance_window_end": handler}
+	}
+	if _, err := a.w.Round(t.Context()); err != nil || len(fired) != 0 {
+		t.Fatalf("before the start: %v, %v", fired, err)
+	}
+	for _, e := range []*env{a, b} {
+		e.business.Advance(time.Minute)
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() { _, _ = a.w.Round(t.Context()) })
+	wg.Go(func() { _, _ = b.w.Round(t.Context()) })
+	wg.Wait()
+	if !slices.Equal(fired, []string{"maintenance_window_start:41"}) {
+		t.Errorf("at the start: %v", fired)
+	}
+	claimed, err := a.w.Store.Claim(t.Context(), a.w.Lease, 1, []string{"maintenance_window_end"}, 10)
+	if err != nil || len(claimed) != 0 {
+		t.Errorf("the end claimed before it is due: %v, %v", claimed, err)
+	}
+	a.business.Advance(time.Hour)
+	claimed, err = a.w.Store.Claim(t.Context(), a.w.Lease, 1, []string{"maintenance_window_end"}, 10)
+	if err != nil || len(claimed) != 1 || claimed[0].MaintenanceWindowID == nil || *claimed[0].MaintenanceWindowID != 41 ||
+		claimed[0].AlertGroupID != nil {
+		t.Fatalf("the claim of the end = %+v, %v", claimed, err)
+	}
+	if _, err := a.w.Store.Fire(t.Context(), a.w.Lease, 1, claimed[0], handler); err != nil ||
+		!slices.Equal(fired, []string{"maintenance_window_start:41", "maintenance_window_end:41"}) || len(q.rows) != 0 {
+		t.Errorf("at the end: %v, %v, %d left", fired, err, len(q.rows))
+	}
+}
 
 // TestNewStore: the Store over the pool runs the generated queries.
 func TestNewStore(t *testing.T) {

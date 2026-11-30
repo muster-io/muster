@@ -2765,18 +2765,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (62)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (63)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":62`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":63`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":62`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":63`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2792,10 +2792,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (62)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (63)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":62`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":63`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -6408,6 +6408,199 @@ func TestIntegrationMaintenanceWindows(t *testing.T) {
 		e.step(t, 1)
 		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 62 || table(t) != 1 {
 			t.Errorf("up again: version %d, dirty %v, %v, %d tables", v, dirty, err, table(t))
+		}
+	})
+}
+
+// TestIntegrationMaintenanceWindowTimers runs 0063 over a database at 62 with an Alert Group and its ack timeout timer,
+// windows on a Route — planned, ended and released, closed early — and a row organization_links of open_group_updates:
+// up keeps the rows and adds the timer kinds maintenance_window_start and maintenance_window_end, whose subject is the
+// window in timers.maintenance_window_id, one per window and kind, setting the two of the planned window as the code
+// sets them and none for the others, and the work rows maintenance_window_keep_back and maintenance_window_release with
+// their window, the cause of a release row and affected_count, one waiting per window, kind and cause; the CHECKs of
+// the timers and the kind CHECK of open_group_updates become validated _v4 and _v10 ones, the scope and cause CHECKs
+// and the foreign keys are validated, and the rows of a window cascade from it. Down deletes the timers and the work
+// rows of the new kinds, keeps the others, restores the CHECKs of 0049 and 0041, validated, and drops the columns; up
+// runs again and sets the timers of the window again.
+func TestIntegrationMaintenanceWindowTimers(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, 62)
+		e.exec(t, `INSERT INTO routes (org_id, public_id, name, position, urgent, group_key, reopen_window_seconds,
+			grace_period_seconds, urgent_rise_removes_ack, snooze_durations_seconds, thread_batching_window_seconds,
+			storm_threshold, language, ack_timeout_enabled, ack_timeout_first_interval_seconds, reminders_enabled,
+			reminders_first_interval_seconds, reminders_cap_seconds, auto_unacknowledge, created_at, updated_at)
+			SELECT id, 'RT0000000000TM', 'r', 1, false, '{alertname}', 0, 0, true, '{}', 0, 10, 'en', true, 900,
+				false, 60, 60, false, '2026-11-30', '2026-11-30'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO alert_groups (org_id, public_id, number, route_id, group_key_labels, group_key_values,
+			group_key_sha256, title, common_labels, common_annotations, integration_ids, status, severity_level, urgent,
+			created_at, last_changed_at)
+			SELECT org_id, 'AG0000000000TM', 1, id, '{alertname}', '{}', sha256('g'), 't', '{}', '{}', '{}', 'firing',
+				'warning', false, '2026-11-30', '2026-11-30'
+			FROM routes`)
+		e.exec(t, `INSERT INTO timers (org_id, alert_group_id, kind, deadline, notice_number, created_at, updated_at)
+			SELECT org_id, id, 'ack_timeout', '2026-11-30 00:15', 1, '2026-11-30', '2026-11-30' FROM alert_groups`)
+		e.exec(t, `INSERT INTO users (org_id, public_id, login, name, role, source, status, created_at, updated_at)
+			SELECT id, 'SR0000000000TM', 'petr', 'Petr', 'responder', 'local', 'active', '2026-11-30', '2026-11-30'
+			FROM organizations`)
+		window := func(t *testing.T, publicID string) {
+			t.Helper()
+			e.exec(t, `INSERT INTO maintenance_windows (org_id, public_id, object_type, route_id, starts_at, ends_at,
+				created_by_user_id, created_at, updated_at)
+				SELECT r.org_id, '`+publicID+`', 'route', r.id, '2026-12-01 02:00Z', '2026-12-01 04:00Z', u.id,
+					'2026-11-30', '2026-11-30'
+				FROM routes r, users u`)
+		}
+		window(t, "MW0000000000T1")
+		// Windows an earlier edge build ended and released, and closed early.
+		e.exec(t, `INSERT INTO maintenance_windows (org_id, public_id, object_type, route_id, starts_at, ends_at,
+			created_by_user_id, created_at, updated_at, closed_at, released_at)
+			SELECT r.org_id, v.public_id, 'route', r.id, '2026-11-29 02:00Z', '2026-11-29 04:00Z', u.id, '2026-11-28',
+				'2026-11-29 04:00Z', v.closed_at::timestamptz, v.released_at::timestamptz
+			FROM routes r, users u, (VALUES ('MW0000000000T2', NULL, '2026-11-29 04:00Z'),
+				('MW0000000000T3', '2026-11-29 04:00Z', NULL)) AS v (public_id, closed_at, released_at)`)
+		e.exec(t, `INSERT INTO open_group_updates (org_id, kind, requested_at)
+			SELECT id, 'organization_links', '2026-11-30' FROM organizations`)
+		// backfilled lists the timers of the windows as the code sets them: no lease, no attempt.
+		backfilled := func(t *testing.T) string {
+			t.Helper()
+			var got string
+			if err := e.d.Pool.QueryRow(t.Context(), `SELECT coalesce(string_agg(w.public_id || ' ' || t.kind || ' ' ||
+				to_char(t.deadline AT TIME ZONE 'UTC', 'MM-DD HH24:MI') || ' ' ||
+				to_char(t.created_at AT TIME ZONE 'UTC', 'MM-DD'), ', ' ORDER BY w.public_id, t.kind), '')
+				FROM timers t JOIN maintenance_windows w ON w.org_id = t.org_id AND w.id = t.maintenance_window_id
+				WHERE t.lease_owner IS NULL AND t.lease_until IS NULL AND t.attempts = 0 AND t.alert_group_id IS NULL
+					AND t.updated_at = t.created_at`).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+		const theTimers = "MW0000000000T1 maintenance_window_end 12-01 04:00 11-30, " +
+			"MW0000000000T1 maintenance_window_start 12-01 02:00 11-30"
+
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 63 {
+			t.Fatalf("after up: version %d, dirty %v, %v", v, dirty, err)
+		}
+		if got := backfilled(t); got != theTimers {
+			t.Errorf("after up: the timers of the windows of an earlier edge build %q, want %q", got, theTimers)
+		}
+		checks := func(t *testing.T) string {
+			t.Helper()
+			return e.constraints(t, []string{"timers"}, "timers_kind") + " " +
+				e.constraints(t, []string{"timers"}, "timers_subject") + " " +
+				e.constraints(t, []string{"open_group_updates"}, "open_group_updates_kind")
+		}
+		if got := checks(t); got != "timers.timers_kind_v4_check:true timers.timers_subject_v4_check:true "+
+			"open_group_updates.open_group_updates_kind_v10_check:true" {
+			t.Errorf("after up: the CHECKs %q", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM pg_constraint WHERE convalidated AND conname IN (
+			'timers_maintenance_window_id_fkey', 'open_group_updates_maintenance_window_id_fkey',
+			'open_group_updates_maintenance_window_scope_check', 'open_group_updates_cause_check')`); got != 4 {
+			t.Errorf("%d validated foreign keys and scope and cause CHECKs, want 4", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM pg_indexes WHERE indexname IN ('timers_maintenance_window_key',
+			'open_group_updates_maintenance_window_key')`); got != 2 {
+			t.Errorf("%d unique indexes of the windows, want 2", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM timers WHERE maintenance_window_id IS NULL`) +
+			e.count(t, `SELECT count(*) FROM open_group_updates WHERE maintenance_window_id IS NULL AND cause IS NULL
+				AND affected_count = 0`); got != 2 {
+			t.Errorf("after up: %d of the 2 earlier rows", got)
+		}
+		refusedBy := func(t *testing.T, sql, constraint string) {
+			t.Helper()
+			_, err := e.d.Pool.Exec(t.Context(), sql)
+			if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.ConstraintName != constraint {
+				t.Errorf("%s: refused by %v, want %s", sql, err, constraint)
+			}
+		}
+		timer := func(kind, window, group string) string {
+			return `INSERT INTO timers (org_id, maintenance_window_id, alert_group_id, kind, deadline, created_at,
+				updated_at)
+				SELECT org_id, ` + window + `, ` + group + `, '` + kind + `', '2026-12-01 02:00Z', '2026-11-30',
+					'2026-11-30'
+				FROM maintenance_windows WHERE public_id = 'MW0000000000T1'`
+		}
+		const (
+			theWindow = "(SELECT id FROM maintenance_windows WHERE public_id = 'MW0000000000T1')"
+			theGroup  = "(SELECT id FROM alert_groups)"
+		)
+		// The window's two timers are those up set.
+		refusedBy(t, timer("maintenance_window_start", theWindow, "NULL"), "timers_maintenance_window_key")
+		refusedBy(t, timer("maintenance_window_end", "NULL", "NULL"), "timers_subject_v4_check")
+		refusedBy(t, timer("maintenance_window_end", theWindow, theGroup), "timers_subject_v4_check")
+		refusedBy(t, timer("reminder", theWindow, theGroup), "timers_subject_v4_check")
+		refusedBy(t, timer("maintenance_window_pause", theWindow, "NULL"), "timers_kind_v4_check")
+		update := func(kind, window, cause string) string {
+			return `INSERT INTO open_group_updates (org_id, kind, maintenance_window_id, cause, requested_at)
+				SELECT id, '` + kind + `', ` + window + `, ` + cause + `, '2026-12-01 02:00Z' FROM organizations`
+		}
+		e.exec(t, update("maintenance_window_keep_back", theWindow, "NULL"))
+		e.exec(t, update("maintenance_window_release", theWindow, "'window_changed'"))
+		e.exec(t, update("maintenance_window_release", theWindow, "'window_ended'"))
+		refusedBy(t, update("maintenance_window_keep_back", theWindow, "NULL"),
+			"open_group_updates_maintenance_window_key")
+		refusedBy(t, update("maintenance_window_release", theWindow, "'window_ended'"),
+			"open_group_updates_maintenance_window_key")
+		refusedBy(t, update("maintenance_window_release", theWindow, "NULL"), "open_group_updates_cause_check")
+		refusedBy(t, update("maintenance_window_release", theWindow, "'window_gone'"), "open_group_updates_cause_check")
+		refusedBy(t, update("maintenance_window_keep_back", theWindow, "'window_ended'"),
+			"open_group_updates_cause_check")
+		refusedBy(t, update("organization_links", "NULL", "'window_ended'"), "open_group_updates_cause_check")
+		refusedBy(t, update("maintenance_window_keep_back", "NULL", "NULL"),
+			"open_group_updates_maintenance_window_scope_check")
+		refusedBy(t, update("organization_links", theWindow, "NULL"),
+			"open_group_updates_maintenance_window_scope_check")
+		refusedBy(t, update("maintenance_window_pause", theWindow, "NULL"), "open_group_updates_kind_v10_check")
+		if _, err := e.d.Pool.Exec(t.Context(), update("maintenance_window_release", theWindow, "'window_ended'")+
+			` ON CONFLICT (maintenance_window_id, kind, (coalesce(cause, ''))) WHERE maintenance_window_id IS NOT NULL
+			DO NOTHING`); err != nil {
+			t.Errorf("an insert twice with ON CONFLICT DO NOTHING: %v", err)
+		}
+		windowRows := `SELECT (SELECT count(*) FROM timers WHERE maintenance_window_id IS NOT NULL) +
+			(SELECT count(*) FROM open_group_updates WHERE maintenance_window_id IS NOT NULL)`
+		if got := e.count(t, windowRows); got != 5 {
+			t.Errorf("%d rows of the window, want 2 timers and 3 work rows", got)
+		}
+		e.exec(t, `DELETE FROM maintenance_windows`)
+		if got := e.count(t, windowRows); got != 0 {
+			t.Errorf("%d rows of the deleted window left", got)
+		}
+
+		window(t, "MW0000000000T1")
+		e.exec(t, timer("maintenance_window_start", theWindow, "NULL"))
+		e.exec(t, update("maintenance_window_keep_back", theWindow, "NULL"))
+		e.exec(t, update("maintenance_window_release", theWindow, "'window_closed'"))
+		e.step(t, -1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 62 {
+			t.Fatalf("after down: version %d, dirty %v, %v", v, dirty, err)
+		}
+		if got := checks(t); got != "timers.timers_kind_v3_check:true timers.timers_subject_v3_check:true "+
+			"open_group_updates.open_group_updates_kind_v9_check:true" {
+			t.Errorf("after down: the CHECKs %q", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM timers`) + e.count(t, `SELECT count(*) FROM open_group_updates`); got !=
+			2 {
+			t.Errorf("after down: %d rows, want the ack timeout and the row organization_links", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
+			AND (table_name, column_name) IN (('timers', 'maintenance_window_id'),
+				('open_group_updates', 'maintenance_window_id'), ('open_group_updates', 'cause'),
+				('open_group_updates', 'affected_count'))`) + e.count(t, `SELECT count(*) FROM pg_indexes
+			WHERE indexname IN ('timers_maintenance_window_key', 'open_group_updates_maintenance_window_key')`) +
+			e.count(t, `SELECT count(*) FROM pg_constraint WHERE conname IN ('open_group_updates_cause_check',
+				'open_group_updates_maintenance_window_scope_check')`); got != 0 {
+			t.Errorf("after down: %d columns, indexes and CHECKs of the windows left", got)
+		}
+
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 63 {
+			t.Errorf("up again: version %d, dirty %v, %v", v, dirty, err)
+		}
+		if got := backfilled(t); got != theTimers {
+			t.Errorf("up again: the timers of the window %q, want %q", got, theTimers)
 		}
 	})
 }

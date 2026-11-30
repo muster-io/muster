@@ -58,10 +58,11 @@ type fakeObject struct {
 }
 
 type fakeWindow struct {
-	p        dbgen.InsertWindowParams
-	id       int64
-	closedAt pgtype.Timestamptz
-	version  int64
+	p          dbgen.InsertWindowParams
+	id         int64
+	closedAt   pgtype.Timestamptz
+	releasedAt pgtype.Timestamptz
+	version    int64
 }
 
 // fakeStore stands for PostgreSQL: the objects, the people, the windows, the Audit log and the hints.
@@ -76,6 +77,17 @@ type fakeStore struct {
 	activePageSizes []int32
 	// onLock runs once a window is locked, as a concurrent change that held the lock would have finished by then.
 	onLock func()
+	// timers are the timer rows of the windows by window id and kind, at their deadlines (timers.go).
+	timers map[int64]map[string]time.Time
+	// updates are the work rows of open_group_updates, in the order inserted, and notified the channels woken.
+	updates  []dbgen.InsertWindowUpdateParams
+	notified []string
+	// moments are the statements of the moments of the windows in the order they ran, and retentionDays is
+	// retention.audit_log, 365 when 0.
+	moments       []string
+	retentionDays int64
+	// locked are the object types whose windows a cascade locked, in order.
+	locked []string
 }
 
 func newFakeStore() *fakeStore {
@@ -255,6 +267,7 @@ func (f *fakeStore) DeleteWindow(_ context.Context, p dbgen.DeleteWindowParams) 
 		return err
 	}
 	f.windows = slices.DeleteFunc(f.windows, func(w *fakeWindow) bool { return w.id == p.ID && p.OrgID == orgID })
+	f.cascade(p.ID)
 	return nil
 }
 

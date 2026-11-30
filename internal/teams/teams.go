@@ -266,6 +266,14 @@ type Requester struct {
 	Address   netip.Addr
 }
 
+// WindowCloser closes the active Maintenance windows of the Team objectID that the transaction tx deletes and deletes
+// its planned ones, each recorded in the Audit log with the actor, the Transport and the address of the deletion
+// (C-34.FR-3, FR-5); internal/runtime wires the Maintenance windows, which this package does not import (ADR-0016).
+type WindowCloser interface {
+	CloseOnDelete(ctx context.Context, tx dbgen.DBTX, orgID, objectID int64, actor audit.Actor,
+		transport audit.Transport, address netip.Addr) error
+}
+
 // Queries are the queries of the package, with the insert of the Audit log and the live hint.
 type Queries interface {
 	GetOrganizationWorkingHours(ctx context.Context, orgID int64) (dbgen.GetOrganizationWorkingHoursRow, error)
@@ -341,6 +349,9 @@ type Queries interface {
 		mentions.TeamEntry, bool, error)
 	audit.Store
 	Notify(ctx context.Context, h db.Hint) error
+	// DB is the pool or the transaction the queries run on, which the Maintenance windows of a deleted Team are
+	// closed in.
+	DB() dbgen.DBTX
 }
 
 // Store runs the queries alone, in one transaction, or in a caller's transaction tx (On).
@@ -369,6 +380,8 @@ func (q pgQueries) Notify(ctx context.Context, h db.Hint) error {
 	return db.NotifyHint(ctx, q.exec, h)
 }
 
+func (q pgQueries) DB() dbgen.DBTX { return q.exec }
+
 func (q pgQueries) AddTeamEntry(ctx context.Context, org, destinationID, teamID int64, teamPublicID string,
 	now time.Time) (mentions.TeamEntry, bool, error) {
 	return mentions.AddTeamEntry(ctx, q.exec, org, destinationID, teamID, teamPublicID, now)
@@ -388,20 +401,22 @@ func (s pgStore) InTx(ctx context.Context, f func(Queries) error) error {
 }
 
 // Config is what a Service needs: the Organization, the Store, the Audit log writer and the business clock, which
-// dates the rows.
+// dates the rows, and the Maintenance windows that the deletion of a Team closes; nil closes none.
 type Config struct {
 	OrgID    int64
 	Store    Store
 	Audit    *audit.Writer
 	Business clock.Clock
+	Windows  WindowCloser
 }
 
 // Service holds the Teams of the Organization.
 type Service struct {
-	orgID int64
-	store Store
-	audit *audit.Writer
-	clock clock.Clock
+	orgID   int64
+	store   Store
+	audit   *audit.Writer
+	clock   clock.Clock
+	windows WindowCloser
 
 	// info holds the muster_team_info series this replica exports, by public_id to name.
 	infoMu sync.Mutex
@@ -412,8 +427,8 @@ type Service struct {
 
 // New returns the Service of the Organization in cfg.
 func New(cfg Config) *Service {
-	return &Service{orgID: cfg.OrgID, store: cfg.Store, audit: cfg.Audit, clock: cfg.Business, info: map[string]string{},
-		infoChanged: make(chan struct{}, 1)}
+	return &Service{orgID: cfg.OrgID, store: cfg.Store, audit: cfg.Audit, clock: cfg.Business, windows: cfg.Windows,
+		info: map[string]string{}, infoChanged: make(chan struct{}, 1)}
 }
 
 // teamRow is a row of a Team as every read gives it.
@@ -1068,7 +1083,8 @@ func (s *Service) Update(ctx context.Context, r Requester, publicID string, vers
 // Team mentions are removed, and the Destinations, then the Routes, it owned are left without an owner, each with a new version and
 // its own Audit log entry by the system, in the same transaction. Its Destination entries are removed last, under its
 // membership lock, with the row team_destinations that gives their final edits to the open Alert Groups that had the
-// Team wherever no other entry names them (C-25.FR-10, C-26.FR-6).
+// Team wherever no other entry names them (C-25.FR-10, C-26.FR-6). Then its active Maintenance windows are closed and
+// its planned ones deleted, each in the Audit log as this deletion (C-34.FR-3).
 func (s *Service) Delete(ctx context.Context, r Requester, publicID string, version *int64) error {
 	var before Team
 	err := s.store.InTx(ctx, func(q Queries) error {
@@ -1157,6 +1173,13 @@ func (s *Service) Delete(ctx context.Context, r Requester, publicID string, vers
 		}
 		if err := s.writeChains(ctx, q, before.ID, nil, now); err != nil {
 			return err
+		}
+		// Its Maintenance windows after its Routes and its membership lock, in the order grouping takes them.
+		if s.windows != nil {
+			if err := s.windows.CloseOnDelete(ctx, q.DB(), s.orgID, before.ID, r.Actor, r.Transport,
+				r.Address); err != nil {
+				return fmt.Errorf("close the maintenance windows of the team %s: %w", before.PublicID, err)
+			}
 		}
 		if err := q.DeleteTeam(ctx, dbgen.DeleteTeamParams{OrgID: s.orgID, ID: before.ID,
 			Now: pgtype.Timestamptz{Time: now, Valid: true}}); err != nil {

@@ -205,11 +205,14 @@ type Work struct {
 	ScheduleGapScan func(ctx context.Context, orgID int64) error
 	// ScheduleGapForget removes the muster_schedule_gap series once the gap scan stops with the lock.
 	ScheduleGapForget func()
+	// MaintenanceWindowRetention deletes, in batches, the Maintenance windows of the Organization orgID that ended
+	// longer than retention.audit_log before now (C-34.FR-3), and returns how many it deleted.
+	MaintenanceWindowRetention func(ctx context.Context, orgID int64, now time.Time) (int64, error)
 	// ClockMoved, in development mode, wakes the alive mark, the Heartbeat check, the Stale scan, the Alert Group
 	// retention, the count of pending deliveries, the retention of Thread replies and of outgoing webhook events, the
-	// short-lived pruning, the OIDC client secret expiry check, the outgoing heartbeat, the pruning of the Request log
-	// and the gap scan of the Schedules when the development clock moved, so that the alive mark keeps up with the business clock and the Leader is not taken
-	// for absent; nil otherwise.
+	// short-lived pruning, the OIDC client secret expiry check, the outgoing heartbeat, the pruning of the Request log,
+	// the gap scan of the Schedules and the retention of Maintenance windows when the development clock moved, so that
+	// the alive mark keeps up with the business clock and the Leader is not taken for absent; nil otherwise.
 	ClockMoved *Wakes
 }
 
@@ -273,8 +276,8 @@ func pruneTable(ctx context.Context, t PruneTable, orgID int64, now time.Time) (
 // Connections, the OIDC client secret expiry check, the outgoing heartbeat (C-02.FR-10), the re-render of the open Root
 // messages after a key rotation (C-20.FR-7), which also runs when a key was activated, the polling of the events of
 // Bridge Connections in poll mode (C-22.FR-11), the pruning of the Request log (C-23.FR-4), the Socket Mode
-// connections of Slack Connections (C-24.FR-9) and the gap scan of the Schedules (C-27.FR-7). Later capabilities add
-// theirs at the end of the list. The Keeper calls
+// connections of Slack Connections (C-24.FR-9), the gap scan of the Schedules (C-27.FR-7) and the retention of ended
+// Maintenance windows (C-34.FR-3). Later capabilities add theirs at the end of the list. The Keeper calls
 // the result at every leadership, so each one starts with a takeover; the Heartbeat check waits for it, so that it
 // measures the timeouts from the end of a downtime the takeover records (C-07.FR-4).
 func Tasks(w Work) func() []Task {
@@ -283,7 +286,7 @@ func Tasks(w Work) func() []Task {
 	shortLivedWake := w.ClockMoved.channel()
 	oidcExpiryWake, outgoingHeartbeatWake := w.ClockMoved.channel(), w.ClockMoved.channel()
 	aliveWake, requestLogWake, gapScanWake := w.ClockMoved.channel(), w.ClockMoved.channel(), w.ClockMoved.channel()
-	deliveryWake := w.ClockMoved.channel()
+	deliveryWake, windowRetentionWake := w.ClockMoved.channel(), w.ClockMoved.channel()
 	keyringWake := w.KeyringChanged.channel()
 	return func() []Task {
 		var takenOver atomic.Bool
@@ -343,6 +346,8 @@ func Tasks(w Work) func() []Task {
 				Run: func(ctx context.Context) error {
 					return w.perOrganization(ctx, "the schedule gap scan", w.ScheduleGapScan)
 				}},
+			{Name: "maintenance_window_retention", Every: MaintenanceInterval, Wake: windowRetentionWake,
+				Run: w.maintenanceWindowRetention},
 		}
 	}
 }
@@ -410,6 +415,25 @@ func (w Work) threadReplyRetention(ctx context.Context) error {
 	var errs []error
 	for _, org := range orgs {
 		_, err := w.ThreadReplyRetention(ctx, org, now)
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// maintenanceWindowRetention runs the retention of ended Maintenance windows in every Organization at the same now, on
+// the business clock; a failed Organization does not stop the others. Running it twice deletes nothing more.
+func (w Work) maintenanceWindowRetention(ctx context.Context) error {
+	if w.MaintenanceWindowRetention == nil {
+		return nil
+	}
+	orgs, err := w.Organizations(ctx)
+	if err != nil {
+		return fmt.Errorf("list the organizations for the maintenance window retention: %w", err)
+	}
+	now := w.Business.Now()
+	var errs []error
+	for _, org := range orgs {
+		_, err := w.MaintenanceWindowRetention(ctx, org, now)
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
