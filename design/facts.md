@@ -57,7 +57,7 @@ set to the copy's id appears under the channel post as a comment (the post's com
 **F-008. A deleted copy loses the thread.** After the copy is deleted, a reply to it fails with
 `400 message to be replied not found`; with `allow_sending_without_reply` the same message goes to the group as an
 ordinary message outside any thread. Unpinning the copy does not break the thread. — _2026-10-03 · copy deleted and
-unpinned by hand · Bot API 10.3_ · Used in C-14.FR-3, C-14.FR-7.
+unpinned by hand · Bot API 10.3_ · Used in C-14.FR-3, C-14.FR-7, C-35.FR-8.
 
 ### Buttons
 
@@ -68,7 +68,7 @@ Bot API 10.3_ · Used in C-14.FR-4, C-17.FR-4.
 
 **F-010. A press must be answered within about 15 seconds.** `answerCallbackQuery` succeeded 2.6 to 14.6 s after the
 update arrived; at about 15.7 s it failed with `400 query is too old and response timeout expired or query ID is
-invalid`. — _2026-10-03 · answers delayed on purpose · Bot API 10.3_ · Used in C-14.FR-5.
+invalid`. — _2026-10-03 · answers delayed on purpose · Bot API 10.3_ · Used in C-14.FR-5, C-43.FR-16.
 
 **F-011. An edit without a keyboard removes the buttons.** An edit sent without `reply_markup` leaves the message with
 no inline keyboard. — _2026-10-03 · observed when editing a Rich Message (F-019); not checked separately for plain
@@ -98,7 +98,7 @@ S-082.
 
 **F-012. `disable_notification` means without sound.** A message sent with `disable_notification` still produces a
 push, without sound (the client shows a muted bell). Editing a post produces no push. — _2026-10-03 · clients of both
-test accounts · Bot API 10.3_ · Used in C-11.FR-7, C-14.FR-6.
+test accounts · Bot API 10.3_ · Used in C-11.FR-7, C-14.FR-6, C-35.FR-6, C-43.FR-8, C-43.FR-13.
 
 **F-013. The copy rings the discussion group.** Members of the discussion group get a second push, with sound, for the
 automatic copy of every channel post — even when the post itself was sent with `disable_notification`. — _2026-10-03 ·
@@ -108,19 +108,19 @@ client of the group member · Bot API 10.3_ · Used in C-14.FR-9.
 notified about channel posts but not about a reply in a comment thread, even a Loud one that mentions them through a
 `tg://user?id=` link. A member of the discussion group is notified about the copy of every post and about every reply
 in its threads. — _2026-10-03 · two test accounts on the desktop client · Bot API 10.3_ · Used in C-14.FR-2,
-C-14.FR-9.
+C-14.FR-9, C-35.FR-6, C-35.FR-17.
 
 **F-015. A reply inside the channel is a new post.** A bot message sent to the channel with `reply_parameters`
 pointing at a channel post works: it is a new post in the channel feed that notifies subscribers, and it reaches the
 discussion group as a separate copy, like any other post. — _2026-10-03 · two test accounts · Bot API 10.3_ · Used in
-C-14.FR-2.
+C-14.FR-2, C-35.FR-2.
 
 ### Limits
 
 **F-016. Sends and edits share one budget per chat.** In the discussion group, 20 sends passed about 1.5 s apart and the
 21st, within 32 s, got `429` with `retry_after` 28. Alternating sends and edits, 10 of each passed and the 21st request,
 within about 31 s, got `429` with `retry_after` 29: sends and edits count against one budget of about 20 per minute per
-chat. — _2026-10-03 · bursts against the group · Bot API 10.3_ · Used in C-11.FR-3, C-14.FR-2.
+chat. — _2026-10-03 · bursts against the group · Bot API 10.3_ · Used in C-11.FR-3, C-14.FR-2, C-35.FR-9.
 
 **F-017. Editing one channel post fast.** 19 edits of one channel post passed within about 28 s, one every 1.6 s; the
 20th got `429` with `retry_after` 14. An edit that changes nothing fails with `400 message is not modified`. —
@@ -134,7 +134,7 @@ outgoing messages from the edit time limit. The 48-hour limit of the
 messages not sent by the bot. `400 Bad Request: Message can't be edited`, which Telegram also answers for forwarded
 messages, reply keyboards and other users' messages, therefore does not mean that a Root message is too old: Muster
 classifies it as gone. — _2026-10-09 · a live test with the test bot, and the TDLib source · cloud Bot API_ · Used in
-C-14.FR-7, L1 open question 3.
+C-14.FR-7, C-35.FR-7, L1 open question 3.
 
 **F-018. A second poller interrupts the first.** A second `getUpdates` on the same token ends the long poll already
 running with `409 Conflict: terminated by other getUpdates request`; after that the two pollers take turns. —
@@ -192,7 +192,7 @@ channel answered `member` for `bob` in every state of the group. `alice`, the cr
 privacy setting Groups & Channels (who may add her to groups and channels) from its default to My Contacts, the answers
 about her were the same; no one else's privacy setting was changed. — _2026-11-15 · `getChatMember` in the group and in
 the channel before `bob` joined, after he joined, about 20 s and about 70 s after he left, and after the privacy change
-· Bot API 10.4_ · Used in C-27.FR-8, C-28.
+· Bot API 10.4_ · Used in C-27.FR-8, C-28, C-35.FR-13.
 
 **F-129. A Mention rings a member who muted the discussion group, but did not ring its anonymous creator.** The bot
 posted in the channel and, under the automatic copy in the discussion group, commented with `sendMessage` (`parse_mode`
@@ -211,7 +211,7 @@ through; whether the client can turn off Mentions in muted chats was not checked
 admin who is not anonymous or not the creator, the automatic copy for an ordinary member who muted the group, the
 clients' notification exceptions for a chat, and a comment with `disable_notification`. — _2026-11-15 · one channel post
 and three comments under its copy, watched in the clients · Bot API 10.4, Telegram Desktop for macOS and a phone client,
-versions not recorded_ · Used in C-27.FR-8, C-28, C-32.FR-11.
+versions not recorded_ · Used in C-27.FR-8, C-28, C-32.FR-11, C-35.FR-17.
 
 **F-130. A Mention rings a member's phone through a muted channel and discussion group, and a comment without one does
 not.** On 2026-11-28, on the channel and the discussion group of this section, the bot posted in the channel with
@@ -225,7 +225,7 @@ was taken for that of the comment. F-129 saw a Mention ring a member who muted t
 this check adds the muted channel, the comment without a Mention as a control, and the client's version. Not checked
 for comments: the anonymous creator on a phone, a comment with `disable_notification`, the clients' notification
 exceptions for a chat, and a phone in a Focus mode (F-134 is a private chat in one). — _2026-11-28 · two channel posts and four comments under their copies, watched on the locked
-phone · Bot API 10.4 or later, Telegram for iOS 13.3 (37637)_ · Used in C-32.FR-11, C-32.FR-20.
+phone · Bot API 10.4 or later, Telegram for iOS 13.3 (37637)_ · Used in C-32.FR-11, C-32.FR-20, C-35.FR-17.
 
 ### Private chats
 
@@ -290,8 +290,7 @@ each of these states by the bot as an admin allowed to manage topics; where the 
 closed or hidden was not recorded clearly. `editGeneralForumTopic` with the name that General already had answered `400`
 `Bad Request: TOPIC_NOT_MODIFIED`. `sendChatAction` with a topic's `message_thread_id` answered `true`, and the client
 showed "typing" in that topic. — _2026-11-28 · three runs of the same sends, looked at in the client; General closed,
-reopened, hidden and shown again by the bot · Bot API 10.4 or later_ · Used in C-35.FR-2, C-35.FR-3, C-35.FR-5,
-C-35.FR-12.
+reopened, hidden and shown again by the bot · Bot API 10.4 or later_ · Used in C-35.FR-3, C-35.FR-5, C-35.FR-12.
 
 **F-137. Creating a topic needs the right to manage topics.** `createForumTopic` by the bot as an admin whose
 `getChatMember` had `can_manage_topics` `true` answered a result with `message_thread_id`, `name` and `icon_color`; as an
@@ -323,7 +322,7 @@ bot an admin and a member · Bot API 10.4 or later_ · Used in C-35.FR-14.
 `message_thread_id`; a reply to a message of a former topic answered `200` with that topic's `message_thread_id` and
 `is_topic_message` `true`, and so did `editMessageText` of such a message. The client showed all the messages in one
 stream; when Topics was turned on again, the topics came back. — _2026-11-28 · sends, a reply and an edit after Topics
-was turned off · Bot API 10.4 or later_ · Used in C-35.FR-14, C-35.FR-16.
+was turned off · Bot API 10.4 or later_ · Used in C-35.FR-14.
 
 ### Basic group chats
 
@@ -353,8 +352,7 @@ set to the new id. `editMessageText` of the bot's earlier message through the ol
 stayed an ordinary member of the new chat, whose `getChat` answered `type` `supergroup` with a public `username`. A
 press on the old message's button after the change was not checked: the edit through the old chat id, sent without
 `reply_markup`, had removed the button first (F-011). — _2026-11-28 · two messages before the change, then a send,
-edits, a reply and reads after it · Bot API 10.4 or later_ · Used in C-35.FR-2, C-35.FR-14, C-35.FR-15,
-C-35.FR-16.
+edits, a reply and reads after it · Bot API 10.4 or later_ · Used in C-35.FR-2, C-35.FR-15, C-35.FR-16.
 
 ## Mattermost
 
@@ -410,13 +408,13 @@ server source of 11.2.2 · Mattermost 11.2.2_ · Used in C-13.FR-3.
 **F-025. `ephemeral_text` goes to the thread.** The server posts an answer's `ephemeral_text` as an ephemeral reply in
 the thread of the pressed post, from "System" and without a push. With collapsed reply threads (`CollapsedThreads`
 `always_on`, the default) it is not shown in the channel view, only in the open thread. — _2026-10-04 · presses
-answered with `ephemeral_text`; the server source · Mattermost 11.2.2_ · Used in C-13.FR-4.
+answered with `ephemeral_text`; the server source · Mattermost 11.2.2_ · Used in C-13.FR-4, C-43.FR-16.
 
 **F-026. A separate ephemeral post shows in the channel.** `POST /api/v4/posts/ephemeral` for the person, without
 `root_id`, appears at once in the channel view, marked "(Only visible to you)". Ephemeral posts in a thread stay in the
 client until the page is reloaded: a thread opened later still showed them. — _2026-10-04 · ephemeral posts with and
-without `root_id` · Mattermost 11.2.2_ · Used in C-13.FR-4. The test bot had the system admin role; a bot without it
-is refused (F-063), so Muster then answers with `ephemeral_text` (F-062).
+without `root_id` · Mattermost 11.2.2_ · Used in C-13.FR-4, C-43.FR-16. The test bot had the system admin role; a bot
+without it is refused (F-063), so Muster then answers with `ephemeral_text` (F-062).
 
 **F-062. `ephemeral_text` needs no permission of the bot.** An integration may answer a press with `ephemeral_text`,
 which Mattermost shows only to the person who pressed ("the integration can choose to update the original post, and/or
@@ -436,7 +434,8 @@ got `403` `api.context.permissions.app_error` "You do not have the appropriate p
 permission after reading the body and before it looks at the channel. A press answered only with a separate ephemeral
 post therefore never reaches the person. — _2026-10-08 · one request with the bot token on the test stand; the check in
 `createEphemeralPost` of `server/channels/api4/post.go`, and in `server/public/model` of the v11.2.2 source the
-permission among those only `system_admin` gets · Mattermost 11.2.2_ · Used in C-13.FR-2, C-13.FR-4, C-13.FR-7.
+permission among those only `system_admin` gets · Mattermost 11.2.2_ · Used in C-13.FR-2, C-13.FR-4, C-13.FR-7,
+C-43.FR-16.
 
 **F-064. A bot can read whether its roles grant a permission.** The server decides `create_post_ephemeral` for a
 request with `SessionHasPermissionTo`, which asks `RolesGrantPermission` whether any of the session's system roles that
@@ -472,7 +471,7 @@ and without a mention · Mattermost 11.2.2_ · Used in C-13.FR-3, C-13.FR-7.
 
 **F-028. Direct messages by user id.** `POST /api/v4/channels/direct` with the bot's and a user's ids returns their
 direct channel, and a bot post there reaches the user. — _2026-10-04 · a direct message to the test user · Mattermost
-11.2.2_ · Used in C-13.FR-7, C-18.FR-3.
+11.2.2_ · Used in C-13.FR-7, C-18.FR-3, C-43.FR-13.
 
 **F-144. A person's press in a direct channel.** The bot made its direct channel with `alice` (`POST
 /api/v4/channels/direct`, `201`, `type` `D`) and posted an attachment with one button whose integration URL was the
@@ -505,7 +504,7 @@ in C-43.FR-8, C-43.FR-13, C-43.FR-25.
 **F-029. Edits never notify; a new post with a Mention does.** An edit with `PUT /api/v4/posts/{id}/patch` that added
 an `@`-mention of a user did not notify that user, in two tries; a new post with the same mention did. Phone push was
 not checked: the test server had push notifications off. — _2026-10-04 · two edits and a control post, watched in the
-mentioned user's client · Mattermost 11.2.2_ · Used in C-11.FR-7, C-13.FR-8.
+mentioned user's client · Mattermost 11.2.2_ · Used in C-11.FR-7, C-13.FR-8, C-43.FR-8.
 
 **F-056. A Mention inside an attachment notifies, but the notification shows nothing.** A bot post whose `@`-mention
 of a user was only in the text of its attachment, with the post's `message` empty, notified that user ("mentioned
@@ -587,7 +586,7 @@ Mattermost 11.2.2_ · Used in C-13.FR-4, C-13.FR-7, [L1 open question 12](prd/L1
 **F-147. 239 posts in 15 s to one direct channel.** The bot posted to its direct channel with `alice` one post after
 another for 15 s, from one client address: all 239 answered `201`, none `429`, about 16 a second — which the limit of
 F-030, if it were on, would also allow with its burst of 100. The stand's rate limit settings were not read. —
-_2026-11-28 · one burst · Mattermost 11.2.2_ · Used in C-43.FR-10, C-43.FR-11.
+_2026-11-28 · one burst · Mattermost 11.2.2_ · Used in C-43.FR-10, C-43.FR-11, P-98.
 
 ### Requests without a token
 
@@ -1051,7 +1050,7 @@ _2026-10-19 · the stand_ · Used in C-24.FR-4.
 oldest message of the test, about 35 minutes old, was edited. The documented error `edit_window_closed` ("The message
 cannot be edited due to the team message edit settings") was not seen; whether the workspace's edit window applies to
 bots was not checked, for lack of an older message. — _2026-10-19 · the stand;
-[chat.update](https://docs.slack.dev/reference/methods/chat.update)_ · Used in C-24.FR-6, C-24.FR-8.
+[chat.update](https://docs.slack.dev/reference/methods/chat.update)_ · Used in C-24.FR-6, C-24.FR-8, C-43.FR-8.
 
 **F-085. What `chat.update` keeps.** With `text` and no `blocks`, the earlier blocks are replaced by `rich_text` made
 from the text; without `attachments` the earlier attachments are kept, with `attachments: []` they are removed; with
@@ -1164,7 +1163,8 @@ unknown user `user_not_found`. `chat.postMessage` to the `D…` channel is deliv
 `channel` set to the `U…` id, into the same direct chat, without `conversations.open`. The messages show in the app's
 Messages tab; with the tab read-only, the input says "Sending messages to this app has been turned off", so the person
 cannot answer. `chat.delete` works in the direct chat; `conversations.info` of it needs `im:read`. — _2026-10-19 · two
-direct messages to the stand's owner, deleted afterwards, and a screenshot_ · Used in C-24.FR-3, C-24.FR-12.
+direct messages to the stand's owner, deleted afterwards, and a screenshot_ · Used in C-24.FR-3, C-24.FR-12,
+C-43.FR-13.
 
 **F-097. Mentions and escaping.** `<@U…>` in `text` and in a `section` becomes a Mention, shown highlighted (stored as
 a `rich_text` element `{"type":"user","user_id":…}`). `&lt;!channel&gt;` and `&lt;b&gt;` are shown literally, as
@@ -1367,15 +1367,19 @@ Before the stories of L2, these spikes check what L2 relies on:
   basic group chat about a person who was never in it; whether a Mention there reaches a person outside the chat;
   whether the bot edits its messages in a basic group chat and in a private chat days later; whether a press on the
   button of a message sent before a basic group chat became a supergroup reaches the bot; a closed topic that a person
-  created, for the bot as an admin with and without the right to manage topics; where the client shows a send without
-  `message_thread_id` while General is closed or hidden (F-136); and a restricted member bot. For C-32: a comment that
+  created, for the bot as an admin with and without the right to manage topics, and a topic that the bot created and a
+  person closed (F-138); where the client shows a send without `message_thread_id` while General is closed or hidden,
+  and what a member bot's send there answers (F-136); whether a Mention in a forum topic reaches a member of the forum
+  as in a basic group chat (F-141); and a restricted member bot. For C-32: a comment that
   mentions a person whose phone is in a Focus mode (F-130). For C-43: a deleted account, and the budgets of a private
   chat and across chats, which F-135 did not reach.
 - **Direct messages** (C-43), in Mattermost and Slack: the push of a Mattermost direct post with Do Not Disturb off and
   under `PushNotificationContents` `generic` (F-146); what `POST /api/v4/channels/direct` answers to a bot whose role
   lacks the permission to create direct channels (F-145); a deactivated Slack user (F-152); the workspace's edit window
-  for a direct message hours or days old (F-084); and `chat.postMessage` to many direct chats of one workspace at once,
-  which F-154 could not try with one person. The bridges' part of C-43 is checked by its stories with the fake bridge.
+  for a direct message hours or days old (F-084); `chat.postMessage` to many direct chats of one workspace at once,
+  which F-154 could not try with one person; and whether a separate ephemeral post without `root_id` shows in a
+  Mattermost direct channel as it did in a channel (F-026). The bridges' part of C-43 is checked by its stories with the
+  fake bridge.
 - **A desktop in use** (C-30.FR-11, C-32.FR-11, C-32.FR-20, C-43). The pushes of F-143, F-146, F-150 and F-153 were
   watched on a locked phone with the desktop client closed or quit, and those of F-130 and F-134 on a locked phone. A
   messenger may notify a desktop that the person is using instead of their phone, by the person's settings for mobile

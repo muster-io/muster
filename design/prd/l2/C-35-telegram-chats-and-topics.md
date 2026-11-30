@@ -48,8 +48,8 @@ discussion groups (#745, journal D765); the maintainer accepted the capability w
   channel Destination and keeps working unchanged. **Chat** takes a group chat, a supergroup, or a forum supergroup
   with one topic or none. The kind of a chat Destination — group, supergroup, forum or forum topic — is not chosen by
   the Admin; the Destination check reads it from Telegram (FR-12) and the Destination shows it, read-only. A person's
-  private chat with the bot is not a Destination: Muster reaches a person in their direct messages through a
-  Notification rule action that L2 specifies later ([L2 §1.5](../L2.md#15-specified-later-in-l2)).
+  private chat with the bot is not a Destination: Muster reaches a person in their direct messages through the
+  Notification rule action "Direct message" of [C-43](C-43-paging-by-direct-messages.md).
 - **C-35.FR-2** A chat Destination's settings name the chat, as a numeric chat id or a public `@username`, and, for a
   forum, its topic (FR-3). Saving runs the Destination check (FR-12) and refuses a Destination that fails it, as
   C-14.FR-2 does; the check stores the chat's numeric id, its title and the topic's id, and Muster sends to the stored
@@ -63,7 +63,9 @@ discussion groups (#745, journal D765); the maintainer accepted the capability w
   or names none, and the Destination posts to the forum's General topic. Muster sends to the General topic without
   `message_thread_id`, since `message_thread_id` `1` is refused with `400` `Bad Request: message thread not found`
   ([F-136](../../facts.md#forum-topics)). Telegram took such a send from the bot, an admin allowed to manage topics,
-  while General was closed or hidden too; where the client then shows it stays [Pending](../../facts.md#pending).
+  while General was closed or hidden too; where the client then shows it, and what a member bot's send there answers,
+  stay [Pending](../../facts.md#pending). A send to a closed General refused with `TOPIC_CLOSED` is `topic_closed`, as
+  in any closed topic (FR-14).
 - **C-35.FR-4** A topic to create is created on save with `createForumTopic`, as the last step after the rest of the
   check passed, and its id — the `message_thread_id` of the result, which also carries the topic's `name` — is stored
   with the Destination and recorded in the Audit log. It needs a bot that is an admin of the forum allowed to manage
@@ -173,7 +175,7 @@ discussion groups (#745, journal D765); the maintainer accepted the capability w
 
 ### Changes in Telegram
 
-- **C-35.FR-14** Telegram's answer that a send or an edit is refused because the bot was removed from the chat or may
+- **C-35.FR-14** Telegram's answer that a send or a reply is refused because the bot was removed from the chat or may
   no longer send there, or because the topic was deleted or is closed, is Fatal (C-14.FR-7) with the text of FR-12 as
   the reason, so the Destination becomes Broken (C-11.FR-9) and its deliveries wait. In a deleted topic a send and a
   reply with its `message_thread_id` are answered `400` `Bad Request: message thread not found`, which is
@@ -182,17 +184,17 @@ discussion groups (#745, journal D765); the maintainer accepted the capability w
   Broken with `topic_closed` when Telegram refuses a send or a reply there with `400` `Bad Request: TOPIC_CLOSED`, as it
   did to the bot as an ordinary member in a topic that a person created and closed; a topic that the bot created and
   then closed itself took its sends, replies and edits in every role, and is not Broken
-  ([F-138](../../facts.md#forum-topics)). The bot as an admin in a topic that a person closed was not tried and stays
-  [Pending](../../facts.md#pending). After the topic is reopened, the Broken state ends when a later send into it
-  succeeds — the oldest waiting delivery, which the Broken probe of C-11.FR-9 attempts; no check probes the topic
-  (FR-12). Turning Topics off for the forum makes no send fail: Telegram takes the sends with the topic's
-  `message_thread_id`, and the replies to and edits of its messages, into the one stream of the chat, and the topics
-  come back when Topics is turned on again ([F-140](../../facts.md#forum-topics)). Renaming a topic or the chat changes
-  nothing for delivery, since Muster sends to the stored ids; the Destination shows the title of the chat that the last
-  check read, and the topic's name that Muster gave it or that the last `forum_topic_edited` update brought, since the
-  topics' service messages reach the bot with privacy mode on, as an admin and as an ordinary member
-  ([F-139](../../facts.md#forum-topics)). Muster does not act on `forum_topic_closed` or `forum_topic_reopened`: a send
-  tells whether the topic takes messages.
+  ([F-138](../../facts.md#forum-topics)). The bot as an admin in a topic that a person closed, and a topic that the bot
+  created and a person closed, were not tried and stay [Pending](../../facts.md#pending). After the topic is reopened,
+  the Broken state ends when a later send into it succeeds — the oldest waiting delivery, which the Broken probe of
+  C-11.FR-9 attempts; no check probes the topic (FR-12). Turning Topics off for the forum makes no send fail: Telegram
+  takes the sends with the topic's `message_thread_id`, and the replies to and edits of its messages, into the one
+  stream of the chat, and the topics come back when Topics is turned on again ([F-140](../../facts.md#forum-topics)).
+  Renaming a topic or the chat changes nothing for delivery, since Muster sends to the stored ids; the Destination
+  shows the title of the chat that the last check read, and the topic's name that Muster gave it or that the last
+  `forum_topic_edited` update brought, since the topics' service messages reach the bot with privacy mode on, as an
+  admin and as an ordinary member ([F-139](../../facts.md#forum-topics)). Muster does not act on `forum_topic_closed`
+  or `forum_topic_reopened`: a send tells whether the topic takes messages.
 - **C-35.FR-15** When a send to a group chat is answered `400` `Bad Request: group chat was upgraded to a supergroup
   chat` with the new chat id in `parameters.migrate_to_chat_id` ([F-142](../../facts.md#basic-group-chats)), the
   Destination becomes Broken with `chat_upgraded`; Muster does not change the Destination's chat by itself (ADR-0010).
@@ -217,8 +219,9 @@ discussion groups (#745, journal D765); the maintainer accepted the capability w
   Telegram Account link and is a member of the chat — of the forum, for a topic: it rang a member who muted a basic
   group chat ([F-141](../../facts.md#basic-group-chats)), as it did in a discussion group
   ([F-129](../../facts.md#members-and-mentions-in-the-discussion-group),
-  [F-130](../../facts.md#members-and-mentions-in-the-discussion-group)). That it does not reach a person outside the
-  chat is assumed from [F-014](../../facts.md#notifications), which checked a discussion group, and stays
+  [F-130](../../facts.md#members-and-mentions-in-the-discussion-group)); that it does so in a forum topic is assumed
+  from them and stays [Pending](../../facts.md#pending). That it does not reach a person outside the chat is assumed
+  from [F-014](../../facts.md#notifications), which checked a discussion group, and stays
   [Pending](../../facts.md#pending) for a group chat. The Schedule's warning about an unreachable On-call (C-27.FR-8)
   uses the members that FR-13 reads.
 
@@ -254,10 +257,10 @@ read-only `channel_chat_id`. `channel_id`, which `TelegramDestinationInput` requ
 mode `channel` only. "Use the supergroup" is an update with the new chat id. The names are fixed in `api/openapi.yaml`
 by the backend story, spec-first. The Destination check gains the steps and codes of FR-12. The fake Telegram server,
 which already has supergroups, gains basic group chats, forums with open, closed and deleted topics — a closed topic
-refusing the bot's sends with `TOPIC_CLOSED` when a person created it and taking them when the bot did (F-138) — the
-General topic addressed without `message_thread_id` (F-136), `createForumTopic` with the right to manage topics
-(F-137), the change of a group chat into a supergroup with edits through the old chat id (F-142), and
-`sendChatAction` answering `true` in deleted and closed topics (F-138).
+refusing a member bot's sends with `TOPIC_CLOSED` when a person created and closed the topic, and taking them when the
+bot created and closed it (F-138) — the General topic addressed without `message_thread_id` (F-136),
+`createForumTopic` with the right to manage topics (F-137), the change of a group chat into a supergroup with edits
+through the old chat id (F-142), and `sendChatAction` answering `true` in deleted and closed topics (F-138).
 
 ## Acceptance
 
@@ -287,9 +290,9 @@ Checked against the fake Telegram server.
   Group again once, Quietly, with "The previous message was deleted at HH:MM", and the refused reply, then later Thread
   replies, reply to the new Root message.
 - **C-35.AC-7** With the topic deleted on the fake server, the next send makes the Destination Broken with
-  `topic_not_found`; with a topic that a person created and closed, with `topic_closed`, while a topic that the bot
-  created and closed keeps taking its sends; after the topic is reopened, the Broken state ends when a later send into
-  it succeeds.
+  `topic_not_found`; with a topic that a person created and closed and the bot an ordinary member, with
+  `topic_closed`, while a topic that the bot created and closed keeps taking its sends; after the topic is reopened,
+  the Broken state ends when a later send into it succeeds.
 - **C-35.AC-8** With the fake group chat changed into a supergroup, the next send makes the Destination Broken with
   `chat_upgraded` and the new id on its page; the Destination's chat is unchanged until "Use the supergroup" saves it,
   after which each open Root message posted before the change gets the final edit through the old chat id and its
@@ -327,7 +330,8 @@ checks.
 2. **Forum topics.** `getChat` answers `is_forum` `true` for a forum and has no `is_forum` for a discussion group or a
    basic group chat; a send with a topic's `message_thread_id` lands in the topic, a reply in the topic of the message
    it answers, and the answers name the topic; a send without `message_thread_id` lands in the General topic, and was
-   taken while General was closed or hidden too; `message_thread_id` `1` is refused; `sendChatAction` with a topic
+   taken while General was closed or hidden too, by the bot as an admin allowed to manage topics;
+   `message_thread_id` `1` is refused; `sendChatAction` with a topic
    answers `true` and shows "typing" in it ([F-136](../../facts.md#forum-topics); FR-3, FR-5, FR-12).
    `createForumTopic` needs the right to manage topics and returns the topic's `message_thread_id` and `name`
    ([F-137](../../facts.md#forum-topics); FR-4). A deleted topic answers `message thread not found` to a send and a
@@ -365,8 +369,11 @@ checks.
 - whether the bot edits its messages in a basic group chat days later (FR-7);
 - whether a press on the button of a message sent before a basic group chat became a supergroup reaches the bot
   (FR-15);
-- a closed topic that a person created, for the bot as an admin with and without the right to manage topics (FR-14);
-- where the client shows a send without `message_thread_id` while General is closed or hidden (FR-3);
+- a closed topic that a person created, for the bot as an admin with and without the right to manage topics, and a
+  topic that the bot created and a person closed (FR-14);
+- where the client shows a send without `message_thread_id` while General is closed or hidden, and what a member bot's
+  send there answers (FR-3);
+- whether a Mention in a forum topic reaches a member of the forum as in a basic group chat (FR-17);
 - a restricted member bot (FR-12).
 
 ## Revisions to other capabilities
@@ -382,8 +389,8 @@ FR-4 and FR-12; and `design/stories/coverage.md`, which gains the rows of this f
 maintainer: ADR-0005's "Each Destination has a limiter" to say that Telegram Destinations share a limiter per chat;
 and ADR-0018's sentences that a Telegram Destination may be a person's private chat and that people "not in the
 discussion group of a Telegram channel" are unreachable, to say "not in the chat". ADR-0018's "Pages, not direct
-messages" and its rejected option of Paging by direct messages are superseded by the Notification rule action of
-[L2 §1.5](../L2.md#15-specified-later-in-l2), which revises them, not this capability.
+messages" and its rejected option of Paging by direct messages were already amended with
+[C-43](C-43-paging-by-direct-messages.md) (journal D764), not by this capability.
 
 ## Related ADRs
 

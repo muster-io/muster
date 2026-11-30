@@ -150,15 +150,17 @@ under "Settings", and its provisional value is P-99 of
   what the messenger accepts, direct messages to one person through one Connection go at most one per
   `direct_message.person_spacing`, in the order of FR-9, and they are not dropped for waiting. A direct message that waits is still stopped by an acknowledgement
   (FR-5).
-- **C-43.FR-11** A direct message goes only through the Connection's limiter (`connection.telegram.limiter`,
-  `connection.mattermost.limiter`, `connection.slack.limiter`, `connection.bridge.limiter`): it names no Destination,
-  so it takes no token of a Destination's limiter. A RetryAfter holds what each messenger's rule holds today: Slack's
-  and Mattermost's the Connection (C-24, C-13), a bridge's `rate_limited` the Connection (C-22), Telegram's the person's
-  chat, and the Connection only after two chats get one within 60 seconds (C-14.FR-7); the stories confirm each. The
+- **C-43.FR-11** A direct message has no limiter beyond the Connection's limiter (`connection.telegram.limiter`,
+  `connection.mattermost.limiter`, `connection.slack.limiter`, `connection.bridge.limiter`) and the spacing of FR-10
+  (P-98): it names no Destination, so it takes no token of a Destination's limiter. A RetryAfter holds what each
+  messenger's rule holds today: Slack's and Mattermost's the Connection (C-24, C-13), a bridge's `rate_limited` the
+  Connection (C-22), Telegram's the person's chat, and the Connection only after two chats get one within 60 seconds
+  (C-14.FR-7); the stories confirm each. The
   budget of Slack's Connection, 50 requests a minute shared with every Root message edit, is the one most likely to be
   reached by Pages: one direct chat took about 1.25 sends a second with no `429`
   ([F-154](../../facts.md#rate-limits)), but `chat.postMessage` to many direct chats of one workspace at once was not
-  measured and stays [Pending](../../facts.md#pending), and no limiter of its own is proposed before it is.
+  measured and stays [Pending](../../facts.md#pending), and no limiter for direct messages beyond the Connection's
+  limiter and the spacing of FR-10 (P-98) is proposed before it is.
 - **C-43.FR-12** A direct message never makes anything Broken: only a Destination and a Notification gateway can be
   (CONTEXT.md), and a direct message has neither. Answers that name the person — the bot is blocked, the account is
   unavailable, the messenger or workspace does not accept direct messages — end it with their reason (FR-17); other
@@ -176,11 +178,10 @@ under "Settings", and its provisional value is P-99 of
     `403` `Forbidden: bot can't initiate conversation with a user`, after a block `403` `Forbidden: bot was blocked by
     the user`, and for an id that is no chat `400` `Bad Request: chat not found`, while `getChat` and `getChatMember` do
     not tell whether a person pressed Start ([F-132](../../facts.md#private-chats)). A person's private chat with the
-    bot that an Admin makes a Destination (L2 §1.5, #371) stays a Destination, apart from this: it receives Root
-    messages and Thread replies, while a direct message is a Page of one person; the two share Telegram's budget of that
-    chat under their own limiters. One private chat took about 1.4 sends a second for 30 s with no `429`, so its budget
-    was not reached ([F-135](../../facts.md#private-chats)) and stays [Pending](../../facts.md#pending); the story of
-    that Destination says that its person can also have the rule.
+    bot is never a Destination ([C-35.FR-1](C-35-telegram-chats-and-topics.md), FR-2: `chat_is_private`); the bot
+    sends there only Pages by direct message and the messages of Account links. One private chat took about 1.4 sends a
+    second for 30 s with no `429`, so its budget was not reached ([F-135](../../facts.md#private-chats)) and stays
+    [Pending](../../facts.md#pending).
   - **Mattermost:** `POST /api/v4/channels/direct` with the bot's and the person's ids, then a post with an interactive
     attachment; a bot can write to a person who never wrote to it ([F-028](../../facts.md#threads-and-direct-messages)).
     A person's press there calls the integration URL with the direct channel and the post, and a bot with the role
@@ -234,11 +235,18 @@ under "Settings", and its provisional value is P-99 of
 - **C-43.FR-16** Answers to a press go through the interactive path (C-11.FR-2): Telegram's `answerCallbackQuery`
   within about 15 seconds ([F-010](../../facts.md#buttons)), answered `true` in a private chat too
   ([F-133](../../facts.md#private-chats)); Slack's `response_url`, whose text appears in the direct chat
-  ([F-151](../../facts.md#answers-and-presses)), or an ephemeral answer; a Mattermost answer's `ephemeral_text`, which
-  the server posts in the thread of the pressed post, so that the person did not see it in the direct channel
-  ([F-025](../../facts.md#button-presses-and-answers), [F-144](../../facts.md#threads-and-direct-messages)); a bridge's
-  `answerEvent`. After a press that changes the Alert Group, the delivery worker's edit of FR-8 shows the new state,
-  which in a Mattermost direct channel is what the person sees of the press.
+  ([F-151](../../facts.md#answers-and-presses)), or an ephemeral answer; a bridge's `answerEvent`. In Mattermost a
+  press in a direct channel is answered as C-13.FR-4 answers a press on a Root message: a refusal of FR-15 or
+  C-18.FR-8 is a separate ephemeral post without `root_id`, which shows at once in the channel view
+  ([F-026](../../facts.md#button-presses-and-answers), seen in a channel; in a direct channel it stays
+  [Pending](../../facts.md#pending)), and needs the permission `create_post_ephemeral`, which a bot with the role
+  Member lacks ([F-063](../../facts.md#button-presses-and-answers)). Without it the text goes into the answer's
+  `ephemeral_text`, which the server posts in the thread of the pressed post, so that the person did not see it in
+  the direct channel ([F-025](../../facts.md#button-presses-and-answers),
+  [F-144](../../facts.md#threads-and-direct-messages)): such a bot's refusals are not seen there, which the
+  documentation says, and the Connection check already warns about such a bot with `press_answers_in_thread`
+  (C-13.FR-2). After a press that changes the Alert Group, the delivery worker's edit of FR-8 shows the new state in
+  every messenger.
 
 ### Pages and reachability
 
@@ -323,7 +331,8 @@ under "Settings", and its provisional value is P-99 of
   Slack's did ([F-134](../../facts.md#private-chats), [F-153](../../facts.md#users-and-direct-messages)), but not
   through Do Not Disturb or a muted chat ([F-134](../../facts.md#private-chats),
   [F-146](../../facts.md#threads-and-direct-messages), [F-153](../../facts.md#users-and-direct-messages)); in a Focus
-  mode of the phone Telegram's push came at once but without sound (F-134); an edit pushes in none of the three; and a
+  mode of the phone Telegram's push of a private message came at once but without sound (F-134), while a comment,
+  Mattermost and Slack were not checked in one; an edit pushes in none of the three; and a
   Notification gateway reaches a person whatever their phone and messenger do. Mattermost's push of a direct post with
   Do Not Disturb off was not recorded (F-146) and stays [Pending](../../facts.md#pending), so for Mattermost the
   documentation states only that Do Not Disturb stops the push.
@@ -601,7 +610,10 @@ settles it.
   notifies ([F-029](../../facts.md#edits-and-notifications)); the rate limit is off by default, counted per client
   address ([F-030](../../facts.md#rate-limit-and-server-settings)); `PostEditTimeLimit` is `-1` by default
   ([F-032](../../facts.md#rate-limit-and-server-settings)); an answer's `ephemeral_text` goes to the thread of the
-  pressed post ([F-025](../../facts.md#button-presses-and-answers)).
+  pressed post ([F-025](../../facts.md#button-presses-and-answers)), while a separate ephemeral post without `root_id`
+  shows in the channel view ([F-026](../../facts.md#button-presses-and-answers)) and needs the permission
+  `create_post_ephemeral`, which a bot with the role Member lacks ([F-063](../../facts.md#button-presses-and-answers);
+  FR-16).
 - From the spike, with a bot of the role Member: a person's press on the bot's interactive attachment in the direct
   channel calls the integration URL with the person, the direct channel and the post, the answer's `ephemeral_text` was
   not seen in the direct channel, and the bot edits its own direct post
@@ -613,8 +625,9 @@ settles it.
   239 posts in 15 s to one direct channel met no `429` ([F-147](../../facts.md#rate-limit-and-server-settings);
   FR-10, FR-11, P-98).
 - Pending: the push of a Mattermost direct post with Do Not Disturb off and under `PushNotificationContents`
-  `generic` (F-146); and what `POST /api/v4/channels/direct` answers to a bot whose role lacks the permission to create
-  direct channels (F-145).
+  `generic` (F-146); what `POST /api/v4/channels/direct` answers to a bot whose role lacks the permission to create
+  direct channels (F-145); and whether a separate ephemeral post without `root_id` shows in a direct channel as it did
+  in a channel (F-026).
 
 **Slack.**
 - Earlier: `conversations.open {users}` with the scope `im:write`, `chat.postMessage` to the `U…` id or the `D…`
