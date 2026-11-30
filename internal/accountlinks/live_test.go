@@ -28,6 +28,7 @@ import (
 	"github.com/muster-io/muster/internal/config"
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
+	"github.com/muster-io/muster/internal/db/dbtest/migrated"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/organization"
@@ -45,16 +46,13 @@ var t0 = time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
 func TestLiveLookup(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		ctx := t.Context()
-		conn := config.Database{URL: logging.Secret(s.NewDatabase(t)), SSLMode: "disable"}
+		conn := config.Database{URL: logging.Secret(migrated.NewDatabase(t, s)), SSLMode: "disable"}
 		d, err := db.Open(ctx, conn, conn)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(d.Close)
 		logger := logging.New(&bytes.Buffer{}, logging.LevelInfo)
-		if err := d.Migrate(ctx, logger); err != nil {
-			t.Fatal(err)
-		}
 		if err := organization.Ensure(ctx, organization.NewStore(d.Pool), logger, t0); err != nil {
 			t.Fatal(err)
 		}
@@ -150,7 +148,7 @@ var codeRe = regexp.MustCompile(`[2-9A-HJKMNP-Z]{8}`)
 func TestLiveLinks(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		ctx := t.Context()
-		conn := config.Database{URL: logging.Secret(s.NewDatabase(t)), SSLMode: "disable"}
+		conn := config.Database{URL: logging.Secret(migrated.NewDatabase(t, s)), SSLMode: "disable"}
 		d, err := db.Open(ctx, conn, conn)
 		if err != nil {
 			t.Fatal(err)
@@ -158,9 +156,6 @@ func TestLiveLinks(t *testing.T) {
 		t.Cleanup(d.Close)
 		var log bytes.Buffer
 		logger := logging.New(&log, logging.LevelInfo)
-		if err := d.Migrate(ctx, logger); err != nil {
-			t.Fatal(err)
-		}
 		if err := organization.Ensure(ctx, organization.NewStore(d.Pool), logger, t0); err != nil {
 			t.Fatal(err)
 		}
@@ -385,16 +380,13 @@ func TestLiveLinks(t *testing.T) {
 func TestLivePruneBatches(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		ctx := t.Context()
-		conn := config.Database{URL: logging.Secret(s.NewDatabase(t)), SSLMode: "disable"}
+		conn := config.Database{URL: logging.Secret(migrated.NewDatabase(t, s)), SSLMode: "disable"}
 		d, err := db.Open(ctx, conn, conn)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(d.Close)
 		logger := logging.New(&bytes.Buffer{}, logging.LevelInfo)
-		if err := d.Migrate(ctx, logger); err != nil {
-			t.Fatal(err)
-		}
 		if err := organization.Ensure(ctx, organization.NewStore(d.Pool), logger, t0); err != nil {
 			t.Fatal(err)
 		}
@@ -511,16 +503,13 @@ func TestLivePruneBatches(t *testing.T) {
 func TestLiveConcurrentCodeRequests(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		ctx := t.Context()
-		conn := config.Database{URL: logging.Secret(s.NewDatabase(t)), SSLMode: "disable"}
+		conn := config.Database{URL: logging.Secret(migrated.NewDatabase(t, s)), SSLMode: "disable"}
 		d, err := db.Open(ctx, conn, conn)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(d.Close)
 		logger := logging.New(&bytes.Buffer{}, logging.LevelInfo)
-		if err := d.Migrate(ctx, logger); err != nil {
-			t.Fatal(err)
-		}
 		if err := organization.Ensure(ctx, organization.NewStore(d.Pool), logger, t0); err != nil {
 			t.Fatal(err)
 		}
@@ -602,16 +591,13 @@ func TestLiveConcurrentCodeRequests(t *testing.T) {
 func TestLiveConcurrentLinks(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		ctx := t.Context()
-		conn := config.Database{URL: logging.Secret(s.NewDatabase(t)), SSLMode: "disable"}
+		conn := config.Database{URL: logging.Secret(migrated.NewDatabase(t, s)), SSLMode: "disable"}
 		d, err := db.Open(ctx, conn, conn)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(d.Close)
 		logger := logging.New(&bytes.Buffer{}, logging.LevelInfo)
-		if err := d.Migrate(ctx, logger); err != nil {
-			t.Fatal(err)
-		}
 		if err := organization.Ensure(ctx, organization.NewStore(d.Pool), logger, t0); err != nil {
 			t.Fatal(err)
 		}
@@ -805,7 +791,7 @@ func (b *liveBridgeBot) SendDirectMessage(_ context.Context, _, _, text string) 
 func TestLiveBridgeLinks(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		ctx := t.Context()
-		conn := config.Database{URL: logging.Secret(s.NewDatabase(t)), SSLMode: "disable"}
+		conn := config.Database{URL: logging.Secret(migrated.NewDatabase(t, s)), SSLMode: "disable"}
 		d, err := db.Open(ctx, conn, conn)
 		if err != nil {
 			t.Fatal(err)
@@ -813,9 +799,6 @@ func TestLiveBridgeLinks(t *testing.T) {
 		t.Cleanup(d.Close)
 		var log bytes.Buffer
 		logger := logging.New(&log, logging.LevelInfo)
-		if err := d.Migrate(ctx, logger); err != nil {
-			t.Fatal(err)
-		}
 		if err := organization.Ensure(ctx, organization.NewStore(d.Pool), logger, t0); err != nil {
 			t.Fatal(err)
 		}
@@ -1123,7 +1106,7 @@ func (b *liveSlackBot) code() string {
 func TestLiveSlackLinks(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		ctx := t.Context()
-		conn := config.Database{URL: logging.Secret(s.NewDatabase(t)), SSLMode: "disable"}
+		conn := config.Database{URL: logging.Secret(migrated.NewDatabase(t, s)), SSLMode: "disable"}
 		d, err := db.Open(ctx, conn, conn)
 		if err != nil {
 			t.Fatal(err)
@@ -1131,9 +1114,6 @@ func TestLiveSlackLinks(t *testing.T) {
 		t.Cleanup(d.Close)
 		var log bytes.Buffer
 		logger := logging.New(&log, logging.LevelInfo)
-		if err := d.Migrate(ctx, logger); err != nil {
-			t.Fatal(err)
-		}
 		if err := organization.Ensure(ctx, organization.NewStore(d.Pool), logger, t0); err != nil {
 			t.Fatal(err)
 		}
@@ -1421,7 +1401,7 @@ type userDeletionLive struct {
 func setupUserDeletion(t *testing.T, s dbtest.Server) *userDeletionLive {
 	t.Helper()
 	ctx := t.Context()
-	conn := config.Database{URL: logging.Secret(s.NewDatabase(t)), SSLMode: "disable"}
+	conn := config.Database{URL: logging.Secret(migrated.NewDatabase(t, s)), SSLMode: "disable"}
 	d, err := db.Open(ctx, conn, conn)
 	if err != nil {
 		t.Fatal(err)
@@ -1429,9 +1409,6 @@ func setupUserDeletion(t *testing.T, s dbtest.Server) *userDeletionLive {
 	t.Cleanup(d.Close)
 	l := &userDeletionLive{d: d, conns: map[string]int64{}, log: &bytes.Buffer{}}
 	logger := logging.New(l.log, logging.LevelInfo)
-	if err := d.Migrate(ctx, logger); err != nil {
-		t.Fatal(err)
-	}
 	if err := organization.Ensure(ctx, organization.NewStore(d.Pool), logger, t0); err != nil {
 		t.Fatal(err)
 	}

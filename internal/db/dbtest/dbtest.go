@@ -5,7 +5,8 @@
 
 // Package dbtest runs the integration tests (make test-integration, build tag integration) against every supported
 // PostgreSQL version, each in a container that testcontainers starts from a pinned image digest. A test package calls
-// Main from its TestMain and gets a fresh database per test from NewDatabase.
+// Main from its TestMain and gets a fresh database per test: an empty one from NewDatabase, or a copy of a Template,
+// prepared once per server and test process, from NewDatabaseFrom.
 package dbtest
 
 import (
@@ -103,24 +104,47 @@ func ForEach(t *testing.T, f func(t *testing.T, s Server)) {
 // NewDatabase creates an empty database for the test and drops it when the test ends; it returns its URL.
 func (s Server) NewDatabase(t testing.TB) string {
 	t.Helper()
+	return s.newDatabase(t, "")
+}
+
+// newDatabase creates a database for the test, a copy of the database template unless it is empty, and drops it when
+// the test ends; it returns its URL.
+func (s Server) newDatabase(t testing.TB, template string) string {
+	t.Helper()
 	name := "muster_test_" + strings.ToLower(rand.Text()[:12])
-	if err := s.exec(t.Context(), "CREATE DATABASE "+name); err != nil {
+	create := "CREATE DATABASE " + quote(name)
+	if template != "" {
+		create += " TEMPLATE " + quote(template)
+	}
+	if err := s.exec(t.Context(), create); err != nil {
 		t.Fatalf("create the database %s on PostgreSQL %s: %v", name, s.Version, err)
 	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 30*time.Second)
 		defer cancel()
-		if err := s.exec(ctx, "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
+		if err := s.exec(ctx, "DROP DATABASE "+quote(name)+" WITH (FORCE)"); err != nil {
 			t.Errorf("drop the database %s: %v", name, err)
 		}
 	})
-	u, err := url.Parse(s.URL)
+	u, err := s.databaseURL(name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	u.Path = "/" + name
-	return u.String()
+	return u
 }
+
+// databaseURL is the URL of the database name on s.
+func (s Server) databaseURL(name string) (string, error) {
+	u, err := url.Parse(s.URL)
+	if err != nil {
+		return "", err
+	}
+	u.Path = "/" + name
+	return u.String(), nil
+}
+
+// quote is name as an SQL identifier.
+func quote(name string) string { return pgx.Identifier{name}.Sanitize() }
 
 // Exec runs one statement on the postgres database of s.
 func (s Server) Exec(t testing.TB, sql string) {

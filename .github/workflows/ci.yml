@@ -102,6 +102,14 @@ jobs:
           path: ~/.cache/playwright-debs
           key: ${{ steps.playwright-deps.outputs.key }}
       - run: make ${{ github.event_name == 'pull_request' && 'test-race' || 'test' }}
+      # The screenshots of failed component tests, which web/vitest.config.ts saves; a Go failure leaves none.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: vitest-attachments
+          path: bin/vitest-attachments/
+          if-no-files-found: ignore
+          retention-days: 14
 
   # The integration tests on PostgreSQL 14 and 17, started by testcontainers on the runner's Docker, in three shards
   # by test name (scripts/ci/test-shard.sh), as one job takes too long.
