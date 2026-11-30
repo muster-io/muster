@@ -4,8 +4,8 @@ title: Escalation chains, Notification rules, calls, the ack timeout and Reminde
 capability: C-34
 kind: be
 layer: L2
-depends_on: [S-192, S-169, S-155, S-156, S-157, S-168]
-covers: [C-34.FR-7, C-34.FR-14, C-34.FR-15, C-34.FR-18, C-34.FR-19, C-34.AC-3, C-34.AC-5, C-34.AC-6, C-34.AC-8, C-34.AC-9, C-34.AC-10, C-34.AC-14, C-32.FR-5]
+depends_on: [S-243, S-169, S-155, S-156, S-157, S-168]
+covers: [C-34.FR-7, C-34.FR-14, C-34.FR-15, C-34.FR-18, C-34.FR-19, C-34.AC-3, C-34.AC-5, C-34.AC-6, C-34.AC-8, C-34.AC-9, C-34.AC-10, C-34.AC-14, C-32.FR-5, C-17.FR-1, C-17.FR-5]
 files_touched:
   - internal/groups/escalation.go
   - internal/groups/escalation_test.go
@@ -39,9 +39,9 @@ files_touched:
 acceptance:
   - "[C-34.FR-14, C-34.AC-3, C-34.AC-6] While an Alert Group is kept back no Escalation chain starts on it and no step is made, no action of a Notification rule and no call through a Notification gateway is made for it, no `escalation_webhook` is sent and its ack timeout sends no notice (the Alert Group of C-34.AC-3 records no step of its Route's chain); a firing Alert Group of a Route with a chain and no Destination, created during a window of that Route, starts no chain at its creation, as C-32.FR-5 would otherwise have it, and its chain starts when the window ends, its gateway step calling the fake gateway (`escalation_test.go`, `engine_test.go`, `test/e2e/maintenance_chains_test.go`)."
   - "[C-34.FR-15, C-34.AC-9] When an Alert Group becomes kept back, the Escalation chains running on it stop as at a start-over, and so do the runs of the Notification rules they started, so that the stop check of C-30.FR-4 drops their waiting calls: a call that the chain queued is not sent; its running ack timeout stops; its Assignees and Unclaimed stay as they are (`escalation_test.go`, `runs_integration_test.go`, `sender_test.go`, `calls_integration_test.go`)."
-  - "[C-34.FR-18, C-34.FR-19, C-34.AC-9, C-34.AC-5] When it stops being kept back while firing and nobody owns it, its chains — or its ack timeout where no chain applies — start over at their first step, once, at the same moment as the Publication or the Thread reply of S-192; for one never published they start at its first Publication, and where no Destination can publish it when it stops being kept back; its first ack timeout notice comes `route.ack_timeout` after it; one acknowledged or snoozed during the window starts none and gets its Reminders (`escalation_test.go`, `timers_test.go`, `test/e2e/maintenance_chains_test.go`)."
+  - "[C-34.FR-18, C-34.FR-19, C-34.AC-9, C-34.AC-5, C-17.FR-1] When it stops being kept back while firing and nobody owns it, its chains — or its ack timeout where no chain applies — start over at their first step, once, at the same moment as the Publication or the Thread reply of S-243; for one never published they start at its first Publication, and where no Destination can publish it when it stops being kept back; its first ack timeout notice comes `route.ack_timeout` after it; one acknowledged or snoozed during the window starts none and gets its Reminders (`escalation_test.go`, `timers_test.go`, `test/e2e/maintenance_chains_test.go`)."
   - "[C-34.FR-7, C-34.AC-8] A Team that joins an Alert Group whose chains run leaves them running with no step skipped, whether or not the Team is in a window; an Alert Group that is no longer kept back because a Team joined starts its chains at that Publication or Thread reply only when it is firing and nobody owns it (`escalation_test.go`, `test/e2e/maintenance_chains_test.go`)."
-  - "[C-34.FR-15, C-34.AC-10] An acknowledged Alert Group kept back past its next Reminder gets no Reminder then; with auto-unacknowledge on, that Reminder does not count as unanswered, and the next one after the window is sent as scheduled; the Reminders keep their schedule (`timers_test.go`, `test/e2e/maintenance_chains_test.go`)."
+  - "[C-34.FR-15, C-34.AC-10, C-17.FR-5] An acknowledged Alert Group kept back past its next Reminder gets no Reminder then; with auto-unacknowledge on, that Reminder does not count as unanswered, and the next one after the window is sent as scheduled; the Reminders keep their schedule (`timers_test.go`, `test/e2e/maintenance_chains_test.go`)."
   - "[C-34.FR-14, C-34.AC-14] A Route whose only Destination is an outgoing webhook in events mode starts no ack timeout and no chain while the Alert Group is kept back, since a delivered `created` event is not its Publication (`timers_test.go`, `test/e2e/maintenance_chains_test.go`)."
   - "[C-32.FR-5] The table-driven test of the points that start, start over and stop the chains has the rows of a Maintenance window: becoming kept back stops, ending while firing and unowned starts over, ending while acknowledged or snoozed starts none, a Team that joins stops none (`escalation_test.go`)."
 verify: "make ci test-integration e2e-go docs-check"
@@ -67,7 +67,10 @@ issue: null
 
 **OUT**
 
-- The state and events: S-191. What is published and sent: S-192. The pages: S-194, S-195.
+- The state and events: S-191 at an Alert Group's own moments, S-242 at a window's. What is held while kept back:
+  S-192; what is published and sent when it stops being kept back: S-243. The pages: S-194, S-195.
+- An Alert Group attached to a main Alert Group, whose chains stop on Attach and which is kept back with its main
+  Alert Group (journal D768): S-204, which extends the predicate of this story.
 
 ## Contracts
 
@@ -145,8 +148,8 @@ None.
 
 - Suggested commit: `feat(escalation): stop escalation chains and timers of kept-back alert groups and start them over at the end of a window`.
 - Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. No migration.
-- With S-191 to S-193 merged the behaviour of C-34 is complete in the backend; before it, on `edge`, do not open windows
-  on an installation that relies on chains (S-191 Notes).
+- With S-190 to S-193 and S-241 to S-243 merged the behaviour of C-34 is complete in the backend; before it, on `edge`,
+  do not open windows on an installation that relies on chains (S-191 Notes).
 - The check of a Notification gateway's stop (C-30.FR-4) is existing behaviour that this story extends; it adds no
   setting.
 - C-32.FR-5's table gains its Maintenance-window rows here; the half of that FR about new Alerts that remove an
@@ -159,13 +162,15 @@ None.
 | C-34.FR-7 | partial | a joining Team never stops chains; the rule is completed by S-191 |
 | C-34.FR-14 | full | |
 | C-34.FR-15 | full | |
-| C-34.FR-18 | partial | the chains and the ack timeout; the Publication with the mark is completed by S-192 |
-| C-34.FR-19 | partial | the chains starting over; the Thread reply and `destination_joined` are completed by S-192 |
+| C-34.FR-18 | partial | the chains and the ack timeout; the Publication with the mark is completed by S-243 |
+| C-34.FR-19 | partial | the chains starting over; the Thread reply and `destination_joined` are completed by S-243 |
 | C-34.AC-3 | partial | no step of the Route's chain is recorded; the rest is completed by S-191 and S-192 |
-| C-34.AC-5 | partial | the chain and the ack timeout notice; the publications and the Storm are completed by S-192 |
+| C-34.AC-5 | partial | the chain and the ack timeout notice; the publications and the Storm are completed by S-243 |
 | C-34.AC-6 | full | |
 | C-34.AC-8 | partial | the chains left running; the rule and the event are completed by S-191 |
-| C-34.AC-9 | partial | the chain; the times (S-190), the decision (S-191), the Root message and Thread reply (S-192) complete it |
+| C-34.AC-9 | partial | the chain; the times (S-241), the decision (S-242), the Root message (S-192) and the Thread reply (S-243) complete it |
 | C-34.AC-10 | full | |
 | C-34.AC-14 | partial | no chain until the end; the events are completed by S-192 |
 | C-32.FR-5 | partial | the Maintenance-window rows of its table |
+| C-17.FR-1 | partial | revised for L2: the ack timeout stops while kept back and starts at the end of the window; a `created` event of a kept-back Alert Group that is not its Publication is S-192's |
+| C-17.FR-5 | full | revised for L2: a Reminder due while kept back is not sent and does not count as unanswered |
