@@ -195,7 +195,10 @@ func TestRouteMessageLayout(t *testing.T) {
 	// C-38.AC-4, AC-11: the refusals change nothing.
 	_, etag = rt.read()
 	swap := func(from, to string) string { return strings.Replace(layout, from, to, 1) }
-	eleven := `{"field":"severity"}` + strings.Repeat(`,{"field":"label","label":"l"}`, 10)
+	eleven := `{"field":"severity"}`
+	for i := range 10 {
+		eleven += fmt.Sprintf(`,{"field":"label","label":"l%d"}`, i)
+	}
 	for _, c := range []struct {
 		name, layout string
 		header       []string
