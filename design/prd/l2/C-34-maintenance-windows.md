@@ -92,6 +92,15 @@ event table](../l1/reference.md#lifecycle-events-added-in-l2).
   deletion of a window may only make it no longer kept back, never kept back: a joining Team never stops the chains
   already running (FR-7), and a window whose end is extended or whose `maintenance.urgent_passes` is turned off again
   does not take back an Alert Group it already let go.
+
+  _Revised for L2 (2026-11-30, journal D768):_ an Alert Group attached to a main Alert Group (C-37) is not decided by
+  FR-6, FR-7 and FR-9 on its own: whether it is kept back is decided on its main Alert Group only, and it is kept back
+  exactly while its main Alert Group is, by the main Alert Group's windows, whatever windows cover its own Route,
+  Integrations and Teams. The main Alert Group is decided by its own Alerts, never by those of its attached Alert
+  Groups (C-37.FR-7). So an Attach to a kept-back main Alert Group makes an Alert Group kept back, an Attach to one
+  that is not kept back makes it no longer kept back, and when its main Alert Group becomes kept back or stops being
+  kept back, it does too, in the same transaction (C-37.FR-3). A Detach decides it again by FR-6 to FR-9 as at its
+  creation, so that a window that covers its own Route, Integrations or Teams keeps it back from then on.
 - **C-34.FR-9** `maintenance.urgent_passes` is a setting of each window, off by default. An Urgent Alert Group
   (C-26.FR-8) passes only when every window that would keep it back lets Urgent Alert Groups through; an Alert Group
   that such windows keep back stops being kept back as soon as it becomes Urgent, whether by its Alerts or by its
@@ -128,6 +137,13 @@ event table](../l1/reference.md#lifecycle-events-added-in-l2).
   Alert Group is firing and nobody owns it, and Quiet otherwise; every cause behaves the same, a change of
   configuration such as a raised Minimum severity included (ADR-0018 as amended). Both are of the Timeline kind
   `system` and are system transitions of the dispatcher with Muster as the actor (ADR-0016; journal D513).
+
+  _Revised for L2 (2026-11-30, journal D768):_ an attached Alert Group records `maintenance_started` and
+  `maintenance_ended` when its main Alert Group does, naming the main Alert Group's windows and cause; an Attach that
+  makes it no longer kept back records the cause "attached to an Alert Group that is not kept back", and a Detach that
+  does the cause "detached" (FR-8). While it is attached both are Quiet and carry no Mentions, as every event on it
+  (C-37.FR-7); a Detach is recorded on an Alert Group no longer attached, so its `maintenance_ended` follows this
+  requirement as any other.
 - **C-34.FR-14** While it is kept back, no Escalation chain starts on it and no step is made (ADR-0004, ADR-0018), no
   action of a Notification rule (C-31) and no call through a Notification gateway (C-30) is made for it, no
   `escalation_webhook` is sent, and its ack timeout sends no notice. An Alert Group created while kept back has had no

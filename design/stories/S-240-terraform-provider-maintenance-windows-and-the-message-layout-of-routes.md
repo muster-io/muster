@@ -58,8 +58,9 @@ issue: null
 
 **OUT**
 
-- Muster's side: the windows and their API (S-190), what a window keeps back (S-191 to S-193), the layout and its API
-  (S-210). This story changes nothing in Muster's repository.
+- Muster's side: the windows and their API (S-190), their timer rows, retention and cascade (S-241), what a window
+  keeps back (S-191 to S-193, S-242 and S-243), the layout and its API (S-210). This story changes nothing in Muster's
+  repository.
 - A data source of windows, and a list of the Alert Groups a window keeps back: windows are written, not looked up.
 - Muster's documentation: the page of S-196 shows the API; naming the resource there once the provider's release
   carries it is a documentation change in Muster's repository.
@@ -160,14 +161,13 @@ The pull request carries this output and the acceptance run on the four CLI vers
 
 ## Open questions
 
-1. **`managed_by` on windows.** C-33.FR-13 marks the configuration objects of C-33.FR-5, and S-190 gives windows no
-   `managed_by`: a window is short-lived, and CI jobs open windows as often as Terraform does. Recommended: no mark on
-   windows, and the resource sends none; the alternative is a `managed_by` column on `maintenance_windows`, added by a
-   story of Muster before this one.
-2. **An ended window in the state.** A window ends by the clock and is removed by retention a year later. Recommended,
-   as the Contracts say: an ended window stays in the state, a change of it plans a replacement, and a `404` for it
-   keeps the state, so that a configuration that keeps a past window plans nothing; the alternative, removing it from
-   the state, makes the next plan try to create a window in the past, which Muster refuses.
+1. **`managed_by` on windows (settled).** C-33.FR-13 marks the configuration objects of C-33.FR-5, and S-190 gives
+   windows no `managed_by`: a window is short-lived, and CI jobs open windows as often as Terraform does. Settled by the
+   maintainer (journal D768, as this story recommended): no mark on windows, and the resource sends none.
+2. **An ended window in the state (settled).** A window ends by the clock and is removed by retention (S-241) a year
+   later. Settled by the maintainer (journal D768, as this story recommended): an ended window stays in the state, a
+   change of it plans a replacement, and a `404` for it keeps the state, so that a configuration that keeps a past
+   window plans nothing.
 
 ## Notes
 

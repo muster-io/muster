@@ -4,8 +4,8 @@ title: The line of an attached Alert Group and of its main Alert Group in every 
 capability: C-37
 kind: be
 layer: L2
-depends_on: [S-203, S-126, S-168, S-113, S-081, S-075, S-100, S-067]
-covers: [C-37.FR-1, C-37.FR-7, C-37.FR-10, C-37.FR-11, C-37.FR-15, C-37.AC-1, C-37.AC-5, C-37.AC-6, C-37.AC-7, C-37.AC-8, C-09.FR-14, C-09.FR-22]
+depends_on: [S-203, S-126, S-168, S-113, S-081, S-075, S-100, S-067, S-204, S-243]
+covers: [C-37.FR-1, C-37.FR-7, C-37.FR-8, C-37.FR-10, C-37.FR-11, C-37.FR-15, C-37.AC-1, C-37.AC-5, C-37.AC-6, C-37.AC-7, C-37.AC-8, C-37.AC-13, C-09.FR-14, C-09.FR-22]
 files_touched:
   - internal/messages/layout.go
   - internal/messages/layout_test.go
@@ -23,6 +23,8 @@ files_touched:
   - internal/delivery/render_test.go
   - internal/delivery/enqueue.go
   - internal/delivery/enqueue_test.go
+  - internal/delivery/publication.go
+  - internal/delivery/publication_test.go
   - internal/delivery/threads.go
   - internal/delivery/threads_test.go
   - internal/delivery/rerender_integration_test.go
@@ -47,6 +49,8 @@ acceptance:
   - "[C-37.FR-10, C-37.AC-5] The Root message of an Alert Group that the main Alert Group's resolve resolved is edited to the layout of its resolved status with \"Resolved with #1287\", and a `status_followed` on a resolve shows no Thread reply (`render_test.go`, `test/e2e/attach_messages_test.go`)."
   - "[C-37.FR-11, C-37.AC-8] The Root messages of a main Alert Group show, Quietly, the line \"Attached: #1288, #1290\" with up to five numbers and \"+{K} more\", without links, and nothing is written in its Thread for an attachment; a press of Ack on the Root message of `#1287` in the fake Mattermost, Telegram and Slack servers and through the fake bridge acknowledges `#1288` too, and the private answer says \"Acknowledged #1287 and 1 attached Alert Group\" in the language of the Route, with the Russian plural (`render_test.go`, `replies_test.go`, `callback_test.go`, `presses_test.go`, `test/e2e/attach_messages_test.go`)."
   - "[C-37.FR-1] A messenger has no button and no Text command for Attach or Detach: the button sets, the Root message of any status and the Text commands of Bridges and Telegram offer none, and a Text command `attach` is answered as an unknown command (`buttons_test.go`, `commands_test.go`)."
+  - "[C-37.FR-7, C-37.AC-13] While an attached Alert Group is kept back with its main Alert Group, its line is not published in a Destination where it was never published, a Destination it reaches meanwhile included, and is edited Quietly where it was; when its main Alert Group stops being kept back, the line is published Quietly in each Destination where it was never published and brought to its current state where it was, and no Thread reply \"The Maintenance window ended\" is sent for it (`publication_test.go`, `enqueue_test.go`, `threads_test.go`, `test/e2e/attach_messages_test.go`)."
+  - "[C-37.FR-7, C-37.FR-8, C-37.FR-10] While an Alert Group is kept back, the Thread replies of `attached` and `detached` are not sent (C-34.FR-11); an Attach that releases it (cause `attached`) publishes it Quietly as its line where it was never published and edits its Root message to the line, Quietly, where it was, with no Thread reply of C-34.FR-19; a Detach that releases it (cause `detached`) sends its `detached` reply, since it is no longer kept back, and is its first Publication where it was never published — Loud with the Mentions of the entries for `new_alert_group` if firing and nobody owns it (C-34.FR-18) — or, where it was published, edits its Root message back to its status and sends the Thread reply of C-34.FR-19 where it is firing and nobody owns it (`publication_test.go`, `enqueue_test.go`, `threads_test.go`, `test/e2e/attach_messages_test.go`)."
   - "[C-37.FR-15] The messenger column of the table of FR-15 is as it says — `attached` a Root message edit and a Thread reply, `alert_group_attached` a Root message update, `status_followed` an update of its line and on a resolve the Root message of its resolved status, `detached` an edit back and a Thread reply, `alert_group_detached` a Root message update — checked row by row in a table-driven test (`enqueue_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
@@ -66,10 +70,16 @@ issue: null
 - The line "Attached: #1288, #1290" on the Root messages of a main Alert Group, the buttons that act through it, and the
   private answer to a press (C-37.FR-11).
 - The messenger column of the table of FR-15, and that messengers offer no Attach or Detach (C-37.FR-1, FR-15).
+- The line of a kept-back attached Alert Group (C-37.FR-7 as revised, C-34.FR-11; journal D768): not published where it
+  never was and edited Quietly where it was, while its main Alert Group is kept back; when its main Alert Group stops
+  being kept back (S-243), published Quietly as its line where it never was, brought to date where it was, and no
+  Thread reply "The Maintenance window ended" for it.
 
 **OUT**
 
-- The state, the Commands, following and the endings on a resolve: S-202, S-203. The stopping of chains and timers: S-204.
+- The state, the Commands, following and the endings on a resolve: S-202, S-203. The stopping of chains and timers, and
+  the keeping back of an attached Alert Group with its main one: S-204.
+- Holding delivery while kept back and the release of a Maintenance window for every Alert Group: S-192 and S-243.
 - The list filter, bulk Attach, statistics and webhook events: S-206. The pages: S-207. The documentation: S-208.
 
 ## Contracts
@@ -93,6 +103,21 @@ issue: null
   three, a `FormUpdate` that is the Root message of the resolved status for a `status_followed` on a resolve) in place
   of S-202's `FormNothing`. A Root message in a Destination reached meanwhile is a Quiet Publication of the line
   (C-26.FR-5 with C-37.FR-7).
+- **Kept back with the main Alert Group** (`internal/delivery/publication.go`, `enqueue.go`, `threads.go`): an attached
+  Alert Group that S-204 keeps back is held as S-192 holds any kept-back Alert Group, so its line is not published in a
+  Destination where it never was and is edited Quietly where it was; at its release, which S-243 makes from the
+  `groups.Rendering` of `maintenance_ended`, `publication.go` publishes the line Quietly where it was never published —
+  never Loudly, since every event of an attached Alert Group is Quiet (C-37.FR-7) — and brings it to date where it
+  was, and `threads.go` sends no Thread reply "The Maintenance window ended" for it.
+- **A release by Attach or Detach** (`publication.go`, `enqueue.go`, `threads.go`; the causes `attached` and `detached`
+  of S-204): while an Alert Group is kept back, the Thread replies of `attached` and `detached` are not sent, as no
+  Thread reply is (C-34.FR-11); a Detach that releases it sends its `detached` reply, since it is no longer kept back.
+  An Attach that releases it publishes it Quietly as its line where it was never published, and edits its Root message
+  to the line, Quietly, where it was, with no Thread reply of C-34.FR-19 (C-37.FR-7). A Detach that releases it is its
+  first Publication where it was never published, under C-34.FR-18 (Loud if it is firing and nobody owns it), and
+  where it was published edits its Root message back to its status (C-37.FR-10) and sends the Thread reply of
+  C-34.FR-19 where it is firing and nobody owns it. Its chains start over once at that Detach, a rule of S-204. The
+  wording of the mark and of that reply for a release that is not a window's end is S-243's Open question 3.
 - **Threads** (`internal/delivery/threads.go`): a Thread reply that is due for an Alert Group found attached — a
   Reminder, an ack timeout notice, an earlier Page — is dropped (`thread_replies.state` `dropped`) and never sent; the
   replies of `attached` and `detached` are never dropped for that reason.
@@ -146,19 +171,22 @@ curl -s 127.0.0.1:18065/_fake/requests | jq -r '[.[] | select(.path | test("/pos
 `test/e2e/attach_messages_test.go` repeats these checks in Mattermost, Telegram and Slack, adds the Bridge past its edit
 window, the line with more than five attached Alert Groups, a Reminder that was queued before an Attach, a main Alert
 Group acknowledged by a Text command of a bridge, and the absence of a Text command `attach` in each messenger that
-has Text commands.
+has Text commands. With a Maintenance window on the Route of `#1287` only (C-37.AC-13), it attaches `#1288`, adds a
+Destination that `#1288` reaches meanwhile and checks that no line is posted there and no Thread reply "The
+Maintenance window ended" is sent for `#1288` when the window ends, while its line is published Quietly in that
+Destination then.
 
 ## Open questions
 
-1. **How a bridge learns that a message is a line.** C-37.FR-10 says the `layout` sent to bridges carries the same line
-   (C-29.FR-8) but the `MessageLayout` of `api/bridge.yaml` has no field for it. This contract uses `notices` and
-   `links` of the existing layout, so a bridge renders the line as it renders any notice and the libraries S-127 and
-   S-128 need no change; a bridge cannot tell the line from a notice, and one that drops buttons with `layout` gets none
-   anyway. The maintainer confirms, or asks for a field `attached_to` on `MessageLayout`, which would add a story in
-   `muster-io/muster-bridge-go` and `muster-io/muster-bridge-python`.
-2. **The private answer for a Takeover.** FR-11's text names Acknowledge; this contract uses the same count for a
-   Takeover ("Took over #1287 and 1 attached Alert Group"), the Snooze buttons and Unack alike, with the Command's own
-   word from `command.*`. The maintainer confirms the wording.
+1. **How a bridge learns that a message is a line (settled).** C-37.FR-10 says the `layout` sent to bridges carries the
+   same line (C-29.FR-8) but the `MessageLayout` of `api/bridge.yaml` has no field for it. Settled by the maintainer
+   (journal D764, as this story recommended): the line rides on `notices` and `links` of the existing layout, with no
+   field on `MessageLayout`, so a bridge renders the line as it renders any notice and the libraries S-127 and S-128
+   need no change.
+2. **The private answer for a Takeover (settled).** FR-11's text names Acknowledge. Settled by the maintainer (journal
+   D764, as this story recommended): the answers to presses are worded by analogy, with the same count for a Takeover
+   ("Took over #1287 and 1 attached Alert Group"), the Snooze buttons and Unack alike, and the Command's own word from
+   `command.*`.
 
 ## Notes
 
@@ -174,7 +202,8 @@ has Text commands.
 | ID | Covered | Note |
 |---|---|---|
 | C-37.FR-1 | partial | no button or Text command in messengers; the Commands and Permission are completed by S-202, the UI by S-207 |
-| C-37.FR-7 | partial | the messenger side of the rule: only an update of the line, a Quiet line in a new Destination; the status, loudness and independence of the main Alert Group are completed by S-203 |
+| C-37.FR-7 | partial | the messenger side of the rule: only an update of the line, a Quiet line in a new Destination, and the line of a kept-back attached Alert Group held and published Quietly at the release (journal D768); the status, loudness and independence of the main Alert Group are completed by S-203 |
+| C-37.FR-8 | partial | revised for L2 (journal D768): the messages of a Detach that ends the keeping back — the `detached` reply, the first Publication or the Root message edited back with the Thread reply of C-34.FR-19; what Detach keeps is S-202's, the chains starting over once S-204's |
 | C-37.FR-10 | full | |
 | C-37.FR-11 | full | |
 | C-37.FR-15 | partial | the messenger column; the state's rows S-202, S-203; webhooks S-206 |
@@ -183,6 +212,7 @@ has Text commands.
 | C-37.AC-6 | partial | the Root message edited back; the Reminder 4 hours later is S-204 |
 | C-37.AC-7 | partial | the line in a new Destination; the entries S-203 |
 | C-37.AC-8 | full | |
+| C-37.AC-13 | partial | the line not published in a Destination reached meanwhile and no Thread reply at the end; the state, the events and no chain are S-204's |
 | C-09.FR-14 | partial | revised for L2: the Root message's line of an attached Alert Group and of its main one; the notice, the section and the Alerts on the page are S-206 and S-207 |
 | C-09.FR-22 | partial | revised for L2: the messenger column of the five events of Attach and Detach; the rows are S-202 and S-203 |
 | reference.md Loud and Quiet | partial | revised for L2: every event of an attached Alert Group Quiet in the messengers; the rule is S-203's |

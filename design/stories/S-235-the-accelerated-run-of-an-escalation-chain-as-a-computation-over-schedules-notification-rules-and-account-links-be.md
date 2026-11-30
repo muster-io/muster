@@ -141,13 +141,14 @@ make lint-arch
 
 ## Open questions
 
-- **The shape of the request and of the timeline.** The PRD names the operation, what it takes and what the timeline
-  shows, not the schema; this story names `plays`, `ChainPlay` and `ChainPlayEntry` as above, with the origin of each
-  chain — the Route or the Team that names it — in the request because the Destinations of a Page depend on it
-  (C-32.FR-8). Say if the review wants the origin found by the server from the chain alone (a chain may be named by
-  several Routes and Teams, so it could not).
-- **Which gaps and reasons.** C-32.FR-14 names the skip reasons in words; this story reuses their codes. A skip that has
-  no code in the spec today would be added to `ChainPlayEntry.reason` as a new value.
+- **The shape of the request and of the timeline (settled).** The PRD names the operation, what it takes and what the
+  timeline shows, not the schema; this story names `plays`, `ChainPlay` and `ChainPlayEntry` as above, with the origin
+  of each chain — the Route or the Team that names it — in the request because the Destinations of a Page depend on it
+  (C-32.FR-8); the server could not find the origin from the chain alone, since a chain may be named by several Routes
+  and Teams. Settled by the maintainer (journal D764): the shape is accepted.
+- **Which gaps and reasons (settled).** C-32.FR-14 names the skip reasons in words; this story reuses their codes. A
+  skip that has no code in the spec today would be added to `ChainPlayEntry.reason` as a new value. Settled by the
+  maintainer (journal D764): the reuse of the skip codes is accepted.
 
 ## Notes
 
