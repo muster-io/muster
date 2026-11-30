@@ -15,6 +15,6 @@ BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '5min';
 
-ALTER TABLE routes ADD COLUMN IF NOT EXISTS message_layout jsonb;
+ALTER TABLE routes ADD COLUMN message_layout jsonb;
 
 COMMIT;

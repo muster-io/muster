@@ -2568,20 +2568,56 @@ func TestRouteMessageLayout(t *testing.T) {
 	}
 }
 
-// TestRouteMessageLayoutUnreadable: a stored layout that cannot be read fails the read of the Route and of the list,
-// rather than passing for Muster's default.
+// TestRouteMessageLayoutUnreadable: a stored layout that does not parse never takes the Routes down — the Route and
+// the list read it as Muster's default marked as the Route's own; sent back unchanged it writes nothing; an update of
+// another field keeps the choice; and the reset stores null, which repairs the Route, with the Audit log of the choice.
+// A new layout replaces the value too.
 func TestRouteMessageLayoutUnreadable(t *testing.T) {
 	svc, store, _ := newService(t)
+	def := DefaultMessageLayout()
+	bad := []byte(`{"order":`)
 	r, err := svc.Create(t.Context(), by, input("infra"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	store.find(r.PublicID).MessageLayout = []byte(`{"order":`)
-	if _, err := svc.Get(t.Context(), r.PublicID); err == nil || !strings.Contains(err.Error(), "message layout") {
-		t.Errorf("get: %v", err)
+	store.find(r.PublicID).MessageLayout = bad
+	read, err := svc.Get(t.Context(), r.PublicID)
+	if err != nil || !read.OwnMessageLayout || !read.MessageLayout.Equal(def) {
+		t.Fatalf("get: %+v, %v", read.MessageLayout, err)
 	}
-	if _, err := svc.List(t.Context()); err == nil {
-		t.Error("list: no error")
+	if list, err := svc.List(t.Context()); err != nil || !list.Routes[0].OwnMessageLayout ||
+		!list.Routes[0].MessageLayout.Equal(def) {
+		t.Errorf("list: %+v, %v", list.Routes, err)
+	}
+	audits := len(store.audit)
+	back := input("infra")
+	back.OwnMessageLayout, back.MessageLayout = ptr(true), &read.MessageLayout
+	if got, err := svc.Update(t.Context(), by, r.PublicID, &read.Version, back); err != nil ||
+		got.Version != read.Version || len(store.audit) != audits || string(store.find(r.PublicID).MessageLayout) !=
+		string(bad) {
+		t.Errorf("sent back: version %d, %v, stored %s", got.Version, err, store.find(r.PublicID).MessageLayout)
+	}
+	reset := input("infra")
+	reset.OwnMessageLayout = ptr(false)
+	got, err := svc.Update(t.Context(), by, r.PublicID, &read.Version, reset)
+	if err != nil || got.OwnMessageLayout || !got.MessageLayout.Equal(def) || got.Version != read.Version+1 ||
+		store.find(r.PublicID).MessageLayout != nil {
+		t.Fatalf("reset: %+v, %v, stored %s", got, err, store.find(r.PublicID).MessageLayout)
+	}
+	if d := lastDiff(t, store); len(d) != 1 || d["/own_message_layout"] != "true -> false" {
+		t.Errorf("the reset recorded %v", d)
+	}
+	if again, err := svc.Get(t.Context(), r.PublicID); err != nil || again.OwnMessageLayout {
+		t.Errorf("read after the reset: %+v, %v", again.OwnMessageLayout, err)
+	}
+
+	store.find(r.PublicID).MessageLayout = bad
+	mine := ownLayout()
+	replace := input("infra")
+	replace.OwnMessageLayout, replace.MessageLayout = ptr(true), &mine
+	if got, err := svc.Update(t.Context(), by, r.PublicID, nil, replace); err != nil || !got.MessageLayout.Equal(mine) ||
+		storedLayoutOf(t, store, r.PublicID) == nil || !storedLayoutOf(t, store, r.PublicID).Equal(mine) {
+		t.Errorf("replaced: %+v, %v", got.MessageLayout, err)
 	}
 }
 

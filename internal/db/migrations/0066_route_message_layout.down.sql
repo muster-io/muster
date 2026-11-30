@@ -8,6 +8,6 @@ BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '5min';
 
-ALTER TABLE routes DROP COLUMN IF EXISTS message_layout;
+ALTER TABLE routes DROP COLUMN message_layout;
 
 COMMIT;
