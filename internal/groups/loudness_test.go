@@ -119,6 +119,11 @@ var loudnessCases = []loudnessCase{
 		[]string{"owner", "rise_to_urgent"}, func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
 			return h.rise(t, func(g *dbgen.LockGroupsRow) { h.acknowledge(g) })
 		}},
+	{"alerts added, removing the acknowledgement", EventAlertsAdded, MentionNewAlerts, true,
+		[]string{"owner", "new_alerts"}, func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+			h.db.routes[2].NewAlertsRemoveAck = true
+			return h.join(t, func(g *dbgen.LockGroupsRow) { h.acknowledge(g) })
+		}},
 	{"takeover", EventTakeover, "", false, []string{"previous_owner"},
 		func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
 			h.people()
@@ -329,6 +334,23 @@ func TestLoudnessReads(t *testing.T) {
 			t.Errorf("entries %v, want %v", got, want)
 		}
 	})
+	t.Run("new alerts that remove the acknowledgement", func(t *testing.T) {
+		// The setting comes with the Route's policy that grouping reads, as the Loud events do (C-36.FR-6).
+		h := quietRoute(t)
+		h.db.routes[2].NewAlertsRemoveAck = true
+		var before int
+		g := h.join(t, func(g *dbgen.LockGroupsRow) {
+			h.acknowledge(g)
+			before = h.db.calls["GetRoutePolicy"]
+		})
+		if n := h.db.calls["GetRoutePolicy"] - before; n != 0 || g.Status != "firing" {
+			t.Errorf("the removal read the route policy %d times, %s", n, g.Status)
+		}
+		if e := h.only(t, g, EventAlertsAdded); e.Loudness.String != "loud" || !slices.Equal(e.Mentions,
+			[]string{"owner"}) {
+			t.Errorf("alerts_added %+v", e.InsertTimelineEntryParams)
+		}
+	})
 	t.Run("ack timeout", func(t *testing.T) {
 		h := quietRoute(t)
 		g := ackAt(15*time.Minute)(t, h)
@@ -453,5 +475,22 @@ func TestLoudnessOf(t *testing.T) {
 		!slices.Equal(rowOf(EventUrgencyRaised, VariantRemoves).Mentions,
 			[]Mention{MentionOwner, MentionRiseToUrgent}) {
 		t.Errorf("urgency_raised removing the acknowledgement: %s %v", l, ms)
+	}
+	// The removal by new Alerts mentions the Owner whatever the Route lists, and new_alerts where it lists it
+	// (C-36.FR-6, C-36.AC-3).
+	removal := rowOf(EventAlertsAdded, VariantRemoves)
+	for _, c := range []struct {
+		loud *loudSettings
+		want []Mention
+	}{
+		{none, []Mention{MentionOwner}},
+		{loudOf([]string{"reopen", "rise_to_urgent"}), []Mention{MentionOwner}},
+		{loudOf([]string{"new_alerts"}), []Mention{MentionOwner, MentionNewAlerts}},
+		{nil, []Mention{MentionOwner, MentionNewAlerts}},
+	} {
+		e := entry{Event: EventAlertsAdded, Variant: VariantRemoves, From: StatusAcknowledged}
+		if l, ms := loudnessOf(removal, e, c.loud); l != Loud || !slices.Equal(ms, c.want) || !governs(e) {
+			t.Errorf("alerts_added removing the acknowledgement on %+v: %s %v", c.loud, l, ms)
+		}
 	}
 }

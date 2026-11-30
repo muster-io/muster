@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/groups/dbgen"
 	"github.com/muster-io/muster/internal/ingest"
 	"github.com/muster-io/muster/internal/live"
@@ -312,6 +313,12 @@ func TestAckTimeoutStartsOver(t *testing.T) {
 				return h.rise(t, set)
 			},
 			snooze},
+		{"new alerts that remove the acknowledgement",
+			func(t *testing.T, h *harness, set func(*dbgen.LockGroupsRow)) *dbgen.LockGroupsRow {
+				h.db.routes[2].NewAlertsRemoveAck = true
+				return h.join(t, set)
+			},
+			ack},
 		{"the release of a disabled owner", firingAgain(func(h *harness, _ *dbgen.LockGroupsRow) (Result, error) {
 			after, err := h.svc.ReleaseOwner(t.Context(), nil, bobID, ReasonOwnerDisabled)
 			if after != nil {
@@ -1123,8 +1130,9 @@ func TestOwnerAnswers(t *testing.T) {
 // Alert and of a released Owner being their own; any other reason has none.
 func TestStatusReasonCode(t *testing.T) {
 	for reason, want := range map[string]string{
-		ReasonNoAnswer: "reminders_unanswered", ReasonOwnerDisabled: "owner_disabled",
-		ReasonOwnerDeleted: "owner_deleted", ingest.ResolveResolved: "resolved", ingest.ResolveGone: "gone",
+		ReasonNoAnswer: "reminders_unanswered", ReasonMinimumSeverity: "minimum_severity",
+		ReasonNewAlerts: "new_alerts", ReasonOwnerDisabled: "owner_disabled", ReasonOwnerDeleted: "owner_deleted",
+		ingest.ResolveResolved: "resolved", ingest.ResolveGone: "gone",
 		ingest.ResolveStale: "stale", ingest.ResolveIntegrationDeleted: "integration_deleted",
 		"Integration prod-eu deleted": "", "": "",
 	} {
@@ -1226,6 +1234,113 @@ func TestChainsAndTheAckTimeout(t *testing.T) {
 		h.publish(t, g, t0.Add(time.Minute))
 		if at, _ := h.ackTimer(g); at != nil || g.ChainGeneration != 1 {
 			t.Errorf("ack timeout %v, generation %d", at, g.ChainGeneration)
+		}
+	})
+}
+
+// newAlert has a new Alert of the key cluster=x join the Alert Group on the Route db, as another service would.
+func (h *harness) newAlert(t *testing.T, service string) {
+	t.Helper()
+	h.changes(t, ingest.ChangeFired, h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "x",
+		"service": service}))
+}
+
+// TestNewAlertsStartOver is C-36.FR-7, C-36.AC-5, C-17.FR-1, FR-3, FR-5 and C-09.FR-27: new Alerts that remove the
+// acknowledgement are a point at which the Alert Group becomes firing again. Where no chain applies the ack timeout
+// starts over and its next notice comes one first interval later; the Reminders of the former Owner end, the count of
+// unanswered Reminders with them, and none follows; it becomes Unclaimed again after the last notice; the first
+// acknowledgement does not change, and Alice's next Acknowledge is an acknowledged, not a takeover, that starts her
+// Reminders afresh; an Acknowledge through a Notification gateway applies again. With chains, they start over in a
+// new start of the chains and the ack timeout stays off.
+func TestNewAlertsStartOver(t *testing.T) {
+	t.Run("the ack timeout, reminders and unclaimed", func(t *testing.T) {
+		h := removing(t)
+		h.people()
+		h.paging()
+		var asked []int64
+		h.svc.SetReminderReached(reachedAll(&asked))
+		g := h.acknowledgedBy(t, alice, "x")
+		h.runUntil(t, g, t0.Add(13*time.Hour))
+		if g.RemindersSent != 2 || g.RemindersUnanswered != 1 {
+			t.Fatalf("before the new alerts: %d sent, %d unanswered", g.RemindersSent, g.RemindersUnanswered)
+		}
+		removed := h.clock.Now()
+		h.newAlert(t, "web")
+		if d, _ := h.reminderTimer(g); g.Status != "firing" || g.OwnerUserID.Valid || d != nil {
+			t.Fatalf("after the new alerts: %s, reminder timer %v", g.Status, d)
+		}
+		if d, n := h.ackTimer(g); d == nil || !d.Equal(removed.Add(15*time.Minute)) || n != 1 ||
+			g.AckTimeoutStartedAt != ts(removed) || g.AckTimeoutNoticesSent != 0 || g.Unclaimed {
+			t.Errorf("ack timeout %v notice %d, %+v", d, n, g)
+		}
+		if g.FirstAcknowledgedAt != ts(t0) || g.FirstAcknowledgedByUserID != i8(owner) {
+			t.Errorf("first acknowledgement %+v %+v", g.FirstAcknowledgedAt, g.FirstAcknowledgedByUserID)
+		}
+		h.runUntil(t, g, removed.Add(2*time.Hour))
+		var after []timerEntry
+		for _, e := range h.timerEntries(g) {
+			if e.at >= removed.Sub(t0) {
+				after = append(after, e)
+			}
+		}
+		base := removed.Sub(t0)
+		want := []timerEntry{
+			{"ack_timeout", base + 15*time.Minute, 1, 0, "loud", "ack_timeout"},
+			{"ack_timeout", base + 45*time.Minute, 2, 0, "loud", "ack_timeout"},
+			{"ack_timeout", base + 105*time.Minute, 3, 0, "loud", "ack_timeout"},
+			{"unclaimed", base + 105*time.Minute, 0, 0, "quiet", ""},
+		}
+		if !slices.Equal(after, want) || !g.Unclaimed {
+			t.Errorf("after the removal %v, want %v; unclaimed %v", after, want, g.Unclaimed)
+		}
+		if _, err := h.svc.Acknowledge(t.Context(), alice, g.PublicID); err != nil {
+			t.Fatal(err)
+		}
+		if e := h.last(t, g); e.Event.String != string(EventAcknowledged) || g.Unclaimed || g.RemindersSent != 0 ||
+			g.RemindersUnanswered != 0 || g.FirstAcknowledgedAt != ts(t0) {
+			t.Errorf("acknowledged again: %+v, %+v", e.InsertTimelineEntryParams, g)
+		}
+		if d, n := h.reminderTimer(g); d == nil || !d.Equal(h.clock.Now().Add(4*time.Hour)) || n != 1 {
+			t.Errorf("reminders afresh: %v notice %d", d, n)
+		}
+	})
+	t.Run("an acknowledge through a gateway", func(t *testing.T) {
+		h := removing(t)
+		h.people()
+		h.paging()
+		g := h.acknowledgedBy(t, alice, "x")
+		c := bob
+		c.Transport, c.Gateway = audit.TransportGateway, 77
+		if _, err := h.svc.Acknowledge(t.Context(), c, g.PublicID); code(err) != CodeOwnedByOther {
+			t.Fatalf("owned by alice: %v", err)
+		}
+		h.clock.Advance(time.Minute)
+		h.newAlert(t, "web")
+		if _, err := h.svc.Acknowledge(t.Context(), c, g.PublicID); err != nil {
+			t.Fatal(err)
+		}
+		if e := h.last(t, g); g.Status != "acknowledged" || g.OwnerUserID != i8(bobID) ||
+			e.Event.String != string(EventAcknowledged) || e.Transport != "gateway" {
+			t.Errorf("through the gateway: %s %+v", g.Status, e.InsertTimelineEntryParams)
+		}
+	})
+	t.Run("chains", func(t *testing.T) {
+		h := removing(t)
+		h.people()
+		h.paging()
+		f := h.withChains()
+		g := h.acknowledgedBy(t, alice, "x")
+		h.clock.Advance(time.Minute)
+		h.newAlert(t, "web")
+		if got := f.since(0); !slices.Equal(got, []string{"start all", "stop acknowledge", "start all"}) ||
+			g.ChainGeneration != 2 {
+			t.Errorf("chains %v, generation %d", got, g.ChainGeneration)
+		}
+		if d, _ := h.ackTimer(g); d != nil || g.AckTimeoutStartedAt.Valid {
+			t.Errorf("an ack timeout beside the chains: %v", d)
+		}
+		if n := len(h.assigneeChanges(t, g)); n != 0 {
+			t.Errorf("the removal changed the assignees %d times", n)
 		}
 	})
 }

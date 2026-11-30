@@ -96,10 +96,11 @@ var governedRows = []governed{
 // ownerRows are the rows about the Owner of C-36.FR-2, which mention the Owner because they end or return their
 // acknowledgement: Loud with the Mention owner on every Route, their Loud event deciding only whether the
 // Destinations' entries for it are mentioned too (ADR-0004, C-28.FR-4); a Reopen into acknowledged mentions only the
-// Owner either way. The alerts_added that removes the acknowledgement joins them with new_alerts (C-36.FR-6).
+// Owner either way. The alerts_added that removes the acknowledgement is one of them, with new_alerts (C-36.FR-6).
 var ownerRows = []governed{
 	{rowCase{EventReopened, VariantAcknowledged, ""}, MentionReopen},
 	{rowCase{EventUrgencyRaised, VariantRemoves, caseAcknowledgement}, MentionRiseToUrgent},
+	{rowCase{EventAlertsAdded, VariantRemoves, ""}, MentionNewAlerts},
 }
 
 // alwaysLoudRows are the Loud rows that no Loud event governs, Loud with the Mentions of Table on every Route

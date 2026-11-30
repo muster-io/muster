@@ -61,12 +61,14 @@ type Row struct {
 // them. escalation_webhook shows nothing in a messenger either, and goes only to the outgoing webhook Destination its
 // step names, whether or not the Alert Group is delivered there (C-32.FR-13, C-15.FR-2 revised): queueEvents.
 // assignees_changed edits the Root messages Quietly, whose item 7 names the Assignees (C-32.FR-12, C-11.FR-20 revised).
-// Whether a Publication or a Thread reply of a row is Loud is the event's (Row).
+// alerts_added that removes the acknowledgement is a Thread reply and the update of the Root message to firing
+// (C-36.FR-6). Whether a Publication or a Thread reply of a row is Loud is the event's (Row).
 var Table = []Row{
 	{groups.EventCreated, groups.VariantAny, FormPublication},
 	{groups.EventAlertsAdded, groups.VariantFiring, FormReply},
 	{groups.EventAlertsAdded, groups.VariantAcknowledged, FormReplyAndUpdate},
 	{groups.EventAlertsAdded, groups.VariantSnoozed, FormUpdate},
+	{groups.EventAlertsAdded, groups.VariantRemoves, FormReplyAndUpdate},
 	{groups.EventAlertReplaced, groups.VariantAny, FormReply},
 	{groups.EventAlertResolved, groups.VariantAny, FormUpdate},
 	{groups.EventAlertContinued, groups.VariantAny, FormUpdate},
@@ -1013,8 +1015,9 @@ func (s *Service) replyParams(deliveryID, groupID int64, d Destination, rp reply
 // queueReply queues the Thread reply of one lifecycle event and returns the end of the Thread batching window
 // (C-11.FR-4). New Alerts with no open window are replied to at once and open one; within the window they join the
 // delivery's one collecting batch, which is due when the window ends, and a new batch moves the end of the window to
-// its due time plus the window, so that Alerts that keep arriving make one reply per window. Other events are replied
-// to at once.
+// its due time plus the window, so that Alerts that keep arriving make one reply per window. The batching keys on the
+// row, not on the event alone: new Alerts that removed the acknowledgement (C-36.FR-6) are never collected into an open
+// batch, but replied to at once, and open the window as the first new Alerts do. Other events are replied to at once.
 func (s *Service) queueReply(ctx context.Context, q queries, deliveryID, groupID int64, d Destination, rp reply,
 	until *time.Time, now time.Time, window time.Duration) (*time.Time, error) {
 	e := rp.event
@@ -1022,7 +1025,8 @@ func (s *Service) queueReply(ctx context.Context, q queries, deliveryID, groupID
 	if e.Event != groups.EventAlertsAdded {
 		return until, q.InsertThreadReply(ctx, p)
 	}
-	if until == nil || !until.After(now) {
+	if until == nil || !until.After(now) || e.Variant == groups.VariantRemoves {
+		// A batch the removal finds still collecting keeps its due time, the end of the window it opened.
 		end := now.Add(window)
 		if err := q.InsertThreadReply(ctx, p); err != nil {
 			return nil, err

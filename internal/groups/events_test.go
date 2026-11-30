@@ -71,6 +71,12 @@ func TestLifecycleEventTable(t *testing.T) {
 			func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
 				return h.join(t, func(g *dbgen.LockGroupsRow) { h.snooze(g, t0.Add(time.Hour), false) })
 			}},
+		{"alerts added, removing the acknowledgement",
+			want{EventAlertsAdded, KindAlerts, Loud, []string{"owner", "new_alerts"}},
+			func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+				h.db.routes[2].NewAlertsRemoveAck = true
+				return h.join(t, func(g *dbgen.LockGroupsRow) { h.acknowledge(g) })
+			}},
 		{"alert replaced", want{EventAlertReplaced, KindAlerts, Quiet, nil},
 			func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
 				a := h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "x", "pod": "p1"})
@@ -729,12 +735,14 @@ func TestEveryLoudRowSaysWhichItIs(t *testing.T) {
 			t.Errorf("%v is about the owner without mentioning the owner", g.rowCase)
 		}
 	}
-	// The two rows that stand for two cases are split between the lists as C-36.FR-2 says.
+	// The two rows that stand for two cases are split between the lists as C-36.FR-2 says, and the alerts_added that
+	// removes the acknowledgement is about the Owner (C-36.FR-6).
 	for c, want := range map[rowCase]string{
 		{EventUrgencyRaised, VariantRemoves, caseSnooze}:          "governed",
 		{EventUrgencyRaised, VariantRemoves, caseAcknowledgement}: "owner",
 		{EventNoticesMissed, VariantAny, caseAckTimeouts}:         "governed",
 		{EventNoticesMissed, VariantAny, caseReminders}:           "always loud",
+		{EventAlertsAdded, VariantRemoves, ""}:                    "owner",
 	} {
 		if listed[c] != want {
 			t.Errorf("%v is %q, want %q", c, listed[c], want)
