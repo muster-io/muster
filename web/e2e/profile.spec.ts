@@ -357,6 +357,7 @@ test("Personal notification rules: the rules in words, the switch unavailable wi
     await expect(section.getByTestId("gateway-unavailable")).toContainText(
       "Unavailable: a Notification gateway is needed (a bridge for calls and SMS)",
     );
+    await expect(section.getByRole("button", { name: "Edit sequences" })).toBeEnabled();
     await shot(page, "profile-rules-unavailable");
 
     // With the gateway back and no confirmed contact: the switch asks for the contact first.
@@ -428,9 +429,28 @@ test("Personal notification rules: the rules in words, the switch unavailable wi
     await expect(section.getByTestId("rule-normal")).toHaveText(
       "Normal: 3 Mentions in the Thread at the same time.",
     );
-    await expect(section.getByTestId("rules-custom")).toContainText("These rules are custom");
+    await expect(section.getByTestId("rules-custom")).toContainText(
+      "These rules are custom: they were set by you, through the API or by an Admin.",
+    );
     await expect(section.getByRole("radio")).toHaveCount(0);
     await shot(page, "profile-rules-custom");
+    // "Edit sequences" opens both rules as they are, custom ones too; "Cancel" leaves them.
+    await section.getByRole("button", { name: "Edit sequences" }).click();
+    const editor = section.getByTestId("notification-rules-editor");
+    await expect(editor.getByTestId("editor-normal").getByTestId("rule-action")).toHaveCount(3);
+    await expect(editor.getByTestId("editor-normal").getByTestId("preview-moment")).toHaveText([
+      "At once: 3 Mentions in the Thread",
+    ]);
+    await expect(editor.getByTestId("editor-important").getByTestId("preview-moment")).toHaveText([
+      "At once: a Mention in the Thread",
+      "After 5 min: the Mention again",
+    ]);
+    await expect(editor.getByTestId("rules-first-save")).toHaveCount(0);
+    await editor.getByRole("button", { name: "Cancel" }).click();
+    await expect(editor).toHaveCount(0);
+    await expect(section.getByTestId("rule-normal")).toHaveText(
+      "Normal: 3 Mentions in the Thread at the same time.",
+    );
     await section.getByRole("button", { name: "Reset to the Organization's rules" }).click();
     await expect(section.getByRole("radio", { name: "As in the Organization" })).toBeChecked();
     await expect(section.getByTestId("rule-normal")).toHaveText(normal);

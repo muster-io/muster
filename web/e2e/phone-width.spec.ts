@@ -7,12 +7,15 @@
 // 360 × 740 the list shows compact rows and a "Filters" button, the page puts the header first, then the Alerts, then
 // the Timeline, a tap opens the full reason of the Gone Alert, and neither page scrolls sideways. As the Admin, the main
 // navigation scrolls inside itself and the sub-navigations of Organization and Access wrap, so every entry is reachable.
+// The editor of Notification rule sequences in the profile puts one rule under the other with the preview under each,
+// and moves actions with its buttons alone.
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import {
   Api,
   type AssigneeSeed,
+  SUBPIXEL,
   TEAM_BOB,
   TEAM_SPEC_PASSWORD,
   adminApi,
@@ -21,6 +24,7 @@ import {
   createRoute,
   deleteRoute,
   dropAssignees,
+  ensureLocalUser,
   expectNoHorizontalScroll,
   fakeIntegration,
   fam,
@@ -454,4 +458,73 @@ test.describe("running chains and Assignees", () => {
     ).toHaveCount(1);
     await expectNoHorizontalScroll(page);
   });
+});
+
+/** The lower element starts below the upper one. */
+async function isBelow(upper: Locator, lower: Locator): Promise<void> {
+  const above = await upper.boundingBox();
+  const below = await lower.boundingBox();
+  if (above === null || below === null) {
+    throw new Error("an element of the editor is not laid out");
+  }
+  expect(below.y).toBeGreaterThanOrEqual(above.y + above.height - SUBPIXEL);
+}
+
+// The editor of Notification rule sequences at 360 × 740 (C-41.FR-10, C-41.AC-7): the normal rule above the important
+// one, the preview under each list, an action moved down and up again with the buttons alone, in English and in
+// Russian, without horizontal scrolling.
+test("the editor of Notification rules fits 360 px and moves actions with its buttons, in English and in Russian", async ({
+  page,
+}) => {
+  const login = "pw-rules";
+  const admin = await adminApi();
+  try {
+    const id = await ensureLocalUser(admin, login, "responder");
+    await admin.setUserNotificationRules(id, { state: "organization" });
+  } finally {
+    await admin.dispose();
+  }
+  await signIn(page, login, TEAM_SPEC_PASSWORD);
+  await page.goto("/profile");
+  const section = page.getByTestId("notification-rules-section");
+  await section.getByRole("button", { name: "Edit sequences" }).tap();
+  const editor = section.getByTestId("notification-rules-editor");
+  const normal = editor.getByTestId("editor-normal");
+  const important = editor.getByTestId("editor-important");
+  const moments = important.getByTestId("preview-moment");
+  await expect(important.getByRole("heading", { name: "Important", exact: true })).toBeVisible();
+  await isBelow(normal, important);
+  for (const rule of [normal, important]) {
+    await isBelow(rule.getByTestId("rule-actions"), rule.getByTestId("rule-preview"));
+  }
+  await expectNoHorizontalScroll(page);
+  await important.getByRole("button", { name: "Move down: action 1", exact: true }).tap();
+  await expect(important.getByTestId("rule-action").first()).toHaveAttribute("data-kind", "wait");
+  await expect(moments).toHaveText(["After 5 min: 2 Mentions in the Thread"]);
+  await important.getByRole("button", { name: "Move up: action 2", exact: true }).tap();
+  await expect(moments).toHaveText([
+    "At once: a Mention in the Thread",
+    "After 5 min: the Mention again",
+  ]);
+  await expectNoHorizontalScroll(page);
+  await shot(page, "rules-editor-360");
+
+  await page.getByLabel("Language").selectOption("ru");
+  try {
+    await expect(important.getByRole("heading", { name: "Важное", exact: true })).toBeVisible();
+    await important.getByRole("button", { name: "Ниже: действие 1", exact: true }).tap();
+    await expect(moments).toHaveText(["Через 5 мин: 2 упоминания в треде"]);
+    await important.getByRole("button", { name: "Выше: действие 2", exact: true }).tap();
+    await expect(moments).toHaveText([
+      "Сразу: упоминание в треде",
+      "Через 5 мин: снова упоминание",
+    ]);
+    await isBelow(normal, important);
+    await expectNoHorizontalScroll(page);
+    await shot(page, "rules-editor-ru-360");
+    await editor.getByRole("button", { name: "Отмена" }).tap();
+    await expect(editor).toHaveCount(0);
+  } finally {
+    await page.getByLabel(/^(Language|Язык)$/).selectOption("en");
+  }
 });
