@@ -28,6 +28,9 @@ files_touched:
   - internal/delivery/recovery.go
   - internal/delivery/query.sql
   - internal/delivery/loudness_integration_test.go
+  - internal/delivery/worker_test.go
+  - internal/delivery/live_test.go
+  - internal/webhooks/body_test.go
   - internal/fakes/faketelegram/chats.go
   - internal/fakes/faketelegram/faketelegram_test.go
   - test/e2e/loud_and_quiet_test.go
@@ -164,6 +167,14 @@ None.
 ## Notes
 
 - Suggested commit: `feat(groups): record the rows a route's loud events govern as quiet when the route does not list them`.
+- Added to `files_touched` while implementing: delivery's `Table` keeps only the messenger form, so the tests that read
+  the loudness and Mentions of a row from it — `TestLoudEventMentions` and the fake Route in
+  `internal/delivery/worker_test.go`, the lifecycle rows of `internal/delivery/live_test.go` and
+  `internal/webhooks/body_test.go` — read them from `groups.Table`, and the fake Route of `worker_test.go` lists its
+  Loud events for `GetRouteDelivery` and `RecoverUnpublished`. The first publication of a Storm summary reads the Loud
+  events of the Storm's Route when the worker makes it (`GetStormLoudEvents` in `delivery/query.sql`), and
+  `RecoverUnpublished` reads those of the Alert Group's Route when the Destination recovers, both at the moment
+  delivery decides.
 - Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. The story needs no
   migration: both columns are S-197's.
 - The first publication of a Storm summary is a delivery event, not a lifecycle entry, so it reads the Route's settings

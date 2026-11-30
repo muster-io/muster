@@ -163,7 +163,9 @@ type Row struct {
 // a closed list:
 // every transition and change of an Alert Group records exactly one entry of one of its rows. The CHECKs of
 // timeline_entries back the kinds and Mentions. notices_missed has no Mentions of its own: its entry carries those of
-// the notices it stands for (ack_timeout or owner).
+// the notices it stands for (ack_timeout or owner). The loudness and Mentions are those of L1, which a Route that lists
+// all seven Loud events records; the Loud events of the Alert Group's Route make the rows they govern Quiet
+// (loudness.go, C-36.FR-2).
 var Table = []Row{
 	{EventCreated, VariantAny, KindStatus, Loud, []Mention{MentionNewAlertGroup}},
 	{EventAlertsAdded, VariantFiring, KindAlerts, Loud, []Mention{MentionNewAlerts}},
