@@ -35,7 +35,7 @@ func (e *removal) on(t *testing.T) *removal {
 
 // route creates the Route name for team=name with the Group key [alertname, cluster], delivering to the Destinations
 // and running the chains, with the Paging policy and new_alerts_remove_ack on, changed further by edit.
-func (e *removal) route(name string, dests, chains []string, edit func(p map[string]any)) string {
+func (e *removal) route(name string, dests, chains []string, edit func(p map[string]any)) {
 	e.t.Helper()
 	policy := maps.Clone(e.paging)
 	policy["new_alerts_remove_ack"] = true
@@ -52,7 +52,7 @@ func (e *removal) route(name string, dests, chains []string, edit func(p map[str
 	body, _ := json.Marshal(map[string]any{"name": name, "group_key": []string{"alertname", "cluster"},
 		"matchers": []map[string]string{{"label": "team", "op": "=", "value": name}}, "destination_entries": entries,
 		"chain_entries": chainEntries, "policy": policy})
-	return e.api.json(http.MethodPost, "/api/v1/routes", string(body), http.StatusCreated)["id"].(string)
+	e.api.json(http.MethodPost, "/api/v1/routes", string(body), http.StatusCreated)
 }
 
 // alertLabels are the labels of an Alert of the Route team in the cluster, of the service, at the severity.
@@ -81,10 +81,10 @@ func (e *removal) acknowledged(team, cluster, alertname string) string {
 	return g
 }
 
-// join has a new Alert of the service join the Alert Group of the cluster on the Route team.
-func (e *removal) join(team, cluster, service, severity string) {
+// join has a new Alert of another service, web, join the Alert Group of the cluster on the Route team.
+func (e *removal) join(team, cluster, severity string) {
 	e.t.Helper()
-	e.alert(cluster, service, alertLabels(team, cluster, service, severity), "")
+	e.alert(cluster, "web", alertLabels(team, cluster, "web", severity), "")
 	e.notify(cluster, "another service")
 }
 
@@ -233,7 +233,7 @@ func TestNewAlertsRemoveAck(t *testing.T) {
 		e.waitAssignees(g, "alice")
 		e.session.json(http.MethodPost, "/api/v1/alert-groups/"+g+"/acknowledge", "", http.StatusOK)
 		e.waitAssignees(g)
-		e.join("payments-critical", "p1", "web", "warning")
+		e.join("payments-critical", "p1", "warning")
 		if got := e.statusOwner(g); got != `{"owner":null,"status":"firing"}` {
 			t.Errorf("after the new alert %s", got)
 		}
@@ -287,7 +287,7 @@ func TestNewAlertsRemoveAck(t *testing.T) {
 		g := e.acknowledged("payments-nochain", "q1", "QueueDown")
 		advance(t, r, 4*3600)
 		e.waitRows(g, "timers", "reminder/loud/owner")
-		e.join("payments-nochain", "q1", "web", "warning")
+		e.join("payments-nochain", "q1", "warning")
 		if got := e.statusOwner(g); got != `{"owner":null,"status":"firing"}` {
 			t.Fatalf("after the new alert %s", got)
 		}
@@ -316,7 +316,7 @@ func TestNewAlertsRemoveAck(t *testing.T) {
 		dest := e.destination("search-notice", e.conn, channel, allChannel, 100)
 		e.route("removal-off", []string{dest}, nil, func(p map[string]any) { p["new_alerts_remove_ack"] = false })
 		off := e.acknowledged("removal-off", "o1", "SearchDown")
-		e.join("removal-off", "o1", "web", "warning")
+		e.join("removal-off", "o1", "warning")
 		if got := e.statusOwner(off); !strings.Contains(got, `"login":"alice"`) ||
 			!strings.Contains(got, `"status":"acknowledged"`) {
 			t.Errorf("the setting off %s", got)
@@ -329,7 +329,7 @@ func TestNewAlertsRemoveAck(t *testing.T) {
 				"storm_started"}
 		})
 		quiet := e.acknowledged("new-alerts-quiet", "o2", "IndexLag")
-		e.join("new-alerts-quiet", "o2", "web", "warning")
+		e.join("new-alerts-quiet", "o2", "warning")
 		want := removalEntry{L: "loud", M: []string{"owner"}, F: "acknowledged", T: "firing", P: "alice",
 			R: "new_alerts"}
 		if got := e.lastAdded(quiet); !removalEqual(got, want) {
@@ -362,7 +362,7 @@ func TestNewAlertsRemoveAck(t *testing.T) {
 		// A new Alert in a snoozed Alert Group.
 		until := readClock(t, r).Now.Add(time.Hour).UTC().Format(time.RFC3339)
 		e.session.json(http.MethodPost, "/api/v1/alert-groups/"+g+"/snooze", `{"until":"`+until+`"}`, http.StatusOK)
-		e.join("neighbours", "n1", "web", "warning")
+		e.join("neighbours", "n1", "warning")
 		if got := e.statusOwner(g); !strings.Contains(got, `"status":"snoozed"`) {
 			t.Errorf("snoozed %s", got)
 		}
@@ -371,7 +371,7 @@ func TestNewAlertsRemoveAck(t *testing.T) {
 		e.alert("n2", "api", alertLabels("neighbours", "n2", "api", "warning"), `,"status":"resolved"`)
 		e.notify("n2", "resolved")
 		eventually(t, ro+" to resolve", func() bool { return e.alertGroup(ro)["status"] == "resolved" })
-		e.join("neighbours", "n2", "web", "warning")
+		e.join("neighbours", "n2", "warning")
 		if got := e.statusOwner(ro); !strings.Contains(got, `"login":"alice"`) ||
 			!strings.Contains(got, `"status":"acknowledged"`) {
 			t.Errorf("reopened %s", got)
@@ -383,12 +383,12 @@ func TestNewAlertsRemoveAck(t *testing.T) {
 		dest := e.destination("infra-critical", e.conn, fakemattermost.ChannelInfraCritical, nil, 100)
 		e.route("rises", []string{dest}, nil, nil)
 		g := e.acknowledged("rises", "u1", "Rises")
-		e.join("rises", "u1", "web", "critical")
+		e.join("rises", "u1", "critical")
 		e.waitRows(g, "alerts&kind=status", "created/loud/new_alert_group", "acknowledged/quiet/", "alerts_added/quiet/",
 			"urgency_raised/loud/owner,rise_to_urgent")
 		e.route("rises-keep", []string{dest}, nil, func(p map[string]any) { p["urgent_rise_removes_ack"] = false })
 		k := e.acknowledged("rises-keep", "u2", "RisesKeep")
-		e.join("rises-keep", "u2", "web", "critical")
+		e.join("rises-keep", "u2", "critical")
 		e.waitRows(k, "alerts&kind=status", "created/loud/new_alert_group", "acknowledged/quiet/",
 			"alerts_added/loud/owner,new_alerts", "urgency_raised/quiet/")
 		if got := e.statusOwner(k); got != `{"owner":null,"status":"firing"}` {
