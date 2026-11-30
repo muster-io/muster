@@ -798,7 +798,7 @@ export const useMoveOpenAlertGroups = <TError = UnauthorizedResponse | Forbidden
 }
 
 /**
- * The two starting sets of Route settings, Paging and Informational, read from the built-in defaults. They only pre-fill the create form; they cannot be edited or stored.
+ * The two starting sets of Route settings, Paging and Informational, read from the built-in defaults. They only pre-fill the create form; they cannot be edited or stored. Paging makes all seven Loud events Loud and Informational only `new_alert_group`; neither has `new_alerts_remove_ack` (C-36.FR-8).
  * @summary List Route profiles
  */
 export const listRouteProfiles = async ( options?: Parameters<typeof apiFetch>[1]): Promise<RouteProfileList> => {

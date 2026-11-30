@@ -7583,7 +7583,7 @@ type MentionEntryRef struct {
 	Target MentionTarget `json:"target"`
 }
 
-// MentionEvent A Loud event a Mention entry applies to (C-28.FR-1): a new Alert Group (`new_alert_group`, which also applies to `destination_joined`), new Alerts, a Reopen, an ack timeout notice, the end of a Snooze, a rise to critical, and the start of a Storm (`storm_started`, the first publication of a Storm summary).
+// MentionEvent A Loud event a Mention entry applies to (C-28.FR-1) and a Route makes Loud (`policy.loud_events`, C-36.FR-1): a new Alert Group (`new_alert_group`, which also applies to `destination_joined`), new Alerts, a Reopen, an ack timeout notice, the end of a Snooze, a rise to critical, and the start of a Storm (`storm_started`, the first publication of a Storm summary).
 type MentionEvent string
 
 // MentionName A symbolic Mention that each Destination turns into real Mentions; `paged` is the people of a Page by their Account links, or the Team mention or token of a step "Page the whole Team" (C-32.FR-9).
@@ -9197,12 +9197,18 @@ type RouteOrder struct {
 
 // RoutePolicy defines model for RoutePolicy.
 type RoutePolicy struct {
-	AckTimeout          AckTimeoutPolicy `json:"ack_timeout"`
-	AutoUnacknowledge   bool             `json:"auto_unacknowledge"`
-	GracePeriodSeconds  int              `json:"grace_period_seconds"`
-	Language            Language         `json:"language"`
-	Reminders           RemindersPolicy  `json:"reminders"`
-	ReopenWindowSeconds int              `json:"reopen_window_seconds"`
+	AckTimeout         AckTimeoutPolicy `json:"ack_timeout"`
+	AutoUnacknowledge  bool             `json:"auto_unacknowledge"`
+	GracePeriodSeconds int              `json:"grace_period_seconds"`
+	Language           Language         `json:"language"`
+
+	// LoudEvents The Loud events that are Loud on the Route (`route.loud_events`, C-36.FR-1), each listed once and read in the order of `MentionEvent`; the others are Quiet. `ack_timeout` keeps its stored value while the ack timeout is off (C-36.FR-9). A name outside `MentionEvent` is refused by the request validation with `400`, a name listed twice with `422` `duplicate` at `/policy/loud_events/{i}`. Always present in a read; omitted on a create, the seven of the Paging profile; omitted on an update, kept (C-36.FR-10).
+	LoudEvents *[]MentionEvent `json:"loud_events,omitempty"`
+
+	// NewAlertsRemoveAck "New Alerts remove the acknowledgement" (`route.new_alerts_remove_ack`, C-36.FR-1). Always present in a read; omitted on a create, false, the value of the Paging profile; omitted on an update, kept (C-36.FR-10).
+	NewAlertsRemoveAck  *bool           `json:"new_alerts_remove_ack,omitempty"`
+	Reminders           RemindersPolicy `json:"reminders"`
+	ReopenWindowSeconds int             `json:"reopen_window_seconds"`
 
 	// SnoozeDurationsSeconds Quick durations offered in messengers and the Snooze dialog.
 	SnoozeDurationsSeconds []int `json:"snooze_durations_seconds"`
@@ -16382,7 +16388,7 @@ type ClientInterface interface {
 
 	// ListRouteProfiles List Route profiles
 	//
-	// The two starting sets of Route settings, Paging and Informational, read from the built-in defaults. They only pre-fill the create form; they cannot be edited or stored.
+	// The two starting sets of Route settings, Paging and Informational, read from the built-in defaults. They only pre-fill the create form; they cannot be edited or stored. Paging makes all seven Loud events Loud and Informational only `new_alert_group`; neither has `new_alerts_remove_ack` (C-36.FR-8).
 	//
 	// Corresponds with GET /route-profiles (the `ListRouteProfiles` operationId).
 	ListRouteProfiles(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -20358,7 +20364,7 @@ func (c *Client) ReorderRoutes(ctx context.Context, params *ReorderRoutesParams,
 
 // ListRouteProfiles List Route profiles
 //
-// The two starting sets of Route settings, Paging and Informational, read from the built-in defaults. They only pre-fill the create form; they cannot be edited or stored.
+// The two starting sets of Route settings, Paging and Informational, read from the built-in defaults. They only pre-fill the create form; they cannot be edited or stored. Paging makes all seven Loud events Loud and Informational only `new_alert_group`; neither has `new_alerts_remove_ack` (C-36.FR-8).
 //
 // Corresponds with GET /route-profiles (the `ListRouteProfiles` operationId).
 func (c *Client) ListRouteProfiles(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -33853,7 +33859,7 @@ type ClientWithResponsesInterface interface {
 
 	// ListRouteProfilesWithResponse List Route profiles
 	//
-	// The two starting sets of Route settings, Paging and Informational, read from the built-in defaults. They only pre-fill the create form; they cannot be edited or stored.
+	// The two starting sets of Route settings, Paging and Informational, read from the built-in defaults. They only pre-fill the create form; they cannot be edited or stored. Paging makes all seven Loud events Loud and Informational only `new_alert_group`; neither has `new_alerts_remove_ack` (C-36.FR-8).
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -54492,7 +54498,7 @@ func (c *ClientWithResponses) ReorderRoutesWithResponse(ctx context.Context, par
 
 // ListRouteProfilesWithResponse List Route profiles
 //
-// The two starting sets of Route settings, Paging and Informational, read from the built-in defaults. They only pre-fill the create form; they cannot be edited or stored.
+// The two starting sets of Route settings, Paging and Informational, read from the built-in defaults. They only pre-fill the create form; they cannot be edited or stored. Paging makes all seven Loud events Loud and Informational only `new_alert_group`; neither has `new_alerts_remove_ack` (C-36.FR-8).
 //
 // Returns a wrapper object for the known response body format(s).
 //

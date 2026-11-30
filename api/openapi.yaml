@@ -3203,7 +3203,8 @@ paths:
       - Routes
       summary: List Route profiles
       description: The two starting sets of Route settings, Paging and Informational, read from the built-in defaults. They
-        only pre-fill the create form; they cannot be edited or stored.
+        only pre-fill the create form; they cannot be edited or stored. Paging makes all seven Loud events Loud and
+        Informational only `new_alert_group`; neither has `new_alerts_remove_ack` (C-36.FR-8).
       x-permission: routes:read
       x-listener: app
       security:
@@ -12930,6 +12931,20 @@ components:
           $ref: '#/components/schemas/RemindersPolicy'
         auto_unacknowledge:
           type: boolean
+        loud_events:
+          type: array
+          description: 'The Loud events that are Loud on the Route (`route.loud_events`, C-36.FR-1), each listed once and
+            read in the order of `MentionEvent`; the others are Quiet. `ack_timeout` keeps its stored value while the ack
+            timeout is off (C-36.FR-9). A name outside `MentionEvent` is refused by the request validation with `400`, a
+            name listed twice with `422` `duplicate` at `/policy/loud_events/{i}`. Always present in a read; omitted on
+            a create, the seven of the Paging profile; omitted on an update, kept (C-36.FR-10).'
+          items:
+            $ref: '#/components/schemas/MentionEvent'
+        new_alerts_remove_ack:
+          type: boolean
+          description: '"New Alerts remove the acknowledgement" (`route.new_alerts_remove_ack`, C-36.FR-1). Always
+            present in a read; omitted on a create, false, the value of the Paging profile; omitted on an update, kept
+            (C-36.FR-10).'
     WorkingHours:
       type: object
       description: 'Working hours (C-25.FR-9): days of the week, a start and an end on the 24-hour clock and an IANA time
@@ -18618,9 +18633,10 @@ components:
           $ref: '#/components/schemas/SeverityCondition'
     MentionEvent:
       type: string
-      description: 'A Loud event a Mention entry applies to (C-28.FR-1): a new Alert Group (`new_alert_group`, which also
-        applies to `destination_joined`), new Alerts, a Reopen, an ack timeout notice, the end of a Snooze, a rise to
-        critical, and the start of a Storm (`storm_started`, the first publication of a Storm summary).'
+      description: 'A Loud event a Mention entry applies to (C-28.FR-1) and a Route makes Loud (`policy.loud_events`,
+        C-36.FR-1): a new Alert Group (`new_alert_group`, which also applies to `destination_joined`), new Alerts, a
+        Reopen, an ack timeout notice, the end of a Snooze, a rise to critical, and the start of a Storm
+        (`storm_started`, the first publication of a Storm summary).'
       enum:
       - new_alert_group
       - new_alerts
