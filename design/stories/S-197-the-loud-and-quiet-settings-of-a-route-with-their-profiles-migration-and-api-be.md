@@ -8,9 +8,10 @@ depends_on: [S-162, S-140, S-154]
 covers: [C-36.FR-1, C-36.FR-8, C-36.FR-9, C-36.FR-10, C-36.AC-1, C-36.AC-8, C-08.FR-1, C-08.FR-7]
 files_touched:
   - api/openapi.yaml
-  - internal/db/migrations/00NN_route_loud_events.up.sql
-  - internal/db/migrations/00NN_route_loud_events.down.sql
+  - internal/db/migrations/0060_route_loud_events.up.sql
+  - internal/db/migrations/0060_route_loud_events.down.sql
   - design/db/schema.md
+  - internal/db/db_test.go
   - internal/db/migrate_test.go
   - internal/routing/routes.go
   - internal/routing/routes_test.go

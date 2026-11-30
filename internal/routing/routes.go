@@ -36,6 +36,7 @@ import (
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/managedby"
 	"github.com/muster-io/muster/internal/matchers"
+	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/metrics"
 	"github.com/muster-io/muster/internal/publicid"
 	"github.com/muster-io/muster/internal/routing/dbgen"
@@ -182,6 +183,14 @@ type Policy struct {
 	AckTimeout                  AckTimeout `json:"ack_timeout"`
 	Reminders                   Reminders  `json:"reminders"`
 	AutoUnacknowledge           bool       `json:"auto_unacknowledge"`
+	// LoudEvents are the Loud events that are Loud on the Route, of mentions.Events and in their order
+	// (route.loud_events, C-36.FR-1); ack_timeout stays as stored while the ack timeout is off (C-36.FR-9). In an Input,
+	// nil leaves them out: an update keeps the stored ones and a creation takes those of the Paging profile
+	// (C-36.FR-10).
+	LoudEvents []string `json:"loud_events"`
+	// NewAlertsRemoveAck is "New Alerts remove the acknowledgement" (route.new_alerts_remove_ack, C-36.FR-1); an Input
+	// leaves it out with KeepNewAlertsRemoveAck.
+	NewAlertsRemoveAck bool `json:"new_alerts_remove_ack"`
 }
 
 // Templates are the message templates of a Route; nil uses the built-in template.
@@ -244,6 +253,26 @@ func (k KeepTemplates) keep(t *Templates, stored Templates) {
 	if k.AckTimeoutNotice {
 		t.AckTimeoutNotice = stored.AckTimeoutNotice
 	}
+}
+
+// loudAndQuiet is the policy of in with the Loud and Quiet settings it leaves out taken from stored: the Route's on an
+// update, the Paging profile's on a creation (C-36.FR-10). The Loud events are a copy in the order of mentions.Events.
+func (in Input) loudAndQuiet(stored Policy) Policy {
+	p := in.Policy
+	events := p.LoudEvents
+	if events == nil {
+		events = stored.LoudEvents
+	}
+	p.LoudEvents = make([]string, 0, len(events))
+	for _, e := range mentions.Events {
+		if slices.Contains(events, e) {
+			p.LoudEvents = append(p.LoudEvents, e)
+		}
+	}
+	if in.KeepNewAlertsRemoveAck {
+		p.NewAlertsRemoveAck = stored.NewAlertsRemoveAck
+	}
+	return p
 }
 
 // AckTimeout is route.ack_timeout.
@@ -429,6 +458,9 @@ type Input struct {
 	Policy         Policy
 	// Keep are the templates an update leaves as they are stored.
 	Keep KeepTemplates
+	// KeepNewAlertsRemoveAck says the request left Policy.NewAlertsRemoveAck out: an update keeps the stored value and
+	// a creation takes that of the Paging profile (C-36.FR-10).
+	KeepNewAlertsRemoveAck bool
 	// OwningTeamID is the public_id of the Team that owns the Route: nil keeps the stored one on an update and is none
 	// on a creation, and an empty string clears it.
 	OwningTeamID *string
@@ -710,7 +742,8 @@ func (s *Service) list(ctx context.Context, q Queries) (List, error) {
 			OwningTeamPublicID: r.OwningTeamPublicID, OwningTeamName: r.OwningTeamName,
 			OwningTeamSlug: r.OwningTeamSlug, OwningTeamDeleted: r.OwningTeamDeleted, MessageLabels: r.MessageLabels,
 			SeverityLabel: r.SeverityLabel, TeamLabel: r.TeamLabel, DeliverToTeams: r.DeliverToTeams,
-			RunTeamChains: r.RunTeamChains, ManagedBy: r.ManagedBy})
+			RunTeamChains: r.RunTeamChains, ManagedBy: r.ManagedBy, LoudEvents: r.LoudEvents,
+			NewAlertsRemoveAck: r.NewAlertsRemoveAck})
 	}
 	if err := s.withMatchers(ctx, q, out.Routes); err != nil {
 		return List{}, err
@@ -1120,6 +1153,7 @@ func (s *Service) create(ctx context.Context, r Requester, in Input, how creatio
 	if err := check(in); err != nil {
 		return Route{}, err
 	}
+	in.Policy = in.loudAndQuiet(paging().Policy)
 	if err := s.checkTemplates(ctx, 0, in.Policy, Templates{}, map[string]string{}); err != nil {
 		return Route{}, err
 	}
@@ -1168,7 +1202,8 @@ func (s *Service) create(ctx context.Context, r Requester, in Input, how creatio
 			OwningTeamID: ownerID(owner), MessageLabels: own,
 			DeliverToTeams: in.DeliverToTeams != nil && *in.DeliverToTeams,
 			RunTeamChains:  in.RunTeamChains == nil || *in.RunTeamChains,
-			ManagedBy:      managedby.Text(in.ManagedBy.Apply(nil)), Now: s.clock.Now().UTC(),
+			ManagedBy:      managedby.Text(in.ManagedBy.Apply(nil)), LoudEvents: p.LoudEvents,
+			NewAlertsRemoveAck: p.NewAlertsRemoveAck, Now: s.clock.Now().UTC(),
 		})
 		if err != nil {
 			return fmt.Errorf("create the route: %w", nameTaken(err))
@@ -1300,6 +1335,7 @@ func (s *Service) Update(ctx context.Context, r Requester, publicID string, vers
 				Detail: "The Default route takes every Alert no other Route took; it has no Matchers."}
 		}
 		in.Keep.keep(&in.Policy.Templates, before.Policy.Templates)
+		in.Policy = in.loudAndQuiet(before.Policy)
 		if err := s.checkTemplates(ctx, before.ID, in.Policy, before.Policy.Templates, checked); err != nil {
 			return err
 		}
@@ -1360,7 +1396,8 @@ func (s *Service) Update(ctx context.Context, r Requester, publicID string, vers
 			RemindersEnabled: p.Reminders.Enabled, RemindersFirstIntervalSeconds: p.Reminders.FirstIntervalSeconds,
 			RemindersCapSeconds: p.Reminders.CapSeconds, AutoUnacknowledge: p.AutoUnacknowledge,
 			OwningTeamID: ownerID(next.OwningTeam), MessageLabels: own, DeliverToTeams: next.DeliverToTeams,
-			RunTeamChains: next.RunTeamChains, ManagedBy: managedby.Text(next.ManagedBy), Now: s.clock.Now().UTC(),
+			RunTeamChains: next.RunTeamChains, ManagedBy: managedby.Text(next.ManagedBy), LoudEvents: p.LoudEvents,
+			NewAlertsRemoveAck: p.NewAlertsRemoveAck, Now: s.clock.Now().UTC(),
 		}); err != nil {
 			return fmt.Errorf("update the route %s: %w", before.PublicID, nameTaken(err))
 		}
@@ -1631,7 +1668,7 @@ func EnsureDefault(ctx context.Context, q Queries, orgID int64, now time.Time) e
 		RemindersEnabled:               p.Policy.Reminders.Enabled,
 		RemindersFirstIntervalSeconds:  p.Policy.Reminders.FirstIntervalSeconds,
 		RemindersCapSeconds:            p.Policy.Reminders.CapSeconds, AutoUnacknowledge: p.Policy.AutoUnacknowledge,
-		Now: now.UTC(),
+		LoudEvents: p.Policy.LoudEvents, NewAlertsRemoveAck: p.Policy.NewAlertsRemoveAck, Now: now.UTC(),
 	})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("create the default route: %w", nameTaken(err))
@@ -1788,6 +1825,21 @@ func checkPolicy(p Policy) error {
 	if p.Language != LanguageEnglish && p.Language != LanguageRussian {
 		return &FieldError{Pointer: "/policy/language", Code: CodeInvalidFormat, Detail: "The language is en or ru."}
 	}
+	return checkLoudEvents(p.LoudEvents)
+}
+
+// checkLoudEvents refuses a Loud event outside mentions.Events, the closed list that Mention entries also use, which
+// the CHECK of routes.loud_events holds, and one listed twice, which no CHECK can (C-36.FR-1).
+func checkLoudEvents(events []string) error {
+	for i, e := range events {
+		pointer := "/policy/loud_events/" + strconv.Itoa(i)
+		switch {
+		case !slices.Contains(mentions.Events, e):
+			return &FieldError{Pointer: pointer, Code: CodeInvalidFormat, Detail: "This is not a Loud event."}
+		case slices.Contains(events[:i], e):
+			return &FieldError{Pointer: pointer, Code: CodeDuplicate, Detail: "The Loud event is already listed."}
+		}
+	}
 	return nil
 }
 
@@ -1903,6 +1955,9 @@ func viewOf(r Route) view {
 	if p.SnoozeDurationsSeconds == nil {
 		p.SnoozeDurationsSeconds = []int64{}
 	}
+	if p.LoudEvents == nil {
+		p.LoudEvents = []string{}
+	}
 	v := view{Name: r.Name, Description: r.Description, Matchers: ms, MinimumSeverity: r.MinimumSeverity,
 		Urgent: r.Urgent, GroupKey: key, DestinationIDs: dests, DestinationEntries: entries, ChainEntries: chains,
 		DeliverToTeams: r.DeliverToTeams, RunTeamChains: r.RunTeamChains, MessageLabels: r.ownLabels(), Policy: p,
@@ -1946,7 +2001,8 @@ func routeOf(r dbgen.GetRouteRow) Route {
 			AckTimeout: AckTimeout{Enabled: r.AckTimeoutEnabled, FirstIntervalSeconds: r.AckTimeoutFirstIntervalSeconds},
 			Reminders: Reminders{Enabled: r.RemindersEnabled, FirstIntervalSeconds: r.RemindersFirstIntervalSeconds,
 				CapSeconds: r.RemindersCapSeconds},
-			AutoUnacknowledge: r.AutoUnacknowledge,
+			AutoUnacknowledge: r.AutoUnacknowledge, LoudEvents: append([]string{}, r.LoudEvents...),
+			NewAlertsRemoveAck: r.NewAlertsRemoveAck,
 		},
 	}
 }

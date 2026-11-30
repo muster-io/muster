@@ -6021,3 +6021,93 @@ func TestIntegrationPagesDestinationTypes(t *testing.T) {
 		}
 	})
 }
+
+// TestIntegrationRouteLoudEvents runs 0060 over a database at 58 with the Default route, a Route made from the Paging
+// profile and one from the Informational profile, its ack timeout and Reminders off. Up adds routes.loud_events and
+// routes.new_alerts_remove_ack, NOT NULL with their defaults, and gives every Route all seven Loud events in the order
+// of the PRD and false, whatever profile it was made with (C-36.FR-10, AC-8); routes_loud_events_check, validated,
+// refuses an eighth name and takes none or a name twice, which the domain refuses; down drops both columns and the
+// CHECK and keeps the Routes; up again gives them the defaults again.
+func TestIntegrationRouteLoudEvents(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, 58)
+		for _, r := range []struct {
+			id, name             string
+			isDefault, reminders bool
+			position             int
+		}{
+			{"RT0000000000DF", "Default", true, true, 0},
+			{"RT0000000000PG", "paging", false, true, 1},
+			{"RT0000000000NF", "informational", false, false, 2},
+		} {
+			e.exec(t, fmt.Sprintf(`INSERT INTO routes (org_id, public_id, name, position, is_default, urgent, group_key,
+				reopen_window_seconds, grace_period_seconds, urgent_rise_removes_ack, snooze_durations_seconds,
+				thread_batching_window_seconds, storm_threshold, language, ack_timeout_enabled,
+				ack_timeout_first_interval_seconds, reminders_enabled, reminders_first_interval_seconds,
+				reminders_cap_seconds, auto_unacknowledge, created_at, updated_at)
+				SELECT id, '%s', '%s', %d, %t, false, '{alertname}', 900, 900, true, '{3600}', 60, 20, 'en', %t, 900, %t,
+					14400, 86400, false, '2026-11-30', '2026-11-30'
+				FROM organizations`, r.id, r.name, r.position, r.isDefault, r.reminders, r.reminders))
+		}
+		columns := func(t *testing.T) int {
+			t.Helper()
+			return e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
+				AND table_name = 'routes' AND column_name IN ('loud_events', 'new_alerts_remove_ack')`)
+		}
+		read := func(t *testing.T) string {
+			t.Helper()
+			var out string
+			if err := e.d.Pool.QueryRow(t.Context(), `SELECT string_agg(name || ':' ||
+				array_to_string(loud_events, ',') || ':' || new_alerts_remove_ack::text, ' ' ORDER BY id)
+				FROM routes`).Scan(&out); err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		seven := "new_alert_group,new_alerts,reopen,ack_timeout,snooze_ended,rise_to_urgent,storm_started:false"
+		defaults := "Default:" + seven + " paging:" + seven + " informational:" + seven
+		if got := columns(t); got != 0 {
+			t.Fatalf("before 0060: %d columns", got)
+		}
+		if err := e.mm.Migrate(60); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
+			AND table_name = 'routes' AND is_nullable = 'NO' AND ((column_name = 'loud_events' AND udt_name = '_text'
+			AND column_default LIKE '%new_alert_group%storm_started%')
+			OR (column_name = 'new_alerts_remove_ack' AND data_type = 'boolean' AND column_default = 'false'))`); got != 2 {
+			t.Errorf("after up: %d columns as expected", got)
+		}
+		if got := e.constraints(t, []string{"routes"}, "routes_loud_events"); got != "routes.routes_loud_events_check:true" {
+			t.Errorf("after up: constraints %s", got)
+		}
+		if got := read(t); got != defaults {
+			t.Errorf("after up: the Routes read %s", got)
+		}
+		_, err := e.d.Pool.Exec(t.Context(), `UPDATE routes SET loud_events = '{reopen,shout}' WHERE name = 'paging'`)
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.ConstraintName != "routes_loud_events_check" {
+			t.Errorf("an eighth name = %v", err)
+		}
+		e.exec(t, `UPDATE routes SET loud_events = '{}' WHERE name = 'paging'`)
+		e.exec(t, `UPDATE routes SET loud_events = '{reopen,reopen}', new_alerts_remove_ack = true
+			WHERE name = 'informational'`)
+		if got := read(t); got != "Default:"+seven+" paging::false informational:reopen,reopen:true" {
+			t.Errorf("after the updates: the Routes read %s", got)
+		}
+		e.step(t, -1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v >= 60 || columns(t) != 0 ||
+			e.constraints(t, []string{"routes"}, "routes_loud_events") != "" {
+			t.Errorf("after down: version %d, dirty %v, %v, %d columns", v, dirty, err, columns(t))
+		}
+		if got := e.count(t, `SELECT count(*) FROM routes`); got != 3 {
+			t.Errorf("after down: %d Routes", got)
+		}
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 60 || columns(t) != 2 {
+			t.Errorf("up again: version %d, dirty %v, %v, %d columns", v, dirty, err, columns(t))
+		}
+		if got := read(t); got != defaults {
+			t.Errorf("up again: the Routes read %s", got)
+		}
+	})
+}

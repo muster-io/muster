@@ -3,6 +3,12 @@
 
 package routing
 
+import (
+	"slices"
+
+	"github.com/muster-io/muster/internal/mentions"
+)
+
 // The ids of the Route profiles (C-08.FR-7).
 const (
 	ProfilePaging        = "paging"
@@ -25,7 +31,8 @@ const (
 	day  = 24 * hour
 )
 
-// paging is the Paging profile, which the Default route also takes.
+// paging is the Paging profile, which the Default route also takes: every Loud event of mentions.Events Loud and new
+// Alerts leaving the acknowledgement (C-36.FR-8).
 func paging() Profile {
 	return Profile{
 		ID: ProfilePaging, Name: "Paging", MinimumSeverity: MinimumNone,
@@ -36,17 +43,20 @@ func paging() Profile {
 			Language:   LanguageEnglish,
 			AckTimeout: AckTimeout{Enabled: true, FirstIntervalSeconds: 15 * 60},
 			Reminders:  Reminders{Enabled: true, FirstIntervalSeconds: 4 * hour, CapSeconds: day},
+			LoudEvents: slices.Clone(mentions.Events),
 		},
 	}
 }
 
-// informational is the Informational profile: no ack timeout, no Reminders and long Snooze durations.
+// informational is the Informational profile: no ack timeout, no Reminders, long Snooze durations, and only a new
+// Alert Group Loud (C-36.FR-8).
 func informational() Profile {
 	p := paging()
 	p.ID, p.Name = ProfileInformational, "Informational"
 	p.Policy.SnoozeDurationsSeconds = []int64{day, 3 * day, 7 * day}
 	p.Policy.AckTimeout.Enabled = false
 	p.Policy.Reminders.Enabled = false
+	p.Policy.LoudEvents = []string{mentions.KindNewAlertGroup}
 	return p
 }
 
