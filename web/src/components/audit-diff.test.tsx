@@ -82,6 +82,8 @@ const AUDITED: Record<string, readonly string[]> = {
     "/policy/reminders/first_interval_seconds",
     "/policy/reminders/cap_seconds",
     "/policy/auto_unacknowledge",
+    "/policy/loud_events",
+    "/policy/new_alerts_remove_ack",
     "/deleted_at",
     "/route_ids",
   ],
@@ -322,4 +324,44 @@ describe("AuditDiff", () => {
       expect(rows).toEqual(lines);
     },
   );
+
+  test.each([
+    {
+      language: "en",
+      lines: [
+        'Loud events:["new_alert_group"]→changed to["new_alert_group","reopen"]',
+        "New Alerts remove the acknowledgement:no→changed toyes",
+      ],
+    },
+    {
+      language: "ru",
+      lines: [
+        'Громкие события:["new_alert_group"]→изменено на["new_alert_group","reopen"]',
+        "Новые алерты снимают подтверждение:нет→изменено нада",
+      ],
+    },
+  ])("names the Loud and Quiet fields of a Route in $language", async ({ language, lines }) => {
+    await i18n.changeLanguage(language);
+    const screen = await render(
+      <I18nextProvider i18n={i18n}>
+        <AuditDiff
+          resourceType="route"
+          diff={[
+            {
+              pointer: "/policy/loud_events",
+              before: ["new_alert_group"],
+              after: ["new_alert_group", "reopen"],
+            },
+            { pointer: "/policy/new_alerts_remove_ack", before: false, after: true },
+          ]}
+        />
+      </I18nextProvider>,
+    );
+    await expect.element(screen.getByTestId("audit-diff")).toBeVisible();
+    const rows = Array.from(
+      screen.getByTestId("audit-diff").element().children,
+      (row) => row.textContent ?? "",
+    );
+    expect(rows).toEqual(lines);
+  });
 });

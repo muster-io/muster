@@ -28,6 +28,16 @@ const POLICY: RouteProfile["policy"] = {
   ack_timeout: { enabled: true, first_interval_seconds: 900 },
   reminders: { enabled: true, first_interval_seconds: 14400, cap_seconds: 86400 },
   auto_unacknowledge: false,
+  loud_events: [
+    "new_alert_group",
+    "new_alerts",
+    "reopen",
+    "ack_timeout",
+    "snooze_ended",
+    "rise_to_urgent",
+    "storm_started",
+  ],
+  new_alerts_remove_ack: false,
 };
 
 /** A profile as the API serves it; the id is a plain string, as a 0.1 replica's on_call is outside the typed enum. */

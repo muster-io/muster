@@ -2,10 +2,12 @@
 // Copyright The Muster Authors
 
 // The page of a Route in a real browser, against a stubbed API (C-08.FR-1, C-26.FR-1, FR-2): a save sends the version
-// the page was read at as If-Match, with the Destinations and the option as the form shows them; a newer version from
+// the page was read at as If-Match, with the Destinations, the option and the Loud and Quiet fields (C-36.AC-10) as the
+// form shows them; a newer version from
 // someone else, while the form has changes, shows one banner with Reload, which takes the new version; a refused
 // save (412) shows that banner once and no second alert; a failed read of the Route keeps the editor and says why; and a
-// Responder reads the Destinations, their conditions and the option as text, with no Save and no Reload.
+// Responder reads the Destinations, their conditions and the option as text and the Loud and Quiet ticks unavailable,
+// with no Save and no Reload.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -87,6 +89,16 @@ function routeOf(overrides: Partial<Route> = {}): Route {
       ack_timeout: { enabled: true, first_interval_seconds: 900 },
       reminders: { enabled: true, first_interval_seconds: 14400, cap_seconds: 86400 },
       auto_unacknowledge: false,
+      loud_events: [
+        "new_alert_group",
+        "new_alerts",
+        "reopen",
+        "ack_timeout",
+        "snooze_ended",
+        "rise_to_urgent",
+        "storm_started",
+      ],
+      new_alerts_remove_ack: false,
     },
     ...overrides,
   };
@@ -215,6 +227,34 @@ describe("the page of a Route", () => {
     await vi.waitFor(() => expect(router.state.location.pathname).toBe("/routes"));
   });
 
+  test("a save sends the Loud and Quiet fields as shown, with the version it was read at", async () => {
+    await renderEditor();
+    const section = page.getByTestId("route-loud-quiet");
+    await expect
+      .element(section.getByRole("checkbox", { name: "Start of a Storm", exact: true }))
+      .toBeChecked();
+    await section.getByRole("checkbox", { name: "Start of a Storm", exact: true }).click();
+    await section
+      .getByRole("checkbox", { name: "New Alerts remove the acknowledgement", exact: true })
+      .click();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await vi.waitFor(() => expect(server.puts).toHaveLength(1));
+    expect(server.puts[0]?.ifMatch).toBe('"1"');
+    expect(server.puts[0]?.body).toMatchObject({
+      policy: {
+        loud_events: [
+          "new_alert_group",
+          "new_alerts",
+          "reopen",
+          "ack_timeout",
+          "snooze_ended",
+          "rise_to_urgent",
+        ],
+        new_alerts_remove_ack: true,
+      },
+    });
+  });
+
   test("a save of its own invalidates the previews, which render the Route as saved", async () => {
     const { queryClient } = await renderEditor();
     queryClient.setQueryData(["previewTemplate", { kind: "root_message" }], { valid: true });
@@ -301,6 +341,22 @@ describe("the page of a Route", () => {
     expect(page.getByRole("button", { name: "Save" }).elements()).toHaveLength(0);
     expect(page.getByRole("button", { name: "Reload" }).elements()).toHaveLength(0);
     expect(page.getByRole("switch").elements()).toHaveLength(0);
+    // Loud and Quiet shows the same ticks, unavailable.
+    const loudQuiet = page.getByTestId("route-loud-quiet");
+    await expect
+      .element(loudQuiet.getByRole("checkbox", { name: "New Alert Group", exact: true }))
+      .toBeChecked();
+    await expect
+      .element(loudQuiet.getByRole("checkbox", { name: "New Alert Group", exact: true }))
+      .toBeDisabled();
+    await expect
+      .element(
+        loudQuiet.getByRole("checkbox", {
+          name: "New Alerts remove the acknowledgement",
+          exact: true,
+        }),
+      )
+      .toBeDisabled();
     // The Route page has Route wording only: no section of a Team screen.
     expect(page.getByText("Destinations of the Team", { exact: true }).elements()).toHaveLength(0);
   });
