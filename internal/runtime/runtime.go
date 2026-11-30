@@ -47,6 +47,7 @@ import (
 	"github.com/muster-io/muster/internal/links"
 	"github.com/muster-io/muster/internal/live"
 	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/maintenance"
 	"github.com/muster-io/muster/internal/mattermost"
 	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messages"
@@ -1279,9 +1280,12 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 		// The Escalation chains are kept in the main pool (C-32), with their runs.
 		EscalationChains: p.chains,
 		ChainRuns:        p.chainRuns,
-		TrustedProxies:   p.cfg.TrustedProxies,
-		Log:              p.log,
-		Real:             p.clocks.Real,
+		// The Maintenance windows are kept in the main pool (C-34), their state read at the business clock.
+		MaintenanceWindows: maintenance.New(maintenance.Config{OrgID: orgID,
+			Store: maintenance.NewStore(p.db.AccountLinksDB()), Audit: w, Business: p.clocks.Business}),
+		TrustedProxies: p.cfg.TrustedProxies,
+		Log:            p.log,
+		Real:           p.clocks.Real,
 	})
 }
 

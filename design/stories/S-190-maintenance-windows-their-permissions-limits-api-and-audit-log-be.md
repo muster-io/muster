@@ -38,13 +38,13 @@ files_touched:
   - design/prd/L2.md
   - design/prd/l2/C-34-maintenance-windows.md
   - docs/install/versions.md
-  - test/e2e/maintenance_windows_test.go
+  - test/e2e/maintenancewindows_test.go
 acceptance:
-  - "[C-34.FR-2, C-34.FR-5, C-34.AC-1] A Service account whose Role is Responder opens a window on a Team with `createMaintenanceWindow`, a Responder who is not in the Team closes it with `endMaintenanceWindow` (the API half of C-34.AC-1; the close from the UI is S-194's), and the Audit log records `maintenance_window.created` and `maintenance_window.updated` with a before/after diff, the actor and the Transport; a Viewer reads windows with `maintenance:read` and gets `403` on `createMaintenanceWindow` (`maintenancewindows_test.go`, `test/e2e/maintenance_windows_test.go`)."
+  - "[C-34.FR-2, C-34.FR-5, C-34.AC-1] A Service account whose Role is Responder opens a window on a Team with `createMaintenanceWindow`, a Responder who is not in the Team closes it with `endMaintenanceWindow` (the API half of C-34.AC-1; the close from the UI is S-194's), and the Audit log records `maintenance_window.created` and `maintenance_window.updated` with a before/after diff, the actor and the Transport; a Viewer reads windows with `maintenance:read` and gets `403` on `createMaintenanceWindow` (`maintenancewindows_test.go`, `test/e2e/maintenancewindows_test.go`)."
   - "[C-34.FR-4, C-34.AC-1] The API takes the start and the end as RFC 3339 times with an offset (a `+03:00` offset and a `Z` time name the same instant) and returns them in UTC (`maintenancewindows_test.go`)."
   - "[C-34.FR-3, C-34.AC-1] A window whose end is not after its start or is in the past, whose planned start is in the past, that lasts longer or starts further ahead than `maintenance.limits` (7 days, 90 days), or whose object is the built-in \"Muster\" Integration is refused with `422` at the pointer of the field; a missing or stale `If-Match` gets `428` and `412` (`windows_test.go`, `limits_test.go`, `maintenancewindows_test.go`)."
   - "[C-34.FR-1, C-34.FR-3, C-34.AC-2] A planned window changes in every field but its object and is deleted; an active one changes its end, its reason and `maintenance.urgent_passes` only (a change of its start gets `422`), is closed with `endMaintenanceWindow`, which sets its end to now, and is refused deletion with `409`; an ended one refuses every change with `409`; the object never changes (`windows_test.go`, `maintenancewindows_test.go`)."
-  - "[C-34.FR-1] A window is one row, and its state — `planned`, `active`, `ended` — is read from `starts_at`, `ends_at` and `closed_at` at the business clock, with no `timers` row: a planned window reads `active` once the development clock passes its start and `ended` once it passes its end, and a closed one reads `ended` at once (`windows_test.go`, `maintenance_integration_test.go`, `test/e2e/maintenance_windows_test.go`)."
+  - "[C-34.FR-1] A window is one row, and its state — `planned`, `active`, `ended` — is read from `starts_at`, `ends_at` and `closed_at` at the business clock, with no `timers` row: a planned window reads `active` once the development clock passes its start and `ended` once it passes its end, and a closed one reads `ended` at once (`windows_test.go`, `maintenance_integration_test.go`, `test/e2e/maintenancewindows_test.go`)."
   - "[C-34.FR-1, C-34.FR-21] `listMaintenanceWindows` pages by cursor and filters by `object_type`, `object_id` and `state`; `getIntegration`, `getRoute` and `getTeam` read `maintenance` {`windows`: the active windows, `kept_back_count`}, which is 0 until S-191 (`maintenancewindows_test.go`, `maintenance_integration_test.go`)."
   - "[C-34.FR-2] The migration adds the Permissions `maintenance:read` (Admin, Responder, Viewer) and `maintenance:write` (Admin, Responder), and reference.md moves them from the table of L2 into the main tables, so `TestIntegrationRoleMatrix` counts them (`auth_integration_test.go`)."
 verify: "make ci test-integration e2e-go docs-check"
@@ -91,14 +91,17 @@ issue: 797
   `urgent_passes`, `state`, `created_by` (`ActorRef`), `kept_back_count`}, `MaintenanceWindowInput`,
   `MaintenanceWindowRef`; `Integration`, `Route` and `Team` gain `maintenance` {`windows`, `kept_back_count`};
   `PublicId` and `api/README.md` gain the prefix `MW`; the problem codes of the refusals (`maintenance_window_ended`,
-  `maintenance_window_active`, `maintenance_object_builtin`, `out_of_range` at `/start` and `/end`) join
+  `maintenance_window_active`, `maintenance_window_planned` — `endMaintenanceWindow` on a window that has not started,
+  which is deleted instead —, `maintenance_object_builtin`, `out_of_range` at `/start` and `/end`) join
   `internal/api/problem.go`. The Permissions join the `Permission` schema. `kept_back_count` reads 0 until S-191 counts
   it.
 - **Schema** (a new migration, expand only; the number is assigned by the orchestrator at dispatch; `schema.md` §4 and
   §5): `maintenance_windows` — `id`, `org_id`, `public_id` (`CHECK ~ '^MW[0-9A-HJKMNP-TV-Z]{12}$'`), `object_type`,
   `integration_id`, `route_id`, `team_id` (exactly one set, by a CHECK; each FK `ON DELETE RESTRICT`, since the owning
   domain closes or deletes the windows first, S-241), `starts_at`, `ends_at` (`CHECK (ends_at > starts_at)`), `reason`,
-  `urgent_passes boolean NOT NULL DEFAULT false`, `created_by_user_id`, `created_at`, `closed_at`, `released_at` (the
+  `urgent_passes boolean NOT NULL DEFAULT false`, `created_by_user_id` and `created_by_service_account_id` (exactly one
+  set, by a CHECK, as in `schedule_overrides`, since a Service account opens windows), `created_at`, `updated_at`,
+  `closed_at`, `released_at` (the
   moment the window's release row was inserted, by its end, its early close or the close of its object; written by
   S-241 under the window's row lock and read by S-191, added here so that the table's one migration carries every
   column, as S-202 adds `resolved_with_id`), `version` for the ETag; indexes by object and by `(org_id, ends_at)`,
@@ -118,7 +121,10 @@ issue: 797
   (`MaintenanceWindow.object.name`, the existence of the object, its `org_id`) with its own queries in
   `internal/maintenance/query.sql`. The API handlers import `maintenance`, and `internal/api/integrations.go`,
   `routes.go` and `teams.go` read the active windows of their object through it; `internal/runtime` builds the service.
-- **Settings**: `maintenance.limits` (P-92), `maintenance.presets` (read by the UI), `maintenance.urgent_passes`.
+- **Settings**: `maintenance.limits` (P-92), `maintenance.presets` (read by the UI), `maintenance.urgent_passes`. A
+  start up to 5 minutes before the business clock's now opens the window from now, at now to the second, as an
+  Override's start may be (`OverrideGrace`), so that a request that sends its own "now" is not refused for the time it
+  took to arrive; the maintainer confirms this value with P-92.
 - **Log events**: none here; `maintenance_window_started` and `maintenance_window_ended` are S-242's.
 - **Documents**: reference.md moves the two Permissions into the Permissions tables; defaults.md and L2.md §5.3 confirm
   P-92 after the live check below; `docs/install/versions.md` notes the migration.
@@ -135,7 +141,8 @@ issue: 797
    business clock).
 4. Add the documents. Check: `make ci test-integration docs-check` (`docs/install/versions.md` and the reference pages
    are checked there).
-5. Write `test/e2e/maintenance_windows_test.go`. Check: the Verification below.
+5. Write `test/e2e/maintenancewindows_test.go` (not `maintenance_windows_test.go`: Go reads the suffix `_windows` as
+   a build constraint and would build that file on Windows only). Check: the Verification below.
 
 ## Verification
 
@@ -147,11 +154,11 @@ NOW=$(curl -s $CLK | jq -r .now)
 W=$(curl -s -H "$S" -X POST $API/maintenance-windows -d "{\"object\":{\"type\":\"team\",\"id\":\"$TP\"},\"start\":\"$NOW\",\"end\":\"$(date -u -d "$NOW +30 min" +%FT%TZ)\",\"reason\":\"deploy\"}" | jq -r .id)
 curl -s -H "$A" $API/maintenance-windows/$W | jq -c '{state, reason, urgent_passes}'   # {"state":"active","reason":"deploy","urgent_passes":false}
 curl -s -H "$A" $API/teams/$TP | jq -c '.maintenance | {n: (.windows | length), kept_back_count}'   # {"n":1,"kept_back_count":0}
-curl -s -o /dev/null -w '%{http_code}\n' -H "$V" -X POST $API/maintenance-windows -d '{}'  # 403
+curl -s -o /dev/null -w '%{http_code}\n' -H "$V" -X POST $API/maintenance-windows -d "{\"object\":{\"type\":\"team\",\"id\":\"$TP\"},\"start\":\"$NOW\",\"end\":\"$(date -u -d "$NOW +30 min" +%FT%TZ)\"}"  # 403
 curl -s -H "$V" $API/maintenance-windows | jq '.items | length'                            # 1
 # refusals
-curl -s -H "$A" -X POST $API/maintenance-windows -d "{\"object\":{\"type\":\"team\",\"id\":\"$TP\"},\"start\":\"$NOW\",\"end\":\"$(date -u -d "$NOW +8 days" +%FT%TZ)\"}" | jq -c '{status, code}'   # {"status":422,"code":"out_of_range"}
-curl -s -H "$A" -X POST $API/maintenance-windows -d "{\"object\":{\"type\":\"integration\",\"id\":\"$MUSTER_INTEGRATION\"},\"start\":\"$NOW\",\"end\":\"$(date -u -d "$NOW +1 hour" +%FT%TZ)\"}" | jq -c '{status, code}'  # {"status":422,"code":"maintenance_object_builtin"}
+curl -s -H "$A" -X POST $API/maintenance-windows -d "{\"object\":{\"type\":\"team\",\"id\":\"$TP\"},\"start\":\"$NOW\",\"end\":\"$(date -u -d "$NOW +8 days" +%FT%TZ)\"}" | jq -c '{status, code: .errors[0].code}'   # {"status":422,"code":"out_of_range"}
+curl -s -H "$A" -X POST $API/maintenance-windows -d "{\"object\":{\"type\":\"integration\",\"id\":\"$MUSTER_INTEGRATION\"},\"start\":\"$NOW\",\"end\":\"$(date -u -d "$NOW +1 hour" +%FT%TZ)\"}" | jq -c '{status, code: .errors[0].code}'  # {"status":422,"code":"maintenance_object_builtin"}
 # an active window refuses deletion and a change of its start; it is closed, never deleted
 curl -s -o /dev/null -w '%{http_code}\n' -H "$A" -X DELETE $API/maintenance-windows/$W   # 409
 # a planned window reads active and then ended as the development clock passes its times, with no timer
@@ -168,7 +175,7 @@ curl -s -H "$A" "$API/audit-log?limit=10" | jq -c '[.items[].action] | map(selec
 # ["maintenance_window.updated","maintenance_window.created", ...]
 ```
 
-`test/e2e/maintenance_windows_test.go` repeats these checks and adds a planned window changed in every field and
+`test/e2e/maintenancewindows_test.go` repeats these checks and adds a planned window changed in every field and
 deleted, a stale `If-Match`, and the filters of the list by object and by state.
 
 ## Open questions

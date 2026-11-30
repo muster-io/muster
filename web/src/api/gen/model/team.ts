@@ -4,6 +4,7 @@
  */
 import type { DestinationRef } from './destinationRef';
 import type { EscalationChainRef } from './escalationChainRef';
+import type { ObjectMaintenance } from './objectMaintenance';
 import type { PublicId } from './publicId';
 import type { TeamInput } from './teamInput';
 import type { TeamMention } from './teamMention';
@@ -15,6 +16,8 @@ export type Team = TeamInput & {
   destinations: DestinationRef[];
   /** The Escalation chains of the Team's `chain_entries`, by name. */
   chains: EscalationChainRef[];
+  /** Set on `getTeam` for a caller who holds `maintenance:read`, omitted otherwise. */
+  maintenance?: ObjectMaintenance;
   /** The Team mentions of Connections that are not deleted, by Connection name. */
   team_mentions: TeamMention[];
   /** Every Connection that is not deleted and may have a Destination — not a Bridge Connection whose stored `info` lists `roles` without `messenger` — by name, each with the Team's Team mention for it or null, and whether it can mention a group. */
@@ -30,6 +33,8 @@ export type Team = TeamInput & {
   destinations: DestinationRef[];
   /** The Escalation chains of the Team's `chain_entries`, by name. */
   chains: EscalationChainRef[];
+  /** Set on `getTeam` for a caller who holds `maintenance:read`, omitted otherwise. */
+  maintenance?: ObjectMaintenance;
   /** The Team mentions of Connections that are not deleted, by Connection name. */
   team_mentions: TeamMention[];
   /** Every Connection that is not deleted and may have a Destination — not a Bridge Connection whose stored `info` lists `roles` without `messenger` — by name, each with the Team's Team mention for it or null, and whether it can mention a group. */

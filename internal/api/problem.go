@@ -30,6 +30,7 @@ import (
 	"github.com/muster-io/muster/internal/links"
 	"github.com/muster-io/muster/internal/live"
 	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/maintenance"
 	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/notificationrules"
 	"github.com/muster-io/muster/internal/oidc"
@@ -100,6 +101,9 @@ const (
 	codeScheduleInUse         = "schedule_in_use"
 	codeChainInUse            = "chain_in_use"
 	codeOverrideEnded         = "override_ended"
+	codeWindowEnded           = "maintenance_window_ended"
+	codeWindowActive          = "maintenance_window_active"
+	codeWindowPlanned         = "maintenance_window_planned"
 	codeGroupsNotListed       = "groups_not_listed"
 	codeTeamMentionsChanged   = "team_mentions_changed"
 
@@ -111,6 +115,9 @@ const (
 	// fieldGroupMentionsUnsupported is a Team mention for a Connection that cannot mention a group (C-25.FR-8), which
 	// internal/teams refuses with teams.CodeGroupMentionsUnsupported.
 	fieldGroupMentionsUnsupported = teams.CodeGroupMentionsUnsupported
+	// fieldObjectBuiltin is a Maintenance window on the built-in "Muster" Integration (C-34.FR-3), which
+	// internal/maintenance refuses with maintenance.CodeObjectBuiltin.
+	fieldObjectBuiltin = maintenance.CodeObjectBuiltin
 )
 
 const (
@@ -470,6 +477,9 @@ func (s *Server) problemFor(ctx context.Context, operation string, err error) *P
 		}
 		return p
 	}
+	if f, ok := errors.AsType[*maintenance.FieldError](err); ok {
+		return fieldProblem(http.StatusUnprocessableEntity, f.Pointer, f.Code, f.Detail)
+	}
 	switch {
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		return errInvalidCredentials
@@ -596,6 +606,19 @@ func (s *Server) problemFor(ctx context.Context, operation string, err error) *P
 		return errPreconditionFailed
 	case errors.Is(err, escalation.ErrInUse):
 		return chainInUseProblem(err)
+	case errors.Is(err, maintenance.ErrNotFound):
+		return problem(http.StatusNotFound, typeNotFound, "", "No such Maintenance window.")
+	case errors.Is(err, maintenance.ErrVersionMismatch):
+		return errPreconditionFailed
+	case errors.Is(err, maintenance.ErrEnded):
+		return problem(http.StatusConflict, typeConflict, codeWindowEnded,
+			"The Maintenance window has ended; it can be neither changed, closed nor deleted.")
+	case errors.Is(err, maintenance.ErrActive):
+		return problem(http.StatusConflict, typeConflict, codeWindowActive,
+			"The Maintenance window is active: close it instead; an active window is never deleted.")
+	case errors.Is(err, maintenance.ErrNotStarted):
+		return problem(http.StatusConflict, typeConflict, codeWindowPlanned,
+			"The Maintenance window has not started: delete it instead.")
 	case errors.Is(err, groups.ErrNotFound), errors.Is(err, delivery.ErrNotFound):
 		return problem(http.StatusNotFound, typeNotFound, "", "No such Alert Group.")
 	case errors.Is(err, groups.ErrRouteNotFound):

@@ -273,6 +273,12 @@ p < 0.05. The pull request carries the table of runs — for each, the arm, inge
 - The kept-back state is part of the Alert Group's read under `alert-groups:read`; no new Permission.
 - A Team that joins never makes an Alert Group kept back (C-34.FR-7, FR-8); the test for it names the unchanged chains
   S-193 owns.
+- Lock order: object, then window. The cascade of S-241 locks a deleted Integration, Route or Team and then its windows
+  `FOR UPDATE`. A Snapshot's transaction that takes the windows `FOR SHARE` in `Decide` and only later locks its
+  Integration (ingestion does so at the end of a Snapshot today) takes the other order, so a Snapshot and the delete of
+  its Integration can deadlock; PostgreSQL breaks it and the Snapshot retries, which is wasted work on the hot path.
+  Take the object's lock before the windows in every transaction that does both, or show in the pull request that the
+  two never meet.
 
 ## Coverage
 

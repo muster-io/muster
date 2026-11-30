@@ -72,8 +72,9 @@ issue: 847
   `createMaintenanceWindow`, `getMaintenanceWindow`, `updateMaintenanceWindow`, `deleteMaintenanceWindow` and
   `endMaintenanceWindow` (schemas `MaintenanceWindow` and `MaintenanceWindowInput`), and reads and writes
   `own_message_layout` and `message_layout` (`RouteMessageLayout`) of `Route` and `RouteInput`. The problems
-  `maintenance_window_ended`, `maintenance_window_active`, `maintenance_object_builtin` and `out_of_range` at `/start`
-  and `/end` become diagnostics through `resourcekit` (S-182), at the attribute of their pointer.
+  `maintenance_window_ended`, `maintenance_window_active`, `maintenance_window_planned`, `maintenance_object_builtin`
+  and `out_of_range` at `/start` and `/end` become diagnostics through `resourcekit` (S-182), at the attribute of their
+  pointer.
 - **Versions** (`version.go`): the provider's minimum stays `0.2.0` (C-33.FR-4); two constants name the release that
   brings Maintenance windows and the one that brings message layouts, both the version of the re-pin. `Configure`
   keeps Muster's version from `getSystemStatus`; a `muster_maintenance_window`, and a `muster_route` or

@@ -87,9 +87,7 @@ while the schema is still dirty.
     in a transaction of its own after the one that adds the column, which locks only the Pages it updates; a Page
     whose replies were deleted already keeps none. It is expand only: a 0.2.0 replica that still runs during a rolling
     update neither reads nor writes the column, and the Pages it makes read as on 0.2.0. Each transaction runs under a
-    `lock_timeout` of 5 seconds and a `statement_timeout` of 5 minutes. A 0.2.0 replica that starts after the
-    migration refuses schema 58 with `schema_too_new`, so going back to 0.2.0 needs the database backup taken before
-    the upgrade, as [Upgrades](../operations/upgrades.md) describes.
+    `lock_timeout` of 5 seconds and a `statement_timeout` of 5 minutes.
 
     Migration 0060 adds the theme of the web UI to each User's profile; every existing User reads `system`, which
     follows the browser as before. It is expand only: a 0.2.0 replica that still runs during a rolling update neither
@@ -98,6 +96,18 @@ while the schema is still dirty.
     Migration 0061 records on each Page whether it was made outside the Working hours of its Escalation chain. It is
     expand only and fills nothing: the Pages made before the upgrade, or by a 0.2.0 replica that still runs during a
     rolling update, keep no value, are never classified and count as inside Working hours.
+
+    Migration 0062 adds the Maintenance windows of Integrations, Routes and Teams, none after the upgrade, and the
+    Permissions `maintenance:read`, which every Role gets, and `maintenance:write`, which Admins and Responders get.
+    Roles get them at once; a Personal access token keeps the Permissions it was issued with, so issue a new one to
+    reach the windows. It is expand only: a 0.2.0 replica that still runs during a rolling update neither reads nor
+    writes the table. It runs in one transaction under a `lock_timeout` of 5 seconds and a `statement_timeout` of 5
+    minutes; a failure leaves nothing of it, but the schema recorded as dirty at version 62. To recover, with the same
+    database role as Muster, run `UPDATE schema_migrations SET version = 61, dirty = false;` and start the replica
+    again, or run `muster migrate`.
+
+    A 0.2.0 replica that starts after these migrations refuses schema 62 with `schema_too_new`, so going back to
+    0.2.0 needs the database backup taken before the upgrade, as [Upgrades](../operations/upgrades.md) describes.
 
 0.2.0
 :   **0.1.x can crash-loop on a Route with a line template.** On 0.1.4 and earlier, Muster panics when it re-renders
