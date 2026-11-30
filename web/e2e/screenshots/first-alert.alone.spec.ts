@@ -9,7 +9,8 @@
 // /start through the bot; (6) a critical alert of the service checkout, whose Alert Group the spec finds by the number
 // the list shows, with the Destination's preview of its Root message; (7) Ack pressed in Telegram by the Admin's
 // account. It ends asserting that the Alert Group is Acknowledged by the Admin and that its Timeline names the
-// Transport Telegram, and removes what it created.
+// Transport Telegram, and removes what it created. As an alone spec it runs on a muster dev of its own, so that the
+// Alert Group the images show is the Organization's first, #1, whatever Alert Groups the other specs create.
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
@@ -242,8 +243,8 @@ test("an alert reaches Telegram and is acknowledged from there", async ({ page }
   await expect(accounts.getByTestId("account-link-summary")).toHaveText(
     "Telegram · @oncall_admin · for all Telegram bots",
   );
-  // The Admin's sessions above the card, as many as the specs before signed in, would move it by a fraction of a pixel
-  // from run to run: they are hidden for the shot, as in the guide of account links.
+  // The Admin's sessions above the card, one for each sign-in of the run, would move it by a fraction of a pixel when
+  // their number changes: they are hidden for the shot, as in the guide of account links.
   await capture(page, DOCS, "08-telegram-linked", {
     locator: accounts,
     hide: cardOf(page.getByRole("heading", { name: "Sessions", exact: true })).locator("li"),

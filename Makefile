@@ -592,10 +592,12 @@ demo: dev-db build web-browsers ## Record the README demo into docs/assets/demo.
 # the host's network (muster dev and the development PostgreSQL), the host's IPC namespace and an init process, as
 # Playwright recommends for Chromium, the checkout at its own path and the caller's user id;
 # docs-screenshots-environment, its only prerequisite, refuses anything else before dev-db and build run, also under -j. One Playwright run takes every spec but
-# the *.clock.spec.ts ones, which each run alone, as they move the development clock; each run starts a muster dev on a
-# fresh database and keeps its test output in bin/docs-screenshots/results/<run>/: specs for the plain run, the spec's
-# name without .spec.ts for a clock run. The specs write under bin/docs-screenshots/images/<page path>/; only when every
-# run passed does each page directory written replace its own under docs/assets/screenshots/, and, when GUIDES is empty,
+# those that run alone, each in a run of its own after it: first each *.alone.spec.ts, whose images must not show what
+# other specs made, such as the first alert's Alert Group #1, then each *.clock.spec.ts, as they move the development
+# clock. GUIDES names a spec without .alone, .clock and .spec.ts. Each run starts a muster dev on a fresh database and
+# keeps its test output in bin/docs-screenshots/results/<run>/: specs for the plain run, the spec's name without
+# .spec.ts for a run of its own. The specs write under bin/docs-screenshots/images/<page path>/; only when every run
+# passed does each page directory written replace its own under docs/assets/screenshots/, and, when GUIDES is empty,
 # the page directories no spec wrote go. The images are committed by hand; the nightly job runs this without committing.
 DOCS_SCREENSHOTS_DIR := $(BIN)/docs-screenshots
 SCREENSHOTS_DIR := docs/assets/screenshots
@@ -622,13 +624,14 @@ docs-screenshots: docs-screenshots-environment ## Take the documentation screens
 	if [ -n "$(GUIDES)" ]; then \
 		chosen=; \
 		for g in $$(echo "$(GUIDES)" | tr ',' ' '); do \
-			found=$$(echo "$$specs" | grep -xE "$$g(\.clock)?\.spec\.ts" || true); \
+			found=$$(echo "$$specs" | grep -xE "$$g(\.alone|\.clock)?\.spec\.ts" || true); \
 			test -n "$$found" || { echo "GUIDES names $$g, which is no spec of web/e2e/screenshots/"; exit 1; }; \
 			chosen="$$chosen $$found"; \
 		done; \
 		specs=$$chosen; \
 	fi; \
-	plain=$$(printf '%s\n' $$specs | grep -v '\.clock\.spec\.ts$$' || true); \
+	plain=$$(printf '%s\n' $$specs | grep -vE '\.(alone|clock)\.spec\.ts$$' || true); \
+	alone=$$(printf '%s\n' $$specs | grep '\.alone\.spec\.ts$$' || true); \
 	clocks=$$(printf '%s\n' $$specs | grep '\.clock\.spec\.ts$$' || true); \
 	rm -rf $(DOCS_SCREENSHOTS_DIR); \
 	mkdir -p $(DOCS_SCREENSHOTS_DIR)/images; \
@@ -637,7 +640,7 @@ docs-screenshots: docs-screenshots-environment ## Take the documentation screens
 		echo "screenshots: $$plain" | tr '\n' ' '; echo; \
 		MUSTER_DOCS_SCREENSHOTS_RUN=specs $(DOCS_SCREENSHOTS_RUN) $$(printf 'e2e/screenshots/%s ' $$plain) || failed=1; \
 	fi; \
-	for c in $$clocks; do \
+	for c in $$alone $$clocks; do \
 		echo "screenshots, on a muster dev of its own: $$c"; \
 		MUSTER_DOCS_SCREENSHOTS_RUN=$${c%.spec.ts} $(DOCS_SCREENSHOTS_RUN) "e2e/screenshots/$$c" || failed=1; \
 	done; \
