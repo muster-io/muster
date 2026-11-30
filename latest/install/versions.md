@@ -95,6 +95,10 @@ while the schema is still dirty.
     follows the browser as before. It is expand only: a 0.2.0 replica that still runs during a rolling update neither
     reads nor writes the column, and a profile it saves keeps the theme already there.
 
+    Migration 0061 records on each Page whether it was made outside the Working hours of its Escalation chain. It is
+    expand only and fills nothing: the Pages made before the upgrade, or by a 0.2.0 replica that still runs during a
+    rolling update, keep no value, are never classified and count as inside Working hours.
+
 0.2.0
 :   **0.1.x can crash-loop on a Route with a line template.** On 0.1.4 and earlier, Muster panics when it re-renders
     the Root message of an Alert Group that has no Alerts to list on a Route with a
