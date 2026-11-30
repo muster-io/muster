@@ -29,7 +29,7 @@ acceptance:
   - "[C-40.FR-6] The Page's Timeline entry, the Thread replies, the Assignees, the metric `muster_pages_total` and the API of the Pages (`getAlertGroup`, the chain runs) are unchanged: nothing reads the column yet (`pages_test.go`, `make lint-arch`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 829
 ---
 
 # S-222. The Pages record whether they were made outside Working hours, with the migration (BE)

@@ -34,7 +34,7 @@ acceptance:
   - "[C-38.FR-15, C-38.AC-7] A Viewer reads the layout with `routes:read` and gets `403` on a write (`routes_test.go`, `test/e2e/route_message_layout_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 817
 ---
 
 # S-210. The message layout of a Route with its checks, migration, API, Audit log and the re-render row (BE)

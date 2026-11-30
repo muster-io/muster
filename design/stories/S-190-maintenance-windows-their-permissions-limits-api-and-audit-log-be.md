@@ -49,7 +49,7 @@ acceptance:
   - "[C-34.FR-2] The migration adds the Permissions `maintenance:read` (Admin, Responder, Viewer) and `maintenance:write` (Admin, Responder), and reference.md moves them from the table of L2 into the main tables, so `TestIntegrationRoleMatrix` counts them (`auth_integration_test.go`)."
 verify: "make ci test-integration e2e-go docs-check"
 operator_attention: true
-issue: null
+issue: 797
 ---
 
 # S-190. Maintenance windows with their Permissions, limits, API and Audit log (BE)

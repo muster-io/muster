@@ -34,7 +34,7 @@ acceptance:
   - "[C-38.AC-10] The Audit log shows the change as `/message_layout` \"Message layout\" with a before and after diff, in English and in Russian; every new text exists in English and Russian; at 360 px the page has no horizontal scrolling and the blocks fill the width (`audit-diff.test.tsx`, `route-message-layout.spec.ts`, `phone-width.spec.ts`, the missing-key check of `make ci`)."
 verify: "make ci e2e-web"
 operator_attention: false
-issue: null
+issue: 824
 ---
 
 # S-217. The message layout editor page with the blocks, the fields and the Route's templates (FE)

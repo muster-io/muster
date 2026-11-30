@@ -24,7 +24,7 @@ acceptance:
   - "[C-38.FR-17, C-38.AC-12] The operation needs `destinations:test` as it does: a Responder's token gets `403` and sends nothing; the Audit log row `destination.tested` names the source and, when an unsaved layout was used, `message_layout` as given without its content being stored anywhere else (`destinations_test.go`)."
 verify: "make ci e2e-go"
 operator_attention: false
-issue: null
+issue: 823
 ---
 
 # S-216. The test message with the Route's layout or an unsaved one, built from any Alert Group the preview shows (BE)

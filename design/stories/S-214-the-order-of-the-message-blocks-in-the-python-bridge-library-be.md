@@ -21,7 +21,7 @@ acceptance:
   - "[C-38.FR-6] The library's CI, the conformance check from `ghcr.io/muster-io/muster:edge` included, passes, and the release pull request that release-please opens names the property in its changelog."
 verify: "make ci conformance"
 operator_attention: true
-issue: null
+issue: 821
 ---
 
 # S-214. The order of the message blocks in the Python bridge library (BE)

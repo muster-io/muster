@@ -46,7 +46,7 @@ acceptance:
   - "[C-32.FR-5] The table-driven test of the points that start, start over and stop the chains has the rows of a Maintenance window: becoming kept back stops, ending while firing and unowned starts over, ending while acknowledged or snoozed starts none, a Team that joins stops none (`escalation_test.go`)."
 verify: "make ci test-integration e2e-go docs-check"
 operator_attention: false
-issue: null
+issue: 800
 ---
 
 # S-193. Escalation chains, Notification rules, calls, the ack timeout and Reminders while an Alert Group is kept back (BE)

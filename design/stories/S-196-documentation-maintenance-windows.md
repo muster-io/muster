@@ -27,7 +27,7 @@ acceptance:
   - "[C-34.FR-23] The page has screenshots of the Team's section with the banner and of the Alert Group page with its banner, taken by `make docs-screenshots GUIDES=maintenance-windows` with the development clock."
 verify: "make docs-check"
 operator_attention: false
-issue: null
+issue: 803
 ---
 
 # S-196. Documentation: Maintenance windows

@@ -32,7 +32,7 @@ acceptance:
   - "[C-40.FR-3] `getAlertTitleStatistics` has `x-permission: alert-groups:read` and `x-listener: app`; without authentication it answers `401`, with an unknown `team` or `route` `422` `unknown_id`, as `getAlertGroupStatistics` does; the statistics page still builds against the regenerated client and shows the views By route, By integration, By team and By people as before (`alertgroups_test.go`, `make ci`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 830
 ---
 
 # S-223. The statistics of the whole selection with the critical split, and the statistics of noisy alert titles (BE)

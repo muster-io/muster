@@ -32,7 +32,7 @@ acceptance:
   - "[C-38.FR-13, C-38.AC-7] The operation needs `templates:preview`: a Responder's token gets `403`, an Admin's `200`; the preview has no switch to show the original of a value (`templates_test.go`, `test/e2e/layout_preview_test.go`)."
 verify: "make ci e2e-go"
 operator_attention: false
-issue: null
+issue: 822
 ---
 
 # S-215. The preview of an unsaved message layout on an Alert Group that arrived, with the payload of each messenger (BE)

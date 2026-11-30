@@ -33,7 +33,7 @@ acceptance:
   - "[C-38.AC-10] Every new text exists in English and Russian, in the Route's language where it is a message text, the missing-key check of `make ci` passes (`message-layout-editor.test.tsx`)."
 verify: "make ci e2e-web"
 operator_attention: false
-issue: null
+issue: 825
 ---
 
 # S-218. The preview on real Alert Groups in the message layout editor, with the four messengers and the test message (FE)

@@ -54,7 +54,7 @@ acceptance:
   - "[C-37.FR-15] The messenger column of the table of FR-15 is as it says — `attached` a Root message edit and a Thread reply, `alert_group_attached` a Root message update, `status_followed` an update of its line and on a resolve the Root message of its resolved status, `detached` an edit back and a Thread reply, `alert_group_detached` a Root message update — checked row by row in a table-driven test (`enqueue_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 812
 ---
 
 # S-205. The line of an attached Alert Group and of its main Alert Group in every messenger and bridge, with the Thread replies and the answers to presses (BE)

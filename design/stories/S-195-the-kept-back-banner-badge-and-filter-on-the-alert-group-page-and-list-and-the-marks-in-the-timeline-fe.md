@@ -36,7 +36,7 @@ acceptance:
   - "[C-34.FR-17] The delivery state of a Destination where an Alert Group resolved during a window was never posted reads \"Not posted: resolved during a Maintenance window\" (`alert-group-deliveries.test.tsx`, `maintenance-windows.spec.ts`)."
 verify: "make ci e2e-web"
 operator_attention: false
-issue: null
+issue: 802
 ---
 
 # S-195. The "Kept back" banner, badge and filter on the Alert Group page and list, and the marks in the Timeline and delivery states (FE)
