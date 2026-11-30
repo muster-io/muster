@@ -22,9 +22,10 @@ The Organization sets the default rules, the field `notification_rules` of the O
 - **normal**: a Mention;
 - **important**: a Mention, a wait of 5 minutes and a second Mention.
 
-In 0.2.0 an Admin changes them only through the API, with `updateOrganization`; the change is recorded in the Audit
-log as `organization.updated`, at `/notification_rules/normal` and `/notification_rules/important`. A call in the
-Organization's rules needs only an existing Notification gateway.
+An Admin changes them on **Organization → Alert handling** with the [editor of sequences](#editor), or through the API
+with `updateOrganization`, with the same checks; the change is recorded in the Audit log as `organization.updated`, at
+`/notification_rules/normal` and `/notification_rules/important`. A call in the Organization's rules needs only an
+existing Notification gateway.
 
 A rule has at least one Mention or call and at most 10 actions, and a wait lasts from 1 to 60 minutes
 (`notification_rule.limits`). The API gives a wait in seconds, `wait_seconds`, a multiple of 60 from 60 to 3600: a wait
@@ -90,6 +91,107 @@ Organization's rules change. "Reset to the Organization's rules" brings back "As
 
 Deleting a User deletes their rules. How the rules run when an Escalation step Pages a person is described below.
 
+## The editor of sequences { #editor }
+
+**Edit sequences**, next to the rules in words in **Profile → Personal notification rules** and, for an Admin, on a
+User's page, opens the editor of both rules together: **Normal** and **Important**, each starting from the sequence in
+effect — the Organization's rules, those of "Call" or "Don't call", or the custom ones. The switch "Also call through
+the Notification gateway" stays as the short way for the common case.
+
+Each rule is a list of actions, and each action has its kind:
+
+**Mention in the Thread**
+:   A Thread reply that mentions the person.
+
+**Call through a Notification gateway**
+:   A call to the person's confirmed contact at a gateway. With more than one gateway, **Call through** chooses it.
+
+**Wait**
+:   A pause of whole **minutes** before the next action.
+
+**Add action** below a rule adds an action at its end, and the **Add action** of an action adds one right after it; a
+new action is a Mention, whose kind its list changes. **Move up** and **Move down** move an action, **Remove** removes
+it. These are buttons, which work from the keyboard and on a phone: the editor offers no dragging. Actions without a
+wait between them happen at the same moment and are marked as one: the first says when, such as "At once" or "After
+3 min", and the others "at the same time".
+
+The editor checks each rule as the API does (`notification_rule.limits`), while you edit:
+
+- at most 10 actions, waits included: at 10, **Add action** is unavailable with "A rule has at most 10 actions, waits
+  included.";
+- each wait a whole number of minutes from 1 to 60: "A wait is 1 to 60 minutes." at the wait;
+- at least one Mention or call: "A rule needs a Mention or a call." under the rule.
+
+A problem shows at its action or rule, and **Save** stays unavailable while one remains, with "Fix the problems shown
+above to save.". A refusal of the server shows at the same places. Two things are allowed, as the API allows them and
+rules already stored may have them, but warned about at the action: "A wait at the end does nothing", and "Two waits in
+a row add up", with **Merge the waits**, which makes one wait of their sum when it is at most 60 minutes: waits of 20
+and 30 minutes become one of 50. A warning never keeps **Save** unavailable.
+
+Under each rule, "What happens when you are Paged importantly" (or normally) previews a Page of that rule, from the
+moment an Escalation step Pages you: each moment, "At once" or "After N min", with what is made then — a Mention in the
+Thread, a call to your contact, masked, through its named gateway, or the same again — and then "Stops as soon as
+someone acknowledges, snoozes or resolves the Alert Group, or the chain stops or starts over". The preview follows
+every change at once. The important rule Mention, a wait of 3 minutes, a call through the gateway "Phone gateway", a
+wait of 10 minutes and a second call reads:
+
+- At once: a Mention in the Thread
+- After 3 min: a call to +7 900 *** ** 00 through Phone gateway
+- After 13 min: the call again
+
+![The editor of the profile: the normal rule a Mention, the important rule a Mention, a wait of 3 minutes and a call through Phone gateway, with the preview of each](../assets/screenshots/concepts/notification-rules/01-editor.png){ .screenshot }
+
+### Saving
+
+**Save** stores both rules as custom, `updateMyNotificationRules` with the state `custom`, and **Cancel** leaves them
+as they were; a save that changes nothing sends nothing. Custom rules do not follow later changes of the
+Organization's rules, even when you save rules equal to the Organization's: before the first save of rules that
+follow the Organization, the editor says "Your rules will no longer follow the Organization's rules. 'Reset to the
+Organization's rules' brings that back.", and while the edited rules equal the Organization's current ones, "These are
+the Organization's rules. Saved here, they will no longer follow its changes." with **Reset to the Organization's
+rules** beside **Save**. That button, in the editor or under the rules in words, returns you to "As in the
+Organization". When the rules changed in another tab since the editor opened, **Save** answers "The rules changed in
+the meantime. They are shown as they are now; try again.", shows the current rules in words, and keeps your edits;
+**Save** again stores them. Leaving the page with unsaved edits asks "Leave without saving?" first.
+
+### Calls in the editor
+
+A call is offered only while a Notification gateway exists, and only through a gateway at which the person has a
+confirmed contact. The other gateways are listed as unavailable, in the profile with "Confirm your contact for calls and
+SMS below first." and on a User's page with "{name} has no confirmed contact for calls and SMS.". Without any gateway
+the action reads "Unavailable: a Notification gateway is needed (a bridge for calls and SMS)". A stored call whose
+gateway was deleted reads "unavailable: the Notification gateway was deleted", and one whose contact is gone reads the
+contact text; such a call may stay, since a save keeps as many calls through that gateway as the stored rules have, or
+be removed, and its preview reads "a call that reaches nobody: …". Rules that follow the Organization's are not the
+person's own: there, a call at a gateway where the person has no confirmed contact is a problem until it is removed.
+
+### A User's rules
+
+An Admin (`users:write`) opens **Edit sequences** on a User's page and edits that User's rules with the same editor,
+which names them — "What happens when {name} is Paged importantly" — and saves through `updateUserNotificationRules`.
+The User is not notified; their profile shows the rules as custom, and the Audit log records `notification_rules.updated`
+with the diff of both rules. Viewers and Responders have no way to a User's page, and the API refuses their requests
+for another User's rules with `403`.
+
+The Terraform provider manages only the Organization's default rules, never a person's or a User's, so neither editor
+shows a "Managed by" mark.
+
+### The Organization's default rules
+
+On **Organization → Alert handling**, an Admin with `organization:write` opens **Edit sequences** under **Default
+notification rules**: the same editor, with its checks and warnings, for the rules every User in the state "As in the
+Organization" follows. A call is offered through any Notification gateway, since the Organization has no contacts,
+and names its gateway in the preview, "What happens when someone who follows these rules is Paged importantly". The
+editor says "Users who follow these rules follow a change at once.": **Save** stores the rules as a change of the
+Organization's settings, `updateOrganization` with `If-Match`, recorded in the Audit log as `organization.updated`, and
+the Users who follow them read the new rules at once. The version covers every setting of the Organization, so a
+change of another one meanwhile answers "The rules changed in the meantime…" with your edits kept. When the
+Organization's settings are managed by the Terraform provider, the page's warning "This organization is managed by
+terraform. Changes you save here are undone by the next run of terraform: change its code instead." stays shown while
+you edit; the save succeeds and keeps the mark. A Responder cannot open the page.
+
+![Organization → Alert handling: Default notification rules in the editor, with the note that Users who follow these rules follow a change at once](../assets/screenshots/concepts/notification-rules/02-organization-editor.png){ .screenshot }
+
 ## In the web UI
 
 In **Profile**, the section **Personal notification rules** shows "Normal" and "Important" each in words, as the
@@ -98,8 +200,11 @@ the switch "Also call through the Notification gateway":
 "As in the Organization", "Call" and "Don't call", the contact a call goes to ("to +10000000001") and, with several
 gateways, "Call through" to choose one. Without a confirmed contact the section says "Confirm your contact for calls
 and SMS below first.", and without a gateway "Unavailable: a Notification gateway is needed (a bridge for calls and
-SMS)". Custom rules show as "These rules are custom: they were set through the API or by an Admin." and **Reset to the
-Organization's rules** brings back the default. An Admin sees and changes the rules of any User on the User's page.
+SMS)". Custom rules show as "These rules are custom: they were set by you, through the API or by an Admin.", since you
+may have set them yourself in the [editor](#editor), and **Reset to the Organization's rules** brings back the default.
+An Admin sees and changes the rules of any User on the User's page, where custom rules read "These rules are custom:
+they were set by {name}, through the API or by an Admin.". **Edit sequences** opens the [editor of
+sequences](#editor) in both places.
 **Linked accounts**, the first section of the Profile, says what a Mention needs: "A Page is a Mention in the Thread; it
 reaches only a linked account."
 

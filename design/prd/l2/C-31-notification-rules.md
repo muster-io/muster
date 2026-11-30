@@ -58,6 +58,8 @@ Names in the form `area.setting` refer to rows of [defaults.md](../l1/defaults.m
   several, the profile asks which one next to the switch. The API also takes any sequence within the limits; custom
   rules are shown in words without the switch, with "Reset to the Organization's rules". An editor of whole sequences
   comes later in L2.
+  _Revised for L2 (2026-11-30):_ the editor of whole sequences is specified in C-41 and implemented by S-228 (the
+  profile), S-229 (a User's page and Organization → Alert handling) and S-230 (its documentation).
 - **C-31.FR-6** The documentation describes the rules, their defaults, how they combine with the steps of a chain, and
   that a Mention reaches a person only through an Account link in the Identity space of the Destination's Connection.
 
