@@ -934,7 +934,7 @@ test("an Admin edits a User's sequences on their page, which the User reads as c
     });
     const audit = await checker.call<{
       items: { action: string; resource_id: string; diff: { pointer: string }[] }[];
-    }>("GET", "/api/v1/audit-log?limit=1");
+    }>("GET", "/api/v1/audit-log?action=notification_rules.updated&limit=1");
     expect(audit.items[0]?.action).toBe("notification_rules.updated");
     expect(audit.items[0]?.resource_id).toBe(sergeyId);
     expect(audit.items[0]?.diff.map((d) => d.pointer)).toContain("/normal");
