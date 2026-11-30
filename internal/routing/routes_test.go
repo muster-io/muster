@@ -2568,35 +2568,50 @@ func TestRouteMessageLayout(t *testing.T) {
 	}
 }
 
-// TestRouteMessageLayoutUnreadable: a stored layout that does not parse never takes the Routes down — the Route and
-// the list read it as Muster's default marked as the Route's own; sent back unchanged it writes nothing; an update of
-// another field keeps the choice; and the reset stores null, which repairs the Route, with the Audit log of the choice.
-// A new layout replaces the value too.
+// TestRouteMessageLayoutUnreadable: a stored layout that does not parse, or that parses but the checks refuse — a JSON
+// null, a field or a block of a later version, an Alert list of 0 values, an order without a block — never takes the
+// Routes down nor breaks the API's enums: the Route and the list read it as Muster's default marked as the Route's
+// own, and sent back unchanged it writes nothing; the reset stores null, which repairs the Route, with the Audit log of
+// the choice; and a new layout replaces the value.
 func TestRouteMessageLayoutUnreadable(t *testing.T) {
 	svc, store, _ := newService(t)
 	def := DefaultMessageLayout()
-	bad := []byte(`{"order":`)
 	r, err := svc.Create(t.Context(), by, input("infra"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	valid := `"show_summary":true,"show_description":true,"show_labels":true,"show_alerts":true,"show_links":true}`
+	four := `{"order":["fields","text","labels","alerts"],`
+	var read Route
+	for name, bad := range map[string]string{
+		"not JSON":       `{"order":`,
+		"a JSON null":    `null`,
+		"a later field":  four + `"fields":[{"field":"owner"}],"alerts_listed":5,` + valid,
+		"a later block":  `{"order":["fields","text","labels","alerts","footer"],"fields":[],"alerts_listed":5,` + valid,
+		"no values":      four + `"fields":[],"alerts_listed":0,` + valid,
+		"a block absent": `{"order":["fields","text","labels"],"fields":[],"alerts_listed":5,` + valid,
+	} {
+		store.find(r.PublicID).MessageLayout = []byte(bad)
+		if read, err = svc.Get(t.Context(), r.PublicID); err != nil || !read.OwnMessageLayout ||
+			!read.MessageLayout.Equal(def) {
+			t.Fatalf("%s: get %+v, %v", name, read.MessageLayout, err)
+		}
+		if list, err := svc.List(t.Context()); err != nil || !list.Routes[0].OwnMessageLayout ||
+			!list.Routes[0].MessageLayout.Equal(def) {
+			t.Errorf("%s: list %+v, %v", name, list.Routes, err)
+		}
+		audits := len(store.audit)
+		back := input("infra")
+		back.OwnMessageLayout, back.MessageLayout = ptr(true), &read.MessageLayout
+		if got, err := svc.Update(t.Context(), by, r.PublicID, &read.Version, back); err != nil ||
+			got.Version != read.Version || len(store.audit) != audits ||
+			string(store.find(r.PublicID).MessageLayout) != bad {
+			t.Errorf("%s: sent back version %d, %v, stored %s", name, got.Version, err,
+				store.find(r.PublicID).MessageLayout)
+		}
+	}
+	bad := []byte(`{"order":`)
 	store.find(r.PublicID).MessageLayout = bad
-	read, err := svc.Get(t.Context(), r.PublicID)
-	if err != nil || !read.OwnMessageLayout || !read.MessageLayout.Equal(def) {
-		t.Fatalf("get: %+v, %v", read.MessageLayout, err)
-	}
-	if list, err := svc.List(t.Context()); err != nil || !list.Routes[0].OwnMessageLayout ||
-		!list.Routes[0].MessageLayout.Equal(def) {
-		t.Errorf("list: %+v, %v", list.Routes, err)
-	}
-	audits := len(store.audit)
-	back := input("infra")
-	back.OwnMessageLayout, back.MessageLayout = ptr(true), &read.MessageLayout
-	if got, err := svc.Update(t.Context(), by, r.PublicID, &read.Version, back); err != nil ||
-		got.Version != read.Version || len(store.audit) != audits || string(store.find(r.PublicID).MessageLayout) !=
-		string(bad) {
-		t.Errorf("sent back: version %d, %v, stored %s", got.Version, err, store.find(r.PublicID).MessageLayout)
-	}
 	reset := input("infra")
 	reset.OwnMessageLayout = ptr(false)
 	got, err := svc.Update(t.Context(), by, r.PublicID, &read.Version, reset)
