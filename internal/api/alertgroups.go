@@ -23,8 +23,9 @@ import (
 )
 
 // AlertGroups is what the API needs of internal/groups: the list with its counts, one Alert Group, its Alerts, its
-// Timeline, its Notes and its related Alert Groups, the statistics with those by people and per title, the open count
-// of Integrations, the move of a Route's open Alert Groups to the Default route, and the ends of the Snooze presets.
+// Timeline, its Notes and its related Alert Groups, the statistics with those by people, per title and of the people
+// Paged, the open count of Integrations, the move of a Route's open Alert Groups to the Default route, and the ends of
+// the Snooze presets.
 type AlertGroups interface {
 	List(ctx context.Context, r groups.ListRequest) (groups.ListPage, error)
 	Counts(ctx context.Context, f groups.Filter) (groups.Counts, error)
@@ -36,6 +37,7 @@ type AlertGroups interface {
 	Statistics(ctx context.Context, r groups.StatisticsRequest) (groups.Statistics, error)
 	ActorStatistics(ctx context.Context, f groups.Filter) (groups.ActorStatistics, error)
 	TitleStatistics(ctx context.Context, f groups.Filter, timeZone string) (groups.TitleStatistics, error)
+	PageStatistics(ctx context.Context, f groups.Filter) (groups.PageStatistics, error)
 	OpenCounts(ctx context.Context, integrations []string) (map[string]int64, error)
 	MoveOpenAlertGroups(ctx context.Context, r groups.Requester, routeID string) (int, error)
 	SnoozePresets(ctx context.Context, c groups.Caller, timeZone string) (groups.PresetList, error)
@@ -371,6 +373,39 @@ func (s *Server) GetAlertGroupActorStatistics(ctx context.Context, req gen.GetAl
 		out.Items = append(out.Items, item)
 	}
 	return gen.GetAlertGroupActorStatistics200JSONResponse(out), nil
+}
+
+// GetPageStatistics is getPageStatistics: the people Paged on the Alert Groups that started in the period and match
+// the filters of the statistics (C-40.FR-6), with the moment from which Pages outside Working hours are recorded.
+func (s *Server) GetPageStatistics(ctx context.Context, req gen.GetPageStatisticsRequestObject) (
+	gen.GetPageStatisticsResponseObject, error) {
+	p := req.Params
+	c, err := caller(ctx)
+	if err != nil {
+		return nil, err
+	}
+	f, err := filterOf(filterParams{route: p.Route, integration: p.Integration, severity: p.Severity,
+		urgent: p.Urgent, reopened: p.Reopened, label: p.Label, team: p.Team,
+		firstAcknowledgedBy: p.FirstAcknowledgedBy, from: p.From, to: p.To, me: c.Actor})
+	if err != nil {
+		return nil, err
+	}
+	st, err := s.alertGroups.PageStatistics(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	out := gen.PageStatistics{From: st.From, To: st.To, Items: make([]gen.PageStatisticsItem, 0, len(st.Items))}
+	if st.OutsideWorkingHoursSince != nil {
+		out.OutsideWorkingHoursSince.Set(*st.OutsideWorkingHoursSince)
+	} else {
+		out.OutsideWorkingHoursSince.SetNull()
+	}
+	for _, it := range st.Items {
+		out.Items = append(out.Items, gen.PageStatisticsItem{User: actorRefOf(it.User), PagedCount: int(it.Paged),
+			CallsCount: int(it.Calls), OutsideWorkingHoursCount: int(it.OutsideWorkingHours),
+			NotReachedCount: int(it.NotReached), AcknowledgedFirstCount: int(it.AcknowledgedFirst)})
+	}
+	return gen.GetPageStatistics200JSONResponse(out), nil
 }
 
 // ListSnoozePresets is listSnoozePresets (C-10.FR-18): the end of each Snooze preset now, in the time zone of the

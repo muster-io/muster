@@ -8582,6 +8582,39 @@ type PageImportance string
 // PageNotDeliveredReason Why a Page reached its person nowhere (`page_not_delivered`): the Notification gateway refused the call (`call_refused`), answered what Muster cannot classify (`call_unknown`), or kept failing until the retry budget was used (`call_budget_used`); the person had no confirmed contact at the gateway at the first attempt (`no_confirmed_contact`); the gateway was deleted, or is no Notification gateway any more, before the call was sent (`gateway_deleted`); or the call came due while the gateway was Broken, and is never sent (`gateway_broken`). A Page by Mention (C-32.FR-10): none of its chain's Destinations has the Alert Group's Root message (`no_root_message`), the person has no Account link in the Identity space of any of them (`no_account_link`), or every Thread reply that would mention them ended Not delivered, was withheld while its Destination was Broken, or was never sent because its Root message ended Not delivered (`not_delivered`). Null for the other events of the kind. Later versions add reasons; clients show an unknown one as it is.
 type PageNotDeliveredReason string
 
+// PageStatistics defines model for PageStatistics.
+type PageStatistics struct {
+	From time.Time `json:"from"`
+
+	// Items Complete, not paginated; see `getPageStatistics` for who is an item and the order.
+	Items []PageStatisticsItem `json:"items"`
+
+	// OutsideWorkingHoursSince When the Organization's Pages began to record whether they were made outside Working hours — the time of its earliest Page with that record, whatever the period and the filters —, from which `outside_working_hours_count` counts; null while no Page has it. The Pages made before it, by a version that did not record it, count as inside Working hours.
+	OutsideWorkingHoursSince nullable.Nullable[time.Time] `json:"outside_working_hours_since"`
+	To                       time.Time                    `json:"to"`
+}
+
+// PageStatisticsItem defines model for PageStatisticsItem.
+type PageStatisticsItem struct {
+	// AcknowledgedFirstCount The Alert Groups of the selection whose first acknowledgement the User made (C-09.FR-27), as `getAlertGroupActorStatistics` counts them.
+	AcknowledgedFirstCount int `json:"acknowledged_first_count"`
+
+	// CallsCount The Pages by a call through a Notification gateway that named the User, one per Page however many Alert Groups its call combined (C-30.FR-4).
+	CallsCount int `json:"calls_count"`
+
+	// NotReachedCount The Pages of both kinds that ended without reaching the User (C-32.FR-10).
+	NotReachedCount int `json:"not_reached_count"`
+
+	// OutsideWorkingHoursCount The Pages of both kinds made outside the Working hours of their chain's owning Team, else the Organization's, as recorded on each Page when it was made, so that a later change of the Working hours changes no count; a Page without the record, made before `outside_working_hours_since`, counts as inside.
+	OutsideWorkingHoursCount int `json:"outside_working_hours_count"`
+
+	// PagedCount The Pages by Mention that named the User.
+	PagedCount int `json:"paged_count"`
+
+	// User The User the Pages named; always of the kind `user`, with the login.
+	User ActorRef `json:"user"`
+}
+
 // PasswordChange defines model for PasswordChange.
 type PasswordChange struct {
 	CurrentPassword *string `json:"current_password,omitempty"`
@@ -12407,6 +12440,39 @@ type UpdateOrganizationParams struct {
 type UpdateOutboundPolicyParams struct {
 	// IfMatch ETag of the representation being replaced, as returned by the last read. A mismatch gets `412`; a missing header gets `428`.
 	IfMatch IfMatch `json:"If-Match"`
+}
+
+// GetPageStatisticsParams defines parameters for GetPageStatistics.
+type GetPageStatisticsParams struct {
+	// Route Only the Alert Groups of these Routes (`public_id`); in `getAlertGroupStatistics` with `group_by=route` also the items.
+	Route *StatisticsRoute `form:"route,omitempty" json:"route,omitempty"`
+
+	// Integration Only the Alert Groups with Alerts from these Integrations (`public_id`); in `getAlertGroupStatistics` with `group_by=integration` also the items, of those Integrations only.
+	Integration *StatisticsIntegration `form:"integration,omitempty" json:"integration,omitempty"`
+
+	// Severity Only these Severity levels.
+	Severity *AgSeverity `form:"severity,omitempty" json:"severity,omitempty"`
+
+	// Urgent Only Urgent (true) or non-Urgent (false) Alert Groups. An Alert Group is Urgent exactly when its Severity level is critical.
+	Urgent *AgUrgent `form:"urgent,omitempty" json:"urgent,omitempty"`
+
+	// Team Only Alert Groups that have this Team among their Teams (C-25.FR-6), deleted or not, by its `public_id`; or `mine` for those that have any Team of the calling User ("My Teams"; `422` `unsupported` for a Service account token). An unknown Team is `422` `unknown_id`.
+	Team *AgTeam `form:"team,omitempty" json:"team,omitempty"`
+
+	// Reopened True: Reopen count above zero.
+	Reopened *AgReopened `form:"reopened,omitempty" json:"reopened,omitempty"`
+
+	// Label Label filter: one Alertmanager-syntax Matcher per repeat of the parameter, combined with AND. Each value is a whole matcher: `label=namespace%3D%22payments%22&label=pod%3D~%22api-.*%22` means `namespace="payments"` and `pod=~"api-.*"`. There is no per-label shorthand. On Alert Groups the Matchers are matched against the common labels — the labels every Alert of the group has with the same value — so the filter also works on summary rows after the Alerts were removed; a label the Alerts do not share counts as absent. On the Alerts view of an Integration they are matched against each Alert's labels.
+	Label *LabelMatchers `form:"label,omitempty" json:"label,omitempty"`
+
+	// FirstAcknowledgedBy Only Alert Groups whose first acknowledgement this User made (C-09.FR-27), by the User's `public_id`, deleted Users included; or `me`, the calling User (`422` `unsupported` for a Service account token). Only Users acknowledge (C-04.FR-2), so an id that names no User, a Service account's included, is `422` `unknown_id`.
+	FirstAcknowledgedBy *AgFirstAcknowledgedBy `form:"first_acknowledged_by,omitempty" json:"first_acknowledged_by,omitempty"`
+
+	// From Start of the time range (RFC 3339, UTC).
+	From *From `form:"from,omitempty" json:"from,omitempty"`
+
+	// To End of the time range (RFC 3339, UTC).
+	To *To `form:"to,omitempty" json:"to,omitempty"`
 }
 
 // ListRequestLogParams defines parameters for ListRequestLog.
@@ -16480,6 +16546,13 @@ type ClientInterface interface {
 	// Corresponds with GET /organization/severity-values (the `ListSeverityValues` operationId).
 	ListSeverityValues(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetPageStatistics Read the statistics of the people Paged
+	//
+	// Who was Paged (C-40.FR-6), the load of On-calls: for the Alert Groups that started in [`from`, `to`) and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, one item per User whom a Page of an Escalation chain named on at least one of them — the On-call of a Schedule, a chosen person, or a person called through a Notification gateway, by a step or by a later action of their Notification rule —, whenever the Page was made, also after `to`. A Page of a Team or of everyone in the chat names nobody and makes no item; a person with a first acknowledgement and no Page is not an item either, as they are in `getAlertGroupActorStatistics`. Deleted Users are not items. The Pages are kept with the summary rows of their Alert Groups (`retention.alert_group_summaries`), so the period reaches as far back as the other statistics. The items are complete, not paginated: by `paged_count` plus `calls_count`, most first, then by name regardless of case, then by `public_id`.
+	//
+	// Corresponds with GET /page-statistics (the `GetPageStatistics` operationId).
+	GetPageStatistics(ctx context.Context, params *GetPageStatisticsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// CompletePasswordSetupWithBody Set a password from a setup link
 	//
 	// Uses the single-use token of a password setup link (the link carries it in the URL fragment, so it reaches neither server logs nor referrers). The user is then asked to enrol TOTP if the policy requires it. An unknown token is `404`; a token past `auth.password_setup_link_ttl` is `410` (`link_expired`); one already used or replaced by a newer link is `410` (`link_used`). Like the sign-in, a request that a browser marks as cross-site is `403` (`csrf_invalid`).
@@ -20393,6 +20466,23 @@ func (c *Client) UpdateOutboundPolicy(ctx context.Context, params *UpdateOutboun
 // Corresponds with GET /organization/severity-values (the `ListSeverityValues` operationId).
 func (c *Client) ListSeverityValues(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListSeverityValuesRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetPageStatistics Read the statistics of the people Paged
+//
+// Who was Paged (C-40.FR-6), the load of On-calls: for the Alert Groups that started in [`from`, `to`) and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, one item per User whom a Page of an Escalation chain named on at least one of them — the On-call of a Schedule, a chosen person, or a person called through a Notification gateway, by a step or by a later action of their Notification rule —, whenever the Page was made, also after `to`. A Page of a Team or of everyone in the chat names nobody and makes no item; a person with a first acknowledgement and no Page is not an item either, as they are in `getAlertGroupActorStatistics`. Deleted Users are not items. The Pages are kept with the summary rows of their Alert Groups (`retention.alert_group_summaries`), so the period reaches as far back as the other statistics. The items are complete, not paginated: by `paged_count` plus `calls_count`, most first, then by name regardless of case, then by `public_id`.
+//
+// Corresponds with GET /page-statistics (the `GetPageStatistics` operationId).
+func (c *Client) GetPageStatistics(ctx context.Context, params *GetPageStatisticsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetPageStatisticsRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -28883,6 +28973,168 @@ func NewListSeverityValuesRequest(server string) (*http.Request, error) {
 	return req, nil
 }
 
+// NewGetPageStatisticsRequest constructs an http.Request for the GetPageStatistics method
+func NewGetPageStatisticsRequest(server string, params *GetPageStatisticsParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/page-statistics")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Route != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "route", *params.Route, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "array", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Integration != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "integration", *params.Integration, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "array", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Severity != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "severity", *params.Severity, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "array", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Urgent != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "urgent", *params.Urgent, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Team != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "team", *params.Team, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Reopened != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "reopened", *params.Reopened, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Label != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "label", *params.Label, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "array", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.FirstAcknowledgedBy != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "first_acknowledged_by", *params.FirstAcknowledgedBy, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.From != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "from", *params.From, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "date-time"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.To != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "to", *params.To, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "date-time"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewCompletePasswordSetupRequest calls the generic CompletePasswordSetup builder with application/json body
 func NewCompletePasswordSetupRequest(server string, body CompletePasswordSetupJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -34144,6 +34396,15 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /organization/severity-values (the `ListSeverityValues` operationId).
 	ListSeverityValuesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListSeverityValuesResponse, error)
+
+	// GetPageStatisticsWithResponse Read the statistics of the people Paged
+	//
+	// Who was Paged (C-40.FR-6), the load of On-calls: for the Alert Groups that started in [`from`, `to`) and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, one item per User whom a Page of an Escalation chain named on at least one of them — the On-call of a Schedule, a chosen person, or a person called through a Notification gateway, by a step or by a later action of their Notification rule —, whenever the Page was made, also after `to`. A Page of a Team or of everyone in the chat names nobody and makes no item; a person with a first acknowledgement and no Page is not an item either, as they are in `getAlertGroupActorStatistics`. Deleted Users are not items. The Pages are kept with the summary rows of their Alert Groups (`retention.alert_group_summaries`), so the period reaches as far back as the other statistics. The items are complete, not paginated: by `paged_count` plus `calls_count`, most first, then by name regardless of case, then by `public_id`.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /page-statistics (the `GetPageStatistics` operationId).
+	GetPageStatisticsWithResponse(ctx context.Context, params *GetPageStatisticsParams, reqEditors ...RequestEditorFn) (*GetPageStatisticsResponse, error)
 
 	// CompletePasswordSetupWithBodyWithResponse Set a password from a setup link
 	//
@@ -45809,6 +46070,89 @@ func (r ListSeverityValuesResponse) ContentType() string {
 	return ""
 }
 
+// GetPageStatisticsResponse429Headers the declared response headers of an HTTP 429 response for GetPageStatistics
+type GetPageStatisticsResponse429Headers struct {
+	RetryAfter *int
+}
+
+type GetPageStatisticsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PageStatistics
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Unprocessable
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *TooManyRequests
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *GetPageStatisticsResponse429Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetPageStatisticsResponse) GetJSON200() *PageStatistics {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetPageStatisticsResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetPageStatisticsResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetPageStatisticsResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r GetPageStatisticsResponse) GetApplicationproblemJSON422() *Unprocessable {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetPageStatisticsResponse) GetApplicationproblemJSON429() *TooManyRequests {
+	return r.ApplicationproblemJSON429
+}
+
+// GetBody returns the raw response body bytes
+func (r GetPageStatisticsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetPageStatisticsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetPageStatisticsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetPageStatisticsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // CompletePasswordSetupResponse429Headers the declared response headers of an HTTP 429 response for CompletePasswordSetup
 type CompletePasswordSetupResponse429Headers struct {
 	RetryAfter *int
@@ -54838,6 +55182,21 @@ func (c *ClientWithResponses) ListSeverityValuesWithResponse(ctx context.Context
 		return nil, err
 	}
 	return ParseListSeverityValuesResponse(rsp)
+}
+
+// GetPageStatisticsWithResponse Read the statistics of the people Paged
+//
+// Who was Paged (C-40.FR-6), the load of On-calls: for the Alert Groups that started in [`from`, `to`) and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, one item per User whom a Page of an Escalation chain named on at least one of them — the On-call of a Schedule, a chosen person, or a person called through a Notification gateway, by a step or by a later action of their Notification rule —, whenever the Page was made, also after `to`. A Page of a Team or of everyone in the chat names nobody and makes no item; a person with a first acknowledgement and no Page is not an item either, as they are in `getAlertGroupActorStatistics`. Deleted Users are not items. The Pages are kept with the summary rows of their Alert Groups (`retention.alert_group_summaries`), so the period reaches as far back as the other statistics. The items are complete, not paginated: by `paged_count` plus `calls_count`, most first, then by name regardless of case, then by `public_id`.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /page-statistics (the `GetPageStatistics` operationId).
+func (c *ClientWithResponses) GetPageStatisticsWithResponse(ctx context.Context, params *GetPageStatisticsParams, reqEditors ...RequestEditorFn) (*GetPageStatisticsResponse, error) {
+	rsp, err := c.GetPageStatistics(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetPageStatisticsResponse(rsp)
 }
 
 // CompletePasswordSetupWithBodyWithResponse Set a password from a setup link
@@ -66100,6 +66459,80 @@ func ParseListSeverityValuesResponse(rsp *http.Response) (*ListSeverityValuesRes
 	switch {
 	case rsp.StatusCode == 429:
 		var headers ListSeverityValuesResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseGetPageStatisticsResponse parses an HTTP response from a GetPageStatisticsWithResponse call
+func ParseGetPageStatisticsResponse(rsp *http.Response) (*GetPageStatisticsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetPageStatisticsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PageStatistics
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Unprocessable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers GetPageStatisticsResponse429Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {

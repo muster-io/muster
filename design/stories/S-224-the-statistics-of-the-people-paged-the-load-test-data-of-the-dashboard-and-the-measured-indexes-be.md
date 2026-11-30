@@ -9,27 +9,31 @@ covers: [C-40.FR-3, C-40.FR-6, C-40.FR-10, C-40.AC-4, C-40.AC-6, C-40.AC-9]
 files_touched:
   - api/openapi.yaml
   - api/README.md
-  - internal/db/migrations/00NN_dashboard_indexes.up.sql
-  - internal/db/migrations/00NN_dashboard_indexes.down.sql
-  - internal/db/migrate_test.go
   - design/db/schema.md
   - design/prd/L2.md
+  - design/prd/l2/C-40-home-dashboard.md
   - internal/groups/query.sql
+  - internal/groups/statistics.go
   - internal/groups/pagestatistics.go
   - internal/groups/pagestatistics_test.go
+  - internal/groups/pages_test.go
+  - internal/groups/statistics_test.go
   - internal/groups/statistics_integration_test.go
   - internal/groups/dashboard_plans_integration_test.go
   - internal/api/alertgroups.go
   - internal/api/alertgroups_test.go
+  - internal/api/server.go
   - test/load/main.go
+  - test/load/dashboard.go
+  - test/load/dashboard_test.go
   - test/e2e/dashboard_pages_test.go
 acceptance:
   - "[C-40.FR-6, C-40.AC-4] `getPageStatistics` (`/page-statistics`) answers, for the Alert Groups that started in [`from`, `to`) and match the filters of `getAlertGroupStatistics`, one item per User whom a Page named on them — complete, not paginated, by `paged_count` plus `calls_count`, most first, then by name regardless of case, then by `public_id`: with Petr Paged importantly on two Alert Groups, his rule a Mention, a wait of 5 minutes and a call, once inside and once outside the Working hours of the chain's owning Team, and his Destination's Connection having no Account link of his on one of them, the item reads `paged_count` 2, `calls_count` 2, `outside_working_hours_count` 2, `not_reached_count` 1; after the Team's Working hours change the counts stay; after he acknowledges one first, `acknowledged_first_count` 1 (`pagestatistics_test.go`, `statistics_integration_test.go`, `test/e2e/dashboard_pages_test.go`)."
   - "[C-40.FR-6] `paged_count` counts the Pages by Mention that named the User, `calls_count` the Pages by a call through a Notification gateway that named them, one per Page however many Alert Groups its call combined (C-30.FR-4); `outside_working_hours_count` those Pages of both kinds with `outside_working_hours` true, null counting as inside; `not_reached_count` the Pages of both kinds whose person ended `not_delivered` (`page_users.outcome`, C-32.FR-10), and `acknowledged_first_count` the Alert Groups of the selection whose `first_acknowledged_by_user_id` is the User (C-09.FR-27); a Page of a Team or of everyone in the chat names nobody and adds no row; a Page made after `to` on an Alert Group that started in the period counts, whenever it was made (`pagestatistics_test.go`, `statistics_integration_test.go`)."
   - "[C-40.FR-6] The response also carries `outside_working_hours_since`, the time of the earliest Page of the Organization with a recorded `outside_working_hours` — null while none — which the dashboard's hint of that column names, and the Pages before it count as inside; a Page is kept with its Alert Group's summary row (`retention.alert_group_summaries`), so the table reaches as far back as the other parts; deleted Users and Service accounts are not rows, a User's login and `public_id` are (`pagestatistics_test.go`, `statistics_integration_test.go`)."
   - "[C-40.FR-3, C-40.AC-6] `getPageStatistics` has `x-permission: alert-groups:read`: a Viewer and a Responder read it as an Admin does, a token without the Permission gets `403`, without authentication `401`, and every query of the dashboard — the two new reads of S-223, `group_by=all` and `alert-title-statistics`, and this one — passes `make lint-arch`, `org_id` in every query (`alertgroups_test.go`, `make lint-arch`)."
-  - "[C-40.FR-10, C-40.AC-9] `test/load/main.go` gains a mode that fills a development database with the data of P-96 — 500,000 summary rows with their first acknowledgements, titles, Reopens, Routes, critical and below-critical Severity levels, and 50,000 Pages with their people, both kinds, inside and outside Working hours — and `dashboard_plans_integration_test.go`, behind the build tag `integration` and a variable that names such a database, measures each of the four reads of the dashboard (`group_by=all`, `alert-title-statistics`, `page-statistics`, and the counts of open Alert Groups) at the 95th percentile over 50 runs for the last 7 days and for 90 days against 1 second and 3 seconds, and checks with `EXPLAIN` that each plan starts from `alert_groups_started_idx` (`dashboard_plans_integration_test.go`)."
-  - "[C-40.FR-10, C-40.AC-9] Where a plan needs an index the migration adds it — expand only, a plain `CREATE INDEX` inside `BEGIN … COMMIT` after `SET LOCAL lock_timeout` and `SET LOCAL statement_timeout`, as 0053 to 0055 do — and `schema.md` records both the measurement and the index; when none is needed the migration is not written and `schema.md` records the measured times; P-96 in L2 §5.3 is confirmed as decided with the measured values, or the open question says why not (`migrate_test.go`, `design/prd/L2.md`, `design/db/schema.md`)."
+  - "[C-40.FR-10, C-40.AC-9] `test/load/main.go` gains a mode that fills a development database with the data of P-96 — 500,000 summary rows with their first acknowledgements, titles, Reopens, Routes, critical and below-critical Severity levels, and 50,000 Pages with their people, both kinds, inside and outside Working hours — and `dashboard_plans_integration_test.go`, behind the build tag `integration` and a variable that names such a database, measures each of the four reads of the dashboard (`group_by=all`, `alert-title-statistics`, `page-statistics`, and the counts of open Alert Groups) at the 95th percentile over 50 runs for the last 7 days and for 90 days against 1 second and 3 seconds, without filters and with a Team, and checks with `EXPLAIN` that the plan of each read of a period starts from `alert_groups_started_idx` and that no plan reads `alert_groups` sequentially; the counts of open Alert Groups take no period, so they are measured once against 1 second (`dashboard_plans_integration_test.go`)."
+  - "[C-40.FR-10, C-40.AC-9] Where a plan needs an index the migration adds it — expand only, a plain `CREATE INDEX` inside `BEGIN … COMMIT` after `SET LOCAL lock_timeout` and `SET LOCAL statement_timeout`, as 0053 to 0055 do — and `schema.md` records both the measurement and the index; when none is needed the migration is not written and `schema.md` records the measured times; P-96 in L2 §5.3 is confirmed as decided with the measured values, or the open question says why not (`migrate_test.go` with an index; `dashboard_plans_integration_test.go`, `design/prd/L2.md`, `design/db/schema.md`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
 issue: 831
@@ -87,8 +91,9 @@ issue: 831
 2. Write `pagestatistics.go` and its query; the handler. Check: `pagestatistics_test.go` (the counts, the null as
    inside, the call combined from two Alert Groups counted once, the Team's Page left out),
    `statistics_integration_test.go`.
-3. Add the data mode to `test/load/main.go`. Check: `go run ./test/load -mode dashboard-data` against `make dev-db`
-   fills the tables (counts below).
+3. Add the data mode to `test/load/main.go`, as the scenario `dashboard-data` beside `l1`, `l2`, `dataset` and `light`
+   (`test/load/dashboard.go`). Check: `go run ./test/load -scenario dashboard-data` against a database `muster dev` has
+   started on fills the tables (counts below).
 4. Write `dashboard_plans_integration_test.go`, measure, add the migration where a plan calls for one, update
    `schema.md` and P-96. Check: the test with the variable set; `make test-integration`.
 5. Write `test/e2e/dashboard_pages_test.go` for C-40.AC-4. Check: the Verification below.
@@ -117,10 +122,10 @@ curl -s -o /dev/null -w '%{http_code}\n' "${NOPERM[@]}" "$API/page-statistics?$F
 curl -s -o /dev/null -w '%{http_code}\n' "$API/page-statistics?$F"                   # 401
 make lint-arch
 # C-40.AC-9: the data of P-96 in a development database, then the measurement
-go run ./test/load -mode dashboard-data -summaries 500000 -pages 50000
+go run ./test/load -scenario dashboard-data -summaries 500000 -pages 50000
 psql "$MUSTER_DB" -c "select (select count(*) from alert_groups), (select count(*) from pages)"   # 500000 | 50000
 MUSTER_TEST_DASHBOARD_DB="$MUSTER_DB" go test -tags integration -run TestDashboardPlans ./internal/groups -v
-# --- PASS: each read at p95 within 1 s (7 days) and 3 s (90 days); every plan starts from alert_groups_started_idx
+# --- PASS: each read at p95 within 1 s (7 days) and 3 s (90 days); every plan of a period starts from alert_groups_started_idx
 ```
 
 The measurement runs on the VM `muster-lab`, not on a laptop (`make dev` there), as the heavy runs do; the pull request
@@ -149,6 +154,12 @@ carries the output.
 - The measurement is the story's acceptance: if a read cannot reach its budget with an index, the story records the
   measured times in its pull request, leaves P-96 provisional and asks the maintainer, as a story does for any
   provisional value.
+- Measured (`schema.md` §4.9): every read within its budget with the indexes there are — at most 107 ms for 7 days and
+  1.3 seconds for 90 days at the 95th percentile, both with a Team — so no migration is written and P-96 is decided.
+  The load test's data spreads the 500,000 summary rows over the 365 days before now (`-days`), 1 % of them open, and
+  writes only into a database whose key canary the published development key opens. The counts of open Alert
+  Groups take no period, so their plans start from `alert_groups_evaluated_idx` and `alert_groups_resolved_idx`, not
+  from `alert_groups_started_idx`, which C-40.AC-9 names for every operation; the acceptance above says so.
 
 ## Coverage
 

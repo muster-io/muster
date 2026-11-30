@@ -787,6 +787,7 @@ func TestIntegrationStatisticsPlans(t *testing.T) {
 						IdsSet: a.IdsSet, Ids: a.Ids, Lim: groups.NoisyAlerts})
 				}},
 				{"people", func() { _, _ = q.ActorStatistics(ctx, actor(p)) }},
+				{"paged", func() { _, _ = q.PageStatistics(ctx, dbgen.PageStatisticsParams(actor(p))) }},
 				{"labels", func() {
 					a := actor(p)
 					_, _ = q.ListStatisticsGroupLabels(ctx, dbgen.ListStatisticsGroupLabelsParams{OrgID: a.OrgID,
@@ -1071,6 +1072,179 @@ func TestIntegrationStatisticsFilters(t *testing.T) {
 			keep := c.keep
 			c.keep = func(r *statRow) bool { return keep(r) && r.labels["keep"] == "yes" }
 			check(c)
+		}
+	})
+}
+
+// statPage is a Page of the statistics of the people Paged: its Alert Group, its kind, when it was made, whether it
+// was made outside Working hours (nil without the record, as before migration 0061), the Team of a page_team step,
+// its people with their outcomes, and the call it joined.
+type statPage struct {
+	group   *statRow
+	kind    string
+	at      time.Time
+	outside *bool
+	team    int64
+	people  map[int64]string
+	call    int64
+}
+
+// insertPage writes p with its people, as groups writes a Page and its outcomes: a Page that reached nobody ended
+// not_delivered.
+func (se *statEnv) insertPage(t *testing.T, p statPage, gateway int64) {
+	t.Helper()
+	ctx := t.Context()
+	state, ended := "pending", any(nil)
+	for _, outcome := range p.people {
+		if outcome != "pending" {
+			state, ended = outcome, p.at.Add(time.Minute)
+		}
+	}
+	var importance, team, gw, call any
+	switch {
+	case p.team != 0:
+		team = p.team
+	case p.kind == "call":
+		importance, gw = "important", gateway
+	default:
+		importance = "important"
+	}
+	if p.call != 0 {
+		call = p.call
+	}
+	var reason any
+	if state == "not_delivered" {
+		reason = "no_account_link"
+	}
+	var page int64
+	if err := se.d.Pool.QueryRow(ctx, `INSERT INTO pages (org_id, alert_group_id, step_number, kind, team_id,
+		importance, state, reason, created_at, ended_at, gateway_connection_id, gateway_call_id, outside_working_hours,
+		destination_types) VALUES ($1, $2, 1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, '{}') RETURNING id`, se.orgID,
+		p.group.id, p.kind, team, importance, state, reason, p.at, ended, gw, call, p.outside).Scan(&page); err != nil {
+		t.Fatal(err)
+	}
+	for user, outcome := range p.people {
+		var reason any
+		if outcome == "not_delivered" {
+			reason = "no_account_link"
+		}
+		if _, err := se.d.Pool.Exec(ctx, `INSERT INTO page_users (org_id, page_id, user_id, outcome, reason)
+			VALUES ($1, $2, $3, $4, $5)`, se.orgID, page, user, outcome, reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// pagedPeople is the statistics of the people Paged as login:paged:calls:outside:not reached:acknowledged first.
+func pagedPeople(t *testing.T, e *env, f groups.Filter) []string {
+	t.Helper()
+	st, err := e.groups.PageStatistics(t.Context(), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, it := range st.Items {
+		out = append(out, fmt.Sprintf("%s:%d:%d:%d:%d:%d", it.User.Login, it.Paged, it.Calls, it.OutsideWorkingHours,
+			it.NotReached, it.AcknowledgedFirst))
+	}
+	return out
+}
+
+// TestIntegrationPageStatistics is C-40.FR-6 and C-40.AC-4 on PostgreSQL. Petr is Paged importantly on #1 and #2, his
+// rule a Mention and a call, outside Working hours on #1 and inside on #2, where his Mention finds no Account link;
+// both calls joined one call; he acknowledged #1 first. On #2 the Team payments is Paged, Alice by a Page without the
+// record (before migration 0061) and Bob an hour after the period ends; the deleted Dora is Paged on #1, and Petr on an
+// Alert Group of a month ago. "Who was Paged" for the last 7 days reads Petr with 2 Pages, 2 calls, 2 outside, 1 not
+// reached and 1 acknowledged first, then Alice and Bob with one Page each inside, by name; the Team, Dora and Carol,
+// who acknowledged #3 first and was never Paged, are not rows; the moment of the record is the earliest recorded Page,
+// whatever the period. The filters select the Alert Groups as the other statistics do: with the Team of #1 alone the
+// call that combined both counts once, and so does first_acknowledged_by and a Matcher that Go applies.
+func TestIntegrationPageStatistics(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		se := newStatEnv(t, e)
+		ctx := t.Context()
+		petr := e.user(t, "SR0000000000P1", "petr")
+		var gateway, call int64
+		if err := e.d.Pool.QueryRow(ctx, `INSERT INTO connections (org_id, public_id, type, name,
+			mattermost_server_url, bot_token_ciphertext, bot_token_key_id, bot_token_updated_at, limiter_limit,
+			limiter_per_seconds, created_at, updated_at) VALUES ($1, 'CNAAAAAAAAAAG1', 'mattermost', 'gateway',
+			'https://mm.example.org', '\x00', 'k1', $2, 1000, 1, $2, $2) RETURNING id`, e.orgID, t0).Scan(
+			&gateway); err != nil {
+			t.Fatal(err)
+		}
+		r1 := &statRow{created: t0.Add(-48 * time.Hour), ackBy: petr, ack: 7 * time.Minute, teams: []int64{se.payments},
+			labels: map[string]string{"cluster": "a"}}
+		r2 := &statRow{created: t0.Add(-24 * time.Hour), labels: map[string]string{"cluster": "b"}}
+		r3 := &statRow{created: t0.Add(-12 * time.Hour), ackBy: se.carol, labels: map[string]string{"cluster": "c"}}
+		old := &statRow{created: t0.Add(-30 * 24 * time.Hour), labels: map[string]string{"cluster": "o"}}
+		for _, r := range []*statRow{r1, r2, r3, old} {
+			se.insert(t, r)
+		}
+		if err := e.d.Pool.QueryRow(ctx, `INSERT INTO gateway_calls (org_id, public_id, connection_id, user_id, state,
+			language, notification_id, first_attempt_at, attempts, ended_at, created_at)
+			VALUES ($1, 'CA0000000000C1', $2, $3, 'accepted', 'en', 'n1', $4, 1, $4, $5) RETURNING id`, e.orgID,
+			gateway, petr, r2.created.Add(6*time.Minute), r1.created).Scan(&call); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range []*statRow{r1, r2} {
+			if _, err := e.d.Pool.Exec(ctx, `INSERT INTO gateway_call_items (org_id, call_id, alert_group_id, queued_at)
+				VALUES ($1, $2, $3, $4)`, e.orgID, call, r.id, r.created); err != nil {
+				t.Fatal(err)
+			}
+		}
+		yes, no := true, false
+		first := old.created.Add(time.Minute)
+		for _, p := range []statPage{
+			{group: old, kind: "mention", at: first, outside: &no, people: map[int64]string{petr: "delivered"}},
+			{group: r1, kind: "mention", at: r1.created.Add(time.Minute), outside: &yes,
+				people: map[int64]string{petr: "delivered", se.dora: "delivered"}},
+			{group: r1, kind: "call", at: r1.created.Add(6 * time.Minute), outside: &yes,
+				people: map[int64]string{petr: "delivered"}, call: call},
+			{group: r2, kind: "mention", at: r2.created.Add(time.Minute), outside: &no,
+				people: map[int64]string{petr: "not_delivered"}},
+			{group: r2, kind: "call", at: r2.created.Add(6 * time.Minute), outside: &no,
+				people: map[int64]string{petr: "delivered"}, call: call},
+			{group: r2, kind: "mention", at: r2.created.Add(2 * time.Minute), outside: &yes, team: se.payments},
+			{group: r2, kind: "mention", at: old.created.Add(-time.Hour), people: map[int64]string{se.alice: "pending"}},
+			{group: r2, kind: "mention", at: t0.Add(time.Hour), outside: &yes, people: map[int64]string{se.bob: "pending"}},
+		} {
+			se.insertPage(t, p, gateway)
+		}
+		want := []string{"petr:2:2:2:1:1", "alice:1:0:0:0:0", "bob:1:0:1:0:0"}
+		if got := pagedPeople(t, e, groups.Filter{}); !slices.Equal(got, want) {
+			t.Errorf("paged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		st, err := e.groups.PageStatistics(ctx, groups.Filter{})
+		if err != nil || st.OutsideWorkingHoursSince == nil || !st.OutsideWorkingHoursSince.Equal(first) ||
+			st.Items[0].User.PublicID != "SR0000000000P1" || st.Items[0].User.Kind != "user" ||
+			st.Items[0].User.Name != "petr" || st.Items[0].User.Deactivated {
+			t.Errorf("statistics = %+v, %v", st, err)
+		}
+		for name, f := range map[string]groups.Filter{
+			"team":                  {Team: se.paymentsPublic},
+			"first acknowledged by": {FirstAcknowledgedBy: "SR0000000000P1"},
+			"matcher":               {Matchers: mustMatchers(t, `cluster=~"a|c"`)},
+		} {
+			if got := pagedPeople(t, e, f); !slices.Equal(got, []string{"petr:1:1:2:0:1"}) {
+				t.Errorf("%s: %v", name, got)
+			}
+		}
+		if got := pagedPeople(t, e, groups.Filter{Matchers: mustMatchers(t, `cluster="o"`)}); len(got) != 0 {
+			t.Errorf("outside the period: %v", got)
+		}
+		from := old.created.Add(-time.Hour)
+		if got := pagedPeople(t, e, groups.Filter{From: &from, Matchers: mustMatchers(t, `cluster="o"`)}); !slices.Equal(
+			got, []string{"petr:1:0:0:0:0"}) {
+			t.Errorf("a month ago: %v", got)
+		}
+		// Nothing recorded yet: no moment.
+		if _, err := e.d.Pool.Exec(ctx, `UPDATE pages SET outside_working_hours = NULL`); err != nil {
+			t.Fatal(err)
+		}
+		st, err = e.groups.PageStatistics(ctx, groups.Filter{})
+		if err != nil || st.OutsideWorkingHoursSince != nil || st.Items[0].OutsideWorkingHours != 0 {
+			t.Errorf("without the record = %+v, %v", st, err)
 		}
 	})
 }
