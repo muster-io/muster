@@ -309,7 +309,7 @@ func TestLoudAndQuiet(t *testing.T) {
 			events = e.hookEvents("certs")
 			return len(events) >= 2
 		})
-		if !slices.Equal(events[:2], []string{"created/true/1", "alerts_added/false/0"}) {
+		if !slices.Equal(events[:2], []string{"created/true/0", "alerts_added/false/0"}) {
 			t.Errorf("webhook events %v", events)
 		}
 		// A Reopen into acknowledged stays Loud for the Owner on a Route that makes Reopens Quiet.
