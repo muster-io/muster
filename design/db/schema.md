@@ -164,10 +164,13 @@
   events and false for every existing Route, C-36.FR-1, FR-10, [4.8](#48-routes)),
   [`0060_user_theme`](../../internal/db/migrations/0060_user_theme.up.sql)
   (`users.theme`, the theme of the web UI a User chose in the profile, `system` by default, C-39.FR-1, FR-2,
-  [4.3](#43-users-sign-in-and-sessions)) and
+  [4.3](#43-users-sign-in-and-sessions)),
   [`0061_pages_outside_working_hours`](../../internal/db/migrations/0061_pages_outside_working_hours.up.sql)
   (`pages.outside_working_hours`, whether a Page was made outside the Working hours of its chain, null for the Pages
-  made before it, C-40.FR-6, [4.18](#418-paging)), in
+  made before it, C-40.FR-6, [4.18](#418-paging)) and
+  [`0066_route_message_layout`](../../internal/db/migrations/0066_route_message_layout.up.sql)
+  (`routes.message_layout`, the message layout of a Route's own, null while it follows Muster's default, C-38.FR-1,
+  FR-14, [4.8](#48-routes)), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -1332,6 +1335,19 @@ Serves C-08, C-09.FR-19, C-11.FR-14, C-12, C-17; [ADR-0003](../adr/0003-route-fi
   route included, the defaults of the columns, all seven Loud events and false, the fixed loudness of L1
   (C-36.FR-10); the application writes both columns on every create and update, so the defaults matter only to a
   replica of the earlier version during a rolling update, which neither reads nor writes them.
+- **`routes.message_layout`** (migration 0066, C-38.FR-1, FR-2) — the message layout of a Route's own
+  (`route.message_layout`), a `jsonb` of the order of the four movable blocks (`fields`, `text`, `labels`, `alerts`,
+  hidden ones included), the fields in their order and the settings of the blocks and of the other links; null while
+  the Route follows Muster's default, the layout of C-29.FR-1, which is never stored, so that it follows later releases
+  and the application resolves it on every read, as it computes `routes.message_labels` while that is null. The layout
+  holds no copy of "Labels in the message". The routes package checks a layout before it stores one (C-38.FR-4) and no
+  `CHECK` reads the JSON; a reset stores null again, and no earlier layout is kept, the Audit log's diff being the only
+  record (C-38.FR-5). The migration is expand only and backfills nothing: every existing Route follows the default, and
+  a replica of the earlier version during a rolling update neither reads nor writes the column, so a Route it saves
+  keeps its layout. A change of the stored layout, a reset included, on a Route with open Alert Groups inserts a row of
+  the kind `route_message_settings` of `open_group_updates` in the same transaction, as a change of `language` or a
+  template does, which a pending row of either kind of the same Route already covers ([section 5](#5-queues-and-claims),
+  C-38.FR-14); a save that stores the same layout inserts none.
 
 ### 4.9 Alert Groups, Alerts inside them and the Timeline
 
@@ -2428,7 +2444,8 @@ of the week of the Organization, which the Root messages show (`organization_mes
 the name of a Team (`team_name`, with the Team in `team_id`) from migration 0031, the Destinations of a Team
 (`team_destinations`, with the Team in `team_id`), which the kind `CHECK` takes from migration 0032, and the language,
 Snooze durations, `root_message` or `line` template of a Route (`route_message_settings`, with its Route in
-`route_id`, which `open_group_updates_route_settings_scope_check` requires) and the Link rules and Lookup tables
+`route_id`, which `open_group_updates_route_settings_scope_check` requires; from migration 0066 its message layout
+too, which reuses the kind and changes no `CHECK`) and the Link rules and Lookup tables
 (`organization_links`, without a scope) from migration 0039, and the display name of a User (`user_name`), the Account
 links of a User (`account_links`), both with the User in `user_id`, which `open_group_updates_user_scope_check`
 requires, and the name of a Service account (`service_account_name`, with it in `service_account_id`, which

@@ -14229,6 +14229,22 @@ components:
             is ignored.'
           items:
             type: string
+        own_message_layout:
+          type: boolean
+          description: Whether the Route has a message layout of its own (`route.message_layout`, C-38.FR-1). False, the
+            default of a create, follows Muster's default, the layout of C-29.FR-1, which later releases may improve, and
+            ignores `message_layout`; an update that omits it keeps it. Setting it false is "Reset to default", which keeps
+            "Labels in the message" and their own setting as they are and keeps no earlier layout (C-38.FR-5).
+        message_layout:
+          $ref: '#/components/schemas/RouteMessageLayout'
+          description: 'The message layout of the Route''s Root messages in every Destination of the Route (C-38.FR-1,
+            FR-2). Read only when `own_message_layout` is true, and then required unless the Route already has a layout
+            of its own, which an update that omits it keeps; refused as `RouteMessageLayout` says. A read gives the
+            effective layout: the Route''s own, or while `own_message_layout` is false Muster''s default as it is now,
+            and a change of the default does not change the Route''s ETag; sent back with `own_message_layout` false, it
+            is ignored (C-38.FR-15). A change of the stored layout, or a reset, re-renders the open Root messages of the
+            Route Quietly (C-38.FR-14). The Audit log''s diff records it whole at `/message_layout`, Muster''s default as
+            it was then on the side without a layout of its own.'
         policy:
           $ref: '#/components/schemas/RoutePolicy'
         managed_by:
@@ -14309,6 +14325,8 @@ components:
         - owning_team
         - own_message_labels
         - message_labels
+        - own_message_layout
+        - message_layout
         - created_at
         - etag
         properties:
@@ -14378,6 +14396,100 @@ components:
         alert_group_count:
           type: integer
           description: How many of the Route's recent Alert Groups have an Alert with the label.
+    RouteMessageLayout:
+      type: object
+      description: 'The message layout of a Route (`route.message_layout`, C-38.FR-2): the order of the four movable
+        blocks between the title and the notices of a Root message, the fields of the Fields block, and whether the
+        summary, the description, the key labels, the Alert list and the other links show. The title with the status,
+        the notices, the people and the footer, the buttons and "Open in Muster" always show. Only the names of the
+        blocks and of the fields of the catalogue are enums, which request validation refuses with `400`
+        `invalid_format`; the label name of a field, the number of fields and the bounds of `alerts_listed` are checked
+        by the domain with `422` at their pointers, so this schema has no `pattern`, `maxItems`, `minimum` or `maximum`
+        for them (C-38.FR-4).'
+      required:
+      - order
+      - fields
+      - show_summary
+      - show_description
+      - show_labels
+      - show_alerts
+      - alerts_listed
+      - show_links
+      properties:
+        order:
+          type: array
+          description: The four movable blocks in the layout's order, hidden ones included, so that showing a block
+            again puts it back; Muster's default is `fields`, `text`, `labels`, `alerts`. A block given twice is refused
+            with `422` `duplicate` at `/message_layout/order/{i}`, and an order without all four with `422`
+            `invalid_format` at `/message_layout/order`.
+          items:
+            $ref: '#/components/schemas/RouteMessageLayoutBlock'
+        fields:
+          type: array
+          description: The fields of the Fields block in their order (Muster's default `severity`, `route`, `teams`,
+            `started`), at most `message.layout_fields` (10, the `fields` Slack takes in one `section`), more refused
+            with `422` `too_long` at `/message_layout/fields`. Each field appears once, a label field once per label; a
+            field given twice is refused with `422` `duplicate` at `/message_layout/fields/{i}`.
+          items:
+            $ref: '#/components/schemas/RouteMessageLayoutField'
+        show_summary:
+          type: boolean
+          description: Whether the Text block shows the Alert Group's `summary`.
+        show_description:
+          type: boolean
+          description: Whether the Text block shows the `description` annotation of the first Alert that has one.
+        show_labels:
+          type: boolean
+          description: Whether the Key labels block shows; the labels it lists stay the Route's "Labels in the message"
+            (`own_message_labels`, `message_labels`), of which the layout holds no copy.
+        show_alerts:
+          type: boolean
+          description: Whether the Alert list block shows.
+        alerts_listed:
+          type: integer
+          description: 'The values the Alert list names before "…and K more" (`route.message_layout_alerts_listed`), from
+            1 to 20, otherwise refused with `422` `out_of_range` at `/message_layout/alerts_listed`; Muster''s default
+            lists `message.compact_alerts_listed` (5).'
+        show_links:
+          type: boolean
+          description: Whether the other links show after "Open in Muster" (C-12.FR-9) — Runbook, Dashboard, Source and
+            the Link rules; "Open in Muster" always shows.
+    RouteMessageLayoutBlock:
+      type: string
+      description: A movable block of a message layout (C-38.FR-2) — the fields, the text (the summary and the
+        description), the key labels and the Alert list.
+      enum:
+      - fields
+      - text
+      - labels
+      - alerts
+    RouteMessageLayoutField:
+      type: object
+      description: A field of the Fields block of a message layout (C-38.FR-2).
+      required:
+      - field
+      properties:
+        field:
+          $ref: '#/components/schemas/RouteMessageLayoutFieldName'
+        label:
+          type: string
+          description: 'For the field `label` only, and required there: the name of the label shown as its value, as "N
+            values" when the firing Alerts differ, left out when no Alert has it, and then left out of the key labels.
+            An empty name, or one with a space, a control character, a backtick or any of `{}!=~,\"''` — a name that
+            Alertmanager''s matchers do not take without quotes — is refused with `422` `invalid_format` at
+            `/message_layout/fields/{i}/label`, as is a label given on another field.'
+    RouteMessageLayoutFieldName:
+      type: string
+      description: 'A field of the catalogue of a message layout (C-38.FR-2): Severity, Route, Teams (left out when the
+        Alert Group has none), Started, "Firing / total" (`firing_total`, the firing Alerts and all Alerts of the Alert
+        Group) and a label by its name (`label`).'
+      enum:
+      - severity
+      - route
+      - teams
+      - started
+      - firing_total
+      - label
     MessageLayout:
       type: object
       description: The content of a Root message as structured, plain-text data (C-29.FR-1, FR-8), the same that the

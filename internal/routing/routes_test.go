@@ -283,7 +283,7 @@ func (s *fakeStore) InsertRoute(_ context.Context, arg dbgen.InsertRouteParams) 
 		RemindersCapSeconds: arg.RemindersCapSeconds, AutoUnacknowledge: arg.AutoUnacknowledge, CreatedAt: arg.Now,
 		Version: 1, MessageLabels: arg.MessageLabels, DeliverToTeams: arg.DeliverToTeams,
 		RunTeamChains: arg.RunTeamChains, ManagedBy: arg.ManagedBy, LoudEvents: arg.LoudEvents,
-		NewAlertsRemoveAck: arg.NewAlertsRemoveAck,
+		NewAlertsRemoveAck: arg.NewAlertsRemoveAck, MessageLayout: arg.MessageLayout,
 	}})
 	s.own(&s.rows[len(s.rows)-1].ListRoutesRow, arg.OwningTeamID)
 	return s.nextID, nil
@@ -367,6 +367,7 @@ func (s *fakeStore) UpdateRoute(_ context.Context, arg dbgen.UpdateRouteParams) 
 			r.AutoUnacknowledge, r.MessageLabels = arg.AutoUnacknowledge, arg.MessageLabels
 			r.DeliverToTeams, r.RunTeamChains = arg.DeliverToTeams, arg.RunTeamChains
 			r.ManagedBy, r.LoudEvents, r.NewAlertsRemoveAck = arg.ManagedBy, arg.LoudEvents, arg.NewAlertsRemoveAck
+			r.MessageLayout = arg.MessageLayout
 			s.own(&r.ListRoutesRow, arg.OwningTeamID)
 			r.Version++
 		}
@@ -701,7 +702,8 @@ func getRowOf(r dbgen.ListRoutesRow, place int64) dbgen.GetRouteRow {
 		OwningTeamPublicID: r.OwningTeamPublicID, OwningTeamName: r.OwningTeamName, OwningTeamSlug: r.OwningTeamSlug,
 		OwningTeamDeleted: r.OwningTeamDeleted, MessageLabels: r.MessageLabels, SeverityLabel: r.SeverityLabel,
 		TeamLabel: r.TeamLabel, DeliverToTeams: r.DeliverToTeams, RunTeamChains: r.RunTeamChains,
-		ManagedBy: r.ManagedBy, LoudEvents: r.LoudEvents, NewAlertsRemoveAck: r.NewAlertsRemoveAck}
+		ManagedBy: r.ManagedBy, LoudEvents: r.LoudEvents, NewAlertsRemoveAck: r.NewAlertsRemoveAck,
+		MessageLayout: r.MessageLayout}
 }
 
 func newService(t *testing.T) (*Service, *fakeStore, *clock.Manual) {
@@ -2349,6 +2351,321 @@ func TestMessageSettingsRerender(t *testing.T) {
 			RouteID: pgtype.Int8{Int64: r.ID, Valid: true}, RequestedAt: c.Now().UTC()}) {
 			t.Errorf("%s: the row %+v", tc.name, u)
 		}
+	}
+}
+
+// ownLayout is a layout of a Route's own: Severity, Started, "Firing / total" and the label cluster, the description
+// hidden and the Alert list before the key labels (C-38.AC-2).
+func ownLayout() MessageLayout {
+	return MessageLayout{Order: []string{BlockFields, BlockText, BlockAlerts, BlockLabels},
+		Fields: []LayoutField{{Field: FieldSeverity}, {Field: FieldStarted}, {Field: FieldFiringTotal},
+			{Field: FieldLabel, Label: "cluster"}},
+		ShowSummary: true, ShowLabels: true, ShowAlerts: true, AlertsListed: 5, ShowLinks: true}
+}
+
+// layoutChange is the change of the last Audit log entry at /message_layout, its layouts decoded, and the pointers of
+// that entry's diff.
+func layoutChange(t *testing.T, store *fakeStore) (before, after *MessageLayout, pointers []string) {
+	t.Helper()
+	var diff []struct {
+		Pointer string          `json:"pointer"`
+		Before  json.RawMessage `json:"before"`
+		After   json.RawMessage `json:"after"`
+	}
+	if err := json.Unmarshal(store.audit[len(store.audit)-1].Diff, &diff); err != nil {
+		t.Fatal(err)
+	}
+	decode := func(raw json.RawMessage) *MessageLayout {
+		if raw == nil {
+			return nil
+		}
+		var l MessageLayout
+		if err := json.Unmarshal(raw, &l); err != nil {
+			t.Fatal(err)
+		}
+		return &l
+	}
+	for _, c := range diff {
+		pointers = append(pointers, c.Pointer)
+		if c.Pointer == messageLayoutField {
+			before, after = decode(c.Before), decode(c.After)
+		}
+	}
+	return before, after, pointers
+}
+
+// storedLayoutOf is the layout stored in the row of the Route publicID, nil while it follows Muster's default.
+func storedLayoutOf(t *testing.T, store *fakeStore, publicID string) *MessageLayout {
+	t.Helper()
+	raw := store.find(publicID).MessageLayout
+	if raw == nil {
+		return nil
+	}
+	var l MessageLayout
+	if err := json.Unmarshal(raw, &l); err != nil {
+		t.Fatal(err)
+	}
+	return &l
+}
+
+// TestRouteMessageLayout is C-38.FR-1, FR-2, FR-4, FR-5, FR-15, AC-1 and AC-4 in the domain: a new Route and the
+// Default route follow Muster's default, which a read resolves and nothing stores, so that a change of the default in
+// a later release changes no Route's version; a read sent back unchanged, or with an older default, beside
+// own_message_layout false stores nothing and keeps the version; a layout of its own is stored as given and recorded
+// with Muster's default before it; an update that omits the choice keeps it, and omits the layout keeps it too; a
+// layout that the checks refuse, or a stale version, changes nothing; a choice of its own without a layout to keep is
+// required; and the reset stores null again, records the layout it leaves, and leaves "Labels in the message" and their
+// own setting as they are.
+func TestRouteMessageLayout(t *testing.T) {
+	svc, store, _ := newService(t)
+	def := DefaultMessageLayout()
+	in := input("infra")
+	in.OwnMessageLabels, in.MessageLabels = ptr(true), []string{"cluster", "namespace"}
+	r, err := svc.Create(t.Context(), by, in)
+	if err != nil || r.OwnMessageLayout || !r.MessageLayout.Equal(def) || storedLayoutOf(t, store, r.PublicID) != nil {
+		t.Fatalf("created %+v, %v", r.MessageLayout, err)
+	}
+	if _, after, _ := layoutChange(t, store); after == nil || !after.Equal(def) {
+		t.Errorf("the creation records the layout %+v", after)
+	}
+	list, err := svc.List(t.Context())
+	if err != nil || list.Routes[1].OwnMessageLayout || !list.Routes[1].IsDefault ||
+		!list.Routes[1].MessageLayout.Equal(def) || !list.Routes[0].MessageLayout.Equal(def) {
+		t.Errorf("listed %+v, %v", list.Routes, err)
+	}
+
+	// Sent back as read, or with the default of an earlier release, beside own_message_layout false: nothing changes.
+	read, err := svc.Get(t.Context(), r.PublicID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	audits := len(store.audit)
+	older := def
+	older.AlertsListed, older.Fields = 3, def.Fields[:3]
+	for name, l := range map[string]MessageLayout{"as read": read.MessageLayout, "an older default": older} {
+		back := in
+		back.OwnMessageLayout, back.MessageLayout = ptr(false), &l
+		got, err := svc.Update(t.Context(), by, r.PublicID, &read.Version, back)
+		if err != nil || got.Version != read.Version || got.OwnMessageLayout || !got.MessageLayout.Equal(def) ||
+			len(store.audit) != audits || storedLayoutOf(t, store, r.PublicID) != nil {
+			t.Errorf("sent back %s: version %d, %+v, %v", name, got.Version, got.MessageLayout, err)
+		}
+	}
+
+	// A layout of its own is stored as given, and recorded with Muster's default before it.
+	mine := ownLayout()
+	save := in
+	save.OwnMessageLayout, save.MessageLayout = ptr(true), &mine
+	got, err := svc.Update(t.Context(), by, r.PublicID, &read.Version, save)
+	if err != nil || !got.OwnMessageLayout || !got.MessageLayout.Equal(mine) || got.Version != read.Version+1 ||
+		len(store.audit) != audits+1 {
+		t.Fatalf("saved %+v, version %d, %v", got.MessageLayout, got.Version, err)
+	}
+	if stored := storedLayoutOf(t, store, r.PublicID); stored == nil || !stored.Equal(mine) {
+		t.Errorf("stored %+v", stored)
+	}
+	before, after, pointers := layoutChange(t, store)
+	if before == nil || !before.Equal(def) || after == nil || !after.Equal(mine) ||
+		!slices.Equal(pointers, []string{"/own_message_layout", "/message_layout"}) {
+		t.Errorf("the diff %v: %+v -> %+v", pointers, before, after)
+	}
+	if d := lastDiff(t, store); d["/own_message_layout"] != "false -> true" {
+		t.Errorf("the diff of the choice %v", d)
+	}
+
+	// Omitted, the choice and the layout are kept; a layout without the choice replaces the Route's own.
+	keep := in
+	if got, err = svc.Update(t.Context(), by, r.PublicID, nil, keep); err != nil || !got.OwnMessageLayout ||
+		!got.MessageLayout.Equal(mine) || got.Version != read.Version+1 {
+		t.Errorf("kept: %+v, %v", got.MessageLayout, err)
+	}
+	keep.OwnMessageLayout = ptr(true)
+	if got, err = svc.Update(t.Context(), by, r.PublicID, nil, keep); err != nil || !got.MessageLayout.Equal(mine) ||
+		got.Version != read.Version+1 {
+		t.Errorf("own without a layout kept: %+v, %v", got.MessageLayout, err)
+	}
+	three := mine
+	three.AlertsListed = 3
+	keep.OwnMessageLayout, keep.MessageLayout = nil, &three
+	if got, err = svc.Update(t.Context(), by, r.PublicID, nil, keep); err != nil || !got.MessageLayout.Equal(three) ||
+		got.Version != read.Version+2 {
+		t.Errorf("a layout without the choice: %+v, %v", got.MessageLayout, err)
+	}
+
+	// The refusals change nothing.
+	version := got.Version
+	for _, tc := range []struct {
+		name          string
+		change        func(*MessageLayout)
+		pointer, code string
+	}{
+		{"a field twice", func(l *MessageLayout) { l.Fields = append(l.Fields, LayoutField{Field: FieldSeverity}) },
+			"/message_layout/fields/4", CodeDuplicate},
+		{"a bad label", func(l *MessageLayout) { l.Fields[3].Label = "bad name!" }, "/message_layout/fields/3/label",
+			CodeInvalidFormat},
+		{"eleven fields", func(l *MessageLayout) {
+			for _, name := range []string{"a", "b", "c", "d", "e", "f", "g"} {
+				l.Fields = append(l.Fields, LayoutField{Field: FieldLabel, Label: name})
+			}
+		}, "/message_layout/fields", CodeTooLong},
+		{"no values", func(l *MessageLayout) { l.AlertsListed = 0 }, "/message_layout/alerts_listed", CodeOutOfRange},
+		{"21 values", func(l *MessageLayout) { l.AlertsListed = 21 }, "/message_layout/alerts_listed", CodeOutOfRange},
+	} {
+		bad := ownLayout()
+		tc.change(&bad)
+		refused := in
+		refused.OwnMessageLayout, refused.MessageLayout = ptr(true), &bad
+		if f := fieldError(t, func() error {
+			_, err := svc.Update(t.Context(), by, r.PublicID, &version, refused)
+			return err
+		}()); f.Pointer != tc.pointer || f.Code != tc.code {
+			t.Errorf("%s: %+v", tc.name, f)
+		}
+		if f := fieldError(t, func() error { _, err := svc.Create(t.Context(), by, refused); return err }()); f.Pointer !=
+			tc.pointer || f.Code != tc.code {
+			t.Errorf("%s on a creation: %+v", tc.name, f)
+		}
+	}
+	stale := version - 1
+	if _, err := svc.Update(t.Context(), by, r.PublicID, &stale, save); !errors.Is(err, ErrVersionMismatch) {
+		t.Errorf("a stale version: %v", err)
+	}
+	if now, _ := svc.Get(t.Context(), r.PublicID); now.Version != version || !now.MessageLayout.Equal(three) {
+		t.Errorf("after the refusals: version %d, %+v", now.Version, now.MessageLayout)
+	}
+
+	// The reset stores null again and records the layout it leaves; "Labels in the message" stay their own.
+	reset := input("infra")
+	reset.OwnMessageLayout, reset.MessageLayout = ptr(false), &three
+	if got, err = svc.Update(t.Context(), by, r.PublicID, &version, reset); err != nil || got.OwnMessageLayout ||
+		!got.MessageLayout.Equal(def) || storedLayoutOf(t, store, r.PublicID) != nil || !got.OwnMessageLabels ||
+		!slices.Equal(got.MessageLabels, []string{"cluster", "namespace"}) {
+		t.Errorf("reset: %+v, labels %v, %v", got.MessageLayout, got.MessageLabels, err)
+	}
+	if before, after, pointers := layoutChange(t, store); before == nil || !before.Equal(three) || after == nil ||
+		!after.Equal(def) || !slices.Equal(pointers, []string{"/own_message_layout", "/message_layout"}) {
+		t.Errorf("the diff of the reset %v: %+v -> %+v", pointers, before, after)
+	}
+
+	// A layout of its own needs a layout, unless the Route has one; a creation may give one.
+	required := input("infra")
+	required.OwnMessageLayout = ptr(true)
+	if f := fieldError(t, func() error {
+		_, err := svc.Update(t.Context(), by, r.PublicID, nil, required)
+		return err
+	}()); f.Pointer != "/message_layout" || f.Code != CodeRequired {
+		t.Errorf("own without a layout: %+v", f)
+	}
+	required.Name = "new"
+	if f := fieldError(t, func() error { _, err := svc.Create(t.Context(), by, required); return err }()); f.Code !=
+		CodeRequired {
+		t.Errorf("created own without a layout: %+v", f)
+	}
+	required.MessageLayout = &mine
+	if c, err := svc.Create(t.Context(), by, required); err != nil || !c.OwnMessageLayout ||
+		!c.MessageLayout.Equal(mine) || storedLayoutOf(t, store, c.PublicID) == nil {
+		t.Errorf("created with a layout: %+v, %v", c.MessageLayout, err)
+	}
+}
+
+// TestRouteMessageLayoutUnreadable: a stored layout that cannot be read fails the read of the Route and of the list,
+// rather than passing for Muster's default.
+func TestRouteMessageLayoutUnreadable(t *testing.T) {
+	svc, store, _ := newService(t)
+	r, err := svc.Create(t.Context(), by, input("infra"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.find(r.PublicID).MessageLayout = []byte(`{"order":`)
+	if _, err := svc.Get(t.Context(), r.PublicID); err == nil || !strings.Contains(err.Error(), "message layout") {
+		t.Errorf("get: %v", err)
+	}
+	if _, err := svc.List(t.Context()); err == nil {
+		t.Error("list: no error")
+	}
+}
+
+// TestRouteMessageLayoutRerender is C-38.FR-9, FR-14 and AC-12 in the domain: on a Route with open Alert Groups, a
+// save that changes the stored layout — a first layout of its own, even one equal to Muster's default, another layout
+// or the reset — writes one row of route_message_settings at the business time of the save; a save of the same layout
+// and a read sent back write none, nor does a change on a Route without open Alert Groups; a save that also renames
+// the Route writes only the row of route_message_labels, which renders with every setting; and one save of a layout
+// that also removes the Route's Root message template writes both with one Audit log entry naming both.
+func TestRouteMessageLayoutRerender(t *testing.T) {
+	svc, store, c := newService(t)
+	in := input("infra")
+	in.Policy.Templates.RootMessage = ptr("{{ .Title }}")
+	r, err := svc.Create(t.Context(), by, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine, def := ownLayout(), DefaultMessageLayout()
+	in.OwnMessageLayout, in.MessageLayout = ptr(true), &def
+	if _, err := svc.Update(t.Context(), by, r.PublicID, nil, in); err != nil || len(store.updates) != 0 {
+		t.Errorf("a layout without open alert groups: %v, rows %+v", err, store.updates)
+	}
+	in.OwnMessageLayout = ptr(false)
+	if _, err := svc.Update(t.Context(), by, r.PublicID, nil, in); err != nil || len(store.updates) != 0 {
+		t.Errorf("reset without open alert groups: %v, rows %+v", err, store.updates)
+	}
+	store.open[r.ID] = 2
+	three := mine
+	three.AlertsListed = 3
+	for _, tc := range []struct {
+		name   string
+		change func(in *Input)
+		rows   int
+	}{
+		{"the default as its own", func(in *Input) { in.OwnMessageLayout, in.MessageLayout = ptr(true), &def }, 1},
+		{"the same layout", func(*Input) {}, 0},
+		{"a layout of its own", func(in *Input) { in.MessageLayout = &mine }, 1},
+		{"the same layout again", func(in *Input) { in.MessageLayout = &mine }, 0},
+		{"omitted", func(in *Input) { in.OwnMessageLayout, in.MessageLayout = nil, nil }, 0},
+		{"another layout", func(in *Input) { in.MessageLayout = &three }, 1},
+		{"reset", func(in *Input) { in.OwnMessageLayout, in.MessageLayout = ptr(false), &three }, 1},
+		{"sent back", func(in *Input) { in.MessageLayout = &def }, 0},
+		{"a layout with a rename", func(in *Input) {
+			in.Name, in.OwnMessageLayout, in.MessageLayout = "Infra", ptr(true), &mine
+		}, 1},
+	} {
+		c.Advance(time.Minute)
+		before := len(store.updates)
+		tc.change(&in)
+		if _, err := svc.Update(t.Context(), by, r.PublicID, nil, in); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := len(store.updates) - before; got != tc.rows {
+			t.Errorf("%s: %d rows, want %d", tc.name, got, tc.rows)
+			continue
+		}
+		if tc.rows == 0 {
+			continue
+		}
+		kind := KindMessageSettings
+		if in.Name != "infra" {
+			kind = KindMessageLabels
+		}
+		if u := store.updates[len(store.updates)-1]; u != (dbgen.InsertOpenGroupUpdateParams{OrgID: orgID, Kind: kind,
+			RouteID: pgtype.Int8{Int64: r.ID, Valid: true}, RequestedAt: c.Now().UTC()}) {
+			t.Errorf("%s: the row %+v", tc.name, u)
+		}
+	}
+
+	// "Remove the template" with a layout: one save, one Audit log entry, one row.
+	c.Advance(time.Minute)
+	rows, audits := len(store.updates), len(store.audit)
+	removed := input("Infra")
+	removed.OwnMessageLayout, removed.MessageLayout = ptr(true), &three
+	removed.Policy.Templates.RootMessage = nil
+	got, err := svc.Update(t.Context(), by, r.PublicID, nil, removed)
+	if err != nil || got.Policy.Templates.RootMessage != nil || !got.MessageLayout.Equal(three) ||
+		len(store.audit) != audits+1 || len(store.updates) != rows+1 || store.updates[rows].Kind != KindMessageSettings {
+		t.Fatalf("removed the template with a layout: %+v, %v, %d entries, rows %+v", got.MessageLayout, err,
+			len(store.audit)-audits, store.updates[rows:])
+	}
+	if _, _, pointers := layoutChange(t, store); !slices.Equal(pointers,
+		[]string{"/message_layout", "/policy/templates/root_message"}) {
+		t.Errorf("the diff names %v", pointers)
 	}
 }
 

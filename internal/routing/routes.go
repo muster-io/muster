@@ -62,7 +62,8 @@ const (
 
 // KindMinimumSeverity is the kind of the open_group_updates row that a changed Minimum severity writes (C-26.FR-9),
 // KindMessageLabels that of a changed "Labels in the message" or name (C-29.FR-1, FR-2), KindMessageSettings that of a
-// changed language, Snooze durations, root_message or line template (C-12.FR-2, FR-3, C-10.FR-6), and
+// changed language, Snooze durations, root_message or line template (C-12.FR-2, FR-3, C-10.FR-6) or message layout
+// (C-38.FR-14), and
 // OpenGroupUpdatesChannel the LISTEN/NOTIFY channel that wakes the workers of internal/groups, which claim them.
 const (
 	KindMinimumSeverity     = "route_minimum_severity"
@@ -328,6 +329,10 @@ type Route struct {
 	// the effective list (C-29.FR-2): its own, or the one computed from its Group key and labels while it has none.
 	OwnMessageLabels bool
 	MessageLabels    []string
+	// OwnMessageLayout says whether the Route has a message layout of its own, and MessageLayout is the effective
+	// layout (C-38.FR-1): its own, or Muster's default as it is now while it has none.
+	OwnMessageLayout bool
+	MessageLayout    MessageLayout
 	// ManagedBy is the tool that keeps the Route as code, nil for none (C-33.FR-11); nothing that routes reads it.
 	ManagedBy *string
 	// labels are the Organization's labels the computed list is made of.
@@ -471,6 +476,11 @@ type Input struct {
 	// when the request left it out — which keeps a stored list of its own — and a slice, empty included, when it gave one.
 	OwnMessageLabels *bool
 	MessageLabels    []string
+	// OwnMessageLayout says whether the Route has a message layout of its own (C-38.FR-1): nil keeps the stored choice
+	// on an update and is false on a creation. MessageLayout is that layout, read only when the Route has one, nil when
+	// the request left it out, which keeps a stored layout of its own.
+	OwnMessageLayout *bool
+	MessageLayout    *MessageLayout
 	// ManagedBy is the mark of the tool that keeps the Route as code (C-33.FR-11), the Default route's included.
 	ManagedBy managedby.Input
 }
@@ -728,7 +738,7 @@ func (s *Service) list(ctx context.Context, q Queries) (List, error) {
 	}
 	out := List{Version: version, Routes: make([]Route, len(rows))}
 	for i, r := range rows {
-		out.Routes[i] = routeOf(dbgen.GetRouteRow{ID: r.ID, PublicID: r.PublicID, Name: r.Name,
+		out.Routes[i], err = routeOf(dbgen.GetRouteRow{ID: r.ID, PublicID: r.PublicID, Name: r.Name,
 			Description: r.Description, Position: r.Position, IsDefault: r.IsDefault,
 			MinimumSeverity: r.MinimumSeverity,
 			GroupKey:        r.GroupKey, ReopenWindowSeconds: r.ReopenWindowSeconds, GracePeriodSeconds: r.GracePeriodSeconds,
@@ -745,7 +755,10 @@ func (s *Service) list(ctx context.Context, q Queries) (List, error) {
 			OwningTeamSlug: r.OwningTeamSlug, OwningTeamDeleted: r.OwningTeamDeleted, MessageLabels: r.MessageLabels,
 			SeverityLabel: r.SeverityLabel, TeamLabel: r.TeamLabel, DeliverToTeams: r.DeliverToTeams,
 			RunTeamChains: r.RunTeamChains, ManagedBy: r.ManagedBy, LoudEvents: r.LoudEvents,
-			NewAlertsRemoveAck: r.NewAlertsRemoveAck})
+			NewAlertsRemoveAck: r.NewAlertsRemoveAck, MessageLayout: r.MessageLayout})
+		if err != nil {
+			return List{}, err
+		}
 	}
 	if err := s.withMatchers(ctx, q, out.Routes); err != nil {
 		return List{}, err
@@ -840,7 +853,11 @@ func (s *Service) get(ctx context.Context, q Queries, publicID string) (Route, e
 	if err != nil {
 		return Route{}, fmt.Errorf("read the route %s: %w", id, err)
 	}
-	list := []Route{routeOf(r)}
+	rt, err := routeOf(r)
+	if err != nil {
+		return Route{}, err
+	}
+	list := []Route{rt}
 	if err := s.withMatchers(ctx, q, list); err != nil {
 		return Route{}, err
 	}
@@ -1188,6 +1205,14 @@ func (s *Service) create(ctx context.Context, r Requester, in Input, how creatio
 		if err != nil {
 			return err
 		}
+		ownLayout, err := messageLayoutOf(in, nil)
+		if err != nil {
+			return err
+		}
+		layout, err := storedLayout(ownLayout)
+		if err != nil {
+			return err
+		}
 		id := publicid.New(publicid.Route)
 		p := in.Policy
 		routeID, err := q.InsertRoute(ctx, dbgen.InsertRouteParams{
@@ -1205,7 +1230,7 @@ func (s *Service) create(ctx context.Context, r Requester, in Input, how creatio
 			DeliverToTeams: in.DeliverToTeams != nil && *in.DeliverToTeams,
 			RunTeamChains:  in.RunTeamChains == nil || *in.RunTeamChains,
 			ManagedBy:      managedby.Text(in.ManagedBy.Apply(nil)), LoudEvents: p.LoudEvents,
-			NewAlertsRemoveAck: p.NewAlertsRemoveAck, Now: s.clock.Now().UTC(),
+			NewAlertsRemoveAck: p.NewAlertsRemoveAck, MessageLayout: layout, Now: s.clock.Now().UTC(),
 		})
 		if err != nil {
 			return fmt.Errorf("create the route: %w", nameTaken(err))
@@ -1380,6 +1405,20 @@ func (s *Service) Update(ctx context.Context, r Requester, publicID string, vers
 		}
 		next.OwnMessageLabels = own != nil
 		next.MessageLabels = MessageLabels(own, next.GroupKey, before.labels.severity, before.labels.team)
+		ownLayout, err := messageLayoutOf(in, &before)
+		if err != nil {
+			return err
+		}
+		layout, err := storedLayout(ownLayout)
+		if err != nil {
+			return err
+		}
+		next.OwnMessageLayout, next.MessageLayout = ownLayout != nil, DefaultMessageLayout()
+		if ownLayout != nil {
+			next.MessageLayout = *ownLayout
+		}
+		// Muster's default is resolved on both sides as it is now, so that only a change of the Route's own layout, or of
+		// the choice, is a change (C-38.FR-15).
 		changes := audit.Diff(viewOf(before), viewOf(next))
 		if len(changes) == 0 {
 			updated = before
@@ -1399,7 +1438,7 @@ func (s *Service) Update(ctx context.Context, r Requester, publicID string, vers
 			RemindersCapSeconds: p.Reminders.CapSeconds, AutoUnacknowledge: p.AutoUnacknowledge,
 			OwningTeamID: ownerID(next.OwningTeam), MessageLabels: own, DeliverToTeams: next.DeliverToTeams,
 			RunTeamChains: next.RunTeamChains, ManagedBy: managedby.Text(next.ManagedBy), LoudEvents: p.LoudEvents,
-			NewAlertsRemoveAck: p.NewAlertsRemoveAck, Now: s.clock.Now().UTC(),
+			NewAlertsRemoveAck: p.NewAlertsRemoveAck, MessageLayout: layout, Now: s.clock.Now().UTC(),
 		}); err != nil {
 			return fmt.Errorf("update the route %s: %w", before.PublicID, nameTaken(err))
 		}
@@ -1437,13 +1476,15 @@ func (s *Service) Update(ctx context.Context, r Requester, publicID string, vers
 		}
 		// The field Route of every open Root message names the Route, so a rename re-renders them too (C-29.FR-1). Both
 		// kinds re-render with the Route as it is when the row runs, so a save that changes the labels and a setting
-		// the Root messages show writes one row, and a later save reuses a row no worker has claimed yet.
+		// the Root messages show writes one row, and a later save reuses a row no worker has claimed yet. A change of
+		// the stored message layout, a reset included, is such a setting (C-38.FR-14).
 		switch {
 		case !slices.Equal(before.MessageLabels, next.MessageLabels) || before.Name != next.Name:
 			if err := s.requestOpenGroupUpdate(ctx, q, before, KindMessageLabels); err != nil {
 				return err
 			}
-		case messageSettingsChanged(before.Policy, p):
+		case messageSettingsChanged(before.Policy, p) || before.OwnMessageLayout != next.OwnMessageLayout ||
+			!before.MessageLayout.Equal(next.MessageLayout):
 			if err := s.requestOpenGroupUpdate(ctx, q, before, KindMessageSettings); err != nil {
 				return err
 			}
@@ -1930,8 +1971,14 @@ type view struct {
 	OwningTeamID   *string      `json:"owning_team_id"`
 	// MessageLabels is the Route's own list of "Labels in the message", null while it is computed.
 	MessageLabels []string `json:"message_labels"`
-	Policy        Policy   `json:"policy"`
-	ManagedBy     *string  `json:"managed_by"`
+	// OwnMessageLayout says whether the Route has a message layout of its own, and MessageLayout is its effective
+	// layout: Muster's default as it is at the change while it has none, so that a reset records the layout it leaves
+	// (C-38.FR-4, FR-5). MessageLayout holds a MessageLayout as an any, so that the diff gives it whole at
+	// /message_layout rather than field by field.
+	OwnMessageLayout bool    `json:"own_message_layout"`
+	MessageLayout    any     `json:"message_layout"`
+	Policy           Policy  `json:"policy"`
+	ManagedBy        *string `json:"managed_by"`
 }
 
 func viewOf(r Route) view {
@@ -1962,15 +2009,21 @@ func viewOf(r Route) view {
 	}
 	v := view{Name: r.Name, Description: r.Description, Matchers: ms, MinimumSeverity: r.MinimumSeverity,
 		Urgent: r.Urgent, GroupKey: key, DestinationIDs: dests, DestinationEntries: entries, ChainEntries: chains,
-		DeliverToTeams: r.DeliverToTeams, RunTeamChains: r.RunTeamChains, MessageLabels: r.ownLabels(), Policy: p,
-		ManagedBy: r.ManagedBy}
+		DeliverToTeams: r.DeliverToTeams, RunTeamChains: r.RunTeamChains, MessageLabels: r.ownLabels(),
+		OwnMessageLayout: r.OwnMessageLayout, MessageLayout: r.MessageLayout.clone(), Policy: p, ManagedBy: r.ManagedBy}
 	if r.OwningTeam != nil {
 		v.OwningTeamID = &r.OwningTeam.PublicID
 	}
 	return v
 }
 
-func routeOf(r dbgen.GetRouteRow) Route {
+// routeOf is the Route of the row r, with its "Labels in the message" and its message layout resolved; a stored layout
+// that cannot be read is an error.
+func routeOf(r dbgen.GetRouteRow) (Route, error) {
+	layout, ownLayout, err := layoutOf(r.MessageLayout)
+	if err != nil {
+		return Route{}, fmt.Errorf("read the route %s: %w", r.PublicID, err)
+	}
 	var st *Storm
 	if r.StormSince.Valid {
 		st = &Storm{Since: r.StormSince.Time.UTC(), AlertGroupCount: r.StormAlertGroupCount.Int64}
@@ -1988,7 +2041,8 @@ func routeOf(r dbgen.GetRouteRow) Route {
 	return Route{Storm: st, TemplateError: te, OwningTeam: owner, labels: labels, ManagedBy: managedby.Of(r.ManagedBy),
 		OwnMessageLabels: r.MessageLabels != nil,
 		MessageLabels:    MessageLabels(r.MessageLabels, r.GroupKey, labels.severity, labels.team),
-		ID:               r.ID, PublicID: r.PublicID, Name: r.Name, Description: r.Description, Position: int(r.Place),
+		OwnMessageLayout: ownLayout, MessageLayout: layout,
+		ID: r.ID, PublicID: r.PublicID, Name: r.Name, Description: r.Description, Position: int(r.Place),
 		IsDefault: r.IsDefault, MinimumSeverity: r.MinimumSeverity, Urgent: r.MinimumSeverity == MinimumCritical,
 		GroupKey: r.GroupKey, CreatedAt: r.CreatedAt.UTC(), DeliverToTeams: r.DeliverToTeams,
 		RunTeamChains: r.RunTeamChains,
@@ -2006,7 +2060,7 @@ func routeOf(r dbgen.GetRouteRow) Route {
 			AutoUnacknowledge: r.AutoUnacknowledge, LoudEvents: append([]string{}, r.LoudEvents...),
 			NewAlertsRemoveAck: r.NewAlertsRemoveAck,
 		},
-	}
+	}, nil
 }
 
 // exportInfo sets the muster_route_info series of a Route and creates its counter series.
