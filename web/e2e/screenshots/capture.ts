@@ -11,13 +11,22 @@
 // the shot alone rewrites what changes from run to run — public ids, times, latencies, signed button values, tokens
 // and secrets shown once — to fixed, realistic values (stabilize), which it puts back afterwards; a spec adds the values
 // only it knows, such as the id of a replica. Before each shot it fails when the image would show the loopback address
-// of a fake server of muster dev.
+// of a fake server of muster dev. The images are light whatever the theme of the User who takes them (C-39.FR-7): the
+// specs take test from here, whose fixture keeps every test's context light (lightTheme), and a shot fails on a page
+// that is not light.
 
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { expect, type Frame, type Locator, type Page } from "@playwright/test";
+import {
+  test as playwrightTest,
+  type BrowserContext,
+  expect,
+  type Frame,
+  type Locator,
+  type Page,
+} from "@playwright/test";
 
 /** Where the specs write their images: bin/docs-screenshots/images/ of the checkout. */
 const IMAGES = fileURLToPath(new URL("../../../bin/docs-screenshots/images/", import.meta.url));
@@ -96,6 +105,55 @@ export interface CaptureOptions {
   hide?: Locator;
 }
 
+/** The contexts that lightTheme keeps light. */
+const lightContexts = new WeakSet<BrowserContext>();
+
+/**
+ * Keeps a context of the screenshots in the light theme whatever the theme of its User: before every page load it
+ * removes the browser's copy of the theme (web/src/lib/theme.ts), and it answers getMe and updateMe with the theme
+ * light, so that neither the copy nor the profile makes a page dark. The context emulates the light scheme, as the
+ * screenshot project does. The fixture of test below calls it for each test's context before its first page; a spec
+ * calls it for a context it opens itself, before that context's first page.
+ */
+export async function lightTheme(context: BrowserContext): Promise<void> {
+  if (lightContexts.has(context)) {
+    return;
+  }
+  lightContexts.add(context);
+  await context.addInitScript(() => {
+    try {
+      window.localStorage.removeItem("muster-theme");
+    } catch {
+      // A storage that refuses keeps no copy either.
+    }
+  });
+  await context.route("**/api/v1/me", async (route) => {
+    try {
+      const response = await route.fetch();
+      const body: unknown = response.ok() ? await response.json() : undefined;
+      if (typeof body !== "object" || body === null || !("theme" in body)) {
+        await route.fulfill({ response });
+        return;
+      }
+      await route.fulfill({ response, json: { ...body, theme: "light" } });
+    } catch {
+      // The page or its context closed while the answer was on its way, as a spec's own context may: nobody waits.
+      await route.abort().catch(() => undefined);
+    }
+  });
+}
+
+/** The test of the screenshot specs: every test's context is light from its first page (lightTheme). */
+export const test = playwrightTest.extend<{ lightContext: undefined }>({
+  lightContext: [
+    async ({ context }, use) => {
+      await lightTheme(context);
+      await use(undefined);
+    },
+    { auto: true },
+  ],
+});
+
 /** Takes the screenshot name of the documentation page docsPage. */
 export async function capture(
   page: Page,
@@ -105,6 +163,15 @@ export async function capture(
 ): Promise<void> {
   expect(docsPage, "the page's source path without .md").toMatch(/^[a-z0-9-]+(\/[a-z0-9-]+)*$/);
   expect(name, "NN-<slug>").toMatch(/^\d\d-[a-z0-9]+(-[a-z0-9]+)*$/);
+  expect(
+    lightContexts.has(page.context()),
+    "the context is kept light from its first page: take test from capture.ts, or call lightTheme for a context of the spec's own",
+  ).toBe(true);
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(page.locator("html"), "the page is in the light theme").toHaveAttribute(
+    "data-theme",
+    "light",
+  );
   if (options.waitFor !== undefined) {
     const shown =
       typeof options.waitFor === "string"

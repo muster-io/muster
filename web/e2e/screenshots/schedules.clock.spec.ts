@@ -13,7 +13,7 @@
 // Home page. The Admin reads the Schedule page and the Home page, and olga, a Responder of the Team, gives her Shift of
 // Wednesday 11:00 to 19:00 to petr in the Override form, which is shown before it is saved.
 
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 
 import {
   adminApi,
@@ -29,7 +29,7 @@ import {
   signInAdmin,
   TEAM_SPEC_PASSWORD,
 } from "../support";
-import { capture } from "./capture";
+import { capture, lightTheme, test } from "./capture";
 
 const SCHEDULES = "concepts/schedules";
 const ZONE = "Europe/Berlin";
@@ -208,6 +208,7 @@ test("shows the Schedule page, the Override form and On call now on the Home pag
 
   // The Override form, as olga: she gives her Shift of Wednesday 11:00 to 19:00 to petr.
   const olga = await browser.newContext();
+  await lightTheme(olga);
   const as = await olga.newPage();
   await signIn(as, "olga", TEAM_SPEC_PASSWORD);
   await as.goto(`/schedules/${scheduleId}`);

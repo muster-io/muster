@@ -3,17 +3,19 @@
 
 // The screenshots of "Sign-in" (docs/sign-in/index.md), "Sign-in with Keycloak", "TOTP" and "API tokens and automation"
 // (docs/configure/api-tokens.md). The Admin creates the local Responder "Dana Lee" under Access → Users, whose password
-// the spec sets through the setup link; Dana signs in in a browser of her own, sees her profile, enrols in TOTP — the
-// codes come from totpCode of support.ts —, signs in again with a code, and creates a Personal access token. The Admin
-// never enrols. The Admin creates the Service account "terraform" and a token for it, fills the OIDC settings with
-// example values and takes them without saving, as the issuer is not routed, and sets the TOTP policy to local users.
+// the spec sets through the setup link, and whose theme it sets to Dark, which her screenshots do not show, as the
+// capture helper keeps them light (C-39.AC-6); Dana signs in in a browser of her own, sees her profile, enrols in
+// TOTP — the codes come from totpCode of support.ts —, signs in again with a code, and creates a Personal access
+// token. The Admin never enrols. The Admin creates the Service account "terraform" and a token for it, fills the OIDC
+// settings with example values and takes them without saving, as the issuer is not routed, and sets the TOTP policy
+// to local users.
 // The policy is put back through a session signed in before it changed, since a new sign-in of the Admin would then
 // have to enrol first. It deletes Dana, with her TOTP and token, and the Service account.
 
-import { expect, test, type Browser, type Page } from "@playwright/test";
+import { expect, type Browser, type Page } from "@playwright/test";
 
-import { adminApi, type Api, freshCode, removeNamed, shownSecret, signInAdmin } from "../support";
-import { capture, cardOf, nav, organizationNav, scrollToTop } from "./capture";
+import { adminApi, Api, freshCode, removeNamed, shownSecret, signInAdmin } from "../support";
+import { capture, cardOf, lightTheme, nav, organizationNav, scrollToTop, test } from "./capture";
 
 const SIGN_IN = "sign-in/index";
 const OIDC = "sign-in/oidc-keycloak";
@@ -53,19 +55,35 @@ function access(page: Page, name: string) {
   return page.getByRole("navigation", { name: "Access" }).getByRole("link", { name, exact: true });
 }
 
-/** Dana's own browser, signed out, with the page options of the screenshot project. */
+/** Dana's own browser, signed out, with the page options of the screenshot project, light whatever her theme. */
 async function danaPage(browser: Browser): Promise<Page> {
-  const { baseURL, viewport, locale, timezoneId, colorScheme, deviceScaleFactor } =
-    test.info().project.use;
+  const { baseURL, viewport, locale, timezoneId, deviceScaleFactor } = test.info().project.use;
   const context = await browser.newContext({
     baseURL,
     viewport,
     locale,
     timezoneId,
-    colorScheme,
+    colorScheme: "light",
     deviceScaleFactor,
   });
+  await lightTheme(context);
   return context.newPage();
+}
+
+/**
+ * Sets Dana's theme through a session of her own, which it ends, so that her profile lists her browser's session alone;
+ * the screenshots stay light whatever the theme (C-39.AC-6).
+ */
+async function setDanaTheme(theme: "system" | "light" | "dark"): Promise<void> {
+  const own = await Api.signIn(USER.login, PASSWORD);
+  try {
+    await own.call("PUT", "/api/v1/me", { name: USER.name, theme });
+    const me = await own.call<{ theme: string }>("GET", "/api/v1/me");
+    expect(me.theme).toBe(theme);
+  } finally {
+    await own.call("DELETE", "/api/v1/sessions/current");
+    await own.dispose();
+  }
 }
 
 test.beforeAll(async () => {
@@ -126,7 +144,8 @@ test("adds a User who enrols in TOTP, tokens, the OIDC settings and the TOTP pol
   await expect(row).toHaveCount(1);
   await capture(page, SIGN_IN, "03-users", { waitFor: row });
 
-  // Dana signs in with her login and password.
+  // Dana signs in with her login and password. Her theme is Dark, and her screenshots are light all the same.
+  await setDanaTheme("dark");
   const dana = await danaPage(browser);
   await dana.goto("/sign-in");
   await dana.getByLabel("Login").fill(USER.login);
@@ -141,6 +160,11 @@ test("adds a User who enrols in TOTP, tokens, the OIDC settings and the TOTP pol
   await dana.getByTestId("user-menu-name").click();
   await dana.getByRole("menuitem", { name: "Profile", exact: true }).click();
   await expect(dana.getByRole("heading", { name: "Profile", level: 1 })).toBeVisible();
+  await expect(dana.getByRole("button", { name: "Light", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(dana.locator("html")).toHaveAttribute("data-theme", "light");
   await capture(dana, SIGN_IN, "05-profile", {
     waitFor: dana.getByRole("heading", { name: "Language and time zone" }),
   });

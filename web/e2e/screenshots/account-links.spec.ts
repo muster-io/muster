@@ -9,7 +9,7 @@
 // bot, then with the code it sent. Then the list of the four links and the unlinking of the Telegram one. It removes
 // the links and the Connections, and puts back the fake bridge's and the fake Slack server's configuration.
 
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 import {
   adminApi,
@@ -32,7 +32,7 @@ import {
   TELEGRAM_BOT_API,
   TG_SECOND_TOKEN,
 } from "../support";
-import { capture, cardOf } from "./capture";
+import { capture, cardOf, test } from "./capture";
 
 const DOCS = "messengers/account-links";
 const TELEGRAM = "Telegram";
