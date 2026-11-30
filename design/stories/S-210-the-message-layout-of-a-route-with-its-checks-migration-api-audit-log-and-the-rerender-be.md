@@ -25,6 +25,8 @@ files_touched:
   - internal/api/routes_test.go
   - internal/api/server_test.go
   - test/e2e/route_message_layout_test.go
+  - web/src/components/route-form.test.tsx
+  - web/src/components/route-editor.test.tsx
 acceptance:
   - "[C-38.FR-1, C-38.FR-15, C-38.AC-1] `getRoute`, `listRoutes`, `createRoute` and `updateRoute` carry `own_message_layout` and `message_layout`: a Route that never saved a layout reads `own_message_layout` false and `message_layout` as Muster's default; a read sent back unchanged with `If-Match` keeps `own_message_layout` false, stores no layout and leaves the ETag as it was; an update that omits `own_message_layout` keeps it; a create takes false; a change of Muster's default changes no Route's ETag (`messagelayout_test.go`, `routes_test.go`, `test/e2e/route_message_layout_test.go`)."
   - "[C-38.FR-2, C-38.FR-4, C-38.AC-4, C-38.AC-11] Saving a layout with an unknown block or field name gets `400` `invalid_format` from request validation; a field given twice `422` `duplicate` at `/message_layout/fields/{i}`; a label field with an empty or invalid label name `422` `invalid_format` at `/message_layout/fields/{i}/label`; more than `message.layout_fields` fields `422` `too_long`; an `alerts_listed` outside 1 to 20 (`route.message_layout_alerts_listed`) `422` `out_of_range` at `/message_layout/alerts_listed`, for 0 and for 21; a stale `If-Match` `412` and a missing one `428` (`messagelayout_test.go`, `routes_test.go`, `test/e2e/route_message_layout_test.go`)."
@@ -188,6 +190,14 @@ migration test (a Route that exists before the migration reads the default).
 - After this story merges and before S-211, an Admin who saves a layout on the `edge` image sees no effect, which is
   true to the capability's order of delivery.
 - The pointers of the refusals follow the existing Route problems: JSON pointers into the request body.
+- Two SPA tests, `route-form.test.tsx` and `route-editor.test.tsx`, build a whole `Route`, whose read now always
+  carries `own_message_layout` and `message_layout`; their fixtures gain Muster's default so that the type check
+  passes. `internal/db/db_test.go` holds the version pins of the migrations.
+- A label field's name is refused when it is empty or holds a space, a control character, a backtick or any of
+  `{}!=~,\"'`, the characters Alertmanager's matchers need quotes for, so that `bad name!` is refused while names a
+  Group key takes, such as `app-name` and `k8s.app`, are not. A block missing from `order` is `422` `invalid_format`
+  at `/message_layout/order`, a block given twice `duplicate` at `/message_layout/order/{i}`, and a label given on
+  another field `invalid_format` at its `label`.
 
 ## Coverage
 
