@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/auth"
@@ -26,6 +27,7 @@ import (
 	"github.com/muster-io/muster/internal/config"
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
+	"github.com/muster-io/muster/internal/db/dbtest/migrated"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/ingest"
 	ingestdb "github.com/muster-io/muster/internal/ingest/dbgen"
@@ -62,27 +64,11 @@ type env struct {
 
 var by = routing.Requester{Actor: audit.System, Transport: audit.TransportSystem}
 
-func setup(t *testing.T, s dbtest.Server) *env {
-	t.Helper()
-	ctx := t.Context()
-	conn := config.Database{URL: logging.Secret(s.NewDatabase(t)), SSLMode: "disable"}
-	d, err := db.Open(ctx, conn, conn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(d.Close)
-	var log bytes.Buffer
-	logger := logging.New(&log, logging.LevelInfo)
-	if err := d.Migrate(ctx, logger); err != nil {
-		t.Fatal(err)
-	}
-	if err := organization.Ensure(ctx, organization.NewStore(d.Pool), logger, t0); err != nil {
-		t.Fatal(err)
-	}
+// setupTemplate is a migrated database with the partitions that the tests of setup write in: those of the Audit log,
+// the Timelines and the delivery events of October 2026, and those of the Stored snapshots and their bodies of each day
+// from 1 to 11 October 2026.
+var setupTemplate = migrated.With("groups", func(ctx context.Context, pool *pgxpool.Pool) error {
 	stmts := []string{
-		// The Alerts of these tests carry the label team, by which their Routes take them; the Team label (C-25.FR-5)
-		// moves off it, so that no unknown_team_value joins their Timelines. teams_integration_test.go covers it.
-		`UPDATE organizations SET team_label = 'muster_team'`,
 		`CREATE TABLE audit_log_p202610 PARTITION OF audit_log
 			FOR VALUES FROM ('2026-10-01 00:00:00+00') TO ('2026-11-01 00:00:00+00')`,
 		`CREATE TABLE timeline_entries_p202610 PARTITION OF timeline_entries
@@ -100,9 +86,31 @@ func setup(t *testing.T, s dbtest.Server) *env {
 				day.Format(time.DateOnly)+`') TO ('`+next.Format(time.DateOnly)+`')`)
 	}
 	for _, stmt := range stmts {
-		if _, err := d.Pool.Exec(ctx, stmt); err != nil {
-			t.Fatalf("%s: %v", stmt, err)
+		if _, err := pool.Exec(ctx, stmt); err != nil {
+			return fmt.Errorf("%s: %w", stmt, err)
 		}
+	}
+	return nil
+})
+
+func setup(t *testing.T, s dbtest.Server) *env {
+	t.Helper()
+	ctx := t.Context()
+	conn := config.Database{URL: logging.Secret(s.NewDatabaseFrom(t, setupTemplate)), SSLMode: "disable"}
+	d, err := db.Open(ctx, conn, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	var log bytes.Buffer
+	logger := logging.New(&log, logging.LevelInfo)
+	if err := organization.Ensure(ctx, organization.NewStore(d.Pool), logger, t0); err != nil {
+		t.Fatal(err)
+	}
+	// The Alerts of these tests carry the label team, by which their Routes take them; the Team label (C-25.FR-5)
+	// moves off it, so that no unknown_team_value joins their Timelines. teams_integration_test.go covers it.
+	if _, err := d.Pool.Exec(ctx, `UPDATE organizations SET team_label = 'muster_team'`); err != nil {
+		t.Fatal(err)
 	}
 	org, err := organization.NewStore(d.Pool).GetOrganization(ctx)
 	if err != nil {

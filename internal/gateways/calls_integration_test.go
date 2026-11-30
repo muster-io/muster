@@ -24,6 +24,7 @@ import (
 	"github.com/muster-io/muster/internal/config"
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
+	"github.com/muster-io/muster/internal/db/dbtest/migrated"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/logging"
@@ -93,7 +94,7 @@ type callEnv struct {
 func setupCalls(t *testing.T, s dbtest.Server, n int) *callEnv {
 	t.Helper()
 	ctx := t.Context()
-	conn := config.Database{URL: logging.Secret(s.NewDatabase(t)), SSLMode: "disable"}
+	conn := config.Database{URL: logging.Secret(migrated.NewDatabase(t, s)), SSLMode: "disable"}
 	d, err := db.Open(ctx, conn, conn)
 	if err != nil {
 		t.Fatal(err)
@@ -101,9 +102,6 @@ func setupCalls(t *testing.T, s dbtest.Server, n int) *callEnv {
 	t.Cleanup(d.Close)
 	buf := &bytes.Buffer{}
 	logger := logging.New(&syncWriter{w: buf}, logging.LevelInfo)
-	if err := d.Migrate(ctx, logger); err != nil {
-		t.Fatal(err)
-	}
 	if err := organization.Ensure(ctx, organization.NewStore(d.Pool), logger, c0); err != nil {
 		t.Fatal(err)
 	}

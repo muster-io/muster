@@ -19,6 +19,7 @@ import (
 	"github.com/muster-io/muster/internal/config"
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
+	"github.com/muster-io/muster/internal/db/dbtest/migrated"
 	"github.com/muster-io/muster/internal/logging"
 )
 
@@ -26,17 +27,14 @@ func TestMain(m *testing.M) {
 	os.Exit(dbtest.Main(context.Background(), m))
 }
 
-func migrated(t *testing.T, s dbtest.Server) *db.DB {
+func openMigrated(t *testing.T, s dbtest.Server) *db.DB {
 	t.Helper()
-	conn := config.Database{URL: logging.Secret(s.NewDatabase(t)), SSLMode: "disable"}
+	conn := config.Database{URL: logging.Secret(migrated.NewDatabase(t, s)), SSLMode: "disable"}
 	d, err := db.Open(t.Context(), conn, conn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(d.Close)
-	if err := d.Migrate(t.Context(), logging.New(&bytes.Buffer{}, logging.LevelInfo)); err != nil {
-		t.Fatal(err)
-	}
 	return d
 }
 
@@ -70,7 +68,7 @@ func exec(t *testing.T, d *db.DB, sql string) {
 // leaves no duplicates when two runs overlap.
 func TestIntegrationPartitions(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
-		d := migrated(t, s)
+		d := openMigrated(t, s)
 		exec(t, d, `INSERT INTO organizations (public_id, name, time_zone, severity_label, severity_mapping,
 			severity_styles, critical_is_urgent, instance_labels, retention_stored_snapshots_days,
 			retention_alert_details_days, retention_alert_group_summaries_days, retention_audit_log_days, totp_required,
