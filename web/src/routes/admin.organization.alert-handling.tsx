@@ -86,6 +86,7 @@ function AlertHandlingForm({ organization }: { organization: Organization }) {
     errorText(t, errors.instance_labels?.[i]),
   );
   return (
+    <>
     <form ref={formRef} noValidate className="flex flex-col gap-6" onSubmit={onSubmit}>
       <Card>
         <CardContent>
@@ -128,15 +129,17 @@ function AlertHandlingForm({ organization }: { organization: Organization }) {
       <p className="text-sm text-muted-foreground">{t("organization.evaluationNote")}</p>
       <SaveBar state={state} testId="alert-handling-status" />
     </form>
-  );
-}
-
-function AlertHandling({ organization }: { organization: Organization }) {
-  return (
-    <>
-      <AlertHandlingForm organization={organization} />
-      {/* Outside the form: the rules save on their own, and Enter in their fields submits nothing. */}
-      <DefaultNotificationRules organization={organization} />
+    {/* Outside the form: the rules save on their own, and Enter in their fields submits nothing. A save of them is
+        the newest version of the settings: the form, unchanged, takes it up rather than calling it someone else's;
+        with unsaved edits the conflict is real and stays. */}
+    <DefaultNotificationRules
+      organization={organization}
+      onSaved={() => {
+        if (!state.dirty) {
+          state.reload();
+        }
+      }}
+    />
     </>
   );
 }
@@ -145,7 +148,7 @@ function AlertHandlingPage() {
   const { t } = useTranslation();
   return (
     <OrganizationPage title={t("organization.nav.alertHandling")}>
-      {(organization) => <AlertHandling organization={organization} />}
+      {(organization) => <AlertHandlingForm organization={organization} />}
     </OrganizationPage>
   );
 }

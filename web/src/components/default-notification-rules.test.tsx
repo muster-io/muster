@@ -19,7 +19,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import type { Permission } from "../api/gen/model";
+import type { Organization, Permission } from "../api/gen/model";
 import i18n from "../i18n";
 import {
   GATEWAY,
@@ -38,6 +38,7 @@ let api: RulesApi;
 
 async function renderDefaults(
   permissions: Permission[] = ["organization:write", "connections:read"],
+  onSaved?: (saved: Organization) => void,
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -45,7 +46,7 @@ async function renderDefaults(
   seedSession(queryClient, PETR, "admin", permissions);
   const organization = organizationOf(api);
   const root = createRootRoute({
-    component: () => <DefaultNotificationRules organization={organization} />,
+    component: () => <DefaultNotificationRules organization={organization} onSaved={onSaved} />,
   });
   const router = createRouter({
     routeTree: root,
@@ -94,7 +95,7 @@ describe("the default rules", () => {
     await hasText(card(), "The rules every User follows until they choose others.");
     await hasText(
       page.getByTestId("default-rules-note"),
-      "Change them here or through the API, with updateOrganization in the field notification_rules, with the same checks; a User who follows the Organization's rules gets the change at once.",
+      "Change them here or through the API (updateOrganization, field notification_rules), with the same checks; a User who follows the Organization's rules gets the change at once.",
     );
     await expect
       .element(card().getByRole("link", { name: /^Learn more: Notification rules/ }))
@@ -142,6 +143,33 @@ describe("the default rules", () => {
 });
 
 describe("Edit sequences, for organization:write", () => {
+  test("hands the page the Organization it saved, the newest version of the settings", async () => {
+    const onSaved = vi.fn();
+    await renderDefaults(undefined, onSaved);
+    await userEvent.click(button("Edit sequences"));
+    const normal = page.getByTestId("editor-normal");
+    await userEvent.click(normal.getByRole("button", { name: "Add action", exact: true }));
+    await userEvent.click(button("Save"));
+    await expect.poll(() => onSaved.mock.calls.length).toBe(1);
+    expect(onSaved.mock.calls[0]?.[0]).toMatchObject({
+      etag: '"2"',
+      notification_rules: { normal: [{ kind: "mention" }, { kind: "mention" }] },
+    });
+  });
+
+  test("a refused list of the gateways shows the refusal instead of an editor without them", async () => {
+    api.connectionsStatus = 500;
+    await renderDefaults();
+    await userEvent.click(button("Edit sequences"));
+    await hasText(
+      page.getByTestId("default-rules-failed"),
+      "Something went wrong. Try again.",
+    );
+    expect(editor().elements()).toHaveLength(0);
+    expect(page.getByTestId("gateway-unavailable").elements()).toHaveLength(0);
+    await hasText(page.getByTestId("default-rule-normal"), "Normal: a Mention in the Thread");
+  });
+
   test("saves the rules through updateOrganization with If-Match, keeping the mark", async () => {
     api.managedBy = "terraform";
     await renderDefaults();

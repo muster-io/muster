@@ -248,6 +248,8 @@ export interface NotificationRulesEditorProps {
   /** The Organization's current rules, which a person's are compared with; undefined until read, or for its own. */
   organization: NotificationRuleSet | undefined;
   onClose: () => void;
+  /** Called with what a save or a reset stored, before the editor closes: the Organization for its own rules. */
+  onSaved?: (saved: NotificationRules | Organization) => void;
 }
 
 export function NotificationRulesEditor({
@@ -257,6 +259,7 @@ export function NotificationRulesEditor({
   gateways,
   organization,
   onClose,
+  onSaved,
 }: NotificationRulesEditorProps) {
   const { t } = useTranslation();
   const id = useId();
@@ -272,6 +275,7 @@ export function NotificationRulesEditor({
   const [failure, setFailure] = useState<unknown>(null);
   const done = (fresh: RulesRead) => {
     queryClient.setQueryData(api.queryKey, raw(fresh));
+    onSaved?.(raw(fresh));
     onClose();
   };
   const save = useMutation({

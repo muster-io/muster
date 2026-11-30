@@ -570,7 +570,7 @@ test("Alert handling shows the default Notification rules in words, and a change
     );
     await expect(card).toContainText("The rules every User follows until they choose others.");
     await expect(card.getByTestId("default-rules-note")).toHaveText(
-      "Change them here or through the API, with updateOrganization in the field notification_rules, with the same checks; a User who follows the Organization's rules gets the change at once.",
+      "Change them here or through the API (updateOrganization, field notification_rules), with the same checks; a User who follows the Organization's rules gets the change at once.",
     );
     await expect(card.getByRole("button", { name: "Edit sequences" })).toBeVisible();
     await expect(

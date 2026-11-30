@@ -4,14 +4,15 @@
 // The Organization's default Notification rules on Organization → Alert handling (C-20.FR-1, C-31.FR-2, C-41.FR-9): the
 // normal and the important rule in words, the note that they change here or through the API (`updateOrganization`) with
 // the same checks, and the link to the documentation. For organization:write, "Edit sequences" opens the editor of
-// whole sequences, which saves them as a change of the Organization's settings; everyone else keeps the words. A User
-// who follows the Organization's rules gets a change at once. The page's own warning of a "Managed by" mark stands for
-// the editor's.
+// whole sequences, which saves them as a change of the Organization's settings and hands the page the version saved;
+// a refused list of the gateways shows its refusal instead; everyone else keeps the words. A User who follows the
+// Organization's rules gets a change at once. The page's own warning of a "Managed by" mark stands for the editor's.
 
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { Organization } from "../api/gen/model";
+import { problemText } from "../lib/api";
 import { ruleWords } from "../lib/notification-rules";
 import { useCan } from "./app-shell";
 import { DocsLink } from "./docs-link";
@@ -30,11 +31,20 @@ function RuleLine({ label, text, testId }: { label: string; text: string; testId
   );
 }
 
-export function DefaultNotificationRules({ organization }: { organization: Organization }) {
+export function DefaultNotificationRules({
+  organization,
+  onSaved,
+}: {
+  organization: Organization;
+  /** Called with the Organization the editor saved, which is the page's newest version of its settings. */
+  onSaved?: (saved: Organization) => void;
+}) {
   const { t } = useTranslation();
   const canWrite = useCan("organization:write");
   const [editing, setEditing] = useState(false);
   const known = useKnownGateways([]);
+  // The gateways are needed to edit: a refused list shows its refusal instead of an editor without them.
+  const failed = editing && known.failed !== null && known.failed !== undefined;
   // The focus goes back to "Edit sequences" when the editor closes.
   const editButton = useRef<HTMLButtonElement>(null);
   const refocus = useRef(false);
@@ -59,7 +69,12 @@ export function DefaultNotificationRules({ organization }: { organization: Organ
         />
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        {editing && known.settled ? (
+        {failed && (
+          <p className="text-sm text-destructive" role="alert" data-testid="default-rules-failed">
+            {problemText(t, known.failed)}
+          </p>
+        )}
+        {editing && known.settled && !failed ? (
           <NotificationRulesEditor
             owner={{ kind: "organization" }}
             rules={organization}
@@ -69,6 +84,11 @@ export function DefaultNotificationRules({ organization }: { organization: Organ
             onClose={() => {
               refocus.current = true;
               setEditing(false);
+            }}
+            onSaved={(saved) => {
+              if ("notification_rules" in saved) {
+                onSaved?.(saved);
+              }
             }}
           />
         ) : (

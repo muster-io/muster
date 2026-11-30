@@ -153,6 +153,16 @@ describe("an Admin", () => {
       "Важное: упоминание в треде и звонок на +10000000002 одновременно, ещё раз через 5 минут.",
     );
   });
+
+  test("custom rules name the User among who may have set them, in Russian too", async () => {
+    api.stored = { ...api.stored, state: "custom", normal: [mention], important: [mention] };
+    await i18n.changeLanguage("ru");
+    await renderRules(true);
+    await hasText(
+      page.getByTestId("rules-custom"),
+      "Эти правила особые: их задали пользователь Petr Example, администратор или через API.",
+    );
+  });
 });
 
 describe("anyone without users:write", () => {
@@ -168,7 +178,10 @@ describe("anyone without users:write", () => {
   test("sees no Reset on custom rules", async () => {
     api.stored = { ...api.stored, state: "custom", normal: [mention], important: [mention] };
     await renderRules(false);
-    await hasText(page.getByTestId("rules-custom"), "These rules are custom");
+    await hasText(
+      page.getByTestId("rules-custom"),
+      "These rules are custom: they were set by Petr Example, through the API or by an Admin.",
+    );
     expect(
       page.getByRole("button", { name: "Reset to the Organization's rules" }).elements(),
     ).toHaveLength(0);

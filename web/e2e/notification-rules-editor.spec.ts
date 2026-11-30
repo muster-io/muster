@@ -821,8 +821,11 @@ const VIEWER = "nre-viewer";
 const SERGEY_PHONE = "+10000000073";
 const NO_PERMISSION = "You do not have permission to see this page.";
 
+const STALE_SETTINGS = "Someone else changed these settings. Reload to see them.";
+
 interface OrganizationRead {
   name: string;
+  instance_labels: string[];
   managed_by: string | null;
   notification_rules: { normal: Rules["normal"]; important: Rules["important"] };
 }
@@ -1062,7 +1065,7 @@ test("an Admin edits the Organization's default rules on Alert handling under th
   } finally {
     await admin.dispose();
   }
-  const { name } = await readOrganization();
+  const { name, instance_labels: labels } = await readOrganization();
   // The mark is set as the Terraform provider sets it.
   await putOrganization({ managed_by: "terraform" });
   try {
@@ -1130,8 +1133,24 @@ test("an Admin edits the Organization's default rules on Alert handling under th
     await expect(card.getByTestId("default-rule-important")).toHaveText(
       "Important: a Mention in the Thread and again after 5 minutes if you did not answer.",
     );
+    // The form above, unchanged, takes up the version the rules saved instead of calling it someone else's: no
+    // conflict, and an Instance label then saves without a 412.
+    await expect(page.getByText(STALE_SETTINGS)).toHaveCount(0);
+    await page.getByRole("button", { name: "Add label" }).click();
+    await page
+      .getByRole("textbox", { name: /^Instance labels, entry \d+$/ })
+      .last()
+      .fill("nre-zone");
+    const labelsSaved = page.waitForResponse(
+      (r) => r.url().endsWith("/api/v1/organization") && r.request().method() === "PUT",
+    );
+    await page.getByRole("button", { name: "Save", exact: true }).first().click();
+    expect((await labelsSaved).status()).toBe(200);
+    await expect(page.getByTestId("alert-handling-status")).toHaveText("Saved.");
+    await expect(page.getByText(STALE_SETTINGS)).toHaveCount(0);
 
     const org = await readOrganization();
+    expect(org.instance_labels).toContain("nre-zone");
     expect(org.managed_by).toBe("terraform");
     expect(org.name).toBe(`${name} renamed`);
     expect(org.notification_rules.important.map((a) => a.wait_seconds ?? 0)).toEqual([0, 300, 0]);
@@ -1199,7 +1218,7 @@ test("an Admin edits the Organization's default rules on Alert handling under th
       await adminLanguage("en");
     }
   } finally {
-    await putOrganization({ managed_by: null, name });
+    await putOrganization({ managed_by: null, name, instance_labels: labels });
     const restore = await adminApi();
     try {
       await restore.setNotificationRules(DEFAULTS);

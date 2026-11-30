@@ -83,6 +83,8 @@ export interface RulesApi {
   updateStatus?: number;
   /** The status a read of the rules answers instead of them, such as 403 for someone without users:read. */
   readStatus?: number;
+  /** The status the list of Connections answers instead of the gateways. */
+  connectionsStatus?: number;
   /** The field errors the next update answers with a 422 instead of the change. */
   updateErrors?: { pointer: string; code: string }[];
   /** The version of the Organization's settings, which every change of them raises. */
@@ -294,7 +296,12 @@ export function installRulesApi(api: RulesApi): void {
       typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     api.calls.push({ method, url, body, ifMatch: headers.get("If-Match") });
     if (url.startsWith("/api/v1/connections")) {
-      return Promise.resolve(reply(200, { items: api.gateways, next_cursor: null }));
+      const status = api.connectionsStatus;
+      return Promise.resolve(
+        status === undefined
+          ? reply(200, { items: api.gateways, next_cursor: null })
+          : reply(status, problem(status)),
+      );
     }
     if (url === "/api/v1/organization" && method === "GET") {
       return Promise.resolve(reply(200, organizationOf(api)));
