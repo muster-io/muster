@@ -41,7 +41,7 @@ acceptance:
   - "[C-38.AC-11] An Alert list of `alerts_listed` 3 lists three values and \"…and 9 more\" for twelve Alerts, in every messenger (`default_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 818
 ---
 
 # S-211. The Root message follows the message layout in Mattermost, Slack and Telegram, with the shortening and the templates (BE)

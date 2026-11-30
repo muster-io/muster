@@ -32,7 +32,7 @@ acceptance:
   - "[C-40.FR-10, C-40.AC-9] Where a plan needs an index the migration adds it — expand only, a plain `CREATE INDEX` inside `BEGIN … COMMIT` after `SET LOCAL lock_timeout` and `SET LOCAL statement_timeout`, as 0053 to 0055 do — and `schema.md` records both the measurement and the index; when none is needed the migration is not written and `schema.md` records the measured times; P-96 in L2 §5.3 is confirmed as decided with the measured values, or the open question says why not (`migrate_test.go`, `design/prd/L2.md`, `design/db/schema.md`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 831
 ---
 
 # S-224. The statistics of the people Paged, the load-test data of the dashboard and the measured indexes (BE)

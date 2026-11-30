@@ -48,7 +48,7 @@ acceptance:
   - "[C-37.FR-12] `reference.md` has the notice in \"Banners, warnings and notices\" with its texts, which the page's test checks against the table (`alert-group-notices.test.tsx`)."
 verify: "make ci e2e-web"
 operator_attention: false
-issue: null
+issue: 814
 ---
 
 # S-207. The Attach dialog, the notice and the section on the Alert Group page, and the mark, filter and bulk Attach of the list (FE)

@@ -56,7 +56,7 @@ acceptance:
   - "[C-34.FR-22, C-34.AC-17] `muster_maintenance_released_total{route,outcome}` counts the Alert Groups by `published`, `updated` and `resolved`, and its row moves from \"Metrics added in L2\" into the metrics catalogue of reference.md that `TestCatalogueConstructed` checks (`metrics_test.go`)."
 verify: "make ci test-integration e2e-go docs-check"
 operator_attention: false
-issue: null
+issue: 850
 ---
 
 # S-243. When no window keeps an Alert Group back any more: Not posted, the publication with its mark, the Thread reply of the end and destination_joined (BE)

@@ -56,7 +56,7 @@ acceptance:
   - "[C-37.FR-16, C-37.AC-11] With `alert_group.attach_max` reached, the next Attach gets `attach_limit_reached`; the setting is read at the moment of the Attach (`attach_test.go`, `test/e2e/attach_detach_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 809
 ---
 
 # S-202. The Commands Attach and Detach with their Permission, refusals, limit, state and Audit log (BE)

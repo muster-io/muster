@@ -30,7 +30,7 @@ acceptance:
   - "[C-36.FR-1] The names in `loud_events` are the values of the one `MentionEvent` schema that a Destination's Mention entries use, and the domain validates against `mentions.Events`, so a name added there cannot drift from the list of a Route (`routes_test.go`, `make generate-check`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 804
 ---
 
 # S-197. The Loud and Quiet settings of a Route with their profiles, migration and API (BE)

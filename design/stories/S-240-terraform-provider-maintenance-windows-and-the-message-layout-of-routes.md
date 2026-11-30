@@ -39,7 +39,7 @@ acceptance:
   - "[C-34.FR-23, C-38.FR-15] `examples/complete/main.tf` gains a planned window on a Team, whose times `TestAccComplete` passes as variables, and a Route with a layout of its own, and `TestAccComplete` passes; `make docs-check` finds `docs/` current with the page of `muster_maintenance_window` and the new attributes of `muster_route` and `muster_default_route`."
 verify: "make ci testacc"
 operator_attention: false
-issue: null
+issue: 847
 ---
 
 # S-240. muster_maintenance_window and the Route's message_layout in the Terraform provider (BE)

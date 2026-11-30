@@ -47,7 +47,7 @@ acceptance:
   - "[C-36.AC-3] The table-driven test of S-198 gains the removal row: Loud with `[owner]` whatever `loud_events` holds, plus `new_alerts` when the Route lists it (`loudness_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 806
 ---
 
 # S-199. New Alerts remove the acknowledgement, and start Escalation chains and the ack timeout over (BE)
