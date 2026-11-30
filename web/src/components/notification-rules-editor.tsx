@@ -192,8 +192,16 @@ export function NotificationRulesEditor({
   const sending = setOf(draft);
   const dirty = !sameSet(sending, base);
   const following = base.state === "organization";
-  const equal = !following && organization !== undefined && sameSet(sending, organization);
+  // "Call" and "Don't call" keep the Organization's rules as they were when chosen (C-31.FR-2), so they follow its
+  // changes no more than custom rules do: the note is for custom rules, and for those of the other two once edited.
+  const equal =
+    !following &&
+    (base.state === "custom" || dirty) &&
+    organization !== undefined &&
+    sameSet(sending, organization);
   const noContact = api.noContact(t);
+  // A problem of the checks or of the server keeps "Save" unavailable; the line above it says why.
+  const blocked = !checks.ok || issues.length > 0;
 
   const blocker = useBlocker({
     shouldBlockFn: () => dirty,
@@ -204,14 +212,19 @@ export function NotificationRulesEditor({
     if (!dirty) {
       return undefined;
     }
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      // Older browsers ask only when a value is set.
+      event.returnValue = "";
+    };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
 
   const edit = (rule: RuleName, next: ActionDraft[]) => {
     setDraft((d) => ({ ...d, [rule]: next }));
-    setIssues([]);
+    // The refusals of the other rule stay until it is edited too.
+    setIssues((all) => all.filter((i) => i.rule !== rule));
     setFailure(null);
   };
 
@@ -343,10 +356,20 @@ export function NotificationRulesEditor({
           <AlertDescription className="text-current">{problemText(t, failure)}</AlertDescription>
         </Alert>
       )}
+      {blocked && (
+        <p
+          id={`${id}-blocked`}
+          className="text-sm text-muted-foreground"
+          data-testid="rules-blocked"
+        >
+          {t("notificationRules.editor.blocked")}
+        </p>
+      )}
       <div className="flex flex-wrap gap-2">
         <Button
           type="button"
-          disabled={pending || !checks.ok || issues.length > 0}
+          disabled={pending || blocked}
+          aria-describedby={blocked ? `${id}-blocked` : undefined}
           onClick={onSave}
         >
           {t("common.save")}

@@ -2194,10 +2194,12 @@
         "same": "the same again"
       },
       "atOnce": "At once",
+      "blocked": "Fix the problems shown above to save.",
       "callTo": "a call to {{contact}} through {{gateway}}",
       "current": "The rules as they are now:",
       "equalOrganization": "These are the Organization's rules. Saved here, they will no longer follow its changes.",
       "firstSave": "Your rules will no longer follow the Organization's rules. 'Reset to the Organization's rules' brings that back.",
+      "gatewayAt": "Call through: action {{number}}",
       "kinds": {
         "call": "Call through a Notification gateway",
         "mention": "Mention in the Thread",
@@ -2237,7 +2239,7 @@
       "remove": "Remove",
       "removeAt": "Remove: action {{number}}",
       "unavailable": "unavailable: {{reason}}",
-      "waitMinutes": "Wait in minutes",
+      "waitMinutes": "Wait in minutes: action {{number}}",
       "warnings": {
         "waitAtEnd": "A wait at the end does nothing",
         "waitsInRow": "Two waits in a row add up"

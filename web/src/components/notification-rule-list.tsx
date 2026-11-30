@@ -231,7 +231,7 @@ export function NotificationRuleList({
                   </Label>
                   <NativeSelect
                     id={kindId}
-                    className="w-full sm:w-auto sm:min-w-56"
+                    className="w-full max-w-full min-w-0"
                     value={action.kind}
                     disabled={disabled}
                     aria-invalid={problems.length > 0 ? true : undefined}
@@ -252,15 +252,16 @@ export function NotificationRuleList({
                     <NativeSelectOption value="wait">{kindText(t, "wait")}</NativeSelectOption>
                   </NativeSelect>
                   {choices.length > 1 && (
-                    <div className="flex w-full min-w-0 flex-col gap-1 sm:w-auto">
+                    <div className="flex w-full min-w-0 flex-col gap-1">
                       <Label htmlFor={control(action.key, "gateway")}>
                         {t("notificationRules.gatewayChoice")}
                       </Label>
                       <NativeSelect
                         id={control(action.key, "gateway")}
-                        className="w-full sm:w-auto sm:min-w-48"
+                        className="w-full max-w-full min-w-0"
                         value={action.gatewayId}
                         disabled={disabled}
+                        aria-label={t("notificationRules.editor.gatewayAt", { number })}
                         onChange={(e) =>
                           onChange(changeAction(actions, index, { gatewayId: e.target.value }))
                         }
@@ -286,7 +287,7 @@ export function NotificationRuleList({
                         className="w-20"
                         value={action.minutes}
                         disabled={disabled}
-                        aria-label={t("notificationRules.editor.waitMinutes")}
+                        aria-label={t("notificationRules.editor.waitMinutes", { number })}
                         aria-invalid={problems.length > 0 ? true : undefined}
                         aria-describedby={problems.length > 0 ? problemId : undefined}
                         onChange={(e) =>
@@ -301,19 +302,22 @@ export function NotificationRuleList({
                     </div>
                   )}
                 </div>
-                {problems.length > 0 && (
-                  <div
-                    id={problemId}
-                    className="flex flex-col gap-1"
-                    data-testid="rule-action-problems"
-                  >
-                    {problems.map((p) => (
-                      <p key={p} className="text-sm text-destructive wrap-anywhere" role="alert">
-                        {actionProblemText(t, p, noContact)}
-                      </p>
-                    ))}
-                  </div>
-                )}
+                {/* One live region per action, present while empty, so that its problems are read once. */}
+                <div aria-live="polite" className="empty:-mt-2">
+                  {problems.length > 0 && (
+                    <div
+                      id={problemId}
+                      className="flex flex-col gap-1"
+                      data-testid="rule-action-problems"
+                    >
+                      {problems.map((p) => (
+                        <p key={p} className="text-sm text-destructive wrap-anywhere">
+                          {actionProblemText(t, p, noContact)}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 {unavailable !== null && (
                   <p
                     className="text-sm text-muted-foreground wrap-anywhere"
@@ -422,11 +426,13 @@ export function NotificationRuleList({
           })}
         </ol>
       )}
-      {ruleProblems.map((p) => (
-        <p key={p} className="text-sm text-destructive" role="alert" data-testid="rule-problem">
-          {ruleProblemText(t, p)}
-        </p>
-      ))}
+      <div aria-live="polite" className="flex flex-col gap-1 empty:-mt-3">
+        {ruleProblems.map((p) => (
+          <p key={p} className="text-sm text-destructive" data-testid="rule-problem">
+            {ruleProblemText(t, p)}
+          </p>
+        ))}
+      </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <Button
           type="button"

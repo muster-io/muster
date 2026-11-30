@@ -427,7 +427,10 @@ export interface Moment {
   actions: ActionDraft[];
 }
 
-/** The moments of a rule: actions without a wait between them happen at once; a wait that is not valid counts 0. */
+/**
+ * The moments of a rule: actions without a wait between them happen at once; a wait counts as written, and 0 when it
+ * is not a positive number.
+ */
 export function momentsOf(rule: readonly ActionDraft[]): Moment[] {
   const out: Moment[] = [];
   let minutes = 0;

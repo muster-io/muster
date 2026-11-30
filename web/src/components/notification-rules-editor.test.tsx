@@ -244,13 +244,40 @@ describe("the Organization's rules", () => {
     api.organization = { normal: [mention], important: [mention, callThrough(GATEWAY)] };
     await renderProfile();
     await open();
-    await hasText(
-      rows("important").nth(1).getByTestId("rule-action-problems"),
-      "Confirm your contact for calls and SMS below first.",
-    );
+    const problems = rows("important").nth(1).getByTestId("rule-action-problems");
+    await hasText(problems, "Confirm your contact for calls and SMS below first.");
+    // One polite live region per action reads the problems, and Save says why it is unavailable.
+    expect(problems.element().parentElement?.getAttribute("aria-live")).toBe("polite");
+    expect(problems.element().querySelectorAll("[role=alert]")).toHaveLength(0);
     await expect.element(button("Save")).toBeDisabled();
+    const reason = page.getByTestId("rules-blocked");
+    await hasText(reason, "Fix the problems shown above to save.");
+    expect(button("Save").element().getAttribute("aria-describedby")).toBe(reason.element().id);
     await userEvent.click(rule("important").getByRole("button", { name: "Remove: action 2" }));
     await expect.element(button("Save")).toBeEnabled();
+    expect(button("Save").element().getAttribute("aria-describedby")).toBeNull();
+    expect(page.getByTestId("rules-blocked").elements()).toHaveLength(0);
+  });
+
+  test("Don't call, unedited, keeps the Organization's rules as chosen and shows no note", async () => {
+    storeRules(api, "no_call");
+    await renderProfile();
+    await open();
+    await expect.element(button("Save")).toBeEnabled();
+    expect(page.getByTestId("rules-equal").elements()).toHaveLength(0);
+  });
+
+  test("Don't call edited to equal the Organization's current rules shows the note", async () => {
+    // The Organization's rules changed after "Don't call" was chosen; the person edits theirs to equal them.
+    storeRules(api, "no_call", { normal: [mention, mention], important: api.organization.important });
+    await renderProfile();
+    await open();
+    expect(page.getByTestId("rules-equal").elements()).toHaveLength(0);
+    await userEvent.click(rule("normal").getByRole("button", { name: "Remove: action 2" }));
+    await hasText(
+      page.getByTestId("rules-equal"),
+      "These are the Organization's rules. Saved here, they will no longer follow its changes.",
+    );
   });
 });
 
@@ -316,7 +343,7 @@ describe("refusals", () => {
     expect(api.stored.normal).toEqual([{ kind: "mention" }, { kind: "mention" }]);
   });
 
-  test("a 422 shows its problems at the action and the rule its pointers name, until the next edit", async () => {
+  test("a 422 shows its problems at the action and the rule its pointers name, each until its rule is edited", async () => {
     storeRules(api, "custom", { normal: [mention], important: [mention, wait(5), mention] });
     api.updateErrors = [
       { pointer: "/important/1/wait_seconds", code: "out_of_range" },
@@ -332,7 +359,12 @@ describe("refusals", () => {
     );
     await hasText(rule("normal").getByTestId("rule-problem"), "A rule needs a Mention or a call.");
     await expect.element(button("Save")).toBeDisabled();
+    // Editing the important rule clears its refusal only; the normal rule's stays until it is edited.
     await userEvent.fill(rows("important").nth(1).getByRole("spinbutton"), "6");
+    expect(rule("important").getByTestId("rule-action-problems").elements()).toHaveLength(0);
+    expect(texts("rule-problem")).toEqual(["A rule needs a Mention or a call."]);
+    await expect.element(button("Save")).toBeDisabled();
+    await addTo("normal");
     await expect.element(button("Save")).toBeEnabled();
     expect(texts("rule-problem")).toEqual([]);
   });
@@ -375,7 +407,7 @@ test("reads in Russian", async () => {
   await expect.element(rule("important").getByRole("heading", { name: "Важное" })).toBeVisible();
   await hasText(
     page.getByTestId("rules-first-save"),
-    "Ваши правила больше не будут следовать правилам организации. «Вернуть правила организации» вернёт это.",
+    "Ваши правила больше не будут следовать правилам организации. «Вернуть правила организации» вернёт их.",
   );
   await hasText(rule("important"), "Через 5 мин: снова упоминание");
   await expect.element(button("Сохранить")).toBeEnabled();

@@ -126,7 +126,10 @@ describe("the actions of a rule", () => {
       "After 3 min",
       "After 13 min",
     ]);
-    const minutes = row(2).getByRole("spinbutton", { name: "Wait in minutes" });
+    const minutes = page.getByRole("spinbutton", { name: "Wait in minutes: action 3", exact: true });
+    await expect
+      .element(page.getByRole("spinbutton", { name: "Wait in minutes: action 5", exact: true }))
+      .toHaveValue(10);
     await expect.element(minutes).toHaveValue(3);
     await hasText(row(2), "minutes");
     expect(page.getByLabelText("Call through").elements()).toHaveLength(0);
@@ -222,9 +225,11 @@ describe("the actions of a rule", () => {
 
 describe("a call", () => {
   test("with two gateways and a confirmed contact at one, only that one is offered", async () => {
-    await renderList({ actions: [call()], gateways: [GW, GW2], callable: [GW.id] });
-    const through = page.getByLabelText("Call through");
+    await renderList({ actions: [mention(), call()], gateways: [GW, GW2], callable: [GW.id] });
+    // The visible label is "Call through"; each action's select is named by its number.
+    const through = page.getByRole("combobox", { name: "Call through: action 2", exact: true });
     await expect.element(through).toHaveValue(GW.id);
+    expect(page.getByText("Call through", { exact: true }).elements()).toHaveLength(1);
     const options = through.element().querySelectorAll("option");
     expect([...options].map((o) => [o.textContent, o.disabled])).toEqual([
       ["Example Gateway", false],

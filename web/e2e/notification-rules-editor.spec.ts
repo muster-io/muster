@@ -24,6 +24,7 @@ import {
   BRIDGE_SECOND_TOKEN,
   BRIDGE_URL,
   GATEWAY_NAME,
+  SUBPIXEL,
   TEAM_SPEC_PASSWORD,
   adminApi,
   advance,
@@ -33,6 +34,7 @@ import {
   dropRouting,
   ensureGateway,
   ensureLocalUser,
+  expectNoHorizontalScroll,
   fbr,
   linkMattermost,
   openProfile,
@@ -147,6 +149,25 @@ async function setMinutes(rule: Locator, i: number, minutes: number) {
 
 async function addAction(rule: Locator) {
   await rule.getByRole("button", { name: "Add action", exact: true }).click();
+}
+
+/** Every select of the editor stays inside its rule, however long its options, and the page does not scroll sideways. */
+async function selectsFit(page: Page, editor: Locator): Promise<void> {
+  for (const name of ["normal", "important"] as const) {
+    const rule = ruleOf(editor, name);
+    const card = await rule.boundingBox();
+    const selects = rule.locator("select");
+    expect(await selects.count()).toBeGreaterThan(0);
+    for (const select of await selects.all()) {
+      const box = await select.boundingBox();
+      if (card === null || box === null) {
+        throw new Error("the editor is not laid out");
+      }
+      expect(box.x).toBeGreaterThanOrEqual(card.x - SUBPIXEL);
+      expect(box.x + box.width).toBeLessThanOrEqual(card.x + card.width + SUBPIXEL);
+    }
+  }
+  await expectNoHorizontalScroll(page);
 }
 
 async function hasConfirmedContact(userId: string, connectionId: string): Promise<boolean> {
@@ -480,6 +501,10 @@ test("two gateways offer only the one with a contact; a call whose gateway was d
     `${BACKUP} — Confirm your contact for calls and SMS below first.`,
   ]);
   await expect(through.locator("option").nth(1)).toBeDisabled();
+  await expect(
+    normal.getByRole("combobox", { name: `Call through: action ${last + 1}`, exact: true }),
+  ).toHaveValue(gatewayId);
+  await selectsFit(page, editor);
   await shot(page, "rules-editor-two-gateways");
   await editor.getByRole("button", { name: "Cancel" }).click();
 
@@ -553,6 +578,22 @@ test("two gateways offer only the one with a contact; a call whose gateway was d
     ]);
     await expect(saveOf(olgaEditor)).toBeDisabled();
     await shot(olga, "rules-editor-organization-call");
+    // Without a contact the call option reads its reason, the longest option, in English and in Russian at 1280 px.
+    await expect(ruleOf(olgaEditor, "normal").locator("option[value=call]")).toHaveText(
+      "Call through a Notification gateway — Confirm your contact for calls and SMS below first.",
+    );
+    await selectsFit(olga, olgaEditor);
+    await olga.getByLabel("Language").selectOption("ru");
+    try {
+      await expect(ruleOf(olgaEditor, "normal").locator("option[value=call]")).toHaveText(
+        "Звонок через шлюз оповещений — Сначала подтвердите контакт для звонков/SMS ниже.",
+      );
+      await selectsFit(olga, olgaEditor);
+      await shot(olga, "rules-editor-organization-call-ru");
+    } finally {
+      await olga.getByLabel(/^(Language|Язык)$/).selectOption("en");
+    }
+    await expect(saveOf(olgaEditor)).toBeDisabled();
     await olgaImportant.getByRole("button", { name: "Remove: action 2", exact: true }).click();
     await expect(saveOf(olgaEditor)).toBeEnabled();
     await olgaEditor.getByRole("button", { name: "Cancel" }).click();
@@ -725,7 +766,7 @@ test("reads in Russian, with its plurals", async ({ page }) => {
       "Останавливается, как только кто-то подтвердит, отложит или закроет группу алертов, или цепочка остановится или начнётся заново",
     );
     await expect(editor.getByTestId("rules-first-save")).toHaveText(
-      "Ваши правила больше не будут следовать правилам организации. «Вернуть правила организации» вернёт это.",
+      "Ваши правила больше не будут следовать правилам организации. «Вернуть правила организации» вернёт их.",
     );
     // The gateway was connected again by the spec before, and the person has no contact at it yet.
     await expect(
