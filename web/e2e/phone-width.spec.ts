@@ -498,10 +498,10 @@ test("the editor of Notification rules fits 360 px and moves actions with its bu
     await isBelow(rule.getByTestId("rule-actions"), rule.getByTestId("rule-preview"));
   }
   await expectNoHorizontalScroll(page);
-  await important.getByRole("button", { name: "Move down: action 1" }).tap();
+  await important.getByRole("button", { name: "Move down: action 1", exact: true }).tap();
   await expect(important.getByTestId("rule-action").first()).toHaveAttribute("data-kind", "wait");
   await expect(moments).toHaveText(["After 5 min: 2 Mentions in the Thread"]);
-  await important.getByRole("button", { name: "Move up: action 2" }).tap();
+  await important.getByRole("button", { name: "Move up: action 2", exact: true }).tap();
   await expect(moments).toHaveText([
     "At once: a Mention in the Thread",
     "After 5 min: the Mention again",
@@ -512,9 +512,9 @@ test("the editor of Notification rules fits 360 px and moves actions with its bu
   await page.getByLabel("Language").selectOption("ru");
   try {
     await expect(important.getByRole("heading", { name: "Важное", exact: true })).toBeVisible();
-    await important.getByRole("button", { name: "Ниже: действие 1" }).tap();
+    await important.getByRole("button", { name: "Ниже: действие 1", exact: true }).tap();
     await expect(moments).toHaveText(["Через 5 мин: 2 упоминания в треде"]);
-    await important.getByRole("button", { name: "Выше: действие 2" }).tap();
+    await important.getByRole("button", { name: "Выше: действие 2", exact: true }).tap();
     await expect(moments).toHaveText([
       "Сразу: упоминание в треде",
       "Через 5 мин: снова упоминание",

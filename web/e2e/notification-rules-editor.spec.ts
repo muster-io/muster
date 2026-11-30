@@ -362,7 +362,9 @@ test("checks the limits, warns about waits, and shows a refusal of the server at
   await expect(normal.getByTestId("rule-full")).toHaveText(
     "A rule has at most 10 actions, waits included.",
   );
-  await expect(normal.getByRole("button", { name: "Add action after action 1" })).toBeDisabled();
+  await expect(
+    normal.getByRole("button", { name: "Add action after action 1", exact: true }),
+  ).toBeDisabled();
   // A wait of 0 or 61 minutes.
   await setKind(normal, 1, "wait");
   for (const minutes of [0, 61]) {
@@ -375,7 +377,7 @@ test("checks the limits, warns about waits, and shows a refusal of the server at
   await setMinutes(normal, 1, 60);
   await expect(save).toBeEnabled();
   // Without a Mention or a call.
-  await normal.getByRole("button", { name: "Remove: action 1" }).click();
+  await normal.getByRole("button", { name: "Remove: action 1", exact: true }).click();
   for (let i = 0; i < 8; i++) {
     await normal.getByRole("button", { name: "Remove: action 2", exact: true }).click();
   }
@@ -408,7 +410,7 @@ test("checks the limits, warns about waits, and shows a refusal of the server at
     "After 50 min: the Mention again",
   ]);
   await setMinutes(normal, 1, 40);
-  await normal.getByRole("button", { name: "Add action after action 2" }).click();
+  await normal.getByRole("button", { name: "Add action after action 2", exact: true }).click();
   await setKind(normal, 2, "wait");
   await setMinutes(normal, 2, 30);
   await expect(actionAt(normal, 2).getByTestId("rule-action-warning")).toHaveText(
@@ -551,7 +553,7 @@ test("two gateways offer only the one with a contact; a call whose gateway was d
     ]);
     await expect(saveOf(olgaEditor)).toBeDisabled();
     await shot(olga, "rules-editor-organization-call");
-    await olgaImportant.getByRole("button", { name: "Remove: action 2" }).click();
+    await olgaImportant.getByRole("button", { name: "Remove: action 2", exact: true }).click();
     await expect(saveOf(olgaEditor)).toBeEnabled();
     await olgaEditor.getByRole("button", { name: "Cancel" }).click();
   } finally {
