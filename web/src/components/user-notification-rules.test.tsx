@@ -160,7 +160,7 @@ describe("an Admin", () => {
     await renderRules(true);
     await hasText(
       page.getByTestId("rules-custom"),
-      "Эти правила особые: их задали пользователь Petr Example, администратор или через API.",
+      "Эти правила особые: их задал пользователь Petr Example, администратор или кто-то через API.",
     );
   });
 });

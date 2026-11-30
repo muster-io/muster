@@ -64,7 +64,7 @@ type AlertHandlingValues = z.infer<typeof schema>;
 
 function AlertHandlingForm({ organization }: { organization: Organization }) {
   const { t } = useTranslation();
-  const { form, formRef, onSubmit, state } = useOrganizationForm<AlertHandlingValues>({
+  const { form, formRef, onSubmit, state, adopt } = useOrganizationForm<AlertHandlingValues>({
     organization,
     values: (org) => ({
       instance_labels: org.instance_labels,
@@ -85,11 +85,11 @@ function AlertHandlingForm({ organization }: { organization: Organization }) {
   const labelErrors = useWatch({ control: form.control, name: "instance_labels" }).map((_, i) =>
     errorText(t, errors.instance_labels?.[i]),
   );
-  // A save of the rules below is the newest version of the settings: the form, unchanged, takes it up rather than
-  // calling it someone else's; with unsaved edits the conflict is real and stays.
-  const rulesSaved = () => {
+  // A save of the rules below is the newest version of the settings: the form, unchanged, takes it up at once rather
+  // than calling it someone else's; with unsaved edits the conflict is real and stays.
+  const rulesSaved = (saved: Organization) => {
     if (!state.dirty) {
-      state.reload();
+      adopt(saved);
     }
   };
   return (

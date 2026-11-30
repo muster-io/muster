@@ -274,8 +274,9 @@ export function NotificationRulesEditor({
   const [issues, setIssues] = useState<Issue[]>([]);
   const [failure, setFailure] = useState<unknown>(null);
   const done = (fresh: RulesRead) => {
-    queryClient.setQueryData(api.queryKey, raw(fresh));
+    // The page hears of the save before its query does, so that nothing on it takes the save for someone else's.
     onSaved?.(raw(fresh));
+    queryClient.setQueryData(api.queryKey, raw(fresh));
     onClose();
   };
   const save = useMutation({
