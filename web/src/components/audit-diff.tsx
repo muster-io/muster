@@ -138,6 +138,10 @@ function routeField(t: TFunction, pointer: string): string | undefined {
       return t("audit.fields.remindersCapSeconds");
     case "/policy/auto_unacknowledge":
       return t("audit.fields.autoUnacknowledge");
+    case "/policy/loud_events":
+      return t("audit.fields.loudEvents");
+    case "/policy/new_alerts_remove_ack":
+      return t("audit.fields.newAlertsRemoveAck");
     case "/deleted_at":
       return t("audit.fields.deletedAt");
     case "/route_ids":
