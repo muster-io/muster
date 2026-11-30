@@ -80,11 +80,21 @@ SELECT pg_advisory_xact_lock_shared(@lock_class::int, hashint8(@route_id::bigint
 SELECT pg_advisory_xact_lock_shared(@lock_class::int, hashint8(@team_id::bigint));
 
 -- GetRouteDelivery reads what delivery needs of a Route, deleted or not: its public_id and name, its language, its
--- Thread batching window, its Storm threshold and "Also to the Teams from the label".
+-- Thread batching window, its Storm threshold, "Also to the Teams from the label" and its Loud events, which decide
+-- the loudness of the delivery events that follow the Route's settings at the moment delivery decides (C-36.FR-3,
+-- FR-4).
 -- name: GetRouteDelivery :one
-SELECT public_id, name, language, thread_batching_window_seconds, storm_threshold, deliver_to_teams
+SELECT public_id, name, language, thread_batching_window_seconds, storm_threshold, deliver_to_teams, loud_events
 FROM routes
 WHERE org_id = @org_id AND id = @id;
+
+-- GetStormLoudEvents reads the Loud events of the Route of a Storm, deleted or not, when the first publication of its
+-- Storm summary is made: it is Loud only where the Route lists storm_started then (C-36.FR-2 to FR-4).
+-- name: GetStormLoudEvents :one
+SELECT r.loud_events
+FROM storms s
+JOIN routes r ON r.org_id = s.org_id AND r.id = s.route_id
+WHERE s.org_id = @org_id AND s.id = @id;
 
 -- EnsureDelivery creates the delivery of an Alert Group and a Destination when it is missing, held by the Storm
 -- @held_by_storm_id when one stands for it, and locks it either way; inserted tells a new one, state whether it ended
@@ -1638,11 +1648,13 @@ WHERE d.org_id = @org_id AND d.destination_id = @destination_id AND d.state = 'p
   AND d.held_by_storm_id IS NULL AND g.org_id = @org_id AND g.id = d.alert_group_id AND g.status = 'resolved';
 
 -- RecoverUnpublished makes the open Alert Groups never published on a recovered Destination due now: Loud when it is
--- firing at that moment, Quiet otherwise (C-11.FR-19).
+-- firing at that moment and its Route lists new_alert_group then, Quiet otherwise (C-11.FR-19, C-36.FR-2 to FR-4).
 -- name: RecoverUnpublished :exec
 UPDATE deliveries d
-SET publication_loud = (g.status = 'firing'), late_note = false, next_attempt_at = @now, updated_at = @now
+SET publication_loud = (g.status = 'firing' AND 'new_alert_group' = ANY(r.loud_events)), late_note = false,
+    next_attempt_at = @now, updated_at = @now
 FROM alert_groups g
+JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 WHERE d.org_id = @org_id AND d.destination_id = @destination_id AND d.state = 'pending' AND d.published_at IS NULL
   AND d.held_by_storm_id IS NULL AND g.org_id = @org_id AND g.id = d.alert_group_id AND g.status <> 'resolved';
 

@@ -2410,7 +2410,7 @@ func (q *Queries) GetRetentionDetailsDays(ctx context.Context, orgID int64) (int
 }
 
 const getRouteDelivery = `-- name: GetRouteDelivery :one
-SELECT public_id, name, language, thread_batching_window_seconds, storm_threshold, deliver_to_teams
+SELECT public_id, name, language, thread_batching_window_seconds, storm_threshold, deliver_to_teams, loud_events
 FROM routes
 WHERE org_id = $1 AND id = $2
 `
@@ -2427,10 +2427,13 @@ type GetRouteDeliveryRow struct {
 	ThreadBatchingWindowSeconds int64
 	StormThreshold              int64
 	DeliverToTeams              bool
+	LoudEvents                  []string
 }
 
 // GetRouteDelivery reads what delivery needs of a Route, deleted or not: its public_id and name, its language, its
-// Thread batching window, its Storm threshold and "Also to the Teams from the label".
+// Thread batching window, its Storm threshold, "Also to the Teams from the label" and its Loud events, which decide
+// the loudness of the delivery events that follow the Route's settings at the moment delivery decides (C-36.FR-3,
+// FR-4).
 func (q *Queries) GetRouteDelivery(ctx context.Context, arg GetRouteDeliveryParams) (GetRouteDeliveryRow, error) {
 	row := q.db.QueryRow(ctx, getRouteDelivery, arg.OrgID, arg.ID)
 	var i GetRouteDeliveryRow
@@ -2441,6 +2444,7 @@ func (q *Queries) GetRouteDelivery(ctx context.Context, arg GetRouteDeliveryPara
 		&i.ThreadBatchingWindowSeconds,
 		&i.StormThreshold,
 		&i.DeliverToTeams,
+		&i.LoudEvents,
 	)
 	return i, err
 }
@@ -2588,6 +2592,27 @@ func (q *Queries) GetSlackTestDestination(ctx context.Context, arg GetSlackTestD
 	var i GetSlackTestDestinationRow
 	err := row.Scan(&i.ID, &i.PublicID, &i.Name)
 	return i, err
+}
+
+const getStormLoudEvents = `-- name: GetStormLoudEvents :one
+SELECT r.loud_events
+FROM storms s
+JOIN routes r ON r.org_id = s.org_id AND r.id = s.route_id
+WHERE s.org_id = $1 AND s.id = $2
+`
+
+type GetStormLoudEventsParams struct {
+	OrgID int64
+	ID    int64
+}
+
+// GetStormLoudEvents reads the Loud events of the Route of a Storm, deleted or not, when the first publication of its
+// Storm summary is made: it is Loud only where the Route lists storm_started then (C-36.FR-2 to FR-4).
+func (q *Queries) GetStormLoudEvents(ctx context.Context, arg GetStormLoudEventsParams) ([]string, error) {
+	row := q.db.QueryRow(ctx, getStormLoudEvents, arg.OrgID, arg.ID)
+	var loud_events []string
+	err := row.Scan(&loud_events)
+	return loud_events, err
 }
 
 const getStormRankTime = `-- name: GetStormRankTime :one
@@ -5949,8 +5974,10 @@ func (q *Queries) RecoverPublished(ctx context.Context, arg RecoverPublishedPara
 
 const recoverUnpublished = `-- name: RecoverUnpublished :exec
 UPDATE deliveries d
-SET publication_loud = (g.status = 'firing'), late_note = false, next_attempt_at = $1, updated_at = $1
+SET publication_loud = (g.status = 'firing' AND 'new_alert_group' = ANY(r.loud_events)), late_note = false,
+    next_attempt_at = $1, updated_at = $1
 FROM alert_groups g
+JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 WHERE d.org_id = $2 AND d.destination_id = $3 AND d.state = 'pending' AND d.published_at IS NULL
   AND d.held_by_storm_id IS NULL AND g.org_id = $2 AND g.id = d.alert_group_id AND g.status <> 'resolved'
 `
@@ -5962,7 +5989,7 @@ type RecoverUnpublishedParams struct {
 }
 
 // RecoverUnpublished makes the open Alert Groups never published on a recovered Destination due now: Loud when it is
-// firing at that moment, Quiet otherwise (C-11.FR-19).
+// firing at that moment and its Route lists new_alert_group then, Quiet otherwise (C-11.FR-19, C-36.FR-2 to FR-4).
 func (q *Queries) RecoverUnpublished(ctx context.Context, arg RecoverUnpublishedParams) error {
 	_, err := q.db.Exec(ctx, recoverUnpublished, arg.Now, arg.OrgID, arg.DestinationID)
 	return err

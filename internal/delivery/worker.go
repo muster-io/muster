@@ -1117,7 +1117,12 @@ func (w *Worker) prepare(ctx context.Context, org, id int64, win *editWindow) (a
 			if a.message, a.late, err = publicationNotes(ctx, q, org, row, a.message); err != nil {
 				return err
 			}
-			loud, ms := publicationLoudness(row.PublicationLoud, row.StormID.Valid)
+			if row.StormID.Valid && row.PublicationLoud.Bool {
+				if a.row.PublicationLoud.Bool, err = stormLoud(ctx, q, org, row.StormID.Int64); err != nil {
+					return err
+				}
+			}
+			loud, ms := publicationLoudness(a.row.PublicationLoud, row.StormID.Valid)
 			if a.resolved, err = w.targets(ctx, tx, org, d, row.AlertGroupID, row.StormID.Int64, 0, loud,
 				ms); err != nil {
 				return err
@@ -1154,10 +1159,11 @@ func unpublished(row dbgen.GetLeasedDeliveryRow) bool {
 }
 
 // publicationLoudness is the loudness and Mentions of a first Publication: Loud with new_alert_group when it comes
-// from `created` or a recovery finds its Alert Group firing, and with storm_started when it is a Storm summary
-// (C-28.FR-7); Quiet otherwise — in a Destination
-// added to the Route, after a Storm, late, published again after a deletion, or recovered while not firing
-// (C-11.FR-6, FR-11, FR-13, FR-14, FR-19).
+// from a Loud `created` or destination_joined or a recovery finds its Alert Group firing on a Route that lists
+// new_alert_group, and with storm_started when it is a Storm summary whose Route lists storm_started as it is made
+// (C-28.FR-7, C-36.FR-2 to FR-4, prepare); Quiet otherwise — in a Destination added to the Route, after a Storm, late,
+// published again after a deletion, recovered while not firing, or made Quiet by the Route's Loud events
+// (C-11.FR-6, FR-11, FR-13, FR-14, FR-19, C-36.FR-3).
 func publicationLoudness(loud pgtype.Bool, summary bool) (groups.Loudness, []groups.Mention) {
 	switch {
 	case summary && loud.Valid && loud.Bool:
