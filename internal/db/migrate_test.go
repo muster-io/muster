@@ -2765,18 +2765,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (60)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (59)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":60`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":59`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":60`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":59`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2792,10 +2792,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (60)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (59)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":60`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":59`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -6022,7 +6022,7 @@ func TestIntegrationPagesDestinationTypes(t *testing.T) {
 	})
 }
 
-// TestIntegrationRouteLoudEvents runs 0060 over a database at 58 with the Default route, a Route made from the Paging
+// TestIntegrationRouteLoudEvents runs 0059 over a database at 58 with the Default route, a Route made from the Paging
 // profile and one from the Informational profile, its ack timeout and Reminders off. Up adds routes.loud_events and
 // routes.new_alerts_remove_ack, NOT NULL with their defaults, and gives every Route all seven Loud events in the order
 // of the PRD and false, whatever profile it was made with (C-36.FR-10, AC-8); routes_loud_events_check, validated,
@@ -6067,9 +6067,9 @@ func TestIntegrationRouteLoudEvents(t *testing.T) {
 		seven := "new_alert_group,new_alerts,reopen,ack_timeout,snooze_ended,rise_to_urgent,storm_started:false"
 		defaults := "Default:" + seven + " paging:" + seven + " informational:" + seven
 		if got := columns(t); got != 0 {
-			t.Fatalf("before 0060: %d columns", got)
+			t.Fatalf("before 0059: %d columns", got)
 		}
-		if err := e.mm.Migrate(60); err != nil {
+		if err := e.mm.Migrate(59); err != nil {
 			t.Fatal(err)
 		}
 		if got := e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
@@ -6095,7 +6095,7 @@ func TestIntegrationRouteLoudEvents(t *testing.T) {
 			t.Errorf("after the updates: the Routes read %s", got)
 		}
 		e.step(t, -1)
-		if v, dirty, err := e.mm.Version(); err != nil || dirty || v >= 60 || columns(t) != 0 ||
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v >= 59 || columns(t) != 0 ||
 			e.constraints(t, []string{"routes"}, "routes_loud_events") != "" {
 			t.Errorf("after down: version %d, dirty %v, %v, %d columns", v, dirty, err, columns(t))
 		}
@@ -6103,7 +6103,7 @@ func TestIntegrationRouteLoudEvents(t *testing.T) {
 			t.Errorf("after down: %d Routes", got)
 		}
 		e.step(t, 1)
-		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 60 || columns(t) != 2 {
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 59 || columns(t) != 2 {
 			t.Errorf("up again: version %d, dirty %v, %v, %d columns", v, dirty, err, columns(t))
 		}
 		if got := read(t); got != defaults {

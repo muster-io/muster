@@ -341,8 +341,8 @@ func TestMigrationsContiguous(t *testing.T) {
 
 func TestKnownVersion(t *testing.T) {
 	v, err := KnownVersion()
-	if err != nil || v != 60 {
-		t.Errorf("KnownVersion = %d, %v; want 60", v, err)
+	if err != nil || v != 59 {
+		t.Errorf("KnownVersion = %d, %v; want 59", v, err)
 	}
 	fsys := fstest.MapFS{
 		"m/0001_init.up.sql":   {Data: []byte("SELECT 1;")},
@@ -787,12 +787,12 @@ func TestSchemaVersion(t *testing.T) {
 		})
 	}
 	d, pool, _ := fakeDB()
-	pool.rows["SELECT version, dirty"] = stubRow{values: []any{int64(61), false}}
+	pool.rows["SELECT version, dirty"] = stubRow{values: []any{int64(60), false}}
 	var out bytes.Buffer
 	err := d.CheckSchema(t.Context(), logging.New(&out, logging.LevelInfo))
-	if err == nil || !strings.Contains(err.Error(), "database schema version 61 is newer than this binary knows (60)") ||
+	if err == nil || !strings.Contains(err.Error(), "database schema version 60 is newer than this binary knows (59)") ||
 		!strings.Contains(out.String(), `"event":"schema_too_new"`) {
-		t.Errorf("CheckSchema on version 61: %v, logged %s", err, out.String())
+		t.Errorf("CheckSchema on version 60: %v, logged %s", err, out.String())
 	}
 }
 
@@ -841,7 +841,7 @@ func TestMigrate(t *testing.T) {
 		{name: "current", m: &fakeMigrator{versions: []uint{2, 2}, upErr: migrate.ErrNoChange}, wantUps: 1,
 			wantLine: `"event":"migrations_current","version":2`},
 		{name: "newer", m: &fakeMigrator{versions: []uint{999}},
-			wantErr: "database schema version 999 is newer than this binary knows (60)", wantLine: `"event":"schema_too_new"`},
+			wantErr: "database schema version 999 is newer than this binary knows (59)", wantLine: `"event":"schema_too_new"`},
 		{name: "dirty", m: &fakeMigrator{versions: []uint{1}, dirty: true},
 			wantErr: "the database schema is dirty at version 1", wantLine: `"event":"schema_dirty"`},
 		{name: "up fails", m: &fakeMigrator{versions: []uint{0}, upErr: errors.New("syntax error")}, wantUps: 1,
@@ -1153,10 +1153,10 @@ func TestDriver(t *testing.T) {
 		!strings.Contains(c.execs[173], "ALTER TABLE pages ADD COLUMN IF NOT EXISTS destination_types text[]") ||
 		!strings.Contains(c.execs[173], "UPDATE pages p\nSET destination_types = x.types") ||
 		c.execs[174] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (58, false)" ||
-		c.execs[175] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (60, true)" ||
+		c.execs[175] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (59, true)" ||
 		!strings.Contains(c.execs[176], "ALTER TABLE routes\n    ADD COLUMN loud_events text[] NOT NULL") ||
 		!strings.Contains(c.execs[176], "CONSTRAINT routes_loud_events_check CHECK") ||
-		c.execs[177] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (60, false)" {
+		c.execs[177] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (59, false)" {
 		t.Errorf("statements %q", c.execs)
 	}
 

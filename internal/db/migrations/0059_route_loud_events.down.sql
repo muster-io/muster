@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright The Muster Authors
--- Reverts 0060_route_loud_events.up.sql. The Loud and Quiet settings of every Route are lost, with their CHECK: a
+-- Reverts 0059_route_loud_events.up.sql. The Loud and Quiet settings of every Route are lost, with their CHECK: a
 -- replica without the columns records every event with the loudness of L1. Up again gives every Route all seven Loud
 -- events and new_alerts_remove_ack off.
 

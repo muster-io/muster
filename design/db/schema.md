@@ -159,7 +159,7 @@
   (`pages.destination_types`, the types of the Destinations of a Page's Thread replies, kept with the Page so that the
   retention of the replies does not take them, filled for the earlier Pages from the replies they still have,
   C-32.FR-18, FR-19, [4.18](#418-paging)) and
-  [`0060_route_loud_events`](../../internal/db/migrations/0060_route_loud_events.up.sql)
+  [`0059_route_loud_events`](../../internal/db/migrations/0059_route_loud_events.up.sql)
   (the Loud and Quiet settings of a Route, `routes.loud_events` and `routes.new_alerts_remove_ack`, all seven Loud
   events and false for every existing Route, C-36.FR-1, FR-10, [4.8](#48-routes)), in
   `internal/db/migrations/` — golang-migrate
@@ -1263,7 +1263,7 @@ Serves C-08, C-09.FR-19, C-11.FR-14, C-12, C-17; [ADR-0003](../adr/0003-route-fi
   (Reopen window, Grace period, rise-to-Urgent rule, Snooze durations, Thread batching window, Storm threshold,
   language, the three templates, ack timeout, Reminders with `CHECK (cap >= first)`, auto-unacknowledge) — not a JSON
   blob, so every field has a `CHECK`. All of them exist from the first migration, except the Loud and Quiet settings
-  of migration 0060 below, and every Route stores them from its creation (C-08.FR-1); each capability brings the
+  of migration 0059 below, and every Route stores them from its creation (C-08.FR-1); each capability brings the
   behaviour of its fields, not their columns. Route profiles only
   pre-fill these columns and are not stored (C-08.FR-7). The template error state (`MusterTemplateError`) of a Route's
   message templates is kept on the row. Routes are soft-deleted because two-year summary rows of Alert Groups point at
@@ -1310,7 +1310,7 @@ Serves C-08, C-09.FR-19, C-11.FR-14, C-12, C-17; [ADR-0003](../adr/0003-route-fi
   `template_root_message` or `template_line`, which its Root messages show, inserts a row of the kind
   `route_message_settings` the same way (migration 0039); a save that also changes the effective list or the name
   inserts only the row `route_message_labels`, whose run renders with every setting as it is then.
-- **`routes.loud_events`** and **`routes.new_alerts_remove_ack`** (migration 0060, C-36.FR-1) — the Loud and Quiet
+- **`routes.loud_events`** and **`routes.new_alerts_remove_ack`** (migration 0059, C-36.FR-1) — the Loud and Quiet
   settings of a Route: the Loud events that are Loud on it (`route.loud_events`), a `text[]` of the names of
   `mentions.Events`, the list Mention entries use, stored once each in its order, and "New Alerts remove the
   acknowledgement" (`route.new_alerts_remove_ack`). `routes_loud_events_check` (`loud_events <@ ARRAY[...]`) keeps the
