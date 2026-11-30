@@ -32,7 +32,8 @@ type everywhere struct{}
 
 func (everywhere) PageTargets(_ context.Context, _ groups.DBTX, _ *groups.Group, r groups.PageRequest) (
 	[]groups.PageTarget, error) {
-	return []groups.PageTarget{{DestinationID: 1, Source: groups.PageSourceRoute, Linked: r.People}}, nil
+	return []groups.PageTarget{{DestinationID: 1, Type: "mattermost", Source: groups.PageSourceRoute,
+		Linked: r.People}}, nil
 }
 
 // TestIntegrationPages is C-31.FR-3, C-31.AC-1 and C-32.FR-3, FR-19 on PostgreSQL: a page_people step that Pages two

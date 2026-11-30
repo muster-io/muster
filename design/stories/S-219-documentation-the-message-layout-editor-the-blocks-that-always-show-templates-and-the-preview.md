@@ -23,7 +23,7 @@ acceptance:
   - "[C-38.FR-16] The editor's \"Learn more\" links resolve: `web/src/lib/docs-links.json` has the entry for the editor's page, `docslinkcheck` finds its page and anchor, and `make docs-check` passes."
 verify: "make docs-check"
 operator_attention: false
-issue: null
+issue: 826
 ---
 
 # S-219. Documentation: the message layout editor, the blocks that always show, templates and the preview

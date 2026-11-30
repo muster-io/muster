@@ -24,7 +24,7 @@ acceptance:
   - "[C-38.FR-17, C-38.AC-12] The operation needs `destinations:test` as it does: a Responder's token gets `403` and sends nothing; the Audit log row `destination.tested` names the source and, when an unsaved layout was used, `message_layout` as given without its content being stored anywhere else (`destinations_test.go`)."
 verify: "make ci e2e-go"
 operator_attention: false
-issue: null
+issue: 823
 ---
 
 # S-216. The test message with the Route's layout or an unsaved one, built from any Alert Group the preview shows (BE)
@@ -102,10 +102,9 @@ an outgoing webhook Destination runs its steps as before with the layout in the 
 
 ## Open questions
 
-- **The name `route_id` on `DestinationTestRequest` (non-blocking).** The capability file says the test message takes
-  the unsaved layout and the Route, and does not name the field. This story adds `route_id`, as `previewTemplate`
-  names the Route; if the maintainer prefers another name (or the Route inside a `message_layout` envelope), only the
-  spec, `internal/api/destinations.go` and the editor's call change.
+- **The name `route_id` on `DestinationTestRequest` (settled).** The capability file says the test message takes the
+  unsaved layout and the Route, and does not name the field. This story adds `route_id`, as `previewTemplate` names
+  the Route. Settled by the maintainer (journal D764): the names of the 0.2.x stories are accepted.
 
 ## Notes
 

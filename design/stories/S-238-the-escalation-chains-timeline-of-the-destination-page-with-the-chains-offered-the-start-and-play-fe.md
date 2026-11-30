@@ -30,7 +30,7 @@ acceptance:
   - "[C-42.FR-7] The section is absent for a User without `destinations:test`; a `403` or `422` of the operation shows its problem at the form and keeps the last timeline (`destination-chain-play.test.tsx`, `destination-chain-play.spec.ts`)."
 verify: "make ci e2e-web"
 operator_attention: false
-issue: null
+issue: 845
 ---
 
 # S-238. The Escalation chains timeline of the Destination page with the chains offered, the start and "Play" (FE)

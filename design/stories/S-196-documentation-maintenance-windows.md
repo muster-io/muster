@@ -27,7 +27,7 @@ acceptance:
   - "[C-34.FR-23] The page has screenshots of the Team's section with the banner and of the Alert Group page with its banner, taken by `make docs-screenshots GUIDES=maintenance-windows` with the development clock."
 verify: "make docs-check"
 operator_attention: false
-issue: null
+issue: 803
 ---
 
 # S-196. Documentation: Maintenance windows
@@ -45,8 +45,9 @@ issue: null
 
 **OUT**
 
-- The behaviour and the pages: S-190 to S-195. The API reference, which `make docs` renders from the spec. The Terraform
-  resource `muster_maintenance_window` and its documentation: S-240, in the provider's repository (Open question 1).
+- The behaviour and the pages: S-190 to S-195 and S-241 to S-243. The API reference, which `make docs` renders from
+  the spec. The Terraform resource `muster_maintenance_window` and its documentation: S-240, in the provider's
+  repository (Open question 1).
 
 ## Contracts
 
@@ -105,4 +106,4 @@ issue: null
 
 | ID | Covered | Note |
 |---|---|---|
-| C-34.FR-23 | partial | the page and its CI example; the statistics half is a property of the existing statistics, which counts kept-back Alert Groups like any other (S-191 to S-193 change nothing there); with S-240, the Terraform resource `muster_maintenance_window`, complete |
+| C-34.FR-23 | partial | the page and its CI example; the statistics half is a property of the existing statistics, which counts kept-back Alert Groups like any other (S-191 to S-193 and S-241 to S-243 change nothing there); with S-240, the Terraform resource `muster_maintenance_window`, complete |
