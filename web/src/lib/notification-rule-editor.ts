@@ -342,22 +342,22 @@ function checkRule(
   return { problems, actions };
 }
 
+function clean(r: RuleCheck): boolean {
+  return r.problems.length === 0 && r.actions.every((a) => a.problems.length === 0);
+}
+
 /** The checks of both rules as the API makes them, the normal rule first as its kept calls are counted. */
 export function checkDraft(draft: Draft, ctx: CallContext): Checks {
   const kept = new Map(ctx.kept);
   const normal = checkRule(draft.normal, ctx, kept);
   const important = checkRule(draft.important, ctx, kept);
-  const clean = (r: RuleCheck) =>
-    r.problems.length === 0 && r.actions.every((a) => a.problems.length === 0);
   return { normal, important, ok: clean(normal) && clean(important) };
 }
 
 /** A refusal of the server at a rule (index null) or at one of its actions. */
-export interface ServerIssue {
-  rule: RuleName;
-  index: number | null;
-  problem: ActionProblem | RuleProblem;
-}
+export type ServerIssue =
+  | { rule: RuleName; index: null; problem: RuleProblem }
+  | { rule: RuleName; index: number; problem: ActionProblem };
 
 const RULE_POINTER = /^\/(normal|important)(?:\/(\d+)(?:\/(\w+))?)?$/;
 

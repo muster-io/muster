@@ -98,6 +98,12 @@ const rows = () => page.getByTestId("rule-action");
 const row = (i: number) => rows().nth(i);
 const kinds = () => current.map((a) => (a.kind === "wait" ? `wait ${a.minutes}` : a.kind));
 const button = (name: string) => page.getByRole("button", { name, exact: true });
+const select = (i: number) => page.getByRole("combobox", { name: `Action ${i}`, exact: true });
+const texts = (testId: string) =>
+  page
+    .getByTestId(testId)
+    .elements()
+    .map((e) => e.textContent);
 
 beforeEach(async () => {
   await i18n.changeLanguage("en");
@@ -111,20 +117,21 @@ describe("the actions of a rule", () => {
   test("show their kind, minutes and moment, actions without a wait between them as one moment", async () => {
     await renderList({ actions: [mention(), call(), wait(3), call(), wait(10), mention()] });
     await expect.poll(() => rows().elements().length).toBe(6);
-    const select = (i: number) => page.getByRole("combobox", { name: `Action ${i}`, exact: true });
     await expect.element(select(1)).toHaveValue("mention");
     await expect.element(select(2)).toHaveValue("call");
     await expect.element(select(3)).toHaveValue("wait");
-    expect(page.getByTestId("rule-action-moment").elements().map((e) => e.textContent)).toEqual([
+    expect(texts("rule-action-moment")).toEqual([
       "At once",
       "at the same time",
       "After 3 min",
       "After 13 min",
     ]);
-    await expect.element(row(2).getByRole("spinbutton", { name: "Wait in minutes" })).toHaveValue(3);
+    const minutes = row(2).getByRole("spinbutton", { name: "Wait in minutes" });
+    await expect.element(minutes).toHaveValue(3);
     await hasText(row(2), "minutes");
     expect(page.getByLabelText("Call through").elements()).toHaveLength(0);
-    expect(row(1).getByRole("button").elements().map((e) => e.textContent)).toEqual([
+    const buttons = row(1).getByRole("button").elements();
+    expect(buttons.map((e) => e.textContent)).toEqual([
       "Move up",
       "Move down",
       "Remove",
@@ -200,9 +207,7 @@ describe("the actions of a rule", () => {
 
   test("a wait at the end and two waits in a row warn; Merge the waits makes 20 and 30 one of 50", async () => {
     await renderList({ actions: [mention(), wait(20), wait(30), mention(), wait(40), wait(30)] });
-    const warnings = () =>
-      page.getByTestId("rule-action-warning").elements().map((e) => e.textContent);
-    expect(warnings()).toEqual([
+    expect(texts("rule-action-warning")).toEqual([
       "Two waits in a row add upMerge the waits",
       "A wait at the end does nothing",
       "Two waits in a row add up",
@@ -283,17 +288,17 @@ describe("a call", () => {
       server: { rule: ["too_many"], actions: [[1, ["wait_range"]]] },
     });
     await hasText(row(1).getByTestId("rule-action-problems"), "A wait is 1 to 60 minutes.");
-    await hasText(page.getByTestId("rule-problem"), "A rule has at most 10 actions, waits included.");
+    await hasText(
+      page.getByTestId("rule-problem"),
+      "A rule has at most 10 actions, waits included.",
+    );
   });
 });
 
 test("reads in Russian, with the plurals of minutes", async () => {
   await i18n.changeLanguage("ru");
   await renderList({ actions: [mention(), wait(1), wait(3), mention(), wait(5)] });
-  expect(page.getByTestId("rule-action-moment").elements().map((e) => e.textContent)).toEqual([
-    "Сразу",
-    "Через 4 мин",
-  ]);
+  expect(texts("rule-action-moment")).toEqual(["Сразу", "Через 4 мин"]);
   await hasText(row(1), "минута");
   await hasText(row(2), "минуты");
   await hasText(row(4), "минут");

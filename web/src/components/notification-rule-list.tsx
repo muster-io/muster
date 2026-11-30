@@ -241,7 +241,9 @@ export function NotificationRuleList({
                       onChange(changeKind(actions, index, kind, callableIds[0]?.id ?? ""));
                     }}
                   >
-                    <NativeSelectOption value="mention">{kindText(t, "mention")}</NativeSelectOption>
+                    <NativeSelectOption value="mention">
+                      {kindText(t, "mention")}
+                    </NativeSelectOption>
                     <NativeSelectOption value="call" disabled={callOff}>
                       {callOff && callUnavailable !== null
                         ? unavailableOption(kindText(t, "call"), callUnavailable)
@@ -300,7 +302,11 @@ export function NotificationRuleList({
                   )}
                 </div>
                 {problems.length > 0 && (
-                  <div id={problemId} className="flex flex-col gap-1" data-testid="rule-action-problems">
+                  <div
+                    id={problemId}
+                    className="flex flex-col gap-1"
+                    data-testid="rule-action-problems"
+                  >
                     {problems.map((p) => (
                       <p key={p} className="text-sm text-destructive wrap-anywhere" role="alert">
                         {actionProblemText(t, p, noContact)}

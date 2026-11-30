@@ -3,7 +3,9 @@
 
 // A stub of the Notification rules API for the component tests: the rules of one person in the four states as
 // internal/notificationrules computes them from the Organization's default rules, their confirmed contacts, and the
-// Notification gateways. A test sets what it cares about and reads `calls`.
+// Notification gateways, a call through a deleted gateway read as unavailable, the Organization's rules as
+// getOrganization reads them, 412 for an If-Match of another version and 422 with the field errors a test scripts; and
+// builders of actions, contacts and stored states. A test sets what it cares about and reads `calls`.
 
 import { vi } from "vitest";
 
@@ -66,13 +68,17 @@ export interface RulesApi {
   /** The path of the contacts. */
   contactsPath: string;
   gateways: (typeof GATEWAY)[];
+  /** The Connections that were Notification gateways and were deleted, which a read still names. */
+  deletedGateways: { id: string; name: string }[];
   contacts: GatewayContact[];
-  /** The Organization's rules, which the state `organization` shows. */
+  /** The Organization's rules, which the state `organization` shows and getOrganization reads. */
   organization: { normal: NotificationRuleAction[]; important: NotificationRuleAction[] };
   stored: NotificationRules;
   version: number;
   /** The status the next update answers instead of the change. */
   updateStatus?: number;
+  /** The field errors the next update answers with a 422 instead of the change. */
+  updateErrors?: { pointer: string; code: string }[];
   calls: { method: string; url: string; body: unknown; ifMatch: string | null }[];
 }
 
@@ -83,6 +89,7 @@ export function newRulesApi(path = "/api/v1/me/notification-rules"): RulesApi {
       ? "/api/v1/me/gateway-contacts"
       : path.replace("/notification-rules", "/gateway-contacts"),
     gateways: [GATEWAY],
+    deletedGateways: [],
     contacts: [],
     organization: { normal: [mention], important: [mention, wait(5), mention] },
     stored: {
@@ -98,6 +105,27 @@ export function newRulesApi(path = "/api/v1/me/notification-rules"): RulesApi {
   return api;
 }
 
+/** A call through a gateway as stored, without what a read adds: the form of a request. */
+export function callThrough(gateway: { id: string }): NotificationRuleAction {
+  return { kind: "call", gateway_id: gateway.id };
+}
+
+/** Stores the person's rules in a state with the sequences, the Organization's by default; organization stores none. */
+export function storeRules(
+  api: RulesApi,
+  state: NotificationRules["state"],
+  rules: { normal: NotificationRuleAction[]; important: NotificationRuleAction[] } = api.organization,
+): void {
+  api.stored = {
+    ...api.stored,
+    state,
+    gateway: null,
+    normal: state === "organization" ? [] : rules.normal,
+    important: state === "organization" ? [] : rules.important,
+  };
+  api.version += 1;
+}
+
 /** The rules a person reads, from their stored state and the Organization's. */
 export function reading(api: RulesApi): NotificationRules {
   const rules = api.stored;
@@ -107,9 +135,20 @@ export function reading(api: RulesApi): NotificationRules {
       if (a.kind !== "call") {
         return a;
       }
+      const live = api.gateways.find((g) => g.id === a.gateway_id);
+      if (live === undefined) {
+        const gone = api.deletedGateways.find((g) => g.id === a.gateway_id);
+        return {
+          ...a,
+          gateway: gone === undefined ? null : { id: gone.id, name: gone.name },
+          available: false,
+          unavailable_reason: "gateway_deleted" as const,
+        };
+      }
       const confirmed = api.contacts.some((c) => c.confirmed && c.connection.id === a.gateway_id);
       return {
         ...a,
+        gateway: { id: live.id, name: live.name },
         available: confirmed,
         unavailable_reason: confirmed ? null : ("no_confirmed_contact" as const),
       };
@@ -182,6 +221,11 @@ export function installRulesApi(api: RulesApi): void {
     if (url.startsWith("/api/v1/connections")) {
       return Promise.resolve(reply(200, { items: api.gateways, next_cursor: null }));
     }
+    if (url === "/api/v1/organization" && method === "GET") {
+      return Promise.resolve(
+        reply(200, { id: "RG0000000000AA", notification_rules: api.organization, etag: '"1"' }),
+      );
+    }
     if (url === api.contactsPath && method === "GET") {
       return Promise.resolve(reply(200, { items: api.contacts }));
     }
@@ -194,6 +238,14 @@ export function installRulesApi(api: RulesApi): void {
     if (url === api.path && method === "PUT") {
       if (api.updateStatus !== undefined) {
         return Promise.resolve(reply(api.updateStatus, problem(api.updateStatus)));
+      }
+      if (headers.get("If-Match") !== `"${api.version}"`) {
+        return Promise.resolve(reply(412, problem(412)));
+      }
+      const errors = api.updateErrors;
+      if (errors !== undefined) {
+        api.updateErrors = undefined;
+        return Promise.resolve(reply(422, problem(422, { errors })));
       }
       const result = body === undefined ? reply(400, problem(400)) : apply(api, body);
       return Promise.resolve(result instanceof Response ? result : reply(200, result));

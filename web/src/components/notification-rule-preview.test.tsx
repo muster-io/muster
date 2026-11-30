@@ -72,7 +72,16 @@ async function renderPreview(setup: Setup) {
   );
 }
 
-const moments = () => page.getByTestId("preview-moment").elements().map((e) => e.textContent);
+const moments = () =>
+  page
+    .getByTestId("preview-moment")
+    .elements()
+    .map((e) => e.textContent);
+const THREE_MOMENTS = [
+  "At once: a Mention in the Thread",
+  "After 3 min: a call to +1000*****05 through Example Gateway",
+  "After 13 min: the call again",
+];
 
 beforeEach(async () => {
   await i18n.changeLanguage("en");
@@ -89,11 +98,7 @@ describe("the preview", () => {
     await expect
       .element(page.getByRole("heading", { name: "What happens when you are Paged importantly" }))
       .toBeVisible();
-    expect(moments()).toEqual([
-      "At once: a Mention in the Thread",
-      "After 3 min: a call to +1000*****05 through Example Gateway",
-      "After 13 min: the call again",
-    ]);
+    expect(moments()).toEqual(THREE_MOMENTS);
     await expect
       .element(page.getByTestId("preview-stops"))
       .toHaveTextContent(
@@ -109,18 +114,13 @@ describe("the preview", () => {
       .toBeVisible();
     expect(moments()).toHaveLength(2);
     await userEvent.click(page.getByRole("button", { name: "change" }));
-    await expect.poll(moments).toEqual([
-      "At once: a Mention in the Thread",
-      "After 3 min: a call to +1000*****05 through Example Gateway",
-      "After 13 min: the call again",
-    ]);
+    await expect.poll(moments).toEqual(THREE_MOMENTS);
     expect(fetch).not.toHaveBeenCalled();
   });
 
   test("actions without a wait between them are one moment; a repeated Mention or moment is the same again", async () => {
-    await renderPreview({
-      actions: [mention(), call(), wait(5), mention(), call(), wait(5), mention(), wait(1), mention()],
-    });
+    const twice = [mention(), call(), wait(5), mention(), call()];
+    await renderPreview({ actions: [...twice, wait(5), mention(), wait(1), mention()] });
     expect(moments()).toEqual([
       "At once: a Mention in the Thread and a call to +1000*****05 through Example Gateway",
       "After 5 min: the same again",

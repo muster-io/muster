@@ -2181,6 +2181,8 @@
   "notificationRules": {
     "callTo": "to {{contact}}",
     "custom": "These rules are custom: they were set through the API or by an Admin.",
+    "customOwn": "These rules are custom: they were set by you, through the API or by an Admin.",
+    "edit": "Edit sequences",
     "editor": {
       "actionLabel": "Action {{number}}",
       "add": "Add action",
@@ -2193,10 +2195,19 @@
       },
       "atOnce": "At once",
       "callTo": "a call to {{contact}} through {{gateway}}",
+      "current": "The rules as they are now:",
+      "equalOrganization": "These are the Organization's rules. Saved here, they will no longer follow its changes.",
+      "firstSave": "Your rules will no longer follow the Organization's rules. 'Reset to the Organization's rules' brings that back.",
       "kinds": {
         "call": "Call through a Notification gateway",
         "mention": "Mention in the Thread",
         "wait": "Wait"
+      },
+      "leave": {
+        "leave": "Leave",
+        "stay": "Stay",
+        "text": "Your changes to the Notification rules are not saved.",
+        "title": "Leave without saving?"
       },
       "merge": "Merge the waits",
       "minutes_one": "minute",

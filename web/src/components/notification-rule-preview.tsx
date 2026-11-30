@@ -103,7 +103,13 @@ function againText(t: TFunction, moment: Moment): string {
   return t("notificationRules.editor.again.same");
 }
 
-export function NotificationRulePreview({ rule, actions, check, names, contacts }: RulePreviewProps) {
+export function NotificationRulePreview({
+  rule,
+  actions,
+  check,
+  names,
+  contacts,
+}: RulePreviewProps) {
   const { t } = useTranslation();
   const id = useId();
   const moments = momentsOf(actions);
@@ -128,7 +134,11 @@ export function NotificationRulePreview({ rule, actions, check, names, contacts 
             const again =
               before !== undefined && sameMoment(m, before) && texts[i] === texts[i - 1];
             return (
-              <li key={m.actions[0]?.key ?? i} className="wrap-anywhere" data-testid="preview-moment">
+              <li
+                key={m.actions[0]?.key ?? i}
+                className="wrap-anywhere"
+                data-testid="preview-moment"
+              >
                 {t("notificationRules.editor.preview.moment", {
                   when: momentText(t, m.minutes),
                   what: again ? againText(t, m) : texts[i],
