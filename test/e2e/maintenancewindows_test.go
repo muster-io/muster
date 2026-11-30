@@ -19,7 +19,7 @@ import (
 // opens a window on the Team payments and the Team's read names it (C-34.AC-1, FR-21); a Viewer reads windows and gets
 // 403 on opening one; a window of 8 days and one on the built-in "Muster" Integration are refused at their fields; an
 // active window refuses deletion and a change of its start; a planned window on a Route reads active and then ended as
-// the development clock passes its times, with no timer (C-34.FR-1), in its read and in the filters of the list; a
+// the development clock passes its times (C-34.FR-1), in its read and in the filters of the list, and its timers fire; a
 // Responder who is not in the Team closes the first window; times with an offset are answered in UTC (C-34.FR-4); a
 // planned window changes in every field but its object, refuses a close with maintenance_window_planned and is
 // deleted, with If-Match: 428 without it, 412 when stale (C-34.AC-2); the list filters by object and by state; the Audit log records each change with its actor and Transport
@@ -143,9 +143,10 @@ func TestMaintenanceWindows(t *testing.T) {
 		count("state=active&object_type=route") != 0 {
 		t.Errorf("the Route window after its end: %s", got)
 	}
-	if got := h.count(t, `SELECT count(*) FROM timers WHERE kind LIKE 'maintenance%'`); got != 0 {
-		t.Errorf("%d timer rows of windows", got)
-	}
+	eventually(t, "the timers of the Route window to fire", func() bool {
+		return h.count(t, `SELECT count(*) FROM timers t JOIN maintenance_windows w ON w.id = t.maintenance_window_id
+			WHERE w.public_id = '`+p+`'`) == 0
+	})
 
 	// C-34.AC-1: petr, a Responder who is not in payments, closes the first window now.
 	closed := petr.json(http.MethodPost, path+"/"+wID+"/end", "", http.StatusOK)

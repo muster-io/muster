@@ -148,3 +148,105 @@ SELECT id, public_id, name
 FROM teams
 WHERE org_id = @org_id AND public_id = @public_id AND deleted_at IS NULL
 FOR SHARE;
+
+-- The moments of a window (C-34.FR-1, FR-16): the timer rows of its start and its end, which the timer worker of any
+-- replica claims on the business clock, and the work rows they leave in open_group_updates for the Alert Groups the
+-- window covers (schema.md §4.10, §5).
+
+-- SetWindowTimer sets the timer of the start or the end of a window at its deadline, a new lease to claim. The subject
+-- is the window: the conflict is on timers_maintenance_window_key, never timers_alert_group_key.
+-- name: SetWindowTimer :exec
+INSERT INTO timers (org_id, maintenance_window_id, kind, deadline, created_at, updated_at)
+VALUES (@org_id, @maintenance_window_id::bigint, @kind::text, @deadline, @now, @now)
+ON CONFLICT (maintenance_window_id, kind) WHERE maintenance_window_id IS NOT NULL
+DO UPDATE SET deadline = excluded.deadline, lease_owner = NULL, lease_until = NULL, attempts = 0,
+              updated_at = excluded.updated_at;
+
+-- DeleteWindowTimers removes the timers of a window that is closed or released.
+-- name: DeleteWindowTimers :exec
+DELETE FROM timers
+WHERE org_id = @org_id AND maintenance_window_id = @maintenance_window_id::bigint;
+
+-- LockWindowByID locks a window FOR UPDATE in the transaction of its timer and reads its span, its early close and
+-- whether its release was queued.
+-- name: LockWindowByID :one
+SELECT id, public_id, starts_at, ends_at, closed_at, released_at
+FROM maintenance_windows
+WHERE org_id = @org_id AND id = @id
+FOR UPDATE;
+
+-- ReleaseWindow stamps the moment the release of a window was queued, under the window's row lock and in the
+-- transaction that inserts its release row: a window whose released_at is set keeps nothing back any more.
+-- name: ReleaseWindow :exec
+UPDATE maintenance_windows
+SET released_at = @now::timestamptz
+WHERE org_id = @org_id AND id = @id AND released_at IS NULL;
+
+-- InsertWindowUpdate inserts the work row of a moment of a window, a keep_back row without a cause or a release row
+-- with its cause, unless a row of the window, kind and cause still waits: that row covers the moment, since its run
+-- reads the window as it is then.
+-- name: InsertWindowUpdate :exec
+INSERT INTO open_group_updates (org_id, kind, maintenance_window_id, cause, requested_at)
+VALUES (@org_id, @kind::text, @maintenance_window_id::bigint, sqlc.narg('cause')::text, @requested_at)
+ON CONFLICT (maintenance_window_id, kind, (coalesce(cause, ''))) WHERE maintenance_window_id IS NOT NULL
+DO NOTHING;
+
+-- NotifyWorkers wakes the workers that listen on @channel on every replica once the transaction commits: the timer
+-- workers after a timer was set, the open Alert Group update workers after a work row was inserted.
+-- name: NotifyWorkers :exec
+SELECT pg_notify(@channel::text, '');
+
+-- LockIntegrationWindows locks FOR UPDATE, in id order, the windows of the Integration @object_id that neither ended
+-- at @now nor were closed: the active and planned windows that its deletion closes or deletes. The object column is
+-- compared alone and the end bounded by @now, so that maintenance_windows_integration_idx serves the read under any
+-- plan and the ended windows, which stay, are never scanned.
+-- name: LockIntegrationWindows :many
+SELECT w.public_id
+FROM maintenance_windows w
+WHERE w.org_id = @org_id AND w.integration_id = @object_id::bigint AND w.ends_at > @now AND w.closed_at IS NULL
+ORDER BY w.id
+FOR UPDATE;
+
+-- LockRouteWindows locks the windows of the Route @object_id that its deletion closes or deletes, on
+-- maintenance_windows_route_idx, as LockIntegrationWindows.
+-- name: LockRouteWindows :many
+SELECT w.public_id
+FROM maintenance_windows w
+WHERE w.org_id = @org_id AND w.route_id = @object_id::bigint AND w.ends_at > @now AND w.closed_at IS NULL
+ORDER BY w.id
+FOR UPDATE;
+
+-- LockTeamWindows locks the windows of the Team @object_id that its deletion closes or deletes, on
+-- maintenance_windows_team_idx, as LockIntegrationWindows.
+-- name: LockTeamWindows :many
+SELECT w.public_id
+FROM maintenance_windows w
+WHERE w.org_id = @org_id AND w.team_id = @object_id::bigint AND w.ends_at > @now AND w.closed_at IS NULL
+ORDER BY w.id
+FOR UPDATE;
+
+-- GetRetentionAuditLogDays reads retention.audit_log, in days, for which ended windows are kept (C-34.FR-3).
+-- name: GetRetentionAuditLogDays :one
+SELECT retention_audit_log_days
+FROM organizations
+WHERE id = @org_id;
+
+-- DeleteEndedWindows deletes at most @batch_size windows that ended before @cutoff and whose release is done — queued,
+-- released_at set, and no work row of the window left waiting — skipping rows another transaction holds; their timers
+-- go with them (ON DELETE CASCADE). A window whose release still waits stays until its last work row is gone. The batch
+-- is chosen once, in a materialized CTE, on maintenance_windows_ends_at_idx, each candidate's work rows looked up on
+-- open_group_updates_maintenance_window_key, as DeleteExpiredReplies does.
+-- name: DeleteEndedWindows :execrows
+WITH doomed AS MATERIALIZED (
+    SELECT w.id
+    FROM maintenance_windows w
+    WHERE w.org_id = @org_id AND w.ends_at < @cutoff AND w.released_at IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM open_group_updates u
+                      WHERE u.org_id = @org_id AND u.maintenance_window_id = w.id)
+    ORDER BY w.ends_at, w.id
+    LIMIT @batch_size
+    FOR UPDATE OF w SKIP LOCKED
+)
+DELETE FROM maintenance_windows m
+USING doomed d
+WHERE m.org_id = @org_id AND m.id = d.id;

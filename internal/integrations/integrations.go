@@ -223,6 +223,15 @@ type Requester struct {
 	Address   netip.Addr
 }
 
+// WindowCloser closes the active Maintenance windows of the Integration objectID that the transaction tx deletes and
+// deletes its planned ones, each recorded in the Audit log with the actor, the Transport and the address of the
+// deletion (C-34.FR-3, FR-5); internal/runtime wires the Maintenance windows, which this package does not import
+// (ADR-0016).
+type WindowCloser interface {
+	CloseOnDelete(ctx context.Context, tx dbgen.DBTX, orgID, objectID int64, actor audit.Actor,
+		transport audit.Transport, address netip.Addr) error
+}
+
 // Queries are the queries of the package, with the insert of the Audit log and the live hint.
 type Queries interface {
 	ListIntegrations(ctx context.Context, arg dbgen.ListIntegrationsParams) ([]dbgen.ListIntegrationsRow, error)
@@ -253,6 +262,9 @@ type Queries interface {
 	audit.Store
 	internalalerts.Store
 	Notify(ctx context.Context, h db.Hint) error
+	// DB is the pool or the transaction the queries run on, which the Maintenance windows of a deleted Integration are
+	// closed in.
+	DB() dbgen.DBTX
 }
 
 // Store runs the queries alone or in one transaction.
@@ -270,8 +282,10 @@ type pgQueries struct {
 	*dbgen.Queries
 	audit.Store
 	internal internalalerts.Store
-	exec     db.Execer
+	exec     dbgen.DBTX
 }
+
+func (q pgQueries) DB() dbgen.DBTX { return q.exec }
 
 func newQueries(d dbgen.DBTX) pgQueries {
 	return pgQueries{Queries: dbgen.New(d), Store: audit.NewStore(d), internal: internalalerts.NewStore(d), exec: d}
@@ -329,6 +343,8 @@ type Config struct {
 	// RunbookBase is MUSTER_RUNBOOK_BASE_URL, the base of the runbook_url of the Internal alerts a rename raises
 	// again.
 	RunbookBase string
+	// Windows are the Maintenance windows that the deletion of an Integration closes; nil closes none.
+	Windows WindowCloser
 }
 
 // Service holds the Integrations and Integration tokens of the Organization.
@@ -339,6 +355,7 @@ type Service struct {
 	clock     clock.Clock
 	ingestURL string
 	internal  *internalalerts.Raiser
+	windows   WindowCloser
 
 	// info holds the muster_integration_info series this replica exports, by public_id to name.
 	infoMu sync.Mutex
@@ -357,8 +374,8 @@ func New(cfg Config) *Service {
 	}
 	return &Service{
 		orgID: cfg.OrgID, store: cfg.Store, audit: cfg.Audit, clock: cfg.Business, ingestURL: base,
-		internal: internalalerts.NewRaiser(cfg.OrgID, cfg.RunbookBase),
-		info:     map[string]string{}, infoChanged: make(chan struct{}, 1),
+		internal: internalalerts.NewRaiser(cfg.OrgID, cfg.RunbookBase), windows: cfg.Windows,
+		info: map[string]string{}, infoChanged: make(chan struct{}, 1),
 		touches: newTouches(),
 	}
 }
@@ -755,7 +772,8 @@ func (s *Service) Update(ctx context.Context, r Requester, publicID string, vers
 // Delete deletes the Integration publicID; a non-nil version must be its current one. Its tokens stop working at
 // once and it leaves every list; the row and its Stored Snapshots stay. The marker of the deletion goes into its queue
 // in the same transaction: processing reaches it after the Stored Snapshots the Integration accepted before and then
-// resolves its Alerts and Internal alerts (C-06.FR-16). The built-in Integration is ErrBuiltinImmutable.
+// resolves its Alerts and Internal alerts (C-06.FR-16). Its active Maintenance windows are closed and its planned ones
+// deleted, each in the Audit log as this deletion (C-34.FR-3). The built-in Integration is ErrBuiltinImmutable.
 func (s *Service) Delete(ctx context.Context, r Requester, publicID string, version *int64) error {
 	var before Integration
 	err := s.store.InTx(ctx, func(q Queries) error {
@@ -768,6 +786,12 @@ func (s *Service) Delete(ctx context.Context, r Requester, publicID string, vers
 		}
 		if version != nil && *version != before.Version {
 			return ErrVersionMismatch
+		}
+		if s.windows != nil {
+			if err := s.windows.CloseOnDelete(ctx, q.DB(), s.orgID, before.ID, r.Actor, r.Transport,
+				r.Address); err != nil {
+				return fmt.Errorf("close the maintenance windows of the integration %s: %w", before.PublicID, err)
+			}
 		}
 		now := s.clock.Now().UTC()
 		if err := q.DeleteIntegration(ctx, dbgen.DeleteIntegrationParams{OrgID: s.orgID, ID: before.ID,

@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-// Package maintenance holds the Maintenance windows of C-34 as configuration: a window covers one Integration, one
-// Route or one Team from its start to its end, with a reason and maintenance.urgent_passes, and is planned, active or
-// ended by the business clock, read from its start and its end on every read, so that no timer is needed to read it.
-// A window is opened from now or planned, changed, closed early and deleted by the rules of C-34.FR-3 within
-// maintenance.limits (limits.go); every change is recorded in the Audit log with a before/after diff and announced
-// with the live hint of its object. The package imports none of the domains of its objects: it reads their names and
-// whether they exist with its own queries.
+// Package maintenance holds the Maintenance windows of C-34: a window covers one Integration, one Route or one Team
+// from its start to its end, with a reason and maintenance.urgent_passes, and is planned, active or ended by the
+// business clock, read from its start and its end on every read. A window is opened from now or planned, changed,
+// closed early and deleted by the rules of C-34.FR-3 within maintenance.limits (limits.go); every change is recorded in
+// the Audit log with a before/after diff and announced with the live hint of its object. The package imports none of
+// the domains of its objects: it reads their names and whether they exist with its own queries, and closes the windows
+// of an object its domain deletes through the interface that domain declares (CloseOnDelete).
+//
+// The start and the end of a window are timer rows that the timer worker of any replica claims on the business clock
+// (timers.go): the start leaves a work row keep_back and the end a release row in open_group_updates for the Alert
+// Groups the window covers, as do an early close, a change that can only release and the deletion of its object.
 //
 // Lock order. A creation reads its object FOR SHARE before it inserts the window, so that the deletion of the object,
 // which locks it first and then reads its windows, either sees the window or makes the creation wait and then find
-// the object deleted. A change, a close or a deletion locks the window alone, FOR UPDATE.
+// the object deleted. A change, a close, a deletion and a timer lock the window alone, FOR UPDATE; whatever queues the
+// release of a window stamps its released_at under that lock first.
 package maintenance
 
 import (
@@ -202,14 +207,27 @@ type Queries interface {
 	LockIntegration(ctx context.Context, arg dbgen.LockIntegrationParams) (dbgen.LockIntegrationRow, error)
 	LockRoute(ctx context.Context, arg dbgen.LockRouteParams) (dbgen.LockRouteRow, error)
 	LockTeam(ctx context.Context, arg dbgen.LockTeamParams) (dbgen.LockTeamRow, error)
+	SetWindowTimer(ctx context.Context, arg dbgen.SetWindowTimerParams) error
+	DeleteWindowTimers(ctx context.Context, arg dbgen.DeleteWindowTimersParams) error
+	LockWindowByID(ctx context.Context, arg dbgen.LockWindowByIDParams) (dbgen.LockWindowByIDRow, error)
+	ReleaseWindow(ctx context.Context, arg dbgen.ReleaseWindowParams) error
+	InsertWindowUpdate(ctx context.Context, arg dbgen.InsertWindowUpdateParams) error
+	NotifyWorkers(ctx context.Context, channel string) error
+	LockIntegrationWindows(ctx context.Context, arg dbgen.LockIntegrationWindowsParams) ([]string, error)
+	LockRouteWindows(ctx context.Context, arg dbgen.LockRouteWindowsParams) ([]string, error)
+	LockTeamWindows(ctx context.Context, arg dbgen.LockTeamWindowsParams) ([]string, error)
+	GetRetentionAuditLogDays(ctx context.Context, orgID int64) (int64, error)
+	DeleteEndedWindows(ctx context.Context, arg dbgen.DeleteEndedWindowsParams) (int64, error)
 	audit.Store
 	Notify(ctx context.Context, h db.Hint) error
 }
 
-// Store runs the queries alone or in one transaction.
+// Store runs the queries alone, in one transaction, or in a caller's transaction tx (On): a timer's or the deletion
+// of an object.
 type Store interface {
 	Queries
 	InTx(ctx context.Context, f func(Queries) error) error
+	On(tx DBTX) Queries
 }
 
 // NewStore is the Store over the main pool.
@@ -239,6 +257,8 @@ type pgStore struct {
 func (s pgStore) InTx(ctx context.Context, f func(Queries) error) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return f(queriesOver(tx)) })
 }
+
+func (pgStore) On(tx DBTX) Queries { return queriesOver(tx) }
 
 // Config is what a Service needs: the Organization, the Store, the Audit log writer and the business clock, which
 // decides the state of the windows and dates the rows.
@@ -568,7 +588,8 @@ func objectColumns(o Object) (integration, route, team pgtype.Int8) {
 
 // Create opens a window from now or plans one (C-34.FR-1, FR-3): a start no earlier than StartGrace before the
 // business clock's now opens it now, at the second it was opened; a later one plans it. Its object, its span and its
-// reason are checked first, each refusal a FieldError at its field.
+// reason are checked first, each refusal a FieldError at its field. The timers of its start and its end are set in the
+// same transaction, the start of a window opened from now due at once.
 func (s *Service) Create(ctx context.Context, r Requester, in Input) (Window, error) {
 	if err := checkReason(in.Reason); err != nil {
 		return Window{}, err
@@ -608,6 +629,9 @@ func (s *Service) Create(ctx context.Context, r Requester, in Input) (Window, er
 		if created, err = s.get(ctx, q, id, now); err != nil {
 			return err
 		}
+		if err := s.setTimers(ctx, q, created, true, now); err != nil {
+			return err
+		}
 		return s.record(ctx, q, r, ActionCreated, created, audit.Created(viewOf(created)))
 	})
 	if err != nil {
@@ -620,7 +644,9 @@ func (s *Service) Create(ctx context.Context, r Requester, in Input) (Window, er
 // window changes in every field but its object, by the rules of a creation; an active one changes only its end, its
 // reason and urgent_passes, so a different start is an unsupported FieldError at /start; an ended one is ErrEnded. The
 // object never changes: another one is an unsupported FieldError at /object. A change that changes nothing writes
-// nothing and keeps the version.
+// nothing and keeps the version. A change of the span moves the timers in the same transaction, both of a planned
+// window and the end of an active one; an active window whose urgent_passes is turned on, a change that can only
+// release, queues a release row with the cause window_changed under its lock (C-34.FR-9, FR-16).
 func (s *Service) Update(ctx context.Context, r Requester, publicID string, version *int64, in Input) (Window,
 	error) {
 	if err := checkReason(in.Reason); err != nil {
@@ -666,6 +692,16 @@ func (s *Service) Update(ctx context.Context, r Requester, publicID string, vers
 		if updated, err = s.write(ctx, q, before, next, now); err != nil {
 			return err
 		}
+		if !updated.Start.Equal(before.Start) || !updated.End.Equal(before.End) {
+			if err := s.setTimers(ctx, q, updated, before.State == StatePlanned, now); err != nil {
+				return err
+			}
+		}
+		if before.State == StateActive && !before.UrgentPasses && updated.UrgentPasses {
+			if err := s.queue(ctx, q, updated.ID, UpdateRelease, CauseChanged, now); err != nil {
+				return err
+			}
+		}
 		return s.record(ctx, q, r, ActionUpdated, updated, audit.Diff(viewOf(before), viewOf(updated)))
 	})
 	if err != nil {
@@ -688,7 +724,8 @@ func sameObject(o Object, in ObjectInput) error {
 }
 
 // End closes the active window publicID early (C-34.FR-3): its end and its closed_at become the business clock's
-// now, so it reads ended at once. A planned window is ErrNotStarted and an ended one ErrEnded.
+// now, so it reads ended at once; under its lock its released_at is stamped, its timers are removed and a release row
+// with the cause window_closed is queued (C-34.FR-16). A planned window is ErrNotStarted and an ended one ErrEnded.
 func (s *Service) End(ctx context.Context, r Requester, publicID string) (Window, error) {
 	var closed Window
 	err := s.store.InTx(ctx, func(q Queries) error {
@@ -702,13 +739,7 @@ func (s *Service) End(ctx context.Context, r Requester, publicID string) (Window
 		case StateEnded:
 			return ErrEnded
 		}
-		next := before
-		next.End, next.ClosedAt = now, &now
-		// A window opened from now and closed at the same business time still ends after it starts.
-		if !next.End.After(next.Start) {
-			next.End = next.Start.Add(time.Microsecond)
-		}
-		if closed, err = s.write(ctx, q, before, next, now); err != nil {
+		if closed, err = s.closeEarly(ctx, q, before, now, CauseClosed); err != nil {
 			return err
 		}
 		return s.record(ctx, q, r, ActionUpdated, closed, audit.Diff(viewOf(before), viewOf(closed)))
@@ -721,7 +752,7 @@ func (s *Service) End(ctx context.Context, r Requester, publicID string) (Window
 
 // Delete deletes the planned window publicID (C-34.FR-3); a non-nil version must be its current one. An active window
 // is ErrActive, since it is closed and never deleted, so that the Alert Groups it kept back keep a window to name; an
-// ended one is ErrEnded.
+// ended one is ErrEnded. Its timers go with it (ON DELETE CASCADE).
 func (s *Service) Delete(ctx context.Context, r Requester, publicID string, version *int64) error {
 	return s.store.InTx(ctx, func(q Queries) error {
 		before, _, err := s.lock(ctx, q, publicID, version)

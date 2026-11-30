@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -1409,6 +1410,48 @@ func TestDelete(t *testing.T) {
 	}
 	if _, err := svc.Create(t.Context(), by, input("a")); err != nil {
 		t.Errorf("the name of a deleted route = %v", err)
+	}
+}
+
+// fakeWindows records the closes of the Maintenance windows of deleted Routes.
+type fakeWindows struct {
+	closed []int64
+	by     Requester
+	err    error
+}
+
+func (w *fakeWindows) CloseOnDelete(_ context.Context, _ dbgen.DBTX, org, id int64, actor audit.Actor,
+	transport audit.Transport, address netip.Addr) error {
+	if org != orgID {
+		return errors.New("another organization")
+	}
+	w.closed, w.by = append(w.closed, id), Requester{Actor: actor, Transport: transport, Address: address}
+	return w.err
+}
+
+// TestDeleteClosesItsMaintenanceWindows is C-34.FR-3: the deletion of a Route closes its Maintenance windows in the
+// transaction of the deletion, after the Route's lock, with the actor and the Transport of the deletion; a failure
+// there fails the deletion.
+func TestDeleteClosesItsMaintenanceWindows(t *testing.T) {
+	svc, _, _ := newService(t)
+	windows := &fakeWindows{err: errBoom}
+	svc.windows = windows
+	r, err := svc.Create(t.Context(), by, input("databases"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Delete(t.Context(), by, r.PublicID, nil); !errors.Is(err, errBoom) {
+		t.Errorf("a failed close = %v", err)
+	}
+	if _, err := svc.Get(t.Context(), r.PublicID); err != nil {
+		t.Errorf("the Route is gone after a failed close: %v", err)
+	}
+	windows.err = nil
+	if err := svc.Delete(t.Context(), by, r.PublicID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(windows.closed, []int64{r.ID, r.ID}) || windows.by != by {
+		t.Errorf("closed %v by %+v", windows.closed, windows.by)
 	}
 }
 

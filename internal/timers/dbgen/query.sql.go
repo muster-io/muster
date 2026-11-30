@@ -27,8 +27,8 @@ WITH due AS MATERIALIZED (
 UPDATE timers t
 SET lease_owner = $1::text, lease_until = $2::timestamptz, attempts = t.attempts + 1
 WHERE t.org_id = $3 AND t.id = ANY (ARRAY(SELECT due.id FROM due))
-RETURNING t.id, t.alert_group_id, t.storm_id, t.escalation_run_id, t.notification_rule_run_id, t.kind, t.deadline,
-          t.attempts
+RETURNING t.id, t.alert_group_id, t.storm_id, t.escalation_run_id, t.notification_rule_run_id,
+          t.maintenance_window_id, t.kind, t.deadline, t.attempts
 `
 
 type ClaimDueTimersParams struct {
@@ -47,6 +47,7 @@ type ClaimDueTimersRow struct {
 	StormID               pgtype.Int8
 	EscalationRunID       pgtype.Int8
 	NotificationRuleRunID pgtype.Int8
+	MaintenanceWindowID   pgtype.Int8
 	Kind                  string
 	Deadline              time.Time
 	Attempts              int64
@@ -83,6 +84,7 @@ func (q *Queries) ClaimDueTimers(ctx context.Context, arg ClaimDueTimersParams) 
 			&i.StormID,
 			&i.EscalationRunID,
 			&i.NotificationRuleRunID,
+			&i.MaintenanceWindowID,
 			&i.Kind,
 			&i.Deadline,
 			&i.Attempts,

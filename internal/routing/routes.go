@@ -500,6 +500,14 @@ type Requester struct {
 	Address   netip.Addr
 }
 
+// WindowCloser closes the active Maintenance windows of the Route objectID that the transaction tx deletes and deletes
+// its planned ones, each recorded in the Audit log with the actor, the Transport and the address of the deletion
+// (C-34.FR-3, FR-5); internal/runtime wires the Maintenance windows, which this package does not import (ADR-0016).
+type WindowCloser interface {
+	CloseOnDelete(ctx context.Context, tx dbgen.DBTX, orgID, objectID int64, actor audit.Actor,
+		transport audit.Transport, address netip.Addr) error
+}
+
 // Queries are the queries of the package, with the insert of the Audit log and the live hint.
 type Queries interface {
 	evalQueries
@@ -619,6 +627,8 @@ type Config struct {
 	// Snapshots reads the Stored Snapshots for the Group key preview.
 	Snapshots Snapshots
 	Log       *logging.Logger
+	// Windows are the Maintenance windows that the deletion of a Route closes; nil closes none.
+	Windows WindowCloser
 }
 
 // Service holds the Routes of the Organization.
@@ -631,6 +641,7 @@ type Service struct {
 	router    *Router
 	snapshots Snapshots
 	log       *logging.Logger
+	windows   WindowCloser
 
 	// membership is the hook of delivery for Destinations added to or removed from a Route; nil changes nothing.
 	membership Membership
@@ -654,7 +665,7 @@ func New(cfg Config) *Service {
 		router = NewRouter(cfg.OrgID)
 	}
 	return &Service{orgID: cfg.OrgID, store: cfg.Store, audit: cfg.Audit, clock: cfg.Business, real: cfg.Real,
-		router: router, snapshots: cfg.Snapshots, log: cfg.Log, info: map[string]string{},
+		router: router, snapshots: cfg.Snapshots, log: cfg.Log, windows: cfg.Windows, info: map[string]string{},
 		infoChanged: make(chan struct{}, 1)}
 }
 
@@ -1539,7 +1550,8 @@ func (s *Service) requestOpenGroupUpdate(ctx context.Context, q Queries, r Route
 }
 
 // Delete deletes the Route publicID; a non-nil version must be its current one. It leaves every list and the
-// evaluation order at once; the row stays for the history that points at it. The Default route is
+// evaluation order at once; the row stays for the history that points at it. Its active Maintenance windows are closed
+// and its planned ones deleted, each in the Audit log as this deletion (C-34.FR-3). The Default route is
 // ErrDefaultImmutable.
 func (s *Service) Delete(ctx context.Context, r Requester, publicID string, version *int64) error {
 	var before Route
@@ -1567,6 +1579,13 @@ func (s *Service) Delete(ctx context.Context, r Requester, publicID string, vers
 		}
 		if open > 0 {
 			return &OpenAlertGroupsError{Count: open}
+		}
+		// Its Maintenance windows after the Route, in the order grouping takes them.
+		if s.windows != nil {
+			if err := s.windows.CloseOnDelete(ctx, q.DB(), s.orgID, before.ID, r.Actor, r.Transport,
+				r.Address); err != nil {
+				return fmt.Errorf("close the maintenance windows of the route %s: %w", before.PublicID, err)
+			}
 		}
 		now := s.clock.Now().UTC()
 		if err := q.DeleteRoute(ctx, dbgen.DeleteRouteParams{OrgID: s.orgID, ID: before.ID,
