@@ -110,7 +110,10 @@ function eventName(t: TFunction, event: MentionEvent): string {
   }
 }
 
-/** A tick box: registered in the form, or, without a field, showing checked and unavailable. */
+/**
+ * A tick box: registered in the form, or, without a field, showing checked and unavailable. Only an unavailable box of
+ * the form fades; a read-only tick stays as legible as the browser draws it.
+ */
 function TickBox({
   id,
   label,
@@ -139,7 +142,7 @@ function TickBox({
       <input
         id={id}
         type="checkbox"
-        className="mt-0.5 size-4 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50"
+        className={`mt-0.5 size-4 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring${field === undefined ? "" : " disabled:opacity-50"}`}
         aria-describedby={described === "" ? undefined : described}
         aria-invalid={error === undefined ? undefined : true}
         {...(field ?? { checked, readOnly: true })}
