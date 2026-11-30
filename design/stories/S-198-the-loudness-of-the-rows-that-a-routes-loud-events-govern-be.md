@@ -38,9 +38,10 @@ acceptance:
   - "[C-36.FR-4, C-36.AC-4] The loudness is decided when the entry is recorded, from the Route's settings at that moment: taking `reopen` off a Route leaves a `reopened` entry recorded before the save Loud, also when its Thread reply is sent after the save; the next Reopen into firing is Quiet; the save edits no Root message and sends nothing; the Route that decides is the Alert Group's, also in the Destinations of its Teams (`groups_integration_test.go`, `loudness_integration_test.go`)."
   - "[C-36.FR-3, C-36.FR-4, C-36.AC-9] With `storm_started` off, the first publication of a Storm summary of the Route is Quiet and carries no Mentions; with `new_alert_group` off, `destination_joined` into a Team's Destination is Quiet and so is the Publication after a Broken Destination recovers of a firing Alert Group (`storm_test.go`, `loudness_integration_test.go`, `test/e2e/loud_and_quiet_test.go`)."
   - "[C-36.FR-5] Loudness changes nothing else: with `loud_events` empty of every event but the one that a case needs, the statuses, the Destinations an Alert Group reaches, the ack timeout, Reminders, Unclaimed, Storms and the Escalation chains run as with all seven, a Quiet `created` still starts the chains and Pages stay Loud (`groups_integration_test.go`, `test/e2e/loud_and_quiet_test.go`)."
+  - "[NFR-2] On one host, `make load-test` with its defaults and with `LOAD_TEST_FLAGS='-scenario l2'`, against `muster dev` built from this branch and from `master`, interleaved ABBA with at least 3 runs per arm, with no Maintenance window and no attachment: P-44 (ingestion's 99th percentile at most 1 s) holds in every run of the branch, NFR-2 (delivery's 95th percentile at most 5 s) passes in at least as many runs as on `master`, and the Snapshots are no slower: the samples are the per-run mean `duration_ms` of `snapshot_processed` (n ≥ 3 per arm, `muster dev` restarted on a fresh database and `dev.log` truncated before each run), and the statement fails when the branch's mean exceeds 1.02 × `master`'s and a one-sided Welch's t-test gives p < 0.05; the pull request carries the table of runs."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 805
 ---
 
 # S-198. The loudness of the rows that a Route's Loud events govern (BE)
@@ -109,6 +110,9 @@ issue: null
 3. Make delivery read the recorded loudness and Mentions, and the two delivery events the settings. Check:
    `enqueue_test.go`, `webhookevents_test.go`, `storm_test.go`, `loudness_integration_test.go`.
 4. Extend the fake Telegram server; write `test/e2e/loud_and_quiet_test.go`. Check: the Verification below.
+5. Run the load test of NFR-2 on one host, ABBA against `master`, with `muster dev` restarted on a fresh database and
+   `dev.log` truncated before each run. Check: the table of runs and the one-sided Welch's t-test on the per-run means
+   meet the statement `[NFR-2]`; they go into the pull request.
 
 ## Verification
 
@@ -144,6 +148,15 @@ webhook with `notify` false, a Quiet `created` that still starts a chain, the De
 (`destination_joined`), the Publication after a Broken Destination recovers, and the Reopen recorded before a save and
 sent after it.
 
+The load test (NFR-2): on one host, `make load-test` with its defaults and with `LOAD_TEST_FLAGS='-scenario l2'`,
+against `make dev` built from this branch and from `master` in turn, interleaved ABBA (`master`, branch, branch,
+`master`, …) with at least 3 runs per arm, with no Maintenance window and no attachment: the common path, which every
+Snapshot and every lifecycle entry takes; `muster dev` is restarted on a fresh database and `dev.log` truncated before
+each run. The samples are the per-run mean `duration_ms` of the `snapshot_processed` lines of `dev.log`; the statement
+fails when the branch's mean exceeds 1.02 × `master`'s and a one-sided Welch's t-test gives p < 0.05. The pull request
+carries the table of runs — for each, the arm, ingestion's 99th percentile and delivery's 95th percentile from the
+report, and the run's mean `duration_ms` — and the result of the test.
+
 ## Open questions
 
 None.
@@ -157,14 +170,18 @@ None.
   at publication time and records no Timeline entry (C-11.FR-21).
 - C-36.FR-4 settles `destination_joined` into a Team's Destination: the Route of the Alert Group decides, so the first
   publication there of a firing Alert Group is Quiet when the Route lacks `new_alert_group`.
-- The rows of C-34 (S-191's `maintenance_started` and `maintenance_ended`) and the rows of C-37 (S-203's and S-204's) are
-  in `Table` too: the test that every row is governed or always Loud meets them. Whichever of the stories merges second
-  classifies the rows of the other — S-198 when it merges after S-191, S-191 when it merges after S-198 — as S-204 does
-  for the rows it records; until then they are listed as always Loud with their own rules.
-- A question for the maintainer (non-blocking, a PRD gap): C-34.FR-13 makes `maintenance_ended` Loud with the Mentions of
-  the entries for `new_alert_group` when the Alert Group is firing and nobody owns it, and C-36 does not say whether a
-  Route that makes `created` Quiet (no `new_alert_group` in `loud_events`) makes it Quiet too. This story keeps it Loud
-  (not governed by a Loud event) until the maintainer says otherwise.
+- The rows of C-34 (`maintenance_started` and `maintenance_ended`, which S-191 adds to `Table` and S-191 and S-242
+  record) and the rows of C-37 (S-203's and S-204's) are in `Table` too: the test that every row is governed or always
+  Loud meets them. Whichever of the stories merges second classifies the rows of the other — S-198 when it merges after
+  S-191, S-191 when it merges after S-198 — as S-204 does for the rows it records; until then they are listed as always
+  Loud with their own rules. In the maintainer's order of the 0.2.x stories (C-36, then C-34, then C-37; journal D768)
+  S-198 merges first, so S-191 classifies its two rows.
+- Settled by the maintainer (journal D764, as this story recommended): C-34.FR-13 makes `maintenance_ended` Loud with
+  the Mentions of the entries for `new_alert_group` when the Alert Group is firing and nobody owns it, and C-36 does not
+  say whether a Route that makes `created` Quiet (no `new_alert_group` in `loud_events`) makes it Quiet too; it stays
+  Loud, not governed by a Loud event, with the Mentions of `new_alert_group`.
+- The load test of NFR-2 measures the common path, with no Maintenance window and no attachment (finding M5, journal
+  D768); it needs no change to `test/load`.
 - The Quiet `alerts_added` of an acknowledged or snoozed Alert Group keeps its L1 row; only the row of a firing Alert
   Group is governed by `new_alerts`.
 

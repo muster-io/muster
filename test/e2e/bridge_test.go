@@ -929,6 +929,9 @@ func TestBridgeTextCommands(t *testing.T) {
 	}
 	said(fakebridge.BobID, "Решено", done("Resolved"))
 	e.byBob(g, "resolved", "resolved")
+	// The line comes after the answer; the poller handles events one at a time, so the earlier lines precede it.
+	e.waitLine("bridge_text_command", map[string]any{"connection": e.conn, "group": g, "command": "resolve",
+		"outcome": "done", "external_id": fakebridge.BobID})
 
 	lines := e.lines("bridge_text_command", map[string]any{"connection": e.conn})
 	outcomes := []string{}

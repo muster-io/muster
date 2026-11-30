@@ -1540,12 +1540,12 @@ func (q *Queries) InsertNote(ctx context.Context, arg InsertNoteParams) error {
 const insertPage = `-- name: InsertPage :one
 INSERT INTO pages (org_id, alert_group_id, escalation_run_id, notification_rule_run_id, step_number, kind, team_id,
                    everyone, importance, schedule_id, chain_team_id, again_seconds, again, state, reason, created_at,
-                   ended_at, run_step_seq, gateway_connection_id)
+                   ended_at, run_step_seq, gateway_connection_id, destination_types)
 VALUES ($1, $2, $3, $4,
         $5, $6, $7, $8, $9,
         $10, $11, $12, $13, $14,
         $15, $16, $17, $18,
-        $19)
+        $19, coalesce($20::text[], '{}'))
 RETURNING id
 `
 
@@ -1569,12 +1569,14 @@ type InsertPageParams struct {
 	EndedAt               pgtype.Timestamptz
 	RunStepSeq            pgtype.Int4
 	GatewayConnectionID   pgtype.Int8
+	DestinationTypes      []string
 }
 
 // InsertPage writes a Page of a step or of an action of a Notification rule (C-32.FR-9, schema.md §4.18): by Mention,
 // pending until its Thread replies end, or ended at once, as not_delivered for no_root_message; or a call through the
 // Notification gateway gateway_connection_id, pending until its call ends. The first Mentions of a step and the calls
-// of a call step carry the seq of its run step.
+// of a call step carry the seq of its run step. destination_types are the types of the Destinations its Thread replies
+// go to, empty for none, never null, which marks a Page written before migration 0058.
 func (q *Queries) InsertPage(ctx context.Context, arg InsertPageParams) (int64, error) {
 	row := q.db.QueryRow(ctx, insertPage,
 		arg.OrgID,
@@ -1596,6 +1598,7 @@ func (q *Queries) InsertPage(ctx context.Context, arg InsertPageParams) (int64, 
 		arg.EndedAt,
 		arg.RunStepSeq,
 		arg.GatewayConnectionID,
+		arg.DestinationTypes,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -5348,11 +5351,12 @@ func (q *Queries) ListTimelineNotes(ctx context.Context, arg ListTimelineNotesPa
 const listTimelinePages = `-- name: ListTimelinePages :many
 SELECT p.id, p.escalation_run_id::bigint AS run_id, p.step_number, p.created_at, p.ended_at, p.team_id, p.everyone,
        coalesce(u.user_ids, '{}')::bigint[] AS user_ids, coalesce(u.user_reasons, '{}')::text[] AS user_reasons,
-       ARRAY(SELECT DISTINCT d.type
-             FROM thread_replies r
-             JOIN destinations d ON d.org_id = r.org_id AND d.id = r.destination_id
-             WHERE r.org_id = p.org_id AND r.page_id = p.id
-             ORDER BY d.type)::text[] AS destination_types
+       coalesce(p.destination_types,
+                ARRAY(SELECT DISTINCT d.type
+                      FROM thread_replies r
+                      JOIN destinations d ON d.org_id = r.org_id AND d.id = r.destination_id
+                      WHERE r.org_id = p.org_id AND r.page_id = p.id
+                      ORDER BY d.type))::text[] AS destination_types
 FROM pages p
 LEFT JOIN LATERAL (SELECT array_agg(pu.user_id ORDER BY pu.user_id) AS user_ids,
                           array_agg(coalesce(pu.reason, '') ORDER BY pu.user_id) AS user_reasons
@@ -5387,7 +5391,8 @@ type ListTimelinePagesRow struct {
 // page of the Timeline, made at or before @until, which entryPages links the entries to: each with its step, when it
 // was made and when it ended, its Team or token, the people it names with the reason it did not reach each, empty
 // while it may, and the types of the Destinations of its Thread replies, each once in alphabetical order, deleted ones
-// included.
+// included: those stored with the Page, else, for a Page written before migration 0058, those of the Thread replies it
+// still has, as ListRunPages of escalation reads them.
 func (q *Queries) ListTimelinePages(ctx context.Context, arg ListTimelinePagesParams) ([]ListTimelinePagesRow, error) {
 	rows, err := q.db.Query(ctx, listTimelinePages,
 		arg.OrgID,

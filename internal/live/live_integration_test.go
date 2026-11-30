@@ -19,6 +19,7 @@ import (
 	"github.com/muster-io/muster/internal/config"
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
+	"github.com/muster-io/muster/internal/db/dbtest/migrated"
 	"github.com/muster-io/muster/internal/leader"
 	"github.com/muster-io/muster/internal/live"
 	"github.com/muster-io/muster/internal/logging"
@@ -50,16 +51,13 @@ func next(t *testing.T, sub <-chan string) string {
 func TestIntegrationHints(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		ctx := t.Context()
-		conn := config.Database{URL: logging.Secret(s.NewDatabase(t)), SSLMode: "disable"}
+		conn := config.Database{URL: logging.Secret(migrated.NewDatabase(t, s)), SSLMode: "disable"}
 		d, err := db.Open(ctx, conn, conn)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(d.Close)
 		log := logging.New(&bytes.Buffer{}, logging.LevelInfo)
-		if err := d.Migrate(ctx, log); err != nil {
-			t.Fatal(err)
-		}
 		if err := organization.Ensure(ctx, organization.NewStore(d.Pool), log, t0); err != nil {
 			t.Fatal(err)
 		}

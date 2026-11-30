@@ -18,7 +18,7 @@ acceptance:
   - "The item \"Message layout\" leaves Pending in `design/facts.md`, and the contracts of S-210 and S-211 cite the new entries: any assumption the facts contradict is corrected in them, or proposed as a change of the PRD in the pull request."
 verify: "make lint"
 operator_attention: true
-issue: null
+issue: 816
 ---
 
 # S-209. Spike: how many fields Slack takes in one section, and where a Mattermost attachment draws its fields

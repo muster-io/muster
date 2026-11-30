@@ -338,12 +338,17 @@ describe("the preview Where alerts go", () => {
   });
 
   test("asks nothing for a new Route without a Matcher", async () => {
+    // The pause that the render starts runs on a clock the test moves, so the test ends it without waiting.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await renderPreview({ enabled: false });
     await expect
       .element(page.getByTestId("delivery-preview-needs-matchers"))
       .toHaveTextContent("Add a Matcher to see where alerts go.");
-    await new Promise((done) => setTimeout(done, PREVIEW_PAUSE + 200));
+    await advance(PREVIEW_PAUSE);
     expect(server.bodies).toHaveLength(0);
+    // The Query notifications that wait on the fake clock run before the real clock takes over again.
+    vi.runOnlyPendingTimers();
+    vi.useRealTimers();
   });
 
   test("tells a refusal about the fields, and a failure with its reason", async () => {

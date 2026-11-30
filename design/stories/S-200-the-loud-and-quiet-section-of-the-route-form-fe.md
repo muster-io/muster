@@ -30,7 +30,7 @@ acceptance:
   - "[C-36.AC-10] Every new text exists in English and Russian, and the Routes list needs no change (`route-loud-quiet.spec.ts`, the missing-key check of `make ci`)."
 verify: "make ci e2e-web"
 operator_attention: false
-issue: null
+issue: 807
 ---
 
 # S-200. The "Loud and Quiet" section of the Route form (FE)

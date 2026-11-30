@@ -34,7 +34,7 @@ acceptance:
   - "[C-42.FR-11] The built-in texts of the Test message of a Telegram or Slack run are in the language of the source's Route, for the built-in example that of the first Route, by name, that names the Destination; the Slack message stays within the limits of its blocks and Telegram's within its message length, with the shortening of the compact layout (`teststeps_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 839
 ---
 
 # S-232. The steps of a test run for Telegram and Slack Destinations (BE)

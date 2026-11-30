@@ -30,7 +30,7 @@ acceptance:
   - "[C-38.FR-6] The fake bridge records `order` with every message and edit in `/_fake/messages`, and a test message carries it too (`fakebridge_test.go`, `testmsg_test.go`)."
 verify: "make ci e2e-go"
 operator_attention: false
-issue: null
+issue: 819
 ---
 
 # S-212. The order of the blocks in the Bridge layout, the Bridge adapter, muster bridge check and the fake bridge (BE)
@@ -108,10 +108,10 @@ curl -s $FB/messages | jq -c '[.[] | select(.envelope.title | test("TemplatedAle
 
 ## Open questions
 
-- **`order` in the API's `MessageLayout`.** C-38 names `order` only in the `layout` of the `MessageInput` of
+- **`order` in the API's `MessageLayout` (settled).** C-38 names `order` only in the `layout` of the `MessageInput` of
   `api/bridge.yaml`. The preview's Bridge tab (C-38.FR-12) shows the `layout` the bridge would receive, which is
-  `MessageLayout` of `api/openapi.yaml` (S-126), so this story adds `order` there too; if the maintainer would rather
-  keep the two apart, S-215 returns it beside `layout` instead.
+  `MessageLayout` of `api/openapi.yaml` (S-126), so this story adds `order` there too. Settled by the maintainer
+  (journal D764, as this story recommended): `order` is in the API's `MessageLayout` too.
 
 ## Notes
 

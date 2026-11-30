@@ -2765,18 +2765,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (57)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (58)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":57`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":58`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":57`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":58`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2792,10 +2792,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (57)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (58)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":57`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":58`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -5883,6 +5883,141 @@ func TestIntegrationConnectionsManagedByVersion(t *testing.T) {
 		e.step(t, 1)
 		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 57 || column(t) != 1 {
 			t.Errorf("up again: version %d, dirty %v, %v, %d columns", v, dirty, err, column(t))
+		}
+	})
+}
+
+// TestIntegrationPagesDestinationTypes runs 0058 over a database at 57 with an Alert Group, its deliveries in a
+// Mattermost and a Telegram Destination and three Pages by Mention: one with Thread replies in both, two of them in
+// Telegram, one with a reply in Telegram alone and one whose replies are gone. Up adds pages.destination_types, a
+// nullable text[] without a default, a CHECK or an index, and fills it from the replies each Page still has, each type
+// once in alphabetical order, leaving null the Page without any; the whole file runs again over the column, as after a
+// failed fill; down drops the column and keeps the Pages; up again fills it again.
+func TestIntegrationPagesDestinationTypes(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, 57)
+		e.exec(t, `INSERT INTO routes (org_id, public_id, name, position, urgent, group_key, reopen_window_seconds,
+			grace_period_seconds, urgent_rise_removes_ack, snooze_durations_seconds, thread_batching_window_seconds,
+			storm_threshold, language, ack_timeout_enabled, ack_timeout_first_interval_seconds, reminders_enabled,
+			reminders_first_interval_seconds, reminders_cap_seconds, auto_unacknowledge, created_at, updated_at)
+			SELECT id, 'RT0000000000DT', 'r', 1, false, '{alertname}', 0, 0, true, '{}', 0, 10, 'en', true, 900,
+				false, 60, 60, false, '2026-11-30', '2026-11-30'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO alert_groups (org_id, public_id, number, route_id, group_key_labels, group_key_values,
+			group_key_sha256, title, common_labels, common_annotations, integration_ids, status, severity_level, urgent,
+			created_at, last_changed_at)
+			SELECT org_id, 'AG0000000000DT', 1, id, '{alertname}', '{}', sha256('g'), 't', '{}', '{}', '{}', 'firing',
+				'warning', false, '2026-11-30', '2026-11-30'
+			FROM routes`)
+		e.exec(t, `INSERT INTO connections (org_id, public_id, type, name, mattermost_server_url, bot_token_ciphertext,
+			bot_token_key_id, bot_token_updated_at, limiter_limit, limiter_per_seconds, created_at, updated_at)
+			SELECT id, 'CN0000000000M1', 'mattermost', 'mm', 'http://mm', '\x00', 'k1', '2026-11-30', 1, 1,
+				'2026-11-30', '2026-11-30'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO connections (org_id, public_id, type, name, telegram_bot_api_base_url,
+			telegram_update_mode, bot_token_ciphertext, bot_token_key_id, bot_token_updated_at, limiter_limit,
+			limiter_per_seconds, created_at, updated_at)
+			SELECT id, 'CN0000000000T1', 'telegram', 'tg', 'https://api.telegram.org', 'long_polling', '\x00', 'k1',
+				'2026-11-30', 1, 1, '2026-11-30', '2026-11-30'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO destinations (org_id, public_id, type, name, connection_id, mattermost_team_id,
+			mattermost_channel_id, mentions, limiter_limit, limiter_per_seconds, health, created_at, updated_at)
+			SELECT org_id, 'DS0000000000M1', 'mattermost', 'mm', id, 'team', 'alerts', '{}', 1, 1, 'healthy',
+				'2026-11-30', '2026-11-30'
+			FROM connections WHERE type = 'mattermost'`)
+		e.exec(t, `INSERT INTO destinations (org_id, public_id, type, name, connection_id, telegram_channel_id, mentions,
+			limiter_limit, limiter_per_seconds, health, created_at, updated_at)
+			SELECT org_id, 'DS0000000000T1', 'telegram', 'tg', id, '@alerts', '{}', 1, 1, 'healthy', '2026-11-30',
+				'2026-11-30'
+			FROM connections WHERE type = 'telegram'`)
+		e.exec(t, `INSERT INTO deliveries (org_id, destination_id, alert_group_id, state, urgent, next_attempt_at,
+			created_at, updated_at)
+			SELECT g.org_id, d.id, g.id, 'delivered', false, '2026-11-30', '2026-11-30', '2026-11-30'
+			FROM alert_groups g, destinations d`)
+		e.exec(t, `INSERT INTO escalation_runs (org_id, public_id, alert_group_id, chain_name, sources, steps, state,
+			generation, started_at)
+			SELECT org_id, 'ER0000000000DT', id, 'payments', '[{"kind":"route"}]', '[]', 'running', 1, '2026-11-30'
+			FROM alert_groups`)
+		e.exec(t, `INSERT INTO pages (org_id, alert_group_id, escalation_run_id, step_number, kind, importance, state,
+			created_at)
+			SELECT org_id, alert_group_id, id, n, 'mention', 'normal', 'pending', '2026-11-30'
+			FROM escalation_runs, generate_series(1, 3) AS n`)
+		reply := func(step int, dest string) {
+			t.Helper()
+			e.exec(t, `INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event,
+				event_seqs, loudness, mentions, state, next_attempt_at, sent_at, created_at, page_id, paged_user_ids,
+				page_source)
+				SELECT x.org_id, x.id, x.alert_group_id, x.destination_id, 'paged', '{1}', 'loud', '{paged}', 'sent',
+					'2026-11-30', '2026-11-30', '2026-11-30', p.id, '{}', 'route'
+				FROM deliveries x
+				JOIN destinations d ON d.id = x.destination_id
+				JOIN pages p ON p.alert_group_id = x.alert_group_id
+				WHERE d.public_id = '`+dest+`' AND p.step_number = `+strconv.Itoa(step))
+		}
+		reply(1, "DS0000000000T1")
+		reply(1, "DS0000000000M1")
+		reply(1, "DS0000000000T1")
+		reply(2, "DS0000000000T1")
+		column := func(t *testing.T) int {
+			t.Helper()
+			return e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
+				AND table_name = 'pages' AND column_name = 'destination_types' AND data_type = 'ARRAY'
+				AND udt_name = '_text' AND is_nullable = 'YES' AND column_default IS NULL`)
+		}
+		others := func(t *testing.T) int {
+			t.Helper()
+			return e.count(t, `SELECT (SELECT count(*) FROM information_schema.columns
+				WHERE table_schema = current_schema() AND column_name = 'destination_types')
+				+ (SELECT count(*) FROM pg_constraint WHERE pg_get_constraintdef(oid) LIKE '%destination_types%')
+				+ (SELECT count(*) FROM pg_indexes WHERE indexdef LIKE '%destination_types%')`)
+		}
+		filled := func(t *testing.T) string {
+			t.Helper()
+			var out string
+			if err := e.d.Pool.QueryRow(t.Context(), `SELECT string_agg(step_number || ':' ||
+				coalesce(array_to_string(destination_types, ','), 'null'), ' ' ORDER BY step_number)
+				FROM pages`).Scan(&out); err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		if got := others(t); got != 0 {
+			t.Fatalf("before 0058: %d columns, constraints or indexes name destination_types", got)
+		}
+		e.step(t, 1)
+		if got, all := column(t), others(t); got != 1 || all != 1 {
+			t.Errorf("after up: %d columns destination_types, %d columns, constraints or indexes name it", got, all)
+		}
+		if got := filled(t); got != "1:mattermost,telegram 2:telegram 3:null" {
+			t.Errorf("after up: the pages read %s", got)
+		}
+		// A fill that failed, as on its statement_timeout, leaves the schema dirty at 58 with the column: once the
+		// version is set back, the whole file runs again.
+		e.exec(t, `UPDATE pages SET destination_types = NULL`)
+		if err := e.mm.Force(57); err != nil {
+			t.Fatal(err)
+		}
+		e.step(t, 1)
+		if got := filled(t); got != "1:mattermost,telegram 2:telegram 3:null" || column(t) != 1 {
+			t.Errorf("run again over the column: the pages read %s, %d columns", got, column(t))
+		}
+		e.exec(t, `INSERT INTO pages (org_id, alert_group_id, escalation_run_id, step_number, kind, importance, state,
+			created_at, destination_types)
+			SELECT org_id, alert_group_id, id, 4, 'mention', 'normal', 'pending', '2026-11-30', '{}'
+			FROM escalation_runs`)
+		e.step(t, -1)
+		if got := others(t); got != 0 {
+			t.Errorf("after down: %d columns, constraints or indexes name destination_types", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM pages`); got != 4 {
+			t.Errorf("after down: %d pages", got)
+		}
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 58 || column(t) != 1 {
+			t.Errorf("up again: version %d, dirty %v, %v, %d columns", v, dirty, err, column(t))
+		}
+		if got := filled(t); got != "1:mattermost,telegram 2:telegram 3:null 4:null" {
+			t.Errorf("up again: the pages read %s", got)
 		}
 	})
 }

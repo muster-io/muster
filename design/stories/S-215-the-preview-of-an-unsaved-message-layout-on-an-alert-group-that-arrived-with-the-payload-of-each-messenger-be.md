@@ -32,7 +32,7 @@ acceptance:
   - "[C-38.FR-13, C-38.AC-7] The operation needs `templates:preview`: a Responder's token gets `403`, an Admin's `200`; the preview has no switch to show the original of a value (`templates_test.go`, `test/e2e/layout_preview_test.go`)."
 verify: "make ci e2e-go"
 operator_attention: false
-issue: null
+issue: 822
 ---
 
 # S-215. The preview of an unsaved message layout on an Alert Group that arrived, with the payload of each messenger (BE)
@@ -127,17 +127,16 @@ the place of the first of the three blocks) and the Bridge Destination whose fak
 
 ## Open questions
 
-- **The names of the new result fields (non-blocking).** C-38.FR-12 names what the preview shows — the Mattermost
+- **The names of the new result fields (settled).** C-38.FR-12 names what the preview shows — the Mattermost
   attachment, the Slack blocks, the Telegram HTML with its inline keyboard, the Bridge body with `layout` and `buttons`,
   the number of blocks, what shortening cut — but not the fields of the result. This story names them `payload`
   (`mattermost_attachment`, `slack_blocks`, `telegram_html`, `telegram_keyboard`, `bridge_buttons`),
-  `slack_block_count` and `cut`; if the maintainer chooses other names, only the spec, the handler and S-218's client
-  code change.
-- **Redaction rules (#373).** C-38.FR-13 has the preview apply the Redaction rules as delivery does and mark each
-  replaced value, "from the Redaction rules on". They are not specified yet (L2 §1.5), so this story has nothing to
-  call; the story that specifies them adds the preview to its files and its acceptance (the replaced values marked in
-  the `output`, no switch to show the original). Confirm that C-38.FR-13 is complete with the permission rule and that
-  clause is a later story's, not an `open` row here.
+  `slack_block_count` and `cut`. Settled by the maintainer (journal D764): the names of the 0.2.x stories are accepted.
+- **Redaction rules (#373) (settled).** C-38.FR-13 has the preview apply the Redaction rules as delivery does and mark
+  each replaced value, "from the Redaction rules on". They are not specified yet (L2 §1.5), so this story has nothing to
+  call. Settled by the maintainer (journal D764, as this story recommended): C-38.FR-13 is complete here with the
+  permission rule, and the story that specifies the Redaction rules adds the preview to its files and its acceptance
+  (the replaced values marked in the `output`, no switch to show the original).
 
 ## Notes
 

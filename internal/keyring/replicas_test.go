@@ -19,6 +19,7 @@ import (
 	"github.com/muster-io/muster/internal/config"
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
+	"github.com/muster-io/muster/internal/db/dbtest/migrated"
 	"github.com/muster-io/muster/internal/logging"
 )
 
@@ -26,18 +27,15 @@ func TestMain(m *testing.M) {
 	os.Exit(dbtest.Main(context.Background(), m))
 }
 
-func migrated(t *testing.T, s dbtest.Server) *db.DB {
+func openMigrated(t *testing.T, s dbtest.Server) *db.DB {
 	t.Helper()
-	u := logging.Secret(s.NewDatabase(t))
+	u := logging.Secret(migrated.NewDatabase(t, s))
 	conn := config.Database{URL: u, SSLMode: "disable"}
 	d, err := db.Open(t.Context(), conn, conn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(d.Close)
-	if err := d.Migrate(t.Context(), logging.New(&bytes.Buffer{}, logging.LevelInfo)); err != nil {
-		t.Fatal(err)
-	}
 	return d
 }
 
@@ -45,7 +43,7 @@ func migrated(t *testing.T, s dbtest.Server) *db.DB {
 // with the first key of the replica that took the lock first, and both open it.
 func TestIntegrationCanaryUnderTheMigrationLock(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
-		d := migrated(t, s)
+		d := openMigrated(t, s)
 		store := NewStore(d.Pool)
 		keyrings := []*Keyring{newKeyring(t, 'a', 'b'), newKeyring(t, 'b', 'a')}
 		states := make([]State, len(keyrings))
@@ -95,7 +93,7 @@ func TestIntegrationCanaryUnderTheMigrationLock(t *testing.T) {
 // on an active key that is not held and the removal at shutdown.
 func TestIntegrationReplicaRecords(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
-		d := migrated(t, s)
+		d := openMigrated(t, s)
 		ctx := t.Context()
 		store := NewStore(d.Pool)
 		k := newKeyring(t, 'a', 'b')
