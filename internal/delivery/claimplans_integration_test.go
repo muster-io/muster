@@ -126,6 +126,12 @@ func TestIntegrationClaimsUpdateByKey(t *testing.T) {
 					LeaseUntil: lease, OrgID: org, Due: now, Now: now, Lim: 10})
 				return err
 			}},
+			{"ClaimDueDeliveriesPastBroken", "deliveries", func(ctx context.Context, tx pgx.Tx) error {
+				_, err := deliverydb.New(tx).ClaimDueDeliveriesPastBroken(ctx,
+					deliverydb.ClaimDueDeliveriesPastBrokenParams{Owner: "r1", LeaseUntil: lease, OrgID: org, Due: now,
+						Now: now, Lim: 10})
+				return err
+			}},
 			{"ClaimDueReplies", "thread_replies", func(ctx context.Context, tx pgx.Tx) error {
 				_, err := deliverydb.New(tx).ClaimDueReplies(ctx, deliverydb.ClaimDueRepliesParams{Owner: "r1",
 					LeaseUntil: lease, OrgID: org, Due: now, Now: now, Lim: 10})
@@ -349,6 +355,18 @@ func TestIntegrationClaimChoicesReadTheirBatch(t *testing.T) {
 				SkipConnections: conns, Lim: 10})
 			return len(rows), err
 		}
+		// The claim past a Broken front, whose start is the probe of the deliveries' gate, claims the same rows.
+		claimPast := func(ctx context.Context, tx pgx.Tx, dests, conns []int64) (int, error) {
+			rows, err := deliverydb.New(tx).ClaimDueDeliveriesPastBroken(ctx,
+				deliverydb.ClaimDueDeliveriesPastBrokenParams{Owner: "r1", LeaseUntil: lease, OrgID: org, Due: now,
+					Now: now, SkipDestinations: dests, SkipConnections: conns, Lim: 10})
+			return len(rows), err
+		}
+		deliverySkips := []skips{{"nothing skipped", nil, nil, 10},
+			{"a Destination skipped", []int64{first}, nil, 10},
+			{"the Connections skipped beside a Broken Destination with due work", nil, both, 0},
+			{"the Connection skipped beside a healthy Destination with only later work", nil, []int64{l.conn}, 0},
+			{"every Destination with due work skipped beside idle ones", batch, nil, 0}}
 		// The gates look only at healthy Destinations, and the deliveries' probe only at work that is due; the probe
 		// of the webhook claim takes any pending event, and the gate of the replies any healthy Destination, so a
 		// healthy Destination with later work outside the lists lets those two claims read past the skipped rows.
@@ -357,11 +375,8 @@ func TestIntegrationClaimChoicesReadTheirBatch(t *testing.T) {
 			claim       claimFunc
 			skips       []skips
 		}{
-			{"ClaimDueDeliveries", "deliveries", claimDeliveries, []skips{{"nothing skipped", nil, nil, 10},
-				{"a Destination skipped", []int64{first}, nil, 10},
-				{"the Connections skipped beside a Broken Destination with due work", nil, both, 0},
-				{"the Connection skipped beside a healthy Destination with only later work", nil, []int64{l.conn}, 0},
-				{"every Destination with due work skipped beside idle ones", batch, nil, 0}}},
+			{"ClaimDueDeliveries", "deliveries", claimDeliveries, deliverySkips},
+			{"ClaimDueDeliveriesPastBroken", "deliveries", claimPast, deliverySkips},
 			{"ClaimDueWebhookEvents", "webhook_events", func(ctx context.Context, tx pgx.Tx, dests, _ []int64) (int,
 				error) {
 				rows, err := deliverydb.New(tx).ClaimDueWebhookEvents(ctx, deliverydb.ClaimDueWebhookEventsParams{
@@ -395,6 +410,8 @@ func TestIntegrationClaimChoicesReadTheirBatch(t *testing.T) {
 			FROM alert_groups g WHERE g.org_id = $1 AND g.title = 'batch'`, l.orgID, now, first)
 		l.exec(t, `ANALYZE deliveries`)
 		check("ClaimDueDeliveries", "deliveries", claimDeliveries,
+			skips{"every delivery on one Destination, skipped beside idle ones", []int64{first}, nil, 0})
+		check("ClaimDueDeliveriesPastBroken", "deliveries", claimPast,
 			skips{"every delivery on one Destination, skipped beside idle ones", []int64{first}, nil, 0})
 	})
 }

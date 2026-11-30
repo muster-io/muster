@@ -478,6 +478,10 @@ func routePolicyOf(p routing.Policy) gen.RoutePolicy {
 	for i, d := range p.SnoozeDurationsSeconds {
 		snooze[i] = int(d)
 	}
+	loud := make([]gen.MentionEvent, len(p.LoudEvents))
+	for i, e := range p.LoudEvents {
+		loud[i] = gen.MentionEvent(e)
+	}
 	return gen.RoutePolicy{
 		ReopenWindowSeconds: int(p.ReopenWindowSeconds), GracePeriodSeconds: int(p.GracePeriodSeconds),
 		UrgentRiseRemovesAck: p.UrgentRiseRemovesAck, SnoozeDurationsSeconds: snooze,
@@ -489,7 +493,7 @@ func routePolicyOf(p routing.Policy) gen.RoutePolicy {
 			FirstIntervalSeconds: int(p.AckTimeout.FirstIntervalSeconds)},
 		Reminders: gen.RemindersPolicy{Enabled: p.Reminders.Enabled,
 			FirstIntervalSeconds: int(p.Reminders.FirstIntervalSeconds), CapSeconds: int(p.Reminders.CapSeconds)},
-		AutoUnacknowledge: p.AutoUnacknowledge,
+		AutoUnacknowledge: p.AutoUnacknowledge, LoudEvents: &loud, NewAlertsRemoveAck: &p.NewAlertsRemoveAck,
 	}
 }
 
@@ -502,7 +506,7 @@ func routeInputOf(in gen.RouteInput) routing.Input {
 		Policy: routingPolicyOf(in.Policy), OwningTeamID: owningTeamOf(in.OwningTeamId),
 		Keep: routing.KeepTemplates{RootMessage: !t.RootMessage.IsSpecified(), Line: !t.Line.IsSpecified(),
 			AckTimeoutNotice: !t.AckTimeoutNotice.IsSpecified()}, OwnMessageLabels: in.OwnMessageLabels,
-		ManagedBy: managedByIn(in.ManagedBy)}
+		KeepNewAlertsRemoveAck: in.Policy.NewAlertsRemoveAck == nil, ManagedBy: managedByIn(in.ManagedBy)}
 	if in.MessageLabels != nil {
 		out.MessageLabels = append([]string{}, *in.MessageLabels...)
 	}
@@ -543,7 +547,7 @@ func routingPolicyOf(p gen.RoutePolicy) routing.Policy {
 	for i, d := range p.SnoozeDurationsSeconds {
 		snooze[i] = int64(d)
 	}
-	return routing.Policy{
+	out := routing.Policy{
 		ReopenWindowSeconds: int64(p.ReopenWindowSeconds), GracePeriodSeconds: int64(p.GracePeriodSeconds),
 		UrgentRiseRemovesAck: p.UrgentRiseRemovesAck, SnoozeDurationsSeconds: snooze,
 		ThreadBatchingWindowSeconds: int64(p.ThreadBatchingWindowSeconds), StormThreshold: int64(p.StormThreshold),
@@ -556,6 +560,17 @@ func routingPolicyOf(p gen.RoutePolicy) routing.Policy {
 			FirstIntervalSeconds: int64(p.Reminders.FirstIntervalSeconds), CapSeconds: int64(p.Reminders.CapSeconds)},
 		AutoUnacknowledge: p.AutoUnacknowledge,
 	}
+	// Left out, the Loud and Quiet settings stay nil and unset, which routing reads as left out (C-36.FR-10).
+	if p.LoudEvents != nil {
+		out.LoudEvents = make([]string, len(*p.LoudEvents))
+		for i, e := range *p.LoudEvents {
+			out.LoudEvents[i] = string(e)
+		}
+	}
+	if p.NewAlertsRemoveAck != nil {
+		out.NewAlertsRemoveAck = *p.NewAlertsRemoveAck
+	}
+	return out
 }
 
 // templateOf is a template as given: nil when it is absent or null, which is the built-in template; an update keeps
