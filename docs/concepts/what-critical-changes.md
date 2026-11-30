@@ -36,7 +36,12 @@ The end of a Snooze or of an acknowledgement on a rise
     Firing again, and the change is Loud, with the reason. It Mentions the Owner it removed and the Destination's
     Mention entries for `rise_to_urgent` ([Loud and Quiet](loud-and-quiet.md#which-changes-are-loud),
     [Statuses and commands](statuses-and-commands.md#transitions-muster-makes-on-its-own)). A rise that changes
-    nothing else is Quiet.
+    nothing else is Quiet. The rise is checked first: where a Route also has **New Alerts remove the acknowledgement**
+    on, an Alert that raises the Alert Group to Urgent and removes the acknowledgement does so as a rise, and not a second
+    time as a new Alert ([New Alerts remove the
+    acknowledgement](loud-and-quiet.md#the-order-against-the-rise-to-urgent)). Whether the rise is Loud for the
+    Destination's Mention entries is the Route's **Rise to critical** event ([Loud and
+    Quiet](loud-and-quiet.md#set-per-route)).
 
 The filter and the column of the list
 :   The list of [Alert Groups](alert-groups.md#in-the-web-ui) has the filter **Urgent**, which shows only the Urgent

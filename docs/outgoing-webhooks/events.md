@@ -147,7 +147,8 @@ One `POST` per lifecycle event, with the version 1 body as `application/json`:
 :   The lifecycle event, one of the names below.
 
 `notify`
-:   `true` exactly when the event is Loud.
+:   `true` exactly when the event is Loud. An event that its Route does not list as a Loud event is `false`, with no
+    `mentions` ([Loud and Quiet](../concepts/loud-and-quiet.md#set-per-route)).
 
 `mentions`
 :   Who the event mentions under the Destination's Mention entries, as data: `{"type": "everyone", "token": …}`,
