@@ -11,6 +11,7 @@ import (
 
 	"github.com/muster-io/muster/internal/api/gen"
 	"github.com/muster-io/muster/internal/destinations"
+	"github.com/muster-io/muster/internal/maintenance"
 	"github.com/muster-io/muster/internal/managedby"
 	"github.com/muster-io/muster/internal/publicid"
 	"github.com/muster-io/muster/internal/teams"
@@ -116,8 +117,12 @@ func (s *Server) GetTeam(ctx context.Context, req gen.GetTeamRequestObject) (gen
 	if err != nil {
 		return nil, err
 	}
+	body := teamOf(t)
+	if body.Maintenance, err = s.objectMaintenance(ctx, maintenance.ObjectTeam, t.PublicID); err != nil {
+		return nil, err
+	}
 	tag := etag(t.Version)
-	return gen.GetTeam200JSONResponse{Body: teamOf(t), Headers: gen.GetTeam200ResponseHeaders{ETag: &tag}}, nil
+	return gen.GetTeam200JSONResponse{Body: body, Headers: gen.GetTeam200ResponseHeaders{ETag: &tag}}, nil
 }
 
 // UpdateTeam is updateTeam, with If-Match.

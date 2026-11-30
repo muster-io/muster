@@ -4,6 +4,7 @@
  */
 import type { DestinationRef } from './destinationRef';
 import type { EscalationChainRef } from './escalationChainRef';
+import type { ObjectMaintenance } from './objectMaintenance';
 import type { PublicId } from './publicId';
 import type { RouteInput } from './routeInput';
 import type { RouteStorm } from './routeStorm';
@@ -14,6 +15,8 @@ export type Route = RouteInput & ({
   id: PublicId;
   /** The Team that owns the Route, null when none does. */
   owning_team: TeamRef | null;
+  /** Set on `getRoute` for a caller who holds `maintenance:read`, omitted otherwise. The Default route may have windows like any Route. */
+  maintenance?: ObjectMaintenance;
   /** Zero-based position in evaluation order; the Default route is last. */
   position: number;
   is_default: boolean;
@@ -34,6 +37,8 @@ export type Route = RouteInput & ({
   id: PublicId;
   /** The Team that owns the Route, null when none does. */
   owning_team: TeamRef | null;
+  /** Set on `getRoute` for a caller who holds `maintenance:read`, omitted otherwise. The Default route may have windows like any Route. */
+  maintenance?: ObjectMaintenance;
   /** Zero-based position in evaluation order; the Default route is last. */
   position: number;
   is_default: boolean;

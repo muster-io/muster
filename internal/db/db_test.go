@@ -341,8 +341,8 @@ func TestMigrationsContiguous(t *testing.T) {
 
 func TestKnownVersion(t *testing.T) {
 	v, err := KnownVersion()
-	if err != nil || v != 62 {
-		t.Errorf("KnownVersion = %d, %v; want 62", v, err)
+	if err != nil || v != 63 {
+		t.Errorf("KnownVersion = %d, %v; want 63", v, err)
 	}
 	fsys := fstest.MapFS{
 		"m/0001_init.up.sql":   {Data: []byte("SELECT 1;")},
@@ -977,7 +977,7 @@ func TestDriver(t *testing.T) {
 		t.Fatalf("Up: %v", err)
 	}
 	_, _ = m.Close()
-	if len(c.execs) != 187 || !strings.HasPrefix(c.execs[0], "CREATE TABLE IF NOT EXISTS schema_migrations") ||
+	if len(c.execs) != 190 ||!strings.HasPrefix(c.execs[0], "CREATE TABLE IF NOT EXISTS schema_migrations") ||
 		c.execs[1] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (1, true)" ||
 		!strings.Contains(c.execs[2], "CREATE EXTENSION IF NOT EXISTS pg_trgm") ||
 		c.execs[3] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (1, false)" ||
@@ -1165,7 +1165,10 @@ func TestDriver(t *testing.T) {
 		c.execs[183] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (61, false)" ||
 		c.execs[184] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (62, true)" ||
 		!strings.Contains(c.execs[185], "ALTER TABLE routes ADD COLUMN message_layout jsonb") ||
-		c.execs[186] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (62, false)" {
+		c.execs[186] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (62, false)" ||
+		c.execs[187] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (63, true)" ||
+		!strings.Contains(c.execs[188], "CREATE TABLE maintenance_windows") ||
+		c.execs[189] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (63, false)" {
 		t.Errorf("statements %q", c.execs)
 	}
 

@@ -30,6 +30,7 @@ const (
 	EscalationRun      Prefix = "ER"
 	GatewayContact     Prefix = "GC"
 	LinkRule           Prefix = "KR"
+	MaintenanceWindow  Prefix = "MW"
 	Note               Prefix = "NE"
 	IntegrationToken   Prefix = "NK"
 	Integration        Prefix = "NT"
