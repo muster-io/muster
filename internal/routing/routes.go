@@ -256,7 +256,8 @@ func (k KeepTemplates) keep(t *Templates, stored Templates) {
 }
 
 // loudAndQuiet is the policy of in with the Loud and Quiet settings it leaves out taken from stored: the Route's on an
-// update, the Paging profile's on a creation (C-36.FR-10). The Loud events are a copy in the order of mentions.Events.
+// update, the Paging profile's on a creation (C-36.FR-10). The Loud events are a copy in the order of mentions.Events,
+// the order in which Mention entries store theirs (mentions.ordered).
 func (in Input) loudAndQuiet(stored Policy) Policy {
 	p := in.Policy
 	events := p.LoudEvents
@@ -459,7 +460,8 @@ type Input struct {
 	// Keep are the templates an update leaves as they are stored.
 	Keep KeepTemplates
 	// KeepNewAlertsRemoveAck says the request left Policy.NewAlertsRemoveAck out: an update keeps the stored value and
-	// a creation takes that of the Paging profile (C-36.FR-10).
+	// a creation takes that of the Paging profile (C-36.FR-10). Unlike a nil Policy.LoudEvents, its zero value does
+	// not keep: a caller that updates a Route without setting it stores Policy.NewAlertsRemoveAck as given.
 	KeepNewAlertsRemoveAck bool
 	// OwningTeamID is the public_id of the Team that owns the Route: nil keeps the stored one on an update and is none
 	// on a creation, and an empty string clears it.

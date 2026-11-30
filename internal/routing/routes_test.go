@@ -1264,6 +1264,7 @@ func TestLoudEventsOfMentions(t *testing.T) {
 	if err := checkLoudEvents(nil); err != nil {
 		t.Errorf("left out = %v", err)
 	}
+	// It replaces the package variable mentions.Events, so neither it nor any test of this package runs in parallel.
 	saved := mentions.Events
 	t.Cleanup(func() { mentions.Events = saved })
 	mentions.Events = append(slices.Clone(saved), "added_event")

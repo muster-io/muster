@@ -56,7 +56,8 @@ issue: 804
 ## Contracts
 
 - **Spec** (`api/openapi.yaml`, changed first, then generated): `RoutePolicy` gains `loud_events` (an array of
-  `MentionEvent`, the schema of C-28.FR-1, unique items by value) and `new_alerts_remove_ack` (boolean). Both are
+  `MentionEvent`, the schema of C-28.FR-1, each at most once, without `uniqueItems`, so that a duplicate reaches the
+  domain's `422` below) and `new_alerts_remove_ack` (boolean). Both are
   properties of the shared schema and not in its `required` list: optional in the input of `createRoute` and
   `updateRoute` (C-36.FR-10), always present in a read. `RouteProfile.policy` carries both, which is what
   `listRouteProfiles` returns. A duplicate in `loud_events` is refused with `422` `duplicate` at
