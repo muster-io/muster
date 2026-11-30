@@ -3904,6 +3904,10 @@
       "alertsAdded_few": "Добавлены {{count}} алерта",
       "alertsAdded_many": "Добавлено {{count}} алертов",
       "alertsAdded_other": "Добавлено {{count}} алерта",
+      "alertsAddedRemovingAck_one": "Добавлен {{count}} алерт, подтверждение снято: {{reason}}",
+      "alertsAddedRemovingAck_few": "Добавлены {{count}} алерта, подтверждение снято: {{reason}}",
+      "alertsAddedRemovingAck_many": "Добавлено {{count}} алертов, подтверждение снято: {{reason}}",
+      "alertsAddedRemovingAck_other": "Добавлено {{count}} алерта, подтверждение снято: {{reason}}",
       "annotationsChanged": "Изменились аннотации",
       "autoUnacknowledged": "Подтверждение снято автоматически",
       "autoUnacknowledgedWith": "Подтверждение снято автоматически: {{reason}}",
@@ -3958,6 +3962,7 @@
     "quiet": "Тихо",
     "reasons": {
       "minimumSeverity": "Минимальная важность маршрута",
+      "newAlerts": "Пришли новые алерты",
       "noAnswer": "нет ответа на два последних напоминания",
       "ownerDeleted": "владелец удалён",
       "ownerDisabled": "владелец отключён"

@@ -2082,3 +2082,142 @@ func TestIntegrationLoudEvents(t *testing.T) {
 		}
 	})
 }
+
+// TestIntegrationNewAlertsRemoveAck is C-36.FR-6, FR-7, C-36.AC-5 and AC-7 on PostgreSQL: on the Route
+// "payments-critical" with new_alerts_remove_ack on, read with its policy by grouping, a new Alert of another service
+// joining the Alert Group Alice acknowledged makes it firing without an Owner and records alerts_added of the kind alerts,
+// Loud with owner and new_alerts, from acknowledged to firing, Alice as the previous Owner and the reason code
+// new_alerts, as the system; nothing goes to the Audit log, the first acknowledgement stays Alice's, the Reminder
+// timer goes and the ack timeout starts over at 15 minutes; her next Acknowledge is an acknowledged, not a takeover. A
+// critical Alert joining an acknowledged warning Alert Group records the rise that removes the acknowledgement and
+// the Quiet alerts_added with urgent_rise_removes_ack on, and alerts_added that removes it with it off; a new Alert of a
+// snoozed Alert Group leaves it snoozed.
+func TestIntegrationNewAlertsRemoveAck(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		aliceID := e.user(t, "SRAAAAAAAAAAA1", "alice")
+		alice := groups.Caller{Actor: audit.User(aliceID, "SRAAAAAAAAAAA1"), Transport: audit.TransportUI,
+			Permissions: []auth.Permission{groups.PermissionAcknowledge, groups.PermissionSnooze}}
+		p := routing.Profiles()[0].Policy
+		p.NewAlertsRemoveAck = true
+		r, err := e.routes.Create(ctx, by, routing.Input{Name: "payments-critical", GroupKey: []string{"alertname"},
+			Policy: p, Matchers: []routing.Matcher{{Label: "team", Op: "=", Value: "payments"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		const s1 = "2026-10-07T11:00:00Z"
+		pay := func(name, service, severity string) string {
+			return alert("firing", s1, "alertname", name, "team", "payments", "service", service, "severity", severity)
+		}
+		acknowledged := func(name string) (string, int64) {
+			t.Helper()
+			key := `{}:{alertname=\"` + name + `\"}`
+			e.process(t, key, pay(name, "api", "warning"))
+			var id string
+			if err := e.d.Pool.QueryRow(ctx, `SELECT g.public_id FROM alert_group_alerts m
+				JOIN alerts a ON a.id = m.alert_id JOIN alert_groups g ON g.id = m.alert_group_id
+				WHERE a.labels->>'alertname' = $1 ORDER BY m.id DESC LIMIT 1`, name).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			gid := e.groupID(t, id)
+			if err := e.groups.MarkPublished(ctx, gid, e.clock.Now(), true); err != nil {
+				t.Fatal(err)
+			}
+			e.clock.Advance(time.Minute)
+			if _, err := e.groups.Acknowledge(ctx, alice, id); err != nil {
+				t.Fatal(err)
+			}
+			e.clock.Advance(time.Minute)
+			return id, gid
+		}
+		ga, id := acknowledged("PaymentsDown")
+		removed := e.clock.Now()
+		e.process(t, `{}:{alertname=\"PaymentsDown\"}`, pay("PaymentsDown", "api", "warning"),
+			pay("PaymentsDown", "web", "warning"))
+		v, err := e.groups.Get(ctx, ga)
+		if err != nil || v.Status != groups.StatusFiring || v.Owner != nil {
+			t.Fatalf("after the new alert = %v %+v", err, v)
+		}
+		page, err := e.groups.Timeline(ctx, ga, groups.TimelineFilter{Ascending: true, Limit: 100,
+			Kinds: []groups.Kind{groups.KindAlerts}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		x := page.Entries[len(page.Entries)-1]
+		if x.Event != string(groups.EventAlertsAdded) || x.Kind != groups.KindAlerts || x.Loudness != groups.Loud ||
+			!slices.Equal(x.Mentions, []string{"owner", "new_alerts"}) || x.From != groups.StatusAcknowledged ||
+			x.To != groups.StatusFiring || x.PreviousOwner == nil || x.PreviousOwner.PublicID != "SRAAAAAAAAAAA1" ||
+			x.ReasonCode != groups.ReasonCodeNewAlerts || x.Actor.Kind != "system" || x.Actor.Transport != "system" {
+			t.Errorf("the removal %+v", x)
+		}
+		if n := e.count(t, `SELECT count(*) FROM alert_groups WHERE id = $1 AND first_acknowledged_by_user_id = $2
+			AND owner_user_id IS NULL AND acknowledged_at IS NULL AND ack_timeout_started_at = $3`, id, aliceID,
+			removed); n != 1 {
+			t.Error("the first acknowledgement, the owner or the ack timeout is wrong")
+		}
+		if n := e.count(t, `SELECT count(*) FROM timers WHERE alert_group_id = $1 AND kind = 'ack_timeout'
+			AND notice_number = 1 AND deadline = $2`, id, removed.Add(15*time.Minute)) +
+			e.count(t, `SELECT count(*) FROM timers WHERE alert_group_id = $1 AND kind = 'reminder'`, id); n != 1 {
+			t.Error("the ack timeout did not start over, or a reminder timer is left")
+		}
+		if n := e.count(t, `SELECT count(*) FROM audit_log WHERE action LIKE 'alert_group.%'`); n != 1 {
+			t.Errorf("%d audit entries, want the acknowledgement alone", n)
+		}
+		e.clock.Advance(time.Minute)
+		if _, err := e.groups.Acknowledge(ctx, alice, ga); err != nil {
+			t.Fatal(err)
+		}
+		if n := e.count(t, `SELECT count(*) FROM timeline_entries WHERE alert_group_id = $1 AND event = 'takeover'`,
+			id) + e.count(t, `SELECT count(*) FROM timeline_entries WHERE alert_group_id = $1 AND event = 'acknowledged'`,
+			id); n != 2 {
+			t.Errorf("acknowledged again: %d acknowledged and takeover entries, want 2 acknowledged", n)
+		}
+
+		// The rise to Urgent is checked first.
+		lines := func(id string) []string {
+			t.Helper()
+			page, err := e.groups.Timeline(ctx, id, groups.TimelineFilter{Ascending: true, Limit: 100})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out []string
+			for _, x := range page.Entries {
+				if x.Event == string(groups.EventAlertsAdded) || x.Event == string(groups.EventUrgencyRaised) {
+					out = append(out, fmt.Sprintf("%s/%s/%s>%s", x.Event, x.Loudness, x.From, x.To))
+				}
+			}
+			return out
+		}
+		gr, _ := acknowledged("PaymentsLatency")
+		e.process(t, `{}:{alertname=\"PaymentsLatency\"}`, pay("PaymentsLatency", "api", "warning"),
+			pay("PaymentsLatency", "web", "critical"))
+		if got, want := lines(gr), []string{"alerts_added/quiet/>",
+			"urgency_raised/loud/acknowledged>firing"}; !slices.Equal(got, want) {
+			t.Errorf("urgent_rise_removes_ack on: %v, want %v", got, want)
+		}
+		if _, err := e.d.Pool.Exec(ctx, `UPDATE routes SET urgent_rise_removes_ack = false WHERE id = $1`,
+			r.ID); err != nil {
+			t.Fatal(err)
+		}
+		go2, _ := acknowledged("PaymentsErrors")
+		e.process(t, `{}:{alertname=\"PaymentsErrors\"}`, pay("PaymentsErrors", "api", "warning"),
+			pay("PaymentsErrors", "web", "critical"))
+		if got, want := lines(go2), []string{"alerts_added/loud/acknowledged>firing",
+			"urgency_raised/quiet/firing>firing"}; !slices.Equal(got, want) {
+			t.Errorf("urgent_rise_removes_ack off: %v, want %v", got, want)
+		}
+
+		// A snoozed Alert Group keeps its Snooze.
+		gs, _ := acknowledged("PaymentsQueue")
+		until := e.clock.Now().Add(time.Hour)
+		if _, err := e.groups.Snooze(ctx, alice, gs, groups.SnoozeEnd{Until: &until}); err != nil {
+			t.Fatal(err)
+		}
+		e.process(t, `{}:{alertname=\"PaymentsQueue\"}`, pay("PaymentsQueue", "api", "warning"),
+			pay("PaymentsQueue", "web", "warning"))
+		if v, err := e.groups.Get(ctx, gs); err != nil || v.Status != groups.StatusSnoozed {
+			t.Errorf("snoozed = %v %+v", err, v)
+		}
+	})
+}

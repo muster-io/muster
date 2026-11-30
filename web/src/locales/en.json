@@ -3766,6 +3766,8 @@
       "alertResolved_other": "{{count}} alerts resolved",
       "alertsAdded_one": "{{count}} alert added",
       "alertsAdded_other": "{{count}} alerts added",
+      "alertsAddedRemovingAck_one": "{{count}} alert added, the acknowledgement removed: {{reason}}",
+      "alertsAddedRemovingAck_other": "{{count}} alerts added, the acknowledgement removed: {{reason}}",
       "annotationsChanged": "Annotations changed",
       "autoUnacknowledged": "Unacknowledged automatically",
       "autoUnacknowledgedWith": "Unacknowledged automatically: {{reason}}",
@@ -3818,6 +3820,7 @@
     "quiet": "Quiet",
     "reasons": {
       "minimumSeverity": "Minimum severity of the Route",
+      "newAlerts": "New Alerts arrived",
       "noAnswer": "No answer to the last two Reminders",
       "ownerDeleted": "the owner was deleted",
       "ownerDisabled": "the owner was disabled"

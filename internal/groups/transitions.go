@@ -72,6 +72,7 @@ func (t *snapshotChange) apply(ctx context.Context, q Queries, g *Group, c *chan
 		// open_group_updates raises the level here, with its Quiet entry, before the resolutions, which only lower the
 		// level of the Alerts and so never lower it below the level reached.
 		t.rise(g, before, c)
+		t.removeAck(g, c)
 	}
 	if err := t.resolutions(ctx, q, g, c); err != nil {
 		return err
@@ -318,6 +319,38 @@ func (t *snapshotChange) rise(g *Group, before organization.SeverityLevel, c *ch
 		c.reason = string(EventUrgencyRaised)
 	}
 	c.add(entry{Event: EventUrgencyRaised, Variant: variant, From: from, To: g.Status, PreviousOwner: previous})
+}
+
+// removeAck removes the acknowledgement of g when Alerts newly fired in it while it was acknowledged and its Route says
+// so (route.new_alerts_remove_ack, C-36.FR-6): their alerts_added becomes the row that removes it, firing without an
+// Owner with the reason ReasonNewAlerts, its previous Owner the one before. It runs after the rise, which is checked
+// first: a rise to Urgent that removed the acknowledgement left g firing, and its alerts_added stays the Quiet one of
+// an acknowledged Alert Group; a Quiet urgency_raised of a rise that kept it, recorded after the new Alerts, then
+// leaves g firing as the removal did. Replacements and Continuations record no alerts_added, a Reopen records
+// reopened and keeps its Owner, and new Alerts in a snoozed Alert Group record the snoozed row: none reaches it. The
+// chains and the ack timeout start over in the dispatcher's sync of the timers, as at any return to firing.
+func (t *snapshotChange) removeAck(g *Group, c *change) {
+	if !t.route.NewAlertsRemoveAck || g.Status != StatusAcknowledged {
+		return
+	}
+	i := slices.IndexFunc(c.entries, func(e entry) bool {
+		return e.Event == EventAlertsAdded && e.Variant == VariantAcknowledged
+	})
+	if i < 0 {
+		return
+	}
+	previous := g.OwnerUserID
+	g.OwnerUserID, g.AcknowledgedAt = nil, nil
+	g.Status = StatusFiring
+	e := &c.entries[i]
+	e.Variant, e.From, e.To, e.PreviousOwner, e.Reason = VariantRemoves, StatusAcknowledged, StatusFiring, previous,
+		ReasonNewAlerts
+	for j := i + 1; j < len(c.entries); j++ {
+		if x := &c.entries[j]; x.Event == EventUrgencyRaised && x.From == StatusAcknowledged {
+			x.From, x.To = StatusFiring, StatusFiring
+		}
+	}
+	c.reason = string(EventAlertsAdded)
 }
 
 // joinsOrNil are the Alerts of a slot, none for a batch without one.
