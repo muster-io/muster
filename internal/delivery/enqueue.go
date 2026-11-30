@@ -832,8 +832,7 @@ func (s *Service) enqueue(ctx context.Context, q queries, r groups.Rendering, d 
 			DesiredPayload: msg.payload, DesiredHash: msg.hash, ButtonKeyID: nonEmpty(msg.keyID), ReceivedAt: received,
 			Open:   g.Status != groups.StatusResolved,
 			Firing: deliveryEvent(DeliveryAfterRecovery).loud(g.Status == groups.StatusFiring) && how.newGroup,
-			Urgent: g.Urgent,
-			Quiet: quiet, ConfigurationOnly: quiet, Now: now}); err != nil {
+			Urgent: g.Urgent, Quiet: quiet, ConfigurationOnly: quiet, Now: now}); err != nil {
 			return fmt.Errorf("set the desired state of alert group #%d in %s: %w", g.Number, d.PublicID, err)
 		}
 		if r.Changed != nil {
