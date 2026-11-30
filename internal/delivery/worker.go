@@ -757,27 +757,49 @@ func dueBy(due, until time.Time) time.Time {
 
 // next is how long until a delivery, a Thread reply, a head event of an outgoing webhook or a Broken probe of the
 // Organization can be claimed, at most limit (NextDeliveryWork): the work of the limiters the memo still waits for
-// counts only from their token's time plus TokenMargin.
+// counts only from their token's time plus TokenMargin. The work behind a leased first row of its queue is read
+// (NextLeasedWork) only when no free work is due now: free work due now makes the wait end at once anyway.
 func (w *Worker) next(ctx context.Context, org int64, limit time.Duration) (time.Duration, error) {
 	realNow := w.Lease.Clocks.Real.Now().UTC()
 	now := w.Lease.Clocks.Business.Now()
 	dests, conns, wake := w.waiting(org, now)
-	r, err := w.Store.q().NextDeliveryWork(ctx, dbgen.NextDeliveryWorkParams{OrgID: org, Now: realNow,
+	q := w.Store.q()
+	r, err := q.NextDeliveryWork(ctx, dbgen.NextDeliveryWorkParams{OrgID: org, Now: realNow,
 		SkipDestinations: dests, SkipConnections: conns})
 	if err != nil {
 		return 0, fmt.Errorf("read when the next delivery is due: %w", err)
+	}
+	free, leaseEnd := r.FreeAt, r.LeaseEnd
+	leased := len(r.LeasedDestinations) > 0 || r.ReplyLeased || r.EventLeased
+	if leased && (free.Year() <= 1 || free.After(now)) {
+		b, err := q.NextLeasedWork(ctx, dbgen.NextLeasedWorkParams{OrgID: org, Now: realNow,
+			SkipDestinations: dests, SkipConnections: conns, Destinations: r.LeasedDestinations,
+			Replies: r.ReplyLeased, Events: r.EventLeased})
+		if err != nil {
+			return 0, fmt.Errorf("read when the work behind the leased rows is due: %w", err)
+		}
+		free, leaseEnd = earliest(free, b.FreeAt), earliest(leaseEnd, b.LeaseEnd)
 	}
 	d := limit
 	if !wake.IsZero() {
 		d = min(d, wake.Sub(now))
 	}
-	if r.FreeAt.Year() > 1 {
-		d = min(d, r.FreeAt.Sub(now))
+	if free.Year() > 1 {
+		d = min(d, free.Sub(now))
 	}
-	if r.LeaseEnd.Year() > 1 {
-		d = min(d, r.LeaseEnd.Sub(realNow))
+	if leaseEnd.Year() > 1 {
+		d = min(d, leaseEnd.Sub(realNow))
 	}
 	return d, nil
+}
+
+// earliest is the earlier of two times that NextDeliveryWork and NextLeasedWork come back with, of which the zero time
+// is none.
+func earliest(a, b time.Time) time.Time {
+	if a.Year() <= 1 || b.Year() > 1 && b.Before(a) {
+		return b
+	}
+	return a
 }
 
 // attempt is a delivery that has its tokens and is about to be called; late says that its Publication carries the

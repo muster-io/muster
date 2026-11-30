@@ -1020,25 +1020,70 @@ SET state = 'not_delivered', last_error_class = @error_class::text, last_error =
 WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text
 RETURNING id;
 
--- NextDeliveryWork is when the next delivery, Thread reply, outgoing webhook event or Broken probe can be claimed: the earliest due time of
--- free work on the business clock, and the earliest end of a lease still held on the real clock; each the zero time
--- when there is none. A Broken Destination marked for its next due delivery wakes the worker when that one is due;
--- deliveries a Storm holds, and those of a deleted Destination other than its final edits, are not work, nor is the
--- work of @skip_destinations and of the Destinations of @skip_connections, whose limiters refused a take and which
--- the worker leaves alone until it wakes for their tokens (Round); NULL skips none.
+-- NextDeliveryWork is when the next delivery, Thread reply, outgoing webhook event or Broken probe can be claimed: the
+-- earliest due time of free work on the business clock, and the earliest end of a lease still held on the real clock;
+-- each the zero time when there is none. A Broken Destination marked for its next due delivery wakes the worker when
+-- that one is due; deliveries a Storm holds, and those of a deleted Destination other than its final edits, are not
+-- work, nor is the work of @skip_destinations and of the Destinations of @skip_connections, whose limiters refused a
+-- take and which the worker leaves alone until it wakes for their tokens (Round); NULL skips none. It reads the first
+-- row of each queue of work, free or leased, instead of every pending row: the first pending delivery of each
+-- Destination whose deliveries are work, from its range of deliveries_destination_pending_idx, and the first Thread
+-- reply and the first head event of an outgoing webhook that are work, from thread_replies_due_idx and
+-- webhook_events_due_idx. A free first row is the earliest free work of its queue, and no lease behind it matters: a
+-- row behind it is due no earlier, so it cannot be claimed before the free first row wakes the worker. A leased first
+-- row may hide free work and other leases behind it, so its queue comes back in leased_destinations, reply_leased or
+-- event_leased, and NextLeasedWork reads behind it when no free work is due now (Worker.next). Reading every pending
+-- row took 0.84 to 0.86 s per call at 400,000 pending deliveries on 280 Destinations under the generic plan that
+-- plan_cache_mode auto keeps after five calls, and 0.1 s at 30,000; this reads about 1,000 buffers in 2 to 3 ms at
+-- 400,000, about 3 buffers per Destination with work, and auto keeps its generic plan too, which is that of its custom
+-- plans. The ORDER BY of each first row keeps it on its index: a LIMIT 1 alone lets a plan that expects every row to
+-- match take another index (ClaimDueDeliveries). Deleted Destinations, whose final edits only are work, have a branch
+-- of their own: the rule of the final edits refers to the Destination, which PostgreSQL estimates as true for 0.5 % of
+-- the rows, so beside the Storm in one first-row read it expected no row of a Destination with few pending ones to
+-- match, and read them all and sorted them, 3,600 buffers for 300 Destinations of 10 instead of 900; the rule of the
+-- Storm alone is estimated from the whole table. The skip lists are CASEs on NULL, as in the claims, so that a generic
+-- plan neither expects every Destination to be skipped nor reads the first rows in another order. No index finds the
+-- Thread replies or the events of one Destination, so their first rows are read past the replies and events of Broken
+-- and skipped Destinations due before them, as the claims read past them: 10 ms for 10,600 replies of Broken
+-- Destinations due before all others, and 60 to 110 ms with every Destination that has replies skipped, against 0.35 s
+-- before. A first row is also read past the rows before it that are not work: the replies and events behind a head
+-- that is due later, as when the head waits out a backoff and the rows behind it are due, and the deliveries of a
+-- Destination that a Storm holds, due before its first one that no Storm holds. Those rows cost what reading every
+-- pending row cost, up to the whole backlog per call, and the 3 buffers per Destination hold only without them.
 -- name: NextDeliveryWork :one
 WITH due AS (
-    SELECT x.next_attempt_at AS at, x.lease_until
-    FROM deliveries x
-    JOIN destinations ds ON ds.org_id = x.org_id AND ds.id = x.destination_id
-    WHERE x.org_id = @org_id AND x.state = 'pending' AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
-      AND x.held_by_storm_id IS NULL
-      AND (ds.deleted_at IS NULL OR x.desired_retire OR x.published_at IS NULL)
-      AND x.destination_id <> ALL (coalesce(sqlc.narg('skip_destinations')::bigint[], '{}'))
+    SELECT 'delivery' AS kind, f.at, f.lease_until, ds.id AS destination_id
+    FROM destinations ds
+    CROSS JOIN LATERAL (SELECT y.next_attempt_at AS at, y.lease_until
+                        FROM deliveries y
+                        WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
+                          AND y.held_by_storm_id IS NULL
+                        ORDER BY y.next_attempt_at
+                        LIMIT 1) f
+    WHERE ds.org_id = @org_id AND ds.deleted_at IS NULL AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
+      AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
+               ELSE ds.id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
       AND (ds.connection_id IS NULL
-           OR ds.connection_id <> ALL (coalesce(sqlc.narg('skip_connections')::bigint[], '{}')))
+           OR CASE WHEN sqlc.narg('skip_connections')::bigint[] IS NULL THEN true
+                   ELSE ds.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]) END)
     UNION ALL
-    SELECT b.next_probe_at, NULL::timestamptz
+    SELECT 'delivery', f.at, f.lease_until, ds.id
+    FROM destinations ds
+    CROSS JOIN LATERAL (SELECT y.next_attempt_at AS at, y.lease_until
+                        FROM deliveries y
+                        WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
+                          AND y.held_by_storm_id IS NULL AND (y.desired_retire OR y.published_at IS NULL)
+                        ORDER BY y.next_attempt_at
+                        LIMIT 1) f
+    WHERE ds.org_id = @org_id AND ds.deleted_at IS NOT NULL
+      AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
+      AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
+               ELSE ds.id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
+      AND (ds.connection_id IS NULL
+           OR CASE WHEN sqlc.narg('skip_connections')::bigint[] IS NULL THEN true
+                   ELSE ds.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]) END)
+    UNION ALL
+    SELECT 'probe', b.next_probe_at, NULL::timestamptz, NULL::bigint
     FROM destinations b
     WHERE b.org_id = @org_id AND b.health = 'broken' AND b.next_probe_at <> 'infinity'
       AND (b.deleted_at IS NULL
@@ -1046,36 +1091,250 @@ WITH due AS (
                       FROM deliveries w
                       WHERE w.org_id = b.org_id AND w.destination_id = b.id AND w.state = 'pending'))
     UNION ALL
-    SELECT y.next_attempt_at, y.lease_until
-    FROM thread_replies y
-    JOIN deliveries d ON d.org_id = y.org_id AND d.id = y.delivery_id
-    JOIN destinations ds ON ds.org_id = y.org_id AND ds.id = y.destination_id
-    WHERE y.org_id = @org_id AND y.state IN ('collecting', 'pending') AND d.published_at IS NOT NULL
-      AND ds.health = 'healthy'
-      AND y.destination_id <> ALL (coalesce(sqlc.narg('skip_destinations')::bigint[], '{}'))
-      AND (ds.connection_id IS NULL
-           OR ds.connection_id <> ALL (coalesce(sqlc.narg('skip_connections')::bigint[], '{}')))
-      AND NOT EXISTS (SELECT 1
-                      FROM thread_replies p
-                      WHERE p.org_id = y.org_id AND p.delivery_id = y.delivery_id AND p.state = 'pending'
-                        AND p.id < y.id)
+    (SELECT 'reply', y.next_attempt_at, y.lease_until, NULL::bigint
+     FROM thread_replies y
+     JOIN deliveries d ON d.org_id = y.org_id AND d.id = y.delivery_id
+     JOIN destinations ds ON ds.org_id = y.org_id AND ds.id = y.destination_id
+     WHERE y.org_id = @org_id AND y.state IN ('collecting', 'pending') AND d.published_at IS NOT NULL
+       AND ds.health = 'healthy'
+       AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
+                ELSE y.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
+       AND (ds.connection_id IS NULL
+            OR CASE WHEN sqlc.narg('skip_connections')::bigint[] IS NULL THEN true
+                    ELSE ds.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]) END)
+       AND NOT EXISTS (SELECT 1
+                       FROM thread_replies p
+                       WHERE p.org_id = y.org_id AND p.delivery_id = y.delivery_id AND p.state = 'pending'
+                         AND p.id < y.id)
+     ORDER BY y.next_attempt_at
+     LIMIT 1)
     UNION ALL
-    SELECT e.next_attempt_at, e.lease_until
-    FROM webhook_events e
-    JOIN destinations ds ON ds.org_id = e.org_id AND ds.id = e.destination_id
-    WHERE e.org_id = @org_id AND e.state = 'pending' AND ds.deleted_at IS NULL
-      AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
-      AND e.destination_id <> ALL (coalesce(sqlc.narg('skip_destinations')::bigint[], '{}'))
-      AND NOT EXISTS (SELECT 1
-                      FROM webhook_events p
-                      WHERE p.org_id = e.org_id AND p.destination_id = e.destination_id
-                        AND p.alert_group_id = e.alert_group_id AND p.state = 'pending' AND p.sequence < e.sequence)
+    (SELECT 'event', e.next_attempt_at, e.lease_until, NULL::bigint
+     FROM webhook_events e
+     JOIN destinations ds ON ds.org_id = e.org_id AND ds.id = e.destination_id
+     WHERE e.org_id = @org_id AND e.state = 'pending' AND ds.deleted_at IS NULL
+       AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
+       AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
+                ELSE e.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
+       AND NOT EXISTS (SELECT 1
+                       FROM webhook_events p
+                       WHERE p.org_id = e.org_id AND p.destination_id = e.destination_id
+                         AND p.alert_group_id = e.alert_group_id AND p.state = 'pending' AND p.sequence < e.sequence)
+     ORDER BY e.next_attempt_at
+     LIMIT 1)
 )
 SELECT coalesce(min(at) FILTER (WHERE lease_until IS NULL OR lease_until <= @now::timestamptz),
                 '0001-01-01 00:00:00+00')::timestamptz AS free_at,
        coalesce(min(lease_until) FILTER (WHERE lease_until > @now::timestamptz),
-                '0001-01-01 00:00:00+00')::timestamptz AS lease_end
+                '0001-01-01 00:00:00+00')::timestamptz AS lease_end,
+       coalesce(array_agg(destination_id ORDER BY destination_id)
+                    FILTER (WHERE kind = 'delivery' AND lease_until > @now::timestamptz), '{}')::bigint[]
+           AS leased_destinations,
+       coalesce(bool_or(kind = 'reply' AND lease_until > @now::timestamptz), false)::boolean AS reply_leased,
+       coalesce(bool_or(kind = 'event' AND lease_until > @now::timestamptz), false)::boolean AS event_leased
 FROM due;
+
+-- NextLeasedWork reads behind the leased first rows that NextDeliveryWork came back with: for each Destination of
+-- @destinations, and for the Thread replies when @replies and the head events of outgoing webhooks when @events, the
+-- earliest due time of their free work and the earliest end of a lease still held on their work due before it, by the
+-- rules of NextDeliveryWork; each the zero time when there is none. A lease on work due no earlier than the first free
+-- work of its queue cannot let a claim take anything before that free work wakes the worker, since a claim takes due
+-- rows only. The Worker reads it only when a first row is leased and no free work is due now, as when another replica
+-- works the same queues; the queues not asked for are left out of a custom plan. A Destination's deliveries are read
+-- up to its first free one, twice: past the leased ones, which the claims hold a batch at a time, and those a Storm
+-- holds. Walking the due order of the Thread replies and of the events so read every row behind their leased heads,
+-- twice, with a head probe each: 0.85 to 0.98 s and 365,000 buffers a call with the 5 head events of 120,000 leased,
+-- and 0.63 to 0.78 s and 503,000 buffers with the first replies of 20 deliveries of 5,000 each. So each of these
+-- queues looks for its first free head that is work among its first 100 rows due (reply_first, event_first), more than
+-- the claims of a few replicas hold, Batch rows each and Concurrency at once, and reads the leases due before it,
+-- which lie among those rows; only when none of them is one does it read every head instead (reply_heads,
+-- event_heads): the first pending reply of each delivery, one step of thread_replies_pending_idx each, beside the
+-- collecting batches with no pending reply before them, from thread_replies_collecting_key; and the head event of each
+-- Alert Group of each Destination whose events are work, one step of webhook_events_head_idx each, and one step for
+-- any other Destination, whose Alert Groups the next step skips. That is at most 100 rows and their head probes, then
+-- the heads, never the rows behind them: 330 to 1,400 buffers in 1.5 to 2.9 ms in those cases, on PostgreSQL 14 and 17
+-- under custom and generic plans; with a few heads leased and free work right behind them, 20 to 70 buffers in about
+-- 1 ms, as before. The first 100 rows also hold no free head while rows of skipped or Broken Destinations are due
+-- first, as while a limiter holds back a backlog; reading the heads is then the usual path, and its cost grows with the
+-- heads, never past the read of every row. thread_replies_pending_idx has no org_id, so with several Organizations each
+-- step of the replies also reads past the pending replies of the others. Under plan_cache_mode auto it is planned for
+-- every call, as before: 6 to 7.5 ms of planning, about 1 ms more.
+-- name: NextLeasedWork :one
+WITH RECURSIVE reply_first AS (
+    SELECT p.at
+    FROM (SELECT y.id, y.delivery_id, y.destination_id, y.next_attempt_at AS at, y.lease_until
+          FROM thread_replies y
+          WHERE y.org_id = @org_id AND y.state IN ('collecting', 'pending') AND @replies::boolean
+          ORDER BY y.next_attempt_at
+          LIMIT 100) p
+    JOIN deliveries d ON d.org_id = @org_id AND d.id = p.delivery_id
+    JOIN destinations ds ON ds.org_id = @org_id AND ds.id = p.destination_id
+    WHERE d.published_at IS NOT NULL AND ds.health = 'healthy'
+      AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
+               ELSE p.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
+      AND (ds.connection_id IS NULL
+           OR CASE WHEN sqlc.narg('skip_connections')::bigint[] IS NULL THEN true
+                   ELSE ds.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]) END)
+      AND (p.lease_until IS NULL OR p.lease_until <= @now::timestamptz)
+      AND NOT EXISTS (SELECT 1
+                      FROM thread_replies q
+                      WHERE q.org_id = @org_id AND q.delivery_id = p.delivery_id AND q.state = 'pending'
+                        AND q.id < p.id)
+    ORDER BY p.at
+    LIMIT 1
+), reply_heads AS (
+    (SELECT y.delivery_id, y.destination_id, y.next_attempt_at AS at, y.lease_until
+     FROM thread_replies y
+     WHERE y.org_id = @org_id AND y.state = 'pending' AND @replies::boolean AND NOT EXISTS (SELECT 1 FROM reply_first)
+     ORDER BY y.delivery_id, y.id
+     LIMIT 1)
+    UNION ALL
+    SELECT z.delivery_id, z.destination_id, z.at, z.lease_until
+    FROM reply_heads r
+    CROSS JOIN LATERAL (SELECT y.delivery_id, y.destination_id, y.next_attempt_at AS at, y.lease_until
+                        FROM thread_replies y
+                        WHERE y.org_id = @org_id AND y.state = 'pending' AND y.delivery_id > r.delivery_id
+                        ORDER BY y.delivery_id, y.id
+                        LIMIT 1) z
+), reply_work AS (
+    SELECT u.at, u.lease_until
+    FROM (SELECT r.delivery_id, r.destination_id, r.at, r.lease_until
+          FROM reply_heads r
+          UNION ALL
+          SELECT c.delivery_id, c.destination_id, c.next_attempt_at, c.lease_until
+          FROM thread_replies c
+          WHERE c.org_id = @org_id AND c.state = 'collecting' AND @replies::boolean
+            AND NOT EXISTS (SELECT 1 FROM reply_first)
+            AND NOT EXISTS (SELECT 1
+                            FROM thread_replies q
+                            WHERE q.org_id = c.org_id AND q.delivery_id = c.delivery_id AND q.state = 'pending'
+                              AND q.id < c.id)) u
+    JOIN deliveries d ON d.org_id = @org_id AND d.id = u.delivery_id
+    JOIN destinations ds ON ds.org_id = @org_id AND ds.id = u.destination_id
+    WHERE d.published_at IS NOT NULL AND ds.health = 'healthy'
+      AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
+               ELSE u.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
+      AND (ds.connection_id IS NULL
+           OR CASE WHEN sqlc.narg('skip_connections')::bigint[] IS NULL THEN true
+                   ELSE ds.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]) END)
+), event_first AS (
+    SELECT p.at
+    FROM (SELECT e.destination_id, e.alert_group_id, e.sequence, e.next_attempt_at AS at, e.lease_until
+          FROM webhook_events e
+          WHERE e.org_id = @org_id AND e.state = 'pending' AND @events::boolean
+          ORDER BY e.next_attempt_at
+          LIMIT 100) p
+    JOIN destinations ds ON ds.org_id = @org_id AND ds.id = p.destination_id
+    WHERE ds.deleted_at IS NULL AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
+      AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
+               ELSE p.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
+      AND (p.lease_until IS NULL OR p.lease_until <= @now::timestamptz)
+      AND NOT EXISTS (SELECT 1
+                      FROM webhook_events q
+                      WHERE q.org_id = @org_id AND q.destination_id = p.destination_id
+                        AND q.alert_group_id = p.alert_group_id AND q.state = 'pending' AND q.sequence < p.sequence)
+    ORDER BY p.at
+    LIMIT 1
+), event_heads AS (
+    (SELECT e.destination_id, e.alert_group_id, e.next_attempt_at AS at, e.lease_until,
+            EXISTS (SELECT 1
+                    FROM destinations ds
+                    WHERE ds.org_id = @org_id AND ds.id = e.destination_id AND ds.deleted_at IS NULL
+                      AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
+                      AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
+                               ELSE ds.id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END) AS work
+     FROM webhook_events e
+     WHERE e.org_id = @org_id AND e.state = 'pending' AND @events::boolean AND NOT EXISTS (SELECT 1 FROM event_first)
+     ORDER BY e.destination_id, e.alert_group_id, e.sequence
+     LIMIT 1)
+    UNION ALL
+    SELECT z.destination_id, z.alert_group_id, z.at, z.lease_until, z.work
+    FROM event_heads r
+    CROSS JOIN LATERAL (SELECT e.destination_id, e.alert_group_id, e.next_attempt_at AS at, e.lease_until,
+                               EXISTS (SELECT 1
+                                       FROM destinations ds
+                                       WHERE ds.org_id = @org_id AND ds.id = e.destination_id
+                                         AND ds.deleted_at IS NULL
+                                         AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
+                                         AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
+                                                  ELSE ds.id <> ALL (sqlc.narg('skip_destinations')::bigint[])
+                                             END) AS work
+                        FROM webhook_events e
+                        WHERE e.org_id = @org_id AND e.state = 'pending'
+                          AND (e.destination_id, e.alert_group_id)
+                              > (r.destination_id,
+                                 CASE WHEN r.work THEN r.alert_group_id ELSE 9223372036854775807 END)
+                        ORDER BY e.destination_id, e.alert_group_id, e.sequence
+                        LIMIT 1) z
+), work AS (
+    SELECT n.at AS free_at, l.lease_end
+    FROM destinations ds
+    LEFT JOIN LATERAL (SELECT y.next_attempt_at AS at
+                       FROM deliveries y
+                       WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
+                         AND y.held_by_storm_id IS NULL
+                         AND CASE WHEN ds.deleted_at IS NULL THEN true
+                                  ELSE y.desired_retire OR y.published_at IS NULL END
+                         AND (y.lease_until IS NULL OR y.lease_until <= @now::timestamptz)
+                       ORDER BY y.next_attempt_at
+                       LIMIT 1) n ON true
+    CROSS JOIN LATERAL (SELECT min(y.lease_until) AS lease_end
+                        FROM deliveries y
+                        WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
+                          AND y.held_by_storm_id IS NULL
+                          AND (ds.deleted_at IS NULL OR y.desired_retire OR y.published_at IS NULL)
+                          AND y.lease_until > @now::timestamptz
+                          AND y.next_attempt_at < coalesce(n.at, 'infinity')) l
+    WHERE ds.org_id = @org_id AND ds.id = ANY (@destinations::bigint[])
+    UNION ALL
+    SELECT f.at, (SELECT min(y.lease_until)
+                  FROM thread_replies y
+                  JOIN deliveries d ON d.org_id = y.org_id AND d.id = y.delivery_id
+                  JOIN destinations ds ON ds.org_id = y.org_id AND ds.id = y.destination_id
+                  WHERE y.org_id = @org_id AND y.state IN ('collecting', 'pending') AND y.next_attempt_at < f.at
+                    AND y.lease_until > @now::timestamptz AND d.published_at IS NOT NULL AND ds.health = 'healthy'
+                    AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
+                             ELSE y.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
+                    AND (ds.connection_id IS NULL
+                         OR CASE WHEN sqlc.narg('skip_connections')::bigint[] IS NULL THEN true
+                                 ELSE ds.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]) END)
+                    AND NOT EXISTS (SELECT 1
+                                    FROM thread_replies q
+                                    WHERE q.org_id = y.org_id AND q.delivery_id = y.delivery_id
+                                      AND q.state = 'pending' AND q.id < y.id))
+    FROM reply_first f
+    UNION ALL
+    SELECT x.free_at, (SELECT min(h.lease_until)
+                       FROM reply_work h
+                       WHERE h.lease_until > @now::timestamptz AND h.at < coalesce(x.free_at, 'infinity'))
+    FROM (SELECT min(h.at) FILTER (WHERE h.lease_until IS NULL OR h.lease_until <= @now::timestamptz) AS free_at
+          FROM reply_work h) x
+    UNION ALL
+    SELECT f.at, (SELECT min(e.lease_until)
+                  FROM webhook_events e
+                  JOIN destinations ds ON ds.org_id = e.org_id AND ds.id = e.destination_id
+                  WHERE e.org_id = @org_id AND e.state = 'pending' AND e.next_attempt_at < f.at
+                    AND e.lease_until > @now::timestamptz AND ds.deleted_at IS NULL
+                    AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
+                    AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
+                             ELSE e.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
+                    AND NOT EXISTS (SELECT 1
+                                    FROM webhook_events q
+                                    WHERE q.org_id = e.org_id AND q.destination_id = e.destination_id
+                                      AND q.alert_group_id = e.alert_group_id AND q.state = 'pending'
+                                      AND q.sequence < e.sequence))
+    FROM event_first f
+    UNION ALL
+    SELECT x.free_at, (SELECT min(h.lease_until)
+                       FROM event_heads h
+                       WHERE h.work AND h.lease_until > @now::timestamptz AND h.at < coalesce(x.free_at, 'infinity'))
+    FROM (SELECT min(h.at) FILTER (WHERE h.lease_until IS NULL OR h.lease_until <= @now::timestamptz) AS free_at
+          FROM event_heads h
+          WHERE h.work) x
+)
+SELECT coalesce(min(free_at), '0001-01-01 00:00:00+00')::timestamptz AS free_at,
+       coalesce(min(lease_end), '0001-01-01 00:00:00+00')::timestamptz AS lease_end
+FROM work;
 
 -- InsertDeliveryEvent records what happened while delivering to a Destination (C-11.FR-21).
 -- name: InsertDeliveryEvent :exec
