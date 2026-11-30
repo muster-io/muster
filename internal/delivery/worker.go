@@ -337,6 +337,14 @@ func waitReal(ctx context.Context, d time.Duration, wake <-chan struct{}) {
 // token for Urgent edits, two for the others, when nothing else wakes the worker, against 169 and 611 refused takes and
 // a round every MinWait when the memo lasted one round and the skipped rows kept the worker awake.
 //
+// Broken fronts. The due deliveries of a Broken Destination stay at the front of their rank's range while it is Broken,
+// and every claim of the rank reads past them row by row. So the reconcile first reads, once, which ranks start with
+// such a run, due by its start and after the round's probes, so that a recovery is seen first (brokenFronts); it claims
+// those ranks past the run and the others as before (claimDeliveries). Both claims take the same rows in the same
+// order, so a run that ends or starts during the round costs speed, never order. With 37,000 due deliveries of Broken
+// Destinations at the front of rank 3 among 1,000,000, a claim of the rank takes 3 to 5 ms instead of 80; the read of
+// the fronts costs a round 0.3 to 1 ms, planning included, against 1.6 to 2.2 ms for each claim.
+//
 // Attempts at once. A round makes up to Concurrency attempts at once (batchOnce). Its own goroutine claims and
 // prepares the claimed rows one after another in the order of the claim, and only the preparation takes tokens and
 // notes a refusal in the memo, so the ranks, the memo and the order of the tokens above are those of one attempt at a
@@ -406,7 +414,9 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 	start := w.Lease.Clocks.Business.Now()
 	memo, memoErr := w.memoOf(ctx, org, start)
 	defer w.keepMemo(org, memo)
+	broken, frontsErr := w.brokenFronts(ctx, org, start)
 	ctx = context.WithValue(ctx, refusedKey{}, memo)
+	ctx = context.WithValue(ctx, frontsKey{}, broken)
 	f := newFlight(w.concurrency())
 	if w.Concurrency <= 0 {
 		f.narrow()
@@ -424,9 +434,10 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 	// Ranks 3, 4 and 5 again, due now: one batch of each between two batches of rank 6.
 	live := []pass{{w.claimDeliveries(false, false, time.Time{}, time.Time{}), w.startDelivery},
 		{w.claimReplies(time.Time{}), w.startReply}, {w.claimEvents(time.Time{}), w.startEvent}}
-	// The first error of each rank, rank 1's at 0, and the memo's: the loops may claim a rank many times.
-	errs := make([]error, 2+len(passes), 3+len(passes))
-	errs = append(errs, memoErr)
+	// The first error of each rank, rank 1's at 0, the memo's and the Broken fronts': the loops may claim a rank many
+	// times.
+	errs := make([]error, 2+len(passes), 4+len(passes))
+	errs = append(errs, memoErr, frontsErr)
 	keep := func(i int, err error) {
 		if errs[i] == nil {
 			errs[i] = err
@@ -705,11 +716,36 @@ func refusedUrgent(ctx context.Context, at time.Time, bounded, configurationOnly
 	return dests, conns
 }
 
+// rank is a rank of ClaimDueDeliveries: Urgent or not, configuration edits or the rest.
+type rank struct{ urgent, configurationOnly bool }
+
+type frontsKey struct{}
+
+// brokenFronts are the ranks of the Organization org whose front is Broken by due, the start of the round: whose first
+// due deliveries all belong to Broken Destinations (BrokenFronts). The round claims them past that run
+// (claimDeliveries). A failed read names none, so that ClaimDueDeliveries claims every rank, the same rows, only
+// slower behind such a run; the round goes on and fails, as when the memo cannot be read.
+func (w *Worker) brokenFronts(ctx context.Context, org int64, due time.Time) (map[rank]bool, error) {
+	rows, err := w.Store.q().BrokenFronts(ctx, dbgen.BrokenFrontsParams{OrgID: org, Due: due.UTC()})
+	if err != nil {
+		return nil, fmt.Errorf("read the broken fronts of the due deliveries: %w", err)
+	}
+	broken := map[rank]bool{}
+	for _, r := range rows {
+		if r.Broken.Bool {
+			broken[rank{urgent: r.Urgent, configurationOnly: r.ConfigurationOnly}] = true
+		}
+	}
+	return broken, nil
+}
+
 // claimDeliveries is the claim of the due deliveries of an Organization of one rank — Urgent or not, configuration
 // edits or the rest — in the order of ClaimDueDeliveries: the earliest first, then the one delivered longest ago. A
 // non-zero until claims only the deliveries due by then; an Urgent claim skips the limiters of the memo as they stand
-// at at, the start of its step of the visit, or when it claims for a zero at. A delivery's attempt is keyed by its Root
-// message.
+// at at, the start of its step of the visit, or when it claims for a zero at. A rank whose front was Broken at the
+// start of the round (brokenFronts) is claimed with ClaimDueDeliveriesPastBroken, which takes the same rows past the
+// due work of Broken Destinations at the front of the range, the others with ClaimDueDeliveries, which costs less to
+// plan. A delivery's attempt is keyed by its Root message.
 func (w *Worker) claimDeliveries(urgent, configurationOnly bool, until, at time.Time) claimFunc {
 	return func(ctx context.Context, org int64) ([]claimedRow, error) {
 		dests, conns := refusedOf(ctx)
@@ -717,12 +753,23 @@ func (w *Worker) claimDeliveries(urgent, configurationOnly bool, until, at time.
 			dests, conns = refusedUrgent(ctx, cmp.Or(at, w.Lease.Clocks.Business.Now()), !until.IsZero(),
 				configurationOnly)
 		}
+		broken, _ := ctx.Value(frontsKey{}).(map[rank]bool)
+		past := broken[rank{urgent: urgent, configurationOnly: configurationOnly}]
 		rows, err := db.Claim(ctx, w.Store.begin, w.Lease, w.batch(),
 			func(ctx context.Context, tx pgx.Tx, p db.ClaimParams) ([]dbgen.ClaimDueDeliveriesRow, error) {
-				return w.Store.queries(tx).ClaimDueDeliveries(ctx, dbgen.ClaimDueDeliveriesParams{OrgID: org,
-					Owner: p.Owner, LeaseUntil: p.LeaseUntil, Due: dueBy(p.Due, until), Now: p.Now, Urgent: urgent,
-					ConfigurationOnly: configurationOnly, SkipDestinations: dests, SkipConnections: conns,
-					Lim: p.Limit})
+				q := w.Store.queries(tx)
+				arg := dbgen.ClaimDueDeliveriesParams{OrgID: org, Owner: p.Owner, LeaseUntil: p.LeaseUntil,
+					Due: dueBy(p.Due, until), Now: p.Now, Urgent: urgent, ConfigurationOnly: configurationOnly,
+					SkipDestinations: dests, SkipConnections: conns, Lim: p.Limit}
+				if !past {
+					return q.ClaimDueDeliveries(ctx, arg)
+				}
+				rows, err := q.ClaimDueDeliveriesPastBroken(ctx, dbgen.ClaimDueDeliveriesPastBrokenParams(arg))
+				out := make([]dbgen.ClaimDueDeliveriesRow, len(rows))
+				for i, r := range rows {
+					out[i] = dbgen.ClaimDueDeliveriesRow(r)
+				}
+				return out, err
 			})
 		if err != nil {
 			return nil, fmt.Errorf("claim the due deliveries: %w", err)
