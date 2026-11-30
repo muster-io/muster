@@ -36,7 +36,9 @@ import { DefaultNotificationRules } from "./default-notification-rules";
 
 let api: RulesApi;
 
-async function renderDefaults(permissions: Permission[] = ["organization:write", "connections:read"]) {
+async function renderDefaults(
+  permissions: Permission[] = ["organization:write", "connections:read"],
+) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -103,7 +105,10 @@ describe("the default rules", () => {
   });
 
   test("follow a changed wait and name the gateway of a call", async () => {
-    api.organization = { normal: [mention], important: [mention, callAt(GATEWAY), wait(10), mention] };
+    api.organization = {
+      normal: [mention],
+      important: [mention, callAt(GATEWAY), wait(10), mention],
+    };
     await renderDefaults();
     await hasText(
       page.getByTestId("default-rule-important"),

@@ -408,38 +408,38 @@ export function NotificationRulesEditor({
       {/* Side by side only where the editor itself is wide: the profile and a User's page, not Alert handling. */}
       <div className="@container min-w-0">
         <div className="grid min-w-0 gap-4 @3xl:grid-cols-2">
-        {RULE_NAMES.map((rule) => (
-          <section
-            key={rule}
-            aria-labelledby={`${id}-${rule}`}
-            className="flex min-w-0 flex-col gap-3 rounded-lg border p-3"
-            data-testid={`editor-${rule}`}
-          >
-            <h3 id={`${id}-${rule}`} className="font-semibold">
-              {title(rule)}
-            </h3>
-            <NotificationRuleList
-              id={`${id}-${rule}-list`}
-              actions={draft[rule]}
-              check={checks[rule]}
-              serverProblems={serverProblems(rule)}
-              gateways={live}
-              names={names}
-              callable={callable}
-              noContact={noContact}
-              disabled={pending}
-              onChange={(next) => edit(rule, next)}
-            />
-            <NotificationRulePreview
-              owner={owner}
-              rule={rule}
-              actions={draft[rule]}
-              check={checks[rule]}
-              names={names}
-              contacts={confirmed}
-            />
-          </section>
-        ))}
+          {RULE_NAMES.map((rule) => (
+            <section
+              key={rule}
+              aria-labelledby={`${id}-${rule}`}
+              className="flex min-w-0 flex-col gap-3 rounded-lg border p-3"
+              data-testid={`editor-${rule}`}
+            >
+              <h3 id={`${id}-${rule}`} className="font-semibold">
+                {title(rule)}
+              </h3>
+              <NotificationRuleList
+                id={`${id}-${rule}-list`}
+                actions={draft[rule]}
+                check={checks[rule]}
+                serverProblems={serverProblems(rule)}
+                gateways={live}
+                names={names}
+                callable={callable}
+                noContact={noContact}
+                disabled={pending}
+                onChange={(next) => edit(rule, next)}
+              />
+              <NotificationRulePreview
+                owner={owner}
+                rule={rule}
+                actions={draft[rule]}
+                check={checks[rule]}
+                names={names}
+                contacts={confirmed}
+              />
+            </section>
+          ))}
         </div>
       </div>
       {live.length === 0 && <GatewayUnavailable />}

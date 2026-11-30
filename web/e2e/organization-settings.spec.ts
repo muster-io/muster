@@ -568,8 +568,11 @@ test("Alert handling shows the default Notification rules in words, and a change
     await expect(card.getByTestId("default-rule-important")).toHaveText(
       "Important: a Mention in the Thread and again after 5 minutes if you did not answer.",
     );
-    await expect(card).toContainText("They change through the API until an editor comes.");
-    await expect(card.getByTestId("default-rules-note")).toContainText("updateOrganization");
+    await expect(card).toContainText("The rules every User follows until they choose others.");
+    await expect(card.getByTestId("default-rules-note")).toHaveText(
+      "Change them here or through the API, with updateOrganization in the field notification_rules, with the same checks; a User who follows the Organization's rules gets the change at once.",
+    );
+    await expect(card.getByRole("button", { name: "Edit sequences" })).toBeVisible();
     await expect(
       card.getByRole("link", { name: /^Learn more: Notification rules/ }),
     ).toHaveAttribute(
@@ -602,7 +605,10 @@ test("Alert handling shows the default Notification rules in words, and a change
     await expect(card.getByTestId("default-rule-important")).toHaveText(
       "Важное: упоминание в треде и ещё раз через 10 минут, если вы не ответили.",
     );
-    await expect(card).toContainText("Пока их меняют через API; редактор появится позже.");
+    await expect(card).toContainText(
+      "Правила, которым следует каждый пользователь, пока не выберет другие.",
+    );
+    await expect(card.getByRole("button", { name: "Редактировать цепочки" })).toBeVisible();
   } finally {
     await admin.setNotificationRules(rules(5));
     await adminLanguage(language);
@@ -1040,5 +1046,9 @@ test("a Responder sees only Lookup tables and Link rules under Organization", as
   await page.goto("/admin/organization/general");
   await expect(page.getByText(NO_PERMISSION)).toBeVisible();
   await expect(subNav(page).getByRole("link")).toHaveText(["Lookup tables", "Link rules"]);
+  // Alert handling, with the default Notification rules and their editor, is not theirs either.
+  await page.goto("/admin/organization/alert-handling");
+  await expect(page.getByText(NO_PERMISSION)).toBeVisible();
+  await expect(page.getByTestId("default-notification-rules")).toHaveCount(0);
   expect(csp).toEqual([]);
 });

@@ -2,7 +2,8 @@
 // Copyright The Muster Authors
 
 // The Audit log page against `muster dev`: Verification step 9 of the admin pages story, with the default time range,
-// the filters in the URL, a Secret shown only as changed and the values that deleting a user erased.
+// the filters in the URL, a Secret shown only as changed and the values that deleting a user erased; and a change of the
+// Organization's default Notification rules and of a User's rules, each rule before and after.
 
 import { expect, test, type Page } from "@playwright/test";
 
@@ -11,6 +12,7 @@ import {
   APP,
   adminApi,
   devClockOffset,
+  ensureLocalUser,
   expectNoHorizontalScroll,
   shot,
   signInAdmin,
@@ -140,6 +142,47 @@ test.afterAll(async () => {
     { "If-Match": etag },
   );
   await admin.dispose();
+});
+
+test("shows a change of the Organization's default rules and of a User's rules with each rule before and after", async ({
+  page,
+}) => {
+  const rules = (minutes: number) => ({
+    normal: [{ kind: "mention" }],
+    important: [
+      { kind: "mention" },
+      { kind: "wait", wait_seconds: minutes * 60 },
+      { kind: "mention" },
+    ],
+  });
+  const admin = await adminApi();
+  try {
+    await admin.setNotificationRules(rules(10));
+    await admin.setNotificationRules(rules(5));
+    const userId = await ensureLocalUser(admin, "audit-rules", "responder");
+    await admin.setUserNotificationRules(userId, { state: "organization" });
+    await admin.setUserNotificationRules(userId, {
+      state: "custom",
+      normal: rules(10).important,
+      important: rules(5).important,
+    });
+  } finally {
+    await admin.dispose();
+  }
+  await signInAdmin(page);
+  // The default important rule, as the editor on Alert handling saves it: organization.updated.
+  await page.goto("/admin/audit-log?action=organization.updated");
+  const organization = rows(page).nth(1).getByTestId("audit-diff");
+  await expect(organization).toContainText("Default important rule:");
+  await expect(organization).toContainText('"wait_seconds":600');
+  await expect(organization).toContainText('"wait_seconds":300');
+  // A User's rules, as the editor on a User's page saves them: notification_rules.updated with the normal rule.
+  await page.goto("/admin/audit-log?action=notification_rules.updated");
+  const entry = rows(page).filter({ hasText: "audit-rules" }).first();
+  await expect(entry).toContainText("notification_rules.updated");
+  await expect(entry.getByTestId("audit-diff")).toContainText("Normal:");
+  await expect(entry.getByTestId("audit-diff")).toContainText('"wait_seconds":600');
+  await shot(page, "audit-log-notification-rules");
 });
 
 test("shows the values that deleting a user erased as [erased]", async ({ page }) => {

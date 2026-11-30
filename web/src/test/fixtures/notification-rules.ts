@@ -120,7 +120,10 @@ export function newRulesApi(path = "/api/v1/me/notification-rules"): RulesApi {
 }
 
 /** The Organization's rules as getOrganization reads them: a call through a deleted gateway unavailable, no contacts. */
-function markOrganization(api: RulesApi, actions: NotificationRuleAction[]): NotificationRuleAction[] {
+function markOrganization(
+  api: RulesApi,
+  actions: NotificationRuleAction[],
+): NotificationRuleAction[] {
   return actions.map((a) => {
     if (a.kind !== "call") {
       return a;

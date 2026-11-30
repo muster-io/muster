@@ -429,7 +429,11 @@ async function renderEditor(owner: RulesOwner, onClose = vi.fn()) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  seedSession(queryClient, PETR, "admin", ["connections:read", "users:write", "organization:write"]);
+  seedSession(queryClient, PETR, "admin", [
+    "connections:read",
+    "users:write",
+    "organization:write",
+  ]);
   const props =
     owner.kind === "organization"
       ? { rules: organizationOf(api), contacts: [], organization: undefined }
@@ -478,7 +482,9 @@ describe("a User's rules, edited by an Admin", () => {
       "Petr Example's rules will no longer follow the Organization's rules. 'Reset to the Organization's rules' brings that back.",
     );
     await expect
-      .element(page.getByRole("heading", { name: "What happens when Petr Example is Paged importantly" }))
+      .element(
+        page.getByRole("heading", { name: "What happens when Petr Example is Paged importantly" }),
+      )
       .toBeVisible();
     await addTo("normal");
     await kindAt("normal", 1, "call");
@@ -531,7 +537,10 @@ describe("a User's rules, edited by an Admin", () => {
   });
 
   test("custom rules equal to the Organization's reset with the User's If-Match", async () => {
-    storeRules(api, "custom", { normal: [mention, mention], important: api.organization.important });
+    storeRules(api, "custom", {
+      normal: [mention, mention],
+      important: api.organization.important,
+    });
     const onClose = await renderEditor({ kind: "user", ...PERSON });
     await userEvent.click(rule("normal").getByRole("button", { name: "Remove: action 2" }));
     await hasText(
@@ -601,16 +610,23 @@ describe("the Organization's default rules", () => {
       ["Backup Gateway", false],
     ]);
     await userEvent.selectOptions(through, SECOND_GATEWAY.id);
-    await hasText(rule("normal"), "At once: a Mention in the Thread and a call through Backup Gateway");
+    await hasText(
+      rule("normal"),
+      "At once: a Mention in the Thread and a call through Backup Gateway",
+    );
     // Mention, wait 2, wait 3, Mention: the waits merge into one of 5.
     await userEvent.fill(rows("important").nth(1).getByRole("spinbutton"), "2");
-    await userEvent.click(rule("important").getByRole("button", { name: "Add action after action 2" }));
+    await userEvent.click(
+      rule("important").getByRole("button", { name: "Add action after action 2" }),
+    );
     await kindAt("important", 2, "wait");
     await userEvent.fill(rows("important").nth(2).getByRole("spinbutton"), "3");
     await hasText(rows("important").nth(2), "Two waits in a row add up");
     await userEvent.click(button("Merge the waits"));
     expect(page.getByText("Managed by").elements()).toHaveLength(0);
-    expect(page.getByRole("button", { name: "Reset to the Organization's rules" }).elements()).toHaveLength(0);
+    expect(
+      page.getByRole("button", { name: "Reset to the Organization's rules" }).elements(),
+    ).toHaveLength(0);
     await userEvent.click(button("Save"));
     await expect.poll(() => onClose.mock.calls.length).toBe(1);
     expect(orgPuts()).toHaveLength(1);
@@ -638,7 +654,10 @@ describe("the Organization's default rules", () => {
       page.getByTestId("rules-stale"),
       "The rules changed in the meantime. They are shown as they are now; try again.",
     );
-    await hasText(page.getByTestId("rules-current-normal"), "Normal: a Mention in the Thread of the Root message.");
+    await hasText(
+      page.getByTestId("rules-current-normal"),
+      "Normal: a Mention in the Thread of the Root message.",
+    );
     expect(kinds("normal")).toEqual(["mention", "mention"]);
     await userEvent.click(button("Save"));
     await expect.poll(() => api.organization.normal.length).toBe(2);
