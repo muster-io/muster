@@ -17,8 +17,8 @@ type Limits struct {
 // DefaultLimits are the built-in maintenance.limits: a window lasts at most 7 days and starts at most 90 days ahead.
 var DefaultLimits = Limits{MaxLength: 7 * 24 * time.Hour, MaxAhead: 90 * 24 * time.Hour}
 
-// StartGrace is how far before the business clock's now a start is taken as "from now", the time it takes to fill
-// the form: such a window starts at the second it was opened, and an earlier start is a planned start in the past.
+// StartGrace is maintenance.start_grace: how far before the business clock's now a start is taken as "from now", the
+// time it takes to fill the form: such a window starts at the second it was opened, and an earlier start is a planned start in the past.
 const StartGrace = 5 * time.Minute
 
 // start is the start of a window that is opened from now or planned at the business clock's now: for a start within
