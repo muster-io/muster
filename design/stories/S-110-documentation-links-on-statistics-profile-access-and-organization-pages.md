@@ -65,7 +65,7 @@ files_touched:
   - web/e2e/request-log.spec.ts
   - web/e2e/screenshots/bridge.spec.ts
   - web/e2e/screenshots/capture.ts
-  - web/e2e/screenshots/first-alert.spec.ts
+  - web/e2e/screenshots/first-alert.alone.spec.ts
   - web/e2e/screenshots/slack.spec.ts
   - web/e2e/several-connections.spec.ts
   - web/e2e/sign-in.spec.ts
