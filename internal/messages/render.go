@@ -206,8 +206,8 @@ type SourceAssignee struct {
 }
 
 // RouteRef is the Route of an Alert Group as its messages use it: its templates — nil for the built-in one — the
-// template its error state is about, empty when there is none, and its effective "Labels in the message"
-// (C-29.FR-2).
+// template its error state is about, empty when there is none, its effective "Labels in the message" (C-29.FR-2) and
+// its message layout (C-38.FR-2).
 type RouteRef struct {
 	ID              int64
 	PublicID        string
@@ -220,6 +220,20 @@ type RouteRef struct {
 	AckTimeoutNotice *string
 	ErrorTemplate    string
 	MessageLabels    []string
+	// Layout is the Route's message layout, nil for Muster's default (DefaultLayout); a preview or a test message sets
+	// an unsaved one here.
+	Layout *LayoutSettings
+	// layoutError says why the stored layout of the Route could not be read, which then renders as Muster's default;
+	// Settle logs it. Empty for any other.
+	layoutError string
+}
+
+// layout is the message layout r renders with.
+func (r RouteRef) layout() LayoutSettings {
+	if r.Layout == nil {
+		return DefaultLayout(CompactAlertsListed)
+	}
+	return *r.Layout
 }
 
 // SourceAlert is one Alert of an Alert Group.
@@ -345,6 +359,14 @@ func (r *Renderer) loadGroup(ctx context.Context, db DBTX, groupID int64) (*Sour
 	if src.teamNames == nil {
 		src.teamNames = []string{}
 	}
+	if g.MessageLayout != nil {
+		layout, err := ParseLayout(g.MessageLayout)
+		if err != nil {
+			src.Route.layoutError = err.Error()
+		} else {
+			src.Route.Layout = &layout
+		}
+	}
 	return src, nil
 }
 
@@ -399,12 +421,17 @@ func (r *Renderer) Root(src *Source, markup Markup) Rendered {
 	return r.root(src, markup, true)
 }
 
-// root renders the Root message of src, with its buttons signed when sign is set.
+// root renders the Root message of src, with its buttons signed when sign is set, in the Route's message layout
+// (C-38.FR-2): its fields, the order of its blocks, the blocks it shows and the other links. A root_message template
+// renders the summary, the description, the key labels and the Alert list as one body, which stands at the place of the
+// first of them in the layout's order (C-38.FR-8); the Fallback template ignores the layout.
 func (r *Renderer) root(src *Source, markup Markup, sign bool) Rendered {
 	start := r.real.Now()
 	defer func() { observe(TemplateRootMessage, r.real.Now().Sub(start)) }()
 	lang := language(src.Route.Language)
-	m, keyID := r.frame(src, lang, sign)
+	layout := src.Route.layout()
+	m, keyID := r.frame(src, lang, sign, layout)
+	m.Order = layout.messageOrder()
 	if markup == MarkupCommonMark || markup == MarkupMrkdwn {
 		m.SnoozeSeconds = slices.Clone(src.Route.SnoozeDurations)
 	}
@@ -417,11 +444,17 @@ func (r *Renderer) root(src *Source, markup Markup, sign bool) Rendered {
 		}
 	}
 	out := Rendered{KeyID: keyID}
+	// The Fallback template keeps every label in Muster's default frame: the fields of C-29.FR-1 and every link.
+	fallback := func() Message {
+		m.Fields, m.Links, m.Order = fields(src, lang, DefaultLayout(CompactAlertsListed)), r.messageLinks(src, lang,
+			true), nil
+		return r.fallback(m, src, lang)
+	}
 	if t := src.Route.RootMessage; t != nil {
 		body, err := r.execute(TemplateRootMessage, *t, SafeData(r.data(src), markup))
 		if err != nil {
 			out.Failure = &Failure{Template: TemplateRootMessage, Error: sandboxError(err)}
-			out.Message = r.fallback(m, src, lang)
+			out.Message = fallback()
 			return out
 		}
 		m.Body = &Body{Text: Neutralize(body), Markup: markup}
@@ -429,9 +462,9 @@ func (r *Renderer) root(src *Source, markup Markup, sign bool) Rendered {
 		out.Message = m
 		return out
 	}
-	if fail := r.compactBody(&m, src, markup); fail != nil {
+	if fail := r.compactBody(&m, src, markup, layout); fail != nil {
 		out.Failure = fail
-		out.Message = r.fallback(m, src, lang)
+		out.Message = fallback()
 		return out
 	}
 	if src.Route.Line != nil && m.AlertsLine != nil && len(m.AlertsLine.Lines) > 0 {
@@ -585,6 +618,14 @@ func (r *Renderer) Settle(ctx context.Context, db DBTX, src *Source, failures []
 			metrics.TemplateErrors.With(route, "", tmpl).Inc()
 			r.log.Log(ctx, logging.FallbackTemplateUsed, logging.F("route", route), logging.F("group", group),
 				logging.F("template", tmpl), logging.F("error", detail))
+		})
+	}
+	if detail := src.Route.layoutError; detail != "" {
+		// A stored layout that no longer reads renders as Muster's default: it is reported like a template that failed,
+		// without the Route's template error or a failed delivery, since the message is whole.
+		after = append(after, func(ctx context.Context) {
+			r.log.Log(ctx, logging.FallbackTemplateUsed, logging.F("route", route), logging.F("group", group),
+				logging.F("template", LayoutSetting), logging.F("error", detail))
 		})
 	}
 	for _, t := range rendered {

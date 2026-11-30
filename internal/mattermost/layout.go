@@ -22,7 +22,10 @@ import (
 // `fields` are the fields of C-29.FR-1 item 2, and whose text holds, on a Loud post, its Mentions as its first line,
 // then the summary, the description, the key labels, the Alerts, the notices and the footer, a user with an Account
 // link for the Connection written as `@username` (C-12.FR-12), and the line of links that starts with "Open in
-// Muster" as its last line; its buttons follow. A Storm summary, which has no heading, is
+// Muster" as its last line; its buttons follow. Under a Route's message layout the summary, the description, the key
+// labels and the Alerts — or a template's body — come in the text in the layout's order, while the fields stay the
+// attachment's short `fields` in the layout's order, which Mattermost draws under the text whatever the place of their
+// block, also after an edit (C-38.FR-6, F-148). A Storm summary, which has no heading, is
 // laid out the same way without a title, in the Storm colour. A user's Mention, `@channel`, `@here` and `@all` in the
 // attachment notify (F-056, F-113); an email of such a post shows no content (F-056), while push and desktop
 // notifications show the attachment's fallback, the summary line without Mentions, which the channel does not draw

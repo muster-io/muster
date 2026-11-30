@@ -49,6 +49,7 @@
   "duration.seconds": "{count} с",
   "fallback.notice": "Шаблон сообщения этого маршрута не сработал, поэтому Muster показывает все метки.",
   "fallback.alert": "Алерт {number}",
+  "field.firingTotal": "Горят / всего",
   "field.route": "Маршрут",
   "field.severity": "Важность",
   "field.started": "Начало",
