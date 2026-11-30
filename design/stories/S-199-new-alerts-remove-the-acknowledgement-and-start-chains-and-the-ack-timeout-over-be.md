@@ -100,8 +100,8 @@ issue: 806
   Muster as the actor and the Transport `system`; nothing goes to the Audit log (ADR-0016).
 - **Chains and timers**: it is a point at which the Alert Group becomes firing again (ADR-0004, C-17.FR-1, C-32.FR-5):
   `syncChains` (`escalation.go`) already starts every chain that applies over in a new start, once the status is
-  firing and the chains did not run, the runs of the earlier start keeping the stop of the acknowledgement; where no chain applies, the ack timeout of
-  `timers.go` starts from `route.ack_timeout` as for any return to firing. The Reminders of the former Owner and the
+  firing and the chains did not run, the runs of the earlier start keeping the stop of the acknowledgement; where no
+  chain applies, the ack timeout of `timers.go` starts from `route.ack_timeout` as for any return to firing. The Reminders of the former Owner and the
   count of unanswered Reminders for auto-unacknowledge end with the acknowledgement; Unclaimed is re-evaluated as at any
   return to firing, and the Assignees refill from the Pages that follow, not by this transition. The first
   acknowledgement and the time to acknowledge do not change (C-09.FR-27). The tests prove each; the code changes only
