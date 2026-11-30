@@ -9,6 +9,6 @@ import type { RouteMessageLayoutFieldName } from './routeMessageLayoutFieldName'
  */
 export interface RouteMessageLayoutField {
   field: RouteMessageLayoutFieldName;
-  /** For the field `label` only, and required there: the name of the label shown as its value, as "N values" when the firing Alerts differ, left out when no Alert has it, and then left out of the key labels. An empty name, or one with a space, a control character, a backtick or any of `{}!=~,\"'` — a name that Alertmanager's matchers do not take without quotes — is refused with `422` `invalid_format` at `/message_layout/fields/{i}/label`, as is a label given on another field. */
+  /** For the field `label` only, and required there: the name of the label shown as its value, as "N values" when the firing Alerts differ, left out when no Alert has it, and then left out of the key labels. An empty name, or one with a space, a control character, a backtick or any of `{}!=~,\"'` — a name that Alertmanager's matchers do not take without quotes — is refused with `422` `invalid_format` at `/message_layout/fields/{i}/label`, as is a label given on another field; an empty `label` on another field is no label, and a read leaves it out. */
   label?: string;
 }
