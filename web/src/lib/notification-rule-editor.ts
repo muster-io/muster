@@ -209,12 +209,19 @@ export function keptCalls(set: NotificationRuleSet | null): Map<string, number> 
 }
 
 /**
- * The Notification gateways that exist: those of the list, and those a read names for a call that it does not read as
- * deleted, which a person who cannot list Connections still knows.
+ * The Notification gateways that exist: those known, without any a read names for a call that it reads as deleted, and
+ * with those it names for a call that it does not read as deleted, which a person who cannot list Connections still
+ * knows.
  */
 export function liveGateways(known: readonly EntityRef[], read: NotificationRuleSet): EntityRef[] {
-  const out = [...known];
-  for (const action of [...read.normal, ...read.important]) {
+  const all = [...read.normal, ...read.important];
+  const deleted = new Set(
+    all.flatMap((a) =>
+      a.kind === "call" && a.unavailable_reason === "gateway_deleted" ? [callGatewayId(a)] : [],
+    ),
+  );
+  const out = known.filter((g) => !deleted.has(g.id));
+  for (const action of all) {
     const gateway = action.kind === "call" ? action.gateway : null;
     if (
       gateway !== null &&

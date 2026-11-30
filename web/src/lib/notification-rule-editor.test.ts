@@ -283,6 +283,9 @@ describe("the checks of a call", () => {
     };
     expect(liveGateways([GW], read)).toEqual([GW, GW2]);
     expect(liveGateways([GW, GW2], read)).toEqual([GW, GW2]);
+    // A gateway known from a contact that outlived it, which the read names as deleted, does not exist.
+    const gone = { id: "CN00000000GW03", name: "Gone" };
+    expect(liveGateways([GW, gone], read)).toEqual([GW, GW2]);
   });
 });
 

@@ -144,6 +144,22 @@ describe("availability of the switch", () => {
     await hasText(important(), IMPORTANT);
   });
 
+  test("a contact that outlived its deleted gateway offers no call", async () => {
+    api.gateways = [];
+    api.contacts = [contactAt(GATEWAY, "+10000000002")];
+    await renderSection();
+    await expect.element(page.getByTestId("gateway-unavailable")).toBeVisible();
+    await expect.element(radio("Call")).toBeDisabled();
+  });
+
+  test("for a person who cannot list Connections the gateways of their contacts count", async () => {
+    api.gateways = [];
+    api.contacts = [contactAt(GATEWAY, "+10000000002")];
+    await renderSection([]);
+    await expect.element(radio("Call")).toBeEnabled();
+    expect(api.calls.some((c) => c.url.startsWith("/api/v1/connections"))).toBe(false);
+  });
+
   test("without a Notification gateway, in Russian", async () => {
     api.gateways = [];
     await i18n.changeLanguage("ru");

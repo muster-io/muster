@@ -42,8 +42,8 @@ import { Label } from "./ui/label";
 import { NativeSelect, NativeSelectOption } from "./ui/native-select";
 
 /**
- * The Notification gateways a person can see: those of the list of Connections, then any gateway only a contact names,
- * for a person who cannot read Connections.
+ * The Notification gateways a person can see: those of the list of Connections, or, for a person who cannot read
+ * Connections, those their contacts name. A contact may outlive its deleted gateway, which the list leaves out.
  */
 export function useKnownGateways(contacts: readonly GatewayContact[]): {
   gateways: EntityRef[];
@@ -53,7 +53,7 @@ export function useKnownGateways(contacts: readonly GatewayContact[]): {
   const canRead = useCan("connections:read");
   const list = useListConnections({ role: "gateway", limit: 500 }, { query: { enabled: canRead } });
   const gateways: EntityRef[] = (list.data?.items ?? []).map((c) => ({ id: c.id, name: c.name }));
-  for (const c of contacts) {
+  for (const c of canRead ? [] : contacts) {
     if (!gateways.some((g) => g.id === c.connection.id)) {
       gateways.push(c.connection);
     }
