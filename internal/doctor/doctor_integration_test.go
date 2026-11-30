@@ -20,6 +20,7 @@ import (
 	"github.com/muster-io/muster/internal/config"
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
+	"github.com/muster-io/muster/internal/db/dbtest/migrated"
 	"github.com/muster-io/muster/internal/fakes/fakemattermost"
 	"github.com/muster-io/muster/internal/fakes/faketelegram"
 	"github.com/muster-io/muster/internal/keyring"
@@ -68,16 +69,13 @@ func fingerprint(t *testing.T, d *db.DB) string {
 // another Keyring, and a run that changes nothing in the database.
 func TestIntegrationDoctor(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
-		u := s.NewDatabase(t)
+		u := migrated.NewDatabase(t, s)
 		conn := config.Database{URL: logging.Secret(u), SSLMode: "disable"}
 		d, err := db.Open(t.Context(), conn, conn)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer d.Close()
-		if err := d.Migrate(t.Context(), logging.New(&bytes.Buffer{}, logging.LevelInfo)); err != nil {
-			t.Fatal(err)
-		}
 		key, id := keys('a')
 		k, err := keyring.Load(t.Context(), keyring.Env{Keys: logging.Secret(key), Source: keyring.SecretKeysVar}, false)
 		if err != nil {
@@ -331,7 +329,7 @@ func TestIntegrationDoctorSchema(t *testing.T) {
 func TestIntegrationDoctorKeyStates(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		ctx := t.Context()
-		u := s.NewDatabase(t)
+		u := migrated.NewDatabase(t, s)
 		conn := config.Database{URL: logging.Secret(u), SSLMode: "disable"}
 		d, err := db.Open(ctx, conn, conn)
 		if err != nil {
@@ -339,9 +337,6 @@ func TestIntegrationDoctorKeyStates(t *testing.T) {
 		}
 		defer d.Close()
 		log := logging.New(&bytes.Buffer{}, logging.LevelInfo)
-		if err := d.Migrate(ctx, log); err != nil {
-			t.Fatal(err)
-		}
 		now := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
 		if err := organization.Ensure(ctx, organization.NewStore(d.Pool), log, now); err != nil {
 			t.Fatal(err)

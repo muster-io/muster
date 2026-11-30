@@ -6,7 +6,8 @@
 // Package e2e is the end-to-end suite: it runs the muster binary in development mode and drives it over HTTP. make e2e
 // starts the development PostgreSQL, builds the binary and runs the suite with MUSTER_E2E_BINARY pointing to it;
 // E2E_REPLICAS=2 runs two replicas. Each harness gets a fresh database on the development PostgreSQL, or on the server
-// of MUSTER_E2E_DATABASE_URL, and drops it at the end.
+// of MUSTER_E2E_DATABASE_URL, copied from a template that `muster dev migrate` migrated once per test process, and
+// drops it at the end.
 package e2e
 
 import (
@@ -51,6 +52,9 @@ const (
 	pollInterval = 100 * time.Millisecond
 	stopTimeout  = 10 * time.Second
 
+	// templateTimeout bounds the creation and migration of the template database that every harness copies.
+	templateTimeout = 2 * time.Minute
+
 	// fakesReadyLine is the last address line of `muster dev`, printed once every fake server listens. A stale
 	// process on the fixed ports answers the HTTP checks, but the new one exits instead of printing it.
 	fakesReadyLine = "muster dev: fake Telegram "
@@ -79,7 +83,7 @@ type Harness struct {
 func Start(t *testing.T, mode Mode) *Harness {
 	t.Helper()
 	h := &Harness{t: t, binary: binary(t)}
-	h.DatabaseURL = freshDatabase(t)
+	h.DatabaseURL = freshDatabase(t, h.binary)
 	switch mode {
 	case DevProcess:
 		h.startDevProcess(replicaCount(t))
@@ -355,38 +359,100 @@ func (h *Harness) databaseEnv() []string {
 	return []string{"MUSTER_DATABASE_URL=" + h.DatabaseURL}
 }
 
-// freshDatabase creates an empty database on the development PostgreSQL, or on the server of MUSTER_E2E_DATABASE_URL,
-// and drops it when the test ends; it returns the database's URL.
-func freshDatabase(t *testing.T) string {
+// freshDatabase creates a database on the development PostgreSQL, or on the server of MUSTER_E2E_DATABASE_URL, as a
+// copy of the template database with every migration applied, and drops it when the test ends; it returns the
+// database's URL.
+func freshDatabase(t *testing.T, binary string) string {
 	t.Helper()
 	admin := cmp.Or(os.Getenv("MUSTER_E2E_DATABASE_URL"), devmode.DatabaseURL)
 	u, err := url.Parse(admin)
 	if err != nil {
 		t.Fatalf("MUSTER_E2E_DATABASE_URL: %v", err)
 	}
-	name := "muster_e2e_" + strings.ToLower(rand.Text()[:12])
-	exec := func(ctx context.Context, sql string) error {
-		conn, err := pgx.Connect(ctx, admin)
-		if err != nil {
-			return fmt.Errorf("connect to the PostgreSQL of the end-to-end suite (start it with make dev-db): %w", err)
-		}
-		defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-		_, err = conn.Exec(ctx, sql)
-		return err
+	tpl, err := templateDatabase(t.Context(), admin, binary)
+	if err != nil {
+		t.Fatalf("the template database: %v", err)
 	}
-	if err := exec(t.Context(), "CREATE DATABASE "+name); err != nil {
+	name := "muster_e2e_" + strings.ToLower(rand.Text()[:12])
+	if err := adminExec(t.Context(), admin, "CREATE DATABASE "+name+" TEMPLATE "+tpl); err != nil {
 		t.Fatalf("create the database %s: %v", name, err)
 	}
 	// Registered first, so it runs after the cleanups that stop the replicas.
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 30*time.Second)
 		defer cancel()
-		if err := exec(ctx, "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
+		if err := adminExec(ctx, admin, "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
 			t.Errorf("drop the database %s: %v", name, err)
 		}
 	})
 	u.Path = "/" + name
 	return u.String()
+}
+
+// migratedTemplate is the database of which every harness of the test process gets a copy, so that `muster dev` finds
+// every migration applied at its start: the first harness creates it and has `muster dev migrate` migrate it, and
+// TestMain drops it.
+var migratedTemplate struct {
+	once  sync.Once
+	admin string
+	// name is the database once created, even when its migration failed; err is why it cannot be copied.
+	name string
+	err  error
+}
+
+// templateDatabase is the name of migratedTemplate on the server of admin, created by the first call with binary
+// within templateTimeout. The creation ignores the cancellation of ctx: its outcome is every later harness's too.
+func templateDatabase(ctx context.Context, admin, binary string) (string, error) {
+	migratedTemplate.once.Do(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), templateTimeout)
+		defer cancel()
+		migratedTemplate.admin = admin
+		migratedTemplate.err = createTemplate(ctx, admin, binary)
+	})
+	return migratedTemplate.name, migratedTemplate.err
+}
+
+// createTemplate creates migratedTemplate, has `muster dev migrate` with binary migrate it and closes it to
+// connections: PostgreSQL copies no database that a session is connected to.
+func createTemplate(ctx context.Context, admin, binary string) error {
+	name := "muster_e2e_template_" + strings.ToLower(rand.Text()[:12])
+	if err := adminExec(ctx, admin, "CREATE DATABASE "+name); err != nil {
+		return fmt.Errorf("create the database %s: %w", name, err)
+	}
+	migratedTemplate.name = name
+	u, err := url.Parse(admin)
+	if err != nil {
+		return err
+	}
+	u.Path = "/" + name
+	cmd := exec.CommandContext(ctx, binary, "dev", "migrate")
+	cmd.Env = append(os.Environ(), "MUSTER_DATABASE_URL="+u.String())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("muster dev migrate on %s: %w; output:\n%s", name, err, out)
+	}
+	if err := adminExec(ctx, admin, "ALTER DATABASE "+name+" WITH ALLOW_CONNECTIONS false"); err != nil {
+		return fmt.Errorf("close the database %s to connections: %w", name, err)
+	}
+	return nil
+}
+
+// dropTemplate drops migratedTemplate if a harness created it.
+func dropTemplate(ctx context.Context) error {
+	if migratedTemplate.name == "" {
+		return nil
+	}
+	return adminExec(ctx, migratedTemplate.admin, "DROP DATABASE "+migratedTemplate.name+" WITH (FORCE)")
+}
+
+// adminExec runs one statement on the database of admin.
+func adminExec(ctx context.Context, admin, sql string) error {
+	conn, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		return fmt.Errorf("connect to the PostgreSQL of the end-to-end suite (start it with make dev-db): %w", err)
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	_, err = conn.Exec(ctx, sql)
+	return err
 }
 
 func binary(t *testing.T) string {
