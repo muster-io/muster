@@ -124,9 +124,12 @@ describe("the actions of a rule", () => {
     await expect.element(row(2).getByRole("spinbutton", { name: "Wait in minutes" })).toHaveValue(3);
     await hasText(row(2), "minutes");
     expect(page.getByLabelText("Call through").elements()).toHaveLength(0);
-    for (const name of ["Move up", "Move down", "Remove", "Add action"]) {
-      expect(page.getByRole("button", { name }).elements().length).toBeGreaterThan(0);
-    }
+    expect(row(1).getByRole("button").elements().map((e) => e.textContent)).toEqual([
+      "Move up",
+      "Move down",
+      "Remove",
+      "Add action",
+    ]);
     await expect.element(button("Move up: action 1")).toBeDisabled();
     await expect.element(button("Move down: action 6")).toBeDisabled();
   });
