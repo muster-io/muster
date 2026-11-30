@@ -127,7 +127,10 @@ test("the editor of sequences in the profile and on Alert handling", async ({ pa
   await expect(organization.getByTestId("rules-follow")).toHaveText(
     "Users who follow these rules follow a change at once.",
   );
-  await capture(page, DOCS, "02-organization-editor", { locator: organization });
+  // The editor of Alert handling's narrow column, one rule under the other, is taller than the viewport, and the image
+  // takes it whole.
+  await page.setViewportSize({ width: 1280, height: 1400 });
+  await capture(page, DOCS, "02-organization-editor", { locator: organization, padding: 16 });
   await organization.getByRole("button", { name: "Cancel" }).click();
   await expect(organization).toHaveCount(0);
 });

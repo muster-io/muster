@@ -110,7 +110,7 @@ Each rule is a list of actions, and each action has its kind:
 :   A pause of whole **minutes** before the next action.
 
 **Add action** below a rule adds an action at its end, and the **Add action** of an action adds one right after it; a
-new action is a Mention, whose kind its list changes. **Move up** and **Move down** move an action, **Remove** removes
+new action is a Mention; its select changes its kind. **Move up** and **Move down** move an action, **Remove** removes
 it. These are buttons, which work from the keyboard and on a phone: the editor offers no dragging. Actions without a
 wait between them happen at the same moment and are marked as one: the first says when, such as "At once" or "After
 3 min", and the others "at the same time".
@@ -144,7 +144,9 @@ wait of 10 minutes and a second call reads:
 ### Saving
 
 **Save** stores both rules as custom, `updateMyNotificationRules` with the state `custom`, and **Cancel** leaves them
-as they were; a save that changes nothing sends nothing. Custom rules do not follow later changes of the
+as they were. From "As in the Organization", "Call" or "Don't call", **Save** stores the rules as custom even when you
+changed nothing in them, since their state changes; custom rules saved unchanged send nothing, and the editor just
+closes. Custom rules do not follow later changes of the
 Organization's rules, even when you save rules equal to the Organization's: before the first save of rules that
 follow the Organization, the editor says "Your rules will no longer follow the Organization's rules. 'Reset to the
 Organization's rules' brings that back.", and while the edited rules equal the Organization's current ones, "These are
@@ -170,8 +172,8 @@ person's own: there, a call at a gateway where the person has no confirmed conta
 An Admin (`users:write`) opens **Edit sequences** on a User's page and edits that User's rules with the same editor,
 which names them — "What happens when {name} is Paged importantly" — and saves through `updateUserNotificationRules`.
 The User is not notified; their profile shows the rules as custom, and the Audit log records `notification_rules.updated`
-with the diff of both rules. Viewers and Responders have no way to a User's page, and the API refuses their requests
-for another User's rules with `403`.
+with the diff of both rules. Viewers and Responders cannot open a User's page, and the API refuses their requests for
+another User's rules with `403`.
 
 The Terraform provider manages only the Organization's default rules, never a person's or a User's, so neither editor
 shows a "Managed by" mark.
