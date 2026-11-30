@@ -95,6 +95,7 @@ type options struct {
 	metricsURL, mattermost    string
 	adminEmail, adminPassword string
 	databaseURL               string
+	summaries, pages, days    int
 }
 
 func (o options) webhooks() int { return int(math.Round(o.duration.Seconds() * float64(o.rate))) }
@@ -114,7 +115,9 @@ func parse(args []string, stderr io.Writer) (options, int) {
 		"`l1` sends the storm alone; l2 also pages the people of -teams Teams through Escalation chains, Notification "+
 			"rules and the Notification gateway, and reports Pages, calls, statistics and the database's load; dataset "+
 			"builds -groups Alert Groups (50,000 by default), then acknowledges 40 % and resolves 30 % of them; light "+
-			"sends one webhook and reads the API twice every 3 s for -duration (30m by default) on that dataset")
+			"sends one webhook and reads the API twice every 3 s for -duration (30m by default) on that dataset; "+
+			"dashboard-data writes -summaries summary rows and -pages Pages over -days straight into the database of "+
+			"`muster dev`, the data the dashboard's reads are measured on")
 	flags.IntVar(&o.teams, "teams", 200, "Teams of the l2 scenario, each with its Escalation chain; group g belongs to Team g mod -teams")
 	flags.IntVar(&o.teamUsers, "team-users", 1, "Users of each Team in the l2 scenario, all Paged by its chain")
 	flags.IntVar(&o.groupsPerWebhook, "groups-per-webhook", datasetGroupsPerWebhook,
@@ -125,6 +128,10 @@ func parse(args []string, stderr io.Writer) (options, int) {
 		"the `file` that the dataset scenario writes and the light scenario reads: the run's token, Integration and Route")
 	flags.StringVar(&o.failures, "failures", "",
 		"the JSON-lines `file` of the light scenario's failed requests, each with its time and name")
+	flags.IntVar(&o.summaries, "summaries", dashboardSummaries,
+		"summary rows of resolved Alert Groups that the dashboard-data scenario writes into MUSTER_DATABASE_URL")
+	flags.IntVar(&o.pages, "pages", dashboardPages, "Pages of the dashboard-data scenario, two on each Alert Group of a share")
+	flags.IntVar(&o.days, "days", dashboardDays, "the days up to now that the dashboard-data scenario spreads its rows over")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return o, 0
@@ -142,8 +149,12 @@ func parse(args []string, stderr io.Writer) (options, int) {
 	case o.destination != destinationMattermost && o.destination != destinationNone:
 		fmt.Fprintln(stderr, "load test: -destination is mattermost or none")
 		return o, 2
-	case !storm && o.scenario != scenarioDataset && o.scenario != scenarioLight:
-		fmt.Fprintln(stderr, "load test: -scenario is l1, l2, dataset or light")
+	case !storm && o.scenario != scenarioDataset && o.scenario != scenarioLight && o.scenario != scenarioDashboard:
+		fmt.Fprintln(stderr, "load test: -scenario is l1, l2, dataset or light, or dashboard-data")
+		return o, 2
+	case o.scenario == scenarioDashboard && (o.summaries <= 0 || o.pages < 0 || o.pages > 2*o.summaries || o.days <= 0):
+		fmt.Fprintln(stderr, "load test: -scenario dashboard-data needs positive -summaries and -days, and -pages from 0 "+
+			"to twice -summaries")
 		return o, 2
 	case o.scenario == scenarioL2 && (o.teams <= 0 || o.teamUsers <= 0 || o.teamUsers > maxTeamUsers ||
 		o.destination != destinationMattermost):
@@ -191,6 +202,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runDataset(ctx, o, endpoint, stdout, stderr)
 	case scenarioLight:
 		return runLight(ctx, o, endpoint, stdout, stderr)
+	case scenarioDashboard:
+		return runDashboard(ctx, o, stdout, stderr)
 	}
 	fake := fakealertmanager.New()
 	if err := fake.Start(ctx, "127.0.0.1:0"); err != nil {

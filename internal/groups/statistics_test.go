@@ -607,7 +607,7 @@ func TestStatisticsFilterPredicates(t *testing.T) {
 	const ids = "(NOT @ids_set::boolean OR g.id = ANY(@ids::bigint[]))"
 	var first string
 	for _, name := range []string{"RouteStatistics", "IntegrationStatistics", "TeamStatistics", "AllStatistics",
-		"TitleStatistics", "ActorStatistics", "ListStatisticsGroupLabels"} {
+		"TitleStatistics", "ActorStatistics", "PageStatistics", "ListStatisticsGroupLabels"} {
 		at := strings.Index(sql, "-- name: "+name+" ")
 		if at < 0 {
 			t.Fatalf("no query %s", name)

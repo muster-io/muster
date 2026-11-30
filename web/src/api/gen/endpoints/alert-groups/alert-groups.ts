@@ -41,6 +41,7 @@ import type {
   GetAlertGroupStatisticsParams,
   GetAlertGroupTimelineParams,
   GetAlertTitleStatisticsParams,
+  GetPageStatisticsParams,
   ListAlertGroupAlertsParams,
   ListAlertGroupNotesParams,
   ListAlertGroupsParams,
@@ -50,6 +51,7 @@ import type {
   Note,
   NoteInput,
   NoteList,
+  PageStatistics,
   RelatedAlertGroupList,
   ResolveRequest,
   SnoozePresetList,
@@ -651,6 +653,122 @@ export function useGetAlertTitleStatistics<TData = Awaited<ReturnType<typeof get
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getGetAlertTitleStatisticsQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetPageStatisticsUrl = (params?: GetPageStatisticsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    const explodeParameters = ["route","integration","severity","label"];
+
+    if (Array.isArray(value) && explodeParameters.includes(key)) {
+      value.forEach((v) => {
+        normalizedParams.append(key, v === null ? 'null' : String(v));
+      });
+      return;
+    }
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/page-statistics?${stringifiedParams}` : `/api/v1/page-statistics`
+}
+
+/**
+ * Who was Paged (C-40.FR-6), the load of On-calls: for the Alert Groups that started in [`from`, `to`) and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, one item per User whom a Page of an Escalation chain named on at least one of them — the On-call of a Schedule, a chosen person, or a person called through a Notification gateway, by a step or by a later action of their Notification rule —, whenever the Page was made, also after `to`. A Page of a Team or of everyone in the chat names nobody and makes no item; a person with a first acknowledgement and no Page is not an item either, as they are in `getAlertGroupActorStatistics`. Deleted Users are not items. The Pages are kept with the summary rows of their Alert Groups (`retention.alert_group_summaries`), so the period reaches as far back as the other statistics. The items are complete, not paginated: by `paged_count` plus `calls_count`, most first, then by name regardless of case, then by `public_id`.
+ * @summary Read the statistics of the people Paged
+ */
+export const getPageStatistics = async (params?: GetPageStatisticsParams, options?: Parameters<typeof apiFetch>[1]): Promise<PageStatistics> => {
+
+  return apiFetch<PageStatistics>(getGetPageStatisticsUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetPageStatisticsQueryKey = (params?: GetPageStatisticsParams,) => {
+    return [
+    `/api/v1/page-statistics`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getGetPageStatisticsQueryOptions = <TData = Awaited<ReturnType<typeof getPageStatistics>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnprocessableResponse | TooManyRequestsResponse>(params?: GetPageStatisticsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getPageStatistics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetPageStatisticsQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getPageStatistics>>> = ({ signal }) => getPageStatistics(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getPageStatistics>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetPageStatisticsQueryResult = NonNullable<Awaited<ReturnType<typeof getPageStatistics>>>
+export type GetPageStatisticsQueryError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnprocessableResponse | TooManyRequestsResponse
+
+
+export function useGetPageStatistics<TData = Awaited<ReturnType<typeof getPageStatistics>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnprocessableResponse | TooManyRequestsResponse>(
+ params: undefined |  GetPageStatisticsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getPageStatistics>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getPageStatistics>>,
+          TError,
+          Awaited<ReturnType<typeof getPageStatistics>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetPageStatistics<TData = Awaited<ReturnType<typeof getPageStatistics>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnprocessableResponse | TooManyRequestsResponse>(
+ params?: GetPageStatisticsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getPageStatistics>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getPageStatistics>>,
+          TError,
+          Awaited<ReturnType<typeof getPageStatistics>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetPageStatistics<TData = Awaited<ReturnType<typeof getPageStatistics>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnprocessableResponse | TooManyRequestsResponse>(
+ params?: GetPageStatisticsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getPageStatistics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Read the statistics of the people Paged
+ */
+
+export function useGetPageStatistics<TData = Awaited<ReturnType<typeof getPageStatistics>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnprocessableResponse | TooManyRequestsResponse>(
+ params?: GetPageStatisticsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getPageStatistics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetPageStatisticsQueryOptions(params,options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 
