@@ -25,6 +25,7 @@ import (
 	"github.com/muster-io/muster/internal/config"
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
+	"github.com/muster-io/muster/internal/db/dbtest/migrated"
 	"github.com/muster-io/muster/internal/fakes/fakeoidc"
 	"github.com/muster-io/muster/internal/fakes/fakeserver"
 	"github.com/muster-io/muster/internal/keyring"
@@ -54,9 +55,9 @@ type world struct {
 	teams    *teams.Service
 }
 
-// setup migrates a new database with the Organization, the Audit log partition of October 2026 and the bootstrap
-// Admin ops@example.org, and runs OIDC against a fake IdP, which the outbound policy reaches on loopback through the
-// demo step of development mode.
+// setup copies a migrated database and adds the Organization, the Audit log partition of October 2026 and the
+// bootstrap Admin ops@example.org, and runs OIDC against a fake IdP, which the outbound policy reaches on loopback
+// through the demo step of development mode.
 func setup(t *testing.T, s dbtest.Server) *world {
 	return setupWith(t, s, nil)
 }
@@ -65,16 +66,13 @@ func setup(t *testing.T, s dbtest.Server) *world {
 func setupWith(t *testing.T, s dbtest.Server, wrap func(oidc.Store, *users.Admin) oidc.Store) *world {
 	t.Helper()
 	ctx := t.Context()
-	conn := config.Database{URL: logging.Secret(s.NewDatabase(t)), SSLMode: "disable"}
+	conn := config.Database{URL: logging.Secret(migrated.NewDatabase(t, s)), SSLMode: "disable"}
 	d, err := db.Open(ctx, conn, conn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(d.Close)
 	log := logging.New(&bytes.Buffer{}, logging.LevelInfo)
-	if err := d.Migrate(ctx, log); err != nil {
-		t.Fatal(err)
-	}
 	if err := organization.Ensure(ctx, organization.NewStore(d.Pool), log, t0); err != nil {
 		t.Fatal(err)
 	}

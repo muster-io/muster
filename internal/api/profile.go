@@ -26,11 +26,17 @@ func (s *Server) GetMe(ctx context.Context, _ gen.GetMeRequestObject) (gen.GetMe
 	if err != nil {
 		return nil, err
 	}
-	return gen.GetMe200JSONResponse(gen.Me{User: userOf(u), Permissions: permissionsOf(id.Permissions)}), nil
+	return gen.GetMe200JSONResponse(meOf(u, id.Permissions)), nil
 }
 
-// UpdateMe is updateMe: the name, the time zone and the language. An omitted time zone or language keeps its value
-// and null clears it, so that it follows the browser.
+// meOf is the profile of the user u with the caller's effective Permissions; the theme is there, never on User,
+// which the list of users also shows to Admins (C-39.FR-2).
+func meOf(u users.User, perms []auth.Permission) gen.Me {
+	return gen.Me{User: userOf(u), Permissions: permissionsOf(perms), Theme: gen.Theme(u.Theme)}
+}
+
+// UpdateMe is updateMe: the name, the time zone, the language and the theme. An omitted time zone or language keeps
+// its value and null clears it, so that it follows the browser; an omitted theme keeps the stored one.
 func (s *Server) UpdateMe(ctx context.Context, req gen.UpdateMeRequestObject) (gen.UpdateMeResponseObject, error) {
 	id, err := identity(ctx)
 	if err != nil {
@@ -58,6 +64,10 @@ func (s *Server) UpdateMe(ctx context.Context, req gen.UpdateMeRequestObject) (g
 			p.Language = &lang
 		}
 	}
+	if req.Body.Theme != nil {
+		theme := string(*req.Body.Theme)
+		p.Theme = &theme
+	}
 	u, err := s.users.UpdateProfile(ctx, id.Session.User.ID, id.Actor(), p, clientAddress(ctx))
 	if errors.Is(err, users.ErrNotFound) {
 		return nil, errUnauthenticated
@@ -65,7 +75,7 @@ func (s *Server) UpdateMe(ctx context.Context, req gen.UpdateMeRequestObject) (g
 	if err != nil {
 		return nil, err
 	}
-	return gen.UpdateMe200JSONResponse(gen.Me{User: userOf(u), Permissions: permissionsOf(id.Permissions)}), nil
+	return gen.UpdateMe200JSONResponse(meOf(u, id.Permissions)), nil
 }
 
 // ChangePassword is changePassword: it needs the current password and ends the user's other sessions.

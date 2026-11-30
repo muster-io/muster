@@ -342,10 +342,12 @@ func (w *walk) holdFor(targets []target) time.Duration {
 	return hold
 }
 
-// ref names the run for StepPages: its chain, its owning Team when it started and its sources.
+// ref names the run for StepPages: its chain, its owning Team when it started, its sources, its Working hours, read
+// at most once per firing, and the time of the firing, at which skipReason tested them.
 func (w *walk) ref() RunRef {
 	ref := RunRef{ID: w.run.ID, PublicID: w.run.PublicID, ChainID: w.run.ChainID.Int64,
-		ChainPublicID: w.run.ChainPublicID.String, ChainName: w.run.ChainName, OwningTeamID: w.run.OwningTeamID.Int64}
+		ChainPublicID: w.run.ChainPublicID.String, ChainName: w.run.ChainName, OwningTeamID: w.run.OwningTeamID.Int64,
+		WorkingHours: w.workingHours, Now: w.now}
 	var sources []source
 	if json.Unmarshal(w.run.Sources, &sources) == nil {
 		for _, s := range sources {
@@ -391,16 +393,30 @@ func (w *walk) workingHours(ctx context.Context) (teams.WorkingHours, error) {
 	if w.hours != nil {
 		return *w.hours, nil
 	}
-	c := Chain{}
-	if w.run.OwningTeamID.Valid {
-		c.OwningTeam = &TeamRef{ID: w.run.OwningTeamID.Int64}
-	}
-	wh, err := w.r.s.workingHoursOn(ctx, w.q, c)
+	wh, err := w.r.s.runWorkingHours(ctx, w.q, w.run.OwningTeamID.Int64)
 	if err != nil {
 		return teams.WorkingHours{}, err
 	}
 	w.hours = &wh
 	return wh, nil
+}
+
+// WorkingHoursOfRun are the Working hours of a run whose chain had the owning Team owningTeam when it started, 0 for
+// none, read in the transaction tx of its step, as a rule run's action reads them (Pages.FireRule).
+func (s *Service) WorkingHoursOfRun(ctx context.Context, tx groups.DBTX, owningTeam int64) (teams.WorkingHours,
+	error) {
+	return s.runWorkingHours(ctx, queriesOver(tx), owningTeam)
+}
+
+// runWorkingHours are the Working hours of a run whose chain had the owning Team owningTeam when it started: that
+// Team's, else the Organization's (C-25.FR-9, P-73), read through q.
+func (s *Service) runWorkingHours(ctx context.Context, q workingHoursQueries, owningTeam int64) (teams.WorkingHours,
+	error) {
+	c := Chain{}
+	if owningTeam != 0 {
+		c.OwningTeam = &TeamRef{ID: owningTeam}
+	}
+	return s.workingHoursOn(ctx, q, c)
 }
 
 // people are the people a step names who may still be Paged, and a skip for each who became a Viewer or was disabled

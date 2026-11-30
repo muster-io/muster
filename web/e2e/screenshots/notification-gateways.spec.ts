@@ -8,7 +8,7 @@
 // gateway received. The demo gateway "Example Gateway" is removed while the spec runs, so that the profile shows one
 // gateway, and made again after it. The spec removes what it created.
 
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 
 import {
   adminApi,
@@ -23,7 +23,7 @@ import {
   sentCode,
   signInAdmin,
 } from "../support";
-import { capture, nav } from "./capture";
+import { capture, nav, test } from "./capture";
 
 const DOCS = "messengers/notification-gateways";
 const GATEWAY = "Phone calls";

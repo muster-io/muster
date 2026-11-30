@@ -22,7 +22,7 @@ acceptance:
   - "[C-38.FR-6] `make ci conformance` passes, the conformance check from `ghcr.io/muster-io/muster:edge` included, and the release pull request that release-please opens names the property in its changelog."
 verify: "make ci conformance"
 operator_attention: true
-issue: null
+issue: 820
 ---
 
 # S-213. The order of the message blocks in the Go bridge library (BE)

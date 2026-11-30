@@ -2,7 +2,7 @@
 // Copyright The Muster Authors
 
 // The profile against `muster dev`: Verification steps 4, 7, 8 and 9 of the shell and sign-in story, with every
-// section of the profile, "Link OIDC" and the background re-check that ends the session.
+// section of the profile, "Link OIDC" and the background re-check that ends the session, and the section Theme.
 
 import { expect, test } from "@playwright/test";
 
@@ -357,6 +357,7 @@ test("Personal notification rules: the rules in words, the switch unavailable wi
     await expect(section.getByTestId("gateway-unavailable")).toContainText(
       "Unavailable: a Notification gateway is needed (a bridge for calls and SMS)",
     );
+    await expect(section.getByRole("button", { name: "Edit sequences" })).toBeEnabled();
     await shot(page, "profile-rules-unavailable");
 
     // With the gateway back and no confirmed contact: the switch asks for the contact first.
@@ -428,9 +429,28 @@ test("Personal notification rules: the rules in words, the switch unavailable wi
     await expect(section.getByTestId("rule-normal")).toHaveText(
       "Normal: 3 Mentions in the Thread at the same time.",
     );
-    await expect(section.getByTestId("rules-custom")).toContainText("These rules are custom");
+    await expect(section.getByTestId("rules-custom")).toContainText(
+      "These rules are custom: they were set by you, through the API or by an Admin.",
+    );
     await expect(section.getByRole("radio")).toHaveCount(0);
     await shot(page, "profile-rules-custom");
+    // "Edit sequences" opens both rules as they are, custom ones too; "Cancel" leaves them.
+    await section.getByRole("button", { name: "Edit sequences" }).click();
+    const editor = section.getByTestId("notification-rules-editor");
+    await expect(editor.getByTestId("editor-normal").getByTestId("rule-action")).toHaveCount(3);
+    await expect(editor.getByTestId("editor-normal").getByTestId("preview-moment")).toHaveText([
+      "At once: 3 Mentions in the Thread",
+    ]);
+    await expect(editor.getByTestId("editor-important").getByTestId("preview-moment")).toHaveText([
+      "At once: a Mention in the Thread",
+      "After 5 min: the Mention again",
+    ]);
+    await expect(editor.getByTestId("rules-first-save")).toHaveCount(0);
+    await editor.getByRole("button", { name: "Cancel" }).click();
+    await expect(editor).toHaveCount(0);
+    await expect(section.getByTestId("rule-normal")).toHaveText(
+      "Normal: 3 Mentions in the Thread at the same time.",
+    );
     await section.getByRole("button", { name: "Reset to the Organization's rules" }).click();
     await expect(section.getByRole("radio", { name: "As in the Organization" })).toBeChecked();
     await expect(section.getByTestId("rule-normal")).toHaveText(normal);
@@ -439,4 +459,76 @@ test("Personal notification rules: the rules in words, the switch unavailable wi
     await ensureGateway(admin);
     await admin.dispose();
   }
+});
+
+test("the section Theme saves the theme and applies it at once, in English and in Russian", async ({
+  page,
+}) => {
+  const csp = watchCsp(page);
+  await page.emulateMedia({ colorScheme: "light" });
+  await localUser("tess", "tess-password-1");
+  await signIn(page, "tess", "tess-password-1");
+  await openProfile(page);
+  const theme = page
+    .locator('[data-slot="card"]')
+    .filter({ has: page.getByRole("heading", { name: "Theme", level: 2 }) });
+  const html = page.locator("html");
+  await expect(
+    theme.getByText("Applies at once, on this device and in your profile.", { exact: true }),
+  ).toBeVisible();
+  await expect(theme.getByRole("button")).toHaveText(["System", "Light", "Dark"]);
+  await expect(theme.getByRole("button", { name: "System" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(theme.getByTestId("theme-status")).toHaveText("As in the system: now light.");
+  await expect(html).toHaveAttribute("data-theme", "light");
+
+  // Dark: saved with updateMe and applied without a reload; a reload keeps it.
+  const saved = page.waitForResponse(
+    (r) => r.url().endsWith("/api/v1/me") && r.request().method() === "PUT",
+  );
+  await theme.getByRole("button", { name: "Dark" }).click();
+  await expect(html).toHaveAttribute("data-theme", "dark");
+  await expect(theme.getByTestId("theme-status")).toHaveText("Always dark.");
+  expect((await saved).status()).toBe(200);
+  await expect(page.getByRole("heading", { name: "Theme", level: 2 })).toBeVisible();
+  await page.reload();
+  await expect(theme.getByRole("button", { name: "Dark" })).toHaveAttribute("aria-pressed", "true");
+  await expect(html).toHaveAttribute("data-theme", "dark");
+  await expect(
+    page.evaluate(() => getComputedStyle(document.documentElement).colorScheme),
+  ).resolves.toBe("dark");
+  await shot(page, "profile-theme-dark");
+  await theme.getByRole("button", { name: "Light" }).click();
+  await expect(theme.getByTestId("theme-status")).toHaveText("Always light.");
+  await expect(html).toHaveAttribute("data-theme", "light");
+
+  // Russian.
+  await page.getByLabel("Language").selectOption("ru");
+  const ru = page
+    .locator('[data-slot="card"]')
+    .filter({ has: page.getByRole("heading", { name: "Тема", level: 2 }) });
+  await expect(
+    ru.getByText("Применяется сразу, на этом устройстве и в вашем профиле.", { exact: true }),
+  ).toBeVisible();
+  await expect(ru.getByRole("button")).toHaveText(["Как в системе", "Светлая", "Тёмная"]);
+  await expect(ru.getByTestId("theme-status")).toHaveText("Всегда светлая.");
+  await ru.getByRole("button", { name: "Тёмная" }).click();
+  await expect(ru.getByTestId("theme-status")).toHaveText("Всегда тёмная.");
+  await expect(html).toHaveAttribute("data-theme", "dark");
+  await ru.getByRole("button", { name: "Как в системе" }).click();
+  await expect(ru.getByTestId("theme-status")).toHaveText("Как в системе: сейчас светлая.");
+  await expect(html).toHaveAttribute("data-theme", "light");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(ru.getByTestId("theme-status")).toHaveText("Как в системе: сейчас тёмная.");
+  await expect(html).toHaveAttribute("data-theme", "dark");
+  await page.setViewportSize({ width: 360, height: 740 });
+  await expectNoHorizontalScroll(page);
+  await shot(page, "profile-theme-ru-360");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.getByLabel("Язык").selectOption("en");
+  await expect(theme.getByTestId("theme-status")).toHaveText("As in the system: now light.");
+  expect(csp).toEqual([]);
 });

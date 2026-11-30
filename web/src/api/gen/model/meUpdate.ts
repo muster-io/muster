@@ -3,6 +3,7 @@
  * Do not edit manually.
  */
 import type { NullableLanguage } from './nullableLanguage';
+import type { Theme } from './theme';
 
 export interface MeUpdate {
   /** @minLength 1 */
@@ -10,4 +11,6 @@ export interface MeUpdate {
   /** @nullable */
   time_zone?: string | null;
   language?: NullableLanguage | null;
+  /** Left out, the theme stays as it is. */
+  theme?: Theme;
 }

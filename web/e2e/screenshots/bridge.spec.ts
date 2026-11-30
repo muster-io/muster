@@ -7,7 +7,7 @@
 // before saving and saves it, which shows what the bridge offers; then adds the Destination "alerts" for the channel
 // ch-alerts and sends a test message. It removes what it created.
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 import {
   adminApi,
@@ -17,7 +17,7 @@ import {
   resetFakeBridge,
   signInAdmin,
 } from "../support";
-import { capture, cardOf, scrollToTop } from "./capture";
+import { capture, cardOf, scrollToTop, test } from "./capture";
 
 const DOCS = "messengers/bridge";
 const CONNECTION = "Team chat";

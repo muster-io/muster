@@ -3,7 +3,10 @@
 
 // A stub of the Notification rules API for the component tests: the rules of one person in the four states as
 // internal/notificationrules computes them from the Organization's default rules, their confirmed contacts, and the
-// Notification gateways. A test sets what it cares about and reads `calls`.
+// Notification gateways, a call through a deleted gateway read as unavailable, the Organization's settings with its
+// default rules and its "Managed by" mark as getOrganization reads them and updateOrganization changes them, 412 for an
+// If-Match of another version and 422 with the field errors a test scripts; and builders of actions, contacts and
+// stored states. A test sets what it cares about and reads `calls`.
 
 import { vi } from "vitest";
 
@@ -12,6 +15,9 @@ import type {
   NotificationRuleAction,
   NotificationRules,
   NotificationRulesUpdate,
+  Organization,
+  OrganizationInput,
+  Weekday,
 } from "../../api/gen/model";
 import { bridgeConnection } from "./connections";
 import { problem, reply } from "./schedules";
@@ -66,13 +72,27 @@ export interface RulesApi {
   /** The path of the contacts. */
   contactsPath: string;
   gateways: (typeof GATEWAY)[];
+  /** The Connections that were Notification gateways and were deleted, which a read still names. */
+  deletedGateways: { id: string; name: string }[];
   contacts: GatewayContact[];
-  /** The Organization's rules, which the state `organization` shows. */
+  /** The Organization's rules, which the state `organization` shows and getOrganization reads. */
   organization: { normal: NotificationRuleAction[]; important: NotificationRuleAction[] };
   stored: NotificationRules;
   version: number;
   /** The status the next update answers instead of the change. */
   updateStatus?: number;
+  /** The status a read of the rules answers instead of them, such as 403 for someone without users:read. */
+  readStatus?: number;
+  /** The status the list of Connections answers instead of the gateways. */
+  connectionsStatus?: number;
+  /** The field errors the next update answers with a 422 instead of the change. */
+  updateErrors?: { pointer: string; code: string }[];
+  /** The version of the Organization's settings, which every change of them raises. */
+  organizationVersion: number;
+  /** The "Managed by" mark of the Organization's settings, which an update from the web UI leaves out and keeps. */
+  managedBy: string | null;
+  /** The field errors the next update of the Organization answers with a 422 instead of the change. */
+  organizationErrors?: { pointer: string; code: string }[];
   calls: { method: string; url: string; body: unknown; ifMatch: string | null }[];
 }
 
@@ -83,6 +103,7 @@ export function newRulesApi(path = "/api/v1/me/notification-rules"): RulesApi {
       ? "/api/v1/me/gateway-contacts"
       : path.replace("/notification-rules", "/gateway-contacts"),
     gateways: [GATEWAY],
+    deletedGateways: [],
     contacts: [],
     organization: { normal: [mention], important: [mention, wait(5), mention] },
     stored: {
@@ -93,9 +114,93 @@ export function newRulesApi(path = "/api/v1/me/notification-rules"): RulesApi {
       etag: '"1"',
     },
     version: 1,
+    organizationVersion: 1,
+    managedBy: null,
     calls: [],
   };
   return api;
+}
+
+/** The Organization's rules as getOrganization reads them: a call through a deleted gateway unavailable, no contacts. */
+function markOrganization(
+  api: RulesApi,
+  actions: NotificationRuleAction[],
+): NotificationRuleAction[] {
+  return actions.map((a) => {
+    if (a.kind !== "call") {
+      return a;
+    }
+    const live = api.gateways.find((g) => g.id === a.gateway_id);
+    const gone = api.deletedGateways.find((g) => g.id === a.gateway_id);
+    const named = live ?? gone;
+    return {
+      ...a,
+      gateway: named === undefined ? null : { id: named.id, name: named.name },
+      available: live !== undefined,
+      unavailable_reason: live === undefined ? ("gateway_deleted" as const) : null,
+    };
+  });
+}
+
+/** The Organization's settings as getOrganization reads them, with its default rules and its mark. */
+export function organizationOf(api: RulesApi): Organization {
+  const days: Weekday[] = ["monday", "tuesday", "wednesday", "thursday", "friday"];
+  return {
+    id: "RG0000000000AA",
+    name: "Example",
+    time_zone: "Europe/Berlin",
+    workday_start: "09:00",
+    workday_end: "18:00",
+    week_start: "monday",
+    working_days: days,
+    working_hours: { days, start: "09:00", end: "18:00", time_zone: "Europe/Berlin" },
+    buttons: { all: true },
+    team_label: "team",
+    severity_label: "severity",
+    severity_mapping: [],
+    severity_styles: [],
+    critical_is_urgent: true,
+    instance_labels: ["pod"],
+    retention: {
+      stored_snapshots_days: 14,
+      alert_details_days: 90,
+      alert_group_summaries_days: 730,
+      audit_log_days: 365,
+    },
+    totp_required: "nobody",
+    oidc_token_grace_seconds: 604_800,
+    notification_rules: {
+      normal: markOrganization(api, api.organization.normal),
+      important: markOrganization(api, api.organization.important),
+    },
+    managed_by: api.managedBy,
+    outgoing_heartbeat: { url_status: { set: false }, proxy: { enabled: false } },
+    etag: `"${api.organizationVersion}"`,
+  };
+}
+
+/** A call through a gateway as stored, without what a read adds: the form of a request. */
+export function callThrough(gateway: { id: string }): NotificationRuleAction {
+  return { kind: "call", gateway_id: gateway.id };
+}
+
+/** Stores the person's rules in a state with the sequences, the Organization's by default; organization stores none. */
+export function storeRules(
+  api: RulesApi,
+  state: NotificationRules["state"],
+  rules: {
+    normal: NotificationRuleAction[];
+    important: NotificationRuleAction[];
+  } = api.organization,
+): void {
+  api.stored = {
+    ...api.stored,
+    state,
+    gateway: null,
+    normal: state === "organization" ? [] : rules.normal,
+    important: state === "organization" ? [] : rules.important,
+  };
+  api.version += 1;
 }
 
 /** The rules a person reads, from their stored state and the Organization's. */
@@ -107,9 +212,20 @@ export function reading(api: RulesApi): NotificationRules {
       if (a.kind !== "call") {
         return a;
       }
+      const live = api.gateways.find((g) => g.id === a.gateway_id);
+      if (live === undefined) {
+        const gone = api.deletedGateways.find((g) => g.id === a.gateway_id);
+        return {
+          ...a,
+          gateway: gone === undefined ? null : { id: gone.id, name: gone.name },
+          available: false,
+          unavailable_reason: "gateway_deleted" as const,
+        };
+      }
       const confirmed = api.contacts.some((c) => c.confirmed && c.connection.id === a.gateway_id);
       return {
         ...a,
+        gateway: { id: live.id, name: live.name },
         available: confirmed,
         unavailable_reason: confirmed ? null : ("no_confirmed_contact" as const),
       };
@@ -180,13 +296,41 @@ export function installRulesApi(api: RulesApi): void {
       typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     api.calls.push({ method, url, body, ifMatch: headers.get("If-Match") });
     if (url.startsWith("/api/v1/connections")) {
-      return Promise.resolve(reply(200, { items: api.gateways, next_cursor: null }));
+      const status = api.connectionsStatus;
+      return Promise.resolve(
+        status === undefined
+          ? reply(200, { items: api.gateways, next_cursor: null })
+          : reply(status, problem(status)),
+      );
+    }
+    if (url === "/api/v1/organization" && method === "GET") {
+      return Promise.resolve(reply(200, organizationOf(api)));
+    }
+    if (url === "/api/v1/organization" && method === "PUT") {
+      if (headers.get("If-Match") !== `"${api.organizationVersion}"`) {
+        return Promise.resolve(reply(412, problem(412)));
+      }
+      const errors = api.organizationErrors;
+      if (errors !== undefined) {
+        api.organizationErrors = undefined;
+        return Promise.resolve(reply(422, problem(422, { errors })));
+      }
+      const update: Partial<OrganizationInput> =
+        typeof init?.body === "string" ? JSON.parse(init.body) : {};
+      if (update.notification_rules !== undefined) {
+        api.organization = update.notification_rules;
+      }
+      api.organizationVersion += 1;
+      return Promise.resolve(reply(200, organizationOf(api)));
     }
     if (url === api.contactsPath && method === "GET") {
       return Promise.resolve(reply(200, { items: api.contacts }));
     }
     if (url === api.path && method === "GET") {
-      return Promise.resolve(reply(200, reading(api)));
+      const status = api.readStatus;
+      return Promise.resolve(
+        status === undefined ? reply(200, reading(api)) : reply(status, problem(status)),
+      );
     }
     if (url === `${api.path}/reset` && method === "POST") {
       return Promise.resolve(reply(200, apply(api, { state: "organization" })));
@@ -194,6 +338,14 @@ export function installRulesApi(api: RulesApi): void {
     if (url === api.path && method === "PUT") {
       if (api.updateStatus !== undefined) {
         return Promise.resolve(reply(api.updateStatus, problem(api.updateStatus)));
+      }
+      if (headers.get("If-Match") !== `"${api.version}"`) {
+        return Promise.resolve(reply(412, problem(412)));
+      }
+      const errors = api.updateErrors;
+      if (errors !== undefined) {
+        api.updateErrors = undefined;
+        return Promise.resolve(reply(422, problem(422, { errors })));
       }
       const result = body === undefined ? reply(400, problem(400)) : apply(api, body);
       return Promise.resolve(result instanceof Response ? result : reply(200, result));

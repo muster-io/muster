@@ -625,6 +625,7 @@ export * from './testSourceKind';
 export * from './testStep';
 export * from './testStepExtracted';
 export * from './testStepName';
+export * from './theme';
 export * from './timelineActor';
 export * from './timelineAlertsEntry';
 export * from './timelineAlertsEntryKind';

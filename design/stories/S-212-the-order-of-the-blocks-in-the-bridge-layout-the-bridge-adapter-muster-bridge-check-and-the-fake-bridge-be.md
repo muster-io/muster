@@ -30,7 +30,7 @@ acceptance:
   - "[C-38.FR-6] The fake bridge records `order` with every message and edit in `/_fake/messages`, and a test message carries it too (`fakebridge_test.go`, `testmsg_test.go`)."
 verify: "make ci e2e-go"
 operator_attention: false
-issue: null
+issue: 819
 ---
 
 # S-212. The order of the blocks in the Bridge layout, the Bridge adapter, muster bridge check and the fake bridge (BE)

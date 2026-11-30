@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/auth"
@@ -30,6 +31,7 @@ import (
 	connectionsdb "github.com/muster-io/muster/internal/connections/dbgen"
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
+	"github.com/muster-io/muster/internal/db/dbtest/migrated"
 	"github.com/muster-io/muster/internal/delivery"
 	deliverydb "github.com/muster-io/muster/internal/delivery/dbgen"
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
@@ -97,26 +99,11 @@ type live struct {
 	keys *keyring.Keyring
 }
 
-func setupLive(t *testing.T, s dbtest.Server) *live {
-	t.Helper()
-	ctx := t.Context()
-	conn := config.Database{URL: logging.Secret(s.NewDatabase(t)), SSLMode: "disable"}
-	d, err := db.Open(ctx, conn, conn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(d.Close)
-	var log bytes.Buffer
-	logger := logging.New(&log, logging.LevelInfo)
-	if err := d.Migrate(ctx, logger); err != nil {
-		t.Fatal(err)
-	}
-	if err := organization.Ensure(ctx, organization.NewStore(d.Pool), logger, t0); err != nil {
-		t.Fatal(err)
-	}
-	// The Alerts of these tests carry the label team, by which their Routes take them; the Team label (C-25.FR-5)
-	// moves off it, so that no unknown_team_value joins their Timelines and outgoing webhook events.
-	stmts := []string{`UPDATE organizations SET team_label = 'muster_team'`}
+// liveTemplate is a migrated database with the partitions that the live tests write in: those of the Audit log, the
+// Timelines and the delivery events of October and November 2026, and those of the Stored snapshots and their bodies
+// of each day from 1 October to 29 November 2026.
+var liveTemplate = migrated.With("delivery_live", func(ctx context.Context, pool *pgxpool.Pool) error {
+	var stmts []string
 	for _, m := range []string{"2026-10", "2026-11"} {
 		from, _ := time.Parse("2006-01", m)
 		to := from.AddDate(0, 1, 0)
@@ -135,9 +122,31 @@ func setupLive(t *testing.T, s dbtest.Server) *live {
 				day.Format(time.DateOnly)+`') TO ('`+next.Format(time.DateOnly)+`')`)
 	}
 	for _, stmt := range stmts {
-		if _, err := d.Pool.Exec(ctx, stmt); err != nil {
-			t.Fatalf("%s: %v", stmt, err)
+		if _, err := pool.Exec(ctx, stmt); err != nil {
+			return fmt.Errorf("%s: %w", stmt, err)
 		}
+	}
+	return nil
+})
+
+func setupLive(t *testing.T, s dbtest.Server) *live {
+	t.Helper()
+	ctx := t.Context()
+	conn := config.Database{URL: logging.Secret(s.NewDatabaseFrom(t, liveTemplate)), SSLMode: "disable"}
+	d, err := db.Open(ctx, conn, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	var log bytes.Buffer
+	logger := logging.New(&log, logging.LevelInfo)
+	if err := organization.Ensure(ctx, organization.NewStore(d.Pool), logger, t0); err != nil {
+		t.Fatal(err)
+	}
+	// The Alerts of these tests carry the label team, by which their Routes take them; the Team label (C-25.FR-5)
+	// moves off it, so that no unknown_team_value joins their Timelines and outgoing webhook events.
+	if _, err := d.Pool.Exec(ctx, `UPDATE organizations SET team_label = 'muster_team'`); err != nil {
+		t.Fatal(err)
 	}
 	org, err := organization.NewStore(d.Pool).GetOrganization(ctx)
 	if err != nil {
@@ -798,13 +807,11 @@ func TestLive(t *testing.T) {
 				if row.Variant == groups.VariantCommand {
 					actor = person
 				}
-				ev := groups.Recorded{Seq: 2, Event: row.Event, Variant: row.Variant, Loudness: row.Loudness,
-					Mentions: row.Mentions}
+				lr := lifecycleRow(row)
+				ev := groups.Recorded{Seq: 2, Event: row.Event, Variant: row.Variant, Loudness: lr.Loudness,
+					Mentions: lr.Mentions}
 				if row.Event == groups.EventResolved {
 					ev.Variant = groups.VariantAny
-				}
-				if row.EventMentions {
-					ev.Mentions = []groups.Mention{groups.MentionOwner}
 				}
 				if row.Event == groups.EventDestinationJoined {
 					// destination_joined publishes in the Destination it names.
@@ -852,10 +859,7 @@ func TestLive(t *testing.T) {
 				for _, c := range calls {
 					wantLoud, wantMentions := groups.Quiet, []groups.Mention(nil)
 					if c.Method != deliverytest.MethodUpdate {
-						wantLoud, wantMentions = row.Loudness, row.Mentions
-						if row.EventMentions {
-							wantMentions = ev.Mentions
-						}
+						wantLoud, wantMentions = lr.Loudness, lr.Mentions
 					}
 					if c.Loudness != wantLoud || !slices.Equal(c.Mentions, wantMentions) {
 						t.Errorf("%s/%s: %s %s %v", row.Event, row.Variant, c.Method, c.Loudness, c.Mentions)

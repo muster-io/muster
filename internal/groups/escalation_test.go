@@ -631,14 +631,15 @@ func TestTimelinePageFields(t *testing.T) {
 }
 
 // TestTimelinePageDestinationTypes is C-32.FR-8, FR-16 and FR-19 on the Timeline: the paged and page_not_delivered of
-// a Page by Mention give the types of the Destinations its own Page wrote its Thread replies in — a later Page of the
-// same step and person, which wrote in one Destination only, gives its own —, a Page of a Team gives its own, and each
-// entry of a step the condition the run's own copy of the step has.
+// a Page by Mention give the types of the Destinations its own Page wrote its Thread replies in, which the Page keeps
+// — a later Page of the same step and person, which wrote in one Destination only, gives its own —, a Page of a Team
+// written before migration 0058, which keeps none, gives those of its own Thread replies, and each entry of a step the
+// condition the run's own copy of the step has.
 func TestTimelinePageDestinationTypes(t *testing.T) {
 	h, g, targets, _ := pageHarness(t)
 	h.db.teamsOf().refs[3] = dbgen.ListTeamRefsRow{ID: 3, PublicID: "TM0000000000DE", Name: "devops", Slug: "devops"}
-	targets.targets = []PageTarget{{DestinationID: 11, Source: PageSourceRoute, Linked: []int64{owner}},
-		{DestinationID: 12, Source: PageSourceRoute, Linked: []int64{owner}}}
+	targets.targets = []PageTarget{{DestinationID: 11, Type: "mattermost", Source: PageSourceRoute,
+		Linked: []int64{owner}}, {DestinationID: 12, Type: "telegram", Source: PageSourceRoute, Linked: []int64{owner}}}
 	step3 := paymentsStep
 	step3.Step = 3
 	if err := h.step(t, g, ChainProgress{Pages: []StepPage{
@@ -648,7 +649,7 @@ func TestTimelinePageDestinationTypes(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.clock.Advance(time.Minute)
-	targets.targets = targets.targets[:1]
+	targets.targets = targets.targets[1:]
 	if err := h.step(t, g, ChainProgress{Pages: []StepPage{
 		{ChainEntry: paymentsStep, People: []int64{bobID}, Importance: "normal", Again: true}}}); err != nil {
 		t.Fatal(err)
@@ -657,8 +658,8 @@ func TestTimelinePageDestinationTypes(t *testing.T) {
 	if len(pages) != 3 {
 		t.Fatalf("pages %+v", pages)
 	}
-	h.db.pages.types = map[int64][]string{pages[0].id: {"mattermost", "telegram"}, pages[1].id: {"mattermost"},
-		pages[2].id: {"telegram"}}
+	pages[1].DestinationTypes = nil
+	h.db.pages.types = map[int64][]string{pages[0].id: {"slack"}, pages[1].id: {"mattermost"}, pages[2].id: {"slack"}}
 	page, err := h.svc.Timeline(t.Context(), g.PublicID, TimelineFilter{Kinds: []Kind{KindEscalation}, Limit: 10,
 		Ascending: true})
 	if err != nil {

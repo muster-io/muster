@@ -48,7 +48,7 @@ acceptance:
   - "[C-37.FR-8, C-34.FR-8] An Attach of an Alert Group kept back by a window of its own Route to a main Alert Group kept back by another window records no event and names the main Alert Group's window in `maintenance_windows`; a Detach of a firing, unowned Alert Group that also ends its keeping back starts its chains over at their first step once, with one new `chain_generation`, or its ack timeout once where no chain applies (`maintenance_test.go`, `attach_test.go`, `escalation_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 811
 ---
 
 # S-204. Escalation chains, Notification rules, calls, the ack timeout and Reminders stop on Attach and start over on Detach (BE)

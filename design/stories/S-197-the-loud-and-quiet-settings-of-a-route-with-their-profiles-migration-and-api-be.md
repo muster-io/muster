@@ -8,9 +8,10 @@ depends_on: [S-162, S-140, S-154]
 covers: [C-36.FR-1, C-36.FR-8, C-36.FR-9, C-36.FR-10, C-36.AC-1, C-36.AC-8, C-08.FR-1, C-08.FR-7]
 files_touched:
   - api/openapi.yaml
-  - internal/db/migrations/00NN_route_loud_events.up.sql
-  - internal/db/migrations/00NN_route_loud_events.down.sql
+  - internal/db/migrations/0059_route_loud_events.up.sql
+  - internal/db/migrations/0059_route_loud_events.down.sql
   - design/db/schema.md
+  - internal/db/db_test.go
   - internal/db/migrate_test.go
   - internal/routing/routes.go
   - internal/routing/routes_test.go
@@ -30,7 +31,7 @@ acceptance:
   - "[C-36.FR-1] The names in `loud_events` are the values of the one `MentionEvent` schema that a Destination's Mention entries use, and the domain validates against `mentions.Events`, so a name added there cannot drift from the list of a Route (`routes_test.go`, `make generate-check`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 804
 ---
 
 # S-197. The Loud and Quiet settings of a Route with their profiles, migration and API (BE)
@@ -55,7 +56,8 @@ issue: null
 ## Contracts
 
 - **Spec** (`api/openapi.yaml`, changed first, then generated): `RoutePolicy` gains `loud_events` (an array of
-  `MentionEvent`, the schema of C-28.FR-1, unique items by value) and `new_alerts_remove_ack` (boolean). Both are
+  `MentionEvent`, the schema of C-28.FR-1, each at most once, without `uniqueItems`, so that a duplicate reaches the
+  domain's `422` below) and `new_alerts_remove_ack` (boolean). Both are
   properties of the shared schema and not in its `required` list: optional in the input of `createRoute` and
   `updateRoute` (C-36.FR-10), always present in a read. `RouteProfile.policy` carries both, which is what
   `listRouteProfiles` returns. A duplicate in `loud_events` is refused with `422` `duplicate` at

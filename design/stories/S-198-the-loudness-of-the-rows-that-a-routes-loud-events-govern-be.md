@@ -28,6 +28,9 @@ files_touched:
   - internal/delivery/recovery.go
   - internal/delivery/query.sql
   - internal/delivery/loudness_integration_test.go
+  - internal/delivery/worker_test.go
+  - internal/delivery/live_test.go
+  - internal/webhooks/body_test.go
   - internal/fakes/faketelegram/chats.go
   - internal/fakes/faketelegram/faketelegram_test.go
   - test/e2e/loud_and_quiet_test.go
@@ -41,7 +44,7 @@ acceptance:
   - "[NFR-2] On one host, `make load-test` with its defaults and with `LOAD_TEST_FLAGS='-scenario l2'`, against `muster dev` built from this branch and from `master`, interleaved ABBA with at least 3 runs per arm, with no Maintenance window and no attachment: P-44 (ingestion's 99th percentile at most 1 s) holds in every run of the branch, NFR-2 (delivery's 95th percentile at most 5 s) passes in at least as many runs as on `master`, and the Snapshots are no slower: the samples are the per-run mean `duration_ms` of `snapshot_processed` (n ≥ 3 per arm, `muster dev` restarted on a fresh database and `dev.log` truncated before each run), and the statement fails when the branch's mean exceeds 1.02 × `master`'s and a one-sided Welch's t-test gives p < 0.05; the pull request carries the table of runs."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 805
 ---
 
 # S-198. The loudness of the rows that a Route's Loud events govern (BE)
@@ -164,6 +167,14 @@ None.
 ## Notes
 
 - Suggested commit: `feat(groups): record the rows a route's loud events govern as quiet when the route does not list them`.
+- Added to `files_touched` while implementing: delivery's `Table` keeps only the messenger form, so the tests that read
+  the loudness and Mentions of a row from it — `TestLoudEventMentions` and the fake Route in
+  `internal/delivery/worker_test.go`, the lifecycle rows of `internal/delivery/live_test.go` and
+  `internal/webhooks/body_test.go` — read them from `groups.Table`, and the fake Route of `worker_test.go` lists its
+  Loud events for `GetRouteDelivery` and `RecoverUnpublished`. The first publication of a Storm summary reads the Loud
+  events of the Storm's Route when the worker makes it (`GetStormLoudEvents` in `delivery/query.sql`), and
+  `RecoverUnpublished` reads those of the Alert Group's Route when the Destination recovers, both at the moment
+  delivery decides.
 - Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. The story needs no
   migration: both columns are S-197's.
 - The first publication of a Storm summary is a delivery event, not a lifecycle entry, so it reads the Route's settings

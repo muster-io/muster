@@ -4,18 +4,17 @@
 -- Escalation chains (C-32): the chains with their steps and the people of their steps, what the steps name, the
 -- Routes and Teams that name a chain and the Destinations a chain writes in.
 
--- GetOrganizationWorkingHours reads the Organization's Working hours, which the steps of a chain without an owning
--- Team, or whose Team has none of its own, use.
--- name: GetOrganizationWorkingHours :one
-SELECT working_days, workday_start, workday_end, time_zone
-FROM organizations
-WHERE id = @org_id;
-
--- GetTeamWorkingHours reads the own Working hours of a Team, deleted ones included.
--- name: GetTeamWorkingHours :one
-SELECT own_working_hours, working_days, working_start, working_end, working_time_zone
-FROM teams
-WHERE org_id = @org_id AND id = @id;
+-- GetWorkingHours reads, in one round trip and without a lock, the Organization's Working hours and the own Working
+-- hours of the owning Team team_id of a chain, deleted Teams included, none for a chain without one: a step limited to
+-- Working hours and a Page use the Team's own when it has them, else the Organization's (C-25.FR-9).
+-- name: GetWorkingHours :one
+SELECT o.working_days, o.workday_start, o.workday_end, o.time_zone,
+       coalesce(t.own_working_hours, false)::boolean AS team_own_working_hours, t.working_days AS team_working_days,
+       t.working_start AS team_working_start, t.working_end AS team_working_end,
+       t.working_time_zone AS team_working_time_zone
+FROM organizations o
+LEFT JOIN teams t ON t.org_id = @org_id AND t.id = sqlc.narg('team_id')
+WHERE o.id = @org_id;
 
 -- ListChains reads a page of the chains by name, after a cursor, with their owning Teams; @q matches the name ignoring
 -- case, and @team_ids, when given, keeps the chains those Teams own.
@@ -483,19 +482,21 @@ ORDER BY run_id, seq;
 -- Notification rule, which the step that started it made, else its own; null for a Page or a rule run written before
 -- migration 0050 —, when that step was made at the latest — the start of the rule run of a later Mention or of a call
 -- action, else the Page's own time —, its Team, the Notification gateway of a call, deleted ones included, the types of
--- the Destinations of its Thread replies, each once in alphabetical order, deleted ones included, and its outcome:
--- Pages by Mention and calls.
+-- the Destinations of its Thread replies, each once in alphabetical order, deleted ones included — those stored with
+-- the Page, else, for a Page written before migration 0058, those of the Thread replies it still has, as
+-- ListTimelinePages reads them —, and its outcome: Pages by Mention and calls.
 -- name: ListRunPages :many
 SELECT p.id, p.escalation_run_id::bigint AS run_id, p.step_number, coalesce(rr.run_step_seq, p.run_step_seq) AS run_step_seq,
        coalesce(rr.started_at, p.created_at)::timestamptz AS step_at,
        p.kind, p.everyone, p.state, p.reason, p.created_at, t.public_id AS team_public_id, t.name AS team_name,
        t.slug AS team_slug, coalesce(t.deleted_at IS NOT NULL, false)::boolean AS team_deleted,
        c.public_id AS gateway_public_id, c.name AS gateway_name,
-       ARRAY(SELECT DISTINCT d.type
-             FROM thread_replies r
-             JOIN destinations d ON d.org_id = r.org_id AND d.id = r.destination_id
-             WHERE r.org_id = p.org_id AND r.page_id = p.id
-             ORDER BY d.type)::text[] AS destination_types,
+       coalesce(p.destination_types,
+                ARRAY(SELECT DISTINCT d.type
+                      FROM thread_replies r
+                      JOIN destinations d ON d.org_id = r.org_id AND d.id = r.destination_id
+                      WHERE r.org_id = p.org_id AND r.page_id = p.id
+                      ORDER BY d.type))::text[] AS destination_types,
        u.public_id AS user_public_id, u.name AS user_name, u.login AS user_login, u.status AS user_status,
        pu.outcome AS user_outcome, pu.reason AS user_reason
 FROM pages p

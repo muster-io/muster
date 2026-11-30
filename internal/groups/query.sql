@@ -31,10 +31,11 @@ WHERE org_id = @org_id AND alert_id = ANY(@alert_ids::bigint[]) AND state = 'fir
 
 -- LockRoutes locks the Routes that are not deleted FOR SHARE before grouping creates or joins an Alert Group on
 -- them, in id order: a deletion, which locks its Route FOR NO KEY UPDATE and then counts the open Alert Groups, waits
--- for the Snapshot, or commits first and leaves the Route out of the result.
+-- for the Snapshot, or commits first and leaves the Route out of the result. Its columns are those of GetRoutePolicy,
+-- in the same order, as are those of LockDefaultRoute: grouping reads all three as one policy.
 -- name: LockRoutes :many
 SELECT id, public_id, is_default, minimum_severity, group_key, reopen_window_seconds, grace_period_seconds,
-       urgent_rise_removes_ack
+       urgent_rise_removes_ack, loud_events, new_alerts_remove_ack
 FROM routes
 WHERE org_id = @org_id AND id = ANY(@ids::bigint[]) AND deleted_at IS NULL
 ORDER BY id
@@ -43,23 +44,26 @@ FOR SHARE;
 -- LockDefaultRoute locks the Default route FOR SHARE, for the Alerts whose Route was deleted meanwhile.
 -- name: LockDefaultRoute :one
 SELECT id, public_id, is_default, minimum_severity, group_key, reopen_window_seconds, grace_period_seconds,
-       urgent_rise_removes_ack
+       urgent_rise_removes_ack, loud_events, new_alerts_remove_ack
 FROM routes
 WHERE org_id = @org_id AND is_default
 FOR SHARE;
 
--- GetRoutePolicy reads the policy of a Route, deleted or not, that an existing Alert Group belongs to.
+-- GetRoutePolicy reads the policy of a Route, deleted or not, that an existing Alert Group belongs to, with the Loud
+-- events that decide the loudness of the rows it records (route.loud_events, C-36.FR-2) and whether new Alerts remove
+-- the acknowledgement (route.new_alerts_remove_ack, C-36.FR-6).
 -- name: GetRoutePolicy :one
 SELECT id, public_id, is_default, minimum_severity, group_key, reopen_window_seconds, grace_period_seconds,
-       urgent_rise_removes_ack
+       urgent_rise_removes_ack, loud_events, new_alerts_remove_ack
 FROM routes
 WHERE org_id = @org_id AND id = @id;
 
 -- GetTimerPolicy reads the timer policy of a Route, deleted or not, at the time a timer is set or fires (C-17): the
--- ack timeout, the Reminders and auto-unacknowledge.
+-- ack timeout, the Reminders and auto-unacknowledge, and the Loud events that decide the loudness of the notices
+-- (route.loud_events, C-36.FR-2).
 -- name: GetTimerPolicy :one
 SELECT ack_timeout_enabled, ack_timeout_first_interval_seconds, reminders_enabled, reminders_first_interval_seconds,
-       reminders_cap_seconds, auto_unacknowledge
+       reminders_cap_seconds, auto_unacknowledge, loud_events
 FROM routes
 WHERE org_id = @org_id AND id = @id;
 
@@ -1821,15 +1825,17 @@ WHERE org_id = @org_id AND id = @id;
 -- page of the Timeline, made at or before @until, which entryPages links the entries to: each with its step, when it
 -- was made and when it ended, its Team or token, the people it names with the reason it did not reach each, empty
 -- while it may, and the types of the Destinations of its Thread replies, each once in alphabetical order, deleted ones
--- included.
+-- included: those stored with the Page, else, for a Page written before migration 0058, those of the Thread replies it
+-- still has, as ListRunPages of escalation reads them.
 -- name: ListTimelinePages :many
 SELECT p.id, p.escalation_run_id::bigint AS run_id, p.step_number, p.created_at, p.ended_at, p.team_id, p.everyone,
        coalesce(u.user_ids, '{}')::bigint[] AS user_ids, coalesce(u.user_reasons, '{}')::text[] AS user_reasons,
-       ARRAY(SELECT DISTINCT d.type
-             FROM thread_replies r
-             JOIN destinations d ON d.org_id = r.org_id AND d.id = r.destination_id
-             WHERE r.org_id = p.org_id AND r.page_id = p.id
-             ORDER BY d.type)::text[] AS destination_types
+       coalesce(p.destination_types,
+                ARRAY(SELECT DISTINCT d.type
+                      FROM thread_replies r
+                      JOIN destinations d ON d.org_id = r.org_id AND d.id = r.destination_id
+                      WHERE r.org_id = p.org_id AND r.page_id = p.id
+                      ORDER BY d.type))::text[] AS destination_types
 FROM pages p
 LEFT JOIN LATERAL (SELECT array_agg(pu.user_id ORDER BY pu.user_id) AS user_ids,
                           array_agg(coalesce(pu.reason, '') ORDER BY pu.user_id) AS user_reasons
@@ -1848,16 +1854,20 @@ WHERE org_id = @org_id AND id = ANY(@ids::bigint[]);
 -- InsertPage writes a Page of a step or of an action of a Notification rule (C-32.FR-9, schema.md §4.18): by Mention,
 -- pending until its Thread replies end, or ended at once, as not_delivered for no_root_message; or a call through the
 -- Notification gateway gateway_connection_id, pending until its call ends. The first Mentions of a step and the calls
--- of a call step carry the seq of its run step.
+-- of a call step carry the seq of its run step. destination_types are the types of the Destinations its Thread replies
+-- go to, empty for none, never null here; null marks a Page written before migration 0058. outside_working_hours is
+-- whether the Page was made outside the Working hours of its chain, which escalation decides, never null here; null
+-- marks a Page written before migration 0061.
 -- name: InsertPage :one
 INSERT INTO pages (org_id, alert_group_id, escalation_run_id, notification_rule_run_id, step_number, kind, team_id,
                    everyone, importance, schedule_id, chain_team_id, again_seconds, again, state, reason, created_at,
-                   ended_at, run_step_seq, gateway_connection_id)
+                   ended_at, run_step_seq, gateway_connection_id, destination_types, outside_working_hours)
 VALUES (@org_id, @alert_group_id, sqlc.narg('escalation_run_id'), sqlc.narg('notification_rule_run_id'),
         @step_number, @kind, sqlc.narg('team_id'), sqlc.narg('everyone'), sqlc.narg('importance'),
         sqlc.narg('schedule_id'), sqlc.narg('chain_team_id'), sqlc.narg('again_seconds'), @again, @state,
         sqlc.narg('reason'), @now, sqlc.narg('ended_at'), sqlc.narg('run_step_seq'),
-        sqlc.narg('gateway_connection_id'))
+        sqlc.narg('gateway_connection_id'), coalesce(@destination_types::text[], '{}'),
+        @outside_working_hours::boolean)
 RETURNING id;
 
 -- SetPageCall records the call through a Notification gateway that a Page of the kind call joined, whose end settles

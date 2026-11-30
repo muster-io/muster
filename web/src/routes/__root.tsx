@@ -17,6 +17,7 @@ import {
 import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 
+import { useGetMe } from "../api/gen/endpoints/profile/profile";
 import { AppShell } from "../components/app-shell";
 import { Button, buttonVariants } from "../components/ui/button";
 import { applyLanguage } from "../i18n";
@@ -29,6 +30,7 @@ import {
   useSession,
   withReturnTo,
 } from "../lib/api";
+import { applyTheme, followSystem, readCopy, writeCopy } from "../lib/theme";
 
 export interface RouterContext {
   queryClient: QueryClient;
@@ -96,6 +98,28 @@ function LanguageSync() {
   return null;
 }
 
+/**
+ * Applies the theme (C-39.FR-3): a signed-in page the profile's, once it is read, which replaces the browser's copy;
+ * the pages without a profile, such as sign-in, the second factor, password setup and the error page, the copy alone.
+ * System follows the system while the page is open.
+ */
+function ThemeSync() {
+  const session = useSession();
+  const active = session?.state === "active";
+  const { data } = useGetMe({ query: { enabled: active } });
+  const theme = active ? data?.theme : undefined;
+  useEffect(() => followSystem(), []);
+  useEffect(() => {
+    if (theme === undefined) {
+      applyTheme(readCopy());
+      return;
+    }
+    applyTheme(theme);
+    writeCopy(theme);
+  }, [theme]);
+  return null;
+}
+
 function RootLayout() {
   const shell = useMatches({
     select: (matches) => matches.some((m) => m.staticData.shell === true),
@@ -103,6 +127,7 @@ function RootLayout() {
   return (
     <>
       <LanguageSync />
+      <ThemeSync />
       {shell ? (
         <AppShell>
           <Outlet />
@@ -132,6 +157,7 @@ function ErrorPage({ reset }: { reset: () => void }) {
   const router = useRouter();
   return (
     <main className="mx-auto flex max-w-md flex-col items-start gap-4 px-4 py-16">
+      <ThemeSync />
       <h1 className="text-xl font-semibold">{t("errors.unexpectedTitle")}</h1>
       <p className="text-muted-foreground">{t("errors.unexpected")}</p>
       <Button

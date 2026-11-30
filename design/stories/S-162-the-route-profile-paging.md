@@ -46,7 +46,7 @@ files_touched:
   - web/e2e/telegram-destination.spec.ts
   - web/e2e/timers.spec.ts
   - web/e2e/screenshots/routes-and-templates.spec.ts
-  - web/e2e/screenshots/first-alert.spec.ts
+  - web/e2e/screenshots/first-alert.alone.spec.ts
   - docs/concepts/routes-and-group-keys.md
   - docs/concepts/statuses-and-commands.md
   - docs/first-alert.md
@@ -91,9 +91,9 @@ issue: 451
   `route-profile-paging`.
 - **End-to-end suites**: `web/e2e/support.ts` and the specs that read the profile's policy by its id or click its
   button — among them `route-preview.spec.ts` ("Profile: On-call"), `route-message.spec.ts` and `timers.spec.ts` —
-  and the screenshot specs `routes-and-templates.spec.ts` and `first-alert.spec.ts`, which click "On-call", use the
-  new id and name; `test/e2e/routing_test.go` and `internal/api/routes_test.go` (`gen.OnCall`) assert the new ids and
-  names, and the Route helper of `test/e2e/mattermost_test.go` takes the profile `paging` by its id rather than the
+  and the screenshot specs `routes-and-templates.spec.ts` and `first-alert.alone.spec.ts`, which click "On-call", use
+  the new id and name; `test/e2e/routing_test.go` and `internal/api/routes_test.go` (`gen.OnCall`) assert the new ids
+  and names, and the Route helper of `test/e2e/mattermost_test.go` takes the profile `paging` by its id rather than the
   first in the list. `routes.spec.ts` checks the choice in "Create route", the Snooze durations Paging pre-fills and
   «С призывом» for an Admin who reads Muster in Russian.
 - **Names in code**: the helpers `onCall()` of `internal/routing` and of the groups tests become `paging()`, and the

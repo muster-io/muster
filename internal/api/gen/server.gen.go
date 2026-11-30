@@ -2792,6 +2792,7 @@ const (
 	NullableStatusChangeReasonIntegrationDeleted  NullableStatusChangeReason = "integration_deleted"
 	NullableStatusChangeReasonLessThannil         NullableStatusChangeReason = "<nil>"
 	NullableStatusChangeReasonMinimumSeverity     NullableStatusChangeReason = "minimum_severity"
+	NullableStatusChangeReasonNewAlerts           NullableStatusChangeReason = "new_alerts"
 	NullableStatusChangeReasonOwnerDeleted        NullableStatusChangeReason = "owner_deleted"
 	NullableStatusChangeReasonOwnerDisabled       NullableStatusChangeReason = "owner_disabled"
 	NullableStatusChangeReasonRemindersUnanswered NullableStatusChangeReason = "reminders_unanswered"
@@ -2809,6 +2810,8 @@ func (e NullableStatusChangeReason) Valid() bool {
 	case NullableStatusChangeReasonLessThannil:
 		return true
 	case NullableStatusChangeReasonMinimumSeverity:
+		return true
+	case NullableStatusChangeReasonNewAlerts:
 		return true
 	case NullableStatusChangeReasonOwnerDeleted:
 		return true
@@ -4091,6 +4094,27 @@ func (e TestStepName) Valid() bool {
 	case TestStepNameMessage:
 		return true
 	case TestStepNamePress:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for Theme.
+const (
+	ThemeDark   Theme = "dark"
+	ThemeLight  Theme = "light"
+	ThemeSystem Theme = "system"
+)
+
+// Valid indicates whether the value is a known member of the Theme enum.
+func (e Theme) Valid() bool {
+	switch e {
+	case ThemeDark:
+		return true
+	case ThemeLight:
+		return true
+	case ThemeSystem:
 		return true
 	default:
 		return false
@@ -6458,7 +6482,7 @@ type EscalationRunList struct {
 
 // EscalationRunPage A Page a step of a run made (C-32.FR-18): its kind, the people it names with the outcome of each, or the Team or the word for everyone in the chat of a `page_team` step, the Notification gateway of a call, and its outcome (C-32.FR-10): `pending` until every Thread reply of it ended, even after one reached someone; then `delivered` when one reached a person it names (or, for a Team or everyone in the chat, when one was delivered), else `not_delivered`. A Page that could reach nobody when it was made ends `not_delivered` at once. A call is `pending` until it ends, `delivered` once the gateway accepted it, and `not_delivered` when it ended Not delivered, with its reason, or when it was not made because the chain or the rule that Paged stopped first, as on an acknowledgement, without one (C-30.FR-4). `reason`, only with `not_delivered`: for a Page of people that ended at once, the one reason all its people missed it for, such as `no_account_link`, null when they missed it for several; for one whose Thread replies ended without reaching anyone, `not_delivered`; for a call, why it ended Not delivered, such as `call_refused`; null for a Page of a Team or of everyone in the chat.
 type EscalationRunPage struct {
-	// DestinationTypes The types of the Destinations a Page by Mention wrote its Thread replies in, each once, in alphabetical order: the Destinations of the run that had the Root message of the Alert Group when the Page was made (C-32.FR-8), Broken ones included; the SPA names their messengers when a person has no Account link. Empty for a call, for a Page that wrote no Thread reply, as one that ended `no_root_message`, and once the retention of the details of the Alert Group (`retention.alert_details`) removed its Thread replies.
+	// DestinationTypes The types of the Destinations a Page by Mention wrote its Thread replies in, each once, in alphabetical order: the Destinations of the run that had the Root message of the Alert Group when the Page was made (C-32.FR-8), Broken ones included; the SPA names their messengers when a person has no Account link. Empty for a call and for a Page that wrote no Thread reply, as one that ended `no_root_message`. They are kept with the Page when it is made, so they stay after the retention of the details of the Alert Group (`retention.alert_details`) removed its Thread replies, as on an Alert Group that stays open longer. A Page made by an earlier version of Muster, which did not keep them, gives those of the Thread replies it still has: none once the retention removed them.
 	DestinationTypes PageDestinationTypes `json:"destination_types"`
 
 	// Everyone The word for everyone in the chat that a `page_team` step wrote instead of a Team mention; null otherwise.
@@ -7540,7 +7564,10 @@ type MattermostLinkStarted struct {
 type Me struct {
 	// Permissions Effective Permissions of the caller, narrowed by the token if one is used.
 	Permissions []Permission `json:"permissions"`
-	User        User         `json:"user"`
+
+	// Theme The caller's theme of the web UI, `system` until they choose. Only the profile has it, not `User`, which the list of Users also shows to Admins.
+	Theme Theme `json:"theme"`
+	User  User  `json:"user"`
 }
 
 // MeUpdate defines model for MeUpdate.
@@ -7548,7 +7575,10 @@ type MeUpdate struct {
 	// Language UI or template language; null follows the default.
 	Language nullable.Nullable[NullableLanguage] `json:"language,omitempty"`
 	Name     string                              `json:"name"`
-	TimeZone nullable.Nullable[string]           `json:"time_zone,omitempty"`
+
+	// Theme Left out, the theme stays as it is.
+	Theme    *Theme                    `json:"theme,omitempty"`
+	TimeZone nullable.Nullable[string] `json:"time_zone,omitempty"`
 }
 
 // MentionEntry A Mention entry as read, with whether the Destination's Connection can mention its target now and what it mentions now. An entry whose Connection lost the ability stays, reads `available` false with the reason, and mentions nobody.
@@ -7581,7 +7611,7 @@ type MentionEntryRef struct {
 	Target MentionTarget `json:"target"`
 }
 
-// MentionEvent A Loud event a Mention entry applies to (C-28.FR-1): a new Alert Group (`new_alert_group`, which also applies to `destination_joined`), new Alerts, a Reopen, an ack timeout notice, the end of a Snooze, a rise to critical, and the start of a Storm (`storm_started`, the first publication of a Storm summary).
+// MentionEvent A Loud event a Mention entry applies to (C-28.FR-1) and a Route makes Loud (`policy.loud_events`, C-36.FR-1): a new Alert Group (`new_alert_group`, which also applies to `destination_joined`), new Alerts, a Reopen, an ack timeout notice, the end of a Snooze, a rise to critical, and the start of a Storm (`storm_started`, the first publication of a Storm summary).
 type MentionEvent string
 
 // MentionName A symbolic Mention that each Destination turns into real Mentions; `paged` is the people of a Page by their Account links, or the Team mention or token of a step "Page the whole Team" (C-32.FR-9).
@@ -7996,7 +8026,7 @@ type NullableResolveReason string
 // NullableSeverityCondition The Severity condition of a step of a run (C-32.FR-3) as the run's own copy of the chain's steps has it (C-32.FR-16, P-73), whatever the chain says since, which a `severity` skip did not meet; null for a `wait` or a `repeat` step, which take no condition, and for an event of no step of a chain.
 type NullableSeverityCondition string
 
-// NullableStatusChangeReason The stable code of the reason of an automatic status change: why the Alert that resolved the Alert Group resolved (`resolved`, `gone`, `stale`, `integration_deleted`), why the Owner was released (`owner_disabled`, `owner_deleted`), `reminders_unanswered` when nobody answered the last two Reminders and the Alert Group was unacknowledged automatically, or `minimum_severity` when the Severity level was raised by the Minimum severity of the Route. Null when the entry has no reason or its reason has no code.
+// NullableStatusChangeReason The stable code of the reason of an automatic status change: why the Alert that resolved the Alert Group resolved (`resolved`, `gone`, `stale`, `integration_deleted`), why the Owner was released (`owner_disabled`, `owner_deleted`), `reminders_unanswered` when nobody answered the last two Reminders and the Alert Group was unacknowledged automatically, `minimum_severity` when the Severity level was raised by the Minimum severity of the Route, or `new_alerts` ("New Alerts arrived") when new Alerts removed the acknowledgement where the Route says so. Null when the entry has no reason or its reason has no code.
 type NullableStatusChangeReason string
 
 // NullableTestStepErrorCode What failed in a step where `error_class` does not tell it, for the `press` step of a Mattermost Destination: `press_not_reached` — the bot pressed the button, but the press did not reach Muster's callback; `error` names the host of `MUSTER_INGEST_URL` to add to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server; `bot_unknown` — no Connection check has learned the bot yet, so it did not press; run the Connection check, then test again. Null otherwise.
@@ -8249,7 +8279,7 @@ type Organization struct {
 	ManagedBy nullable.Nullable[string] `json:"managed_by,omitempty"`
 	Name      string                    `json:"name"`
 
-	// NotificationRules The Organization's default Notification rules (`organization.notification_rules`, C-31.FR-2; default: normal a Mention; important a Mention, a wait of 300 seconds and a Mention), which every User in the state `organization` follows at once; Users in `call`, `no_call` or `custom` keep their rules. Omit it on an update to keep it. Validated as `NotificationRuleSet` says, at `/notification_rules/...`; a call needs only an existing Notification gateway, never a contact. A change is recorded in the diff of `organization.updated` at `/notification_rules/normal` and `/notification_rules/important`. In 0.2.0 they change only through the API.
+	// NotificationRules The Organization's default Notification rules (`organization.notification_rules`, C-31.FR-2; default: normal a Mention; important a Mention, a wait of 300 seconds and a Mention), which every User in the state `organization` follows at once; Users in `call`, `no_call` or `custom` keep their rules. Omit it on an update to keep it. Validated as `NotificationRuleSet` says, at `/notification_rules/...`; a call needs only an existing Notification gateway, never a contact. A change is recorded in the diff of `organization.updated` at `/notification_rules/normal` and `/notification_rules/important`. They are edited on Organization → Alert handling or through the API, with the same checks.
 	NotificationRules NotificationRuleSet `json:"notification_rules"`
 
 	// OidcTokenGraceSeconds `auth.oidc_token_grace` (default 7 days), only for accounts that sign in through OIDC and for which the IdP granted no offline token: their Personal access tokens work while the owner's last OIDC sign-in is no older than this, and otherwise get `401` with `oidc_recheck_required` until the owner signs in through OIDC again. Accounts with an offline token are re-checked in the background instead and have no such limit. Service account tokens are not affected. Edited on Organization → Security.
@@ -8311,7 +8341,7 @@ type OrganizationBase struct {
 	ManagedBy nullable.Nullable[string] `json:"managed_by,omitempty"`
 	Name      string                    `json:"name"`
 
-	// NotificationRules The Organization's default Notification rules (`organization.notification_rules`, C-31.FR-2; default: normal a Mention; important a Mention, a wait of 300 seconds and a Mention), which every User in the state `organization` follows at once; Users in `call`, `no_call` or `custom` keep their rules. Omit it on an update to keep it. Validated as `NotificationRuleSet` says, at `/notification_rules/...`; a call needs only an existing Notification gateway, never a contact. A change is recorded in the diff of `organization.updated` at `/notification_rules/normal` and `/notification_rules/important`. In 0.2.0 they change only through the API.
+	// NotificationRules The Organization's default Notification rules (`organization.notification_rules`, C-31.FR-2; default: normal a Mention; important a Mention, a wait of 300 seconds and a Mention), which every User in the state `organization` follows at once; Users in `call`, `no_call` or `custom` keep their rules. Omit it on an update to keep it. Validated as `NotificationRuleSet` says, at `/notification_rules/...`; a call needs only an existing Notification gateway, never a contact. A change is recorded in the diff of `organization.updated` at `/notification_rules/normal` and `/notification_rules/important`. They are edited on Organization → Alert handling or through the API, with the same checks.
 	NotificationRules *NotificationRuleSet `json:"notification_rules,omitempty"`
 
 	// OidcTokenGraceSeconds `auth.oidc_token_grace` (default 7 days), only for accounts that sign in through OIDC and for which the IdP granted no offline token: their Personal access tokens work while the owner's last OIDC sign-in is no older than this, and otherwise get `401` with `oidc_recheck_required` until the owner signs in through OIDC again. Accounts with an offline token are re-checked in the background instead and have no such limit. Service account tokens are not affected. Edited on Organization → Security.
@@ -8371,7 +8401,7 @@ type OrganizationInput struct {
 	ManagedBy nullable.Nullable[string] `json:"managed_by,omitempty"`
 	Name      string                    `json:"name"`
 
-	// NotificationRules The Organization's default Notification rules (`organization.notification_rules`, C-31.FR-2; default: normal a Mention; important a Mention, a wait of 300 seconds and a Mention), which every User in the state `organization` follows at once; Users in `call`, `no_call` or `custom` keep their rules. Omit it on an update to keep it. Validated as `NotificationRuleSet` says, at `/notification_rules/...`; a call needs only an existing Notification gateway, never a contact. A change is recorded in the diff of `organization.updated` at `/notification_rules/normal` and `/notification_rules/important`. In 0.2.0 they change only through the API.
+	// NotificationRules The Organization's default Notification rules (`organization.notification_rules`, C-31.FR-2; default: normal a Mention; important a Mention, a wait of 300 seconds and a Mention), which every User in the state `organization` follows at once; Users in `call`, `no_call` or `custom` keep their rules. Omit it on an update to keep it. Validated as `NotificationRuleSet` says, at `/notification_rules/...`; a call needs only an existing Notification gateway, never a contact. A change is recorded in the diff of `organization.updated` at `/notification_rules/normal` and `/notification_rules/important`. They are edited on Organization → Alert handling or through the API, with the same checks.
 	NotificationRules *NotificationRuleSet `json:"notification_rules,omitempty"`
 
 	// OidcTokenGraceSeconds `auth.oidc_token_grace` (default 7 days), only for accounts that sign in through OIDC and for which the IdP granted no offline token: their Personal access tokens work while the owner's last OIDC sign-in is no older than this, and otherwise get `401` with `oidc_recheck_required` until the owner signs in through OIDC again. Accounts with an offline token are re-checked in the background instead and have no such limit. Service account tokens are not affected. Edited on Organization → Security.
@@ -8495,7 +8525,7 @@ type OutgoingWebhookEvent struct {
 // OutgoingWebhookEventVersion defines model for OutgoingWebhookEvent.Version.
 type OutgoingWebhookEventVersion int
 
-// PageDestinationTypes The types of the Destinations a Page by Mention wrote its Thread replies in, each once, in alphabetical order: the Destinations of the run that had the Root message of the Alert Group when the Page was made (C-32.FR-8), Broken ones included; the SPA names their messengers when a person has no Account link. Empty for a call, for a Page that wrote no Thread reply, as one that ended `no_root_message`, and once the retention of the details of the Alert Group (`retention.alert_details`) removed its Thread replies.
+// PageDestinationTypes The types of the Destinations a Page by Mention wrote its Thread replies in, each once, in alphabetical order: the Destinations of the run that had the Root message of the Alert Group when the Page was made (C-32.FR-8), Broken ones included; the SPA names their messengers when a person has no Account link. Empty for a call and for a Page that wrote no Thread reply, as one that ended `no_root_message`. They are kept with the Page when it is made, so they stay after the retention of the details of the Alert Group (`retention.alert_details`) removed its Thread replies, as on an Alert Group that stays open longer. A Page made by an earlier version of Muster, which did not keep them, gives those of the Thread replies it still has: none once the retention removed them.
 type PageDestinationTypes = []DestinationType
 
 // PageEveryone The word for everyone in the chat that a `page_team` step wrote instead of a Team mention; null otherwise.
@@ -9195,12 +9225,18 @@ type RouteOrder struct {
 
 // RoutePolicy defines model for RoutePolicy.
 type RoutePolicy struct {
-	AckTimeout          AckTimeoutPolicy `json:"ack_timeout"`
-	AutoUnacknowledge   bool             `json:"auto_unacknowledge"`
-	GracePeriodSeconds  int              `json:"grace_period_seconds"`
-	Language            Language         `json:"language"`
-	Reminders           RemindersPolicy  `json:"reminders"`
-	ReopenWindowSeconds int              `json:"reopen_window_seconds"`
+	AckTimeout         AckTimeoutPolicy `json:"ack_timeout"`
+	AutoUnacknowledge  bool             `json:"auto_unacknowledge"`
+	GracePeriodSeconds int              `json:"grace_period_seconds"`
+	Language           Language         `json:"language"`
+
+	// LoudEvents The Loud events that are Loud on the Route (`route.loud_events`, C-36.FR-1), each listed once and read in the order of `MentionEvent`; the others are Quiet. `ack_timeout` keeps its stored value while the ack timeout is off (C-36.FR-9). A name outside `MentionEvent` is refused by the request validation with `400`, a name listed twice with `422` `duplicate` at `/policy/loud_events/{i}`. Always present in a read; omitted on a create, the seven of the Paging profile; omitted on an update, kept (C-36.FR-10).
+	LoudEvents *[]MentionEvent `json:"loud_events,omitempty"`
+
+	// NewAlertsRemoveAck "New Alerts remove the acknowledgement" (`route.new_alerts_remove_ack`, C-36.FR-1). Always present in a read; omitted on a create, false, the value of the Paging profile; omitted on an update, kept (C-36.FR-10).
+	NewAlertsRemoveAck  *bool           `json:"new_alerts_remove_ack,omitempty"`
+	Reminders           RemindersPolicy `json:"reminders"`
+	ReopenWindowSeconds int             `json:"reopen_window_seconds"`
 
 	// SnoozeDurationsSeconds Quick durations offered in messengers and the Snooze dialog.
 	SnoozeDurationsSeconds []int `json:"snooze_durations_seconds"`
@@ -10716,6 +10752,9 @@ type TestStep struct {
 // TestStepName `message` — the test message to a messenger; `press` — for a Mattermost Destination, the bot's own press of the test message's first button (`POST /api/v4/posts/{post_id}/actions/{action_id}`): `error_class` `none` when the press reached Muster's callback; otherwise `error` says to add the host of `MUSTER_INGEST_URL` to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server, and `limited` means no limiter token was free for it; `event` and `create` — the requests of an outgoing webhook. A Slack Destination's `message` is sent with `chat.postMessage`.
 type TestStepName string
 
+// Theme The theme of the web UI a User chose in the profile. `system` follows the browser's `prefers-color-scheme`; `light` and `dark` ignore it.
+type Theme string
+
 // TimelineActor Who caused the entry. `system` entries carry the reason in `reason`.
 type TimelineActor struct {
 	// Id A `public_id` in the format of `PublicId`, or null.
@@ -10742,6 +10781,9 @@ type TimelineAlertsEntry struct {
 	Event        LifecycleEvent `json:"event"`
 	Fingerprints *[]string      `json:"fingerprints,omitempty"`
 
+	// FromStatus The status before an `alerts_added` whose new Alerts removed the acknowledgement where the Route says so (`acknowledged`); absent on every other entry of this kind.
+	FromStatus nullable.Nullable[NullableAlertGroupStatus] `json:"from_status,omitempty"`
+
 	// Id `TE` for lifecycle and system entries, `NE` for a Note (the same id as its `note`), `DE` for a delivery event.
 	Id   PublicId                `json:"id"`
 	Kind TimelineAlertsEntryKind `json:"kind"`
@@ -10751,10 +10793,13 @@ type TimelineAlertsEntry struct {
 	Loudness       Loudness      `json:"loudness"`
 	Mentions       []MentionName `json:"mentions"`
 
-	// Reason Why the Severity level rose, as text, for a `severity_raised` that no Alert caused; clients translate `reason_code` and show this text only when there is no code.
+	// PreviousOwner The Owner whose acknowledgement an `alerts_added` removed; absent on every other entry of this kind.
+	PreviousOwner *UserRef `json:"previous_owner,omitempty"`
+
+	// Reason Why the Severity level rose, as text, for a `severity_raised` that no Alert caused, or why the acknowledgement was removed, for an `alerts_added` that removed it; clients translate `reason_code` and show this text only when there is no code.
 	Reason nullable.Nullable[string] `json:"reason,omitempty"`
 
-	// ReasonCode The stable code of the reason of an automatic status change: why the Alert that resolved the Alert Group resolved (`resolved`, `gone`, `stale`, `integration_deleted`), why the Owner was released (`owner_disabled`, `owner_deleted`), `reminders_unanswered` when nobody answered the last two Reminders and the Alert Group was unacknowledged automatically, or `minimum_severity` when the Severity level was raised by the Minimum severity of the Route. Null when the entry has no reason or its reason has no code.
+	// ReasonCode The stable code of the reason of an automatic status change: why the Alert that resolved the Alert Group resolved (`resolved`, `gone`, `stale`, `integration_deleted`), why the Owner was released (`owner_disabled`, `owner_deleted`), `reminders_unanswered` when nobody answered the last two Reminders and the Alert Group was unacknowledged automatically, `minimum_severity` when the Severity level was raised by the Minimum severity of the Route, or `new_alerts` ("New Alerts arrived") when new Alerts removed the acknowledgement where the Route says so. Null when the entry has no reason or its reason has no code.
 	ReasonCode nullable.Nullable[NullableStatusChangeReason] `json:"reason_code,omitempty"`
 
 	// ReplacedLabel The Instance label that differs, for `alert_replaced`.
@@ -10768,6 +10813,9 @@ type TimelineAlertsEntry struct {
 
 	// TeamRule The rule that brought the Team, for `team_joined`.
 	TeamRule *TeamRule `json:"team_rule,omitempty"`
+
+	// ToStatus The status after an `alerts_added` whose new Alerts removed the acknowledgement (`firing`); absent on every other entry of this kind.
+	ToStatus *AlertGroupStatus `json:"to_status,omitempty"`
 }
 
 // TimelineAlertsEntryKind defines model for TimelineAlertsEntry.Kind.
@@ -10956,7 +11004,7 @@ type TimelineStatusEntry struct {
 	// Reason Reason of an automatic status change, as text; clients translate `reason_code` and show this text only when there is no code.
 	Reason nullable.Nullable[string] `json:"reason,omitempty"`
 
-	// ReasonCode The stable code of the reason of an automatic status change: why the Alert that resolved the Alert Group resolved (`resolved`, `gone`, `stale`, `integration_deleted`), why the Owner was released (`owner_disabled`, `owner_deleted`), `reminders_unanswered` when nobody answered the last two Reminders and the Alert Group was unacknowledged automatically, or `minimum_severity` when the Severity level was raised by the Minimum severity of the Route. Null when the entry has no reason or its reason has no code.
+	// ReasonCode The stable code of the reason of an automatic status change: why the Alert that resolved the Alert Group resolved (`resolved`, `gone`, `stale`, `integration_deleted`), why the Owner was released (`owner_disabled`, `owner_deleted`), `reminders_unanswered` when nobody answered the last two Reminders and the Alert Group was unacknowledged automatically, `minimum_severity` when the Severity level was raised by the Minimum severity of the Route, or `new_alerts` ("New Alerts arrived") when new Alerts removed the acknowledgement where the Route says so. Null when the entry has no reason or its reason has no code.
 	ReasonCode  nullable.Nullable[NullableStatusChangeReason] `json:"reason_code,omitempty"`
 	SnoozeUntil nullable.Nullable[time.Time]                  `json:"snooze_until,omitempty"`
 	ToStatus    *AlertGroupStatus                             `json:"to_status,omitempty"`

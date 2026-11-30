@@ -18,10 +18,12 @@ import (
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/escalation"
+	"github.com/muster-io/muster/internal/gateways"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/notificationrules"
 	"github.com/muster-io/muster/internal/schedules"
+	"github.com/muster-io/muster/internal/teams"
 	"github.com/muster-io/muster/internal/timers"
 	timersdb "github.com/muster-io/muster/internal/timers/dbgen"
 )
@@ -32,7 +34,8 @@ type everywhere struct{}
 
 func (everywhere) PageTargets(_ context.Context, _ groups.DBTX, _ *groups.Group, r groups.PageRequest) (
 	[]groups.PageTarget, error) {
-	return []groups.PageTarget{{DestinationID: 1, Source: groups.PageSourceRoute, Linked: r.People}}, nil
+	return []groups.PageTarget{{DestinationID: 1, Type: "mattermost", Source: groups.PageSourceRoute,
+		Linked: r.People}}, nil
 }
 
 // TestIntegrationPages is C-31.FR-3, C-31.AC-1 and C-32.FR-3, FR-19 on PostgreSQL: a page_people step that Pages two
@@ -324,6 +327,171 @@ func TestIntegrationPageRunSteps(t *testing.T) {
 			AND EXISTS (SELECT 1 FROM escalation_run_steps s WHERE s.run_id = r.escalation_run_id
 			AND s.seq = r.run_step_seq AND s.number = r.step_number)`, run); n != 3 {
 			t.Errorf("%d rule runs with their step's run step, want 3", n)
+		}
+	})
+}
+
+// TestIntegrationPagesOutsideWorkingHours is C-40.FR-6 and C-40.AC-4 on PostgreSQL: the chain of payments, whose
+// Working hours are Monday to Friday 09:00 to 18:00 in Berlin, Pages petr importantly, calls him through the gateway
+// and Pages the Team; his important rule Mentions him again and calls him 5 minutes later. Every Page of an Alert
+// Group started at Saturday 03:00 in Berlin — the Mention, the call of the step, the Page of the Team, the later
+// Mention and the call of the rule — is outside Working hours, and every Page of one started at Monday 11:00 inside.
+// Once the Team's hours become 12:00 to 20:00 the stored values stay, and the next step of the Monday run, at 11:10,
+// is outside the new hours. A chain without an owning Team takes the Organization's hours, and a change of them
+// changes no stored value either.
+func TestIntegrationPagesOutsideWorkingHours(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setupRuns(t, s)
+		ctx := t.Context()
+		logger := logging.New(e.log, logging.LevelInfo)
+		weekdays := []string{"monday", "tuesday", "wednesday", "thursday", "friday"}
+		hours := func(start, end string) {
+			t.Helper()
+			if _, err := e.teams.Update(ctx, teamAdmin, e.env.payments.PublicID, nil, teams.Input{Name: "payments",
+				Slug: "payments", OwnWorkingHours: true, WorkingHours: &teams.WorkingHours{Days: weekdays,
+					Start: start, End: end, TimeZone: "Europe/Berlin"}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		hours("09:00", "18:00")
+		petr := e.people["petr"]
+		if _, err := e.d.Pool.Exec(ctx, `INSERT INTO gateway_contacts (org_id, public_id, user_id, connection_id,
+			contact, confirmed_at, created_at) SELECT $1, 'GC0000000000P1', u.id, c.id, '+10000000001', $2, $2
+			FROM users u, connections c WHERE u.public_id = $3 AND c.public_id = 'CN0000000000G1'`, e.orgID, t0,
+			petr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.d.Pool.Exec(ctx, `INSERT INTO notification_rules (org_id, user_id, state, normal, important,
+			updated_at) SELECT $1, id, 'custom', '[{"kind":"mention"}]', '[{"kind":"mention"},
+			{"kind":"wait","wait_seconds":300},{"kind":"mention"},{"kind":"call","gateway_id":"CN0000000000G1"}]', $2
+			FROM users WHERE public_id = $3`, e.orgID, t0, petr); err != nil {
+			t.Fatal(err)
+		}
+		rules := notificationrules.New(notificationrules.Config{OrgID: e.orgID,
+			Store: notificationrules.NewStore(e.d.Pool), Business: e.clock}).Runs(notificationrules.RunsConfig{
+			Business: e.clock, TimersChannel: groups.TimersChannel})
+		chains := escalation.New(escalation.Config{OrgID: e.orgID, Store: escalation.NewStore(e.d.Pool),
+			Audit: audit.NewWriter(logger, e.clock), Business: e.clock})
+		pages := escalation.NewPages(escalation.PagesConfig{OnCalls: e.schedules, Rules: rules, Targets: everywhere{},
+			Calls: gateways.NewCalls(e.orgID, e.clock, logger), Hours: chains, Business: e.clock})
+		runs := chains.Runs(escalation.RunsConfig{DB: e.d.Pool, Groups: e.groups, OnCalls: e.schedules, Pages: pages,
+			Log: logger})
+		e.groups.SetChainRuns(runs)
+		e.groups.SetPageTargets(everywhere{})
+		w := &timers.Worker{Store: timers.NewStore(e.d.Pool), Log: logger,
+			Lease: db.Lease{Owner: "replica", Duration: timers.Lease,
+				Clocks: clock.Clocks{Business: e.clock, Real: clock.Real{}}},
+			Organizations: func(context.Context) ([]int64, error) { return []int64{e.orgID}, nil },
+			Handlers: map[string]timers.Handler{notificationrules.TimerKind: func(ctx context.Context,
+				tx timersdb.DBTX, _ int64, tm timers.Timer) (func(context.Context), error) {
+				return pages.FireRule(ctx, e.groups, tx, *tm.NotificationRuleRunID, tm.Deadline)
+			}}}
+		late, err := chains.Create(ctx, by, escalation.Input{Name: "late", OwningTeamID: ptr(e.env.payments.PublicID),
+			Steps: []escalation.StepInput{
+				{Kind: escalation.KindPagePeople, UserIDs: &[]string{petr}, Importance: ptr("important")},
+				{Kind: escalation.KindCall, CallTarget: ptr("people"), UserIDs: &[]string{petr}},
+				{Kind: escalation.KindPageTeam},
+				{Kind: escalation.KindWait, WaitSeconds: ptr(600)},
+				{Kind: escalation.KindPagePeople, UserIDs: &[]string{petr}, Importance: ptr("normal")}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		route := e.newRoute(t, "late", false, late.PublicID)
+		start := func(number, route int64) (int64, int64) {
+			t.Helper()
+			id, _ := e.group(t, number, route)
+			if err := e.groups.MarkPublished(ctx, id, e.clock.Now(), true); err != nil {
+				t.Fatal(err)
+			}
+			var run int64
+			if err := e.d.Pool.QueryRow(ctx, `SELECT id FROM escalation_runs WHERE alert_group_id = $1`, id).Scan(
+				&run); err != nil {
+				t.Fatal(err)
+			}
+			fireRun(t, e, runs, run)
+			return id, run
+		}
+		round := func() {
+			t.Helper()
+			if _, err := w.Round(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		outside := func(group int64) string {
+			t.Helper()
+			var s string
+			if err := e.d.Pool.QueryRow(ctx, `SELECT coalesce(string_agg(CASE WHEN team_id IS NOT NULL THEN 'team'
+				ELSE kind END || '/' || step_number || CASE WHEN notification_rule_run_id IS NOT NULL THEN '/rule'
+				ELSE '' END || ':' || coalesce(outside_working_hours::text, 'null'), ' ' ORDER BY id), '')
+				FROM pages WHERE alert_group_id = $1`, group).Scan(&s); err != nil {
+				t.Fatal(err)
+			}
+			return s
+		}
+
+		berlin, err := time.LoadLocation("Europe/Berlin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		saturday := time.Date(2026, 11, 21, 3, 0, 0, 0, berlin)
+		e.clock.Set(saturday)
+		g1, _ := start(1, route.ID)
+		e.clock.Set(saturday.Add(5 * time.Minute))
+		round()
+		const atSaturday = "mention/1:true call/2:true team/3:true mention/1/rule:true call/1/rule:true"
+		if got := outside(g1); got != atSaturday {
+			t.Errorf("at saturday 03:00: %s", got)
+		}
+
+		monday := time.Date(2026, 11, 23, 11, 0, 0, 0, berlin)
+		e.clock.Set(monday)
+		g2, run2 := start(2, route.ID)
+		e.clock.Set(monday.Add(5 * time.Minute))
+		round()
+		const atMonday = "mention/1:false call/2:false team/3:false mention/1/rule:false call/1/rule:false"
+		if got := outside(g2); got != atMonday {
+			t.Errorf("at monday 11:00: %s", got)
+		}
+
+		// The Team works from 12:00 now: what is stored stays, and the next step at 11:10 is outside.
+		hours("12:00", "20:00")
+		if got1, got2 := outside(g1), outside(g2); got1 != atSaturday || got2 != atMonday {
+			t.Errorf("after the change of the team's hours: %s; %s", got1, got2)
+		}
+		e.clock.Set(monday.Add(10 * time.Minute))
+		fireRun(t, e, runs, run2)
+		if got := outside(g2); got != atMonday+" mention/5:true" {
+			t.Errorf("after the change, the next step: %s", got)
+		}
+
+		// A chain without an owning Team takes the Organization's hours, Monday to Friday 09:00 to 18:00 UTC.
+		if _, err := e.d.Pool.Exec(ctx, `UPDATE organizations SET working_days = $2, workday_start = '09:00',
+			workday_end = '18:00', time_zone = 'UTC' WHERE id = $1`, e.orgID, weekdays); err != nil {
+			t.Fatal(err)
+		}
+		org, err := chains.Create(ctx, by, escalation.Input{Name: "organization", Steps: []escalation.StepInput{
+			{Kind: escalation.KindPagePeople, UserIDs: &[]string{petr}, Importance: ptr("normal")},
+			{Kind: escalation.KindWait, WaitSeconds: ptr(600)},
+			{Kind: escalation.KindPagePeople, UserIDs: &[]string{petr}, Importance: ptr("normal")}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.clock.Set(monday.Add(20 * time.Minute))
+		g3, run3 := start(3, e.newRoute(t, "organization", false, org.PublicID).ID)
+		if got := outside(g3); got != "mention/1:false" {
+			t.Errorf("the organization's hours: %s", got)
+		}
+		if _, err := e.d.Pool.Exec(ctx, `UPDATE organizations SET workday_start = '12:00', workday_end = '20:00'
+			WHERE id = $1`, e.orgID); err != nil {
+			t.Fatal(err)
+		}
+		e.clock.Set(monday.Add(30 * time.Minute))
+		fireRun(t, e, runs, run3)
+		if got := outside(g3); got != "mention/1:false mention/3:true" {
+			t.Errorf("after the change of the organization's hours: %s", got)
+		}
+		if n := e.count(t, `SELECT count(*) FROM pages WHERE outside_working_hours IS NULL`); n != 0 {
+			t.Errorf("%d pages without the value", n)
 		}
 	})
 }

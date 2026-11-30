@@ -96,15 +96,17 @@ decided by the maintainer in its review (#673).
 - **C-41.FR-8** A person's and a User's rules are never managed by the Terraform provider, which manages only the
   Organization's default rules (journal D757); the editor of a person's rules shows no marker of it.
 - **C-41.FR-9** Admins (`organization:write`) edit the Organization's default rules (`organization.notification_rules`)
-  with the same editor on Organization → Alert handling, where 0.2.0 shows them only in words (C-31 UI); everyone else
-  keeps the words. It checks the rules as FR-4 does, offers a call through any Notification gateway, since the
-  Organization has no contacts, and saves them as a change of the Organization's settings (`updateOrganization`) with
-  `If-Match`, recorded in the Audit log as `organization.updated` with a before/after diff (C-20). Since that ETag
-  covers every setting of the Organization, a stale `If-Match` after any other change of them shows the current rules
-  with the edits kept, as FR-6 says. The Users who follow the Organization's rules follow the change at once
-  (C-31.FR-2). When the Organization's settings carry the `managed_by` mark of the Terraform provider's capability
-  (#675) — a mark only, which never refuses a write (journal D757) — the editor shows its warning that the next run of
-  the tool undoes changes saved here, and saves as usual, keeping the mark.
+  with the same editor on Organization → Alert handling, where 0.2.0 shows them only in words (C-31 UI); a session
+  without `organization:write` keeps the words, and a Responder or a Viewer, whose built-in Roles have no
+  `organization:*` Permission, cannot open the page and gets `403` for an update of the Organization. It checks the
+  rules as FR-4 does, offers a call through any Notification gateway, since the Organization has no contacts, and saves
+  them as a change of the Organization's settings (`updateOrganization`) with `If-Match`, recorded in the Audit log as
+  `organization.updated` with a before/after diff (C-20). Since that ETag covers every setting of the Organization, a
+  stale `If-Match` after any other change of them shows the current rules with the edits kept, as FR-6 says. The Users
+  who follow the Organization's rules follow the change at once (C-31.FR-2). When the Organization's settings carry the
+  `managed_by` mark of the Terraform provider's capability (#675) — a mark only, which never refuses a write (journal
+  D757) — the page shows its warning that the next run of the tool undoes changes saved here, and the editor saves as
+  usual, keeping the mark.
 - **C-41.FR-10** The editor is usable from a viewport 360 CSS pixels wide: one rule under the other, the preview under
   each rule, and every control reachable without horizontal scrolling of the page.
 - **C-41.FR-11** The documentation's page on Notification rules describes the editor, the checks and warnings, the
@@ -161,8 +163,8 @@ API.
   anyway, they read the state `custom` and stay as they were after an Admin changes the Organization's rules.
 - **C-41.AC-10** An Admin changes the Organization's important rule with the editor on Organization → Alert handling;
   the Audit log records it, and a User in the state "As in the Organization" reads the new rule at once; a Responder
-  sees the rules only in words. With `managed_by` `terraform` on the Organization, the page shows the warning, the
-  save succeeds and the mark stays.
+  cannot open the page, and their update of the Organization gets `403`. With `managed_by` `terraform` on the
+  Organization, the page shows the warning, the save succeeds and the mark stays.
 
 ## Related ADRs
 

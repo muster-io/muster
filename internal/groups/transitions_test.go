@@ -4,10 +4,12 @@
 package groups
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -696,5 +698,177 @@ func TestGracePeriodRace(t *testing.T) {
 	h.db.before["LockGroups"] = func() { gc.GraceDeadline = pgtype.Timestamptz{} }
 	if _, err := h.svc.EndGracePeriod(t.Context(), nil, gc.ID); err != nil || h.groupOf(t, c) != gc {
 		t.Errorf("ended twice: %v", err)
+	}
+}
+
+// removing is a harness whose Route db has "New Alerts remove the acknowledgement" on (route.new_alerts_remove_ack).
+func removing(t *testing.T) *harness {
+	t.Helper()
+	h := newHarness(t)
+	h.db.routes[2].NewAlertsRemoveAck = true
+	return h
+}
+
+// entryLine is an entry as the tests of the removal compare it: event, loudness, Mentions, the status it changed and
+// the previous Owner.
+func entryLine(e *fakeEntry) string {
+	return e.Event.String + "/" + e.Loudness.String + "/" + strings.Join(e.Mentions, ",") + "/" + e.FromStatus.String +
+		">" + e.ToStatus.String + "/" + strconv.FormatInt(e.PreviousOwnerUserID.Int64, 10)
+}
+
+// TestNewAlertsRemoveAck is C-36.FR-6, C-36.FR-7 and C-36.AC-5 in the dispatcher: with new_alerts_remove_ack on, a new
+// Alert joining an Alert Group acknowledged by Alice makes it firing without an Owner and records alerts_added that
+// removes the acknowledgement — kind alerts, Loud with owner and new_alerts, from acknowledged to firing, Alice as the
+// previous Owner, the reason "New Alerts arrived" with its code — as a system transition with the Transport system,
+// nothing in the Audit log, logged as a status change; the first acknowledgement stays Alice's. One of its own Alerts
+// that fires again removes it too. The re-render step gets the row.
+func TestNewAlertsRemoveAck(t *testing.T) {
+	h := removing(t)
+	var rendered []Recorded
+	h.svc.SetRerender(func(_ context.Context, _ DBTX, r Rendering) error {
+		rendered = append(rendered, r.Events...)
+		return nil
+	})
+	first := t0.Add(-time.Hour)
+	g := h.join(t, func(g *dbgen.LockGroupsRow) {
+		h.acknowledge(g)
+		g.FirstAcknowledgedAt, g.FirstAcknowledgedByUserID = ts(first), i8(owner)
+	})
+	e := h.only(t, g, EventAlertsAdded)
+	if g.Status != "firing" || g.OwnerUserID.Valid || g.AcknowledgedAt.Valid || g.FirstAcknowledgedAt != ts(first) ||
+		g.FirstAcknowledgedByUserID != i8(owner) {
+		t.Errorf("alert group %+v", g)
+	}
+	if got := entryLine(e); got != "alerts_added/loud/owner,new_alerts/acknowledged>firing/9" || e.Kind != "alerts" ||
+		e.Reason.String != ReasonNewAlerts || e.ActorKind != "system" || e.Transport != "system" ||
+		e.ActorUserID.Valid || !slices.Equal(e.Fingerprints, []string{fingerprintOf(3)}) ||
+		StatusReasonCode(e.Reason.String) != ReasonCodeNewAlerts {
+		t.Errorf("entry %s %+v", got, e.InsertTimelineEntryParams)
+	}
+	if len(h.db.audit) != 0 {
+		t.Errorf("audit log %+v", h.db.audit)
+	}
+	if !strings.Contains(h.log.String(), `"from":"acknowledged","to":"firing","reason":"alerts_added","transport":"system"`) {
+		t.Errorf("no status change in %s", h.log)
+	}
+	if i := slices.IndexFunc(rendered, func(r Recorded) bool { return r.Event == EventAlertsAdded }); i < 0 ||
+		rendered[i].Variant != VariantRemoves || rendered[i].Loudness != Loud || rendered[i].Reason != ReasonNewAlerts ||
+		!slices.Equal(rendered[i].Mentions, []Mention{MentionOwner, MentionNewAlerts}) {
+		t.Errorf("rendered %+v", rendered)
+	}
+
+	// One of its own Alerts firing again is a newly firing Alert too.
+	h = removing(t)
+	a := h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "x", "n": "1"})
+	b := h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "x", "n": "2"})
+	h.changes(t, ingest.ChangeFired, a, b)
+	g = h.groupOf(t, a)
+	h.resolve(t, a)
+	h.acknowledge(g)
+	h.clock.Advance(time.Minute)
+	h.refire(t, a)
+	if got := entryLine(h.last(t, g)); g.Status != "firing" ||
+		got != "alerts_added/loud/owner,new_alerts/acknowledged>firing/9" {
+		t.Errorf("its own alert again: %s %s", g.Status, got)
+	}
+}
+
+// TestNewAlertsLeaveTheStatus is C-36.FR-6 and C-36.AC-7 in the dispatcher: with new_alerts_remove_ack on, a
+// Replacement and a Continuation in an acknowledged Alert Group and a new Alert in a snoozed one leave the status as it
+// was, and a Reopen into acknowledged keeps its Owner; with it off, new Alerts in an acknowledged Alert Group stay the
+// Quiet alerts_added of L1 and the acknowledgement stays.
+func TestNewAlertsLeaveTheStatus(t *testing.T) {
+	cases := []struct {
+		name string
+		off  bool
+		run  func(t *testing.T, h *harness) *dbgen.LockGroupsRow
+		want string
+		last string
+	}{
+		{"a replacement", false, func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+			a := h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "x", "pod": "p1"})
+			h.changes(t, ingest.ChangeFired, a)
+			g := h.groupOf(t, a)
+			h.acknowledge(g)
+			h.clock.Advance(time.Minute)
+			h.changes(t, ingest.ChangeFired, h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "x",
+				"pod": "p2"}))
+			return g
+		}, "acknowledged", "alert_replaced/quiet//>/0"},
+		{"a continuation", false, func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+			a := h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "x"})
+			h.changes(t, ingest.ChangeFired, a)
+			g := h.groupOf(t, a)
+			h.acknowledge(g)
+			h.clock.Advance(time.Minute)
+			h.db.alerts[a].StartsAt = t0.Add(time.Hour)
+			h.changes(t, ingest.ChangeContinued, a)
+			return g
+		}, "acknowledged", "alert_continued/quiet//>/0"},
+		{"a new alert in a snoozed alert group", false, func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+			return h.join(t, func(g *dbgen.LockGroupsRow) { h.snooze(g, t0.Add(time.Hour), false) })
+		}, "snoozed", "alerts_added/quiet//>/0"},
+		{"a reopen into acknowledged", false, func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+			return h.reopen(t, func(g *dbgen.LockGroupsRow) { h.acknowledge(g) })
+		}, "acknowledged", "reopened/loud/owner/resolved>acknowledged/0"},
+		{"the setting off", true, func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+			return h.join(t, func(g *dbgen.LockGroupsRow) { h.acknowledge(g) })
+		}, "acknowledged", "alerts_added/quiet//>/0"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := removing(t)
+			h.db.routes[2].NewAlertsRemoveAck = !c.off
+			g := c.run(t, h)
+			if got := entryLine(h.last(t, g)); g.Status != c.want || got != c.last {
+				t.Errorf("%s with %s, want %s with %s", g.Status, got, c.want, c.last)
+			}
+			if c.want == "acknowledged" && g.OwnerUserID != i8(owner) {
+				t.Errorf("the owner went: %+v", g)
+			}
+		})
+	}
+}
+
+// TestNewAlertsAfterTheRise is C-36.FR-6, C-36.AC-7 and C-09.FR-9: the rise to Urgent is checked first. A critical
+// Alert joining an acknowledged warning Alert Group with urgent_rise_removes_ack on records alerts_added (acknowledged)
+// and urgency_raised (removes), and no alerts_added (removes); with it off, the Alert removes the acknowledgement as a
+// new Alert, and the Quiet urgency_raised of the rise that kept it follows from firing. A Minimum severity raised
+// before the worker applied it records its urgency_raised before the new Alerts, from acknowledged.
+func TestNewAlertsAfterTheRise(t *testing.T) {
+	lines := func(h *harness, g *dbgen.LockGroupsRow) []string {
+		var out []string
+		for _, e := range h.entriesOf(g)[1:] {
+			out = append(out, entryLine(e))
+		}
+		return out
+	}
+	h := removing(t)
+	g := h.rise(t, func(g *dbgen.LockGroupsRow) { h.acknowledge(g) })
+	if got, want := lines(h, g), []string{"alerts_added/quiet//>/0",
+		"urgency_raised/loud/owner,rise_to_urgent/acknowledged>firing/9"}; g.Status != "firing" ||
+		!slices.Equal(got, want) {
+		t.Errorf("urgent_rise_removes_ack on: %s %v, want %v", g.Status, got, want)
+	}
+	h = removing(t)
+	h.db.routes[2].UrgentRiseRemovesAck = false
+	g = h.rise(t, func(g *dbgen.LockGroupsRow) { h.acknowledge(g) })
+	if got, want := lines(h, g), []string{"alerts_added/loud/owner,new_alerts/acknowledged>firing/9",
+		"urgency_raised/quiet//firing>firing/0"}; g.Status != "firing" || g.OwnerUserID.Valid || !g.Urgent ||
+		!slices.Equal(got, want) {
+		t.Errorf("urgent_rise_removes_ack off: %s %v, want %v", g.Status, got, want)
+	}
+	h = removing(t)
+	a := h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "x", "n": "1"})
+	h.changes(t, ingest.ChangeFired, a)
+	g = h.groupOf(t, a)
+	h.acknowledge(g)
+	h.db.routes[2].MinimumSeverity = "critical"
+	h.clock.Advance(time.Minute)
+	h.changes(t, ingest.ChangeFired, h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "x",
+		"n": "2"}))
+	if got, want := lines(h, g), []string{"urgency_raised/quiet//acknowledged>acknowledged/0",
+		"alerts_added/loud/owner,new_alerts/acknowledged>firing/9"}; g.Status != "firing" || !slices.Equal(got, want) {
+		t.Errorf("minimum severity: %s %v, want %v", g.Status, got, want)
 	}
 }

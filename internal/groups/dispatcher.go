@@ -439,6 +439,10 @@ type change struct {
 	// noChains marks a change that starts no Escalation chain without being a change of configuration for the
 	// re-render: the first Publication that a change of configuration released (markPublished).
 	noChains bool
+	// loud are the Loud events of the Alert Group's Route that the transition read with the rest of its policy in this
+	// transaction, nil when it read none: the dispatcher then reads them once, only when an entry needs them
+	// (loudness.go).
+	loud *loudSettings
 }
 
 func (c *change) add(e entry) { c.entries = append(c.entries, e) }
@@ -448,6 +452,13 @@ func (c *change) add(e entry) { c.entries = append(c.entries, e) }
 type transition interface {
 	precondition(g *Group) error
 	apply(ctx context.Context, q Queries, g *Group, c *change) error
+}
+
+// loudReader is a transition that read the policy of the Alert Group's Route in the transaction of the change, Loud
+// events included: grouping, on the hot path of Snapshots, and the ack timeout. The dispatcher records with them, and
+// reads them itself for any other transition that records a row they govern (dispatcher.loudness).
+type loudReader interface {
+	loudEvents() *loudSettings
 }
 
 // committed collects what runs once the transaction that changed Alert Groups committed: the counters and the log
@@ -520,8 +531,10 @@ type TemplateFailure struct {
 	Detail   string
 }
 
-// Recorded is one lifecycle event that a change recorded: its row of the table with its loudness and Mentions, its
-// number in the Alert Group, the fingerprints it names and its reason.
+// Recorded is one lifecycle event that a change recorded: its row of the table with the loudness and Mentions it was
+// recorded with — the row's, or Quiet without Mentions where the Alert Group's Route made a governed row Quiet
+// (C-36.FR-2, FR-3), which delivery and outgoing webhook events follow — its number in the Alert Group, the
+// fingerprints it names and its reason.
 type Recorded struct {
 	Seq          int64
 	Event        Event
@@ -650,6 +663,9 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 	from, snoozeEnd, timersBefore := g.Status, snoozeDeadline(g), timerStateOf(g)
 	var c change
 	now := d.clock.Now().UTC()
+	if r, ok := t.(loudReader); ok {
+		c.loud = r.loudEvents()
+	}
 	if err := t.apply(ctx, q, g, &c); err != nil {
 		return err
 	}
@@ -680,8 +696,11 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 	}
 	var recorded []Recorded
 	if len(c.entries) > 0 {
-		var err error
-		if recorded, err = d.record(ctx, q, g, actor, now, c.entries); err != nil {
+		loud, err := d.loudness(ctx, q, g, &c)
+		if err != nil {
+			return err
+		}
+		if recorded, err = d.record(ctx, q, g, actor, now, c.entries, loud); err != nil {
 			return err
 		}
 		g.LastChangedAt = now
@@ -779,14 +798,30 @@ func (d *dispatcher) recordFallbacks(ctx context.Context, q Queries, g *Group, f
 	for i, f := range failures {
 		entries[i] = entry{System: SystemFallbackTemplateUsed, Detail: f.Detail}
 	}
-	_, err := d.record(ctx, q, g, System, now, entries)
+	_, err := d.record(ctx, q, g, System, now, entries, nil)
 	return err
 }
 
+// loudness is the Loud events of the Route of g that decide the loudness of the entries of c (C-36.FR-4): those the
+// transition read with its policy in this transaction, as grouping and the ack timeout do, or, when it read none and
+// an entry needs them, the Route's as they are now, read once for the change; nil when no entry needs them.
+func (d *dispatcher) loudness(ctx context.Context, q Queries, g *Group, c *change) (*loudSettings, error) {
+	if c.loud != nil || !slices.ContainsFunc(c.entries, governs) {
+		return c.loud, nil
+	}
+	r, err := q.GetRoutePolicy(ctx, dbgen.GetRoutePolicyParams{OrgID: d.orgID, ID: g.RouteID})
+	if err != nil {
+		return nil, fmt.Errorf("read the loud events of the route of alert group #%d: %w", g.Number, err)
+	}
+	c.loud = loudOf(r.LoudEvents)
+	return c.loud, nil
+}
+
 // record writes the entries of one change to the Timeline, numbering the lifecycle events of g, and returns the
-// lifecycle events in their order; a Note is written to notes with the number of its note_added.
-func (d *dispatcher) record(ctx context.Context, q Queries, g *Group, actor Actor, at time.Time, es []entry) (
-	[]Recorded, error) {
+// lifecycle events in their order; a Note is written to notes with the number of its note_added. Each lifecycle event
+// carries the loudness and Mentions its row has on a Route with the Loud events loud (loudnessOf).
+func (d *dispatcher) record(ctx context.Context, q Queries, g *Group, actor Actor, at time.Time, es []entry,
+	loud *loudSettings) ([]Recorded, error) {
 	var out []Recorded
 	for _, e := range es {
 		if e.Note != nil {
@@ -843,15 +878,12 @@ func (d *dispatcher) record(ctx context.Context, q Queries, g *Group, actor Acto
 			p.Kind = string(row.Kind)
 			p.Event = pgtype.Text{String: string(row.Event), Valid: true}
 			p.EventSeq = pgtype.Int8{Int64: g.EventSeq, Valid: true}
-			p.Loudness = pgtype.Text{String: string(row.Loudness), Valid: true}
-			mentions := row.Mentions
-			if row.Event == EventNoticesMissed {
-				mentions = e.Mentions
-			}
+			loudness, mentions := loudnessOf(row, e, loud)
+			p.Loudness = pgtype.Text{String: string(loudness), Valid: true}
 			for _, m := range mentions {
 				p.Mentions = append(p.Mentions, string(m))
 			}
-			rec := Recorded{Seq: g.EventSeq, Event: row.Event, Variant: row.Variant, Loudness: row.Loudness,
+			rec := Recorded{Seq: g.EventSeq, Event: row.Event, Variant: row.Variant, Loudness: loudness,
 				Mentions: mentions, Fingerprints: e.Fingerprints, Reason: e.Reason, Destination: e.Destination,
 				Page: e.Page, Chain: e.Chain}
 			if e.TeamID != nil {

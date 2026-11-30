@@ -4,6 +4,7 @@
  */
 import type { AckTimeoutPolicy } from './ackTimeoutPolicy';
 import type { Language } from './language';
+import type { MentionEvent } from './mentionEvent';
 import type { RemindersPolicy } from './remindersPolicy';
 import type { RouteTemplates } from './routeTemplates';
 
@@ -30,4 +31,8 @@ export interface RoutePolicy {
   ack_timeout: AckTimeoutPolicy;
   reminders: RemindersPolicy;
   auto_unacknowledge: boolean;
+  /** The Loud events that are Loud on the Route (`route.loud_events`, C-36.FR-1), each listed once and read in the order of `MentionEvent`; the others are Quiet. `ack_timeout` keeps its stored value while the ack timeout is off (C-36.FR-9). A name outside `MentionEvent` is refused by the request validation with `400`, a name listed twice with `422` `duplicate` at `/policy/loud_events/{i}`. Always present in a read; omitted on a create, the seven of the Paging profile; omitted on an update, kept (C-36.FR-10). */
+  loud_events?: MentionEvent[];
+  /** "New Alerts remove the acknowledgement" (`route.new_alerts_remove_ack`, C-36.FR-1). Always present in a read; omitted on a create, false, the value of the Paging profile; omitted on an update, kept (C-36.FR-10). */
+  new_alerts_remove_ack?: boolean;
 }

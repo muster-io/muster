@@ -4,7 +4,7 @@
  */
 
 /**
- * A Loud event a Mention entry applies to (C-28.FR-1): a new Alert Group (`new_alert_group`, which also applies to `destination_joined`), new Alerts, a Reopen, an ack timeout notice, the end of a Snooze, a rise to critical, and the start of a Storm (`storm_started`, the first publication of a Storm summary).
+ * A Loud event a Mention entry applies to (C-28.FR-1) and a Route makes Loud (`policy.loud_events`, C-36.FR-1): a new Alert Group (`new_alert_group`, which also applies to `destination_joined`), new Alerts, a Reopen, an ack timeout notice, the end of a Snooze, a rise to critical, and the start of a Storm (`storm_started`, the first publication of a Storm summary).
  */
 export type MentionEvent = typeof MentionEvent[keyof typeof MentionEvent];
 

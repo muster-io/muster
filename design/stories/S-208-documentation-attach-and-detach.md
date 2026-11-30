@@ -30,7 +30,7 @@ acceptance:
   - "[C-37.FR-17] The page has screenshots of the dialog and of the page of a main Alert Group with its section, taken by `make docs-screenshots GUIDES=alert-groups` with the development clock."
 verify: "make docs-check"
 operator_attention: false
-issue: null
+issue: 815
 ---
 
 # S-208. Documentation: Attach and Detach

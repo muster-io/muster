@@ -12,10 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getkin/kin-openapi/openapi3"
+
+	spec "github.com/muster-io/muster/api"
 	"github.com/muster-io/muster/internal/api/gen"
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/ingest"
+	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/routing"
 )
 
@@ -485,6 +489,111 @@ func TestListRouteProfilesAPI(t *testing.T) {
 	}
 	if !strings.Contains(string(a.body), `"templates":{"ack_timeout_notice":null,"line":null,"root_message":null}`) {
 		t.Errorf("templates are not null: %s", a.body)
+	}
+}
+
+// TestRouteLoudAndQuietAPI is C-36.FR-1, FR-8, FR-10, AC-1 and AC-8 at the API: a read always carries
+// policy.loud_events and policy.new_alerts_remove_ack, the profiles too; a create or an update that leaves them out
+// hands routing nil and KeepNewAlertsRemoveAck, which keep the stored values or take those of Paging, and one that
+// gives them hands them over as given, an empty list included; a Loud event listed twice, which routing refuses, is
+// 422 duplicate at its pointer; If-Match is required and checked.
+func TestRouteLoudAndQuietAPI(t *testing.T) {
+	x, fr := newRoutesAPI(t)
+	seven := []any{"new_alert_group", "new_alerts", "reopen", "ack_timeout", "snooze_ended", "rise_to_urgent",
+		"storm_started"}
+	a := x.as(t, routesReader, http.MethodGet, "/api/v1/routes/"+routeID, "")
+	if p, _ := a.json(t)["policy"].(map[string]any); a.status != http.StatusOK ||
+		!slices.Equal(p["loud_events"].([]any), seven) || p["new_alerts_remove_ack"] != false {
+		t.Errorf("get = %d %s", a.status, a.body)
+	}
+	a = x.as(t, routesReader, http.MethodGet, "/api/v1/route-profiles", "")
+	var profiles gen.RouteProfileList
+	decodeInto(t, a, &profiles)
+	if pg, info := profiles.Items[0].Policy, profiles.Items[1].Policy; len(*pg.LoudEvents) != 7 ||
+		(*pg.LoudEvents)[6] != gen.MentionEventStormStarted || *pg.NewAlertsRemoveAck ||
+		!slices.Equal(*info.LoudEvents, []gen.MentionEvent{gen.MentionEventNewAlertGroup}) || *info.NewAlertsRemoveAck {
+		t.Errorf("profiles %s", a.body)
+	}
+
+	if a = x.as(t, routesWriter, http.MethodPost, "/api/v1/routes", routeBody); a.status != http.StatusCreated {
+		t.Fatalf("create without them = %d %s", a.status, a.body)
+	}
+	if in := fr.inputs[len(fr.inputs)-1]; in.Policy.LoudEvents != nil || !in.KeepNewAlertsRemoveAck {
+		t.Errorf("create without them: %v keep %v", in.Policy.LoudEvents, in.KeepNewAlertsRemoveAck)
+	}
+	given := strings.Replace(routeBody, `"auto_unacknowledge":true`,
+		`"auto_unacknowledge":true,"loud_events":["new_alert_group","reopen"],"new_alerts_remove_ack":true`, 1)
+	if a = x.as(t, routesWriter, http.MethodPost, "/api/v1/routes", given); a.status != http.StatusCreated {
+		t.Fatalf("create with them = %d %s", a.status, a.body)
+	}
+	if in := fr.inputs[len(fr.inputs)-1]; !slices.Equal(in.Policy.LoudEvents, []string{"new_alert_group", "reopen"}) ||
+		!in.Policy.NewAlertsRemoveAck || in.KeepNewAlertsRemoveAck {
+		t.Errorf("create with them: %v %v keep %v", in.Policy.LoudEvents, in.Policy.NewAlertsRemoveAck,
+			in.KeepNewAlertsRemoveAck)
+	}
+	none := strings.Replace(routeBody, `"auto_unacknowledge":true`,
+		`"auto_unacknowledge":true,"loud_events":[],"new_alerts_remove_ack":false`, 1)
+	path := "/api/v1/routes/" + routeID
+	if a = x.as(t, routesWriter, http.MethodPut, path, none, "If-Match", `"3"`); a.status != http.StatusOK {
+		t.Fatalf("update with none Loud = %d %s", a.status, a.body)
+	}
+	if in := fr.inputs[len(fr.inputs)-1]; in.Policy.LoudEvents == nil || len(in.Policy.LoudEvents) != 0 ||
+		in.Policy.NewAlertsRemoveAck || in.KeepNewAlertsRemoveAck || *fr.versions[len(fr.versions)-1] != 3 {
+		t.Errorf("update with none Loud: %#v keep %v", in.Policy.LoudEvents, in.KeepNewAlertsRemoveAck)
+	}
+	if a = x.as(t, routesWriter, http.MethodPut, path, routeBody, "If-Match", `"3"`); a.status != http.StatusOK {
+		t.Fatalf("update without them = %d %s", a.status, a.body)
+	}
+	if in := fr.inputs[len(fr.inputs)-1]; in.Policy.LoudEvents != nil || !in.KeepNewAlertsRemoveAck {
+		t.Errorf("update without them: %v keep %v", in.Policy.LoudEvents, in.KeepNewAlertsRemoveAck)
+	}
+	if a = x.as(t, routesWriter, http.MethodPut, path, given); a.status != http.StatusPreconditionRequired {
+		t.Errorf("without If-Match = %d", a.status)
+	}
+	if a = x.as(t, routesWriter, http.MethodPut, path, given, "If-Match", `"2"`); a.status !=
+		http.StatusPreconditionFailed {
+		t.Errorf("a stale If-Match = %d", a.status)
+	}
+	fr.err = &routing.FieldError{Pointer: "/policy/loud_events/1", Code: routing.CodeDuplicate,
+		Detail: "The Loud event is already listed."}
+	twice := strings.Replace(routeBody, `"auto_unacknowledge":true`,
+		`"auto_unacknowledge":true,"loud_events":["reopen","reopen"]`, 1)
+	a = x.as(t, routesWriter, http.MethodPut, path, twice, "If-Match", `"3"`)
+	errs, _ := a.json(t)["errors"].([]any)
+	first, _ := errs[0].(map[string]any)
+	if a.status != http.StatusUnprocessableEntity || first["pointer"] != "/policy/loud_events/1" ||
+		first["code"] != "duplicate" {
+		t.Errorf("twice = %d %s", a.status, a.body)
+	}
+	if in := fr.inputs[len(fr.inputs)-1]; !slices.Equal(in.Policy.LoudEvents, []string{"reopen", "reopen"}) {
+		t.Errorf("twice: routing got %v", in.Policy.LoudEvents)
+	}
+}
+
+// TestLoudEventsSchema is C-36.FR-1: the Loud events of a Route are the one MentionEvent schema of the Mention entries,
+// whose values are mentions.Events in their order, so that the list of a Route cannot drift from the domain's.
+func TestLoudEventsSchema(t *testing.T) {
+	doc, err := openapi3.NewLoader().LoadFromData(spec.Spec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make([]any, len(mentions.Events))
+	for i, e := range mentions.Events {
+		want[i] = e
+	}
+	if events := doc.Components.Schemas["MentionEvent"].Value.Enum; !slices.Equal(events, want) {
+		t.Errorf("MentionEvent %v, mentions.Events %v", events, mentions.Events)
+	}
+	policy := doc.Components.Schemas["RoutePolicy"].Value
+	loud := policy.Properties["loud_events"]
+	if loud == nil || loud.Value.Items.Ref != "#/components/schemas/MentionEvent" || loud.Value.UniqueItems ||
+		slices.Contains(policy.Required, "loud_events") || slices.Contains(policy.Required, "new_alerts_remove_ack") ||
+		!policy.Properties["new_alerts_remove_ack"].Value.Type.Is("boolean") {
+		t.Errorf("RoutePolicy %+v", policy.Properties)
+	}
+	if entry := doc.Components.Schemas["MentionEntry"].Value; entry.Properties["events"].Value.Items.Ref !=
+		"#/components/schemas/MentionEvent" {
+		t.Errorf("a Mention entry's events are not MentionEvent")
 	}
 }
 

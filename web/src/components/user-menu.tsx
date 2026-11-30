@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 
 import { deleteCurrentSession } from "../api/gen/endpoints/sessions/sessions";
 import type { User } from "../api/gen/model";
+import { ThemeSwitch } from "./theme-switch";
 import { Button } from "./ui/button";
 import {
   DropdownMenu,
@@ -27,6 +28,7 @@ export async function signOut(): Promise<void> {
   }
 }
 
+/** The user menu: the login, the profile, sign-out and the theme, one click from every page (C-39 UI). */
 export function UserMenu({ user }: { user: Pick<User, "name" | "login"> }) {
   const { t } = useTranslation();
   return (
@@ -55,6 +57,12 @@ export function UserMenu({ user }: { user: Pick<User, "name" | "login"> }) {
           <UserIcon aria-hidden="true" />
           {t("nav.profile")}
         </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>{t("theme.title")}</DropdownMenuLabel>
+          <ThemeSwitch className="px-1.5 pb-1" labelled={false} />
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => void signOut()}>
           <LogOutIcon aria-hidden="true" />
           {t("userMenu.signOut")}

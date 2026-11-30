@@ -2,7 +2,8 @@
 // Copyright The Muster Authors
 
 // The shell in a real browser: the navigation filtered by Permissions, the banner area that a system-notices hint
-// updates without a reload, and the live updates, read again whenever the stream opens after a loss.
+// updates without a reload, the live updates, read again whenever the stream opens after a loss, and the user menu
+// with its theme.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -14,14 +15,16 @@ import {
 import type { ReactNode } from "react";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { getListSystemNoticesQueryKey } from "../api/gen/endpoints/system/system";
-import type { Permission, Session, SystemNotice } from "../api/gen/model";
+import type { Me, MeUpdate, Permission, Session, SystemNotice } from "../api/gen/model";
 import i18n from "../i18n";
 import { SESSION_QUERY_KEY, type SessionRead, safeReturnTo } from "../lib/api";
 import { connectLiveUpdates } from "../lib/live";
 import { createLiveStatus, liveStatus } from "../lib/live-status";
+import { THEME_COPY_KEY } from "../lib/theme";
 import { browserTimeZone, formatTime } from "../lib/time";
 import { guardTarget } from "../routes/__root";
 import { AppShell, NAVIGATION, Navigation, type NavEntry, visibleEntries } from "./app-shell";
@@ -553,6 +556,92 @@ describe("the Home page", () => {
     await expect.element(navigation.getByRole("link", { name: "Alert Groups" })).toBeVisible();
     expect(navigation.getByRole("link", { name: "Home" }).elements()).toHaveLength(0);
     expect(NAVIGATION.some((entry) => entry.to === "/")).toBe(false);
+  });
+});
+
+describe("the user menu", () => {
+  test("has Theme with the three choices; a choice reads the profile again and keeps a newer name", async () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    let profile: Me = { user: ACTIVE.session!.user, permissions: [], theme: "system" };
+    const sent: unknown[] = [];
+    const original = window.fetch;
+    vi.spyOn(window, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (!url.endsWith("/api/v1/me")) {
+        return original(input, init);
+      }
+      if (init?.method === "PUT" && typeof init.body === "string") {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the switch sends a MeUpdate
+        const change = JSON.parse(init.body) as MeUpdate;
+        sent.push(change);
+        profile = {
+          ...profile,
+          user: { ...profile.user, name: change.name },
+          theme: change.theme ?? profile.theme,
+        };
+      }
+      return Promise.resolve(json(200, profile));
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(SESSION_QUERY_KEY, ACTIVE);
+    const rootRoute = createRootRoute({
+      component: () => (
+        <AppShell>
+          <p>The page</p>
+        </AppShell>
+      ),
+    });
+    const router = createRouter({
+      routeTree: rootRoute,
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    });
+    const screen = await render(withProviders(queryClient, <RouterProvider router={router} />));
+    await screen.getByRole("button", { name: "User menu: Me" }).click();
+    const menu = screen.getByRole("menu");
+    // One group named Theme: the menu's, whose label is visible; the switch adds no second name.
+    const theme = menu.getByRole("group", { name: "Theme" });
+    await expect.element(theme).toBeVisible();
+    expect(theme.elements()).toHaveLength(1);
+    await expect
+      .element(theme.getByRole("button", { name: "System" }))
+      .toHaveAttribute("aria-pressed", "true");
+    expect(
+      theme
+        .getByRole("button")
+        .elements()
+        .map((b) => b.textContent),
+    ).toEqual(["System", "Light", "Dark"]);
+    await expect
+      .element(menu.getByTestId("theme-status"))
+      .toHaveTextContent(
+        window.matchMedia("(prefers-color-scheme: dark)").matches
+          ? "As in the system: now dark."
+          : "As in the system: now light.",
+      );
+
+    // Another tab renames the person; the menu still holds the old name.
+    profile = { ...profile, user: { ...profile.user, name: "Me Renamed" } };
+    await theme.getByRole("button", { name: "Dark" }).click();
+    await expect.element(menu.getByTestId("theme-status")).toHaveTextContent("Always dark.");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    await vi.waitFor(() => expect(sent).toEqual([{ name: "Me Renamed", theme: "dark" }]));
+    expect(profile.user.name).toBe("Me Renamed");
+    await expect
+      .element(screen.getByRole("button", { name: "User menu: Me Renamed" }))
+      .toBeInTheDocument();
+
+    // The keyboard reaches the choices too: Tab from the menu's items.
+    await userEvent.keyboard("{Escape}");
+    await expect.element(menu).not.toBeInTheDocument();
+    screen.getByRole("button", { name: "User menu: Me Renamed" }).element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(screen.getByRole("menu")).toBeVisible();
+    await userEvent.keyboard("{Tab}");
+    await expect.element(screen.getByRole("button", { name: "System" })).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(profile.theme).toBe("system"));
+    window.localStorage.removeItem(THEME_COPY_KEY);
+    delete document.documentElement.dataset.theme;
   });
 });
 

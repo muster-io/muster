@@ -151,10 +151,23 @@
   retention of deliveries walks, C-09.FR-16),
   [`0056_managed_by`](../../internal/db/migrations/0056_managed_by.up.sql)
   (`managed_by`, the tool that keeps an object as code, on the twelve kinds of configuration of C-33.FR-11,
-  [4.19](#419-managed-by)) and
+  [4.19](#419-managed-by)),
   [`0057_connections_managed_by_version`](../../internal/db/migrations/0057_connections_managed_by_version.up.sql)
   (`connections.managed_by_version`, the count of the saves of a Connection's mark alone, which its ETag adds to
-  `version`, C-33.FR-11, [4.19](#419-managed-by)), in
+  `version`, C-33.FR-11, [4.19](#419-managed-by)),
+  [`0058_pages_destination_types`](../../internal/db/migrations/0058_pages_destination_types.up.sql)
+  (`pages.destination_types`, the types of the Destinations of a Page's Thread replies, kept with the Page so that the
+  retention of the replies does not take them, filled for the earlier Pages from the replies they still have,
+  C-32.FR-18, FR-19, [4.18](#418-paging)),
+  [`0059_route_loud_events`](../../internal/db/migrations/0059_route_loud_events.up.sql)
+  (the Loud and Quiet settings of a Route, `routes.loud_events` and `routes.new_alerts_remove_ack`, all seven Loud
+  events and false for every existing Route, C-36.FR-1, FR-10, [4.8](#48-routes)),
+  [`0060_user_theme`](../../internal/db/migrations/0060_user_theme.up.sql)
+  (`users.theme`, the theme of the web UI a User chose in the profile, `system` by default, C-39.FR-1, FR-2,
+  [4.3](#43-users-sign-in-and-sessions)) and
+  [`0061_pages_outside_working_hours`](../../internal/db/migrations/0061_pages_outside_working_hours.up.sql)
+  (`pages.outside_working_hours`, whether a Page was made outside the Working hours of its chain, null for the Pages
+  made before it, C-40.FR-6, [4.18](#418-paging)), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -857,6 +870,12 @@ Serves C-03 (FR-3–FR-27), C-18.FR-8, C-27.FR-10; [ADR-0008](../adr/0008-spec-f
   deletes the user's Notification rules ([4.18](#418-paging)). A change of `name` — a profile update, an update by an
   Admin, the pseudonym of a deletion — inserts a row `user_name` of `open_group_updates` in its transaction, after the
   row is locked, unless one of the User is still unclaimed (migration 0040, [section 5](#5-queues-and-claims)).
+  `theme` (migration 0060, C-39.FR-1) is the theme of the web UI the User chose in the profile: `system`, `light` or
+  `dark` (`CHECK`), `system` by default and for every User who existed before the migration, which backfills nothing.
+  Only the profile update writes it, in the statement that writes the name, the time zone and the language, and keeps
+  it when the request leaves it out; no Admin operation and no Organization setting sets it. A change of the theme
+  alone inserts no `user_name` row. A replica without the migration neither reads nor writes it, so that a profile it
+  saves keeps the theme already there.
 - **`user_totp`** — the TOTP seed (a Secret) once enrolled, and a pending seed between "enrol" and "confirm", so
   re-enrolment never loses the active factor before the new one is confirmed. `last_used_step` rejects a replayed code.
 - **`user_recovery_codes`** — single-use codes, argon2id-hashed; regenerating deletes the unused ones.
@@ -1255,8 +1274,9 @@ Serves C-08, C-09.FR-19, C-11.FR-14, C-12, C-17; [ADR-0003](../adr/0003-route-fi
   `urgent`, `group_key text[]`, and every policy field as its own typed column
   (Reopen window, Grace period, rise-to-Urgent rule, Snooze durations, Thread batching window, Storm threshold,
   language, the three templates, ack timeout, Reminders with `CHECK (cap >= first)`, auto-unacknowledge) — not a JSON
-  blob, so every field has a `CHECK`. All of them exist from the first migration and every Route stores them from its
-  creation (C-08.FR-1); each capability brings the behaviour of its fields, not their columns. Route profiles only
+  blob, so every field has a `CHECK`. All of them exist from the first migration, except the Loud and Quiet settings
+  of migration 0059 below, and every Route stores them from its creation (C-08.FR-1); each capability brings the
+  behaviour of its fields, not their columns. Route profiles only
   pre-fill these columns and are not stored (C-08.FR-7). The template error state (`MusterTemplateError`) of a Route's
   message templates is kept on the row. Routes are soft-deleted because two-year summary rows of Alert Groups point at
   them; deletion with open Alert Groups is refused by the application (C-09.FR-19), using the open-key index of
@@ -1302,6 +1322,16 @@ Serves C-08, C-09.FR-19, C-11.FR-14, C-12, C-17; [ADR-0003](../adr/0003-route-fi
   `template_root_message` or `template_line`, which its Root messages show, inserts a row of the kind
   `route_message_settings` the same way (migration 0039); a save that also changes the effective list or the name
   inserts only the row `route_message_labels`, whose run renders with every setting as it is then.
+- **`routes.loud_events`** and **`routes.new_alerts_remove_ack`** (migration 0059, C-36.FR-1) — the Loud and Quiet
+  settings of a Route: the Loud events that are Loud on it (`route.loud_events`), a `text[]` of the names of
+  `mentions.Events`, the list Mention entries use, stored once each in its order, and "New Alerts remove the
+  acknowledgement" (`route.new_alerts_remove_ack`). `routes_loud_events_check` (`loud_events <@ ARRAY[...]`) keeps the
+  column within the seven names; a name listed twice cannot be refused by a `CHECK`, which takes no subquery, so the
+  routes package refuses it with `422` `duplicate` and the column does not. `ack_timeout` stays stored while the Route's
+  ack timeout is off (C-36.FR-9). Profiles are not stored, so the migration gives every existing Route, the Default
+  route included, the defaults of the columns, all seven Loud events and false, the fixed loudness of L1
+  (C-36.FR-10); the application writes both columns on every create and update, so the defaults matter only to a
+  replica of the earlier version during a rolling update, which neither reads nor writes them.
 
 ### 4.9 Alert Groups, Alerts inside them and the Timeline
 
@@ -2061,7 +2091,7 @@ stored `info` declares the role `gateway`; it has no table of its own.
 
 ### 4.18 Paging
 
-Serves C-31 (from 0.2.0, migration 0037) and C-32 (migration 0046); [ADR-0018](../adr/0018-on-call-model-teams-schedules-and-escalation-chains.md).
+Serves C-31 (from 0.2.0, migration 0037), C-32 (migration 0046) and C-40.FR-6 (migration 0061); [ADR-0018](../adr/0018-on-call-model-teams-schedules-and-escalation-chains.md).
 
 - **`notification_rules`** — the Notification rules of a User whose state is not "As in the Organization": primary key
   `user_id` (`ON DELETE CASCADE`, though Users are never hard-deleted: their deletion deletes the row in its
@@ -2184,6 +2214,30 @@ Serves C-31 (from 0.2.0, migration 0037) and C-32 (migration 0046); [ADR-0018](.
   sender reports how its call ended (`SettleCall`); delivery settles only Pages by Mention. `run_step_seq` (migration 0050)
   is the `seq` of the run step that made the first Mentions of a step, null on a later Mention of a rule, whose rule
   run carries it, and on a Page of an earlier binary ([4.9](#49-alert-groups-alerts-inside-them-and-the-timeline)).
+  `destination_types` (migration 0058, `text[]`) are the types of the Destinations a Page by Mention writes its Thread
+  replies in, each once in alphabetical order, Broken ones included (C-32.FR-8, FR-18, FR-19): `groups` writes them
+  with the Page, from the targets that delivery's `PageTargets` returns in the dispatcher's transaction, and the
+  `Enqueue` of the same transaction writes one reply of its `paged` in each target, pending or dropped, and in no
+  other Destination, so they are the types of its replies. They are `'{}'` for a call, which writes no Thread reply,
+  and for a Page that found no Destination (`no_root_message`), and never null on a Page this binary writes. Thread
+  replies are deleted `retention.alert_details` after they were created, while their Alert Group may stay open
+  ([section 6](#6-partitions-and-retention)), so "How it went" and the Timeline read the types from the Page
+  (`ListRunPages`, `ListTimelinePages`) and derive them from the replies the Page still has only when the column is
+  null: on a Page written before 0058 that had no reply left when 0058 filled the column from the replies, or one
+  that a replica without 0058 wrote during a rolling update, which keeps null and reads as before, without types once
+  the retention deleted its replies. 0058 adds the column in one transaction and fills it in a second, which locks
+  only the rows it updates; all the replies of a Page are written with it, at one time, so a Page that has replies
+  when 0058 runs has them all, unless one of them was still pending past the retention while the others were deleted,
+  and then reads as the derivation did.
+  `outside_working_hours` (migration 0061, `boolean`, C-40.FR-6) is whether the Page was made outside the Working
+  hours of its run's chain — those of the owning Team the chain had when the run started, else the Organization's
+  (C-25.FR-9, P-73) — at the moment it was made, on the business clock: `escalation` decides it and `groups` writes it
+  with the Page, true or false, for a Page of people, of a Team or of everyone in the chat and a call alike, and
+  nothing changes it afterwards, so a later change of the Working hours changes no past count. It is not the reason
+  `outside_working_hours` of a step limited to Working hours that was skipped outside them, which made no Page. It is
+  null on a Page made before 0061 or by a replica without it during a rolling update, which the dashboard counts as
+  inside Working hours; the earliest Page with a value is the moment from which the count holds. It has no default,
+  no CHECK and no index, and nothing backfills it.
 - **`page_users`** (migration 0049) — the people a Page names, primary key `(page_id, user_id)`, each with an
   `outcome`, `pending`, `delivered` once a delivered reply mentioned them, or `not_delivered` with its `reason`
   (`no_root_message`, `no_account_link`, `not_delivered`; `page_users_outcome_reason_check`); they go with their Page.
@@ -2589,7 +2643,7 @@ since the foreign-key check of a new item takes `FOR KEY SHARE` on its call. The
 | Alert Group summary rows | `alert_groups` | — | `retention.alert_group_summaries`, 2 years after resolution | batched `DELETE` (cascades Notes, deliveries, timers, queues) |
 | Notes | `notes` | — | as long as their summary row | the cascade from the summary row; never the details purge |
 | Calls through Notification gateways | `gateway_calls`, `gateway_call_items` | — | items as long as their Alert Group; the text of a call until it ends; an ended call until it has no item left | the cascade from the summary row for the items; then batched `DELETE` of the ended calls without items in the same Leader task `alert_group_retention` |
-| Thread replies and outgoing webhook events | `thread_replies`, `webhook_events` | — | while needed (pending), then `retention.alert_details` after they were created | batched `DELETE` of the sent, dropped, delivered and Not delivered rows in the Leader tasks `thread_reply_retention` and `webhook_event_retention` |
+| Thread replies and outgoing webhook events | `thread_replies`, `webhook_events` | — | while needed (pending), then `retention.alert_details` after they were created, also while their Alert Group stays open; a Page keeps the types of the Destinations of its replies (`pages.destination_types`, migration 0058), which "How it went" and the Timeline still name after the replies are deleted | batched `DELETE` of the sent, dropped, delivered and Not delivered rows in the Leader tasks `thread_reply_retention` and `webhook_event_retention` |
 | Deliveries of Alert Groups (the delivery state and the Root message's record) | `deliveries` with `alert_group_id` | — | `retention.alert_details` after their Alert Group resolved and after their last change, and longer while a worker still needs one: pending, under a lease that has not run out, or with a Thread reply collecting or pending; hidden from the Alert Group page once its details are removed | batched `DELETE` in the Leader task `alert_group_retention`, with their Thread replies by cascade; the cascade from the summary row for the rest. An Unresolve after that publishes a new Root message in each Destination its Route and Teams name then, instead of editing the old one |
 | Deliveries of Storm summaries | `deliveries` with `storm_id` | — | as long as their Storm | the cascade from the Storm; no retention removes Storms yet |
 | Short-lived state | sessions, OIDC requests, setup links, link requests, throttles, Telegram copies, handled Bridge event ids, stale replicas | — | until expiry; sessions `auth.session_prune_after` after they ended, throttles `auth.signin_throttle_prune_after` after the last failure, setup links `auth.password_setup_prune_after` after they expired, Account link requests `account_link.request_prune_after` after they expired, `bridge_events_seen` `bridge.event_dedup_window` after `seen_at` | batched `DELETE`; the hourly Leader task `short_lived_pruning` for sessions, throttles and setup links, each later short-lived table added by its story |

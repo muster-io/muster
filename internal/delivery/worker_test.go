@@ -31,6 +31,7 @@ import (
 	"github.com/muster-io/muster/internal/groups"
 	idb "github.com/muster-io/muster/internal/internalalerts/dbgen"
 	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/metrics"
 	"github.com/muster-io/muster/internal/outbound"
 	"github.com/muster-io/muster/internal/routing"
@@ -82,6 +83,9 @@ type (
 		snooze    []int64
 		// toTeams is "Also to the Teams from the label" (C-26.FR-2).
 		toTeams bool
+		// unlisted are the Loud events the Route does not list (route.loud_events, C-36.FR-1): none by default, all
+		// seven Loud as on a Route of the Paging profile.
+		unlisted []string
 	}
 	fakeGroup struct {
 		id         int64
@@ -98,6 +102,8 @@ type (
 		published bool
 		teams     []int64
 		severity  string
+		// createdLoudness is the loudness its created entry was recorded with, empty for none (GetCreatedLoudness).
+		createdLoudness string
 	}
 	fakeDelivery struct {
 		id, dest, group                     int64
@@ -195,7 +201,9 @@ type fakeDB struct {
 	nextID     int64
 	fail       map[string]error
 	calls      map[string]int
-	details    int64
+	// claims are the claims of due deliveries, in order: the query and the rank, as "ClaimDueDeliveries false true".
+	claims  []string
+	details int64
 	// before runs once, before a query of that name, for changes that race the worker.
 	before map[string]func()
 	// connLimits are the limiters of Connections, limit and per_seconds; connLimit per connPer otherwise.
@@ -405,7 +413,13 @@ func (f *fakeDB) GetRouteDelivery(_ context.Context, arg dbgen.GetRouteDeliveryP
 		return dbgen.GetRouteDeliveryRow{}, pgx.ErrNoRows
 	}
 	return dbgen.GetRouteDeliveryRow{PublicID: r.publicID, Name: r.name, Language: r.language,
-		ThreadBatchingWindowSeconds: r.window, StormThreshold: r.threshold, DeliverToTeams: r.toTeams}, nil
+		ThreadBatchingWindowSeconds: r.window, StormThreshold: r.threshold, DeliverToTeams: r.toTeams,
+		LoudEvents: r.loudEvents()}, nil
+}
+
+// loudEvents are the Loud events the Route lists: the seven of mentions.Events but those it leaves unlisted.
+func (r fakeRoute) loudEvents() []string {
+	return slices.DeleteFunc(slices.Clone(mentions.Events), func(e string) bool { return slices.Contains(r.unlisted, e) })
 }
 
 func (f *fakeDB) ShareRouteMembership(_ context.Context, arg dbgen.ShareRouteMembershipParams) error {
@@ -627,9 +641,53 @@ func (f *fakeDB) skipped(dest int64, dests, conns []int64) bool {
 
 func (f *fakeDB) ClaimDueDeliveries(_ context.Context, arg dbgen.ClaimDueDeliveriesParams) (
 	[]dbgen.ClaimDueDeliveriesRow, error) {
+	return f.claimDeliveries("ClaimDueDeliveries", arg)
+}
+
+// ClaimDueDeliveriesPastBroken claims the rows ClaimDueDeliveries claims, as the query does.
+func (f *fakeDB) ClaimDueDeliveriesPastBroken(_ context.Context, arg dbgen.ClaimDueDeliveriesPastBrokenParams) (
+	[]dbgen.ClaimDueDeliveriesPastBrokenRow, error) {
+	rows, err := f.claimDeliveries("ClaimDueDeliveriesPastBroken", dbgen.ClaimDueDeliveriesParams(arg))
+	out := make([]dbgen.ClaimDueDeliveriesPastBrokenRow, len(rows))
+	for i, r := range rows {
+		out[i] = dbgen.ClaimDueDeliveriesPastBrokenRow(r)
+	}
+	return out, err
+}
+
+// BrokenFronts says for each rank whether its first 32 pending deliveries due by Due, by due time and then by the
+// order of the fake's rows, all belong to Broken Destinations, whatever their lease or Storm.
+func (f *fakeDB) BrokenFronts(_ context.Context, arg dbgen.BrokenFrontsParams) ([]dbgen.BrokenFrontsRow, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.call("ClaimDueDeliveries"); err != nil {
+	if err := f.call("BrokenFronts"); err != nil {
+		return nil, err
+	}
+	var out []dbgen.BrokenFrontsRow
+	for _, r := range [][2]bool{{true, false}, {true, true}, {false, false}, {false, true}} {
+		var due []*fakeDelivery
+		for _, d := range f.deliveries {
+			if d.state == "pending" && !d.next.After(arg.Due) && d.urgent == r[0] && d.configOnly == r[1] {
+				due = append(due, d)
+			}
+		}
+		slices.SortStableFunc(due, func(a, b *fakeDelivery) int { return a.next.Compare(b.next) })
+		broken := len(due) >= 32 && !slices.ContainsFunc(due[:32], func(d *fakeDelivery) bool {
+			return f.healthy(d.dest)
+		})
+		out = append(out, dbgen.BrokenFrontsRow{Urgent: r[0], ConfigurationOnly: r[1],
+			Broken: pgtype.Bool{Bool: broken, Valid: true}})
+	}
+	return out, nil
+}
+
+// claimDeliveries is the claim of ClaimDueDeliveries, counted as name.
+func (f *fakeDB) claimDeliveries(name string, arg dbgen.ClaimDueDeliveriesParams) ([]dbgen.ClaimDueDeliveriesRow,
+	error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.claims = append(f.claims, fmt.Sprintf("%s %v %v", name, arg.Urgent, arg.ConfigurationOnly))
+	if err := f.call(name); err != nil {
 		return nil, err
 	}
 	var due []*fakeDelivery
@@ -1312,6 +1370,60 @@ func (f *fakeDB) RecordReplyRetry(_ context.Context, arg dbgen.RecordReplyRetryP
 	return dbgen.RecordReplyRetryRow{Attempts: r.attempts, FirstFailedAt: tz(r.firstFailed)}, nil
 }
 
+// fakeWork is a row of work of NextDeliveryWork: when it is due and its lease.
+type fakeWork struct {
+	next, until time.Time
+	owner       string
+}
+
+func (w fakeWork) free(now time.Time) bool { return w.owner == "" || !w.until.After(now) }
+
+// fakeQueues is the work of NextDeliveryWork by queue: the deliveries of each Destination, the Thread replies, the head
+// events of outgoing webhooks, and the due times of the Broken probes.
+type fakeQueues struct {
+	deliveries      map[int64][]fakeWork
+	replies, events []fakeWork
+	probes          []time.Time
+}
+
+func (f *fakeDB) queues(dests, conns []int64) fakeQueues {
+	q := fakeQueues{deliveries: map[int64][]fakeWork{}}
+	skipped := func(dest int64) bool { return f.skipped(dest, dests, conns) }
+	for _, d := range f.deliveries {
+		if d.state == "pending" && (f.healthy(d.dest) || f.dests[d.dest].probeOnNext) && f.work(d) &&
+			!skipped(d.dest) {
+			q.deliveries[d.dest] = append(q.deliveries[d.dest], fakeWork{next: d.next, owner: d.owner, until: d.until})
+		}
+	}
+	for _, ds := range f.dests {
+		if ds.health == "broken" && (!ds.deleted || f.pendingOf(ds.id)) && !ds.probeOnNext {
+			q.probes = append(q.probes, *ds.nextProbe)
+		}
+	}
+	for _, r := range f.replies {
+		if (r.state == "collecting" || r.state == "pending") && f.delivery(r.delivery).publishedAt != nil &&
+			f.healthy(r.dest) && !skipped(r.dest) && !slices.ContainsFunc(f.replies, func(p *fakeReply) bool {
+			return p.delivery == r.delivery && p.state == "pending" && p.id < r.id
+		}) {
+			q.replies = append(q.replies, fakeWork{next: r.next, owner: r.owner, until: r.until})
+		}
+	}
+	f.eventWork(func(next time.Time, owner string, until time.Time) {
+		q.events = append(q.events, fakeWork{next: next, owner: owner, until: until})
+	}, skipped)
+	return q
+}
+
+// firstWork is the first row of a queue, by due time and then by the order of the fake's rows.
+func firstWork(ws []fakeWork) (fakeWork, bool) {
+	if len(ws) == 0 {
+		return fakeWork{}, false
+	}
+	return slices.MinFunc(ws, func(a, b fakeWork) int { return a.next.Compare(b.next) }), true
+}
+
+// NextDeliveryWork reads the first row of each queue, as the query does: a free one is its queue's earliest free work,
+// and a leased one names its queue for NextLeasedWork.
 func (f *fakeDB) NextDeliveryWork(_ context.Context, arg dbgen.NextDeliveryWorkParams) (dbgen.NextDeliveryWorkRow,
 	error) {
 	f.mu.Lock()
@@ -1320,37 +1432,76 @@ func (f *fakeDB) NextDeliveryWork(_ context.Context, arg dbgen.NextDeliveryWorkP
 		return dbgen.NextDeliveryWorkRow{}, err
 	}
 	var out dbgen.NextDeliveryWorkRow
-	add := func(next time.Time, owner string, until time.Time) {
-		if owner == "" || !until.After(arg.Now) {
-			if out.FreeAt.IsZero() || next.Before(out.FreeAt) {
-				out.FreeAt = next
-			}
-		} else if out.LeaseEnd.IsZero() || until.Before(out.LeaseEnd) {
-			out.LeaseEnd = until
+	q := f.queues(arg.SkipDestinations, arg.SkipConnections)
+	// first notes the first row of a queue and reports whether it is leased.
+	first := func(ws []fakeWork) bool {
+		w, ok := firstWork(ws)
+		switch {
+		case !ok:
+			return false
+		case w.free(arg.Now):
+			out.FreeAt = earliestTime(out.FreeAt, w.next)
+			return false
+		default:
+			out.LeaseEnd = earliestTime(out.LeaseEnd, w.until)
+			return true
 		}
 	}
-	skipped := func(dest int64) bool { return f.skipped(dest, arg.SkipDestinations, arg.SkipConnections) }
-	for _, d := range f.deliveries {
-		if d.state == "pending" && (f.healthy(d.dest) || f.dests[d.dest].probeOnNext) && f.work(d) &&
-			!skipped(d.dest) {
-			add(d.next, d.owner, d.until)
+	for dest, ws := range q.deliveries {
+		if first(ws) {
+			out.LeasedDestinations = append(out.LeasedDestinations, dest)
 		}
 	}
-	for _, ds := range f.dests {
-		if ds.health == "broken" && (!ds.deleted || f.pendingOf(ds.id)) && !ds.probeOnNext {
-			add(*ds.nextProbe, "", time.Time{})
-		}
+	slices.Sort(out.LeasedDestinations)
+	for _, at := range q.probes {
+		out.FreeAt = earliestTime(out.FreeAt, at)
 	}
-	for _, r := range f.replies {
-		if (r.state == "collecting" || r.state == "pending") && f.delivery(r.delivery).publishedAt != nil &&
-			f.healthy(r.dest) && !skipped(r.dest) && !slices.ContainsFunc(f.replies, func(p *fakeReply) bool {
-			return p.delivery == r.delivery && p.state == "pending" && p.id < r.id
-		}) {
-			add(r.next, r.owner, r.until)
-		}
-	}
-	f.eventWork(add, skipped)
+	out.ReplyLeased, out.EventLeased = first(q.replies), first(q.events)
 	return out, nil
+}
+
+// NextLeasedWork reads behind the leased first rows: the earliest free work of each queue asked for, and the earliest
+// end of a lease on its work due before it.
+func (f *fakeDB) NextLeasedWork(_ context.Context, arg dbgen.NextLeasedWorkParams) (dbgen.NextLeasedWorkRow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("NextLeasedWork"); err != nil {
+		return dbgen.NextLeasedWorkRow{}, err
+	}
+	var out dbgen.NextLeasedWorkRow
+	q := f.queues(arg.SkipDestinations, arg.SkipConnections)
+	behind := func(ws []fakeWork) {
+		var free time.Time
+		for _, w := range ws {
+			if w.free(arg.Now) {
+				free = earliestTime(free, w.next)
+			}
+		}
+		out.FreeAt = earliestTime(out.FreeAt, free)
+		for _, w := range ws {
+			if !w.free(arg.Now) && (free.IsZero() || w.next.Before(free)) {
+				out.LeaseEnd = earliestTime(out.LeaseEnd, w.until)
+			}
+		}
+	}
+	for _, dest := range arg.Destinations {
+		behind(q.deliveries[dest])
+	}
+	if arg.Replies {
+		behind(q.replies)
+	}
+	if arg.Events {
+		behind(q.events)
+	}
+	return out, nil
+}
+
+// earliestTime is the earlier of a and b, of which the zero time is none.
+func earliestTime(a, b time.Time) time.Time {
+	if a.IsZero() || !b.IsZero() && b.Before(a) {
+		return b
+	}
+	return a
 }
 
 func (f *fakeDB) InsertDeliveryEvent(_ context.Context, arg dbgen.InsertDeliveryEventParams) error {
@@ -1771,7 +1922,8 @@ func (f *fakeDB) LeaseOldestWaiting(_ context.Context, arg dbgen.LeaseOldestWait
 	if free {
 		oldest.owner, oldest.until = arg.Owner, arg.LeaseUntil
 		if g := f.groups[oldest.group]; oldest.publishedAt == nil && oldest.storm == 0 && g != nil {
-			oldest.loud, oldest.lateNote = pgtype.Bool{Bool: g.status == "firing", Valid: true}, false
+			oldest.loud, oldest.lateNote = pgtype.Bool{Bool: g.status == "firing" &&
+				slices.Contains(f.routes[g.route].loudEvents(), mentions.KindNewAlertGroup), Valid: true}, false
 		}
 	}
 	return dbgen.LeaseOldestWaitingRow{ID: oldest.id, Free: free}, nil
@@ -1904,7 +2056,9 @@ func (f *fakeDB) RecoverUnpublished(_ context.Context, arg dbgen.RecoverUnpublis
 	}
 	f.unpublished(arg.DestinationID, func(d *fakeDelivery, resolved bool) {
 		if !resolved {
-			d.loud = pgtype.Bool{Bool: f.groups[d.group].status == "firing", Valid: true}
+			g := f.groups[d.group]
+			d.loud = pgtype.Bool{Bool: g.status == "firing" &&
+				slices.Contains(f.routes[g.route].loudEvents(), mentions.KindNewAlertGroup), Valid: true}
 			d.lateNote, d.next, d.updated = false, arg.Now, arg.Now
 		}
 	})
@@ -2909,6 +3063,133 @@ func TestNextAndRun(t *testing.T) {
 	}
 }
 
+// TestNextBehindLeasedFirstRows: when the first row of a queue is leased, as by another replica, the worker reads the
+// work behind it (NextLeasedWork) and waits for its free work or the earliest lease before that, unless free work is
+// due now already; a failed read fails the round.
+func TestNextBehindLeasedFirstRows(t *testing.T) {
+	e := newEnv(t)
+	e.w.MaxWait = time.Hour
+	published := at(business0.Add(-time.Hour))
+	add := func(dest int64, next time.Time, until time.Time) *fakeDelivery {
+		d := &fakeDelivery{id: e.db.id(), dest: dest, group: groupID, state: "pending", next: next,
+			publishedAt: published}
+		if !until.IsZero() {
+			d.owner, d.until = "r2", until
+		}
+		e.db.deliveries = append(e.db.deliveries, d)
+		return d
+	}
+	first := add(destMM, business0.Add(-time.Minute), real0.Add(40*time.Second))
+	add(destMM, business0.Add(-30*time.Second), real0.Add(20*time.Second))
+	behind := add(destMM, business0.Add(10*time.Second), time.Time{})
+	add(destMM, business0.Add(20*time.Second), real0.Add(5*time.Second))
+	if n := e.round(t); n != 10*time.Second || e.db.calls["NextLeasedWork"] != 1 {
+		t.Errorf("free work behind leased ones: waits %v after %d reads behind, want 10s after 1", n,
+			e.db.calls["NextLeasedWork"])
+	}
+	behind.state = "delivered"
+	if n := e.round(t); n != 5*time.Second {
+		t.Errorf("only leased work: waits %v, want 5s, the earliest lease", n)
+	}
+	// The lease of the first row ends after the reconcile, before the worker reads when to wake.
+	behind.state = "pending"
+	e.db.before["NextDeliveryWork"] = func() { first.owner, first.until = "", time.Time{} }
+	if n := e.round(t); n > 0 || e.db.calls["NextLeasedWork"] != 2 {
+		t.Errorf("a free first row due now: waits %v after %d reads behind, want none after 2", n,
+			e.db.calls["NextLeasedWork"])
+	}
+	first.owner, first.until = "r2", real0.Add(40*time.Second)
+
+	// A Thread reply behind a leased one of another delivery comes due in 7 s.
+	behind.state = "delivered"
+	for _, d := range e.db.deliveries {
+		d.owner, d.until = "r2", real0.Add(40*time.Second)
+	}
+	e.db.replies = append(e.db.replies,
+		&fakeReply{id: e.db.id(), delivery: first.id, group: groupID, dest: destMM, state: "pending",
+			next: business0.Add(-time.Minute), owner: "r2", until: real0.Add(30 * time.Second)},
+		&fakeReply{id: e.db.id(), delivery: behind.id, group: groupID, dest: destMM, state: "pending",
+			next: business0.Add(7 * time.Second)})
+	if n := e.round(t); n != 7*time.Second {
+		t.Errorf("a free Thread reply behind a leased one: waits %v, want 7s", n)
+	}
+	e.db.fail["NextLeasedWork"] = errBoom
+	if _, err := e.w.Round(t.Context()); !errors.Is(err, errBoom) {
+		t.Errorf("a failed read behind the leased rows = %v", err)
+	}
+}
+
+// TestRoundClaimsPastBrokenFronts: a round reads the Broken fronts once, after its probes, and claims a rank whose first
+// 32 due deliveries all belong to Broken Destinations with ClaimDueDeliveriesPastBroken and every other rank with
+// ClaimDueDeliveries, here 32 Publications of Destination 11, Broken, at the front of rank 3 and 31 of rank 1. A failed
+// read of the fronts claims every rank with ClaimDueDeliveries and fails the round, as a failed read of the memo does;
+// the healthy work goes either way. A Destination that recovers in the round's probe makes no Broken front.
+func TestRoundClaimsPastBrokenFronts(t *testing.T) {
+	e := newEnv(t)
+	e.db.dests[destMM].limit = 600
+	r := e.db.routes[routeID]
+	r.threshold = 1_000_000
+	e.db.routes[routeID] = r
+	for i := range 32 {
+		e.enqueue(t, newGroup(e, i, "front"), groups.System, created())
+	}
+	for i := range 31 {
+		e.enqueue(t, newGroupOf(e, 100+i, "urgent front", true), groups.System, created())
+	}
+	e.breakDest(destMM, "down")
+	e.business.Advance(time.Second)
+	e.db.routeDests[routeID] = []int64{destWH}
+	// claimed checks the claims of a round: past are those of ClaimDueDeliveriesPastBroken, by rank.
+	claimed := func(name string, past ...string) {
+		t.Helper()
+		var got []string
+		for _, c := range e.db.claims {
+			if rest, ok := strings.CutPrefix(c, "ClaimDueDeliveriesPastBroken "); ok && !slices.Contains(got, rest) {
+				got = append(got, rest)
+			}
+		}
+		if !slices.Equal(got, past) {
+			t.Errorf("%s: the ranks claimed past a Broken front %q, want %q (claims %q)", name, got, past, e.db.claims)
+		}
+		e.db.claims = nil
+	}
+
+	e.db.before["BrokenFronts"] = func() {
+		e.db.mu.Lock()
+		defer e.db.mu.Unlock()
+		if e.db.calls["ClaimBrokenProbes"] != 1 {
+			t.Errorf("the fronts read after %d claims of the probes, want 1", e.db.calls["ClaimBrokenProbes"])
+		}
+	}
+	e.enqueue(t, newGroup(e, 200, "healthy"), groups.System, created())
+	e.round(t)
+	claimed("a Broken front of rank 3", "false false")
+	if e.db.calls["BrokenFronts"] != 1 || e.rec.Count(deliverytest.MethodPublish) != 1 {
+		t.Errorf("%d reads of the fronts and %d Publications, want 1 and 1, the healthy one",
+			e.db.calls["BrokenFronts"], e.rec.Count(deliverytest.MethodPublish))
+	}
+
+	e.db.fail["BrokenFronts"] = errBoom
+	e.enqueue(t, newGroup(e, 201, "healthy"), groups.System, created())
+	if _, err := e.w.Round(t.Context()); !errors.Is(err, errBoom) {
+		t.Errorf("a round whose read of the fronts fails = %v, want %v", err, errBoom)
+	}
+	claimed("a failed read of the fronts")
+	if e.rec.Count(deliverytest.MethodPublish) != 2 {
+		t.Errorf("Publications after a failed read of the fronts %d, want 2", e.rec.Count(deliverytest.MethodPublish))
+	}
+	delete(e.db.fail, "BrokenFronts")
+
+	// The probe publishes the oldest waiting delivery of Destination 11, which recovers before the fronts are read.
+	e.business.Advance(delivery.BrokenProbeInterval)
+	e.round(t)
+	claimed("a Destination recovered in the round's probe")
+	if e.db.dests[destMM].health != "healthy" || e.rec.Count(deliverytest.MethodPublish) != 2+32+31 {
+		t.Errorf("Destination 11 %s after %d Publications, want healthy after %d", e.db.dests[destMM].health,
+			e.rec.Count(deliverytest.MethodPublish), 2+32+31)
+	}
+}
+
 // TestDrainBatches: the worker claims delivery.Batch rows at a time until a claim comes back short, and goes back to
 // the Urgent ranks after every batch that claimed a row.
 func TestDrainBatches(t *testing.T) {
@@ -3187,7 +3468,8 @@ func TestIdempotentPublicationKey(t *testing.T) {
 	}
 }
 
-// TestLoudEventMentions is C-28.FR-4, C-26.FR-5, C-11.FR-20 and C-17.FR-2 in the tables of delivery: destination_joined
+// TestLoudEventMentions is C-28.FR-4, C-26.FR-5, C-11.FR-20 and C-17.FR-2 in the lifecycle event tables, whose
+// Mentions delivery takes from the recorded event, and in the table of delivery events: destination_joined
 // mentions the entries for new_alert_group and an ack timeout notice those for ack_timeout; Reminders and
 // auto-unacknowledge mention the Owner and a Takeover the previous Owner whatever the entries, a Reopen into
 // acknowledged only the Owner; an edit and a Quiet message mention nobody; the first publication of a Storm summary
@@ -3196,15 +3478,15 @@ func TestIdempotentPublicationKey(t *testing.T) {
 // (mentions.TestResolveEventTime), so that an attempt delayed past a change of Shift still mentions the On-call of the
 // event.
 func TestLoudEventMentions(t *testing.T) {
-	row := func(e groups.Event, v groups.Variant) delivery.Row {
+	row := func(e groups.Event, v groups.Variant) groups.Row {
 		t.Helper()
-		for _, r := range delivery.Table {
+		for _, r := range groups.Table {
 			if r.Event == e && r.Variant == v {
 				return r
 			}
 		}
 		t.Fatalf("no row %s/%s", e, v)
-		return delivery.Row{}
+		return groups.Row{}
 	}
 	for _, tc := range []struct {
 		event   groups.Event
@@ -3225,7 +3507,7 @@ func TestLoudEventMentions(t *testing.T) {
 			t.Errorf("%s/%s mentions %v, want %v", tc.event, tc.variant, r.Mentions, tc.want)
 		}
 	}
-	for _, r := range delivery.Table {
+	for _, r := range groups.Table {
 		if r.Loudness == groups.Quiet && len(r.Mentions) > 0 {
 			t.Errorf("a Quiet row %s/%s mentions %v", r.Event, r.Variant, r.Mentions)
 		}

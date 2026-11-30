@@ -186,6 +186,8 @@ test("creates a Team, adds a person by hand, a group of the identity provider an
   // Step 2: "People" → "Add person" → bob.
   const people = section(page, "team-people");
   await people.getByRole("button", { name: "Add person" }).click();
+  // The list holds the first 100 Users by name, and the specs of the run add many: search first, as a person would.
+  await people.getByRole("searchbox", { name: "Search" }).fill(BOB);
   await people.getByLabel("User", { exact: true }).selectOption({ label: BOB });
   await people.getByRole("button", { name: "Add", exact: true }).click();
   const bob = people.getByRole("row").filter({ hasText: BOB });

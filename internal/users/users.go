@@ -2,9 +2,9 @@
 // Copyright The Muster Authors
 
 // Package users holds the Users of the Organization (C-03): reading a user, the profile a user edits — display name,
-// time zone and language — the start-up step that creates the bootstrap Admin, the administration of users by Admins
-// with the rule that the Organization keeps an active Admin, the single-use password setup links and the emergency
-// password reset of the CLI.
+// time zone, language and theme — the start-up step that creates the bootstrap Admin, the administration of users by
+// Admins with the rule that the Organization keeps an active Admin, the single-use password setup links and the
+// emergency password reset of the CLI.
 package users
 
 import (
@@ -31,6 +31,16 @@ import (
 
 // The languages of the UI.
 var Languages = []string{"en", "ru"}
+
+// The themes of the web UI a user chooses in the profile (C-39.FR-1); ThemeSystem, the default, follows the browser.
+const (
+	ThemeSystem = "system"
+	ThemeLight  = "light"
+	ThemeDark   = "dark"
+)
+
+// Themes are the themes of the web UI.
+var Themes = []string{ThemeSystem, ThemeLight, ThemeDark}
 
 // maxNameLength bounds a display name, in characters.
 const maxNameLength = 200
@@ -77,6 +87,7 @@ type User struct {
 	TOTPEnabled  bool
 	TimeZone     *string
 	Language     *string
+	Theme        string
 	LastSignInAt *time.Time
 	CreatedAt    time.Time
 	Version      int64
@@ -200,7 +211,7 @@ func userOf(row dbgen.GetUserRow) User {
 		Source: row.Source, Status: row.Status, HasPassword: row.HasPassword, HasOIDCIdentity: row.HasOidcIdentity,
 		OfflineAccess: row.HasOfflineToken, RoleLocked: row.RoleLocked, TOTPEnabled: row.TotpEnabled,
 		TimeZone: textPtr(row.TimeZone),
-		Language: textPtr(row.Language), CreatedAt: row.CreatedAt, Version: row.Version,
+		Language: textPtr(row.Language), Theme: row.Theme, CreatedAt: row.CreatedAt, Version: row.Version,
 	}
 	if row.LastSignInAt.Valid {
 		t := row.LastSignInAt.Time
@@ -209,14 +220,16 @@ func userOf(row dbgen.GetUserRow) User {
 	return u
 }
 
-// Profile is what a user edits about themselves; a nil time zone or language follows the browser.
+// Profile is what a user edits about themselves; a nil time zone or language follows the browser, and a nil theme
+// keeps the stored one.
 type Profile struct {
 	Name     string
 	TimeZone *string
 	Language *string
+	Theme    *string
 }
 
-// Validate checks the profile: a name of 1 to 200 characters, an IANA time zone and a language of the UI.
+// Validate checks the profile: a name of 1 to 200 characters, an IANA time zone, a language of the UI and a theme.
 func (p Profile) Validate() error {
 	switch n := utf8.RuneCountInString(strings.TrimSpace(p.Name)); {
 	case n == 0:
@@ -231,12 +244,15 @@ func (p Profile) Validate() error {
 	if p.Language != nil && !slices.Contains(Languages, *p.Language) {
 		return &FieldError{Pointer: "/language", Code: "invalid_format", Detail: "The language is not en or ru."}
 	}
+	if p.Theme != nil && !slices.Contains(Themes, *p.Theme) {
+		return &FieldError{Pointer: "/theme", Code: "invalid_format", Detail: "The theme is not system, light or dark."}
+	}
 	return nil
 }
 
 // UpdateProfile changes the profile of the user id, which is the actor, and records user.profile_updated with the
 // diff of what changed. A new display name re-renders the open Root messages whose footer names the user
-// (C-12.FR-12).
+// (C-12.FR-12); a new theme alone re-renders nothing.
 func (s *Service) UpdateProfile(ctx context.Context, id int64, actor audit.Actor, p Profile,
 	addr netip.Addr) (User, error) {
 	if err := p.Validate(); err != nil {
@@ -250,7 +266,7 @@ func (s *Service) UpdateProfile(ctx context.Context, id int64, actor audit.Actor
 		}
 		n, err := q.UpdateProfile(ctx, dbgen.UpdateProfileParams{
 			OrgID: s.orgID, ID: id, Name: strings.TrimSpace(p.Name), TimeZone: optText(p.TimeZone), Language: optText(p.Language),
-			UpdatedAt: s.clock.Now().UTC(),
+			Theme: optText(p.Theme), UpdatedAt: s.clock.Now().UTC(),
 		})
 		if err != nil {
 			return fmt.Errorf("update the profile of %s: %w", before.PublicID, err)
@@ -270,6 +286,7 @@ func (s *Service) UpdateProfile(ctx context.Context, id int64, actor audit.Actor
 		diff = append(diff, audit.Changed("/name", before.Name, updated.Name)...)
 		diff = append(diff, audit.Changed("/time_zone", deref(before.TimeZone), deref(updated.TimeZone))...)
 		diff = append(diff, audit.Changed("/language", deref(before.Language), deref(updated.Language))...)
+		diff = append(diff, audit.Changed("/theme", before.Theme, updated.Theme)...)
 		return s.audit.Record(ctx, q, audit.Entry{
 			OrgID: s.orgID, Actor: actor, Transport: audit.TransportUI, Action: audit.ActionProfileUpdated,
 			Resource: audit.Resource{Type: audit.ResourceUser, PublicID: updated.PublicID, Name: updated.Name},

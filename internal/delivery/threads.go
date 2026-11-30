@@ -210,7 +210,7 @@ func (w *Worker) prepareReply(ctx context.Context, org, id int64) (replyAttempt,
 			webhook = &WebhookCall{State: row.DesiredPayload, Response: responseValues(row.ResponseValues),
 				ThreadOpened: row.ThreadOpened, Event: row.Event}
 		} else if msg, err = w.Renderer.Reply(ctx, tx, ReplyView{Event: groups.Event(row.Event), Seq: seq,
-			Fingerprints: row.Fingerprints, Language: row.Language, Listed: ThreadAlertsListed,
+			Fingerprints: row.Fingerprints, Language: row.Language, Listed: ThreadAlertsListed, Mentions: ms,
 			Markup: markupOf(d.Type), After: func(f func(context.Context)) { pending = append(pending, f) },
 			Fallback: func(detail string) { fallbacks = append(fallbacks, detail) }, Page: page}, g); err != nil {
 			return fmt.Errorf("render the thread reply: %w", err)

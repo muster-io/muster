@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,12 +22,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/config"
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
+	"github.com/muster-io/muster/internal/db/dbtest/migrated"
 	"github.com/muster-io/muster/internal/ingest"
 	"github.com/muster-io/muster/internal/integrations"
 	"github.com/muster-io/muster/internal/logging"
@@ -73,23 +76,9 @@ func (l *lockedBuffer) String() string {
 
 var by = integrations.Requester{Actor: audit.System, Transport: audit.TransportSystem}
 
-func setup(t *testing.T, s dbtest.Server) *env {
-	t.Helper()
-	ctx := t.Context()
-	conn := config.Database{URL: logging.Secret(s.NewDatabase(t)), SSLMode: "disable"}
-	d, err := db.Open(ctx, conn, conn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(d.Close)
-	var log bytes.Buffer
-	logger := logging.New(&log, logging.LevelInfo)
-	if err := d.Migrate(ctx, logger); err != nil {
-		t.Fatal(err)
-	}
-	if err := organization.Ensure(ctx, organization.NewStore(d.Pool), logger, t0); err != nil {
-		t.Fatal(err)
-	}
+// setupTemplate is a migrated database with the partitions that the tests of setup write in: that of the Audit log of
+// October 2026, and those of the Stored snapshots and their bodies of each day from 20 September to 7 October 2026.
+var setupTemplate = migrated.With("ingest", func(ctx context.Context, pool *pgxpool.Pool) error {
 	stmts := []string{`CREATE TABLE audit_log_p202610 PARTITION OF audit_log
 		FOR VALUES FROM ('2026-10-01 00:00:00+00') TO ('2026-11-01 00:00:00+00')`}
 	for day := time.Date(2026, 9, 20, 0, 0, 0, 0, time.UTC); !day.After(time.Date(2026, 10, 7, 0, 0, 0, 0,
@@ -102,9 +91,26 @@ func setup(t *testing.T, s dbtest.Server) *env {
 				day.Format(time.DateOnly)+`') TO ('`+next.Format(time.DateOnly)+`')`)
 	}
 	for _, stmt := range stmts {
-		if _, err := d.Pool.Exec(ctx, stmt); err != nil {
-			t.Fatalf("%s: %v", stmt, err)
+		if _, err := pool.Exec(ctx, stmt); err != nil {
+			return fmt.Errorf("%s: %w", stmt, err)
 		}
+	}
+	return nil
+})
+
+func setup(t *testing.T, s dbtest.Server) *env {
+	t.Helper()
+	ctx := t.Context()
+	conn := config.Database{URL: logging.Secret(s.NewDatabaseFrom(t, setupTemplate)), SSLMode: "disable"}
+	d, err := db.Open(ctx, conn, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	var log bytes.Buffer
+	logger := logging.New(&log, logging.LevelInfo)
+	if err := organization.Ensure(ctx, organization.NewStore(d.Pool), logger, t0); err != nil {
+		t.Fatal(err)
 	}
 	org, err := organization.NewStore(d.Pool).GetOrganization(ctx)
 	if err != nil {

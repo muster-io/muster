@@ -51,7 +51,7 @@ acceptance:
   - "[C-42.FR-1, C-42.FR-6] `getDestinationTestRun` reads the run with its source, Severity level, the steps made with their results and, from S-234, its presses; a run of another Destination's id or of another Organization is `404` and every query filters by `org_id` (lint 1) (`testruns_test.go`, `make lint-arch`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 838
 ---
 
 # S-231. Test runs of a Destination with their steps, the people a step would mention, expiry and the Audit log, for Mattermost (BE)

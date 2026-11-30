@@ -37,7 +37,7 @@ acceptance:
   - "[C-42.FR-10, C-42.AC-8] The operation needs `destinations:test`: a Responder and a Viewer get `403`, without authentication `401`; a chain that does not exist or does not name the Route or the Team given is `422` `unknown_id`; a start in the past or the future is accepted and a start that is not a time is `400`; playing is not recorded in the Audit log (`destinations_test.go`, `test/e2e/destination_chain_play_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 842
 ---
 
 # S-235. The accelerated run of an Escalation chain as a computation over Schedules, Notification rules and Account links (BE)

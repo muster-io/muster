@@ -25,6 +25,7 @@ import (
 	"github.com/muster-io/muster/internal/config"
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
+	"github.com/muster-io/muster/internal/db/dbtest/migrated"
 	"github.com/muster-io/muster/internal/keyring"
 	"github.com/muster-io/muster/internal/live"
 	"github.com/muster-io/muster/internal/logging"
@@ -55,7 +56,7 @@ func (b *syncBuffer) count(event string) int {
 func migratedForRotation(t *testing.T, s dbtest.Server, k *keyring.Keyring) (*db.DB, int64) {
 	t.Helper()
 	ctx := t.Context()
-	u := s.NewDatabase(t)
+	u := migrated.NewDatabase(t, s)
 	conn := config.Database{URL: logging.Secret(u), SSLMode: "disable"}
 	d, err := db.Open(ctx, conn, conn)
 	if err != nil {
@@ -63,9 +64,6 @@ func migratedForRotation(t *testing.T, s dbtest.Server, k *keyring.Keyring) (*db
 	}
 	t.Cleanup(d.Close)
 	log := logging.New(&bytes.Buffer{}, logging.LevelInfo)
-	if err := d.Migrate(ctx, log); err != nil {
-		t.Fatal(err)
-	}
 	if err := organization.Ensure(ctx, organization.NewStore(d.Pool), log, t0); err != nil {
 		t.Fatal(err)
 	}

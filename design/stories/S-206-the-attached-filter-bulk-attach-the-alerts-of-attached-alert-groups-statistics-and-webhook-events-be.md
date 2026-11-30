@@ -45,7 +45,7 @@ acceptance:
   - "[C-37.FR-15, C-37.AC-9] A table-driven test over every row of FR-15 checks that it records exactly one Timeline entry with its `event`, kind, `loudness` and `mentions`, and that an outgoing webhook Destination in events mode receives each one to one with `alert_group.attached_to` set to the `public_id` and number of the main Alert Group, and null on every other event; a Destination that chose events by name can choose the five (`body_test.go`, `webhookevents_test.go`, `webhookevents_integration_test.go`, `test/e2e/webhook_events_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 813
 ---
 
 # S-206. The attached filter and counts of the Alert Group list, bulk Attach, the Alerts of attached Alert Groups, statistics and webhook events (BE)

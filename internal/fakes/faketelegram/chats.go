@@ -112,7 +112,9 @@ type Member struct {
 
 // Message is a message of a chat, as GET /_fake/messages lists it: one the bot sent, the automatic copy of a channel
 // post in its discussion group, or a person's comment (copies.go). It carries its sender, the text, parse mode and
-// keyboard it has now, what it was sent with, and its edits. Bot is the bot of a private chat's conversation.
+// keyboard it has now, what it was sent with — disable_notification on every message, true for a Quiet one and false
+// otherwise, so that a check can tell a Quiet Thread reply from a Loud one (C-36.FR-3) — and its edits. Bot is the bot
+// of a private chat's conversation.
 type Message struct {
 	ID                  int64           `json:"message_id"`
 	Chat                int64           `json:"chat"`
@@ -127,7 +129,7 @@ type Message struct {
 	ReplyMarkup         json.RawMessage `json:"reply_markup,omitempty"`
 	ReplyParameters     json.RawMessage `json:"reply_parameters,omitempty"`
 	MessageThreadID     int64           `json:"message_thread_id,omitempty"`
-	DisableNotification bool            `json:"disable_notification,omitempty"`
+	DisableNotification bool            `json:"disable_notification"`
 	Edits               []Edit          `json:"edits"`
 	Bot                 int64           `json:"bot,omitempty"`
 

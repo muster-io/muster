@@ -43,7 +43,7 @@ acceptance:
   - "[C-34.FR-1, C-34.FR-16] The migration replaces `timers_kind_v3_check`, `timers_subject_v3_check` and `open_group_updates_kind_v9_check` with their next versions in the order the stories merge, adds `open_group_updates_cause_check` and `open_group_updates_maintenance_window_scope_check`, and runs up, down and up; the down migration deletes the timers and work rows of the new kinds first (`migrate_test.go`)."
 verify: "make ci test-integration e2e-go docs-check"
 operator_attention: false
-issue: null
+issue: 848
 ---
 
 # S-241. The timer rows of a Maintenance window's start and end, the work rows they leave for its Alert Groups, retention and the cascade of a deleted object (BE)

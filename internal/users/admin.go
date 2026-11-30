@@ -308,7 +308,7 @@ func (a *Admin) List(ctx context.Context, f ListFilter) (Page, error) {
 		page.Users = append(page.Users, userOf(dbgen.GetUserRow{
 			ID: row.ID, PublicID: row.PublicID, Login: row.Login, Name: row.Name, Email: row.Email, Role: row.Role,
 			Source: row.Source, Status: row.Status, HasPassword: row.HasPassword, HasOidcIdentity: row.HasOidcIdentity,
-			HasOfflineToken: row.HasOfflineToken, TimeZone: row.TimeZone, Language: row.Language,
+			HasOfflineToken: row.HasOfflineToken, TimeZone: row.TimeZone, Language: row.Language, Theme: row.Theme,
 			LastSignInAt: row.LastSignInAt, CreatedAt: row.CreatedAt, Version: row.Version, TotpEnabled: row.TotpEnabled,
 			RoleLocked: row.RoleLocked,
 		}))

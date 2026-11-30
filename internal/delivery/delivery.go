@@ -431,6 +431,9 @@ type queries interface {
 	CollectAlerts(ctx context.Context, arg dbgen.CollectAlertsParams) (bool, error)
 	NotifyDelivery(ctx context.Context, channel string) error
 	ClaimDueDeliveries(ctx context.Context, arg dbgen.ClaimDueDeliveriesParams) ([]dbgen.ClaimDueDeliveriesRow, error)
+	BrokenFronts(ctx context.Context, arg dbgen.BrokenFrontsParams) ([]dbgen.BrokenFrontsRow, error)
+	ClaimDueDeliveriesPastBroken(ctx context.Context, arg dbgen.ClaimDueDeliveriesPastBrokenParams) (
+		[]dbgen.ClaimDueDeliveriesPastBrokenRow, error)
 	GetLeasedDelivery(ctx context.Context, arg dbgen.GetLeasedDeliveryParams) (dbgen.GetLeasedDeliveryRow, error)
 	RenewDeliveryLease(ctx context.Context, arg dbgen.RenewDeliveryLeaseParams) error
 	RenewHeldDeliveryLease(ctx context.Context, arg dbgen.RenewHeldDeliveryLeaseParams) (int64, error)
@@ -452,6 +455,7 @@ type queries interface {
 	RecordReplySent(ctx context.Context, arg dbgen.RecordReplySentParams) (int64, error)
 	RecordReplyRetry(ctx context.Context, arg dbgen.RecordReplyRetryParams) (dbgen.RecordReplyRetryRow, error)
 	NextDeliveryWork(ctx context.Context, arg dbgen.NextDeliveryWorkParams) (dbgen.NextDeliveryWorkRow, error)
+	NextLeasedWork(ctx context.Context, arg dbgen.NextLeasedWorkParams) (dbgen.NextLeasedWorkRow, error)
 	LimiterDues(ctx context.Context, arg dbgen.LimiterDuesParams) ([]dbgen.LimiterDuesRow, error)
 	InsertDeliveryEvent(ctx context.Context, arg dbgen.InsertDeliveryEventParams) error
 	ListOpenMentions(ctx context.Context, arg dbgen.ListOpenMentionsParams) ([]dbgen.ListOpenMentionsRow, error)
