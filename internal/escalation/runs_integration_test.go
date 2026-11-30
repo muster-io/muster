@@ -507,8 +507,10 @@ func TestIntegrationNewAlertsStartOver(t *testing.T) {
 				Business: e.clock}), Log: logger})
 		e.groups.SetChainRuns(runs)
 		e.groups.SetPageTargets(targets)
+		// The wait keeps the run running after its Page, so that the acknowledgement stops it.
 		chain, err := chains.Create(ctx, by, escalation.Input{Name: "people", Steps: []escalation.StepInput{
-			{Kind: escalation.KindPagePeople, UserIDs: &[]string{e.people["petr"]}, Importance: ptr("normal")}}})
+			{Kind: escalation.KindPagePeople, UserIDs: &[]string{e.people["petr"]}, Importance: ptr("normal")},
+			{Kind: escalation.KindWait, WaitSeconds: ptr(600)}}})
 		if err != nil {
 			t.Fatal(err)
 		}
