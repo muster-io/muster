@@ -151,10 +151,14 @@
   retention of deliveries walks, C-09.FR-16),
   [`0056_managed_by`](../../internal/db/migrations/0056_managed_by.up.sql)
   (`managed_by`, the tool that keeps an object as code, on the twelve kinds of configuration of C-33.FR-11,
-  [4.19](#419-managed-by)) and
+  [4.19](#419-managed-by)),
   [`0057_connections_managed_by_version`](../../internal/db/migrations/0057_connections_managed_by_version.up.sql)
   (`connections.managed_by_version`, the count of the saves of a Connection's mark alone, which its ETag adds to
-  `version`, C-33.FR-11, [4.19](#419-managed-by)), in
+  `version`, C-33.FR-11, [4.19](#419-managed-by)) and
+  [`0058_pages_destination_types`](../../internal/db/migrations/0058_pages_destination_types.up.sql)
+  (`pages.destination_types`, the types of the Destinations of a Page's Thread replies, kept with the Page so that the
+  retention of the replies does not take them, filled for the earlier Pages from the replies they still have,
+  C-32.FR-18, FR-19, [4.18](#418-paging)), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -2184,6 +2188,21 @@ Serves C-31 (from 0.2.0, migration 0037) and C-32 (migration 0046); [ADR-0018](.
   sender reports how its call ended (`SettleCall`); delivery settles only Pages by Mention. `run_step_seq` (migration 0050)
   is the `seq` of the run step that made the first Mentions of a step, null on a later Mention of a rule, whose rule
   run carries it, and on a Page of an earlier binary ([4.9](#49-alert-groups-alerts-inside-them-and-the-timeline)).
+  `destination_types` (migration 0058, `text[]`) are the types of the Destinations a Page by Mention writes its Thread
+  replies in, each once in alphabetical order, Broken ones included (C-32.FR-8, FR-18, FR-19): `groups` writes them
+  with the Page, from the targets that delivery's `PageTargets` returns in the dispatcher's transaction, and the
+  `Enqueue` of the same transaction writes one reply of its `paged` in each target, pending or dropped, and in no
+  other Destination, so they are the types of its replies. They are `'{}'` for a call, which writes no Thread reply,
+  and for a Page that found no Destination (`no_root_message`), and never null on a Page this binary writes. Thread
+  replies are deleted `retention.alert_details` after they were created, while their Alert Group may stay open
+  ([section 6](#6-partitions-and-retention)), so "How it went" and the Timeline read the types from the Page
+  (`ListRunPages`, `ListTimelinePages`) and derive them from the replies the Page still has only when the column is
+  null: on a Page written before 0058 that had no reply left when 0058 filled the column from the replies, or one
+  that a replica without 0058 wrote during a rolling update, which keeps null and reads as before, without types once
+  the retention deleted its replies. 0058 adds the column in one transaction and fills it in a second, which locks
+  only the rows it updates; all the replies of a Page are written with it, at one time, so a Page that has replies
+  when 0058 runs has them all, unless one of them was still pending past the retention while the others were deleted,
+  and then reads as the derivation did.
 - **`page_users`** (migration 0049) — the people a Page names, primary key `(page_id, user_id)`, each with an
   `outcome`, `pending`, `delivered` once a delivered reply mentioned them, or `not_delivered` with its `reason`
   (`no_root_message`, `no_account_link`, `not_delivered`; `page_users_outcome_reason_check`); they go with their Page.
@@ -2589,7 +2608,7 @@ since the foreign-key check of a new item takes `FOR KEY SHARE` on its call. The
 | Alert Group summary rows | `alert_groups` | — | `retention.alert_group_summaries`, 2 years after resolution | batched `DELETE` (cascades Notes, deliveries, timers, queues) |
 | Notes | `notes` | — | as long as their summary row | the cascade from the summary row; never the details purge |
 | Calls through Notification gateways | `gateway_calls`, `gateway_call_items` | — | items as long as their Alert Group; the text of a call until it ends; an ended call until it has no item left | the cascade from the summary row for the items; then batched `DELETE` of the ended calls without items in the same Leader task `alert_group_retention` |
-| Thread replies and outgoing webhook events | `thread_replies`, `webhook_events` | — | while needed (pending), then `retention.alert_details` after they were created | batched `DELETE` of the sent, dropped, delivered and Not delivered rows in the Leader tasks `thread_reply_retention` and `webhook_event_retention` |
+| Thread replies and outgoing webhook events | `thread_replies`, `webhook_events` | — | while needed (pending), then `retention.alert_details` after they were created, also while their Alert Group stays open; a Page keeps the types of the Destinations of its replies (`pages.destination_types`, migration 0058), which "How it went" and the Timeline still name after the replies are deleted | batched `DELETE` of the sent, dropped, delivered and Not delivered rows in the Leader tasks `thread_reply_retention` and `webhook_event_retention` |
 | Deliveries of Alert Groups (the delivery state and the Root message's record) | `deliveries` with `alert_group_id` | — | `retention.alert_details` after their Alert Group resolved and after their last change, and longer while a worker still needs one: pending, under a lease that has not run out, or with a Thread reply collecting or pending; hidden from the Alert Group page once its details are removed | batched `DELETE` in the Leader task `alert_group_retention`, with their Thread replies by cascade; the cascade from the summary row for the rest. An Unresolve after that publishes a new Root message in each Destination its Route and Teams name then, instead of editing the old one |
 | Deliveries of Storm summaries | `deliveries` with `storm_id` | — | as long as their Storm | the cascade from the Storm; no retention removes Storms yet |
 | Short-lived state | sessions, OIDC requests, setup links, link requests, throttles, Telegram copies, handled Bridge event ids, stale replicas | — | until expiry; sessions `auth.session_prune_after` after they ended, throttles `auth.signin_throttle_prune_after` after the last failure, setup links `auth.password_setup_prune_after` after they expired, Account link requests `account_link.request_prune_after` after they expired, `bridge_events_seen` `bridge.event_dedup_window` after `seen_at` | batched `DELETE`; the hourly Leader task `short_lived_pruning` for sessions, throttles and setup links, each later short-lived table added by its story |

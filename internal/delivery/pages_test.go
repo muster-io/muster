@@ -1170,6 +1170,19 @@ func TestPageTargets(t *testing.T) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
+	// Each target carries the type of its Destination, which the Page keeps (#763), a Broken one's included.
+	got, err := e.svc.PageTargets(t.Context(), nil, g, groups.PageRequest{Sources: []groups.PageSource{
+		{Kind: groups.PageSourceRoute}, {Kind: groups.PageSourceTeam, TeamID: 3}}, People: people})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var types []string
+	for _, x := range got {
+		types = append(types, strconv.FormatInt(x.DestinationID, 10)+"/"+x.Type)
+	}
+	if want := []string{"11/mattermost", "13/slack", "14/telegram"}; !slices.Equal(types, want) {
+		t.Errorf("the types of the targets %v, want %v", types, want)
+	}
 	// A first Publication on its way counts, as the chains start with the first Publication elsewhere; one a Storm
 	// holds does not.
 	team3 := groups.PageRequest{Sources: []groups.PageSource{{Kind: groups.PageSourceTeam, TeamID: 3}}, People: people}
