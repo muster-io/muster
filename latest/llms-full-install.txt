@@ -639,6 +639,18 @@ After a recovery from a failed migration below, run [`muster doctor`](https://mu
 line is `WARN` while migrations remain, `OK` once `muster migrate` or a replica's start has applied them, and `FAIL`
 while the schema is still dirty.
 
+0.2.1
+:   Migration 0058 keeps with each Page the types of the Destinations of its Thread replies, which "How it went" and
+    the Timeline name, for example in "no linked Mattermost or Telegram account". Thread replies are deleted
+    `retention.alert_details` after they were written, also while their Alert Group stays open, and the Pages of 0.2.0
+    lost their types then. The migration fills the types of the earlier Pages from the Thread replies they still have,
+    in a transaction of its own after the one that adds the column, which locks only the Pages it updates; a Page
+    whose replies were deleted already keeps none. It is expand only: a 0.2.0 replica that still runs during a rolling
+    update neither reads nor writes the column, and the Pages it makes read as on 0.2.0. Each transaction runs under a
+    `lock_timeout` of 5 seconds and a `statement_timeout` of 5 minutes. A 0.2.0 replica that starts after the
+    migration refuses schema 58 with `schema_too_new`, so going back to 0.2.0 needs the database backup taken before
+    the upgrade, as [Upgrades](https://muster-io.github.io/muster/latest/operations/upgrades.md) describes.
+
 0.2.0
 :   **0.1.x can crash-loop on a Route with a line template.** On 0.1.4 and earlier, Muster panics when it re-renders
     the Root message of an Alert Group that has no Alerts to list on a Route with a
