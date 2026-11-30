@@ -3689,6 +3689,19 @@
       "snapshotsOf": "Stored Snapshots of {{integration}}"
     }
   },
+  "theme": {
+    "dark": "Dark",
+    "hint": "Applies at once, on this device and in your profile.",
+    "light": "Light",
+    "status": {
+      "dark": "Always dark.",
+      "light": "Always light.",
+      "systemDark": "As in the system: now dark.",
+      "systemLight": "As in the system: now light."
+    },
+    "system": "System",
+    "title": "Theme"
+  },
   "timeline": {
     "actorFromCall": "{{actor}} from a call through {{gateway}}",
     "actorVia": "{{actor}} via {{transport}}",

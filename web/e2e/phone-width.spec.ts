@@ -8,7 +8,7 @@
 // the Timeline, a tap opens the full reason of the Gone Alert, and neither page scrolls sideways. As the Admin, the main
 // navigation scrolls inside itself and the sub-navigations of Organization and Access wrap, so every entry is reachable.
 // The editor of Notification rule sequences in the profile puts one rule under the other with the preview under each,
-// and moves actions with its buttons alone.
+// and moves actions with its buttons alone. The theme switch fits on one line in the profile and the user menu.
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
@@ -359,6 +359,90 @@ test("the Home page with On call now fits 360 px, without horizontal scrolling",
     await removeOnCall(admin, "pw-");
     await admin.dispose();
   }
+});
+
+/** The three buttons of a theme switch sit on one line, inside the viewport. */
+async function onOneLine(page: Page, group: Locator): Promise<void> {
+  await expect(group.getByRole("button")).toHaveCount(3);
+  const boxes = await group.getByRole("button").evaluateAll((els) =>
+    els.map((el) => {
+      const r = el.getBoundingClientRect();
+      return { top: r.top, left: r.left, right: r.right };
+    }),
+  );
+  expect(boxes).toHaveLength(3);
+  expect(new Set(boxes.map((b) => Math.round(b.top))).size).toBe(1);
+  const width = page.viewportSize()?.width ?? 360;
+  for (const box of boxes) {
+    expect(box.left).toBeGreaterThanOrEqual(0);
+    expect(box.right).toBeLessThanOrEqual(width + SUBPIXEL);
+  }
+}
+
+// The theme switch of C-39 at 360 × 740: in the profile and in the user menu its three buttons fit on one line, in
+// English and in Russian, and the pages do not scroll sideways in either theme.
+test("the theme switch fits 360 px in the profile and the user menu, in English and in Russian", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const csp = watchCsp(page);
+  const login = "theme-phone";
+  const admin = await adminApi();
+  await ensureLocalUser(admin, login, "responder");
+  await admin.dispose();
+  /** System and the browser's language, through a session of the User's own that ends at once. */
+  const reset = async () => {
+    const own = await Api.signIn(login, TEAM_SPEC_PASSWORD);
+    await own.call("PUT", "/api/v1/me", { name: login, theme: "system", language: null });
+    await own.call("DELETE", "/api/v1/sessions/current");
+    await own.dispose();
+  };
+  await reset();
+  await signIn(page, login, TEAM_SPEC_PASSWORD);
+  const html = page.locator("html");
+  try {
+    for (const [language, title, dark, system] of [
+      ["en", "Theme", "Dark", "System"],
+      ["ru", "Тема", "Тёмная", "Как в системе"],
+    ] as const) {
+      await page.goto("/profile");
+      if (language === "ru") {
+        await page.getByLabel("Language").selectOption("ru");
+      }
+      const card = page
+        .locator('[data-slot="card"]')
+        .filter({ has: page.getByRole("heading", { name: title, level: 2 }) });
+      const group = card.getByRole("group", { name: title });
+      await onOneLine(page, group);
+      await expectNoHorizontalScroll(page);
+      await group.getByRole("button", { name: dark }).tap();
+      await expect(html).toHaveAttribute("data-theme", "dark");
+      await expectNoHorizontalScroll(page);
+      await shot(page, `profile-theme-${language}-dark-360`);
+
+      await page.getByTestId("user-menu-name").tap();
+      const menu = page.getByRole("menu");
+      await expect(menu).toBeVisible();
+      await onOneLine(page, menu.getByRole("group", { name: title }));
+      await expectNoHorizontalScroll(page);
+      await shot(page, `user-menu-theme-${language}-dark-360`);
+      await menu.getByRole("button", { name: system }).tap();
+      await expect(menu.getByRole("button", { name: system })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      await expect(html).toHaveAttribute("data-theme", "light");
+      await page.keyboard.press("Escape");
+      await expect(menu).toHaveCount(0);
+
+      await page.goto("/alert-groups");
+      await expect(page.getByTestId("filters-button")).toBeVisible();
+      await expectNoHorizontalScroll(page);
+    }
+  } finally {
+    await reset();
+  }
+  expect(csp).toEqual([]);
 });
 
 // Scenario 2 of C-32 (Verification of the story "Running chains and Assignees on the Alert Group page…") at 360 × 740:

@@ -10,7 +10,7 @@
 // Leader's Heartbeat check, every 10 seconds, finds it overdue. It deletes both Integrations, which resolves their Alert
 // Groups and the Internal alert MusterHeartbeatLost.
 
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 import {
   adminApi,
@@ -23,7 +23,7 @@ import {
   signInAdmin,
   sql,
 } from "../support";
-import { capture, cardOf, nav, scrollToTop } from "./capture";
+import { capture, cardOf, nav, scrollToTop, test } from "./capture";
 
 const ALERTMANAGER = "integrations/alertmanager";
 const GRAFANA = "integrations/grafana";

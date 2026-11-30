@@ -14,7 +14,7 @@
 // The times the images show keep their distance from the business time at the start, so that the real time the steps
 // take does not move them; the ends of the Snooze presets are shown for that fixed start, a Wednesday 09:40.
 
-import { expect, request, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, request, type APIRequestContext, type Page } from "@playwright/test";
 
 import {
   adminApi,
@@ -32,7 +32,7 @@ import {
   signInAdmin,
   TEAM_SPEC_PASSWORD,
 } from "../support";
-import { capture, cardOf, nav, scrollToTop, type CaptureOptions } from "./capture";
+import { capture, cardOf, nav, scrollToTop, test, type CaptureOptions } from "./capture";
 
 const GROUPS = "concepts/alert-groups";
 const COMMANDS = "concepts/statuses-and-commands";

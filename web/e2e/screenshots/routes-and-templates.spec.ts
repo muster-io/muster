@@ -12,7 +12,7 @@
 // KubernetesContainerOOMKilled Alerts, and takes the four tabs of the preview of the Route's Root message against
 // their Alert Group, with the layout of each messenger. It deletes what it created.
 
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 import {
   adminApi,
@@ -27,7 +27,7 @@ import {
   removeTeamsBySlug,
   signInAdmin,
 } from "../support";
-import { capture, nav, organizationNav, scrollToTop } from "./capture";
+import { capture, nav, organizationNav, scrollToTop, test } from "./capture";
 
 const ROUTES = "concepts/routes-and-group-keys";
 const TEMPLATES = "configure/messages-and-templates";

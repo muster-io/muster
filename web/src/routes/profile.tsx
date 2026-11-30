@@ -2,9 +2,9 @@
 // Copyright The Muster Authors
 
 // The profile (C-03.FR-12): name, language and time zone, with the hint on the time zone of the Snooze presets pressed in
-// messengers (C-10.FR-18), the sign-in method with "Link OIDC" (C-03.FR-29), the password of an account that has one,
-// the sessions, TOTP, the Personal access tokens (C-04) and the messenger accounts linked to the user, with linking and
-// unlinking (C-18).
+// messengers (C-10.FR-18), the theme (C-39), the sign-in method with "Link OIDC" (C-03.FR-29), the password of an
+// account that has one, the sessions, TOTP, the Personal access tokens (C-04) and the messenger accounts linked to the
+// user, with linking and unlinking (C-18).
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueryClient } from "@tanstack/react-query";
@@ -34,6 +34,7 @@ import { ProfileAccountLinks } from "../components/profile-account-links";
 import { ProfileSessions } from "../components/profile-sessions";
 import { ProfileTokens } from "../components/profile-tokens";
 import { ProfileTotp } from "../components/profile-totp";
+import { ThemeSwitch } from "../components/theme-switch";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card";
@@ -288,6 +289,23 @@ function PreferencesCard({ user }: { user: User }) {
   );
 }
 
+function ThemeCard() {
+  const { t } = useTranslation();
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>
+          <h2>{t("theme.title")}</h2>
+        </CardTitle>
+        <CardDescription>{t("theme.hint")}</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <ThemeSwitch />
+      </CardContent>
+    </Card>
+  );
+}
+
 function SignInMethodCard({ user, linkError }: { user: User; linkError?: string }) {
   const { t } = useTranslation();
   const options = useGetSignInOptions();
@@ -482,6 +500,7 @@ function ProfilePage() {
         <div className="grid gap-6 lg:grid-cols-2">
           <DetailsCard key={user.id} user={user} />
           <PreferencesCard user={user} />
+          <ThemeCard />
           <SignInMethodCard user={user} linkError={error} />
           {user.sign_in_method === "local" && <PasswordCard />}
           <ProfileTotp hasPassword={user.sign_in_method === "local"} />
