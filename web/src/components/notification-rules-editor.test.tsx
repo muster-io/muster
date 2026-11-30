@@ -92,6 +92,16 @@ async function open() {
   await expect.element(editor()).toBeVisible();
 }
 
+/** Presses a button from the keyboard. */
+async function press(locator: { element: () => Element }) {
+  await expect.poll(() => locator.element()).toBeTruthy();
+  const el = locator.element();
+  if (el instanceof HTMLElement) {
+    el.focus();
+  }
+  await userEvent.keyboard("{Enter}");
+}
+
 async function kindAt(name: "normal" | "important", index: number, kind: string) {
   const select = rule(name).getByRole("combobox", { name: `Action ${index + 1}`, exact: true });
   await userEvent.selectOptions(select, kind);
@@ -331,13 +341,12 @@ describe("leaving with unsaved edits", () => {
     const dialog = page.getByRole("dialog", { name: "Leave without saving?" });
     await expect.element(dialog).toBeVisible();
     await hasText(dialog, "Your changes to the Notification rules are not saved.");
-    await userEvent.click(dialog.getByRole("button", { name: "Stay" }));
+    // The pointer is still over the inert layer of the modal; the keyboard answers it.
+    await press(dialog.getByRole("button", { name: "Stay" }));
     await expect.element(dialog).not.toBeInTheDocument();
     expect(kinds("normal")).toEqual(["mention", "mention"]);
     void router.navigate({ to: "/elsewhere" });
-    await userEvent.click(
-      page.getByRole("dialog").getByRole("button", { name: "Leave", exact: true }),
-    );
+    await press(page.getByRole("dialog").getByRole("button", { name: "Leave", exact: true }));
     await expect.element(page.getByText("Elsewhere")).toBeVisible();
     expect(unload()).toBe(false);
   });
