@@ -89,9 +89,9 @@ Delivery adds a few cases of its own:
 | A Storm summary, when it first appears | Loud |
 | A Storm summary's updates, and the Alert Groups posted after the Storm | Quiet |
 
-The tables above give the loudness of a Route that keeps all seven Loud events, which is what every Route did before
-the settings below existed, and has **New Alerts remove the acknowledgement** off. A Route can make some of these changes Quiet ([Set per Route](#set-per-route)); no Route can
-make an edit Loud. Whom a Loud change Mentions is set on each Destination.
+The tables above give the loudness of a Route that keeps all seven Loud events and has **New Alerts remove the
+acknowledgement** off, which is what every Route did before the settings below existed. A Route can make some of these
+changes Quiet ([Set per Route](#set-per-route)); no Route can make an edit Loud. Whom a Loud change Mentions is set on each Destination.
 
 ## Set per Route
 
@@ -126,7 +126,9 @@ A Loud event governs these rows of the tables above; every other row keeps the l
 | **Rise to critical** | A rise to Urgent that ends a Snooze; the Mentions of the entries for `rise_to_urgent` when it removes the acknowledgement |
 | **Start of a Storm** | The first publication of a Storm summary |
 
-A Route that does not list the event records the row Quiet, without Mentions. A row about the Owner is the exception: it stays Loud and drops only the Destination's entries for that event ([Rows that stay Loud on every Route](#rows-that-stay-loud-on-every-route)).
+A Route that does not list the event records the row Quiet, without Mentions. A row about the Owner is the exception:
+it stays Loud and drops only the Destination's entries for that event
+([Rows that stay Loud on every Route](#rows-that-stay-loud-on-every-route)).
 
 ### Rows that stay Loud on every Route
 
@@ -325,8 +327,8 @@ nobody. [Whom a message mentions](mentions.md) describes the entries and
 [what each messenger supports](mentions.md#what-each-messenger-supports).
 
 Some Mentions are not an entry. A **Reminder** and an auto-unacknowledge always Mention the Owner, a **Takeover**
-Mentions the previous Owner, a Reopen into acknowledged Mentions only the Owner, and a rise to Urgent or new Alerts that remove an acknowledgement
-Mention the Owner they removed.
+Mentions the previous Owner, a Reopen into acknowledged Mentions only the Owner, and a rise to Urgent or new Alerts
+that remove an acknowledgement Mention the Owner they removed.
 
 ### Account links
 
@@ -375,4 +377,5 @@ every Route, whatever its settings:
   Owner who loses an acknowledgement ring on every Route, as do the Pages of an Escalation chain.
 
 Commands, such as Acknowledge, Snooze and Resolve, are Quiet on every Route, because the person who ran them is looking.
-The rest is chosen per Route and per Destination: the Route lists which of the seven Loud events ring ([Set per Route](#set-per-route)), and each Destination's Mention entries decide whom they ring.
+The rest is chosen per Route and per Destination: the Route lists which of the seven Loud events ring
+([Set per Route](#set-per-route)), and each Destination's Mention entries decide whom they ring.

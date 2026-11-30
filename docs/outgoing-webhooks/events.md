@@ -220,7 +220,8 @@ never sent.
 :   `notify`: true
 
 `alerts_added`
-:   `notify`: true while firing; false while acknowledged or snoozed; true when it removes the acknowledgement ([New Alerts remove the acknowledgement](../concepts/loud-and-quiet.md#new-alerts-remove-the-acknowledgement))
+:   `notify`: true while firing; false while acknowledged or snoozed; true when it removes the acknowledgement
+    ([New Alerts remove the acknowledgement](../concepts/loud-and-quiet.md#new-alerts-remove-the-acknowledgement))
 
 `alert_replaced`, `alert_resolved`, `alert_continued`, `annotations_changed`, `severity_raised`
 :   `notify`: false
