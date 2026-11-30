@@ -32,7 +32,7 @@ acceptance:
   - "[C-43.FR-3] An action of the kind `direct_message` in the default `notification_rules` of `muster_organization` fails at plan with a diagnostic at the action that a direct message names a person's own Account link, which the Organization has none of; for a value unknown at plan, Muster's `422` `direct_message_not_allowed` becomes a diagnostic at the same action; a person's own rules stay out of the provider (`TestOrganizationDirectMessageAction`, `TestAccOrganization_directMessageRefused`)."
 verify: "make ci testacc"
 operator_attention: false
-issue: null
+issue: 851
 ---
 
 # S-244. The Loud and Quiet settings of Routes, and direct messages in the Organization's settings and default rules, in the Terraform provider (BE)

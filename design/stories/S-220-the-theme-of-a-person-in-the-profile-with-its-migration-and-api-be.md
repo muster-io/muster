@@ -27,7 +27,7 @@ acceptance:
   - "[C-39.FR-1] After the migration every existing User reads `system`, and a column default of `system` is what a replica of the earlier version, which never writes it, leaves (`migrate_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 827
 ---
 
 # S-220. The theme of a person in the profile, with its migration and API (BE)

@@ -50,7 +50,7 @@ acceptance:
   - "[C-34.FR-13, C-34.FR-21] `maintenance_started` and `maintenance_ended` reach outgoing webhooks in events mode with the field `kept_back`, and `docs/outgoing-webhooks/events.md` describes both and the field (`body_test.go`, `make docs-check`)."
 verify: "make ci test-integration e2e-go docs-check"
 operator_attention: false
-issue: null
+issue: 799
 ---
 
 # S-192. Nothing new delivered for a kept-back Alert Group, the mark on its Root messages, Storms and events-mode webhooks (BE)

@@ -34,7 +34,7 @@ acceptance:
   - "[NFR-2] On one host, `make load-test` with `LOAD_TEST_FLAGS='-scenario l2 -maintenance-teams 20'` and with `LOAD_TEST_FLAGS='-scenario l2'` against the same `muster dev` built from this branch, interleaved ABBA with at least 3 runs per arm: P-44 (ingestion's 99th percentile at most 1 s) holds in every run, NFR-2 (delivery's 95th percentile at most 5 s), for the Alert Groups that no window kept back, passes in at least as many runs with the flag as without it, every keep_back row of the run finishes within 60 s of its window's start, and the time the release rows took after the close is reported; the pull request carries the table of runs."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 849
 ---
 
 # S-242. A Maintenance window's start, end, early close, change and deletion on the Alert Groups it covers, in batches of work rows, with the log events of its start and end (BE)

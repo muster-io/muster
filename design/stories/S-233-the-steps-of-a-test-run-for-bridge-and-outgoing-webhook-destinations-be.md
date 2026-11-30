@@ -38,7 +38,7 @@ acceptance:
   - "[C-42.FR-3, C-42.FR-6] A Bridge or webhook run adds no row of `deliveries`, `thread_replies` or `webhook_events`, writes no Alert Group, Alert, Timeline, Note or Assignee, never reconciles its messages and counts only in `muster_client_requests_total` with the client `interactive`; the first step of a successful run ends the Broken state of a Broken Destination as C-16.FR-7 says; a webhook run's outgoing requests pass the outbound address policy and are masked in the Request log as the kind `test` under one check run (`teststeps_test.go`, the e2e tests, `make lint-arch`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 840
 ---
 
 # S-233. The steps of a test run for Bridge and outgoing webhook Destinations (BE)

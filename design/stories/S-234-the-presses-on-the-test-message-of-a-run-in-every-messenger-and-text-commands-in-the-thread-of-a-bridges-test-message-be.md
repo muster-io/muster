@@ -45,7 +45,7 @@ acceptance:
   - "[C-42.FR-6, C-42.AC-3] A press on a Test message counts in no `muster_commands_total` and writes no row of `commands` or `audit_log` beyond the Request log's record of the inbound request (C-23.FR-2); the Test message of a run and the one-message test are told apart in no log field that identifies a person beyond the login the press already logs (`testpresses_test.go`, `make lint-arch`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 841
 ---
 
 # S-234. The presses on the Test message of a run in every messenger, and Text commands in the Thread of a Bridge's Test message (BE)

@@ -23,7 +23,7 @@ acceptance:
   - "[C-31.FR-5, C-41.FR-11] C-31.FR-5 in `design/prd/l2/C-31-notification-rules.md`, which ends \"An editor of whole sequences comes later in L2.\", gets a dated marker `_Revised for L2 (YYYY-MM-DD):_` — the date of this story's merge — saying that the editor is specified in C-41 and implemented by S-228, S-229 and S-230, and keeping the sentence it replaces readable (`make docs-check`)."
 verify: "make ci docs-check"
 operator_attention: false
-issue: null
+issue: 837
 ---
 
 # S-230. Documentation: the editor of Notification rule sequences, custom rules and the Organization's default rules
