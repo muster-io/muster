@@ -301,15 +301,16 @@ func TestGatewayAcknowledge(t *testing.T) {
 		t.Errorf("g8 owned by %v", o)
 	}
 
-	// New Alerts that remove ivan's acknowledgement on a Route that says so: nobody owns the Alert Group, so petr's
-	// acknowledgement through the gateway applies again (C-36.FR-7, C-30.FR-6).
+	// A call to petr about an Alert Group that ivan then acknowledges on a Route where new Alerts remove the
+	// acknowledgement: once new Alerts removed it, nobody owns the Alert Group, and petr's acknowledgement through the
+	// gateway applies again (C-36.FR-7, C-30.FR-6).
 	e.route("ack-removes", "ack-removes", []string{}, func(p map[string]any) { p["new_alerts_remove_ack"] = true })
 	e.group("ackr", "AckRemoves")
 	e.alert("ackr", "api", `{"team":"ack-removes","cluster":"ackr","service":"api"}`, "")
 	e.notify("ackr", "first notification")
 	g9 := e.groupOf("ackr")
-	ivan.session.json(http.MethodPost, "/api/v1/alert-groups/"+g9+"/acknowledge", "", http.StatusOK)
 	ninth := e.sentCall(r, petr.id, g9)
+	ivan.session.json(http.MethodPost, "/api/v1/alert-groups/"+g9+"/acknowledge", "", http.StatusOK)
 	e.alert("ackr", "web", `{"team":"ack-removes","cluster":"ackr","service":"web"}`, "")
 	e.notify("ackr", "another service")
 	if got := owner(g9); got != "firing <nil>" {

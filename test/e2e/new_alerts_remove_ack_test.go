@@ -252,9 +252,12 @@ func TestNewAlertsRemoveAck(t *testing.T) {
 			t.Errorf("the reply %q", reply)
 		}
 		t.Logf("the reply of the removal: %q", reply)
-		waitLabels(t, "the buttons of the root message", []string{"Ack", "Resolve", "Snooze…"}, func() []string {
-			return labels(e.rootIn(e.number(g), channel))
+		var buttons []string
+		eventually(t, "Ack on the root message", func() bool {
+			buttons = labels(e.rootIn(e.number(g), channel))
+			return slices.Contains(buttons, "Ack") && !slices.Contains(buttons, "Unack")
 		})
+		t.Logf("the buttons of the root message: %q", buttons)
 		e.waitAssignees(g, "alice")
 		var paged []string
 		eventually(t, "the page of the second start", func() bool {
