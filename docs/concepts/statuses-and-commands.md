@@ -85,6 +85,14 @@ Snoozed or Acknowledged → Firing
     default).
 
 Acknowledged → Firing
+:   reason you see: "New Alerts arrived"
+
+    A new Alert joins an acknowledged Alert Group of a Route that has **New Alerts remove the acknowledgement**
+    (`route.new_alerts_remove_ack`) on; it is off by default. The Alert Group has no Owner, the Escalation chains or the
+    ack timeout start over, and the Reminders end. The rise to Urgent is checked first. See [New Alerts remove the
+    acknowledgement](loud-and-quiet.md#new-alerts-remove-the-acknowledgement).
+
+Acknowledged → Firing
 :   reason you see: "No answer to the last two Reminders"
 
     The Route's auto-unacknowledge removes the acknowledgement of an Owner who stopped answering.
@@ -131,7 +139,7 @@ Details:
 - Commands on one Alert Group are serialized. Two people acknowledging at the same moment leave the later one as Owner and
   one Takeover in the Timeline.
 
-Every command is a Quiet event except the Takeover. See [Loud and Quiet](loud-and-quiet.md).
+Every command is a Quiet event except the Takeover, on every Route. See [Loud and Quiet](loud-and-quiet.md).
 
 ### Snooze presets
 

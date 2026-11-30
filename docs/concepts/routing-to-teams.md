@@ -79,8 +79,9 @@ it — the Route, or a Team — with their conditions.
 
 When an Alert Group reaches a Destination after its first Publication elsewhere — a new Alert raised its Severity level
 into the Destination's condition, or brought a Team — the lifecycle event `destination_joined` publishes it there:
-Loudly, with the Mentions of a new Alert Group, while it is firing; Quietly while it is acknowledged or snoozed. The
-other Destinations see only an update of their Root message. During a Storm of the Route the Destination counts it in
+Loudly, with the Mentions of a new Alert Group, while it is firing (Quietly on a Route that does not list
+**New Alert Group**, [Loud and Quiet](loud-and-quiet.md#set-per-route)); Quietly while it is acknowledged or snoozed.
+The other Destinations see only an update of their Root message. During a Storm of the Route the Destination counts it in
 its Storm summary instead, unless it is Urgent.
 
 A change of configuration publishes Quietly and never with `destination_joined`: a raised Minimum severity, or a new
