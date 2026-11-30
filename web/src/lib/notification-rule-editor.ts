@@ -24,6 +24,15 @@ export const MAX_WAIT_MINUTES = 60;
 /** The minutes of a wait the editor adds. */
 export const NEW_WAIT_MINUTES = 5;
 
+/**
+ * Whose rules an editor edits: the signed-in person's in the profile, a User's on their page, or the Organization's
+ * default rules on Organization → Alert handling.
+ */
+export type RulesOwner =
+  | { kind: "me" }
+  | { kind: "user"; id: string; name: string }
+  | { kind: "organization" };
+
 export type RuleName = "normal" | "important";
 export const RULE_NAMES: readonly RuleName[] = ["normal", "important"];
 export type ActionKind = NotificationRuleActionKind;
@@ -394,16 +403,21 @@ function actionProblem(field: string | undefined, code: string): ActionProblem {
 /**
  * The field errors of a 422 at the places the editor shows them: /normal and /important at the rule, out_of_range for
  * too many actions and required for one without a Mention or call; /{rule}/{i}/wait_seconds, /{rule}/{i}/gateway_id
- * and /{rule}/{i} at the action. The errors at any other pointer are returned as they are.
+ * and /{rule}/{i} at the action. The pointers of the Organization's rules carry the prefix "/notification_rules". The
+ * errors at any other pointer are returned as they are.
  */
-export function issuesOf(errors: readonly { pointer: string; code: string }[]): {
+export function issuesOf(
+  errors: readonly { pointer: string; code: string }[],
+  prefix = "",
+): {
   issues: ServerIssue[];
   rest: { pointer: string; code: string }[];
 } {
   const issues: ServerIssue[] = [];
   const rest: { pointer: string; code: string }[] = [];
   for (const e of errors) {
-    const match = RULE_POINTER.exec(e.pointer);
+    const under = prefix === "" || e.pointer.startsWith(`${prefix}/`);
+    const match = under ? RULE_POINTER.exec(e.pointer.slice(prefix.length)) : null;
     const rule = ruleName(match?.[1]);
     if (match === null || rule === undefined) {
       rest.push(e);

@@ -24,18 +24,23 @@ import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import i18n from "../i18n";
+import type { RulesOwner } from "../lib/notification-rule-editor";
 import {
   GATEWAY,
   type RulesApi,
+  SECOND_GATEWAY,
   callThrough,
   contactAt,
   installRulesApi,
   mention,
   newRulesApi,
+  organizationOf,
+  reading,
   storeRules,
   wait,
 } from "../test/fixtures/notification-rules";
 import { PETR, hasText, seedSession } from "../test/fixtures/schedules";
+import { NotificationRulesEditor } from "./notification-rules-editor";
 import { NotificationRulesSection } from "./notification-rules-section";
 
 const PHONE = "+10000000005";
@@ -415,4 +420,288 @@ test("reads in Russian", async () => {
   await hasText(rule("important"), "Через 5 мин: снова упоминание");
   await expect.element(button("Сохранить")).toBeEnabled();
   await expect.element(button("Отмена")).toBeEnabled();
+});
+
+const PERSON = { id: PETR.id, name: "Petr Example" };
+
+/** The editor alone for an owner, as a User's page and Organization → Alert handling mount it. */
+async function renderEditor(owner: RulesOwner, onClose = vi.fn()) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  seedSession(queryClient, PETR, "admin", [
+    "connections:read",
+    "users:write",
+    "organization:write",
+  ]);
+  const props =
+    owner.kind === "organization"
+      ? { rules: organizationOf(api), contacts: [], organization: undefined }
+      : { rules: reading(api), contacts: api.contacts, organization: api.organization };
+  const root = createRootRoute({
+    component: () => (
+      <NotificationRulesEditor owner={owner} gateways={api.gateways} onClose={onClose} {...props} />
+    ),
+  });
+  const router = createRouter({
+    routeTree: root,
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  await render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </I18nextProvider>,
+  );
+  return onClose;
+}
+
+const kindOptions = (name: "normal" | "important", label = "Action 1") =>
+  [
+    ...rule(name)
+      .getByRole("combobox", { name: label, exact: true })
+      .element()
+      .querySelectorAll("option"),
+  ].map((o) => [o.textContent, o.disabled]);
+const orgPuts = () =>
+  api.calls.filter((c) => c.method === "PUT" && c.url === "/api/v1/organization");
+
+describe("a User's rules, edited by an Admin", () => {
+  beforeEach(() => {
+    api = newRulesApi(`/api/v1/users/${PERSON.id}/notification-rules`);
+    api.gateways = [GATEWAY, SECOND_GATEWAY];
+    api.contacts = [contactAt(GATEWAY, PHONE)];
+    installRulesApi(api);
+  });
+
+  test("name the User, offer a call where they have a confirmed contact, and save as custom with If-Match", async () => {
+    const onClose = await renderEditor({ kind: "user", ...PERSON });
+    await hasText(
+      page.getByTestId("rules-first-save"),
+      "Petr Example's rules will no longer follow the Organization's rules. 'Reset to the Organization's rules' brings that back.",
+    );
+    await expect
+      .element(
+        page.getByRole("heading", { name: "What happens when Petr Example is Paged importantly" }),
+      )
+      .toBeVisible();
+    await addTo("normal");
+    await kindAt("normal", 1, "call");
+    const through = rule("normal").getByRole("combobox", {
+      name: "Call through: action 2",
+      exact: true,
+    });
+    await expect.element(through).toHaveValue(GATEWAY.id);
+    const options = [...through.element().querySelectorAll("option")];
+    expect(options.map((o) => [o.textContent, o.disabled])).toEqual([
+      ["Example Gateway", false],
+      ["Backup Gateway — Petr Example has no confirmed contact for calls and SMS.", true],
+    ]);
+    await hasText(rule("normal"), `a call to +1000*****05 through ${GATEWAY.name}`);
+    expect(page.getByText("Managed by").elements()).toHaveLength(0);
+    await userEvent.click(button("Save"));
+    await expect.poll(() => onClose.mock.calls.length).toBe(1);
+    expect(puts()).toHaveLength(1);
+    expect(puts()[0]?.url).toBe(api.path);
+    expect(puts()[0]?.ifMatch).toBe('"1"');
+    expect(puts()[0]?.body).toEqual({
+      state: "custom",
+      normal: [{ kind: "mention" }, { kind: "call", gateway_id: GATEWAY.id }],
+      important: [{ kind: "mention" }, { kind: "wait", wait_seconds: 300 }, { kind: "mention" }],
+    });
+  });
+
+  test("a User without a confirmed contact cannot be called, and the call reads why", async () => {
+    api.contacts = [];
+    await renderEditor({ kind: "user", ...PERSON });
+    expect(kindOptions("normal")).toEqual([
+      ["Mention in the Thread", false],
+      [
+        "Call through a Notification gateway — Petr Example has no confirmed contact for calls and SMS.",
+        true,
+      ],
+      ["Wait", false],
+    ]);
+  });
+
+  test("without any gateway the call reads that one is needed", async () => {
+    api.gateways = [];
+    api.contacts = [];
+    await renderEditor({ kind: "user", ...PERSON });
+    expect(kindOptions("normal")[1]).toEqual([
+      "Call through a Notification gateway — Unavailable: a Notification gateway is needed (a bridge for calls and SMS)",
+      true,
+    ]);
+    await expect.element(page.getByTestId("gateway-unavailable")).toBeVisible();
+  });
+
+  test("custom rules equal to the Organization's reset with the User's If-Match", async () => {
+    storeRules(api, "custom", {
+      normal: [mention, mention],
+      important: api.organization.important,
+    });
+    const onClose = await renderEditor({ kind: "user", ...PERSON });
+    await userEvent.click(rule("normal").getByRole("button", { name: "Remove: action 2" }));
+    await hasText(
+      page.getByTestId("rules-equal"),
+      "These are the Organization's rules. Saved here, they will no longer follow its changes.",
+    );
+    await userEvent.click(button("Reset to the Organization's rules"));
+    await expect.poll(() => onClose.mock.calls.length).toBe(1);
+    expect(puts()[0]?.body).toEqual({ state: "organization" });
+    expect(puts()[0]?.ifMatch).toBe('"2"');
+    expect(api.stored.state).toBe("organization");
+  });
+
+  test("reads in Russian", async () => {
+    api.contacts = [];
+    await i18n.changeLanguage("ru");
+    await renderEditor({ kind: "user", ...PERSON });
+    await hasText(
+      page.getByTestId("rules-first-save"),
+      "Правила пользователя Petr Example больше не будут следовать правилам организации. «Вернуть правила организации» вернёт их.",
+    );
+    await expect
+      .element(
+        page.getByRole("heading", {
+          name: "Что произойдёт, когда пользователя Petr Example вызовут важно",
+        }),
+      )
+      .toBeVisible();
+    expect(kindOptions("normal", "Действие 1")[1]?.[0]).toBe(
+      "Звонок через шлюз оповещений — У пользователя Petr Example нет подтверждённого контакта для звонков и SMS.",
+    );
+  });
+});
+
+describe("the Organization's default rules", () => {
+  beforeEach(() => {
+    api = newRulesApi();
+    api.gateways = [GATEWAY, SECOND_GATEWAY];
+    api.managedBy = "terraform";
+    installRulesApi(api);
+  });
+
+  test("offer a call through any gateway, say that followers follow at once, and save the settings with If-Match", async () => {
+    const onClose = await renderEditor({ kind: "organization" });
+    await hasText(
+      page.getByTestId("rules-follow"),
+      "Users who follow these rules follow a change at once.",
+    );
+    expect(page.getByTestId("rules-first-save").elements()).toHaveLength(0);
+    await expect
+      .element(
+        page.getByRole("heading", {
+          name: "What happens when someone who follows these rules is Paged normally",
+        }),
+      )
+      .toBeVisible();
+    // The Organization has no contacts: every gateway is offered, and a call names its gateway.
+    await addTo("normal");
+    await kindAt("normal", 1, "call");
+    const through = rule("normal").getByRole("combobox", {
+      name: "Call through: action 2",
+      exact: true,
+    });
+    const options = [...through.element().querySelectorAll("option")];
+    expect(options.map((o) => [o.textContent, o.disabled])).toEqual([
+      ["Example Gateway", false],
+      ["Backup Gateway", false],
+    ]);
+    await userEvent.selectOptions(through, SECOND_GATEWAY.id);
+    await hasText(
+      rule("normal"),
+      "At once: a Mention in the Thread and a call through Backup Gateway",
+    );
+    // Mention, wait 2, wait 3, Mention: the waits merge into one of 5.
+    await userEvent.fill(rows("important").nth(1).getByRole("spinbutton"), "2");
+    await userEvent.click(
+      rule("important").getByRole("button", { name: "Add action after action 2" }),
+    );
+    await kindAt("important", 2, "wait");
+    await userEvent.fill(rows("important").nth(2).getByRole("spinbutton"), "3");
+    await hasText(rows("important").nth(2), "Two waits in a row add up");
+    await userEvent.click(button("Merge the waits"));
+    expect(page.getByText("Managed by").elements()).toHaveLength(0);
+    expect(
+      page.getByRole("button", { name: "Reset to the Organization's rules" }).elements(),
+    ).toHaveLength(0);
+    await userEvent.click(button("Save"));
+    await expect.poll(() => onClose.mock.calls.length).toBe(1);
+    expect(orgPuts()).toHaveLength(1);
+    expect(orgPuts()[0]?.ifMatch).toBe('"1"');
+    const sent = orgPuts()[0]?.body;
+    expect(sent).toMatchObject({
+      name: "Example",
+      instance_labels: ["pod"],
+      notification_rules: {
+        normal: [{ kind: "mention" }, { kind: "call", gateway_id: SECOND_GATEWAY.id }],
+        important: [{ kind: "mention" }, { kind: "wait", wait_seconds: 300 }, { kind: "mention" }],
+      },
+    });
+    expect(sent !== null && typeof sent === "object" && "managed_by" in sent).toBe(false);
+    expect(api.managedBy).toBe("terraform");
+  });
+
+  test("a stale If-Match after another change of the settings shows the rules as they are now and keeps the edits", async () => {
+    await renderEditor({ kind: "organization" });
+    await addTo("normal");
+    // Another change of the Organization's settings, its name, raises the version.
+    api.organizationVersion += 1;
+    await userEvent.click(button("Save"));
+    await hasText(
+      page.getByTestId("rules-stale"),
+      "The rules changed in the meantime. They are shown as they are now; try again.",
+    );
+    await hasText(
+      page.getByTestId("rules-current-normal"),
+      "Normal: a Mention in the Thread of the Root message.",
+    );
+    expect(kinds("normal")).toEqual(["mention", "mention"]);
+    await userEvent.click(button("Save"));
+    await expect.poll(() => api.organization.normal.length).toBe(2);
+    expect(orgPuts().map((c) => c.ifMatch)).toEqual(['"1"', '"2"']);
+  });
+
+  test("a 422 at /notification_rules/... shows at the action", async () => {
+    api.organizationErrors = [
+      { pointer: "/notification_rules/important/1/wait_seconds", code: "out_of_range" },
+    ];
+    await renderEditor({ kind: "organization" });
+    await addTo("normal");
+    await userEvent.click(button("Save"));
+    await hasText(
+      rows("important").nth(1).getByTestId("rule-action-problems"),
+      "A wait is 1 to 60 minutes.",
+    );
+    await expect.element(button("Save")).toBeDisabled();
+  });
+
+  test("a stored call through a deleted gateway is kept, a second one is a problem", async () => {
+    api.deletedGateways = [GONE];
+    api.organization = { normal: [mention], important: [mention, callThrough(GONE)] };
+    await renderEditor({ kind: "organization" });
+    await hasText(
+      rows("important").nth(1).getByTestId("rule-action-unavailable"),
+      "unavailable: the Notification gateway was deleted",
+    );
+    await expect.element(button("Save")).toBeEnabled();
+  });
+
+  test("reads in Russian", async () => {
+    await i18n.changeLanguage("ru");
+    await renderEditor({ kind: "organization" });
+    await hasText(
+      page.getByTestId("rules-follow"),
+      "Пользователи, которые следуют этим правилам, сразу получат изменение.",
+    );
+    await expect
+      .element(
+        page.getByRole("heading", {
+          name: "Что произойдёт, когда того, кто следует этим правилам, вызовут важно",
+        }),
+      )
+      .toBeVisible();
+  });
 });

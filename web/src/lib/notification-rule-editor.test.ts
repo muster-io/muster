@@ -324,6 +324,40 @@ describe("the problems of a 422", () => {
     const format = issuesOf([{ pointer: "/important/0/gateway_id", code: "invalid_format" }]);
     expect(format.issues).toEqual([{ rule: "important", index: 0, problem: "invalid" }]);
   });
+
+  test("of the Organization's rules come under /notification_rules", () => {
+    const { issues, rest } = issuesOf(
+      [
+        { pointer: "/notification_rules/important/1/wait_seconds", code: "out_of_range" },
+        { pointer: "/notification_rules/normal", code: "required" },
+        { pointer: "/notification_rules/important/2/gateway_id", code: "unknown_id" },
+        { pointer: "/important/0/wait_seconds", code: "out_of_range" },
+        { pointer: "/name", code: "required" },
+      ],
+      "/notification_rules",
+    );
+    expect(issues).toEqual([
+      { rule: "important", index: 1, problem: "wait_range" },
+      { rule: "normal", index: null, problem: "needs_page" },
+      { rule: "important", index: 2, problem: "gateway_deleted" },
+    ]);
+    expect(rest).toEqual([
+      { pointer: "/important/0/wait_seconds", code: "out_of_range" },
+      { pointer: "/name", code: "required" },
+    ]);
+  });
+
+  test("an owner without contacts keeps the calls of its own stored rules through a deleted gateway", () => {
+    // The Organization: every gateway that exists is offered; its stored calls through a deleted one are kept.
+    const org = ctx({ gateways: [GW2], callable: null, kept: new Map([[GW.id, 1]]) });
+    const checks = checkDraft(draft([call(GW2.id)], [call(GW.id), call(GW.id)]), org);
+    expect(checks.normal.actions[0]?.call).toEqual({ available: true });
+    expect(checks.important.actions[0]?.call).toEqual({
+      available: false,
+      reason: "gateway_deleted",
+    });
+    expect(checks.important.actions[1]?.problems).toEqual(["gateway_deleted"]);
+  });
 });
 
 describe("the moments of the preview", () => {

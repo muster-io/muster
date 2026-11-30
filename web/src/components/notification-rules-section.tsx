@@ -158,7 +158,7 @@ export function NotificationRulesBody({
           <p className="text-sm text-muted-foreground">
             {subject === undefined
               ? t("notificationRules.customOwn")
-              : t("notificationRules.custom")}
+              : t("notificationRules.custom", { name: subject })}
           </p>
           {editable && (
             <Button
