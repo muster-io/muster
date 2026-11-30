@@ -18,6 +18,86 @@ import (
 	"github.com/muster-io/muster/internal/devmode"
 )
 
+// alertSource sends Alerts to Muster through the fake Alertmanager: a receiver of an Integration of its own and a
+// Route of the same name that takes the Alerts labelled scope=<name>, grouped by alertname and cluster, with the
+// Informational profile, which has no ack timeout or Reminders while the clock moves by days. Each Alertmanager group
+// is named after its cluster and makes one Alert Group, titled by its alertname.
+type alertSource struct {
+	t                  *testing.T
+	h                  *Harness
+	api                patClient
+	fam, name          string
+	integration, route string
+}
+
+func newAlertSource(t *testing.T, h *Harness, r *Replica, api patClient, name string) *alertSource {
+	t.Helper()
+	s := &alertSource{t: t, h: h, api: api, fam: h.Fakes.Alertmanager + "/_fake", name: name}
+	s.integration = api.json(http.MethodPost, "/api/v1/integrations", `{"name":"`+name+`",`+
+		`"connection_mode":"webhook_only","static_labels":{},"duplicate_window_seconds":45,`+
+		`"heartbeat":{"enabled":false}}`, http.StatusCreated)["id"].(string)
+	token := api.json(http.MethodPost, "/api/v1/integrations/"+s.integration+"/tokens", `{"name":"`+name+`"}`,
+		http.StatusCreated)["value"].(string)
+	s.send(http.MethodPost, "/receivers", `{"name":"`+name+`","url":"`+r.Ingest+`/api/v1/ingest","token":"`+token+`"}`)
+	var profiles struct {
+		Items []struct {
+			Policy json.RawMessage `json:"policy"`
+		} `json:"items"`
+	}
+	decode(t, api.do(http.MethodGet, "/api/v1/route-profiles", ""), &profiles)
+	s.route = api.json(http.MethodPost, "/api/v1/routes", `{"name":"`+name+`","matchers":[{"label":"scope","op":"=",`+
+		`"value":"`+name+`"}],"urgent":false,"group_key":["alertname","cluster"],"destination_ids":[],"policy":`+
+		string(profiles.Items[1].Policy)+`}`, http.StatusCreated)["id"].(string)
+	return s
+}
+
+func (s *alertSource) send(method, path, body string) {
+	s.t.Helper()
+	if a := call(s.t, method, s.fam+path, body); a.status/100 != 2 {
+		s.t.Fatalf("%s %s = %d %s", method, path, a.status, a.body)
+	}
+}
+
+// notify sends the group's notification and waits until Muster has processed it.
+func (s *alertSource) notify(group, reason string) {
+	s.t.Helper()
+	processed := func() int64 {
+		return s.h.count(s.t, `SELECT count(*) FROM stored_snapshots WHERE state <> 'pending'`)
+	}
+	before := processed()
+	s.send(http.MethodPost, "/groups/"+group+"/notify", `{"reason":"`+reason+`"}`)
+	eventually(s.t, "the snapshot to be processed", func() bool { return processed() > before })
+}
+
+// fire sets the Alert of the group firing at the severity, without notifying.
+func (s *alertSource) fire(group, alert, severity string) {
+	s.t.Helper()
+	s.send(http.MethodPut, "/groups/"+group+"/alerts/"+alert, `{"labels":{"scope":"`+s.name+`","cluster":"`+group+
+		`","severity":"`+severity+`"}}`)
+}
+
+// start starts the Alert Group of the group with one Alert "a" at the severity, titled title, and returns its id.
+func (s *alertSource) start(group, title, severity string) string {
+	s.t.Helper()
+	s.send(http.MethodPut, "/groups/"+group, `{"receiver":"`+s.name+`","route":"{}","labels":{"alertname":"`+title+
+		`"}}`)
+	s.fire(group, "a", severity)
+	s.notify(group, "first notification")
+	items := s.api.json(http.MethodGet, "/api/v1/integrations/"+s.integration+"/alerts?"+url.Values{
+		"label": {`cluster="` + group + `"`}}.Encode(), "", http.StatusOK)["items"].([]any)
+	if len(items) == 0 {
+		s.t.Fatalf("no alert of the group %s", group)
+	}
+	return items[0].(map[string]any)["alert_group"].(map[string]any)["id"].(string)
+}
+
+// end resolves the Alert of the group and notifies.
+func (s *alertSource) end(group, alert string) {
+	s.t.Helper()
+	s.send(http.MethodDelete, "/groups/"+group+"/alerts/"+alert, "")
+	s.notify(group, "resolved")
+}
+
 // TestStatistics is S-174 against `muster dev`, with E2E_REPLICAS=2 the reads on the second replica, as its
 // Verification with the development clock: the first acknowledgement stays through a Takeover, an Unacknowledge,
 // another Acknowledge and a Reopen (C-09.AC-27); By people with the numbers of C-09.AC-28; the item "Unknown" adding up
@@ -318,6 +398,40 @@ func TestStatistics(t *testing.T) {
 	if got := short(people(AL, F+"&first_acknowledged_by=me")); got != "alice:1:0" {
 		t.Errorf("by people of the filters, first acknowledged by me = %s", got)
 	}
+	// C-40.AC-2 on these Alert Groups: group_by=all counts what By route counts, filter by filter, and its days carry
+	// the critical ones, f1, f2 and f4.
+	whole := func(c patClient, query string) map[string]any {
+		t.Helper()
+		items := at(c).json(http.MethodGet, "/api/v1/alert-group-statistics?group_by=all&"+query, "",
+			http.StatusOK)["items"].([]any)
+		if len(items) != 1 || items[0].(map[string]any)["subject"] != nil {
+			t.Fatalf("all of %s = %v", query, items)
+		}
+		return items[0].(map[string]any)
+	}
+	for _, q := range []string{S, T, label(`cluster=~"f."`), F, F + "&first_acknowledged_by=me", T + "&team=mine"} {
+		for _, c := range []patClient{A, AL} {
+			it := whole(c, q)
+			n := int(it["alert_group_count"].(float64))
+			ack := int(it["time_to_acknowledge"].(map[string]any)["count"].(float64))
+			if n != sum(c, "route", q, "count") || ack != sum(c, "route", q, "ack") {
+				t.Errorf("all of %s counts %d and %d acknowledged, by route %d and %d", q, n, ack,
+					sum(c, "route", q, "count"), sum(c, "route", q, "ack"))
+			}
+		}
+	}
+	// The period started with this test, less than a day ago, so it goes per hour.
+	critical, f := 0, whole(A, label(`cluster=~"f."`))
+	hours, _ := f["per_hour"].([]any)
+	for _, d := range append(f["per_day"].([]any), hours...) {
+		critical += int(d.(map[string]any)["critical_count"].(float64))
+	}
+	if len(hours) == 0 || len(f["per_day"].([]any)) != 0 {
+		t.Errorf("a period of less than a day = %v", f)
+	}
+	if critical != 3 {
+		t.Errorf("critical per day %d", critical)
+	}
 	refused := func(c patClient, path, code string) {
 		t.Helper()
 		a := at(c).do(http.MethodGet, path, "")
@@ -333,7 +447,8 @@ func TestStatistics(t *testing.T) {
 		}
 	}
 	for _, op := range []string{"/api/v1/alert-group-actor-statistics?",
-		"/api/v1/alert-group-statistics?group_by=route&"} {
+		"/api/v1/alert-group-statistics?group_by=route&", "/api/v1/alert-group-statistics?group_by=all&",
+		"/api/v1/alert-title-statistics?"} {
 		refused(A, op+"first_acknowledged_by=SR0000000000ZZ", "unknown_id")
 		refused(A, op+"first_acknowledged_by="+sa, "unknown_id")
 		refused(A, op+"team=TM0000000000ZZ", "unknown_id")

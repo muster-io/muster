@@ -136,7 +136,8 @@ export function StatisticsTable({
         </thead>
         <tbody>
           {items.map((item, index) => {
-            const subject = item.subject.id;
+            // Only the one item of group_by=all, which the page does not ask for, has no subject.
+            const { id: subject, name } = item.subject ?? { id: "", name: "" };
             const expanded = open.has(subject);
             const rowHeader = `${id}-row-${index}`;
             const panel = `${id}-days-${index}`;
@@ -155,15 +156,13 @@ export function StatisticsTable({
                           className="min-w-0 font-medium wrap-anywhere"
                           data-testid="statistics-name"
                         >
-                          {teamLink === undefined
-                            ? item.subject.name
-                            : teamLink(item.subject.id, item.subject.name)}
+                          {teamLink === undefined ? name : teamLink(subject, name)}
                         </span>
                         <button
                           type="button"
                           aria-expanded={expanded}
                           aria-controls={panel}
-                          aria-label={t("statistics.perDayOf", { name: item.subject.name })}
+                          aria-label={t("statistics.perDayOf", { name })}
                           className="inline-flex items-center gap-1 rounded-md px-1 text-xs text-muted-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
                           onClick={() => toggle(subject)}
                         >
@@ -189,7 +188,7 @@ export function StatisticsTable({
                           <ChevronRightIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
                         )}
                         <span className="min-w-0 wrap-anywhere" data-testid="statistics-name">
-                          {item.subject.name}
+                          {name}
                         </span>
                       </button>
                     )}
@@ -232,7 +231,7 @@ export function StatisticsTable({
                 </tr>
                 <tr id={panel} hidden={!expanded} className="bg-muted/20">
                   <td colSpan={7} headers={rowHeader} className="px-3 py-3">
-                    {expanded && <StatisticsChart name={item.subject.name} days={item.per_day} />}
+                    {expanded && <StatisticsChart name={name} days={item.per_day} />}
                   </td>
                 </tr>
               </Fragment>
