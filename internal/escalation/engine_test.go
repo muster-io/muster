@@ -387,7 +387,7 @@ func TestFireStepFailures(t *testing.T) {
 			case "dispatcher":
 				e.groups.err = boom
 			case "working hours":
-				e.store.fail["GetTeamWorkingHours"] = boom
+				e.store.fail["GetWorkingHours"] = boom
 			case "on-call":
 				e.onCalls.onCall[schedMain] = -1
 			default:

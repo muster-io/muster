@@ -22,6 +22,7 @@ import (
 	"github.com/muster-io/muster/internal/publicid"
 	"github.com/muster-io/muster/internal/routing"
 	"github.com/muster-io/muster/internal/schedules"
+	"github.com/muster-io/muster/internal/teams"
 )
 
 // The runs of Escalation chains on Alert Groups (C-32.FR-4 to FR-7, FR-14 to FR-16, FR-18). A run is one chain on one
@@ -152,7 +153,9 @@ type StepMade struct {
 }
 
 // RunRef names a run and its chain for StepPages, with the owning Team the chain had when the run started and its
-// sources.
+// sources. WorkingHours reads the Working hours its steps use, at most once per firing (walk.workingHours); without it
+// a Page counts as made inside Working hours. Now is the business time of the firing, at which its skips are decided
+// and its Pages made; zero for the business clock's now.
 type RunRef struct {
 	ID            int64
 	PublicID      string
@@ -161,6 +164,8 @@ type RunRef struct {
 	ChainName     string
 	OwningTeamID  int64
 	Sources       []RunSource
+	WorkingHours  func(ctx context.Context) (teams.WorkingHours, error)
+	Now           time.Time
 }
 
 // RunSource is a source of a run: the Route, or a Team by id.

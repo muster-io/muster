@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -685,6 +686,65 @@ func TestPageColumns(t *testing.T) {
 				chainTeam: r.ChainTeamID, again: r.AgainSeconds, runStep: r.RunStepSeq}
 			if got != c.want {
 				t.Errorf("columns %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
+
+// TestPageOutsideWorkingHours is C-40.FR-6 for what a Page keeps: a Page of people, of a Team, of people without a
+// Destination, which ends at once, and a call write whether escalation made them outside Working hours, true or false,
+// and that changes nothing else: the Timeline entries, the paged that delivery fans out into Thread replies and
+// muster_pages_total are the same either way.
+func TestPageOutsideWorkingHours(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		page    StepPage
+		call    bool
+		targets []PageTarget
+	}{
+		{"a Page of people", StepPage{People: []int64{owner, bobID}, Importance: "important"}, false,
+			[]PageTarget{{DestinationID: 11, Type: "mattermost", Linked: []int64{owner}}}},
+		{"a Page of a Team", StepPage{Team: 3}, false, []PageTarget{{DestinationID: 15, Type: "mattermost"}}},
+		{"a Page of people without a Destination", StepPage{People: []int64{owner}, Importance: "normal"}, false, nil},
+		{"a call", StepPage{People: []int64{owner}, Importance: "important"}, true, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var entries [][]string
+			var events [][]Recorded
+			var counted []uint64
+			for _, outside := range []bool{true, false} {
+				h, g, targets, rendered := pageHarness(t)
+				targets.targets = c.targets
+				p := c.page
+				p.ChainEntry, p.Sources, p.OutsideWorkingHours = paymentsStep, []PageSource{{Kind: PageSourceRoute}},
+					outside
+				if c.call {
+					q := &fakeQueue{call: 501}
+					p.Call = &StepCall{Gateway: PageGateway{ID: gatewayID}, Queue: q.queue}
+				}
+				before := metrics.Pages.With("EC0000000000PA", "mention", "not_delivered").Get()
+				if err := h.step(t, g, ChainProgress{Changed: true, Pages: []StepPage{p}}); err != nil {
+					t.Fatal(err)
+				}
+				if len(h.db.pages.list) != 1 || h.db.pages.list[0].OutsideWorkingHours != outside {
+					t.Fatalf("outside %v: pages %+v", outside, h.db.pages.list)
+				}
+				entries = append(entries, h.escalationEntries(g))
+				var recorded []Recorded
+				for _, r := range *rendered {
+					recorded = append(recorded, r.Events...)
+				}
+				events = append(events, recorded)
+				counted = append(counted, metrics.Pages.With("EC0000000000PA", "mention", "not_delivered").Get()-before)
+			}
+			if !slices.Equal(entries[0], entries[1]) || len(entries[0]) == 0 {
+				t.Errorf("the entries %v and %v", entries[0], entries[1])
+			}
+			if !reflect.DeepEqual(events[0], events[1]) || len(events[0]) == 0 {
+				t.Errorf("the rendered events %+v and %+v", events[0], events[1])
+			}
+			if counted[0] != counted[1] {
+				t.Errorf("muster_pages_total +%v and +%v", counted[0], counted[1])
 			}
 		})
 	}
