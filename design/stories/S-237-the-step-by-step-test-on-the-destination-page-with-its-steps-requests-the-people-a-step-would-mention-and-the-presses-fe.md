@@ -33,7 +33,7 @@ acceptance:
   - "[C-42.FR-11, C-42.AC-9] At 360 CSS pixels wide the steps stand one under the other, requests and answers are folded, and the page does not scroll sideways, in English and in Russian; every new text exists in English and Russian with Russian plurals, and a missing key fails `make ci` (`phone-width.spec.ts`, `destination-test-run.spec.ts`, the missing-key check of `make ci`)."
 verify: "make ci e2e-web"
 operator_attention: false
-issue: null
+issue: 844
 ---
 
 # S-237. The step-by-step test on the Destination page with its steps, requests, the people a step would mention and the presses (FE)

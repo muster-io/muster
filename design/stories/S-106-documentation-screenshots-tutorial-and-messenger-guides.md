@@ -16,7 +16,7 @@ files_touched:
   - web/tsconfig.json
   - web/e2e/support.ts
   - web/e2e/screenshots/capture.ts
-  - web/e2e/screenshots/first-alert.spec.ts
+  - web/e2e/screenshots/first-alert.alone.spec.ts
   - web/e2e/screenshots/mattermost.spec.ts
   - web/e2e/screenshots/telegram.spec.ts
   - web/e2e/screenshots/slack.spec.ts
@@ -58,11 +58,11 @@ files_touched:
   - mkdocs.yml
 acceptance:
   - "[C-21.FR-10, C-21.AC-6] `make docs-screenshots` runs only on Linux with Docker, inside the official Playwright image `mcr.microsoft.com/playwright` at the version of `@playwright/test` in `web/package.json`, pinned by digest; anywhere else it refuses with a message that names that environment and the VM muster-lab, and the screenshot configuration refuses to run outside `make docs-screenshots`. In that image it runs the Playwright suite under `web/e2e/screenshots/` with `web/playwright.screenshots.config.ts` — a 1280 × 800 viewport at device scale 1, `en-US`, the light colour scheme, animations and the caret off — on a fresh `muster dev` with the fake servers."
-  - "[C-21.FR-10, C-21.AC-6] Only when every spec passed does `make docs-screenshots` move the screenshots it took under `bin/docs-screenshots/images/` to `docs/assets/screenshots/<page path>/<NN>-<name>.png`: a run of every spec replaces the whole directory, `make docs-screenshots GUIDES=telegram` replaces only the page directories that run wrote, and a failed run changes no image; the specs that advance the development clock (`*.clock.spec.ts`) run after the others, each on a fresh `muster dev` of its own; `make e2e` and the CI of pull requests never run the suite (`web/playwright.config.ts` ignores `screenshots/**`); only the nightly workflow's job `docs-screenshots` runs it, without committing anything."
+  - "[C-21.FR-10, C-21.AC-6] Only when every spec passed does `make docs-screenshots` move the screenshots it took under `bin/docs-screenshots/images/` to `docs/assets/screenshots/<page path>/<NN>-<name>.png`: a run of every spec replaces the whole directory, `make docs-screenshots GUIDES=telegram` replaces only the page directories that run wrote, and a failed run changes no image; the specs that run alone run after the others, each on a fresh `muster dev` of its own: first those whose images must not show what other specs made (`*.alone.spec.ts`), such as the tutorial's, whose Alert Group is #1, then those that advance the development clock (`*.clock.spec.ts`); `make e2e` and the CI of pull requests never run the suite (`web/playwright.config.ts` ignores `screenshots/**`); only the nightly workflow's job `docs-screenshots` runs it, without committing anything."
   - "[C-21.FR-10, C-21.AC-6] Under `muster dev` a Telegram Connection with the default Bot API address `https://api.telegram.org`, a Mattermost Connection on `https://chat.example.org` and a Bridge Connection on `https://bridge.example.org` reach the fake servers when their token is one of the fakes' published tokens, as a Slack Connection does through `SlackRoute`; any other token goes to the address the Connection names; outside `muster dev` nothing is routed; and a routed request still passes the outbound address policy, which refuses it with `blocked` once the loopback network is removed from the allowed networks (`devmode_test.go`, the clients' and `connections_test.go`'s tests, `doctor_test.go`)."
   - "[C-21.FR-10, C-21.AC-6] `make docs-check` runs `internal/tools/imagecheck` over `docs/`: it fails, naming the page, the line and the image, for an image reference (Markdown or `<img>`) whose file does not exist, for a PNG under `docs/assets/screenshots/` that no page references, for an image without alternative text, and for an image whose source is another site (`http:`, `https:` or `//`); it passes on the committed site (`imagecheck_test.go` covers each failure)."
   - "[C-21.FR-9, C-21.AC-5] The page \"First alert in a messenger\" (`docs/first-alert.md`), in the navigation after Quick start and linked from Quick start's Next steps and the home page, leads through seven numbered steps — create an Integration and its token, create a Telegram Connection with its check, add a Destination with its check and a test message, add a Route that sends to it, link the Admin's Telegram account, send a test alert, acknowledge the Alert Group from Telegram — each with the screenshot of the screen it describes and a link to the page that explains it in full; no screenshot shows a loopback address, a fake server's address or the warning about a bot token over `http`."
-  - "[C-21.AC-5] `web/e2e/screenshots/first-alert.spec.ts` follows those steps in order through the UI against the fake Alertmanager and the fake Telegram server, taking the tutorial's screenshots as it goes, and ends asserting that the Alert Group it created — found by the number the spec read when it appeared, not a fixed one — is Acknowledged by the Admin and that its Timeline names the Transport Telegram; it fails, and no image changes, when a step no longer works."
+  - "[C-21.AC-5] `web/e2e/screenshots/first-alert.alone.spec.ts`, which runs alone so that its Alert Group is #1, follows those steps in order through the UI against the fake Alertmanager and the fake Telegram server, taking the tutorial's screenshots as it goes, and ends asserting that the Alert Group it created — found by the number the spec read when it appeared, not a fixed one — is Acknowledged by the Admin and that its Timeline names the Transport Telegram; it fails, and no image changes, when a step no longer works."
   - "[C-21.FR-9] The Mattermost and Telegram pages gain the step-by-step sections \"Create the Connection\" and \"Add a Destination\", and the Slack and Bridge pages get screenshots inside their sections \"Create the Connection\" and \"Invite the bot and create Destinations\" or \"Add a Destination\": the form filled in, the result of \"Check connection\" or \"Check\", the saved page and the test message's result, each image with alternative text; the headings these sections give are the anchors of reference.md's Documentation links."
   - "[C-21.FR-9, C-21.FR-10] `make docs-check` passes: the site builds strictly, every page is in the navigation, no link, anchor or image is broken, and `llms.txt` and the full text are current."
 verify: "make ci docs-check"
@@ -104,9 +104,10 @@ issue: 335
     $(PLAYWRIGHT_IMAGE), so that fonts match; run it on the VM muster-lab or another Linux machine." Renovate updates
     the image and `@playwright/test` together, in the group "Playwright" of `.github/renovate.json5`. The
     configuration refuses to load unless `make docs-screenshots` set `MUSTER_DOCS_SCREENSHOTS=1`.
-  - **Runs**: it empties `bin/docs-screenshots/images/`, then runs every spec but the `*.clock.spec.ts` ones in one
-    Playwright run, then each `*.clock.spec.ts` in a run of its own — each run starts its own `muster dev` on a fresh
-    database through `e2e/global-setup.ts`. `GUIDES` names the specs to run. Only when every run exits `0` does it
+  - **Runs**: it empties `bin/docs-screenshots/images/`, then runs every spec but the `*.alone.spec.ts` and
+    `*.clock.spec.ts` ones in one Playwright run, then each `*.alone.spec.ts` and then each `*.clock.spec.ts` in a
+    run of its own — each run starts its own `muster dev` on a fresh database through `e2e/global-setup.ts`. `GUIDES`
+    names the specs to run, without `.alone`, `.clock` and `.spec.ts`. Only when every run exits `0` does it
     replace, in `docs/assets/screenshots/`, each page directory the runs wrote, and, when `GUIDES` is empty, remove the
     page directories they did not write.
   - `make docs-check` gains `$(GO) run ./internal/tools/imagecheck docs` beside `tablecheck`.
@@ -121,7 +122,7 @@ issue: 335
 - **Playwright**: `web/playwright.screenshots.config.ts` extends `playwright.config.ts` as the demo's does, with
   `testDir: "e2e/screenshots"`, `testIgnore: []`, output under `bin/docs-screenshots`, the viewport 1280 × 800,
   `deviceScaleFactor: 1`, `colorScheme: "light"`, `locale: "en-US"`, no trace, no video, and a `globalTimeout` of 45
-  minutes in place of the 15 of `make e2e`, since one run takes every spec but the clock specs, and Chromium flags
+  minutes in place of the 15 of `make e2e`, since one run takes every spec but those that run alone, and Chromium flags
   that rasterize the same pixels on every run (no run-time Skia optimizations, no partial or GPU rasterization, sRGB);
   `web/playwright.config.ts` ignores `screenshots/**` as it ignores `demo.spec.ts`; `web/tsconfig.json` includes the new
   configuration.
@@ -183,8 +184,10 @@ issue: 335
   A spec that advances the development clock is named `*.clock.spec.ts` and runs on its own `muster dev` (above); it
   first turns off the Heartbeat of the demo Integration `dev-alertmanager` through the API, so that the advance raises
   no `MusterHeartbeatLost`. In the other runs the demo Heartbeat, signalled every 60 real seconds by the fake
-  Alertmanager, stays live for the whole run and changes nothing a screenshot shows. The specs of this story advance
-  no clock.
+  Alertmanager, stays live for the whole run and changes nothing a screenshot shows. A spec whose images must not show
+  what the specs before it made, such as the Alert Group numbers they took, is named `*.alone.spec.ts` and also runs
+  on its own `muster dev` (above), without moving the clock: the tutorial's, whose Alert Group is the Organization's
+  first, #1. The specs of this story advance no clock.
 - **Images**: `docs/assets/screenshots/<page path>/*.png`, committed; they are the output of `make docs-screenshots`,
   generated files that `files_touched` does not list ([README §2](README.md#2-repository-layout)). Pages reference them
   with relative paths and alternative text that says what the screen shows, and the class `screenshot` through

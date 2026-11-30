@@ -26,7 +26,7 @@ acceptance:
   - "[C-42.FR-10, C-42.AC-8] The two operations need `destinations:test`: a Responder and a Viewer get `403` on each, without authentication `401`; playing the chains, one or all, adds no Audit log entry, while each step of a run that sends adds one (`destinations_test.go`, `test/e2e/destination_chain_play_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 843
 ---
 
 # S-236. The chains a Destination would Page in, and playing them all on one timeline from a Severity level and a time (BE)
