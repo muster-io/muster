@@ -2359,8 +2359,8 @@ func TestQuietEventsDelivered(t *testing.T) {
 
 // TestFirstPublicationFollowsTheRoute is C-36.FR-2 to FR-4 for the Publications that are part of the first one: a
 // Destination that a Team adds before the first Publication of an Alert Group is published with it, Loud with
-// new_alert_group where the Route lists new_alert_group and Quiet without Mentions where it does not; a destination_joined
-// recorded Quiet publishes Quietly in the Team's Destination (C-36.AC-9, C-26.FR-5).
+// new_alert_group where the Route lists new_alert_group and Quiet without Mentions where it does not; a
+// destination_joined recorded Quiet publishes Quietly in the Team's Destination (C-36.AC-9, C-26.FR-5).
 func TestFirstPublicationFollowsTheRoute(t *testing.T) {
 	for _, listed := range []bool{true, false} {
 		t.Run(fmt.Sprint(listed), func(t *testing.T) {

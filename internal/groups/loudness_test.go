@@ -35,8 +35,8 @@ func (h *harness) only(t *testing.T, g *dbgen.LockGroupsRow, event Event) *fakeE
 }
 
 // loudnessCase is a row of C-36.FR-2 made through the dispatcher: its event, the Loud event that governs it (none for
-// a row that stays Loud on every Route), whether it is about the Owner, its Mentions as Table gives them, and run, which
-// makes it on the Route db.
+// a row that stays Loud on every Route), whether it is about the Owner, its Mentions as Table gives them, and run,
+// which makes it on the Route db.
 type loudnessCase struct {
 	name     string
 	event    Event
@@ -373,7 +373,7 @@ func TestLoudnessReads(t *testing.T) {
 		c.add(entry{Event: EventReopened, Variant: VariantSnoozed})
 		c.add(entry{System: SystemFallbackTemplateUsed})
 		c.add(entry{Note: &noteEntry{}})
-		grp, err := groupOf(dbgen.LockGroupsRow(*g))
+		grp, err := groupOf(*g)
 		if err != nil {
 			t.Fatal(err)
 		}

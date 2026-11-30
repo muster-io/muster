@@ -143,7 +143,8 @@ func (e *loudQuiet) hookEvents(hook string) []string {
 	return out
 }
 
-// waitFirstPublished waits until the first Publication of the Alert Group is marked, which starts its timers and chains.
+// waitFirstPublished waits until the first Publication of the Alert Group is marked, which starts its timers and
+// chains.
 func (e *loudQuiet) waitFirstPublished(g string) {
 	e.t.Helper()
 	eventually(e.t, "the first publication of "+g, func() bool {
@@ -534,8 +535,8 @@ func TestLoudAndQuiet(t *testing.T) {
 
 		// A Broken Destination recovers after the save that takes new_alert_group off: the Alert Group created Loud
 		// before it is published Quietly.
-		recover := e.destination("recover-mm", e.conn, fakemattermost.ChannelPaymentsCritical, allChannel, 50)
-		rid := e.loudRoute("recover", []string{recover}, []string{"new_alert_group", "new_alerts", "reopen",
+		recovering := e.destination("recover-mm", e.conn, fakemattermost.ChannelPaymentsCritical, allChannel, 50)
+		rid := e.loudRoute("recover", []string{recovering}, []string{"new_alert_group", "new_alerts", "reopen",
 			"ack_timeout", "snooze_ended", "rise_to_urgent", "storm_started"}, nil)
 		members := e.fmm + "/channels/" + fakemattermost.ChannelPaymentsCritical + "/members/" +
 			fakemattermost.BotUserID
@@ -547,15 +548,16 @@ func TestLoudAndQuiet(t *testing.T) {
 		if got := e.row(gv, "created"); got != "created/loud/new_alert_group" {
 			t.Errorf("created before the save %s", got)
 		}
-		e.waitHealth(recover, "broken")
+		e.waitHealth(recovering, "broken")
 		e.putLoud(rid, withoutNewGroup)
 		e.fake(http.MethodPut, members, "")
 		advance(t, r, 300)
-		e.waitHealth(recover, "healthy")
+		e.waitHealth(recovering, "healthy")
 		if e.loudRoot(gv, fakemattermost.ChannelPaymentsCritical) {
 			t.Error("the publication after the recovery mentions @channel")
 		}
-		t.Logf("the publication after the recovery: %q", e.rootIn(e.number(gv), fakemattermost.ChannelPaymentsCritical).body())
+		t.Logf("the publication after the recovery: %q",
+			e.rootIn(e.number(gv), fakemattermost.ChannelPaymentsCritical).body())
 	})
 
 	t.Run("the other rows", func(t *testing.T) {

@@ -42,8 +42,8 @@ const VariantSystem groups.Variant = "system"
 
 // Row is one row of the lifecycle event tables as delivery reads it: its event and variant and its messenger form. Its
 // loudness and Mentions are those the event was recorded with (groups.Recorded), which the Loud events of the Alert
-// Group's Route decided when it was recorded (C-36.FR-2 to FR-4): delivery takes them from the event, never from a table
-// of its own.
+// Group's Route decided when it was recorded (C-36.FR-2 to FR-4): delivery takes them from the event, never from a
+// table of its own.
 type Row struct {
 	Event   groups.Event
 	Variant groups.Variant
