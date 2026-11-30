@@ -128,7 +128,10 @@ function TickBox({
   hint?: string;
   error?: string;
 }) {
-  const described = [hint === undefined ? null : `${id}-hint`, error === undefined ? null : `${id}-error`]
+  const described = [
+    hint === undefined ? null : `${id}-hint`,
+    error === undefined ? null : `${id}-error`,
+  ]
     .filter((v) => v !== null)
     .join(" ");
   return (

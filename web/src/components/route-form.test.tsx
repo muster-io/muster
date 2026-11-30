@@ -564,22 +564,25 @@ function informational(policy: RoutePolicy): RoutePolicy {
   };
 }
 
-describe("the Route editor's Loud and Quiet", () => {
-  const loudQuiet = () => page.getByTestId("route-loud-quiet");
-  const box = (name: string) => loudQuiet().getByRole("checkbox", { name, exact: true });
-  const removeAck = () => box("New Alerts remove the acknowledgement");
-  const ticks = () =>
-    LOUD_BOXES.map((name) => {
-      const input = box(name).element();
-      return input instanceof HTMLInputElement && input.checked;
-    });
-  const save = () => page.getByRole("button", { name: "Save", exact: true }).click();
+const loudQuiet = () => page.getByTestId("route-loud-quiet");
+const box = (name: string) => loudQuiet().getByRole("checkbox", { name, exact: true });
+const removeAck = () => box("New Alerts remove the acknowledgement");
+const ticks = () =>
+  LOUD_BOXES.map((name) => {
+    const input = box(name).element();
+    return input instanceof HTMLInputElement && input.checked;
+  });
+const clickSave = () => page.getByRole("button", { name: "Save", exact: true }).click();
 
+describe("the Route editor's Loud and Quiet", () => {
   test("a new Route from the Informational profile ticks only New Alert Group and stores it", async () => {
     const route = routeOf();
-    const { save: saved } = await renderForm({ ...route, policy: informational(route.policy) }, {
-      create: true,
-    });
+    const { save: saved } = await renderForm(
+      { ...route, policy: informational(route.policy) },
+      {
+        create: true,
+      },
+    );
     await expect.element(page.getByRole("group", { name: "Loud and Quiet" })).toBeVisible();
     expect(ticks()).toEqual([true, false, false, false, false, false, false]);
     await expect.element(box("Ack timeout")).toBeDisabled();
@@ -587,7 +590,7 @@ describe("the Route editor's Loud and Quiet", () => {
       .element(box("Ack timeout"))
       .toHaveAccessibleDescription("The ack timeout is off on this Route");
     await expect.element(removeAck()).not.toBeChecked();
-    await save();
+    await clickSave();
     await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
     expect(lastInput(saved).policy).toMatchObject({
       loud_events: ["new_alert_group"],
@@ -605,16 +608,19 @@ describe("the Route editor's Loud and Quiet", () => {
 
   test("turning the ack timeout on ticks Ack timeout, which may be unticked before saving", async () => {
     const route = routeOf();
-    const { save: saved } = await renderForm({ ...route, policy: informational(route.policy) }, {
-      create: true,
-    });
+    const { save: saved } = await renderForm(
+      { ...route, policy: informational(route.policy) },
+      {
+        create: true,
+      },
+    );
     await expect.element(box("Ack timeout")).toBeDisabled();
     await page.getByRole("switch", { name: "Ack timeout", exact: true }).click();
     await expect.element(box("Ack timeout")).toBeEnabled();
     await expect.element(box("Ack timeout")).toBeChecked();
     await box("Ack timeout").click();
     await expect.element(box("Ack timeout")).not.toBeChecked();
-    await save();
+    await clickSave();
     await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
     expect(lastInput(saved).policy).toMatchObject({
       ack_timeout: { enabled: true },
@@ -632,7 +638,7 @@ describe("the Route editor's Loud and Quiet", () => {
     await expect.element(box("Ack timeout")).toBeEnabled();
     await expect.element(box("Ack timeout")).not.toBeChecked();
     await expect.element(removeAck()).toBeChecked();
-    await save();
+    await clickSave();
     await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
     expect(lastInput(saved).policy).toMatchObject({
       loud_events: quietAck,
@@ -650,7 +656,7 @@ describe("the Route editor's Loud and Quiet", () => {
     await expect.element(box("Ack timeout")).toBeChecked();
     await box("Reopen").click();
     await removeAck().click();
-    await save();
+    await clickSave();
     await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
     expect(lastInput(saved).policy).toMatchObject({
       ack_timeout: { enabled: false },
@@ -665,7 +671,7 @@ describe("the Route editor's Loud and Quiet", () => {
     const { save: saved } = await renderForm({ ...route, policy: earlier });
     await expect.element(box("New Alert Group")).toBeChecked();
     expect(ticks()).toEqual([true, true, true, true, true, true, true]);
-    await save();
+    await clickSave();
     await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
     expect(lastInput(saved).policy).toMatchObject({
       loud_events: ALL_LOUD,
@@ -694,7 +700,7 @@ describe("the Route editor's Loud and Quiet", () => {
     );
     await renderForm(routeOf(), { save: save422 });
     await expect.element(box("New Alert Group")).toBeChecked();
-    await save();
+    await clickSave();
     await expect
       .element(loudQuiet().getByRole("alert"))
       .toHaveTextContent("This value is listed twice.");
@@ -723,7 +729,9 @@ describe("the Route editor's Loud and Quiet", () => {
     }
     await expect.element(removeAck()).toBeChecked();
     await expect
-      .element(loudQuiet().getByRole("link", { name: "Learn more: Loud and Quiet (opens in a new tab)" }))
+      .element(
+        loudQuiet().getByRole("link", { name: "Learn more: Loud and Quiet (opens in a new tab)" }),
+      )
       .toBeVisible();
   });
 });

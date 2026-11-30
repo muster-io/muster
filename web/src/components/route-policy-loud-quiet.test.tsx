@@ -108,7 +108,10 @@ function Harness({
 function providers(children: ReactNode) {
   // "Learn more" reads the documentation version from the session, which the root route has read.
   const queryClient = new QueryClient();
-  queryClient.setQueryData(SESSION_QUERY_KEY, { session: null, ended: false } satisfies SessionRead);
+  queryClient.setQueryData(SESSION_QUERY_KEY, {
+    session: null,
+    ended: false,
+  } satisfies SessionRead);
   return (
     <I18nextProvider i18n={i18n}>
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
@@ -211,7 +214,10 @@ describe("RoutePolicyLoudQuiet", () => {
     await expect.element(link).toHaveTextContent("Learn more");
     await expect
       .element(link)
-      .toHaveAttribute("href", "https://muster-io.github.io/muster/latest/concepts/loud-and-quiet/");
+      .toHaveAttribute(
+        "href",
+        "https://muster-io.github.io/muster/latest/concepts/loud-and-quiet/",
+      );
     await expect.element(link).toHaveAttribute("data-docs", "field.loud_quiet");
   });
 
@@ -249,7 +255,9 @@ describe("RoutePolicyLoudQuiet", () => {
 
   test("shows the refusals of the API in the section", async () => {
     await renderSection(PAGING, { loud_events: "duplicate", new_alerts_remove_ack: "invalid" });
-    await expect.element(section().getByRole("alert")).toHaveTextContent("This value is listed twice.");
+    await expect
+      .element(section().getByRole("alert"))
+      .toHaveTextContent("This value is listed twice.");
     await expect.element(removeAck()).toHaveAttribute("aria-invalid", "true");
     await expect.element(removeAck()).toHaveAccessibleDescription(/This value is not valid\./);
   });
@@ -257,7 +265,9 @@ describe("RoutePolicyLoudQuiet", () => {
   test("speaks Russian", async () => {
     await i18n.changeLanguage("ru");
     await renderSection(INFORMATIONAL);
-    await expect.element(page.getByRole("group", { name: "Громкие и тихие события" })).toBeVisible();
+    await expect
+      .element(page.getByRole("group", { name: "Громкие и тихие события" }))
+      .toBeVisible();
     await expect
       .element(page.getByRole("group", { name: "Громкие и тихие события" }))
       .toHaveAccessibleDescription(
