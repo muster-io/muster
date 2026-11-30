@@ -217,16 +217,17 @@ func storedLayout(own *MessageLayout) ([]byte, error) {
 }
 
 // layoutOf is the effective layout of a Route whose routes.message_layout is stored, and whether it is its own:
-// Muster's default as it is now while the column is null. A stored layout that does not parse, as one written by a
-// later version may not, reads as Muster's default marked as the Route's own, so that the Route stays readable and
-// writable: sent back unchanged it writes nothing, a reset stores null and a new layout replaces it. The renderer
-// reports such a layout (S-211); a read of the Route logs nothing.
+// Muster's default as it is now while the column is null. A stored layout that does not parse or that Validate
+// refuses — a JSON null, or a block, a field or a bound of a later version — reads as Muster's default marked as the
+// Route's own, so that the Route stays readable and writable and a read never breaks the API's enums: sent back
+// unchanged it writes nothing, a reset stores null and a new layout replaces it. The renderer reports such a layout
+// (S-211); a read of the Route logs nothing.
 func layoutOf(stored []byte) (MessageLayout, bool) {
 	if stored == nil {
 		return DefaultMessageLayout(), false
 	}
 	var l MessageLayout
-	if err := json.Unmarshal(stored, &l); err != nil {
+	if err := json.Unmarshal(stored, &l); err != nil || l.Validate() != nil {
 		return DefaultMessageLayout(), true
 	}
 	return l.clone(), true
