@@ -27,6 +27,7 @@ files_touched:
   - internal/delivery/enqueue_test.go
   - internal/messages/replies.go
   - internal/messages/replies_test.go
+  - internal/messages/query.sql
   - internal/messages/texts/en.json
   - internal/messages/texts/ru.json
   - internal/api/alertgroups.go
@@ -172,6 +173,13 @@ None.
   Quiet Root message update is not a separate row.
 - This story changes the web Timeline only for the reason code, so that the type check passes after the spec changes;
   the Route form is S-200.
+- `internal/messages/query.sql` was added to `files_touched` while the story was worked: the reply names the Owner the
+  removal took the acknowledgement from, who is the entry's `previous_owner_user_id`, and `GetReplyEntry` read the
+  Owner's name from `owner_user_id` only, which the removal leaves empty; it now falls back to the previous Owner.
+  The reply tells the removal from other new Alerts by the reason its entry records, "New Alerts arrived".
+- A start-over marks `started_over` only a run still running when it starts the chains again; the acknowledgement that
+  the removal ends already stopped the runs of the earlier start with `acknowledge`, so after a removal they keep that
+  stop and none is `started_over` (`runs_integration_test.go`).
 
 ## Coverage
 
