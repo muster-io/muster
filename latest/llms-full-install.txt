@@ -651,6 +651,10 @@ while the schema is still dirty.
     migration refuses schema 58 with `schema_too_new`, so going back to 0.2.0 needs the database backup taken before
     the upgrade, as [Upgrades](https://muster-io.github.io/muster/latest/operations/upgrades.md) describes.
 
+    Migration 0060 adds the theme of the web UI to each User's profile; every existing User reads `system`, which
+    follows the browser as before. It is expand only: a 0.2.0 replica that still runs during a rolling update neither
+    reads nor writes the column, and a profile it saves keeps the theme already there.
+
 0.2.0
 :   **0.1.x can crash-loop on a Route with a line template.** On 0.1.4 and earlier, Muster panics when it re-renders
     the Root message of an Alert Group that has no Alerts to list on a Route with a
