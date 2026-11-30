@@ -17,6 +17,7 @@ import i18n from "../i18n";
 import {
   type ActionDraft,
   type RuleName,
+  type RulesOwner,
   checkDraft,
   newAction,
 } from "../lib/notification-rule-editor";
@@ -36,6 +37,7 @@ interface Setup {
   rule?: RuleName;
   contacts?: GatewayContact[] | null;
   kept?: [string, number][];
+  owner?: RulesOwner;
 }
 
 function Harness({ setup }: { setup: Setup }) {
@@ -51,6 +53,7 @@ function Harness({ setup }: { setup: Setup }) {
   return (
     <>
       <NotificationRulePreview
+        owner={setup.owner}
         rule={rule}
         actions={actions}
         check={checks[rule]}
@@ -156,6 +159,19 @@ describe("the preview", () => {
     await renderPreview({ actions: [wait(2)] });
     expect(moments()).toEqual([]);
     await expect.element(page.getByTestId("preview-stops")).toBeVisible();
+  });
+});
+
+describe("the title names whom the rule Pages", () => {
+  test.each([
+    [{ kind: "user", id: "SR0000000000PE", name: "Petr Example" }, "en", "What happens when Petr Example is Paged importantly"],
+    [{ kind: "organization" }, "en", "What happens when someone who follows these rules is Paged importantly"],
+    [{ kind: "user", id: "SR0000000000PE", name: "Petr Example" }, "ru", "Что произойдёт, когда пользователя Petr Example вызовут важно"],
+    [{ kind: "organization" }, "ru", "Что произойдёт, когда того, кто следует этим правилам, вызовут важно"],
+  ] as const)("%o in %s", async (owner, language, title) => {
+    await i18n.changeLanguage(language);
+    await renderPreview({ actions: [mention()], owner, contacts: owner.kind === "organization" ? null : undefined });
+    await expect.element(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
   });
 });
 

@@ -2199,6 +2199,7 @@
       "current": "The rules as they are now:",
       "equalOrganization": "These are the Organization's rules. Saved here, they will no longer follow its changes.",
       "firstSave": "Your rules will no longer follow the Organization's rules. 'Reset to the Organization's rules' brings that back.",
+      "firstSaveUser": "{{name}}'s rules will no longer follow the Organization's rules. 'Reset to the Organization's rules' brings that back.",
       "gatewayAt": "Call through: action {{number}}",
       "kinds": {
         "call": "Call through a Notification gateway",
@@ -2219,12 +2220,15 @@
       "moveUp": "Move up",
       "moveUpAt": "Move up: action {{number}}",
       "optionUnavailable": "{{name}} — {{reason}}",
+      "organizationFollow": "Users who follow these rules follow a change at once.",
       "preview": {
         "importantly": "importantly",
         "moment": "{{when}}: {{what}}",
         "normally": "normally",
         "stops": "Stops as soon as someone acknowledges, snoozes or resolves the Alert Group, or the chain stops or starts over",
         "title": "What happens when you are Paged {{importance}}",
+        "titleOrganization": "What happens when someone who follows these rules is Paged {{importance}}",
+        "titleUser": "What happens when {{name}} is Paged {{importance}}",
         "unreachable": "a call that reaches nobody: {{reason}}"
       },
       "problems": {

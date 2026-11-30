@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-// The editor of whole Notification rule sequences (C-41.FR-1 to FR-6, FR-8, FR-10): "Normal" and "Important" together,
-// one under the other at phone width, each starting from the sequence in effect, its list of actions with the preview
-// under it. The checks of notification_rule.limits keep "Save" unavailable while a problem remains; "Save" stores both
-// rules as custom with If-Match, and a save that changes nothing sends nothing. Before the first save of a person who
-// follows the Organization's rules the editor says that they will no longer follow them; while the edited rules equal
-// the Organization's current ones it says so, with "Reset to the Organization's rules". A stale If-Match shows the
-// rules as they are now beside the edits, which stay; a 422 shows its problems at the actions and rules its pointers
-// name. "Cancel" leaves the rules as they were; leaving the page with unsaved edits asks first, through the router's
-// blocker and the browser's beforeunload. The owner of the rules sets the text of a gateway without a confirmed contact
-// and the operations that read and save them. A person's rules are never managed by the Terraform provider, so the
-// editor shows no "Managed by" marker.
+// The editor of whole Notification rule sequences (C-41.FR-1 to FR-10): "Normal" and "Important" together, one under
+// the other at phone width, each starting from the sequence in effect, its list of actions with the preview under it.
+// The checks of notification_rule.limits keep "Save" unavailable while a problem remains, and a save that changes
+// nothing sends nothing. The owner of the rules sets the rest: the signed-in person's and a User's rules are stored as
+// custom with If-Match, a call needs their confirmed contact, and before the first save of rules that follow the
+// Organization's the editor says that they will no longer follow them, while rules edited to equal the Organization's
+// current ones say so, with "Reset to the Organization's rules"; the Organization's default rules are stored as a change
+// of its settings with the If-Match of all of them, a call needs only a Notification gateway, and the editor says that
+// Users who follow them follow a change at once. A stale If-Match shows the rules as they are now beside the edits,
+// which stay; a 422 shows its problems at the actions and rules its pointers name. "Cancel" leaves the rules as they
+// were; leaving the page with unsaved edits asks first, through the router's blocker and the browser's beforeunload. A
+// person's and a User's rules are never managed by the Terraform provider, so the editor shows no "Managed by" marker;
+// the Organization's page shows its own warning above the editor.
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useBlocker } from "@tanstack/react-router";
@@ -21,16 +23,26 @@ import { useTranslation } from "react-i18next";
 
 import {
   getGetMyNotificationRulesQueryKey,
+  getGetUserNotificationRulesQueryKey,
   getMyNotificationRules,
+  getUserNotificationRules,
   resetMyNotificationRules,
   updateMyNotificationRules,
+  updateUserNotificationRules,
 } from "../api/gen/endpoints/notification-rules/notification-rules";
+import {
+  getGetOrganizationQueryKey,
+  getOrganization,
+  updateOrganization,
+} from "../api/gen/endpoints/organization/organization";
 import type {
   EntityRef,
   GatewayContact,
+  NotificationRuleAction,
   NotificationRuleSet,
   NotificationRules,
-  NotificationRulesUpdate,
+  NotificationRulesState,
+  Organization,
 } from "../api/gen/model";
 import { isApiError, problemText } from "../lib/api";
 import {
@@ -40,6 +52,7 @@ import {
   RULE_NAMES,
   type RuleName,
   type RuleProblem,
+  type RulesOwner,
   checkDraft,
   draftOf,
   issuesOf,
@@ -52,6 +65,7 @@ import { ruleWords } from "../lib/notification-rules";
 import { GatewayUnavailable } from "./gateway-unavailable";
 import { NotificationRuleList } from "./notification-rule-list";
 import { NotificationRulePreview } from "./notification-rule-preview";
+import { organizationInput } from "./organization-form";
 import { Alert, AlertDescription } from "./ui/alert";
 import { Button } from "./ui/button";
 import {
@@ -63,34 +77,119 @@ import {
   DialogTitle,
 } from "./ui/dialog";
 
-/**
- * Whose rules the editor edits: the signed-in person's, in the profile. A User's on their page and the Organization's
- * default rules join this union with their pages.
- */
-export type RulesOwner = { kind: "me" };
+export type { RulesOwner } from "../lib/notification-rule-editor";
 
-/** How the rules of an owner are read and saved, and the owner's text for a gateway without a confirmed contact. */
+/** The rules an editor edits as read: a person's with their state, or the Organization's, which have none. */
+interface RulesRead {
+  /** The state of a person's rules; null for the Organization's default rules. */
+  state: NotificationRulesState | null;
+  normal: NotificationRuleAction[];
+  important: NotificationRuleAction[];
+  etag: string;
+  /** What the read answered, which the page's query keeps and the Organization's save sends back. */
+  source:
+    | { kind: "person"; rules: NotificationRules }
+    | { kind: "organization"; organization: Organization };
+}
+
+function personRead(rules: NotificationRules): RulesRead {
+  const { state, normal, important, etag } = rules;
+  return { state, normal, important, etag, source: { kind: "person", rules } };
+}
+
+function organizationRead(organization: Organization): RulesRead {
+  const { normal, important } = organization.notification_rules;
+  return {
+    state: null,
+    normal,
+    important,
+    etag: organization.etag,
+    source: { kind: "organization", organization },
+  };
+}
+
+function raw(read: RulesRead): NotificationRules | Organization {
+  return read.source.kind === "person" ? read.source.rules : read.source.organization;
+}
+
+/** How the rules of an owner are read and saved, and the owner's texts. */
 interface OwnerApi {
   queryKey: readonly unknown[];
-  read: () => Promise<NotificationRules>;
-  save: (update: NotificationRulesUpdate, etag: string) => Promise<NotificationRules>;
-  reset: () => Promise<NotificationRules>;
+  read: () => Promise<RulesRead>;
+  /** Stores both rules: a person's as custom, the Organization's as a change of its settings. */
+  save: (set: NotificationRuleSet, base: RulesRead) => Promise<RulesRead>;
+  /** "Reset to the Organization's rules"; none for the Organization's own rules. */
+  reset: ((base: RulesRead) => Promise<RulesRead>) | null;
+  /** Whether a call needs the owner's confirmed contact; the Organization has none. */
+  contacts: boolean;
+  /** Where the field errors of a refusal point: the Organization's rules are a field of its settings. */
+  pointer: string;
   noContact: (t: TFunction) => string;
+  /** The note under the rules: before the first save of rules that follow the Organization's, or always for its own. */
+  note: (t: TFunction, base: RulesRead) => string | null;
 }
+
+const ifMatch = (etag: string) => ({ headers: { "If-Match": etag } });
 
 function ownerApi(owner: RulesOwner): OwnerApi {
   switch (owner.kind) {
     case "me":
       return {
         queryKey: getGetMyNotificationRulesQueryKey(),
-        read: () => getMyNotificationRules(),
-        save: (update, etag) =>
-          updateMyNotificationRules(update, { headers: { "If-Match": etag } }),
-        reset: () => resetMyNotificationRules(),
+        read: () => getMyNotificationRules().then(personRead),
+        save: (set, base) =>
+          updateMyNotificationRules({ state: "custom", ...set }, ifMatch(base.etag)).then(
+            personRead,
+          ),
+        reset: () => resetMyNotificationRules().then(personRead),
+        contacts: true,
+        pointer: "",
         noContact: (t) => t("notificationRules.noContact"),
+        note: (t, base) =>
+          base.state === "organization" ? t("notificationRules.editor.firstSave") : null,
+      };
+    case "user":
+      return {
+        queryKey: getGetUserNotificationRulesQueryKey(owner.id),
+        read: () => getUserNotificationRules(owner.id).then(personRead),
+        save: (set, base) =>
+          updateUserNotificationRules(
+            owner.id,
+            { state: "custom", ...set },
+            ifMatch(base.etag),
+          ).then(personRead),
+        reset: (base) =>
+          updateUserNotificationRules(owner.id, { state: "organization" }, ifMatch(base.etag)).then(
+            personRead,
+          ),
+        contacts: true,
+        pointer: "",
+        noContact: (t) => t("notificationRules.noContactUser", { name: owner.name }),
+        note: (t, base) =>
+          base.state === "organization"
+            ? t("notificationRules.editor.firstSaveUser", { name: owner.name })
+            : null,
+      };
+    case "organization":
+      return {
+        queryKey: getGetOrganizationQueryKey(),
+        read: () => getOrganization().then(organizationRead),
+        save: (set, base) => {
+          if (base.source.kind !== "organization") {
+            return Promise.reject(new Error("the Organization's rules were not read"));
+          }
+          // Every other setting goes back as read, without the mark, which keeps it (C-33.FR-11).
+          const update = organizationInput(base.source.organization, { notification_rules: set });
+          return updateOrganization(update, ifMatch(base.etag)).then(organizationRead);
+        },
+        reset: null,
+        contacts: false,
+        pointer: "/notification_rules",
+        noContact: () => "",
+        note: (t) => t("notificationRules.editor.organizationFollow"),
       };
     default: {
-      const unknown: never = owner.kind;
+      const unknown: never = owner;
       return unknown;
     }
   }
@@ -116,8 +215,12 @@ function gatewayNames(live: readonly EntityRef[], read: NotificationRuleSet): Ma
 }
 
 /** Issues of a 422 at the actions of the draft that was sent. */
-function issuesAt(sent: Draft, errors: readonly { pointer: string; code: string }[]) {
-  const { issues, rest } = issuesOf(errors);
+function issuesAt(
+  sent: Draft,
+  errors: readonly { pointer: string; code: string }[],
+  prefix: string,
+) {
+  const { issues, rest } = issuesOf(errors, prefix);
   const out: Issue[] = [];
   for (const issue of issues) {
     if (issue.index === null) {
@@ -136,13 +239,13 @@ function issuesAt(sent: Draft, errors: readonly { pointer: string; code: string 
 
 export interface NotificationRulesEditorProps {
   owner: RulesOwner;
-  /** The rules in effect when the editor opened. */
-  rules: NotificationRules;
-  /** The owner's contacts at Notification gateways. */
+  /** The rules in effect when the editor opened: a person's, or the Organization as read for its own. */
+  rules: NotificationRules | Organization;
+  /** The owner's contacts at Notification gateways; none for the Organization. */
   contacts: readonly GatewayContact[];
   /** The Notification gateways the viewer knows. */
   gateways: readonly EntityRef[];
-  /** The Organization's current rules; undefined until they are read. */
+  /** The Organization's current rules, which a person's are compared with; undefined until read, or for its own. */
   organization: NotificationRuleSet | undefined;
   onClose: () => void;
 }
@@ -160,29 +263,38 @@ export function NotificationRulesEditor({
   const queryClient = useQueryClient();
   const api = ownerApi(owner);
   // The rules the edits apply to: those read when the editor opened, or after a stale If-Match those read then.
-  const [base, setBase] = useState(rules);
-  const [draft, setDraft] = useState<Draft>(() => draftOf(rules));
-  const [current, setCurrent] = useState<NotificationRules | null>(null);
+  const [base, setBase] = useState<RulesRead>(() =>
+    "notification_rules" in rules ? organizationRead(rules) : personRead(rules),
+  );
+  const [draft, setDraft] = useState<Draft>(() => draftOf(base));
+  const [current, setCurrent] = useState<RulesRead | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [failure, setFailure] = useState<unknown>(null);
-  const done = (fresh: NotificationRules) => {
-    queryClient.setQueryData(api.queryKey, fresh);
+  const done = (fresh: RulesRead) => {
+    queryClient.setQueryData(api.queryKey, raw(fresh));
     onClose();
   };
   const save = useMutation({
-    mutationFn: ({ update, etag }: { update: NotificationRulesUpdate; etag: string }) =>
-      api.save(update, etag),
+    mutationFn: ({ set, from }: { set: NotificationRuleSet; from: RulesRead }) =>
+      api.save(set, from),
     onSuccess: done,
   });
-  const reset = useMutation({ mutationFn: () => api.reset(), onSuccess: done });
+  const reset = useMutation({
+    mutationFn: (from: RulesRead) => (api.reset === null ? Promise.resolve(from) : api.reset(from)),
+    onSuccess: done,
+  });
   const pending = save.isPending || reset.isPending;
 
   const live = liveGateways(gateways, base);
   const names = gatewayNames(live, base);
-  const confirmed = contacts.filter((c) => c.confirmed);
-  const callable = new Set(
-    live.filter((g) => confirmed.some((c) => c.connection.id === g.id)).map((g) => g.id),
-  );
+  // The Organization has no contacts: a call is offered through every Notification gateway.
+  const confirmed = api.contacts ? contacts.filter((c) => c.confirmed) : null;
+  const callable =
+    confirmed === null
+      ? null
+      : new Set(
+          live.filter((g) => confirmed.some((c) => c.connection.id === g.id)).map((g) => g.id),
+        );
   const checks = checkDraft(draft, {
     gateways: live,
     callable,
@@ -191,11 +303,12 @@ export function NotificationRulesEditor({
   });
   const sending = setOf(draft);
   const dirty = !sameSet(sending, base);
-  const following = base.state === "organization";
+  const note = api.note(t, base);
   // "Call" and "Don't call" keep the Organization's rules as they were when chosen (C-31.FR-2), so they follow its
   // changes no more than custom rules do: the note is for custom rules, and for those of the other two once edited.
   const equal =
-    !following &&
+    api.reset !== null &&
+    base.state !== "organization" &&
     (base.state === "custom" || dirty) &&
     organization !== undefined &&
     sameSet(sending, organization);
@@ -230,11 +343,8 @@ export function NotificationRulesEditor({
 
   const reload = async () => {
     try {
-      const fresh = await queryClient.fetchQuery({
-        queryKey: api.queryKey,
-        queryFn: api.read,
-        staleTime: 0,
-      });
+      const fresh = await api.read();
+      queryClient.setQueryData(api.queryKey, raw(fresh));
       setBase(fresh);
       setCurrent(fresh);
     } catch (err) {
@@ -243,7 +353,8 @@ export function NotificationRulesEditor({
   };
 
   const onSave = () => {
-    if (base.state === "custom" && !dirty) {
+    // Custom rules, or the Organization's, saved unchanged change nothing; the other states become custom.
+    if ((base.state === "custom" || base.state === null) && !dirty) {
       onClose();
       return;
     }
@@ -252,7 +363,7 @@ export function NotificationRulesEditor({
     setFailure(null);
     setCurrent(null);
     save.mutate(
-      { update: { state: "custom", ...setOf(sent) }, etag: base.etag },
+      { set: setOf(sent), from: base },
       {
         onError: (err) => {
           if (isApiError(err) && err.status === 412) {
@@ -260,7 +371,7 @@ export function NotificationRulesEditor({
             return;
           }
           if (isApiError(err) && err.status === 422 && (err.errors?.length ?? 0) > 0) {
-            const found = issuesAt(sent, err.errors ?? []);
+            const found = issuesAt(sent, err.errors ?? [], api.pointer);
             setIssues(found.issues);
             if (found.rest.length > 0) {
               setFailure(err);
@@ -318,6 +429,7 @@ export function NotificationRulesEditor({
               onChange={(next) => edit(rule, next)}
             />
             <NotificationRulePreview
+              owner={owner}
               rule={rule}
               actions={draft[rule]}
               check={checks[rule]}
@@ -341,9 +453,12 @@ export function NotificationRulesEditor({
           </AlertDescription>
         </Alert>
       )}
-      {following && (
-        <p className="text-sm text-muted-foreground" data-testid="rules-first-save">
-          {t("notificationRules.editor.firstSave")}
+      {note !== null && (
+        <p
+          className="text-sm text-muted-foreground"
+          data-testid={owner.kind === "organization" ? "rules-follow" : "rules-first-save"}
+        >
+          {note}
         </p>
       )}
       {equal && (
@@ -381,7 +496,7 @@ export function NotificationRulesEditor({
             disabled={pending}
             onClick={() => {
               setFailure(null);
-              reset.mutate(undefined, { onError: (err) => setFailure(err) });
+              reset.mutate(base, { onError: (err) => setFailure(err) });
             }}
           >
             {t("notificationRules.reset")}
