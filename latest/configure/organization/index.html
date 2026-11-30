@@ -3376,6 +3376,16 @@ the default, or <strong>Only the buttons I tick</strong>, with a tick box for <s
 <strong>Resolve</strong>, each Snooze duration of your Routes and both Snooze presets. <strong>What a Root message shows</strong> lists the
 buttons of a firing and of an acknowledged Root message and follows each tick box. Hidden actions stay in Muster
 and in the Text commands of Bridges. See <a href="../../concepts/statuses-and-commands/#button-sets">Button sets</a>.</dd>
+<dt><strong>Default notification rules</strong> (<code>organization.notification_rules</code>, normal a Mention; important a Mention, a wait of 5</dt>
+<dt>minutes and a Mention)</dt>
+<dd>The <a href="../../concepts/notification-rules/">Notification rules</a> of every User who follows the Organization's, in words.
+<strong>Edit sequences</strong> opens the <a href="../../concepts/notification-rules/#editor">editor of sequences</a> for an Admin with
+<code>organization:write</code>, with its checks, warnings and preview; a call is offered through any Notification gateway,
+since the Organization has no contacts, and the editor says "Users who follow these rules follow a change at
+once.". The rules have their own <strong>Save</strong>, outside the form above it, and a save of them is recorded as
+<code>organization.updated</code>. When the Organization's settings are managed by the Terraform provider, the warning at the
+top of the page stays shown while you edit, and the save succeeds and keeps the mark. A Responder cannot open the
+page, and the API refuses their change of the Organization with <code>403</code>.</dd>
 </dl>
 <p>From 0.2.0 the page has no <strong>Critical is Urgent</strong> switch: an Alert Group is
 <a href="../../concepts/routes-and-group-keys/#urgent">Urgent</a> exactly when its Severity level is critical.</p>

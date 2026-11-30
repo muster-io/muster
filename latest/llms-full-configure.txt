@@ -442,6 +442,17 @@ info.
     buttons of a firing and of an acknowledged Root message and follows each tick box. Hidden actions stay in Muster
     and in the Text commands of Bridges. See [Button sets](https://muster-io.github.io/muster/latest/concepts/statuses-and-commands.md#button-sets).
 
+**Default notification rules** (`organization.notification_rules`, normal a Mention; important a Mention, a wait of 5
+minutes and a Mention)
+:   The [Notification rules](https://muster-io.github.io/muster/latest/concepts/notification-rules.md) of every User who follows the Organization's, in words.
+    **Edit sequences** opens the [editor of sequences](https://muster-io.github.io/muster/latest/concepts/notification-rules.md#editor) for an Admin with
+    `organization:write`, with its checks, warnings and preview; a call is offered through any Notification gateway,
+    since the Organization has no contacts, and the editor says "Users who follow these rules follow a change at
+    once.". The rules have their own **Save**, outside the form above it, and a save of them is recorded as
+    `organization.updated`. When the Organization's settings are managed by the Terraform provider, the warning at the
+    top of the page stays shown while you edit, and the save succeeds and keeps the mark. A Responder cannot open the
+    page, and the API refuses their change of the Organization with `403`.
+
 From 0.2.0 the page has no **Critical is Urgent** switch: an Alert Group is
 [Urgent](https://muster-io.github.io/muster/latest/concepts/routes-and-group-keys.md#urgent) exactly when its Severity level is critical.
 
