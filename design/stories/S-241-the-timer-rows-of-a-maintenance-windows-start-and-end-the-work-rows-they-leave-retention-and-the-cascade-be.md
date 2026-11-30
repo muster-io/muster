@@ -36,6 +36,7 @@ acceptance:
   - "[C-34.FR-1, C-34.AC-9] The start and the end of a window are `timers` rows of the kinds `maintenance_window_start` and `maintenance_window_end` with the window in `maintenance_window_id`; `ClaimDueTimers` returns the window with the row, and the timer worker of any replica hands each kind to its handler in `internal/maintenance` as it hands every kind to its own, so with two replicas each fires once, on the business clock, and the development clock moves them (`worker_test.go`, `timers_test.go`, `test/e2e/maintenance_window_timers_test.go` with `E2E_REPLICAS=2`)."
   - "[C-34.FR-1, C-34.FR-3] Creating a window sets its two timer rows, the start of a window opened from now due at once; a change of a planned or active window moves them, closing it with `endMaintenanceWindow` and deleting a planned one remove them, and an ended window has none (`timers_test.go`, `maintenance_integration_test.go`)."
   - "[C-34.FR-16, C-34.AC-9] The start handler inserts, in the timer's transaction and only while the window is active at the business clock, one row `maintenance_window_keep_back` of `open_group_updates` with the window, and the end handler one row `maintenance_window_release` with the cause `window_ended`, each with a `NOTIFY` on `muster_open_group_updates`; with two replicas there is one row of each, and a stale start of a window closed meanwhile inserts none (`timers_test.go`, `maintenance_integration_test.go`, `test/e2e/maintenance_window_timers_test.go` with `E2E_REPLICAS=2`)."
+  - "[C-34.FR-16] The end handler, the early close and the cascade's close lock the window's row `FOR UPDATE` and stamp `released_at` under that lock before they insert the release row, in one transaction; a second transaction that holds the row `FOR SHARE` delays the release until it commits (`timers_test.go`, `maintenance_integration_test.go`)."
   - "[C-34.FR-3, C-34.FR-16] Closing an active window early removes its timer rows and inserts a release row with the cause `window_closed`; a change of an active window that can only release, `urgent_passes` turned on, inserts one with the cause `window_changed`; an insert for a window, kind and cause that already has a row waiting inserts nothing, through the unique index `open_group_updates_maintenance_window_key` and `ON CONFLICT DO NOTHING` (`timers_test.go`, `maintenance_integration_test.go`)."
   - "[C-34.FR-3, C-34.FR-5, C-34.AC-2] Deleting an Integration, a Route or a Team closes its active windows, each with a release row of the cause `window_deleted`, and deletes its planned ones, in the transaction of the delete, each recorded in the Audit log with a before/after diff, the actor and the Transport of the delete; an ended window stays (`maintenance_integration_test.go`, `test/e2e/maintenance_window_timers_test.go`)."
   - "[C-34.FR-3] The Leader's task `maintenance_window_retention` deletes in batches the windows that ended longer ago than `retention.audit_log`, and is safe to run twice (`leader_test.go`, `maintenance_integration_test.go`)."
@@ -95,7 +96,8 @@ issue: null
     and restores the previous CHECKs.
   - `schema.md` §5 says what each new kind walks, which S-242 implements: a keep_back row the open Alert Groups that the
     window's object covers, a release row the Alert Groups that `alert_group_maintenance_windows` (S-191) lists for the
-    window.
+    window; and §4 says that `maintenance_windows.released_at` is stamped under the window's row lock, in the
+    transaction that inserts its release row, and that a window with `released_at` set keeps nothing back any more.
 - **Timers** (`internal/timers`, finding M1 of the plan review): in `query.sql`, `ClaimDueTimers … RETURNING` gains
   `t.maintenance_window_id`, so that a claimed row carries its window; in `worker.go`, `Timer` gains
   `MaintenanceWindowID`, the claim fills it, and the worker dispatches the two kinds to their handlers through
@@ -115,6 +117,13 @@ issue: null
   window moves both, of an active one its end; closing early (`endMaintenanceWindow`) removes them and inserts a release
   row `window_closed`; a change of an active window that can only release, `urgent_passes` turned on, inserts a release
   row `window_changed`; deleting a planned window removes them with the window (`ON DELETE CASCADE`).
+- **Release under the window's row lock**: the end handler, the early close and the cascade's close each lock the
+  window's row `FOR UPDATE` and, under that lock and in the same transaction, stamp `maintenance_windows.released_at`
+  (S-190's column; the close also sets `ends_at` and `closed_at`) before they insert the release row. S-191's `Decide`
+  reads the windows that would keep an Alert Group back `FOR SHARE` and counts a window whose `released_at` is set as
+  no longer active, so a creation or a move that waited for the lock reads the window as released and is not kept back
+  by it, while one that took its lock first commits its `alert_group_maintenance_windows` row before the release row
+  exists, and S-242's walk finds it. A change that turns `urgent_passes` on updates the row, which takes the same lock.
 - **Safe to run twice** (ADR-0007): every insert of a work row is `INSERT … ON CONFLICT DO NOTHING` against
   `open_group_updates_maintenance_window_key`, so a second row for the same window, kind and cause is not inserted while
   one waits. A release row of another cause is a row of its own: a close or a deletion must release what an earlier
@@ -126,10 +135,11 @@ issue: null
   so that no import cycle arises): the packages `integrations`, `routing` and `teams` each declare the small interface
   they consume in the transaction of their delete, `WindowCloser` (`CloseOnDelete(ctx, tx, orgID, objectID)`), and
   `internal/runtime` wires `maintenance` into the three; `maintenance` imports none of them. In the transaction of the
-  delete it closes the object's active windows — `ends_at` and `closed_at` set to now, the timer rows removed, a release
-  row `window_deleted` inserted — and deletes its planned ones, each with an Audit log entry
-  (`maintenance_window.updated` or `maintenance_window.deleted`) with a before/after diff and the actor and Transport of
-  the delete; an ended window stays. The objects are deleted softly, so the foreign keys of S-190 never act.
+  delete it closes the object's active windows — under the window's row lock, `ends_at`, `closed_at` and `released_at`
+  set to now, the timer rows removed, a release row `window_deleted` inserted — and deletes its planned ones, each with
+  an Audit log entry (`maintenance_window.updated` or `maintenance_window.deleted`) with a before/after diff and the
+  actor and Transport of the delete; an ended window stays. The objects are deleted softly, so the foreign keys of
+  S-190 never act.
 - **Leader** (`internal/leader/tasks.go`): a new `Work` function field, `MaintenanceWindowRetention`, and its task
   `maintenance_window_retention` (as `thread_reply_retention`), which deletes in batches the windows that ended longer
   ago than `retention.audit_log`; the SQL is in `internal/maintenance/query.sql`, `internal/runtime` wires it; it is

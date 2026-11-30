@@ -5,7 +5,7 @@ capability: C-37
 kind: be
 layer: L2
 depends_on: [S-203, S-126, S-168, S-113, S-081, S-075, S-100, S-067, S-204, S-243]
-covers: [C-37.FR-1, C-37.FR-7, C-37.FR-10, C-37.FR-11, C-37.FR-15, C-37.AC-1, C-37.AC-5, C-37.AC-6, C-37.AC-7, C-37.AC-8, C-37.AC-13, C-09.FR-14, C-09.FR-22]
+covers: [C-37.FR-1, C-37.FR-7, C-37.FR-8, C-37.FR-10, C-37.FR-11, C-37.FR-15, C-37.AC-1, C-37.AC-5, C-37.AC-6, C-37.AC-7, C-37.AC-8, C-37.AC-13, C-09.FR-14, C-09.FR-22]
 files_touched:
   - internal/messages/layout.go
   - internal/messages/layout_test.go
@@ -50,6 +50,7 @@ acceptance:
   - "[C-37.FR-11, C-37.AC-8] The Root messages of a main Alert Group show, Quietly, the line \"Attached: #1288, #1290\" with up to five numbers and \"+{K} more\", without links, and nothing is written in its Thread for an attachment; a press of Ack on the Root message of `#1287` in the fake Mattermost, Telegram and Slack servers and through the fake bridge acknowledges `#1288` too, and the private answer says \"Acknowledged #1287 and 1 attached Alert Group\" in the language of the Route, with the Russian plural (`render_test.go`, `replies_test.go`, `callback_test.go`, `presses_test.go`, `test/e2e/attach_messages_test.go`)."
   - "[C-37.FR-1] A messenger has no button and no Text command for Attach or Detach: the button sets, the Root message of any status and the Text commands of Bridges and Telegram offer none, and a Text command `attach` is answered as an unknown command (`buttons_test.go`, `commands_test.go`)."
   - "[C-37.FR-7, C-37.AC-13] While an attached Alert Group is kept back with its main Alert Group, its line is not published in a Destination where it was never published, a Destination it reaches meanwhile included, and is edited Quietly where it was; when its main Alert Group stops being kept back, the line is published Quietly in each Destination where it was never published and brought to its current state where it was, and no Thread reply \"The Maintenance window ended\" is sent for it (`publication_test.go`, `enqueue_test.go`, `threads_test.go`, `test/e2e/attach_messages_test.go`)."
+  - "[C-37.FR-7, C-37.FR-8, C-37.FR-10] While an Alert Group is kept back, the Thread replies of `attached` and `detached` are not sent (C-34.FR-11); an Attach that releases it (cause `attached`) publishes it Quietly as its line where it was never published and edits its Root message to the line, Quietly, where it was, with no Thread reply of C-34.FR-19; a Detach that releases it (cause `detached`) sends its `detached` reply, since it is no longer kept back, and is its first Publication where it was never published — Loud with the Mentions of the entries for `new_alert_group` if firing and nobody owns it (C-34.FR-18) — or, where it was published, edits its Root message back to its status and sends the Thread reply of C-34.FR-19 where it is firing and nobody owns it (`publication_test.go`, `enqueue_test.go`, `threads_test.go`, `test/e2e/attach_messages_test.go`)."
   - "[C-37.FR-15] The messenger column of the table of FR-15 is as it says — `attached` a Root message edit and a Thread reply, `alert_group_attached` a Root message update, `status_followed` an update of its line and on a resolve the Root message of its resolved status, `detached` an edit back and a Thread reply, `alert_group_detached` a Root message update — checked row by row in a table-driven test (`enqueue_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
@@ -108,6 +109,15 @@ issue: null
   `groups.Rendering` of `maintenance_ended`, `publication.go` publishes the line Quietly where it was never published —
   never Loudly, since every event of an attached Alert Group is Quiet (C-37.FR-7) — and brings it to date where it
   was, and `threads.go` sends no Thread reply "The Maintenance window ended" for it.
+- **A release by Attach or Detach** (`publication.go`, `enqueue.go`, `threads.go`; the causes `attached` and `detached`
+  of S-204): while an Alert Group is kept back, the Thread replies of `attached` and `detached` are not sent, as no
+  Thread reply is (C-34.FR-11); a Detach that releases it sends its `detached` reply, since it is no longer kept back.
+  An Attach that releases it publishes it Quietly as its line where it was never published, and edits its Root message
+  to the line, Quietly, where it was, with no Thread reply of C-34.FR-19 (C-37.FR-7). A Detach that releases it is its
+  first Publication where it was never published, under C-34.FR-18 (Loud if it is firing and nobody owns it), and
+  where it was published edits its Root message back to its status (C-37.FR-10) and sends the Thread reply of
+  C-34.FR-19 where it is firing and nobody owns it. Its chains start over once at that Detach, a rule of S-204. The
+  wording of the mark and of that reply for a release that is not a window's end is S-243's Open question 3.
 - **Threads** (`internal/delivery/threads.go`): a Thread reply that is due for an Alert Group found attached — a
   Reminder, an ack timeout notice, an earlier Page — is dropped (`thread_replies.state` `dropped`) and never sent; the
   replies of `attached` and `detached` are never dropped for that reason.
@@ -193,6 +203,7 @@ Destination then.
 |---|---|---|
 | C-37.FR-1 | partial | no button or Text command in messengers; the Commands and Permission are completed by S-202, the UI by S-207 |
 | C-37.FR-7 | partial | the messenger side of the rule: only an update of the line, a Quiet line in a new Destination, and the line of a kept-back attached Alert Group held and published Quietly at the release (journal D768); the status, loudness and independence of the main Alert Group are completed by S-203 |
+| C-37.FR-8 | partial | revised for L2 (journal D768): the messages of a Detach that ends the keeping back — the `detached` reply, the first Publication or the Root message edited back with the Thread reply of C-34.FR-19; what Detach keeps is S-202's, the chains starting over once S-204's |
 | C-37.FR-10 | full | |
 | C-37.FR-11 | full | |
 | C-37.FR-15 | partial | the messenger column; the state's rows S-202, S-203; webhooks S-206 |

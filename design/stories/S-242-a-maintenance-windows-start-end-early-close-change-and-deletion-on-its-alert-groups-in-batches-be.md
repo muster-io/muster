@@ -27,10 +27,11 @@ acceptance:
   - "[C-34.FR-16, C-34.AC-9] The worker of `open_group_updates` on every replica claims the rows `maintenance_window_keep_back` and `maintenance_window_release` and walks them as every kind: 50 Alert Groups a batch by id after `after_alert_group_id`, each batch one transaction that checks the lease, reads the window `FOR SHARE`, locks the Alert Groups in id order under the lock order of grouping, decides each with `KeepBack.Decide` and records the change through the dispatcher as a system transition, then adds to `affected_count` and moves the cursor and the lease; the transaction of the last batch deletes the row; a lost lease leaves the row to another replica, which resumes after the last committed batch, and an Alert Group already as decided is skipped, so a batch that runs twice records nothing more (`updates_test.go`, `groups_integration_test.go`, `test/e2e/maintenance_window_effects_test.go` with `E2E_REPLICAS=2`)."
   - "[C-34.FR-8, C-34.FR-13, C-34.AC-9] At the start of a window its keep_back row decides every open Alert Group that the window's object covers — of its Route; with an Alert of its Integration; with its Team among its Teams —, published or not, and each that the rules now keep back records a Quiet `maintenance_started` naming the window, once; one that another window already keeps back gains the window without a second entry; a keep_back row whose window is no longer active at the business clock is deleted without changing an Alert Group (`maintenance_test.go`, `effects_test.go`, `groups_integration_test.go`)."
   - "[C-34.FR-8, C-34.FR-13, C-34.FR-16, C-34.AC-9] At the end, the early close or the deletion of a window with its object, its release row decides again every Alert Group that `alert_group_maintenance_windows` lists for the window: one that another window still keeps back stays so, naming the windows left, until that one ends; the others record `maintenance_ended` with the row's cause — `window_ended`, `window_closed` or `window_deleted` — Loud with the Mentions of the entries for `new_alert_group` when firing and nobody owns it, Quiet otherwise (`maintenance_test.go`, `groups_integration_test.go`, `test/e2e/maintenance_window_effects_test.go`)."
+  - "[C-34.FR-8, C-34.FR-16] A creation that commits around the end of its window is released by the window's release row: in an integration test with two transactions, one creating an Alert Group that the window would keep back and one running the end handler, in either order of their locks, the Alert Group is either not kept back by the window or kept back and then released by the release row, whose last batch deletes the row only once no Alert Group lists the window in `alert_group_maintenance_windows` (`groups_integration_test.go`)."
   - "[C-34.FR-13, C-34.AC-4] A window closed early after the Alerts of its Alert Group resolved records on that Alert Group a Quiet `maintenance_ended` with the cause `window_closed` (`maintenance_test.go`, `test/e2e/maintenance_window_effects_test.go`)."
   - "[C-34.FR-8, C-34.FR-9, C-34.AC-12] A new window keeps back the Urgent Alert Groups it covers unless it lets Urgent Alert Groups through; turning `urgent_passes` on in an active window releases its Urgent Alert Groups at once with the cause `window_changed`, unless another window that does not let them through still keeps them back; an extended end and `urgent_passes` turned off again take back nothing already released (`maintenance_test.go`, `groups_integration_test.go`)."
   - "[C-34.FR-5, C-34.FR-22, C-34.AC-17] `maintenance_window_started` and `maintenance_window_ended` (INFO) are logged once each, after the last batch of a keep_back row and of a release row whose cause is `window_ended`, `window_closed` or `window_deleted`, with the window's `public_id`, its object and `affected_count`; a `window_changed` row logs nothing; with two replicas each is logged once; `muster_maintenance_kept_back_total{route}` also counts the Alert Groups that a start keeps back (`effects_test.go`, `metrics_test.go`, `test/e2e/maintenance_window_effects_test.go` with `E2E_REPLICAS=2`)."
-  - "[NFR-2] On one host, `make load-test` with `LOAD_TEST_FLAGS='-scenario l2 -maintenance-teams 20'` and with `LOAD_TEST_FLAGS='-scenario l2'` against the same `muster dev` built from this branch, interleaved ABBA with at least 3 runs per arm: P-44 (ingestion's 99th percentile at most 1 s) holds in every run, NFR-2 (delivery's 95th percentile at most 5 s) passes in at least as many runs with the flag as without it, and every keep_back row of the run finishes within 60 s of its window's start; the pull request carries the table of runs."
+  - "[NFR-2] On one host, `make load-test` with `LOAD_TEST_FLAGS='-scenario l2 -maintenance-teams 20'` and with `LOAD_TEST_FLAGS='-scenario l2'` against the same `muster dev` built from this branch, interleaved ABBA with at least 3 runs per arm: P-44 (ingestion's 99th percentile at most 1 s) holds in every run, NFR-2 (delivery's 95th percentile at most 5 s), for the Alert Groups that no window kept back, passes in at least as many runs with the flag as without it, every keep_back row of the run finishes within 60 s of its window's start, and the time the release rows took after the close is reported; the pull request carries the table of runs."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
 issue: null
@@ -81,6 +82,12 @@ issue: null
     window lets through.
   - Each batch reads the window `FOR SHARE`, so a close waits for a running batch of the start and a batch after the
     close finds the window ended.
+  - The last batch of a release row whose window is released (`released_at` set by S-241: every cause but
+    `window_changed`) checks in its transaction that no Alert Group still lists the window in
+    `alert_group_maintenance_windows` before it deletes the row; when one does — an Alert Group that a creation or a
+    move kept back by the window while the walk ran — it sets `after_alert_group_id` back to 0 and walks again. With
+    S-191's `Decide` reading the window `FOR SHARE` and counting a released window as no longer active, this closes the
+    race between a creation and the end of its window.
   - The walk queries are `groups`' own in `internal/groups/query.sql`, with `org_id` in every one (lint 1).
 - **`maintenance.Effects`** (`internal/maintenance/effects.go`, moved from S-191): the implementation of the interface
   that `groups` declares and consumes for the batches (ADR-0016: declared by its consumer), which `internal/runtime`
@@ -96,16 +103,21 @@ issue: null
   the Route of each.
 - **Load test** (`test/load/main.go`, `test/load/l2.go`; finding M5, journal D768): a flag `-maintenance-teams N`,
   `0` by default and taken by the scenario `l2` only, opens, when half the storm has been sent, a window from now on N
-  of the run's Teams through `createMaintenanceWindow`, reads `/metrics` at the end of the storm as always, then closes
-  the windows with `endMaintenanceWindow`. Through the database connection that `l2.go` already holds, it waits until
-  no keep_back row of those windows is left in `open_group_updates`, and the report adds how long that took from the
-  windows' start to their last batch; the run fails when it took longer than 60 s.
+  of the run's Teams through `createMaintenanceWindow`. Through the database connection that `l2.go` already holds, it
+  waits until no keep_back row of those windows is left in `open_group_updates`, and the report adds how long that took
+  from the windows' start to their last batch; the run fails when it took longer than 60 s. At the end of the storm it
+  reads `/metrics` as always, before it closes the windows, and its check of NFR-2 expects the deliveries of the Alert
+  Groups that no window kept back: the run's Alert Groups less the windows' `kept_back_count`, read through
+  `getMaintenanceWindow`, so that the flagged run does not fail by construction once S-192 holds the deliveries of the
+  kept-back ones. It then closes the windows with `endMaintenanceWindow`, waits through the same connection until no
+  `open_group_updates` row of the windows is left, and reports how long the release rows took from the close.
 - **Settings**: `maintenance.urgent_passes`.
 
 ## Steps
 
-1. Add the two kinds to the worker's claim and walk, with the walk queries. Check: `updates_test.go`,
-   `groups_integration_test.go` (a lost lease resumes after the last batch; a batch twice records nothing more).
+1. Add the two kinds to the worker's claim and walk, with the walk queries and the check of the last batch of a release
+   row. Check: `updates_test.go`, `groups_integration_test.go` (a lost lease resumes after the last batch; a batch twice
+   records nothing more; a creation and the end of its window in two transactions, in either order of their locks).
 2. Write `maintenance.Effects` and the transitions at a window's moments. Check: `effects_test.go`,
    `maintenance_test.go` (the start of a window over published and unpublished Alert Groups, an end with an overlapping
    window left, a close after the Alerts resolved, `urgent_passes` turned on).
@@ -151,7 +163,8 @@ off again, which take back nothing.
 The load test (NFR-2): on one host, `make load-test` with `LOAD_TEST_FLAGS='-scenario l2 -maintenance-teams 20'` and
 with `LOAD_TEST_FLAGS='-scenario l2'`, against the same `make dev` built from this branch, interleaved ABBA with at
 least 3 runs per arm. The pull request carries the table of runs — for each, the arm, ingestion's 99th percentile,
-delivery's 95th percentile and, with the flag, how long the keep_back rows took.
+delivery's 95th percentile for the Alert Groups that no window kept back and, with the flag, the windows'
+`kept_back_count`, how long the keep_back rows took from the start and how long the release rows took from the close.
 
 ## Open questions
 
@@ -175,7 +188,7 @@ None.
 | C-34.FR-8 | partial | the start, end, close, change and deletion of a window; creation, a move, joins and a rise are S-191's, Attach and Detach S-204's |
 | C-34.FR-9 | partial | a new window keeps back Urgent ones, and `urgent_passes` turned on releases them at once; an Urgent Alert Group at its creation and a rise are S-191's |
 | C-34.FR-13 | partial | the events at a window's moments with their causes; at an Alert Group's own moments S-191; the messenger effects S-192 and S-243 |
-| C-34.FR-16 | full | every Alert Group the window kept back is decided again on any replica; what is published then is S-243's, under FR-17 to FR-19 |
+| C-34.FR-16 | partial | every Alert Group the window kept back is decided again on any replica, and a creation around the end is not lost; with S-241, the durable release row, complete; what is published then is S-243's, under FR-17 to FR-19 |
 | C-34.FR-22 | partial | the log events and their counts, and the count of the start in `muster_maintenance_kept_back_total`; the metric at creation and moves is S-191's, `muster_maintenance_released_total` S-243's |
 | C-34.AC-4 | partial | the Quiet `maintenance_ended` of an early close; "Not posted" is S-243's |
 | C-34.AC-9 | partial | the decision at the start and the end with two replicas, each logged once; the times are S-241's, the Root message S-192's, the Thread reply S-243's, the chain S-193's |

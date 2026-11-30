@@ -98,13 +98,17 @@ issue: null
   §5): `maintenance_windows` — `id`, `org_id`, `public_id` (`CHECK ~ '^MW[0-9A-HJKMNP-TV-Z]{12}$'`), `object_type`,
   `integration_id`, `route_id`, `team_id` (exactly one set, by a CHECK; each FK `ON DELETE RESTRICT`, since the owning
   domain closes or deletes the windows first, S-241), `starts_at`, `ends_at` (`CHECK (ends_at > starts_at)`), `reason`,
-  `urgent_passes boolean NOT NULL DEFAULT false`, `created_by_user_id`, `created_at`, `closed_at`, `version` for the
-  ETag; indexes by object and by `(org_id, ends_at)`, which the pruning of S-241 and the check of S-191 for an active
-  window read. The Permissions are seeded by the migration as `0025` and `0046` do for theirs. The `timers` table is not
-  changed here: the timer rows of a window are S-241's.
+  `urgent_passes boolean NOT NULL DEFAULT false`, `created_by_user_id`, `created_at`, `closed_at`, `released_at` (the
+  moment the window's release row was inserted, by its end, its early close or the close of its object; written by
+  S-241 under the window's row lock and read by S-191, added here so that the table's one migration carries every
+  column, as S-202 adds `resolved_with_id`), `version` for the ETag; indexes by object and by `(org_id, ends_at)`,
+  which the pruning of S-241 and the check of S-191 for an active window read. The Permissions are seeded by the
+  migration as `0025` and `0046` do for theirs. The `timers` table is not changed here: the timer rows of a window are
+  S-241's.
 - **State** (C-34.FR-1): `planned` while the business clock is before `starts_at`, `active` from `starts_at` until
   `ends_at`, `ended` from `ends_at`; closing early sets `ends_at` and `closed_at` to now. The state is computed on every
   read and in the filter `state` of `listMaintenanceWindows` from the business clock, so no timer is needed to read it.
+  `released_at` stays null here; S-241 stamps it.
 - **Package** (`internal/maintenance`, ADR-0016: flat CRUD, `org_id` in every query): `windows.go` — the rules of
   C-34.FR-3, the state by the business clock and the Audit log with a before/after diff; `limits.go` —
   `maintenance.limits`.

@@ -21,6 +21,8 @@ files_touched:
   - internal/groups/dispatcher.go
   - internal/groups/events.go
   - internal/groups/events_test.go
+  - internal/groups/loudness.go
+  - internal/groups/loudness_test.go
   - internal/groups/transitions.go
   - internal/groups/grouping.go
   - internal/groups/move.go
@@ -59,7 +61,7 @@ acceptance:
   - "[C-34.FR-13, C-34.AC-18, C-09.FR-22] `maintenance_started` is Quiet without Mentions and `maintenance_ended` records its cause (`window_ended`, `window_closed`, `window_changed`, `window_deleted`, `urgent`, `team_joined`, `moved`) and is Loud with the Mentions of the entries for `new_alert_group` when the Alert Group is firing and nobody owns it, Quiet otherwise, each of the Timeline kind `system` and a system transition of the dispatcher with Muster as the actor; a table-driven test checks that every row of the L2 lifecycle event table for these events produces exactly one Timeline entry with its `event`, kind, `loudness` and `mentions` (`events_test.go`)."
   - "[C-34.FR-21, C-09.FR-1] `getAlertGroup` reads `kept_back` and the `maintenance_windows` that keep it back; `listAlertGroups` takes `kept_back`; the window's read and the `maintenance` of `getIntegration`, `getRoute` and `getTeam` count the Alert Groups kept back in `kept_back_count` (`alertgroups_test.go`, `list_test.go`, `keepback_integration_test.go`)."
   - "[C-34.FR-22, C-34.AC-17] `muster_maintenance_kept_back_total{route}` counts the Alert Groups that became kept back at their creation or a move, by Route `public_id`, and its row joins the metrics catalogue of reference.md (`metrics_test.go`)."
-  - "[NFR-2] On one host, `make load-test` with its defaults and with `LOAD_TEST_FLAGS='-scenario l2'`, against `muster dev` built from this branch and from `master`, interleaved ABBA with at least 3 runs per arm and no window active: P-44 (ingestion's 99th percentile at most 1 s) holds in every run of the branch, NFR-2 (delivery's 95th percentile at most 5 s) passes in at least as many runs as on `master`, and the mean `duration_ms` of `snapshot_processed` is not higher than `master`'s by more than 2 % at Welch's p < 0.05; the pull request carries the table of runs."
+  - "[NFR-2] On one host, `make load-test` with its defaults and with `LOAD_TEST_FLAGS='-scenario l2'`, against `muster dev` built from this branch and from `master`, interleaved ABBA with at least 3 runs per arm and no window active: P-44 (ingestion's 99th percentile at most 1 s) holds in every run of the branch, NFR-2 (delivery's 95th percentile at most 5 s) passes in at least as many runs as on `master`, and the Snapshots are no slower: the samples are the per-run mean `duration_ms` of `snapshot_processed` (n ≥ 3 per arm, `muster dev` restarted on a fresh database and `dev.log` truncated before each run), and the statement fails when the branch's mean exceeds 1.02 × `master`'s and a one-sided Welch's t-test gives p < 0.05; the pull request carries the table of runs."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
 issue: null
@@ -107,8 +109,9 @@ issue: null
   `kept_back_count` of `MaintenanceWindow` and of the `maintenance` of `Integration`, `Route` and `Team` (S-190) counts.
 - **Schema** (a new migration, expand only; the number is assigned by the orchestrator at dispatch; `schema.md`):
   `alert_groups.kept_back boolean NOT NULL DEFAULT false`, `alert_group_maintenance_windows` (`org_id`,
-  `alert_group_id` FK cascade, `maintenance_window_id` FK, primary key both) — the windows that keep it back, so the
-  banner and the cause name them — and an index of the kept-back open Alert Groups by Route. The index is built in a
+  `alert_group_id` FK cascade, `maintenance_window_id` FK `ON DELETE CASCADE`, so that the retention of S-241 never
+  fails on a leftover row; primary key both) — the windows that keep it back, so the banner and the cause name them —
+  and an index of the kept-back open Alert Groups by Route. The index is built in a
   transaction of its own with `SET LOCAL lock_timeout = '5s'` and `SET LOCAL statement_timeout = '5min'`, as `0053` to
   `0055` do (finding M6), so that on a busy `alert_groups` the migration fails fast instead of queueing Snapshots behind
   its lock. The two events have the Timeline kind `system` and a `system_event`, so the migration replaces four CHECKs
@@ -138,6 +141,12 @@ issue: null
   and `MaintenanceEnded`, which the dispatcher runs after every transition that can change the result — creation, move,
   Alerts that join, a Team that joins, a rise — and which S-242's batches run at a window's start, end, close, change
   and deletion.
+- **Windows read under their row lock** (S-241): when `Decide` keeps an Alert Group back, it reads the windows that keep
+  it back `FOR SHARE` in the caller's transaction, as S-242's batches do, and counts a window whose `released_at` is set
+  as no longer active. The end of a window, its early close and the close of its object lock the window's row
+  `FOR UPDATE` and stamp `released_at` before they insert its release row, so a creation or a move that commits around
+  that moment is either not kept back by the window or listed in `alert_group_maintenance_windows` before the release
+  row exists, and the release finds it (S-242).
 - **Fast path** (finding M5, journal D768): before any other query, `Decide` asks whether any window of the Organization
   is active at the business clock — one `EXISTS` on `maintenance_windows` that the index `(org_id, ends_at)` of S-190
   answers — and with none answers "not kept back" at once, without reading the Alert Group's Integrations and Teams; an
@@ -154,6 +163,9 @@ issue: null
 - **Internal alerts** (C-34.FR-22): the window of an Integration covers every Internal alert that carries its
   `integration` label — the immutable id of the Integration (C-06.FR-14) — read as "the Integration of the Alert" for
   the Alert Groups of the built-in Integration, `MusterHeartbeatLost` and `MusterSnapshotTruncated` among them.
+- **Loudness** (`internal/groups/loudness.go`, `loudness_test.go`): `maintenance_started` and `maintenance_ended` join
+  the always-Loud list of `loudness.go` (S-198), which merges first in the order of journal D768, with their own rules
+  of C-34.FR-13; the test that every row of `Table` is governed or always Loud meets them (S-198 Notes).
 - **Delivery's view** (`internal/delivery/enqueue.go`): the re-render after the change carries `kept_back` and the
   cause in `groups.Rendering`, which S-192 and S-243 read; this story adds the fields and a test that the table of
   events knows the two rows (`enqueue_test.go`).
@@ -181,8 +193,9 @@ issue: null
 4. Add the reads, the filter, `kept_back_count` and the spec. Check: `make generate-check`; `alertgroups_test.go`,
    `list_test.go`.
 5. Add the metric; write `test/e2e/maintenance_keep_back_test.go`. Check: the Verification below.
-6. Run the load test of NFR-2 on one host, ABBA against `master`. Check: the table of runs meets the statement
-   `[NFR-2]`; it goes into the pull request.
+6. Run the load test of NFR-2 on one host, ABBA against `master`, with `muster dev` restarted on a fresh database and
+   `dev.log` truncated before each run. Check: the table of runs and the one-sided Welch's t-test on the per-run means
+   meet the statement `[NFR-2]`; they go into the pull request.
 
 ## Verification
 
@@ -219,9 +232,11 @@ back (C-34.AC-11), and the table of C-34.AC-18.
 
 The load test (NFR-2): on one host, `make load-test` with its defaults and with `LOAD_TEST_FLAGS='-scenario l2'`,
 against `make dev` built from this branch and from `master` in turn, interleaved ABBA (`master`, branch, branch,
-`master`, …) with at least 3 runs per arm and no window active. The pull request carries the table of runs — for each,
-the arm, ingestion's 99th percentile and delivery's 95th percentile from the report, and the mean `duration_ms` of the
-`snapshot_processed` lines of `dev.log` — and the result of Welch's test on the means.
+`master`, …) with at least 3 runs per arm and no window active, `muster dev` restarted on a fresh database and `dev.log`
+truncated before each run. The samples are the per-run mean `duration_ms` of the `snapshot_processed` lines of
+`dev.log`; the statement fails when the branch's mean exceeds 1.02 × `master`'s and a one-sided Welch's t-test gives
+p < 0.05. The pull request carries the table of runs — for each, the arm, ingestion's 99th percentile and delivery's
+95th percentile from the report, and the run's mean `duration_ms` — and the result of the test.
 
 ## Open questions
 

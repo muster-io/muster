@@ -45,6 +45,7 @@ acceptance:
   - "[C-37.FR-6, C-37.AC-5] An Alert Group that the system detaches when its main Alert Group resolved by itself, and still has firing Alerts, is firing and its chain starts at step 1 and its ack timeout, where no chain applies, starts over (`attach_test.go`, `test/e2e/attach_chains_test.go`)."
   - "[C-32.FR-5] The table-driven test of the points that start, start over and stop the chains has the rows of an attachment: Attach stops, Detach of a firing Alert Group starts over, Detach of an acknowledged or snoozed one starts none, following starts none (`escalation_test.go`)."
   - "[C-34.FR-8, C-34.FR-13, C-37.FR-7, C-37.AC-13] With a Maintenance window on the Route of `#1287` only, `#1288` attached to `#1287` is kept back with it and records a Quiet `maintenance_started` without Mentions naming that window; when the window ends `#1288` is released with `#1287` in the same transaction, Quietly, and starts none of its chains. An Alert Group kept back by a window of its own Route and attached to `#1287` while no window keeps `#1287` back records a Quiet `maintenance_ended` with the cause `attached`; detached while its own window is still active, it is kept back again with `maintenance_started` and starts no chain, ack timeout or Reminder until that window ends; an Alert Group kept back only through its main Alert Group records `maintenance_ended` with the cause `detached` when it is detached (`maintenance_test.go`, `attach_test.go`, `groups_integration_test.go`, `test/e2e/attach_chains_test.go`)."
+  - "[C-37.FR-8, C-34.FR-8] An Attach of an Alert Group kept back by a window of its own Route to a main Alert Group kept back by another window records no event and names the main Alert Group's window in `maintenance_windows`; a Detach of a firing, unowned Alert Group that also ends its keeping back starts its chains over at their first step once, with one new `chain_generation`, or its ack timeout once where no chain applies (`maintenance_test.go`, `attach_test.go`, `escalation_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
 issue: null
@@ -107,22 +108,31 @@ issue: null
   `route.reminders` first interval (4 hours) later; kept snoozed it sets the end-of-Snooze timer at the end it kept, or
   none for a Snooze without an end. Unclaimed is evaluated as at any return to firing.
 - **Interplay with C-34** (C-34.FR-8 and FR-13, C-37.FR-7 and FR-8, as revised by journal D768): whether a Maintenance
-  window keeps an attached Alert Group back is decided on its main Alert Group only. `KeepBack.Decide` (S-191) answers
-  for an attached Alert Group from its main Alert Group — kept back exactly while it is, by its windows, whatever
-  windows cover its own Route, Integrations and Teams — and decides the main Alert Group by its own Alerts, never by
-  those of its attached ones. In `internal/groups/maintenance.go` and `attach.go`: the transition `attach` asks it after
-  the change and records `maintenance_started` (the main Alert Group's windows) or `maintenance_ended` (cause
-  `attached`) when the state changes; `MaintenanceStarted` and `MaintenanceEnded` on a main Alert Group, whether at
-  S-191's moments or in a batch of S-242, apply the same transition to its attached Alert Groups in the same
-  transaction, locked after it in the order of C-37.FR-3, with the main Alert Group's windows and cause, so that
+  window keeps an attached Alert Group back is decided on its main Alert Group only. `internal/groups/maintenance.go`
+  answers for an attached Alert Group from its main Alert Group — kept back exactly while it is, by its windows,
+  whatever windows cover its own Route, Integrations and Teams — before it ever calls S-191's `KeepBack.Decide`, which
+  is asked for the main Alert Group, by its own Alerts, never by those of its attached ones; `internal/maintenance`
+  stays unaware of attachments and this story changes none of its files. In `internal/groups/maintenance.go` and
+  `attach.go`: the transition `attach` takes the main Alert Group's state after the change and records
+  `maintenance_started` (the main Alert Group's windows) or `maintenance_ended` (cause `attached`) when the state
+  changes; an Attach of a kept-back Alert Group to a kept-back main one changes no state and records no event, but
+  replaces its `alert_group_maintenance_windows` rows with the main Alert Group's windows, so that the banner names the
+  window that keeps it back now. `MaintenanceStarted` and `MaintenanceEnded` on a main Alert Group, whether at S-191's
+  moments or in a batch of S-242, apply the same transition to its attached Alert Groups in the same transaction,
+  locked after it in the order of C-37.FR-3, with the main Alert Group's windows and cause, so that
   `alert_group_maintenance_windows` of an attached Alert Group names its main Alert Group's windows; the transition
-  `detach` decides it again by its own Route, Integrations and Teams, as at its creation, and records
-  `maintenance_started` or `maintenance_ended` (cause `detached`). While attached, both events are Quiet and carry no
-  Mentions, as every event on it (C-37.FR-7, S-203); a Detach records its event on an Alert Group no longer attached,
-  so its `maintenance_ended` follows C-34.FR-13 as any other. An Alert Group that is kept back after a Detach starts
-  nothing until no window keeps it back, as S-193 says: the two guards are one predicate in `escalation.go` and
-  `timers.go`, which S-193 writes, since C-34 comes before C-37 in the maintainer's order (journal D768), and this story
-  extends.
+  `detach` decides it again with `KeepBack.Decide`, by its own Route, Integrations and Teams, as at its creation, and
+  records `maintenance_started` or `maintenance_ended` (cause `detached`). While attached, both events are Quiet and
+  carry no Mentions, as every event on it (C-37.FR-7, S-203); a Detach records its event on an Alert Group no longer
+  attached, so its `maintenance_ended` follows C-34.FR-13 as any other. An Alert Group that is kept back after a
+  Detach starts nothing until no window keeps it back, as S-193 says: the two guards are one predicate in
+  `escalation.go` and `timers.go`, which S-193 writes, since C-34 comes before C-37 in the maintainer's order (journal
+  D768), and this story extends.
+- **One start-over on a Detach that releases**: a Detach of a firing Alert Group that nobody owns, which also ends its
+  keeping back (cause `detached`), is one point of C-32.FR-5 for C-37.FR-8 and C-34.FR-19 together: `syncChains`
+  starts its chains over at their first step once — one new `chain_generation` — or its ack timeout once where no
+  chain applies, at the moment of the Detach. This story owns that rule and its test; S-205 sends the messages of the
+  same Detach.
 - **Spec** (`api/openapi.yaml`): `MaintenanceEndedCause` gains `attached` and `detached`. No migration:
   `timeline_entries.cause` is `text` without a CHECK of its values (S-191).
 - **Documentation**: `docs/concepts/escalation-chains.md` gains the row "An attached Alert Group" in the table of what
@@ -224,7 +234,7 @@ None.
 | C-37.FR-5 | partial | the chains, ack timeout and Reminders never start by following; the status itself is completed by S-203 |
 | C-37.FR-6 | partial | the chain and the ack timeout of an Alert Group that the system detaches; the endings themselves are S-203's |
 | C-37.FR-7 | partial | revised for L2 (journal D768): kept back exactly while its main Alert Group is, Quietly, and starting nothing of its own when released; the status, the loudness and the independence of the main Alert Group are completed by S-203, the messengers by S-205 |
-| C-37.FR-8 | partial | chains, ack timeout and Reminders starting over, and whether a window keeps it back decided again on Detach (journal D768); what Detach keeps is completed by S-202 |
+| C-37.FR-8 | partial | chains, ack timeout and Reminders starting over — once on a Detach that also ends the keeping back — and whether a window keeps it back decided again on Detach (journal D768); what Detach keeps is completed by S-202, the messages of a releasing Detach by S-205 |
 | C-17.FR-1 | partial | revised for L2: the ack timeout and chains stop on Attach and start over on Detach; the first chain stops it (S-169), new Alerts that remove an acknowledgement start them over (S-199) |
 | C-32.FR-5 | partial | the rows of an attachment in the table of the points that start, start over and stop chains; the Maintenance-window rows are S-193's, the removal's S-199's |
 | C-37.AC-2 | full | |

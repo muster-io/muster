@@ -1267,7 +1267,7 @@ tag of 0.2.0 and ship in a 0.2.x patch release.
 | C-34.FR-13 | S-191 (part), S-242 (part), S-192 (part), S-243 (part), S-204 (part), S-195 (part) | complete | the events at an Alert Group's own moments (S-191) and at a window's (S-242); the update of `maintenance_started` and events mode (S-192); the effects of `maintenance_ended` at the release (S-243); the events of an attached Alert Group and the causes `attached` and `detached`, revised by journal D768 (S-204); the texts (S-195) |
 | C-34.FR-14 | S-193 | complete |  |
 | C-34.FR-15 | S-193 | complete |  |
-| C-34.FR-16 | S-241 (part), S-242 | complete | the durable release row that any replica claims (S-241); every Alert Group decided again (S-242) |
+| C-34.FR-16 | S-241 (part), S-242 (part) | complete | the durable release row that any replica claims (S-241); every Alert Group decided again (S-242) |
 | C-34.FR-17 | S-243 (part), S-195 (part) | complete | the rule (S-243); the delivery state's text (S-195) |
 | C-34.FR-18 | S-243 (part), S-193 (part) | complete | the publication with the mark (S-243); the chains and the ack timeout (S-193) |
 | C-34.FR-19 | S-243 (part), S-193 (part) | complete | the Thread reply and `destination_joined` (S-243); the chains starting over (S-193) |
@@ -1338,7 +1338,7 @@ S-208. They start after the tag of 0.2.0 and ship in a 0.2.x patch release.
 | C-37.FR-5 | S-203 (part), S-204 (part) | complete | following (S-203); starting no chain or timer of its own (S-204) |
 | C-37.FR-6 | S-203 (part), S-204 (part) | complete | the three endings (S-203); the chain and the ack timeout of an Alert Group that the system detaches start over (S-204) |
 | C-37.FR-7 | S-203 (part), S-204 (part), S-205 (part) | complete | the status, the loudness and the main Alert Group's independence (S-203); kept back with the main Alert Group, revised by journal D768 (S-204); the messengers, the held line among them (S-205) |
-| C-37.FR-8 | S-202 (part), S-204 (part) | complete | what Detach keeps (S-202); chains, ack timeout and Reminders starting over (S-204) |
+| C-37.FR-8 | S-202 (part), S-204 (part), S-205 (part) | complete | what Detach keeps (S-202); chains, ack timeout and Reminders starting over, once on a Detach that ends the keeping back (S-204); the messages of a Detach that ends the keeping back, revised by journal D768 (S-205) |
 | C-37.FR-9 | S-203 (part), S-206 (part) | complete | the Commands from any Transport (S-203); the bulk item (S-206) |
 | C-37.FR-10 | S-205 | complete |  |
 | C-37.FR-11 | S-205 | complete |  |

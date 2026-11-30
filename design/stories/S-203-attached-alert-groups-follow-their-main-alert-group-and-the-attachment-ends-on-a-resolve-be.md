@@ -48,7 +48,7 @@ acceptance:
   - "[C-37.FR-7, C-37.AC-7] A new critical Alert joining an attached, acknowledged warning Alert Group records Quiet entries only, without Mentions, the Owner's included, ends no Snooze, removes no acknowledgement and leaves it acknowledged; its Severity level and Teams follow its Alerts, and the Severity level, Urgent flag, Teams, Destinations and Escalation chains of the main Alert Group do not take its Alerts into account; `destination_joined` into a Destination it reaches meanwhile is Quiet (`loudness_test.go`, `transitions_test.go`, `groups_integration_test.go`)."
   - "[C-37.FR-9, C-37.AC-4] While an Alert Group is attached, Acknowledge, Unacknowledge, Resolve, Snooze and Unsnooze on it, from any Transport, are refused with `409` `alert_group_attached` and the message \"#1288 follows #1287; act on #1287, or detach it first\"; Add Note and Detach stay allowed; an acknowledgement reported by a Notification gateway is answered as one for an Alert Group someone owns (`commands_test.go`, `test/e2e/attach_follow_test.go`, `test/e2e/gateway_acknowledge_test.go`)."
   - "[C-37.FR-3] Every Command and system transition that touches a main Alert Group or an attached one locks the main Alert Group first and then its attached Alert Groups in the order of their ids, and following runs in the transaction of the change of the main Alert Group: an Acknowledge of the main Alert Group, a Detach of one attached and a resolve by the system, run concurrently, end without a deadlock and with consistent status and attachments (`walks_integration_test.go`, `groups_integration_test.go`)."
-  - "[NFR-2] On one host, `make load-test` with its defaults and with `LOAD_TEST_FLAGS='-scenario l2'`, against `muster dev` built from this branch and from `master`, interleaved ABBA with at least 3 runs per arm, with no Maintenance window and no attachment: P-44 (ingestion's 99th percentile at most 1 s) holds in every run of the branch, NFR-2 (delivery's 95th percentile at most 5 s) passes in at least as many runs as on `master`, and the mean `duration_ms` of `snapshot_processed` is not higher than `master`'s by more than 2 % at Welch's p < 0.05; the pull request carries the table of runs."
+  - "[NFR-2] On one host, `make load-test` with its defaults and with `LOAD_TEST_FLAGS='-scenario l2'`, against `muster dev` built from this branch and from `master`, interleaved ABBA with at least 3 runs per arm, with no Maintenance window and no attachment: P-44 (ingestion's 99th percentile at most 1 s) holds in every run of the branch, NFR-2 (delivery's 95th percentile at most 5 s) passes in at least as many runs as on `master`, and the Snapshots are no slower: the samples are the per-run mean `duration_ms` of `snapshot_processed` (n ≥ 3 per arm, `muster dev` restarted on a fresh database and `dev.log` truncated before each run), and the statement fails when the branch's mean exceeds 1.02 × `master`'s and a one-sided Welch's t-test gives p < 0.05; the pull request carries the table of runs."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
 issue: null
@@ -140,8 +140,9 @@ issue: null
    `transitions_test.go`.
 5. Add the refusals, the problem code and the texts. Check: `commands_test.go`; `make generate-check`.
 6. Write `test/e2e/attach_follow_test.go`. Check: the Verification below.
-7. Run the load test of NFR-2 on one host, ABBA against `master`. Check: the table of runs meets the statement
-   `[NFR-2]`; it goes into the pull request.
+7. Run the load test of NFR-2 on one host, ABBA against `master`, with `muster dev` restarted on a fresh database and
+   `dev.log` truncated before each run. Check: the table of runs and the one-sided Welch's t-test on the per-run means
+   meet the statement `[NFR-2]`; they go into the pull request.
 
 ## Verification
 
@@ -183,9 +184,11 @@ The load test (NFR-2): on one host, `make load-test` with its defaults and with 
 against `make dev` built from this branch and from `master` in turn, interleaved ABBA (`master`, branch, branch,
 `master`, …) with at least 3 runs per arm, with no Maintenance window and no attachment: the common path, on which the
 lock of the main Alert Group (C-37.FR-3) and the check of following run for every Snapshot and Command (finding M5,
-journal D768; no change to `test/load`). The pull request carries the table of runs — for each, the arm, ingestion's
-99th percentile and delivery's 95th percentile from the report, and the mean `duration_ms` of the `snapshot_processed`
-lines of `dev.log` — and the result of Welch's test on the means.
+journal D768; no change to `test/load`); `muster dev` is restarted on a fresh database and `dev.log` truncated before
+each run. The samples are the per-run mean `duration_ms` of the `snapshot_processed` lines of `dev.log`; the statement
+fails when the branch's mean exceeds 1.02 × `master`'s and a one-sided Welch's t-test gives p < 0.05. The pull request
+carries the table of runs — for each, the arm, ingestion's 99th percentile and delivery's 95th percentile from the
+report, and the run's mean `duration_ms` — and the result of the test.
 
 ## Open questions
 

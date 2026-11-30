@@ -448,9 +448,9 @@ _Avoid_: Silence, Mute, Downtime (as a name for a Maintenance window; "downtime"
 by it)
 
 **Kept back**:
-The state of an Alert Group that a Maintenance window covers: Muster goes on ingesting and grouping it and its status
-changes, but nothing new is delivered for it and no Escalation chain runs on it until no window keeps it back. An
-attached Alert Group is kept back exactly while its main Alert Group is.
+The state of an Alert Group that a Maintenance window holds by its rules: Muster goes on ingesting and grouping it and
+its status changes, but nothing new is delivered for it and no Escalation chain runs on it until no window keeps it
+back. An attached Alert Group is kept back exactly while its main Alert Group is.
 _Avoid_: Muted, Silenced, Suppressed, Paused
 
 **Destination check**:

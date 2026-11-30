@@ -23,12 +23,13 @@ files_touched:
   - templates/guides/upgrading-muster.md.tmpl
   - templates/guides/compatibility.md.tmpl
 acceptance:
-  - "[C-36.FR-8, C-36.FR-10] `muster_route` and `muster_default_route` take `policy.loud_events`, a set of the `MentionEvent` names checked at plan, and `policy.new_alerts_remove_ack`; the provider always sends both on create and update, taking a value that the configuration leaves out from its `profile` through `listRouteProfiles`, so a `muster_route` created under `informational` without either reads `loud_events` `[new_alert_group]` and `new_alerts_remove_ack` false in `getRoute`, never the seven Loud events that a create without them takes from the Paging profile, and a second plan shows no change (`TestAccRoute_loudness`, `TestAccDefaultRoute_loudness`)."
+  - "[C-36.FR-8, C-36.FR-10] `muster_route` takes `policy.loud_events`, a set of the `MentionEvent` names checked at plan, and `policy.new_alerts_remove_ack`; the provider always sends both on create and update, taking a value that the configuration leaves out from the resource's `profile` through `listRouteProfiles`, so a `muster_route` created under `informational` without either reads `loud_events` `[new_alert_group]` and `new_alerts_remove_ack` false in `getRoute`, never the seven Loud events that a create without them takes from the Paging profile, and a second plan shows no change (`TestAccRoute_loudness`)."
+  - "[C-36.FR-10] `muster_default_route` takes the same two attributes; it has no `profile`, so what its configuration leaves out keeps Muster's value, as S-187 says for its other attributes, and a configuration that sets them applies them and plans no change afterwards (`TestAccDefaultRoute_loudness`)."
   - "[C-36.FR-8] A name outside `MentionEvent` in `loud_events` is a diagnostic at plan, before any request; values that the configuration sets are sent as written; a changed `profile` changes only the values the configuration leaves out; an import takes the profile whose values the Route shares most, the two fields counted, so a Route created from the Informational profile through the API imports as `informational` and plans no change (`TestRouteLoudEventsValidation`, `TestAccRoute_loudnessProfile`, `TestAccRoute_import`)."
   - "[C-36.FR-10] After Muster is upgraded to the release that brings the fields, the first plan of a `muster_route` whose configuration leaves them out under `informational` shows the change from the seven Loud events that C-36.FR-10's migration gave the Route to `[new_alert_group]`, which the apply makes; the guide \"Upgrading Muster\" says so, and that a configuration that wants the loudness of L1 lists all seven (`TestAccRoute_loudnessUpgrade`, on a Route whose fields were set to the migration's values through the API; `make docs-check`)."
   - "[C-36.FR-8, C-36.FR-10] Against a Muster older than the release that brings the fields, a `muster_route` that sets `loud_events` or `new_alerts_remove_ack` fails on plan with a diagnostic that names Muster's version and the version they need, and one that leaves both out plans as before and sends neither; a development build warns and goes on (`TestFeatureVersions` against a stub `getSystemStatus`, `TestRouteLoudnessOldMuster` against a stub server)."
-  - "[C-43.FR-23] `muster_organization` takes `direct_messages` (`organization.direct_messages`), optional and computed: set to false it applies, `getOrganization` reads it false and a second plan shows no change; left out, it keeps Muster's value; against a Muster without it, setting it fails on plan as the Route fields do (`TestAccOrganization_directMessages`, `TestFeatureVersions`)."
-  - "[C-43.FR-3] An action of the kind `direct_message` in the default `notification_rules` of `muster_organization` fails at plan with a diagnostic at the action that a direct message names a person's own Account link, which the Organization has none of; for a value unknown at plan, Muster's `422` `direct_message_not_allowed` becomes a diagnostic at the same action; a person's own rules stay out of the provider (`TestOrganizationDirectMessageAction`, `TestAccOrganization_directMessageRefused`)."
+  - "`muster_organization` takes `direct_messages` (`organization.direct_messages`), optional and computed: set to false it applies, `getOrganization` reads it false and a second plan shows no change; left out, it keeps Muster's value; against a Muster without it, setting it fails on plan as the Route fields do (`TestAccOrganization_directMessages`, `TestFeatureVersions`)."
+  - "An action of the kind `direct_message` in the default `notification_rules` of `muster_organization` fails at plan with a diagnostic at the action that a direct message names a person's own Account link, which the Organization has none of; for a value unknown at plan, Muster's `422` `direct_message_not_allowed` becomes a diagnostic at the same action; a person's own rules stay out of the provider (`TestOrganizationDirectMessageAction`, `TestAccOrganization_directMessageRefused`)."
 verify: "make ci testacc"
 operator_attention: false
 issue: null
@@ -67,20 +68,21 @@ issue: null
   `new_alerts_remove_ack`), reads and writes `loud_events` (an array of `MentionEvent`) and `new_alerts_remove_ack` of
   `RoutePolicy`, and `direct_messages` of `Organization` and `OrganizationInput`.
 - **Versions** (`version.go`): the provider's minimum stays `0.2.0` (C-33.FR-4); a constant names the release that
-  brings the Loud and Quiet settings of Routes, and another the release that brings direct messages, beside those of
-  S-240. A `muster_route` or `muster_default_route` that sets `loud_events` or `new_alerts_remove_ack`, and a
-  `muster_organization` that sets `direct_messages`, fail on plan against an older Muster with "Muster {version} has no
-  {Loud and Quiet settings of Routes|direct messages}; they need Muster {minimum} or later"; leaving them out plans as
-  before, and against such a Muster the provider sends neither Route field. A version that cannot be compared, such as
-  a development build, warns as C-33.AC-1 says and goes on.
+  brings the Loud and Quiet settings of Routes, and another the release that brings direct messages, beside the other
+  feature-version constants. A `muster_route` or `muster_default_route` that sets `loud_events` or
+  `new_alerts_remove_ack`, and a `muster_organization` that sets `direct_messages`, fail on plan against an older
+  Muster with "Muster {version} has no {Loud and Quiet settings of Routes|direct messages}; they need Muster {minimum}
+  or later"; leaving them out plans as before, and against such a Muster the provider sends neither Route field. A
+  version that cannot be compared, such as a development build, warns as C-33.AC-1 says and goes on.
 - **Routes** (`route_common.go`, `resource_route.go`; C-36.FR-8, FR-10): `policy.loud_events`, a set of strings each
   one of the `MentionEvent` values of the generated client, checked at plan, and `policy.new_alerts_remove_ack`, a
   boolean, both optional and computed, on `muster_route` and `muster_default_route`. As for every policy field of
-  S-187, the provider takes a value the configuration leaves out from the `profile` of the resource through
+  S-187, the provider takes a value that the configuration of a `muster_route` leaves out from its `profile` through
   `listRouteProfiles`, on create and on every plan, and always sends both on create and update: a create without them
   takes the values of the Paging profile (C-36.FR-10), so a provider-created Informational Route gets
   `[new_alert_group]` and false, never all seven. An import's matching of a profile counts the two fields.
-  `muster_default_route` keeps what the configuration leaves out, as S-187 says for its other attributes. Because the
+  `muster_default_route` has no `profile`: what its configuration leaves out keeps Muster's value, as S-187 says for
+  its other attributes. Because the
   migration of C-36.FR-10 gives every existing Route all seven Loud events, the first plan after Muster is upgraded
   shows, for a Route whose configuration leaves the fields out under `informational`, the change to the profile's
   value; that is the provider's rule, not drift, and the guide says so.
@@ -155,8 +157,9 @@ the diagnostic of the Contracts. The pull request carries this output and the ac
 - Implementation starts after the release of Muster that carries S-197 and, for the Organization part, the story of
   C-43 (Open question 1), whose version the re-pin names; the provider releases it as a minor version of its own `0.x`
   (S-188).
-- The acceptance statements of the Organization part name `C-43.FR-3` and `C-43.FR-23`, which join `covers` with the
-  decomposition of C-43; C-43 has no section in coverage.md until then.
+- The two acceptance statements of the Organization part name no ID: they prove `C-43.FR-3` and `C-43.FR-23`, which
+  the decomposition of C-43 adds to their brackets and to `covers`, as Open question 1 says; C-43 has no section in
+  coverage.md until then.
 
 ## Coverage
 
