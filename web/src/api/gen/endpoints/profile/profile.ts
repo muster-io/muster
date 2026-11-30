@@ -176,7 +176,7 @@ export const getUpdateMeUrl = () => {
 }
 
 /**
- * Changes name, time zone and language. Web session only.
+ * Changes name, time zone, language and theme. Web session only.
  * @summary Update own profile
  */
 export const updateMe = async (meUpdate: MeUpdate, options?: Parameters<typeof apiFetch>[1]): Promise<Me> => {

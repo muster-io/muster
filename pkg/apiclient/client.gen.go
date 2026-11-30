@@ -4102,6 +4102,27 @@ func (e TestStepName) Valid() bool {
 	}
 }
 
+// Defines values for Theme.
+const (
+	ThemeDark   Theme = "dark"
+	ThemeLight  Theme = "light"
+	ThemeSystem Theme = "system"
+)
+
+// Valid indicates whether the value is a known member of the Theme enum.
+func (e Theme) Valid() bool {
+	switch e {
+	case ThemeDark:
+		return true
+	case ThemeLight:
+		return true
+	case ThemeSystem:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TimelineAlertsEntryKind.
 const (
 	TimelineAlertsEntryKindAlerts TimelineAlertsEntryKind = "alerts"
@@ -7545,7 +7566,10 @@ type MattermostLinkStarted struct {
 type Me struct {
 	// Permissions Effective Permissions of the caller, narrowed by the token if one is used.
 	Permissions []Permission `json:"permissions"`
-	User        User         `json:"user"`
+
+	// Theme The caller's theme of the web UI, `system` until they choose. Only the profile has it, not `User`, which the list of Users also shows to Admins.
+	Theme Theme `json:"theme"`
+	User  User  `json:"user"`
 }
 
 // MeUpdate defines model for MeUpdate.
@@ -7553,7 +7577,10 @@ type MeUpdate struct {
 	// Language UI or template language; null follows the default.
 	Language nullable.Nullable[NullableLanguage] `json:"language,omitempty"`
 	Name     string                              `json:"name"`
-	TimeZone nullable.Nullable[string]           `json:"time_zone,omitempty"`
+
+	// Theme Left out, the theme stays as it is.
+	Theme    *Theme                    `json:"theme,omitempty"`
+	TimeZone nullable.Nullable[string] `json:"time_zone,omitempty"`
 }
 
 // MentionEntry A Mention entry as read, with whether the Destination's Connection can mention its target now and what it mentions now. An entry whose Connection lost the ability stays, reads `available` false with the reason, and mentions nobody.
@@ -10726,6 +10753,9 @@ type TestStep struct {
 
 // TestStepName `message` — the test message to a messenger; `press` — for a Mattermost Destination, the bot's own press of the test message's first button (`POST /api/v4/posts/{post_id}/actions/{action_id}`): `error_class` `none` when the press reached Muster's callback; otherwise `error` says to add the host of `MUSTER_INGEST_URL` to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server, and `limited` means no limiter token was free for it; `event` and `create` — the requests of an outgoing webhook. A Slack Destination's `message` is sent with `chat.postMessage`.
 type TestStepName string
+
+// Theme The theme of the web UI a User chose in the profile. `system` follows the browser's `prefers-color-scheme`; `light` and `dark` ignore it.
+type Theme string
 
 // TimelineActor Who caused the entry. `system` entries carry the reason in `reason`.
 type TimelineActor struct {
@@ -15796,7 +15826,7 @@ type ClientInterface interface {
 
 	// UpdateMeWithBody Update own profile
 	//
-	// Changes name, time zone and language. Web session only.
+	// Changes name, time zone, language and theme. Web session only.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -15805,7 +15835,7 @@ type ClientInterface interface {
 
 	// UpdateMe Update own profile
 	//
-	// Changes name, time zone and language. Web session only.
+	// Changes name, time zone, language and theme. Web session only.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -19032,7 +19062,7 @@ func (c *Client) GetMe(ctx context.Context, reqEditors ...RequestEditorFn) (*htt
 
 // UpdateMeWithBody Update own profile
 //
-// Changes name, time zone and language. Web session only.
+// Changes name, time zone, language and theme. Web session only.
 //
 // Takes any type of body and a specified content type.
 //
@@ -19051,7 +19081,7 @@ func (c *Client) UpdateMeWithBody(ctx context.Context, contentType string, body 
 
 // UpdateMe Update own profile
 //
-// Changes name, time zone and language. Web session only.
+// Changes name, time zone, language and theme. Web session only.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -33207,7 +33237,7 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateMeWithBodyWithResponse Update own profile
 	//
-	// Changes name, time zone and language. Web session only.
+	// Changes name, time zone, language and theme. Web session only.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -33216,7 +33246,7 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateMeWithResponse Update own profile
 	//
-	// Changes name, time zone and language. Web session only.
+	// Changes name, time zone, language and theme. Web session only.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -53402,7 +53432,7 @@ func (c *ClientWithResponses) GetMeWithResponse(ctx context.Context, reqEditors 
 
 // UpdateMeWithBodyWithResponse Update own profile
 //
-// Changes name, time zone and language. Web session only.
+// Changes name, time zone, language and theme. Web session only.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -53417,7 +53447,7 @@ func (c *ClientWithResponses) UpdateMeWithBodyWithResponse(ctx context.Context, 
 
 // UpdateMeWithResponse Update own profile
 //
-// Changes name, time zone and language. Web session only.
+// Changes name, time zone, language and theme. Web session only.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //

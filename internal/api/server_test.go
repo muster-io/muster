@@ -138,6 +138,9 @@ func (f *fakeUsers) UpdateProfile(_ context.Context, id int64, _ audit.Actor, p 
 	f.profiles = append(f.profiles, p)
 	u := f.users[id]
 	u.Name, u.TimeZone, u.Language = p.Name, p.TimeZone, p.Language
+	if p.Theme != nil {
+		u.Theme = *p.Theme
+	}
 	u.Version++
 	f.users[id] = u
 	return u, nil
@@ -153,7 +156,8 @@ type testAPI struct {
 
 func user(id int64, publicID, name, role string) users.User {
 	return users.User{ID: id, PublicID: publicID, Login: name + "@example.org", Name: name, Email: name + "@example.org",
-		Role: role, Source: "local", Status: "active", HasPassword: true, CreatedAt: t0, Version: 1}
+		Role: role, Source: "local", Status: "active", HasPassword: true, Theme: users.ThemeSystem, CreatedAt: t0,
+		Version: 1}
 }
 
 func session(id int64, u users.User, state auth.SessionState) auth.Session {

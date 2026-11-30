@@ -3,10 +3,13 @@
  * Do not edit manually.
  */
 import type { Permission } from './permission';
+import type { Theme } from './theme';
 import type { User } from './user';
 
 export interface Me {
   user: User;
   /** Effective Permissions of the caller, narrowed by the token if one is used. */
   permissions: Permission[];
+  /** The caller's theme of the web UI, `system` until they choose. Only the profile has it, not `User`, which the list of Users also shows to Admins. */
+  theme: Theme;
 }
