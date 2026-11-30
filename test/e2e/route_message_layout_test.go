@@ -93,12 +93,13 @@ func (l layoutRoute) lastUpdate() (map[string][2]json.RawMessage, int) {
 	return out, len(audit.Items)
 }
 
-// saToken is a token of a new Service account with the Role role.
-func saToken(t *testing.T, api patClient, name, role string) patClient {
+// saToken is a token of a new Service account with the Role role, which the Admin's web session creates.
+func saToken(t *testing.T, r *Replica, name, role string) patClient {
 	t.Helper()
-	sa := api.json(http.MethodPost, "/api/v1/service-accounts", `{"name":"`+name+`","role":"`+role+`"}`,
+	admin := newAgentSignedIn(t, r)
+	sa := admin.json(http.MethodPost, "/api/v1/service-accounts", `{"name":"`+name+`","role":"`+role+`"}`,
 		http.StatusCreated)["id"].(string)
-	return patClient{t: t, base: api.base, token: api.json(http.MethodPost, "/api/v1/service-accounts/"+sa+"/tokens",
+	return patClient{t: t, base: r.App, token: admin.json(http.MethodPost, "/api/v1/service-accounts/"+sa+"/tokens",
 		`{"name":"`+name+`"}`, http.StatusCreated)["value"].(string)}
 }
 
@@ -136,8 +137,8 @@ func TestRouteMessageLayout(t *testing.T) {
 	h := Start(t, DevProcess)
 	e := newMM(t, h, h.Replicas[0])
 	c := &compact{mm: e}
-	viewer := saToken(t, e.api, "layout-viewer", "viewer")
-	responder := saToken(t, e.api, "layout-responder", "responder")
+	viewer := saToken(t, h.Replicas[0], "layout-viewer", "viewer")
+	responder := saToken(t, h.Replicas[0], "layout-responder", "responder")
 	id := c.routeOf("Infrastructure", "infra", []string{"alertname", "system", "team"}, []string{}, "")
 	rt := layoutRoute{t: t, h: h, api: e.api, id: id, path: "/api/v1/routes/" + id}
 
