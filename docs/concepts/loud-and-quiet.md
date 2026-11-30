@@ -145,10 +145,11 @@ always Loud."
 
 The profile only pre-fills the two settings of a new Route:
 
-| Setting | Paging | Informational |
-|---|---|---|
-| Loud events (`route.loud_events`) | all seven | **New Alert Group** only |
-| **New Alerts remove the acknowledgement** (`route.new_alerts_remove_ack`) | off | off |
+Loud events (`route.loud_events`)
+:   Paging: all seven · Informational: **New Alert Group** only
+
+**New Alerts remove the acknowledgement** (`route.new_alerts_remove_ack`)
+:   Paging: off · Informational: off
 
 On a Route made from **Informational**, a new Alert Group is Loud, and the new Alerts that join it, its Reopens into
 firing and the end of its Snoozes reach the Thread Quietly. See [Route profiles](routes-and-group-keys.md#route-profiles).
