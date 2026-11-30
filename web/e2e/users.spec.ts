@@ -316,6 +316,7 @@ test("a user's page shows their Notification rules with the switch for an Admin,
     "Important: a Mention in the Thread and again after 5 minutes if you did not answer.",
   );
   await expect(card.getByRole("radio", { name: "As in the Organization" })).toBeChecked();
+  await expect(card.getByRole("button", { name: "Edit sequences" })).toBeVisible();
   await card.getByRole("radio", { name: "Call", exact: true }).click();
   await expect(card.getByTestId("rule-important")).toHaveText(
     `Important: a Mention in the Thread and a call to ${phone} at the same time, again after 5 minutes.`,
@@ -361,5 +362,7 @@ test("a user's page shows their Notification rules with the switch for an Admin,
   await expect(readOnly.getByRole("radio", { name: "As in the Organization" })).toBeChecked();
   await expect(readOnly.getByRole("radio", { name: "Call", exact: true })).toBeDisabled();
   await expect(readOnly.getByRole("radio", { name: "Don't call" })).toBeDisabled();
+  // Nor are the sequences: the rules stay in words, with no "Edit sequences".
+  await expect(readOnly.getByRole("button", { name: "Edit sequences" })).toHaveCount(0);
   await context.close();
 });

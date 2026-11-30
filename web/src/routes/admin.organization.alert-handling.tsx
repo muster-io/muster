@@ -2,7 +2,8 @@
 // Copyright The Muster Authors
 
 // Organization → Alert handling (C-20.FR-1): the Instance labels, whose change alone makes a new Alert a Replacement
-// (C-09.FR-7), and the buttons of Root messages (C-28.FR-8).
+// (C-09.FR-7), and the buttons of Root messages (C-28.FR-8), in one form; then the Organization's default Notification
+// rules with their own editor and save (C-41.FR-9), below the page's warning of a "Managed by" mark.
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { createFileRoute } from "@tanstack/react-router";
@@ -63,7 +64,7 @@ type AlertHandlingValues = z.infer<typeof schema>;
 
 function AlertHandlingForm({ organization }: { organization: Organization }) {
   const { t } = useTranslation();
-  const { form, formRef, onSubmit, state } = useOrganizationForm<AlertHandlingValues>({
+  const { form, formRef, onSubmit, state, adopt } = useOrganizationForm<AlertHandlingValues>({
     organization,
     values: (org) => ({
       instance_labels: org.instance_labels,
@@ -84,50 +85,60 @@ function AlertHandlingForm({ organization }: { organization: Organization }) {
   const labelErrors = useWatch({ control: form.control, name: "instance_labels" }).map((_, i) =>
     errorText(t, errors.instance_labels?.[i]),
   );
+  // A save of the rules below is the newest version of the settings: the form, unchanged, takes it up at once rather
+  // than calling it someone else's; with unsaved edits the conflict is real and stays.
+  const rulesSaved = (saved: Organization) => {
+    if (!state.dirty) {
+      adopt(saved);
+    }
+  };
   return (
-    <form ref={formRef} noValidate className="flex flex-col gap-6" onSubmit={onSubmit}>
-      <Card>
-        <CardContent>
-          <Controller
-            control={form.control}
-            name="instance_labels"
-            render={({ field }) => (
-              <NetworkListEditor
-                id="instance-labels"
-                label={t("organization.alertHandling.instanceLabels")}
-                hint={t("organization.alertHandling.instanceLabelsHint")}
-                addLabel={t("organization.alertHandling.addInstanceLabel")}
-                placeholder="pod"
-                value={field.value}
-                errors={labelErrors}
-                onChange={field.onChange}
-              />
-            )}
-          />
-        </CardContent>
-      </Card>
-      <Card>
-        <CardContent>
-          <Controller
-            control={form.control}
-            name="buttons"
-            render={({ field }) => (
-              <ButtonSetEditor
-                id="organization-buttons"
-                kind="organization"
-                value={field.value}
-                organization={organization}
-                error={errors.buttons?.message}
-                onChange={field.onChange}
-              />
-            )}
-          />
-        </CardContent>
-      </Card>
-      <DefaultNotificationRules organization={organization} />
-      <p className="text-sm text-muted-foreground">{t("organization.evaluationNote")}</p>
-      <SaveBar state={state} testId="alert-handling-status" />
-    </form>
+    <>
+      <form ref={formRef} noValidate className="flex flex-col gap-6" onSubmit={onSubmit}>
+        <Card>
+          <CardContent>
+            <Controller
+              control={form.control}
+              name="instance_labels"
+              render={({ field }) => (
+                <NetworkListEditor
+                  id="instance-labels"
+                  label={t("organization.alertHandling.instanceLabels")}
+                  hint={t("organization.alertHandling.instanceLabelsHint")}
+                  addLabel={t("organization.alertHandling.addInstanceLabel")}
+                  placeholder="pod"
+                  value={field.value}
+                  errors={labelErrors}
+                  onChange={field.onChange}
+                />
+              )}
+            />
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent>
+            <Controller
+              control={form.control}
+              name="buttons"
+              render={({ field }) => (
+                <ButtonSetEditor
+                  id="organization-buttons"
+                  kind="organization"
+                  value={field.value}
+                  organization={organization}
+                  error={errors.buttons?.message}
+                  onChange={field.onChange}
+                />
+              )}
+            />
+          </CardContent>
+        </Card>
+        <p className="text-sm text-muted-foreground">{t("organization.evaluationNote")}</p>
+        <SaveBar state={state} testId="alert-handling-status" />
+      </form>
+      {/* Outside the form: the rules save on their own, and Enter in their fields submits nothing. */}
+      <DefaultNotificationRules organization={organization} onSaved={rulesSaved} />
+    </>
   );
 }
 
