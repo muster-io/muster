@@ -90,7 +90,10 @@ type MessageRenderer struct {
 	*messages.Renderer
 }
 
-// Roots renders the Root message of g in each markup.
+// Roots renders the Root message of g in each markup, laid out by the message layout of its Route (C-38.FR-1): every
+// Destination the Route delivers to, a Team's included (C-26), stores the message of its markup, with its own button
+// set (desiredOf), and its Mentions come with the call. A configuration re-render compares the Desired state as for any
+// change, so a layout that leaves a Root message as it was edits nothing (C-38.FR-14).
 func (r MessageRenderer) Roots(ctx context.Context, db messages.DBTX, g GroupView, markups []messages.Markup) (Roots,
 	error) {
 	src, err := r.Load(ctx, db, g.ID)

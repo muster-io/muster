@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,6 +27,7 @@ import (
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messages"
+	"github.com/muster-io/muster/internal/routing"
 	"github.com/muster-io/muster/internal/templates"
 )
 
@@ -757,6 +759,92 @@ func TestLimits(t *testing.T) {
 	m.Notices = []string{strings.Repeat("n", 3500)}
 	if body := sections(layout(m, testLook(), nil))[blockAlerts]; body != strings.Repeat("n", 2999)+ellipsis {
 		t.Errorf("a long tail: %.40q (%d)", body, utf8.RuneCountInString(body))
+	}
+}
+
+// blockIDs are the ids of the blocks of the attachment of a Root message, in their order.
+func blockIDs(o outgoing) []string {
+	var out []string
+	for _, b := range o.Attachments[0].Blocks {
+		out = append(out, b.BlockID)
+	}
+	return out
+}
+
+// TestRootLayout is C-38.FR-6, C-38.AC-2 and C-38.AC-3 in Slack: under the layout of C-38.AC-2 the attachment has one
+// `section` with the four `fields` in its order, "2 / 3" and "2 values" among them, the summary without the
+// description, the Alert list before the key labels and the notices in a section of their own; the fields' section
+// stands where their block stands; a layout that hides every movable block and the other links keeps the heading with
+// the status, the notices, "Open in Muster" and the buttons; a template's body stands at the place of the first of the
+// text, the key labels and the Alert list; never more than the 10 `fields` a section takes (F-149); every request
+// keeps the rules of Slack.
+func TestRootLayout(t *testing.T) {
+	e := newLayoutEnv(t)
+	src := layoutSource(messages.ColourFiring)
+	src.Alerts = append(src.Alerts, src.Alerts[0])
+	src.Alerts[0].Labels = maps.Clone(src.Alerts[0].Labels)
+	src.Alerts[0].Fingerprint, src.Alerts[0].Labels["pod"], src.Alerts[0].Labels["cluster"] = "f-i0", "i0", "b"
+	src.TotalAlerts, src.FiringCount, src.InstanceLabels = 3, 2, []string{"pod"}
+	src.Route.MessageLabels = []string{"team", "cluster"}
+	l := messages.DefaultLayout(messages.CompactAlertsListed)
+	l.Order = []string{messages.BlockFields, messages.BlockText, messages.BlockAlerts, messages.BlockLabels}
+	l.Fields = []routing.LayoutField{{Field: routing.FieldSeverity}, {Field: routing.FieldStarted},
+		{Field: routing.FieldFiringTotal}, {Field: routing.FieldLabel, Label: "cluster"}}
+	l.ShowDescription = false
+	src.Route.Layout = &l
+	o := rootRequest(e.root(t, src), testLook(), nil)
+	slackRules(t, "ac-2", o)
+	s := sections(o)
+	var fields []string
+	for _, b := range o.Attachments[0].Blocks {
+		if b.BlockID == blockFields {
+			for _, f := range b.Fields {
+				fields = append(fields, f.Text)
+			}
+		}
+	}
+	if !slices.Equal(fields, []string{"*Severity*\ncritical", "*Started*\n2026-10-20 11:50 UTC",
+		"*Firing / total*\n2 / 3", "*cluster*\n2 values"}) {
+		t.Errorf("fields %q", fields)
+	}
+	if ids := blockIDs(o); !slices.Equal(ids, []string{blockHeading, blockFields, blockBody, blockAlerts, blockLabels,
+		blockNotices, blockLinks, blockContext, blockActions}) || s[blockBody] != "Disk almost full" ||
+		s[blockAlerts] != "pod: i0, i1, ~i2~" || s[blockLabels] != "team=sl" || s[blockNotices] != "🔁 Reopened ×1" {
+		t.Errorf("blocks %v %q", ids, s)
+	}
+	l.Order = []string{messages.BlockAlerts, messages.BlockText, messages.BlockLabels, messages.BlockFields}
+	o = rootRequest(e.root(t, src), testLook(), nil)
+	slackRules(t, "fields last", o)
+	if ids := blockIDs(o); !slices.Equal(ids, []string{blockHeading, blockAlerts, blockBody, blockLabels, blockFields,
+		blockNotices, blockLinks, blockContext, blockActions}) {
+		t.Errorf("the fields last %v", ids)
+	}
+	l = messages.LayoutSettings{Order: []string{"text", "fields", "labels", "alerts"}, AlertsListed: 5}
+	o = rootRequest(e.root(t, src), testLook(), nil)
+	slackRules(t, "hidden", o)
+	if ids, s := blockIDs(o), sections(o); !slices.Equal(ids, []string{blockHeading, blockAlerts, blockLinks,
+		blockContext, blockActions}) || s[blockAlerts] != "🔁 Reopened ×1" || s[blockLinks] != "<"+layoutGroupURL+
+		"|Open in Muster>" || !strings.HasPrefix(s[blockHeading], "*<"+layoutGroupURL+"|#12 DiskFull>* — Firing") {
+		t.Errorf("every block hidden %v %q", ids, s)
+	}
+	l = messages.DefaultLayout(messages.CompactAlertsListed)
+	l.Order = []string{messages.BlockFields, messages.BlockLabels, messages.BlockText, messages.BlockAlerts}
+	src.Route.RootMessage = new("Body of {{ .AlertGroup.Title }}")
+	o = rootRequest(e.root(t, src), testLook(), nil)
+	slackRules(t, "template", o)
+	if ids, s := blockIDs(o), sections(o); !slices.Equal(ids, []string{blockHeading, blockFields, blockTemplate,
+		blockAlerts, blockLinks, blockContext, blockActions}) || s[blockTemplate] != "Body of DiskFull" ||
+		s[blockAlerts] != "🔁 Reopened ×1" {
+		t.Errorf("a template's body %v %q", ids, s)
+	}
+	m := e.root(t, src)
+	for i := range 12 {
+		m.Fields = append(m.Fields, messages.Label{Name: fmt.Sprint("f", i), Value: "v"})
+	}
+	o = rootRequest(m, testLook(), nil)
+	slackRules(t, "twelve fields", o)
+	if f, _ := fieldsBlock(m); len(f.Fields) != maxFields {
+		t.Errorf("%d fields", len(f.Fields))
 	}
 }
 
