@@ -246,6 +246,78 @@ func (q *Queries) BreakDestination(ctx context.Context, arg BreakDestinationPara
 	return i, err
 }
 
+const brokenFronts = `-- name: BrokenFronts :many
+SELECT r.urgent::boolean AS urgent, r.configuration_only::boolean AS configuration_only,
+       coalesce((SELECT (SELECT f.health = 'broken'
+                         FROM destinations f
+                         WHERE f.org_id = $1 AND f.id = z.destination_id)
+                 FROM deliveries z
+                 WHERE z.org_id = $1 AND z.state = 'pending' AND z.urgent = r.urgent
+                   AND z.configuration_only = r.configuration_only AND z.next_attempt_at <= $2::timestamptz
+                 ORDER BY z.next_attempt_at
+                 LIMIT 1), false)
+       AND (SELECT count(*) = 32 AND bool_and(n.broken)
+            FROM (SELECT (SELECT f.health = 'broken'
+                          FROM destinations f
+                          WHERE f.org_id = $1 AND f.id = z.destination_id) AS broken
+                  FROM deliveries z
+                  WHERE z.org_id = $1 AND z.state = 'pending' AND z.urgent = r.urgent
+                    AND z.configuration_only = r.configuration_only AND z.next_attempt_at <= $2::timestamptz
+                  ORDER BY z.next_attempt_at
+                  LIMIT 32) n) AS broken
+FROM (VALUES (true, false), (true, true), (false, false), (false, true)) AS r (urgent, configuration_only)
+`
+
+type BrokenFrontsParams struct {
+	OrgID int64
+	Due   time.Time
+}
+
+type BrokenFrontsRow struct {
+	Urgent            bool
+	ConfigurationOnly bool
+	Broken            pgtype.Bool
+}
+
+// BrokenFronts says, for each rank of ClaimDueDeliveries, whether its front is Broken: whether the first 32 pending
+// deliveries of the rank due by @due all belong to Broken Destinations. The health of a Destination is a filter of the
+// claim, not part of its range, and the due work of a Broken Destination stopped moving when it broke, so it sits at
+// the front of the range while the healthy work keeps coming due behind it, and every claim of the rank reads past it
+// row by row (ClaimDueDeliveries). The worker reads this once per round, with @due the start of the round, after the
+// round's probes, so that a recovery is seen first, and claims a rank whose front is Broken with
+// ClaimDueDeliveriesPastBroken, which starts past the run; both claim the same rows, so a front that turns Broken or
+// healthy during the round costs speed only. Per rank it reads the first row of the range, and the first 32 only when
+// that one is a Broken Destination's: the second subquery runs only when the first is true, and each looks up the
+// health of a row's Destination by its primary key, row by row, so that the LIMIT bounds what it reads; joined to
+// destinations, the 32 rows were read once per Destination of a test. 32 rows and not the first alone, because the
+// start of the bounded claim costs a probe of every healthy Destination: with the work of Broken Destinations among the
+// healthy work, a first row of a Broken Destination cost the claim 252 probes for a run of a row or two. A count over a
+// LIMIT of 32 rather than a skip to the 32nd row, which query.sql never uses. Only the health counts: a row of a healthy
+// Destination that a Storm holds or that is leased ends the run, as it would end the range that the bounded claim
+// skips, whose start ignores both; the skip lists, which change during the round, do not count either. On 1,000,000
+// deliveries it reads 8 to 243 buffers in 0.1 to 0.7 ms and plans in 0.4 to 0.8 ms; plan_cache_mode auto keeps its
+// custom plans where the first row of a rank is a Broken Destination's, 0.8 to 1 ms a call, and goes generic
+// otherwise, 0.3 to 0.7 ms. A claim of ClaimDueDeliveries takes 1.6 to 2.2 ms under auto, and a round makes several.
+func (q *Queries) BrokenFronts(ctx context.Context, arg BrokenFrontsParams) ([]BrokenFrontsRow, error) {
+	rows, err := q.db.Query(ctx, brokenFronts, arg.OrgID, arg.Due)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []BrokenFrontsRow{}
+	for rows.Next() {
+		var i BrokenFrontsRow
+		if err := rows.Scan(&i.Urgent, &i.ConfigurationOnly, &i.Broken); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const buttonKeyInUse = `-- name: ButtonKeyInUse :one
 SELECT EXISTS (SELECT 1
                FROM deliveries d
@@ -476,7 +548,11 @@ type ClaimDueDeliveriesRow struct {
 // ClaimBrokenProbes here, of ClaimDueTimers (internal/timers), ClaimDueCalls and ClaimGatewayProbes
 // (internal/gateways), ClaimOpenGroupUpdate (internal/groups) and ClaimIntegrations (internal/ingest) copy this shape,
 // without the ranks, which only Root messages have; a fix of it applies to them too. Only ClaimDueReplies and
-// ClaimDueWebhookEvents have skip lists, and so a gate of their own.
+// ClaimDueWebhookEvents have skip lists, and so a gate of their own. The health of a Destination is a filter too, and
+// the due work of a Broken Destination stays at the front of its rank's range while it is Broken, so the claim reads
+// past it row by row: 80 ms and 112,000 buffers per claim of the work that is neither Urgent nor configuration only
+// behind 37,000 such rows. The worker claims a rank whose front is Broken (BrokenFronts) with
+// ClaimDueDeliveriesPastBroken instead, which takes the same rows past them.
 func (q *Queries) ClaimDueDeliveries(ctx context.Context, arg ClaimDueDeliveriesParams) ([]ClaimDueDeliveriesRow, error) {
 	rows, err := q.db.Query(ctx, claimDueDeliveries,
 		arg.Owner,
@@ -497,6 +573,118 @@ func (q *Queries) ClaimDueDeliveries(ctx context.Context, arg ClaimDueDeliveries
 	items := []ClaimDueDeliveriesRow{}
 	for rows.Next() {
 		var i ClaimDueDeliveriesRow
+		if err := rows.Scan(&i.ID, &i.NextAttemptAt, &i.LastDeliveredAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const claimDueDeliveriesPastBroken = `-- name: ClaimDueDeliveriesPastBroken :many
+WITH due AS MATERIALIZED (
+    SELECT x.id
+    FROM deliveries x
+    JOIN destinations ds ON ds.org_id = x.org_id AND ds.id = x.destination_id
+    WHERE x.org_id = $3 AND x.state = 'pending' AND x.next_attempt_at <= $4::timestamptz
+      AND (x.lease_until IS NULL OR x.lease_until <= $5::timestamptz) AND ds.health = 'healthy'
+      AND x.held_by_storm_id IS NULL
+      AND (ds.deleted_at IS NULL OR x.desired_retire OR x.published_at IS NULL)
+      AND x.urgent = $6::boolean AND x.configuration_only = $7::boolean
+      AND CASE WHEN $8::bigint[] IS NULL THEN true
+               ELSE x.destination_id <> ALL ($8::bigint[]) END
+      AND (ds.connection_id IS NULL
+           OR CASE WHEN $9::bigint[] IS NULL THEN true
+                   ELSE ds.connection_id <> ALL ($9::bigint[]) END)
+      AND (x.next_attempt_at, x.id) >= ((SELECT min(w.at)
+                                         FROM destinations h
+                                         CROSS JOIN LATERAL (SELECT y.next_attempt_at AS at
+                                                             FROM deliveries y
+                                                             WHERE y.org_id = h.org_id AND y.destination_id = h.id
+                                                               AND y.state = 'pending'
+                                                               AND y.next_attempt_at <= $4::timestamptz
+                                                             ORDER BY y.next_attempt_at
+                                                             LIMIT 1) w
+                                         WHERE h.org_id = $3 AND h.health = 'healthy'
+                                           AND CASE WHEN $8::bigint[] IS NULL THEN true
+                                                    ELSE h.id <> ALL ($8::bigint[]) END
+                                           AND (h.connection_id IS NULL
+                                                OR CASE WHEN $9::bigint[] IS NULL THEN true
+                                                        ELSE h.connection_id
+                                                             <> ALL ($9::bigint[])
+                                                   END)), 0)
+    ORDER BY x.next_attempt_at, x.last_delivered_at NULLS FIRST, x.id
+    LIMIT $10
+    FOR UPDATE OF x SKIP LOCKED
+)
+UPDATE deliveries d
+SET lease_owner = $1::text, lease_until = $2::timestamptz
+WHERE d.org_id = $3 AND d.id = ANY (ARRAY(SELECT due.id FROM due))
+RETURNING d.id, d.next_attempt_at, d.last_delivered_at
+`
+
+type ClaimDueDeliveriesPastBrokenParams struct {
+	Owner             string
+	LeaseUntil        time.Time
+	OrgID             int64
+	Due               time.Time
+	Now               time.Time
+	Urgent            bool
+	ConfigurationOnly bool
+	SkipDestinations  []int64
+	SkipConnections   []int64
+	Lim               int32
+}
+
+type ClaimDueDeliveriesPastBrokenRow struct {
+	ID              int64
+	NextAttemptAt   time.Time
+	LastDeliveredAt pgtype.Timestamptz
+}
+
+// ClaimDueDeliveriesPastBroken is ClaimDueDeliveries for a rank whose front is Broken (BrokenFronts): it claims the same
+// rows in the same order, but its choice starts at the earliest pending delivery due by @due of the healthy
+// Destinations outside the skip lists, which no row the claim can take precedes, instead of at the front of the range.
+// The start comes from a probe of each such Destination's range of deliveries_destination_pending_idx for its first
+// row, as the gate of the skip lists in ClaimDueDeliveries does, which it replaces: without such a Destination the
+// start is NULL and the claim takes nothing, reading no row of the range. It ignores the rank, the lease, the Storm and
+// a deletion, so it may start early, never late. Past 37,000 due deliveries of 28 Broken Destinations of 280, due six
+// hours before the healthy work, it takes 2.9 to 5.4 ms and 1,600 buffers, against 78 to 94 ms and 112,000 for
+// ClaimDueDeliveries; past 2,700, 1.9 to 3.5 ms and 1,200 buffers against 7 to 9 ms and 8,600. Without a run at the
+// front it pays the probes of the 252 healthy Destinations for nothing, 3 to 5 ms and 1,400 to 1,650 buffers where
+// ClaimDueDeliveries takes 1 to 2 ms and 400 to 650, and as a second choice within ClaimDueDeliveries it made every claim
+// plan for 1.3 ms longer, so the worker takes it only for a Broken front. Apart, it plans in 0.7 to 1.3 ms, as
+// ClaimDueDeliveries does, and plan_cache_mode auto gives it generic plans after five calls. The start, unknown to the
+// planner, is a row comparison, (next_attempt_at, id) >= (start, 0), which bounds the same range of
+// deliveries_due_v2_idx: as `next_attempt_at >= start` beside `<= @due` it made a range the planner expects a
+// two-hundredth of the rank's due rows in, so with a few thousand due rows it read them all and sorted them, 3,322 rows
+// past a run of 40; past the row comparison it expects a third of them. A custom plan of a rank that the planner
+// expects few rows of may still sort the healthy due rows past the start: 6 ms and 3,144 buffers for 2,143
+// configuration edits behind 286 of Broken Destinations, where ClaimDueDeliveries takes 2.2 ms; the generic plan reads
+// them in order, 1.8 to 2.8 ms, and 2.2 to 2.4 ms a call under auto against 2.6.
+func (q *Queries) ClaimDueDeliveriesPastBroken(ctx context.Context, arg ClaimDueDeliveriesPastBrokenParams) ([]ClaimDueDeliveriesPastBrokenRow, error) {
+	rows, err := q.db.Query(ctx, claimDueDeliveriesPastBroken,
+		arg.Owner,
+		arg.LeaseUntil,
+		arg.OrgID,
+		arg.Due,
+		arg.Now,
+		arg.Urgent,
+		arg.ConfigurationOnly,
+		arg.SkipDestinations,
+		arg.SkipConnections,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimDueDeliveriesPastBrokenRow{}
+	for rows.Next() {
+		var i ClaimDueDeliveriesPastBrokenRow
 		if err := rows.Scan(&i.ID, &i.NextAttemptAt, &i.LastDeliveredAt); err != nil {
 			return nil, err
 		}

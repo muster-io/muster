@@ -195,7 +195,9 @@ type fakeDB struct {
 	nextID     int64
 	fail       map[string]error
 	calls      map[string]int
-	details    int64
+	// claims are the claims of due deliveries, in order: the query and the rank, as "ClaimDueDeliveries false true".
+	claims  []string
+	details int64
 	// before runs once, before a query of that name, for changes that race the worker.
 	before map[string]func()
 	// connLimits are the limiters of Connections, limit and per_seconds; connLimit per connPer otherwise.
@@ -627,9 +629,53 @@ func (f *fakeDB) skipped(dest int64, dests, conns []int64) bool {
 
 func (f *fakeDB) ClaimDueDeliveries(_ context.Context, arg dbgen.ClaimDueDeliveriesParams) (
 	[]dbgen.ClaimDueDeliveriesRow, error) {
+	return f.claimDeliveries("ClaimDueDeliveries", arg)
+}
+
+// ClaimDueDeliveriesPastBroken claims the rows ClaimDueDeliveries claims, as the query does.
+func (f *fakeDB) ClaimDueDeliveriesPastBroken(_ context.Context, arg dbgen.ClaimDueDeliveriesPastBrokenParams) (
+	[]dbgen.ClaimDueDeliveriesPastBrokenRow, error) {
+	rows, err := f.claimDeliveries("ClaimDueDeliveriesPastBroken", dbgen.ClaimDueDeliveriesParams(arg))
+	out := make([]dbgen.ClaimDueDeliveriesPastBrokenRow, len(rows))
+	for i, r := range rows {
+		out[i] = dbgen.ClaimDueDeliveriesPastBrokenRow(r)
+	}
+	return out, err
+}
+
+// BrokenFronts says for each rank whether its first 32 pending deliveries due by Due, by due time and then by the
+// order of the fake's rows, all belong to Broken Destinations, whatever their lease or Storm.
+func (f *fakeDB) BrokenFronts(_ context.Context, arg dbgen.BrokenFrontsParams) ([]dbgen.BrokenFrontsRow, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.call("ClaimDueDeliveries"); err != nil {
+	if err := f.call("BrokenFronts"); err != nil {
+		return nil, err
+	}
+	var out []dbgen.BrokenFrontsRow
+	for _, r := range [][2]bool{{true, false}, {true, true}, {false, false}, {false, true}} {
+		var due []*fakeDelivery
+		for _, d := range f.deliveries {
+			if d.state == "pending" && !d.next.After(arg.Due) && d.urgent == r[0] && d.configOnly == r[1] {
+				due = append(due, d)
+			}
+		}
+		slices.SortStableFunc(due, func(a, b *fakeDelivery) int { return a.next.Compare(b.next) })
+		broken := len(due) >= 32 && !slices.ContainsFunc(due[:32], func(d *fakeDelivery) bool {
+			return f.healthy(d.dest)
+		})
+		out = append(out, dbgen.BrokenFrontsRow{Urgent: r[0], ConfigurationOnly: r[1],
+			Broken: pgtype.Bool{Bool: broken, Valid: true}})
+	}
+	return out, nil
+}
+
+// claimDeliveries is the claim of ClaimDueDeliveries, counted as name.
+func (f *fakeDB) claimDeliveries(name string, arg dbgen.ClaimDueDeliveriesParams) ([]dbgen.ClaimDueDeliveriesRow,
+	error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.claims = append(f.claims, fmt.Sprintf("%s %v %v", name, arg.Urgent, arg.ConfigurationOnly))
+	if err := f.call(name); err != nil {
 		return nil, err
 	}
 	var due []*fakeDelivery
@@ -3055,6 +3101,77 @@ func TestNextBehindLeasedFirstRows(t *testing.T) {
 	e.db.fail["NextLeasedWork"] = errBoom
 	if _, err := e.w.Round(t.Context()); !errors.Is(err, errBoom) {
 		t.Errorf("a failed read behind the leased rows = %v", err)
+	}
+}
+
+// TestRoundClaimsPastBrokenFronts: a round reads the Broken fronts once, after its probes, and claims a rank whose first
+// 32 due deliveries all belong to Broken Destinations with ClaimDueDeliveriesPastBroken and every other rank with
+// ClaimDueDeliveries, here 32 Publications of Destination 11, Broken, at the front of rank 3 and 31 of rank 1. A failed
+// read of the fronts claims every rank with ClaimDueDeliveries and fails the round, as a failed read of the memo does;
+// the healthy work goes either way. A Destination that recovers in the round's probe makes no Broken front.
+func TestRoundClaimsPastBrokenFronts(t *testing.T) {
+	e := newEnv(t)
+	e.db.dests[destMM].limit = 600
+	r := e.db.routes[routeID]
+	r.threshold = 1_000_000
+	e.db.routes[routeID] = r
+	for i := range 32 {
+		e.enqueue(t, newGroup(e, i, "front"), groups.System, created())
+	}
+	for i := range 31 {
+		e.enqueue(t, newGroupOf(e, 100+i, "urgent front", true), groups.System, created())
+	}
+	e.breakDest(destMM, "down")
+	e.business.Advance(time.Second)
+	e.db.routeDests[routeID] = []int64{destWH}
+	// claimed checks the claims of a round: past are those of ClaimDueDeliveriesPastBroken, by rank.
+	claimed := func(name string, past ...string) {
+		t.Helper()
+		var got []string
+		for _, c := range e.db.claims {
+			if rest, ok := strings.CutPrefix(c, "ClaimDueDeliveriesPastBroken "); ok && !slices.Contains(got, rest) {
+				got = append(got, rest)
+			}
+		}
+		if !slices.Equal(got, past) {
+			t.Errorf("%s: the ranks claimed past a Broken front %q, want %q (claims %q)", name, got, past, e.db.claims)
+		}
+		e.db.claims = nil
+	}
+
+	e.db.before["BrokenFronts"] = func() {
+		e.db.mu.Lock()
+		defer e.db.mu.Unlock()
+		if e.db.calls["ClaimBrokenProbes"] != 1 {
+			t.Errorf("the fronts read after %d claims of the probes, want 1", e.db.calls["ClaimBrokenProbes"])
+		}
+	}
+	e.enqueue(t, newGroup(e, 200, "healthy"), groups.System, created())
+	e.round(t)
+	claimed("a Broken front of rank 3", "false false")
+	if e.db.calls["BrokenFronts"] != 1 || e.rec.Count(deliverytest.MethodPublish) != 1 {
+		t.Errorf("%d reads of the fronts and %d Publications, want 1 and 1, the healthy one",
+			e.db.calls["BrokenFronts"], e.rec.Count(deliverytest.MethodPublish))
+	}
+
+	e.db.fail["BrokenFronts"] = errBoom
+	e.enqueue(t, newGroup(e, 201, "healthy"), groups.System, created())
+	if _, err := e.w.Round(t.Context()); !errors.Is(err, errBoom) {
+		t.Errorf("a round whose read of the fronts fails = %v, want %v", err, errBoom)
+	}
+	claimed("a failed read of the fronts")
+	if e.rec.Count(deliverytest.MethodPublish) != 2 {
+		t.Errorf("Publications after a failed read of the fronts %d, want 2", e.rec.Count(deliverytest.MethodPublish))
+	}
+	delete(e.db.fail, "BrokenFronts")
+
+	// The probe publishes the oldest waiting delivery of Destination 11, which recovers before the fronts are read.
+	e.business.Advance(delivery.BrokenProbeInterval)
+	e.round(t)
+	claimed("a Destination recovered in the round's probe")
+	if e.db.dests[destMM].health != "healthy" || e.rec.Count(deliverytest.MethodPublish) != 2+32+31 {
+		t.Errorf("Destination 11 %s after %d Publications, want healthy after %d", e.db.dests[destMM].health,
+			e.rec.Count(deliverytest.MethodPublish), 2+32+31)
 	}
 }
 
