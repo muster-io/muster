@@ -462,12 +462,12 @@ test.describe("running chains and Assignees", () => {
 
 /** The lower element starts below the upper one. */
 async function isBelow(upper: Locator, lower: Locator): Promise<void> {
-  const top = await upper.boundingBox();
-  const bottom = await lower.boundingBox();
-  if (top === null || bottom === null) {
+  const above = await upper.boundingBox();
+  const below = await lower.boundingBox();
+  if (above === null || below === null) {
     throw new Error("an element of the editor is not laid out");
   }
-  expect(bottom.y).toBeGreaterThanOrEqual(top.y + top.height - SUBPIXEL);
+  expect(below.y).toBeGreaterThanOrEqual(above.y + above.height - SUBPIXEL);
 }
 
 // The editor of Notification rule sequences at 360 × 740 (C-41.FR-10, C-41.AC-7): the normal rule above the important
@@ -515,7 +515,10 @@ test("the editor of Notification rules fits 360 px and moves actions with its bu
     await important.getByRole("button", { name: "Ниже: действие 1" }).tap();
     await expect(moments).toHaveText(["Через 5 мин: 2 упоминания в треде"]);
     await important.getByRole("button", { name: "Выше: действие 2" }).tap();
-    await expect(moments).toHaveText(["Сразу: упоминание в треде", "Через 5 мин: снова упоминание"]);
+    await expect(moments).toHaveText([
+      "Сразу: упоминание в треде",
+      "Через 5 мин: снова упоминание",
+    ]);
     await isBelow(normal, important);
     await expectNoHorizontalScroll(page);
     await shot(page, "rules-editor-ru-360");

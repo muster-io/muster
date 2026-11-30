@@ -441,9 +441,10 @@ test("Personal notification rules: the rules in words, the switch unavailable wi
     await expect(editor.getByTestId("editor-normal").getByTestId("preview-moment")).toHaveText([
       "At once: 3 Mentions in the Thread",
     ]);
-    await expect(editor.getByTestId("editor-important").getByTestId("preview-moment")).toHaveText(
-      ["At once: a Mention in the Thread", "After 5 min: the Mention again"],
-    );
+    await expect(editor.getByTestId("editor-important").getByTestId("preview-moment")).toHaveText([
+      "At once: a Mention in the Thread",
+      "After 5 min: the Mention again",
+    ]);
     await expect(editor.getByTestId("rules-first-save")).toHaveCount(0);
     await editor.getByRole("button", { name: "Cancel" }).click();
     await expect(editor).toHaveCount(0);

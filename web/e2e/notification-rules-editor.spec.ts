@@ -310,7 +310,9 @@ test("an important Page Mentions at once and calls through the gateway after 3 a
     const pages = async () => {
       const runs = await admin.call<{
         items: {
-          steps: { pages: { kind: string; people: { user: { login?: string }; outcome: string }[] }[] }[];
+          steps: {
+            pages: { kind: string; people: { user: { login?: string }; outcome: string }[] }[];
+          }[];
         }[];
       }>("GET", `/api/v1/escalation-chains/${chain}/runs`);
       return (runs.items[0]?.steps[0]?.pages ?? []).map(
@@ -324,10 +326,9 @@ test("an important Page Mentions at once and calls through the gateway after 3 a
     // After 3 minutes: the call through the fake gateway.
     await advance(180);
     await expect.poll(calls, { timeout: 90_000 }).toBe(1);
-    await expect.poll(pages, { timeout: 60_000 }).toEqual([
-      `mention:${PETR}=delivered`,
-      `call:${PETR}=delivered`,
-    ]);
+    await expect
+      .poll(pages, { timeout: 60_000 })
+      .toEqual([`mention:${PETR}=delivered`, `call:${PETR}=delivered`]);
     // After 13 minutes: the call again.
     await advance(600);
     await expect.poll(calls, { timeout: 90_000 }).toBe(2);
@@ -348,9 +349,9 @@ test("checks the limits, warns about waits, and shows a refusal of the server at
 }) => {
   const editor = await signInToEditor(page, PETR);
   const normal = ruleOf(editor, "normal");
-  const important = ruleOf(editor, "important");
   const save = saveOf(editor);
   await expect(editor.getByTestId("rules-first-save")).toHaveCount(0);
+  await expect(moments(ruleOf(editor, "important"))).toHaveText(BUILT);
 
   // At 10 actions "Add action" is unavailable.
   for (let i = 1; i < 10; i++) {
