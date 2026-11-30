@@ -1004,7 +1004,7 @@ func TestIntegrationRouteMessageLayout(t *testing.T) {
 			t.Errorf("the first save recorded %s", diff)
 		}
 		var before string
-		if err := e.d.Pool.QueryRow(ctx, `SELECT c->'before'->>'show_description' || c->'after'->>'show_description'
+		if err := e.d.Pool.QueryRow(ctx, `SELECT (c->'before'->>'show_description') || (c->'after'->>'show_description')
 			FROM audit_log, jsonb_array_elements(diff) c
 			WHERE org_id = $1 AND action = 'route.updated' AND resource_public_id = $2
 				AND c->>'pointer' = '/message_layout' ORDER BY id LIMIT 1`, e.orgID, r.PublicID).Scan(&before); err != nil {
