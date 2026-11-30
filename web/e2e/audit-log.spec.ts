@@ -144,17 +144,21 @@ test.afterAll(async () => {
   await admin.dispose();
 });
 
-test("shows a change of the Organization's default rules and of a User's rules with each rule before and after", async ({
-  page,
-}) => {
-  const rules = (minutes: number) => ({
+/** Notification rules whose important rule waits the minutes between two Mentions. */
+function rules(minutes: number) {
+  return {
     normal: [{ kind: "mention" }],
     important: [
       { kind: "mention" },
       { kind: "wait", wait_seconds: minutes * 60 },
       { kind: "mention" },
     ],
-  });
+  };
+}
+
+test("shows a change of the Organization's default rules and of a User's rules with each rule before and after", async ({
+  page,
+}) => {
   const admin = await adminApi();
   try {
     await admin.setNotificationRules(rules(10));
