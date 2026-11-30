@@ -19,11 +19,11 @@ import (
 // (C-36.FR-8, C-36.AC-1); every Route the migration found, the Default route included, reads all seven and false
 // (C-36.FR-10, C-36.AC-8; on a fresh database that is the Default route, and the migration of Routes written by the
 // earlier schema is TestIntegrationRouteLoudEvents in internal/db); a Route created from each profile stores its
-// values, and one created without the two fields those of Paging; an update without them keeps the stored values, one with them stores them in the order of
-// MentionEvent and the Audit log entry names both fields with their values before and after (C-36.FR-1); a name
-// outside MentionEvent is 400, a name listed twice 422 at /policy/loud_events/{i}, a missing or stale If-Match 428 and
-// 412, each changing nothing; turning the ack timeout on or off changes no stored Loud event (C-36.FR-9). The database
-// agrees with the API.
+// values, and one created without the two fields those of Paging; an update without them keeps the stored values,
+// one with them stores them in the order of MentionEvent and the Audit log entry names both fields with their values
+// before and after (C-36.FR-1); a name outside MentionEvent is 400, a name listed twice 422 at
+// /policy/loud_events/{i}, a missing or stale If-Match 428 and 412, each changing nothing; turning the ack timeout on
+// or off changes no stored Loud event (C-36.FR-9). The database agrees with the API.
 func TestRouteLoudEvents(t *testing.T) {
 	h := Start(t, DevProcess)
 	r := h.Replicas[0]
