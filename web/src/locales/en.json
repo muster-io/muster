@@ -2181,6 +2181,57 @@
   "notificationRules": {
     "callTo": "to {{contact}}",
     "custom": "These rules are custom: they were set through the API or by an Admin.",
+    "editor": {
+      "actionLabel": "Action {{number}}",
+      "add": "Add action",
+      "addAfter": "Add action after action {{number}}",
+      "after": "After {{minutes}} min",
+      "again": {
+        "call": "the call again",
+        "mention": "the Mention again",
+        "same": "the same again"
+      },
+      "atOnce": "At once",
+      "callTo": "a call to {{contact}} through {{gateway}}",
+      "kinds": {
+        "call": "Call through a Notification gateway",
+        "mention": "Mention in the Thread",
+        "wait": "Wait"
+      },
+      "merge": "Merge the waits",
+      "minutes_one": "minute",
+      "minutes_other": "minutes",
+      "moveDown": "Move down",
+      "moveDownAt": "Move down: action {{number}}",
+      "moveUp": "Move up",
+      "moveUpAt": "Move up: action {{number}}",
+      "optionUnavailable": "{{name}} — {{reason}}",
+      "preview": {
+        "importantly": "importantly",
+        "moment": "{{when}}: {{what}}",
+        "normally": "normally",
+        "stops": "Stops as soon as someone acknowledges, snoozes or resolves the Alert Group, or the chain stops or starts over",
+        "title": "What happens when you are Paged {{importance}}",
+        "unreachable": "a call that reaches nobody: {{reason}}"
+      },
+      "problems": {
+        "needsPage": "A rule needs a Mention or a call.",
+        "tooMany": "A rule has at most 10 actions, waits included.",
+        "waitRange": "A wait is 1 to 60 minutes."
+      },
+      "reasons": {
+        "gatewayDeleted": "the Notification gateway was deleted",
+        "noContact": "no confirmed contact for calls and SMS"
+      },
+      "remove": "Remove",
+      "removeAt": "Remove: action {{number}}",
+      "unavailable": "unavailable: {{reason}}",
+      "waitMinutes": "Wait in minutes",
+      "warnings": {
+        "waitAtEnd": "A wait at the end does nothing",
+        "waitsInRow": "Two waits in a row add up"
+      }
+    },
     "gatewayChoice": "Call through",
     "hint": "What happens when an Escalation step calls you 'normally' or 'importantly'. Muster sends no direct messages.",
     "important": "Important",
