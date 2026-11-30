@@ -331,7 +331,7 @@ func TestRouteMessageLayoutRender(t *testing.T) {
 	connection := c.api.json(http.MethodGet, "/api/v1/destinations/"+dests[0], "", http.StatusOK)["connection_id"].(string)
 	teamDest := c.destination("ops-notice", connection, "ch-infra-notice", map[string]string{"new_alert_group": "here"},
 		50)
-	if a := c.putButtons(teamDest, `[{"button":"acknowledge"}]`, ""); a.status != http.StatusOK {
+	if a := c.putButtons(teamDest, `{"source":"own","items":[{"button":"acknowledge"}]}`, ""); a.status != http.StatusOK {
 		t.Fatalf("the team destination's buttons = %d %s", a.status, a.body)
 	}
 	c.api.json(http.MethodPost, "/api/v1/teams", fmt.Sprintf(`{"name":"ops","slug":"ops","own_working_hours":false,`+
