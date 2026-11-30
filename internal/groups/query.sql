@@ -31,10 +31,11 @@ WHERE org_id = @org_id AND alert_id = ANY(@alert_ids::bigint[]) AND state = 'fir
 
 -- LockRoutes locks the Routes that are not deleted FOR SHARE before grouping creates or joins an Alert Group on
 -- them, in id order: a deletion, which locks its Route FOR NO KEY UPDATE and then counts the open Alert Groups, waits
--- for the Snapshot, or commits first and leaves the Route out of the result.
+-- for the Snapshot, or commits first and leaves the Route out of the result. Its columns are those of GetRoutePolicy,
+-- in the same order, as are those of LockDefaultRoute: grouping reads all three as one policy.
 -- name: LockRoutes :many
 SELECT id, public_id, is_default, minimum_severity, group_key, reopen_window_seconds, grace_period_seconds,
-       urgent_rise_removes_ack
+       urgent_rise_removes_ack, loud_events
 FROM routes
 WHERE org_id = @org_id AND id = ANY(@ids::bigint[]) AND deleted_at IS NULL
 ORDER BY id
@@ -43,23 +44,25 @@ FOR SHARE;
 -- LockDefaultRoute locks the Default route FOR SHARE, for the Alerts whose Route was deleted meanwhile.
 -- name: LockDefaultRoute :one
 SELECT id, public_id, is_default, minimum_severity, group_key, reopen_window_seconds, grace_period_seconds,
-       urgent_rise_removes_ack
+       urgent_rise_removes_ack, loud_events
 FROM routes
 WHERE org_id = @org_id AND is_default
 FOR SHARE;
 
--- GetRoutePolicy reads the policy of a Route, deleted or not, that an existing Alert Group belongs to.
+-- GetRoutePolicy reads the policy of a Route, deleted or not, that an existing Alert Group belongs to, with the Loud
+-- events that decide the loudness of the rows it records (route.loud_events, C-36.FR-2).
 -- name: GetRoutePolicy :one
 SELECT id, public_id, is_default, minimum_severity, group_key, reopen_window_seconds, grace_period_seconds,
-       urgent_rise_removes_ack
+       urgent_rise_removes_ack, loud_events
 FROM routes
 WHERE org_id = @org_id AND id = @id;
 
 -- GetTimerPolicy reads the timer policy of a Route, deleted or not, at the time a timer is set or fires (C-17): the
--- ack timeout, the Reminders and auto-unacknowledge.
+-- ack timeout, the Reminders and auto-unacknowledge, and the Loud events that decide the loudness of the notices
+-- (route.loud_events, C-36.FR-2).
 -- name: GetTimerPolicy :one
 SELECT ack_timeout_enabled, ack_timeout_first_interval_seconds, reminders_enabled, reminders_first_interval_seconds,
-       reminders_cap_seconds, auto_unacknowledge
+       reminders_cap_seconds, auto_unacknowledge, loud_events
 FROM routes
 WHERE org_id = @org_id AND id = @id;
 
