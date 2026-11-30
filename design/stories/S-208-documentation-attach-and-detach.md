@@ -24,13 +24,13 @@ files_touched:
   - web/e2e/screenshots/alert-groups.clock.spec.ts
   - web/e2e/docs-links-forms.spec.ts
 acceptance:
-  - "[C-37.FR-17] Concepts → Attach and Detach, in the navigation, says when to attach — several Alert Groups stand for one problem, as the worked scenario of the database primary and the payments errors shows — and when Incidents of L3 will fit better (several teams working on one problem together); what an attached Alert Group does and does not do (follows the status of its main Alert Group, its chains and timers stop, its Root messages are one line without buttons, every event on it is Quiet, it takes its own Alerts and the main Alert Group does not count them, Commands on it are refused with `alert_group_attached` but Add Note and Detach work); that attachment is one level deep and has a limit `alert_group.attach_max`; what Detach returns to (the status, Owner and Snooze end it followed last, chains or the ack timeout starting over, Reminders from the Detach); what happens when either Alert Group resolves; and how statistics count."
+  - "[C-37.FR-17] Concepts → Attach and Detach, in the navigation, says when to attach — several Alert Groups stand for one problem, as the worked scenario of the database primary and the payments errors shows — and when Incidents of L3 will fit better (several teams working on one problem together); what an attached Alert Group does and does not do (follows the status of its main Alert Group, its chains and timers stop, its Root messages are one line without buttons, every event on it is Quiet, it takes its own Alerts and the main Alert Group does not count them, Commands on it are refused with `alert_group_attached` but Add Note and Detach work, and it is kept back by a Maintenance window exactly while its main Alert Group is, whatever windows cover its own Route, Integrations and Teams, as C-37.FR-7 says as revised by journal D768); that attachment is one level deep and has a limit `alert_group.attach_max`; what Detach returns to (the status, Owner and Snooze end it followed last, chains or the ack timeout starting over, Reminders from the Detach); what happens when either Alert Group resolves; and how statistics count."
   - "[C-37.FR-17] The page names the Permission `alert-groups:attach` and who has it, says that Attach and Detach come from the web UI and the API and never from messengers, and has an API example: attaching from the API with `curl` against `attachAlertGroup` and listing the attached with `attached_to`; `docs/concepts/statuses-and-commands.md`, `alert-groups.md`, `loud-and-quiet.md` and `api-tokens.md` point to it where they list Commands, statistics, Quiet events and Permissions, and `loud-and-quiet.md` says in its section \"New Alerts remove the acknowledgement\" that new Alerts in an attached Alert Group never remove an acknowledgement, and `docs/outgoing-webhooks/events.md` lists the five events and `attached_to`."
   - "[C-37.FR-17] \"Learn more\" on the dialog \"Attach to #…\" and in the notice of an attached Alert Group opens the page; the entry `page.attach_detach` is in `web/src/lib/docs-links.json` with its `GUIDE_ABOUT` text; `make docs-check` passes, including `docslinkcheck`, every image has its alternative text and every link and anchor resolves."
   - "[C-37.FR-17] The page has screenshots of the dialog and of the page of a main Alert Group with its section, taken by `make docs-screenshots GUIDES=alert-groups` with the development clock."
 verify: "make docs-check"
 operator_attention: false
-issue: null
+issue: 815
 ---
 
 # S-208. Documentation: Attach and Detach
@@ -41,6 +41,8 @@ issue: null
 
 - The page Concepts → Attach and Detach (C-37.FR-17) and the rows on the neighbouring pages that point to it: Commands,
   statistics, Quiet events, Permissions, outgoing webhook events.
+- On that page, that an attached Alert Group is kept back by a Maintenance window exactly while its main Alert Group
+  is, and what a Detach decides again (C-37.FR-7 and FR-8 as revised, journal D768).
 - The "Learn more" links of the dialog and the notice in the web UI, with their entry in `docs-links.json`.
 - Two screenshots, generated.
 

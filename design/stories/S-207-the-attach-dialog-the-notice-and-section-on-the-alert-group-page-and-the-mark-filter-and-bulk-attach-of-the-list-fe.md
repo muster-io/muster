@@ -48,7 +48,7 @@ acceptance:
   - "[C-37.FR-12] `reference.md` has the notice in \"Banners, warnings and notices\" with its texts, which the page's test checks against the table (`alert-group-notices.test.tsx`)."
 verify: "make ci e2e-web"
 operator_attention: false
-issue: null
+issue: 814
 ---
 
 # S-207. The Attach dialog, the notice and the section on the Alert Group page, and the mark, filter and bulk Attach of the list (FE)
@@ -85,7 +85,8 @@ issue: null
   Add Note; `alert-group-alerts.tsx` — own Alerts then those of each attached one under its number;
   `alert-group-table.tsx` — the mark and the count; `alert-group-filters.tsx` and `lib/alert-group-search.ts` — the
   filter `attached` (`any`, `only`, `none`) in the URL; `bulk-actions-bar.tsx` and `bulk-result-dialog.tsx` — the
-  bulk Attach and its outcomes; `timeline.tsx` — the main Alert Group of an entry as a link.
+  bulk Attach and its outcomes; `timeline.tsx` — the main Alert Group of an entry as a link, and the texts of the
+  causes `attached` and `detached` of `maintenance_ended` (S-204) beside the seven of S-195, in both locale files.
 - **Routes**: the two Alert Group routes gain the parts above; no new route.
 - **Documentation links**: none here; the page they name does not exist until S-208, and `docslinkcheck` fails on an
   entry whose page is missing, so S-208 adds `page.attach_detach` and the links from the dialog and the notice.

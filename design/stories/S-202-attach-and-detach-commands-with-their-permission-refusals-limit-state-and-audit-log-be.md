@@ -56,7 +56,7 @@ acceptance:
   - "[C-37.FR-16, C-37.AC-11] With `alert_group.attach_max` reached, the next Attach gets `attach_limit_reached`; the setting is read at the moment of the Attach (`attach_test.go`, `test/e2e/attach_detach_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 809
 ---
 
 # S-202. The Commands Attach and Detach with their Permission, refusals, limit, state and Audit log (BE)
@@ -103,7 +103,10 @@ issue: null
   `alert-group` already covers any change of an Alert Group.
 - **Schema** (a new migration, expand only; the number is assigned by the orchestrator at dispatch; `schema.md` §4.9):
   `alert_groups.attached_to_id bigint REFERENCES alert_groups (id)` with `CHECK (attached_to_id <> id)`, an index
-  `(org_id, attached_to_id)` for the attached Alert Groups of a main one, and `alert_groups.resolved_with_id bigint
+  `(org_id, attached_to_id)` for the attached Alert Groups of a main one — built in a transaction of its own with
+  `SET LOCAL lock_timeout = '5s'` and `SET LOCAL statement_timeout = '5min'`, as `0053` to `0055` do (finding M6), so
+  that on a busy `alert_groups` the migration fails fast instead of queueing Snapshots behind its lock — and
+  `alert_groups.resolved_with_id bigint
   REFERENCES alert_groups (id)` — the main Alert Group that resolved this one with it (C-37.FR-6, FR-14), filled by
   S-203 and read by S-206, added here so that the one migration of the capability carries every column. Both
   columns are null for every existing Alert Group. The migration seeds the Permission `alert-groups:attach` for Admin and
@@ -196,19 +199,19 @@ setting read at the moment of the Attach.
 
 ## Open questions
 
-1. **First acknowledgement on Attach.** C-37.FR-5 says that following an acknowledgement sets the attached Alert Group's
-   first acknowledgement, when it has none, so that one detached later has one; FR-4 says Attach takes the main Alert
-   Group's status but does not say whether taking an acknowledged status at Attach counts as following. This story sets
-   it, so that the statistics of a detached Alert Group never lack a first acknowledgement (C-09.FR-27). The maintainer
-   confirms; the alternative is to leave `first_acknowledged_at` empty until a later change of the main Alert Group
-   (S-203) or an acknowledgement of its own.
+1. **First acknowledgement on Attach (settled).** C-37.FR-5 says that following an acknowledgement sets the attached
+   Alert Group's first acknowledgement, when it has none, so that one detached later has one; FR-4 says Attach takes
+   the main Alert Group's status but does not say whether taking an acknowledged status at Attach counts as following.
+   Settled by the maintainer (journal D764, as this story recommended): an Attach to an acknowledged main Alert Group
+   sets the first acknowledgement, so that the statistics of a detached Alert Group never lack one (C-09.FR-27).
 
 ## Notes
 
 - Suggested commit: `feat(groups): add the attach and detach commands for alert groups`.
 - Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. The migration number is
   assigned by the orchestrator at dispatch; it replaces the six CHECKs named above, each re-versioned in the order the
-  stories merge (the C-34 migrations replace the same event CHECKs).
+  stories merge (the C-34 migrations replace the same event CHECKs). The index on `alert_groups` takes the two timeouts
+  of `0053` to `0055` (finding M6).
 - Interim on `edge` between this story and S-204: an attached Alert Group still runs its chains and timers and the
   messengers show nothing of the attachment; S-203 to S-205 close these in order.
 - `operator_attention` is false: `alert_group.attach_max` is decided (defaults.md).

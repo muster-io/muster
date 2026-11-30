@@ -17,6 +17,8 @@ files_touched:
   - internal/groups/statistics.go
   - internal/groups/statistics_test.go
   - internal/groups/statistics_integration_test.go
+  - internal/groups/titlestatistics.go
+  - internal/groups/titlestatistics_test.go
   - internal/groups/query.sql
   - internal/groups/groups_integration_test.go
   - internal/groups/list_integration_test.go
@@ -43,7 +45,7 @@ acceptance:
   - "[C-37.FR-15, C-37.AC-9] A table-driven test over every row of FR-15 checks that it records exactly one Timeline entry with its `event`, kind, `loudness` and `mentions`, and that an outgoing webhook Destination in events mode receives each one to one with `alert_group.attached_to` set to the `public_id` and number of the main Alert Group, and null on every other event; a Destination that chose events by name can choose the five (`body_test.go`, `webhookevents_test.go`, `webhookevents_integration_test.go`, `test/e2e/webhook_events_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 813
 ---
 
 # S-206. The attached filter and counts of the Alert Group list, bulk Attach, the Alerts of attached Alert Groups, statistics and webhook events (BE)
@@ -91,7 +93,10 @@ issue: null
   other. By people credits an acknowledgement through `first_acknowledged_at` as C-09.FR-27 says; an Alert Group resolved
   with its main one is no longer counted, so the acknowledgement that following set on it is not credited a second
   time, while that of a detached one is (see the Open question). The same row filter applies to
-  `alert-group-actor-statistics` and the By Team view.
+  `alert-group-actor-statistics` and the By Team view, and to the reads that S-223 adds, `group_by=all` and
+  `getAlertTitleStatistics` (`internal/groups/titlestatistics.go`): the exclusion is C-37.FR-14's, which this story
+  adds, so whichever of S-206 and S-223 merges second applies it to the reads of the other, as S-198 does for the rows
+  of C-34; when S-223 merges first, this story changes `titlestatistics.go` and its test, otherwise S-223 does.
 - **Webhooks** (`internal/webhooks/body.go`, `internal/delivery/webhookevents.go`): the body of every event carries
   `alert_group.attached_to`; `attached`, `alert_group_attached`, `status_followed`, `detached` and
   `alert_group_detached` are delivered one to one in events mode, loud `notify` false, to every Destination of the
@@ -141,16 +146,16 @@ files are extended for the list, the statistics and the events.
 
 ## Open questions
 
-1. **One acknowledgement credited once.** C-37.FR-14 says that one acknowledgement is credited once (C-09.FR-27, FR-28),
-   and that an Alert Group that was detached counts as any other. An Alert Group attached to an acknowledged main one
-   gets a first acknowledgement by following (C-37.FR-5), then is detached and resolved on its own: it counts on its own
-   and, by `first_acknowledged_at`, credits the Owner of its main Alert Group a second time for the one acknowledgement.
-   The contract follows the text literally and does not suppress it. The maintainer decides whether a first
-   acknowledgement set by following should be marked, and left out of By people, until the Alert Group is acknowledged on
-   its own.
-2. **`include_attached` default.** The PRD says the Alerts section lists the attached Alerts after its own, so the default
-   is true; a client of 0.2.0 reading an Alert Group that has attached ones then sees extra items. No Alert Group has any
-   before 0.2.x, so this is safe on upgrade; the maintainer confirms the name and the default.
+1. **One acknowledgement credited once (settled).** C-37.FR-14 says that one acknowledgement is credited once
+   (C-09.FR-27, FR-28), and that an Alert Group that was detached counts as any other. An Alert Group attached to an
+   acknowledged main one gets a first acknowledgement by following (C-37.FR-5), then is detached and resolved on its
+   own: it counts on its own and, by `first_acknowledged_at`, credits the Owner of its main Alert Group a second time
+   for the one acknowledgement. Settled by the maintainer (journal D764, as this story recommended): no suppression; the
+   contract follows the text literally, and a first acknowledgement set by following is not marked.
+2. **`include_attached` default (settled).** The PRD says the Alerts section lists the attached Alerts after its own, so
+   the default is true; a client of 0.2.0 reading an Alert Group that has attached ones then sees extra items. No Alert
+   Group has any before 0.2.x, so this is safe on upgrade. Settled by the maintainer (journal D764): the name
+   `include_attached` and the default true are accepted.
 
 ## Notes
 
@@ -158,6 +163,8 @@ files are extended for the list, the statistics and the events.
 - Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. No migration:
   `attached_to_id` and `resolved_with_id` are S-202's.
 - `alert_groups.attached_to_id` is indexed by S-202 with `org_id` first, so lint 1 holds for every new query.
+- `internal/groups/titlestatistics.go` and its test are S-223's files; this story touches them only when S-223 has
+  merged first, to leave out the Alert Groups resolved with their main one there too (Contracts, Statistics).
 
 ## Coverage
 
