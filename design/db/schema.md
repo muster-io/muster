@@ -154,14 +154,17 @@
   [4.19](#419-managed-by)),
   [`0057_connections_managed_by_version`](../../internal/db/migrations/0057_connections_managed_by_version.up.sql)
   (`connections.managed_by_version`, the count of the saves of a Connection's mark alone, which its ETag adds to
-  `version`, C-33.FR-11, [4.19](#419-managed-by)) and
+  `version`, C-33.FR-11, [4.19](#419-managed-by)),
   [`0058_pages_destination_types`](../../internal/db/migrations/0058_pages_destination_types.up.sql)
   (`pages.destination_types`, the types of the Destinations of a Page's Thread replies, kept with the Page so that the
   retention of the replies does not take them, filled for the earlier Pages from the replies they still have,
-  C-32.FR-18, FR-19, [4.18](#418-paging)) and
+  C-32.FR-18, FR-19, [4.18](#418-paging)),
   [`0059_route_loud_events`](../../internal/db/migrations/0059_route_loud_events.up.sql)
   (the Loud and Quiet settings of a Route, `routes.loud_events` and `routes.new_alerts_remove_ack`, all seven Loud
-  events and false for every existing Route, C-36.FR-1, FR-10, [4.8](#48-routes)), in
+  events and false for every existing Route, C-36.FR-1, FR-10, [4.8](#48-routes)) and
+  [`0060_user_theme`](../../internal/db/migrations/0060_user_theme.up.sql)
+  (`users.theme`, the theme of the web UI a User chose in the profile, `system` by default, C-39.FR-1, FR-2,
+  [4.3](#43-users-sign-in-and-sessions)), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -864,6 +867,12 @@ Serves C-03 (FR-3–FR-27), C-18.FR-8, C-27.FR-10; [ADR-0008](../adr/0008-spec-f
   deletes the user's Notification rules ([4.18](#418-paging)). A change of `name` — a profile update, an update by an
   Admin, the pseudonym of a deletion — inserts a row `user_name` of `open_group_updates` in its transaction, after the
   row is locked, unless one of the User is still unclaimed (migration 0040, [section 5](#5-queues-and-claims)).
+  `theme` (migration 0060, C-39.FR-1) is the theme of the web UI the User chose in the profile: `system`, `light` or
+  `dark` (`CHECK`), `system` by default and for every User who existed before the migration, which backfills nothing.
+  Only the profile update writes it, in the statement that writes the name, the time zone and the language, and keeps
+  it when the request leaves it out; no Admin operation and no Organization setting sets it. A change of the theme
+  alone inserts no `user_name` row. A replica without the migration neither reads nor writes it, so that a profile it
+  saves keeps the theme already there.
 - **`user_totp`** — the TOTP seed (a Secret) once enrolled, and a pending seed between "enrol" and "confirm", so
   re-enrolment never loses the active factor before the new one is confirmed. `last_used_step` rejects a replayed code.
 - **`user_recovery_codes`** — single-use codes, argon2id-hashed; regenerating deletes the unused ones.

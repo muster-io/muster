@@ -12,9 +12,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/getkin/kin-openapi/openapi3"
 
 	"github.com/muster-io/muster/internal/api/gen"
 	"github.com/muster-io/muster/internal/audit"
@@ -585,6 +588,149 @@ func (f *fakeDirectory) List(_ context.Context, q string, after *users.Cursor, l
 	error) {
 	f.q, f.after, f.limit = q, after, limit
 	return f.page, f.err
+}
+
+// TestProfileTheme is C-39.FR-1, FR-2, FR-6 and C-39.AC-1 at the API: the theme reads system until the User chooses,
+// a choice is read from another session of the User, an omitted theme keeps it as the time zone and the language are
+// kept, an unknown one is 400 invalid_format from request validation, and a token gets 403 on updateMe; the theme is at
+// the top level of Me, never on User, so that the Admins' reads of Users and a Service account's operations carry none.
+func TestProfileTheme(t *testing.T) {
+	x, _, fa, _ := newTokensAPI(t)
+	x.sessions.sessions["admin-cookie-2"] = session(5, x.users.users[1], auth.StateActive)
+	x.sessions.cookies[5] = "admin-cookie-2"
+	me := func(cookie string) map[string]any {
+		t.Helper()
+		a := x.call(t, http.MethodGet, "/api/v1/me", "", "Cookie", cookie)
+		if a.status != http.StatusOK {
+			t.Fatalf("getMe = %d %s", a.status, a.body)
+		}
+		return a.json(t)
+	}
+	m := me(adminCookie)
+	if _, ok := m["user"].(map[string]any)["theme"]; m["theme"] != "system" || ok {
+		t.Fatalf("a User who never chose: %v", m)
+	}
+	a := x.mutate(t, adminCookie, http.MethodPut, "/api/v1/me",
+		`{"name":"Dana Lee","time_zone":"Europe/Berlin","language":"ru","theme":"dark"}`)
+	p := x.users.profiles[len(x.users.profiles)-1]
+	if a.status != http.StatusOK || a.json(t)["theme"] != "dark" || p.Theme == nil || *p.Theme != "dark" {
+		t.Fatalf("updateMe with dark = %d %s, profile %+v", a.status, a.body, p)
+	}
+	if m := me("admin-cookie-2"); m["theme"] != "dark" {
+		t.Errorf("another session of the User reads %v", m["theme"])
+	}
+	a = x.mutate(t, adminCookie, http.MethodPut, "/api/v1/me", `{"name":"Dana"}`)
+	u, _ := a.json(t)["user"].(map[string]any)
+	if p := x.users.profiles[len(x.users.profiles)-1]; a.status != http.StatusOK || a.json(t)["theme"] != "dark" ||
+		u["name"] != "Dana" || u["time_zone"] != "Europe/Berlin" || u["language"] != "ru" || p.Theme != nil {
+		t.Errorf("a new name with the theme left out = %d %s, profile %+v", a.status, a.body, p)
+	}
+	updates := len(x.users.profiles)
+	for _, body := range []string{`{"name":"Dana","theme":"sepia"}`, `{"name":"Dana","theme":null}`,
+		`{"name":"Dana","theme":""}`} {
+		a = x.mutate(t, adminCookie, http.MethodPut, "/api/v1/me", body)
+		var problem struct {
+			Errors []struct{ Pointer, Code string }
+		}
+		_ = json.Unmarshal(a.body, &problem)
+		if a.status != http.StatusBadRequest || len(problem.Errors) != 1 || problem.Errors[0].Pointer != "/theme" ||
+			problem.Errors[0].Code != fieldInvalidFormat || len(x.users.profiles) != updates {
+			t.Errorf("%s = %d %s", body, a.status, a.body)
+		}
+	}
+	for _, token := range []string{fullToken, serviceToken} {
+		a = x.call(t, http.MethodPut, "/api/v1/me", `{"name":"x","theme":"light"}`, bearer(token)...)
+		if a.status != http.StatusForbidden || a.code(t) != codeSessionRequired || len(x.users.profiles) != updates {
+			t.Errorf("updateMe with %s = %d %s", token, a.status, a.body)
+		}
+	}
+	if a = x.call(t, http.MethodGet, "/api/v1/me", "", bearer(serviceToken)...); a.status != http.StatusForbidden ||
+		a.code(t) != codeServiceAccountDenied || strings.Contains(string(a.body), "theme") {
+		t.Errorf("getMe with a Service account token = %d %s", a.status, a.body)
+	}
+	if a = x.call(t, http.MethodGet, "/api/v1/me", "", bearer(fullToken)...); a.status != http.StatusOK ||
+		a.json(t)["theme"] != "dark" {
+		t.Errorf("getMe with a Personal access token = %d %s", a.status, a.body)
+	}
+
+	fa.page = users.Page{Users: []users.User{x.users.users[1]}}
+	for _, path := range []string{"/api/v1/users", "/api/v1/users/" + bobPublicID} {
+		if a = x.call(t, http.MethodGet, path, "", "Cookie", adminCookie); a.status != http.StatusOK ||
+			strings.Contains(string(a.body), "theme") {
+			t.Errorf("an Admin's read of %s = %d %s", path, a.status, a.body)
+		}
+	}
+	a = x.mutate(t, adminCookie, http.MethodPut, "/api/v1/users/"+bobPublicID,
+		`{"name":"Bob","role":"viewer","theme":"dark"}`, "If-Match", `"1"`)
+	if a.status != http.StatusOK || strings.Contains(string(a.body), "theme") {
+		t.Errorf("an Admin's update with a theme = %d %s", a.status, a.body)
+	}
+
+	doc, err := LoadSpec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	schemas := doc.Components.Schemas
+	if !slices.Contains(schemas["Me"].Value.Required, "theme") || schemas["MeUpdate"].Value.Properties["theme"] == nil ||
+		slices.Contains(schemas["MeUpdate"].Value.Required, "theme") {
+		t.Error("Me requires the theme and MeUpdate takes it as optional")
+	}
+	for _, name := range []string{"User", "UserList", "UserUpdate", "UserCreate"} {
+		if s := schemas[name]; s == nil || namesTheme(s, map[*openapi3.Schema]bool{}) {
+			t.Errorf("the schema %s names a theme, or is missing", name)
+		}
+	}
+	operations := 0
+	for path, item := range doc.Paths.Map() {
+		if !strings.HasPrefix(path, "/service-accounts") {
+			continue
+		}
+		for method, op := range item.Operations() {
+			operations++
+			var refs []*openapi3.SchemaRef
+			if op.RequestBody != nil {
+				for _, mt := range op.RequestBody.Value.Content {
+					refs = append(refs, mt.Schema)
+				}
+			}
+			for _, r := range op.Responses.Map() {
+				for _, mt := range r.Value.Content {
+					refs = append(refs, mt.Schema)
+				}
+			}
+			for _, r := range refs {
+				if namesTheme(r, map[*openapi3.Schema]bool{}) {
+					t.Errorf("%s %s names a theme", method, path)
+				}
+			}
+		}
+	}
+	if operations < 5 {
+		t.Errorf("%d operations of Service accounts", operations)
+	}
+}
+
+// namesTheme reports whether the schema, or any schema within it, has a property theme.
+func namesTheme(r *openapi3.SchemaRef, seen map[*openapi3.Schema]bool) bool {
+	if r == nil || r.Value == nil || seen[r.Value] {
+		return false
+	}
+	s := r.Value
+	seen[s] = true
+	if _, ok := s.Properties["theme"]; ok {
+		return true
+	}
+	nested := append(append(append(openapi3.SchemaRefs{s.Items}, s.AllOf...), s.OneOf...), s.AnyOf...)
+	nested = append(nested, s.AdditionalProperties.Schema)
+	for _, p := range s.Properties {
+		nested = append(nested, p)
+	}
+	for _, n := range nested {
+		if namesTheme(n, seen) {
+			return true
+		}
+	}
+	return false
 }
 
 // TestListUserDirectory is listUserDirectory (C-10.FR-13, C-10.AC-19): readable with alert-groups:read, as a Viewer
