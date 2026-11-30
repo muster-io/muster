@@ -32,6 +32,7 @@ files_touched:
   - web/e2e/organization-settings.spec.ts
   - web/e2e/audit-log.spec.ts
   - web/e2e/phone-width.spec.ts
+  - web/e2e/teams.spec.ts
 acceptance:
   - "[C-31.FR-5, C-41.FR-7, C-41.AC-6] An Admin edits any User's rules with the editor of S-228 on the User's page, saving through `updateUserNotificationRules` with `If-Match` and the state `custom`; a call is offered for the gateways at which that User has a confirmed contact (`listUserGatewayContacts`); the User is not notified of it, and the User's own profile shows the rules as custom; the Audit log shows `notification_rules.updated` with the diff of `normal` and `important`; a session with `users:read` but not `users:write` sees the User's rules in words, with no \"Edit sequences\"; a Viewer or a Responder, whose built-in Roles have no `users:read`, cannot open the User's page, and their request to read or change another User's rules gets `403` (`user-notification-rules.test.tsx`, `notification-rules-editor.spec.ts`, `users.spec.ts`)."
   - "[C-41.FR-3, C-41.AC-3] On a User's page a gateway where the User has no confirmed contact is listed as unavailable with \"{name} has no confirmed contact for calls and SMS.\", and in the profile with \"Confirm your contact for calls and SMS below first.\"; without any gateway the call action reads \"Unavailable: a Notification gateway is needed (a bridge for calls and SMS)\" in both (`user-notification-rules.test.tsx`, `notification-rules-editor.spec.ts`)."
@@ -149,6 +150,9 @@ None.
 
 - Suggested commit: `feat(web): add the notification rules editor to a user's page and the organization's alert
   handling`.
+- `web/e2e/teams.spec.ts` is touched because the specs of this story and of S-228 add Users to the shared server of
+  the run: "Add person" lists the first 100 Users by name, deleted ones included, and the spec chose its User from that
+  list as if every User fitted in it; it searches first, as a person would.
 - Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. The Organization's
   `managed_by` mark comes from S-180 and S-181, which ship in 0.2.0, so the warning exists when this story merges.
 - This story edits `api/openapi.yaml` for one description, which C-41 asks it to revise (C-41 API surface); that makes
