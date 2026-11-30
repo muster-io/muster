@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/audit"
@@ -477,6 +478,19 @@ func (f *fakeDB) ListDestinationsByID(_ context.Context, arg dbgen.ListDestinati
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeDB) GetCreatedLoudness(_ context.Context, arg dbgen.GetCreatedLoudnessParams) (pgtype.Text, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("GetCreatedLoudness"); err != nil {
+		return pgtype.Text{}, err
+	}
+	g := f.groups[arg.AlertGroupID]
+	if g == nil || g.createdLoudness == "" {
+		return pgtype.Text{}, pgx.ErrNoRows
+	}
+	return pgtype.Text{String: g.createdLoudness, Valid: true}, nil
 }
 
 func (f *fakeDB) ListEntryTeams(_ context.Context, arg dbgen.ListEntryTeamsParams) ([]dbgen.ListEntryTeamsRow, error) {
@@ -2358,18 +2372,19 @@ func TestQuietEventsDelivered(t *testing.T) {
 }
 
 // TestFirstPublicationFollowsTheRoute is C-36.FR-2 to FR-4 for the Publications that are part of the first one: a
-// Destination that a Team adds before the first Publication of an Alert Group is published with it, Loud with
-// new_alert_group where the Route lists new_alert_group and Quiet without Mentions where it does not; a
-// destination_joined recorded Quiet publishes Quietly in the Team's Destination (C-36.AC-9, C-26.FR-5).
+// Destination that a Team adds before the first Publication of an Alert Group is published with it, as its created was
+// recorded on the Route — Loud with new_alert_group where the Route lists new_alert_group and Quiet without Mentions
+// where it does not; a destination_joined recorded Quiet publishes Quietly in the Team's Destination (C-36.AC-9,
+// C-26.FR-5).
 func TestFirstPublicationFollowsTheRoute(t *testing.T) {
 	for _, listed := range []bool{true, false} {
 		t.Run(fmt.Sprint(listed), func(t *testing.T) {
 			e := reachEnv(t)
-			if !listed {
-				e.unlist(mentions.KindNewAlertGroup)
-			}
+			e.db.groups[groupID].createdLoudness = "loud"
 			first := created()
 			if !listed {
+				e.unlist(mentions.KindNewAlertGroup)
+				e.db.groups[groupID].createdLoudness = "quiet"
 				first = quiet(first)
 			}
 			e.render(t, e.leveled(groups.StatusFiring, "warning", false), groups.System, false, nil, first)
@@ -2397,6 +2412,64 @@ func TestFirstPublicationFollowsTheRoute(t *testing.T) {
 			t.Errorf("destination joined %+v", c)
 		}
 	})
+}
+
+// TestFirstPublicationFollowsCreated is C-36.FR-4 for a Destination a rise adds before the first Publication, as part
+// of it: it takes the loudness the created entry was recorded with, read once for the rendering, also when the Route
+// was edited between the creation and the rise — Loud with new_alert_group after the Route dropped it, Quiet after it
+// listed it again — so that no Destination of one first Publication gets another loudness; without a created entry
+// it follows the Route now, and a failed read fails the rendering. A rendering that adds no Destination reads nothing.
+func TestFirstPublicationFollowsCreated(t *testing.T) {
+	rise := groups.Recorded{Seq: 2, Event: groups.EventUrgencyRaised, Variant: groups.VariantRemovesNone,
+		Loudness: groups.Quiet}
+	for _, c := range []struct {
+		name     string
+		recorded string
+		unlisted []string
+		loud     bool
+	}{
+		{"created loud, new_alert_group dropped since", "loud", []string{mentions.KindNewAlertGroup}, true},
+		{"created quiet, new_alert_group listed since", "quiet", nil, false},
+		{"no created entry, the route now", "", []string{mentions.KindNewAlertGroup}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := reachEnv(t)
+			first := created()
+			if c.recorded == "quiet" {
+				first = quiet(first)
+			}
+			e.db.groups[groupID].createdLoudness = c.recorded
+			e.render(t, e.leveled(groups.StatusFiring, "warning", false), groups.System, false, nil, first)
+			e.unlist(c.unlisted...)
+			e.render(t, e.leveled(groups.StatusFiring, "critical", false), groups.System, false, nil, rise)
+			if e.db.calls["GetCreatedLoudness"] != 1 {
+				t.Errorf("read the created entry %d times", e.db.calls["GetCreatedLoudness"])
+			}
+			e.round(t)
+			for _, dest := range []int64{destMM, destCritical} {
+				c2 := e.published(t, dest)
+				if dest == destMM && c.recorded == "" {
+					continue // published as its created was rendered
+				}
+				if (c2.Loudness == groups.Loud) != c.loud || (len(c2.Mentions) == 1) != c.loud {
+					t.Errorf("publication to %d %+v", dest, c2)
+				}
+			}
+		})
+	}
+	e := reachEnv(t)
+	e.db.groups[groupID].createdLoudness = "loud"
+	e.render(t, e.leveled(groups.StatusFiring, "warning", false), groups.System, false, nil, created())
+	e.render(t, e.leveled(groups.StatusFiring, "warning", false), groups.System, false, nil,
+		groups.Recorded{Seq: 2, Event: groups.EventAlertResolved, Loudness: groups.Quiet})
+	if n := e.db.calls["GetCreatedLoudness"]; n != 0 {
+		t.Errorf("a rendering that adds no destination read the created entry %d times", n)
+	}
+	e.db.fail["GetCreatedLoudness"] = errBoom
+	if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: e.leveled(groups.StatusFiring, "critical",
+		false), Actor: groups.System, Events: []groups.Recorded{rise}}); !errors.Is(err, errBoom) {
+		t.Errorf("a failed read of the created entry = %v", err)
+	}
 }
 
 // TestRecoveryRuleFollowsTheRoute is C-36.FR-2 and FR-4 for the rule of a Publication after a Broken Destination

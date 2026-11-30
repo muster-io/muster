@@ -88,6 +88,14 @@ SELECT public_id, name, language, thread_batching_window_seconds, storm_threshol
 FROM routes
 WHERE org_id = @org_id AND id = @id;
 
+-- GetCreatedLoudness reads the loudness the created entry of an Alert Group was recorded with, for a Destination
+-- that a later rendering publishes as part of its first Publication (C-36.FR-4); no row when the entry is gone.
+-- name: GetCreatedLoudness :one
+SELECT loudness
+FROM timeline_entries
+WHERE org_id = @org_id AND alert_group_id = @alert_group_id AND event = 'created'
+LIMIT 1;
+
 -- GetStormLoudEvents reads the Loud events of the Route of a Storm, deleted or not, when the first publication of its
 -- Storm summary is made: it is Loud only where the Route lists storm_started then (C-36.FR-2 to FR-4).
 -- name: GetStormLoudEvents :one
@@ -127,7 +135,10 @@ RETURNING id, desired_version, desired_hash, thread_batch_until, state, held_by_
 -- (C-11.FR-8); a Not delivered one starts a new delivery (C-11.FR-10), Quiet when it was never published and the
 -- change is one of configuration (@quiet: a re-render without lifecycle events, or only rises that the Route's Minimum
 -- severity made). An open Alert Group carries no late note: a late Publication whose Alert Group opened again before
--- it was made loses the note and takes the loudness of the recovery rule, Loud when @firing (C-11.FR-11).
+-- it was made loses the note and takes the loudness of the recovery rule, Loud when @firing (C-11.FR-11): Enqueue
+-- passes firing and the Route listing new_alert_group (C-36.FR-2); only Enqueue reaches this branch for an open
+-- Alert Group, as only a Reopen opens one again, so the firing that the re-renders of refresh.go and rerender.go pass
+-- never decides a governed Publication.
 -- configuration_only marks the edit of a published Root message that a change of configuration alone made
 -- (@configuration_only, configurationOnly in enqueue.go), which ClaimDueDeliveries takes after the rest: set only on a
 -- delivered row, kept on a pending row that had it, cleared once the edit is delivered (MarkDelivered, RecordDelivered,

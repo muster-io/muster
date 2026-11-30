@@ -202,6 +202,36 @@ func TestIntegrationLoudAndQuiet(t *testing.T) {
 				t.Error("the storm holds nothing")
 			}
 		})
+		t.Run("a rise before the first publication", func(t *testing.T) {
+			// C-36.FR-4: the first Publication is the created entry's; a Destination a rise adds before it, after a
+			// save that took new_alert_group off, is published as created was recorded (GetCreatedLoudness).
+			l.fresh(t, 1000, 1)
+			defer l.setLoud(t, l.routeID, mentions.Events)
+			l.attach(t, l.dests[0], l.dests[1])
+			l.exec(t, `UPDATE route_destinations SET severity_condition = 'critical' WHERE route_id = $1
+				AND destination_id = $2`, l.routeID, l.dests[1])
+			l.brk(t, l.dests[0])
+			l.fireAlerts(t, "rise", alert{name: "QRise/a", team: "db", severity: "warning"})
+			g := l.group(t, "QRise")
+			if got := l.entryOf(t, g, "created"); got != "loud/new_alert_group" {
+				t.Fatalf("created %s", got)
+			}
+			l.setLoud(t, l.routeID, allBut(mentions.KindNewAlertGroup))
+			l.fireAlerts(t, "rise", alert{name: "QRise/a", team: "db", severity: "warning"},
+				alert{name: "QRise/b", team: "db", severity: "critical"})
+			if n := l.count(t, `SELECT count(*) FROM deliveries d JOIN alert_groups g ON g.id = d.alert_group_id
+				WHERE g.public_id = $1 AND d.destination_id = $2 AND d.publication_loud AND d.published_at IS NULL`, g,
+				l.dests[1]); n != 1 {
+				t.Errorf("the delivery the rise added is not loud as created: %s", l.dump(t, g, l.dests[1]))
+			}
+			l.rec.Reset()
+			l.round(t, l.a)
+			pubs := only(l.rec.Calls(), deliverytest.MethodPublish)
+			if len(pubs) != 1 || pubs[0].Destination.ID != l.dests[1] || pubs[0].Loudness != groups.Loud ||
+				!slices.Equal(pubs[0].Mentions, []groups.Mention{groups.MentionNewAlertGroup}) {
+				t.Errorf("the publication the rise added %+v", pubs)
+			}
+		})
 		t.Run("a recovery without new_alert_group", func(t *testing.T) {
 			l.fresh(t, 1000, 1)
 			defer l.setLoud(t, l.routeID, mentions.Events)

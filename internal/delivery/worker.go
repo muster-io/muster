@@ -1117,6 +1117,9 @@ func (w *Worker) prepare(ctx context.Context, org, id int64, win *editWindow) (a
 			if a.message, a.late, err = publicationNotes(ctx, q, org, row, a.message); err != nil {
 				return err
 			}
+			// The first publication of a Storm summary reads its Route's storm_started on every attempt, a retry included,
+			// on purpose: it follows the Route at the moment delivery decides, and records no Timeline entry that could
+			// keep an earlier decision (C-36.FR-4, C-11.FR-21).
 			if row.StormID.Valid && row.PublicationLoud.Bool {
 				if a.row.PublicationLoud.Bool, err = stormLoud(ctx, q, org, row.StormID.Int64); err != nil {
 					return err

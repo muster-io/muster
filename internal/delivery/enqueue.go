@@ -201,7 +201,8 @@ func mentionsOf(e groups.Recorded) []string {
 }
 
 // lists reports whether a Route whose Loud events are loud (route.loud_events) lists the Loud event m: what a delivery
-// event that follows the Route's settings at the moment delivery decides reads (C-36.FR-2 to FR-4).
+// event that follows the Route's settings at the moment delivery decides reads (C-36.FR-2 to FR-4). loud is the column
+// as read, never a sentinel: nil or empty lists none (unlike the unread settings of groups, which list every one).
 func lists(loud []string, m groups.Mention) bool {
 	return slices.Contains(loud, string(m))
 }
@@ -277,13 +278,8 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 	if err != nil {
 		return fmt.Errorf("read the route of alert group #%d: %w", g.Number, err)
 	}
-	// The first Publication of the Alert Group is Loud as its created was recorded; one still to come, of a later
-	// rendering, follows the Route's new_alert_group now, as the recovery rule does (C-36.FR-2 to FR-4).
+	// newGroup is whether the Route lists new_alert_group now, which the recovery rule follows (C-36.FR-2 to FR-4).
 	newGroup := lists(route.LoudEvents, groups.MentionNewAlertGroup)
-	first := newGroup
-	if created {
-		first = createdLoud
-	}
 	if route.DeliverToTeams {
 		if err := s.shareTeams(ctx, q, r.Teams); err != nil {
 			return fmt.Errorf("alert group #%d: %w", g.Number, err)
@@ -384,6 +380,11 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 	}
 	how := enqueueing{created: created, moved: moved, replies: replies, now: now, window: window, roots: roots, tx: tx,
 		newGroup: newGroup}
+	first, err := s.firstLoudness(ctx, q, r, firstCase{created: created, createdLoud: createdLoud, moved: moved,
+		newGroup: newGroup}, dests, joined)
+	if err != nil {
+		return err
+	}
 	held := heldBy(had)
 	var summaries []stormDest
 	for _, t := range dests {
@@ -444,6 +445,7 @@ type reachQueries interface {
 	ListEntryTeams(ctx context.Context, arg dbgen.ListEntryTeamsParams) ([]dbgen.ListEntryTeamsRow, error)
 	ListDestinationsByID(ctx context.Context, arg dbgen.ListDestinationsByIDParams) (
 		[]dbgen.ListDestinationsByIDRow, error)
+	GetCreatedLoudness(ctx context.Context, arg dbgen.GetCreatedLoudnessParams) (pgtype.Text, error)
 }
 
 // target is a Destination of a rendering: its row, the entries that reach it now — none for a Destination the Alert
@@ -675,8 +677,8 @@ func (s *Service) activeStorm(ctx context.Context, q queries, routeID int64) (*s
 
 // publicationOf is the loudness of the Publication of a delivery that the rendering creates, and the Storm that holds
 // it. st is the Route's active Storm, which an Urgent Alert Group is never held by, and held the Storm that holds the
-// Alert Group in a Destination it already has; first is the loudness of its first Publication — that of its created
-// in the rendering that creates it, the Route's new_alert_group now in a later one (C-36.FR-2 to FR-4). As its created
+// Alert Group in a Destination it already has; first is the loudness of its first Publication, that of its created
+// entry (firstLoudness, C-36.FR-4). As its created
 // at the creation of the Alert Group, held by its Storm; Quiet in a Destination it joins by a move; the loudness of its
 // destination_joined in a Destination it joined, held by the Route's Storm (C-26.FR-5); Quiet for a change of
 // configuration (C-26.FR-9, ADR-0018); as first as part of a first Publication still to come; and Quiet otherwise.
@@ -709,6 +711,39 @@ func publicationOf(r groups.Rendering, g *groups.Group, created, moved, first bo
 		return loud, holds
 	}
 	return quiet, holds
+}
+
+// firstCase is what decides the loudness of the first Publication of an Alert Group in a rendering: whether it created
+// the Alert Group, with the loudness its created was recorded with, whether it moved it, and whether the Route lists
+// new_alert_group now.
+type firstCase struct {
+	created, createdLoud, moved, newGroup bool
+}
+
+// firstLoudness is the loudness of the first Publication of the Alert Group in the deliveries the rendering creates:
+// that of its created in the rendering that creates it; in a later rendering before its first Publication, where a
+// rise or a Team adds a Destination as part of it, that of its created entry too, read then (GetCreatedLoudness), so
+// that a Route edit between them gives no Destination another loudness (C-36.FR-4) — or the Route's new_alert_group
+// now for an Alert Group whose created entry is gone. The entry is read only when a Destination it does not have, or
+// one it left, is published as part of that first Publication, which publicationOf decides the same way.
+func (s *Service) firstLoudness(ctx context.Context, q queries, r groups.Rendering, c firstCase, dests []target,
+	joined map[int64]groups.Recorded) (bool, error) {
+	if c.created {
+		return c.createdLoud, nil
+	}
+	if c.moved || configurationOnly(r) || !unpublishedGroup(r.Group) || !slices.ContainsFunc(dests, func(t target) bool {
+		return joined[t.dest.ID].Destination == nil && (t.had == nil || gone(t.had))
+	}) {
+		return c.newGroup, nil
+	}
+	loud, err := q.GetCreatedLoudness(ctx, dbgen.GetCreatedLoudnessParams{OrgID: s.orgID, AlertGroupID: r.Group.ID})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows) || (err == nil && !loud.Valid):
+		return c.newGroup, nil
+	case err != nil:
+		return false, fmt.Errorf("read the created entry of alert group #%d: %w", r.Group.Number, err)
+	}
+	return loud.String == string(groups.Loud), nil
 }
 
 // wake wakes the delivery workers once the transaction commits, when changed.

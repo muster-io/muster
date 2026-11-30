@@ -102,6 +102,8 @@ type (
 		published bool
 		teams     []int64
 		severity  string
+		// createdLoudness is the loudness its created entry was recorded with, empty for none (GetCreatedLoudness).
+		createdLoudness string
 	}
 	fakeDelivery struct {
 		id, dest, group                     int64

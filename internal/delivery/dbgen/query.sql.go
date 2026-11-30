@@ -1723,6 +1723,27 @@ func (q *Queries) GetCreatedEventDeliveredAt(ctx context.Context, arg GetCreated
 	return delivered_at, err
 }
 
+const getCreatedLoudness = `-- name: GetCreatedLoudness :one
+SELECT loudness
+FROM timeline_entries
+WHERE org_id = $1 AND alert_group_id = $2 AND event = 'created'
+LIMIT 1
+`
+
+type GetCreatedLoudnessParams struct {
+	OrgID        int64
+	AlertGroupID int64
+}
+
+// GetCreatedLoudness reads the loudness the created entry of an Alert Group was recorded with, for a Destination
+// that a later rendering publishes as part of its first Publication (C-36.FR-4); no row when the entry is gone.
+func (q *Queries) GetCreatedLoudness(ctx context.Context, arg GetCreatedLoudnessParams) (pgtype.Text, error) {
+	row := q.db.QueryRow(ctx, getCreatedLoudness, arg.OrgID, arg.AlertGroupID)
+	var loudness pgtype.Text
+	err := row.Scan(&loudness)
+	return loudness, err
+}
+
 const getDesiredMessage = `-- name: GetDesiredMessage :one
 SELECT d.desired_payload,
        (d.published_at IS NOT NULL OR (d.publication_started_at IS NOT NULL AND d.state = 'pending'))::boolean AS shown,
@@ -6814,7 +6835,10 @@ type SetDesiredParams struct {
 // (C-11.FR-8); a Not delivered one starts a new delivery (C-11.FR-10), Quiet when it was never published and the
 // change is one of configuration (@quiet: a re-render without lifecycle events, or only rises that the Route's Minimum
 // severity made). An open Alert Group carries no late note: a late Publication whose Alert Group opened again before
-// it was made loses the note and takes the loudness of the recovery rule, Loud when @firing (C-11.FR-11).
+// it was made loses the note and takes the loudness of the recovery rule, Loud when @firing (C-11.FR-11): Enqueue
+// passes firing and the Route listing new_alert_group (C-36.FR-2); only Enqueue reaches this branch for an open
+// Alert Group, as only a Reopen opens one again, so the firing that the re-renders of refresh.go and rerender.go pass
+// never decides a governed Publication.
 // configuration_only marks the edit of a published Root message that a change of configuration alone made
 // (@configuration_only, configurationOnly in enqueue.go), which ClaimDueDeliveries takes after the rest: set only on a
 // delivered row, kept on a pending row that had it, cleared once the edit is delivered (MarkDelivered, RecordDelivered,

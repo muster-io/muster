@@ -13,18 +13,21 @@ import "slices"
 // Table is in exactly one of the three lists, so a new Loud lifecycle event must say which it is (loudness_test.go).
 
 // loudSettings are the Loud events of the Alert Group's Route (route.loud_events, C-36.FR-1) as a change read them in
-// its transaction: names of the MentionEvent schema.
+// its transaction: names of the MentionEvent schema. A nil *loudSettings is the sentinel "never read", which lists
+// every Loud event, the table of L1; a read Route with no Loud event is a non-nil value whose events are empty, which
+// lists none. Unlike delivery's lists, which takes the Route's list itself, a nil here does not mean "none".
 type loudSettings struct {
 	events []string
 }
 
-// loudOf are the settings of a Route whose loud_events are events.
+// loudOf are the settings of a Route whose loud_events are events; nil or empty events list no Loud event.
 func loudOf(events []string) *loudSettings {
 	return &loudSettings{events: events}
 }
 
-// lists reports whether the Route lists the Loud event m. Settings that were never read list every one, the table of
-// L1: the dispatcher reads them before it records a row they govern (dispatcher.loudness).
+// lists reports whether the Route lists the Loud event m. Settings never read (nil) list every one, the table of L1:
+// the dispatcher reads them before it records a row they govern (dispatcher.loudness), so only rows no Loud event
+// governs are recorded without them.
 func (l *loudSettings) lists(m Mention) bool {
 	return l == nil || slices.Contains(l.events, string(m))
 }
