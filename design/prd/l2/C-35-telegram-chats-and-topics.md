@@ -1,18 +1,20 @@
 # C-35. Telegram chats and topics
 
-[L2 index](../L2.md) · Release: a 0.2.x patch release · Status: Draft · UI: yes · Depends on: C-11, C-12, C-13, C-14,
-C-18, C-26, C-27, C-28, C-32
+[L2 index](../L2.md) · Release: a 0.2.x patch release · UI: yes · Depends on: C-11, C-12, C-13, C-14, C-18, C-26,
+C-27, C-28, C-32
 
 **Goal.** Let a Telegram Destination be a chat where people work together, not only a channel with comments: a group
 chat, a supergroup, or one topic of a forum, so that one forum carries a topic per Team or per Severity. Root messages,
 Threads, buttons, Mentions and Pages work in each kind as they do in a channel, within the budget Telegram gives each
 chat, which all the Destinations of one Connection in that chat share (FR-9; issue #371; ADR-0005, ADR-0018, journal
-D499, D519, D554, and the maintainer's decisions on this draft).
+D499, D519, D554, and the maintainer's decisions on its draft).
 
 Names in the form `area.setting` refer to rows of [defaults.md](../l1/defaults.md); ids in the form `F-NNN` refer to
-[verified facts](../../facts.md#telegram). Behaviour of Telegram that this file relies on and that no fact records yet
-is listed under [Facts to verify](#facts-to-verify); the requirements that rely on it are marked "(to verify)" and are
-confirmed or corrected by a spike with the maintainer before the stories, as S-132 did for discussion groups.
+[verified facts](../../facts.md#telegram). A spike with the maintainer on the test stand checked the behaviour of
+Telegram that this file relies on and recorded it as F-136 to F-142, beside the earlier facts of channels and
+discussion groups (#745, journal D765); the maintainer accepted the capability with those facts (journal D768).
+[Facts](#facts) lists the facts each requirement relies on and what the spike did not reach, which stays under
+[Pending](../../facts.md#pending) and which the requirements state as assumed, with its reason.
 
 ## Scenarios
 
@@ -51,21 +53,30 @@ confirmed or corrected by a spike with the maintainer before the stories, as S-1
 - **C-35.FR-2** A chat Destination's settings name the chat, as a numeric chat id or a public `@username`, and, for a
   forum, its topic (FR-3). Saving runs the Destination check (FR-12) and refuses a Destination that fails it, as
   C-14.FR-2 does; the check stores the chat's numeric id, its title and the topic's id, and Muster sends to the stored
-  numeric ids. The mode "Chat" refuses a channel — a channel is the mode Channel, since a reply inside a channel is a
-  new post (F-015) — and a private chat.
+  numeric ids. A basic group chat has no `username` ([F-141](../../facts.md#basic-group-chats)), and giving it a public
+  link makes it a supergroup ([F-142](../../facts.md#basic-group-chats)), so a `@username` names a supergroup. The mode
+  "Chat" refuses a channel — a channel is the mode Channel, since a reply inside a channel is a new post (F-015) — and a
+  private chat, for which `getChat` answers `type` `private` ([F-141](../../facts.md#basic-group-chats)).
 - **C-35.FR-3** In a forum, a Destination posts to one topic, and the Destinations of one forum may post to different
   topics or the same one (journal D519). The Admin either names an existing topic, by its id or by a `t.me` link to the
   topic or to a message in it, from which Muster takes the topic's id; or asks Muster to create one with a given name;
-  or names none, and the Destination posts to the forum's General topic (to verify).
+  or names none, and the Destination posts to the forum's General topic. Muster sends to the General topic without
+  `message_thread_id`, since `message_thread_id` `1` is refused with `400` `Bad Request: message thread not found`
+  ([F-136](../../facts.md#forum-topics)). Telegram took such a send from the bot, an admin allowed to manage topics,
+  while General was closed or hidden too; where the client then shows it stays [Pending](../../facts.md#pending).
 - **C-35.FR-4** A topic to create is created on save with `createForumTopic`, as the last step after the rest of the
-  check passed, and its id is stored with the Destination and recorded in the Audit log. It needs a bot that is an
-  admin of the forum allowed to manage topics — `can_manage_topics` in the bot's `getChatMember`, read before the
-  call; without that right the save is refused with `bot_may_not_manage_topics` — "The bot may not create topics in
-  this forum. Allow it to manage topics, or name an existing topic." — and nothing is created. `createForumTopic` is not idempotent, so a save that fails after it leaves the new topic in Telegram,
-  where the Admin may name it on the next save; the documentation says so. Once created, the topic is like one the
-  Admin named: Muster never renames, closes or deletes a topic, renaming the Destination does not rename its topic,
-  and deleting the Destination leaves the topic and its messages in Telegram, after the final edits of C-11.FR-14.
-  Renaming or deleting the topic in Telegram has the effect of FR-14.
+  check passed, and its id — the `message_thread_id` of the result, which also carries the topic's `name` — is stored
+  with the Destination and recorded in the Audit log. It needs a bot that is an admin of the forum allowed to manage
+  topics — `can_manage_topics` in the bot's `getChatMember`, read before the call; without that right the save is
+  refused with `bot_may_not_manage_topics` — "The bot may not create topics in this forum. Allow it to manage topics, or
+  name an existing topic." — and nothing is created. Telegram itself answers `createForumTopic` from an admin without
+  that right and from an ordinary member with `400` `Bad Request: not enough rights to create a topic`
+  ([F-137](../../facts.md#forum-topics)), which the save reports with the same code. `createForumTopic` is not
+  idempotent, so a save that fails after it leaves the new topic in Telegram, where the Admin may name it on the next
+  save; the documentation says so. Once created, the topic is like one the Admin named: Muster never renames, closes or
+  deletes a topic, renaming the Destination does not rename its topic, and deleting the Destination leaves the topic
+  and its messages in Telegram, after the final edits of C-11.FR-14. Renaming or deleting the topic in Telegram has the
+  effect of FR-14.
 
 ### Messages and Threads
 
@@ -73,21 +84,26 @@ confirmed or corrected by a spike with the maintainer before the stories, as S-1
   forum — with the inline keyboard of its status and the button set of C-28.FR-8; Storm summaries and test messages go
   there too. Its Thread is the chain of replies to it in the same chat and topic: every Thread reply — new Alerts, ack
   timeout notices, Reminders with their buttons, Takeovers, Pages — is sent with `reply_parameters` naming the Root
-  message, and in a forum with the topic's `message_thread_id` as well (journal D499). Unlike a channel, a chat has no
+  message, and in a forum with the topic's `message_thread_id` as well (journal D499). A send with the topic's
+  `message_thread_id` lands in the topic, a reply lands in the topic of the message it answers, and the answers to a
+  send, a reply and an edit there name the topic ([F-136](../../facts.md#forum-topics)). Unlike a channel, a chat has no
   automatic copy to wait for: no `telegram.copy_wait`, and no "Thread not attached".
 - **C-35.FR-6** In a group chat, a supergroup and a forum topic, Thread replies are messages of the chat that every
   member sees, not a comment thread that only the discussion group follows (compare F-014); the documentation says so
   (FR-19). Loud and Quiet follow C-14.FR-6: a Quiet message — a Root message or a Thread reply — carries
-  `disable_notification`, which silences its push without removing it (F-012, to verify outside channels and
-  discussion groups).
+  `disable_notification`, which silences its push without removing it ([F-012](../../facts.md#notifications) in a
+  channel and its discussion group, [F-141](../../facts.md#basic-group-chats) in a basic group chat).
 - **C-35.FR-7** Edits follow L1: every edit of a Root message carries its whole inline keyboard (C-14.FR-15), and a bot
-  edits its own messages at any age (F-065, to verify in a basic group chat).
-- **C-35.FR-8** When a Thread reply in a chat Destination is refused with "message to be replied not found" (F-008, to
-  verify in a basic group chat), or an edit of its Root message is refused as in C-14.FR-7, the Root message is
-  deleted, and the deleted Root message flow of C-11.FR-13 applies: an open Alert Group is posted again once, Quietly,
-  and its Thread starts over. The refused Thread reply, a Page included, is then sent as a reply to the new Root
+  edits its own messages at any age ([F-065](../../facts.md#limits), checked in a channel and a supergroup); that a
+  basic group chat allows it too is assumed from F-065 and stays [Pending](../../facts.md#pending).
+- **C-35.FR-8** When a Thread reply in a chat Destination is refused with "message to be replied not found"
+  ([F-008](../../facts.md#comment-threads) in a discussion group, [F-141](../../facts.md#basic-group-chats) in a basic
+  group chat), or an edit of its Root message is refused as in C-14.FR-7, the Root message is deleted, and the deleted
+  Root message flow of C-11.FR-13 applies: an open Alert Group is posted again once, Quietly, and its Thread starts
+  over. The refused Thread reply, a Page included, is then sent as a reply to the new Root
   message. There is no lost Thread as in a channel (C-14.FR-3), because the Thread is made of replies to the Root
-  message itself.
+  message itself. In a deleted topic a Thread reply, which carries the topic's `message_thread_id`, is refused with
+  `message thread not found` instead, the answer of FR-14 ([F-138](../../facts.md#forum-topics)).
 
 ### Limits
 
@@ -97,8 +113,12 @@ confirmed or corrected by a spike with the maintainer before the stories, as S-1
   chat's; a channel Destination's Root messages, Storm summaries and test messages take the channel's, and its Thread
   replies the discussion group's. So the topics of a forum, the Destinations of one group chat that a Team names with
   different Severity conditions (C-26.FR-1), and a chat Destination in a channel's discussion group together with that
-  channel's Destination, wait for one budget. Two Connections — two bots — in one chat keep their own limiters (to
-  verify, see [Pending](../../facts.md#pending), "several bots").
+  channel's Destination, wait for one budget. The budget of a chat is that of [F-016](../../facts.md#limits), measured
+  in a discussion group; that the topics of a forum share one budget and that a channel and its discussion group have
+  one each are assumed from it, since the spike did not reach them (journal D765), and stay
+  [Pending](../../facts.md#pending). Two Connections — two bots — in one chat keep their own limiters, assumed from
+  Telegram's limits being a bot's, as the fake Telegram server assumes ([Pending](../../facts.md#pending), "several
+  bots").
 - **C-35.FR-10** The limit of a chat's limiter is the lowest `destination.telegram.limiter` among the Destinations of
   that Connection that post into the chat — a channel Destination posts into its channel and its discussion group — and
   follows them as they are saved and deleted. The Destination form says "Shared with {n} other Destinations in this
@@ -111,20 +131,25 @@ confirmed or corrected by a spike with the maintainer before the stories, as S-1
 - **C-35.FR-11** Presses on a chat Destination's messages follow C-14.FR-4 and C-14.FR-5: the button data is verified
   and must belong to the chat and the message of the press — for a Root message and for a Thread reply alike, the
   Destination's chat — and every press is answered with `answerCallbackQuery` before the Root message is edited. A press
-  from an account without an Account link changes nothing and gets the "not linked" answer. Presses reach a bot that is
-  an ordinary member of a group chat with privacy mode on (to verify). Account links stay as C-18.FR-2 says: the bot
-  answers `/start <token>` in a person's private chat with it.
+  from an account without an Account link changes nothing and gets the "not linked" answer. A press reaches a bot that
+  is an ordinary member of a basic group chat with privacy mode on, as a `callback_query` whose `message.chat.type` is
+  `group` ([F-141](../../facts.md#basic-group-chats)). Account links stay as C-18.FR-2 says: the bot answers
+  `/start <token>` in a person's private chat with it.
 
 ### The Destination check
 
 - **C-35.FR-12** The Destination check of a chat Destination calls `getChat` on the chat and `getChatMember` for the
   bot there, and passes when:
-  - a group chat or a supergroup: the bot is a member that may send messages — an admin, or a member whom neither the
-    chat's permissions nor a restriction keep from sending (to verify);
-  - a forum: the same, and `getChat` says that the chat is a forum (`is_forum`). Whether a named topic exists and is
-    open is not probed: `sendChatAction` with the topic answers `true` for a deleted and for a closed topic alike
-    ([F-138](../../facts.md#forum-topics)), so the first send tells it (FR-14), and the check of a Destination Broken
-    with `topic_not_found` or `topic_closed` does not pass until a send to the topic succeeds (journal D765).
+  - a group chat or a supergroup: the bot is a member that may send messages — an admin, or a member whom the chat's
+    `permissions` let send: `getChatMember` answers an ordinary member bot `status` `member` with no other field, so
+    the chat's `can_send_messages`, which `getChat` answers, decides ([F-141](../../facts.md#basic-group-chats)); a bot
+    with `status` `restricted` may send when its own `can_send_messages` is `true`, as the Bot API documents, which the
+    spike did not try and which stays [Pending](../../facts.md#pending);
+  - a forum: the same, and `getChat` says that the chat is a forum (`is_forum` `true`,
+    [F-136](../../facts.md#forum-topics)). Whether a named topic exists and is open is not probed: `sendChatAction`
+    with the topic answers `true` for a deleted and for a closed topic alike ([F-138](../../facts.md#forum-topics)), so
+    the first send tells it (FR-14), and the check of a Destination Broken with `topic_not_found` or `topic_closed` does
+    not pass until a send to the topic succeeds (journal D765).
 
   A check that passes but finds another chat than the stored numeric id — a `@username` that now names another chat —
   fails with `changed_since_saved`, as for a channel, so that the Broken probe does not end a Broken state that the
@@ -142,29 +167,44 @@ confirmed or corrected by a spike with the maintainer before the stories, as S-1
   state.
 - **C-35.FR-13** The step that reads which people are outside the discussion group — `discussion_group_members` of the
   Telegram Destination check, bounded by `destination.telegram.group_people_budget` (C-27.FR-8) — runs for a chat
-  Destination against the chat itself, as the step `chat_members`, with the answers of F-128 (to verify in a basic
-  group chat).
+  Destination against the chat itself, as the step `chat_members`, with the answers of
+  [F-128](../../facts.md#members-and-mentions-in-the-discussion-group), which a discussion group gave; what a basic
+  group chat answers about a person who was never in it was not checked and stays [Pending](../../facts.md#pending).
 
 ### Changes in Telegram
 
 - **C-35.FR-14** Telegram's answer that a send or an edit is refused because the bot was removed from the chat or may
   no longer send there, or because the topic was deleted or is closed, is Fatal (C-14.FR-7) with the text of FR-12 as
-  the reason, so the Destination becomes Broken (C-11.FR-9) and its deliveries wait; a closed topic is Broken with
-  `topic_closed` as a deleted one is with `topic_not_found`. Telegram answers `400` `Bad Request: message thread not
-  found` for a deleted topic and `400` `Bad Request: TOPIC_CLOSED` for a closed one
-  ([F-138](../../facts.md#forum-topics)). After the topic is reopened, the Broken state ends when a later send into it
+  the reason, so the Destination becomes Broken (C-11.FR-9) and its deliveries wait. In a deleted topic a send and a
+  reply with its `message_thread_id` are answered `400` `Bad Request: message thread not found`, which is
+  `topic_not_found`; an edit of a message there is answered `400` `Bad Request: message to edit not found`, which
+  C-14.FR-7 takes for a deleted Root message (FR-8), whose new post then meets the deleted topic. A closed topic is
+  Broken with `topic_closed` when Telegram refuses a send or a reply there with `400` `Bad Request: TOPIC_CLOSED`, as it
+  did to the bot as an ordinary member in a topic that a person created and closed; a topic that the bot created and
+  then closed itself took its sends, replies and edits in every role, and is not Broken
+  ([F-138](../../facts.md#forum-topics)). The bot as an admin in a topic that a person closed was not tried and stays
+  [Pending](../../facts.md#pending). After the topic is reopened, the Broken state ends when a later send into it
   succeeds — the oldest waiting delivery, which the Broken probe of C-11.FR-9 attempts; no check probes the topic
-  (FR-12). Renaming a topic or the chat changes nothing for delivery, since Muster
-  sends to the stored ids; the Destination shows the title of the chat that the last check read, and the topic's name
-  that Muster gave it or that Telegram has given Muster (to verify).
-- **C-35.FR-15** When Telegram answers that a group chat became a supergroup and names the new chat id
-  (`migrate_to_chat_id`, to verify), the Destination becomes Broken with `chat_upgraded`; Muster does not change the
-  Destination's chat by itself (ADR-0010). Its page shows the new id and offers "Use the supergroup", which saves the
-  Destination with the new chat id like any other save — the check, the Audit log and the move of FR-16.
+  (FR-12). Turning Topics off for the forum makes no send fail: Telegram takes the sends with the topic's
+  `message_thread_id`, and the replies to and edits of its messages, into the one stream of the chat, and the topics
+  come back when Topics is turned on again ([F-140](../../facts.md#forum-topics)). Renaming a topic or the chat changes
+  nothing for delivery, since Muster sends to the stored ids; the Destination shows the title of the chat that the last
+  check read, and the topic's name that Muster gave it or that the last `forum_topic_edited` update brought, since the
+  topics' service messages reach the bot with privacy mode on, as an admin and as an ordinary member
+  ([F-139](../../facts.md#forum-topics)). Muster does not act on `forum_topic_closed` or `forum_topic_reopened`: a send
+  tells whether the topic takes messages.
+- **C-35.FR-15** When a send to a group chat is answered `400` `Bad Request: group chat was upgraded to a supergroup
+  chat` with the new chat id in `parameters.migrate_to_chat_id` ([F-142](../../facts.md#basic-group-chats)), the
+  Destination becomes Broken with `chat_upgraded`; Muster does not change the Destination's chat by itself (ADR-0010).
+  An edit through the old chat id still succeeds (FR-16), so it is a send that tells the change. Its page shows the new
+  id and offers "Use the supergroup", which saves the Destination with the new chat id like any other save — the
+  check, the Audit log and the move of FR-16. Whether a press on a button of a message posted before the change still
+  reaches the bot was not checked and stays [Pending](../../facts.md#pending).
 - **C-35.FR-16** A save that changes the chat, the topic or the mode of a Telegram Destination moves it: each open
   Root message in the old place gets the final edit "No longer updated here; current state in Muster: {link}" of
-  C-11.FR-14 where Telegram still lets the bot edit it — in a deleted topic it does not — and the open Alert Groups are
-  posted in the new place Quietly, as a newly added Destination receives them (C-11.FR-14). After a group chat became a
+  C-11.FR-14 where Telegram still lets the bot edit it — in a deleted topic it does not
+  ([F-138](../../facts.md#forum-topics)) — and the open Alert Groups are posted in the new place Quietly, as a newly
+  added Destination receives them (C-11.FR-14). After a group chat became a
   supergroup, the final edit of a Root message posted before the change goes through the old chat id, where the message
   keeps its id; the new chat id does not reach it ([F-142](../../facts.md#basic-group-chats); journal D765).
 
@@ -174,8 +214,13 @@ confirmed or corrected by a spike with the maintainer before the stories, as S-1
   On-call, by a `tg://user?id=` link; never everyone in the chat, a messenger group or a Team, which are refused with
   `422` `mention_unsupported`. A Page by Mention in a chat Destination is a Thread reply of FR-5 (C-32.FR-9), so a step
   that Pages a Team or everyone in the chat makes no reply there, as in a channel. A Mention reaches a person who has a
-  Telegram Account link and is a member of the chat — of the forum, for a topic (to verify; F-014 checked a discussion
-  group). The Schedule's warning about an unreachable On-call (C-27.FR-8) uses the members that FR-13 reads.
+  Telegram Account link and is a member of the chat — of the forum, for a topic: it rang a member who muted a basic
+  group chat ([F-141](../../facts.md#basic-group-chats)), as it did in a discussion group
+  ([F-129](../../facts.md#members-and-mentions-in-the-discussion-group),
+  [F-130](../../facts.md#members-and-mentions-in-the-discussion-group)). That it does not reach a person outside the
+  chat is assumed from [F-014](../../facts.md#notifications), which checked a discussion group, and stays
+  [Pending](../../facts.md#pending) for a group chat. The Schedule's warning about an unreachable On-call (C-27.FR-8)
+  uses the members that FR-13 reads.
 
 ### Settings and documentation
 
@@ -208,9 +253,11 @@ kind, numeric chat id, chat title, topic id and topic name; the fields of the mo
 read-only `channel_chat_id`. `channel_id`, which `TelegramDestinationInput` requires today, becomes required in the
 mode `channel` only. "Use the supergroup" is an update with the new chat id. The names are fixed in `api/openapi.yaml`
 by the backend story, spec-first. The Destination check gains the steps and codes of FR-12. The fake Telegram server,
-which already has supergroups, gains basic group chats, forums with open, closed and deleted topics, the General topic
-and `createForumTopic` with the right to manage topics, the change of a group chat into a supergroup with edits
-through the old chat id (F-142), and `sendChatAction` answering `true` in deleted and closed topics (F-138).
+which already has supergroups, gains basic group chats, forums with open, closed and deleted topics — a closed topic
+refusing the bot's sends with `TOPIC_CLOSED` when a person created it and taking them when the bot did (F-138) — the
+General topic addressed without `message_thread_id` (F-136), `createForumTopic` with the right to manage topics
+(F-137), the change of a group chat into a supergroup with edits through the old chat id (F-142), and
+`sendChatAction` answering `true` in deleted and closed topics (F-138).
 
 ## Acceptance
 
@@ -221,8 +268,8 @@ Checked against the fake Telegram server.
   same chat, with no wait for an automatic copy. A press on its buttons from a linked account acknowledges the Alert
   Group; a press whose button data belongs to another chat changes nothing.
 - **C-35.AC-2** A forum Destination with a topic sends its Root message and every Thread reply with the topic's
-  `message_thread_id`, the replies also with `reply_parameters` naming the Root message; one without a topic sends to
-  the General topic as the spike records it.
+  `message_thread_id`, the replies also with `reply_parameters` naming the Root message; one without a topic sends
+  without `message_thread_id`, to the General topic.
 - **C-35.AC-3** A save with "Create a topic" named "Search" creates one topic on the fake server and stores its id and
   name, recorded in the Audit log; with a bot not allowed to manage topics the save is refused with
   `bot_may_not_manage_topics` and no topic is created; renaming the Destination renames no topic, and deleting it
@@ -240,8 +287,9 @@ Checked against the fake Telegram server.
   Group again once, Quietly, with "The previous message was deleted at HH:MM", and the refused reply, then later Thread
   replies, reply to the new Root message.
 - **C-35.AC-7** With the topic deleted on the fake server, the next send makes the Destination Broken with
-  `topic_not_found`; with a topic closed, with `topic_closed`; after the topic is reopened, the Broken state ends when a
-  later send into it succeeds.
+  `topic_not_found`; with a topic that a person created and closed, with `topic_closed`, while a topic that the bot
+  created and closed keeps taking its sends; after the topic is reopened, the Broken state ends when a later send into
+  it succeeds.
 - **C-35.AC-8** With the fake group chat changed into a supergroup, the next send makes the Destination Broken with
   `chat_upgraded` and the new id on its page; the Destination's chat is unchanged until "Use the supergroup" saves it,
   after which each open Root message posted before the change gets the final edit through the old chat id and its
@@ -264,37 +312,62 @@ Checked against the fake Telegram server.
   failed steps with their texts, "Use the supergroup" on a Destination Broken with `chat_upgraded`, and the shared
   limiter note, in English and in Russian.
 
-## Facts to verify
+## Facts
 
-Telegram behaviour that the requirements rely on and that no entry of [verified facts](../../facts.md) records; a
-spike with the maintainer on the test stand, with Bot API 10.4 or later, records each as an `F-NNN` before the stories
-(L2 §5.1). Most are described in the Bot API documentation but were never observed.
+The Telegram behaviour that the requirements rely on, grouped as the spike was planned. F-136 to F-142 were checked by
+the spike of this capability on 2026-11-28, with Bot API 10.4 or later (#745, journal D765); the others by earlier
+checks.
 
-1. A basic group chat that becomes a supergroup: the answer to a send or an edit in the old group chat (expected `400`
-   "group chat was upgraded to a supergroup chat" with `parameters.migrate_to_chat_id`), the service messages
-   `migrate_to_chat_id` and `migrate_from_chat_id` in updates, whether the bot can still edit, reply to and receive
-   presses on its messages in the old group chat, and which ids those messages have in the supergroup.
-2. Forum topics: that `getChat` reports `is_forum`; that a send with a topic's `message_thread_id` and
-   `reply_parameters` stays in the topic; how the General topic is addressed (no `message_thread_id`, or `1`), and
-   whether a hidden or closed General topic accepts the bot's messages; the answers to a send, a reply and an edit in a
-   deleted topic (expected "message thread not found") and in a closed topic (expected `TOPIC_CLOSED`), for an admin
-   bot with and without the right to manage topics; whether `sendChatAction` with a topic is refused for a deleted and
-   for a closed topic, and shows anything to the members; what `createForumTopic` answers with and without the right
-   to manage topics, and what it returns; whether the bot, with privacy mode on, receives `forum_topic_created`,
-   `forum_topic_edited`, `forum_topic_closed` and `forum_topic_reopened`, and whether the answer to a send names the
-   topic; what happens to topic messages when an admin turns the forum off.
-3. Budgets: that the topics of a forum share one budget of about 20 requests per minute (F-016 measured a discussion
-   group), and that a channel and its discussion group have separate budgets.
-4. Basic group chats and supergroups: that a group chat with a public `@username` is always a supergroup; what
-   `getChat` answers for a private chat, so that the mode "Chat" can refuse it; that a bot that is an ordinary member
-   with privacy mode on receives `callback_query` for presses on its messages; which of `getChatMember`'s fields,
-   together with the chat's `permissions`, say that such a bot may send messages; that `disable_notification`
-   silences the push there as in F-012; that the bot edits its own messages in a basic group chat at any age (F-065
-   checked a channel and a supergroup); that a reply to a deleted message there is refused with "message to be replied
-   not found" (F-008 checked a discussion group); what `getChatMember` answers in a basic group chat about a person who
-   was never in it (F-128 answered `PARTICIPANT_ID_INVALID` in a supergroup); and whether a Mention in a reply rings a
-   member who muted the group chat, and does not reach a person outside it (F-014 and F-129 checked a discussion
-   group).
+1. **A basic group chat that becomes a supergroup.** A send to the old chat id is answered `400` `Bad Request: group
+   chat was upgraded to a supergroup chat` with the new id in `parameters.migrate_to_chat_id`; the bot receives
+   `migrate_to_chat_id` in the old chat and `migrate_from_chat_id` in the new one; it edits its earlier messages
+   through the old chat id, where they keep their ids, and neither edits nor replies to them through the new one; and
+   it stays a member of the supergroup, which has a public `username`
+   ([F-142](../../facts.md#basic-group-chats); FR-2, FR-15, FR-16).
+2. **Forum topics.** `getChat` answers `is_forum` `true` for a forum and has no `is_forum` for a discussion group or a
+   basic group chat; a send with a topic's `message_thread_id` lands in the topic, a reply in the topic of the message
+   it answers, and the answers name the topic; a send without `message_thread_id` lands in the General topic, and was
+   taken while General was closed or hidden too; `message_thread_id` `1` is refused; `sendChatAction` with a topic
+   answers `true` and shows "typing" in it ([F-136](../../facts.md#forum-topics); FR-3, FR-5, FR-12).
+   `createForumTopic` needs the right to manage topics and returns the topic's `message_thread_id` and `name`
+   ([F-137](../../facts.md#forum-topics); FR-4). A deleted topic answers `message thread not found` to a send and a
+   reply with its `message_thread_id`, `message to be replied not found` to a reply by `reply_parameters` alone and
+   `message to edit not found` to an edit; a topic that a person created and closed answers `TOPIC_CLOSED` to the bot
+   as an ordinary member, while one that the bot created and closed takes its messages; and `sendChatAction` answers
+   `true` in deleted and closed topics alike ([F-138](../../facts.md#forum-topics); FR-8, FR-12, FR-14, FR-16). The
+   topics' service messages reach the bot with privacy mode on ([F-139](../../facts.md#forum-topics); FR-14). With
+   Topics turned off, sends, replies and edits with a former topic's ids are taken into one stream
+   ([F-140](../../facts.md#forum-topics); FR-14).
+3. **Budgets.** Sends and edits share a budget of about 20 a minute per chat, measured in a discussion group
+   ([F-016](../../facts.md#limits); FR-9, FR-10). The spike did not reach the budgets of a forum's topics and of a
+   channel beside its discussion group (journal D765), which stay Pending, below.
+4. **Basic group chats and supergroups.** In a basic group chat with the bot an ordinary member, `getChat` answers
+   `type` `group` with no `username` and with the chat's `permissions`, and `getChatMember` of the bot `status`
+   `member` with no other field; for a private chat `getChat` answers `type` `private`; a press reaches the bot with
+   privacy mode on; a reply to a deleted message is refused with `message to be replied not found`; a message with
+   `disable_notification` pushes without sound; and a Mention pushed to the phone of a member who muted the chat
+   ([F-141](../../facts.md#basic-group-chats); FR-2, FR-6, FR-8, FR-11, FR-12, FR-17). From earlier checks: a bot
+   edits its own messages at any age in a channel and a supergroup ([F-065](../../facts.md#limits); FR-7); a reply to a
+   deleted message in a discussion group is refused the same way ([F-008](../../facts.md#comment-threads); FR-8);
+   comment threads reach only the members of the discussion group ([F-014](../../facts.md#notifications); FR-6, FR-17);
+   `getChatMember` in a discussion group answers `PARTICIPANT_ID_INVALID` for a person who was never in it
+   ([F-128](../../facts.md#members-and-mentions-in-the-discussion-group); FR-13); and a Mention rings a member who
+   muted the discussion group ([F-129](../../facts.md#members-and-mentions-in-the-discussion-group),
+   [F-130](../../facts.md#members-and-mentions-in-the-discussion-group); FR-17).
+
+**Pending.** What the spike did not reach, and the earlier check of several bots, are listed under
+[Pending](../../facts.md#pending); the requirements state what they assume until a check settles it:
+
+- the budgets of the topics of one forum and of a channel beside its discussion group (FR-9);
+- whether each of two bots in one chat has a budget of its own ("several bots", FR-9);
+- what `getChatMember` answers in a basic group chat about a person who was never in it (FR-13), and whether a Mention
+  there reaches a person outside the chat (FR-17);
+- whether the bot edits its messages in a basic group chat days later (FR-7);
+- whether a press on the button of a message sent before a basic group chat became a supergroup reaches the bot
+  (FR-15);
+- a closed topic that a person created, for the bot as an admin with and without the right to manage topics (FR-14);
+- where the client shows a send without `message_thread_id` while General is closed or hidden (FR-3);
+- a restricted member bot (FR-12).
 
 ## Revisions to other capabilities
 
@@ -325,7 +398,8 @@ C-32 — Pages by Mention.
 
 ## Suggested story split
 
-- **Spike** — the [Facts to verify](#facts-to-verify), with the maintainer, recorded in `design/facts.md`.
+- **Spike** — done: the facts F-136 to F-142, with the maintainer, recorded in `design/facts.md` (#745, journal
+  D765); what it did not reach is under [Facts](#facts).
 - **BE** — the mode Chat with its check, Root messages and Threads as replies, forum topics named or created, the
   limiter per Connection and chat, the Fatal answers, the change into a supergroup and moves, Mentions, Pages and
   members of a chat; the fake server extension.

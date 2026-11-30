@@ -150,7 +150,7 @@ and `callback_query`), presses arrived again. The [documentation of `getUpdates`
 says so: "If not specified, the previous setting will be used". The setting belongs to the bot, so a tool that narrows
 it narrows it for every later poller of the token; Muster's client sends its own list with every `getUpdates` and
 `setWebhook`. — _2026-11-28 · presses before the narrowing call, after it and after the list was restored, during the
-checks of F-132 to F-142 · Bot API 10.4 or later_ · Used in C-14.FR-1.
+checks of F-132 to F-142 · Bot API 10.4 or later_ · Used in C-14.FR-1, C-43.FR-14.
 
 ### Message format
 
@@ -257,14 +257,15 @@ and the button's `callback_data`, and `answerCallbackQuery` answered `true`; thr
 without `reply_markup`, and `copyMessage`, which answers only the new `message_id`, made a copy that the client showed
 without buttons, as it showed the forwarded one; a copy that `alice` forwarded by hand had none either. Not checked: an edit of a private message days old (F-065 checked a channel and a
 group). — _2026-11-28 · private messages with two buttons, presses on the phone, two edits, a forward and a copy by the
-bot and a forward by hand · Bot API 10.4 or later_ · Used in C-43.FR-7, C-43.FR-8, C-43.FR-14.
+bot and a forward by hand · Bot API 10.4 or later_ · Used in C-43.FR-7, C-43.FR-8, C-43.FR-14, C-43.FR-15,
+C-43.FR-16.
 
 **F-134. The push of a private message.** The bot sent private messages to `alice` without `disable_notification`,
 her phone locked. With the app killed, the push came about 10 s after the send and showed the text; with the chat
 muted in the app, no push came; with a Focus mode of the phone on, the push came at once, without sound. An edit of a
 private message made no push, as F-012 found in a channel. — _2026-11-28 · three messages and one edit, watched on the
 phone · Bot API 10.4 or later, Telegram for iOS 13.3 (37637)_ · Used in C-30.FR-11, C-32.FR-11, C-32.FR-20,
-C-43.FR-8, C-43.FR-13.
+C-43.FR-8, C-43.FR-13, C-43.FR-25.
 
 **F-135. A private chat passed about 1.4 requests a second for 30 s.** One client, sending one request after another,
 each with `disable_notification`, for 30 s: 43 `sendMessage` to one private chat and 39 `editMessageText` of one message
@@ -273,7 +274,7 @@ a second each), all answered `200`, none `429`. One chat thus took more than the
 [Bots FAQ](https://core.telegram.org/bots/faq#my-bot-is-hitting-limits-how-do-i-avoid-this) asks for in one chat. The
 limit was not reached, so the budget of a private chat, and whether edits count in it as in a group (F-016), are not
 known; the budget across chats was not approached. — _2026-11-28 · three bursts of 30 s · Bot API 10.4 or later_ ·
-Used in C-43.FR-10, C-43.FR-11, P-98.
+Used in C-43.FR-10, C-43.FR-11, C-43.FR-13, P-98.
 
 ### Forum topics
 
@@ -289,7 +290,8 @@ each of these states by the bot as an admin allowed to manage topics; where the 
 closed or hidden was not recorded clearly. `editGeneralForumTopic` with the name that General already had answered `400`
 `Bad Request: TOPIC_NOT_MODIFIED`. `sendChatAction` with a topic's `message_thread_id` answered `true`, and the client
 showed "typing" in that topic. — _2026-11-28 · three runs of the same sends, looked at in the client; General closed,
-reopened, hidden and shown again by the bot · Bot API 10.4 or later_ · Used in C-35.FR-2, C-35.FR-3, C-35.FR-5.
+reopened, hidden and shown again by the bot · Bot API 10.4 or later_ · Used in C-35.FR-2, C-35.FR-3, C-35.FR-5,
+C-35.FR-12.
 
 **F-137. Creating a topic needs the right to manage topics.** `createForumTopic` by the bot as an admin whose
 `getChatMember` had `can_manage_topics` `true` answered a result with `message_thread_id`, `name` and `icon_color`; as an
@@ -308,7 +310,7 @@ send and for a reply. As far as the check tells, the difference is who created t
 tried in a topic that a person closed. `sendChatAction` with the `message_thread_id` answered `true` for the deleted
 topic and for both closed ones, so a chat action tells neither a deleted nor a closed topic. — _2026-11-28 · one live,
 one closed and one deleted topic, probed in each role of the bot, and a topic a person created and closed · Bot API 10.4
-or later_ · Used in C-35.FR-12, C-35.FR-14.
+or later_ · Used in C-35.FR-8, C-35.FR-12, C-35.FR-14, C-35.FR-16.
 
 **F-139. Topic service messages reach a bot with privacy mode on.** When a person created, renamed, closed and reopened
 a topic, the bot received `forum_topic_created`, `forum_topic_edited`, `forum_topic_closed` and `forum_topic_reopened`
@@ -338,7 +340,7 @@ at once and showed its text, without sound (F-012); with the group muted by her,
 checked: an edit of a message days old (F-065); what `getChatMember` answers about a person who was never in the group,
 since the account meant for it was the group's creator; and a Mention of a person outside the group. — _2026-11-28 ·
 reads, a press, a deleted message, two messages watched on the phone · Bot API 10.4 or later, Telegram for iOS 13.3
-(37637)_ · Used in C-35.FR-6, C-35.FR-8, C-35.FR-11, C-35.FR-12, C-35.FR-17.
+(37637)_ · Used in C-35.FR-2, C-35.FR-6, C-35.FR-8, C-35.FR-11, C-35.FR-12, C-35.FR-17.
 
 **F-142. A basic group chat that becomes a supergroup.** A person turned the basic group chat into a supergroup by
 giving it a public link. The bot received two `message` updates: one in the old chat with `migrate_to_chat_id` set to
@@ -351,7 +353,8 @@ set to the new id. `editMessageText` of the bot's earlier message through the ol
 stayed an ordinary member of the new chat, whose `getChat` answered `type` `supergroup` with a public `username`. A
 press on the old message's button after the change was not checked: the edit through the old chat id, sent without
 `reply_markup`, had removed the button first (F-011). — _2026-11-28 · two messages before the change, then a send,
-edits, a reply and reads after it · Bot API 10.4 or later_ · Used in C-35.FR-14, C-35.FR-15, C-35.FR-16.
+edits, a reply and reads after it · Bot API 10.4 or later_ · Used in C-35.FR-2, C-35.FR-14, C-35.FR-15,
+C-35.FR-16.
 
 ## Mattermost
 
@@ -480,7 +483,7 @@ and `post_id` the bot's post, and `team_id`, `team_domain`, `type` and `data_sou
 answered with `ephemeral_text`; the client showed no error, and she saw neither a change of the post nor the ephemeral
 text in the direct channel (where `ephemeral_text` goes: F-025). With the role Member, the bot edited its own post there
 with `PUT /api/v4/posts/{id}/patch` (`200`). — _2026-11-22 · four presses, logged by the receiver · Mattermost 11.2.2_ ·
-Used in C-43.FR-13, C-43.FR-14, C-43.FR-16.
+Used in C-43.FR-7, C-43.FR-13, C-43.FR-14, C-43.FR-16.
 
 **F-145. A direct channel with a deactivated or unknown user.** For a deactivated user, `POST /api/v4/channels/direct`
 answered `201` with the direct channel, and a post there `201`: nothing in the answers tells that the person will not
@@ -488,14 +491,14 @@ read it. For an id that names no user it answered `400` `api.channel.create_dire
 ("Invalid user ID for direct channel creation."), and a post with a malformed `channel_id` `403`
 `api.context.permissions.app_error`. Not checked: a well-formed `channel_id` that names no channel, and a bot whose role
 lacks the permission to create direct channels. —
-_2026-11-28 · the bot with the role Member · Mattermost 11.2.2_ · Used in C-43.FR-12, C-43.FR-17.
+_2026-11-28 · the bot with the role Member · Mattermost 11.2.2_ · Used in C-43.FR-12, C-43.FR-13, C-43.FR-17.
 
 **F-146. The push of a direct message.** An edit of the bot's direct post with `PUT /api/v4/posts/{id}/patch` made no
 push to `alice`'s locked phone, as F-029 found for a Mention added by an edit, and a new direct post made none while Do
 Not Disturb was on (the record does not say whether her Mattermost status or the phone's). A direct post with Do Not
 Disturb off was sent, but what the phone showed was not recorded, and `generic` was not tried. — _2026-11-22 and
 2026-11-28 · one edit and two posts, watched on the phone · Mattermost 11.2.2, `PushNotificationContents` `full`_ · Used
-in C-43.FR-8, C-43.FR-13.
+in C-43.FR-8, C-43.FR-13, C-43.FR-25.
 
 ### Edits and notifications
 
@@ -1144,7 +1147,7 @@ in the app's direct chat arrived over Socket Mode as a `block_actions` payload w
 answered `200`, and its text appeared in the direct chat for her. Both presses were made with the Messages tab
 read-only, where the input says "Sending messages to this app has been turned off" (F-096). This is the payload that
 F-093 took from the documentation, seen live in Socket Mode; HTTP mode was not tried. — _2026-11-22 · two presses, their payloads logged by
-the client · the free workspace_ · Used in C-24.FR-9, C-24.FR-10, C-43.FR-14, C-43.FR-16.
+the client · the free workspace_ · Used in C-24.FR-9, C-24.FR-10, C-43.FR-7, C-43.FR-13, C-43.FR-14, C-43.FR-16.
 
 ### Users and direct messages
 
@@ -1177,13 +1180,13 @@ before, both answered `messages_tab_disabled`, while `conversations.open` with h
 `D…`: only a send tells that the tab is off. `chat.postMessage` with `channel` set to a `U…` id that names no user
 answered `channel_not_found`, and `conversations.open` with it, or with a malformed id, `user_not_found`. Not checked: a
 deactivated user. — _2026-11-22 · the tab turned off in App Home and back to read-only afterwards · the free
-workspace_ · Used in C-24.FR-12, C-43.FR-12, C-43.FR-17.
+workspace_ · Used in C-24.FR-12, C-43.FR-12, C-43.FR-13, C-43.FR-17.
 
 **F-153. The push of a direct message, and of its edit.** A `chat.update` of the bot's message in the direct chat made
 no push to `alice`'s locked phone. With her notifications paused in the app (Slack's Do Not Disturb), a new direct
 message made no push; with them on and the app killed, one pushed about 5 s after the send and showed its text. —
 _2026-11-22 · one edit and two messages, watched on the phone · the free workspace, the iPhone app_ · Used in
-C-43.FR-8, C-43.FR-13.
+C-43.FR-8, C-43.FR-13, C-43.FR-25.
 
 ### Channels
 
