@@ -82,7 +82,7 @@ issue: 835
   `confirmedContact`, which the editor reuses.
 - **Texts** (EN / RU; `en.json` and `ru.json` are the real files; a missing key fails CI): "Edit sequences" /
   «Редактировать цепочки»; "Normal" / «Обычное»; "Important" / «Важное»; "Mention in the Thread" / «Упоминание в
-  треде»; "Call through a Notification gateway" / «Звонок через шлюз уведомлений»; "Call through" / «Звонить через»;
+  треде»; "Call through a Notification gateway" / «Звонок через шлюз оповещений»; "Call through" / «Звонить через»;
   "Wait" / «Ожидание»; "minutes" with Russian plurals; "Move up" / «Выше»; "Move down" / «Ниже»; "Remove" / «Убрать»;
   "Add action" / «Добавить действие»; "What happens when you are Paged {importance}" / «Что произойдёт, когда вас
   вызовут
