@@ -727,9 +727,14 @@ test("reads in Russian, with its plurals", async ({ page }) => {
     await expect(editor.getByTestId("rules-first-save")).toHaveText(
       "Ваши правила больше не будут следовать правилам организации. «Вернуть правила организации» вернёт это.",
     );
+    // The gateway was connected again by the spec before, and the person has no contact at it yet.
     await expect(
       normal.getByRole("combobox", { name: "Действие 1", exact: true }).locator("option"),
-    ).toHaveText(["Упоминание в треде", "Звонок через шлюз оповещений", "Ожидание"]);
+    ).toHaveText([
+      "Упоминание в треде",
+      "Звонок через шлюз оповещений — Сначала подтвердите контакт для звонков/SMS ниже.",
+      "Ожидание",
+    ]);
     await expect(actionAt(normal, 0).getByRole("button")).toHaveText([
       "Выше",
       "Ниже",
