@@ -132,18 +132,35 @@ type PageRequest struct {
 	People   []int64
 }
 
-// PageTarget is a Destination a Page writes a Thread reply in (C-32.FR-8, FR-9): the Destination, whether it is one of
-// the Route or of a Team of the chain (PageSourceRoute, PageSourceTeam), the people of the Page with an Account link in
-// its Identity space, whom its reply mentions — every person for an outgoing webhook, which takes them as data —,
-// those with an Account link whom its reply names by the plain name, which reaches none of them, as a bridge without
-// native_mentions does (C-32.FR-11, C-22.FR-16), and whether its reply is withheld, as while it is Broken
-// (C-11.FR-19).
+// PageTarget is a Destination a Page writes a Thread reply in (C-32.FR-8, FR-9): the Destination and its type, whether
+// it is one of the Route or of a Team of the chain (PageSourceRoute, PageSourceTeam), the people of the Page with an
+// Account link in its Identity space, whom its reply mentions — every person for an outgoing webhook, which takes them
+// as data —, those with an Account link whom its reply names by the plain name, which reaches none of them, as a
+// bridge without native_mentions does (C-32.FR-11, C-22.FR-16), and whether its reply is withheld, as while it is
+// Broken (C-11.FR-19).
 type PageTarget struct {
 	DestinationID int64
+	Type          string
 	Source        string
 	Linked        []int64
 	Named         []int64
 	Withheld      bool
+}
+
+// destinationTypes are the types of the targets of a Page, each once in alphabetical order, empty and not nil for
+// none, which the Page keeps (pages.destination_types): delivery writes one Thread reply of its paged in each target
+// and in no other Destination, withheld ones included, so these are the types of the Destinations of its replies,
+// which "How it went" and the Timeline name after the retention deleted the replies (C-32.FR-18, FR-19). A target
+// without a type is left out.
+func destinationTypes(targets []PageTarget) []string {
+	out := make([]string, 0, len(targets))
+	for _, t := range targets {
+		if t.Type != "" && !slices.Contains(out, t.Type) {
+			out = append(out, t.Type)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // PageTargets finds the Destinations of a run that can carry a Page, in the dispatcher's transaction tx after the
@@ -313,10 +330,11 @@ func outcomeOf(id int64, targets []PageTarget) (string, string) {
 // page makes one Page by Mention on the locked g in the change c (C-32.FR-8 to FR-10, FR-19): it asks PageTargets for
 // the Destinations of the run that can carry it. A page_team step that none can carry records escalation_step_skipped
 // with no_mention_possible; a Page of people without any records page_not_delivered with no_root_message for all of
-// them. Otherwise it writes the Page with its people and records the Loud paged, which delivery fans out into one
-// Thread reply per Destination, then page_not_delivered for the people it cannot reach: no_account_link without an
-// Account link in any Destination's Identity space, not_delivered when every reply that would mention them is
-// withheld. A Page that nobody can still be reached by ends at once. ended collects the Pages that ended.
+// them. Otherwise it writes the Page with its people and the types of its Destinations (destinationTypes) and records
+// the Loud paged, which delivery fans out into one Thread reply per Destination, in the same transaction, then
+// page_not_delivered for the people it cannot reach: no_account_link without an Account link in any Destination's
+// Identity space, not_delivered when every reply that would mention them is withheld. A Page that nobody can still be
+// reached by ends at once. ended collects the Pages that ended.
 func (t chainSteps) page(ctx context.Context, q Queries, g *Group, p StepPage, c *change) error {
 	chain := p.ChainEntry
 	targets, err := t.targets.PageTargets(ctx, q.DB(), g, PageRequest{Sources: p.Sources, Team: p.Team,
@@ -357,7 +375,8 @@ func (t chainSteps) page(ctx context.Context, q Queries, g *Group, p StepPage, c
 		ChainTeamID:  pgtype.Int8{Int64: p.chainTeam(), Valid: p.chainTeam() != 0},
 		AgainSeconds: pgtype.Int4{Int32: int32(p.AgainSeconds), Valid: p.AgainSeconds > 0}, //nolint:gosec // G115: at most an hour
 		Again:        p.Again, State: PagePending, Now: t.now, Kind: PageKindMention,
-		RunStepSeq: pgtype.Int4{Int32: int32(p.RunStepSeq), Valid: p.RunStepSeq > 0}} //nolint:gosec // G115: at most MaxStepsPerRun
+		RunStepSeq:       pgtype.Int4{Int32: int32(p.RunStepSeq), Valid: p.RunStepSeq > 0}, //nolint:gosec // G115: at most MaxStepsPerRun
+		DestinationTypes: destinationTypes(targets)}
 	outcome := ""
 	if !pending {
 		outcome = PageNotDelivered
@@ -417,7 +436,8 @@ func (t chainSteps) call(ctx context.Context, q Queries, g *Group, p StepPage, c
 		Importance: nonEmpty(p.Importance), ScheduleID: pgtype.Int8{Int64: p.Schedule, Valid: p.Schedule != 0},
 		ChainTeamID: pgtype.Int8{Int64: p.chainTeam(), Valid: p.chainTeam() != 0}, Again: p.Again,
 		State: PagePending, Now: t.now, GatewayConnectionID: pgtype.Int8{Int64: gw.ID, Valid: true},
-		RunStepSeq: pgtype.Int4{Int32: int32(p.RunStepSeq), Valid: p.RunStepSeq > 0}}) //nolint:gosec // G115: at most MaxStepsPerRun
+		RunStepSeq:       pgtype.Int4{Int32: int32(p.RunStepSeq), Valid: p.RunStepSeq > 0}, //nolint:gosec // G115: at most MaxStepsPerRun
+		DestinationTypes: []string{}})
 	if err != nil {
 		return fmt.Errorf("write the call of step %d on alert group #%d: %w", p.Step, g.Number, err)
 	}

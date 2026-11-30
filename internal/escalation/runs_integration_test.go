@@ -22,6 +22,7 @@ import (
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
+	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/escalation"
 	"github.com/muster-io/muster/internal/escalation/dbgen"
 	"github.com/muster-io/muster/internal/groups"
@@ -937,112 +938,215 @@ func (p pageTargets) PageTargets(context.Context, groups.DBTX, *groups.Group, gr
 func TestIntegrationRunPageDestinationTypes(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		e := setupRuns(t, s)
-		ctx := t.Context()
 		run, group, publicID := e.startPayments(t, 70)
 		fireRun(t, e, e.runs, run)
-		id := func(sql string, args ...any) int64 {
-			t.Helper()
-			var out int64
-			if err := e.d.Pool.QueryRow(ctx, sql, args...).Scan(&out); err != nil {
-				t.Fatalf("%s: %v", sql, err)
-			}
-			return out
-		}
-		mmConn := id(`INSERT INTO connections (org_id, public_id, type, name, mattermost_server_url,
-			bot_token_ciphertext, bot_token_key_id, bot_token_updated_at, limiter_limit, limiter_per_seconds,
-			created_at, updated_at) VALUES ($1, 'CNAAAAAAAAAAM1', 'mattermost', 'mm', 'https://mm.example.org',
-			'\x00', 'k1', $2, 1000, 1, $2, $2) RETURNING id`, e.orgID, t0)
-		tgConn := id(`INSERT INTO connections (org_id, public_id, type, name, telegram_bot_api_base_url,
-			telegram_update_mode, bot_token_ciphertext, bot_token_key_id, bot_token_updated_at, limiter_limit,
-			limiter_per_seconds, created_at, updated_at) VALUES ($1, 'CNAAAAAAAAAAT1', 'telegram', 'tg',
-			'https://api.telegram.org', 'long_polling', '\x00', 'k1', $2, 30, 1, $2, $2) RETURNING id`, e.orgID, t0)
-		mm := id(`INSERT INTO destinations (org_id, public_id, type, name, connection_id, mattermost_team_id,
-			mattermost_channel_id, mentions, limiter_limit, limiter_per_seconds, health, created_at, updated_at)
-			VALUES ($1, 'DSAAAAAAAAAAM1', 'mattermost', 'alerts-mm', $2, 'team', 'alerts', '{}', 1000, 1, 'healthy',
-			$3, $3) RETURNING id`, e.orgID, mmConn, t0)
-		tg := id(`INSERT INTO destinations (org_id, public_id, type, name, connection_id, telegram_channel_id,
-			mentions, limiter_limit, limiter_per_seconds, health, created_at, updated_at)
-			VALUES ($1, 'DSAAAAAAAAAAT1', 'telegram', 'alerts-tg', $2, '@alerts', '{}', 30, 1, 'healthy', $3, $3)
-			RETURNING id`, e.orgID, tgConn, t0)
-		olga := id(`INSERT INTO users (org_id, public_id, login, name, role, source, status, created_at, updated_at)
-			VALUES ($1, 'SR00000000000G', 'olga', 'olga', 'responder', 'local', 'active', $2, $2) RETURNING id`,
-			e.orgID, t0)
-		petr := id(`SELECT id FROM users WHERE public_id = $1`, e.people["petr"])
-		makePage := func(targets pageTargets, people ...int64) {
-			t.Helper()
-			e.groups.SetPageTargets(targets)
-			var after func(context.Context)
-			if err := pgx.BeginFunc(ctx, e.d.Pool, func(tx pgx.Tx) error {
-				var err error
-				after, err = e.groups.ChainStep(ctx, tx, group, func(context.Context, *groups.Group) (
-					groups.ChainProgress, error) {
-					return groups.ChainProgress{Pages: []groups.StepPage{{ChainEntry: groups.ChainEntry{Run: run,
-						Chain: e.payments.ID, ChainPublicID: e.payments.PublicID, ChainName: "payments", Step: 1},
-						Sources: []groups.PageSource{{Kind: groups.PageSourceRoute}}, People: people,
-						Importance: "normal", RunStepSeq: 1}}}, nil
-				})
-				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
-			if after != nil {
-				after(ctx)
-			}
-		}
+		d := e.pageDestinations(t)
+		olga := e.id(t, `INSERT INTO users (org_id, public_id, login, name, role, source, status, created_at,
+			updated_at) VALUES ($1, 'SR00000000000G', 'olga', 'olga', 'responder', 'local', 'active', $2, $2)
+			RETURNING id`, e.orgID, t0)
 		// petr has an Account link in the Identity spaces of both Destinations, olga in neither.
-		makePage(pageTargets{{DestinationID: mm, Source: groups.PageSourceRoute, Linked: []int64{petr}},
-			{DestinationID: tg, Source: groups.PageSourceRoute, Linked: []int64{petr}}}, petr, olga)
+		e.makePage(t, run, group, d.both(), d.petr, olga)
 		e.clock.Set(t0.Add(time.Minute))
-		makePage(nil, petr)
-		mention := id(`SELECT id FROM pages WHERE escalation_run_id = $1 ORDER BY id LIMIT 1`, run)
+		e.makePage(t, run, group, nil, d.petr)
+		mention := e.id(t, `SELECT id FROM pages WHERE escalation_run_id = $1 ORDER BY id LIMIT 1`, run)
 		// The Thread replies of the Page as delivery fans its paged out, one per Destination, and a second one in
 		// Telegram, to show that each type is named once.
-		deliveries := map[int64]int64{}
-		for _, d := range []int64{mm, tg} {
-			deliveries[d] = id(`INSERT INTO deliveries (org_id, destination_id, alert_group_id, state,
-				next_attempt_at, created_at, updated_at) VALUES ($1, $2, $3, 'delivered', $4, $4, $4) RETURNING id`,
-				e.orgID, d, group, t0)
+		deliveries := e.deliveries(t, group, d.mm, d.tg)
+		for _, dest := range []int64{d.tg, d.mm, d.tg} {
+			e.pageReply(t, deliveries[dest], group, dest, mention, d.petr)
 		}
-		for _, d := range []int64{tg, mm, tg} {
-			e.exec(t, `INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event,
-				event_seqs, loudness, mentions, state, next_attempt_at, sent_at, created_at, page_id, paged_user_ids,
-				page_source) VALUES ($1, $2, $3, $4, 'paged', '{1}', 'loud', '{paged}', 'sent', $5, $5, $5, $6, $7,
-				'route')`, e.orgID, deliveries[d], group, d, t0, mention, []int64{petr})
+		runs, timeline := e.pageTypes(t, publicID)
+		if !slices.Equal(runs, []string{"1/pending/:mattermost,telegram", "1/not_delivered/no_root_message:"}) {
+			t.Errorf("the pages of how it went %v", runs)
 		}
-
-		runs, err := e.runs.ChainRuns(ctx, e.payments.PublicID, nil, 10)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var got []string
-		for _, st := range runs.Runs[0].Steps {
-			for _, p := range st.Pages {
-				got = append(got, fmt.Sprintf("%d/%s/%s:%s", st.Number, p.Outcome, p.Reason,
-					strings.Join(p.DestinationTypes, ",")))
-			}
-		}
-		if !slices.Equal(got, []string{"1/pending/:mattermost,telegram", "1/not_delivered/no_root_message:"}) {
-			t.Errorf("the pages of how it went %v", got)
-		}
-		timeline, err := e.groups.Timeline(ctx, publicID, groups.TimelineFilter{
-			Kinds: []groups.Kind{groups.KindEscalation}, Limit: 50, Ascending: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		got = nil
-		for _, en := range timeline.Entries {
-			if en.Event != string(groups.EventPaged) && en.Event != string(groups.EventPageNotDelivered) {
-				continue
-			}
-			var reason string
-			if en.Reason != nil {
-				reason = *en.Reason
-			}
-			got = append(got, fmt.Sprintf("%s/%s:%s", en.Event, reason, strings.Join(en.DestinationTypes, ",")))
-		}
-		if !slices.Equal(got, []string{"paged/:mattermost,telegram",
+		if !slices.Equal(timeline, []string{"paged/:mattermost,telegram",
 			"page_not_delivered/no_account_link:mattermost,telegram", "page_not_delivered/no_root_message:"}) {
-			t.Errorf("the timeline %v", got)
+			t.Errorf("the timeline %v", timeline)
 		}
 	})
+}
+
+// TestIntegrationRunPageDestinationTypesAfterRetention is #763 with C-32.FR-18 and FR-19 on PostgreSQL: a Page by
+// Mention keeps the types of the Destinations of its Thread replies, so once retention.alert_details passed since the
+// replies were written and the retention of Thread replies (delivery's PruneReplies) deleted them, while the Alert
+// Group stays open, "How it went" and the Timeline still name both types, alike; a Page written before migration
+// 0058, whose types are null, reads those of its Thread replies as after #659 — both while it has them, none once
+// they are deleted.
+func TestIntegrationRunPageDestinationTypesAfterRetention(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setupRuns(t, s)
+		ctx := t.Context()
+		run, group, publicID := e.startPayments(t, 80)
+		fireRun(t, e, e.runs, run)
+		d := e.pageDestinations(t)
+		e.makePage(t, run, group, d.both(), d.petr)
+		e.clock.Set(t0.Add(time.Minute))
+		e.makePage(t, run, group, d.both(), d.petr)
+		kept := e.id(t, `SELECT id FROM pages WHERE escalation_run_id = $1 ORDER BY id LIMIT 1`, run)
+		older := e.id(t, `SELECT id FROM pages WHERE escalation_run_id = $1 ORDER BY id DESC LIMIT 1`, run)
+		if got := e.id(t, `SELECT count(*) FROM pages WHERE id = ANY($1)
+			AND destination_types = '{mattermost,telegram}'`, []int64{kept, older}); got != 2 {
+			t.Fatalf("%d pages keep the types of their destinations, want 2", got)
+		}
+		e.exec(t, `UPDATE pages SET destination_types = NULL WHERE id = $1`, older)
+		deliveries := e.deliveries(t, group, d.mm, d.tg)
+		for _, page := range []int64{kept, older} {
+			for _, dest := range []int64{d.mm, d.tg} {
+				e.pageReply(t, deliveries[dest], group, dest, page, d.petr)
+			}
+		}
+		both := []string{"paged/:mattermost,telegram", "paged/:mattermost,telegram"}
+		runs, timeline := e.pageTypes(t, publicID)
+		if !slices.Equal(runs, []string{"1/pending/:mattermost,telegram", "1/pending/:mattermost,telegram"}) ||
+			!slices.Equal(timeline, both) {
+			t.Errorf("before the retention: how it went %v, the timeline %v", runs, timeline)
+		}
+		days := e.id(t, `SELECT retention_alert_details_days FROM organizations WHERE id = $1`, e.orgID)
+		e.clock.Set(t0.Add(time.Duration(days)*24*time.Hour + time.Hour))
+		prune := delivery.New(delivery.Config{OrgID: e.orgID, Store: delivery.NewStore(e.d.Pool, e.d.Pool),
+			Business: e.clock})
+		if n, err := prune.PruneReplies(ctx, e.clock.Now()); err != nil || n != 4 {
+			t.Fatalf("the retention deleted %d thread replies, want 4: %v", n, err)
+		}
+		if got := e.id(t, `SELECT count(*) FROM thread_replies WHERE page_id = ANY($1)`,
+			[]int64{kept, older}); got != 0 {
+			t.Fatalf("%d thread replies of the pages left", got)
+		}
+		if got := e.id(t, `SELECT count(*) FROM alert_groups WHERE id = $1 AND status = 'firing'`, group); got != 1 {
+			t.Fatalf("the alert group is no longer firing")
+		}
+		runs, timeline = e.pageTypes(t, publicID)
+		if !slices.Equal(runs, []string{"1/pending/:mattermost,telegram", "1/pending/:"}) {
+			t.Errorf("after the retention, the pages of how it went %v", runs)
+		}
+		if !slices.Equal(timeline, []string{"paged/:mattermost,telegram", "paged/:"}) {
+			t.Errorf("after the retention, the timeline %v", timeline)
+		}
+	})
+}
+
+// pageDests are a Mattermost and a Telegram Destination of the Organization with their Connections, and petr.
+type pageDests struct {
+	mm, tg, petr int64
+}
+
+// both are the two Destinations as the targets of a Page, each with petr's Account link and its type.
+func (d pageDests) both() pageTargets {
+	return pageTargets{{DestinationID: d.mm, Type: "mattermost", Source: groups.PageSourceRoute,
+		Linked: []int64{d.petr}}, {DestinationID: d.tg, Type: "telegram", Source: groups.PageSourceRoute,
+		Linked: []int64{d.petr}}}
+}
+
+// id runs a query that returns one integer.
+func (e *runsEnv) id(t *testing.T, sql string, args ...any) int64 {
+	t.Helper()
+	var out int64
+	if err := e.d.Pool.QueryRow(t.Context(), sql, args...).Scan(&out); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+	return out
+}
+
+// pageDestinations creates a Mattermost and a Telegram Destination with their Connections.
+func (e *runsEnv) pageDestinations(t *testing.T) pageDests {
+	t.Helper()
+	mmConn := e.id(t, `INSERT INTO connections (org_id, public_id, type, name, mattermost_server_url,
+		bot_token_ciphertext, bot_token_key_id, bot_token_updated_at, limiter_limit, limiter_per_seconds,
+		created_at, updated_at) VALUES ($1, 'CNAAAAAAAAAAM1', 'mattermost', 'mm', 'https://mm.example.org',
+		'\x00', 'k1', $2, 1000, 1, $2, $2) RETURNING id`, e.orgID, t0)
+	tgConn := e.id(t, `INSERT INTO connections (org_id, public_id, type, name, telegram_bot_api_base_url,
+		telegram_update_mode, bot_token_ciphertext, bot_token_key_id, bot_token_updated_at, limiter_limit,
+		limiter_per_seconds, created_at, updated_at) VALUES ($1, 'CNAAAAAAAAAAT1', 'telegram', 'tg',
+		'https://api.telegram.org', 'long_polling', '\x00', 'k1', $2, 30, 1, $2, $2) RETURNING id`, e.orgID, t0)
+	return pageDests{
+		mm: e.id(t, `INSERT INTO destinations (org_id, public_id, type, name, connection_id, mattermost_team_id,
+			mattermost_channel_id, mentions, limiter_limit, limiter_per_seconds, health, created_at, updated_at)
+			VALUES ($1, 'DSAAAAAAAAAAM1', 'mattermost', 'alerts-mm', $2, 'team', 'alerts', '{}', 1000, 1, 'healthy',
+			$3, $3) RETURNING id`, e.orgID, mmConn, t0),
+		tg: e.id(t, `INSERT INTO destinations (org_id, public_id, type, name, connection_id, telegram_channel_id,
+			mentions, limiter_limit, limiter_per_seconds, health, created_at, updated_at)
+			VALUES ($1, 'DSAAAAAAAAAAT1', 'telegram', 'alerts-tg', $2, '@alerts', '{}', 30, 1, 'healthy', $3, $3)
+			RETURNING id`, e.orgID, tgConn, t0),
+		petr: e.id(t, `SELECT id FROM users WHERE public_id = $1`, e.people["petr"]),
+	}
+}
+
+// makePage makes one Page by Mention of step 1 of the run of payments on the Alert Group group, of the people, in the
+// targets, in a ChainStep of its own transaction.
+func (e *runsEnv) makePage(t *testing.T, run, group int64, targets pageTargets, people ...int64) {
+	t.Helper()
+	ctx := t.Context()
+	e.groups.SetPageTargets(targets)
+	var after func(context.Context)
+	if err := pgx.BeginFunc(ctx, e.d.Pool, func(tx pgx.Tx) error {
+		var err error
+		after, err = e.groups.ChainStep(ctx, tx, group, func(context.Context, *groups.Group) (
+			groups.ChainProgress, error) {
+			return groups.ChainProgress{Pages: []groups.StepPage{{ChainEntry: groups.ChainEntry{Run: run,
+				Chain: e.payments.ID, ChainPublicID: e.payments.PublicID, ChainName: "payments", Step: 1},
+				Sources: []groups.PageSource{{Kind: groups.PageSourceRoute}}, People: people,
+				Importance: "normal", RunStepSeq: 1}}}, nil
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if after != nil {
+		after(ctx)
+	}
+}
+
+// deliveries creates a delivered delivery of the Alert Group group in each Destination, by Destination.
+func (e *runsEnv) deliveries(t *testing.T, group int64, dests ...int64) map[int64]int64 {
+	t.Helper()
+	out := map[int64]int64{}
+	for _, d := range dests {
+		out[d] = e.id(t, `INSERT INTO deliveries (org_id, destination_id, alert_group_id, state, next_attempt_at,
+			created_at, updated_at) VALUES ($1, $2, $3, 'delivered', $4, $4, $4) RETURNING id`, e.orgID, d, group, t0)
+	}
+	return out
+}
+
+// pageReply writes a Thread reply of the Page page in the Destination dest, mentioning the person, sent at t0, as
+// delivery fans its paged out.
+func (e *runsEnv) pageReply(t *testing.T, del, group, dest, page, person int64) {
+	t.Helper()
+	e.exec(t, `INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event, event_seqs,
+		loudness, mentions, state, next_attempt_at, sent_at, created_at, page_id, paged_user_ids, page_source)
+		VALUES ($1, $2, $3, $4, 'paged', '{1}', 'loud', '{paged}', 'sent', $5, $5, $5, $6, $7, 'route')`,
+		e.orgID, del, group, dest, t0, page, []int64{person})
+}
+
+// pageTypes reads the types of the Destinations of the Pages of payments as "How it went" gives them, as
+// step/outcome/reason:types of the latest run, and as the Timeline of the Alert Group publicID gives them, as
+// event/reason:types of its paged and page_not_delivered.
+func (e *runsEnv) pageTypes(t *testing.T, publicID string) (runs, timeline []string) {
+	t.Helper()
+	ctx := t.Context()
+	page, err := e.runs.ChainRuns(ctx, e.payments.PublicID, nil, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range page.Runs[0].Steps {
+		for _, p := range st.Pages {
+			runs = append(runs, fmt.Sprintf("%d/%s/%s:%s", st.Number, p.Outcome, p.Reason,
+				strings.Join(p.DestinationTypes, ",")))
+		}
+	}
+	entries, err := e.groups.Timeline(ctx, publicID, groups.TimelineFilter{
+		Kinds: []groups.Kind{groups.KindEscalation}, Limit: 50, Ascending: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, en := range entries.Entries {
+		if en.Event != string(groups.EventPaged) && en.Event != string(groups.EventPageNotDelivered) {
+			continue
+		}
+		var reason string
+		if en.Reason != nil {
+			reason = *en.Reason
+		}
+		timeline = append(timeline, fmt.Sprintf("%s/%s:%s", en.Event, reason, strings.Join(en.DestinationTypes, ",")))
+	}
+	return runs, timeline
 }

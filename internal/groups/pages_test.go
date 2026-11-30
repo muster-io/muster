@@ -49,12 +49,14 @@ type fakePages struct {
 	runEnded   map[int64]time.Time
 	ruleEnded  map[int64]time.Time
 	ruleStates map[int64]string
-	// types are the types of the Destinations of the Thread replies of each Page, which delivery writes.
+	// types are the types of the Destinations of the Thread replies of each Page, which delivery writes, read for a Page
+	// written without its own (InsertPageParams.DestinationTypes nil), as before migration 0058.
 	types map[int64][]string
 }
 
 // ListTimelinePages reads the Pages by Mention of the runs and steps made at or before arg.Until, in the order they were
-// made, with when they ended, their people sorted by id and the types of their Thread replies' Destinations.
+// made, with when they ended, their people sorted by id and the types of their Destinations: those the Page keeps,
+// else those of its Thread replies.
 func (f *fakeDB) ListTimelinePages(_ context.Context, arg dbgen.ListTimelinePagesParams) (
 	[]dbgen.ListTimelinePagesRow, error) {
 	f.mu.Lock()
@@ -72,7 +74,10 @@ func (f *fakeDB) ListTimelinePages(_ context.Context, arg dbgen.ListTimelinePage
 		slices.SortFunc(users, func(a, b *fakePageUser) int { return cmp.Compare(a.id, b.id) })
 		row := dbgen.ListTimelinePagesRow{ID: p.id, RunID: p.EscalationRunID.Int64, StepNumber: p.StepNumber,
 			CreatedAt: p.Now, EndedAt: p.EndedAt, TeamID: p.TeamID, Everyone: p.Everyone, UserIds: []int64{},
-			UserReasons: []string{}, DestinationTypes: f.pages.types[p.id]}
+			UserReasons: []string{}, DestinationTypes: p.DestinationTypes}
+		if row.DestinationTypes == nil {
+			row.DestinationTypes = f.pages.types[p.id]
+		}
 		for _, u := range users {
 			row.UserIds, row.UserReasons = append(row.UserIds, u.id), append(row.UserReasons, u.reason)
 		}
@@ -680,6 +685,53 @@ func TestPageColumns(t *testing.T) {
 				chainTeam: r.ChainTeamID, again: r.AgainSeconds, runStep: r.RunStepSeq}
 			if got != c.want {
 				t.Errorf("columns %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
+
+// TestPageDestinationTypes is C-32.FR-8, FR-18 and FR-19 for what a Page keeps (#763): a Page by Mention writes the
+// types of its targets, the Destinations delivery writes its Thread replies in, Broken ones included, each once in
+// alphabetical order, for people and for a Team; a target without a type is left out; a Page of people without any
+// target (no_root_message) and a call, which write no Thread reply, write an empty list, never null, which would read
+// as a Page written before migration 0058.
+func TestPageDestinationTypes(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		page    StepPage
+		call    bool
+		targets []PageTarget
+		want    []string
+	}{
+		{"a Page of people", StepPage{People: []int64{owner}, Importance: "normal"}, false, []PageTarget{
+			{DestinationID: 11, Type: "telegram", Linked: []int64{owner}},
+			{DestinationID: 12, Type: "mattermost"},
+			{DestinationID: 13, Type: "mattermost", Linked: []int64{owner}, Withheld: true},
+			{DestinationID: 14}}, []string{"mattermost", "telegram"}},
+		{"a Page of a Team", StepPage{Team: 3}, false, []PageTarget{{DestinationID: 15, Type: "webhook"},
+			{DestinationID: 16, Type: "bridge"}}, []string{"bridge", "webhook"}},
+		{"a Page of people without a Destination", StepPage{People: []int64{owner}, Importance: "normal"}, false, nil,
+			[]string{}},
+		{"a call", StepPage{People: []int64{owner}}, true, []PageTarget{{DestinationID: 11, Type: "telegram"}},
+			[]string{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, g, targets, _ := pageHarness(t)
+			targets.targets = c.targets
+			p := c.page
+			p.ChainEntry, p.Sources = paymentsStep, []PageSource{{Kind: PageSourceRoute}}
+			if c.call {
+				q := &fakeQueue{call: 501}
+				p.Call = &StepCall{Gateway: PageGateway{ID: gatewayID}, Queue: q.queue}
+			}
+			if err := h.step(t, g, ChainProgress{Pages: []StepPage{p}}); err != nil {
+				t.Fatal(err)
+			}
+			if len(h.db.pages.list) != 1 {
+				t.Fatalf("%d pages written", len(h.db.pages.list))
+			}
+			if got := h.db.pages.list[0].DestinationTypes; got == nil || !slices.Equal(got, c.want) {
+				t.Errorf("destination types %#v, want %q", got, c.want)
 			}
 		})
 	}
