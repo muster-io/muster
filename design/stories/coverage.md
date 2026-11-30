@@ -64,9 +64,9 @@ Contents: [C-01](#c-01) · [C-02](#c-02) · [C-03](#c-03) · [C-04](#c-04) · [C
 | C-31 Notification rules | L2 Paging | 12 | S-152, S-153, S-155, S-157, S-161 | yes | 12 of 12 |
 | C-32 Escalation chains and Assignees | L2 Paging | 38 | S-148, S-154, S-169, S-155, S-177, S-178, S-168, S-156, S-157, S-158, S-159, S-160, S-161 | yes | 38 of 38 |
 | C-33 Terraform provider | L2 Terraform provider | 37 | S-179, S-180, S-181, S-182, S-183, S-184, S-185, S-186, S-187, S-188, S-189 | yes | 37 of 37 |
-| C-34 Maintenance windows | L2 0.2.x | 41 | S-190, S-191, S-192, S-193, S-194, S-195, S-196, S-240 | yes | 41 of 41 |
-| C-36 Loud and Quiet settings of a Route | L2 0.2.x | 21 | S-197, S-198, S-199, S-200, S-201 | yes | 21 of 21 |
-| C-37 Attach and Detach | L2 0.2.x | 29 | S-202, S-203, S-204, S-205, S-206, S-207, S-208 | yes | 29 of 29 |
+| C-34 Maintenance windows | L2 0.2.x | 41 | S-190, S-241, S-191, S-242, S-192, S-243, S-193, S-194, S-195, S-196, S-240, S-204 | yes | 41 of 41 |
+| C-36 Loud and Quiet settings of a Route | L2 0.2.x | 21 | S-197, S-198, S-199, S-200, S-201, S-244 | yes | 21 of 21 |
+| C-37 Attach and Detach | L2 0.2.x | 30 | S-202, S-203, S-204, S-205, S-206, S-207, S-208 | yes | 30 of 30 |
 | C-38 Message layout editor | L2 0.2.x | 29 | S-209, S-210, S-211, S-212, S-213, S-214, S-215, S-216, S-217, S-218, S-219, S-240 | yes | 29 of 29 |
 | C-39 Theme switch | L2 0.2.x | 13 | S-220, S-221 | yes | 13 of 13 |
 | C-40 A dashboard on the Home page | L2 0.2.x | 21 | S-222, S-223, S-224, S-225, S-226, S-227 | yes | 21 of 21 |
@@ -1000,7 +1000,7 @@ S-162, S-112, S-121, S-170, S-122, S-119, S-123, S-124, S-140, S-169
 | C-26.FR-2 | S-121 (part), S-123 (part), S-169 (part) | complete | "Run the Teams' Escalation chains" acts on chains with C-32.FR-4 (S-169) |
 | C-26.FR-3 | S-121 | complete |  |
 | C-26.FR-4 | S-121 | complete |  |
-| C-26.FR-5 | S-121 (part), S-123 (part), S-140 (part), S-192 (part), S-198 (part), S-203 (part) | complete | the Mentions of the Destination's entries for `new_alert_group` (S-140); `destination_joined` waits for the end of a Maintenance window (S-192); it is Quiet where the Route does not list `new_alert_group` (S-198) and while the Alert Group is attached (S-203) |
+| C-26.FR-5 | S-121 (part), S-123 (part), S-140 (part), S-192 (part), S-243 (part), S-198 (part), S-203 (part) | complete | the Mentions of the Destination's entries for `new_alert_group` (S-140); `destination_joined` waits for the end of a Maintenance window (S-192) and is recorded then (S-243); it is Quiet where the Route does not list `new_alert_group` (S-198) and while the Alert Group is attached (S-203) |
 | C-26.FR-6 | S-170 | complete |  |
 | C-26.FR-7 | S-121 (part), S-119 (part) | complete |  |
 | C-26.FR-8 | S-111 (part), S-112 (part) | complete |  |
@@ -1199,7 +1199,8 @@ S-154, S-169, S-155, S-177, S-178, S-168, S-156, S-157, S-158, S-159, S-160, S-1
 ## C-33
 
 [Terraform provider](../prd/l2/C-33-terraform-provider.md) · L2 Terraform provider · stories: S-179, S-180, S-181,
-S-182, S-183, S-184, S-185, S-186, S-187, S-188, S-189. S-182 to S-188 are worked in
+S-182, S-183, S-184, S-185, S-186, S-187, S-188, S-189; S-240 and S-244 of C-33, in "L2 0.2.x", cover IDs of C-34,
+C-38 and C-36 and are listed there. S-182 to S-188, S-240 and S-244 are worked in
 `muster-io/terraform-provider-muster`.
 
 | ID | Covered by | Status | Note |
@@ -1244,58 +1245,60 @@ S-182, S-183, S-184, S-185, S-186, S-187, S-188, S-189. S-182 to S-188 are worke
 
 ## C-34
 
-[Maintenance windows](../prd/l2/C-34-maintenance-windows.md) · L2 0.2.x · stories: S-190, S-191, S-192, S-193, S-194,
-S-195, S-196, and S-240 of C-33 in the provider's repository. They start after the tag of 0.2.0 and ship in a 0.2.x
-patch release.
+[Maintenance windows](../prd/l2/C-34-maintenance-windows.md) · L2 0.2.x · stories: S-190, S-241, S-191, S-242,
+S-192, S-243, S-193, S-194, S-195, S-196, S-240 of C-33 in the provider's repository, and S-204 of C-37, which keeps
+an attached Alert Group back with its main one (C-34.FR-8 and FR-13 as revised, journal D768). They start after the
+tag of 0.2.0 and ship in a 0.2.x patch release.
 
 | ID | Covered by | Status | Note |
 |---|---|---|---|
-| C-34.FR-1 | S-190 | complete |  |
+| C-34.FR-1 | S-190 (part), S-241 (part) | complete | the object and its state by the business clock (S-190); the timer rows that any replica claims (S-241) |
 | C-34.FR-2 | S-190 | complete |  |
-| C-34.FR-3 | S-190 | complete |  |
+| C-34.FR-3 | S-190 (part), S-241 (part) | complete | the rules of the API (S-190); the cascade of a deleted object and the retention of ended windows (S-241) |
 | C-34.FR-4 | S-190 (part), S-194 (part) | complete | the API's times (S-190); the profile's time zone in the form (S-194) |
-| C-34.FR-5 | S-190 (part), S-191 (part) | complete | the Audit log of windows (S-190); the start and end as events of the Alert Groups (S-191) |
+| C-34.FR-5 | S-190 (part), S-241 (part), S-242 (part) | complete | the Audit log of what the API does (S-190) and of the cascade (S-241); the start and end as log events and as events of the Alert Groups (S-242) |
 | C-34.FR-6 | S-191 | complete |  |
 | C-34.FR-7 | S-191 (part), S-193 (part) | complete | the rule (S-191); a joining Team leaves running chains alone (S-193) |
-| C-34.FR-8 | S-191 | complete |  |
-| C-34.FR-9 | S-191 | complete |  |
-| C-34.FR-10 | S-191 (part), S-192 (part) | complete | ingestion, status and Commands (S-191); the buttons of Root messages (S-192) |
+| C-34.FR-8 | S-191 (part), S-242 (part), S-204 (part) | complete | an Alert Group's own moments (S-191); a window's start, end, close, change and deletion (S-242); an attached Alert Group kept back with its main one, revised by journal D768 (S-204) |
+| C-34.FR-9 | S-191 (part), S-242 (part) | complete | an Urgent Alert Group at its creation and a rise (S-191); a new window and `urgent_passes` turned on (S-242) |
+| C-34.FR-10 | S-191 (part), S-192 (part) | complete | ingestion, status, Commands and the fast path (S-191); the buttons of Root messages (S-192) |
 | C-34.FR-11 | S-192 | complete |  |
 | C-34.FR-12 | S-192 | complete |  |
-| C-34.FR-13 | S-191 (part), S-192 (part), S-195 (part) | complete | the events and the Timeline (S-191); their messenger and webhook effects (S-192); the texts (S-195) |
+| C-34.FR-13 | S-191 (part), S-242 (part), S-192 (part), S-243 (part), S-204 (part), S-195 (part) | complete | the events at an Alert Group's own moments (S-191) and at a window's (S-242); the update of `maintenance_started` and events mode (S-192); the effects of `maintenance_ended` at the release (S-243); the events of an attached Alert Group and the causes `attached` and `detached`, revised by journal D768 (S-204); the texts (S-195) |
 | C-34.FR-14 | S-193 | complete |  |
 | C-34.FR-15 | S-193 | complete |  |
-| C-34.FR-16 | S-191 | complete |  |
-| C-34.FR-17 | S-192 (part), S-195 (part) | complete | the rule (S-192); the delivery state's text (S-195) |
-| C-34.FR-18 | S-192 (part), S-193 (part) | complete | the publication with the mark (S-192); the chains and the ack timeout (S-193) |
-| C-34.FR-19 | S-192 (part), S-193 (part) | complete | the Thread reply and `destination_joined` (S-192); the chains starting over (S-193) |
+| C-34.FR-16 | S-241 (part), S-242 | complete | the durable release row that any replica claims (S-241); every Alert Group decided again (S-242) |
+| C-34.FR-17 | S-243 (part), S-195 (part) | complete | the rule (S-243); the delivery state's text (S-195) |
+| C-34.FR-18 | S-243 (part), S-193 (part) | complete | the publication with the mark (S-243); the chains and the ack timeout (S-193) |
+| C-34.FR-19 | S-243 (part), S-193 (part) | complete | the Thread reply and `destination_joined` (S-243); the chains starting over (S-193) |
 | C-34.FR-20 | S-194 (part), S-195 (part) | complete | the sections, banner and list (S-194); the Alert Group page and list (S-195) |
-| C-34.FR-21 | S-190 (part), S-191 (part), S-192 (part) | complete | the resource (S-190); `kept_back` on Alert Groups (S-191); in webhook events (S-192) |
-| C-34.FR-22 | S-190 (part), S-191 (part), S-192 (part) | complete | log events (S-190), `muster_maintenance_kept_back_total` (S-191), `muster_maintenance_released_total` (S-192); what the telemetry category reads is the rows of `maintenance_windows` (S-190), and reporting it belongs to the opt-in telemetry item of L2 §1.5, a question for the maintainer (Open question 1 of S-191) |
+| C-34.FR-21 | S-190 (part), S-191 (part), S-192 (part) | complete | the resource (S-190); `kept_back` on Alert Groups and `kept_back_count` (S-191); in webhook events (S-192) |
+| C-34.FR-22 | S-191 (part), S-242 (part), S-243 (part) | complete | `muster_maintenance_kept_back_total` at creation and moves (S-191) and at a window's start, with the log events (S-242); `muster_maintenance_released_total` (S-243); what the telemetry category reads is the rows of `maintenance_windows` (S-190), and reporting it belongs to the capability of the opt-in telemetry (journal D764) |
 | C-34.FR-23 | S-196 (part), S-240 (part) | complete | the page and its CI example (S-196); the statistics count kept-back Alert Groups as any other, with no code of their own; the Terraform resource `muster_maintenance_window` (S-240) |
 | C-34.AC-1 | S-190 (part), S-194 (part) | complete | the Service account, the Responder who closes through the API, the Viewer and the refusals (S-190); the close from the UI (S-194) |
-| C-34.AC-2 | S-190 | complete |  |
+| C-34.AC-2 | S-190 (part), S-241 (part) | complete | the changes, the close and the refusals (S-190); the cascade of a deleted object (S-241) |
 | C-34.AC-3 | S-191 (part), S-192 (part), S-193 (part) | complete | the state and Timeline (S-191); nothing delivered, no Storm (S-192); no chain step (S-193) |
-| C-34.AC-4 | S-191 (part), S-192 (part) | complete | the Quiet `maintenance_ended` (S-191); "Not posted" (S-192) |
-| C-34.AC-5 | S-192 (part), S-193 (part) | complete | the publications and the Storm (S-192); the chain and the ack timeout notice (S-193) |
+| C-34.AC-4 | S-242 (part), S-243 (part) | complete | the Quiet `maintenance_ended` (S-242); "Not posted" (S-243) |
+| C-34.AC-5 | S-243 (part), S-193 (part) | complete | the publications and the Storm (S-243); the chain and the ack timeout notice (S-193) |
 | C-34.AC-6 | S-193 | complete |  |
 | C-34.AC-7 | S-191 | complete |  |
 | C-34.AC-8 | S-191 (part), S-193 (part) | complete | the rule and the event (S-191); the chains left running (S-193) |
-| C-34.AC-9 | S-190 (part), S-191 (part), S-192 (part), S-193 (part) | complete | the times (S-190); the decision (S-191); the Root message and Thread reply (S-192); the chain (S-193) |
+| C-34.AC-9 | S-241 (part), S-242 (part), S-192 (part), S-243 (part), S-193 (part) | complete | the times, once each with two replicas (S-241); the decision and the log events (S-242); the mark on the Root message (S-192); the Thread reply (S-243); the chain (S-193) |
 | C-34.AC-10 | S-193 | complete |  |
 | C-34.AC-11 | S-191 (part), S-192 (part) | complete | the Snooze and the Command from the API (S-191); the button of a Root message (S-192) |
-| C-34.AC-12 | S-191 (part), S-192 (part) | complete | the release (S-191); the Loud publication (S-192) |
-| C-34.AC-13 | S-192 | complete |  |
+| C-34.AC-12 | S-191 (part), S-242 (part), S-243 (part) | complete | the release by a rise and by the Minimum severity (S-191); a new window and `urgent_passes` turned on (S-242); the Loud publication (S-243) |
+| C-34.AC-13 | S-243 | complete |  |
 | C-34.AC-14 | S-192 (part), S-193 (part) | complete | the events (S-192); no chain until the end (S-193) |
 | C-34.AC-15 | S-191 | complete |  |
 | C-34.AC-16 | S-194 (part), S-195 (part) | complete | the Team, Integration and list pages (S-194); the Alert Group page and list (S-195) |
-| C-34.AC-17 | S-191 (part), S-192 (part) | complete | `muster_maintenance_kept_back_total` (S-191); `muster_maintenance_released_total` (S-192); the log events (S-190, S-191) |
+| C-34.AC-17 | S-191 (part), S-242 (part), S-243 (part) | complete | `muster_maintenance_kept_back_total` (S-191, S-242); `muster_maintenance_released_total` (S-243); the log events (S-242) |
 | C-34.AC-18 | S-191 | complete |  |
 
 ## C-36
 
 [Loud and Quiet settings of a Route](../prd/l2/C-36-route-loud-and-quiet-settings.md) · L2 0.2.x · stories: S-197,
-S-198, S-199, S-200, S-201. They start after the tag of 0.2.0 and ship in a 0.2.x patch release.
+S-198, S-199, S-200, S-201, and S-244 of C-33 in the provider's repository. They start after the tag of 0.2.0 and ship
+in a 0.2.x patch release.
 
 | ID | Covered by | Status | Note |
 |---|---|---|---|
@@ -1306,9 +1309,9 @@ S-198, S-199, S-200, S-201. They start after the tag of 0.2.0 and ship in a 0.2.
 | C-36.FR-5 | S-198 | complete |  |
 | C-36.FR-6 | S-199 | complete |  |
 | C-36.FR-7 | S-199 | complete |  |
-| C-36.FR-8 | S-197 | complete |  |
+| C-36.FR-8 | S-197, S-244 (part) | complete | the profiles in Muster (S-197); the Terraform provider reads their two settings and fills a left-out value from them (S-244) |
 | C-36.FR-9 | S-197 (part), S-200 (part) | complete | the stored value (S-197); the unavailable box that ticks when the ack timeout is turned on (S-200) |
-| C-36.FR-10 | S-197 (part), S-201 (part) | complete | the migration and the optional input (S-197); the upgrade note that suggests unticking events (S-201) |
+| C-36.FR-10 | S-197 (part), S-201 (part), S-244 (part) | complete | the migration and the optional input (S-197); the upgrade note that suggests unticking events (S-201); the Terraform provider sends both settings, so its Routes never take the Paging profile's values, and its upgrade guide names the first plan after the migration (S-244) |
 | C-36.FR-11 | S-200 (part), S-201 (part) | complete | the form's link (S-200); the page (S-201) |
 | C-36.AC-1 | S-197 (part), S-200 (part) | complete | the profiles and the stored Route (S-197); the form filled from the profile (S-200) |
 | C-36.AC-2 | S-198 | complete |  |
@@ -1334,7 +1337,7 @@ S-208. They start after the tag of 0.2.0 and ship in a 0.2.x patch release.
 | C-37.FR-4 | S-202 (part), S-204 (part) | complete | the status taken, Assignees and Unclaimed (S-202); chains, ack timeout, Reminders and the end of a Snooze (S-204) |
 | C-37.FR-5 | S-203 (part), S-204 (part) | complete | following (S-203); starting no chain or timer of its own (S-204) |
 | C-37.FR-6 | S-203 (part), S-204 (part) | complete | the three endings (S-203); the chain and the ack timeout of an Alert Group that the system detaches start over (S-204) |
-| C-37.FR-7 | S-203 (part), S-205 (part) | complete | the status, the loudness and the main Alert Group's independence (S-203); the messengers (S-205) |
+| C-37.FR-7 | S-203 (part), S-204 (part), S-205 (part) | complete | the status, the loudness and the main Alert Group's independence (S-203); kept back with the main Alert Group, revised by journal D768 (S-204); the messengers, the held line among them (S-205) |
 | C-37.FR-8 | S-202 (part), S-204 (part) | complete | what Detach keeps (S-202); chains, ack timeout and Reminders starting over (S-204) |
 | C-37.FR-9 | S-203 (part), S-206 (part) | complete | the Commands from any Transport (S-203); the bulk item (S-206) |
 | C-37.FR-10 | S-205 | complete |  |
@@ -1357,6 +1360,7 @@ S-208. They start after the tag of 0.2.0 and ship in a 0.2.x patch release.
 | C-37.AC-10 | S-206 | complete |  |
 | C-37.AC-11 | S-202 (part), S-206 (part) | complete | the limit (S-202); the bulk Attach (S-206) |
 | C-37.AC-12 | S-207 | complete |  |
+| C-37.AC-13 | S-204 (part), S-205 (part) | complete | added for L2 (journal D768): kept back with the main Alert Group, the Quiet events and no chain (S-204); the line not published meanwhile and no Thread reply at the end (S-205) |
 
 ## C-38
 
@@ -1567,7 +1571,7 @@ rows.
 | C-10.AC-23 | S-162 (part), S-113 (part) | complete |  |
 | C-11.FR-2 | S-148 (part), S-155 (part) | complete | calls have a sender of their own (S-148); Pages are Thread replies of delivery (S-155) |
 | C-11.FR-3 | S-111 | complete |  |
-| C-11.FR-6 | S-121 (part), S-140 (part), S-169 (part), S-192 (part) | complete | Storms with Team Destinations (S-121); `storm_started` (S-140); the chains of an Alert Group that a summary stood for start at its own Publication (S-169); a kept-back Alert Group counts toward no Storm, and the end of a window starts none (S-192) |
+| C-11.FR-6 | S-121 (part), S-140 (part), S-169 (part), S-192 (part), S-243 (part) | complete | Storms with Team Destinations (S-121); `storm_started` (S-140); the chains of an Alert Group that a summary stood for start at its own Publication (S-169); a kept-back Alert Group counts toward no Storm (S-192), and the end of a window starts none (S-243) |
 | C-11.FR-14 | S-170 | complete |  |
 | C-11.FR-20 | S-118 (part), S-121 (part), S-140 (part), S-155 (part), S-168 (part) | complete | the L2 lifecycle events of C-25 and C-26 (S-118, S-121); the Mentions of the entries (S-140); `paged` as Thread replies (S-155) and `assignees_changed` as a Root message update (S-168) |
 | C-11.FR-21 | S-165 | complete | the delivery event "Mention not delivered" |

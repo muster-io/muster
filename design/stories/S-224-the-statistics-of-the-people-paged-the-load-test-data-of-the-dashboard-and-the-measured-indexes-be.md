@@ -128,12 +128,13 @@ carries the output.
 
 ## Open questions
 
-- **From when Pages outside Working hours count.** C-40.FR-6 says that the column's hint says "from when it counts" but
-  not how the API gives that moment. This story adds `outside_working_hours_since` to `PageStatistics` (the earliest
-  recorded Page), because S-222 leaves older Pages null. Say if the review prefers the release version in the hint
-  instead, which the API cannot know.
-- **The names of the items.** The PRD names the columns of the table, not the properties; this story names them as
-  above (`paged_count`, `calls_count`, `outside_working_hours_count`, `not_reached_count`, `acknowledged_first_count`).
+- **From when Pages outside Working hours count (settled).** C-40.FR-6 says that the column's hint says "from when it
+  counts" but not how the API gives that moment. This story adds `outside_working_hours_since` to `PageStatistics`
+  (the earliest recorded Page), because S-222 leaves older Pages null. Settled by the maintainer (journal D764):
+  `outside_working_hours_since` is accepted.
+- **The names of the items (settled).** The PRD names the columns of the table, not the properties; this story names
+  them as above (`paged_count`, `calls_count`, `outside_working_hours_count`, `not_reached_count`,
+  `acknowledged_first_count`). Settled by the maintainer (journal D764): the names of the 0.2.x stories are accepted.
 
 ## Notes
 

@@ -89,7 +89,9 @@ issue: null
   A call after a failed step makes that step again; a call after the last step finds the run ended, `404`, as a call on
   an expired or deleted one does. `api/README.md` says so.
 - **Schema** (a new migration, expand only; the number is assigned by the orchestrator at dispatch; `schema.md` §4.5):
-  `destination_test_runs` — `id`, `org_id`, `public_id` (a new prefix in `internal/publicid`), `destination_id`
+  `destination_test_runs` — `id`, `org_id`, `public_id` (the prefix `DT`,
+  `CHECK ~ '^DT[0-9A-HJKMNP-TV-Z]{12}$'`, added to `internal/publicid` and the table of prefixes of `api/README.md`;
+  journal D768), `destination_id`
   (`ON DELETE CASCADE`), `created_by_user_id` or `created_by_service_account_id`, `source` (jsonb), `severity_level`,
   `step_number`, `results` (jsonb: the steps made), `message_ref` (the Root message's identifier in its messenger, null
   before the first step), `created_at`, `last_step_at`; an index on `(org_id, destination_id)` and one on
@@ -184,14 +186,14 @@ parallel on one Destination and checks they share nothing, and fails a step by a
 
 ## Open questions
 
-- **The public id prefix and the names of the schemas.** The PRD fixes the four paths and what they do, not the schema
-  names or the prefix of a run's `public_id`; this story names them as above and adds the prefix to `internal/publicid`.
-  Say if the review wants others before the generated clients carry them.
-- **What a run stores of its messages.** C-42.FR-6 says that Test messages stay in the Destination and are never
-  deleted; this story keeps the Root message's identifier in `message_ref` only while the run lives, which S-234 needs
-  to
-  match a press to its run, and the identifier of a Thread reply in the result. Confirm that nothing longer-lived is
-  wanted.
+- **The public id prefix and the names of the schemas (settled).** The PRD fixes the four paths and what they do, not
+  the schema names or the prefix of a run's `public_id`; this story names them as above and adds the prefix to
+  `internal/publicid`. Settled by the maintainer (journal D764): the names of the 0.2.x stories are accepted; the
+  prefix is `DT` (journal D768).
+- **What a run stores of its messages (settled).** C-42.FR-6 says that Test messages stay in the Destination and are
+  never deleted; this story keeps the Root message's identifier in `message_ref` only while the run lives, which S-234
+  needs to match a press to its run, and the identifier of a Thread reply in the result. Settled by the maintainer
+  (journal D768): `message_ref` lives as long as the run, and nothing longer-lived is kept.
 
 ## Notes
 
