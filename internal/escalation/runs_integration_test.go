@@ -482,7 +482,7 @@ func TestIntegrationStartOver(t *testing.T) {
 }
 
 // TestIntegrationNewAlertsStartOver is C-36.FR-7, C-36.AC-6, C-32.FR-5 and FR-12 on PostgreSQL: on the Route
-// "payments-critical" with new_alerts_remove_ack on and the chain devops, the Page of step 1 reaches petr, who becomes
+// "payments-critical" with new_alerts_remove_ack on and a chain whose step 1 Pages petr, its Page reaches him; he becomes
 // an Assignee; his Acknowledge stops the run and clears the Assignees; a new Alert of another service, grouped by
 // AlertChanges, removes the acknowledgement and starts the chain over at step 1 in a second start — the run of the first
 // keeping the stop of the acknowledgement, as a start-over marks started_over only a run still running — without
@@ -492,7 +492,14 @@ func TestIntegrationNewAlertsStartOver(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		e := setupRuns(t, s)
 		ctx := t.Context()
-		r := e.newRoute(t, "payments-critical", false, e.devops.PublicID)
+		chain, err := escalation.New(escalation.Config{OrgID: e.orgID, Store: escalation.NewStore(e.d.Pool),
+			Audit: audit.NewWriter(logging.New(e.log, logging.LevelInfo), e.clock), Business: e.clock}).Create(ctx, by,
+			escalation.Input{Name: "people", Steps: []escalation.StepInput{{Kind: escalation.KindPagePeople,
+				UserIDs: &[]string{e.people["petr"]}, Importance: ptr("normal")}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := e.newRoute(t, "payments-critical", false, chain.PublicID)
 		e.exec(t, `UPDATE routes SET new_alerts_remove_ack = true WHERE id = $1`, r.ID)
 		d := e.pageDestinations(t)
 		e.groups.SetPageTargets(pageTargets{{DestinationID: d.mm, Type: "mattermost", Source: groups.PageSourceRoute,
@@ -534,7 +541,7 @@ func TestIntegrationNewAlertsStartOver(t *testing.T) {
 		runOf := func(generation int) int64 {
 			t.Helper()
 			return e.id(t, `SELECT id FROM escalation_runs WHERE alert_group_id = $1 AND chain_id = $2
-				AND generation = $3`, group, e.devops.ID, generation)
+				AND generation = $3`, group, chain.ID, generation)
 		}
 		// The Page of step 1 of a run reaches petr, as its delivered replies report.
 		reached := func(run int64) {
