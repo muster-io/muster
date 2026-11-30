@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-// A User's Notification rules on their page (C-31.FR-4): both rules in words with the switch and "Reset to the
-// Organization's rules", which users:write changes and anyone else reads. A change shows in the Audit log as
-// notification_rules.updated with its diff. A call is offered only for a gateway at which the User has a confirmed
-// contact.
+// A User's Notification rules on their page (C-31.FR-4, C-41.FR-7): both rules in words with the switch and "Reset to
+// the Organization's rules", which users:write changes and anyone else reads, and for users:write "Edit sequences",
+// which opens the editor of whole sequences for that User and saves them as custom. A change shows in the Audit log as
+// notification_rules.updated with its diff, and the User is not notified of it. A call is offered only for a gateway at
+// which the User has a confirmed contact.
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useListUserGatewayContacts } from "../api/gen/endpoints/notification-gateways/notification-gateways";
@@ -15,9 +17,11 @@ import {
   updateUserNotificationRules,
   useGetUserNotificationRules,
 } from "../api/gen/endpoints/notification-rules/notification-rules";
+import { useGetOrganization } from "../api/gen/endpoints/organization/organization";
 import type { NotificationRulesUpdate, User } from "../api/gen/model";
 import { problemText } from "../lib/api";
 import { DocsLink } from "./docs-link";
+import { NotificationRulesEditor } from "./notification-rules-editor";
 import { NotificationRulesBody, useKnownGateways } from "./notification-rules-section";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
 
@@ -28,6 +32,17 @@ export function UserNotificationRules({ user, canWrite }: { user: User; canWrite
   const contacts = useListUserGatewayContacts(user.id);
   const items = contacts.data?.items ?? [];
   const known = useKnownGateways(items);
+  const [editing, setEditing] = useState(false);
+  const organization = useGetOrganization({ query: { enabled: editing } });
+  // The focus goes back to "Edit sequences" when the editor closes.
+  const editButton = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  useEffect(() => {
+    if (refocus.current && !editing) {
+      refocus.current = false;
+      editButton.current?.focus();
+    }
+  });
   const key = getGetUserNotificationRulesQueryKey(user.id);
   const update = useMutation({
     mutationFn: (change: NotificationRulesUpdate) =>
@@ -66,6 +81,18 @@ export function UserNotificationRules({ user, canWrite }: { user: User; canWrite
           <p className="text-sm text-muted-foreground" role="status">
             {t("common.loading")}
           </p>
+        ) : editing && canWrite ? (
+          <NotificationRulesEditor
+            owner={{ kind: "user", id: user.id, name: user.name }}
+            rules={rules.data}
+            contacts={items}
+            gateways={known.gateways}
+            organization={organization.data?.notification_rules}
+            onClose={() => {
+              refocus.current = true;
+              setEditing(false);
+            }}
+          />
         ) : (
           <NotificationRulesBody
             rules={rules.data}
@@ -79,6 +106,15 @@ export function UserNotificationRules({ user, canWrite }: { user: User; canWrite
               update.reset();
               update.mutate(change);
             }}
+            onEdit={
+              canWrite
+                ? () => {
+                    update.reset();
+                    setEditing(true);
+                  }
+                : undefined
+            }
+            editRef={editButton}
           />
         )}
       </CardContent>

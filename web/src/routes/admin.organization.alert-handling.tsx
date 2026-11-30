@@ -2,7 +2,8 @@
 // Copyright The Muster Authors
 
 // Organization → Alert handling (C-20.FR-1): the Instance labels, whose change alone makes a new Alert a Replacement
-// (C-09.FR-7), and the buttons of Root messages (C-28.FR-8).
+// (C-09.FR-7), and the buttons of Root messages (C-28.FR-8), in one form; then the Organization's default Notification
+// rules with their own editor and save (C-41.FR-9), below the page's warning of a "Managed by" mark.
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { createFileRoute } from "@tanstack/react-router";
@@ -124,10 +125,19 @@ function AlertHandlingForm({ organization }: { organization: Organization }) {
           />
         </CardContent>
       </Card>
-      <DefaultNotificationRules organization={organization} />
       <p className="text-sm text-muted-foreground">{t("organization.evaluationNote")}</p>
       <SaveBar state={state} testId="alert-handling-status" />
     </form>
+  );
+}
+
+function AlertHandling({ organization }: { organization: Organization }) {
+  return (
+    <>
+      <AlertHandlingForm organization={organization} />
+      {/* Outside the form: the rules save on their own, and Enter in their fields submits nothing. */}
+      <DefaultNotificationRules organization={organization} />
+    </>
   );
 }
 
@@ -135,7 +145,7 @@ function AlertHandlingPage() {
   const { t } = useTranslation();
   return (
     <OrganizationPage title={t("organization.nav.alertHandling")}>
-      {(organization) => <AlertHandlingForm organization={organization} />}
+      {(organization) => <AlertHandling organization={organization} />}
     </OrganizationPage>
   );
 }

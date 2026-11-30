@@ -405,7 +405,9 @@ export function NotificationRulesEditor({
       className="flex min-w-0 flex-col gap-4"
       data-testid="notification-rules-editor"
     >
-      <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+      {/* Side by side only where the editor itself is wide: the profile and a User's page, not Alert handling. */}
+      <div className="@container min-w-0">
+        <div className="grid min-w-0 gap-4 @3xl:grid-cols-2">
         {RULE_NAMES.map((rule) => (
           <section
             key={rule}
@@ -438,6 +440,7 @@ export function NotificationRulesEditor({
             />
           </section>
         ))}
+        </div>
       </div>
       {live.length === 0 && <GatewayUnavailable />}
       {current !== null && (

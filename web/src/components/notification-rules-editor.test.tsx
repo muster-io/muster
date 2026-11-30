@@ -453,13 +453,15 @@ async function renderEditor(owner: RulesOwner, onClose = vi.fn()) {
   return onClose;
 }
 
-const kindOptions = (name: "normal" | "important") =>
+const kindOptions = (name: "normal" | "important", label = "Action 1") =>
   [
     ...rule(name)
-      .getByRole("combobox", { name: "Action 1", exact: true })
+      .getByRole("combobox", { name: label, exact: true })
       .element()
       .querySelectorAll("option"),
   ].map((o) => [o.textContent, o.disabled]);
+const orgPuts = () =>
+  api.calls.filter((c) => c.method === "PUT" && c.url === "/api/v1/organization");
 
 describe("a User's rules, edited by an Admin", () => {
   beforeEach(() => {
@@ -558,15 +560,13 @@ describe("a User's rules, edited by an Admin", () => {
         }),
       )
       .toBeVisible();
-    expect(kindOptions("normal")[1]?.[0]).toBe(
+    expect(kindOptions("normal", "Действие 1")[1]?.[0]).toBe(
       "Звонок через шлюз оповещений — У пользователя Petr Example нет подтверждённого контакта для звонков и SMS.",
     );
   });
 });
 
 describe("the Organization's default rules", () => {
-  const orgPuts = () => api.calls.filter((c) => c.method === "PUT" && c.url === "/api/v1/organization");
-
   beforeEach(() => {
     api = newRulesApi();
     api.gateways = [GATEWAY, SECOND_GATEWAY];

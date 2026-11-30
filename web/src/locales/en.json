@@ -2372,8 +2372,8 @@
       "instanceLabelsHint": "A new Alert that differs from a firing one only in these labels is a Replacement: it stays in the same Alert Group and the Timeline names the label that changed."
     },
     "defaultRules": {
-      "hint": "They change through the API until an editor comes.",
-      "note": "Change them with updateOrganization, in the field notification_rules; a User who follows the Organization's rules gets the change at once.",
+      "hint": "The rules every User follows until they choose others.",
+      "note": "Change them here or through the API, with updateOrganization in the field notification_rules, with the same checks; a User who follows the Organization's rules gets the change at once.",
       "title": "Default notification rules"
     },
     "evaluationNote": "Changes apply to Alerts evaluated from now on; open Alert Groups keep their status.",

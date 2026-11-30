@@ -81,6 +81,8 @@ export interface RulesApi {
   version: number;
   /** The status the next update answers instead of the change. */
   updateStatus?: number;
+  /** The status a read of the rules answers instead of them, such as 403 for someone without users:read. */
+  readStatus?: number;
   /** The field errors the next update answers with a 422 instead of the change. */
   updateErrors?: { pointer: string; code: string }[];
   /** The version of the Organization's settings, which every change of them raises. */
@@ -315,7 +317,10 @@ export function installRulesApi(api: RulesApi): void {
       return Promise.resolve(reply(200, { items: api.contacts }));
     }
     if (url === api.path && method === "GET") {
-      return Promise.resolve(reply(200, reading(api)));
+      const status = api.readStatus;
+      return Promise.resolve(
+        status === undefined ? reply(200, reading(api)) : reply(status, problem(status)),
+      );
     }
     if (url === `${api.path}/reset` && method === "POST") {
       return Promise.resolve(reply(200, apply(api, { state: "organization" })));
