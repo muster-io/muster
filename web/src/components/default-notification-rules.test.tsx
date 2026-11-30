@@ -161,10 +161,7 @@ describe("Edit sequences, for organization:write", () => {
     api.connectionsStatus = 500;
     await renderDefaults();
     await userEvent.click(button("Edit sequences"));
-    await hasText(
-      page.getByTestId("default-rules-failed"),
-      "Something went wrong. Try again.",
-    );
+    await hasText(page.getByTestId("default-rules-failed"), "Something went wrong. Try again.");
     expect(editor().elements()).toHaveLength(0);
     expect(page.getByTestId("gateway-unavailable").elements()).toHaveLength(0);
     await hasText(page.getByTestId("default-rule-normal"), "Normal: a Mention in the Thread");

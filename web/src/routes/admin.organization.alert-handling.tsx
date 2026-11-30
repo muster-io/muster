@@ -85,61 +85,59 @@ function AlertHandlingForm({ organization }: { organization: Organization }) {
   const labelErrors = useWatch({ control: form.control, name: "instance_labels" }).map((_, i) =>
     errorText(t, errors.instance_labels?.[i]),
   );
+  // A save of the rules below is the newest version of the settings: the form, unchanged, takes it up rather than
+  // calling it someone else's; with unsaved edits the conflict is real and stays.
+  const rulesSaved = () => {
+    if (!state.dirty) {
+      state.reload();
+    }
+  };
   return (
     <>
-    <form ref={formRef} noValidate className="flex flex-col gap-6" onSubmit={onSubmit}>
-      <Card>
-        <CardContent>
-          <Controller
-            control={form.control}
-            name="instance_labels"
-            render={({ field }) => (
-              <NetworkListEditor
-                id="instance-labels"
-                label={t("organization.alertHandling.instanceLabels")}
-                hint={t("organization.alertHandling.instanceLabelsHint")}
-                addLabel={t("organization.alertHandling.addInstanceLabel")}
-                placeholder="pod"
-                value={field.value}
-                errors={labelErrors}
-                onChange={field.onChange}
-              />
-            )}
-          />
-        </CardContent>
-      </Card>
-      <Card>
-        <CardContent>
-          <Controller
-            control={form.control}
-            name="buttons"
-            render={({ field }) => (
-              <ButtonSetEditor
-                id="organization-buttons"
-                kind="organization"
-                value={field.value}
-                organization={organization}
-                error={errors.buttons?.message}
-                onChange={field.onChange}
-              />
-            )}
-          />
-        </CardContent>
-      </Card>
-      <p className="text-sm text-muted-foreground">{t("organization.evaluationNote")}</p>
-      <SaveBar state={state} testId="alert-handling-status" />
-    </form>
-    {/* Outside the form: the rules save on their own, and Enter in their fields submits nothing. A save of them is
-        the newest version of the settings: the form, unchanged, takes it up rather than calling it someone else's;
-        with unsaved edits the conflict is real and stays. */}
-    <DefaultNotificationRules
-      organization={organization}
-      onSaved={() => {
-        if (!state.dirty) {
-          state.reload();
-        }
-      }}
-    />
+      <form ref={formRef} noValidate className="flex flex-col gap-6" onSubmit={onSubmit}>
+        <Card>
+          <CardContent>
+            <Controller
+              control={form.control}
+              name="instance_labels"
+              render={({ field }) => (
+                <NetworkListEditor
+                  id="instance-labels"
+                  label={t("organization.alertHandling.instanceLabels")}
+                  hint={t("organization.alertHandling.instanceLabelsHint")}
+                  addLabel={t("organization.alertHandling.addInstanceLabel")}
+                  placeholder="pod"
+                  value={field.value}
+                  errors={labelErrors}
+                  onChange={field.onChange}
+                />
+              )}
+            />
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent>
+            <Controller
+              control={form.control}
+              name="buttons"
+              render={({ field }) => (
+                <ButtonSetEditor
+                  id="organization-buttons"
+                  kind="organization"
+                  value={field.value}
+                  organization={organization}
+                  error={errors.buttons?.message}
+                  onChange={field.onChange}
+                />
+              )}
+            />
+          </CardContent>
+        </Card>
+        <p className="text-sm text-muted-foreground">{t("organization.evaluationNote")}</p>
+        <SaveBar state={state} testId="alert-handling-status" />
+      </form>
+      {/* Outside the form: the rules save on their own, and Enter in their fields submits nothing. */}
+      <DefaultNotificationRules organization={organization} onSaved={rulesSaved} />
     </>
   );
 }
