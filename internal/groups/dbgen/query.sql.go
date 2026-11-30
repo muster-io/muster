@@ -1236,7 +1236,7 @@ func (q *Queries) GetRouteDeliverToTeams(ctx context.Context, arg GetRouteDelive
 
 const getRoutePolicy = `-- name: GetRoutePolicy :one
 SELECT id, public_id, is_default, minimum_severity, group_key, reopen_window_seconds, grace_period_seconds,
-       urgent_rise_removes_ack, loud_events
+       urgent_rise_removes_ack, loud_events, new_alerts_remove_ack
 FROM routes
 WHERE org_id = $1 AND id = $2
 `
@@ -1256,10 +1256,12 @@ type GetRoutePolicyRow struct {
 	GracePeriodSeconds   int64
 	UrgentRiseRemovesAck bool
 	LoudEvents           []string
+	NewAlertsRemoveAck   bool
 }
 
 // GetRoutePolicy reads the policy of a Route, deleted or not, that an existing Alert Group belongs to, with the Loud
-// events that decide the loudness of the rows it records (route.loud_events, C-36.FR-2).
+// events that decide the loudness of the rows it records (route.loud_events, C-36.FR-2) and whether new Alerts remove
+// the acknowledgement (route.new_alerts_remove_ack, C-36.FR-6).
 func (q *Queries) GetRoutePolicy(ctx context.Context, arg GetRoutePolicyParams) (GetRoutePolicyRow, error) {
 	row := q.db.QueryRow(ctx, getRoutePolicy, arg.OrgID, arg.ID)
 	var i GetRoutePolicyRow
@@ -1273,6 +1275,7 @@ func (q *Queries) GetRoutePolicy(ctx context.Context, arg GetRoutePolicyParams) 
 		&i.GracePeriodSeconds,
 		&i.UrgentRiseRemovesAck,
 		&i.LoudEvents,
+		&i.NewAlertsRemoveAck,
 	)
 	return i, err
 }
@@ -5604,7 +5607,7 @@ func (q *Queries) LockCounter(ctx context.Context, orgID int64) (int64, error) {
 
 const lockDefaultRoute = `-- name: LockDefaultRoute :one
 SELECT id, public_id, is_default, minimum_severity, group_key, reopen_window_seconds, grace_period_seconds,
-       urgent_rise_removes_ack, loud_events
+       urgent_rise_removes_ack, loud_events, new_alerts_remove_ack
 FROM routes
 WHERE org_id = $1 AND is_default
 FOR SHARE
@@ -5620,6 +5623,7 @@ type LockDefaultRouteRow struct {
 	GracePeriodSeconds   int64
 	UrgentRiseRemovesAck bool
 	LoudEvents           []string
+	NewAlertsRemoveAck   bool
 }
 
 // LockDefaultRoute locks the Default route FOR SHARE, for the Alerts whose Route was deleted meanwhile.
@@ -5636,6 +5640,7 @@ func (q *Queries) LockDefaultRoute(ctx context.Context, orgID int64) (LockDefaul
 		&i.GracePeriodSeconds,
 		&i.UrgentRiseRemovesAck,
 		&i.LoudEvents,
+		&i.NewAlertsRemoveAck,
 	)
 	return i, err
 }
@@ -6006,7 +6011,7 @@ func (q *Queries) LockRouteStorm(ctx context.Context, arg LockRouteStormParams) 
 
 const lockRoutes = `-- name: LockRoutes :many
 SELECT id, public_id, is_default, minimum_severity, group_key, reopen_window_seconds, grace_period_seconds,
-       urgent_rise_removes_ack, loud_events
+       urgent_rise_removes_ack, loud_events, new_alerts_remove_ack
 FROM routes
 WHERE org_id = $1 AND id = ANY($2::bigint[]) AND deleted_at IS NULL
 ORDER BY id
@@ -6028,6 +6033,7 @@ type LockRoutesRow struct {
 	GracePeriodSeconds   int64
 	UrgentRiseRemovesAck bool
 	LoudEvents           []string
+	NewAlertsRemoveAck   bool
 }
 
 // LockRoutes locks the Routes that are not deleted FOR SHARE before grouping creates or joins an Alert Group on
@@ -6053,6 +6059,7 @@ func (q *Queries) LockRoutes(ctx context.Context, arg LockRoutesParams) ([]LockR
 			&i.GracePeriodSeconds,
 			&i.UrgentRiseRemovesAck,
 			&i.LoudEvents,
+			&i.NewAlertsRemoveAck,
 		); err != nil {
 			return nil, err
 		}

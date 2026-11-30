@@ -12,7 +12,7 @@
 // Transport Telegram, and removes what it created. As an alone spec it runs on a muster dev of its own, so that the
 // Alert Group the images show is the Organization's first, #1, whatever Alert Groups the other specs create.
 
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 import {
   adminApi,
@@ -28,7 +28,7 @@ import {
   TELEGRAM_BOT_API,
   TG_SECOND_TOKEN,
 } from "../support";
-import { capture, cardOf, scrollToTop } from "./capture";
+import { capture, cardOf, scrollToTop, test } from "./capture";
 
 const DOCS = "first-alert";
 const INTEGRATION = "Production Alertmanager";
