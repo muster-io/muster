@@ -1046,6 +1046,40 @@ func TestAlertGroupTeamsAPI(t *testing.T) {
 	}
 }
 
+// TestTimelineRemovalAPI is C-36.FR-6 at the API: the alerts_added of new Alerts that removed the acknowledgement is an
+// entry of the kind alerts with from_status, to_status, previous_owner and the reason_code new_alerts; any other
+// alerts_added has none of the three.
+func TestTimelineRemovalAPI(t *testing.T) {
+	system := groups.TimelineActor{Kind: "system", Transport: "system"}
+	alice := &groups.ActorRef{Kind: "user", PublicID: "SR0000000000AL", Name: "Alice", Login: "alice"}
+	removal, err := timelineEntryOf(groups.TimelineEntry{PublicID: "TEAAAAAAAAAAA9", At: t0, Kind: groups.KindAlerts,
+		Event: string(groups.EventAlertsAdded), Loudness: groups.Loud, Mentions: []string{"owner", "new_alerts"},
+		Actor: system, Reason: ptr(groups.ReasonNewAlerts), ReasonCode: groups.ReasonCodeNewAlerts,
+		From: groups.StatusAcknowledged, To: groups.StatusFiring, PreviousOwner: alice,
+		Fingerprints: []string{"fp1"}})
+	raw, _ := json.Marshal(removal)
+	var v map[string]any
+	_ = json.Unmarshal(raw, &v)
+	owner, _ := v["previous_owner"].(map[string]any)
+	if err != nil || v["kind"] != "alerts" || v["from_status"] != "acknowledged" || v["to_status"] != "firing" ||
+		v["reason_code"] != "new_alerts" || v["reason"] != "New Alerts arrived" || owner["login"] != "alice" ||
+		v["loudness"] != "loud" {
+		t.Errorf("removal %s, %v", raw, err)
+	}
+	added, err := timelineEntryOf(groups.TimelineEntry{PublicID: "TEAAAAAAAAAAB0", At: t0, Kind: groups.KindAlerts,
+		Event: string(groups.EventAlertsAdded), Loudness: groups.Quiet, Mentions: []string{}, Actor: system,
+		Fingerprints: []string{"fp2"}})
+	raw, _ = json.Marshal(added)
+	v = map[string]any{}
+	_ = json.Unmarshal(raw, &v)
+	_, from := v["from_status"]
+	_, to := v["to_status"]
+	_, previous := v["previous_owner"]
+	if err != nil || from || to || previous || v["reason_code"] != nil {
+		t.Errorf("alerts_added %s, %v", raw, err)
+	}
+}
+
 // TestTimelineMentionNotDeliveredAPI is C-28.FR-3, AC-4 and C-11.FR-21 at the API: a mention_not_delivered delivery
 // entry carries mention — the person, the entry's position and target with its User or Team, the Loud event and the
 // reason — and the other delivery events none.

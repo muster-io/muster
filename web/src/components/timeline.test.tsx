@@ -190,6 +190,16 @@ function noteEntry(body: string): TimelineEntry {
 const dateTime = (iso: string) => formatDateTime(iso, ZONE, "en");
 const text = (entry: TimelineEntry) => entryText(i18n.t, entry, dateTime, i18n.language);
 
+/** The alerts_added of n new Alerts that removed the acknowledgement where the Route says so (C-36.FR-6). */
+const removal = (n: number) =>
+  alerts("alerts_added", {
+    fingerprints: Array.from({ length: n }, (_, i) => `f${i}`),
+    from_status: "acknowledged",
+    to_status: "firing",
+    reason: "New Alerts arrived",
+    reason_code: "new_alerts",
+  });
+
 let entries: TimelineEntry[] = [];
 let requests: URL[] = [];
 // The Destinations and Connections lists the labels of delivery entries come from.
@@ -271,6 +281,17 @@ describe("entryText", () => {
       ],
       [alerts("alerts_added", { fingerprints: ["a"] }), "1 alert added"],
       [alerts("alerts_added", { fingerprints: ["a", "b"] }), "2 alerts added"],
+      [
+        alerts("alerts_added", {
+          fingerprints: ["a"],
+          from_status: "acknowledged",
+          to_status: "firing",
+          previous_owner: BOB,
+          reason: "New Alerts arrived",
+          reason_code: "new_alerts",
+        }),
+        "1 alert added, the acknowledgement removed: New Alerts arrived",
+      ],
       [alerts("alert_replaced", { replaced_label: "pod" }), "Alert replaced"],
       [alerts("alert_resolved", { fingerprints: ["a"] }), "1 alert resolved"],
       [
@@ -612,6 +633,12 @@ describe("entryText", () => {
     expect(text(alerts("severity_raised", { reason: "x", reason_code: "minimum_severity" }))).toBe(
       "Важность повысилась: Минимальная важность маршрута",
     );
+  });
+
+  test("names the reason new_alerts of the removal of an acknowledgement in Russian", async () => {
+    await i18n.changeLanguage("ru");
+    expect(text(removal(1))).toBe("Добавлен 1 алерт, подтверждение снято: Пришли новые алерты");
+    expect(text(removal(3))).toBe("Добавлены 3 алерта, подтверждение снято: Пришли новые алерты");
   });
 
   test("uses the Russian plural forms", async () => {

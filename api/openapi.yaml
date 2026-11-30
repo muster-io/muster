@@ -10717,8 +10717,9 @@ components:
       description: 'The stable code of the reason of an automatic status change: why the Alert that resolved the Alert Group
         resolved (`resolved`, `gone`, `stale`, `integration_deleted`), why the Owner was released (`owner_disabled`,
         `owner_deleted`), `reminders_unanswered` when nobody answered the last two Reminders and the Alert Group was
-        unacknowledged automatically, or `minimum_severity` when the Severity level was raised by the Minimum severity of
-        the Route. Null when the entry has no reason or its reason has no code.'
+        unacknowledged automatically, `minimum_severity` when the Severity level was raised by the Minimum severity of
+        the Route, or `new_alerts` ("New Alerts arrived") when new Alerts removed the acknowledgement where the Route
+        says so. Null when the entry has no reason or its reason has no code.'
       enum:
       - resolved
       - gone
@@ -10728,6 +10729,7 @@ components:
       - owner_deleted
       - reminders_unanswered
       - minimum_severity
+      - new_alerts
       - null
     Language:
       type: string
@@ -16017,10 +16019,23 @@ components:
             type:
             - string
             - 'null'
-            description: Why the Severity level rose, as text, for a `severity_raised` that no Alert caused; clients
-              translate `reason_code` and show this text only when there is no code.
+            description: Why the Severity level rose, as text, for a `severity_raised` that no Alert caused, or why the
+              acknowledgement was removed, for an `alerts_added` that removed it; clients translate `reason_code` and
+              show this text only when there is no code.
           reason_code:
             $ref: '#/components/schemas/NullableStatusChangeReason'
+          from_status:
+            description: The status before an `alerts_added` whose new Alerts removed the acknowledgement where the
+              Route says so (`acknowledged`); absent on every other entry of this kind.
+            $ref: '#/components/schemas/NullableAlertGroupStatus'
+          to_status:
+            description: The status after an `alerts_added` whose new Alerts removed the acknowledgement (`firing`);
+              absent on every other entry of this kind.
+            $ref: '#/components/schemas/AlertGroupStatus'
+          previous_owner:
+            description: The Owner whose acknowledgement an `alerts_added` removed; absent on every other entry of this
+              kind.
+            $ref: '#/components/schemas/UserRef'
           label_conflicts:
             type: array
             description: Static labels the added Alerts already carried.
