@@ -4,6 +4,7 @@
 package messages
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -81,6 +82,68 @@ func TestShortenOrder(t *testing.T) {
 	if out := Layout(short, MarkupHTML); len(short.Alerts.Lines) != 0 || !strings.Contains(out, "pod: p1, p2, p3") ||
 		!strings.Contains(out, "Full list in Muster") || !strings.Contains(out, "namespace: shop") {
 		t.Errorf("fallback lines first:\n%s", out)
+	}
+}
+
+// TestShortenUnderLayout is C-38.FR-3: under a layout that reverses the blocks, shortening still cuts the description,
+// then the Alert list, then the summary, then the key labels, and ShortenCut reports them in that order; the fields of
+// the layout, the notices, the footer, the buttons and the link to Muster stay; a hidden block is not counted, so a
+// message whose description is hidden fits where the same message with it does not, and the first block cut with the
+// description hidden is the Alert list.
+func TestShortenUnderLayout(t *testing.T) {
+	r := newRenderer(t)
+	src := source("acknowledged", 12)
+	src.Owner, src.ReopenCount = "Alice", 1
+	src.Summary, src.Description = strings.Repeat("s", 1500), strings.Repeat("d", 3000)
+	src.Route.MessageLabels = []string{"namespace", "cluster", "owner"}
+	l := acLayout()
+	l.ShowDescription = true
+	l.Order = []string{"alerts", "labels", "text", "fields"}
+	src.Route.Layout = &l
+	m := r.Root(src, MarkupMarkdown).Message
+	kept := []string{"[#12 PodDown](https://muster.example.org/alert-groups/AGK7M3QX9P2RTA) — 🟠 Acknowledged",
+		"\nSeverity: critical\nStarted: 2026-10-04 14:05 UTC\nFiring / total: 11 / 12\ncluster: prod\n",
+		"\n🔁 Reopened ×1\nAcknowledged by Alice\n",
+		"[Open in Muster](https://muster.example.org/alert-groups/AGK7M3QX9P2RTA)", "[Unack] [Resolve] [Snooze 1 h]"}
+	without := func(m Message, f func(*Message)) Message {
+		f(&m)
+		return m
+	}
+	steps := []Message{m}
+	steps = append(steps, without(steps[0], func(m *Message) { m.Description = "" }))
+	steps = append(steps, without(steps[1], func(m *Message) { m.AlertsLine = nil }))
+	steps = append(steps, without(steps[2], func(m *Message) { m.Summary = "" }))
+	steps = append(steps, without(steps[3], func(m *Message) { m.KeyLabels = nil }))
+	cuts := []string{CutDescription, CutAlerts, CutSummary, CutLabels}
+	for i := 1; i < len(steps); i++ {
+		limit := Length(steps[i], MarkupMarkdown)
+		short, cut := ShortenCut(m, limit, MarkupMarkdown)
+		out := Layout(short, MarkupMarkdown)
+		if !slices.Equal(cut, cuts[:i]) || Length(short, MarkupMarkdown) > limit || out != Layout(steps[i],
+			MarkupMarkdown) {
+			t.Errorf("step %d: cut %v\n%s", i, cut, out)
+		}
+		mustKeep(t, out, kept...)
+	}
+	if short, cut := ShortenCut(m, 0, MarkupMarkdown); cut != nil || Layout(short, MarkupMarkdown) !=
+		Layout(m, MarkupMarkdown) {
+		t.Errorf("no limit cut %v", cut)
+	}
+
+	// The description hidden: not counted, and the Alert list goes first.
+	l.ShowDescription = false
+	hidden := r.Root(src, MarkupMarkdown).Message
+	limit := Length(steps[1], MarkupMarkdown)
+	if short, cut := ShortenCut(hidden, limit, MarkupMarkdown); cut != nil || short.AlertsLine == nil {
+		t.Errorf("a hidden description counted: cut %v", cut)
+	}
+	if _, cut := ShortenCut(hidden, limit-1, MarkupMarkdown); !slices.Equal(cut, []string{CutAlerts}) {
+		t.Errorf("with the description hidden, cut %v", cut)
+	}
+	// A template's body that loses lines is reported.
+	body := Message{Body: &Body{Text: "one\ntwo\nthree", Markup: MarkupMarkdown}}
+	if _, cut := ShortenCut(body, 8, MarkupMarkdown); !slices.Equal(cut, []string{CutBody}) {
+		t.Errorf("body cut %v", cut)
 	}
 }
 

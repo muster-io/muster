@@ -20,8 +20,10 @@ import (
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/keyring"
+	"github.com/muster-io/muster/internal/links"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mentions"
+	"github.com/muster-io/muster/internal/routing"
 )
 
 var t0 = time.Date(2026, 10, 4, 14, 5, 0, 0, time.UTC)
@@ -865,5 +867,200 @@ func TestPresetsOfTestsAndPreviews(t *testing.T) {
 	res, err = r.Preview(t.Context(), PreviewRequest{Kind: TemplateRootMessage, RouteID: "RTAAAAAAAAAAA1"})
 	if err != nil || !strings.HasSuffix(res.Output, "[Подтвердить] [Закрыть]") {
 		t.Errorf("preview of a route without durations: %+v, %v", res, err)
+	}
+}
+
+// acSource is the Alert Group of C-38.AC-2: three Alerts of which two fire, the firing ones with cluster prod and
+// staging, on a Route whose "Labels in the message" hold cluster.
+func acSource() *Source {
+	src := source("firing", 3)
+	for i, c := range []string{"prod", "prod", "staging"} {
+		src.Alerts[i].Labels["cluster"] = c
+	}
+	return src
+}
+
+// TestRouteMessageLayout is C-38.FR-2, C-38.FR-6 and C-38.AC-2 on the renderer: a layout with the fields Severity,
+// Started, "Firing / total" and the label cluster, the description hidden and the Alert list before the key labels
+// gives, for an Alert Group of three Alerts of which two fire, those four fields in that order with "2 / 3" and
+// "2 values", no description, the Alert list above the key labels and no cluster among them, in every markup — the
+// fields as lines "{name}: {value}" in Telegram's HTML — and in the Route's language; the Message carries the order,
+// which Muster's default leaves out.
+func TestRouteMessageLayout(t *testing.T) {
+	r := newRenderer(t)
+	src := acSource()
+	l := acLayout()
+	src.Route.Layout = &l
+	out := r.Root(src, MarkupMarkdown)
+	m := out.Message
+	link := "https://muster.example.org/alert-groups/AGK7M3QX9P2RTA"
+	want := strings.Join([]string{
+		"[#12 PodDown](" + link + ") — 🔴 Firing",
+		"Severity: critical",
+		"Started: 2026-10-04 14:05 UTC",
+		"Firing / total: 2 / 3",
+		"cluster: 2 values",
+		"Pods are down",
+		"pod: p1, p3, ~~p2~~",
+		"namespace=shop",
+		"[Open in Muster](" + link + ")",
+		"[Ack] [Resolve] [Snooze 1 h] [Snooze 4 h] [Snooze 24 h] [Until tomorrow 09:00] [Until Monday 09:00]",
+	}, "\n")
+	if got := Layout(m, MarkupMarkdown); out.Failure != nil || got != want {
+		t.Errorf("markdown\n%s\nwant\n%s", got, want)
+	}
+	if !slices.Equal(m.Order, []string{"fields", "text", "alerts", "labels"}) || m.Description != "" ||
+		slices.ContainsFunc(m.KeyLabels, func(k KeyLabel) bool { return k.Name == "cluster" }) || !HasLayout(m) {
+		t.Errorf("message %+v", m)
+	}
+	fields := "Severity: critical\nStarted: 2026-10-04 14:05 UTC\nFiring / total: 2 / 3\ncluster: 2 values\n"
+	for markup, rest := range map[Markup]string{
+		MarkupHTML:       "Pods are down\npod: p1, p3, <s>p2</s>\nnamespace=shop\n",
+		MarkupMrkdwn:     "Pods are down\npod: p1, p3, ~p2~\nnamespace=shop\n",
+		MarkupPlain:      "Pods are down\npod: p1, p3, p2\nnamespace=shop\n",
+		MarkupCommonMark: "",
+	} {
+		got := Layout(r.Root(src, markup).Message, markup)
+		if markup == MarkupCommonMark {
+			if !strings.Contains(got, "\n\nSeverity: critical\\\nStarted: 2026-10-04 14:05 UTC\\\n"+
+				"Firing / total: 2 / 3\\\ncluster: 2 values\n\nPods are down\n\npod: p1, p3, ~~p2~~\n\n"+
+				"namespace=shop\n\n") {
+				t.Errorf("commonmark\n%s", got)
+			}
+			continue
+		}
+		if !strings.Contains(got, "\n"+fields+rest) {
+			t.Errorf("%s\n%s", markup, got)
+		}
+	}
+	src.Route.Language = LanguageRussian
+	ru := r.Root(src, MarkupHTML).Message
+	if !slices.Equal(ru.Fields, []Label{{Name: "Важность", Value: "critical"},
+		{Name: "Начало", Value: "2026-10-04 14:05 UTC"}, {Name: "Горят / всего", Value: "2 / 3"},
+		{Name: "cluster", Value: "2 значения"}}) {
+		t.Errorf("ru %+v", ru.Fields)
+	}
+	// Muster's default renders no order and every field of C-29.FR-1.
+	src.Route.Layout, src.Route.Language = nil, "en"
+	if m := r.Root(src, MarkupMarkdown).Message; m.Order != nil || len(m.Fields) != 4 || m.Description == "" {
+		t.Errorf("default %+v", m)
+	}
+}
+
+// TestLayoutFields is C-38.FR-2 and C-38.AC-3 for the fields: a label field shows the one value of the firing Alerts,
+// "N values" when they differ, and is left out when no Alert has it, and a label shown as a field leaves the key
+// labels; Teams is left out of an Alert Group without Teams; the Route and Teams fields keep their order; "Firing /
+// total" counts each Alert once and the count of firing Alerts of the Alert Group.
+func TestLayoutFields(t *testing.T) {
+	r := newRenderer(t)
+	src := acSource()
+	l := DefaultLayout(CompactAlertsListed)
+	l.Fields = []routing.LayoutField{{Field: routing.FieldLabel, Label: "zone"}, {Field: routing.FieldTeams},
+		{Field: routing.FieldLabel, Label: "namespace"}, {Field: routing.FieldRoute},
+		{Field: routing.FieldLabel, Label: "cluster"}, {Field: routing.FieldFiringTotal}}
+	src.Route.Layout = &l
+	m := r.Root(src, MarkupMarkdown).Message
+	if !slices.Equal(m.Fields, []Label{{Name: "Teams", Value: "payments"}, {Name: "namespace", Value: "shop"},
+		{Name: "Route", Value: "db"}, {Name: "cluster", Value: "2 values"}, {Name: "Firing / total", Value: "2 / 3"}}) ||
+		KeyLabelsLine(m) != "" {
+		t.Errorf("fields %+v, key labels %q", m.Fields, KeyLabelsLine(m))
+	}
+	src.Teams = nil
+	src.Alerts = append(src.Alerts, src.Alerts[0]) // an Alert that fired again counts once
+	src.TotalAlerts, src.FiringCount = 1004, 1003
+	if m := r.Root(src, MarkupMarkdown).Message; !slices.Equal(m.Fields, []Label{{Name: "namespace", Value: "shop"},
+		{Name: "Route", Value: "db"}, {Name: "cluster", Value: "2 values"},
+		{Name: "Firing / total", Value: "1003 / 1003"}}) {
+		t.Errorf("without teams, with unread alerts %+v", m.Fields)
+	}
+}
+
+// TestHiddenBlocks is C-38.FR-2 and C-38.AC-3 for a layout that hides every movable block and the other links: the
+// title with the status, the notices, the footer, the buttons and "Open in Muster" remain, and nothing else.
+func TestHiddenBlocks(t *testing.T) {
+	r := newRenderer(t)
+	src := source("acknowledged", 3)
+	src.Owner, src.ReopenCount = "Alice", 2
+	src.Links = []links.Link{{Kind: links.KindRunbook, URL: "https://runbooks.example.org/x"}}
+	l := LayoutSettings{Order: []string{"alerts", "labels", "text", "fields"}, AlertsListed: 3}
+	src.Route.Layout = &l
+	m := r.Root(src, MarkupMarkdown).Message
+	link := "https://muster.example.org/alert-groups/AGK7M3QX9P2RTA"
+	want := strings.Join([]string{
+		"[#12 PodDown](" + link + ") — 🟠 Acknowledged",
+		"🔁 Reopened ×2",
+		"Acknowledged by Alice",
+		"[Open in Muster](" + link + ")",
+		"[Unack] [Resolve] [Snooze 1 h] [Snooze 4 h] [Snooze 24 h] [Until tomorrow 09:00] [Until Monday 09:00]",
+	}, "\n")
+	if got := Layout(m, MarkupMarkdown); got != want || m.Fields != nil || m.Summary != "" || m.KeyLabels != nil ||
+		m.AlertsLine != nil || len(m.Links) != 1 {
+		t.Errorf("all hidden\n%s\nwant\n%s", got, want)
+	}
+	// The other links show with the layout's switch.
+	l.ShowLinks = true
+	if m := r.Root(src, MarkupMarkdown).Message; len(m.Links) != 2 || m.Links[1].Text != "Runbook" {
+		t.Errorf("links %+v", m.Links)
+	}
+}
+
+// TestLayoutAlertsListed is C-38.FR-2 and C-38.AC-11: an Alert list of alerts_listed 3 lists three values and "…and 9
+// more" for twelve Alerts, in every markup.
+func TestLayoutAlertsListed(t *testing.T) {
+	r := newRenderer(t)
+	src := source("firing", 12)
+	l := DefaultLayout(3)
+	src.Route.Layout = &l
+	for _, markup := range []Markup{MarkupMarkdown, MarkupHTML, MarkupMrkdwn, MarkupCommonMark, MarkupPlain} {
+		m := r.Root(src, markup).Message
+		if got := Layout(m, markup); m.AlertsLine == nil || len(m.AlertsLine.Values) != 3 || m.AlertsLine.More() != 9 ||
+			!strings.Contains(got, "pod: p1, p3, p4 …and 9 more") {
+			t.Errorf("%s\n%s", markup, got)
+		}
+	}
+	src.Route.Layout = nil
+	if m := r.Root(src, MarkupMarkdown).Message; m.AlertsLine.More() != 7 {
+		t.Errorf("default lists %d", len(m.AlertsLine.Values))
+	}
+}
+
+// TestRepliesUnderLayout is C-38.FR-7: the Thread replies and the Storm summary of an Alert Group are the same under
+// any layout of its Route, and the Root message of a template under a layout carries the template's trusted Mention
+// tokens as without one, which a Loud message mentions.
+func TestRepliesUnderLayout(t *testing.T) {
+	f := &fakeQueries{group: source("acknowledged", 3)}
+	f.group.Owner = "Alice"
+	r := withFake(t, f)
+	replies := func() string {
+		t.Helper()
+		var out []string
+		for _, event := range []string{EventAlertsAdded, EventTakeover, EventReminder, EventReopened, EventResolved} {
+			m, err := r.Reply(t.Context(), nil, 9, ReplyInput{Event: event, Seq: 4,
+				Fingerprints: []string{"fp1", "fp2"}, Listed: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, _ := json.Marshal(m)
+			out = append(out, string(b))
+		}
+		return strings.Join(out, "\n")
+	}
+	before := replies()
+	all := LayoutSettings{Order: []string{"alerts", "labels", "text", "fields"}, AlertsListed: 1}
+	f.layout, _ = json.Marshal(routing.MessageLayout(all))
+	if after := replies(); after != before {
+		t.Errorf("replies under a layout\n%s\nwant\n%s", after, before)
+	}
+	storm, _ := json.Marshal(r.Storm("RTAAAAAAAAAAA1", "db", "en", 30, 2))
+	if !strings.Contains(string(storm), `"kind":"storm_summary"`) || strings.Contains(string(storm), `"order"`) {
+		t.Errorf("storm %s", storm)
+	}
+	src := source("firing", 3)
+	src.Route.RootMessage = ptr(`{{ mention "here" }} {{ .AlertGroup.Title }}`)
+	plain := r.Root(src, MarkupMarkdown).Message.Body
+	l := acLayout()
+	src.Route.Layout = &l
+	if body := r.Root(src, MarkupMarkdown).Message.Body; body == nil || plain == nil || *body != *plain {
+		t.Errorf("template body %+v, without a layout %+v", body, plain)
 	}
 }
