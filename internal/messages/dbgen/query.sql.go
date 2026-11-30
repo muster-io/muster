@@ -310,7 +310,7 @@ const getReplyEntry = `-- name: GetReplyEntry :one
 SELECT coalesce(e.reason, '')::text AS reason, coalesce(e.replaced_label, '')::text AS replaced_label,
        coalesce(e.missed_count, 0)::bigint AS missed_count, coalesce(u.name, '')::text AS owner_name
 FROM timeline_entries e
-LEFT JOIN users u ON u.org_id = e.org_id AND u.id = e.owner_user_id
+LEFT JOIN users u ON u.org_id = e.org_id AND u.id = coalesce(e.owner_user_id, e.previous_owner_user_id)
 WHERE e.org_id = $1 AND e.alert_group_id = $2 AND e.event_seq = $3::bigint
 LIMIT 1
 `
@@ -329,7 +329,8 @@ type GetReplyEntryRow struct {
 }
 
 // GetReplyEntry reads the reason, the replaced label, the count of missed notices and the name of the Owner of the
-// lifecycle event a Thread reply is about.
+// lifecycle event a Thread reply is about: the Owner after it, or the previous Owner of one that removed the
+// acknowledgement.
 func (q *Queries) GetReplyEntry(ctx context.Context, arg GetReplyEntryParams) (GetReplyEntryRow, error) {
 	row := q.db.QueryRow(ctx, getReplyEntry, arg.OrgID, arg.AlertGroupID, arg.EventSeq)
 	var i GetReplyEntryRow

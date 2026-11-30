@@ -87,12 +87,13 @@ WHERE m.org_id = @org_id AND m.alert_group_id = @alert_group_id AND a.fingerprin
 ORDER BY a.fingerprint, m.id DESC;
 
 -- GetReplyEntry reads the reason, the replaced label, the count of missed notices and the name of the Owner of the
--- lifecycle event a Thread reply is about.
+-- lifecycle event a Thread reply is about: the Owner after it, or the previous Owner of one that removed the
+-- acknowledgement.
 -- name: GetReplyEntry :one
 SELECT coalesce(e.reason, '')::text AS reason, coalesce(e.replaced_label, '')::text AS replaced_label,
        coalesce(e.missed_count, 0)::bigint AS missed_count, coalesce(u.name, '')::text AS owner_name
 FROM timeline_entries e
-LEFT JOIN users u ON u.org_id = e.org_id AND u.id = e.owner_user_id
+LEFT JOIN users u ON u.org_id = e.org_id AND u.id = coalesce(e.owner_user_id, e.previous_owner_user_id)
 WHERE e.org_id = @org_id AND e.alert_group_id = @alert_group_id AND e.event_seq = @event_seq::bigint
 LIMIT 1;
 

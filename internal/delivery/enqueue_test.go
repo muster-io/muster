@@ -38,11 +38,12 @@ var person = groups.Actor{Kind: audit.ActorUser, Transport: audit.TransportUI}
 // C-17.FR-11, the two of C-25 — team_joined, a Root message update, and unknown_team_value, nothing (C-11.FR-20
 // revised) — the three of destination_joined of C-26, a new Root message, page_not_delivered of C-30, paged of C-32,
 // a Thread reply in the Threads of its chain, and paged by a call through a Notification gateway, escalation_step_skipped
-// and escalation_webhook of C-32, nothing in a messenger, and assignees_changed of C-32, a Root message update,
-// complete the 43; a Loud row of the lifecycle event tables is always a new message and an edit is always Quiet
-// (C-11.FR-7). The loudness and Mentions are the event's, not delivery's: its table keeps only the messenger form.
+// and escalation_webhook of C-32, nothing in a messenger, assignees_changed of C-32, a Root message update, and
+// alerts_added that removes the acknowledgement of C-36, a Thread reply and a Root message update, complete the 44; a
+// Loud row of the lifecycle event tables is always a new message and an edit is always Quiet (C-11.FR-7). The loudness
+// and Mentions are the event's, not delivery's: its table keeps only the messenger form.
 func TestTableMatchesLifecycleEvents(t *testing.T) {
-	if len(delivery.Table) != 43 {
+	if len(delivery.Table) != 44 {
 		t.Errorf("%d rows", len(delivery.Table))
 	}
 	seen := map[string]bool{}
@@ -2511,4 +2512,77 @@ func TestRecoveryRuleFollowsTheRoute(t *testing.T) {
 			}
 		})
 	}
+}
+
+// removal is the alerts_added of new Alerts that removed the acknowledgement (C-36.FR-6): Loud with the Owner and
+// new_alerts.
+func removal(seq int64, fps ...string) groups.Recorded {
+	return groups.Recorded{Seq: seq, Event: groups.EventAlertsAdded, Variant: groups.VariantRemoves,
+		Loudness: groups.Loud, Mentions: []groups.Mention{groups.MentionOwner, groups.MentionNewAlerts},
+		Fingerprints: fps, Reason: groups.ReasonNewAlerts}
+}
+
+// TestRemovalRepliesAtOnce is C-36.FR-6 and C-11.FR-4 in delivery: the removal of an acknowledgement by new Alerts is a
+// Thread reply, Loud with its Mentions, and an update of the Root message to firing, sent at once and opening the
+// Thread batching window, so that the new Alerts within it go into one reply when it closes; with a window already
+// open, it is not collected into the open batch of new Alerts but replied to at once, the batch closing as before.
+func TestRemovalRepliesAtOnce(t *testing.T) {
+	t.Run("it opens the window", func(t *testing.T) {
+		e := published(t)
+		e.enqueue(t, e.group(groups.StatusAcknowledged, "a"), groups.System, groups.Recorded{Seq: 2,
+			Event: groups.EventAcknowledged, Loudness: groups.Quiet})
+		e.round(t)
+		e.rec.Reset()
+		e.business.Advance(5 * time.Minute)
+		at := e.business.Now()
+		e.enqueue(t, e.group(groups.StatusFiring, "b"), groups.System, removal(3, "fp3"))
+		e.round(t)
+		r := e.replies()
+		if len(r) != 1 || textOf(r[0]) != "#7 alerts_added\nfp3" || r[0].Loudness != groups.Loud ||
+			!slices.Equal(r[0].Mentions, []groups.Mention{groups.MentionOwner, groups.MentionNewAlerts}) ||
+			r[0].At != at || e.rec.Count(deliverytest.MethodUpdate) != 1 {
+			t.Fatalf("the removal %+v", e.rec.Calls())
+		}
+		for i, fp := range []string{"fp4", "fp5"} {
+			e.business.Set(at.Add(time.Duration(10*(i+1)) * time.Second))
+			e.enqueue(t, e.group(groups.StatusFiring, "b"), groups.System, alertsAdded(int64(4+i),
+				groups.StatusFiring, fp))
+			e.round(t)
+		}
+		if n := len(e.replies()); n != 1 {
+			t.Fatalf("%d replies within the window the removal opened", n)
+		}
+		e.business.Set(at.Add(60 * time.Second))
+		e.round(t)
+		if r := e.replies(); len(r) != 2 || textOf(r[1]) != "#7 alerts_added\nfp4\nfp5" {
+			t.Errorf("the batch after the removal %+v", r)
+		}
+	})
+	t.Run("it is never collected", func(t *testing.T) {
+		e := published(t)
+		ack := e.group(groups.StatusAcknowledged, "a")
+		e.enqueue(t, ack, groups.System, alertsAdded(2, groups.StatusAcknowledged, "fp1"))
+		e.round(t)
+		e.business.Advance(10 * time.Second)
+		e.enqueue(t, ack, groups.System, alertsAdded(3, groups.StatusAcknowledged, "fp2"))
+		e.round(t)
+		e.business.Advance(10 * time.Second)
+		e.enqueue(t, e.group(groups.StatusFiring, "b"), groups.System, removal(4, "fp3"))
+		e.round(t)
+		r := e.replies()
+		if len(r) != 2 || textOf(r[1]) != "#7 alerts_added\nfp3" || r[1].Loudness != groups.Loud {
+			t.Fatalf("the removal within an open window %+v", r)
+		}
+		e.business.Advance(40 * time.Second)
+		e.round(t)
+		r = e.replies()
+		if len(r) != 3 || textOf(r[2]) != "#7 alerts_added\nfp2" || r[2].Loudness != groups.Quiet {
+			t.Errorf("the open batch %+v", r)
+		}
+		for _, rp := range e.db.replies {
+			if slices.Contains(rp.seqs, 4) && len(rp.seqs) != 1 {
+				t.Errorf("the removal was collected: %+v", rp)
+			}
+		}
+	})
 }

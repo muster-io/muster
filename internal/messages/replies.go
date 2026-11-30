@@ -38,6 +38,11 @@ const (
 	EventNoticesMissed      = "notices_missed"
 )
 
+// ReasonNewAlerts is the reason of the alerts_added that removed the acknowledgement of an Alert Group (C-36.FR-6),
+// as its Timeline entry records it: its reply says so before the new Alerts and names the Owner it removed, whom the
+// Destination mentions as it mentions the Owner.
+const ReasonNewAlerts = "New Alerts arrived"
+
 // ReplyInput is a Thread reply to render: its lifecycle event, the number of the first event it stands for, the
 // fingerprints of the new Alerts it lists and how many it lists at most. An ack timeout notice renders the Route's
 // template for Markup, plain text when empty; a failing template is reported to Fallback with its detail, and what to
@@ -78,9 +83,16 @@ func (r *Renderer) Reply(ctx context.Context, db DBTX, groupID int64, in ReplyIn
 	}
 	switch in.Event {
 	case EventAlertsAdded:
+		e, err := entry()
+		if err != nil {
+			return Message{}, err
+		}
 		lines, err := r.newAlerts(ctx, q, src, in)
 		if err != nil {
 			return Message{}, err
+		}
+		if e.Reason == ReasonNewAlerts {
+			lines = append([]string{T(lang, "reply.newAlertsRemoveAck", Args{"owner": Value(e.OwnerName)})}, lines...)
 		}
 		m.Lines = lines
 	case EventAlertReplaced:

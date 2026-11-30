@@ -35,7 +35,7 @@ WHERE org_id = @org_id AND alert_id = ANY(@alert_ids::bigint[]) AND state = 'fir
 -- in the same order, as are those of LockDefaultRoute: grouping reads all three as one policy.
 -- name: LockRoutes :many
 SELECT id, public_id, is_default, minimum_severity, group_key, reopen_window_seconds, grace_period_seconds,
-       urgent_rise_removes_ack, loud_events
+       urgent_rise_removes_ack, loud_events, new_alerts_remove_ack
 FROM routes
 WHERE org_id = @org_id AND id = ANY(@ids::bigint[]) AND deleted_at IS NULL
 ORDER BY id
@@ -44,16 +44,17 @@ FOR SHARE;
 -- LockDefaultRoute locks the Default route FOR SHARE, for the Alerts whose Route was deleted meanwhile.
 -- name: LockDefaultRoute :one
 SELECT id, public_id, is_default, minimum_severity, group_key, reopen_window_seconds, grace_period_seconds,
-       urgent_rise_removes_ack, loud_events
+       urgent_rise_removes_ack, loud_events, new_alerts_remove_ack
 FROM routes
 WHERE org_id = @org_id AND is_default
 FOR SHARE;
 
 -- GetRoutePolicy reads the policy of a Route, deleted or not, that an existing Alert Group belongs to, with the Loud
--- events that decide the loudness of the rows it records (route.loud_events, C-36.FR-2).
+-- events that decide the loudness of the rows it records (route.loud_events, C-36.FR-2) and whether new Alerts remove
+-- the acknowledgement (route.new_alerts_remove_ack, C-36.FR-6).
 -- name: GetRoutePolicy :one
 SELECT id, public_id, is_default, minimum_severity, group_key, reopen_window_seconds, grace_period_seconds,
-       urgent_rise_removes_ack, loud_events
+       urgent_rise_removes_ack, loud_events, new_alerts_remove_ack
 FROM routes
 WHERE org_id = @org_id AND id = @id;
 

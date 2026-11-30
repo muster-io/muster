@@ -149,6 +149,7 @@
   "reply.alertsAdded": "Новые алерты ({count}):",
   "reply.autoUnacknowledged": "Подтверждение снято: на напоминания никто не ответил.",
   "reply.more": "…и ещё {count} — смотрите в Muster",
+  "reply.newAlertsRemoveAck": "Пришли новые алерты; подтверждение {owner} снято",
   "reply.noticesMissed_one": "Пока Muster был недоступен, пропущено {count} уведомление.",
   "reply.noticesMissed_few": "Пока Muster был недоступен, пропущено {count} уведомления.",
   "reply.noticesMissed_many": "Пока Muster был недоступен, пропущено {count} уведомлений.",
