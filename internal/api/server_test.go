@@ -606,11 +606,12 @@ func TestRouteMessageLayoutValidation(t *testing.T) {
 	}
 	eleven := `{"field":"severity"}` + strings.Repeat(`,{"field":"label","label":"l"}`, 10)
 	for name, body := range map[string]string{
-		"a field twice": swap(`{"field":"started"}`, `{"field":"severity"}`),
-		"a bad label":   swap(`"label":"cluster"`, `"label":"bad name!"`),
-		"eleven fields": swap(`{"field":"severity"}`, eleven),
-		"no values":     swap(`"alerts_listed":5`, `"alerts_listed":0`),
-		"21 values":     swap(`"alerts_listed":5`, `"alerts_listed":21`),
+		"a field twice":                   swap(`{"field":"started"}`, `{"field":"severity"}`),
+		"a bad label":                     swap(`"label":"cluster"`, `"label":"bad name!"`),
+		"eleven fields":                   swap(`{"field":"severity"}`, eleven),
+		"no values":                       swap(`"alerts_listed":5`, `"alerts_listed":0`),
+		"an empty label on another field": swap(`{"field":"severity"}`, `{"field":"severity","label":""}`),
+		"21 values":                       swap(`"alerts_listed":5`, `"alerts_listed":21`),
 	} {
 		before := len(fr.inputs)
 		if a := x.as(t, routesWriter, http.MethodPut, "/api/v1/routes/"+routeID, body, "If-Match", `"3"`); a.status !=

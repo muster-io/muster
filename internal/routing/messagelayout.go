@@ -89,7 +89,8 @@ func DefaultMessageLayout() MessageLayout {
 // Validate refuses a layout that cannot be stored (C-38.FR-4), at its pointer in a request body that holds it as
 // message_layout, in the order the API lists the refusals: a block or a field given twice is a duplicate, a block or a
 // field outside its list, an order without the four blocks, a label field without a valid label name and another field
-// with one are invalid_format, more than LayoutFields fields too_long, and an Alert list outside MinAlertsListed to
+// with a label are invalid_format — an empty label on another field is no label — more than LayoutFields fields
+// too_long, and an Alert list outside MinAlertsListed to
 // MaxAlertsListed values out_of_range. Request validation refuses an unknown block or field before.
 func (l MessageLayout) Validate() error {
 	order := messageLayoutField + "/order"
@@ -107,10 +108,12 @@ func (l MessageLayout) Validate() error {
 		return &FieldError{Pointer: order, Code: CodeInvalidFormat,
 			Detail: "The order lists the four blocks fields, text, labels and alerts, each once."}
 	}
+	seen := make(map[string]bool, len(l.Fields))
 	for i, f := range l.Fields {
 		pointer := messageLayoutField + "/fields/" + strconv.Itoa(i)
+		key := f.key()
 		switch {
-		case slices.ContainsFunc(l.Fields[:i], f.same):
+		case seen[key]:
 			return &FieldError{Pointer: pointer, Code: CodeDuplicate, Detail: "The field is already in the layout."}
 		case !slices.Contains(catalogue, f.Field):
 			return &FieldError{Pointer: pointer + "/field", Code: CodeInvalidFormat,
@@ -122,6 +125,7 @@ func (l MessageLayout) Validate() error {
 			return &FieldError{Pointer: pointer + "/label", Code: CodeInvalidFormat,
 				Detail: "Only a label field names a label."}
 		}
+		seen[key] = true
 	}
 	if len(l.Fields) > LayoutFields {
 		return &FieldError{Pointer: messageLayoutField + "/fields", Code: CodeTooLong,
@@ -134,10 +138,13 @@ func (l MessageLayout) Validate() error {
 	return nil
 }
 
-// same reports whether f and o are the same field: the same field of the catalogue, and for a label field the same
-// label.
-func (f LayoutField) same(o LayoutField) bool {
-	return f.Field == o.Field && (f.Field != FieldLabel || f.Label == o.Label)
+// key names the field f once, so that a field given twice is found: the field of the catalogue, and for a label field
+// its label too. An empty label on another field is no label at all.
+func (f LayoutField) key() string {
+	if f.Field != FieldLabel {
+		return f.Field
+	}
+	return f.Field + "\x00" + f.Label
 }
 
 // validLabelName reports whether name is a label name that Alertmanager's matchers take without quotes: not empty,
@@ -210,14 +217,17 @@ func storedLayout(own *MessageLayout) ([]byte, error) {
 }
 
 // layoutOf is the effective layout of a Route whose routes.message_layout is stored, and whether it is its own:
-// Muster's default as it is now while the column is null.
-func layoutOf(stored []byte) (MessageLayout, bool, error) {
+// Muster's default as it is now while the column is null. A stored layout that does not parse, as one written by a
+// later version may not, reads as Muster's default marked as the Route's own, so that the Route stays readable and
+// writable: sent back unchanged it writes nothing, a reset stores null and a new layout replaces it. The renderer
+// reports such a layout (S-211); a read of the Route logs nothing.
+func layoutOf(stored []byte) (MessageLayout, bool) {
 	if stored == nil {
-		return DefaultMessageLayout(), false, nil
+		return DefaultMessageLayout(), false
 	}
 	var l MessageLayout
 	if err := json.Unmarshal(stored, &l); err != nil {
-		return MessageLayout{}, false, fmt.Errorf("read the message layout: %w", err)
+		return DefaultMessageLayout(), true
 	}
-	return l.clone(), true, nil
+	return l.clone(), true
 }

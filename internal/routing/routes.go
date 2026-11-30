@@ -738,7 +738,7 @@ func (s *Service) list(ctx context.Context, q Queries) (List, error) {
 	}
 	out := List{Version: version, Routes: make([]Route, len(rows))}
 	for i, r := range rows {
-		out.Routes[i], err = routeOf(dbgen.GetRouteRow{ID: r.ID, PublicID: r.PublicID, Name: r.Name,
+		out.Routes[i] = routeOf(dbgen.GetRouteRow{ID: r.ID, PublicID: r.PublicID, Name: r.Name,
 			Description: r.Description, Position: r.Position, IsDefault: r.IsDefault,
 			MinimumSeverity: r.MinimumSeverity,
 			GroupKey:        r.GroupKey, ReopenWindowSeconds: r.ReopenWindowSeconds, GracePeriodSeconds: r.GracePeriodSeconds,
@@ -756,9 +756,6 @@ func (s *Service) list(ctx context.Context, q Queries) (List, error) {
 			SeverityLabel: r.SeverityLabel, TeamLabel: r.TeamLabel, DeliverToTeams: r.DeliverToTeams,
 			RunTeamChains: r.RunTeamChains, ManagedBy: r.ManagedBy, LoudEvents: r.LoudEvents,
 			NewAlertsRemoveAck: r.NewAlertsRemoveAck, MessageLayout: r.MessageLayout})
-		if err != nil {
-			return List{}, err
-		}
 	}
 	if err := s.withMatchers(ctx, q, out.Routes); err != nil {
 		return List{}, err
@@ -853,11 +850,7 @@ func (s *Service) get(ctx context.Context, q Queries, publicID string) (Route, e
 	if err != nil {
 		return Route{}, fmt.Errorf("read the route %s: %w", id, err)
 	}
-	rt, err := routeOf(r)
-	if err != nil {
-		return Route{}, err
-	}
-	list := []Route{rt}
+	list := []Route{routeOf(r)}
 	if err := s.withMatchers(ctx, q, list); err != nil {
 		return Route{}, err
 	}
@@ -2017,13 +2010,9 @@ func viewOf(r Route) view {
 	return v
 }
 
-// routeOf is the Route of the row r, with its "Labels in the message" and its message layout resolved; a stored layout
-// that cannot be read is an error.
-func routeOf(r dbgen.GetRouteRow) (Route, error) {
-	layout, ownLayout, err := layoutOf(r.MessageLayout)
-	if err != nil {
-		return Route{}, fmt.Errorf("read the route %s: %w", r.PublicID, err)
-	}
+// routeOf is the Route of the row r, with its "Labels in the message" and its message layout resolved.
+func routeOf(r dbgen.GetRouteRow) Route {
+	layout, ownLayout := layoutOf(r.MessageLayout)
 	var st *Storm
 	if r.StormSince.Valid {
 		st = &Storm{Since: r.StormSince.Time.UTC(), AlertGroupCount: r.StormAlertGroupCount.Int64}
@@ -2060,7 +2049,7 @@ func routeOf(r dbgen.GetRouteRow) (Route, error) {
 			AutoUnacknowledge: r.AutoUnacknowledge, LoudEvents: append([]string{}, r.LoudEvents...),
 			NewAlertsRemoveAck: r.NewAlertsRemoveAck,
 		},
-	}, nil
+	}
 }
 
 // exportInfo sets the muster_route_info series of a Route and creates its counter series.

@@ -88,6 +88,8 @@ func TestValidateMessageLayout(t *testing.T) {
 		{"a label not in UTF-8", layout(labelField("po\xffd")), "/message_layout/fields/0/label", "invalid_format"},
 		{"a label on another field", layout(routing.LayoutField{Field: "severity", Label: "level"}),
 			"/message_layout/fields/0/label", "invalid_format"},
+		{"a field twice, once with an empty label", layout(field("severity"),
+			routing.LayoutField{Field: "severity", Label: ""}), "/message_layout/fields/1", "duplicate"},
 		{"a field outside the catalogue", layout(field("colour")), "/message_layout/fields/0/field",
 			"invalid_format"},
 		{"eleven fields", layout(eleven...), "/message_layout/fields", "too_long"},
@@ -131,6 +133,8 @@ func TestValidateMessageLayout(t *testing.T) {
 			l.Order = []string{"alerts", "fields", "text", "labels"}
 		})},
 		{"a label in another script", layout(labelField("кластер"))},
+		{"an empty label on another field, which is no label", layout(routing.LayoutField{Field: "severity", Label: ""},
+			labelField("cluster"))},
 	} {
 		if err := tc.layout.Validate(); err != nil {
 			t.Errorf("%s: %v", tc.name, err)

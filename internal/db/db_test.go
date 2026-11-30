@@ -1164,7 +1164,7 @@ func TestDriver(t *testing.T) {
 		!strings.Contains(c.execs[182], "ALTER TABLE pages ADD COLUMN outside_working_hours boolean") ||
 		c.execs[183] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (61, false)" ||
 		c.execs[184] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (66, true)" ||
-		!strings.Contains(c.execs[185], "ALTER TABLE routes ADD COLUMN IF NOT EXISTS message_layout jsonb") ||
+		!strings.Contains(c.execs[185], "ALTER TABLE routes ADD COLUMN message_layout jsonb") ||
 		c.execs[186] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (66, false)" {
 		t.Errorf("statements %q", c.execs)
 	}
