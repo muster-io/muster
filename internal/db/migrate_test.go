@@ -2765,18 +2765,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (59)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (60)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":59`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":60`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":59`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":60`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2792,10 +2792,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (59)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (60)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":59`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":60`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -6108,6 +6108,87 @@ func TestIntegrationRouteLoudEvents(t *testing.T) {
 		}
 		if got := read(t); got != defaults {
 			t.Errorf("up again: the Routes read %s", got)
+		}
+	})
+}
+
+// userThemeVersion is the migration that adds users.theme.
+const userThemeVersion = 60
+
+// TestIntegrationUserTheme runs 0060 over a database at 59 with a local and an OIDC User: up adds
+// users.theme, a text NOT NULL with the default system and a CHECK of system, light and dark, which every existing
+// User reads and which a User inserted without it, as a replica of the earlier version inserts one, reads too; sepia
+// is refused; down drops the column and keeps the Users; up again adds it, every User reading system.
+func TestIntegrationUserTheme(t *testing.T) {
+	versions := embeddedVersions(t)
+	i := slices.Index(versions, userThemeVersion)
+	if i < 1 {
+		t.Fatalf("no migration %d after another in %v", userThemeVersion, versions)
+	}
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, versions[i-1])
+		e.exec(t, `INSERT INTO users (org_id, public_id, login, name, role, source, status, oidc_issuer, oidc_subject,
+			created_at, updated_at)
+			SELECT id, u.public_id, u.login, u.login, 'responder', u.source, 'active', u.issuer, u.subject, '2026-10-05',
+				'2026-10-05'
+			FROM organizations, (VALUES ('SR0000000000A1', 'bob', 'local', NULL, NULL),
+				('SR0000000000A2', 'olga', 'oidc', 'http://idp', 'olga')) AS u (public_id, login, source, issuer, subject)`)
+		column := func(t *testing.T) int {
+			t.Helper()
+			return e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
+				AND table_name = 'users' AND column_name = 'theme' AND data_type = 'text' AND is_nullable = 'NO'
+				AND column_default = '''system''::text'`)
+		}
+		others := func(t *testing.T) int {
+			t.Helper()
+			return e.count(t, `SELECT (SELECT count(*) FROM information_schema.columns
+				WHERE table_schema = current_schema() AND column_name = 'theme')
+				+ (SELECT count(*) FROM pg_constraint WHERE pg_get_constraintdef(oid) LIKE '%theme%')
+				+ (SELECT count(*) FROM pg_indexes WHERE indexdef LIKE '%theme%')`)
+		}
+		system := func(t *testing.T) int {
+			t.Helper()
+			return e.count(t, `SELECT count(*) FROM users WHERE theme = 'system'`)
+		}
+		if got := others(t); got != 0 {
+			t.Fatalf("before %04d: %d columns, constraints or indexes name theme", userThemeVersion, got)
+		}
+		e.step(t, 1)
+		if got, all := column(t), others(t); got != 1 || all != 2 {
+			t.Errorf("after up: %d columns theme, %d columns, constraints or indexes name it", got, all)
+		}
+		if got := e.count(t, `SELECT count(*) FROM pg_constraint WHERE conname = 'users_theme_check'
+			AND pg_get_constraintdef(oid) = 'CHECK ((theme = ANY (ARRAY[''system''::text, ''light''::text, ''dark''::text])))'`); got != 1 {
+			t.Errorf("after up: %d CHECKs of the three themes", got)
+		}
+		if got := system(t); got != 2 {
+			t.Errorf("after up: %d of the 2 existing Users read system", got)
+		}
+		e.exec(t, `INSERT INTO users (org_id, public_id, login, name, role, source, status, created_at, updated_at)
+			SELECT id, 'SR0000000000A3', 'vera', 'vera', 'viewer', 'local', 'active', '2026-11-30', '2026-11-30'
+			FROM organizations`)
+		if got := system(t); got != 3 {
+			t.Errorf("a User inserted without a theme: %d Users read system", got)
+		}
+		e.exec(t, `UPDATE users SET theme = 'dark' WHERE public_id = 'SR0000000000A1'`)
+		e.exec(t, `UPDATE users SET theme = 'light' WHERE public_id = 'SR0000000000A2'`)
+		_, err := e.d.Pool.Exec(t.Context(), `UPDATE users SET theme = 'sepia' WHERE public_id = 'SR0000000000A3'`)
+		if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.Code != "23514" || pe.ConstraintName != "users_theme_check" {
+			t.Errorf("sepia: %v", err)
+		}
+		e.step(t, -1)
+		if got := others(t); got != 0 {
+			t.Errorf("after down: %d columns, constraints or indexes name theme", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM users`); got != 3 {
+			t.Errorf("after down: %d Users", got)
+		}
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != userThemeVersion || column(t) != 1 {
+			t.Errorf("up again: version %d, dirty %v, %v, %d columns", v, dirty, err, column(t))
+		}
+		if got := system(t); got != 3 {
+			t.Errorf("up again: %d of the 3 Users read system", got)
 		}
 	})
 }
