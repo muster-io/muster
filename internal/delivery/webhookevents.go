@@ -95,8 +95,9 @@ func newWebhookID() string {
 }
 
 // queueEvents queues, in the dispatcher's transaction tx, one event per lifecycle event of the rendering for each
-// events-mode Destination of the Alert Group's Route (C-15.FR-2): notify is the loudness of its row and a Loud one
-// carries its Mentions in that Destination as data (C-15.FR-11), a paged the people, the Team or the token of its
+// events-mode Destination of the Alert Group's Route (C-15.FR-2): notify is the loudness the event was recorded with,
+// false for a row the Route makes Quiet (C-36.FR-3), and a Loud one carries its Mentions in that Destination as data
+// (C-15.FR-11), a paged the people, the Team or the token of its
 // Page (pagedTargets); the body is rendered now. Neither a Broken Destination
 // nor a Storm holds them back (C-11.FR-6). An escalation_webhook is left out of that fan-out and queued once, for the
 // Destination of its step (stepDestinations), which its step checked in tx; the insert leaves out a Destination
@@ -146,12 +147,12 @@ func (s *Service) queueEvents(ctx context.Context, tx groups.DBTX, q queries, r 
 			if e.Event == groups.EventEscalationWebhook {
 				continue // only to the Destination of its step, below
 			}
-			row, _ := rowOf(e, r.Actor) // Enqueue refused an event without a row before
-			loud := row.Loudness == groups.Loud
+			// notify is the loudness the event was recorded with, which the Route's Loud events decided (C-36.FR-3).
+			loud := e.Loudness == groups.Loud
 			var targets []mentions.Target
 			if e.Event == groups.EventPaged {
 				targets = paged[i]
-			} else if names := row.mentionsOf(e); loud && s.mentions != nil && len(names) > 0 {
+			} else if names := mentionsOf(e); loud && s.mentions != nil && len(names) > 0 {
 				res, err := s.mentions.Resolve(ctx, tx, s.orgID, mentions.Request{DestinationID: d.ID,
 					DestinationType: d.Type, AlertGroupID: g.ID, Seq: e.Seq, At: now, Mentions: names})
 				if err != nil {

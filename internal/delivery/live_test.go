@@ -807,13 +807,11 @@ func TestLive(t *testing.T) {
 				if row.Variant == groups.VariantCommand {
 					actor = person
 				}
-				ev := groups.Recorded{Seq: 2, Event: row.Event, Variant: row.Variant, Loudness: row.Loudness,
-					Mentions: row.Mentions}
+				lr := lifecycleRow(row)
+				ev := groups.Recorded{Seq: 2, Event: row.Event, Variant: row.Variant, Loudness: lr.Loudness,
+					Mentions: lr.Mentions}
 				if row.Event == groups.EventResolved {
 					ev.Variant = groups.VariantAny
-				}
-				if row.EventMentions {
-					ev.Mentions = []groups.Mention{groups.MentionOwner}
 				}
 				if row.Event == groups.EventDestinationJoined {
 					// destination_joined publishes in the Destination it names.
@@ -861,10 +859,7 @@ func TestLive(t *testing.T) {
 				for _, c := range calls {
 					wantLoud, wantMentions := groups.Quiet, []groups.Mention(nil)
 					if c.Method != deliverytest.MethodUpdate {
-						wantLoud, wantMentions = row.Loudness, row.Mentions
-						if row.EventMentions {
-							wantMentions = ev.Mentions
-						}
+						wantLoud, wantMentions = lr.Loudness, lr.Mentions
 					}
 					if c.Loudness != wantLoud || !slices.Equal(c.Mentions, wantMentions) {
 						t.Errorf("%s/%s: %s %s %v", row.Event, row.Variant, c.Method, c.Loudness, c.Mentions)

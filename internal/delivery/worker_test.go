@@ -31,6 +31,7 @@ import (
 	"github.com/muster-io/muster/internal/groups"
 	idb "github.com/muster-io/muster/internal/internalalerts/dbgen"
 	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/metrics"
 	"github.com/muster-io/muster/internal/outbound"
 	"github.com/muster-io/muster/internal/routing"
@@ -82,6 +83,9 @@ type (
 		snooze    []int64
 		// toTeams is "Also to the Teams from the label" (C-26.FR-2).
 		toTeams bool
+		// unlisted are the Loud events the Route does not list (route.loud_events, C-36.FR-1): none by default, all
+		// seven Loud as on a Route of the Paging profile.
+		unlisted []string
 	}
 	fakeGroup struct {
 		id         int64
@@ -98,6 +102,8 @@ type (
 		published bool
 		teams     []int64
 		severity  string
+		// createdLoudness is the loudness its created entry was recorded with, empty for none (GetCreatedLoudness).
+		createdLoudness string
 	}
 	fakeDelivery struct {
 		id, dest, group                     int64
@@ -407,7 +413,13 @@ func (f *fakeDB) GetRouteDelivery(_ context.Context, arg dbgen.GetRouteDeliveryP
 		return dbgen.GetRouteDeliveryRow{}, pgx.ErrNoRows
 	}
 	return dbgen.GetRouteDeliveryRow{PublicID: r.publicID, Name: r.name, Language: r.language,
-		ThreadBatchingWindowSeconds: r.window, StormThreshold: r.threshold, DeliverToTeams: r.toTeams}, nil
+		ThreadBatchingWindowSeconds: r.window, StormThreshold: r.threshold, DeliverToTeams: r.toTeams,
+		LoudEvents: r.loudEvents()}, nil
+}
+
+// loudEvents are the Loud events the Route lists: the seven of mentions.Events but those it leaves unlisted.
+func (r fakeRoute) loudEvents() []string {
+	return slices.DeleteFunc(slices.Clone(mentions.Events), func(e string) bool { return slices.Contains(r.unlisted, e) })
 }
 
 func (f *fakeDB) ShareRouteMembership(_ context.Context, arg dbgen.ShareRouteMembershipParams) error {
@@ -1910,7 +1922,8 @@ func (f *fakeDB) LeaseOldestWaiting(_ context.Context, arg dbgen.LeaseOldestWait
 	if free {
 		oldest.owner, oldest.until = arg.Owner, arg.LeaseUntil
 		if g := f.groups[oldest.group]; oldest.publishedAt == nil && oldest.storm == 0 && g != nil {
-			oldest.loud, oldest.lateNote = pgtype.Bool{Bool: g.status == "firing", Valid: true}, false
+			oldest.loud, oldest.lateNote = pgtype.Bool{Bool: g.status == "firing" &&
+				slices.Contains(f.routes[g.route].loudEvents(), mentions.KindNewAlertGroup), Valid: true}, false
 		}
 	}
 	return dbgen.LeaseOldestWaitingRow{ID: oldest.id, Free: free}, nil
@@ -2043,7 +2056,9 @@ func (f *fakeDB) RecoverUnpublished(_ context.Context, arg dbgen.RecoverUnpublis
 	}
 	f.unpublished(arg.DestinationID, func(d *fakeDelivery, resolved bool) {
 		if !resolved {
-			d.loud = pgtype.Bool{Bool: f.groups[d.group].status == "firing", Valid: true}
+			g := f.groups[d.group]
+			d.loud = pgtype.Bool{Bool: g.status == "firing" &&
+				slices.Contains(f.routes[g.route].loudEvents(), mentions.KindNewAlertGroup), Valid: true}
 			d.lateNote, d.next, d.updated = false, arg.Now, arg.Now
 		}
 	})
@@ -3453,7 +3468,8 @@ func TestIdempotentPublicationKey(t *testing.T) {
 	}
 }
 
-// TestLoudEventMentions is C-28.FR-4, C-26.FR-5, C-11.FR-20 and C-17.FR-2 in the tables of delivery: destination_joined
+// TestLoudEventMentions is C-28.FR-4, C-26.FR-5, C-11.FR-20 and C-17.FR-2 in the lifecycle event tables, whose
+// Mentions delivery takes from the recorded event, and in the table of delivery events: destination_joined
 // mentions the entries for new_alert_group and an ack timeout notice those for ack_timeout; Reminders and
 // auto-unacknowledge mention the Owner and a Takeover the previous Owner whatever the entries, a Reopen into
 // acknowledged only the Owner; an edit and a Quiet message mention nobody; the first publication of a Storm summary
@@ -3462,15 +3478,15 @@ func TestIdempotentPublicationKey(t *testing.T) {
 // (mentions.TestResolveEventTime), so that an attempt delayed past a change of Shift still mentions the On-call of the
 // event.
 func TestLoudEventMentions(t *testing.T) {
-	row := func(e groups.Event, v groups.Variant) delivery.Row {
+	row := func(e groups.Event, v groups.Variant) groups.Row {
 		t.Helper()
-		for _, r := range delivery.Table {
+		for _, r := range groups.Table {
 			if r.Event == e && r.Variant == v {
 				return r
 			}
 		}
 		t.Fatalf("no row %s/%s", e, v)
-		return delivery.Row{}
+		return groups.Row{}
 	}
 	for _, tc := range []struct {
 		event   groups.Event
@@ -3491,7 +3507,7 @@ func TestLoudEventMentions(t *testing.T) {
 			t.Errorf("%s/%s mentions %v, want %v", tc.event, tc.variant, r.Mentions, tc.want)
 		}
 	}
-	for _, r := range delivery.Table {
+	for _, r := range groups.Table {
 		if r.Loudness == groups.Quiet && len(r.Mentions) > 0 {
 			t.Errorf("a Quiet row %s/%s mentions %v", r.Event, r.Variant, r.Mentions)
 		}
