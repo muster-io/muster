@@ -190,7 +190,7 @@ Organization's settings are managed by the Terraform provider, the page's warnin
 terraform. Changes you save here are undone by the next run of terraform: change its code instead." stays shown while
 you edit; the save succeeds and keeps the mark. A Responder cannot open the page.
 
-![Organization → Alert handling: Default notification rules in the editor, with the note that Users who follow these rules follow a change at once](../assets/screenshots/concepts/notification-rules/02-organization-editor.png){ .screenshot }
+![The editor of the Organization's default rules on Organization → Alert handling: the normal rule a Mention, the important rule a Mention, a wait of 5 minutes and a Mention, the preview of each for someone who follows these rules, and the note that Users who follow these rules follow a change at once](../assets/screenshots/concepts/notification-rules/02-organization-editor.png){ .screenshot }
 
 ## In the web UI
 
