@@ -284,6 +284,70 @@ func TestCutEndKeepsEntities(t *testing.T) {
 	}
 }
 
+// TestRootMessageLayout is C-38.FR-6, C-38.AC-2 and C-38.AC-3 in Telegram: one HTML message whose fields under the
+// layout of C-38.AC-2 are four lines "{name}: {value}" in its order with "2 / 3" and "2 values", followed by the
+// summary, the Alert list above the key labels without cluster and the links, with no description; the fields moved
+// after the Alert list stand there; a layout that hides every movable block and the other links keeps the title with
+// the status, the notices and "Open in Muster"; a template's body stands at the place of the first of the text, the
+// key labels and the Alert list.
+func TestRootMessageLayout(t *testing.T) {
+	c := clock.NewManual(time.Date(2026, 10, 4, 3, 12, 0, 0, time.UTC))
+	r := messages.New(messages.Config{OrgID: 1, PublicURL: "http://localhost:8080", Business: c, Real: c,
+		Log: logging.New(io.Discard, logging.LevelInfo)})
+	alert := func(pod, cluster string, firing bool) messages.SourceAlert {
+		return messages.SourceAlert{Fingerprint: pod, Firing: firing, Labels: map[string]string{
+			"alertname": "KubernetesContainerOOMKilled", "system": "kubernetes", "namespace": "checkout",
+			"cluster": cluster, "pod": pod}}
+	}
+	layout := messages.DefaultLayout(messages.CompactAlertsListed)
+	layout.Order = []string{messages.BlockFields, messages.BlockText, messages.BlockAlerts, messages.BlockLabels}
+	layout.Fields = []routing.LayoutField{{Field: routing.FieldSeverity}, {Field: routing.FieldStarted},
+		{Field: routing.FieldFiringTotal}, {Field: routing.FieldLabel, Label: "cluster"}}
+	layout.ShowDescription = false
+	src := &messages.Source{ID: 1, PublicID: "AG0000000000A1", Number: 1287, Title: "KubernetesContainerOOMKilled",
+		Summary: "Container killed for memory", Description: "The container exceeded its limit.", Status: "firing",
+		SeverityLevel: "warning", StartedAt: c.Now(), TimeZone: "UTC", InstanceLabels: []string{"pod"},
+		TotalAlerts: 3, FiringCount: 2, ReopenCount: 1,
+		Route: messages.RouteRef{Name: "Infrastructure", Language: "en", Layout: &layout,
+			MessageLabels: []string{"system", "namespace", "cluster"}},
+		Alerts: []messages.SourceAlert{alert("api-1", "prod", true), alert("api-2", "staging", true),
+			alert("worker-1", "prod", false)}}
+	link := `<a href="http://localhost:8080/alert-groups/AG0000000000A1">`
+	heading := `<b>` + link + `#1287 KubernetesContainerOOMKilled</a></b> — 🔴 Firing`
+	text := func() string {
+		t.Helper()
+		out := r.Root(src, messages.MarkupHTML)
+		if out.Failure != nil {
+			t.Fatalf("render %+v", out.Failure)
+		}
+		return writer{}.text(out.Message, "")
+	}
+	want := strings.Join([]string{heading,
+		"Severity: warning", "Started: 2026-10-04 03:12 UTC", "Firing / total: 2 / 3", "cluster: 2 values",
+		"Container killed for memory", "pod: api-1, api-2, <s>worker-1</s>", "system=kubernetes · namespace=checkout",
+		"🔁 Reopened ×1", link + "Open in Muster</a>"}, "\n")
+	if got := text(); got != want {
+		t.Errorf("the layout of C-38.AC-2\n%s\nwant\n%s", got, want)
+	}
+	layout.Order = []string{messages.BlockText, messages.BlockAlerts, messages.BlockFields, messages.BlockLabels}
+	if got := text(); !strings.Contains(got, "\nContainer killed for memory\npod: api-1, api-2, <s>worker-1</s>\n"+
+		"Severity: warning\nStarted: 2026-10-04 03:12 UTC\nFiring / total: 2 / 3\ncluster: 2 values\n"+
+		"system=kubernetes · namespace=checkout\n") {
+		t.Errorf("the fields after the alerts\n%s", got)
+	}
+	layout = messages.LayoutSettings{Order: []string{"alerts", "labels", "text", "fields"}, AlertsListed: 5}
+	if got := text(); got != heading+"\n🔁 Reopened ×1\n"+link+"Open in Muster</a>" {
+		t.Errorf("every block hidden\n%s", got)
+	}
+	layout = messages.DefaultLayout(messages.CompactAlertsListed)
+	layout.Order = []string{messages.BlockLabels, messages.BlockFields, messages.BlockText, messages.BlockAlerts}
+	src.Route.RootMessage = new(`<b>Body</b> of {{ .AlertGroup.Title }}`)
+	if got := text(); !strings.HasPrefix(got, heading+"\n<b>Body</b> of KubernetesContainerOOMKilled\n"+
+		"Severity: warning\nRoute: Infrastructure\nStarted: 2026-10-04 03:12 UTC\n🔁 Reopened ×1\n") {
+		t.Errorf("a template's body first\n%s", got)
+	}
+}
+
 // TestCompactRootMessage is C-29.AC-1, C-29.FR-4 and C-14.FR-16 from the renderer to Telegram's HTML: the Root message
 // of three KubernetesContainerOOMKilled Alerts on a Route with the Group key alertname, system and team is one message
 // — the title with the status emoji beside the word, the fields as lines, the summary and the description, the key
