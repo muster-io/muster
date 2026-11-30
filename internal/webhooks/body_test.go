@@ -81,7 +81,7 @@ func TestBodyEveryRow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for i, row := range delivery.Table {
+		for i, row := range groups.Table {
 			loud := row.Loudness == groups.Loud
 			var targets []mentions.Target
 			if loud {

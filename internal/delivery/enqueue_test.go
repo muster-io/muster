@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/audit"
@@ -38,7 +39,8 @@ var person = groups.Actor{Kind: audit.ActorUser, Transport: audit.TransportUI}
 // revised) — the three of destination_joined of C-26, a new Root message, page_not_delivered of C-30, paged of C-32,
 // a Thread reply in the Threads of its chain, and paged by a call through a Notification gateway, escalation_step_skipped
 // and escalation_webhook of C-32, nothing in a messenger, and assignees_changed of C-32, a Root message update,
-// complete the 43; a Loud event is always a new message and an edit is always Quiet (C-11.FR-7).
+// complete the 43; a Loud row of the lifecycle event tables is always a new message and an edit is always Quiet
+// (C-11.FR-7). The loudness and Mentions are the event's, not delivery's: its table keeps only the messenger form.
 func TestTableMatchesLifecycleEvents(t *testing.T) {
 	if len(delivery.Table) != 43 {
 		t.Errorf("%d rows", len(delivery.Table))
@@ -50,13 +52,6 @@ func TestTableMatchesLifecycleEvents(t *testing.T) {
 			t.Errorf("%s twice", key)
 		}
 		seen[key] = true
-		if r.Loudness == groups.Loud && r.Form != delivery.FormPublication && r.Form != delivery.FormReply &&
-			r.Form != delivery.FormReplyAndUpdate {
-			t.Errorf("%s is Loud without a new message", key)
-		}
-		if r.Form == delivery.FormUpdate && r.Loudness != groups.Quiet {
-			t.Errorf("%s is a Loud edit", key)
-		}
 	}
 	for _, g := range groups.Table {
 		variants := []groups.Variant{g.Variant}
@@ -69,17 +64,37 @@ func TestTableMatchesLifecycleEvents(t *testing.T) {
 				t.Errorf("no row for %s/%s", g.Event, v)
 				continue
 			}
-			if r := delivery.Table[i]; r.Loudness != g.Loudness || !slices.Equal(r.Mentions, g.Mentions) {
-				t.Errorf("%s/%s: %s %v, the lifecycle table says %s %v", g.Event, v, r.Loudness, r.Mentions,
-					g.Loudness, g.Mentions)
+			r, key := delivery.Table[i], string(g.Event)+"/"+string(v)
+			if g.Loudness == groups.Loud && r.Form != delivery.FormPublication && r.Form != delivery.FormReply &&
+				r.Form != delivery.FormReplyAndUpdate {
+				t.Errorf("%s is Loud without a new message", key)
+			}
+			if r.Form == delivery.FormUpdate && g.Loudness != groups.Quiet {
+				t.Errorf("%s is a Loud edit", key)
 			}
 		}
 	}
 }
 
+// lifecycleRow is the row of the lifecycle event tables of a row of delivery's table: its loudness and Mentions as L1
+// records them, those of ack timeout notices for notices_missed.
+func lifecycleRow(r delivery.Row) groups.Row {
+	v := r.Variant
+	if r.Event == groups.EventResolved {
+		v = groups.VariantAny
+	}
+	i := slices.IndexFunc(groups.Table, func(g groups.Row) bool { return g.Event == r.Event && g.Variant == v })
+	g := groups.Table[i]
+	if g.Event == groups.EventNoticesMissed {
+		g.Mentions = []groups.Mention{groups.MentionAckTimeout}
+	}
+	return g
+}
+
 // TestLifecycleRows is C-11.FR-7, FR-20 and AC-10, table-driven: every row of the lifecycle event tables, keyed by
 // event and variant, produces through the recording adapter a new Root message, an edit, a Thread reply, both, or
-// nothing, Loud or Quiet and with the row's symbolic Mentions. The rows of C-17 are set up directly.
+// nothing, Loud or Quiet and with the symbolic Mentions the event was recorded with — those of its row on a Route that
+// lists all seven Loud events. The rows of C-17 are set up directly.
 func TestLifecycleRows(t *testing.T) {
 	for _, row := range delivery.Table {
 		t.Run(string(row.Event)+"/"+string(row.Variant), func(t *testing.T) {
@@ -89,8 +104,9 @@ func TestLifecycleRows(t *testing.T) {
 			if row.Variant == groups.VariantCommand {
 				actor = person
 			}
-			ev := groups.Recorded{Seq: 2, Event: row.Event, Variant: row.Variant, Loudness: row.Loudness,
-				Mentions: row.Mentions, Fingerprints: []string{"fp9"}}
+			g := lifecycleRow(row)
+			ev := groups.Recorded{Seq: 2, Event: row.Event, Variant: row.Variant, Loudness: g.Loudness,
+				Mentions: g.Mentions, Fingerprints: []string{"fp9"}}
 			if row.Event == groups.EventResolved {
 				ev.Variant = groups.VariantAny
 			}
@@ -99,24 +115,18 @@ func TestLifecycleRows(t *testing.T) {
 				ev.Destination = &groups.JoinedDestination{ID: destMM, PublicID: "DSAAAAAAAAAA11", Name: "ops",
 					Type: delivery.TypeMattermost}
 			}
-			if row.EventMentions {
-				ev.Mentions = []groups.Mention{groups.MentionAckTimeout}
-			}
 			if row.Event == groups.EventPaged {
 				// paged replies in the Destinations of its Page (C-32.FR-8).
 				e.db.pageDB.init()
 				e.addPage(pageID, dbgen.GetPageReplyRow{StepNumber: 1, Importance: "normal"})
 				ev.Page = &groups.Page{ID: pageID, Targets: []groups.PageTarget{{DestinationID: destMM}}}
 			}
-			want := row.Mentions
-			if row.EventMentions {
-				want = ev.Mentions
-			}
+			want := g.Mentions
 			if row.Form == delivery.FormPublication {
 				e.enqueue(t, e.group(groups.StatusFiring, "a"), actor, ev)
 				e.round(t)
 				calls := e.rec.Calls()
-				if len(calls) != 1 || calls[0].Method != deliverytest.MethodPublish || calls[0].Loudness != row.Loudness ||
+				if len(calls) != 1 || calls[0].Method != deliverytest.MethodPublish || calls[0].Loudness != g.Loudness ||
 					!slices.Equal(calls[0].Mentions, want) {
 					t.Errorf("calls %+v", calls)
 				}
@@ -155,7 +165,7 @@ func TestLifecycleRows(t *testing.T) {
 			}
 			for _, r := range replies {
 				// The reply of a Page says its chain rather than its event.
-				if r.Loudness != row.Loudness || !slices.Equal(r.Mentions, want) || r.MessageID != "m1" ||
+				if r.Loudness != g.Loudness || !slices.Equal(r.Mentions, want) || r.MessageID != "m1" ||
 					(!strings.Contains(textOf(r), string(row.Event)) && !strings.Contains(textOf(r), "Chain of")) {
 					t.Errorf("reply %+v", r)
 				}
@@ -468,6 +478,19 @@ func (f *fakeDB) ListDestinationsByID(_ context.Context, arg dbgen.ListDestinati
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeDB) GetCreatedLoudness(_ context.Context, arg dbgen.GetCreatedLoudnessParams) (pgtype.Text, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("GetCreatedLoudness"); err != nil {
+		return pgtype.Text{}, err
+	}
+	g := f.groups[arg.AlertGroupID]
+	if g == nil || g.createdLoudness == "" {
+		return pgtype.Text{}, pgx.ErrNoRows
+	}
+	return pgtype.Text{String: g.createdLoudness, Valid: true}, nil
 }
 
 func (f *fakeDB) ListEntryTeams(_ context.Context, arg dbgen.ListEntryTeamsParams) ([]dbgen.ListEntryTeamsRow, error) {
@@ -2273,5 +2296,219 @@ func TestEnqueueUnreached(t *testing.T) {
 	e.breakDest(destMM, "503")
 	if !unreached(e, "warning", created()) {
 		t.Error("no destination reaches it: not reported")
+	}
+}
+
+// unlist leaves the Loud events off the Route of the fixtures (route.loud_events).
+func (e *env) unlist(events ...string) {
+	r := e.db.routes[routeID]
+	r.unlisted = events
+	e.db.routes[routeID] = r
+}
+
+// quiet is the event recorded Quiet, without Mentions, as on a Route that does not list its Loud event.
+func quiet(r groups.Recorded) groups.Recorded {
+	r.Loudness, r.Mentions = groups.Quiet, nil
+	return r
+}
+
+// TestQuietEventsDelivered is C-36.FR-3, C-36.AC-2 and C-28.FR-4 in delivery: an event recorded Quiet appears as its
+// row says, Quietly. A Quiet created is the same new Root message, Quiet and without Mentions; a Quiet alerts_added of
+// a firing Alert Group the same Thread reply, Quiet, without Mentions and batched as a Loud one; neither asks the
+// Mentioner, so the Destination's Mention entries for their Loud events mention nobody and stay as they are. A Thread
+// reply queued before the Route dropped its Loud event keeps the loudness and Mentions it was queued with when it is
+// sent after the save (C-36.FR-4, AC-4).
+func TestQuietEventsDelivered(t *testing.T) {
+	e := newEnv(t)
+	e.db.dests[destMM].limit = 600
+	m := &fakeMentioner{}
+	e.w.Mentions = m
+	e.unlist(mentions.KindNewAlertGroup, mentions.KindNewAlerts)
+	e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, quiet(created()))
+	e.round(t)
+	if c := e.published(t, destMM); c.Loudness != groups.Quiet || len(c.Mentions) != 0 || len(c.Targets) != 0 {
+		t.Errorf("publication %+v", c)
+	}
+	if d := e.only(t); !d.loud.Valid || d.loud.Bool {
+		t.Errorf("delivery %+v", d)
+	}
+	e.rec.Reset()
+	added := quiet(groups.Recorded{Seq: 2, Event: groups.EventAlertsAdded, Variant: groups.VariantFiring,
+		Fingerprints: []string{"fp2"}})
+	e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, added)
+	e.business.Advance(10 * time.Second)
+	added.Seq, added.Fingerprints = 3, []string{"fp3"}
+	e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, added)
+	replies := e.repliesTo(destMM)
+	if len(replies) != 2 || replies[0].loudness != "quiet" || len(replies[0].mentions) != 0 ||
+		replies[1].state != "collecting" || replies[1].loudness != "quiet" {
+		t.Fatalf("replies %+v %+v", replies[0], replies[len(replies)-1])
+	}
+	e.round(t)
+	calls := e.rec.Calls()
+	if len(calls) != 1 || calls[0].Method != deliverytest.MethodReply || calls[0].Loudness != groups.Quiet ||
+		len(calls[0].Mentions) != 0 || len(calls[0].Targets) != 0 {
+		t.Errorf("reply %+v", calls)
+	}
+	if len(m.reqs) != 0 {
+		t.Errorf("quiet events asked for mentions %+v", m.reqs)
+	}
+
+	// A Reopen recorded Loud before the Route dropped reopen keeps its loudness when its reply is sent after the save.
+	e.rec.Reset()
+	e.business.Advance(2 * time.Minute)
+	e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, groups.Recorded{Seq: 4,
+		Event: groups.EventReopened, Variant: groups.VariantFiring, Loudness: groups.Loud,
+		Mentions: []groups.Mention{groups.MentionReopen}})
+	e.unlist(mentions.KindNewAlertGroup, mentions.KindNewAlerts, mentions.KindReopen)
+	e.round(t)
+	calls = slices.DeleteFunc(e.rec.Calls(), func(c deliverytest.Call) bool {
+		return !strings.Contains(textOf(c), "reopened")
+	})
+	if len(calls) != 1 || calls[0].Method != deliverytest.MethodReply || calls[0].Loudness != groups.Loud ||
+		!slices.Equal(calls[0].Mentions, []groups.Mention{groups.MentionReopen}) || len(m.reqs) != 1 {
+		t.Errorf("the reopen recorded before the save %+v, requests %+v", calls, m.reqs)
+	}
+}
+
+// TestFirstPublicationFollowsTheRoute is C-36.FR-2 to FR-4 for the Publications that are part of the first one: a
+// Destination that a Team adds before the first Publication of an Alert Group is published with it, as its created was
+// recorded on the Route — Loud with new_alert_group where the Route lists new_alert_group and Quiet without Mentions
+// where it does not; a destination_joined recorded Quiet publishes Quietly in the Team's Destination (C-36.AC-9,
+// C-26.FR-5).
+func TestFirstPublicationFollowsTheRoute(t *testing.T) {
+	for _, listed := range []bool{true, false} {
+		t.Run(fmt.Sprint(listed), func(t *testing.T) {
+			e := reachEnv(t)
+			e.db.groups[groupID].createdLoudness = "loud"
+			first := created()
+			if !listed {
+				e.unlist(mentions.KindNewAlertGroup)
+				e.db.groups[groupID].createdLoudness = "quiet"
+				first = quiet(first)
+			}
+			e.render(t, e.leveled(groups.StatusFiring, "warning", false), groups.System, false, nil, first)
+			e.render(t, e.leveled(groups.StatusFiring, "warning", false), groups.System, false, []int64{teamPayments},
+				groups.Recorded{Seq: 2, Event: groups.EventTeamJoined, Loudness: groups.Quiet, Team: teamPayments})
+			e.round(t)
+			for _, dest := range []int64{destMM, destTeamNotice} {
+				c := e.published(t, dest)
+				if listed != (c.Loudness == groups.Loud) || listed != (len(c.Mentions) == 1) {
+					t.Errorf("publication to %d %+v", dest, c)
+				}
+			}
+		})
+	}
+	t.Run("destination joined", func(t *testing.T) {
+		e := reachEnv(t)
+		e.unlist(mentions.KindNewAlertGroup)
+		e.render(t, e.leveled(groups.StatusFiring, "warning", false), groups.System, false, nil, quiet(created()))
+		e.round(t)
+		e.rec.Reset()
+		e.render(t, e.leveled(groups.StatusFiring, "warning", true), groups.System, false, []int64{teamPayments},
+			quiet(joinedEvent(3, destTeamNotice, groups.StatusFiring)))
+		e.round(t)
+		if c := e.published(t, destTeamNotice); c.Loudness != groups.Quiet || len(c.Mentions) != 0 {
+			t.Errorf("destination joined %+v", c)
+		}
+	})
+}
+
+// TestFirstPublicationFollowsCreated is C-36.FR-4 for a Destination a rise adds before the first Publication, as part
+// of it: it takes the loudness the created entry was recorded with, read once for the rendering, also when the Route
+// was edited between the creation and the rise — Loud with new_alert_group after the Route dropped it, Quiet after it
+// listed it again — so that no Destination of one first Publication gets another loudness; without a created entry
+// it follows the Route now, and a failed read fails the rendering. A rendering that adds no Destination reads nothing.
+func TestFirstPublicationFollowsCreated(t *testing.T) {
+	rise := groups.Recorded{Seq: 2, Event: groups.EventUrgencyRaised, Variant: groups.VariantRemovesNone,
+		Loudness: groups.Quiet}
+	for _, c := range []struct {
+		name     string
+		recorded string
+		unlisted []string
+		loud     bool
+	}{
+		{"created loud, new_alert_group dropped since", "loud", []string{mentions.KindNewAlertGroup}, true},
+		{"created quiet, new_alert_group listed since", "quiet", nil, false},
+		{"no created entry, the route now", "", []string{mentions.KindNewAlertGroup}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := reachEnv(t)
+			first := created()
+			if c.recorded == "quiet" {
+				first = quiet(first)
+			}
+			e.db.groups[groupID].createdLoudness = c.recorded
+			e.render(t, e.leveled(groups.StatusFiring, "warning", false), groups.System, false, nil, first)
+			e.unlist(c.unlisted...)
+			e.render(t, e.leveled(groups.StatusFiring, "critical", false), groups.System, false, nil, rise)
+			if e.db.calls["GetCreatedLoudness"] != 1 {
+				t.Errorf("read the created entry %d times", e.db.calls["GetCreatedLoudness"])
+			}
+			e.round(t)
+			for _, dest := range []int64{destMM, destCritical} {
+				c2 := e.published(t, dest)
+				if dest == destMM && c.recorded == "" {
+					continue // published as its created was rendered
+				}
+				if (c2.Loudness == groups.Loud) != c.loud || (len(c2.Mentions) == 1) != c.loud {
+					t.Errorf("publication to %d %+v", dest, c2)
+				}
+			}
+		})
+	}
+	e := reachEnv(t)
+	e.db.groups[groupID].createdLoudness = "loud"
+	e.render(t, e.leveled(groups.StatusFiring, "warning", false), groups.System, false, nil, created())
+	e.render(t, e.leveled(groups.StatusFiring, "warning", false), groups.System, false, nil,
+		groups.Recorded{Seq: 2, Event: groups.EventAlertResolved, Loudness: groups.Quiet})
+	if n := e.db.calls["GetCreatedLoudness"]; n != 0 {
+		t.Errorf("a rendering that adds no destination read the created entry %d times", n)
+	}
+	e.db.fail["GetCreatedLoudness"] = errBoom
+	if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: e.leveled(groups.StatusFiring, "critical",
+		false), Actor: groups.System, Events: []groups.Recorded{rise}}); !errors.Is(err, errBoom) {
+		t.Errorf("a failed read of the created entry = %v", err)
+	}
+}
+
+// TestRecoveryRuleFollowsTheRoute is C-36.FR-2 and FR-4 for the rule of a Publication after a Broken Destination
+// recovers, as a withheld Publication of an Alert Group that opens again takes it (C-11.FR-11, FR-19): Loud while the
+// Alert Group fires on a Route that lists new_alert_group, Quiet on one that does not, at the moment delivery decides.
+func TestRecoveryRuleFollowsTheRoute(t *testing.T) {
+	for _, listed := range []bool{true, false} {
+		t.Run(fmt.Sprint(listed), func(t *testing.T) {
+			e, d := pending(t)
+			e.rec.Script(deliverytest.MethodPublish, deliverytest.Failure(delivery.OutcomeTransient, "503"))
+			e.round(t)
+			e.breakDest(destMM, "503")
+			e.resolve(t)
+			if d.state != "withheld" {
+				t.Fatalf("resolved while broken %+v", d)
+			}
+			if !listed {
+				e.unlist(mentions.KindNewAlertGroup)
+			}
+			e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, groups.Recorded{Seq: 3,
+				Event: groups.EventReopened, Variant: groups.VariantFiring, Loudness: groups.Loud})
+			if d.state != "pending" || d.loud.Bool != listed {
+				t.Errorf("revived %+v", d)
+			}
+		})
+		// The probe of the Broken Destination publishes the oldest waiting delivery by the same rule, read when it
+		// leases it, the Alert Group created Loud before the Route dropped new_alert_group.
+		t.Run(fmt.Sprint("probe ", listed), func(t *testing.T) {
+			e := newEnv(t)
+			e.breakDest(destMM, "HTTP 403")
+			e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
+			if !listed {
+				e.unlist(mentions.KindNewAlertGroup)
+			}
+			e.business.Advance(delivery.BrokenProbeInterval)
+			e.round(t)
+			if c := e.published(t, destMM); (c.Loudness == groups.Loud) != listed || (len(c.Mentions) == 1) != listed {
+				t.Errorf("the probe's publication %+v", c)
+			}
+		})
 	}
 }

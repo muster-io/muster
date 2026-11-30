@@ -1937,3 +1937,148 @@ func TestIntegrationTimelineMentionEvents(t *testing.T) {
 		}
 	})
 }
+
+// TestIntegrationLoudEvents is C-36.AC-2, C-36.AC-4 and C-36.FR-2 to FR-5 on PostgreSQL: the Loud events of the Alert
+// Group's Route, read with its policy in the transaction of each change — LockRoutes and GetRoutePolicy for grouping,
+// GetTimerPolicy for the ack timeout, GetRoutePolicy for the end of a Snooze — decide the loudness its entries are
+// recorded with. On the Route "certificates" of the Informational profile, [new_alert_group], created is Loud with
+// new_alert_group, a joining Alert Quiet without Mentions and a Reopen into acknowledged Loud with the Owner alone. On
+// a Route of the Paging profile, a Reopen into firing recorded before reopen is taken off stays Loud and the next one
+// is Quiet. With no Loud event listed, a Quiet created still has its ack timeout run from its Publication, its notices
+// Quiet, until it is Unclaimed, and a Snooze that runs out records a Quiet snooze_ended: the statuses and timers are
+// those of any Route.
+func TestIntegrationLoudEvents(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		bob := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAA2", "bob"), "SRAAAAAAAAAAA2"),
+			Transport: audit.TransportUI, Permissions: []auth.Permission{groups.PermissionAcknowledge,
+				groups.PermissionSnooze}}
+		create := func(name, team string, p routing.Policy) routing.Route {
+			t.Helper()
+			r, err := e.routes.Create(ctx, by, routing.Input{Name: name, GroupKey: []string{"alertname"}, Policy: p,
+				Matchers: []routing.Matcher{{Label: "team", Op: "=", Value: team}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return r
+		}
+		rows := func(id string, kinds ...groups.Kind) string {
+			t.Helper()
+			page, err := e.groups.Timeline(ctx, id, groups.TimelineFilter{Ascending: true, Limit: 100, Kinds: kinds})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out []string
+			for _, x := range page.Entries {
+				if x.Event != "" {
+					out = append(out, fmt.Sprintf("%s/%s/%s", x.Event, x.Loudness, strings.Join(x.Mentions, ",")))
+				}
+			}
+			return strings.Join(out, " ")
+		}
+		inTx := func(f func(tx pgx.Tx) (func(context.Context), error)) {
+			t.Helper()
+			tx, err := e.d.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, err := f(tx)
+			if err != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatal(err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if after != nil {
+				after(ctx)
+			}
+		}
+		const s1, s2, s3 = "2026-10-07T11:00:00Z", "2026-10-07T12:10:00Z", "2026-10-07T12:20:00Z"
+		create("certificates", "certs", routing.Profiles()[1].Policy)
+		const ck = `{}:{alertname=\"CertExpiring\"}`
+		// The Alerts differ in a label that is no Instance label, so that the second joins as a new Alert rather than a
+		// Replacement.
+		cert := func(status, startsAt, pod string) string {
+			return alert(status, startsAt, "alertname", "CertExpiring", "team", "certs", "pod", pod, "domain",
+				pod+".example.org")
+		}
+		e.process(t, ck, cert("firing", s1, "a"))
+		gc := e.groupOf(t, "a")
+		e.clock.Advance(time.Minute)
+		e.process(t, ck, cert("firing", s1, "a"), cert("firing", s1, "b"))
+		if got := rows(gc); got != "created/loud/new_alert_group alerts_added/quiet/" {
+			t.Errorf("certificates: %s", got)
+		}
+		if _, err := e.groups.Acknowledge(ctx, bob, gc); err != nil {
+			t.Fatal(err)
+		}
+		e.clock.Advance(time.Minute)
+		e.process(t, ck, cert("resolved", s1, "a"), cert("resolved", s1, "b"))
+		e.clock.Advance(2 * time.Minute)
+		e.process(t, ck, cert("firing", s2, "a"))
+		if got := rows(gc, groups.KindStatus); !strings.HasSuffix(got, "resolved/quiet/ reopened/loud/owner") {
+			t.Errorf("a reopen into acknowledged: %s", got)
+		}
+		// A Route edit applies to the entries recorded after it only.
+		databases := create("databases", "db", routing.Profiles()[0].Policy)
+		disk := func(status, startsAt string) string {
+			return alert(status, startsAt, "alertname", "DiskFull", "team", "db", "pod", "d")
+		}
+		e.process(t, gk, disk("firing", s1))
+		gd := e.groupOf(t, "d")
+		// Each cycle resolves the Alert as it fires now and fires it again from a later start.
+		cycle := func(from, to string) {
+			t.Helper()
+			e.clock.Advance(time.Minute)
+			e.process(t, gk, disk("resolved", from))
+			e.clock.Advance(2 * time.Minute)
+			e.process(t, gk, disk("firing", to))
+		}
+		cycle(s1, s2)
+		if _, err := e.d.Pool.Exec(ctx, `UPDATE routes SET loud_events = array_remove(loud_events, 'reopen')
+			WHERE id = $1`, databases.ID); err != nil {
+			t.Fatal(err)
+		}
+		cycle(s2, s3)
+		if got := rows(gd, groups.KindStatus); got != "created/loud/new_alert_group resolved/quiet/ "+
+			"reopened/loud/reopen resolved/quiet/ reopened/quiet/" {
+			t.Errorf("databases: %s", got)
+		}
+		// No Loud event listed: the ack timeout runs from the Publication of a Quiet created until it is Unclaimed, and
+		// a Snooze runs out as on any Route, all Quietly.
+		if _, err := e.d.Pool.Exec(ctx, `UPDATE routes SET loud_events = '{}' WHERE id = $1`,
+			databases.ID); err != nil {
+			t.Fatal(err)
+		}
+		e.process(t, `{}:{alertname=\"Replication\"}`, alert("firing", s1, "alertname", "Replication", "team", "db",
+			"pod", "r"))
+		gr := e.groupOf(t, "r")
+		id := e.groupID(t, gr)
+		published := e.clock.Now()
+		if err := e.groups.MarkPublished(ctx, id, published, true); err != nil {
+			t.Fatal(err)
+		}
+		e.clock.Set(published.Add(15 * time.Minute))
+		inTx(func(tx pgx.Tx) (func(context.Context), error) { return e.groups.FireAckTimeout(ctx, tx, id) })
+		e.clock.Set(published.Add(3 * time.Hour))
+		inTx(func(tx pgx.Tx) (func(context.Context), error) { return e.groups.FireAckTimeout(ctx, tx, id) })
+		if got := rows(gr, groups.KindStatus, groups.KindTimers); got != "created/quiet/ ack_timeout/quiet/ "+
+			"notices_missed/quiet/ unclaimed/quiet/" {
+			t.Errorf("replication: %s", got)
+		}
+		if v, err := e.groups.Get(ctx, gr); err != nil || !v.Unclaimed || v.Status != groups.StatusFiring {
+			t.Errorf("replication = %+v %v", v, err)
+		}
+		until := e.clock.Now().Add(time.Hour)
+		if _, err := e.groups.Snooze(ctx, bob, gd, groups.SnoozeEnd{Until: &until}); err != nil {
+			t.Fatal(err)
+		}
+		e.clock.Set(until)
+		inTx(func(tx pgx.Tx) (func(context.Context), error) { return e.groups.EndSnooze(ctx, tx, e.groupID(t, gd)) })
+		if got := rows(gd, groups.KindStatus); !strings.HasSuffix(got, "snoozed/quiet/ snooze_ended/quiet/") {
+			t.Errorf("the end of a snooze: %s", got)
+		}
+	})
+}

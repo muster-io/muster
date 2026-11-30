@@ -174,6 +174,19 @@ func (f *fakeDB) LockStorm(_ context.Context, arg dbgen.LockStormParams) (dbgen.
 		StormThreshold: r.threshold}, nil
 }
 
+func (f *fakeDB) GetStormLoudEvents(_ context.Context, arg dbgen.GetStormLoudEventsParams) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("GetStormLoudEvents"); err != nil {
+		return nil, err
+	}
+	st := f.storms[arg.ID]
+	if st == nil {
+		return nil, pgx.ErrNoRows
+	}
+	return f.routes[st.route].loudEvents(), nil
+}
+
 func (f *fakeDB) GetStormRankTime(_ context.Context, arg dbgen.GetStormRankTimeParams) (time.Time, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -855,6 +868,84 @@ func TestStormSummaryAfterEndIsQuiet(t *testing.T) {
 	if _, err := e2.svc.CheckStormCalm(t.Context(), nil, st2.id); !errors.Is(err, errBoom) {
 		t.Errorf("calm check with QuietStormSummaries failing = %v", err)
 	}
+}
+
+// TestStormSummaryFollowsTheRoute is C-36.AC-9, C-36.FR-3, FR-4 and C-28.FR-4 for the first publication of a Storm
+// summary: with storm_started off the Route, it is Quiet and carries no Mentions — the Mentioner is not asked and its
+// delivery event says quiet — while the Alert Groups of the Storm are held as on any Route; the Route's settings are
+// read when the first publication is made, so taking storm_started off after the Storm started and before its summary
+// went out makes it Quiet, and putting it back makes the next one Loud with storm_started; a failed read fails the
+// attempt.
+func TestStormSummaryFollowsTheRoute(t *testing.T) {
+	storm := func(t *testing.T, unlisted ...string) (*env, *fakeMentioner) {
+		t.Helper()
+		e := stormEnv(t)
+		m := &fakeMentioner{}
+		e.w.Mentions = m
+		r := e.db.routes[routeID]
+		r.threshold, r.unlisted = 1, unlisted
+		e.db.routes[routeID] = r
+		e.addGroup(t, 7001, false)
+		e.round(t)
+		e.addGroup(t, 7002, false)
+		return e, m
+	}
+	summaries := func(e *env) []deliverytest.Call {
+		var out []deliverytest.Call
+		for _, c := range e.publications() {
+			if strings.HasPrefix(textOf(c), "Storm on Route") {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+	t.Run("storm_started off", func(t *testing.T) {
+		e, m := storm(t, mentions.EventStormStarted)
+		e.round(t)
+		s := summaries(e)
+		if len(s) != 1 || s[0].Loudness != groups.Quiet || len(s[0].Mentions) != 0 || len(s[0].Targets) != 0 {
+			t.Errorf("summary %+v", s)
+		}
+		if slices.ContainsFunc(m.reqs, func(r mentions.Request) bool { return r.StormID != 0 }) {
+			t.Errorf("the summary asked for mentions %+v", m.reqs)
+		}
+		i := slices.IndexFunc(e.db.events, func(ev dbgen.InsertDeliveryEventParams) bool {
+			return ev.Kind == "storm_summary"
+		})
+		if i < 0 || e.db.events[i].Loudness != "quiet" || len(e.db.events[i].Mentions) != 0 {
+			t.Errorf("events %+v", e.db.events)
+		}
+		if d := e.deliveryOf(7002, destMM); d == nil || d.heldBy != e.onlyStorm(t).id {
+			t.Errorf("the second alert group is not held: %+v", d)
+		}
+	})
+	t.Run("off before it went out, on again", func(t *testing.T) {
+		e, _ := storm(t)
+		r := e.db.routes[routeID]
+		r.unlisted = []string{mentions.EventStormStarted}
+		e.db.routes[routeID] = r
+		e.round(t)
+		if s := summaries(e); len(s) != 1 || s[0].Loudness != groups.Quiet {
+			t.Errorf("summary %+v", s)
+		}
+		e2, _ := storm(t, mentions.EventStormStarted)
+		r = e2.db.routes[routeID]
+		r.unlisted = nil
+		e2.db.routes[routeID] = r
+		e2.round(t)
+		if s := summaries(e2); len(s) != 1 || s[0].Loudness != groups.Loud ||
+			!slices.Equal(s[0].Mentions, []groups.Mention{delivery.MentionStormStarted}) {
+			t.Errorf("summary %+v", s)
+		}
+	})
+	t.Run("a failed read", func(t *testing.T) {
+		e, _ := storm(t)
+		e.db.fail["GetStormLoudEvents"] = errBoom
+		e.round(t)
+		if len(summaries(e)) != 0 || !strings.Contains(e.log.String(), "read the loud events of the route of the storm") {
+			t.Errorf("summaries %+v, log %s", summaries(e), e.log)
+		}
+	})
 }
 
 // TestStormDestinationJoinsAndLeaves is C-11.FR-6 with C-11.FR-14: a Destination added to the Route during a Storm

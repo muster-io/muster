@@ -40,16 +40,14 @@ const (
 // variant groups.VariantCommand); the groups package records both as one event.
 const VariantSystem groups.Variant = "system"
 
-// Row is one row of the lifecycle event tables as delivery reads it: its event and variant, its messenger form, its
-// loudness and its symbolic Mentions. EventMentions takes the Mentions the event carries instead: those of the notices
-// that notices_missed stands for.
+// Row is one row of the lifecycle event tables as delivery reads it: its event and variant and its messenger form. Its
+// loudness and Mentions are those the event was recorded with (groups.Recorded), which the Loud events of the Alert
+// Group's Route decided when it was recorded (C-36.FR-2 to FR-4): delivery takes them from the event, never from a
+// table of its own.
 type Row struct {
-	Event         groups.Event
-	Variant       groups.Variant
-	Form          Form
-	Loudness      groups.Loudness
-	Mentions      []groups.Mention
-	EventMentions bool
+	Event   groups.Event
+	Variant groups.Variant
+	Form    Form
 }
 
 // Table is the closed table of the lifecycle events of C-09.FR-22, C-10.FR-15, C-17.FR-11, C-25, C-26, C-30 and C-32
@@ -63,59 +61,51 @@ type Row struct {
 // them. escalation_webhook shows nothing in a messenger either, and goes only to the outgoing webhook Destination its
 // step names, whether or not the Alert Group is delivered there (C-32.FR-13, C-15.FR-2 revised): queueEvents.
 // assignees_changed edits the Root messages Quietly, whose item 7 names the Assignees (C-32.FR-12, C-11.FR-20 revised).
+// Whether a Publication or a Thread reply of a row is Loud is the event's (Row).
 var Table = []Row{
-	{groups.EventCreated, groups.VariantAny, FormPublication, groups.Loud, []groups.Mention{groups.MentionNewAlertGroup},
-		false},
-	{groups.EventAlertsAdded, groups.VariantFiring, FormReply, groups.Loud, []groups.Mention{groups.MentionNewAlerts},
-		false},
-	{groups.EventAlertsAdded, groups.VariantAcknowledged, FormReplyAndUpdate, groups.Quiet, nil, false},
-	{groups.EventAlertsAdded, groups.VariantSnoozed, FormUpdate, groups.Quiet, nil, false},
-	{groups.EventAlertReplaced, groups.VariantAny, FormReply, groups.Quiet, nil, false},
-	{groups.EventAlertResolved, groups.VariantAny, FormUpdate, groups.Quiet, nil, false},
-	{groups.EventAlertContinued, groups.VariantAny, FormUpdate, groups.Quiet, nil, false},
-	{groups.EventAnnotationsChanged, groups.VariantAny, FormUpdate, groups.Quiet, nil, false},
-	{groups.EventSeverityRaised, groups.VariantAny, FormUpdate, groups.Quiet, nil, false},
-	{groups.EventTeamJoined, groups.VariantAny, FormUpdate, groups.Quiet, nil, false},
-	{groups.EventUrgencyRaised, groups.VariantRemoves, FormReply, groups.Loud,
-		[]groups.Mention{groups.MentionOwner, groups.MentionRiseToUrgent}, false},
-	{groups.EventUrgencyRaised, groups.VariantRemovesNone, FormUpdate, groups.Quiet, nil, false},
-	{groups.EventReopened, groups.VariantFiring, FormReply, groups.Loud, []groups.Mention{groups.MentionReopen}, false},
-	{groups.EventReopened, groups.VariantAcknowledged, FormReply, groups.Loud, []groups.Mention{groups.MentionOwner},
-		false},
-	{groups.EventReopened, groups.VariantSnoozed, FormUpdate, groups.Quiet, nil, false},
-	{groups.EventSnoozeEnded, groups.VariantAny, FormReply, groups.Loud, []groups.Mention{groups.MentionSnoozeEnded},
-		false},
-	{groups.EventResolved, VariantSystem, FormReplyAndUpdate, groups.Quiet, nil, false},
-	{groups.EventMovedToDefaultRoute, groups.VariantAny, FormUpdate, groups.Quiet, nil, false},
-	{groups.EventUnknownTeamValue, groups.VariantAny, FormNothing, groups.Quiet, nil, false},
-	{groups.EventPaged, groups.VariantAny, FormReply, groups.Loud, []groups.Mention{groups.MentionPaged}, false},
-	{groups.EventPaged, groups.VariantCall, FormNothing, groups.Quiet, nil, false},
-	{groups.EventPageNotDelivered, groups.VariantAny, FormNothing, groups.Quiet, nil, false},
-	{groups.EventEscalationStepSkipped, groups.VariantAny, FormNothing, groups.Quiet, nil, false},
-	{groups.EventEscalationWebhook, groups.VariantAny, FormNothing, groups.Quiet, nil, false},
-	{groups.EventAssigneesChanged, groups.VariantAny, FormUpdate, groups.Quiet, nil, false},
-	{groups.EventDestinationJoined, groups.VariantFiring, FormPublication, groups.Loud,
-		[]groups.Mention{groups.MentionNewAlertGroup}, false},
-	{groups.EventDestinationJoined, groups.VariantAcknowledged, FormPublication, groups.Quiet, nil, false},
-	{groups.EventDestinationJoined, groups.VariantSnoozed, FormPublication, groups.Quiet, nil, false},
-	{groups.EventUnacknowledged, groups.VariantOwnerReleased, FormReplyAndUpdate, groups.Loud, nil, false},
-	{groups.EventAcknowledged, groups.VariantAny, FormUpdate, groups.Quiet, nil, false},
-	{groups.EventTakeover, groups.VariantAny, FormReply, groups.Loud, []groups.Mention{groups.MentionPreviousOwner},
-		false},
-	{groups.EventUnacknowledged, groups.VariantCommand, FormUpdate, groups.Quiet, nil, false},
-	{groups.EventResolved, groups.VariantCommand, FormUpdate, groups.Quiet, nil, false},
-	{groups.EventUnresolved, groups.VariantAny, FormUpdate, groups.Quiet, nil, false},
-	{groups.EventSnoozed, groups.VariantAny, FormUpdate, groups.Quiet, nil, false},
-	{groups.EventUnsnoozed, groups.VariantAny, FormUpdate, groups.Quiet, nil, false},
-	{groups.EventNoteAdded, groups.VariantAny, FormNothing, groups.Quiet, nil, false},
-	{groups.EventAckTimeout, groups.VariantAny, FormReply, groups.Loud, []groups.Mention{groups.MentionAckTimeout},
-		false},
-	{groups.EventUnclaimed, groups.VariantAny, FormUpdate, groups.Quiet, nil, false},
-	{groups.EventReminder, groups.VariantAny, FormReply, groups.Loud, []groups.Mention{groups.MentionOwner}, false},
-	{groups.EventReminderAnswered, groups.VariantAny, FormNothing, groups.Quiet, nil, false},
-	{groups.EventAutoUnacknowledged, groups.VariantAny, FormReply, groups.Loud,
-		[]groups.Mention{groups.MentionOwner}, false},
-	{groups.EventNoticesMissed, groups.VariantAny, FormReply, groups.Loud, nil, true},
+	{groups.EventCreated, groups.VariantAny, FormPublication},
+	{groups.EventAlertsAdded, groups.VariantFiring, FormReply},
+	{groups.EventAlertsAdded, groups.VariantAcknowledged, FormReplyAndUpdate},
+	{groups.EventAlertsAdded, groups.VariantSnoozed, FormUpdate},
+	{groups.EventAlertReplaced, groups.VariantAny, FormReply},
+	{groups.EventAlertResolved, groups.VariantAny, FormUpdate},
+	{groups.EventAlertContinued, groups.VariantAny, FormUpdate},
+	{groups.EventAnnotationsChanged, groups.VariantAny, FormUpdate},
+	{groups.EventSeverityRaised, groups.VariantAny, FormUpdate},
+	{groups.EventTeamJoined, groups.VariantAny, FormUpdate},
+	{groups.EventUrgencyRaised, groups.VariantRemoves, FormReply},
+	{groups.EventUrgencyRaised, groups.VariantRemovesNone, FormUpdate},
+	{groups.EventReopened, groups.VariantFiring, FormReply},
+	{groups.EventReopened, groups.VariantAcknowledged, FormReply},
+	{groups.EventReopened, groups.VariantSnoozed, FormUpdate},
+	{groups.EventSnoozeEnded, groups.VariantAny, FormReply},
+	{groups.EventResolved, VariantSystem, FormReplyAndUpdate},
+	{groups.EventMovedToDefaultRoute, groups.VariantAny, FormUpdate},
+	{groups.EventUnknownTeamValue, groups.VariantAny, FormNothing},
+	{groups.EventPaged, groups.VariantAny, FormReply},
+	{groups.EventPaged, groups.VariantCall, FormNothing},
+	{groups.EventPageNotDelivered, groups.VariantAny, FormNothing},
+	{groups.EventEscalationStepSkipped, groups.VariantAny, FormNothing},
+	{groups.EventEscalationWebhook, groups.VariantAny, FormNothing},
+	{groups.EventAssigneesChanged, groups.VariantAny, FormUpdate},
+	{groups.EventDestinationJoined, groups.VariantFiring, FormPublication},
+	{groups.EventDestinationJoined, groups.VariantAcknowledged, FormPublication},
+	{groups.EventDestinationJoined, groups.VariantSnoozed, FormPublication},
+	{groups.EventUnacknowledged, groups.VariantOwnerReleased, FormReplyAndUpdate},
+	{groups.EventAcknowledged, groups.VariantAny, FormUpdate},
+	{groups.EventTakeover, groups.VariantAny, FormReply},
+	{groups.EventUnacknowledged, groups.VariantCommand, FormUpdate},
+	{groups.EventResolved, groups.VariantCommand, FormUpdate},
+	{groups.EventUnresolved, groups.VariantAny, FormUpdate},
+	{groups.EventSnoozed, groups.VariantAny, FormUpdate},
+	{groups.EventUnsnoozed, groups.VariantAny, FormUpdate},
+	{groups.EventNoteAdded, groups.VariantAny, FormNothing},
+	{groups.EventAckTimeout, groups.VariantAny, FormReply},
+	{groups.EventUnclaimed, groups.VariantAny, FormUpdate},
+	{groups.EventReminder, groups.VariantAny, FormReply},
+	{groups.EventReminderAnswered, groups.VariantAny, FormNothing},
+	{groups.EventAutoUnacknowledged, groups.VariantAny, FormReply},
+	{groups.EventNoticesMissed, groups.VariantAny, FormReply},
 }
 
 // EventRow is a row of the Loud/Quiet table of delivery events (reference.md, Loud and Quiet): what delivery
@@ -201,17 +191,20 @@ func rowOf(e groups.Recorded, actor groups.Actor) (Row, bool) {
 // replies says whether the form queues a Thread reply.
 func (f Form) replies() bool { return f == FormReply || f == FormReplyAndUpdate }
 
-// mentionsOf is the symbolic Mentions a row gives a recorded event.
-func (r Row) mentionsOf(e groups.Recorded) []string {
-	ms := r.Mentions
-	if r.EventMentions {
-		ms = e.Mentions
-	}
-	out := make([]string, 0, len(ms))
-	for _, m := range ms {
+// mentionsOf is the symbolic Mentions a recorded event carries: none for a Quiet one (C-36.FR-3).
+func mentionsOf(e groups.Recorded) []string {
+	out := make([]string, 0, len(e.Mentions))
+	for _, m := range e.Mentions {
 		out = append(out, string(m))
 	}
 	return out
+}
+
+// lists reports whether a Route whose Loud events are loud (route.loud_events) lists the Loud event m: what a delivery
+// event that follows the Route's settings at the moment delivery decides reads (C-36.FR-2 to FR-4). loud is the column
+// as read, never a sentinel: nil or empty lists none (unlike the unread settings of groups, which list every one).
+func lists(loud []string, m groups.Mention) bool {
+	return slices.Contains(loud, string(m))
 }
 
 // Enqueue is the re-render step of the dispatcher (C-11.FR-1, FR-20; groups.Rerender), in the dispatcher's transaction
@@ -266,23 +259,27 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 		later = func(f func(ctx context.Context)) { f(ctx) }
 	}
 	var replies []reply
-	created, moved := false, false
+	created, moved, createdLoud := false, false, false
 	for _, e := range r.Events {
 		row, ok := rowOf(e, r.Actor)
 		if !ok {
 			return fmt.Errorf("alert group #%d: the lifecycle event %s (%s) has no row in the delivery table", g.Number,
 				e.Event, e.Variant)
 		}
-		created = created || e.Event == groups.EventCreated
+		if e.Event == groups.EventCreated {
+			created, createdLoud = true, e.Loudness == groups.Loud
+		}
 		moved = moved || e.Event == groups.EventMovedToDefaultRoute
 		if row.Form.replies() {
-			replies = append(replies, reply{event: e, row: row})
+			replies = append(replies, reply{event: e})
 		}
 	}
 	route, err := q.GetRouteDelivery(ctx, dbgen.GetRouteDeliveryParams{OrgID: s.orgID, ID: g.RouteID})
 	if err != nil {
 		return fmt.Errorf("read the route of alert group #%d: %w", g.Number, err)
 	}
+	// newGroup is whether the Route lists new_alert_group now, which the recovery rule follows (C-36.FR-2 to FR-4).
+	newGroup := lists(route.LoudEvents, groups.MentionNewAlertGroup)
 	if route.DeliverToTeams {
 		if err := s.shareTeams(ctx, q, r.Teams); err != nil {
 			return fmt.Errorf("alert group #%d: %w", g.Number, err)
@@ -381,7 +378,13 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 			r.Fallback(groups.TemplateFailure{Template: f.Template, Detail: f.Detail()})
 		}
 	}
-	how := enqueueing{created: created, moved: moved, replies: replies, now: now, window: window, roots: roots, tx: tx}
+	how := enqueueing{created: created, moved: moved, replies: replies, now: now, window: window, roots: roots, tx: tx,
+		newGroup: newGroup}
+	first, err := s.firstLoudness(ctx, q, r, firstCase{created: created, createdLoud: createdLoud, moved: moved,
+		newGroup: newGroup}, dests, joined)
+	if err != nil {
+		return err
+	}
 	held := heldBy(had)
 	var summaries []stormDest
 	for _, t := range dests {
@@ -400,7 +403,7 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 		// whose final edit still waits keeps its Root message, current again, and the final edit is not made: the
 		// dispatcher counts it as delivered and records no destination_joined for it.
 		h.rejoin = !moved && gone(t.had) && len(t.entries) > 0 && (grows(r) || adds.adds(t))
-		h.loud, h.heldBy = publicationOf(r, g, created, moved, joined[d.ID], st, held)
+		h.loud, h.heldBy = publicationOf(r, g, created, moved, first, joined[d.ID], st, held)
 		if h.heldBy != nil && (created || t.had == nil || (h.rejoin && gone(t.had))) {
 			summaries = append(summaries, stormDest{id: d.ID, publicID: d.PublicID, typ: d.Type})
 		}
@@ -442,6 +445,7 @@ type reachQueries interface {
 	ListEntryTeams(ctx context.Context, arg dbgen.ListEntryTeamsParams) ([]dbgen.ListEntryTeamsRow, error)
 	ListDestinationsByID(ctx context.Context, arg dbgen.ListDestinationsByIDParams) (
 		[]dbgen.ListDestinationsByIDRow, error)
+	GetCreatedLoudness(ctx context.Context, arg dbgen.GetCreatedLoudnessParams) (pgtype.Text, error)
 }
 
 // target is a Destination of a rendering: its row, the entries that reach it now — none for a Destination the Alert
@@ -673,16 +677,18 @@ func (s *Service) activeStorm(ctx context.Context, q queries, routeID int64) (*s
 
 // publicationOf is the loudness of the Publication of a delivery that the rendering creates, and the Storm that holds
 // it. st is the Route's active Storm, which an Urgent Alert Group is never held by, and held the Storm that holds the
-// Alert Group in a Destination it already has. Loud at the creation of the Alert Group, held by its Storm; Quiet in a
-// Destination it joins by a move; the loudness of its destination_joined in a Destination it joined, held by the
-// Route's Storm (C-26.FR-5); Quiet for a change of configuration (C-26.FR-9, ADR-0018); Loud as part of a first
-// Publication still to come; and Quiet otherwise. Outside the creation and destination_joined, a delivery is held when
-// the active Storm holds the Alert Group elsewhere or the Alert Group was created since the Storm started, so that a
-// Destination new to a held Alert Group holds it too, as a Destination added to the Route does (C-11.FR-6). A delivery that exists keeps its own loudness.
-func publicationOf(r groups.Rendering, g *groups.Group, created, moved bool, joined groups.Recorded, st *storm,
-	held *int64) (pgtype.Bool, *int64) {
+// Alert Group in a Destination it already has; first is the loudness of its first Publication, that of its created
+// entry (firstLoudness, C-36.FR-4). As its created
+// at the creation of the Alert Group, held by its Storm; Quiet in a Destination it joins by a move; the loudness of its
+// destination_joined in a Destination it joined, held by the Route's Storm (C-26.FR-5); Quiet for a change of
+// configuration (C-26.FR-9, ADR-0018); as first as part of a first Publication still to come; and Quiet otherwise.
+// Outside the creation and destination_joined, a delivery is held when the active Storm holds the Alert Group elsewhere
+// or the Alert Group was created since the Storm started, so that a Destination new to a held Alert Group holds it
+// too, as a Destination added to the Route does (C-11.FR-6). A delivery that exists keeps its own loudness.
+func publicationOf(r groups.Rendering, g *groups.Group, created, moved, first bool, joined groups.Recorded,
+	st *storm, held *int64) (pgtype.Bool, *int64) {
 	quiet := pgtype.Bool{Bool: deliveryEvent(DeliveryAddedDestination).loud(false), Valid: true}
-	loud := pgtype.Bool{Bool: true, Valid: true}
+	loud := pgtype.Bool{Bool: first, Valid: true}
 	var storm, holds *int64
 	if st != nil && !g.Urgent {
 		storm = &st.id
@@ -707,6 +713,39 @@ func publicationOf(r groups.Rendering, g *groups.Group, created, moved bool, joi
 	return quiet, holds
 }
 
+// firstCase is what decides the loudness of the first Publication of an Alert Group in a rendering: whether it created
+// the Alert Group, with the loudness its created was recorded with, whether it moved it, and whether the Route lists
+// new_alert_group now.
+type firstCase struct {
+	created, createdLoud, moved, newGroup bool
+}
+
+// firstLoudness is the loudness of the first Publication of the Alert Group in the deliveries the rendering creates:
+// that of its created in the rendering that creates it; in a later rendering before its first Publication, where a
+// rise or a Team adds a Destination as part of it, that of its created entry too, read then (GetCreatedLoudness), so
+// that a Route edit between them gives no Destination another loudness (C-36.FR-4) — or the Route's new_alert_group
+// now for an Alert Group whose created entry is gone. The entry is read only when a Destination it does not have, or
+// one it left, is published as part of that first Publication, which publicationOf decides the same way.
+func (s *Service) firstLoudness(ctx context.Context, q queries, r groups.Rendering, c firstCase, dests []target,
+	joined map[int64]groups.Recorded) (bool, error) {
+	if c.created {
+		return c.createdLoud, nil
+	}
+	if c.moved || configurationOnly(r) || !unpublishedGroup(r.Group) || !slices.ContainsFunc(dests, func(t target) bool {
+		return joined[t.dest.ID].Destination == nil && (t.had == nil || gone(t.had))
+	}) {
+		return c.newGroup, nil
+	}
+	loud, err := q.GetCreatedLoudness(ctx, dbgen.GetCreatedLoudnessParams{OrgID: s.orgID, AlertGroupID: r.Group.ID})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows) || (err == nil && !loud.Valid):
+		return c.newGroup, nil
+	case err != nil:
+		return false, fmt.Errorf("read the created entry of alert group #%d: %w", r.Group.Number, err)
+	}
+	return loud.String == string(groups.Loud), nil
+}
+
 // wake wakes the delivery workers once the transaction commits, when changed.
 func (s *Service) wake(ctx context.Context, q queries, changed bool) error {
 	if !changed {
@@ -721,16 +760,18 @@ func (s *Service) wake(ctx context.Context, q queries, changed bool) error {
 // reply is a lifecycle event of a rendering whose form queues a Thread reply.
 type reply struct {
 	event groups.Recorded
-	row   Row
 }
 
 // enqueueing is how a rendering reaches each Destination: its Root messages by markup, whether the Alert Group was
 // created or moved or the delivery joins again, the loudness of the Publication of a delivery it creates and the Storm that holds it, the entries
 // that reach the Destination, encoded, its Thread replies, the time, the Thread batching window and the transaction of
-// the change, which the request of an outgoing webhook is rendered through.
+// the change, which the request of an outgoing webhook is rendered through. newGroup says whether the Route lists
+// new_alert_group now, which the recovery rule of a late or withheld Publication of an Alert Group open again follows
+// (C-11.FR-11, C-36.FR-2).
 type enqueueing struct {
 	roots          Roots
 	created, moved bool
+	newGroup       bool
 	// rejoin publishes again, Quietly, a delivery that left its Destination, in the Destination a change of a Team's
 	// Destination entries added or changed the Team's entry of (groups.Rendering.Grows).
 	rejoin  bool
@@ -825,8 +866,8 @@ func (s *Service) enqueue(ctx context.Context, q queries, r groups.Rendering, d 
 		if state, err = q.SetDesired(ctx, dbgen.SetDesiredParams{OrgID: s.orgID, ID: row.ID, DesiredText: msg.text,
 			DesiredPayload: msg.payload, DesiredHash: msg.hash, ButtonKeyID: nonEmpty(msg.keyID), ReceivedAt: received,
 			Open:   g.Status != groups.StatusResolved,
-			Firing: deliveryEvent(DeliveryAfterRecovery).loud(g.Status == groups.StatusFiring), Urgent: g.Urgent,
-			Quiet: quiet, ConfigurationOnly: quiet, Now: now}); err != nil {
+			Firing: deliveryEvent(DeliveryAfterRecovery).loud(g.Status == groups.StatusFiring) && how.newGroup,
+			Urgent: g.Urgent, Quiet: quiet, ConfigurationOnly: quiet, Now: now}); err != nil {
 			return fmt.Errorf("set the desired state of alert group #%d in %s: %w", g.Number, d.PublicID, err)
 		}
 		if r.Changed != nil {
@@ -951,7 +992,8 @@ const (
 	replySent       = "sent"
 )
 
-// replyParams queue the Thread reply of one lifecycle event in a state, due now.
+// replyParams queue the Thread reply of one lifecycle event in a state, due now, with the loudness and Mentions the
+// event was recorded with: a reply queued before a change of the Route keeps them (C-36.FR-4).
 func (s *Service) replyParams(deliveryID, groupID int64, d Destination, rp reply, state string,
 	now time.Time) dbgen.InsertThreadReplyParams {
 	fingerprints := rp.event.Fingerprints
@@ -960,7 +1002,7 @@ func (s *Service) replyParams(deliveryID, groupID int64, d Destination, rp reply
 	}
 	p := dbgen.InsertThreadReplyParams{OrgID: s.orgID, DeliveryID: deliveryID, AlertGroupID: groupID,
 		DestinationID: d.ID, Event: string(rp.event.Event), EventSeqs: []int64{rp.event.Seq},
-		Loudness: string(rp.row.Loudness), Mentions: rp.row.mentionsOf(rp.event), Fingerprints: fingerprints,
+		Loudness: string(rp.event.Loudness), Mentions: mentionsOf(rp.event), Fingerprints: fingerprints,
 		State: state, Due: now, Now: now}
 	if t, ok := pageOf(rp.event, d.ID); ok && rp.event.Event == groups.EventPaged {
 		p = pageParams(p, rp.event, t)
