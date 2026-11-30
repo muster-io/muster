@@ -121,10 +121,11 @@ issue: 797
   (`MaintenanceWindow.object.name`, the existence of the object, its `org_id`) with its own queries in
   `internal/maintenance/query.sql`. The API handlers import `maintenance`, and `internal/api/integrations.go`,
   `routes.go` and `teams.go` read the active windows of their object through it; `internal/runtime` builds the service.
-- **Settings**: `maintenance.limits` (P-92), `maintenance.presets` (read by the UI), `maintenance.urgent_passes`. A
-  start up to 5 minutes before the business clock's now opens the window from now, at now to the second, as an
-  Override's start may be (`OverrideGrace`), so that a request that sends its own "now" is not refused for the time it
-  took to arrive; the maintainer confirms this value with P-92.
+- **Settings**: `maintenance.limits` (P-92), `maintenance.start_grace`, `maintenance.presets` (read by the UI),
+  `maintenance.urgent_passes`. `maintenance.start_grace` (`StartGrace` in `limits.go`): a start up to 5 minutes before
+  the business clock's now opens the window from now, at now to the second, as an Override's start may be
+  (`OverrideGrace`), so that a request that sends its own "now" is not refused for the time it took to arrive; the
+  maintainer confirmed it with P-92.
 - **Log events**: none here; `maintenance_window_started` and `maintenance_window_ended` are S-242's.
 - **Documents**: reference.md moves the two Permissions into the Permissions tables; defaults.md and L2.md §5.3 confirm
   P-92 after the live check below; `docs/install/versions.md` notes the migration.
