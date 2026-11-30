@@ -1026,6 +1026,7 @@ func (s *Service) queueReply(ctx context.Context, q queries, deliveryID, groupID
 		return until, q.InsertThreadReply(ctx, p)
 	}
 	if until == nil || !until.After(now) || e.Variant == groups.VariantRemoves {
+		// A batch the removal finds still collecting keeps its due time, the end of the window it opened.
 		end := now.Add(window)
 		if err := q.InsertThreadReply(ctx, p); err != nil {
 			return nil, err

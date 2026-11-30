@@ -25,6 +25,8 @@ files_touched:
   - internal/escalation/runs_integration_test.go
   - internal/delivery/enqueue.go
   - internal/delivery/enqueue_test.go
+  - internal/delivery/render.go
+  - internal/delivery/threads.go
   - internal/messages/replies.go
   - internal/messages/replies_test.go
   - internal/messages/query.sql
@@ -175,8 +177,11 @@ None.
   the Route form is S-200.
 - `internal/messages/query.sql` was added to `files_touched` while the story was worked: the reply names the Owner the
   removal took the acknowledgement from, who is the entry's `previous_owner_user_id`, and `GetReplyEntry` read the
-  Owner's name from `owner_user_id` only, which the removal leaves empty; it now falls back to the previous Owner.
-  The reply tells the removal from other new Alerts by the reason its entry records, "New Alerts arrived".
+  Owner's name from `owner_user_id` only, which the removal leaves empty; it now falls back to the previous Owner, and
+  reads the entry's `from_status`. `internal/delivery/render.go` and `threads.go` were added too: the worker hands the
+  renderer the symbolic Mentions of the reply (`ReplyView.Mentions`), so that the renderer reads the entry of new
+  Alerts only for a reply that mentions the Owner, which only the removal does (C-36.FR-2), and tells the removal by
+  the status its entry changed from acknowledged rather than by its reason text.
 - A start-over marks `started_over` only a run still running when it starts the chains again; the acknowledgement that
   the removal ends already stopped the runs of the earlier start with `acknowledge`, so after a removal they keep that
   stop and none is `started_over` (`runs_integration_test.go`).

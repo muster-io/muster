@@ -308,7 +308,8 @@ func (q *Queries) GetRenderSettings(ctx context.Context, orgID int64) (GetRender
 
 const getReplyEntry = `-- name: GetReplyEntry :one
 SELECT coalesce(e.reason, '')::text AS reason, coalesce(e.replaced_label, '')::text AS replaced_label,
-       coalesce(e.missed_count, 0)::bigint AS missed_count, coalesce(u.name, '')::text AS owner_name
+       coalesce(e.missed_count, 0)::bigint AS missed_count, coalesce(u.name, '')::text AS owner_name,
+       coalesce(e.from_status, '')::text AS from_status
 FROM timeline_entries e
 LEFT JOIN users u ON u.org_id = e.org_id AND u.id = coalesce(e.owner_user_id, e.previous_owner_user_id)
 WHERE e.org_id = $1 AND e.alert_group_id = $2 AND e.event_seq = $3::bigint
@@ -326,11 +327,12 @@ type GetReplyEntryRow struct {
 	ReplacedLabel string
 	MissedCount   int64
 	OwnerName     string
+	FromStatus    string
 }
 
-// GetReplyEntry reads the reason, the replaced label, the count of missed notices and the name of the Owner of the
-// lifecycle event a Thread reply is about: the Owner after it, or the previous Owner of one that removed the
-// acknowledgement.
+// GetReplyEntry reads the reason, the replaced label, the count of missed notices, the status before and the name of
+// the Owner of the lifecycle event a Thread reply is about: the Owner after it, or the previous Owner of one that
+// removed the acknowledgement.
 func (q *Queries) GetReplyEntry(ctx context.Context, arg GetReplyEntryParams) (GetReplyEntryRow, error) {
 	row := q.db.QueryRow(ctx, getReplyEntry, arg.OrgID, arg.AlertGroupID, arg.EventSeq)
 	var i GetReplyEntryRow
@@ -339,6 +341,7 @@ func (q *Queries) GetReplyEntry(ctx context.Context, arg GetReplyEntryParams) (G
 		&i.ReplacedLabel,
 		&i.MissedCount,
 		&i.OwnerName,
+		&i.FromStatus,
 	)
 	return i, err
 }

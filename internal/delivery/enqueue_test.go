@@ -2522,13 +2522,32 @@ func removal(seq int64, fps ...string) groups.Recorded {
 		Fingerprints: fps, Reason: groups.ReasonNewAlerts}
 }
 
+// mentionsRenderer is the stub renderer that records the symbolic Mentions of each Thread reply it renders.
+type mentionsRenderer struct {
+	stubRenderer
+	seen *[]string
+}
+
+func (m mentionsRenderer) Reply(ctx context.Context, db messages.DBTX, r delivery.ReplyView, g delivery.GroupView) (
+	delivery.Message, error) {
+	var ms []string
+	for _, x := range r.Mentions {
+		ms = append(ms, string(x))
+	}
+	*m.seen = append(*m.seen, string(r.Event)+":"+strings.Join(ms, ","))
+	return m.stubRenderer.Reply(ctx, db, r, g)
+}
+
 // TestRemovalRepliesAtOnce is C-36.FR-6 and C-11.FR-4 in delivery: the removal of an acknowledgement by new Alerts is a
-// Thread reply, Loud with its Mentions, and an update of the Root message to firing, sent at once and opening the
-// Thread batching window, so that the new Alerts within it go into one reply when it closes; with a window already
-// open, it is not collected into the open batch of new Alerts but replied to at once, the batch closing as before.
+// Thread reply, Loud with its Mentions, which the renderer gets to tell it from other new Alerts, and an update of the
+// Root message to firing, sent at once and opening the Thread batching window, so that the new Alerts within it go
+// into one reply when it closes; with a window already open, it is not collected into the open batch of new Alerts but
+// replied to at once, the batch closing as before.
 func TestRemovalRepliesAtOnce(t *testing.T) {
 	t.Run("it opens the window", func(t *testing.T) {
 		e := published(t)
+		var seen []string
+		e.w.Renderer = mentionsRenderer{seen: &seen}
 		e.enqueue(t, e.group(groups.StatusAcknowledged, "a"), groups.System, groups.Recorded{Seq: 2,
 			Event: groups.EventAcknowledged, Loudness: groups.Quiet})
 		e.round(t)
@@ -2556,6 +2575,9 @@ func TestRemovalRepliesAtOnce(t *testing.T) {
 		e.round(t)
 		if r := e.replies(); len(r) != 2 || textOf(r[1]) != "#7 alerts_added\nfp4\nfp5" {
 			t.Errorf("the batch after the removal %+v", r)
+		}
+		if want := []string{"alerts_added:owner,new_alerts", "alerts_added:new_alerts"}; !slices.Equal(seen, want) {
+			t.Errorf("the renderer got %v, want %v", seen, want)
 		}
 	})
 	t.Run("it is never collected", func(t *testing.T) {

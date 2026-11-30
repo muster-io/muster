@@ -44,14 +44,15 @@ func viewOf(g *groups.Group) GroupView {
 
 // ReplyView is a Thread reply as the renderer shows it: its lifecycle event, the number of the first event it stands
 // for, the fingerprints of the new Alerts it lists, the language of the Route and how many Alerts it lists at most,
-// with the markup of its Destination. A Route template that fails for it is reported to Fallback, and what to run
-// once the transaction of the render committed is handed to After.
+// the symbolic Mentions it carries, with the markup of its Destination. A Route template that fails for it is reported
+// to Fallback, and what to run once the transaction of the render committed is handed to After.
 type ReplyView struct {
 	Event        groups.Event
 	Seq          int64
 	Fingerprints []string
 	Language     string
 	Listed       int
+	Mentions     []groups.Mention
 	Markup       messages.Markup
 	After        func(f func(context.Context))
 	Fallback     func(detail string)
@@ -124,8 +125,13 @@ func (r MessageRenderer) Reply(ctx context.Context, db messages.DBTX, rv ReplyVi
 	if rv.Page != nil {
 		return r.Page(ctx, db, g.ID, *rv.Page)
 	}
+	ms := make([]string, len(rv.Mentions))
+	for i, m := range rv.Mentions {
+		ms[i] = string(m)
+	}
 	return r.Renderer.Reply(ctx, db, g.ID, messages.ReplyInput{Event: string(rv.Event), Seq: rv.Seq,
-		Fingerprints: rv.Fingerprints, Listed: rv.Listed, Markup: rv.Markup, After: rv.After, Fallback: rv.Fallback})
+		Fingerprints: rv.Fingerprints, Listed: rv.Listed, Mentions: ms, Markup: rv.Markup, After: rv.After,
+		Fallback: rv.Fallback})
 }
 
 // markupOf is the markup a Destination type writes: Markdown in Mattermost, HTML in Telegram, CommonMark in a
