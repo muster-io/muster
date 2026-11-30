@@ -9,10 +9,11 @@ covers: [C-38.FR-1, C-38.FR-2, C-38.FR-4, C-38.FR-5, C-38.FR-9, C-38.FR-14, C-38
 files_touched:
   - api/openapi.yaml
   - api/README.md
-  - internal/db/migrations/00NN_route_message_layout.up.sql
-  - internal/db/migrations/00NN_route_message_layout.down.sql
+  - internal/db/migrations/0066_route_message_layout.up.sql
+  - internal/db/migrations/0066_route_message_layout.down.sql
   - design/db/schema.md
   - design/prd/L2.md
+  - internal/db/db_test.go
   - internal/db/migrate_test.go
   - internal/routing/messagelayout.go
   - internal/routing/messagelayout_test.go
@@ -83,7 +84,7 @@ issue: 817
   holds the order, the fields and the settings, never Muster's default, so that the default follows later releases
   (C-38.FR-1).
 - **Package** (`internal/routing`, ADR-0016: flat CRUD, `org_id` in every query): `messagelayout.go` holds
-  `MessageLayout`, its `Default()` — the layout of C-29.FR-1 with `alerts_listed` taken from
+  `MessageLayout`, its `DefaultMessageLayout()` — the layout of C-29.FR-1 with `alerts_listed` taken from
   `message.compact_alerts_listed` — and `Validate`, which returns the domain's errors with their pointers
   (`duplicate`, `invalid_format`, `too_long`, `out_of_range`) in the order the API lists them, reading the limits from
   `message.layout_fields` and `route.message_layout_alerts_listed` as built-in values, not settings of the

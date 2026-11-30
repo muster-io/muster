@@ -55,9 +55,14 @@ func newFakeRoutes() *fakeRoutes {
 		{ID: 2, PublicID: routeID, Name: "payments", Description: "Payments", Position: 0,
 			MinimumSeverity: routing.MinimumCritical, Urgent: true,
 			Matchers: []routing.Matcher{{Label: "team", Op: "=", Value: "payments"}}, GroupKey: []string{"alertname"},
-			Policy: p.Policy, CreatedAt: t0, Version: 3, MessageLabels: []string{"team", "namespace"}},
+			Policy: p.Policy, CreatedAt: t0, Version: 3, MessageLabels: []string{"team", "namespace"},
+			MessageLayout: routing.DefaultMessageLayout()},
 		{ID: 1, PublicID: defaultRouteID, Name: "Default", Position: 1, IsDefault: true,
-			MinimumSeverity: routing.MinimumNone, GroupKey: p.GroupKey, Policy: p.Policy, CreatedAt: t0, Version: 1},
+			MinimumSeverity: routing.MinimumNone, GroupKey: p.GroupKey, Policy: p.Policy, CreatedAt: t0, Version: 1,
+			OwnMessageLayout: true, MessageLayout: routing.MessageLayout{
+				Order:       []string{"alerts", "fields", "text", "labels"},
+				Fields:      []routing.LayoutField{{Field: "firing_total"}, {Field: "label", Label: "cluster"}},
+				ShowSummary: true, ShowAlerts: true, AlertsListed: 3}},
 	}}}
 }
 
@@ -884,5 +889,147 @@ func TestRouteMessageLabelsAPI(t *testing.T) {
 	if a := x.as(t, routesReader, http.MethodGet, "/api/v1/routes/"+routeID+"/label-suggestions", ""); a.status !=
 		http.StatusInternalServerError {
 		t.Errorf("failing = %d %s", a.status, a.body)
+	}
+}
+
+// layoutBody is routeBody with own_message_layout and message_layout as given, raw JSON.
+func layoutBody(own, layout string) string {
+	return strings.Replace(routeBody, `"group_key"`, `"own_message_layout":`+own+`,"message_layout":`+layout+
+		`,"group_key"`, 1)
+}
+
+// testLayout is the layout of C-38.AC-2 as a request gives it.
+const testLayout = `{"order":["fields","text","alerts","labels"],"fields":[{"field":"severity"},{"field":"started"},
+	{"field":"firing_total"},{"field":"label","label":"cluster"}],"show_summary":true,"show_description":false,
+	"show_labels":true,"show_alerts":true,"alerts_listed":5,"show_links":true}`
+
+// TestRouteMessageLayoutAPI is C-38.FR-1, FR-4, FR-15, AC-1, AC-4 and AC-7 at the API: getRoute and listRoutes carry
+// own_message_layout and the effective message_layout to anyone with routes:read, a label only on a label field; a
+// create or an update that leaves them out hands routing nil for both, which keeps them or takes Muster's default, and
+// one that gives them hands them over field by field; a refusal of routing is 422 at its pointer; If-Match is required
+// and checked; and a write with routes:read alone, as a Viewer or a Responder holds it, is 403 before routing sees it.
+func TestRouteMessageLayoutAPI(t *testing.T) {
+	x, fr := newRoutesAPI(t)
+	a := x.as(t, routesReader, http.MethodGet, "/api/v1/routes/"+routeID, "")
+	var rt gen.Route
+	decodeInto(t, a, &rt)
+	l := rt.MessageLayout
+	if a.status != http.StatusOK || rt.OwnMessageLayout || l.AlertsListed != 5 || !l.ShowDescription || !l.ShowLinks ||
+		!slices.Equal(l.Order, []gen.RouteMessageLayoutBlock{"fields", "text", "labels", "alerts"}) ||
+		len(l.Fields) != 4 || l.Fields[3].Field != gen.RouteMessageLayoutFieldNameStarted ||
+		slices.ContainsFunc(l.Fields, func(f gen.RouteMessageLayoutField) bool { return f.Label != nil }) {
+		t.Errorf("read the default = %d %s", a.status, a.body)
+	}
+	a = x.as(t, routesReader, http.MethodGet, "/api/v1/routes", "")
+	if a.status != http.StatusOK || !strings.Contains(string(a.body), `"own_message_layout":true`) ||
+		!strings.Contains(string(a.body), `"fields":[{"field":"firing_total"},{"field":"label","label":"cluster"}]`) ||
+		!strings.Contains(string(a.body), `"order":["alerts","fields","text","labels"]`) {
+		t.Errorf("listed = %d %s", a.status, a.body)
+	}
+
+	if a = x.as(t, routesWriter, http.MethodPost, "/api/v1/routes", routeBody); a.status != http.StatusCreated {
+		t.Fatalf("create without them = %d %s", a.status, a.body)
+	}
+	if in := fr.inputs[len(fr.inputs)-1]; in.OwnMessageLayout != nil || in.MessageLayout != nil {
+		t.Errorf("create without them: %v %+v", in.OwnMessageLayout, in.MessageLayout)
+	}
+	path := "/api/v1/routes/" + routeID
+	if a = x.as(t, routesWriter, http.MethodPut, path, layoutBody("true", testLayout), "If-Match", `"3"`); a.status !=
+		http.StatusOK {
+		t.Fatalf("update with a layout = %d %s", a.status, a.body)
+	}
+	want := routing.MessageLayout{Order: []string{"fields", "text", "alerts", "labels"},
+		Fields: []routing.LayoutField{{Field: "severity"}, {Field: "started"}, {Field: "firing_total"},
+			{Field: "label", Label: "cluster"}},
+		ShowSummary: true, ShowLabels: true, ShowAlerts: true, AlertsListed: 5, ShowLinks: true}
+	if in := fr.inputs[len(fr.inputs)-1]; in.OwnMessageLayout == nil || !*in.OwnMessageLayout ||
+		in.MessageLayout == nil || !in.MessageLayout.Equal(want) || *fr.versions[len(fr.versions)-1] != 3 {
+		t.Errorf("update with a layout: %v %+v", in.OwnMessageLayout, in.MessageLayout)
+	}
+	if a = x.as(t, routesWriter, http.MethodPut, path, routeBody, "If-Match", `"3"`); a.status != http.StatusOK {
+		t.Fatalf("update without them = %d %s", a.status, a.body)
+	}
+	if in := fr.inputs[len(fr.inputs)-1]; in.OwnMessageLayout != nil || in.MessageLayout != nil {
+		t.Errorf("update without them: %v %+v", in.OwnMessageLayout, in.MessageLayout)
+	}
+	if a = x.as(t, routesWriter, http.MethodPut, path, layoutBody("false", testLayout), "If-Match", `"3"`); a.status !=
+		http.StatusOK {
+		t.Fatalf("reset = %d %s", a.status, a.body)
+	}
+	if in := fr.inputs[len(fr.inputs)-1]; in.OwnMessageLayout == nil || *in.OwnMessageLayout {
+		t.Errorf("reset: %v", in.OwnMessageLayout)
+	}
+	if a = x.as(t, routesWriter, http.MethodPut, path, layoutBody("true", testLayout)); a.status !=
+		http.StatusPreconditionRequired {
+		t.Errorf("without If-Match = %d", a.status)
+	}
+	if a = x.as(t, routesWriter, http.MethodPut, path, layoutBody("true", testLayout), "If-Match", `"2"`); a.status !=
+		http.StatusPreconditionFailed {
+		t.Errorf("a stale If-Match = %d", a.status)
+	}
+	inputs := len(fr.inputs)
+	for _, token := range []string{routesReader, fullToken} {
+		if a = x.as(t, token, http.MethodPut, path, layoutBody("true", testLayout), "If-Match", `"3"`); a.status !=
+			http.StatusForbidden || len(fr.inputs) != inputs {
+			t.Errorf("a write by %s = %d %s", token, a.status, a.body)
+		}
+	}
+	fr.err = &routing.FieldError{Pointer: "/message_layout/fields/0/label", Code: routing.CodeInvalidFormat,
+		Detail: "A label field names a label."}
+	bad := strings.Replace(testLayout, `"label":"cluster"`, `"label":"bad name!"`, 1)
+	a = x.as(t, routesWriter, http.MethodPut, path, layoutBody("true", bad), "If-Match", `"3"`)
+	errs, _ := a.json(t)["errors"].([]any)
+	first, _ := errs[0].(map[string]any)
+	if a.status != http.StatusUnprocessableEntity || first["pointer"] != "/message_layout/fields/0/label" ||
+		first["code"] != "invalid_format" {
+		t.Errorf("a bad label = %d %s", a.status, a.body)
+	}
+	if in := fr.inputs[len(fr.inputs)-1]; in.MessageLayout == nil || in.MessageLayout.Fields[3].Label != "bad name!" {
+		t.Errorf("a bad label: routing got %+v", in.MessageLayout)
+	}
+	if in := routeInputFor(routing.Input{Name: "x"}); in.OwnMessageLayout != nil || in.MessageLayout != nil {
+		t.Errorf("a suggested Route %+v", in)
+	}
+}
+
+// TestRouteMessageLayoutSchema is C-38.FR-2 and FR-4 in the spec: the blocks and the fields of the catalogue are the
+// enums of RouteMessageLayout, the same as routing's, while the label name, the number of fields and alerts_listed have
+// no pattern, maxItems, minimum or maximum, which request validation would answer with 400; a read always carries
+// own_message_layout and message_layout, and a write may leave them out.
+func TestRouteMessageLayoutSchema(t *testing.T) {
+	doc, err := openapi3.NewLoader().LoadFromData(spec.Spec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	schemas := doc.Components.Schemas
+	if blocks := schemas["RouteMessageLayoutBlock"].Value.Enum; !slices.Equal(blocks, []any{routing.BlockFields,
+		routing.BlockText, routing.BlockLabels, routing.BlockAlerts}) {
+		t.Errorf("blocks %v", blocks)
+	}
+	if fields := schemas["RouteMessageLayoutFieldName"].Value.Enum; !slices.Equal(fields, []any{routing.FieldSeverity,
+		routing.FieldRoute, routing.FieldTeams, routing.FieldStarted, routing.FieldFiringTotal, routing.FieldLabel}) {
+		t.Errorf("fields %v", fields)
+	}
+	layout := schemas["RouteMessageLayout"].Value
+	label := schemas["RouteMessageLayoutField"].Value.Properties["label"].Value
+	for name, s := range map[string]*openapi3.Schema{"order": layout.Properties["order"].Value,
+		"fields": layout.Properties["fields"].Value, "alerts_listed": layout.Properties["alerts_listed"].Value,
+		"label": label} {
+		if s.Pattern != "" || s.MaxItems != nil || s.MinItems != 0 || s.Min != nil || s.Max != nil || s.MaxLength != nil ||
+			s.UniqueItems {
+			t.Errorf("%s is bounded in the spec: %+v", name, s)
+		}
+	}
+	if len(layout.Required) != 8 || slices.Contains(schemas["RouteMessageLayoutField"].Value.Required, "label") {
+		t.Errorf("required %v", layout.Required)
+	}
+	if input := schemas["RouteInput"].Value; slices.Contains(input.Required, "own_message_layout") ||
+		slices.Contains(input.Required, "message_layout") ||
+		input.Properties["message_layout"].Ref != "#/components/schemas/RouteMessageLayout" {
+		t.Errorf("RouteInput %v", input.Required)
+	}
+	route := schemas["Route"].Value.AllOf[1].Value
+	if !slices.Contains(route.Required, "own_message_layout") || !slices.Contains(route.Required, "message_layout") {
+		t.Errorf("Route %v", route.Required)
 	}
 }

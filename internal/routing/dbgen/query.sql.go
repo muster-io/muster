@@ -320,7 +320,7 @@ SELECT r.id, r.public_id, r.name, r.description, r.position, r.is_default, r.min
        s.started_at AS storm_since, s.alert_group_count AS storm_alert_group_count,
        r.owning_team_id, t.public_id AS owning_team_public_id, t.name AS owning_team_name, t.slug AS owning_team_slug,
        (t.deleted_at IS NOT NULL)::boolean AS owning_team_deleted, r.message_labels, org.severity_label, org.team_label,
-       r.deliver_to_teams, r.run_team_chains, r.managed_by, r.loud_events, r.new_alerts_remove_ack
+       r.deliver_to_teams, r.run_team_chains, r.managed_by, r.loud_events, r.new_alerts_remove_ack, r.message_layout
 FROM routes r
 JOIN organizations org ON org.id = r.org_id
 LEFT JOIN storms s ON s.org_id = r.org_id AND s.route_id = r.id AND s.ended_at IS NULL
@@ -378,6 +378,7 @@ type GetRouteRow struct {
 	ManagedBy                      pgtype.Text
 	LoudEvents                     []string
 	NewAlertsRemoveAck             bool
+	MessageLayout                  []byte
 }
 
 // GetRoute reads a Route that is not deleted with its place in evaluation order, zero-based, its template error, its
@@ -430,6 +431,7 @@ func (q *Queries) GetRoute(ctx context.Context, arg GetRouteParams) (GetRouteRow
 		&i.ManagedBy,
 		&i.LoudEvents,
 		&i.NewAlertsRemoveAck,
+		&i.MessageLayout,
 	)
 	return i, err
 }
@@ -579,7 +581,7 @@ INSERT INTO routes (
     template_ack_timeout_notice,
     ack_timeout_enabled, ack_timeout_first_interval_seconds, reminders_enabled, reminders_first_interval_seconds,
     reminders_cap_seconds, auto_unacknowledge, owning_team_id, message_labels, deliver_to_teams, run_team_chains,
-    managed_by, loud_events, new_alerts_remove_ack, created_at, updated_at
+    managed_by, loud_events, new_alerts_remove_ack, message_layout, created_at, updated_at
 )
 SELECT $1, $2, $3, $4,
        coalesce((SELECT CASE WHEN $5::boolean THEN min(p.position) - 1 ELSE max(p.position) + 1 END
@@ -592,7 +594,8 @@ SELECT $1, $2, $3, $4,
        $18, $19, $20,
        $21, $22, $23,
        $24::bigint, $25::text[], $26, $27,
-       $28::text, $29::text[], $30, $31, $31
+       $28::text, $29::text[], $30,
+       $31::jsonb, $32, $32
 RETURNING id
 `
 
@@ -627,6 +630,7 @@ type InsertRouteParams struct {
 	ManagedBy                      pgtype.Text
 	LoudEvents                     []string
 	NewAlertsRemoveAck             bool
+	MessageLayout                  []byte
 	Now                            time.Time
 }
 
@@ -664,6 +668,7 @@ func (q *Queries) InsertRoute(ctx context.Context, arg InsertRouteParams) (int64
 		arg.ManagedBy,
 		arg.LoudEvents,
 		arg.NewAlertsRemoveAck,
+		arg.MessageLayout,
 		arg.Now,
 	)
 	var id int64
@@ -1426,7 +1431,7 @@ SELECT r.id, r.public_id, r.name, r.description, r.position, r.is_default, r.min
        s.alert_group_count AS storm_alert_group_count, r.owning_team_id, t.public_id AS owning_team_public_id,
        t.name AS owning_team_name, t.slug AS owning_team_slug,
        (t.deleted_at IS NOT NULL)::boolean AS owning_team_deleted, r.message_labels, org.severity_label, org.team_label,
-       r.deliver_to_teams, r.run_team_chains, r.managed_by, r.loud_events, r.new_alerts_remove_ack
+       r.deliver_to_teams, r.run_team_chains, r.managed_by, r.loud_events, r.new_alerts_remove_ack, r.message_layout
 FROM routes r
 JOIN organizations org ON org.id = r.org_id
 LEFT JOIN storms s ON s.org_id = r.org_id AND s.route_id = r.id AND s.ended_at IS NULL
@@ -1479,13 +1484,15 @@ type ListRoutesRow struct {
 	ManagedBy                      pgtype.Text
 	LoudEvents                     []string
 	NewAlertsRemoveAck             bool
+	MessageLayout                  []byte
 }
 
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 // ListRoutes lists the Routes that are not deleted in evaluation order, the Default route last, with their template
 // error and their active Storm, and the Organization's severity and Team labels, from which a Route's "Labels in the
-// message" are computed while it has no list of its own.
+// message" are computed while it has no list of its own. message_layout is null while the Route follows Muster's
+// default layout.
 func (q *Queries) ListRoutes(ctx context.Context, orgID int64) ([]ListRoutesRow, error) {
 	rows, err := q.db.Query(ctx, listRoutes, orgID)
 	if err != nil {
@@ -1539,6 +1546,7 @@ func (q *Queries) ListRoutes(ctx context.Context, orgID int64) ([]ListRoutesRow,
 			&i.ManagedBy,
 			&i.LoudEvents,
 			&i.NewAlertsRemoveAck,
+			&i.MessageLayout,
 		); err != nil {
 			return nil, err
 		}
@@ -1943,8 +1951,9 @@ SET name = $1, description = $2, minimum_severity = $3,
     owning_team_id = $21::bigint, message_labels = $22::text[],
     deliver_to_teams = $23, run_team_chains = $24,
     managed_by = $25::text, loud_events = $26::text[],
-    new_alerts_remove_ack = $27, updated_at = $28, version = version + 1
-WHERE org_id = $29 AND id = $30
+    new_alerts_remove_ack = $27, message_layout = $28::jsonb,
+    updated_at = $29, version = version + 1
+WHERE org_id = $30 AND id = $31
 `
 
 type UpdateRouteParams struct {
@@ -1975,6 +1984,7 @@ type UpdateRouteParams struct {
 	ManagedBy                      pgtype.Text
 	LoudEvents                     []string
 	NewAlertsRemoveAck             bool
+	MessageLayout                  []byte
 	Now                            time.Time
 	OrgID                          int64
 	ID                             int64
@@ -2011,6 +2021,7 @@ func (q *Queries) UpdateRoute(ctx context.Context, arg UpdateRouteParams) error 
 		arg.ManagedBy,
 		arg.LoudEvents,
 		arg.NewAlertsRemoveAck,
+		arg.MessageLayout,
 		arg.Now,
 		arg.OrgID,
 		arg.ID,

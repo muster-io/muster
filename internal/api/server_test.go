@@ -571,6 +571,55 @@ func TestRouteLoudEventsValidation(t *testing.T) {
 	}
 }
 
+// TestRouteMessageLayoutValidation is C-38.FR-4 and AC-4 at the request validation: an unknown block or field of a
+// message layout, or a value of the wrong type, is 400 validation-failed invalid_format at its pointer on createRoute
+// and updateRoute before routing sees the request, while what the domain checks — a field twice, a bad label name,
+// eleven fields, an Alert list of 0 or 21 values — passes it for routing to refuse with 422.
+func TestRouteMessageLayoutValidation(t *testing.T) {
+	x, fr := newRoutesAPI(t)
+	with := func(layout string) string { return layoutBody("true", layout) }
+	swap := func(from, to string) string { return with(strings.Replace(testLayout, from, to, 1)) }
+	for _, c := range []struct{ method, path, body, pointer string }{
+		{http.MethodPut, "/api/v1/routes/" + routeID, swap(`"fields","text"`, `"fields","footer"`),
+			"/message_layout/order/1"},
+		{http.MethodPost, "/api/v1/routes", swap(`{"field":"severity"}`, `{"field":"colour"}`),
+			"/message_layout/fields/0/field"},
+		{http.MethodPut, "/api/v1/routes/" + routeID, swap(`"alerts_listed":5`, `"alerts_listed":"five"`),
+			"/message_layout/alerts_listed"},
+		{http.MethodPut, "/api/v1/routes/" + routeID, swap(`"show_links":true`, `"show_links":"yes"`),
+			"/message_layout/show_links"},
+		{http.MethodPost, "/api/v1/routes", strings.Replace(routeBody, `"group_key"`,
+			`"own_message_layout":"yes","group_key"`, 1), "/own_message_layout"},
+	} {
+		a := x.as(t, routesWriter, c.method, c.path, c.body, "If-Match", `"3"`)
+		var p struct {
+			Errors []struct{ Pointer, Code string } `json:"errors"`
+		}
+		_ = json.Unmarshal(a.body, &p)
+		if a.status != http.StatusBadRequest || a.json(t)["type"] != problemBase+"validation-failed" ||
+			len(p.Errors) == 0 || p.Errors[0].Pointer != c.pointer || p.Errors[0].Code != fieldInvalidFormat {
+			t.Errorf("%s %s = %d %s", c.method, c.pointer, a.status, a.body)
+		}
+	}
+	if len(fr.inputs) != 0 {
+		t.Errorf("routing got %d requests the validation refused", len(fr.inputs))
+	}
+	eleven := `{"field":"severity"}` + strings.Repeat(`,{"field":"label","label":"l"}`, 10)
+	for name, body := range map[string]string{
+		"a field twice": swap(`{"field":"started"}`, `{"field":"severity"}`),
+		"a bad label":   swap(`"label":"cluster"`, `"label":"bad name!"`),
+		"eleven fields": swap(`{"field":"severity"}`, eleven),
+		"no values":     swap(`"alerts_listed":5`, `"alerts_listed":0`),
+		"21 values":     swap(`"alerts_listed":5`, `"alerts_listed":21`),
+	} {
+		before := len(fr.inputs)
+		if a := x.as(t, routesWriter, http.MethodPut, "/api/v1/routes/"+routeID, body, "If-Match", `"3"`); a.status !=
+			http.StatusOK || len(fr.inputs) != before+1 {
+			t.Errorf("%s = %d %s", name, a.status, a.body)
+		}
+	}
+}
+
 // TestValidationMessages covers both forms in which kin-openapi reports schema errors.
 func TestValidationMessages(t *testing.T) {
 	for reason, want := range map[string][]string{
