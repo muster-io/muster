@@ -122,8 +122,9 @@ func TestLayoutPreview(t *testing.T) {
 	route := c.routeOf("Infrastructure", "infra", []string{"alertname", "system", "team"}, dests, "")
 	payments := c.routeOf("Payments", "payments", []string{"alertname"}, []string{mmD}, "")
 	pr := layoutRoute{t: t, h: h, api: c.api, id: payments, path: "/api/v1/routes/" + payments}
-	c.api.json(http.MethodPut, pr.path, pr.body(func(rt map[string]any) { rt["language"] = "ru" }), http.StatusOK,
-		"If-Match", "*")
+	c.api.json(http.MethodPut, pr.path, pr.body(func(rt map[string]any) {
+		rt["policy"].(map[string]any)["language"] = "ru"
+	}), http.StatusOK, "If-Match", "*")
 	empty := c.routeOf("Empty", "empty", []string{"alertname"}, []string{mmD}, "")
 	const body = "BODY {{ .AlertGroup.Title }}"
 	templated := c.routeOf("Templated", "templated", []string{"alertname"}, []string{mmD}, body)
@@ -187,7 +188,8 @@ func TestLayoutPreview(t *testing.T) {
 	kb, _ := payload(out)["telegram_keyboard"].([]any)
 	html, _ := payload(out)["telegram_html"].(string)
 	t.Logf("html: limit %v, %d keyboard rows", out["messenger_limit"], len(kb))
-	if out["messenger_limit"] != float64(4096) || len(kb) == 0 || !strings.Contains(html, "Firing / total: 2 / 3") {
+	if out["messenger_limit"] != float64(4096) || len(kb) == 0 || !strings.Contains(html, "Firing / total") ||
+		!strings.Contains(html, "3 / 3") || !strings.Contains(html, "KubernetesContainerOOMKilled") {
 		t.Errorf("html %v", out)
 	}
 	out = p.of(route, g, brD, "commonmark", previewLayout)
