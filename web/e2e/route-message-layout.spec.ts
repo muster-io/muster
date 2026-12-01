@@ -298,10 +298,18 @@ test("the Admin edits, applies and resets the message layout of a Route", async 
       "Firing / total=12 / 12",
       "cluster=prod",
     ]);
-  console.log("MATTERMOST ROOT AFTER APPLY", JSON.stringify((await rootPost())?.props));
+  // The text and the fields only: the buttons carry the callbacks' signatures.
+  const attachment = (await rootPost())?.props?.attachments?.[0];
+  console.log(
+    "MATTERMOST ROOT AFTER APPLY",
+    JSON.stringify({ text: attachment?.text, fields: attachment?.fields }),
+  );
+  // The Alert list above the text, no description and no other links.
+  expect(attachment?.text ?? "").toMatch(/^pod: checkout-api-01, .*\nContainer restarted/);
+  expect(attachment?.text ?? "").not.toContain("A container went over its memory limit.");
 
   // 4. Ten fields: "+ field" unavailable with the limit named. "Up to 21" is refused before a save; 3 lists three.
-  await expect(panel).toBeVisible();
+  await page.getByRole("button", { name: "+ field", exact: true }).click();
   await panel.getByRole("button", { name: "Teams", exact: true }).click();
   for (const label of ["pod", "namespace", "system", "team"]) {
     await panel.getByRole("button", { name: new RegExp(`^${label} — e\\.g\\. `) }).click();
