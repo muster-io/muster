@@ -13,7 +13,7 @@ import { useTranslation } from "react-i18next";
 import { useGetRoute } from "../api/gen/endpoints/routes/routes";
 import { RequirePermission } from "../components/app-shell";
 import { PageTitle } from "../components/docs-link";
-import { MessageLayoutEditor } from "../components/message-layout-editor";
+import { MessageLayoutEditor, PAGE_TITLE_ID } from "../components/message-layout-editor";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { buttonVariants } from "../components/ui/button";
 import { problemText } from "../lib/api";
@@ -41,7 +41,7 @@ export function MessageLayoutPage({ routeId }: { routeId: string }) {
           <ArrowLeftIcon aria-hidden="true" />
           <span className="min-w-0 wrap-anywhere">{route?.name ?? t("routes.edit.title")}</span>
         </Link>
-        <PageTitle docs="page.routes">
+        <PageTitle docs="page.routes" id={PAGE_TITLE_ID}>
           {route === undefined
             ? t("routes.messageLayout.title")
             : t("routes.messageLayout.pageTitle", { name: route.name })}

@@ -298,12 +298,7 @@ test("the Admin edits, applies and resets the message layout of a Route", async 
       "Firing / total=12 / 12",
       "cluster=prod",
     ]);
-  // The text and the fields only: the buttons carry the callbacks' signatures.
   const attachment = (await rootPost())?.props?.attachments?.[0];
-  console.log(
-    "MATTERMOST ROOT AFTER APPLY",
-    JSON.stringify({ text: attachment?.text, fields: attachment?.fields }),
-  );
   // The Alert list above the text, no description and no other links.
   expect(attachment?.text ?? "").toMatch(/^pod: checkout-api-01, .*\nContainer restarted/);
   expect(attachment?.text ?? "").not.toContain("A container went over its memory limit.");
@@ -315,7 +310,13 @@ test("the Admin edits, applies and resets the message layout of a Route", async 
     await panel.getByRole("button", { name: new RegExp(`^${label} — e\\.g\\. `) }).click();
   }
   expect(await chips(page)).toHaveLength(10);
-  await expect(page.getByRole("button", { name: "+ field", exact: true })).toBeDisabled();
+  // Unavailable but focusable: the focus is on it after the tenth field, and it names the limit.
+  const addField = page.getByRole("button", { name: "+ field", exact: true });
+  await expect(addField).toHaveAttribute("aria-disabled", "true");
+  await expect(addField).toBeFocused();
+  await expect(addField).toHaveAccessibleDescription(
+    "At most 10 fields: remove one to add another.",
+  );
   await expect(page.getByTestId("layout-fields-limit")).toHaveText(
     "At most 10 fields: remove one to add another.",
   );
@@ -551,8 +552,45 @@ test("a Viewer reads the layout; 360 px and Russian", async ({ browser }) => {
       await expect(
         page.getByTestId("layout-fields-panel").getByRole("button", { name: "Горят / всего" }),
       ).toBeVisible();
+      await expect(
+        page.getByTestId("layout-blocks").getByRole("heading", { name: "Пометки", exact: true }),
+      ).toBeVisible();
       await expectNoHorizontalScroll(page);
       await shot(page, `message-layout-ru-${width}`);
+      if (width === 1280) {
+        // The Verification in Russian: a field, the Alert list up from the keyboard, the description off, "Apply",
+        // the layout read back from the API, then "Reset to default".
+        await page
+          .getByTestId("layout-fields-panel")
+          .getByRole("button", { name: "Горят / всего", exact: true })
+          .click();
+        expect(await chips(page)).toEqual(["severity", "route", "teams", "started", "firing_total"]);
+        await row(page, "Список алертов").getByRole("button", { name: "Выше", exact: true }).focus();
+        await page.keyboard.press("Enter");
+        expect(await blocks(page)).toEqual(["fields", "alerts", "text", "labels"]);
+        await row(page, "Текст").getByRole("switch", { name: "Описание", exact: true }).click();
+        await expect(page.getByTestId("layout-unsaved")).toHaveText("Есть неприменённые изменения");
+        await applied(page);
+        await expect(page.getByTestId("layout-source")).toHaveText("Свой макет маршрута");
+        const ruSaved = await readRoute();
+        expect({
+          o: ruSaved.own_message_layout,
+          order: ruSaved.message_layout.order,
+          d: ruSaved.message_layout.show_description,
+          fields: ruSaved.message_layout.fields.map((f) => f.field),
+        }).toEqual({
+          o: true,
+          order: ["fields", "alerts", "text", "labels"],
+          d: false,
+          fields: ["severity", "route", "teams", "started", "firing_total"],
+        });
+        await shot(page, "message-layout-ru-applied-1280");
+        await page.getByTestId("layout-reset").click();
+        await expect(page.getByTestId("layout-source")).toHaveText("Макет Muster по умолчанию");
+        await expect.poll(() => chips(page)).toEqual(["severity", "route", "teams", "started"]);
+        expect((await readRoute()).own_message_layout).toBe(false);
+        await shot(page, "message-layout-ru-reset-1280");
+      }
       if (width === 360) {
         await page.goto(
           `/admin/audit-log?action=route.updated&resource_type=route&resource_id=${routeId}`,

@@ -10,7 +10,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import i18n from "../i18n";
@@ -106,6 +106,9 @@ describe("the fields", () => {
       .toHaveTextContent("In Mattermost the fields always show under the text");
     expect(page.getByTestId("layout-fields-panel").elements()).toHaveLength(0);
     expect(suggestionReads).toBe(0);
+    // The text of the button is "+ field" alone, with no icon beside it.
+    expect(button("+ field").element().textContent).toBe("+ field");
+    expect(button("+ field").element().querySelector("svg")).toBeNull();
 
     await button("+ field").click();
     const panel = page.getByTestId("layout-fields-panel");
@@ -141,6 +144,11 @@ describe("the fields", () => {
     await expect.element(button("Firing / total")).toBeDisabled();
     await expect.element(button("cluster — e.g. prod")).not.toBeInTheDocument();
     await expect.element(page.getByRole("status")).toHaveTextContent("Added cluster");
+    // Once every suggested label is a field, the panel says so in words of its own.
+    await button("pod — e.g. checkout-api-7d9f4").click();
+    await expect
+      .element(page.getByTestId("layout-fields-suggest-empty"))
+      .toHaveTextContent("All suggested labels are already fields.");
   });
 
   test("a chip is removed, and the focus goes to the next one", async () => {
@@ -162,21 +170,29 @@ describe("the fields", () => {
     await button("+ field").click();
     await button("Firing / total").click();
     expect(chips()).toHaveLength(10);
-    await expect.element(button("+ field")).toBeDisabled();
+    // The panel closes and the focus goes to "+ field", unavailable but focusable, which names the limit.
     await expect.element(page.getByTestId("layout-fields-panel")).not.toBeInTheDocument();
+    const add = button("+ field");
+    await expect.element(add).toHaveAttribute("aria-disabled", "true");
+    await expect.element(add).not.toHaveAttribute("disabled");
+    await expect.poll(() => document.activeElement?.id).toBe("fields-add");
     const limit = page.getByTestId("layout-fields-limit");
     await expect.element(limit).toHaveTextContent("At most 10 fields: remove one to add another.");
-    await expect.element(button("+ field")).toHaveAttribute("aria-describedby", limit.element().id);
+    await expect.element(add).toHaveAttribute("aria-describedby", limit.element().id);
+    // Pressing it from the keyboard opens nothing.
+    await userEvent.keyboard("{Enter}");
+    expect(page.getByTestId("layout-fields-panel").elements()).toHaveLength(0);
+    expect(chips()).toHaveLength(10);
     // Removing one makes "+ field" available again.
     await button("Remove l0").click();
-    await expect.element(button("+ field")).toBeEnabled();
+    await expect.element(add).toHaveAttribute("aria-disabled", "false");
     await expect.element(limit).not.toBeInTheDocument();
   });
 
   test("the limit, the catalogue and the hint in Russian", async () => {
     await i18n.changeLanguage("ru");
     await renderFields(Array.from({ length: 10 }, (_, i) => ({ field: "label", label: `l${i}` })));
-    await expect.element(button("+ поле")).toBeDisabled();
+    await expect.element(button("+ поле")).toHaveAttribute("aria-disabled", "true");
     await expect
       .element(page.getByTestId("layout-fields-limit"))
       .toHaveTextContent("Не больше 10 полей: уберите одно, чтобы добавить другое.");

@@ -2922,6 +2922,7 @@
       "alertsListedName_one": "Up to {{count}} value",
       "alertsListedName_other": "Up to {{count}} values",
       "alertsListedRange": "Enter a whole number from {{min}} to {{max}}.",
+      "allLabelsAdded": "All suggested labels are already fields.",
       "alwaysShown": "always shown",
       "apply": "Apply to the Route",
       "block": {
@@ -2953,6 +2954,7 @@
         "title": "#N title and the status as a word"
       },
       "hidden": "hidden",
+      "hiddenProblem": "{{block}} — the block is hidden: {{problem}} Show it to correct the value.",
       "hint": "Applies to every Destination of the Route",
       "keepTemplate": "Keep the template",
       "leave": {
