@@ -6642,6 +6642,160 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '501':
           $ref: '#/components/responses/NotImplemented'
+  /destinations/{destination_id}/test-runs:
+    post:
+      operationId: createDestinationTestRun
+      tags:
+      - Destinations
+      summary: Start a step-by-step test
+      description: 'Starts a test run of the Destination from a source — a recent Alert Group of one of its Routes or the
+        built-in example, as `testDestination` takes it — and a Severity level, by default the source''s, and makes its
+        first step, `created`: the Root message, Loud, marked "🧪 Test message", through the interactive path. The run
+        is stored, so that any replica makes its next step; several runs, of one person or of several, go on at once on
+        one Destination and share nothing. A run ends when its last step is made, on `deleteDestinationTestRun`, or once
+        it has made no step for `destination_test.idle_timeout` (1 hour) on the business clock; then its steps and
+        reads answer `404`, and its Test messages stay in the Destination. A run writes no Alert Group, Timeline or
+        delivery and counts in no statistic; its requests count only in `muster_client_requests_total` with the
+        client `interactive`. A first step that succeeds on a Broken Destination ends the Broken state. Each step that
+        sends is audited as `destination.tested`. A Destination of a type whose steps this build cannot make answers
+        `501`; in this build only Mattermost Destinations have them.'
+      x-permission: destinations:test
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/DestinationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DestinationTestRunRequest'
+      responses:
+        '201':
+          description: The run, with the result of its first step.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DestinationTestRun'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+  /destinations/{destination_id}/test-runs/{run_id}:
+    get:
+      operationId: getDestinationTestRun
+      tags:
+      - Destinations
+      summary: Read a step-by-step test
+      description: The run with its source, its Severity level, the steps made — and the last step tried when it failed —
+        with their results, the next step and the presses on its Test messages that reached Muster. A run of another
+        Destination, an ended or an expired one answers `404`; reading a run makes no step and does not keep it from
+        expiring.
+      x-permission: destinations:test
+      x-listener: app
+      security:
+      - sessionCookie: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/DestinationId'
+      - $ref: '#/components/parameters/DestinationTestRunId'
+      responses:
+        '200':
+          description: The run.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DestinationTestRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    delete:
+      operationId: deleteDestinationTestRun
+      tags:
+      - Destinations
+      summary: End a step-by-step test
+      description: Ends the run before its last step. Its Test messages stay in the Destination; ending a run is not
+        audited. An ended or expired run answers `404`.
+      x-permission: destinations:test
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/DestinationId'
+      - $ref: '#/components/parameters/DestinationTestRunId'
+      responses:
+        '204':
+          description: Ended.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /destinations/{destination_id}/test-runs/{run_id}/steps:
+    post:
+      operationId: createDestinationTestRunStep
+      tags:
+      - Destinations
+      summary: Make the next step of a step-by-step test
+      description: 'Makes the next step of the run, in the order `created`, `new_alert`, `acknowledge`, `reminder`,
+        `takeover`, `snooze`, `resolve`, `unresolve`, each a valid transition of the step before it, and answers its
+        result. Each step sends what delivery sends for that lifecycle event to the Destination — an edit of the Root
+        message, a Thread reply, or both, as the Loud and Quiet table says — with the compact layout and the
+        Destination''s button set, through the interactive path under `delivery.interactive_budget`; it never
+        mentions anyone: a Loud step writes whom it would mention as plain text after "Would mention:". A step that got
+        no limiter token in time ends with `error_class` `limited`, and a step that failed stops the run: the next call
+        makes that same step again ("Try again"). After the last step, `unresolve`, the run has ended, so a further
+        call answers `404`, as a call on an ended or expired run does. Each step that sends is audited as
+        `destination.tested` with the run and the step. Takes no body.'
+      x-permission: destinations:test
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/DestinationId'
+      - $ref: '#/components/parameters/DestinationTestRunId'
+      responses:
+        '201':
+          description: The result of the step made.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DestinationTestStepResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
   /destinations/{destination_id}/secrets:
     get:
       operationId: listDestinationSecrets
@@ -9972,6 +10126,13 @@ components:
       in: path
       required: true
       description: Destination `public_id`.
+      schema:
+        $ref: '#/components/schemas/PublicId'
+    DestinationTestRunId:
+      name: run_id
+      in: path
+      required: true
+      description: The `public_id` of a step-by-step test of the Destination (`DT…`).
       schema:
         $ref: '#/components/schemas/PublicId'
     UserId:
@@ -20773,12 +20934,16 @@ components:
             `none` when the press reached Muster''s callback; otherwise `error` says to add the host of `MUSTER_INGEST_URL`
             to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server, and `limited` means no
             limiter token was free for it; `event` and `create` — the requests of an outgoing webhook. A Slack
-            Destination''s `message` is sent with `chat.postMessage`.'
+            Destination''s `message` is sent with `chat.postMessage`. In a step of a step-by-step test (`requests` of
+            `DestinationTestStepResult`): `message` — the Root message posted by the step `created`, `update` — an
+            edit of it, `reply_in_thread` — a Thread reply under it.'
           enum:
           - message
           - press
           - event
           - create
+          - update
+          - reply_in_thread
         request:
           $ref: '#/components/schemas/RenderedRequest'
         response_status:
@@ -20840,6 +21005,211 @@ components:
           description: The check run of the requests this test made (`CR…`); `listRequestLog` with `run` and the
             Destination lists them.
           $ref: '#/components/schemas/PublicId'
+    DestinationTestRunRequest:
+      type: object
+      required:
+      - source
+      properties:
+        source:
+          $ref: '#/components/schemas/TestSource'
+        severity_level:
+          description: The Severity level of the Test message; the source's when it is left out.
+          $ref: '#/components/schemas/SeverityLevel'
+    TestRunStepName:
+      type: string
+      description: 'A step of a step-by-step test, in their order (C-42.FR-2): `created` — the Root message, Loud;
+        `new_alert` — a second Alert joins, Loud: an edit and a Thread reply; `acknowledge` — by the person who runs the
+        test as the Owner, or by "Example person" when a Service account runs it: an edit; `reminder` — a Thread reply
+        to the Owner with "Still on it" and "Unack", Loud; `takeover` — by "Example person" ("Second example person" for
+        a Service account), Loud: an edit and a Thread reply; `snooze` — for the first Snooze duration of the
+        Destination''s button set, or 1 hour: an edit; `resolve` — by the person who runs the test: an edit;
+        `unresolve` — Firing again without an Owner: an edit.'
+      enum:
+      - created
+      - new_alert
+      - acknowledge
+      - reminder
+      - takeover
+      - snooze
+      - resolve
+      - unresolve
+    WouldMentionKind:
+      type: string
+      description: 'Whom a Loud step would mention: everyone in the chat (`everyone`), a person (`user`), a messenger
+        group (`group`), a Team by its Team mention (`team`), the On-call of a Team (`on_call`), and the Owner of a
+        Reminder (`owner`) and the previous Owner of a Takeover (`previous_owner`), whom L1 mentions whatever the
+        Mention entries.'
+      enum:
+      - everyone
+      - user
+      - group
+      - team
+      - on_call
+      - owner
+      - previous_owner
+    WouldMentionReason:
+      type:
+      - string
+      - 'null'
+      description: 'Why the entry would mention nobody, null when it would mention `name`: `no_account_link` — the
+        person has no linked account in the Destination''s Identity space; `deleted` — the User or the Team was
+        deleted; `no_team_mention` — the Team has no Team mention for the Destination''s Connection; `no_on_call` — the
+        Team''s main Schedule has nobody on call now; `no_teams` — the source has no Teams for a target from the label;
+        `example_person` — the Owner is one of the example people a test made up; and the reasons of
+        `MentionUnavailableReason` for a target the Connection cannot mention now.'
+      enum:
+      - no_account_link
+      - deleted
+      - no_team_mention
+      - no_on_call
+      - no_teams
+      - example_person
+      - telegram_no_groups
+      - usergroups_read_missing
+      - bridge_no_group_mentions
+      - bridge_not_declared
+      - messenger_has_no_token
+      - null
+    WouldMentionEntry:
+      type: object
+      required:
+      - kind
+      - name
+      - team
+      - reason
+      properties:
+        kind:
+          $ref: '#/components/schemas/WouldMentionKind'
+        name:
+          type: string
+          description: The name it would mention — a username, a group, a Team mention or the word of everyone, without
+            `@` — or, when it would mention nobody, what the entry names.
+        team:
+          type:
+          - string
+          - 'null'
+          description: The Team an On-call or a target from the label is of, by name; null otherwise.
+        reason:
+          $ref: '#/components/schemas/WouldMentionReason'
+    WouldMention:
+      type: object
+      description: 'Whom a Loud step would mention (C-42.FR-4): for each Mention entry of the Destination for the step''s
+        event, in their order, each person, messenger group, Team and On-call it names, and each entry that would
+        mention nobody with its reason; for the Reminder the Owner, and for the Takeover the previous Owner. The Test
+        message mentions none of them: it writes the names after "Would mention:" as plain text.'
+      required:
+      - entries
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/WouldMentionEntry'
+    TestMessageButton:
+      type: object
+      description: A button the Test message shows after the step, from the Destination's button set (C-42.FR-5).
+      required:
+      - message
+      - command
+      - label
+      properties:
+        message:
+          type: string
+          description: '`root` — on the Root message; `reply` — on the Thread reply of the step, the Reminder''s.'
+          enum:
+          - root
+          - reply
+        command:
+          type: string
+        label:
+          type: string
+    DestinationTestStepResult:
+      type: object
+      required:
+      - name
+      - requests
+      - would_mention
+      - buttons
+      - made_at
+      properties:
+        name:
+          $ref: '#/components/schemas/TestRunStepName'
+        requests:
+          type: array
+          description: Each request of the step, in order, with Secrets, the Signing secret and tokens masked and the
+            answer truncated and masked. The step failed when one of them has an `error_class` other than `none`.
+          items:
+            $ref: '#/components/schemas/TestStep'
+        would_mention:
+          description: Whom the step would mention; null for a Quiet step.
+          oneOf:
+          - $ref: '#/components/schemas/WouldMention'
+          - type: 'null'
+        buttons:
+          type: array
+          items:
+            $ref: '#/components/schemas/TestMessageButton'
+        made_at:
+          type: string
+          format: date-time
+          description: When the step was made or tried, on the business clock.
+    DestinationTestPress:
+      type: object
+      description: A press on a Test message of the run that reached Muster (C-42.FR-5).
+      required:
+      - at
+      - person
+      - button
+      properties:
+        at:
+          type: string
+          format: date-time
+        person:
+          type: string
+          description: Who pressed, as the messenger names them.
+        button:
+          type: string
+          description: The command of the button pressed.
+    DestinationTestRun:
+      type: object
+      required:
+      - id
+      - source
+      - severity_level
+      - steps
+      - next_step
+      - presses
+      - created_at
+      - expires_at
+      properties:
+        id:
+          $ref: '#/components/schemas/PublicId'
+        source:
+          $ref: '#/components/schemas/TestSource'
+        severity_level:
+          $ref: '#/components/schemas/SeverityLevel'
+        steps:
+          type: array
+          description: The steps made, in order, and the step last tried when it failed, which the next call of
+            `createDestinationTestRunStep` makes again.
+          items:
+            $ref: '#/components/schemas/DestinationTestStepResult'
+        next_step:
+          description: The step the next call of `createDestinationTestRunStep` makes; a run whose last step was made
+            has ended.
+          $ref: '#/components/schemas/TestRunStepName'
+        presses:
+          type: array
+          description: The presses on the run's Test messages that reached Muster, in order; empty in this build.
+          items:
+            $ref: '#/components/schemas/DestinationTestPress'
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+          description: When the run ends unless it makes a step before, its last step or its start plus
+            `destination_test.idle_timeout`, on the business clock.
     DestinationPreviewRequest:
       type: object
       required:

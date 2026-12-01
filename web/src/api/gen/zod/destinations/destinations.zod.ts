@@ -6540,7 +6540,7 @@ export const testDestinationResponseRequestLogRunRegExp = new RegExp('^[A-HJKMNP
 
 export const TestDestinationResponse = zod.object({
   "steps": zod.array(zod.object({
-  "name": zod.enum(['message', 'press', 'event', 'create']).describe('`message` — the test message to a messenger; `press` — for a Mattermost Destination, the bot\'s own press of the test message\'s first button (`POST /api/v4/posts/{post_id}/actions/{action_id}`): `error_class` `none` when the press reached Muster\'s callback; otherwise `error` says to add the host of `MUSTER_INGEST_URL` to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server, and `limited` means no limiter token was free for it; `event` and `create` — the requests of an outgoing webhook. A Slack Destination\'s `message` is sent with `chat.postMessage`.'),
+  "name": zod.enum(['message', 'press', 'event', 'create', 'update', 'reply_in_thread']).describe('`message` — the test message to a messenger; `press` — for a Mattermost Destination, the bot\'s own press of the test message\'s first button (`POST /api/v4/posts/{post_id}/actions/{action_id}`): `error_class` `none` when the press reached Muster\'s callback; otherwise `error` says to add the host of `MUSTER_INGEST_URL` to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server, and `limited` means no limiter token was free for it; `event` and `create` — the requests of an outgoing webhook. A Slack Destination\'s `message` is sent with `chat.postMessage`. In a step of a step-by-step test (`requests` of `DestinationTestStepResult`): `message` — the Root message posted by the step `created`, `update` — an edit of it, `reply_in_thread` — a Thread reply under it.'),
   "request": zod.object({
   "method": zod.string(),
   "url": zod.string(),
@@ -6602,6 +6602,220 @@ export const PreviewDestinationResponse = zod.object({
   "body": zod.string().nullish()
 }).optional().describe('A request as it would be or was sent, with Secrets, the Signing secret and tokens masked.')
 }))
+})
+
+/**
+ * Starts a test run of the Destination from a source — a recent Alert Group of one of its Routes or the built-in example, as `testDestination` takes it — and a Severity level, by default the source's, and makes its first step, `created`: the Root message, Loud, marked "🧪 Test message", through the interactive path. The run is stored, so that any replica makes its next step; several runs, of one person or of several, go on at once on one Destination and share nothing. A run ends when its last step is made, on `deleteDestinationTestRun`, or once it has made no step for `destination_test.idle_timeout` (1 hour) on the business clock; then its steps and reads answer `404`, and its Test messages stay in the Destination. A run writes no Alert Group, Timeline or delivery and counts in no statistic; its requests count only in `muster_client_requests_total` with the client `interactive`. A first step that succeeds on a Broken Destination ends the Broken state. Each step that sends is audited as `destination.tested`. A Destination of a type whose steps this build cannot make answers `501`; in this build only Mattermost Destinations have them.
+ * @summary Start a step-by-step test
+ */
+export const createDestinationTestRunPathDestinationIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+
+
+export const CreateDestinationTestRunParams = zod.object({
+  "destination_id": zod.string().regex(createDestinationTestRunPathDestinationIdRegExp).describe('Destination `public_id`.')
+})
+
+export const CreateDestinationTestRunBody = zod.object({
+  "source": zod.object({
+  "kind": zod.enum(['alert_group', 'example']),
+  "alert_group_id": zod.string().nullish().describe('A recent Alert Group of one of the Destination\'s Routes; required for `alert_group`.')
+}),
+  "severity_level": zod.enum(['critical', 'warning', 'info']).optional().describe('The Severity level of the Test message; the source\'s when it is left out.')
+})
+
+export const createDestinationTestRunResponseIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+
+
+
+export const CreateDestinationTestRunResponse = zod.object({
+  "id": zod.string().regex(createDestinationTestRunResponseIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "source": zod.object({
+  "kind": zod.enum(['alert_group', 'example']),
+  "alert_group_id": zod.string().nullish().describe('A recent Alert Group of one of the Destination\'s Routes; required for `alert_group`.')
+}),
+  "severity_level": zod.enum(['critical', 'warning', 'info']),
+  "steps": zod.array(zod.object({
+  "name": zod.enum(['created', 'new_alert', 'acknowledge', 'reminder', 'takeover', 'snooze', 'resolve', 'unresolve']).describe('A step of a step-by-step test, in their order (C-42.FR-2): `created` — the Root message, Loud; `new_alert` — a second Alert joins, Loud: an edit and a Thread reply; `acknowledge` — by the person who runs the test as the Owner, or by "Example person" when a Service account runs it: an edit; `reminder` — a Thread reply to the Owner with "Still on it" and "Unack", Loud; `takeover` — by "Example person" ("Second example person" for a Service account), Loud: an edit and a Thread reply; `snooze` — for the first Snooze duration of the Destination\'s button set, or 1 hour: an edit; `resolve` — by the person who runs the test: an edit; `unresolve` — Firing again without an Owner: an edit.'),
+  "requests": zod.array(zod.object({
+  "name": zod.enum(['message', 'press', 'event', 'create', 'update', 'reply_in_thread']).describe('`message` — the test message to a messenger; `press` — for a Mattermost Destination, the bot\'s own press of the test message\'s first button (`POST /api/v4/posts/{post_id}/actions/{action_id}`): `error_class` `none` when the press reached Muster\'s callback; otherwise `error` says to add the host of `MUSTER_INGEST_URL` to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server, and `limited` means no limiter token was free for it; `event` and `create` — the requests of an outgoing webhook. A Slack Destination\'s `message` is sent with `chat.postMessage`. In a step of a step-by-step test (`requests` of `DestinationTestStepResult`): `message` — the Root message posted by the step `created`, `update` — an edit of it, `reply_in_thread` — a Thread reply under it.'),
+  "request": zod.object({
+  "method": zod.string(),
+  "url": zod.string(),
+  "headers": zod.array(zod.object({
+  "name": zod.string().min(1),
+  "value": zod.string().describe('Go template; may reference `{{ .Secrets.<name> }}`, never a Secret value.')
+})),
+  "body": zod.string().nullish()
+}).optional().describe('A request as it would be or was sent, with Secrets, the Signing secret and tokens masked.'),
+  "response_status": zod.int().nullish(),
+  "response_body": zod.string().nullish().describe('Truncated. Untrusted text; render as plain text. Secrets, the Signing secret and tokens are masked.'),
+  "extracted": zod.record(zod.string(), zod.string()).optional(),
+  "duration_ms": zod.int(),
+  "error_class": zod.enum(['none', 'retry_after', 'transient', 'fatal', 'unknown', 'template_error', 'blocked', 'limited']).describe('How a delivery attempt ended. `limited`: no limiter token was free within `delivery.interactive_budget`, so nothing was sent (a test only; the attempt did not reach the remote side).'),
+  "error": zod.string().nullish().describe('What failed, in English. Secrets, the Signing secret and tokens are masked. Clients show it as the detail of `error_code`, or of `error_class` without one.'),
+  "error_code": zod.union([zod.literal('press_not_reached'),zod.literal('bot_unknown'),zod.literal(null)]).nullish().describe('What failed in a step where `error_class` does not tell it, for the `press` step of a Mattermost Destination: `press_not_reached` — the bot pressed the button, but the press did not reach Muster\'s callback; `error` names the host of `MUSTER_INGEST_URL` to add to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server; `bot_unknown` — no Connection check has learned the bot yet, so it did not press; run the Connection check, then test again. Null otherwise.')
+})).describe('Each request of the step, in order, with Secrets, the Signing secret and tokens masked and the answer truncated and masked. The step failed when one of them has an `error_class` other than `none`.'),
+  "would_mention": zod.union([zod.object({
+  "entries": zod.array(zod.object({
+  "kind": zod.enum(['everyone', 'user', 'group', 'team', 'on_call', 'owner', 'previous_owner']).describe('Whom a Loud step would mention: everyone in the chat (`everyone`), a person (`user`), a messenger group (`group`), a Team by its Team mention (`team`), the On-call of a Team (`on_call`), and the Owner of a Reminder (`owner`) and the previous Owner of a Takeover (`previous_owner`), whom L1 mentions whatever the Mention entries.'),
+  "name": zod.string().describe('The name it would mention — a username, a group, a Team mention or the word of everyone, without `@` — or, when it would mention nobody, what the entry names.'),
+  "team": zod.string().nullable().describe('The Team an On-call or a target from the label is of, by name; null otherwise.'),
+  "reason": zod.union([zod.literal('no_account_link'),zod.literal('deleted'),zod.literal('no_team_mention'),zod.literal('no_on_call'),zod.literal('no_teams'),zod.literal('example_person'),zod.literal('telegram_no_groups'),zod.literal('usergroups_read_missing'),zod.literal('bridge_no_group_mentions'),zod.literal('bridge_not_declared'),zod.literal('messenger_has_no_token'),zod.literal(null)]).nullable().describe('Why the entry would mention nobody, null when it would mention `name`: `no_account_link` — the person has no linked account in the Destination\'s Identity space; `deleted` — the User or the Team was deleted; `no_team_mention` — the Team has no Team mention for the Destination\'s Connection; `no_on_call` — the Team\'s main Schedule has nobody on call now; `no_teams` — the source has no Teams for a target from the label; `example_person` — the Owner is one of the example people a test made up; and the reasons of `MentionUnavailableReason` for a target the Connection cannot mention now.')
+}))
+}).describe('Whom a Loud step would mention (C-42.FR-4): for each Mention entry of the Destination for the step\'s event, in their order, each person, messenger group, Team and On-call it names, and each entry that would mention nobody with its reason; for the Reminder the Owner, and for the Takeover the previous Owner. The Test message mentions none of them: it writes the names after "Would mention:" as plain text.'),zod.null()]).describe('Whom the step would mention; null for a Quiet step.'),
+  "buttons": zod.array(zod.object({
+  "message": zod.enum(['root', 'reply']).describe('`root` — on the Root message; `reply` — on the Thread reply of the step, the Reminder\'s.'),
+  "command": zod.string(),
+  "label": zod.string()
+}).describe('A button the Test message shows after the step, from the Destination\'s button set (C-42.FR-5).')),
+  "made_at": zod.iso.datetime({"offset":true}).describe('When the step was made or tried, on the business clock.')
+})).describe('The steps made, in order, and the step last tried when it failed, which the next call of `createDestinationTestRunStep` makes again.'),
+  "next_step": zod.enum(['created', 'new_alert', 'acknowledge', 'reminder', 'takeover', 'snooze', 'resolve', 'unresolve']).describe('The step the next call of `createDestinationTestRunStep` makes; a run whose last step was made has ended.'),
+  "presses": zod.array(zod.object({
+  "at": zod.iso.datetime({"offset":true}),
+  "person": zod.string().describe('Who pressed, as the messenger names them.'),
+  "button": zod.string().describe('The command of the button pressed.')
+}).describe('A press on a Test message of the run that reached Muster (C-42.FR-5).')).describe('The presses on the run\'s Test messages that reached Muster, in order; empty in this build.'),
+  "created_at": zod.iso.datetime({"offset":true}),
+  "expires_at": zod.iso.datetime({"offset":true}).describe('When the run ends unless it makes a step before, its last step or its start plus `destination_test.idle_timeout`, on the business clock.')
+})
+
+/**
+ * The run with its source, its Severity level, the steps made — and the last step tried when it failed — with their results, the next step and the presses on its Test messages that reached Muster. A run of another Destination, an ended or an expired one answers `404`; reading a run makes no step and does not keep it from expiring.
+ * @summary Read a step-by-step test
+ */
+export const getDestinationTestRunPathDestinationIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const getDestinationTestRunPathRunIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+
+
+export const GetDestinationTestRunParams = zod.object({
+  "destination_id": zod.string().regex(getDestinationTestRunPathDestinationIdRegExp).describe('Destination `public_id`.'),
+  "run_id": zod.string().regex(getDestinationTestRunPathRunIdRegExp).describe('The `public_id` of a step-by-step test of the Destination (`DT…`).')
+})
+
+export const getDestinationTestRunResponseIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+
+
+
+export const GetDestinationTestRunResponse = zod.object({
+  "id": zod.string().regex(getDestinationTestRunResponseIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "source": zod.object({
+  "kind": zod.enum(['alert_group', 'example']),
+  "alert_group_id": zod.string().nullish().describe('A recent Alert Group of one of the Destination\'s Routes; required for `alert_group`.')
+}),
+  "severity_level": zod.enum(['critical', 'warning', 'info']),
+  "steps": zod.array(zod.object({
+  "name": zod.enum(['created', 'new_alert', 'acknowledge', 'reminder', 'takeover', 'snooze', 'resolve', 'unresolve']).describe('A step of a step-by-step test, in their order (C-42.FR-2): `created` — the Root message, Loud; `new_alert` — a second Alert joins, Loud: an edit and a Thread reply; `acknowledge` — by the person who runs the test as the Owner, or by "Example person" when a Service account runs it: an edit; `reminder` — a Thread reply to the Owner with "Still on it" and "Unack", Loud; `takeover` — by "Example person" ("Second example person" for a Service account), Loud: an edit and a Thread reply; `snooze` — for the first Snooze duration of the Destination\'s button set, or 1 hour: an edit; `resolve` — by the person who runs the test: an edit; `unresolve` — Firing again without an Owner: an edit.'),
+  "requests": zod.array(zod.object({
+  "name": zod.enum(['message', 'press', 'event', 'create', 'update', 'reply_in_thread']).describe('`message` — the test message to a messenger; `press` — for a Mattermost Destination, the bot\'s own press of the test message\'s first button (`POST /api/v4/posts/{post_id}/actions/{action_id}`): `error_class` `none` when the press reached Muster\'s callback; otherwise `error` says to add the host of `MUSTER_INGEST_URL` to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server, and `limited` means no limiter token was free for it; `event` and `create` — the requests of an outgoing webhook. A Slack Destination\'s `message` is sent with `chat.postMessage`. In a step of a step-by-step test (`requests` of `DestinationTestStepResult`): `message` — the Root message posted by the step `created`, `update` — an edit of it, `reply_in_thread` — a Thread reply under it.'),
+  "request": zod.object({
+  "method": zod.string(),
+  "url": zod.string(),
+  "headers": zod.array(zod.object({
+  "name": zod.string().min(1),
+  "value": zod.string().describe('Go template; may reference `{{ .Secrets.<name> }}`, never a Secret value.')
+})),
+  "body": zod.string().nullish()
+}).optional().describe('A request as it would be or was sent, with Secrets, the Signing secret and tokens masked.'),
+  "response_status": zod.int().nullish(),
+  "response_body": zod.string().nullish().describe('Truncated. Untrusted text; render as plain text. Secrets, the Signing secret and tokens are masked.'),
+  "extracted": zod.record(zod.string(), zod.string()).optional(),
+  "duration_ms": zod.int(),
+  "error_class": zod.enum(['none', 'retry_after', 'transient', 'fatal', 'unknown', 'template_error', 'blocked', 'limited']).describe('How a delivery attempt ended. `limited`: no limiter token was free within `delivery.interactive_budget`, so nothing was sent (a test only; the attempt did not reach the remote side).'),
+  "error": zod.string().nullish().describe('What failed, in English. Secrets, the Signing secret and tokens are masked. Clients show it as the detail of `error_code`, or of `error_class` without one.'),
+  "error_code": zod.union([zod.literal('press_not_reached'),zod.literal('bot_unknown'),zod.literal(null)]).nullish().describe('What failed in a step where `error_class` does not tell it, for the `press` step of a Mattermost Destination: `press_not_reached` — the bot pressed the button, but the press did not reach Muster\'s callback; `error` names the host of `MUSTER_INGEST_URL` to add to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server; `bot_unknown` — no Connection check has learned the bot yet, so it did not press; run the Connection check, then test again. Null otherwise.')
+})).describe('Each request of the step, in order, with Secrets, the Signing secret and tokens masked and the answer truncated and masked. The step failed when one of them has an `error_class` other than `none`.'),
+  "would_mention": zod.union([zod.object({
+  "entries": zod.array(zod.object({
+  "kind": zod.enum(['everyone', 'user', 'group', 'team', 'on_call', 'owner', 'previous_owner']).describe('Whom a Loud step would mention: everyone in the chat (`everyone`), a person (`user`), a messenger group (`group`), a Team by its Team mention (`team`), the On-call of a Team (`on_call`), and the Owner of a Reminder (`owner`) and the previous Owner of a Takeover (`previous_owner`), whom L1 mentions whatever the Mention entries.'),
+  "name": zod.string().describe('The name it would mention — a username, a group, a Team mention or the word of everyone, without `@` — or, when it would mention nobody, what the entry names.'),
+  "team": zod.string().nullable().describe('The Team an On-call or a target from the label is of, by name; null otherwise.'),
+  "reason": zod.union([zod.literal('no_account_link'),zod.literal('deleted'),zod.literal('no_team_mention'),zod.literal('no_on_call'),zod.literal('no_teams'),zod.literal('example_person'),zod.literal('telegram_no_groups'),zod.literal('usergroups_read_missing'),zod.literal('bridge_no_group_mentions'),zod.literal('bridge_not_declared'),zod.literal('messenger_has_no_token'),zod.literal(null)]).nullable().describe('Why the entry would mention nobody, null when it would mention `name`: `no_account_link` — the person has no linked account in the Destination\'s Identity space; `deleted` — the User or the Team was deleted; `no_team_mention` — the Team has no Team mention for the Destination\'s Connection; `no_on_call` — the Team\'s main Schedule has nobody on call now; `no_teams` — the source has no Teams for a target from the label; `example_person` — the Owner is one of the example people a test made up; and the reasons of `MentionUnavailableReason` for a target the Connection cannot mention now.')
+}))
+}).describe('Whom a Loud step would mention (C-42.FR-4): for each Mention entry of the Destination for the step\'s event, in their order, each person, messenger group, Team and On-call it names, and each entry that would mention nobody with its reason; for the Reminder the Owner, and for the Takeover the previous Owner. The Test message mentions none of them: it writes the names after "Would mention:" as plain text.'),zod.null()]).describe('Whom the step would mention; null for a Quiet step.'),
+  "buttons": zod.array(zod.object({
+  "message": zod.enum(['root', 'reply']).describe('`root` — on the Root message; `reply` — on the Thread reply of the step, the Reminder\'s.'),
+  "command": zod.string(),
+  "label": zod.string()
+}).describe('A button the Test message shows after the step, from the Destination\'s button set (C-42.FR-5).')),
+  "made_at": zod.iso.datetime({"offset":true}).describe('When the step was made or tried, on the business clock.')
+})).describe('The steps made, in order, and the step last tried when it failed, which the next call of `createDestinationTestRunStep` makes again.'),
+  "next_step": zod.enum(['created', 'new_alert', 'acknowledge', 'reminder', 'takeover', 'snooze', 'resolve', 'unresolve']).describe('The step the next call of `createDestinationTestRunStep` makes; a run whose last step was made has ended.'),
+  "presses": zod.array(zod.object({
+  "at": zod.iso.datetime({"offset":true}),
+  "person": zod.string().describe('Who pressed, as the messenger names them.'),
+  "button": zod.string().describe('The command of the button pressed.')
+}).describe('A press on a Test message of the run that reached Muster (C-42.FR-5).')).describe('The presses on the run\'s Test messages that reached Muster, in order; empty in this build.'),
+  "created_at": zod.iso.datetime({"offset":true}),
+  "expires_at": zod.iso.datetime({"offset":true}).describe('When the run ends unless it makes a step before, its last step or its start plus `destination_test.idle_timeout`, on the business clock.')
+})
+
+/**
+ * Ends the run before its last step. Its Test messages stay in the Destination; ending a run is not audited. An ended or expired run answers `404`.
+ * @summary End a step-by-step test
+ */
+export const deleteDestinationTestRunPathDestinationIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const deleteDestinationTestRunPathRunIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+
+
+export const DeleteDestinationTestRunParams = zod.object({
+  "destination_id": zod.string().regex(deleteDestinationTestRunPathDestinationIdRegExp).describe('Destination `public_id`.'),
+  "run_id": zod.string().regex(deleteDestinationTestRunPathRunIdRegExp).describe('The `public_id` of a step-by-step test of the Destination (`DT…`).')
+})
+
+export const DeleteDestinationTestRunResponse = zod.void()
+
+/**
+ * Makes the next step of the run, in the order `created`, `new_alert`, `acknowledge`, `reminder`, `takeover`, `snooze`, `resolve`, `unresolve`, each a valid transition of the step before it, and answers its result. Each step sends what delivery sends for that lifecycle event to the Destination — an edit of the Root message, a Thread reply, or both, as the Loud and Quiet table says — with the compact layout and the Destination's button set, through the interactive path under `delivery.interactive_budget`; it never mentions anyone: a Loud step writes whom it would mention as plain text after "Would mention:". A step that got no limiter token in time ends with `error_class` `limited`, and a step that failed stops the run: the next call makes that same step again ("Try again"). After the last step, `unresolve`, the run has ended, so a further call answers `404`, as a call on an ended or expired run does. Each step that sends is audited as `destination.tested` with the run and the step. Takes no body.
+ * @summary Make the next step of a step-by-step test
+ */
+export const createDestinationTestRunStepPathDestinationIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const createDestinationTestRunStepPathRunIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+
+
+export const CreateDestinationTestRunStepParams = zod.object({
+  "destination_id": zod.string().regex(createDestinationTestRunStepPathDestinationIdRegExp).describe('Destination `public_id`.'),
+  "run_id": zod.string().regex(createDestinationTestRunStepPathRunIdRegExp).describe('The `public_id` of a step-by-step test of the Destination (`DT…`).')
+})
+
+
+
+
+export const CreateDestinationTestRunStepResponse = zod.object({
+  "name": zod.enum(['created', 'new_alert', 'acknowledge', 'reminder', 'takeover', 'snooze', 'resolve', 'unresolve']).describe('A step of a step-by-step test, in their order (C-42.FR-2): `created` — the Root message, Loud; `new_alert` — a second Alert joins, Loud: an edit and a Thread reply; `acknowledge` — by the person who runs the test as the Owner, or by "Example person" when a Service account runs it: an edit; `reminder` — a Thread reply to the Owner with "Still on it" and "Unack", Loud; `takeover` — by "Example person" ("Second example person" for a Service account), Loud: an edit and a Thread reply; `snooze` — for the first Snooze duration of the Destination\'s button set, or 1 hour: an edit; `resolve` — by the person who runs the test: an edit; `unresolve` — Firing again without an Owner: an edit.'),
+  "requests": zod.array(zod.object({
+  "name": zod.enum(['message', 'press', 'event', 'create', 'update', 'reply_in_thread']).describe('`message` — the test message to a messenger; `press` — for a Mattermost Destination, the bot\'s own press of the test message\'s first button (`POST /api/v4/posts/{post_id}/actions/{action_id}`): `error_class` `none` when the press reached Muster\'s callback; otherwise `error` says to add the host of `MUSTER_INGEST_URL` to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server, and `limited` means no limiter token was free for it; `event` and `create` — the requests of an outgoing webhook. A Slack Destination\'s `message` is sent with `chat.postMessage`. In a step of a step-by-step test (`requests` of `DestinationTestStepResult`): `message` — the Root message posted by the step `created`, `update` — an edit of it, `reply_in_thread` — a Thread reply under it.'),
+  "request": zod.object({
+  "method": zod.string(),
+  "url": zod.string(),
+  "headers": zod.array(zod.object({
+  "name": zod.string().min(1),
+  "value": zod.string().describe('Go template; may reference `{{ .Secrets.<name> }}`, never a Secret value.')
+})),
+  "body": zod.string().nullish()
+}).optional().describe('A request as it would be or was sent, with Secrets, the Signing secret and tokens masked.'),
+  "response_status": zod.int().nullish(),
+  "response_body": zod.string().nullish().describe('Truncated. Untrusted text; render as plain text. Secrets, the Signing secret and tokens are masked.'),
+  "extracted": zod.record(zod.string(), zod.string()).optional(),
+  "duration_ms": zod.int(),
+  "error_class": zod.enum(['none', 'retry_after', 'transient', 'fatal', 'unknown', 'template_error', 'blocked', 'limited']).describe('How a delivery attempt ended. `limited`: no limiter token was free within `delivery.interactive_budget`, so nothing was sent (a test only; the attempt did not reach the remote side).'),
+  "error": zod.string().nullish().describe('What failed, in English. Secrets, the Signing secret and tokens are masked. Clients show it as the detail of `error_code`, or of `error_class` without one.'),
+  "error_code": zod.union([zod.literal('press_not_reached'),zod.literal('bot_unknown'),zod.literal(null)]).nullish().describe('What failed in a step where `error_class` does not tell it, for the `press` step of a Mattermost Destination: `press_not_reached` — the bot pressed the button, but the press did not reach Muster\'s callback; `error` names the host of `MUSTER_INGEST_URL` to add to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server; `bot_unknown` — no Connection check has learned the bot yet, so it did not press; run the Connection check, then test again. Null otherwise.')
+})).describe('Each request of the step, in order, with Secrets, the Signing secret and tokens masked and the answer truncated and masked. The step failed when one of them has an `error_class` other than `none`.'),
+  "would_mention": zod.union([zod.object({
+  "entries": zod.array(zod.object({
+  "kind": zod.enum(['everyone', 'user', 'group', 'team', 'on_call', 'owner', 'previous_owner']).describe('Whom a Loud step would mention: everyone in the chat (`everyone`), a person (`user`), a messenger group (`group`), a Team by its Team mention (`team`), the On-call of a Team (`on_call`), and the Owner of a Reminder (`owner`) and the previous Owner of a Takeover (`previous_owner`), whom L1 mentions whatever the Mention entries.'),
+  "name": zod.string().describe('The name it would mention — a username, a group, a Team mention or the word of everyone, without `@` — or, when it would mention nobody, what the entry names.'),
+  "team": zod.string().nullable().describe('The Team an On-call or a target from the label is of, by name; null otherwise.'),
+  "reason": zod.union([zod.literal('no_account_link'),zod.literal('deleted'),zod.literal('no_team_mention'),zod.literal('no_on_call'),zod.literal('no_teams'),zod.literal('example_person'),zod.literal('telegram_no_groups'),zod.literal('usergroups_read_missing'),zod.literal('bridge_no_group_mentions'),zod.literal('bridge_not_declared'),zod.literal('messenger_has_no_token'),zod.literal(null)]).nullable().describe('Why the entry would mention nobody, null when it would mention `name`: `no_account_link` — the person has no linked account in the Destination\'s Identity space; `deleted` — the User or the Team was deleted; `no_team_mention` — the Team has no Team mention for the Destination\'s Connection; `no_on_call` — the Team\'s main Schedule has nobody on call now; `no_teams` — the source has no Teams for a target from the label; `example_person` — the Owner is one of the example people a test made up; and the reasons of `MentionUnavailableReason` for a target the Connection cannot mention now.')
+}))
+}).describe('Whom a Loud step would mention (C-42.FR-4): for each Mention entry of the Destination for the step\'s event, in their order, each person, messenger group, Team and On-call it names, and each entry that would mention nobody with its reason; for the Reminder the Owner, and for the Takeover the previous Owner. The Test message mentions none of them: it writes the names after "Would mention:" as plain text.'),zod.null()]).describe('Whom the step would mention; null for a Quiet step.'),
+  "buttons": zod.array(zod.object({
+  "message": zod.enum(['root', 'reply']).describe('`root` — on the Root message; `reply` — on the Thread reply of the step, the Reminder\'s.'),
+  "command": zod.string(),
+  "label": zod.string()
+}).describe('A button the Test message shows after the step, from the Destination\'s button set (C-42.FR-5).')),
+  "made_at": zod.iso.datetime({"offset":true}).describe('When the step was made or tried, on the business clock.')
 })
 
 /**
