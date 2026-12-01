@@ -307,6 +307,8 @@ export function MessageLabelsEditor({
               type="button"
               variant="ghost"
               size="sm"
+              // Named by its section, as a page may have another "Reset to default".
+              aria-describedby={`${id}-title`}
               onClick={() => {
                 onChange({ own: false, names: [...(defaultNames ?? [])] });
                 setOpen(false);

@@ -7,7 +7,7 @@
 // `message.layout_fields` fields "+ field" is unavailable and the limit is named. Mattermost draws the fields under the
 // text wherever the block stands, which the hint says.
 
-import { PlusIcon, XIcon } from "lucide-react";
+import { XIcon } from "lucide-react";
 import type { TFunction } from "i18next";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -73,7 +73,7 @@ function LabelSuggestions({
       <p className="text-sm text-muted-foreground" data-testid="layout-fields-suggest-empty">
         {query.data.items.length === 0
           ? t("routes.messageLayout.noSuggestions")
-          : t("routes.messageLabels.allAdded")}
+          : t("routes.messageLayout.allLabelsAdded")}
       </p>
     );
   } else {
@@ -165,6 +165,11 @@ export function MessageLayoutFields({
       return;
     }
     setLiveText(t("routes.messageLayout.addedField", { name: fieldName(t, f) }));
+    if (keys.length + 1 >= LAYOUT_FIELDS_MAX) {
+      // The last field the block takes: the panel closes and the focus goes to "+ field", which names the limit.
+      setOpen(false);
+      focusAfter.current = "";
+    }
     onAdd?.(f);
   };
 
@@ -224,13 +229,18 @@ export function MessageLayoutFields({
             variant="outline"
             size="sm"
             id={`${id}-add`}
-            disabled={full}
+            // Unavailable but still focusable at the limit, so that the keyboard reaches it and hears the limit.
+            aria-disabled={full}
+            className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-background"
             aria-expanded={open && !full}
             aria-controls={panelId}
             aria-describedby={full ? limitId : undefined}
-            onClick={() => setOpen((o) => !o)}
+            onClick={() => {
+              if (!full) {
+                setOpen((o) => !o);
+              }
+            }}
           >
-            <PlusIcon aria-hidden="true" />
             {t("routes.messageLayout.addField")}
           </Button>
         </div>

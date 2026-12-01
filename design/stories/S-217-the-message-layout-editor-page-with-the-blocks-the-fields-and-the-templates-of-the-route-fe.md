@@ -17,6 +17,7 @@ files_touched:
   - web/src/lib/message-layout.ts
   - web/src/lib/message-layout.test.ts
   - web/src/components/route-policy-message.tsx
+  - web/src/components/message-labels-editor.tsx
   - web/src/components/audit-diff.tsx
   - web/src/components/audit-diff.test.tsx
   - web/src/test/fixtures/message-layout.ts
@@ -142,6 +143,8 @@ None.
 
 - Suggested commit: `feat(web): add the message layout editor of a route with its blocks and fields`.
 - Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases.
+- `message-labels-editor.tsx` is touched only to describe its "Reset to default" by its section, since the page has a
+  second button of that name, the layout's own.
 - **Dragging.** The handles use the browser's drag events and "Move up" and "Move down" serve the keyboard and touch,
   as C-38 UI asks, so no drag-and-drop library is added; a library would need the licence statement of ADR-0001 and
   would not remove the buttons. If the review wants smoother touch dragging, the dependency is proposed in its own pull

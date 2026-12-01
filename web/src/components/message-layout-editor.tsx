@@ -10,12 +10,13 @@
 // that the template renders them, with a link to its editor and "Remove the template", which the next save sends with
 // the layout. Leaving with unsaved changes asks first, through the router's blocker and the browser's beforeunload. A
 // refused save (412), or a newer version read while the draft has changes, offers "Reload the Route", which drops the
-// draft. Without routes:write the same blocks are read-only. The place beside the blocks, below them at phone width,
-// is left for the preview.
+// draft. Hiding the Alert list puts a number that cannot be saved back to the last one that can; a refusal of a hidden
+// block shows above the blocks, naming the block. Without routes:write the same blocks are read-only. The place
+// beside the blocks, below them at phone width, is left for the preview.
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useBlocker } from "@tanstack/react-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 
 import {
@@ -41,7 +42,7 @@ import {
 } from "../lib/message-layout";
 import { useCan } from "./app-shell";
 import { MessageLabelsEditor, type MessageLabelsValue, sameLabels } from "./message-labels-editor";
-import { MessageLayoutBlocks } from "./message-layout-blocks";
+import { MessageLayoutBlocks, blockName } from "./message-layout-blocks";
 import { MessageLayoutFields } from "./message-layout-fields";
 import { PREVIEW_QUERY_KEY } from "./template-preview";
 import { Alert, AlertDescription } from "./ui/alert";
@@ -57,6 +58,12 @@ import {
 import { Input } from "./ui/input";
 
 const ID = "message-layout";
+
+/** The id of the page's heading, "Message layout · Route {name}", which describes the layout's actions. */
+export const PAGE_TITLE_ID = "message-layout-title";
+
+/** The blocks whose content a save may refuse. */
+const HIDABLE = ["fields", "labels", "alerts"] as const;
 
 /** The id of the heading of the Root message template in the Route's editor, which "Open the template" scrolls to. */
 const TEMPLATE_ANCHOR = "route-message-root_message-title";
@@ -74,8 +81,9 @@ interface Issues {
 }
 
 /**
- * The input of "Apply to the Route": the fields updateRoute requires as they were read, the layout when it changed or
- * the template goes, the labels when they changed, and the policy without the Root message template when it goes.
+ * The input of "Apply to the Route": the fields updateRoute requires as they were read, the layout when it changed, the
+ * labels when they changed, and the policy without the Root message template when it goes. Removing the template is
+ * not choosing a layout: a Route that follows Muster's default keeps following it unless its layout changed too.
  */
 export function applyInput(
   base: Route,
@@ -92,7 +100,7 @@ export function applyInput(
       : base.policy,
   };
   const layout = layoutOf(draft);
-  if (removeTemplate || !sameLayout(layout, base.message_layout)) {
+  if (!sameLayout(layout, base.message_layout)) {
     input.own_message_layout = true;
     input.message_layout = layout;
   }
@@ -249,6 +257,8 @@ function LayoutForm({
   const [removeTemplate, setRemoveTemplate] = useState(false);
   const [issues, setIssues] = useState<Issues>({});
   const [failure, setFailure] = useState<unknown>(null);
+  // The last number of "Up to {N} values" that can be saved, which hiding the Alert list goes back to.
+  const lastValidAlerts = useRef(draft.alertsListed);
 
   const layoutChanged = !sameLayout(layoutOf(draft), base.message_layout);
   const labelsChanged = !sameLabels(labels, labelsOf(base));
@@ -328,10 +338,18 @@ function LayoutForm({
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
 
-  const edit = (next: LayoutDraft) => {
+  const edit = (proposed: LayoutDraft) => {
+    let next = proposed;
+    if (alertsListedProblem(next.alertsListed) === null) {
+      lastValidAlerts.current = next.alertsListed;
+    } else if (!next.shown.alerts && draft.shown.alerts) {
+      // A hidden Alert list cannot be corrected, so it keeps the last number that can be saved.
+      next = { ...next, alertsListed: lastValidAlerts.current };
+    }
+    // A refusal stays until its value changes; while its block is hidden it shows above the blocks.
     setIssues((prev) => ({
       ...prev,
-      fields: next.fields === draft.fields && next.shown === draft.shown ? prev.fields : undefined,
+      fields: next.fields === draft.fields ? prev.fields : undefined,
       alertsListed: next.alertsListed === draft.alertsListed ? prev.alertsListed : undefined,
     }));
     setFailure(null);
@@ -364,6 +382,11 @@ function LayoutForm({
       />
     ) : undefined;
   const alertsError = issues.alertsListed;
+  // The refusals of blocks that are hidden, which therefore cannot show them in place.
+  const hiddenIssues = HIDABLE.flatMap((block) => {
+    const code = block === "alerts" ? issues.alertsListed : issues[block];
+    return code !== undefined && !draft.shown[block] ? [{ block, code }] : [];
+  });
 
   return (
     <div className="flex min-w-0 flex-col gap-4" data-testid="message-layout-editor">
@@ -390,6 +413,8 @@ function LayoutForm({
               type="button"
               variant="outline"
               disabled={pending || (!base.own_message_layout && !layoutChanged)}
+              // The layout's reset, beside the one of "Labels in the message" under Key labels.
+              aria-describedby={PAGE_TITLE_ID}
               data-testid="layout-reset"
               onClick={resetToDefault}
             >
@@ -441,6 +466,20 @@ function LayoutForm({
       {failure !== null && !stale && (
         <Alert variant="destructive" data-testid="layout-failure">
           <AlertDescription className="text-current">{problemText(t, failure)}</AlertDescription>
+        </Alert>
+      )}
+      {hiddenIssues.length > 0 && (
+        <Alert variant="destructive" data-testid="layout-hidden-problem">
+          <AlertDescription className="flex flex-col gap-1 text-current">
+            {hiddenIssues.map(({ block, code }) => (
+              <span key={block} data-block={block}>
+                {t("routes.messageLayout.hiddenProblem", {
+                  block: blockName(t, block),
+                  problem: fieldErrorText(t, code),
+                })}
+              </span>
+            ))}
+          </AlertDescription>
         </Alert>
       )}
       {removeTemplate && (

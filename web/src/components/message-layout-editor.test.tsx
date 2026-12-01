@@ -341,6 +341,46 @@ describe("the page", () => {
     await expect.element(page.getByTestId("layout-alerts-listed-error")).not.toBeInTheDocument();
   });
 
+  test("hiding the Alert list with a number that cannot be saved goes back to the last one that can", async () => {
+    await renderPage();
+    await alertsInput().fill("7");
+    await alertsInput().fill("0");
+    await expect.element(button("Apply to the Route")).toBeDisabled();
+    await row("Alert list").getByRole("switch", { name: "Alert list", exact: true }).click();
+    // Nothing is left to correct out of sight: "Apply" is available and no value is marked.
+    await expect.element(page.getByTestId("layout-blocked")).not.toBeInTheDocument();
+    await expect.element(button("Apply to the Route")).toBeEnabled();
+    await button("Apply to the Route").click();
+    await vi.waitFor(() => expect(server.puts).toHaveLength(1));
+    expect(server.puts[0]?.body.message_layout).toMatchObject({
+      show_alerts: false,
+      alerts_listed: 7,
+    });
+    await row("Alert list").getByRole("switch", { name: "Alert list", exact: true }).click();
+    await expect.element(alertsInput()).toHaveValue(7);
+  });
+
+  test("a refusal of a hidden block shows above the blocks, and in place once the block shows", async () => {
+    await renderPage();
+    const labels = row("Key labels").getByTestId("message-labels");
+    await labels.getByRole("button", { name: "+ label" }).click();
+    await labels.getByRole("button", { name: "cluster — e.g. prod", exact: true }).click();
+    await row("Key labels").getByRole("switch", { name: "Key labels", exact: true }).click();
+    server.refuse = { status: 422, errors: [{ pointer: "/message_labels/3", code: "duplicate" }] };
+    await button("Apply to the Route").click();
+    const hidden = page.getByTestId("layout-hidden-problem");
+    await expect
+      .element(hidden.getByText("Key labels — the block is hidden: This value is listed twice. Show it to correct the value.", { exact: true }))
+      .toBeVisible();
+    await expect.element(page.getByTestId("layout-failure")).not.toBeInTheDocument();
+    // Shown again, the block marks the refusal itself.
+    await row("Key labels").getByRole("switch", { name: "Key labels", exact: true }).click();
+    await expect.element(hidden).not.toBeInTheDocument();
+    await expect
+      .element(row("Key labels").getByRole("alert"))
+      .toHaveTextContent("This value is listed twice.");
+  });
+
   test("'Reset to default' sends own_message_layout false and shows Muster's default read back", async () => {
     server.route = layoutRoute({
       own_message_layout: true,
@@ -357,7 +397,14 @@ describe("the page", () => {
       .element(page.getByTestId("layout-source"))
       .toHaveTextContent("The Route's own layout");
     expect(chips()).toEqual(["firing_total"]);
-    // The page's "Reset to default", not the one of "Labels in the message".
+    // Two buttons "Reset to default", each described by its section: the page's and that of "Labels in the message".
+    const resets = page.getByRole("button", { name: "Reset to default", exact: true });
+    await expect.poll(() => resets.elements().length).toBe(2);
+    const describedBy = resets.elements().map((e) => {
+      const id = e.getAttribute("aria-describedby") ?? "";
+      return document.getElementById(id)?.textContent;
+    });
+    expect(describedBy).toEqual(["Message layout · Route Infrastructure", "Labels in the message"]);
     await page.getByTestId("layout-reset").click();
     await vi.waitFor(() => expect(server.puts).toHaveLength(1));
     expect(server.puts[0]?.ifMatch).toBe('"1"');
@@ -460,6 +507,25 @@ describe("a Route with a Root message template", () => {
     expect(body?.message_layout?.order).toEqual(["fields", "text", "alerts", "labels"]);
     await expect.element(page.getByTestId("layout-template-removed")).not.toBeInTheDocument();
     expect(page.getByTestId("layout-templated").elements()).toHaveLength(0);
+  });
+
+  test("'Remove the template' alone keeps the Route on Muster's default", async () => {
+    server.route = layoutRoute({
+      policy: {
+        ...layoutRoute().policy,
+        templates: { root_message: "{{ .Summary }}", line: null, ack_timeout_notice: null },
+      },
+    });
+    await renderPage();
+    await row("Alert list").getByRole("button", { name: "Remove the template" }).click();
+    await button("Apply to the Route").click();
+    await vi.waitFor(() => expect(server.puts).toHaveLength(1));
+    const body = server.puts[0]?.body;
+    expect(body?.policy.templates.root_message).toBeNull();
+    expect(body?.own_message_layout).toBeUndefined();
+    expect(body?.message_layout).toBeUndefined();
+    await expect.element(page.getByTestId("layout-source")).toHaveTextContent("Muster's default");
+    await expect.element(page.getByTestId("layout-template-removed")).not.toBeInTheDocument();
   });
 
   test("'Keep the template' takes the removal back", async () => {
@@ -579,5 +645,29 @@ describe("applyInput", () => {
       group_key: route.group_key,
       policy: route.policy,
     });
+  });
+
+  test("removes the template without making Muster's default a layout of the Route's own", () => {
+    const route = layoutRoute({
+      policy: {
+        ...layoutRoute().policy,
+        templates: { root_message: "{{ .Summary }}", line: "{{ .Labels.pod }}", ack_timeout_notice: null },
+      },
+    });
+    const labels = { own: false, names: [...route.message_labels] };
+    const input = applyInput(route, draftOf(route.message_layout), labels, true);
+    expect(input.policy.templates).toEqual({
+      root_message: null,
+      line: "{{ .Labels.pod }}",
+      ack_timeout_notice: null,
+    });
+    expect(input.own_message_layout).toBeUndefined();
+    expect(input.message_layout).toBeUndefined();
+    // With a changed layout, both go in the same input.
+    const moved = { ...draftOf(route.message_layout), showLinks: false };
+    const both = applyInput(route, moved, labels, true);
+    expect(both.policy.templates.root_message).toBeNull();
+    expect(both.own_message_layout).toBe(true);
+    expect(both.message_layout?.show_links).toBe(false);
   });
 });
