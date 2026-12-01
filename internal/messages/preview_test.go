@@ -86,13 +86,16 @@ func TestPreviewUnsavedLayout(t *testing.T) {
 		!slices.Equal(fieldNames(res.Layout), []string{"Severity", "Started", "Firing / total", "cluster"}) {
 		t.Errorf("the Route's own = %+v, %v", res.Layout, err)
 	}
-	f.layout = nil
-	res, err = r.Preview(ctx, PreviewRequest{Kind: TemplateRootMessage, RouteID: "RTAAAAAAAAAAA1",
-		AlertGroupID: "AGK7M3QX9P2RTA", Format: MarkupHTML})
-	if err != nil || res.Layout == nil || !slices.Equal(res.Layout.Order, defaultOrder) ||
-		!slices.Equal(fieldNames(res.Layout), []string{"Severity", "Route", "Teams", "Started"}) {
-		t.Errorf("Muster's default = %+v, %v", res.Layout, err)
+	for _, stored := range [][]byte{nil, []byte(`{"order":`)} {
+		f.layout = stored
+		res, err = r.Preview(ctx, PreviewRequest{Kind: TemplateRootMessage, RouteID: "RTAAAAAAAAAAA1",
+			AlertGroupID: "AGK7M3QX9P2RTA", Format: MarkupHTML})
+		if err != nil || res.Layout == nil || !slices.Equal(res.Layout.Order, defaultOrder) ||
+			!slices.Equal(fieldNames(res.Layout), []string{"Severity", "Route", "Teams", "Started"}) {
+			t.Errorf("Muster's default for %q = %+v, %v", stored, res.Layout, err)
+		}
 	}
+	f.layout = nil
 	// The layout is honoured only for a Root message.
 	res, err = r.Preview(ctx, PreviewRequest{Kind: TemplateLine, AlertGroupID: "AGK7M3QX9P2RTA", Layout: &l,
 		Buttons: &set})

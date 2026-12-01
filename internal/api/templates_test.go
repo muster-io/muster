@@ -49,7 +49,7 @@ func (f *fakeTemplates) Preview(_ context.Context, req messages.PreviewRequest) 
 		return messages.PreviewResult{}, messages.ErrUnsupportedKind
 	case "boom":
 		return messages.PreviewResult{}, errors.New("boom")
-	case "expired":
+	case "past-retention":
 		return messages.PreviewResult{}, messages.ErrDetailsRemoved
 	case "payload":
 		m := payloadMessage()
@@ -362,7 +362,7 @@ func TestPreviewMessageLayoutAPI(t *testing.T) {
 		t.Errorf("a refused preview reached the renderer: %d", len(fake.reqs)-n)
 	}
 	a = x.as(t, previewToken, http.MethodPost, "/api/v1/template-previews", `{"kind":"root_message",`+
-		`"template":"expired","alert_group_id":"AGK7M3QX9P2RTA"}`)
+		`"template":"past-retention","alert_group_id":"AGK7M3QX9P2RTA"}`)
 	if !strings.Contains(string(a.body), `"pointer":"/alert_group_id"`) || !strings.Contains(string(a.body),
 		`"code":"unknown_id"`) || a.status != http.StatusUnprocessableEntity {
 		t.Errorf("past retention = %d %s", a.status, a.body)
@@ -377,5 +377,24 @@ func TestPreviewMessageLayoutAPI(t *testing.T) {
 	}
 	if a, _ := preview(readOnlyToken, "markdown", ""); a.status != http.StatusForbidden {
 		t.Errorf("without templates:preview = %d", a.status)
+	}
+
+	// A read that fails is a 500.
+	boom := errors.New("boom")
+	fd, fc := x.srv.destinations.(*fakeDestinations), x.srv.connections.(*fakeConnections)
+	for name, fail := range map[string]func(error){
+		"organization": func(err error) { org.err = err },
+		"destination":  func(err error) { fd.err = err },
+		"connection":   func(err error) { fc.err = err },
+	} {
+		fail(boom)
+		extra := `,"destination_id":"DSAAAAAAAAAAA2"`
+		if name == "organization" {
+			extra = ""
+		}
+		if a, _ := preview(previewToken, "commonmark", extra); a.status != http.StatusInternalServerError {
+			t.Errorf("%s fails = %d %s", name, a.status, a.body)
+		}
+		fail(nil)
 	}
 }
