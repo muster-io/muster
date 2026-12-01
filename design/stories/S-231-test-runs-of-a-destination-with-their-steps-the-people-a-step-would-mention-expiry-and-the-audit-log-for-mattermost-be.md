@@ -12,6 +12,8 @@ files_touched:
   - internal/db/migrations/00NN_destination_test_runs.up.sql
   - internal/db/migrations/00NN_destination_test_runs.down.sql
   - internal/db/migrate_test.go
+  - internal/db/db_test.go
+  - docs/install/versions.md
   - design/db/schema.md
   - internal/publicid/publicid.go
   - internal/publicid/publicid_test.go
