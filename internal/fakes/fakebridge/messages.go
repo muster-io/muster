@@ -27,9 +27,8 @@ const MessageGone = "The message no longer exists."
 // for SecondToken, never the token — its channel, the envelope as Muster sent it, its `mentions` each with the `kind`
 // Muster sent, none for a person, each edit as the whole envelope Muster sent — each with the `layout` it carried, its
 // `order` included unless the fake ignores order, which the fake keeps and renders nothing from — its Thread replies,
-// the link the fake answered, whether it was
-// deleted, by a person or by its bot, and whether its body was longer than limits.max_body_length, which the fake
-// answers as truncated.
+// the link the fake answered, whether it was deleted, by a person or by its bot, and whether its body was longer than
+// limits.max_body_length, which the fake answers as truncated.
 type Message struct {
 	ID        string               `json:"id"`
 	Bot       int                  `json:"bot"`
