@@ -1094,10 +1094,16 @@ func (b *blocking) Publish(context.Context, delivery.Call, delivery.Message) del
 // clockWake is C-11.FR-15 in development mode: two replicas, each with its development clock and its delivery
 // worker running on real waits, listen on the database; a Thread batch due in 60 s goes at once when one replica
 // advances the development clock by 60 s, because the move wakes the workers of both; NOTIFY delivery wakes them too.
+// The development clock starts behind the system time, on the business time of the other subtests, so that what the
+// replicas write falls in the partitions of the database whatever the date.
 func (l *live) clockWake(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	l.fresh(t, 1000, 1)
+	at := l.business.Now()
+	offset := int64(at.Sub(clock.Real{}.Now()) / time.Second)
+	l.exec(t, `INSERT INTO runtime_state (singleton, dev_clock_offset_seconds, updated_at) VALUES (true, $1, $2)
+		ON CONFLICT (singleton) DO UPDATE SET dev_clock_offset_seconds = excluded.dev_clock_offset_seconds`, offset, at)
 	type replica struct {
 		business *clock.Business
 		dev      *devmode.Clock
@@ -1126,6 +1132,9 @@ func (l *live) clockWake(t *testing.T) {
 			func(context.Context, time.Time) error { return nil }, r.w.Wake)
 		if err := r.dev.Load(ctx); err != nil {
 			t.Fatal(err)
+		}
+		if got := r.dev.OffsetSeconds(); got != offset {
+			t.Fatalf("replica %s runs %d s off the system time, want %d s", owner, got, offset)
 		}
 		listener := db.NewListener(l.d.SessionListenConn, l.logger)
 		listener.Listen(devmode.ClockChannel, func(string) { _ = r.dev.Load(ctx) })
