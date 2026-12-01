@@ -25,6 +25,7 @@ import (
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mattermost"
 	"github.com/muster-io/muster/internal/mentions"
+	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/routing"
 	"github.com/muster-io/muster/internal/webhooks"
 )
@@ -1785,5 +1786,175 @@ func TestDestinationMentionWarningsAPI(t *testing.T) {
 		if !ok || len(ws) != map[int]int{0: 2}[i] {
 			t.Errorf("item %d: mention_warnings %v", i, item["mention_warnings"])
 		}
+	}
+}
+
+// fakeTestRuns are the step-by-step tests the API reaches: each call is recorded and answered as scripted.
+type fakeTestRuns struct {
+	run   destinations.TestRun
+	step  destinations.TestRunStep
+	err   error
+	calls []string
+	by    []destinations.Requester
+	srcs  []destinations.Source
+	sev   []string
+}
+
+func (f *fakeTestRuns) Create(_ context.Context, r destinations.Requester, id string, src destinations.Source,
+	severity string) (destinations.TestRun, error) {
+	f.calls, f.by, f.srcs, f.sev = append(f.calls, "create "+id), append(f.by, r), append(f.srcs, src),
+		append(f.sev, severity)
+	return f.run, f.err
+}
+
+func (f *fakeTestRuns) Step(_ context.Context, r destinations.Requester, id, run string) (destinations.TestRunStep,
+	error) {
+	f.calls, f.by = append(f.calls, "step "+id+" "+run), append(f.by, r)
+	return f.step, f.err
+}
+
+func (f *fakeTestRuns) Get(_ context.Context, id, run string) (destinations.TestRun, error) {
+	f.calls = append(f.calls, "get "+id+" "+run)
+	return f.run, f.err
+}
+
+func (f *fakeTestRuns) End(_ context.Context, id, run string) error {
+	f.calls = append(f.calls, "end "+id+" "+run)
+	return f.err
+}
+
+// The tokens of a Responder and a Viewer, who have no destinations:test, and of an Admin Service account.
+const (
+	runsResponder = "mstr_pat_runs_responder"
+	runsViewer    = "mstr_pat_runs_viewer"
+	runsService   = "mstr_sat_runs_admin"
+)
+
+// TestDestinationTestRunsAPI is C-42.FR-1 to FR-4 and FR-10 at the API: the four operations with destinations:test —
+// a run with its source, Severity level, steps, the next step, no presses and its times; a step with its masked
+// requests, whom it would mention with the reasons, null for a Quiet step, and its buttons; 201 for the creations and
+// 204 for the end; a Service account's token reaches the domain as itself; a type without a Stepper is 501, an ended
+// or unknown run 404; a Responder and a Viewer get 403 on each operation and a request without authentication 401.
+func TestDestinationTestRunsAPI(t *testing.T) {
+	x, _, _ := newDestinationsAPI(t)
+	ft := x.srv.tokens.(*fakeTokens)
+	ft.idents[destinationsTester] = &auth.Identity{Session: ft.idents[fullToken].Session,
+		Permissions: []auth.Permission{"destinations:read", "destinations:test"}, Transport: audit.TransportAPI,
+		Token: &auth.Token{ID: 53, Name: "destinations-test"}}
+	ft.idents[runsResponder] = &auth.Identity{Session: ft.idents[fullToken].Session,
+		Permissions: []auth.Permission{"destinations:read", "alert-groups:read", "alert-groups:acknowledge"},
+		Transport:   audit.TransportAPI, Token: &auth.Token{ID: 54, Name: "responder"}}
+	ft.idents[runsViewer] = &auth.Identity{Session: ft.idents[fullToken].Session,
+		Permissions: []auth.Permission{"destinations:read"}, Transport: audit.TransportAPI,
+		Token: &auth.Token{ID: 55, Name: "viewer"}}
+	ft.idents[runsService] = &auth.Identity{Permissions: []auth.Permission{"destinations:read", "destinations:test"},
+		Transport: audit.TransportAPI, Token: &auth.Token{ID: 56, Name: "ci",
+			ServiceAccount: &auth.Principal{ID: 3, PublicID: saPublicID, Name: "terraform", Role: "admin"}}}
+	fr := &fakeTestRuns{}
+	x.srv.testRuns = fr
+	body := `{"text":"[redacted]"}`
+	created := destinations.TestRunStep{Name: messages.StepCreated, MadeAt: t0,
+		Requests: []delivery.TestStep{{Name: delivery.RequestMessage, Request: &delivery.TestRequest{Method: "POST",
+			URL: "https://mm.example.org/api/v4/posts", Headers: [][2]string{{"Authorization", "Bearer [redacted]"}},
+			Body: &body}, ResponseStatus: 201, ErrorClass: delivery.ClassNone}},
+		WouldMention: &destinations.WouldMention{Entries: []destinations.WouldMentionEntry{
+			{Kind: destinations.WouldGroup, Name: "devops"},
+			{Kind: destinations.WouldOnCall, Name: "ivan", Team: "devops"},
+			{Kind: destinations.WouldUser, Name: "olga", Reason: destinations.ReasonNoAccountLink}}},
+		Buttons: []delivery.StepButton{{Message: delivery.ButtonOnRoot, Command: "acknowledge", Label: "Ack"}}}
+	fr.run = destinations.TestRun{PublicID: "DTAAAAAAAAAAA1", Source: destinations.Source{Kind: "alert_group",
+		AlertGroupID: groupID}, SeverityLevel: "critical", Steps: []destinations.TestRunStep{created},
+		NextStep: messages.StepNewAlert, CreatedAt: t0, ExpiresAt: t0.Add(time.Hour)}
+	base := "/api/v1/destinations/" + mattermostID + "/test-runs"
+
+	a := x.as(t, destinationsTester, http.MethodPost, base,
+		`{"source":{"kind":"alert_group","alert_group_id":"`+groupID+`"},"severity_level":"critical"}`)
+	var run gen.DestinationTestRun
+	decodeInto(t, a, &run)
+	if a.status != http.StatusCreated || run.Id != "DTAAAAAAAAAAA1" || run.SeverityLevel != gen.SeverityLevelCritical ||
+		run.Source.AlertGroupId.MustGet() != groupID || run.NextStep != gen.TestRunStepNameNewAlert ||
+		len(run.Presses) != 0 || !run.ExpiresAt.Equal(t0.Add(time.Hour)) || len(run.Steps) != 1 {
+		t.Fatalf("create = %d %s", a.status, a.body)
+	}
+	st := run.Steps[0]
+	w := st.WouldMention.MustGet()
+	if st.Name != gen.TestRunStepNameCreated || st.Requests[0].Name != gen.TestStepName("message") ||
+		st.Requests[0].Request.Headers[0].Value != "Bearer [redacted]" || len(w.Entries) != 3 ||
+		w.Entries[0].Name != "devops" || !w.Entries[0].Team.IsNull() || !w.Entries[0].Reason.IsNull() ||
+		w.Entries[1].Team.MustGet() != "devops" || w.Entries[2].Reason.MustGet() != gen.WouldMentionReason(
+		"no_account_link") || st.Buttons[0].Message != gen.TestMessageButtonMessage("root") ||
+		st.Buttons[0].Label != "Ack" {
+		t.Errorf("step %s", a.body)
+	}
+	if fr.srcs[0].AlertGroupID != groupID || fr.sev[0] != "critical" || fr.by[0].Actor.Kind != audit.ActorUser {
+		t.Errorf("reached %+v %v %+v", fr.srcs, fr.sev, fr.by)
+	}
+	// The Severity level is the source's when it is left out; a Service account's token is the Service account.
+	if a := x.as(t, runsService, http.MethodPost, base, `{"source":{"kind":"example"}}`); a.status !=
+		http.StatusCreated || fr.sev[1] != "" || fr.by[1].Actor.Kind != audit.ActorServiceAccount {
+		t.Errorf("service account = %d %s, %+v", a.status, a.body, fr.by[1])
+	}
+	fr.step = destinations.TestRunStep{Name: messages.StepAcknowledge, MadeAt: t0, Buttons: []delivery.StepButton{},
+		Requests: []delivery.TestStep{{Name: delivery.RequestUpdate, ErrorClass: delivery.ClassLimited,
+			Error: "no token"}}}
+	a = x.as(t, destinationsTester, http.MethodPost, base+"/DTAAAAAAAAAAA1/steps", "")
+	var step gen.DestinationTestStepResult
+	decodeInto(t, a, &step)
+	if a.status != http.StatusCreated || step.Name != gen.TestRunStepNameAcknowledge || !step.WouldMention.IsNull() ||
+		step.Requests[0].ErrorClass != gen.DeliveryErrorClassLimited || len(step.Buttons) != 0 {
+		t.Errorf("step = %d %s", a.status, a.body)
+	}
+	if a := x.as(t, destinationsTester, http.MethodGet, base+"/DTAAAAAAAAAAA1", ""); a.status != http.StatusOK ||
+		!strings.Contains(string(a.body), `"next_step":"new_alert"`) {
+		t.Errorf("read = %d %s", a.status, a.body)
+	}
+	if a := x.as(t, destinationsTester, http.MethodDelete, base+"/DTAAAAAAAAAAA1", ""); a.status !=
+		http.StatusNoContent {
+		t.Errorf("end = %d %s", a.status, a.body)
+	}
+	want := []string{"create " + mattermostID, "create " + mattermostID, "step " + mattermostID + " DTAAAAAAAAAAA1",
+		"get " + mattermostID + " DTAAAAAAAAAAA1", "end " + mattermostID + " DTAAAAAAAAAAA1"}
+	if !slices.Equal(fr.calls, want) {
+		t.Errorf("calls %v", fr.calls)
+	}
+	// A type without a Stepper is 501; an ended run is 404, on every operation.
+	fr.err = destinations.ErrNoTester
+	for _, c := range []struct{ method, path, body string }{{http.MethodPost, base, `{"source":{"kind":"example"}}`},
+		{http.MethodPost, base + "/DTAAAAAAAAAAA1/steps", ""}} {
+		if a := x.as(t, destinationsTester, c.method, c.path, c.body); a.status != http.StatusNotImplemented {
+			t.Errorf("%s %s without a stepper = %d", c.method, c.path, a.status)
+		}
+	}
+	fr.err = destinations.ErrRunNotFound
+	ops := []struct{ method, path, body string }{{http.MethodPost, base, `{"source":{"kind":"example"}}`},
+		{http.MethodGet, base + "/DTAAAAAAAAAAA1", ""}, {http.MethodDelete, base + "/DTAAAAAAAAAAA1", ""},
+		{http.MethodPost, base + "/DTAAAAAAAAAAA1/steps", ""}}
+	for _, c := range ops {
+		if a := x.as(t, destinationsTester, c.method, c.path, c.body); a.status != http.StatusNotFound {
+			t.Errorf("%s %s of an ended run = %d", c.method, c.path, a.status)
+		}
+	}
+	fr.err = &destinations.FieldError{Pointer: "/severity_level", Code: destinations.CodeInvalidFormat,
+		Detail: "The Severity level is critical, warning or info."}
+	if a := x.as(t, destinationsTester, http.MethodPost, base, `{"source":{"kind":"example"}}`); a.status !=
+		http.StatusUnprocessableEntity {
+		t.Errorf("a refused severity = %d %s", a.status, a.body)
+	}
+	if a := x.as(t, destinationsTester, http.MethodPost, base, ""); a.status != http.StatusBadRequest {
+		t.Errorf("no body = %d", a.status)
+	}
+	fr.err, fr.calls = nil, nil
+	for _, c := range ops {
+		for _, token := range []string{runsResponder, runsViewer} {
+			if a := x.as(t, token, c.method, c.path, c.body); a.status != http.StatusForbidden {
+				t.Errorf("%s %s by %s = %d", c.method, c.path, token, a.status)
+			}
+		}
+		if a := x.call(t, c.method, c.path, c.body); a.status != http.StatusUnauthorized {
+			t.Errorf("%s %s without authentication = %d", c.method, c.path, a.status)
+		}
+	}
+	if len(fr.calls) != 0 {
+		t.Errorf("a refused request reached the domain: %v", fr.calls)
 	}
 }

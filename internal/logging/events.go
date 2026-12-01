@@ -585,6 +585,28 @@ var DestinationTested = newEvent("destination_tested", LevelInfo, "C-16",
 		"destination.tested records the same with the source.",
 	"destination", "steps")
 
+// DestinationTestRunStarted is logged when a step-by-step test of a Destination starts (C-42.FR-1).
+var DestinationTestRunStarted = newEvent("destination_test_run_started", LevelInfo, "C-42",
+	"A person or a Service account started a step-by-step test of a Destination: destination is its public_id, run "+
+		"the public_id of the run (DT…), source the kind of its source, alert_group or example, and severity_level "+
+		"the Severity level of its Test message. Its first step follows at once.",
+	"destination", "run", "source", "severity_level")
+
+// DestinationTestStepMade is logged after each step made or tried of a step-by-step test (C-42.FR-2, FR-3).
+var DestinationTestStepMade = newEvent("destination_test_step_made", LevelInfo, "C-42",
+	"A step of a step-by-step test of a Destination was made or tried: destination and run name the Destination and "+
+		"the run, step is the step, such as acknowledge, and requests each request of the step with its error class, "+
+		"as name:class separated by commas, such as update:none,reply_in_thread:none; a step with a class other than "+
+		"none failed and is made again by the next call, and one limited sent nothing.",
+	"destination", "run", "step", "requests")
+
+// DestinationTestRunEnded is logged when a step-by-step test ends (C-42.FR-1).
+var DestinationTestRunEnded = newEvent("destination_test_run_ended", LevelInfo, "C-42",
+	"A step-by-step test of a Destination ended: destination and run name the Destination and the run, and reason "+
+		"says why — completed, its last step was made; ended, a person ended it; expired, it made no step for "+
+		"destination_test.idle_timeout. Its Test messages stay in the Destination.",
+	"destination", "run", "reason")
+
 // MattermostPress is logged for each request to the callback of Mattermost button presses (C-13.FR-4).
 var MattermostPress = newEvent("mattermost_press", LevelInfo, "C-13",
 	"The callback of a Mattermost Connection received a button press and answered 200 with a JSON object, never "+
