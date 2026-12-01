@@ -9,7 +9,8 @@
 // navigation scrolls inside itself and the sub-navigations of Organization and Access wrap, so every entry is reachable.
 // The editor of Notification rule sequences in the profile, on a User's page and on Organization → Alert handling puts
 // one rule under the other with the preview under each, and moves actions with its buttons alone. The theme switch fits
-// on one line in the profile and the user menu. The message layout editor of a Route has its blocks full width.
+// on one line in the profile and the user menu. The message layout editor of a Route has its blocks full width and its
+// preview below them, whose payload scrolls inside its own box.
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
@@ -707,12 +708,22 @@ const LAYOUT_TEXTS = {
     field: "+ field",
     up: "Move up",
     down: "Move down",
+    payload: "Show the payload",
+    hide: "Hide the payload",
   },
-  ru: { title: "Макет сообщения · маршрут pw-layout", field: "+ поле", up: "Выше", down: "Ниже" },
+  ru: {
+    title: "Макет сообщения · маршрут pw-layout",
+    field: "+ поле",
+    up: "Выше",
+    down: "Ниже",
+    payload: "Показать содержимое",
+    hide: "Скрыть содержимое",
+  },
 } as const;
 
 // The message layout editor of a Route at 360 × 740 (C-38 UI, C-38.AC-10): the blocks fill the width, "+ field" opens
-// its panel and the Alert list moves up with its button, without horizontal scrolling, in English and in Russian.
+// its panel and the Alert list moves up with its button, and the preview follows the blocks with its payload scrolling
+// inside its own box, without horizontal scrolling, in English and in Russian.
 test("the message layout editor fits 360 px with the blocks full width, in English and in Russian", async ({
   page,
 }) => {
@@ -746,6 +757,25 @@ test("the message layout editor fits 360 px with the blocks full width, in Engli
       // Back where it was, so that the page leaves without unsaved changes.
       await alerts.getByRole("button", { name: texts.down, exact: true }).tap();
       await expect(page.getByTestId("layout-unsaved")).toHaveCount(0);
+      // The preview follows the blocks at full width, and its payload scrolls inside its own box.
+      const blocks = await page.getByTestId("layout-blocks").boundingBox();
+      const pane = await page.getByTestId("message-layout-preview-pane").boundingBox();
+      expect(pane?.y ?? 0).toBeGreaterThanOrEqual((blocks?.y ?? 0) + (blocks?.height ?? 0) - SUBPIXEL);
+      expect(pane?.width ?? 0).toBeGreaterThan(width * 0.8);
+      await expect(page.getByTestId("layout-mattermost")).toBeVisible();
+      await page.getByRole("button", { name: texts.payload, exact: true }).tap();
+      const payload = page.getByTestId("layout-payload");
+      await expect(payload).toBeVisible();
+      const box = await payload.evaluate((el) => ({
+        scroll: el.scrollWidth,
+        client: el.clientWidth,
+        right: el.getBoundingClientRect().right,
+      }));
+      expect(box.scroll).toBeGreaterThan(box.client);
+      expect(box.right).toBeLessThanOrEqual(width + SUBPIXEL);
+      await expectNoHorizontalScroll(page);
+      await shot(page, `message-layout-preview-${language}-360`);
+      await page.getByRole("button", { name: texts.hide, exact: true }).tap();
     }
   } finally {
     await adminLanguage("en");
