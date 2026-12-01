@@ -21,6 +21,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import {
   FMM,
+  FTG,
   TEAM_SPEC_PASSWORD,
   adminApi,
   alertGroupOf,
@@ -57,6 +58,8 @@ const VIEWER = "msgprev-vera";
 const RESPONDER = "msgprev-rita";
 const RU_ADMIN = "msgprev-ru";
 
+const TELEGRAM_BOT = 123456;
+const TELEGRAM_GROUP = -1001000000002;
 const NONE = { everyone: "none", user_ids: [], groups: [] };
 const MENTIONS = Object.fromEntries(
   ["new_alert_group", "new_alerts", "reopen", "ack_timeout", "snooze_ended", "rise_to_urgent"].map(
@@ -209,6 +212,12 @@ async function payloadScrollsInside(page: Page, box: Locator): Promise<void> {
 test.beforeAll(async () => {
   test.setTimeout(180_000);
   seed = await seedRouting(PREFIX);
+  // The bot of the fake Telegram server administers the channel's discussion group, as the Telegram specs set it.
+  const member = await fetch(`${FTG}/chats/${TELEGRAM_GROUP}/members/${TELEGRAM_BOT}`, {
+    method: "PUT",
+    body: JSON.stringify({ status: "administrator", can_post_messages: true, can_edit_messages: true }),
+  });
+  expect(member.ok).toBe(true);
   mattermostName = seed.destination("infra-notice").name;
   const admin = await adminApi();
   try {
