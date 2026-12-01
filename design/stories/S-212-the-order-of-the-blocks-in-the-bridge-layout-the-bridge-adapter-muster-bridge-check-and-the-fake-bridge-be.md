@@ -19,6 +19,7 @@ files_touched:
   - internal/bridge/conformance_test.go
   - internal/bridge/testmsg.go
   - internal/bridge/testmsg_test.go
+  - internal/fakes/fakebridge/fakebridge.go
   - internal/fakes/fakebridge/messages.go
   - internal/fakes/fakebridge/fakebridge_test.go
   - test/e2e/bridge_layout_order_test.go
@@ -66,7 +67,10 @@ issue: 819
   catalogue's fields into `fields` in their order, and when `Shorten` cuts a block clears the same block's part of the
   `layout`; `conformance.go` sends the new field in its message steps and fails only on a bridge that rejects an
   additive property, which version 1 forbids.
-- **Fake bridge** (`internal/fakes/fakebridge/messages.go`): records `order` beside `layout` in `/_fake/messages`.
+- **Fake bridge** (`internal/fakes/fakebridge/messages.go`): records `order` beside `layout` in `/_fake/messages`,
+  refusing as invalid an order without the four blocks once each; `ignore_order` in `/_fake/config`
+  (`internal/fakes/fakebridge/fakebridge.go`, which holds the fake's configuration) makes it drop `order` from every
+  layout it receives, as a bridge that ignores `order` does, for the end-to-end test and `muster bridge check`.
 - **Libraries**: the types in `muster-io/muster-bridge-go` and `muster-io/muster-bridge-python` are S-213 and S-214;
   their copy check against Muster's `api/bridge.yaml` fails on their `master` from this story's merge until they merge,
   which is expected (S-127 says the same of `layout`).
@@ -116,6 +120,12 @@ curl -s $FB/messages | jq -c '[.[] | select(.envelope.title | test("TemplatedAle
 ## Notes
 
 - Suggested commit: `feat(bridge): add the order of the message blocks to the layout of the bridge protocol`.
+- `files_touched` gained `internal/fakes/fakebridge/fakebridge.go` during implementation: the flag that makes the fake
+  ignore `order`, which the Verification asks for, is a field of the fake's configuration, and the configuration and
+  its `/_fake/config` live there, not in `messages.go`.
+- Muster sends `order` with every `layout`, Muster's default order spelled out, although a Root message in that order
+  carries none in its Desired state (S-211 leaves it out so that the hash stays the same): a bridge can then rely on
+  `order` whenever `layout` is there, and a `layout` without it comes only from a Muster before this story.
 - Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. No migration.
 - ADR-0017 allows additive properties in version 1, so no new version of the protocol and no new `info` capability is
   needed; a bridge that never reads `order` is unaffected, as one that never read `layout` was.

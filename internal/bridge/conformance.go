@@ -33,14 +33,15 @@ import (
 // by the people who write a bridge and by the CI of the bridge libraries, outside any installation. It posts, edits,
 // replies and deletes through the protocol client directly, outside delivery, which ADR-0017 permits; it needs no
 // database, master key or configuration file and writes nothing to the file system. The messages it posts and edits
-// carry `layout` beside `body`, as Root messages do, and the bridge's answers are judged whether it renders `layout` or
-// ignores it (C-29.FR-8). The roles of info choose the steps (C-30.FR-2): a bridge in the role messenger runs the
-// messenger's steps, one in the role gateway sends a notification to the contact given and, interactively, waits for
-// its notification_acknowledged; the steps of a role the bridge lacks are skipped. Every step prints one line as soon
-// as it ends — `PASS <step>`, `FAIL <step>: <reason>` or `SKIP <step>: <why>` — with the token and the push secret
-// masked in every reason; a run prints `ROLES <role>…` once info passed, and an interactive run also prints
-// `PUSH <url> [<secret>]` once its push listener listens and `WAIT <step>: <what to do>, <id>` before it waits for a
-// person.
+// carry `layout` beside `body`, as Root messages do, with the `order` of its blocks, and the bridge's answers are
+// judged whether it renders `layout` and its `order` or ignores either (C-29.FR-8, C-38.FR-6); only a bridge that
+// refuses a property that version 1 added fails. The roles of info choose the steps (C-30.FR-2): a bridge in the role
+// messenger runs the messenger's steps, one in the role gateway sends a notification to the contact given and,
+// interactively, waits for its notification_acknowledged; the steps of a role the bridge lacks are skipped. Every step
+// prints one line as soon as it ends — `PASS <step>`, `FAIL <step>: <reason>` or `SKIP <step>: <why>` — with the token
+// and the push secret masked in every reason; a run prints `ROLES <role>…` once info passed, and an interactive run also
+// prints `PUSH <url> [<secret>]` once its push listener listens and `WAIT <step>: <what to do>, <id>` before it waits
+// for a person.
 
 // ConformanceWait is how long the press step waits for a person.
 const ConformanceWait = 5 * time.Minute
@@ -338,13 +339,23 @@ func (cn *conformance) content(step, colour string, buttons []gen.Button) gen.Me
 		Layout: checkLayout(step, colour)}
 }
 
+// checkOrder is the order of the blocks of the layout of every test message, which version 1 of the protocol added
+// (C-38.FR-6): the Alert list before the fields, with the key labels, empty, last (C-38.AC-11).
+var checkOrder = []gen.LayoutBlock{gen.LayoutBlockAlerts, gen.LayoutBlockFields, gen.LayoutBlockText,
+	gen.LayoutBlockLabels}
+
 // checkLayout is the layout of the test message of step in the colour, as Muster sends one with every Root message: the
-// number 1, the step in the title and as its one field, the body's text as its summary, the mark of a test as its
-// notice, as a test message from a Destination has it, and the link; a bridge may render it or ignore it.
+// number 1, the step in the title and as its one field, the body's text as its summary, no key labels and no Alerts in
+// the order checkOrder, the mark of a test as its notice, as a test message from a Destination has it, and the link. A
+// bridge may render it, `order` included, or ignore it or its `order`; one that refuses the message for a property that
+// version 1 added, such as `order`, fails the message steps, since the protocol makes additive properties part of the
+// version.
 func checkLayout(step, colour string) *gen.Layout {
+	order := slices.Clone(checkOrder)
 	return &gen.Layout{Number: 1, Title: checkTitle + step,
 		Status: gen.LayoutStatus{Key: gen.LayoutStatusKey(colour), Word: messages.T("en", "status."+colour, nil)},
-		Fields: []gen.LayoutField{{Name: "Step", Value: step}}, Summary: checkBody, Labels: []gen.LayoutLabel{},
+		Order:  &order, Fields: []gen.LayoutField{{Name: "Step", Value: step}}, Summary: checkBody,
+		Labels: []gen.LayoutLabel{},
 		Alerts: nullable.NewNullNullable[gen.LayoutAlerts](), Notices: []string{messages.TestMark("en")},
 		Assignees: []gen.LayoutPerson{}, Owner: nullable.NewNullNullable[gen.LayoutPerson](),
 		Links: []gen.LayoutLink{{Label: "Muster", Url: checkLink}}}
