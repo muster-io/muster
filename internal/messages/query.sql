@@ -61,11 +61,13 @@ LEFT JOIN teams t ON t.org_id = a.org_id AND t.id = a.team_id
 WHERE a.org_id = @org_id AND a.alert_group_id = @alert_group_id
 ORDER BY u.name, a.user_id, team_name, a.escalation_run_id;
 
--- GetGroupIDByPublicID reads the internal id of an Alert Group by its public_id, for a preview.
+-- GetGroupIDByPublicID reads the internal id of an Alert Group by its public_id, for a preview, with when it was
+-- resolved and retention.alert_details, after which the preview offers it no more (C-38.FR-11).
 -- name: GetGroupIDByPublicID :one
-SELECT id
-FROM alert_groups
-WHERE org_id = @org_id AND public_id = @public_id;
+SELECT g.id, g.resolved_at, o.retention_alert_details_days
+FROM alert_groups g
+JOIN organizations o ON o.id = g.org_id
+WHERE g.org_id = @org_id AND g.public_id = @public_id;
 
 -- ListRenderAlerts lists the Alerts of an Alert Group that a message shows — those still firing in it and those
 -- resolved in it, not those that moved on — firing first and newest first, at most lim of them, with how many there
@@ -100,19 +102,19 @@ LEFT JOIN users u ON u.org_id = e.org_id AND u.id = coalesce(e.owner_user_id, e.
 WHERE e.org_id = @org_id AND e.alert_group_id = @alert_group_id AND e.event_seq = @event_seq::bigint
 LIMIT 1;
 
--- GetPreviewRoute reads a Route that is not deleted by public_id, for a preview, with its Group key and own "Labels in
--- the message".
+-- GetPreviewRoute reads a Route that is not deleted by public_id, for a preview, with its Group key, own "Labels in
+-- the message" and own message layout.
 -- name: GetPreviewRoute :one
-SELECT id, public_id, name, language, snooze_durations_seconds, group_key, message_labels
+SELECT id, public_id, name, language, snooze_durations_seconds, group_key, message_labels, message_layout
 FROM routes
 WHERE org_id = @org_id AND public_id = @public_id AND deleted_at IS NULL;
 
 -- GetRenderSettings reads the Organization's time zone, start of the working day, first day of the week, severity and
--- Team labels and Instance labels, and the Default route's language, Snooze durations, Group key and own "Labels in the
--- message", for a preview without a Route.
+-- Team labels and Instance labels, and the Default route's language, Snooze durations, Group key, own "Labels in the
+-- message" and own message layout, for a preview without a Route.
 -- name: GetRenderSettings :one
 SELECT o.time_zone, o.workday_start, o.week_start, o.severity_label, o.team_label, o.instance_labels, r.name,
-       r.language, r.snooze_durations_seconds, r.group_key, r.message_labels
+       r.language, r.snooze_durations_seconds, r.group_key, r.message_labels, r.message_layout
 FROM organizations o
 JOIN routes r ON r.org_id = @org_id AND r.is_default AND r.deleted_at IS NULL
 WHERE o.id = @org_id;

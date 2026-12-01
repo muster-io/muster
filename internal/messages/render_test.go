@@ -4,6 +4,7 @@
 package messages
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -48,6 +49,12 @@ type fakeQueries struct {
 	internal  []string
 	fail      map[string]error
 	retention int64
+	// resolvedAt is when the group was resolved, nil while it is not, and details retention.alert_details in days.
+	resolvedAt *time.Time
+	details    int64
+	// other is a second Route a preview may name, and otherLayout what its routes.message_layout stores.
+	other       *RouteRef
+	otherLayout []byte
 }
 
 func (f *fakeQueries) err(name string) error { return f.fail[name] }
@@ -100,11 +107,16 @@ func (f *fakeQueries) ListRenderAssignees(context.Context, dbgen.ListRenderAssig
 	return out, f.err("ListRenderAssignees")
 }
 
-func (f *fakeQueries) GetGroupIDByPublicID(_ context.Context, arg dbgen.GetGroupIDByPublicIDParams) (int64, error) {
+func (f *fakeQueries) GetGroupIDByPublicID(_ context.Context, arg dbgen.GetGroupIDByPublicIDParams) (
+	dbgen.GetGroupIDByPublicIDRow, error) {
 	if f.group == nil || arg.PublicID != f.group.PublicID {
-		return 0, pgx.ErrNoRows
+		return dbgen.GetGroupIDByPublicIDRow{}, pgx.ErrNoRows
 	}
-	return f.group.ID, f.err("GetGroupIDByPublicID")
+	row := dbgen.GetGroupIDByPublicIDRow{ID: f.group.ID, RetentionAlertDetailsDays: cmp.Or(f.details, 90)}
+	if f.resolvedAt != nil {
+		row.ResolvedAt = pgtype.Timestamptz{Time: *f.resolvedAt, Valid: true}
+	}
+	return row, f.err("GetGroupIDByPublicID")
 }
 
 func (f *fakeQueries) ListRenderAlerts(context.Context, dbgen.ListRenderAlertsParams) ([]dbgen.ListRenderAlertsRow,
@@ -146,12 +158,19 @@ func (f *fakeQueries) GetReplyEntry(context.Context, dbgen.GetReplyEntryParams) 
 
 func (f *fakeQueries) GetPreviewRoute(_ context.Context, arg dbgen.GetPreviewRouteParams) (dbgen.GetPreviewRouteRow,
 	error) {
+	if f.other != nil && arg.PublicID == f.other.PublicID {
+		r := f.other
+		return dbgen.GetPreviewRouteRow{ID: r.ID, PublicID: r.PublicID, Name: r.Name, Language: r.Language,
+			SnoozeDurationsSeconds: r.SnoozeDurations, MessageLabels: r.MessageLabels,
+			MessageLayout: f.otherLayout}, f.err("GetPreviewRoute")
+	}
 	if f.group == nil || arg.PublicID != f.group.Route.PublicID {
 		return dbgen.GetPreviewRouteRow{}, pgx.ErrNoRows
 	}
 	r := f.group.Route
-	return dbgen.GetPreviewRouteRow{ID: r.ID, PublicID: r.PublicID, Name: r.Name, Language: r.Language,
-		SnoozeDurationsSeconds: r.SnoozeDurations}, f.err("GetPreviewRoute")
+	row := dbgen.GetPreviewRouteRow{ID: r.ID, PublicID: r.PublicID, Name: r.Name, Language: r.Language,
+		SnoozeDurationsSeconds: r.SnoozeDurations, MessageLabels: r.MessageLabels, MessageLayout: f.layout}
+	return row, f.err("GetPreviewRoute")
 }
 
 func (f *fakeQueries) GetRenderSettings(context.Context, int64) (dbgen.GetRenderSettingsRow, error) {

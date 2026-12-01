@@ -5,14 +5,21 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/auth"
+	"github.com/muster-io/muster/internal/buttons"
+	"github.com/muster-io/muster/internal/connections"
+	"github.com/muster-io/muster/internal/destinations"
 	"github.com/muster-io/muster/internal/messages"
+	"github.com/muster-io/muster/internal/routing"
 	"github.com/muster-io/muster/internal/templates"
 )
 
@@ -42,6 +49,15 @@ func (f *fakeTemplates) Preview(_ context.Context, req messages.PreviewRequest) 
 		return messages.PreviewResult{}, messages.ErrUnsupportedKind
 	case "boom":
 		return messages.PreviewResult{}, errors.New("boom")
+	case "expired":
+		return messages.PreviewResult{}, messages.ErrDetailsRemoved
+	case "payload":
+		m := payloadMessage()
+		return messages.PreviewResult{Valid: true, Output: "#1287 KubernetesContainerOOMKilled — Firing",
+			Truncated: true, Format: req.Format, Length: 42, MessengerLimit: messages.MessengerLimit(req.Format),
+			Cut: []string{messages.CutDescription, messages.CutAlerts}, CutAlerts: 5, Message: &m,
+			Layout: &messages.MessageLayout{Number: 1287, Title: "KubernetesContainerOOMKilled", Status: "firing",
+				StatusWord: "Firing", Order: []string{"fields", "alerts", "text", "labels"}}}, nil
 	case "layout":
 		var owner *messages.LayoutPerson
 		if req.Format == messages.MarkupCommonMark {
@@ -75,16 +91,20 @@ func TestPreviewTemplateAPI(t *testing.T) {
 		Token: &auth.Token{ID: 41, Name: "preview"}}
 	fake := &fakeTemplates{}
 	x.srv.templates = fake
+	x.srv.organization = newFakeOrganization()
 	a := x.as(t, previewToken, http.MethodPost, "/api/v1/template-previews", `{"kind":"root_message",
 		"template":"","format":"html","route_id":"RTAAAAAAAAAAAA","alert_group_id":"AGK7M3QX9P2RTA",
 		"stored_snapshot_id":"SS0000000000AA","language":"ru","length_limit":4096}`)
 	out := a.json(t)
 	req := fake.reqs[0]
+	set := req.Buttons
+	req.Buttons = nil
 	if a.status != http.StatusOK || out["valid"] != true || out["truncated"] != true || out["output"] != "🔴 [#1 A](u)" ||
 		out["format"] != "html" || out["source"] != "built-in" || out["sample"] != "alert_group" ||
 		req != (messages.PreviewRequest{Kind: "root_message", Format: messages.MarkupHTML, RouteID: "RTAAAAAAAAAAAA",
-			AlertGroupID: "AGK7M3QX9P2RTA", SnapshotID: "SS0000000000AA", Language: "ru", LengthLimit: 4096}) {
-		t.Errorf("preview = %d %s, request %+v", a.status, a.body, req)
+			AlertGroupID: "AGK7M3QX9P2RTA", SnapshotID: "SS0000000000AA", Language: "ru", LengthLimit: 4096}) ||
+		set == nil || !set.All {
+		t.Errorf("preview = %d %s, request %+v, buttons %+v", a.status, a.body, req, set)
 	}
 	a = x.as(t, previewToken, http.MethodPost, "/api/v1/template-previews",
 		`{"kind":"root_message","template":"{{ env \"HOME\" }}"}`)
@@ -142,16 +162,18 @@ func TestPreviewTemplateLayoutAPI(t *testing.T) {
 		Permissions: []auth.Permission{"templates:preview"}, Transport: audit.TransportAPI,
 		Token: &auth.Token{ID: 41, Name: "preview"}}
 	x.srv.templates = &fakeTemplates{}
+	x.srv.organization = newFakeOrganization()
 	a := x.as(t, previewToken, http.MethodPost, "/api/v1/template-previews",
 		`{"kind":"root_message","template":"layout","format":"html","length_limit":4096}`)
-	want := `{"errors":[],"format":"html","layout":{"alerts":{"label":"pod","total":12,"values":[` +
+	want := `{"cut":null,"errors":[],"format":"html","layout":{"alerts":{"label":"pod","total":12,"values":[` +
 		`{"resolved":false,"value":"a"},{"resolved":true,"value":"b"}]},"assignees":[],"description":"",` +
 		`"fields":[{"name":"Severity","value":"warning"},{"name":"Route","value":"Infrastructure"}],` +
 		`"labels":[{"key":"system","value":"kubernetes"},{"key":"namespace","value":"2 values"}],` +
 		`"links":[{"label":"Open in Muster","url":"https://m/ag/1"}],"notices":["⚠ Nobody has taken this"],` +
 		`"number":1287,"owner":null,"status":{"key":"firing","word":"Firing"},"summary":"Container killed for memory",` +
 		`"title":"KubernetesContainerOOMKilled"},"length":42,"messenger_limit":4096,` +
-		`"output":"#1287 KubernetesContainerOOMKilled — Firing","sample":null,"source":"","truncated":false,"valid":true}`
+		`"output":"#1287 KubernetesContainerOOMKilled — Firing","payload":null,"sample":null,"slack_block_count":null,` +
+		`"source":"","truncated":false,"valid":true}`
 	if got := strings.TrimSpace(string(a.body)); a.status != http.StatusOK || got != want {
 		t.Errorf("layout = %d\n%s\nwant\n%s", a.status, got, want)
 	}
@@ -177,5 +199,183 @@ func TestPreviewTemplateLayoutAPI(t *testing.T) {
 	if body := string(a.body); a.status != http.StatusOK || strings.Contains(body, `"layout"`) ||
 		strings.Contains(body, `"messenger_limit"`) || strings.Contains(body, `"length"`) {
 		t.Errorf("line = %d %s", a.status, a.body)
+	}
+}
+
+// payloadMessage is a previewed Root message as the renderer gives it: two fields, a summary, the link to Muster and
+// two buttons with the placeholders of their action ids.
+func payloadMessage() messages.Message {
+	return messages.Message{Kind: messages.KindRoot, Language: "en", Colour: messages.ColourFiring,
+		StatusWord: "Firing", Heading: &messages.Heading{Number: 1287, Title: "KubernetesContainerOOMKilled",
+			URL: "https://m/ag/1"}, Fields: []messages.Label{{Name: "Severity", Value: "warning"},
+			{Name: "Firing / total", Value: "2 / 3"}}, Summary: "Container killed for memory",
+		Links: []messages.Link{{Text: "Open in Muster", URL: "https://m/ag/1"}},
+		Buttons: []messages.Button{{Command: buttons.CommandAcknowledge, Label: "Ack",
+			ActionID: messages.PreviewActionPrefix + buttons.CommandAcknowledge},
+			{Command: buttons.CommandResolve, Label: "Resolve", ActionID: messages.PreviewActionPrefix +
+				buttons.CommandResolve}}}
+}
+
+// TestPreviewMessageLayoutAPI is C-12.FR-5, C-38.FR-10 to FR-13 and C-38.AC-6 to AC-8 at the API: the unsaved
+// message layout reaches the renderer checked as a save checks it, 422 at its pointer, and is ignored for another
+// kind; the buttons are the chosen Destination's set, or the Organization's without one, and a Destination the
+// Organization does not have is 422 unknown_id at /destination_id; a Bridge Destination's Connection gives its cached
+// limits.max_body_length as the limit and its buttons capability to the bridge's buttons; the payload of each markup
+// is built by its adapter — the Mattermost attachment, the Slack blocks with their number, the Telegram HTML with its
+// keyboard, the bridge's buttons — with the placeholders of the action ids and no callback secret; the cut blocks in
+// their order with the Alerts cut; the layout's order whatever the markup; an Alert Group past retention is 422
+// unknown_id at /alert_group_id; templates:preview is needed.
+func TestPreviewMessageLayoutAPI(t *testing.T) {
+	x, ft, _, _ := newTokensAPI(t)
+	ft.idents[previewToken] = &auth.Identity{Session: ft.idents[fullToken].Session,
+		Permissions: []auth.Permission{"templates:preview"}, Transport: audit.TransportAPI,
+		Token: &auth.Token{ID: 41, Name: "preview"}}
+	fake := &fakeTemplates{}
+	org := newFakeOrganization()
+	resolveOnly := []buttons.Item{{Button: "resolve"}}
+	bridgeInfo := `{"capabilities":{"buttons":{"max_per_message":1,"max_per_row":1,"data_max_bytes":64,` +
+		`"styles":[]}},"limits":{"max_body_length":1000,"edit_max_age_seconds":null}}`
+	x.srv.templates, x.srv.organization = fake, org
+	x.srv.destinations = &fakeDestinations{list: []destinations.Destination{
+		{PublicID: "DSAAAAAAAAAAA1", Type: destinations.TypeMattermost, Connection: new("CNAAAAAAAAAAA1"),
+			Buttons: buttons.Own{Set: true, Items: resolveOnly}, OrganizationButtons: buttons.All()},
+		{PublicID: "DSAAAAAAAAAAA2", Type: destinations.TypeBridge, Connection: new("CNAAAAAAAAAAA2"),
+			OrganizationButtons: buttons.All()},
+		{PublicID: "DSAAAAAAAAAAA3", Type: destinations.TypeBridge, Connection: new("CNAAAAAAAAAAA9"),
+			OrganizationButtons: buttons.All()}}}
+	x.srv.connections = &fakeConnections{list: []connections.Connection{{PublicID: "CNAAAAAAAAAAA2",
+		Type: connections.TypeBridge, BridgeInfo: json.RawMessage(bridgeInfo)}}}
+	const layout = `{"order":["fields","alerts","text","labels"],"fields":[{"field":"severity"},` +
+		`{"field":"firing_total"},{"field":"label","label":"cluster"}],"show_summary":true,"show_description":false,` +
+		`"show_labels":true,"show_alerts":true,"alerts_listed":3,"show_links":false}`
+	preview := func(token, format, extra string) (answer, map[string]any) {
+		t.Helper()
+		a := x.as(t, token, http.MethodPost, "/api/v1/template-previews", `{"kind":"root_message",`+
+			`"template":"payload","format":"`+format+`","route_id":"RTAAAAAAAAAAAA","alert_group_id":"AGK7M3QX9P2RTA"`+
+			extra+`}`)
+		if a.status != http.StatusOK {
+			return a, nil
+		}
+		return a, a.json(t)
+	}
+
+	// Mattermost: the Destination's set, the attachment with its fields and actions, the cut and the layout's order.
+	a, out := preview(previewToken, "markdown", `,"destination_id":"DSAAAAAAAAAAA1","message_layout":`+layout)
+	req := fake.reqs[len(fake.reqs)-1]
+	want := messages.LayoutSettings{Order: []string{"fields", "alerts", "text", "labels"}, ShowSummary: true,
+		ShowLabels: true, ShowAlerts: true, AlertsListed: 3, Fields: []routing.LayoutField{{Field: "severity"},
+			{Field: "firing_total"}, {Field: "label", Label: "cluster"}}}
+	if out == nil || req.Layout == nil || !reflect.DeepEqual(*req.Layout, want) || req.Buttons == nil ||
+		!reflect.DeepEqual(*req.Buttons, buttons.Set{Items: resolveOnly}) || req.BridgeLimit != 0 {
+		t.Fatalf("mattermost = %d %s, request %+v", a.status, a.body, req)
+	}
+	var got struct {
+		Payload struct {
+			Attachment struct {
+				Title   string `json:"title"`
+				Fields  []struct{ Title, Value string }
+				Footer  string `json:"footer"`
+				Actions []struct {
+					Name        string `json:"name"`
+					Integration struct {
+						URL     string            `json:"url"`
+						Context map[string]string `json:"context"`
+					} `json:"integration"`
+				} `json:"actions"`
+			} `json:"mattermost_attachment"`
+		} `json:"payload"`
+		Cut map[string]any `json:"cut"`
+	}
+	if err := json.Unmarshal(a.body, &got); err != nil {
+		t.Fatal(err)
+	}
+	att := got.Payload.Attachment
+	order, _ := out["layout"].(map[string]any)["order"].([]any)
+	if att.Title != "#1287 KubernetesContainerOOMKilled — Firing" || len(att.Fields) != 2 ||
+		att.Fields[1].Title != "Firing / total" || att.Fields[1].Value != "2 / 3" || len(att.Actions) != 2 ||
+		att.Actions[0].Integration.Context["action"] != "preview:acknowledge" ||
+		att.Actions[0].Integration.Context["secret"] != "" || att.Actions[0].Integration.URL != "" ||
+		!strings.HasPrefix(att.Footer, "Muster v") || out["slack_block_count"] != nil ||
+		fmt.Sprint(order) != "[fields alerts text labels]" ||
+		fmt.Sprint(got.Cut) != "map[alerts:5 blocks:[description alerts] description:true labels:false summary:false]" {
+		t.Errorf("mattermost payload %s", a.body)
+	}
+	payload, _ := out["payload"].(map[string]any)
+	if len(payload) != 1 {
+		t.Errorf("only the requested markup's payload: %v", payload)
+	}
+
+	// Slack: the blocks and their number.
+	_, out = preview(previewToken, "mrkdwn", `,"destination_id":"DSAAAAAAAAAAA1"`)
+	blocks, _ := out["payload"].(map[string]any)["slack_blocks"].([]any)
+	if len(blocks) == 0 || out["slack_block_count"] != float64(len(blocks)) || fake.reqs[len(fake.reqs)-1].Layout != nil {
+		t.Errorf("slack %v", out)
+	}
+
+	// Telegram: the HTML and the keyboard's rows.
+	_, out = preview(previewToken, "html", "")
+	tg, _ := out["payload"].(map[string]any)
+	rows, _ := tg["telegram_keyboard"].([]any)
+	if html, _ := tg["telegram_html"].(string); !strings.Contains(html, "KubernetesContainerOOMKilled") ||
+		len(rows) != 1 || len(rows[0].([]any)) != 2 {
+		t.Errorf("telegram %v", out)
+	}
+
+	// A Bridge Destination: the limit and the buttons capability of its Connection's cached info; without a
+	// Destination, the Organization's set and every button; a Connection gone since gives no limit.
+	_, out = preview(previewToken, "commonmark", `,"destination_id":"DSAAAAAAAAAAA2"`)
+	bb, _ := out["payload"].(map[string]any)["bridge_buttons"].([]any)
+	if req := fake.reqs[len(fake.reqs)-1]; req.BridgeLimit != 1000 || len(bb) != 1 ||
+		bb[0].(map[string]any)["data"] != "preview:acknowledge" {
+		t.Errorf("bridge %v, request %+v", out, req)
+	}
+	org.org.Buttons = buttons.Set{Items: resolveOnly}
+	_, out = preview(previewToken, "commonmark", "")
+	bb, _ = out["payload"].(map[string]any)["bridge_buttons"].([]any)
+	if req := fake.reqs[len(fake.reqs)-1]; req.BridgeLimit != 0 || len(bb) != 2 || req.Buttons == nil ||
+		!reflect.DeepEqual(*req.Buttons, buttons.Set{Items: resolveOnly}) {
+		t.Errorf("the Organization's set %v, request %+v", out, req)
+	}
+	if _, out = preview(previewToken, "commonmark", `,"destination_id":"DSAAAAAAAAAAA3"`); out == nil ||
+		fake.reqs[len(fake.reqs)-1].BridgeLimit != 0 {
+		t.Errorf("a Connection gone: %v", out)
+	}
+
+	// Refusals: a Destination the Organization does not have, a layout a save refuses, one the spec refuses, an Alert
+	// Group past retention; none reaches the renderer but the last.
+	n := len(fake.reqs)
+	for extra, want := range map[string][3]any{
+		`,"destination_id":"DSZZZZZZZZZZZZ"`: {http.StatusUnprocessableEntity, "/destination_id", "unknown_id"},
+		`,"message_layout":` + strings.Replace(layout, `"alerts_listed":3`, `"alerts_listed":0`, 1): {
+			http.StatusUnprocessableEntity, "/message_layout/alerts_listed", "out_of_range"},
+		`,"message_layout":` + strings.Replace(layout, `"fields","alerts"`, `"fields","fields"`, 1): {
+			http.StatusUnprocessableEntity, "/message_layout/order/1", "duplicate"},
+		`,"message_layout":` + strings.Replace(layout, `"text"`, `"body"`, 1): {http.StatusBadRequest, "", ""},
+	} {
+		a, _ := preview(previewToken, "markdown", extra)
+		if a.status != want[0] || !strings.Contains(string(a.body), fmt.Sprint(want[1])) ||
+			!strings.Contains(string(a.body), fmt.Sprint(want[2])) {
+			t.Errorf("%s = %d %s", extra, a.status, a.body)
+		}
+	}
+	if len(fake.reqs) != n {
+		t.Errorf("a refused preview reached the renderer: %d", len(fake.reqs)-n)
+	}
+	a = x.as(t, previewToken, http.MethodPost, "/api/v1/template-previews", `{"kind":"root_message",`+
+		`"template":"expired","alert_group_id":"AGK7M3QX9P2RTA"}`)
+	if !strings.Contains(string(a.body), `"pointer":"/alert_group_id"`) || !strings.Contains(string(a.body),
+		`"code":"unknown_id"`) || a.status != http.StatusUnprocessableEntity {
+		t.Errorf("past retention = %d %s", a.status, a.body)
+	}
+
+	// Another kind ignores the layout and the Destination; without templates:preview, 403.
+	a = x.as(t, previewToken, http.MethodPost, "/api/v1/template-previews", `{"kind":"line","template":"",`+
+		`"destination_id":"DSZZZZZZZZZZZZ","message_layout":`+layout+`}`)
+	if req := fake.reqs[len(fake.reqs)-1]; a.status != http.StatusOK || req.Layout != nil || req.Buttons != nil ||
+		strings.Contains(string(a.body), `"payload"`) {
+		t.Errorf("line = %d %s, request %+v", a.status, a.body, req)
+	}
+	if a, _ := preview(readOnlyToken, "markdown", ""); a.status != http.StatusForbidden {
+		t.Errorf("without templates:preview = %d", a.status)
 	}
 }
