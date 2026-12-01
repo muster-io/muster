@@ -71,9 +71,9 @@ describe("the draft of a layout", () => {
     expect(sameLayout(layoutOf({ ...draft, showLinks: false }), base)).toBe(false);
     expect(sameLayout(layoutOf({ ...draft, alertsListed: "6" }), base)).toBe(false);
     expect(sameLayout(layoutOf({ ...draft, alertsListed: "" }), base)).toBe(false);
-    expect(sameLayout(layoutOf({ ...draft, order: moveBlock(draft.order, "alerts", -1) }), base)).toBe(
-      false,
-    );
+    expect(
+      sameLayout(layoutOf({ ...draft, order: moveBlock(draft.order, "alerts", -1) }), base),
+    ).toBe(false);
     expect(sameLayout(layoutOf(addField(draft, { field: "firing_total" })), base)).toBe(false);
     expect(sameLayout(layoutOf({ ...draft, alertsListed: " 5 " }), base)).toBe(true);
   });

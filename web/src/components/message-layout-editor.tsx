@@ -142,7 +142,10 @@ function AlertsListed({
   const errorId = `${ID}-alerts-listed-error`;
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
-      <label className="flex flex-wrap items-center gap-2 text-sm" data-testid="layout-alerts-listed">
+      <label
+        className="flex flex-wrap items-center gap-2 text-sm"
+        data-testid="layout-alerts-listed"
+      >
         <Trans
           i18nKey="routes.messageLayout.alertsListed"
           count={count}
@@ -405,7 +408,11 @@ function LayoutForm({
         )}
       </div>
       {blocked && !readOnly && (
-        <p id={`${ID}-blocked`} className="text-sm text-muted-foreground" data-testid="layout-blocked">
+        <p
+          id={`${ID}-blocked`}
+          className="text-sm text-muted-foreground"
+          data-testid="layout-blocked"
+        >
           {t("routes.messageLayout.blocked")}
         </p>
       )}
@@ -415,9 +422,7 @@ function LayoutForm({
       {(stale || changedElsewhere) && (
         <Alert variant="destructive" data-testid="layout-stale">
           <AlertDescription className="flex flex-wrap items-center gap-3 text-current">
-            <span>
-              {stale ? t("routes.errors.stale") : t("routes.errors.changedElsewhere")}
-            </span>
+            <span>{stale ? t("routes.errors.stale") : t("routes.errors.changedElsewhere")}</span>
             <Button
               type="button"
               variant="outline"

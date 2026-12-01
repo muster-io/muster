@@ -192,21 +192,19 @@ describe("read-only", () => {
       shown: "показывается",
       links: "Прочие ссылки: показывается",
     },
-  ])("the same blocks with no switch, handle or button in $language", async ({
-    language,
-    names,
-    shown,
-    links,
-  }) => {
-    await i18n.changeLanguage(language);
-    await renderBlocks(true);
-    expect(blockNames()).toEqual(["fields", "text", "labels", "alerts"]);
-    for (const name of names) {
-      await expect.element(row(name).getByTestId("layout-block-state")).toHaveTextContent(shown);
-    }
-    expect(page.getByRole("switch").elements()).toHaveLength(0);
-    expect(page.getByRole("button").elements()).toHaveLength(0);
-    expect(page.getByTestId("layout-block-handle").elements()).toHaveLength(0);
-    await expect.element(page.getByText(links, { exact: true })).toBeVisible();
-  });
+  ])(
+    "the same blocks with no switch, handle or button in $language",
+    async ({ language, names, shown, links }) => {
+      await i18n.changeLanguage(language);
+      await renderBlocks(true);
+      expect(blockNames()).toEqual(["fields", "text", "labels", "alerts"]);
+      for (const name of names) {
+        await expect.element(row(name).getByTestId("layout-block-state")).toHaveTextContent(shown);
+      }
+      expect(page.getByRole("switch").elements()).toHaveLength(0);
+      expect(page.getByRole("button").elements()).toHaveLength(0);
+      expect(page.getByTestId("layout-block-handle").elements()).toHaveLength(0);
+      await expect.element(page.getByText(links, { exact: true })).toBeVisible();
+    },
+  );
 });

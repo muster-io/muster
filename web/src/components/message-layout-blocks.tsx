@@ -16,12 +16,7 @@ import { type DragEvent, type ReactNode, useEffect, useRef, useState } from "rea
 import { useTranslation } from "react-i18next";
 
 import type { RouteMessageLayoutBlock } from "../api/gen/model";
-import {
-  type LayoutDraft,
-  moveBlock,
-  moveBlockTo,
-  showBlock,
-} from "../lib/message-layout";
+import { type LayoutDraft, moveBlock, moveBlockTo, showBlock } from "../lib/message-layout";
 import { Button } from "./ui/button";
 import { cn } from "./ui/utils";
 

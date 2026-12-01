@@ -64,9 +64,7 @@ function saved(route: Route, input: RouteInput): Route {
     ...route,
     policy: input.policy,
     own_message_layout: own,
-    message_layout: own
-      ? (input.message_layout ?? route.message_layout)
-      : routeMessageLayout(),
+    message_layout: own ? (input.message_layout ?? route.message_layout) : routeMessageLayout(),
     own_message_labels: ownLabels,
     message_labels: ownLabels
       ? (input.message_labels ?? route.message_labels)
@@ -190,7 +188,9 @@ describe("the page", () => {
   test("shows the header, the hint, the blocks and Muster's default, with nothing to apply", async () => {
     await renderPage();
     await expect
-      .element(page.getByRole("heading", { name: "Message layout · Route Infrastructure", level: 1 }))
+      .element(
+        page.getByRole("heading", { name: "Message layout · Route Infrastructure", level: 1 }),
+      )
       .toBeVisible();
     await expect
       .element(page.getByTestId("message-layout-hint"))
@@ -261,7 +261,9 @@ describe("the page", () => {
   test("'Labels in the message' sit in place under Key labels and save through own_message_labels", async () => {
     await renderPage();
     const labels = row("Key labels").getByTestId("message-labels");
-    await expect.element(labels.getByRole("heading", { name: "Labels in the message" })).toBeVisible();
+    await expect
+      .element(labels.getByRole("heading", { name: "Labels in the message" }))
+      .toBeVisible();
     expect(page.getByTestId("message-labels").elements()).toHaveLength(1);
     await labels.getByRole("button", { name: "+ label" }).click();
     await labels.getByRole("button", { name: "cluster — e.g. prod", exact: true }).click();
@@ -467,40 +469,45 @@ describe("read-only", () => {
     { language: "en", source: "Muster's default", own: false },
     { language: "en", source: "The Route's own layout", own: true },
     { language: "ru", source: "Макет Muster по умолчанию", own: false },
-  ])("a User without routes:write reads the same blocks: $source", async ({
-    language,
-    source,
-    own,
-  }) => {
-    await i18n.changeLanguage(language);
-    server.route = layoutRoute({
-      own_message_layout: own,
-      message_layout: own
-        ? routeMessageLayout({ order: ["alerts", "fields", "text", "labels"], alerts_listed: 3 })
-        : routeMessageLayout(),
-      policy: {
-        ...layoutRoute().policy,
-        templates: { root_message: "{{ .Summary }}", line: null, ack_timeout_notice: null },
-      },
-    });
-    await renderPage(["routes:read"]);
-    await expect.element(page.getByTestId("layout-source")).toHaveTextContent(source);
-    expect(blocks()).toEqual(
-      own ? ["alerts", "fields", "text", "labels"] : ["fields", "text", "labels", "alerts"],
-    );
-    expect(page.getByRole("switch").elements()).toHaveLength(0);
-    expect(page.getByTestId("layout-block-handle").elements()).toHaveLength(0);
-    expect(page.getByRole("button").elements()).toHaveLength(0);
-    expect(page.getByRole("spinbutton").elements()).toHaveLength(0);
-    expect(page.getByTestId("layout-templated").elements()).toHaveLength(3);
-    await expect
-      .element(page.getByTestId("layout-alerts-listed"))
-      .toHaveTextContent(
-        language === "ru" ? (own ? "До 3 значений" : "До 5 значений") : own ? "Up to 3 values" : "Up to 5 values",
+  ])(
+    "a User without routes:write reads the same blocks: $source",
+    async ({ language, source, own }) => {
+      await i18n.changeLanguage(language);
+      server.route = layoutRoute({
+        own_message_layout: own,
+        message_layout: own
+          ? routeMessageLayout({ order: ["alerts", "fields", "text", "labels"], alerts_listed: 3 })
+          : routeMessageLayout(),
+        policy: {
+          ...layoutRoute().policy,
+          templates: { root_message: "{{ .Summary }}", line: null, ack_timeout_notice: null },
+        },
+      });
+      await renderPage(["routes:read"]);
+      await expect.element(page.getByTestId("layout-source")).toHaveTextContent(source);
+      expect(blocks()).toEqual(
+        own ? ["alerts", "fields", "text", "labels"] : ["fields", "text", "labels", "alerts"],
       );
-    expect(chips()).toEqual(["severity", "route", "teams", "started"]);
-    expect(unload()).toBe(false);
-  });
+      expect(page.getByRole("switch").elements()).toHaveLength(0);
+      expect(page.getByTestId("layout-block-handle").elements()).toHaveLength(0);
+      expect(page.getByRole("button").elements()).toHaveLength(0);
+      expect(page.getByRole("spinbutton").elements()).toHaveLength(0);
+      expect(page.getByTestId("layout-templated").elements()).toHaveLength(3);
+      await expect
+        .element(page.getByTestId("layout-alerts-listed"))
+        .toHaveTextContent(
+          language === "ru"
+            ? own
+              ? "До 3 значений"
+              : "До 5 значений"
+            : own
+              ? "Up to 3 values"
+              : "Up to 5 values",
+        );
+      expect(chips()).toEqual(["severity", "route", "teams", "started"]);
+      expect(unload()).toBe(false);
+    },
+  );
 });
 
 describe("in Russian", () => {
@@ -522,8 +529,12 @@ describe("in Russian", () => {
       .toBeVisible();
     for (const name of ["Поля", "Текст", "Ключевые метки", "Список алертов"]) {
       await expect.element(row(name).getByRole("switch", { name, exact: true })).toBeChecked();
-      await expect.element(row(name).getByRole("button", { name: "Выше", exact: true })).toBeVisible();
-      await expect.element(row(name).getByRole("button", { name: "Ниже", exact: true })).toBeVisible();
+      await expect
+        .element(row(name).getByRole("button", { name: "Выше", exact: true }))
+        .toBeVisible();
+      await expect
+        .element(row(name).getByRole("button", { name: "Ниже", exact: true }))
+        .toBeVisible();
     }
     await expect.element(button("+ поле")).toBeVisible();
     await expect.element(page.getByRole("switch", { name: "Прочие ссылки" })).toBeChecked();
@@ -540,10 +551,15 @@ describe("in Russian", () => {
 describe("applyInput", () => {
   test("sends the fields updateRoute requires as read and nothing else for an unchanged draft", () => {
     const route = layoutRoute();
-    const input = applyInput(route, draftOf(route.message_layout), {
-      own: false,
-      names: [...route.message_labels],
-    }, false);
+    const input = applyInput(
+      route,
+      draftOf(route.message_layout),
+      {
+        own: false,
+        names: [...route.message_labels],
+      },
+      false,
+    );
     expect(input).toEqual({
       name: route.name,
       matchers: route.matchers,

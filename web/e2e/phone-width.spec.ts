@@ -796,7 +796,12 @@ test("the editor on a User's page and on Alert handling fits 360 px and moves ac
 });
 
 const LAYOUT_TEXTS = {
-  en: { title: "Message layout · Route pw-layout", field: "+ field", up: "Move up", down: "Move down" },
+  en: {
+    title: "Message layout · Route pw-layout",
+    field: "+ field",
+    up: "Move up",
+    down: "Move down",
+  },
   ru: { title: "Макет сообщения · маршрут pw-layout", field: "+ поле", up: "Выше", down: "Ниже" },
 } as const;
 

@@ -128,7 +128,14 @@ describe("the fields", () => {
 
     await button("Firing / total").click();
     await button("cluster — e.g. prod").click();
-    expect(chips()).toEqual(["severity", "route", "teams", "started", "firing_total", "label:cluster"]);
+    expect(chips()).toEqual([
+      "severity",
+      "route",
+      "teams",
+      "started",
+      "firing_total",
+      "label:cluster",
+    ]);
     expect(latest.map(fieldKey)).toEqual(chips());
     // Each field once: "Firing / total" is unavailable now and cluster is no longer offered.
     await expect.element(button("Firing / total")).toBeDisabled();
@@ -140,7 +147,9 @@ describe("the fields", () => {
     await renderFields();
     await button("Remove Route").click();
     expect(chips()).toEqual(["severity", "teams", "started"]);
-    await expect.poll(() => document.activeElement?.getAttribute("aria-label")).toBe("Remove Teams");
+    await expect
+      .poll(() => document.activeElement?.getAttribute("aria-label"))
+      .toBe("Remove Teams");
     await expect.element(page.getByRole("status")).toHaveTextContent("Removed Route");
   });
 
@@ -157,9 +166,7 @@ describe("the fields", () => {
     await expect.element(page.getByTestId("layout-fields-panel")).not.toBeInTheDocument();
     const limit = page.getByTestId("layout-fields-limit");
     await expect.element(limit).toHaveTextContent("At most 10 fields: remove one to add another.");
-    await expect
-      .element(button("+ field"))
-      .toHaveAttribute("aria-describedby", limit.element().id);
+    await expect.element(button("+ field")).toHaveAttribute("aria-describedby", limit.element().id);
     // Removing one makes "+ field" available again.
     await button("Remove l0").click();
     await expect.element(button("+ field")).toBeEnabled();
@@ -168,9 +175,7 @@ describe("the fields", () => {
 
   test("the limit, the catalogue and the hint in Russian", async () => {
     await i18n.changeLanguage("ru");
-    await renderFields(
-      Array.from({ length: 10 }, (_, i) => ({ field: "label", label: `l${i}` })),
-    );
+    await renderFields(Array.from({ length: 10 }, (_, i) => ({ field: "label", label: `l${i}` })));
     await expect.element(button("+ поле")).toBeDisabled();
     await expect
       .element(page.getByTestId("layout-fields-limit"))
