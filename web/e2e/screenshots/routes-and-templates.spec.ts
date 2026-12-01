@@ -442,10 +442,9 @@ test("edits the layout of a Route's message and previews a long Alert Group", as
   await picker.selectOption(await offered("12 Alerts"));
   await page.getByRole("tab", { name: "Telegram", exact: true }).click();
   await expect(page.getByTestId("layout-shortened")).toContainText("Shortened:");
-  const slot = page.getByTestId("message-layout-preview-slot");
-  await scrollToTop(slot);
+  await scrollToTop(panel);
   await capture(page, TEMPLATES, "12-message-layout-preview-shortened", {
-    locator: slot,
+    locator: panel,
     padding: 16,
     waitFor: page.getByTestId("layout-length"),
   });
