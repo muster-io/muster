@@ -107,9 +107,10 @@ decided by the maintainer in its review (#673).
   started more than one Alert Group in this period.". A figure without data shows "—", never 0 minutes.
 - **C-40.FR-10** Each part answers within 1 second at the 95th percentile for the last 7 days and within 3 seconds for
   90 days, on the data of the load test extended to 500,000 summary rows and 50,000 Pages (P-96). Every
-  read starts from the Alert Groups that started in the period, through the index the statistics already use
-  (`alert_groups_started_idx`), filters by `org_id` (lint 1) and reads summary rows, never the Alerts inside Alert
-  Groups; "Who was Paged" reads the Pages of those Alert Groups and their people. The story measures each plan on that
+  read of a period starts from the Alert Groups that started in it, through the index the statistics already use
+  (`alert_groups_started_idx`); the counts of open Alert Groups, which take no period, use the indexes of the list's
+  counts. Every read filters by `org_id` (lint 1) and reads summary rows, never the Alerts inside Alert Groups; "Who
+  was Paged" reads the Pages of those Alert Groups and their people. The story measures each plan on that
   data, adds an index where a plan needs one, and records both in [schema.md](../../db/schema.md). The figures are
   computed on request and not stored.
 - **C-40.FR-11** The dashboard works from a viewport 360 CSS pixels wide without horizontal scrolling of the page: the
@@ -171,8 +172,10 @@ Checked with the fake Alertmanager, a fake gateway and the development clock, th
   the counts of open Alert Groups again and none of the other parts.
 - **C-40.AC-8** In a real browser 360 CSS pixels wide the Home page with the dashboard has no horizontal scrolling of
   the page, in English and in Russian.
-- **C-40.AC-9** On the data of P-96, each operation answers within its budget for 7 and for 90 days, and its plan
-  starts from `alert_groups_started_idx`.
+- **C-40.AC-9** On the data of P-96, each read of a period (`group_by=all`, `alert-title-statistics`,
+  `page-statistics`) answers within its budget for 7 and for 90 days and its plan starts from
+  `alert_groups_started_idx`. The counts of open Alert Groups, which take no period, answer within 1 second. No plan
+  reads `alert_groups` sequentially.
 
 ## Related ADRs
 
