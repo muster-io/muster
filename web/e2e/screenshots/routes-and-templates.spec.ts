@@ -413,6 +413,10 @@ test("edits the layout of a Route's message and previews a long Alert Group", as
     level: 1,
   });
   await expect(heading).toBeVisible();
+  await expect(page.getByRole("link", { name: /^Guide: Message layout/ })).toHaveAttribute(
+    "href",
+    /\/configure\/messages-and-templates\/#message-layout$/,
+  );
   const picker = page.getByTestId("layout-group-select");
   const panel = page.getByTestId("layout-preview-panel");
   const offered = async (alerts: string): Promise<string> => {
