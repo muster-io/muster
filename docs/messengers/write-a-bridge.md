@@ -1187,9 +1187,12 @@ of its own:
 The Go library's `Layout.Order` is a pointer to a slice of `bridge.LayoutBlock`, nil when Muster sends none, and the
 Python library's `layout.order` is a list of `LayoutBlock`, `None` when Muster sends none. `LayoutBlock` is a string
 type, so the examples below compare its values with `"fields"`, `"text"`, `"labels"` and `"alerts"`. The libraries
-reject an `order` that does not match the protocol before your code runs, as they reject any other invalid `layout`.
+drop a `layout` whose `order` does not match the protocol before your code runs, as they drop any other invalid
+`layout`.
 The library releases that carry `order` are the ones whose notes say so; an earlier release does not give your code the
 field.
+
+### Examples
 
 The examples below render the message for Parley, the fictional messenger of [Start with a library](#start-with-a-library).
 Parley reads `*bold*`, `~strikethrough~`, `` `code` `` and `<@id>` mentions, so a hashtag `#42` and the other

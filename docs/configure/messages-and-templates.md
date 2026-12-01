@@ -4,8 +4,8 @@ Muster shows every Alert Group as one **Root message** in each Destination, and 
 Without any setup the message is complete and compact, so that a phone shows what a person needs to act: the number
 and title with the status as a word, a few fields, the summary and the description, one line of key labels, the
 Alerts by the label that tells them apart, the notices, who has it, the buttons and the links. This page is for the
-Admin who wants to change what it says: [the labels it shows](#labels-in-the-message), the template of a Route, whom
-a message mentions, and the links it carries.
+Admin who wants to change what it says: [the labels it shows](#labels-in-the-message), [the layout of a Route's
+message](#message-layout), the template of a Route, whom a message mentions, and the links it carries.
 
 ## The default message
 
@@ -58,10 +58,9 @@ Group of three `KubernetesContainerOOMKilled` Alerts on the Route "Infrastructur
 English.
 
 **Mattermost**
-:   One attachment in the colour of the status: the title of item 1 as its title, items 3
-    to 7 as its text with the links as its last line, the fields as short fields, which the attachment always draws
-    under its text, and the buttons under it. A Loud message has its Mentions as the
-    first line of the text. See [Connect Mattermost](../messengers/mattermost.md#what-muster-posts).
+:   One attachment in the colour of the status: the title of item 1 as its title, items 3 to 7 as its text with
+    the links as its last line, the fields as short fields, which the attachment always draws under its text, and the
+    buttons under it. A Loud message has its Mentions as the first line of the text. See [Connect Mattermost](../messengers/mattermost.md#what-muster-posts).
 
     ![The Mattermost tab of the preview: the title, the summary, the description, the key labels, the pods and the link Open in Muster, and under them the fields Severity, Route, Teams and Started](../assets/screenshots/configure/messages-and-templates/07-preview-mattermost.png){ .screenshot }
 
@@ -221,8 +220,8 @@ description, the key labels and the Alert list as one body that the template ren
 - the switches of those blocks do not apply, and the editor shows them as **Rendered by the Route's template**, with
   **Open the template** to its editor;
 - the body takes the place of the first of the Text, Key labels and Alert list blocks in the layout's order;
-- the fields, their order and the other links still follow the layout, and so does the Alert list's line template as
-  before;
+- the fields, their order and the other links still follow the layout, and a line template still renders each listed
+  Alert as before;
 - the Fallback template, which shows when a template fails, keeps every label and ignores the layout.
 
 **Remove the template** removes the Route's Root message template in the same save as the layout, with one Audit log
@@ -258,21 +257,23 @@ Nothing is sent and nothing is saved.
 **The four tabs**
 :   **Mattermost**, **Slack**, **Telegram** and **Bridge** draw the message as the messenger does. **Show the payload**
     adds the exact payload the messenger receives: the Mattermost attachment, the Slack blocks, the Telegram HTML with
-    its inline keyboard, and for a bridge the `body` with its `layout` and `buttons`. A Route with a Root message
-    template has no `layout` for a bridge, and the Bridge tab says so.
+    its inline keyboard, and for a bridge the `body` with its `layout` and `buttons`. A Route with its own Root message
+    template or Alert line template has no `layout` for a bridge, and the Bridge tab says so.
 
 **The length**
-:   Each tab shows its length against the messenger's limit — "Length: 812 / 4,096 (Telegram)", 16,383 characters in
-    Mattermost, "Blocks: 9 / 50 (Slack)" with 3,000 characters in a section, and through a bridge the longest `body`
-    that the chosen Destination's Connection declares, or none — in red when it is over. When the message is over,
-    "Shortened: …" names what is cut, such as "Shortened: the description and 4 Alerts are cut".
+:   Each tab shows the length of the message as the messenger receives it, after any shortening, against its limit —
+    "Length: 812 / 4,096 (Telegram)", 16,383 characters in Mattermost, "Blocks: 9 / 50 (Slack)" with 3,000 characters
+    in a section, and through a bridge the longest `body` that the chosen Destination's Connection declares, or none —
+    in red only when even shortening leaves it over. When Muster had to shorten the message, "Shortened: …" names what
+    was cut, such as "Shortened: the description and 4 Alerts are cut".
 
-![The preview of a long Alert Group in the Telegram tab: the message shortened, with its length against 4,096 characters and the line Shortened that names the description and the Alerts that are cut](../assets/screenshots/configure/messages-and-templates/12-message-layout-preview-shortened.png){ .screenshot }
+![The preview of a long Alert Group in the Telegram tab: the message shortened, with its length against 4,096 characters and the line "Shortened: the description is cut"](../assets/screenshots/configure/messages-and-templates/12-message-layout-preview-shortened.png){ .screenshot }
 
 **Send test message**
 :   Choose a **Destination** of the Route and send the unsaved layout to it with the Alert Group shown, marked
     "🧪 Test message". The test mentions nobody, and the Route's open Root messages and its saved layout stay as they
-    are. It needs the Permission to test Destinations.
+    are. It needs the Permission to test Destinations. Outgoing webhook Destinations, which ignore the layout, are not
+    offered.
 
 A bridge that renders `layout` natively follows the same order: see
 [Render the structured layout](../messengers/write-a-bridge.md#render-the-structured-layout).
@@ -319,7 +320,7 @@ The Outgoing webhook Destinations have templates of their own, written the same 
 1. Open **Routes** and the Route, and scroll to **Message**. Choose the **Language** of its built-in texts. Each
    template shows **Built-in** or **Custom**, with its **Preview** under it.
 
-    ![The Message section of a Route: the language English and the Root message built in, with its preview](../assets/screenshots/configure/messages-and-templates/01-message.png){ .screenshot }
+    ![The Message section of a Route: the language English, the link Message layout, and the Root message built in, with its preview](../assets/screenshots/configure/messages-and-templates/01-message.png){ .screenshot }
 
 2. Choose **Custom** for the template you change, such as **Alert line**, and edit the source in the editor; it starts
    from the built-in template. The **Preview** renders it as you type, against the **Sample** you choose, in the markup
@@ -389,7 +390,7 @@ If a template that was saved fails later, on data it did not expect, Muster does
 `MusterTemplateError` fires until the template renders again; see its
 [runbook](../operations/runbooks/MusterTemplateError.md). **Organization → System status** lists the template errors.
 
-A long message is shortened to the limit of the messenger by cutting the list of Alerts first, then the label sections.
+A long message that a template or the Fallback template renders is shortened to the limit of the messenger by cutting the list of Alerts first, then the label sections.
 It always keeps the title, status, footer, buttons and the link. The list shows up to 10 lines of Alerts
 (`message.alerts_listed`); above that it shows the distinct values of each label that differs, and "Full list in
 Muster".
