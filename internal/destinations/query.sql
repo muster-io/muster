@@ -424,3 +424,71 @@ LEFT JOIN users u ON u.org_id = @org_id AND u.id = ev.user_ref::bigint AND u.sta
 WHERE ev.delivered_after = 0 AND (u.id IS NOT NULL OR ev.mention IS NOT NULL)
 GROUP BY ev.destination_id, u.id, u.public_id, u.name, u.login, ev.mention, ev.target
 ORDER BY ev.destination_id, lower(coalesce(u.name, ev.mention ->> 'name')), u.id;
+
+-- The step-by-step tests of Destinations (C-42.FR-1): a run is a row, so that any replica makes its next step. Every
+-- time is the business clock's, passed in.
+
+-- InsertDestinationTestRun starts a run of the Destination, by a User or a Service account, before its first step.
+-- name: InsertDestinationTestRun :one
+INSERT INTO destination_test_runs (org_id, public_id, destination_id, created_by_user_id,
+                                   created_by_service_account_id, source, severity_level, created_at, last_step_at)
+VALUES (@org_id, @public_id, @destination_id, sqlc.narg('user_id'), sqlc.narg('service_account_id'), @source,
+        @severity_level, @now, @now)
+RETURNING id;
+
+-- GetDestinationTestRun reads the run public_id of the Destination.
+-- name: GetDestinationTestRun :one
+SELECT id, public_id, created_by_user_id, created_by_service_account_id, source, severity_level, step_number, results,
+       message_ref, created_at, last_step_at
+FROM destination_test_runs
+WHERE org_id = @org_id AND destination_id = @destination_id AND public_id = @public_id;
+
+-- RecordDestinationTestStep records a step made or tried, unless another call recorded a step of the run since its
+-- step_number was read.
+-- name: RecordDestinationTestStep :execrows
+UPDATE destination_test_runs
+SET step_number = @step_number, results = @results, message_ref = sqlc.narg('message_ref'), last_step_at = @now
+WHERE org_id = @org_id AND id = @id AND step_number = @read_step_number;
+
+-- DeleteDestinationTestRun ends the run public_id of the Destination.
+-- name: DeleteDestinationTestRun :execrows
+DELETE FROM destination_test_runs
+WHERE org_id = @org_id AND destination_id = @destination_id AND public_id = @public_id;
+
+-- DeleteIdleDestinationTestRuns ends the runs of the Organization that made no step since idle_before
+-- (destination_test.idle_timeout ago), lazily (no Leader task), with the public_id of each and of its Destination.
+-- name: DeleteIdleDestinationTestRuns :many
+WITH gone AS (
+    DELETE FROM destination_test_runs
+    WHERE org_id = @org_id AND last_step_at <= @idle_before
+    RETURNING public_id, destination_id
+)
+SELECT g.public_id, d.public_id AS destination_public_id
+FROM gone g
+JOIN destinations d ON d.org_id = @org_id AND d.id = g.destination_id
+ORDER BY g.public_id;
+
+-- GetTestRunUser reads the User who runs a test of the Destination: their display name and the username of their
+-- Account link in the Destination's identity space — every Telegram link for a Telegram Destination, the links through
+-- its Connection otherwise — if they have one.
+-- name: GetTestRunUser :one
+SELECT u.name, coalesce(al.username, '')::text AS username, (al.user_id IS NOT NULL)::boolean AS linked
+FROM users u
+JOIN destinations d ON d.org_id = u.org_id AND d.id = @destination_id
+LEFT JOIN account_links al ON al.org_id = u.org_id AND al.user_id = u.id AND al.messenger = d.type
+                          AND (d.type = 'telegram' OR al.connection_id = d.connection_id)
+WHERE u.org_id = @org_id AND u.id = @user_id;
+
+-- GetTestRunServiceAccount reads the name of the Service account whose token runs a test.
+-- name: GetTestRunServiceAccount :one
+SELECT name FROM service_accounts WHERE org_id = @org_id AND id = @id;
+
+-- GetTestRunLanguage reads the language of the first Route, by name, that names the Destination, which the built-in
+-- texts of a run from the built-in example take (C-42.FR-11).
+-- name: GetTestRunLanguage :one
+SELECT r.language
+FROM route_destinations rd
+JOIN routes r ON r.org_id = rd.org_id AND r.id = rd.route_id
+WHERE rd.org_id = @org_id AND rd.destination_id = @destination_id AND r.deleted_at IS NULL
+ORDER BY r.name, r.id
+LIMIT 1;
