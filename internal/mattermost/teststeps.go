@@ -76,7 +76,8 @@ func (a *stepAdapter) LengthLimit() int { return LengthLimit }
 // Step makes the step of in (C-42.FR-2, FR-3): created posts the Root message, an edit step patches it, and a step
 // with a Thread reply posts it under the Root message once the edit succeeded; the first request that fails ends the
 // step. The line "Would mention:" of a Loud step stands where its Mentions would: before the Root message's text, or
-// first in its reply. A Destination whose Connection cannot be read fails the step's first request.
+// first in its reply. A Destination whose Connection cannot be read fails the step's first request, which did not
+// leave: the step sent nothing.
 func (s *Stepper) Step(ctx context.Context, in delivery.StepInput) (delivery.StepOutcome, error) {
 	plan, ok := delivery.PlanOf(in.Step)
 	if !ok {
@@ -108,7 +109,7 @@ func (s *Stepper) Step(ctx context.Context, in delivery.StepInput) (delivery.Ste
 		if err != nil {
 			return delivery.StepOutcome{}, err
 		}
-		out.Requests = append(out.Requests, st)
+		out.Requests, out.Sent = append(out.Requests, st), delivery.Left(st)
 		if !st.OK() {
 			return out, nil
 		}
@@ -122,7 +123,7 @@ func (s *Stepper) Step(ctx context.Context, in delivery.StepInput) (delivery.Ste
 		if err != nil {
 			return delivery.StepOutcome{}, err
 		}
-		out.Requests = append(out.Requests, st)
+		out.Requests, out.Sent = append(out.Requests, st), delivery.Left(st)
 		if !st.OK() {
 			return out, nil
 		}
@@ -138,7 +139,7 @@ func (s *Stepper) Step(ctx context.Context, in delivery.StepInput) (delivery.Ste
 	if err != nil {
 		return delivery.StepOutcome{}, err
 	}
-	out.Requests = append(out.Requests, st)
+	out.Requests, out.Sent = append(out.Requests, st), out.Sent || delivery.Left(st)
 	return out, nil
 }
 

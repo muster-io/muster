@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -1924,6 +1925,12 @@ func TestDestinationTestRunsAPI(t *testing.T) {
 		if a := x.as(t, destinationsTester, c.method, c.path, c.body); a.status != http.StatusNotImplemented {
 			t.Errorf("%s %s without a stepper = %d", c.method, c.path, a.status)
 		}
+	}
+	// A step while another call makes one is 409 test_step_in_progress.
+	fr.err = fmt.Errorf("step: %w", destinations.ErrRunBusy)
+	if a := x.as(t, destinationsTester, http.MethodPost, base+"/DTAAAAAAAAAAA1/steps", ""); a.status !=
+		http.StatusConflict || !strings.Contains(string(a.body), `"code":"test_step_in_progress"`) {
+		t.Errorf("a step in progress = %d %s", a.status, a.body)
 	}
 	fr.err = destinations.ErrRunNotFound
 	ops := []struct{ method, path, body string }{{http.MethodPost, base, `{"source":{"kind":"example"}}`},

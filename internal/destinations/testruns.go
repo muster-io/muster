@@ -14,12 +14,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/destinations/dbgen"
 	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/outbound"
 	"github.com/muster-io/muster/internal/publicid"
@@ -39,6 +41,12 @@ const TestRunIdleTimeout = time.Hour
 // ErrRunNotFound is a run that does not exist, ended, expired or is of another Destination: the API answers 404.
 var ErrRunNotFound = fmt.Errorf("no such test run: %w", ErrNotFound)
 
+// ErrRunBusy is a step of a run that another call is making: this call sent nothing, and the API answers 409.
+var ErrRunBusy = errors.New("another call is making a step of this test run")
+
+// lockNotAvailable is the SQLSTATE of a row lock that NOWAIT did not get.
+const lockNotAvailable = "55P03"
+
 // The reasons a run ends (destination_test_run_ended).
 const (
 	runCompleted = "completed"
@@ -57,13 +65,16 @@ type RunQueries interface {
 	InsertDestinationTestRun(ctx context.Context, arg dbgen.InsertDestinationTestRunParams) (int64, error)
 	GetDestinationTestRun(ctx context.Context, arg dbgen.GetDestinationTestRunParams) (dbgen.GetDestinationTestRunRow,
 		error)
-	RecordDestinationTestStep(ctx context.Context, arg dbgen.RecordDestinationTestStepParams) (int64, error)
+	LockDestinationTestRun(ctx context.Context, arg dbgen.LockDestinationTestRunParams) (
+		dbgen.LockDestinationTestRunRow, error)
+	RecordDestinationTestStep(ctx context.Context, arg dbgen.RecordDestinationTestStepParams) error
 	DeleteDestinationTestRun(ctx context.Context, arg dbgen.DeleteDestinationTestRunParams) (int64, error)
 	DeleteIdleDestinationTestRuns(ctx context.Context, arg dbgen.DeleteIdleDestinationTestRunsParams) (
 		[]dbgen.DeleteIdleDestinationTestRunsRow, error)
 	GetTestRunUser(ctx context.Context, arg dbgen.GetTestRunUserParams) (dbgen.GetTestRunUserRow, error)
 	GetTestRunServiceAccount(ctx context.Context, arg dbgen.GetTestRunServiceAccountParams) (string, error)
-	GetTestRunLanguage(ctx context.Context, arg dbgen.GetTestRunLanguageParams) (string, error)
+	GetTestRunRoute(ctx context.Context, arg dbgen.GetTestRunRouteParams) (dbgen.GetTestRunRouteRow, error)
+	GetTestRunRouteLoudEvents(ctx context.Context, arg dbgen.GetTestRunRouteLoudEventsParams) ([]string, error)
 	audit.Store
 }
 
@@ -207,13 +218,18 @@ func (t *TestRuns) Create(ctx context.Context, r Requester, publicID string, src
 	default:
 		p.UserID, rn.user = pgtype.Int8{Int64: r.Actor.ID, Valid: true}, r.Actor.ID
 	}
+	// The row and its first step are one transaction: a first step that fails inside Muster leaves no run.
 	var expired []dbgen.DeleteIdleDestinationTestRunsRow
+	var made madeStep
 	err = t.store.InTx(ctx, func(q RunQueries) error {
 		var err error
 		if expired, err = t.expire(ctx, q, now); err != nil {
 			return err
 		}
-		rn.id, err = q.InsertDestinationTestRun(ctx, p)
+		if rn.id, err = q.InsertDestinationTestRun(ctx, p); err != nil {
+			return err
+		}
+		made, err = t.make(ctx, q, r, d, stepper, &rn, in)
 		return err
 	})
 	if err != nil {
@@ -222,33 +238,70 @@ func (t *TestRuns) Create(ctx context.Context, r Requester, publicID string, src
 	t.ended(ctx, expired)
 	t.log(ctx, logging.DestinationTestRunStarted, logging.F("destination", d.PublicID), logging.F("run", rn.publicID),
 		logging.F("source", src.Kind), logging.F("severity_level", rn.severity))
-	if _, err := t.step(ctx, r, d, stepper, &rn, in); err != nil {
+	if err := t.after(ctx, d, rn, made); err != nil {
 		return TestRun{}, err
 	}
 	return rn.view(), nil
 }
 
 // Step makes the next step of the run runID of the Destination publicID (C-42.FR-2, FR-3): the step after the last
-// one made, or the one that failed again. The step that succeeds last ends the run. An unknown, ended or expired run
-// is ErrRunNotFound.
+// one made, or the one that failed again. The step that succeeds last ends the run. One call at a time makes a step
+// of a run: the run is locked, without waiting, in the transaction that sends the step and records it, so that a call
+// while another makes a step sends nothing and is ErrRunBusy. An unknown, ended or expired run is ErrRunNotFound.
 func (t *TestRuns) Step(ctx context.Context, r Requester, publicID, runID string) (TestRunStep, error) {
 	d, stepper, err := t.stepper(ctx, publicID)
 	if err != nil {
 		return TestRunStep{}, err
 	}
-	rn, err := t.load(ctx, d, runID)
+	id, err := publicid.Parse(publicid.DestinationTestRun, runID)
+	if err != nil {
+		return TestRunStep{}, ErrRunNotFound
+	}
+	var expired []dbgen.DeleteIdleDestinationTestRunsRow
+	err = t.store.InTx(ctx, func(q RunQueries) error {
+		var err error
+		expired, err = t.expire(ctx, q, t.now())
+		return err
+	})
 	if err != nil {
 		return TestRunStep{}, err
 	}
-	in, err := t.s.input(ctx, d, rn.source)
-	if err != nil {
-		var fe *FieldError
-		if errors.As(err, &fe) {
-			return TestRunStep{}, fmt.Errorf("the source of test run %s is gone: %w", rn.publicID, ErrRunNotFound)
+	t.ended(ctx, expired)
+	var rn run
+	var made madeStep
+	err = t.store.InTx(ctx, func(q RunQueries) error {
+		row, err := q.LockDestinationTestRun(ctx, dbgen.LockDestinationTestRunParams{OrgID: t.s.orgID,
+			DestinationID: d.ID, PublicID: id})
+		var pe *pgconn.PgError
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return ErrRunNotFound
+		case errors.As(err, &pe) && pe.Code == lockNotAvailable:
+			return ErrRunBusy
+		case err != nil:
+			return fmt.Errorf("lock the test run %s: %w", id, err)
 		}
+		if rn, err = runOf(dbgen.GetDestinationTestRunRow(row), d.PublicID); err != nil {
+			return err
+		}
+		in, err := t.s.input(ctx, d, rn.source)
+		var fe *FieldError
+		switch {
+		case errors.As(err, &fe):
+			return fmt.Errorf("the source of test run %s is gone: %w", rn.publicID, ErrRunNotFound)
+		case err != nil:
+			return err
+		}
+		made, err = t.make(ctx, q, r, d, stepper, &rn, in)
+		return err
+	})
+	if err != nil {
 		return TestRunStep{}, err
 	}
-	return t.step(ctx, r, d, stepper, &rn, in)
+	if err := t.after(ctx, d, rn, made); err != nil {
+		return TestRunStep{}, err
+	}
+	return made.step, nil
 }
 
 // Get reads the run runID of the Destination publicID (C-42.FR-1); a read makes no step and does not keep the run
@@ -384,34 +437,47 @@ func (t *TestRuns) ended(ctx context.Context, rows []dbgen.DeleteIdleDestination
 	}
 }
 
-// step makes the next step of rn on d from the source of in through stepper, records it — the step made, or tried and
-// failed, which the next call makes again — with its Audit log entry when it sent anything, ends the run after its
-// last step, and ends the Broken state of d when its first step succeeded (C-16.FR-7). Another call that recorded a
-// step of the run meanwhile wins: this one's result is answered but not kept.
-func (t *TestRuns) step(ctx context.Context, r Requester, d Destination, stepper delivery.Stepper, rn *run,
-	in delivery.TestInput) (TestRunStep, error) {
+// madeStep is a step made or tried in the transaction that recorded it: its result, whether it ended the run, and
+// whether it was the first step and succeeded.
+type madeStep struct {
+	step  TestRunStep
+	done  bool
+	first bool
+}
+
+// make makes the next step of rn on d from the source of in through stepper, inside the transaction q that holds the
+// run: the step made, or tried and failed, which the next call makes again, is recorded — the row is deleted after
+// the last step — and, when the step sent anything, so is its one Audit log entry destination.tested with the run and
+// the step (C-42.FR-10). The step's loudness follows the Loud events of the source's Route (C-36.FR-2, FR-3).
+func (t *TestRuns) make(ctx context.Context, q RunQueries, r Requester, d Destination, stepper delivery.Stepper,
+	rn *run, in delivery.TestInput) (madeStep, error) {
 	n := rn.stepNumber + 1
 	name := messages.TestStepName(n)
 	plan, ok := delivery.PlanOf(name)
 	if !ok {
-		return TestRunStep{}, ErrRunNotFound
+		return madeStep{}, ErrRunNotFound
 	}
-	people, owner, err := t.people(ctx, d, rn, in.Source)
+	loud, err := t.route(ctx, q, d, rn.source, in.Source)
 	if err != nil {
-		return TestRunStep{}, err
+		return madeStep{}, err
+	}
+	plan = plan.On(loud)
+	people, owner, err := t.people(ctx, q, d, rn, in.Source)
+	if err != nil {
+		return madeStep{}, err
 	}
 	now := t.now()
 	src, err := messages.TestStepSource(in.Source, name, people, rn.severity, now)
 	if err != nil {
-		return TestRunStep{}, err
+		return madeStep{}, err
 	}
 	would := wouldMention(d.MentionEntries, plan, in.Source.Teams, owner)
-	ctx, _ = outbound.StartCheck(ctx, outbound.CheckTest, d.ID)
-	out, err := stepper.Step(ctx, delivery.StepInput{Destination: in.Destination, Step: name, Source: src,
+	sctx, _ := outbound.StartCheck(ctx, outbound.CheckTest, d.ID)
+	out, err := stepper.Step(sctx, delivery.StepInput{Destination: in.Destination, Step: name, Source: src,
 		People: people, MessageRef: rn.messageRef, WouldMention: messages.WouldMentionLine(src.Route.Language,
 			would.Names())})
 	if err != nil {
-		return TestRunStep{}, fmt.Errorf("make the step %s of test run %s: %w", name, rn.publicID, err)
+		return madeStep{}, fmt.Errorf("make the step %s of test run %s: %w", name, rn.publicID, err)
 	}
 	res := TestRunStep{Name: name, Requests: out.Requests, WouldMention: would, Buttons: out.Buttons, MadeAt: now}
 	if res.Requests == nil {
@@ -426,107 +492,112 @@ func (t *TestRuns) step(ctx context.Context, r Requester, d Destination, stepper
 		next.stepNumber, next.messageRef = n, cmp.Or(out.MessageRef, rn.messageRef)
 	}
 	next.lastStepAt = now
-	done := out.OK() && n == len(messages.TestRunSteps)
-	if err := t.record(ctx, r, d, rn, next, res, out.Sent(), done); err != nil {
-		return TestRunStep{}, err
+	made := madeStep{step: res, done: out.OK() && n == len(messages.TestRunSteps), first: n == 1 && out.OK()}
+	if err := t.record(ctx, q, r, d, next, res, out.Sent, made.done); err != nil {
+		return madeStep{}, err
 	}
 	*rn = next
+	return made, nil
+}
+
+// after is what follows a step once its transaction committed: its log line, the end of the run after its last step,
+// and the end of the Broken state of d when its first step succeeded (C-16.FR-7).
+func (t *TestRuns) after(ctx context.Context, d Destination, rn run, made madeStep) error {
 	t.log(ctx, logging.DestinationTestStepMade, logging.F("destination", d.PublicID), logging.F("run", rn.publicID),
-		logging.F("step", name), logging.F("requests", requestClasses(res.Requests)))
-	if done {
+		logging.F("step", made.step.Name), logging.F("requests", requestClasses(made.step.Requests)))
+	if made.done {
 		t.log(ctx, logging.DestinationTestRunEnded, logging.F("destination", d.PublicID),
 			logging.F("run", rn.publicID), logging.F("reason", runCompleted))
 	}
-	if n == 1 && out.OK() && d.Health.State == healthBroken {
-		if err := t.s.healthy(ctx, d.ID); err != nil {
-			return TestRunStep{}, err
-		}
+	if made.first && d.Health.State == healthBroken {
+		return t.s.healthy(ctx, d.ID)
 	}
-	return res, nil
+	return nil
 }
 
-// record writes the step res of the run before, now next, in one transaction: the run's row — deleted once done — and,
-// when the step sent anything, the Audit log entry destination.tested with the run and the step (C-42.FR-10).
-func (t *TestRuns) record(ctx context.Context, r Requester, d Destination, before *run, next run, res TestRunStep,
+// record writes the step res of the run, now next, through q: the run's row — deleted once done — and, when the step
+// sent anything, the Audit log entry destination.tested with the run and the step (C-42.FR-10).
+func (t *TestRuns) record(ctx context.Context, q RunQueries, r Requester, d Destination, next run, res TestRunStep,
 	sent, done bool) error {
 	results, err := json.Marshal(next.results)
 	if err != nil {
 		return fmt.Errorf("encode the steps of test run %s: %w", next.publicID, err)
 	}
-	err = t.store.InTx(ctx, func(q RunQueries) error {
-		var n int64
-		var err error
-		if done {
-			n, err = q.DeleteDestinationTestRun(ctx, dbgen.DeleteDestinationTestRunParams{OrgID: t.s.orgID,
-				DestinationID: d.ID, PublicID: next.publicID})
-		} else {
-			n, err = q.RecordDestinationTestStep(ctx, dbgen.RecordDestinationTestStepParams{
-				StepNumber: int32(next.stepNumber), Results: results, //nolint:gosec // at most 8
-				MessageRef: pgtype.Text{String: next.messageRef, Valid: next.messageRef != ""}, Now: next.lastStepAt,
-				OrgID: t.s.orgID, ID: next.id, ReadStepNumber: int32(before.stepNumber)}) //nolint:gosec // at most 8
-		}
-		if err != nil || n == 0 || !sent {
-			return err
-		}
-		list := make([]map[string]any, 0, len(res.Requests))
-		for _, st := range res.Requests {
-			list = append(list, map[string]any{"name": st.Name, "error_class": st.ErrorClass})
-		}
-		return t.s.writer.Audit.Record(ctx, q, audit.Entry{OrgID: t.s.orgID, Actor: r.Actor, Transport: r.Transport,
-			Action: ActionTested, Resource: audit.Resource{Type: ResourceDestination, PublicID: d.PublicID,
-				Name: d.Name}, Details: map[string]any{"run": next.publicID, "step": res.Name, "requests": list},
-			SourceAddress: r.Address})
-	})
+	if done {
+		_, err = q.DeleteDestinationTestRun(ctx, dbgen.DeleteDestinationTestRunParams{OrgID: t.s.orgID,
+			DestinationID: d.ID, PublicID: next.publicID})
+	} else {
+		err = q.RecordDestinationTestStep(ctx, dbgen.RecordDestinationTestStepParams{
+			StepNumber: int32(next.stepNumber), Results: results, //nolint:gosec // at most 8
+			MessageRef: pgtype.Text{String: next.messageRef, Valid: next.messageRef != ""}, Now: next.lastStepAt,
+			OrgID: t.s.orgID, ID: next.id})
+	}
+	if err != nil {
+		return fmt.Errorf("record the step %s of test run %s: %w", res.Name, next.publicID, err)
+	}
+	if !sent {
+		return nil
+	}
+	list := make([]map[string]any, 0, len(res.Requests))
+	for _, st := range res.Requests {
+		list = append(list, map[string]any{"name": st.Name, "error_class": st.ErrorClass})
+	}
+	err = t.s.writer.Audit.Record(ctx, q, audit.Entry{OrgID: t.s.orgID, Actor: r.Actor, Transport: r.Transport,
+		Action: ActionTested, Resource: audit.Resource{Type: ResourceDestination, PublicID: d.PublicID, Name: d.Name},
+		Details: map[string]any{"run": next.publicID, "step": res.Name, "requests": list}, SourceAddress: r.Address})
 	if err != nil {
 		return fmt.Errorf("record the step %s of test run %s: %w", res.Name, next.publicID, err)
 	}
 	return nil
 }
 
-// people are who the steps of rn name, from its creator: the User who runs it — their display name and, for the
-// Reminder and the Takeover, their Account link in d's identity space — or the Service account, for which the example
-// people acknowledge and take over, in the language of the source's Route.
-func (t *TestRuns) people(ctx context.Context, d Destination, rn *run, src *messages.Source) (messages.TestPeople,
-	TestOwner, error) {
-	var p messages.TestPeople
-	var o TestOwner
-	err := t.store.InTx(ctx, func(q RunQueries) error {
-		if rn.account != 0 {
-			name, err := q.GetTestRunServiceAccount(ctx, dbgen.GetTestRunServiceAccountParams{OrgID: t.s.orgID,
-				ID: rn.account})
-			p = messages.TestPeople{Runner: name, ServiceAccount: true}
-			o = TestOwner{Name: p.Owner(src.Route.Language), Example: true}
-			return err
+// people are who the steps of rn name, from its creator, read through q: the User who runs it — their display name
+// and, for the Reminder and the Takeover, their Account link in d's identity space — or the Service account, for which
+// the example people acknowledge and take over, named in the language of src's Route, which route set before.
+func (t *TestRuns) people(ctx context.Context, q RunQueries, d Destination, rn *run, src *messages.Source) (
+	messages.TestPeople, TestOwner, error) {
+	if rn.account != 0 {
+		name, err := q.GetTestRunServiceAccount(ctx, dbgen.GetTestRunServiceAccountParams{OrgID: t.s.orgID,
+			ID: rn.account})
+		if err != nil {
+			return messages.TestPeople{}, TestOwner{}, fmt.Errorf("read who runs test run %s: %w", rn.publicID, err)
 		}
-		u, err := q.GetTestRunUser(ctx, dbgen.GetTestRunUserParams{DestinationID: d.ID, OrgID: t.s.orgID,
-			UserID: rn.user})
-		p = messages.TestPeople{Runner: u.Name}
-		o = TestOwner{Name: u.Name, Username: u.Username, Linked: u.Linked}
-		return err
-	})
+		p := messages.TestPeople{Runner: name, ServiceAccount: true}
+		return p, TestOwner{Name: p.Owner(src.Route.Language), Example: true}, nil
+	}
+	u, err := q.GetTestRunUser(ctx, dbgen.GetTestRunUserParams{DestinationID: d.ID, OrgID: t.s.orgID,
+		UserID: rn.user})
 	if err != nil {
 		return messages.TestPeople{}, TestOwner{}, fmt.Errorf("read who runs test run %s: %w", rn.publicID, err)
 	}
-	return p, o, t.language(ctx, d, rn.source, src)
+	return messages.TestPeople{Runner: u.Name}, TestOwner{Name: u.Name, Username: u.Username, Linked: u.Linked}, nil
 }
 
-// language gives the built-in example src the language of the first Route, by name, that names d (C-42.FR-11); a
-// source Alert Group keeps its Route's, and an example of a Destination that no Route names the Default route's.
-func (t *TestRuns) language(ctx context.Context, d Destination, source Source, src *messages.Source) error {
-	if source.Kind != SourceExample {
-		return nil
-	}
-	return t.store.InTx(ctx, func(q RunQueries) error {
-		lang, err := q.GetTestRunLanguage(ctx, dbgen.GetTestRunLanguageParams{OrgID: t.s.orgID, DestinationID: d.ID})
+// route reads, through q, the Route of the run's source: for the built-in example the first Route, by name, that
+// names d — whose language src then takes (C-42.FR-11) — or the Default route when none does, and for an Alert Group
+// its own. It answers that Route's Loud events (route.loud_events, C-36.FR-2); a Route that is gone keeps the table of
+// L1, every Loud event.
+func (t *TestRuns) route(ctx context.Context, q RunQueries, d Destination, source Source, src *messages.Source) (
+	[]string, error) {
+	if source.Kind == SourceExample {
+		rt, err := q.GetTestRunRoute(ctx, dbgen.GetTestRunRouteParams{OrgID: t.s.orgID, DestinationID: d.ID})
 		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			return nil
-		case err != nil:
-			return fmt.Errorf("read the language of the routes of destination %s: %w", d.PublicID, err)
+		case err == nil:
+			src.Route.Language = rt.Language
+			return rt.LoudEvents, nil
+		case !errors.Is(err, pgx.ErrNoRows):
+			return nil, fmt.Errorf("read the routes of destination %s: %w", d.PublicID, err)
 		}
-		src.Route.Language = lang
-		return nil
-	})
+	}
+	loud, err := q.GetTestRunRouteLoudEvents(ctx, dbgen.GetTestRunRouteLoudEventsParams{OrgID: t.s.orgID,
+		PublicID: src.Route.PublicID})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return mentions.Events, nil
+	case err != nil:
+		return nil, fmt.Errorf("read the loud events of the route of destination %s: %w", d.PublicID, err)
+	}
+	return loud, nil
 }
 
 // requestClasses are the requests of a step as name:class separated by commas, for its log line.

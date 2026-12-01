@@ -69,6 +69,9 @@ var errNoTester = problem(http.StatusNotImplemented, typeNotImplemented, "",
 // webhook.
 const codeNotWebhook = "not_webhook_destination"
 
+// codeTestStepInProgress is the conflict of a step of a step-by-step test that another call is making.
+const codeTestStepInProgress = "test_step_in_progress"
+
 // Deliveries is what the API needs of internal/delivery: the delivery state of an Alert Group per Destination.
 type Deliveries interface {
 	States(ctx context.Context, publicID string) ([]delivery.State, error)
@@ -359,8 +362,12 @@ func (s *Server) CreateDestinationTestRunStep(ctx context.Context, req gen.Creat
 		return nil, err
 	}
 	st, err := s.testRuns.Step(ctx, r, req.DestinationId, req.RunId)
-	if errors.Is(err, destinations.ErrNoTester) {
+	switch {
+	case errors.Is(err, destinations.ErrNoTester):
 		return nil, errNoTester
+	case errors.Is(err, destinations.ErrRunBusy):
+		return nil, problem(http.StatusConflict, typeConflict, codeTestStepInProgress,
+			"Another call is making a step of this test; nothing was sent.")
 	}
 	if err != nil {
 		return nil, err

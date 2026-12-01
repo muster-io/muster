@@ -1070,7 +1070,7 @@ export const useDeleteDestinationTestRun = <TError = UnauthorizedResponse | Forb
 }
 
 /**
- * Makes the next step of the run, in the order `created`, `new_alert`, `acknowledge`, `reminder`, `takeover`, `snooze`, `resolve`, `unresolve`, each a valid transition of the step before it, and answers its result. Each step sends what delivery sends for that lifecycle event to the Destination — an edit of the Root message, a Thread reply, or both, as the Loud and Quiet table says — with the compact layout and the Destination's button set, through the interactive path under `delivery.interactive_budget`; it never mentions anyone: a Loud step writes whom it would mention as plain text after "Would mention:". A step that got no limiter token in time ends with `error_class` `limited`, and a step that failed stops the run: the next call makes that same step again ("Try again"). After the last step, `unresolve`, the run has ended, so a further call answers `404`, as a call on an ended or expired run does. Each step that sends is audited as `destination.tested` with the run and the step. Takes no body.
+ * Makes the next step of the run, in the order `created`, `new_alert`, `acknowledge`, `reminder`, `takeover`, `snooze`, `resolve`, `unresolve`, each a valid transition of the step before it, and answers its result. Each step sends what delivery sends for that lifecycle event to the Destination — an edit of the Root message, a Thread reply, or both, as the Loud and Quiet table says — with the compact layout and the Destination's button set, through the interactive path under `delivery.interactive_budget`; it never mentions anyone: a Loud step writes whom it would mention as plain text after "Would mention:". A step that got no limiter token in time ends with `error_class` `limited`, and a step that failed stops the run: the next call makes that same step again ("Try again"). After the last step, `unresolve`, the run has ended, so a further call answers `404`, as a call on an ended or expired run does. A step is made by one call at a time: a call while another makes a step of the same run sends nothing and answers `409` (`test_step_in_progress`). Each step that sends is audited once as `destination.tested` with the run and the step. Takes no body.
  * @summary Make the next step of a step-by-step test
  */
 export const createDestinationTestRunStep = async (destinationId: string,
@@ -1091,7 +1091,7 @@ export const createDestinationTestRunStep = async (destinationId: string,
 
 export const getCreateDestinationTestRunStepMutationKey = () => ['createDestinationTestRunStep'] as const;
 
-export const getCreateDestinationTestRunStepMutationOptions = <TError = UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | TooManyRequestsResponse | NotImplementedResponse,
+export const getCreateDestinationTestRunStepMutationOptions = <TError = UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | TooManyRequestsResponse | NotImplementedResponse,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createDestinationTestRunStep>>, TError,CreateDestinationTestRunStepMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof createDestinationTestRunStep>>, TError,CreateDestinationTestRunStepMutationVariables, TContext> => {
 
@@ -1120,13 +1120,13 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type CreateDestinationTestRunStepMutationResult = NonNullable<Awaited<ReturnType<typeof createDestinationTestRunStep>>>
 
-    export type CreateDestinationTestRunStepMutationError = UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | TooManyRequestsResponse | NotImplementedResponse
+    export type CreateDestinationTestRunStepMutationError = UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | TooManyRequestsResponse | NotImplementedResponse
     export type CreateDestinationTestRunStepMutationVariables = {destinationId: string;runId: string}
 
     /**
  * @summary Make the next step of a step-by-step test
  */
-export const useCreateDestinationTestRunStep = <TError = UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | TooManyRequestsResponse | NotImplementedResponse,
+export const useCreateDestinationTestRunStep = <TError = UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | TooManyRequestsResponse | NotImplementedResponse,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createDestinationTestRunStep>>, TError,CreateDestinationTestRunStepMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof createDestinationTestRunStep>>,

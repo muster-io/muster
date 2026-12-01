@@ -46,27 +46,54 @@ func TestStepPlans(t *testing.T) {
 	}
 }
 
-// TestStepOutcome is C-42.FR-3 and FR-10: a step succeeded when it had requests and each did; it sent something unless
-// every request was limited, which is what the Audit log records.
+// TestStepOutcome is C-42.FR-3 and FR-10: a step succeeded when it had requests and each did; a request left unless
+// it was limited or refused by the outbound address policy, which is what a stepper records as sent.
 func TestStepOutcome(t *testing.T) {
 	ok := delivery.TestStep{Name: delivery.RequestUpdate, ErrorClass: delivery.ClassNone}
 	failed := delivery.TestStep{Name: delivery.RequestReply, ErrorClass: "transient"}
 	limited := delivery.TestStep{Name: delivery.RequestMessage, ErrorClass: delivery.ClassLimited}
+	blocked := delivery.TestStep{Name: delivery.RequestMessage, ErrorClass: delivery.ClassBlocked}
 	cases := []struct {
 		requests []delivery.TestStep
-		ok, sent bool
+		ok       bool
 	}{
-		{nil, false, false},
-		{[]delivery.TestStep{ok}, true, true},
-		{[]delivery.TestStep{ok, failed}, false, true},
-		{[]delivery.TestStep{limited}, false, false},
-		{[]delivery.TestStep{failed}, false, true},
+		{nil, false},
+		{[]delivery.TestStep{ok}, true},
+		{[]delivery.TestStep{ok, failed}, false},
+		{[]delivery.TestStep{limited}, false},
 	}
 	for i, c := range cases {
-		o := delivery.StepOutcome{Requests: c.requests}
-		if o.OK() != c.ok || o.Sent() != c.sent {
-			t.Errorf("case %d: ok %v, sent %v", i, o.OK(), o.Sent())
+		if o := (delivery.StepOutcome{Requests: c.requests}); o.OK() != c.ok {
+			t.Errorf("case %d: ok %v", i, o.OK())
 		}
+	}
+	if !delivery.Left(ok) || !delivery.Left(failed) || delivery.Left(limited) || delivery.Left(blocked) {
+		t.Error("what left")
+	}
+}
+
+// TestStepPlanOn is C-42.FR-2 with C-36.FR-2 and FR-3: on a Route whose Loud events leave out the one that governs a
+// step, the step is Quiet and mentions nobody, with the same messages; the Reminder and the Takeover stay Loud on every
+// Route, and a Route listing every Loud event changes nothing.
+func TestStepPlanOn(t *testing.T) {
+	none := []string{}
+	for _, step := range messages.TestRunSteps {
+		p, _ := delivery.PlanOf(step)
+		on := p.On(none)
+		governed := step == messages.StepCreated || step == messages.StepNewAlert
+		if governed && (on.Loud || on.Mentions != nil || on.Root != p.Root || on.Reply != p.Reply) {
+			t.Errorf("%s on a quiet route: %+v", step, on)
+		}
+		if !governed && (on.Loud != p.Loud || !slices.Equal(on.Mentions, p.Mentions)) {
+			t.Errorf("%s changed on a quiet route: %+v", step, on)
+		}
+		if all := p.On(mentions.Events); all.Loud != p.Loud || !slices.Equal(all.Mentions, p.Mentions) {
+			t.Errorf("%s on a route with every loud event: %+v", step, all)
+		}
+	}
+	created, _ := delivery.PlanOf(messages.StepCreated)
+	if !created.On([]string{mentions.KindNewAlertGroup}).Loud || created.On([]string{mentions.KindNewAlerts}).Loud {
+		t.Error("created follows new_alert_group alone")
 	}
 }
 
