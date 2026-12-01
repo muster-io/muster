@@ -62,9 +62,10 @@ type Row struct {
 // step names, whether or not the Alert Group is delivered there (C-32.FR-13, C-15.FR-2 revised): queueEvents.
 // assignees_changed edits the Root messages Quietly, whose item 7 names the Assignees (C-32.FR-12, C-11.FR-20 revised).
 // alerts_added that removes the acknowledgement is a Thread reply and the update of the Root message to firing
-// (C-36.FR-6). maintenance_started updates the Root messages an Alert Group has (C-34.FR-13), which the mark of a
-// window will change; maintenance_ended sends nothing of its own yet, Loud or Quiet, until the release publishes what
-// was kept back (C-34.FR-17 to FR-19). Whether a Publication or a Thread reply of a row is Loud is the event's (Row).
+// (C-36.FR-6). maintenance_started updates the Root messages an Alert Group has with the mark "In a Maintenance window
+// until {time}" (C-34.FR-11, FR-13); maintenance_ended sends nothing of its own yet, Loud or Quiet, but its re-render
+// takes the mark away, until the release publishes what was kept back (C-34.FR-17 to FR-19). Whether a Publication or
+// a Thread reply of a row is Loud is the event's (Row).
 var Table = []Row{
 	{groups.EventCreated, groups.VariantAny, FormPublication},
 	{groups.EventAlertsAdded, groups.VariantFiring, FormReply},
@@ -239,6 +240,14 @@ func lists(loud []string, m groups.Mention) bool {
 // queued only for the Destination of its step, even one the Alert Group does not reach (C-32.FR-13). It wakes the
 // delivery workers once tx commits.
 //
+// While Maintenance windows keep the Alert Group back (Rendering.KeptBack, C-34.FR-11, FR-12), nothing new is
+// delivered for it: its creation records its deliveries pending and held (held_by_maintenance), as a Storm's held
+// ones, so that only the release publishes them, and joins no Storm, counting toward none and in no summary; after its
+// first Publication only the Root messages it has are edited, Quietly, with the mark of the windows (roots), and no
+// Destination is added (heldBack), destination_joined included (withJoined); every Thread reply is created dropped,
+// and those queued before are dropped by the rendering that starts to keep it back. Outgoing webhooks in the events
+// mode are not kept back: they receive every event, with kept_back in alert_group.
+//
 // It first takes the Route's membership lock shared (ShareRouteMembership), which a change of the Route's Destinations
 // and the deletion of one of them take exclusively, so that an Enqueue and such a change serialize: neither misses a
 // delivery the other creates or retires. The dispatcher took the same lock before it read the reach it recorded joined
@@ -303,7 +312,9 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 	}
 	now := s.clock.Now().UTC()
 	// The Route's Storm comes before every delivery the rendering locks (worker.go): the creation joins or starts it,
-	// any other rendering takes the active one FOR SHARE.
+	// any other rendering takes the active one FOR SHARE, and so does the creation of an Alert Group that Maintenance
+	// windows keep back, which counts toward no Storm and is in no Storm summary (joinStorm, C-34.FR-12).
+	kept := r.KeptBack
 	var st *storm
 	if created {
 		st, err = s.joinStorm(ctx, q, g, route, now, later)
@@ -358,7 +369,7 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 		if sendsEvents(t.dest) {
 			eventDests = append(eventDests, t.dest)
 		}
-		if hasRoot(t.dest) {
+		if hasRoot(t.dest) && !heldBack(r, created, t) {
 			dests = append(dests, t)
 		}
 	}
@@ -375,7 +386,7 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 	for i, t := range dests {
 		types[i] = t.dest.Type
 	}
-	roots, err := s.renderer.Roots(ctx, tx, viewOf(g), markupsOf(types))
+	roots, err := s.roots(ctx, tx, q, viewOf(g), markupsOf(types))
 	if err != nil {
 		return fmt.Errorf("render alert group #%d: %w", g.Number, err)
 	}
@@ -413,6 +424,10 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 		// dispatcher counts it as delivered and records no destination_joined for it.
 		h.rejoin = !moved && gone(t.had) && len(t.entries) > 0 && (grows(r) || adds.adds(t))
 		h.loud, h.heldBy = publicationOf(r, g, created, moved, first, joined[d.ID], st, held)
+		if kept {
+			// Maintenance windows hold what a Storm would: the Publication waits for their release (C-34.FR-11).
+			h.heldBy = nil
+		}
 		if h.heldBy != nil && (created || t.had == nil || (h.rejoin && gone(t.had))) {
 			summaries = append(summaries, stormDest{id: d.ID, publicID: d.PublicID, typ: d.Type})
 		}
@@ -420,7 +435,7 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 			return err
 		}
 	}
-	if st != nil && created {
+	if st != nil && created && !kept {
 		if summaries, err = s.withSummaries(ctx, q, st, dests); err != nil {
 			return err
 		}
@@ -511,8 +526,12 @@ func (s *Service) reachOf(ctx context.Context, q queries, r groups.Rendering, to
 // here no longer has, with the entries the dispatcher read: a destination_joined must not stay in the Timeline and the
 // outgoing webhook events without its Root message. Both reads are under the membership locks of the Route and its
 // Teams, which no change of their Destinations commits between, so this is only a guard. A Destination deleted
-// meanwhile is left out.
+// meanwhile is left out. While Maintenance windows keep the Alert Group back, destination_joined waits for the end of
+// the window (C-26.FR-5, C-34.FR-11): the dispatcher records none, and none adds a Destination here.
 func (s *Service) withJoined(ctx context.Context, q queries, r groups.Rendering, reached []target) ([]target, error) {
+	if r.KeptBack {
+		return reached, nil
+	}
 	var missing []int64
 	entries := map[int64][]routing.Reaching{}
 	for id, e := range r.Joined() {
@@ -623,6 +642,26 @@ func heldBy(had []dbgen.ListGroupDestinationsRow) *int64 {
 // rise adds before it is part of it (C-26.FR-5).
 func unpublishedGroup(g *groups.Group) bool {
 	return g.FirstPublishedAt == nil && g.Status != groups.StatusResolved
+}
+
+// heldBack reports whether the rendering r of an Alert Group that Maintenance windows keep back leaves out the
+// Destination of the target t (C-34.FR-11): after its first Publication, nothing new is published for it — a
+// Destination where it has no delivery kept current, or one that ended, waits for the end of the window, as its
+// destination_joined does (C-26.FR-5) — while its Root messages are still edited. Before its first Publication every
+// Destination it reaches is part of that Publication, which the windows hold until their release (held_by_maintenance).
+func heldBack(r groups.Rendering, created bool, t target) bool {
+	if !r.KeptBack || created || unpublishedGroup(r.Group) {
+		return false
+	}
+	return t.had == nil || !t.had.Delivered || ended(t.had.State)
+}
+
+// startsMaintenance reports whether the rendering records maintenance_started: Maintenance windows start to keep the
+// Alert Group back with it, so that the Thread replies queued before and still to be sent are dropped (C-34.FR-11).
+func startsMaintenance(r groups.Rendering) bool {
+	return slices.ContainsFunc(r.Events, func(e groups.Recorded) bool {
+		return e.Event == groups.EventMaintenanceStarted
+	})
 }
 
 // grows reports whether a rendering may create the deliveries of every Destination the Alert Group reaches without
@@ -794,9 +833,13 @@ type enqueueing struct {
 }
 
 // enqueue sets the Desired state of the Alert Group in one Destination and queues its Thread replies; while the
-// Destination is Broken, while a Storm holds the delivery, or once the delivery ended, they are created dropped
-// (C-11.FR-6, FR-13, FR-19). A delivery the rendering creates outside the creation of the Alert Group has none: its
-// Publication shows the current state. An Urgent Alert Group that a Storm holds is released at once.
+// Destination is Broken, while a Storm holds the delivery, while Maintenance windows keep the Alert Group back, or once
+// the delivery ended, they are created dropped (C-11.FR-6, FR-13, FR-19, C-34.FR-11): a reply due while it is kept
+// back is dropped, not delayed, and its Timeline has the story. A delivery the rendering creates outside the creation
+// of the Alert Group has none: its Publication shows the current state. An Urgent Alert Group that a Storm holds is
+// released at once. While it is kept back, a delivery without a Root message is held (held_by_maintenance), created so
+// or by the change of its Desired state, and the rendering that starts to keep it back drops the replies of the
+// delivery still to be sent, after the delivery's lock (worker.go).
 func (s *Service) enqueue(ctx context.Context, q queries, r groups.Rendering, d Destination, broken bool,
 	how enqueueing) error {
 	g, now := r.Group, how.now
@@ -809,10 +852,17 @@ func (s *Service) enqueue(ctx context.Context, q queries, r groups.Rendering, d 
 		entries = []byte("[]")
 	}
 	row, err := q.EnsureDelivery(ctx, dbgen.EnsureDeliveryParams{OrgID: s.orgID, DestinationID: d.ID,
-		AlertGroupID: pgtype.Int8{Int64: g.ID, Valid: true}, HeldByStormID: nullInt(how.heldBy), Urgent: g.Urgent,
-		PublicationLoud: how.loud, Entries: entries, Now: now})
+		AlertGroupID: pgtype.Int8{Int64: g.ID, Valid: true}, HeldByStormID: nullInt(how.heldBy),
+		HeldByMaintenance: r.KeptBack, Urgent: g.Urgent, PublicationLoud: how.loud, Entries: entries, Now: now})
 	if err != nil {
 		return fmt.Errorf("create the delivery of alert group #%d to %s: %w", g.Number, d.PublicID, err)
+	}
+	if r.KeptBack && !row.Inserted && startsMaintenance(r) {
+		if err := q.DropDeliveryReplies(ctx, dbgen.DropDeliveryRepliesParams{OrgID: s.orgID,
+			DeliveryIds: []int64{row.ID}}); err != nil {
+			return fmt.Errorf("drop the thread replies of the kept-back alert group #%d in %s: %w", g.Number,
+				d.PublicID, err)
+		}
 	}
 	if row.Inserted && !how.created {
 		how.replies = nil
@@ -876,7 +926,7 @@ func (s *Service) enqueue(ctx context.Context, q queries, r groups.Rendering, d 
 			DesiredPayload: msg.payload, DesiredHash: msg.hash, ButtonKeyID: nonEmpty(msg.keyID), ReceivedAt: received,
 			Open:   g.Status != groups.StatusResolved,
 			Firing: deliveryEvent(DeliveryAfterRecovery).loud(g.Status == groups.StatusFiring) && how.newGroup,
-			Urgent: g.Urgent, Quiet: quiet, ConfigurationOnly: quiet, Now: now}); err != nil {
+			Urgent: g.Urgent, Quiet: quiet, ConfigurationOnly: quiet, KeptBack: r.KeptBack, Now: now}); err != nil {
 			return fmt.Errorf("set the desired state of alert group #%d in %s: %w", g.Number, d.PublicID, err)
 		}
 		if r.Changed != nil {
@@ -898,7 +948,7 @@ func (s *Service) enqueue(ctx context.Context, q queries, r groups.Rendering, d 
 			return fmt.Errorf("settle the publication of alert group #%d in %s: %w", g.Number, d.PublicID, err)
 		}
 	}
-	if broken || held || ended(state) {
+	if broken || held || r.KeptBack || ended(state) {
 		for _, rp := range how.replies {
 			if err := q.InsertThreadReply(ctx, s.replyParams(row.ID, g.ID, d, rp, replyDropped, now)); err != nil {
 				return fmt.Errorf("drop the %s reply of alert group #%d in %s: %w", rp.event.Event, g.Number,

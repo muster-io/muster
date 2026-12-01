@@ -113,6 +113,7 @@
   "notice.deleted": "Предыдущее сообщение удалено в {time}.",
   "notice.final": "Здесь больше не обновляется; текущее состояние — в Muster: {link}",
   "notice.late": "Доставлено с опозданием: группа алертов началась в {started} и закрылась в {resolved}, пока доставка сюда не работала.",
+  "notice.maintenance": "В окне обслуживания до {time}",
   "notice.reopened": "🔁 Переоткрыта ×{count}",
   "notice.stillFiring_one": "⚠ В Alertmanager ещё горит {count} алерт",
   "notice.stillFiring_few": "⚠ В Alertmanager ещё горят {count} алерта",

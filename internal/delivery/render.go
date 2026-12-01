@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
@@ -26,7 +27,8 @@ type Message = messages.Message
 // Button is a Command button of a Root message or a Thread reply.
 type Button = messages.Button
 
-// GroupView is an Alert Group as delivery renders it.
+// GroupView is an Alert Group as delivery renders it. KeptBack says that Maintenance windows keep it back, whose mark
+// its Root messages show (C-34.FR-11).
 type GroupView struct {
 	ID       int64
 	PublicID string
@@ -34,12 +36,49 @@ type GroupView struct {
 	Title    string
 	Status   groups.Status
 	Urgent   bool
+	KeptBack bool
 }
 
 // viewOf is the view of an Alert Group the dispatcher changed.
 func viewOf(g *groups.Group) GroupView {
 	return GroupView{ID: g.ID, PublicID: g.PublicID, Number: g.Number, Title: g.Title, Status: g.Status,
-		Urgent: g.Urgent}
+		Urgent: g.Urgent, KeptBack: g.KeptBack}
+}
+
+// maintenanceQueries are the queries of the Alert Groups that Maintenance windows keep back (C-34.FR-11): the end the
+// mark of their Root messages names, and the hold of a Publication the worker finds kept back.
+type maintenanceQueries interface {
+	GetMaintenanceUntil(ctx context.Context, arg dbgen.GetMaintenanceUntilParams) (time.Time, error)
+	HoldLeased(ctx context.Context, arg dbgen.HoldLeasedParams) error
+}
+
+// roots renders the Root messages of g in the markups, through db (Renderer.Roots), and, while Maintenance windows
+// keep g back, passes their mark to each: "In a Maintenance window until {time}", the end GetMaintenanceUntil reads,
+// in each message's time zone and language (messages.MaintenanceNote, C-34.FR-11). The mark is part of the Desired
+// state, so the first rendering after a window starts to keep g back edits its Root messages, Quietly as every edit,
+// and the first after the release edits it away; the `layout` a bridge receives carries it (C-29.FR-8). An Alert Group
+// that is not kept back reads nothing more. Every rendering of a Root message goes through it, so that none drops the
+// mark while g is kept back.
+func (s *Service) roots(ctx context.Context, db messages.DBTX, q queries, g GroupView, markups []messages.Markup) (
+	Roots, error) {
+	roots, err := s.renderer.Roots(ctx, db, g, markups)
+	if err != nil || !g.KeptBack {
+		return roots, err
+	}
+	until, err := q.GetMaintenanceUntil(ctx, dbgen.GetMaintenanceUntilParams{OrgID: s.orgID, AlertGroupID: g.ID})
+	if err != nil {
+		return Roots{}, fmt.Errorf("read the maintenance windows of alert group #%d: %w", g.Number, err)
+	}
+	if until.Year() <= 1 {
+		return roots, nil
+	}
+	marked := make(map[messages.Markup]messages.Rendered, len(roots.Messages))
+	for mk, rd := range roots.Messages {
+		rd.Message = messages.MaintenanceNote(rd.Message, until)
+		marked[mk] = rd
+	}
+	roots.Messages = marked
+	return roots, nil
 }
 
 // ReplyView is a Thread reply as the renderer shows it: its lifecycle event, the number of the first event it stands

@@ -967,9 +967,10 @@ func (d *dispatcher) recordNote(ctx context.Context, q Queries, g *Group, actor 
 // joinsByAlerts reports whether the change of g may join Destinations (C-26.FR-4, FR-5): Alerts that brought it a
 // Team or raised its Severity level (ReachEvents), of an open Alert Group already published somewhere. A change of
 // configuration, such as the evaluation of the Teams on a save or a rise that the Route's Minimum severity made, joins
-// none: its re-render publishes Quietly. Alerts that join without a Team or a rise join nothing.
+// none: its re-render publishes Quietly. Alerts that join without a Team or a rise join nothing. While Maintenance
+// windows keep it back, destination_joined waits for the end of the window (C-26.FR-5, C-34.FR-11): none is recorded.
 func joinsByAlerts(c *change, g *Group) bool {
-	if c.configuration || g.FirstPublishedAt == nil || g.Status == StatusResolved {
+	if c.configuration || g.FirstPublishedAt == nil || g.Status == StatusResolved || g.KeptBack {
 		return false
 	}
 	return slices.ContainsFunc(c.entries, func(e entry) bool {

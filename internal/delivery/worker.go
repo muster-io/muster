@@ -983,8 +983,10 @@ func (w *Worker) deliveryFailed(ctx context.Context, err error) {
 // decides it (C-22.FR-6). A final edit due before its Root message was published withholds the delivery, except after
 // a started Publication of an Idempotent adapter, which may have reached the messenger: the Publication is made again
 // with its key, Quiet and without notes, carrying the final edit, so that a replay names the Root message the final
-// edit is then made to. A published Root message of an EditWindowed adapter follows the rules of its edit window
-// (editwindow.go), which win, read outside any transaction, says, before any token is taken: without win, and unless
+// edit is then made to. A Publication whose Alert Group Maintenance windows keep back is held without a call
+// (HoldLeased, C-34.FR-11), until their release. A published Root message of an EditWindowed adapter follows the rules
+// of its edit window (editwindow.go), which win, read outside any transaction, says, before any token is taken:
+// without win, and unless
 // the row is flagged past its window already or its republication started, nothing is written and the attempt
 // needsWindow. A started republication is made again even when the actual message shows the Desired state, as the
 // bridge may have posted a new Root message; its start is recorded before the call, as a Publication's is. ok says
@@ -1026,6 +1028,16 @@ func (w *Worker) prepare(ctx context.Context, org, id int64, win *editWindow) (a
 				return err
 			}
 			return wipeSecrets(ctx, q, org, row.DestinationID, realNow)
+		}
+		if row.GroupKeptBack && unpublished(row) && !row.DesiredRetire {
+			// Maintenance windows keep its Alert Group back: no Root message is published until their release, which
+			// a delivery that no change of its Desired state held — one published afresh by a rejoin, say — waits for
+			// as a held one does (C-34.FR-11). Its Root messages elsewhere are still edited.
+			if err := q.HoldLeased(ctx, dbgen.HoldLeasedParams{OrgID: org, ID: id, Owner: w.Lease.Owner,
+				Now: now}); err != nil {
+				return fmt.Errorf("hold the delivery of the kept-back alert group: %w", err)
+			}
+			return nil
 		}
 		if !row.DesiredRetire && !republishing(row) && bytes.Equal(row.ActualHash, row.DesiredHash) {
 			if err := q.MarkDelivered(ctx, dbgen.MarkDeliveredParams{OrgID: org, ID: id, Owner: w.Lease.Owner,

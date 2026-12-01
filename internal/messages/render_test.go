@@ -646,6 +646,16 @@ func TestStormAndNotes(t *testing.T) {
 	if d := DeletedNote(Message{}, t0); d.Notices[0] != "The previous message was deleted at 14:05." {
 		t.Errorf("deleted %q", d.Notices)
 	}
+	// The mark of C-34.FR-11 names the end of the Maintenance windows with its date, in the message's time zone.
+	kept := MaintenanceNote(base, t0.Add(36*time.Hour))
+	if !slices.Equal(kept.Notices, []string{"n", "В окне обслуживания до 2026-10-06 05:05 MSK"}) ||
+		len(base.Notices) != 1 {
+		t.Errorf("ru mark %q, base %q", kept.Notices, base.Notices)
+	}
+	if m := MaintenanceNote(Message{}, t0); !slices.Equal(m.Notices,
+		[]string{"In a Maintenance window until 2026-10-04 14:05 UTC"}) {
+		t.Errorf("en mark %q", m.Notices)
+	}
 	final := FinalEdit(base, "https://m/ag")
 	if final.Notices[1] != "Здесь больше не обновляется; текущее состояние — в Muster: https://m/ag" ||
 		len(final.Buttons) != 0 || len(base.Notices) != 1 || len(base.Buttons) != 1 {

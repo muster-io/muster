@@ -95,6 +95,7 @@
   "notice.deleted": "The previous message was deleted at {time}.",
   "notice.final": "No longer updated here; current state in Muster: {link}",
   "notice.late": "Delivered late: started {started}, resolved {resolved} while this Destination was unavailable.",
+  "notice.maintenance": "In a Maintenance window until {time}",
   "notice.reopened": "🔁 Reopened ×{count}",
   "notice.stillFiring_one": "⚠ {count} alert still firing in Alertmanager",
   "notice.stillFiring_other": "⚠ {count} alerts still firing in Alertmanager",

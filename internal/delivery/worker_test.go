@@ -104,6 +104,9 @@ type (
 		severity  string
 		// createdLoudness is the loudness its created entry was recorded with, empty for none (GetCreatedLoudness).
 		createdLoudness string
+		// keptBack is alert_groups.kept_back, and maintenanceUntil the end GetMaintenanceUntil reads, zero for none.
+		keptBack         bool
+		maintenanceUntil time.Time
 	}
 	fakeDelivery struct {
 		id, dest, group                     int64
@@ -151,6 +154,8 @@ type (
 		entries []byte
 		// configOnly is configuration_only: the pending work is an edit that a change of configuration alone made.
 		configOnly bool
+		// heldMaintenance is held_by_maintenance: Maintenance windows hold its Publication (C-34.FR-11).
+		heldMaintenance bool
 	}
 	fakeReply struct {
 		id, delivery, group, dest int64
@@ -465,7 +470,7 @@ func (f *fakeDB) EnsureDelivery(_ context.Context, arg dbgen.EnsureDeliveryParam
 	}
 	d := &fakeDelivery{id: f.id(), dest: arg.DestinationID, group: arg.AlertGroupID.Int64, state: "pending",
 		urgent: arg.Urgent, loud: arg.PublicationLoud, next: arg.Now, threadState: "none", updated: arg.Now,
-		heldBy: arg.HeldByStormID.Int64, entries: arg.Entries}
+		heldBy: arg.HeldByStormID.Int64, entries: arg.Entries, heldMaintenance: arg.HeldByMaintenance}
 	f.deliveries = append(f.deliveries, d)
 	return dbgen.EnsureDeliveryRow{ID: d.id, State: d.state, HeldByStormID: heldOf(d), Inserted: true,
 		Unpublished: true}, nil
@@ -507,6 +512,13 @@ func (f *fakeDB) SetDesired(_ context.Context, arg dbgen.SetDesiredParams) (stri
 	}
 	d.configOnly = arg.ConfigurationOnly && d.publishedAt != nil && !d.desiredRetire &&
 		(d.state == "delivered" || (d.state == "pending" && d.configOnly))
+	switch {
+	case d.state == "withheld" && arg.Open:
+		d.heldMaintenance = arg.KeptBack && d.publishedAt == nil
+	case d.state == "withheld" || d.state == "deleted_in_messenger" || d.state == "retired":
+	default:
+		d.heldMaintenance = d.heldMaintenance || (arg.KeptBack && d.publishedAt == nil)
+	}
 	switch {
 	case d.state == "deleted_in_messenger" || d.state == "retired":
 	case d.state == "withheld" && !arg.Open:
@@ -627,10 +639,10 @@ func (f *fakeDB) healthy(dest int64) bool {
 	return d != nil && d.health == "healthy"
 }
 
-// work says whether a pending delivery is work for the worker: no Storm holds it, and its Destination is not deleted
-// unless it is its final edit.
+// work says whether a pending delivery is work for the worker: neither a Storm nor a Maintenance window holds it, and
+// its Destination is not deleted unless it is its final edit.
 func (f *fakeDB) work(d *fakeDelivery) bool {
-	return d.heldBy == 0 && (!f.dests[d.dest].deleted || d.desiredRetire || d.publishedAt == nil)
+	return d.heldBy == 0 && !d.heldMaintenance && (!f.dests[d.dest].deleted || d.desiredRetire || d.publishedAt == nil)
 }
 
 // skipped reports whether the Destination dest is one of dests or of a Connection of conns.
@@ -667,7 +679,8 @@ func (f *fakeDB) BrokenFronts(_ context.Context, arg dbgen.BrokenFrontsParams) (
 	for _, r := range [][2]bool{{true, false}, {true, true}, {false, false}, {false, true}} {
 		var due []*fakeDelivery
 		for _, d := range f.deliveries {
-			if d.state == "pending" && !d.next.After(arg.Due) && d.urgent == r[0] && d.configOnly == r[1] {
+			if d.state == "pending" && !d.heldMaintenance && !d.next.After(arg.Due) && d.urgent == r[0] &&
+				d.configOnly == r[1] {
 				due = append(due, d)
 			}
 		}
@@ -763,8 +776,32 @@ func (f *fakeDB) GetLeasedDelivery(_ context.Context, arg dbgen.GetLeasedDeliver
 	g := f.groups[d.group]
 	out.AlertGroupPublicID, out.Number, out.GroupStatus, out.GroupCreatedAt, out.GroupResolvedAt = g.publicID,
 		g.number, g.status, g.created, tz(g.resolvedAt)
-	out.GroupUnpublished = !g.published
+	out.GroupUnpublished, out.GroupKeptBack = !g.published, g.keptBack
 	return out, nil
+}
+
+func (f *fakeDB) HoldLeased(_ context.Context, arg dbgen.HoldLeasedParams) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("HoldLeased"); err != nil {
+		return err
+	}
+	if d := f.delivery(arg.ID); d.owner == arg.Owner {
+		d.heldMaintenance, d.owner, d.until, d.updated = true, "", time.Time{}, arg.Now
+	}
+	return nil
+}
+
+func (f *fakeDB) GetMaintenanceUntil(_ context.Context, arg dbgen.GetMaintenanceUntilParams) (time.Time, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("GetMaintenanceUntil"); err != nil {
+		return time.Time{}, err
+	}
+	if g := f.groups[arg.AlertGroupID]; g != nil {
+		return g.maintenanceUntil, nil
+	}
+	return time.Time{}, nil
 }
 
 func (f *fakeDB) RenewDeliveryLease(_ context.Context, arg dbgen.RenewDeliveryLeaseParams) error {
@@ -1625,7 +1662,7 @@ func (f *fakeDB) CountDeliveryQueues(_ context.Context, arg dbgen.CountDeliveryQ
 		}
 		var n int64
 		for _, d := range f.deliveries {
-			if d.dest == ds.id && d.state == "pending" && d.heldBy == 0 {
+			if d.dest == ds.id && d.state == "pending" && d.heldBy == 0 && !d.heldMaintenance {
 				n++
 			}
 		}
@@ -1835,7 +1872,7 @@ func (f *fakeDB) SettleResolvedPublication(_ context.Context, arg dbgen.SettleRe
 		return err
 	}
 	d := f.delivery(arg.ID)
-	if d.state != "pending" || d.publishedAt != nil || d.heldBy != 0 || d.storm != 0 {
+	if d.state != "pending" || d.publishedAt != nil || d.heldBy != 0 || d.heldMaintenance || d.storm != 0 {
 		return nil
 	}
 	health := f.dests[d.dest].health
@@ -1868,7 +1905,8 @@ func (f *fakeDB) ClaimBrokenProbes(_ context.Context, arg dbgen.ClaimBrokenProbe
 			continue
 		}
 		waiting := ds.probeOnNext && (slices.ContainsFunc(f.deliveries, func(d *fakeDelivery) bool {
-			return d.dest == ds.id && d.state == "pending" && d.heldBy == 0 && !d.next.After(arg.Due) &&
+			return d.dest == ds.id && d.state == "pending" && d.heldBy == 0 && !d.heldMaintenance &&
+				!d.next.After(arg.Due) &&
 				(d.owner == "" || !d.until.After(arg.Now))
 		}) || f.eventDue(ds.id, arg.Due, arg.Now))
 		if waiting || (!ds.probeOnNext && !ds.nextProbe.After(arg.Due)) {
@@ -1910,7 +1948,7 @@ func (f *fakeDB) LeaseOldestWaiting(_ context.Context, arg dbgen.LeaseOldestWait
 	}
 	var oldest *fakeDelivery
 	for _, d := range f.deliveries {
-		if d.dest == arg.DestinationID && d.state == "pending" && d.heldBy == 0 && (oldest == nil ||
+		if d.dest == arg.DestinationID && d.state == "pending" && d.heldBy == 0 && !d.heldMaintenance && (oldest == nil ||
 			cmp.Or(d.next.Compare(oldest.next), cmp.Compare(d.id, oldest.id)) < 0) {
 			oldest = d
 		}
@@ -2028,7 +2066,7 @@ func (f *fakeDB) DropDueReplies(_ context.Context, arg dbgen.DropDueRepliesParam
 func (f *fakeDB) unpublished(dest int64, f2 func(d *fakeDelivery, resolved bool)) {
 	for _, d := range f.deliveries {
 		if g := f.groups[d.group]; d.dest == dest && d.state == "pending" && d.publishedAt == nil && d.heldBy == 0 &&
-			d.storm == 0 && g != nil {
+			!d.heldMaintenance && d.storm == 0 && g != nil {
 			f2(d, g.status == "resolved")
 		}
 	}
@@ -3533,5 +3571,48 @@ func TestLoudEventMentions(t *testing.T) {
 	e.round(t)
 	if len(m.reqs) != 1 || !m.reqs[0].At.IsZero() || m.reqs[0].StormID != 0 || m.reqs[0].AlertGroupID != groupID {
 		t.Errorf("requests %+v", m.reqs)
+	}
+}
+
+// TestWorkerHoldsKeptBackPublication is C-34.FR-11 in the worker: a first Publication it claims while Maintenance
+// windows keep its Alert Group back — one that no change of its Desired state held, such as one published afresh in a
+// Destination its Route joined — is held without a call (HoldLeased) and stays held, no work of the queue, while an
+// edit of a Root message the Alert Group has goes out; a failing hold leaves the delivery to the next round.
+func TestWorkerHoldsKeptBackPublication(t *testing.T) {
+	e := newEnv(t)
+	e.db.routeDests[routeID] = []int64{destMM, destWH}
+	e.db.dests[destWH].limit = 600
+	e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
+	wh := e.deliveryOf(groupID, destWH)
+	wh.state = "withheld" // its Publication is not due yet: only the Mattermost Root message is published
+	e.round(t)
+	e.rec.Reset()
+	wh.state = "pending"
+	e.db.groups[groupID].keptBack = true
+	e.enqueue(t, e.group(groups.StatusFiring, "b"), groups.System)
+
+	e.db.fail["HoldLeased"] = errBoom
+	e.round(t)
+	if wh.heldMaintenance || !strings.Contains(e.log.String(), "hold the delivery of the kept-back alert group: boom") {
+		t.Fatalf("a failing hold: %+v, log %s", wh, e.log)
+	}
+	calls := e.rec.Calls()
+	if len(calls) != 1 || calls[0].Method != deliverytest.MethodUpdate || calls[0].Destination.ID != destMM {
+		t.Errorf("calls while kept back %+v", calls)
+	}
+	delete(e.db.fail, "HoldLeased")
+	e.real.Advance(delivery.Lease)
+	e.rec.Reset()
+	e.round(t)
+	if !wh.heldMaintenance || wh.owner != "" || wh.publishedAt != nil || wh.state != "pending" ||
+		len(e.rec.Calls()) != 0 {
+		t.Errorf("the Publication while kept back %+v, calls %+v", wh, e.rec.Calls())
+	}
+	e.real.Advance(delivery.Lease)
+	e.business.Advance(time.Hour)
+	e.rec.Reset()
+	e.round(t)
+	if len(e.rec.Calls()) != 0 {
+		t.Errorf("a held Publication was claimed %+v", e.rec.Calls())
 	}
 }

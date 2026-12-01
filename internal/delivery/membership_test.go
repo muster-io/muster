@@ -45,7 +45,7 @@ func retire(d *fakeDelivery, now time.Time) {
 	} else {
 		d.state, d.desiredRetire = "pending", true
 	}
-	d.heldBy, d.configOnly, d.next, d.updated = 0, false, now, now
+	d.heldBy, d.heldMaintenance, d.configOnly, d.next, d.updated = 0, false, false, now, now
 }
 
 func (f *fakeDB) open(group int64) bool {
@@ -69,7 +69,8 @@ func (f *fakeDB) ListOpenGroupsOfRoute(_ context.Context, arg dbgen.ListOpenGrou
 				}))
 			out = append(out, dbgen.ListOpenGroupsOfRouteRow{ID: g.id, PublicID: g.publicID, Number: g.number,
 				Title: g.title, Status: g.status, Urgent: g.urgent, SeverityLevel: cmp.Or(g.severity, "warning"),
-				TeamIds: append([]int64{}, slices.Sorted(slices.Values(g.teams))...), Held: held})
+				TeamIds: append([]int64{}, slices.Sorted(slices.Values(g.teams))...), Held: held,
+				KeptBack: g.keptBack, Unpublished: !g.published})
 		}
 	}
 	slices.SortFunc(out, func(a, b dbgen.ListOpenGroupsOfRouteRow) int { return int(a.ID - b.ID) })
@@ -93,7 +94,7 @@ func (f *fakeDB) RejoinDelivery(_ context.Context, arg dbgen.RejoinDeliveryParam
 			d.publishedAt, d.responseValues, d.threadOpened = nil, nil, false
 			d.threadState, d.anchorID, d.chainLastID, d.republished = "none", nil, nil, false
 			d.loud, d.heldBy = pgtype.Bool{Bool: arg.Loud, Valid: true}, arg.HeldByStormID.Int64
-			d.byConfiguration = false
+			d.byConfiguration, d.heldMaintenance = false, false
 			d.actualStatus, d.pastEditWindow, d.restarted = nil, false, nil
 			d.attempts, d.firstFailed, d.errorClass, d.lastError = 0, nil, nil, nil
 		}
@@ -220,7 +221,7 @@ func (f *fakeDB) SettleDestinationLeftovers(_ context.Context, arg dbgen.SettleD
 			if d.publishedAt == nil {
 				d.state = "withheld"
 			}
-			d.heldBy, d.updated = 0, arg.Now
+			d.heldBy, d.heldMaintenance, d.updated = 0, false, arg.Now
 		}
 	}
 	return nil
@@ -1525,5 +1526,49 @@ func TestJoinRefreshesTheStoredMessage(t *testing.T) {
 				t.Errorf("joined again: %s, calls %s", d.state, callMethods(calls))
 			}
 		})
+	}
+}
+
+// TestRouteMembershipKeptBack is C-34.FR-11 and C-26.FR-6 for a Destination added to a Route while Maintenance windows
+// keep its Alert Groups back: one published before is not published there — nothing new is delivered for it until the
+// release — while one never published gets the delivery there held with its others, for its first Publication at the
+// release, by the windows and not by a Storm; the Root messages they have are not touched, and a Destination taken
+// off the Route still gives them their final edit.
+func TestRouteMembershipKeptBack(t *testing.T) {
+	e := memberEnv(t)
+	e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
+	e.round(t)
+	g := e.group(groups.StatusFiring, "a")
+	g.FirstPublishedAt = at(business0)
+	e.db.groups[groupID].published = true
+	e.renderKeptBack(t, g, nil, maintenanceStarted(2))
+	e.db.groups[22] = &fakeGroup{id: 22, publicID: "AGAAAAAAAA0022", number: 22, title: "g", status: "firing",
+		route: routeID, created: e.business.Now()}
+	e.renderKeptBack(t, e.view(22, groups.StatusFiring), nil, created(), maintenanceStarted(2))
+	e.round(t)
+	e.rec.Reset()
+
+	e.db.routeDests[routeID] = []int64{destMM, destWH}
+	e.changed(t, routeID, []int64{destWH}, nil)
+	e.round(t)
+	if d := e.deliveryOf(groupID, destWH); d != nil {
+		t.Errorf("published before: a delivery in the added Destination %+v", d)
+	}
+	if d := e.deliveryOf(22, destWH); d == nil || !d.heldMaintenance || d.heldBy != 0 || d.state != "pending" {
+		t.Errorf("never published: the delivery in the added Destination %+v", d)
+	}
+	if len(e.rec.Calls()) != 0 {
+		t.Errorf("delivered while kept back %+v", e.rec.Calls())
+	}
+
+	e.db.routeDests[routeID] = []int64{destWH}
+	e.changed(t, routeID, nil, []int64{destMM})
+	e.round(t)
+	if final := e.callsTo(destMM); callMethods(final) != "update" ||
+		final[0].Message.Notices[len(final[0].Message.Notices)-1] != finalText("AGAAAAAAAAAA21") {
+		t.Errorf("the final edit while kept back %+v", final)
+	}
+	if d := e.deliveryOf(22, destMM); d.state != "withheld" || d.heldMaintenance {
+		t.Errorf("never published, taken off: %+v", d)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/delivery"
@@ -605,5 +606,44 @@ func TestSlackMarkup(t *testing.T) {
 	if !slices.Equal(replies, []messages.Markup{messages.MarkupMrkdwn}) || len(calls) != 1 ||
 		calls[0].Method != deliverytest.MethodReply {
 		t.Errorf("reply markups %v, calls to slack %+v", replies, calls)
+	}
+}
+
+// TestMaintenanceMark is C-34.FR-11 in render.go: the mark "In a Maintenance window until {time}" is passed to the
+// renderer's Root messages of an Alert Group that windows keep back, in every markup, as part of its Desired state —
+// a second rendering with the same mark changes nothing — with the end of the windows in the message's time zone; an
+// Alert Group not kept back reads no window, and one that no window row names any more shows no mark.
+func TestMaintenanceMark(t *testing.T) {
+	e := newEnv(t)
+	e.db.routeDests[routeID] = []int64{destMM}
+	e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
+	e.round(t)
+	if e.db.calls["GetMaintenanceUntil"] != 0 {
+		t.Fatalf("an alert group not kept back read %d windows", e.db.calls["GetMaintenanceUntil"])
+	}
+	e.rec.Reset()
+	g := e.group(groups.StatusFiring, "a")
+	g.FirstPublishedAt = at(business0)
+	e.renderKeptBack(t, g, nil, maintenanceStarted(2))
+	d := e.only(t)
+	version := d.version
+	e.renderKeptBack(t, g, nil)
+	if d.version != version || !strings.Contains(d.text, markText) {
+		t.Errorf("the mark in the Desired state: version %d after %d, %q", d.version, version, d.text)
+	}
+	e.round(t)
+	if calls := e.rec.Calls(); len(calls) != 1 || !slices.Equal(calls[0].Message.Notices, []string{markText}) {
+		t.Errorf("the edit %+v", calls)
+	}
+
+	e.rec.Reset()
+	e.db.groups[groupID].maintenanceUntil = time.Time{}
+	if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System,
+		KeptBack: true}); err != nil {
+		t.Fatal(err)
+	}
+	e.round(t)
+	if calls := e.rec.Calls(); len(calls) != 1 || len(calls[0].Message.Notices) != 0 {
+		t.Errorf("no window row: %+v", calls)
 	}
 }
