@@ -371,7 +371,7 @@ describe("the page", () => {
     const stale = page.getByTestId("layout-stale");
     await expect
       .element(stale)
-      .toHaveTextContent("Someone else changed this route. Reload to see the changes.");
+      .toHaveTextContent(/^Someone else changed this route\. Reload to see the changes\./);
     // Meanwhile another Admin saved a layout of the Route's own.
     server.route = {
       ...server.route,
@@ -399,8 +399,8 @@ describe("the page", () => {
     const dialog = page.getByRole("dialog", { name: "Leave without applying?" });
     await expect.element(dialog).toBeVisible();
     await expect
-      .element(dialog)
-      .toHaveTextContent("Your changes to the message layout are not applied to the Route.");
+      .element(dialog.getByText("Your changes to the message layout are not applied to the Route."))
+      .toBeVisible();
     await dialog.getByRole("button", { name: "Stay" }).click();
     await expect.element(dialog).not.toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/");
@@ -422,7 +422,9 @@ describe("a Route with a Root message template", () => {
     await renderPage();
     for (const name of ["Text", "Key labels", "Alert list"]) {
       const note = row(name).getByTestId("layout-templated");
-      await expect.element(note).toHaveTextContent("Rendered by the Route's template");
+      await expect
+        .element(note.getByText("Rendered by the Route's template", { exact: true }))
+        .toBeVisible();
       await expect
         .element(note.getByRole("link", { name: "Open the template" }))
         .toHaveAttribute("href", `/routes/${LAYOUT_ROUTE_ID}#route-message-root_message-title`);
@@ -435,7 +437,9 @@ describe("a Route with a Root message template", () => {
     await row("Text").getByRole("button", { name: "Remove the template" }).click();
     await expect
       .element(page.getByTestId("layout-template-removed"))
-      .toHaveTextContent("The Route's Root message template is removed when you apply the layout.");
+      .toHaveTextContent(
+        /^The Route's Root message template is removed when you apply the layout\.Keep the template$/,
+      );
     expect(page.getByTestId("layout-templated").elements()).toHaveLength(0);
     await row("Alert list").getByRole("button", { name: "Move up", exact: true }).click();
     await button("Apply to the Route").click();

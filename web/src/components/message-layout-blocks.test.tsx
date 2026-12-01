@@ -138,7 +138,12 @@ describe("the blocks", () => {
     // The first block cannot move up, the last one not down.
     const fieldsUp = row("Fields").getByRole("button", { name: "Move up", exact: true });
     await expect.element(fieldsUp).toHaveAttribute("aria-disabled", "true");
-    await fieldsUp.click();
+    // It stays in the tab order, and pressing it does nothing.
+    const top = fieldsUp.element();
+    if (top instanceof HTMLElement) {
+      top.focus();
+    }
+    await userEvent.keyboard("{Enter}");
     expect(blockNames()).toEqual(["fields", "alerts", "text", "labels"]);
     const labelsDown = row("Key labels").getByRole("button", { name: "Move down", exact: true });
     await expect.element(labelsDown).toHaveAttribute("aria-disabled", "true");
