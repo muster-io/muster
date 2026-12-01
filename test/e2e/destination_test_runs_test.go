@@ -175,8 +175,9 @@ func TestDestinationTestRuns(t *testing.T) {
 		}
 		would = append(would, w.Name+reason)
 	}
+	auth := first.Requests[0].Request.Headers[0]
 	if first.Name != "created" || !slices.Equal(would, []string{"devops", "olga: no_account_link"}) ||
-		header(first.Requests[0].destTestStep, "Authorization") != "Bearer [redacted]" ||
+		auth.Name != "Authorization" || auth.Value != "Bearer [redacted]" ||
 		strings.Contains(*first.Requests[0].Request.Body, "mm-dev-token") {
 		t.Errorf("first step %+v, would mention %v", first, would)
 	}
