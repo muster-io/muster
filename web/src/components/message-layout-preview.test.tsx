@@ -409,10 +409,10 @@ describe("the length lines", () => {
   });
 });
 
-describe("shortenedText", () => {
-  const text = (blocks: TemplatePreviewResult["cut"], locale = "en") =>
-    shortenedText(i18n.t, blocks, locale);
+const text = (blocks: TemplatePreviewResult["cut"], locale = "en") =>
+  shortenedText(i18n.t, blocks, locale);
 
+describe("shortenedText", () => {
   test("names the cut blocks in their order and agrees with them", () => {
     expect(text(previewCut())).toBeNull();
     expect(text(null)).toBeNull();

@@ -166,8 +166,8 @@ beforeEach(async () => {
       return Promise.resolve(reply(200, { items, next_cursor: null }));
     }
     if (url.pathname === "/api/v1/template-previews") {
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the request the pane sent
       const preview: Preview = {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the request the pane sent
         body: body as TemplatePreviewRequest,
         signal: init?.signal,
         done: false,

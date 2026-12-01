@@ -128,17 +128,19 @@ const options = () =>
   Array.from(select().element().querySelectorAll("option"), (o) => o.textContent ?? "");
 const source = () => page.getByTestId("source").element().textContent;
 
+/** Alert Groups numbered from start, firing or resolved yesterday. */
+const many = (n: number, status: "firing" | "resolved", start: number) =>
+  Array.from({ length: n }, (_, i) =>
+    alertGroup({
+      id: `AG${String(start + i).padStart(12, "0")}`,
+      number: start + i,
+      status,
+      resolved_at: status === "resolved" ? "2026-11-30T00:00:00Z" : null,
+    }),
+  );
+
 describe("offeredGroups", () => {
   const from = detailsFrom(90, Date.parse("2026-12-01T12:00:00Z"));
-  const many = (n: number, status: "firing" | "resolved", start: number) =>
-    Array.from({ length: n }, (_, i) =>
-      alertGroup({
-        id: `AG${String(start + i).padStart(12, "0")}`,
-        number: start + i,
-        status,
-        resolved_at: status === "resolved" ? "2026-11-30T00:00:00Z" : null,
-      }),
-    );
 
   test("puts the open ones first, then the resolved ones, and cuts at 20", () => {
     const open = many(15, "firing", 1);
