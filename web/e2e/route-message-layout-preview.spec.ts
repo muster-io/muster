@@ -328,11 +328,11 @@ test.beforeAll(async () => {
   } finally {
     await admin2.dispose();
   }
-  // CertificateExpiring stops firing: Muster resolves it.
+  // CertificateExpiring leaves the fake Alertmanager, so that nothing fires it again, and is resolved by the Admin.
   await fam("DELETE", `/groups/${PREFIX}-routing/alerts/${cert}-1`);
-  await notify(seed.integrationId, `${PREFIX}-routing`, { reason: "resolved" });
   const admin3 = await adminApi();
   try {
+    await admin3.call("POST", `/api/v1/alert-groups/${groups.cert.id}/resolve`);
     await expect
       .poll(
         async () =>
