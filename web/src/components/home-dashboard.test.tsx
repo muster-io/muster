@@ -2,8 +2,9 @@
 // Copyright The Muster Authors
 
 // The Home page with its dashboard in a real browser, against a stubbed API (C-40.FR-1 to FR-3, FR-6 to FR-8, FR-11,
-// C-40.AC-3, AC-6, AC-7): the section "Dashboard" after "I am an Assignee" and "On call now", for everyone who reads
-// Alert Groups and for nobody else; its header with "Period", the filters, "Refresh" and "Open in Statistics"; the
+// FR-12, C-40.AC-3, AC-6, AC-7): the section "Dashboard" after "I am an Assignee" and "On call now", for everyone who
+// reads Alert Groups and for nobody else, with "Learn more" beside its title to its section of the guide; its header
+// with "Period", the filters, "Refresh" and "Open in Statistics"; the
 // period and the filters in the URL of the Home page and nowhere else, which every part reads with; "Who was Paged" and
 // "Noisy alerts" after the chart; the reads of each part when the page opens, on "Refresh", every
 // dashboard.refresh_interval and, for "Open now" alone, on a hint of the live stream; one failing part beside the
@@ -144,6 +145,41 @@ describe("the Home page", () => {
       .map((el) => el.getAttribute("data-testid"))
       .filter((id) => id === "i-am-an-assignee" || id === "on-call-now" || id === "home-dashboard");
     expect(sections).toEqual(["i-am-an-assignee", "on-call-now", "home-dashboard"]);
+  });
+
+  test("has Learn more beside the title of the dashboard, to its section of the guide in a new tab", async () => {
+    await renderHome();
+    const link = dashboard().getByRole("link", {
+      name: "Learn more: Dashboard (opens in a new tab)",
+      exact: true,
+    });
+    await expect.element(link).toHaveTextContent("Learn more");
+    await expect
+      .element(link)
+      .toHaveAttribute(
+        "href",
+        "https://muster-io.github.io/muster/latest/concepts/alert-groups/#dashboard",
+      );
+    await expect.element(link).toHaveAttribute("target", "_blank");
+    await expect.element(link).toHaveAttribute("rel", "noopener noreferrer");
+    // Beside the title, in the header of the section: before the controls, the figures and the parts.
+    const heading = dashboard().getByRole("heading", { name: "Dashboard", level: 2 }).element();
+    expect(heading.parentElement?.contains(link.element())).toBe(true);
+    expect(
+      dashboard()
+        .getByRole("link", { name: /^Learn more: / })
+        .elements(),
+    ).toHaveLength(1);
+
+    await i18n.changeLanguage("ru");
+    await expect
+      .element(
+        dashboard().getByRole("link", {
+          name: "Подробнее: Дашборд (откроется в новой вкладке)",
+          exact: true,
+        }),
+      )
+      .toHaveTextContent("Подробнее");
   });
 
   test("shows no dashboard without alert-groups:read", async () => {

@@ -1441,6 +1441,7 @@
         "telegram": "Telegram Connection"
       },
       "connections": "Connections",
+      "dashboard": "Dashboard",
       "destination": {
         "bridge": "Bridge Destination",
         "mattermost": "Mattermost Destination",
