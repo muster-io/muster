@@ -30,6 +30,7 @@ import (
 	"github.com/muster-io/muster/internal/ingest"
 	"github.com/muster-io/muster/internal/integrations"
 	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/organization"
 	"github.com/muster-io/muster/internal/routing"
 )
@@ -887,6 +888,147 @@ func TestIntegrationRouteLoudAndQuiet(t *testing.T) {
 		if again, err := e.svc.Get(ctx, r.PublicID); err != nil || again.Policy.LoudEvents == nil ||
 			len(again.Policy.LoudEvents) != 0 {
 			t.Errorf("read again %+v %v", again.Policy.LoudEvents, err)
+		}
+	})
+}
+
+// layoutOf is routes.message_layout of the Route publicID as stored, "null" while it follows Muster's default.
+func (e *env) layoutOf(t *testing.T, publicID string) string {
+	t.Helper()
+	var raw *string
+	if err := e.d.Pool.QueryRow(t.Context(), `SELECT message_layout::text FROM routes
+		WHERE org_id = $1 AND public_id = $2`, e.orgID, publicID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw == nil {
+		return "null"
+	}
+	return *raw
+}
+
+// pending is the kinds of the open_group_updates rows of the Route routeID that no worker has claimed, in order.
+func (e *env) pending(t *testing.T, routeID int64) string {
+	t.Helper()
+	var out string
+	if err := e.d.Pool.QueryRow(t.Context(), `SELECT coalesce(string_agg(kind, ',' ORDER BY id), '')
+		FROM open_group_updates WHERE org_id = $1 AND route_id = $2 AND leased_by IS NULL`, e.orgID,
+		routeID).Scan(&out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// TestIntegrationRouteMessageLayout is C-38.FR-1, FR-2, FR-4, FR-5, FR-14, AC-1 and AC-4 on PostgreSQL: the Default
+// route and a new Route store no layout and read Muster's default, which the message renderer lists the values of; a
+// read sent back with own_message_layout false stores nothing; a layout of its own round-trips through the jsonb column
+// and the Audit log records it whole at /message_layout with the default before it; on a Route with an open Alert
+// Group, three saves before any worker runs leave one pending route_message_settings row, a save of the same layout
+// inserts none, and the reset stores null again, leaves "Labels in the message" as they are and inserts one row.
+func TestIntegrationRouteMessageLayout(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		def := routing.DefaultMessageLayout()
+		if def.AlertsListed != messages.CompactAlertsListed {
+			t.Errorf("the default lists %d values, the renderer %d", def.AlertsListed, messages.CompactAlertsListed)
+		}
+		list, err := e.svc.List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := list.Routes[0]; !d.IsDefault || d.OwnMessageLayout || !d.MessageLayout.Equal(def) ||
+			e.layoutOf(t, d.PublicID) != "null" {
+			t.Errorf("the Default route: %+v, stored %s", d.MessageLayout, e.layoutOf(t, d.PublicID))
+		}
+		in := input("infra")
+		in.OwnMessageLabels, in.MessageLabels = ptr(true), []string{"cluster"}
+		r, err := e.svc.Create(ctx, by, in)
+		if err != nil || r.OwnMessageLayout || !r.MessageLayout.Equal(def) || e.layoutOf(t, r.PublicID) != "null" {
+			t.Fatalf("created: %+v, %v", r.MessageLayout, err)
+		}
+		back := in
+		back.OwnMessageLayout, back.MessageLayout = ptr(false), &r.MessageLayout
+		if got, err := e.svc.Update(ctx, by, r.PublicID, &r.Version, back); err != nil || got.Version != r.Version ||
+			e.layoutOf(t, r.PublicID) != "null" {
+			t.Errorf("sent back: version %d, stored %s, %v", got.Version, e.layoutOf(t, r.PublicID), err)
+		}
+		if _, err := e.d.Pool.Exec(ctx, `INSERT INTO alert_groups (org_id, public_id, number, route_id,
+			group_key_labels, group_key_values, group_key_sha256, title, common_labels, common_annotations,
+			integration_ids, status, severity_level, urgent, created_at, last_changed_at)
+			VALUES ($1, 'AG000000000001', 1, $2, '{alertname}', '{}', sha256('1'), 't', '{}', '{}', '{}', 'firing',
+				'warning', false, $3, $3)`, e.orgID, r.ID, t0); err != nil {
+			t.Fatal(err)
+		}
+
+		mine := routing.MessageLayout{Order: []string{"fields", "text", "alerts", "labels"},
+			Fields: []routing.LayoutField{{Field: "severity"}, {Field: "started"}, {Field: "firing_total"},
+				{Field: "label", Label: "cluster"}},
+			ShowSummary: true, ShowLabels: true, ShowAlerts: true, AlertsListed: 5, ShowLinks: true}
+		three, twenty := mine, mine
+		three.AlertsListed, twenty.AlertsListed = 3, 20
+		save := in
+		save.OwnMessageLayout = ptr(true)
+		for _, l := range []routing.MessageLayout{mine, three, twenty} {
+			save.MessageLayout = &l
+			if _, err := e.svc.Update(ctx, by, r.PublicID, nil, save); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := e.pending(t, r.ID); got != routing.KindMessageSettings {
+			t.Errorf("three saves leave %q pending", got)
+		}
+		got, err := e.svc.Get(ctx, r.PublicID)
+		if err != nil || !got.OwnMessageLayout || !got.MessageLayout.Equal(twenty) || got.Version != r.Version+3 {
+			t.Errorf("read: %+v, version %d, %v", got.MessageLayout, got.Version, err)
+		}
+		var keys, labels string
+		if err := e.d.Pool.QueryRow(ctx, `SELECT (SELECT string_agg(k, ',' ORDER BY k)
+			FROM jsonb_object_keys(message_layout) k), message_layout->'fields'->3->>'label'
+			FROM routes WHERE org_id = $1 AND id = $2`, e.orgID, r.ID).Scan(&keys, &labels); err != nil {
+			t.Fatal(err)
+		}
+		if keys != "alerts_listed,fields,order,show_alerts,show_description,show_labels,show_links,show_summary" ||
+			labels != "cluster" {
+			t.Errorf("stored the keys %s, the label %s", keys, labels)
+		}
+		var diff string
+		if err := e.d.Pool.QueryRow(ctx, `SELECT (SELECT string_agg(c->>'pointer' || ':' ||
+				coalesce(c->'before'->>'alerts_listed', c->>'before', '-') || '>' ||
+				coalesce(c->'after'->>'alerts_listed', c->>'after', '-'), ' ' ORDER BY c->>'pointer')
+			FROM jsonb_array_elements(diff) c)
+			FROM audit_log WHERE org_id = $1 AND action = 'route.updated' AND resource_public_id = $2
+			ORDER BY id LIMIT 1`, e.orgID, r.PublicID).Scan(&diff); err != nil {
+			t.Fatal(err)
+		}
+		if diff != "/message_layout:5>5 /own_message_layout:false>true" {
+			t.Errorf("the first save recorded %s", diff)
+		}
+		var before string
+		if err := e.d.Pool.QueryRow(ctx, `SELECT (c->'before'->>'show_description') || (c->'after'->>'show_description')
+			FROM audit_log, jsonb_array_elements(diff) c
+			WHERE org_id = $1 AND action = 'route.updated' AND resource_public_id = $2
+				AND c->>'pointer' = '/message_layout' ORDER BY id LIMIT 1`, e.orgID, r.PublicID).Scan(&before); err != nil {
+			t.Fatal(err)
+		}
+		if before != "truefalse" {
+			t.Errorf("the first save recorded the description shown before and after as %s", before)
+		}
+
+		// Once the row ran, a save of the same layout inserts none, and the reset one.
+		if _, err := e.d.Pool.Exec(ctx, `DELETE FROM open_group_updates WHERE org_id = $1`, e.orgID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.svc.Update(ctx, by, r.PublicID, nil, save); err != nil || e.pending(t, r.ID) != "" {
+			t.Errorf("the same layout: %v, pending %q", err, e.pending(t, r.ID))
+		}
+		reset := in
+		reset.OwnMessageLayout = ptr(false)
+		got, err = e.svc.Update(ctx, by, r.PublicID, nil, reset)
+		if err != nil || got.OwnMessageLayout || !got.MessageLayout.Equal(def) || e.layoutOf(t, r.PublicID) != "null" ||
+			!got.OwnMessageLabels || !slices.Equal(got.MessageLabels, []string{"cluster"}) ||
+			e.pending(t, r.ID) != routing.KindMessageSettings {
+			t.Errorf("reset: %+v, labels %v, stored %s, pending %q, %v", got.MessageLayout, got.MessageLabels,
+				e.layoutOf(t, r.PublicID), e.pending(t, r.ID), err)
 		}
 	})
 }
