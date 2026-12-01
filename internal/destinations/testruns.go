@@ -195,9 +195,8 @@ func (t *TestRuns) Create(ctx context.Context, r Requester, publicID string, src
 	if err != nil {
 		return TestRun{}, fmt.Errorf("encode the source of a test run: %w", err)
 	}
-	rn := run{publicID: publicid.New(publicid.DestinationTestRun), source: Source{Kind: stored.Kind,
-		AlertGroupID: stored.AlertGroupID}, severity: cmp.Or(severity, in.Source.SeverityLevel, "warning"),
-		destination: d.PublicID}
+	rn := run{publicID: publicid.New(publicid.DestinationTestRun), source: Source(stored),
+		severity: cmp.Or(severity, in.Source.SeverityLevel, "warning"), destination: d.PublicID}
 	now := t.now()
 	rn.createdAt, rn.lastStepAt = now, now
 	p := dbgen.InsertDestinationTestRunParams{OrgID: t.s.orgID, PublicID: rn.publicID, DestinationID: d.ID,
@@ -359,7 +358,7 @@ func runOf(row dbgen.GetDestinationTestRunRow, destination string) (run, error) 
 	if err := json.Unmarshal(row.Source, &src); err != nil {
 		return run{}, fmt.Errorf("decode the source of test run %s: %w", row.PublicID, err)
 	}
-	rn.source = Source{Kind: src.Kind, AlertGroupID: src.AlertGroupID}
+	rn.source = Source(src)
 	if err := json.Unmarshal(row.Results, &rn.results); err != nil {
 		return run{}, fmt.Errorf("decode the steps of test run %s: %w", row.PublicID, err)
 	}
