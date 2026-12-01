@@ -161,6 +161,11 @@ None; the facts of S-209 settle what the Mattermost and Slack adapters rely on.
 - The existing event `fallback_template_used` reports a stored layout that no longer reads with the template
   `message_layout`; its registered description in `internal/logging/events.go` says so, since that case shows no
   template error and raises no MusterTemplateError, and `docs/reference/log-events.md` is regenerated from it.
+- Shortening never cuts the fields, and a layout may show ten label fields of values as long as a label value may be.
+  Telegram cuts field values only when the fields alone would not fit in half its limit, the longest first, each to
+  256 code units, so that the fields of Muster's default layout are written whole as before; Slack cuts a field to the
+  2,000 code points of F-149, and Mattermost shortens the attachment's text without its fields, which the post's limit
+  does not count.
 - The field "Firing / total" is a built-in text of both languages, `field.firingTotal` in `internal/messages/texts/`
   ("Горят / всего"), as the other fields are (C-12.FR-3); a label field is named by its label.
 - S-209 found that Slack takes 10 `fields` in a section, as P-94 assumed, and refuses 11 with `invalid_blocks` (F-149);
