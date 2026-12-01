@@ -83,7 +83,8 @@ function rendered(req: TemplatePreviewRequest): TemplatePreviewResult {
   const id = req.alert_group_id ?? "";
   const [number, title] = TITLES[id] ?? [1, "Example alert"];
   const result = previewResult(markup, {
-    sample: req.alert_group_id === null || req.alert_group_id === undefined ? "example" : "alert_group",
+    sample:
+      req.alert_group_id === null || req.alert_group_id === undefined ? "example" : "alert_group",
     layout:
       req.template !== ""
         ? null
@@ -166,7 +167,11 @@ beforeEach(async () => {
     }
     if (url.pathname === "/api/v1/template-previews") {
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the request the pane sent
-      const preview: Preview = { body: body as TemplatePreviewRequest, signal: init?.signal, done: false };
+      const preview: Preview = {
+        body: body as TemplatePreviewRequest,
+        signal: init?.signal,
+        done: false,
+      };
       server.previews.push(preview);
       return answerPreview(preview, server.delays.shift() ?? 0);
     }
@@ -246,7 +251,9 @@ const group = () => page.getByRole("combobox", { name: "Preview on real Alert Gr
 describe("the preview pane", () => {
   test("renders the first offered Alert Group from the unsaved draft in the Mattermost tab", async () => {
     await renderPane();
-    await expect.element(page.getByRole("heading", { name: "Preview on real Alert Groups" })).toBeVisible();
+    await expect
+      .element(page.getByRole("heading", { name: "Preview on real Alert Groups" }))
+      .toBeVisible();
     await expect.element(tab("Mattermost")).toHaveAttribute("aria-selected", "true");
     await expect
       .element(panel().getByTestId("layout-title"))
@@ -396,9 +403,10 @@ describe("the preview pane", () => {
     await expect
       .element(panel().getByTestId("layout-title"))
       .toMatchTextContent("#1287 KubernetesContainerOOMKilled (opens in a new tab) — Firing");
-    expect(
-      Array.from(group().element().querySelectorAll("option"), (o) => o.value),
-    ).toEqual(["AG000000001287", "AG000000001201"]);
+    expect(Array.from(group().element().querySelectorAll("option"), (o) => o.value)).toEqual([
+      "AG000000001287",
+      "AG000000001201",
+    ]);
   });
 
   test("a Route with no Alert Group renders the example, marked Example", async () => {
@@ -434,7 +442,10 @@ describe("the preview pane", () => {
         url: `/api/v1/destinations/${MM}/test`,
         body: {
           source: { kind: "alert_group", alert_group_id: "AG000000001290" },
-          message_layout: { ...layoutRoute().message_layout, order: ["alerts", "fields", "text", "labels"] },
+          message_layout: {
+            ...layoutRoute().message_layout,
+            order: ["alerts", "fields", "text", "labels"],
+          },
           route_id: LAYOUT_ROUTE_ID,
         },
       },
@@ -459,7 +470,11 @@ describe("the preview pane", () => {
 
   test("at 360 px nothing scrolls sideways, and the payload scrolls inside its box", async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    seedSession(queryClient, OLGA, "admin", ["routes:read", "templates:preview", "destinations:test"]);
+    seedSession(queryClient, OLGA, "admin", [
+      "routes:read",
+      "templates:preview",
+      "destinations:test",
+    ]);
     await render(
       <I18nextProvider i18n={i18n}>
         <QueryClientProvider client={queryClient}>

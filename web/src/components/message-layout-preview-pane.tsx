@@ -145,7 +145,11 @@ function Result({
     );
   } else if (layout !== null) {
     message = (
-      <MessageLayoutPreview layout={withoutCut(layout, result.cut)} markup={markup} buttons={buttons} />
+      <MessageLayoutPreview
+        layout={withoutCut(layout, result.cut)}
+        markup={markup}
+        buttons={buttons}
+      />
     );
   } else {
     message = (
@@ -398,12 +402,7 @@ export function MessageLayoutPreviewPane({
         {t("routes.messageLayout.preview.title")}
       </h2>
       {canPreview ? (
-        <PaneBody
-          route={route}
-          layout={layout}
-          template={template}
-          labelsUnsaved={labelsUnsaved}
-        />
+        <PaneBody route={route} layout={layout} template={template} labelsUnsaved={labelsUnsaved} />
       ) : (
         <p className="text-sm text-muted-foreground" data-testid="layout-preview-denied">
           {t("routes.messageLayout.preview.denied")}

@@ -125,10 +125,7 @@ async function renderPicker() {
 
 const select = () => page.getByRole("combobox", { name: "Preview on real Alert Groups" });
 const options = () =>
-  Array.from(
-    select().element().querySelectorAll("option"),
-    (o) => o.textContent ?? "",
-  );
+  Array.from(select().element().querySelectorAll("option"), (o) => o.textContent ?? "");
 const source = () => page.getByTestId("source").element().textContent;
 
 describe("offeredGroups", () => {
@@ -169,9 +166,12 @@ describe("offeredGroups", () => {
     const refused = alertGroup({ id: "AG000000000004" });
     const open = alertGroup({ id: "AG000000000005" });
     expect(
-      offeredGroups([open, refused, open], [kept, before, removed], from, new Set([refused.id])).map(
-        (g) => g.id,
-      ),
+      offeredGroups(
+        [open, refused, open],
+        [kept, before, removed],
+        from,
+        new Set([refused.id]),
+      ).map((g) => g.id),
     ).toEqual([open.id, kept.id]);
     expect(keepsDetails(before, from)).toBe(false);
     expect(keepsDetails(before, undefined)).toBe(true);
