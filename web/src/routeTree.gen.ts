@@ -60,6 +60,7 @@ import { Route as AdminUsersIndexRouteImport } from './routes/admin.users.index'
 import { Route as AdminUsersUserIdRouteImport } from './routes/admin.users.$userId'
 import { Route as IntegrationsIntegrationIdIndexRouteImport } from './routes/integrations.$integrationId.index'
 import { Route as IntegrationsIntegrationIdEditRouteImport } from './routes/integrations.$integrationId.edit'
+import { Route as RoutesRouteIdMessageLayoutRouteImport } from './routes/routes.$routeId_.message-layout'
 import { Route as AdminOrganizationLinkRulesIndexRouteImport } from './routes/admin.organization.link-rules.index'
 import { Route as AdminOrganizationLinkRulesLinkRuleIdRouteImport } from './routes/admin.organization.link-rules.$linkRuleId'
 import { Route as AdminOrganizationLinkRulesNewRouteImport } from './routes/admin.organization.link-rules.new'
@@ -336,6 +337,12 @@ const IntegrationsIntegrationIdEditRoute =
     path: '/integrations/$integrationId/edit',
     getParentRoute: () => rootRouteImport,
   } as any)
+const RoutesRouteIdMessageLayoutRoute =
+  RoutesRouteIdMessageLayoutRouteImport.update({
+    id: '/routes/$routeId_/message-layout',
+    path: '/routes/$routeId/message-layout',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const AdminOrganizationLinkRulesIndexRoute =
   AdminOrganizationLinkRulesIndexRouteImport.update({
     id: '/link-rules/',
@@ -427,6 +434,7 @@ export interface FileRoutesByFullPath {
   '/admin/service-accounts/$serviceAccountId': typeof AdminServiceAccountsServiceAccountIdRoute
   '/admin/users/$userId': typeof AdminUsersUserIdRoute
   '/integrations/$integrationId/edit': typeof IntegrationsIntegrationIdEditRoute
+  '/routes/$routeId/message-layout': typeof RoutesRouteIdMessageLayoutRoute
   '/admin/organization/': typeof AdminOrganizationIndexRoute
   '/admin/service-accounts/': typeof AdminServiceAccountsIndexRoute
   '/admin/users/': typeof AdminUsersIndexRoute
@@ -484,6 +492,7 @@ export interface FileRoutesByTo {
   '/admin/service-accounts/$serviceAccountId': typeof AdminServiceAccountsServiceAccountIdRoute
   '/admin/users/$userId': typeof AdminUsersUserIdRoute
   '/integrations/$integrationId/edit': typeof IntegrationsIntegrationIdEditRoute
+  '/routes/$routeId/message-layout': typeof RoutesRouteIdMessageLayoutRoute
   '/admin/organization': typeof AdminOrganizationIndexRoute
   '/admin/service-accounts': typeof AdminServiceAccountsIndexRoute
   '/admin/users': typeof AdminUsersIndexRoute
@@ -545,6 +554,7 @@ export interface FileRoutesById {
   '/admin/service-accounts/$serviceAccountId': typeof AdminServiceAccountsServiceAccountIdRoute
   '/admin/users/$userId': typeof AdminUsersUserIdRoute
   '/integrations/$integrationId/edit': typeof IntegrationsIntegrationIdEditRoute
+  '/routes/$routeId_/message-layout': typeof RoutesRouteIdMessageLayoutRoute
   '/admin/organization/': typeof AdminOrganizationIndexRoute
   '/admin/service-accounts/': typeof AdminServiceAccountsIndexRoute
   '/admin/users/': typeof AdminUsersIndexRoute
@@ -607,6 +617,7 @@ export interface FileRouteTypes {
     | '/admin/service-accounts/$serviceAccountId'
     | '/admin/users/$userId'
     | '/integrations/$integrationId/edit'
+    | '/routes/$routeId/message-layout'
     | '/admin/organization/'
     | '/admin/service-accounts/'
     | '/admin/users/'
@@ -664,6 +675,7 @@ export interface FileRouteTypes {
     | '/admin/service-accounts/$serviceAccountId'
     | '/admin/users/$userId'
     | '/integrations/$integrationId/edit'
+    | '/routes/$routeId/message-layout'
     | '/admin/organization'
     | '/admin/service-accounts'
     | '/admin/users'
@@ -724,6 +736,7 @@ export interface FileRouteTypes {
     | '/admin/service-accounts/$serviceAccountId'
     | '/admin/users/$userId'
     | '/integrations/$integrationId/edit'
+    | '/routes/$routeId_/message-layout'
     | '/admin/organization/'
     | '/admin/service-accounts/'
     | '/admin/users/'
@@ -774,6 +787,7 @@ export interface RootRouteChildren {
   SchedulesIndexRoute: typeof SchedulesIndexRoute
   TeamsIndexRoute: typeof TeamsIndexRoute
   IntegrationsIntegrationIdEditRoute: typeof IntegrationsIntegrationIdEditRoute
+  RoutesRouteIdMessageLayoutRoute: typeof RoutesRouteIdMessageLayoutRoute
   IntegrationsIntegrationIdIndexRoute: typeof IntegrationsIntegrationIdIndexRoute
   IntegrationsIntegrationIdSnapshotsStoredSnapshotIdRoute: typeof IntegrationsIntegrationIdSnapshotsStoredSnapshotIdRoute
 }
@@ -1137,6 +1151,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IntegrationsIntegrationIdEditRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/routes/$routeId_/message-layout': {
+      id: '/routes/$routeId_/message-layout'
+      path: '/routes/$routeId/message-layout'
+      fullPath: '/routes/$routeId/message-layout'
+      preLoaderRoute: typeof RoutesRouteIdMessageLayoutRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/admin/organization/link-rules/': {
       id: '/admin/organization/link-rules/'
       path: '/link-rules'
@@ -1308,6 +1329,7 @@ const rootRouteChildren: RootRouteChildren = {
   SchedulesIndexRoute: SchedulesIndexRoute,
   TeamsIndexRoute: TeamsIndexRoute,
   IntegrationsIntegrationIdEditRoute: IntegrationsIntegrationIdEditRoute,
+  RoutesRouteIdMessageLayoutRoute: RoutesRouteIdMessageLayoutRoute,
   IntegrationsIntegrationIdIndexRoute: IntegrationsIntegrationIdIndexRoute,
   IntegrationsIntegrationIdSnapshotsStoredSnapshotIdRoute:
     IntegrationsIntegrationIdSnapshotsStoredSnapshotIdRoute,

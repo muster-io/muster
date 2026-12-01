@@ -200,9 +200,7 @@ test("the Admin edits, applies and resets the message layout of a Route", async 
     "Applies to every Destination of the Route",
   );
   await expect(page.getByTestId("layout-source")).toHaveText("Muster's default");
-  await expect(
-    page.getByTestId("layout-blocks").getByRole("heading", { level: 3 }),
-  ).toHaveText([
+  await expect(page.getByTestId("layout-blocks").getByRole("heading", { level: 3 })).toHaveText([
     "#N title and the status as a word",
     "Fields",
     "Text",
@@ -239,7 +237,9 @@ test("the Admin edits, applies and resets the message layout of a Route", async 
   await page.getByRole("button", { name: "+ field", exact: true }).click();
   const panel = page.getByTestId("layout-fields-panel");
   await panel.getByRole("button", { name: "Firing / total", exact: true }).click();
-  await expect(panel.getByRole("button", { name: "cluster — e.g. prod", exact: true })).toBeVisible();
+  await expect(
+    panel.getByRole("button", { name: "cluster — e.g. prod", exact: true }),
+  ).toBeVisible();
   await shot(page, "message-layout-add-field");
   await panel.getByRole("button", { name: "cluster — e.g. prod", exact: true }).click();
   expect(await chips(page)).toEqual([
@@ -254,7 +254,13 @@ test("the Admin edits, applies and resets the message layout of a Route", async 
   await expect(panel.getByRole("button", { name: "Firing / total", exact: true })).toBeDisabled();
   await expect(panel.getByRole("button", { name: /^cluster — / })).toHaveCount(0);
   await page.getByRole("button", { name: "Remove Teams", exact: true }).click();
-  expect(await chips(page)).toEqual(["severity", "route", "started", "firing_total", "label:cluster"]);
+  expect(await chips(page)).toEqual([
+    "severity",
+    "route",
+    "started",
+    "firing_total",
+    "label:cluster",
+  ]);
 
   // The Alert list moves above Key labels with "Move up" from the keyboard, then above Text by its handle.
   await row(page, "Alert list").getByRole("button", { name: "Move up", exact: true }).focus();
@@ -285,7 +291,13 @@ test("the Admin edits, applies and resets the message layout of a Route", async 
   expect(saved.message_layout.show_links).toBe(false);
   await expect
     .poll(rootFields, { timeout: 15_000 })
-    .toEqual(["Severity=warning", `Route=${ROUTE}`, expect.stringMatching(/^Started=/), "Firing / total=12 / 12", "cluster=prod"]);
+    .toEqual([
+      "Severity=warning",
+      `Route=${ROUTE}`,
+      expect.stringMatching(/^Started=/),
+      "Firing / total=12 / 12",
+      "cluster=prod",
+    ]);
   console.log("MATTERMOST ROOT AFTER APPLY", JSON.stringify((await rootPost())?.props));
 
   // 4. Ten fields: "+ field" unavailable with the limit named. "Up to 21" is refused before a save; 3 lists three.
@@ -355,7 +367,12 @@ test("the Admin edits, applies and resets the message layout of a Route", async 
   expect(reset.message_labels).toEqual(labelsBefore);
   await expect
     .poll(rootFields, { timeout: 15_000 })
-    .toEqual(["Severity=warning", `Route=${ROUTE}`, `Teams=${seed.slugs.pay}`, expect.stringMatching(/^Started=/)]);
+    .toEqual([
+      "Severity=warning",
+      `Route=${ROUTE}`,
+      `Teams=${seed.slugs.pay}`,
+      expect.stringMatching(/^Started=/),
+    ]);
   await shot(page, "message-layout-reset");
   expect(csp).toEqual([]);
 });
@@ -425,7 +442,9 @@ test("a Route with a Root message template: the blocks it renders, and its remov
   } finally {
     await admin.dispose();
   }
-  await page.goto(`/admin/audit-log?action=route.updated&resource_type=route&resource_id=${routeId}`);
+  await page.goto(
+    `/admin/audit-log?action=route.updated&resource_type=route&resource_id=${routeId}`,
+  );
   const diff = page.getByTestId("audit-diff").first();
   await expect(diff).toContainText("Message layout:");
   await expect(diff).toContainText("Root message template:");
@@ -502,12 +521,14 @@ test("a Viewer reads the layout; 360 px and Russian", async ({ browser }) => {
       await expect(page.getByTestId("message-layout-hint")).toHaveText(
         "Применяется ко всем местам доставки маршрута",
       );
-      await expect(
-        page.getByTestId("layout-blocks").getByRole("heading", { level: 2 }),
-      ).toHaveText("Блоки сверху вниз");
+      await expect(page.getByTestId("layout-blocks").getByRole("heading", { level: 2 })).toHaveText(
+        "Блоки сверху вниз",
+      );
       for (const name of ["Поля", "Текст", "Ключевые метки", "Список алертов"]) {
         await expect(row(page, name).getByRole("switch", { name, exact: true })).toBeChecked();
-        await expect(row(page, name).getByRole("button", { name: "Выше", exact: true })).toBeVisible();
+        await expect(
+          row(page, name).getByRole("button", { name: "Выше", exact: true }),
+        ).toBeVisible();
       }
       await expect(page.getByTestId("layout-apply")).toHaveText("Применить к маршруту");
       await expect(page.getByTestId("layout-reset")).toHaveText("Сбросить к умолчанию");
@@ -515,7 +536,9 @@ test("a Viewer reads the layout; 360 px and Russian", async ({ browser }) => {
         "В Mattermost поля всегда показываются под текстом",
       );
       await expect(page.getByRole("switch", { name: "Прочие ссылки" })).toBeVisible();
-      await expect(page.getByRole("spinbutton", { name: "До 5 значений", exact: true })).toBeVisible();
+      await expect(
+        page.getByRole("spinbutton", { name: "До 5 значений", exact: true }),
+      ).toBeVisible();
       await page.getByRole("button", { name: "+ поле", exact: true }).click();
       await expect(
         page.getByTestId("layout-fields-panel").getByRole("button", { name: "Горят / всего" }),

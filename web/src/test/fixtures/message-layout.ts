@@ -10,7 +10,9 @@
 import type { MessageLayout, Route, RouteMessageLayout } from "../../api/gen/model";
 
 /** Muster's default layout as a read gives it: the fields of C-29, every block shown, five values listed. */
-export function routeMessageLayout(overrides: Partial<RouteMessageLayout> = {}): RouteMessageLayout {
+export function routeMessageLayout(
+  overrides: Partial<RouteMessageLayout> = {},
+): RouteMessageLayout {
   return {
     order: ["fields", "text", "labels", "alerts"],
     fields: [{ field: "severity" }, { field: "route" }, { field: "teams" }, { field: "started" }],
