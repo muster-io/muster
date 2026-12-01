@@ -47,6 +47,14 @@ var ErrRunBusy = errors.New("another call is making a step of this test run")
 // lockNotAvailable is the SQLSTATE of a row lock that NOWAIT did not get.
 const lockNotAvailable = "55P03"
 
+// testRunTxTimeout bounds the transaction of a step, which the request does not cancel: the two requests a step makes
+// at most, each within delivery.interactive_budget, and a margin for the reads and writes around them.
+// testRunAfterTimeout bounds what follows its commit, the end of a Broken state.
+const (
+	testRunTxTimeout    = 2*delivery.InteractiveBudget + 10*time.Second
+	testRunAfterTimeout = 10 * time.Second
+)
+
 // The reasons a run ends (destination_test_run_ended).
 const (
 	runCompleted = "completed"
@@ -220,8 +228,9 @@ func (t *TestRuns) Create(ctx context.Context, r Requester, publicID string, src
 	}
 	// The row and its first step are one transaction: a first step that fails inside Muster leaves no run. It is not
 	// cancelled with the request, so that a step sent before the client went away is still recorded and audited; only
-	// the send is.
-	kept := context.WithoutCancel(ctx)
+	// the send is. It ends within testRunTxTimeout all the same.
+	kept, cancel := context.WithTimeout(context.WithoutCancel(ctx), testRunTxTimeout)
+	defer cancel()
 	var expired []dbgen.DeleteIdleDestinationTestRunsRow
 	var made madeStep
 	err = t.store.InTx(kept, func(q RunQueries) error {
@@ -271,8 +280,10 @@ func (t *TestRuns) Step(ctx context.Context, r Requester, publicID, runID string
 	}
 	t.ended(ctx, expired)
 	// The transaction is not cancelled with the request, so that a step sent before the client went away is still
-	// recorded and audited and is not sent again by the next call; only the send is.
-	kept := context.WithoutCancel(ctx)
+	// recorded and audited and is not sent again by the next call; only the send is. It ends within testRunTxTimeout
+	// all the same, so that a stalled database holds neither a connection nor the run's lock for longer.
+	kept, cancel := context.WithTimeout(context.WithoutCancel(ctx), testRunTxTimeout)
+	defer cancel()
 	var rn run
 	var made madeStep
 	err = t.store.InTx(kept, func(q RunQueries) error {
@@ -510,6 +521,8 @@ func (t *TestRuns) make(ctx, send context.Context, q RunQueries, r Requester, d 
 // after is what follows a step once its transaction committed: its log line, the end of the run after its last step,
 // and the end of the Broken state of d when its first step succeeded (C-16.FR-7).
 func (t *TestRuns) after(ctx context.Context, d Destination, rn run, made madeStep) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), testRunAfterTimeout)
+	defer cancel()
 	t.log(ctx, logging.DestinationTestStepMade, logging.F("destination", d.PublicID), logging.F("run", rn.publicID),
 		logging.F("step", made.step.Name), logging.F("requests", requestClasses(made.step.Requests)))
 	if made.done {
