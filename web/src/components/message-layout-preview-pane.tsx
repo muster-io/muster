@@ -127,10 +127,12 @@ function Result({
   result,
   markup,
   labelsUnsaved,
+  payload,
 }: {
   result: TemplatePreviewResult;
   markup: PreviewFormat;
   labelsUnsaved: boolean;
+  payload: PayloadToggle;
 }) {
   const { t } = useTranslation();
   const layout = result.layout ?? null;
@@ -176,9 +178,21 @@ function Result({
           {t("templates.layout.labelsUnsaved")}
         </p>
       )}
-      <MessageLayoutPayload id={ID} result={result} markup={markup} />
+      <MessageLayoutPayload
+        id={ID}
+        result={result}
+        markup={markup}
+        open={payload.open}
+        onOpenChange={payload.onOpenChange}
+      />
     </div>
   );
+}
+
+/** Whether "Show the payload" is open, which stays as it is across the tabs. */
+interface PayloadToggle {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
 }
 
 /** The tab's preview: rendered a short while after the draft stops changing, at once for another tab. */
@@ -186,11 +200,13 @@ function Rendered({
   params,
   markup,
   labelsUnsaved,
+  payload,
   onGone,
 }: {
   params: LayoutPreviewParams;
   markup: PreviewFormat;
   labelsUnsaved: boolean;
+  payload: PayloadToggle;
   onGone: (id: string) => void;
 }) {
   const { t } = useTranslation();
@@ -243,7 +259,9 @@ function Rendered({
       </div>
     );
   } else {
-    body = <Result result={result} markup={markup} labelsUnsaved={labelsUnsaved} />;
+    body = (
+      <Result result={result} markup={markup} labelsUnsaved={labelsUnsaved} payload={payload} />
+    );
   }
   return (
     <div
@@ -273,6 +291,7 @@ function PaneBody({
   const [markup, setMarkup] = useState<PreviewFormat>("markdown");
   const [language, setLanguage] = useState<Language>(route.policy.language);
   const [buttonsAs, setButtonsAs] = useState("");
+  const [payloadOpen, setPayloadOpen] = useState(false);
   // A number of values not typed in full cannot be rendered: the preview keeps the last layout that can.
   const valid = Number.isInteger(layout.alerts_listed);
   const [lastValid, setLastValid] = useState(layout);
@@ -355,6 +374,7 @@ function PaneBody({
                 }}
                 markup={markup}
                 labelsUnsaved={labelsUnsaved}
+                payload={{ open: payloadOpen, onOpenChange: setPayloadOpen }}
                 onGone={picker.markGone}
               />
             )}

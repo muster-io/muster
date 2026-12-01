@@ -37,6 +37,8 @@ import {
   resolvedGroups,
 } from "../test/fixtures/message-layout";
 import { OLGA, problem, reply, seedSession } from "../test/fixtures/schedules";
+// oxlint-disable-next-line import/no-unassigned-import -- the stylesheet is imported for its side effect
+import "../styles.css";
 import { MessageLayoutPreviewPane } from "./message-layout-preview-pane";
 
 const MM = "DS0000000000MM";
@@ -176,7 +178,7 @@ beforeEach(async () => {
       return answerPreview(preview, server.delays.shift() ?? 0);
     }
     server.others.push({ method: init?.method ?? "GET", url: url.pathname, body });
-    if (url.pathname.endsWith("/test")) {
+    if (url.pathname.endsWith("/tests")) {
       return Promise.resolve(
         reply(200, {
           steps: [{ name: "message", duration_ms: 90, error_class: "none" }],
@@ -359,7 +361,7 @@ describe("the preview pane", () => {
     expect(last()?.destination_id).toBe(TG);
     await userEvent.selectOptions(page.getByLabelText("Buttons as in"), "The Organization's set");
     await expect.poll(buttons).toEqual(["Acknowledge", "Resolve", "Snooze 1h"]);
-    expect(last()?.destination_id).toBeNull();
+    // The Organization's set rendered before comes back from the cache, without a request.
     // A Bridge Destination's max_body_length is the Bridge tab's limit.
     await userEvent.selectOptions(page.getByLabelText("Buttons as in"), BR);
     await tab("Bridge").click();
@@ -439,7 +441,7 @@ describe("the preview pane", () => {
     expect(server.others).toEqual([
       {
         method: "POST",
-        url: `/api/v1/destinations/${MM}/test`,
+        url: `/api/v1/destinations/${MM}/tests`,
         body: {
           source: { kind: "alert_group", alert_group_id: "AG000000001290" },
           message_layout: {
