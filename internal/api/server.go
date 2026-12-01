@@ -233,6 +233,8 @@ type Config struct {
 	// EscalationChains are the Escalation chains (C-32), and ChainRuns their runs on Alert Groups.
 	EscalationChains EscalationChains
 	ChainRuns        ChainRuns
+	// MaintenanceWindows are the Maintenance windows (C-34), which the reads of their objects name too.
+	MaintenanceWindows MaintenanceWindows
 	// TrustedProxies are MUSTER_TRUSTED_PROXIES, for the client address.
 	TrustedProxies []netip.Prefix
 	Log            *logging.Logger
@@ -278,6 +280,7 @@ type Server struct {
 	icalFeeds         IcalFeeds
 	escalationChains  EscalationChains
 	chainRuns         ChainRuns
+	maintenance       MaintenanceWindows
 	trustedProxies    []netip.Prefix
 	log               *logging.Logger
 	real              clock.Clock
@@ -349,6 +352,8 @@ var implemented = map[string]bool{
 	"GetUserNotificationRules": true, "UpdateUserNotificationRules": true,
 	"ListEscalationChains": true, "CreateEscalationChain": true, "GetEscalationChain": true,
 	"UpdateEscalationChain": true, "DeleteEscalationChain": true, "ListEscalationChainRuns": true,
+	"ListMaintenanceWindows": true, "CreateMaintenanceWindow": true, "GetMaintenanceWindow": true,
+	"UpdateMaintenanceWindow": true, "DeleteMaintenanceWindow": true, "EndMaintenanceWindow": true,
 	// getIcalCalendar is outside /api/v1 and not generated: IcalHandler serves it.
 	"GetIcalCalendar": true,
 }
@@ -389,7 +394,8 @@ func New(cfg Config) (*Server, error) {
 		connections: cfg.Connections, destinations: cfg.Destinations, webhooks: cfg.Webhooks, deliveries: cfg.Deliveries, templates: cfg.Templates, links: cfg.Links,
 		accountLinks: cfg.AccountLinks, gatewayContacts: cfg.GatewayContacts, notificationRules: cfg.NotificationRules, systemStatus: cfg.SystemStatus, requestLog: cfg.RequestLog, teams: cfg.Teams,
 		schedules: cfg.Schedules, icalFeeds: cfg.IcalFeeds, escalationChains: cfg.EscalationChains,
-		chainRuns: cfg.ChainRuns, trustedProxies: cfg.TrustedProxies, log: cfg.Log, real: cfg.Real,
+		chainRuns: cfg.ChainRuns, maintenance: cfg.MaintenanceWindows, trustedProxies: cfg.TrustedProxies,
+		log: cfg.Log, real: cfg.Real,
 		router: router, operations: readOperations(doc), ifMatchRequired: ifMatchRequired(doc),
 	}
 	mux := http.NewServeMux()

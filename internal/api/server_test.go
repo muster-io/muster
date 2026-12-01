@@ -302,8 +302,8 @@ func TestXPermission(t *testing.T) {
 	for _, v := range doc.Components.Schemas["Permission"].Value.Enum {
 		enum = append(enum, v.(string))
 	}
-	if len(enum) != 38 {
-		t.Errorf("the Permission enum has %d values, want 38", len(enum))
+	if len(enum) != 40 {
+		t.Errorf("the Permission enum has %d values, want 40", len(enum))
 	}
 	special := []string{auth.PermissionNone, auth.PermissionAuthenticated, auth.PermissionIntegrationToken}
 	for path, item := range doc.Paths.Map() {
@@ -392,13 +392,14 @@ func TestProblemCodes(t *testing.T) {
 		{typeForbidden, codeTOTPEnrolmentRequired}, {typeConflict, codeLocalUserOnly},
 		{typeConflict, codeAccountLinkedElsewhere}, {typeRateLimited, codeLinkCodeRequestsExceeded},
 		{typeConflict, codeGroupsNotListed}, {typeConflict, codeTeamMentionsChanged},
+		{typeConflict, codeWindowEnded}, {typeConflict, codeWindowActive}, {typeConflict, codeWindowPlanned},
 	} {
 		if !has(c.typ, "code", c.code) {
 			t.Errorf("%s %s is not catalogued", c.typ, c.code)
 		}
 	}
 	for _, code := range []string{fieldRequired, fieldInvalidFormat, fieldTooShort, fieldTooLong,
-		fieldGroupMentionsUnsupported} {
+		fieldGroupMentionsUnsupported, fieldObjectBuiltin} {
 		if !has(typeValidationFailed, "errors[].code", code) {
 			t.Errorf("errors[].code %s is not catalogued", code)
 		}

@@ -390,6 +390,8 @@ with the C-03 sign-in story (P-42).
 | `schedule-overrides:write` | Create, change and delete Overrides, when the caller is in the Team or is an Admin (from 0.2.0, C-27.FR-6) | ✓ | ✓ | — |
 | `escalation-chains:read` | Read Escalation chains with their steps (from 0.2.0, C-32) | ✓ | ✓ | ✓ |
 | `escalation-chains:write` | Create, edit and delete Escalation chains; naming one on a Route needs `routes:write`, and on a Team `teams:write` (from 0.2.0, C-32) | ✓ | — | — |
+| `maintenance:read` | Read Maintenance windows, also the active ones on the read of an Integration, a Route or a Team (from 0.2.x, C-34); whether an Alert Group is kept back is part of its read, under `alert-groups:read` | ✓ | ✓ | ✓ |
+| `maintenance:write` | Open, plan, change, close and delete Maintenance windows of any Integration, Route or Team, whether or not the caller is in the Team (from 0.2.x, C-34) | ✓ | ✓ | — |
 | `organization:read` | Read the outbound address policy, the Keyring status and the severity values seen | ✓ | — | — |
 | `organization:write` | Change Organization settings, the outbound address policy and the outgoing heartbeat | ✓ | — | — |
 | `audit-log:read`, `system-status:read` | Read the Audit log and the System status | ✓ | — | — |
@@ -416,14 +418,10 @@ The capabilities of L2 add Permissions with the same rules. Each joins the table
 the allocation that the migrations seed in the story that implements it; until then this section holds them, in prose,
 since the checks read every table with the columns above. Held here: `alert-groups:attach` — Attach and Detach Alert
 Groups (C-37.FR-1) — for Admins and Responders, not Viewers. `escalation-chains:read` and `escalation-chains:write`
-joined the table above with the story of the Escalation chains (S-154). Naming an Escalation chain on a Route needs
-`routes:write`, and on a Team `teams:write`; seeing and changing another User's Notification rules and removing their
-gateway contacts need `users:read` and `users:write`.
-
-| Permission added in L2 | Allows | Admin | Responder | Viewer |
-|---|---|---|---|---|
-| `maintenance:read` | Read Maintenance windows (C-34); whether an Alert Group is kept back is part of its read, under `alert-groups:read` | ✓ | ✓ | ✓ |
-| `maintenance:write` | Open, plan, change, close and delete Maintenance windows of any Integration, Route or Team (C-34) | ✓ | ✓ | — |
+joined the table above with the story of the Escalation chains (S-154), and `maintenance:read` and `maintenance:write`
+with the story of the Maintenance windows (S-190). Naming an Escalation chain on a Route needs `routes:write`, and on a
+Team `teams:write`; seeing and changing another User's Notification rules and removing their gateway contacts need
+`users:read` and `users:write`.
 
 ## Internal alerts
 

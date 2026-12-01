@@ -10,6 +10,7 @@ export * from './ingest/ingest';
 export * from './integrations/integrations';
 export * from './links/links';
 export * from './live-updates/live-updates';
+export * from './maintenance-windows/maintenance-windows';
 export * from './messenger-callbacks/messenger-callbacks';
 export * from './notification-gateways/notification-gateways';
 export * from './notification-rules/notification-rules';

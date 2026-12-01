@@ -279,7 +279,8 @@ and the Alert Groups each Storm counts, `storm_alert_groups` (0043), and the Esc
 `escalation_steps` and `escalation_step_users`, with the chains of Routes and Teams, `route_escalation_chains` and
 `team_escalation_chains` (0046), and the runs of the chains, `escalation_runs` and `escalation_run_steps` (0047), and
 the Pages with their people and the runs of the Notification rules, `pages`, `page_users` and `notification_rule_runs`
-(0049), and the Assignees of Alert Groups, `alert_group_assignees` (0050), which makes 91 tables.
+(0049), and the Assignees of Alert Groups, `alert_group_assignees` (0050), and the Maintenance windows,
+`maintenance_windows` (0062), which makes 92 tables.
 
 | Group | Tables | Writer | Retention |
 |---|---|---|---|
@@ -297,6 +298,7 @@ the Pages with their people and the runs of the Notification rules, `pages`, `pa
 | Notification gateways | `gateway_contacts`, `gateway_contact_codes`, `gateway_calls`, `gateway_call_items` | gateways; users erases a deleted user's rows through the gateways | codes pruned a day after they expired, with the Account link requests; contacts with their removal or their User's deletion; items with their Alert Group, ended calls once they have none |
 | Paging | `notification_rules`, `escalation_chains`, `escalation_steps`, `escalation_step_users`, `escalation_runs`, `escalation_run_steps`, `notification_rule_runs`, `pages`, `page_users` | notificationrules, its rule runs in the dispatcher's transaction; users deletes a deleted user's row through the Notification rules; escalation, the runs in the dispatcher's transaction; `groups` deletes `escalation_run_steps` in the retention of the details, and writes `pages` and `page_users`, a Page as its dispatcher records it and its outcome as delivery reports it | `notification_rules` with "Reset to the Organization's rules" or the User's deletion; steps with their chain; run steps with the details (`retention.alert_details`, by the Leader task `alert_group_retention`); runs, rule runs and Pages with their Alert Group |
 | Schedules | `schedules`, `rotation_layers`, `rotation_layer_users`, `schedule_overrides`, `ical_feeds` | schedules; users deletes a deleted user's `ical_feeds` row through the Schedules | deleted with their Schedule; a feed with its revocation or its User's deletion |
+| Maintenance windows | `maintenance_windows` | maintenance | a planned window with its deletion; ended windows `retention.audit_log` after their end (C-34.FR-3) |
 | Alert Groups | `alert_groups`, `alert_group_alerts`, `alert_group_teams`, `alert_group_assignees`, **`timeline_entries`**, `notes` | `groups` only | summaries, their Notes and their Teams 2 years; details 90 days; Assignees only while firing |
 | Timers and Storms | `timers`, `storms`, `storm_alert_groups` | `groups`, timers, delivery, escalation (the timers of runs), notificationrules (the timers of rule runs); `storm_alert_groups` delivery, as a Storm starts and joins | queue rows deleted when done; `storm_alert_groups` with its Storm or its Alert Group; the timer of a run or a rule run with its run |
 | Delivery | `deliveries`, `thread_replies`, `webhook_events`, **`delivery_events`**, `telegram_post_copies`, `rate_limit_buckets` | delivery | events 90 days, monthly partitions |
@@ -2281,6 +2283,41 @@ the specification the tools are built from.
   its ETag is `version`, which a save of the mark alone does not move, so a tag read on it before such a save still
   passes on it after.
 
+### 4.20 Maintenance windows
+
+Serves C-34 (from 0.2.x, migration 0062); [ADR-0018](../adr/0018-on-call-model-teams-schedules-and-escalation-chains.md).
+Only `internal/maintenance` writes the table.
+
+- **`maintenance_windows`** — a Maintenance window of one object: `object_type` is `integration`, `route` or `team`,
+  and exactly the column of that type of `integration_id`, `route_id` and `team_id` is set
+  (`maintenance_windows_object_check`). Each foreign key is `ON DELETE RESTRICT`: Integrations, Routes and Teams are
+  deleted softly, and the domain that deletes one closes its active windows and deletes its planned ones in the same
+  transaction (S-241), so the key never acts. `starts_at < ends_at` (`maintenance_windows_span_check`); a window
+  opened from now starts at the business clock's now to the second, without its fraction, when it is created, so that
+  a client sends the start it read back unchanged. `reason` is free text, `''` for none, and
+  `urgent_passes` is `maintenance.urgent_passes`, false by default. Its maker is exactly one of `created_by_user_id`
+  and `created_by_service_account_id` (`maintenance_windows_created_by_check`), as for Overrides. `closed_at` is set
+  by an early close, which sets `ends_at` to the same business time. `released_at` is the moment the release of the
+  Alert Groups the window kept back was queued — by its end, its early close or the close of its object — stamped under
+  the window's row lock in the transaction that inserts its release row (S-241); it stays null until then, and a window
+  with `released_at` set keeps nothing back any more. `version` is the ETag.
+- **State** — `planned` while the business clock is before `starts_at`, `active` from `starts_at` until `ends_at`,
+  `ended` from `ends_at` (C-34.FR-1). It is never stored: every read computes it from `starts_at` and `ends_at` at the
+  business clock's now passed from Go, and so does the filter `state` of `listMaintenanceWindows`, so the development
+  clock moves it and no timer is needed to read it.
+- **Indexes** — `maintenance_windows_integration_idx`, `maintenance_windows_route_idx` and
+  `maintenance_windows_team_idx`, each partial on its column being set, on `(org_id, <object>_id, ends_at)`, serve the
+  windows of one object and back the foreign keys. The read of an object's active windows (`ListActiveWindows`, on
+  `getIntegration`, `getRoute` and `getTeam`) and the filter of the list by an object (`ListWindows`) name the object
+  by the `public_id` of its type, resolve it to its id in that type's own table and compare the column of that type,
+  so the index of that column applies, and the read of active windows bounds `ends_at` after now, so it never scans the
+  ended windows. `maintenance_windows_ends_at_idx` on `(org_id, ends_at)` serves the question whether any window has
+  not ended at a time, the pruning of the ended ones, and the read of an object's active windows under a generic plan,
+  which does not know which object column is filtered.
+
+The Permissions `maintenance:read` and `maintenance:write` and their allocation are reference data of migration 0062,
+as in 0025 and 0046.
+
 ## 5. Queues and claims
 
 All three queue mechanisms of [ADR-0006](../adr/0006-postgresql-only-storage-and-queues.md) follow one shape: claim
@@ -2415,6 +2452,10 @@ NULL AND deleted_at IS NULL AND gateway_next_probe_at <= $business_now` whose `g
 out at `$real_now`, `FOR NO KEY UPDATE SKIP LOCKED`, setting the lease and bumping `gateway_next_probe_at` by
 `delivery.broken_probe_interval`; the outcome of its `getInfo` is recorded only while the lease is held. **OIDC re-checks**: the timer claim over
 `oidc_checks`, also with `org_id = $1`. All of these were checked to use their indexes (section 8).
+**Maintenance windows** (C-34.FR-1, migration 0062) are rows with a start and an end that nothing claims yet: their
+state is read from `starts_at` and `ends_at` at `$business_now` on every read, so a window starts and ends for its
+readers when the business clock passes its times, on every replica at once. The timer rows of its start and end, which
+act on its Alert Groups at those moments, are S-241's.
 
 **Open Alert Group updates** (C-26.FR-9): a change of configuration that must reach the open Alert Groups of its scope
 after the save — the Minimum severity of a Route (`route_minimum_severity`, with its Route in `route_id`), the button

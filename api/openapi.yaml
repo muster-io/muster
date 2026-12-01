@@ -75,6 +75,12 @@ tags:
 - name: Escalation chains
   description: Escalation chains of Pages, waits, calls, webhooks and repeats, which Routes and Teams name with a Severity
     condition. A chain is configuration until chains run.
+- name: Maintenance windows
+  description: Maintenance windows of Integrations, Routes and Teams (C-34), each from a start to an end and planned,
+    active or ended by the business clock. Admins and Responders open, plan, change, close and delete them with
+    `maintenance:write`, as does a CI pipeline with the token of a Service account whose Role is Responder; every Role
+    reads them with `maintenance:read`. In this version a window is configuration only and keeps no Alert Group back
+    yet, so `kept_back_count` is 0.
 - name: Notification gateways
   description: The contacts of people at Notification gateways — Bridge Connections in the role `gateway` that call or
     text people — added and confirmed with a code only by their person, from the web session, and seen and removed by
@@ -4486,6 +4492,258 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /maintenance-windows:
+    get:
+      operationId: listMaintenanceWindows
+      tags:
+      - Maintenance windows
+      summary: List Maintenance windows
+      description: The active, planned and ended Maintenance windows of the Organization, the latest start first, each
+        with its state at the business clock, which the development clock moves. The filters combine; an `object_id`
+        of no Integration, Route or Team, or not of `object_type`, lists nothing.
+      x-permission: maintenance:read
+      x-listener: app
+      security:
+      - sessionCookie: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      - name: object_type
+        in: query
+        description: Only the windows of Integrations, of Routes or of Teams.
+        schema:
+          $ref: '#/components/schemas/MaintenanceObjectType'
+      - name: object_id
+        in: query
+        description: Only the windows of this Integration, Route or Team (`public_id`).
+        schema:
+          $ref: '#/components/schemas/PublicId'
+      - name: state
+        in: query
+        description: Only the windows in this state at the business clock.
+        schema:
+          $ref: '#/components/schemas/MaintenanceWindowState'
+      responses:
+        '200':
+          description: A page of Maintenance windows.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenanceWindowList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    post:
+      operationId: createMaintenanceWindow
+      tags:
+      - Maintenance windows
+      summary: Open or plan a Maintenance window
+      description: 'Opens a window on one Integration, Route or Team from now, or plans one (C-34.FR-1, FR-3). A `start`
+        at most 5 minutes before the business clock''s now opens the window now, and the window starts at the second
+        it was opened, that now without its fraction; a later one plans it. The start and the end are RFC 3339 times with an offset and are answered in UTC.
+        Refused with `422` at the field: an `end` that is not after the start, in the past or more than 7 days after
+        the start, and a planned `start` in the past or more than 90 days ahead (`out_of_range` at `/start` or
+        `/end`, `maintenance.limits`); an object that does not exist or is deleted (`unknown_id` at `/object/id`); and
+        the built-in "Muster" Integration (`maintenance_object_builtin` at `/object/id`), so that Muster''s own health
+        is never kept back. Permissions stay global: a Responder opens a window on any Team, whether or not they are in
+        it. The Audit log records `maintenance_window.created`.'
+      x-permission: maintenance:write
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MaintenanceWindowInput'
+      responses:
+        '201':
+          description: The opened or planned Maintenance window.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenanceWindow'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /maintenance-windows/{maintenance_window_id}:
+    get:
+      operationId: getMaintenanceWindow
+      tags:
+      - Maintenance windows
+      summary: Read a Maintenance window
+      x-permission: maintenance:read
+      x-listener: app
+      security:
+      - sessionCookie: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/MaintenanceWindowId'
+      responses:
+        '200':
+          description: The Maintenance window, with its state at the business clock.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenanceWindow'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    put:
+      operationId: updateMaintenanceWindow
+      tags:
+      - Maintenance windows
+      summary: Change a Maintenance window
+      description: 'Replaces the start and the end, and the `reason` and `urgent_passes` when given; an omitted one
+        keeps its stored value (C-34.FR-3). Requires `If-Match`; a stale ETag gets `412`. A planned window changes in
+        every field but its object, with the checks of `createMaintenanceWindow`; a start moved to now opens it. An
+        active window changes only its end, its reason and `urgent_passes`: it sends the `start` its read returned,
+        and a different `start` gets `422` `unsupported` at `/start`; its end stays after now (`out_of_range` at
+        `/end`; `endMaintenanceWindow` ends it now). An ended window refuses every change with `409` `maintenance_window_ended`. The object of a window
+        never changes: another `object` gets `422` `unsupported` at `/object/type` or `/object/id`. A change that
+        changes nothing keeps the version; any other one is recorded as `maintenance_window.updated`.'
+      x-permission: maintenance:write
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/MaintenanceWindowId'
+      - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MaintenanceWindowInput'
+      responses:
+        '200':
+          description: The changed Maintenance window.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenanceWindow'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    delete:
+      operationId: deleteMaintenanceWindow
+      tags:
+      - Maintenance windows
+      summary: Delete a planned Maintenance window
+      description: Deletes a planned window, recorded as `maintenance_window.deleted`. An active window is closed with
+        `endMaintenanceWindow` and never deleted, so that the Alert Groups it kept back keep a window to name; it gets
+        `409` `maintenance_window_active`. An ended window gets `409` `maintenance_window_ended`.
+      x-permission: maintenance:write
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/MaintenanceWindowId'
+      - $ref: '#/components/parameters/IfMatchOptional'
+      responses:
+        '204':
+          description: The planned Maintenance window was deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /maintenance-windows/{maintenance_window_id}/end:
+    post:
+      operationId: endMaintenanceWindow
+      tags:
+      - Maintenance windows
+      summary: Close a Maintenance window now
+      description: 'Closes an active window early (C-34.FR-3): its `end` and its `closed_at` become the business
+        clock''s now, and it reads `ended` at once. It is recorded as `maintenance_window.updated`. A planned window is
+        deleted instead and gets `409` `maintenance_window_planned`; an ended one gets `409`
+        `maintenance_window_ended`.'
+      x-permission: maintenance:write
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/MaintenanceWindowId'
+      responses:
+        '200':
+          description: The closed Maintenance window.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenanceWindow'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/TooManyRequests'
   /alert-groups:
@@ -9580,6 +9838,13 @@ components:
       description: Escalation chain `public_id`.
       schema:
         $ref: '#/components/schemas/PublicId'
+    MaintenanceWindowId:
+      name: maintenance_window_id
+      in: path
+      required: true
+      description: Maintenance window `public_id`.
+      schema:
+        $ref: '#/components/schemas/PublicId'
     DestinationId:
       name: destination_id
       in: path
@@ -10247,6 +10512,9 @@ components:
           description: Saving a Telegram Connection that enters the webhook update mode, or changes its base URL or bot
             token in it, called `setWebhook`, or one that leaves it called `deleteWebhook`, and the call failed; nothing
             was saved. The pointer is `/update_mode`, the detail the step's message.
+        - code: maintenance_object_builtin
+          description: A Maintenance window on the built-in "Muster" Integration, so that Muster's own health is never
+            kept back (`createMaintenanceWindow`); the pointer is `/object/id`.
       - type: unauthenticated
         in: code
         codes:
@@ -10297,6 +10565,14 @@ components:
           description: A Route or a Team names the Escalation chain (`deleteEscalationChain`); `in_use_by` names them.
         - code: override_ended
           description: The Override has ended, so it can be neither changed nor deleted.
+        - code: maintenance_window_ended
+          description: The Maintenance window has ended, by its end or an early close, so it can be neither changed,
+            closed nor deleted.
+        - code: maintenance_window_active
+          description: The Maintenance window is active, so it is closed with `endMaintenanceWindow` and never deleted.
+        - code: maintenance_window_planned
+          description: The Maintenance window has not started, so it is deleted with `deleteMaintenanceWindow` rather
+            than closed (`endMaintenanceWindow`).
         - code: builtin_immutable
           description: The built-in Integration or Link rule cannot be changed this way.
         - code: role_locked
@@ -10591,6 +10867,8 @@ components:
         | `schedule-overrides:write` (Overrides, when the caller is in the Team or is an Admin) | yes | yes | no |
         | `escalation-chains:read` (Escalation chains with their steps) | yes | yes | yes |
         | `escalation-chains:write` (Escalation chains with their steps; naming a chain on a Route needs `routes:write`, on a Team `teams:write`) | yes | no | no |
+        | `maintenance:read` (Maintenance windows, also those of an Integration, a Route or a Team on its read) | yes | yes | yes |
+        | `maintenance:write` (Maintenance windows of any Integration, Route or Team) | yes | yes | no |
         | `stored-snapshots:read` | yes | no | no |
         | `users:read`, `users:write`, `oidc:read`, `oidc:write`, `service-accounts:read`, `service-accounts:write`, `organization:read`, `organization:write` | yes | no | no |
         | `audit-log:read`, `system-status:read` | yes | no | no |
@@ -10637,6 +10915,8 @@ components:
       - schedule-overrides:write
       - escalation-chains:read
       - escalation-chains:write
+      - maintenance:read
+      - maintenance:write
     Transport:
       type: string
       description: How a Command or change reached Muster. `bridge` marks presses and Text commands through a Bridge
@@ -12459,6 +12739,10 @@ components:
           builtin:
             type: boolean
             description: True for the "Muster" Integration of Internal alerts; it cannot be edited or deleted and has no tokens.
+          maintenance:
+            description: Set on `getIntegration` for a caller who holds `maintenance:read`, omitted otherwise. The
+              built-in Integration never has a window.
+            $ref: '#/components/schemas/ObjectMaintenance'
           heartbeat:
             $ref: '#/components/schemas/HeartbeatInfo'
           ingest_url:
@@ -13240,6 +13524,9 @@ components:
             description: The Escalation chains of the Team's `chain_entries`, by name.
             items:
               $ref: '#/components/schemas/EscalationChainRef'
+          maintenance:
+            description: Set on `getTeam` for a caller who holds `maintenance:read`, omitted otherwise.
+            $ref: '#/components/schemas/ObjectMaintenance'
           team_mentions:
             type: array
             description: The Team mentions of Connections that are not deleted, by Connection name.
@@ -13788,6 +14075,165 @@ components:
           type:
           - string
           - 'null'
+    MaintenanceObjectType:
+      type: string
+      description: The kind of object a Maintenance window covers.
+      enum:
+      - integration
+      - route
+      - team
+    MaintenanceWindowState:
+      type: string
+      description: 'The state of a Maintenance window at the business clock (C-34.FR-1): `planned` before its start,
+        `active` from its start until its end, `ended` from its end or its early close.'
+      enum:
+      - planned
+      - active
+      - ended
+    MaintenanceWindowObjectInput:
+      type: object
+      description: The object of a Maintenance window, which never changes.
+      required:
+      - type
+      - id
+      properties:
+        type:
+          $ref: '#/components/schemas/MaintenanceObjectType'
+        id:
+          description: The `public_id` of the Integration, Route or Team.
+          $ref: '#/components/schemas/PublicId'
+    MaintenanceWindowObject:
+      type: object
+      description: The Integration, Route or Team a Maintenance window covers, by name.
+      required:
+      - type
+      - id
+      - name
+      properties:
+        type:
+          $ref: '#/components/schemas/MaintenanceObjectType'
+        id:
+          $ref: '#/components/schemas/PublicId'
+        name:
+          type: string
+    MaintenanceWindowInput:
+      type: object
+      required:
+      - object
+      - start
+      - end
+      properties:
+        object:
+          $ref: '#/components/schemas/MaintenanceWindowObjectInput'
+        start:
+          type: string
+          format: date-time
+          description: RFC 3339 with an offset. At most 5 minutes before the business clock's now opens the window now,
+            and it starts at the second it was opened; later plans it, at most 90 days ahead (`maintenance.limits`).
+            Fixed once the window is active, so an update of an active window sends the `start` its read returned.
+        end:
+          type: string
+          format: date-time
+          description: RFC 3339 with an offset; after the start and after now, at most 7 days after the start
+            (`maintenance.limits`).
+        reason:
+          type: string
+          maxLength: 2000
+          description: Free text; empty by default.
+        urgent_passes:
+          type: boolean
+          description: '`maintenance.urgent_passes`: let Urgent Alert Groups through. Off by default.'
+    MaintenanceWindowRef:
+      type: object
+      description: A Maintenance window by its object and its span, in UTC.
+      required:
+      - id
+      - object
+      - start
+      - end
+      properties:
+        id:
+          $ref: '#/components/schemas/PublicId'
+        object:
+          $ref: '#/components/schemas/MaintenanceWindowObject'
+        start:
+          type: string
+          format: date-time
+        end:
+          type: string
+          format: date-time
+          description: The end; after an early close, the time of the close.
+    MaintenanceWindow:
+      allOf:
+      - $ref: '#/components/schemas/MaintenanceWindowRef'
+      - type: object
+        required:
+        - reason
+        - urgent_passes
+        - state
+        - created_by
+        - created_at
+        - closed_at
+        - kept_back_count
+        - etag
+        properties:
+          reason:
+            type: string
+          urgent_passes:
+            type: boolean
+          state:
+            $ref: '#/components/schemas/MaintenanceWindowState'
+          created_by:
+            description: Who opened or planned the window.
+            $ref: '#/components/schemas/ActorRef'
+          created_at:
+            type: string
+            format: date-time
+          closed_at:
+            type:
+            - string
+            - 'null'
+            format: date-time
+            description: When the window was closed early with `endMaintenanceWindow`; null otherwise.
+          kept_back_count:
+            type: integer
+            minimum: 0
+            description: The Alert Groups the window keeps back now; 0 in this version, which keeps none back yet.
+          etag:
+            type: string
+            readOnly: true
+            description: The same value as the `ETag` header; send it as `If-Match` on the next update.
+    MaintenanceWindowList:
+      type: object
+      required:
+      - items
+      - next_cursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MaintenanceWindow'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+    ObjectMaintenance:
+      type: object
+      description: The maintenance of an Integration, a Route or a Team (C-34.FR-21).
+      required:
+      - windows
+      - kept_back_count
+      properties:
+        windows:
+          type: array
+          description: Its active Maintenance windows, the earliest start first; at most 500, the 500 that started
+            first.
+          items:
+            $ref: '#/components/schemas/MaintenanceWindow'
+        kept_back_count:
+          type: integer
+          minimum: 0
+          description: The Alert Groups these windows keep back; 0 in this version, which keeps none back yet.
     NotPageableReason:
       type: string
       description: 'Why a person may not be Paged: a Viewer, a disabled User, or a User who is not in the Team.'
@@ -14255,7 +14701,7 @@ components:
         `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE`
         Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN`
         Connection, `CR` check run, `DE` delivery
-        event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal
+        event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal
         access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service
         account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup
         table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses
@@ -14319,6 +14765,10 @@ components:
             oneOf:
             - $ref: '#/components/schemas/TeamRef'
             - type: 'null'
+          maintenance:
+            description: Set on `getRoute` for a caller who holds `maintenance:read`, omitted otherwise. The Default
+              route may have windows like any Route.
+            $ref: '#/components/schemas/ObjectMaintenance'
           position:
             type: integer
             description: Zero-based position in evaluation order; the Default route is last.
@@ -16709,7 +17159,7 @@ components:
         |---|---|---|
         | `alert-group` | the Alert Group `public_id` | It changed (status, Alerts, Timeline, delivery state, the runs of its Escalation chains): refresh its page and any list row. |
         | `alert-groups` | null | New Alert Groups may match the current list filters or counts: the UI announces "N new". |
-        | `integration`, `route`, `connection`, `destination`, `team`, `schedule`, `escalation-chain` | the resource `public_id`, or null for the whole collection | A configuration resource changed. |
+        | `integration`, `route`, `connection`, `destination`, `team`, `schedule`, `escalation-chain` | the resource `public_id`, or null for the whole collection | A configuration resource changed; for an Integration, a Route or a Team, also a Maintenance window of it. |
         | `organization` | null | Organization settings changed. |
         | `system-notices`, `system-status` | null | The Organization-wide notices, or the System status, changed. |
         | `account-links` | the Account link `public_id`, or null when several changed at once | An Account link of the signed-in user appeared, changed or disappeared. |
