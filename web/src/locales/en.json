@@ -1377,6 +1377,7 @@
       "integrations": "Integrations",
       "linkRules": "Link rules",
       "lookupTables": "Lookup tables",
+      "messageLayout": "Message layout",
       "notificationGateway": "Notification gateways",
       "oidc": "OIDC sign-in settings",
       "organization": {

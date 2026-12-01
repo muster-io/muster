@@ -110,6 +110,7 @@
   "page.integrations": "integrations/alertmanager.md",
   "page.link_rules": "configure/messages-and-templates.md#add-a-link-rule",
   "page.lookup_tables": "configure/messages-and-templates.md#add-a-lookup-table",
+  "page.message_layout": "configure/messages-and-templates.md#message-layout",
   "page.notification_gateway": "messengers/notification-gateways.md#connect-a-notification-gateway",
   "page.oidc": "sign-in/oidc-keycloak.md#4-configure-muster",
   "page.organization.alert_handling": "configure/organization.md#alert-handling",
