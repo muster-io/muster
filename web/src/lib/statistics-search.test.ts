@@ -2,7 +2,8 @@
 // Copyright The Muster Authors
 
 // The search of the statistics page: every parameter, the defaults, a URL from before the views By team and By people,
-// the values the schema cannot read, and the two requests the search maps to.
+// the values the schema cannot read, and the two requests the search maps to; and the period and the filters alone,
+// which the dashboard of the Home page shares with it.
 
 import { describe, expect, test } from "vitest";
 
@@ -10,6 +11,9 @@ import {
   type StatisticsSearch,
   activeFilterCount,
   nextSort,
+  periodDays,
+  periodFilterSearch,
+  periodFilterSearchSchema,
   periodParams,
   sortOf,
   statisticsRequest,
@@ -184,5 +188,55 @@ describe("sorting", () => {
     expect(nextSort("name", "name")).toBe("-name");
     expect(nextSort(undefined, "ack_median")).toBe("ack_median");
     expect(nextSort(undefined, "acknowledged_first")).toBe("acknowledged_first");
+  });
+});
+
+describe("the period and the filters alone", () => {
+  test("the search of the dashboard reads the period and the filters, and neither the view nor the sorting", () => {
+    expect(
+      periodFilterSearchSchema.parse({
+        by: "people",
+        sort: "name",
+        period: "30d",
+        team: "mine",
+        label: 'namespace="payments"',
+        first_acknowledged_by: "me",
+      }),
+    ).toEqual({
+      period: "30d",
+      team: "mine",
+      label: ['namespace="payments"'],
+      first_acknowledged_by: "me",
+    });
+    expect(periodFilterSearchSchema.parse({})).toEqual({});
+  });
+
+  test("the view of the statistics page a dashboard opens keeps its period and filters only", () => {
+    expect(
+      periodFilterSearch({
+        period: "custom",
+        from: "2026-11-01",
+        to: "2026-11-07",
+        team: "TM0000000000PA",
+        first_acknowledged_by: "me",
+      }),
+    ).toEqual({
+      period: "custom",
+      from: "2026-11-01",
+      to: "2026-11-07",
+      team: "TM0000000000PA",
+      first_acknowledged_by: "me",
+    });
+    expect(periodFilterSearch({})).toEqual({});
+  });
+
+  test("the days of a period: a preset's, or the whole days of a custom one", () => {
+    expect(periodDays({})).toBe(7);
+    expect(periodDays({ period: "30d" })).toBe(30);
+    expect(periodDays({ period: "90d" })).toBe(90);
+    expect(periodDays({ period: "custom", from: "2026-11-01", to: "2026-11-01" })).toBe(1);
+    expect(periodDays({ period: "custom", from: "2026-10-20", to: "2026-11-02" })).toBe(14);
+    expect(periodDays({ period: "custom", from: "2026-11-01" })).toBeUndefined();
+    expect(periodDays({ period: "custom", from: "2026-11-05", to: "2026-11-01" })).toBeUndefined();
   });
 });

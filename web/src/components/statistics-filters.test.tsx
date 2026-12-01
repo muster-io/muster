@@ -4,7 +4,8 @@
 // The filters of the statistics page in a real browser, against a stubbed API (C-09.FR-30, C-09.AC-32): the pickers of
 // the Alert Group list, the Team with "My Teams", and "Acknowledged first by" with "Anyone", "Me" and the Users of the
 // directory, no Service account among them; none of the list's other filters, no status tabs and no search; the Russian
-// texts.
+// texts; what the dashboard of the Home page adds (C-40.FR-2): the note under "Acknowledged first by" and the grid; and
+// "Period", which both pages share.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
@@ -16,8 +17,8 @@ import { render } from "vitest-browser-react";
 import type { Session } from "../api/gen/model";
 import i18n from "../i18n";
 import { SESSION_QUERY_KEY, type SessionRead } from "../lib/api";
-import type { StatisticsSearch } from "../lib/statistics-search";
-import { StatisticsFilters } from "./statistics-filters";
+import type { PeriodFilterSearch, StatisticsSearch } from "../lib/statistics-search";
+import { PeriodPicker, StatisticsFilters, type StatisticsFiltersProps } from "./statistics-filters";
 
 const USERS = [
   { id: "SR0000000000AL", name: "alice", login: "alice", deactivated: false },
@@ -73,7 +74,10 @@ const SESSION: SessionRead = {
 };
 
 /** The filters with the search kept as the page keeps it; `patches` records what each change asked for. */
-async function renderFilters(initial: StatisticsSearch = {}) {
+async function renderFilters(
+  initial: StatisticsSearch = {},
+  extra: Pick<StatisticsFiltersProps, "firstAcknowledgedByHint" | "layout"> = {},
+) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(SESSION_QUERY_KEY, SESSION);
   const patches: Partial<StatisticsSearch>[] = [];
@@ -82,6 +86,7 @@ async function renderFilters(initial: StatisticsSearch = {}) {
     const [search, setSearch] = useState<StatisticsSearch>(initial);
     return (
       <StatisticsFilters
+        {...extra}
         search={search}
         onChange={(patch) => {
           patches.push(patch);
@@ -218,5 +223,70 @@ describe("StatisticsFilters", () => {
     await expect.element(select.getByRole("option").nth(0)).toHaveTextContent("Кто угодно");
     await expect.element(select.getByRole("option").nth(1)).toHaveTextContent("Я");
     await expect.element(page.getByLabelText("Команда", { exact: true })).toBeVisible();
+  });
+
+  test("says under Acknowledged first by what it does not apply to, when the dashboard asks", async () => {
+    await renderFilters({}, { firstAcknowledgedByHint: "Not applied to Open now and its links." });
+    await expect
+      .element(page.getByTestId("first-acknowledged-by-hint"))
+      .toHaveTextContent("Not applied to Open now and its links.");
+  });
+
+  test("says nothing under it on the statistics page", async () => {
+    await renderFilters();
+    await expect.element(page.getByLabelText("Acknowledged first by")).toBeVisible();
+    expect(page.getByTestId("first-acknowledged-by-hint").elements()).toHaveLength(0);
+  });
+
+  test("lays the filters side by side in a grid, or one under the other", async () => {
+    await renderFilters({}, { layout: "grid" });
+    await expect.element(page.getByTestId("statistics-filters")).toHaveClass(/grid/);
+  });
+});
+
+/** "Period" with the search kept as a page keeps it; the patches record what each change asked for. */
+async function renderPeriod(initial: PeriodFilterSearch = {}) {
+  const patches: Partial<PeriodFilterSearch>[] = [];
+  function Picker() {
+    const [search, setSearch] = useState<PeriodFilterSearch>(initial);
+    return (
+      <PeriodPicker
+        search={search}
+        timeZone="UTC"
+        onChange={(patch) => {
+          patches.push(patch);
+          setSearch((prev) => ({ ...prev, ...patch }));
+        }}
+      />
+    );
+  }
+  await render(
+    <I18nextProvider i18n={i18n}>
+      <Picker />
+    </I18nextProvider>,
+  );
+  return patches;
+}
+
+describe("PeriodPicker", () => {
+  test("offers the presets, the last 7 days by default, and a custom range of whole days", async () => {
+    const patches = await renderPeriod();
+    const period = page.getByLabelText("Period");
+    await expect.element(period).toHaveValue("7d");
+    const options = period.getByRole("option");
+    await expect.element(options.nth(0)).toHaveTextContent("Last 7 days");
+    await expect.element(options.nth(1)).toHaveTextContent("Last 30 days");
+    await expect.element(options.nth(2)).toHaveTextContent("Last 90 days");
+    await expect.element(options.nth(3)).toHaveTextContent("Custom");
+    await period.selectOptions("30d");
+    await period.selectOptions("custom");
+    await expect.element(page.getByLabelText("From", { exact: true })).not.toHaveValue("");
+    await page.getByLabelText("To", { exact: true }).fill("2026-11-30");
+    await period.selectOptions("7d");
+    expect(patches[0]).toEqual({ period: "30d", from: undefined, to: undefined });
+    expect(patches[1]?.period).toBe("custom");
+    expect(patches[1]?.from).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(patches[2]).toEqual({ to: "2026-11-30" });
+    expect(patches[3]).toEqual({ period: undefined, from: undefined, to: undefined });
   });
 });

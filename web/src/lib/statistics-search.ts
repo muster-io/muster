@@ -3,8 +3,10 @@
 
 // The view of the statistics page in the URL (C-09.FR-15, C-09.FR-30): the view (`by`), the period, the filters of the
 // Alert Group list that every view takes, "Acknowledged first by" and the sorting of By people, as typed search
-// parameters named as the Alert Group list and the API name them, so that a view is shared as a link. This module also
-// maps the search to the two requests: the statistics per Route, Integration or Team, and the statistics by people.
+// parameters named as the Alert Group list and the API name them, so that a view is shared as a link. The period and
+// the filters alone are also the view of the dashboard of the Home page (C-40.FR-2), which shares their description
+// with this page. This module also maps the search to the two requests: the statistics per Route, Integration or Team,
+// and the statistics by people.
 
 import { z } from "zod";
 
@@ -25,7 +27,11 @@ export const PERIODS = ["7d", "30d", "90d", "custom"] as const;
 export type Period = (typeof PERIODS)[number];
 export const DEFAULT_PERIOD: Period = "7d";
 const DAY_MS = 24 * 60 * 60 * 1000;
-const PERIOD_DAYS: Record<Exclude<Period, "custom">, number> = { "7d": 7, "30d": 30, "90d": 90 };
+export const PERIOD_DAYS: Record<Exclude<Period, "custom">, number> = {
+  "7d": 7,
+  "30d": 30,
+  "90d": 90,
+};
 
 /** The columns of By people that sort; with a leading "-" a column sorts descending. */
 export const PEOPLE_COLUMNS = [
@@ -70,8 +76,9 @@ const day = z
   .optional()
   .catch(undefined);
 
-export const statisticsSearchSchema = z.object({
-  by: z.enum(STATISTICS_VIEWS).optional().catch(undefined),
+/** The period and the filters: the view of the dashboard of the Home page, and the part of the statistics page's view
+ * that both share. */
+export const periodFilterSearchSchema = z.object({
   period: z.enum(PERIODS).optional().catch(undefined),
   from: day,
   to: day,
@@ -86,6 +93,11 @@ export const statisticsSearchSchema = z.object({
   reopened: z.boolean().optional().catch(undefined),
   label: strings,
   first_acknowledged_by: text,
+});
+export type PeriodFilterSearch = z.infer<typeof periodFilterSearchSchema>;
+
+export const statisticsSearchSchema = periodFilterSearchSchema.extend({
+  by: z.enum(STATISTICS_VIEWS).optional().catch(undefined),
   sort: z.enum(PEOPLE_SORTS).optional().catch(undefined),
 });
 export type StatisticsSearch = z.infer<typeof statisticsSearchSchema>;
@@ -107,6 +119,30 @@ export function activeFilterCount(search: StatisticsSearch): number {
   return STATISTICS_FILTER_KEYS.filter((k) => search[k] !== undefined).length;
 }
 
+/** The period and the filters of a view without the rest, such as the view of the statistics page a dashboard opens. */
+export function periodFilterSearch(search: PeriodFilterSearch): PeriodFilterSearch {
+  return compact({
+    period: search.period,
+    from: search.from,
+    to: search.to,
+    ...filterParams(search),
+  });
+}
+
+/** How many days the period of the view covers: those of a preset, or the whole days of a custom period, both ends
+ * included; none for a custom period that cannot be sent. */
+export function periodDays(search: PeriodFilterSearch): number | undefined {
+  const period = search.period ?? DEFAULT_PERIOD;
+  if (period !== "custom") {
+    return PERIOD_DAYS[period];
+  }
+  if (search.from === undefined || search.to === undefined) {
+    return undefined;
+  }
+  const days = Math.round((Date.parse(search.to) - Date.parse(search.from)) / DAY_MS) + 1;
+  return days >= 1 ? days : undefined;
+}
+
 /** The filters of the search as the two operations take them. */
 export type StatisticsFilterParams = Pick<
   GetAlertGroupActorStatisticsParams,
@@ -120,7 +156,7 @@ export type StatisticsFilterParams = Pick<
   | "first_acknowledged_by"
 >;
 
-export function filterParams(search: StatisticsSearch): StatisticsFilterParams {
+export function filterParams(search: PeriodFilterSearch): StatisticsFilterParams {
   return {
     route: search.route,
     integration: search.integration,
@@ -139,7 +175,7 @@ export function filterParams(search: StatisticsSearch): StatisticsFilterParams {
  * both days, or one that does not start before it ends, is not sent.
  */
 export function periodParams(
-  search: StatisticsSearch,
+  search: PeriodFilterSearch,
   timeZone: string,
   now: number,
 ): { from?: string; to?: string } | "incomplete" | "invalid" {

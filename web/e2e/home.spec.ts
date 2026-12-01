@@ -6,7 +6,7 @@
 // to it; "On call now" with "All Teams" and "By the main Schedule of each Team" shows devops — @ivan, "Main", until
 // Monday 10:00; payments — @petr "unreachable in Mattermost" and "next: gap"; search — "No Schedule"; "My Teams" shows
 // only the Teams of the signed-in User; in Russian too, and at 360 px without horizontal scrolling. The page is compared
-// with what the API says about the same moment.
+// with what the API says about the same moment. The dashboard follows those sections (home-dashboard.spec.ts tests it).
 
 import { type Locator, type Page, expect, test } from "@playwright/test";
 
@@ -100,6 +100,11 @@ test("signing in lands on the Home page, which has no entry in the navigation an
     .click();
   await expect(page).toHaveURL(`${APP}/`);
   await expect(page.getByRole("heading", { name: "On call now", level: 2 })).toBeVisible();
+  // The dashboard follows "I am an Assignee" and "On call now", which keep their places (C-40.FR-1).
+  await expect(page.getByRole("heading", { name: "Dashboard", level: 2 })).toBeVisible();
+  const headings = await page.getByRole("heading", { level: 2 }).allTextContents();
+  expect(headings.indexOf("On call now")).toBeGreaterThan(headings.indexOf("I am an Assignee"));
+  expect(headings.indexOf("Dashboard")).toBeGreaterThan(headings.indexOf("On call now"));
   expect(csp).toEqual([]);
 });
 
@@ -198,6 +203,15 @@ test("the Home page reads in Russian and fits 360 px", async ({ browser }) => {
   );
   await expect(row(page, NAMES.payments).getByTestId("on-call-gap")).toHaveText("дальше дыра");
   await expect(row(page, NAMES.search)).toContainText("Без расписания");
+  // The dashboard under it, on the last 7 days, fits the width too.
+  const dashboard = page.getByTestId("home-dashboard");
+  await expect(dashboard.getByRole("heading", { name: "Дашборд", level: 2 })).toBeVisible();
+  await expect(
+    dashboard.getByLabel("Период", { exact: true }).locator("option:checked"),
+  ).toHaveText("Последние 7 дней");
+  await expect(
+    dashboard.getByTestId("figure-alert-groups").getByTestId("figure-value"),
+  ).toBeVisible();
   await expectNoHorizontalScroll(page);
   await shot(page, "home-ru-360");
 

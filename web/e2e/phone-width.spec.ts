@@ -332,7 +332,7 @@ test("the navigations reach every entry 360 px wide", async ({ page }) => {
   expect(csp).toEqual([]);
 });
 
-test("the Home page with On call now fits 360 px, without horizontal scrolling", async ({
+test("the Home page with On call now and the dashboard fits 360 px, without horizontal scrolling", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -357,6 +357,34 @@ test("the Home page with On call now fits 360 px, without horizontal scrolling",
       page.locator(`[data-testid="on-call-row"][data-team="${names.devops}"]`),
     ).toBeVisible();
     await expectNoHorizontalScroll(page);
+
+    // The dashboard (C-40.FR-11): the figures in one column, the chart scrolling inside its own region, and the
+    // filters in a sheet.
+    const dashboard = page.getByTestId("home-dashboard");
+    await expect(dashboard.getByRole("heading", { name: "Dashboard", level: 2 })).toBeVisible();
+    const figures = ["alert-groups", "time-to-acknowledge", "time-to-resolve", "open-now"];
+    for (const name of figures) {
+      await expect(dashboard.getByTestId(`figure-${name}`).getByRole("heading")).toBeVisible();
+    }
+    const lefts = await Promise.all(
+      figures.map(async (name) => (await dashboard.getByTestId(`figure-${name}`).boundingBox())?.x),
+    );
+    expect(new Set(lefts.map((x) => Math.round(x ?? -1))).size).toBe(1);
+    const region = dashboard.getByTestId("dashboard-chart-region");
+    await expect(region).toBeVisible();
+    const widths = await region.evaluate((el) => ({
+      scroll: el.scrollWidth,
+      client: el.clientWidth,
+    }));
+    expect(widths.scroll).toBeGreaterThan(widths.client);
+    await expectNoHorizontalScroll(page);
+    await shot(page, "home-dashboard-360");
+    await dashboard.getByRole("button", { name: "Filters" }).tap();
+    const sheet = page.getByRole("dialog", { name: "Filters" });
+    await expect(sheet.getByLabel("Team", { exact: true })).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await sheet.getByRole("button", { name: "Show dashboard" }).tap();
+    await expect(sheet).toHaveCount(0);
   } finally {
     await removeOnCall(admin, "pw-");
     await admin.dispose();
