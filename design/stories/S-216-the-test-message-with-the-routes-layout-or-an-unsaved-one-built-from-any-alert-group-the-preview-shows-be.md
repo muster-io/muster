@@ -87,7 +87,7 @@ curl -s $FMM/posts | jq -c '[.[] | select(.props.attachments[0].title | contains
 # ["Severity","Started","Firing / total","cluster"]
 t '{"source":{"kind":"example"}}'
 curl -s $FMM/posts | jq -c '[.[] | select(.props.attachments[0].title | contains("Test message"))] | last | .props.attachments[0].fields | map(.title)'
-# ["Severity","Route","Teams","Started"]
+# ["Severity","Route","Started"]: the example has no Teams, whose field is then left out
 # C-38.AC-12: an unsaved layout and an Alert Group of another Route; the saved layout is untouched, the open Root messages are not edited
 t "{\"source\":{\"kind\":\"alert_group\",\"alert_group_id\":\"$OTHER\"},\"route_id\":\"$R\",\"message_layout\":$UNSAVED}"
 curl -s $FMM/posts | jq -c '[.[] | select(.props.attachments[0].title | contains("Test message"))] | length'     # one more than before; no @-mention in .message
@@ -135,6 +135,9 @@ an outgoing webhook Destination runs its steps as before with the layout in the 
   - The example with an unsaved layout gets its links computed again for the Route, as its preview computes them.
   - The Audit log entry `destination.tested` of a test with an unsaved layout has `route_id` and `message_layout`
     `"unsaved"` besides the source and the steps; the layout's content is stored nowhere.
+  - The Verification expected the example's fields as `Severity`, `Route`, `Teams`, `Started`; the example has no
+    Teams, and the field Teams is left out of a message without them (C-29.FR-1), so it reads `Severity`, `Route`,
+    `Started`.
 
 ## Coverage
 
