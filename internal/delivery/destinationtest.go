@@ -40,7 +40,10 @@ const (
 const MaxResponseBody = 4 << 10
 
 // TestInput is one Destination test or preview: the Destination, the Alert Group it renders — a recent one of the
-// Destination's Routes or the built-in example — and who started it.
+// Destination's Routes or the built-in example — and who started it. Source.Route is the Route it renders as, whose
+// Layout the test message shows: the Alert Group's own Route's, none for the example, which is Muster's default, or
+// the unsaved layout of the message layout editor with its Route, which an Alert Group of any Route then renders as
+// (C-38.FR-7, FR-17); an outgoing webhook's steps ignore it.
 type TestInput struct {
 	Destination Destination
 	Source      *messages.Source

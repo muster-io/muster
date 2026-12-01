@@ -79,7 +79,8 @@ func (q *Queries) GetGroupIDByPublicID(ctx context.Context, arg GetGroupIDByPubl
 }
 
 const getPreviewRoute = `-- name: GetPreviewRoute :one
-SELECT id, public_id, name, language, snooze_durations_seconds, group_key, message_labels, message_layout
+SELECT id, public_id, name, language, snooze_durations_seconds, group_key, message_labels, message_layout,
+       template_root_message, template_line
 FROM routes
 WHERE org_id = $1 AND public_id = $2 AND deleted_at IS NULL
 `
@@ -98,10 +99,13 @@ type GetPreviewRouteRow struct {
 	GroupKey               []string
 	MessageLabels          []string
 	MessageLayout          []byte
+	TemplateRootMessage    pgtype.Text
+	TemplateLine           pgtype.Text
 }
 
-// GetPreviewRoute reads a Route that is not deleted by public_id, for a preview, with its Group key, own "Labels in
-// the message" and own message layout.
+// GetPreviewRoute reads a Route that is not deleted by public_id, for a preview or a test message, with its Group key,
+// own "Labels in the message", own message layout and its root_message and line templates, which a test message
+// renders with.
 func (q *Queries) GetPreviewRoute(ctx context.Context, arg GetPreviewRouteParams) (GetPreviewRouteRow, error) {
 	row := q.db.QueryRow(ctx, getPreviewRoute, arg.OrgID, arg.PublicID)
 	var i GetPreviewRouteRow
@@ -114,6 +118,8 @@ func (q *Queries) GetPreviewRoute(ctx context.Context, arg GetPreviewRouteParams
 		&i.GroupKey,
 		&i.MessageLabels,
 		&i.MessageLayout,
+		&i.TemplateRootMessage,
+		&i.TemplateLine,
 	)
 	return i, err
 }

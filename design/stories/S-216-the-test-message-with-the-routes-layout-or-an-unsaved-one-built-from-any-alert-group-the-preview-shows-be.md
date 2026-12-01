@@ -11,9 +11,11 @@ files_touched:
   - internal/destinations/test.go
   - internal/destinations/test_test.go
   - internal/delivery/destinationtest.go
-  - internal/delivery/destinationtest_test.go
   - internal/messages/default.go
   - internal/messages/destinationtest_test.go
+  - internal/messages/query.sql
+  - internal/messages/preview.go
+  - internal/messages/render_test.go
   - internal/api/destinations.go
   - internal/api/destinations_test.go
   - test/e2e/layout_test_message_test.go
@@ -115,6 +117,24 @@ an outgoing webhook Destination runs its steps as before with the layout in the 
   unsaved layout reaches the renderer by a new route.
 - An Alert Group of another Route is rendered "as if this Route had taken it" exactly as in the preview, so the
   message the Admin sees in the messenger and the one in the preview agree.
+- **Corrections made while implementing** (the contract above is kept, these refine it):
+  - The unsaved layout reaches the renderer in `Source.Route.Layout` of the `messages.Source` that `TestInput`
+    already carries: `destinations` validates it and its Route, then `messages.Renderer.TestAs` (`default.go`) puts
+    the Route and the layout on the source read by `TestSample` or `TestExample`. The testers of the four messengers
+    and of outgoing webhooks are unchanged, so `internal/delivery/destinationtest.go` only says so in its comment and
+    `internal/delivery/destinationtest_test.go` has nothing new to test; it leaves `files_touched`.
+  - "As if this Route had taken it" for a test message includes the Route's `root_message` and `line` templates: an
+    Alert Group of the Route itself renders with them, and so must one of another Route, or a test message from the
+    latter would show the built-in body under a Route with a template while the editor's preview, which sends the
+    Route's template, shows its body. `GetPreviewRoute` reads the two templates (`internal/messages/query.sql`),
+    `settings` carries them (`internal/messages/preview.go`, where a preview still replaces them with the request's
+    template, so no preview changes), and the fake of the queries returns them (`internal/messages/render_test.go`,
+    which also returns a layout saved on the Default route, for C-38.AC-9).
+  - `route_id` must name one of the Destination's Routes, `422` `unknown_id` at `/route_id` otherwise: C-38.FR-17
+    sends the layout "to a chosen Destination of the Route". Without `message_layout`, `route_id` is not read.
+  - The example with an unsaved layout gets its links computed again for the Route, as its preview computes them.
+  - The Audit log entry `destination.tested` of a test with an unsaved layout has `route_id` and `message_layout`
+    `"unsaved"` besides the source and the steps; the layout's content is stored nowhere.
 
 ## Coverage
 

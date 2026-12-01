@@ -574,8 +574,9 @@ func (r *Renderer) TestSample(ctx context.Context, publicID string) (*Source, er
 	return r.previewGroup(ctx, r.db, publicID)
 }
 
-// TestExample is the built-in example of a Destination test or preview, with the settings of the Default route: three
-// firing Alerts of one rule in a production cluster, ten minutes old.
+// TestExample is the built-in example of a Destination test or preview, with the settings of the Default route but
+// Muster's default layout, whatever layout the Default route saved (C-38.FR-7): three firing Alerts of one rule in a
+// production cluster, ten minutes old.
 func (r *Renderer) TestExample(ctx context.Context) (*Source, error) {
 	set, err := r.settings(ctx, r.q(r.db), "")
 	if err != nil {
@@ -588,10 +589,32 @@ func (r *Renderer) TestExample(ctx context.Context) (*Source, error) {
 	return src, nil
 }
 
+// TestAs makes src — an Alert Group of any Route from TestSample, or the example from TestExample — the source of the
+// test message that the message layout editor sends with the unsaved layout of the Route publicID (C-38.FR-17), as a
+// preview with a Route renders it (C-38.FR-10): the Alert Group's status, Alerts, Owner or Assignees, notices and links
+// stay its own, and the Route's language, templates, Snooze durations, "Labels in the message" and the layout take the
+// place of its Route's. The example's links are computed again for the Route, as its preview computes them. An unknown
+// Route is ErrRouteNotFound. Nothing is read for update and nothing is written.
+func (r *Renderer) TestAs(ctx context.Context, src *Source, publicID string, layout LayoutSettings) error {
+	set, err := r.settings(ctx, r.q(r.db), publicID)
+	if err != nil {
+		return err
+	}
+	src.Route = set.route
+	src.Route.Layout = &layout
+	if src.ID == 0 {
+		return r.withLinks(ctx, r.db, src)
+	}
+	return nil
+}
+
 // TestRoot renders the Root message of src in markup as a Destination test sends it, without recording anything about
-// its Route's templates: with the buttons of the Destination's set, src.Buttons (C-16.FR-4, C-28.FR-9); with
-// destination, the public_id of the Destination under test, its buttons carry action ids of the subject test that name
-// that Destination, whose presses change nothing; with an empty one they are unsigned.
+// its Route's templates: with the layout of src.Route — its Route's own for an Alert Group, Muster's default for the
+// example whatever the Default route saved, the unsaved one of TestAs (C-38.FR-7, FR-17) — so that a test message and
+// a preview of the same source are the same render; with the buttons of the Destination's set, src.Buttons
+// (C-16.FR-4, C-28.FR-9); with destination, the public_id of the Destination under test, its buttons carry action ids
+// of the subject test that name that Destination, whose presses change nothing; with an empty one they are unsigned.
+// It mentions nobody: a test message carries no Mentions (C-16.FR-1, ADR-0005).
 func (r *Renderer) TestRoot(src *Source, markup Markup, destination string) Rendered {
 	out := r.root(src, markup, false)
 	out.Message = ShownButtons(out.Message, src.Buttons, src.Route.SnoozeDurations)

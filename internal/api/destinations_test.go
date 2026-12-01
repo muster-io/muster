@@ -25,6 +25,7 @@ import (
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mattermost"
 	"github.com/muster-io/muster/internal/mentions"
+	"github.com/muster-io/muster/internal/routing"
 	"github.com/muster-io/muster/internal/webhooks"
 )
 
@@ -1489,6 +1490,94 @@ func TestTestDestinationAPI(t *testing.T) {
 	if a := x.as(t, destinationsWriter, http.MethodPost, path, `{"source":{"kind":"example"}}`); a.status !=
 		http.StatusForbidden {
 		t.Errorf("without destinations:test = %d", a.status)
+	}
+}
+
+// TestTestDestinationLayoutAPI is testDestination with the unsaved layout of the message layout editor (C-16.FR-1 as
+// revised for L2, C-38.FR-17, C-38.AC-12) at the API: the layout as routing reads it and its Route reach the domain
+// with an Alert Group of another Route for a Destination of each type — Mattermost, Telegram, a Bridge, Slack and an
+// outgoing webhook, whose test the domain runs as before; a route_id without a layout, or a null layout, is the saved
+// layout's test; the domain's refusals answer 422 at /route_id and at the layout's pointers under /message_layout; a
+// block outside the enum is 400 by request validation; a Responder's token, without destinations:test, gets 403 and
+// nothing reaches the domain, so nothing is sent.
+func TestTestDestinationLayoutAPI(t *testing.T) {
+	x, fd, _ := newDestinationsAPI(t)
+	ft := x.srv.tokens.(*fakeTokens)
+	ft.idents[destinationsTester] = &auth.Identity{Session: ft.idents[fullToken].Session,
+		Permissions: []auth.Permission{"destinations:read", "destinations:test"}, Transport: audit.TransportAPI,
+		Token: &auth.Token{ID: 53, Name: "destinations-test"}}
+	const responderToken = "mstr_pat_destinations_responder"
+	ft.idents[responderToken] = &auth.Identity{Session: auth.Session{User: auth.Principal{ID: 2,
+		PublicID: bobPublicID, Name: "Petr", Role: auth.RoleResponder}}, Permissions: []auth.Permission{
+		"destinations:read", "routes:read", "alert-groups:read", "alert-groups:write"}, Transport: audit.TransportAPI,
+		Token: &auth.Token{ID: 54, Name: "responder"}}
+	fd.list = append(fd.list, destinations.Destination{ID: 4, PublicID: "DSAAAAAAAAAAA4", Type: "bridge",
+		Name: "alerts-br", Health: destinations.Health{State: "healthy"}, CreatedAt: t0},
+		destinations.Destination{ID: 5, PublicID: "DSAAAAAAAAAAA5", Type: "slack", Name: "alerts-sl",
+			Health: destinations.Health{State: "healthy"}, CreatedAt: t0})
+	fd.test = destinations.TestResult{Health: destinations.Health{State: "healthy"},
+		Steps: []delivery.TestStep{{Name: "message", ErrorClass: "none"}}}
+	body := func(layout string) string {
+		return `{"source":{"kind":"alert_group","alert_group_id":"AGAAAAAAAAAA22"},"route_id":"` + routeID +
+			`","message_layout":` + layout + `}`
+	}
+	want := routing.MessageLayout{Order: []string{"fields", "text", "alerts", "labels"},
+		Fields: []routing.LayoutField{{Field: "severity"}, {Field: "started"}, {Field: "firing_total"},
+			{Field: "label", Label: "cluster"}}, ShowSummary: true, ShowLabels: true, ShowAlerts: true,
+		AlertsListed: 5, ShowLinks: true}
+	for _, id := range []string{mattermostID, telegramID, "DSAAAAAAAAAAA4", "DSAAAAAAAAAAA5", webhookID} {
+		n := len(fd.sources)
+		a := x.as(t, destinationsTester, http.MethodPost, "/api/v1/destinations/"+id+"/tests", body(testLayout))
+		if a.status != http.StatusOK || len(fd.sources) != n+1 {
+			t.Fatalf("%s: test = %d %s", id, a.status, a.body)
+		}
+		src := fd.sources[n]
+		if src.Kind != "alert_group" || src.AlertGroupID != "AGAAAAAAAAAA22" || src.RouteID != routeID ||
+			src.Layout == nil || !src.Layout.Equal(want) {
+			t.Errorf("%s: source %+v", id, src)
+		}
+	}
+	// Without a layout, the saved one: a route_id alone is not read.
+	for _, b := range []string{`{"source":{"kind":"example"},"route_id":"` + routeID + `"}`,
+		`{"source":{"kind":"example"},"route_id":null,"message_layout":null}`} {
+		if a := x.as(t, destinationsTester, http.MethodPost, "/api/v1/destinations/"+mattermostID+"/tests",
+			b); a.status != http.StatusOK || fd.sources[len(fd.sources)-1].Layout != nil ||
+			fd.sources[len(fd.sources)-1].RouteID != "" {
+			t.Errorf("%s = %d %+v", b, a.status, fd.sources[len(fd.sources)-1])
+		}
+	}
+	// The domain's refusals: the Route required, the layout's own checks, a Route not of the Destination.
+	zero := want
+	zero.AlertsListed = 0
+	for _, c := range []struct {
+		err           error
+		pointer, code string
+	}{
+		{&destinations.FieldError{Pointer: "/route_id", Code: destinations.CodeRequired,
+			Detail: "An unsaved message_layout needs the route_id of its Route."}, "/route_id", "required"},
+		{zero.Validate(), "/message_layout/alerts_listed", "out_of_range"},
+		{&destinations.FieldError{Pointer: "/route_id", Code: destinations.CodeUnknownID,
+			Detail: "No such Route of this Destination."}, "/route_id", "unknown_id"},
+	} {
+		fd.testErr = c.err
+		a := x.as(t, destinationsTester, http.MethodPost, "/api/v1/destinations/"+mattermostID+"/tests",
+			body(testLayout))
+		if a.status != http.StatusUnprocessableEntity || problemErrors(t, a)[0]["pointer"] != c.pointer ||
+			problemErrors(t, a)[0]["code"] != c.code {
+			t.Errorf("%s = %d %s", c.pointer, a.status, a.body)
+		}
+	}
+	fd.testErr = nil
+	n := len(fd.sources)
+	if a := x.as(t, destinationsTester, http.MethodPost, "/api/v1/destinations/"+mattermostID+"/tests",
+		body(strings.Replace(testLayout, `"alerts","labels"`, `"alerts","nope"`, 1))); a.status !=
+		http.StatusBadRequest || len(fd.sources) != n {
+		t.Errorf("a block outside the enum = %d %s", a.status, a.body)
+	}
+	// C-38.AC-12: a Responder's token gets 403 and nothing reaches the domain.
+	if a := x.as(t, responderToken, http.MethodPost, "/api/v1/destinations/"+mattermostID+"/tests",
+		body(testLayout)); a.status != http.StatusForbidden || len(fd.sources) != n {
+		t.Errorf("a responder = %d %s", a.status, a.body)
 	}
 }
 
