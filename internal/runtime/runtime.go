@@ -1282,6 +1282,7 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 		TrustedProxies:   p.cfg.TrustedProxies,
 		Log:              p.log,
 		Real:             p.clocks.Real,
+		PublicURL:        p.cfg.PublicURL.String(),
 	})
 }
 

@@ -4,6 +4,7 @@
 package messages
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -45,6 +46,15 @@ func Shorten(m Message, limit int, markup Markup) (Message, bool) {
 func ShortenCut(m Message, limit int, markup Markup) (Message, []string) {
 	out, _, cut := shorten(m, limit, markup)
 	return out, cut
+}
+
+// AlertsCut is the number of Alerts that the Alert list of m named and that went with it when shortening cut the
+// blocks cut (ShortenCut): its values, or its lines of a line template; 0 when the Alert list stayed (C-38.FR-12).
+func AlertsCut(m Message, cut []string) int {
+	if m.AlertsLine == nil || !slices.Contains(cut, CutAlerts) {
+		return 0
+	}
+	return max(len(m.AlertsLine.Values), len(m.AlertsLine.Lines))
 }
 
 // shorten shortens m to the limit in a markup, says whether it changed anything and reports the blocks it cut.

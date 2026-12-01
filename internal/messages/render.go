@@ -88,7 +88,8 @@ type queries interface {
 	GetRenderGroup(ctx context.Context, arg dbgen.GetRenderGroupParams) (dbgen.GetRenderGroupRow, error)
 	ListRenderAssignees(ctx context.Context, arg dbgen.ListRenderAssigneesParams) ([]dbgen.ListRenderAssigneesRow,
 		error)
-	GetGroupIDByPublicID(ctx context.Context, arg dbgen.GetGroupIDByPublicIDParams) (int64, error)
+	GetGroupIDByPublicID(ctx context.Context, arg dbgen.GetGroupIDByPublicIDParams) (dbgen.GetGroupIDByPublicIDRow,
+		error)
 	ListRenderAlerts(ctx context.Context, arg dbgen.ListRenderAlertsParams) ([]dbgen.ListRenderAlertsRow, error)
 	ListAlertsByFingerprint(ctx context.Context, arg dbgen.ListAlertsByFingerprintParams) (
 		[]dbgen.ListAlertsByFingerprintRow, error)

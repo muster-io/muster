@@ -6858,7 +6858,9 @@ paths:
       summary: Render a template against a sample
       description: Parses and renders a template in the sandbox against a recent Stored Snapshot, an Alert Group or a built-in
         example. Template errors are returned in `errors` with their position, not as a Problem, so an editor can show them
-        next to the preview.
+        next to the preview. A Root message also renders with an unsaved message layout and the button set of a
+        Destination, and returns the payload of its messenger, the number of Slack blocks and what shortening cut
+        (C-38.FR-10 to FR-12). Nothing is sent and nothing is written.
       x-permission: templates:preview
       x-listener: app
       security:
@@ -6886,6 +6888,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
         '429':
           $ref: '#/components/responses/TooManyRequests'
   /me/account-links:
@@ -20408,6 +20412,11 @@ components:
           description: A recent Stored Snapshot as the sample. Without a sample the most recent ones the Route took are used
             (`template.dry_run_sample`), or a built-in example.
         alert_group_id:
+          description: An Alert Group of the Organization as the sample, of any Route (C-38.FR-11). With a `route_id`
+            it renders as if that Route had taken it — its status, Alerts, Owner or Assignees, notices and links, in the
+            Route's language, layout, Snooze durations and "Labels in the message" (C-38.FR-10). A resolved Alert Group
+            whose details are removed, past `retention.alert_details`, is refused with `422` `unknown_id` at
+            `/alert_group_id`.
           $ref: '#/components/schemas/NullablePublicId'
         language:
           $ref: '#/components/schemas/NullableLanguage'
@@ -20416,7 +20425,99 @@ components:
           - integer
           - 'null'
           minimum: 1
-          description: Messenger length limit to apply, for example 4096.
+          description: Messenger length limit to apply, for example 4096. For `root_message` without one, the
+            `messenger_limit` of the result applies.
+        message_layout:
+          description: For `root_message`, the unsaved message layout to render with in place of the Route's own
+            (C-38.FR-10); null or absent renders with the Route's effective layout. It is checked as a save of the Route
+            checks it, with `422` at its pointers under `/message_layout` (C-38.FR-4). Ignored for other kinds.
+          oneOf:
+          - $ref: '#/components/schemas/RouteMessageLayout'
+          - type: 'null'
+        destination_id:
+          description: For `root_message`, the Destination whose button set the message carries (C-28.FR-8) — any
+            Destination of the Organization, whether or not it delivers for the Route — and, for a Bridge Destination,
+            whose Connection's `limits.max_body_length` (C-22.FR-7) is the `messenger_limit` of `commonmark`; null takes
+            the Organization's button set. A Destination the Organization does not have is refused with `422`
+            `unknown_id` at `/destination_id`.
+          $ref: '#/components/schemas/NullablePublicId'
+    TemplatePreviewPayload:
+      type: object
+      description: 'The payload that the messenger of the requested `format` would receive for the Root message, built
+        by the functions that build what delivery sends (C-38.FR-12), as an edit of the Root message carries it, Quiet
+        and without Mentions: for `markdown` the Mattermost attachment, for `mrkdwn` the Slack blocks, for `html` the
+        Telegram HTML with its inline keyboard, and for `commonmark` the buttons of the bridge envelope, whose `layout`
+        is the result''s. Only the fields of the requested `format` are present. Nothing is sent. A preview''s buttons
+        are never pressed: their signed action ids are the placeholder `preview:` with their command and, for a Snooze
+        button, its argument, and they carry neither a callback address nor a callback secret.'
+      properties:
+        mattermost_attachment:
+          type: object
+          description: The one attachment of the Mattermost post (C-13.FR-3, C-29.FR-4), with its title, colour, short
+            `fields`, text, footer and actions.
+          additionalProperties: true
+        slack_blocks:
+          type: array
+          description: The blocks of the Slack message as Slack counts them against its limit of 50 (F-076) — its
+            top-level `blocks`, then those of its attachment in the colour of its status (C-24.FR-4, C-29.FR-4).
+          items:
+            type: object
+            additionalProperties: true
+        telegram_html:
+          type: string
+          description: The text of the Telegram message in Telegram HTML (C-14.FR-13, C-29.FR-4).
+        telegram_keyboard:
+          type: array
+          description: The rows of the inline keyboard of the Telegram message (C-14.FR-15), each a list of buttons.
+          items:
+            type: array
+            items:
+              type: object
+              additionalProperties: true
+        bridge_buttons:
+          type: array
+          description: The `buttons` of the bridge envelope (C-22.FR-5) — none for a bridge whose cached `info` declares
+            no `buttons`, at most its `buttons.max_per_message` — and, without a Bridge Destination or its cached
+            `info`, every button of the set.
+          items:
+            type: object
+            additionalProperties: true
+    TemplatePreviewCut:
+      type: object
+      description: What shortening removed from the Root message to fit its limit (C-29.FR-6, C-38.FR-3), in its fixed
+        order whatever the layout — the description, the Alert list, the summary, the key labels — and a template's
+        body losing lines last.
+      required:
+      - blocks
+      - description
+      - summary
+      - labels
+      - alerts
+      properties:
+        blocks:
+          type: array
+          description: The blocks shortening removed, in the order it removed them; empty when nothing was cut.
+          items:
+            type: string
+            enum:
+            - description
+            - alerts
+            - summary
+            - labels
+            - body
+        description:
+          type: boolean
+          description: The description was cut.
+        summary:
+          type: boolean
+          description: The summary was cut.
+        labels:
+          type: boolean
+          description: The key labels were cut.
+        alerts:
+          type: integer
+          minimum: 0
+          description: The number of Alerts that the Alert list named and that went with it, 0 when it was kept.
     TemplatePreviewResult:
       type: object
       required:
@@ -20461,10 +20562,12 @@ components:
           - example
           - null
         layout:
-          description: For `root_message`, the content of the rendered message as structured data; null when the
-            template failed, and when a template of the Route renders the content, which the structured data cannot
-            carry, as a bridge then receives no `layout`. The preview renders without the Route's line template, so for
-            a Route with a line template it shows the compact layout, although a bridge receives none.
+          description: For `root_message`, the content of the rendered message as structured data, as a bridge receives
+            it, its `order` that of the bridge's CommonMark — the four blocks of the layout, hidden ones included —
+            whatever the `format`; null when the template failed, and when a template of the Route renders the content,
+            which the structured data cannot carry, as a bridge then receives no `layout`. The preview renders without
+            the Route's line template, so for a Route with a line template it shows the compact layout, although a
+            bridge receives none.
           oneOf:
           - $ref: '#/components/schemas/MessageLayout'
           - type: 'null'
@@ -20476,8 +20579,28 @@ components:
           type:
           - integer
           - 'null'
-          description: For `root_message`, the length limit the adapter of `format` declares — 16,383 for Mattermost,
-            4,096 for Telegram, 3,000 for a Slack section — and null for `commonmark`, whose limit each bridge declares.
+          description: For `root_message`, the length limit the adapter of `format` declares — 16,383 for Mattermost
+            (F-057), 4,096 for Telegram, 3,000 for a Slack section (F-076) — and for `commonmark` the
+            `limits.max_body_length` of the Connection of the Bridge Destination `destination_id`, from its cached
+            `info`, or null without one, as each bridge declares its own.
+        payload:
+          description: For `root_message`, the payload the messenger of `format` would receive; null when the template
+            failed and for other kinds.
+          oneOf:
+          - $ref: '#/components/schemas/TemplatePreviewPayload'
+          - type: 'null'
+        slack_block_count:
+          type:
+          - integer
+          - 'null'
+          description: For `root_message` in `mrkdwn`, the number of blocks of the Slack message, against Slack's limit
+            of 50 (F-076); null otherwise.
+        cut:
+          description: For `root_message`, what shortening removed to fit `length_limit`, or without one the
+            `messenger_limit`; null when the template failed and for other kinds.
+          oneOf:
+          - $ref: '#/components/schemas/TemplatePreviewCut'
+          - type: 'null'
         errors:
           type: array
           items:
