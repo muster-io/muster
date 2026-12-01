@@ -3112,7 +3112,7 @@
         "shortenedAlerts_few": "Сокращено: отрезано {{parts}}",
         "shortenedAlerts_many": "Сокращено: отрезано {{parts}}",
         "shortenedAlerts_other": "Сокращено: отрезано {{parts}}",
-        "shortenedAlertsList_one": "Сокращено: отрезан {{parts}}",
+        "shortenedAlertsList_one": "Сокращено: отрезаны {{parts}}",
         "shortenedAlertsList_few": "Сокращено: отрезано {{parts}}",
         "shortenedAlertsList_many": "Сокращено: отрезано {{parts}}",
         "shortenedAlertsList_other": "Сокращено: отрезано {{parts}}",

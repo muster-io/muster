@@ -6,11 +6,13 @@
 // with the Route's Destinations and "The Organization's set", and one tab per messenger — Mattermost, Slack, Telegram
 // and Bridge. Each tab renders the editor's unsaved draft through previewTemplate, a short while after the draft stops
 // changing; a tab, an Alert Group, a language or a button set renders at once, from the cache when it rendered before,
-// and a request that a newer one replaced is cancelled. The tab draws the message as its messenger does, from the `layout` and the
-// buttons of the payload, with its length against the messenger's limit, what shortening cut, and "Show the payload".
-// A Route with a Root message template has no layout: the tab shows the template's body. The preview needs
-// templates:preview; without it the pane says so and the editor still works. "Send test message" sends the same draft
-// to a Destination of the Route with destinations:test. Nothing here is saved.
+// and a request that a newer one replaced is cancelled. The tab draws the message as its messenger does, from the
+// `layout` and the buttons of the payload, with its length against the messenger's limit, what shortening cut, and "Show
+// the payload"; screen readers hear only the short line of the length or of what was cut when it changes. A Route with
+// a Root message template has no layout: the tab shows the template's body. Outgoing webhooks, which carry no
+// messenger's buttons and ignore the layout, are not offered. The preview needs templates:preview; without it the pane
+// says so and the editor still works. "Send test message" sends the same draft to a Destination of the Route with
+// destinations:test. Nothing here is saved.
 
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
@@ -37,9 +39,11 @@ import {
   LayoutLengthLines,
   MessageButtons,
   MessageLayoutPreview,
+  lengthTexts,
   withoutCut,
 } from "./message-layout-preview";
 import { MessageLayoutTestMessage } from "./message-layout-test-message";
+import { languageName } from "./route-policy-message";
 import { positionedErrorText } from "./template-editor";
 import {
   MarkdownText,
@@ -59,11 +63,6 @@ const ID = "message-layout-preview";
 export const PREVIEW_TITLE_ID = `${ID}-title`;
 
 const LANGUAGES: Language[] = ["en", "ru"];
-
-/** A language by its own name, as the profile offers it. */
-function languageName(language: Language): string {
-  return language === "ru" ? "Русский" : "English";
-}
 
 /** Whether the server refused the preview's Alert Group as past `retention.alert_details`. */
 export function isGroupGone(err: unknown): boolean {
@@ -209,7 +208,7 @@ function Rendered({
   payload: PayloadToggle;
   onGone: (id: string) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   // Only the draft waits until it stops changing; a tab, an Alert Group, a language or a button set is one choice.
   const layout = useDebounced(params.layout, JSON.stringify(params.layout), PREVIEW_DELAY_MS);
   const request = layoutPreviewRequest({ ...params, layout }, markup);
@@ -230,20 +229,20 @@ function Rendered({
 
   const result = query.data;
   let body: ReactNode;
+  // The one line screen readers hear when it changes: the refusal, the failure, what was cut or else the length.
+  let announce = "";
   if (query.isError && goneId === null) {
+    announce = problemText(t, query.error);
     body = (
-      <p className="text-sm text-destructive" role="alert" data-testid="layout-preview-error">
-        {problemText(t, query.error)}
+      <p className="text-sm text-destructive" data-testid="layout-preview-error">
+        {announce}
       </p>
     );
   } else if (result === undefined || result.format !== markup || goneId !== null) {
     // A result kept from another tab was laid out in that tab's markup: wait for the one of this tab.
-    body = (
-      <p className="text-sm text-muted-foreground" role="status">
-        {t("common.loading")}
-      </p>
-    );
+    body = <p className="text-sm text-muted-foreground">{t("common.loading")}</p>;
   } else if (!result.valid) {
+    announce = t("templates.preview.failed");
     body = (
       <div className="flex flex-col gap-1" data-testid="layout-preview-failed">
         <p className="text-sm font-medium text-destructive">{t("templates.preview.failed")}</p>
@@ -255,6 +254,8 @@ function Rendered({
       </div>
     );
   } else {
+    const lines = lengthTexts(t, result, markup, i18n.resolvedLanguage ?? "en");
+    announce = lines.shortened ?? lines.length ?? "";
     body = (
       <Result result={result} markup={markup} labelsUnsaved={labelsUnsaved} payload={payload} />
     );
@@ -267,6 +268,9 @@ function Rendered({
       data-sample={result?.sample ?? ""}
     >
       {body}
+      <p className="sr-only" role="status" data-testid="layout-preview-status">
+        {announce}
+      </p>
     </div>
   );
 }
@@ -296,7 +300,9 @@ function PaneBody({
   }
   const used = valid ? layout : lastValid;
   // A Destination that left the Route goes back to the Organization's set.
-  const destinationId = route.destinations.some((d) => d.id === buttonsAs) ? buttonsAs : "";
+  // An outgoing webhook carries no messenger's buttons and ignores the layout.
+  const destinations = route.destinations.filter((d) => d.type !== "webhook");
+  const destinationId = destinations.some((d) => d.id === buttonsAs) ? buttonsAs : "";
   const source = picker.source;
   return (
     <>
@@ -335,7 +341,7 @@ function PaneBody({
             <NativeSelectOption value="">
               {t("routes.messageLayout.preview.organizationSet")}
             </NativeSelectOption>
-            {route.destinations.map((d) => (
+            {destinations.map((d) => (
               <NativeSelectOption key={d.id} value={d.id}>
                 {d.name}
               </NativeSelectOption>
@@ -353,11 +359,12 @@ function PaneBody({
           data-testid="layout-preview-panel"
           data-markup={markup}
         >
-          <div aria-live="polite" className="min-w-0">
+          <div className="min-w-0">
             {source === null ? (
-              <p className="text-sm text-muted-foreground" role="status">
-                {t("common.loading")}
-              </p>
+              // A list that failed says so under the picker; without an Alert Group there is nothing to render.
+              picker.error === null && (
+                <p className="text-sm text-muted-foreground">{t("common.loading")}</p>
+              )
             ) : (
               <Rendered
                 params={{
@@ -379,7 +386,7 @@ function PaneBody({
       </div>
       <MessageLayoutTestMessage
         routeId={route.id}
-        destinations={route.destinations}
+        destinations={destinations}
         layout={used}
         source={source}
         disabled={!valid}

@@ -49,7 +49,12 @@ const DESTINATIONS: DestinationRef[] = [
   { id: MM, name: "infra-notice", type: "mattermost", health: { state: "healthy" } },
   { id: TG, name: "infra-telegram", type: "telegram", health: { state: "healthy" } },
   { id: BR, name: "example-bridge", type: "bridge", health: { state: "healthy" } },
+  { id: "DS0000000000WH", name: "chat-webhook", type: "webhook", health: { state: "healthy" } },
 ];
+
+/** The labels of the options of a select. */
+const optionLabels = (label: string) =>
+  Array.from(page.getByLabelText(label).element().querySelectorAll("option"), (o) => o.textContent);
 
 interface Preview {
   body: TemplatePreviewRequest;
@@ -274,6 +279,22 @@ describe("the preview pane", () => {
     await expect
       .element(page.getByTestId("layout-length"))
       .toHaveTextContent("Length: 812 / 16,383 (Mattermost)");
+    // Screen readers hear one short line, not the message and its payload.
+    const live = panel().element().querySelectorAll('[aria-live], [role="status"], [role="alert"]');
+    expect(Array.from(live, (e) => e.getAttribute("data-testid"))).toEqual([
+      "layout-preview-status",
+    ]);
+    await expect
+      .element(page.getByTestId("layout-preview-status"))
+      .toHaveTextContent("Length: 812 / 16,383 (Mattermost)");
+    // An outgoing webhook carries no messenger's buttons and ignores the layout: neither list offers it.
+    expect(optionLabels("Buttons as in")).toEqual([
+      "The Organization's set",
+      "infra-notice",
+      "infra-telegram",
+      "example-bridge",
+    ]);
+    expect(optionLabels("Destination")).toEqual(["infra-notice", "infra-telegram", "example-bridge"]);
     // The other Alert Group of the picker.
     await userEvent.selectOptions(group(), "AG000000001287");
     await expect
@@ -294,6 +315,8 @@ describe("the preview pane", () => {
       .element(page.getByTestId("layout-length"))
       .toHaveTextContent("Length: 412 / 3,000 (Slack)");
     expect(last()?.format).toBe("mrkdwn");
+    // Slack folds the Snooze buttons into one menu, which the tab shows with them.
+    expect(buttons()).toEqual(["Acknowledge", "Resolve", "Snooze ▾"]);
     await tab("Telegram").click();
     await expect.element(panel().getByTestId("layout-telegram")).toBeVisible();
     await expect
@@ -375,6 +398,10 @@ describe("the preview pane", () => {
     await tab("Telegram").click();
     await expect
       .element(page.getByTestId("layout-shortened"))
+      .toHaveTextContent("Shortened: the description and 4 Alerts are cut");
+    // What was cut is the line screen readers hear.
+    await expect
+      .element(page.getByTestId("layout-preview-status"))
       .toHaveTextContent("Shortened: the description and 4 Alerts are cut");
     // The drawn message lacks what was cut.
     expect(panel().getByTestId("layout-alerts").elements()).toHaveLength(0);

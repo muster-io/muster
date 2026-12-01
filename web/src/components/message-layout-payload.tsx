@@ -31,8 +31,21 @@ function list(value: unknown): unknown[] {
 }
 
 /**
- * The buttons of a payload as rows of their labels: the actions of the Mattermost attachment, the buttons of each
- * actions block of Slack, the rows of the Telegram inline keyboard and the buttons of the bridge envelope.
+ * The label of an element of a Slack actions block: a button's text, or the menu that folds the Snooze buttons, a
+ * `static_select`, by its placeholder with a mark that it opens.
+ */
+function slackElementLabel(element: unknown): string {
+  if (prop(element, "type") === "static_select") {
+    const label = text(prop(prop(element, "placeholder"), "text"));
+    return label === "" ? "" : `${label} ▾`;
+  }
+  return text(prop(prop(element, "text"), "text"));
+}
+
+/**
+ * The buttons of a payload as rows of their labels: the actions of the Mattermost attachment, the buttons and the
+ * Snooze menu of each actions block of Slack, the rows of the Telegram inline keyboard and the buttons of the bridge
+ * envelope.
  */
 export function payloadButtons(result: TemplatePreviewResult, markup: MessengerMarkup): string[][] {
   const payload = result.payload ?? null;
@@ -49,7 +62,7 @@ export function payloadButtons(result: TemplatePreviewResult, markup: MessengerM
     case "mrkdwn":
       rows = (payload.slack_blocks ?? [])
         .filter((b) => prop(b, "type") === "actions")
-        .map((b) => list(prop(b, "elements")).map((e) => text(prop(prop(e, "text"), "text"))));
+        .map((b) => list(prop(b, "elements")).map(slackElementLabel));
       break;
     case "html":
       rows = (payload.telegram_keyboard ?? []).map((row) => row.map((b) => text(prop(b, "text"))));

@@ -24,6 +24,7 @@ files_touched:
   - web/src/locales/ru.json
   - web/e2e/route-message-layout-preview.spec.ts
   - web/e2e/phone-width.spec.ts
+  - web/src/components/route-policy-message.tsx
 acceptance:
   - "[C-38.FR-11, C-38.AC-7] The picker \"Preview on real Alert Groups\" offers the Route's most recent Alert Groups — open ones first, then resolved ones, each newest first, at most 20 (`message.layout_preview_groups`) — each with its number, title, status and number of Alerts, from two calls of `listAlertGroups` filtered by the Route, the resolved ones only within `retention.alert_details` (the call has `from` at that bound, so a summary-only Alert Group without Alerts is never offered); \"Find by number\" finds an Alert Group of any Route within the same bound and renders it as if this Route had taken it, and for a number whose details are removed says \"No Alert Group with this number keeps its details\" and keeps the preview as it was; a Route with no Alert Group renders the example marked \"Example\" until one is found by number; the first offered one is shown by default (`message-layout-group-picker.test.tsx`, `route-message-layout-preview.spec.ts`)."
   - "[C-38.FR-12, C-38.AC-10] One tab per messenger — Mattermost, Slack, Telegram, Bridge — draws the message as the messenger draws it, from the `layout` and the payload of `previewTemplate` for the unsaved draft, with \"Show the payload\" revealing the exact payload (the Mattermost attachment, the Slack blocks, the Telegram HTML with the inline keyboard, the Bridge body with its `layout` and `buttons`) in a box that scrolls inside itself; the preview follows each edit of the draft without saving and the language and \"Buttons as in\" (the Route's Destinations and \"The Organization's set\") change the render (`message-layout-preview-pane.test.tsx`, `message-layout-payload.test.tsx`, `route-message-layout-preview.spec.ts`)."
@@ -123,6 +124,12 @@ acknowledged with twelve Alerts — and one resolved, and the Route "Certificate
 8. Last, advance the development clock past `retention.alert_details` (`POST localhost:8082/_dev/clock`, 91 days) and
    let the retention run: reload the editor and expect the resolved Alert Group no longer offered, and its number in
    "Find by number" answering "No Alert Group with this number keeps its details".
+   `route-message-layout-preview.spec.ts` checks this step by moving the resolved Alert Group's `created_at`,
+   `resolved_at` and `last_changed_at` back 91 days in SQL, as `alert-group-page.spec.ts` does, instead of advancing
+   the development clock: the clock only moves forward (`advance_seconds` from 0), and the Playwright specs share one
+   `muster dev` and run one after another, the later ones keeping their dates near the real time (none advances more
+   than a few hours), so a 91-day advance would break them. The server still decides: the spec reads the Alert Group's
+   `details_removed` as true from `listAlertGroups` before it expects the picker to leave it out.
 
 ## Open questions
 
@@ -136,6 +143,8 @@ None.
   itself does with the layout (C-38.FR-17), and only the second needs `destinations:test`.
 - The pane never stores what it previews; an Alert Group found by number keeps its own number and title in the picker
   while its message is laid out as this Route would.
+- `files_touched` includes `route-policy-message.tsx` (S-217's) only to export `languageName`, which the preview's
+  language select shares with the Route's "Message" section instead of a copy.
 
 ## Coverage
 

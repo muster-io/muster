@@ -9,12 +9,13 @@
 // left out. "Find by number" looks up an Alert Group of any Route by its number within the same bound, which the
 // preview then renders as if this Route had taken it, keeping its own number and title in the picker; a number whose
 // details are removed says "No Alert Group with this number keeps its details" and leaves the preview as it was. A
-// Route with no Alert Group to offer renders the built-in example, marked "Example", until one is found by number.
+// Route with no Alert Group to offer renders the built-in example, marked "Example", until one is found by number; a
+// list that cannot be read says why under the picker and offers no example in its place.
 // The first one offered is shown by default.
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
-import { useCallback, useId, useMemo, useState } from "react";
+import { useCallback, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { listAlertGroups } from "../api/gen/endpoints/alert-groups/alert-groups";
@@ -109,10 +110,14 @@ export interface GroupPicker {
   options: AlertGroup[];
   /** Whether the Route has no Alert Group to offer, so that the example is offered. */
   exampleOffered: boolean;
-  /** What the preview renders; null while the lists are read. */
+  /** What the preview renders; null while the lists are read, and when they failed with nothing to offer. */
   source: PreviewSource | null;
+  /** Why a list of the offer, or the retention that bounds it, could not be read; null when they could. */
+  error: unknown;
   select: (source: PreviewSource) => void;
   find: (number: number) => void;
+  /** Whether "Find by number" may look up: the retention that bounds it has been read, or could not be. */
+  canFind: boolean;
   findState: FindState;
   /** The server refused an Alert Group as past retention: it is offered no more. */
   markGone: (id: string) => void;
@@ -123,7 +128,9 @@ export function useGroupPicker(routeId: string): GroupPicker {
   const queryClient = useQueryClient();
   const organization = useGetOrganization();
   const days = organization.data?.retention.alert_details_days;
-  // The bound is taken once, when the retention is first read, so that the lists keep their query keys.
+  // The bound is taken once, when the retention is first read, so that the lists keep their query keys. It follows the
+  // browser's clock, not the business clock of the server, so it only narrows the call: the server's `details_removed`
+  // is the authority on whether an Alert Group keeps its details, and one it marks is never offered.
   const [now] = useState(() => Date.now());
   const from = days === undefined ? undefined : detailsFrom(days, now);
   const open = useQuery({
@@ -167,25 +174,32 @@ export function useGroupPicker(routeId: string): GroupPicker {
         : offered,
     [offered, found, gone],
   );
-  // Without the retention the resolved ones cannot be bounded, and the open ones alone are offered.
+  // Without the retention the resolved ones cannot be bounded: that read failing fails the offer as a list would.
   const settled =
     (open.isSuccess || open.isError) &&
     (resolved.isSuccess || resolved.isError || organization.isError);
-  const exampleOffered = offered.length === 0;
+  const error = open.error ?? resolved.error ?? organization.error ?? null;
+  // The example stands in only for a Route that has no Alert Group, never for a list that could not be read.
+  const exampleOffered = open.isSuccess && resolved.isSuccess && offered.length === 0;
   let source: PreviewSource | null = null;
   if (settled) {
     const kept =
       chosen !== null &&
       (chosen.kind === "example" ? exampleOffered : options.some((g) => g.id === chosen.id));
     const first = options[0];
-    source = kept
-      ? chosen
-      : exampleOffered || first === undefined
-        ? { kind: "example" }
-        : { kind: "alert_group", id: first.id };
+    if (kept) {
+      source = chosen;
+    } else if (first !== undefined) {
+      source = { kind: "alert_group", id: first.id };
+    } else if (exampleOffered) {
+      source = { kind: "example" };
+    }
   }
+  // A choice made while "Find by number" waits wins over its answer.
+  const choices = useRef(0);
 
   const select = useCallback((next: PreviewSource) => {
+    choices.current += 1;
     setChosen(next);
     setFindState({ state: "idle" });
   }, []);
@@ -200,6 +214,7 @@ export function useGroupPicker(routeId: string): GroupPicker {
     [found],
   );
   const find = (number: number) => {
+    const asked = choices.current;
     setFindState({ state: "pending" });
     queryClient
       .fetchQuery({
@@ -210,6 +225,9 @@ export function useGroupPicker(routeId: string): GroupPicker {
         staleTime: 0,
       })
       .then((list) => {
+        if (choices.current !== asked) {
+          return;
+        }
         const group = list.items.find((g) => g.number === number);
         if (group === undefined || gone.has(group.id) || !keepsDetails(group, from)) {
           setFindState({ state: "gone" });
@@ -221,9 +239,25 @@ export function useGroupPicker(routeId: string): GroupPicker {
         setChosen({ kind: "alert_group", id: group.id });
         setFindState({ state: "idle" });
       })
-      .catch((error: unknown) => setFindState({ state: "error", error }));
+      .catch((err: unknown) => {
+        if (choices.current === asked) {
+          setFindState({ state: "error", error: err });
+        }
+      });
   };
-  return { options, exampleOffered, source, select, find, findState, markGone };
+  // A number is looked up within the bound of the retention, once it is read (or could not be).
+  const canFind = organization.isSuccess || organization.isError;
+  return {
+    options,
+    exampleOffered,
+    source,
+    error,
+    select,
+    find,
+    canFind,
+    findState,
+    markGone,
+  };
 }
 
 /** The select of the Alert Group shown and "Find by number". */
@@ -243,6 +277,8 @@ export function MessageLayoutGroupPicker({
   const messageId = `${id}-find-message`;
   const number = numberOf(typed);
   const { source, findState } = picker;
+  const failed = picker.error === null ? null : problemText(t, picker.error);
+  const errorId = `${id}-error`;
   const value = source === null ? "" : source.kind === "example" ? EXAMPLE : source.id;
   const message =
     findState.state === "gone"
@@ -256,6 +292,7 @@ export function MessageLayoutGroupPicker({
         id={id}
         className="w-full min-w-0"
         aria-labelledby={labelledBy}
+        aria-describedby={failed === null ? undefined : errorId}
         value={value}
         disabled={source === null}
         data-testid="layout-group-select"
@@ -264,7 +301,9 @@ export function MessageLayoutGroupPicker({
           picker.select(v === EXAMPLE ? { kind: "example" } : { kind: "alert_group", id: v });
         }}
       >
-        {source === null && <NativeSelectOption value="">{t("common.loading")}</NativeSelectOption>}
+        {source === null && failed === null && (
+          <NativeSelectOption value="">{t("common.loading")}</NativeSelectOption>
+        )}
         {source !== null && picker.exampleOffered && (
           <NativeSelectOption value={EXAMPLE}>
             {t("routes.messageLayout.preview.example")}
@@ -276,11 +315,20 @@ export function MessageLayoutGroupPicker({
           </NativeSelectOption>
         ))}
       </NativeSelect>
+      {failed !== null && (
+        <p
+          id={errorId}
+          className="text-sm text-destructive wrap-anywhere"
+          data-testid="layout-group-error"
+        >
+          {failed}
+        </p>
+      )}
       <form
         className="flex min-w-0 flex-wrap items-end gap-2"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!Number.isNaN(number) && findState.state !== "pending") {
+          if (!Number.isNaN(number) && picker.canFind && findState.state !== "pending") {
             picker.find(number);
           }
         }}
@@ -301,7 +349,7 @@ export function MessageLayoutGroupPicker({
         <Button
           type="submit"
           variant="outline"
-          disabled={Number.isNaN(number) || findState.state === "pending"}
+          disabled={Number.isNaN(number) || !picker.canFind || findState.state === "pending"}
           data-testid="layout-find"
         >
           {t("routes.messageLayout.preview.findByNumber")}

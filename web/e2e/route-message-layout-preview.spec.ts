@@ -15,7 +15,9 @@
 // message" with the unsaved layout and edits no Root message; a Viewer and a Responder have no such button. At 360 px
 // the preview follows the blocks without horizontal scrolling. Last, the resolved Alert Group past
 // `retention.alert_details` is offered no more and "Find by number" says so; as in alert-group-page.spec.ts its times are
-// moved back 91 days instead of the shared development clock, which the later specs keep near the real time.
+// moved back 91 days instead of the shared development clock, which only moves forward and which the later specs keep
+// near the real time (the story's Verification step 8 says so); the server's `details_removed` keeps it out even with the
+// browser's clock behind.
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
@@ -680,6 +682,20 @@ test("a resolved Alert Group past retention.alert_details is offered no more", a
      WHERE public_id = $1`,
     [groups.cert.id],
   );
+  // The server marks it: a lookup by its number gives details_removed.
+  const admin = await adminApi();
+  try {
+    const found = await admin.call<{ items: { id: string; details_removed?: boolean }[] }>(
+      "GET",
+      `/api/v1/alert-groups?number=${groups.cert.number}`,
+    );
+    expect(found.items.find((g) => g.id === groups.cert.id)?.details_removed).toBe(true);
+  } finally {
+    await admin.dispose();
+  }
+  // The browser runs two days behind, as it does behind a development clock moved ahead: the bound of its resolved list
+  // still lets the Alert Group in, and only the server's details_removed keeps it out of the picker.
+  await page.clock.setSystemTime(Date.now() - 2 * 24 * 60 * 60 * 1000);
   await signInAdmin(page);
   await page.goto(`/routes/${routeId}/message-layout`);
   await expect

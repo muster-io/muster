@@ -453,6 +453,10 @@ describe("shortenedText", () => {
     expect(text(previewCut({ blocks: ["alerts"], alerts: 21 }), "ru")).toBe(
       "Сокращено: отрезан 21 алерт",
     );
+    // A compound subject takes the plural.
+    expect(text(previewCut({ blocks: ["alerts", "summary"], summary: true, alerts: 1 }), "ru")).toBe(
+      "Сокращено: отрезаны 1 алерт и краткое описание",
+    );
     expect(
       text(previewCut({ blocks: ["alerts", "summary"], summary: true, alerts: 5 }), "ru"),
     ).toBe("Сокращено: отрезано 5 алертов и краткое описание");
