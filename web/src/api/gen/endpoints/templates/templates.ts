@@ -19,7 +19,8 @@ import type {
   TemplatePreviewRequest,
   TemplatePreviewResult,
   TooManyRequestsResponse,
-  UnauthorizedResponse
+  UnauthorizedResponse,
+  UnprocessableResponse
 } from '../../model';
 
 import { apiFetch } from '../../../../lib/api';
@@ -38,7 +39,7 @@ export const getPreviewTemplateUrl = () => {
 }
 
 /**
- * Parses and renders a template in the sandbox against a recent Stored Snapshot, an Alert Group or a built-in example. Template errors are returned in `errors` with their position, not as a Problem, so an editor can show them next to the preview.
+ * Parses and renders a template in the sandbox against a recent Stored Snapshot, an Alert Group or a built-in example. Template errors are returned in `errors` with their position, not as a Problem, so an editor can show them next to the preview. A Root message also renders with an unsaved message layout and the button set of a Destination, and returns the payload of its messenger, the number of Slack blocks and what shortening cut (C-38.FR-10 to FR-12). Nothing is sent and nothing is written.
  * @summary Render a template against a sample
  */
 export const previewTemplate = async (templatePreviewRequest: TemplatePreviewRequest, options?: Parameters<typeof apiFetch>[1]): Promise<TemplatePreviewResult> => {
@@ -72,7 +73,7 @@ return apiFetch<TemplatePreviewResult>(getPreviewTemplateUrl(),
 
 export const getPreviewTemplateMutationKey = () => ['previewTemplate'] as const;
 
-export const getPreviewTemplateMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | TooManyRequestsResponse,
+export const getPreviewTemplateMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | UnprocessableResponse | TooManyRequestsResponse,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof previewTemplate>>, TError,PreviewTemplateMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof previewTemplate>>, TError,PreviewTemplateMutationVariables, TContext> => {
 
@@ -101,13 +102,13 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type PreviewTemplateMutationResult = NonNullable<Awaited<ReturnType<typeof previewTemplate>>>
     export type PreviewTemplateMutationBody = TemplatePreviewRequest
-    export type PreviewTemplateMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | TooManyRequestsResponse
+    export type PreviewTemplateMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | UnprocessableResponse | TooManyRequestsResponse
     export type PreviewTemplateMutationVariables = {data: TemplatePreviewRequest}
 
     /**
  * @summary Render a template against a sample
  */
-export const usePreviewTemplate = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | TooManyRequestsResponse,
+export const usePreviewTemplate = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | UnprocessableResponse | TooManyRequestsResponse,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof previewTemplate>>, TError,PreviewTemplateMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof previewTemplate>>,

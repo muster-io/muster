@@ -4,6 +4,8 @@
  */
 import type { MessageLayout } from './messageLayout';
 import type { ProblemError } from './problemError';
+import type { TemplatePreviewCut } from './templatePreviewCut';
+import type { TemplatePreviewPayload } from './templatePreviewPayload';
 import type { TemplatePreviewResultFormat } from './templatePreviewResultFormat';
 import type { TemplatePreviewResultSample } from './templatePreviewResultSample';
 
@@ -28,14 +30,23 @@ export interface TemplatePreviewResult {
   source?: string | null;
   /** @nullable */
   sample?: TemplatePreviewResultSample;
-  /** For `root_message`, the content of the rendered message as structured data; null when the template failed, and when a template of the Route renders the content, which the structured data cannot carry, as a bridge then receives no `layout`. The preview renders without the Route's line template, so for a Route with a line template it shows the compact layout, although a bridge receives none. */
+  /** For `root_message`, the content of the rendered message as structured data, as a bridge receives it, its `order` that of the bridge's CommonMark — the four blocks of the layout, hidden ones included — whatever the `format`; null when the template failed, and when a template of the Route renders the content, which the structured data cannot carry, as a bridge then receives no `layout`. The preview renders without the Route's line template, so for a Route with a line template it shows the compact layout, although a bridge receives none. */
   layout?: MessageLayout | null;
   /** For `root_message`, the length of `output` as its messenger counts it — UTF-16 code units for `html`, characters otherwise. */
   length?: number;
   /**
-     * For `root_message`, the length limit the adapter of `format` declares — 16,383 for Mattermost, 4,096 for Telegram, 3,000 for a Slack section — and null for `commonmark`, whose limit each bridge declares.
+     * For `root_message`, the length limit the adapter of `format` declares — 16,383 for Mattermost (F-057), 4,096 for Telegram, 3,000 for a Slack section (F-076) — and for `commonmark` the `limits.max_body_length` of the Connection of the Bridge Destination `destination_id`, from its cached `info`, or null without one, as each bridge declares its own.
      * @nullable
      */
   messenger_limit?: number | null;
+  /** For `root_message`, the payload the messenger of `format` would receive; null when the template failed and for other kinds. */
+  payload?: TemplatePreviewPayload | null;
+  /**
+     * For `root_message` in `mrkdwn`, the number of blocks of the Slack message, against Slack's limit of 50 (F-076); null otherwise.
+     * @nullable
+     */
+  slack_block_count?: number | null;
+  /** For `root_message`, what shortening removed to fit `length_limit`, or without one the `messenger_limit`; null when the template failed and for other kinds. */
+  cut?: TemplatePreviewCut | null;
   errors: ProblemError[];
 }
