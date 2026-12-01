@@ -12,6 +12,13 @@ files_touched:
   - internal/messages/preview_test.go
   - internal/messages/shorten.go
   - internal/messages/shorten_test.go
+  - internal/messages/query.sql
+  - internal/messages/render.go
+  - internal/messages/render_test.go
+  - internal/api/server.go
+  - internal/runtime/runtime.go
+  - design/prd/l2/C-29-compact-message-layout.md
+  - design/prd/l2/C-38-message-layout-editor.md
   - internal/mattermost/preview.go
   - internal/mattermost/preview_test.go
   - internal/slack/preview.go
@@ -147,6 +154,32 @@ the place of the first of the three blocks) and the Bridge Destination whose fak
 - The preview of an Alert Group of another Route is "as if this Route had taken it": its Alerts, status and links are
   the Alert Group's, its layout, language and button set are the request's.
 - The `cut` object tells the editor "Shortened: the description and 4 Alerts are cut" (C-38 UI) without a second render.
+- **Corrections made while implementing** (the contract above is kept, these refine it):
+  - `internal/messages` cannot import the adapters, which import it, so `Preview` returns the Root message as delivery
+    hands it to the adapter of the markup (`PreviewResult.Message`), and the handler in `internal/api/templates.go`
+    calls the adapter's exported builder (`mattermost.PreviewAttachment`, `slack.PreviewBlocks`,
+    `telegram.PreviewMessage`, `bridge.PreviewButtons`). Each is the function delivery runs, so the payload still cannot
+    drift from what is sent.
+  - The Mattermost attachment's footer icon needs Muster's public address, so `api.Config` gains `PublicURL`, which
+    `internal/runtime/runtime.go` passes (`internal/api/server.go`, `internal/runtime/runtime.go`).
+  - "The Route's effective layout" and "renders as if this Route had taken it" need the request Route's own layout,
+    which the preview's queries did not read: `GetPreviewRoute` and `GetRenderSettings` read `message_layout`, and
+    `GetGroupIDByPublicID` reads `resolved_at` with `retention.alert_details` for the `422` past retention
+    (`internal/messages/query.sql`, the queries interface in `render.go` and its fake in `render_test.go`). The
+    Destination test's sample keeps its reading of such an Alert Group.
+  - A preview's buttons are never pressed, and the adapters leave out a button without an action id, so each carries
+    the placeholder `preview:<command>` (and `:<argument>` for a Snooze button) instead of a signed action id, with no
+    callback address or secret; the spec says so.
+  - `cut` also lists `blocks`, the blocks cut in the order shortening cut them, which "reports the description cut
+    first" of C-38.AC-8 needs; `alerts` counts the Alerts the Alert list named when it went.
+  - Without a `length_limit`, a Root message is shortened to its `messenger_limit` — for `commonmark` the chosen Bridge
+    Destination's `limits.max_body_length` — so that `cut` reports what the messenger's limit cuts (C-38.FR-12).
+  - An `alert_group_id` that does not exist stays `404`, as S-129 answers it; only one past retention is `422`.
+- **PRD wording proposed for the maintainer to decide.** C-38.FR-2 said the notices have no switch "since C-29.FR-6
+  never cuts them", while C-29.FR-6 did not list the notices among what shortening keeps and `shorten.go` drops them
+  only as its last resort, once every part it may cut is gone, before the title and the footer. Both texts now say
+  what the code does: C-29.FR-6 keeps the notices of item 6 unless the message still does not fit once every part it
+  may cut is gone, and C-38.FR-2 says C-29.FR-6 cuts the people never and the notices only as its last resort.
 
 ## Coverage
 
