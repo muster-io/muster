@@ -7,7 +7,8 @@
 // mode; a link opens the page in a new tab, which the spec answers itself, so that the run needs no network, and which
 // receives no Referer; nothing is loaded from the site before; the pages outside an active, full session (sign-in,
 // password setup, the TOTP enrolment and prompt), the page about a missing Permission and the empty states have none;
-// the link reads «Руководство» in Russian; and the pages keep no horizontal scrollbar at 360 px.
+// the link reads «Руководство» in Russian; and the pages keep no horizontal scrollbar at 360 px. "Learn more" in the
+// editor of Notification rule sequences opens their page at the section of the editor.
 
 import { type Browser, type BrowserContext, type Page, expect, test } from "@playwright/test";
 
@@ -259,6 +260,29 @@ test("the Guide link opens the page of the running version in a new tab without 
   expect(await docs.evaluate(() => window.opener)).toBeNull();
   await docs.close();
   expect(csp).toEqual([]);
+});
+
+test("Learn more in the editor of Notification rules opens their page at the section of the editor", async ({
+  page,
+  context,
+}) => {
+  const requests = await answerSite(context);
+  await signInAdmin(page);
+  await page.goto("/profile");
+  const section = page.getByTestId("notification-rules-section");
+  await section.getByRole("button", { name: "Edit sequences" }).click();
+  const link = section
+    .getByTestId("notification-rules-editor")
+    .getByRole("link", { name: "Learn more: Edit sequences (opens in a new tab)", exact: true });
+  await expect(link).toHaveAttribute("href", `${DOCS}concepts/notification-rules/#editor`);
+  const opened = context.waitForEvent("page");
+  await link.click();
+  const docs = await opened;
+  await docs.waitForLoadState();
+  expect(docs.url()).toBe(`${DOCS}concepts/notification-rules/#editor`);
+  expect(requests).toEqual([{ url: `${DOCS}concepts/notification-rules/`, referer: undefined }]);
+  await docs.close();
+  await section.getByRole("button", { name: "Cancel" }).click();
 });
 
 test("every page of Alert Groups, Integrations, Routes, Connections and Destinations links to its guide", async ({

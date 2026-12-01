@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-// The editor of whole Notification rule sequences (C-41.FR-1 to FR-10): "Normal" and "Important" together, one under
-// the other at phone width, each starting from the sequence in effect, its list of actions with the preview under it.
+// The editor of whole Notification rule sequences (C-41.FR-1 to FR-11): "Learn more" about it, then "Normal" and
+// "Important" together, one under the other at phone width, each starting from the sequence in effect, its list of
+// actions with the preview under it.
 // The checks of notification_rule.limits keep "Save" unavailable while a problem remains, and a save that changes
 // nothing sends nothing. The owner of the rules sets the rest: the signed-in person's and a User's rules are stored as
 // custom with If-Match, a call needs their confirmed contact, and before the first save of rules that follow the
@@ -62,6 +63,7 @@ import {
   setOf,
 } from "../lib/notification-rule-editor";
 import { ruleWords } from "../lib/notification-rules";
+import { DocsLink } from "./docs-link";
 import { GatewayUnavailable } from "./gateway-unavailable";
 import { NotificationRuleList } from "./notification-rule-list";
 import { NotificationRulePreview } from "./notification-rule-preview";
@@ -410,6 +412,11 @@ export function NotificationRulesEditor({
       className="flex min-w-0 flex-col gap-4"
       data-testid="notification-rules-editor"
     >
+      <DocsLink
+        to="field.notification_rules_editor"
+        kind="learn_more"
+        about={t("notificationRules.edit")}
+      />
       {/* Side by side only where the editor itself is wide: the profile and a User's page, not Alert handling. */}
       <div className="@container min-w-0">
         <div className="grid min-w-0 gap-4 @3xl:grid-cols-2">
