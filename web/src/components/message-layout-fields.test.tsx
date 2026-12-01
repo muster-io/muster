@@ -7,7 +7,7 @@
 // field" is unavailable and the limit is named; the hint about Mattermost; read-only chips — in English and Russian.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -21,6 +21,11 @@ import { MessageLayoutFields } from "./message-layout-fields";
 let latest: LayoutField[] = [];
 let suggestionReads = 0;
 
+/** Keeps the fields the block holds last, for the assertions. */
+function remember(fields: LayoutField[]): void {
+  latest = fields;
+}
+
 function Harness({
   initial,
   readOnly = false,
@@ -32,7 +37,7 @@ function Harness({
     const d = draftOf(routeMessageLayout());
     return initial === undefined ? d : { ...d, fields: initial };
   });
-  latest = draft.fields;
+  useEffect(() => remember(draft.fields), [draft.fields]);
   return (
     <MessageLayoutFields
       id="fields"

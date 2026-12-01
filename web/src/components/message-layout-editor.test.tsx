@@ -22,7 +22,7 @@ import {
 } from "@tanstack/react-router";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import type { Permission, Route, RouteInput, Session } from "../api/gen/model";
@@ -393,7 +393,7 @@ describe("the page", () => {
     expect(unload()).toBe(false);
     await row("Text").getByRole("switch", { name: "Summary" }).click();
     expect(unload()).toBe(true);
-    void router.navigate({ to: "/elsewhere" });
+    router.history.push("/elsewhere");
     const dialog = page.getByRole("dialog", { name: "Leave without applying?" });
     await expect.element(dialog).toBeVisible();
     await expect
@@ -403,7 +403,7 @@ describe("the page", () => {
     await expect.element(dialog).not.toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/");
     await expect.element(row("Text").getByRole("switch", { name: "Summary" })).not.toBeChecked();
-    void router.navigate({ to: "/elsewhere" });
+    router.history.push("/elsewhere");
     await page.getByRole("dialog").getByRole("button", { name: "Leave" }).click();
     await expect.element(page.getByText("Elsewhere")).toBeVisible();
   });

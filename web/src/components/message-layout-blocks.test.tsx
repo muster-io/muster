@@ -8,7 +8,7 @@
 // description and the other links; read-only, the same blocks with no switch, handle or button — in English and
 // Russian.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -21,9 +21,14 @@ import { MessageLayoutBlocks } from "./message-layout-blocks";
 
 let latest: LayoutDraft;
 
+/** Keeps the draft the blocks hold last, for the assertions. */
+function remember(draft: LayoutDraft): void {
+  latest = draft;
+}
+
 function Harness({ readOnly = false }: { readOnly?: boolean }) {
   const [draft, setDraft] = useState(() => draftOf(routeMessageLayout()));
-  latest = draft;
+  useEffect(() => remember(draft), [draft]);
   return (
     <MessageLayoutBlocks
       id="blocks"
