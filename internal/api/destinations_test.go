@@ -1789,7 +1789,7 @@ func TestDestinationTestRunsAPI(t *testing.T) {
 	}
 	st := run.Steps[0]
 	w := st.WouldMention.MustGet()
-	if st.Name != gen.TestRunStepNameCreated || st.Requests[0].Name != gen.TestStepName("message") ||
+	if st.Name != gen.TestRunStepNameCreated || st.Requests[0].Name != gen.TestRunRequestName("message") ||
 		st.Requests[0].Request.Headers[0].Value != "Bearer [redacted]" || len(w.Entries) != 3 ||
 		w.Entries[0].Name != "devops" || !w.Entries[0].Team.IsNull() || !w.Entries[0].Reason.IsNull() ||
 		w.Entries[1].Team.MustGet() != "devops" || w.Entries[2].Reason.MustGet() != gen.WouldMentionReason(

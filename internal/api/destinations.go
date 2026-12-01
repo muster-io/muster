@@ -374,10 +374,13 @@ func testRunOf(r destinations.TestRun) gen.DestinationTestRun {
 // testRunStepOf is the API form of a step of a run.
 func testRunStepOf(st destinations.TestRunStep) gen.DestinationTestStepResult {
 	out := gen.DestinationTestStepResult{Name: gen.TestRunStepName(st.Name),
-		Requests: make([]gen.TestStep, 0, len(st.Requests)), Buttons: make([]gen.TestMessageButton, 0, len(st.Buttons)),
-		MadeAt: st.MadeAt}
+		Requests: make([]gen.TestRunRequest, 0, len(st.Requests)),
+		Buttons:  make([]gen.TestMessageButton, 0, len(st.Buttons)), MadeAt: st.MadeAt}
 	for _, r := range st.Requests {
-		out.Requests = append(out.Requests, testStepOf(r))
+		s := testStepOf(r)
+		out.Requests = append(out.Requests, gen.TestRunRequest{Name: gen.TestRunRequestName(r.Name),
+			Request: s.Request, ResponseStatus: s.ResponseStatus, ResponseBody: s.ResponseBody,
+			DurationMs: s.DurationMs, ErrorClass: s.ErrorClass, Error: s.Error})
 	}
 	for _, b := range st.Buttons {
 		out.Buttons = append(out.Buttons, gen.TestMessageButton{Message: gen.TestMessageButtonMessage(b.Message),

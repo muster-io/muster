@@ -626,6 +626,8 @@ export * from './templatePreviewResultFormat';
 export * from './templatePreviewResultSample';
 export * from './testMessageButton';
 export * from './testMessageButtonMessage';
+export * from './testRunRequest';
+export * from './testRunRequestName';
 export * from './testRunStepName';
 export * from './testSource';
 export * from './testSourceKind';

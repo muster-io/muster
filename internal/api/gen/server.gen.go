@@ -4076,6 +4076,27 @@ func (e TestMessageButtonMessage) Valid() bool {
 	}
 }
 
+// Defines values for TestRunRequestName.
+const (
+	TestRunRequestNameMessage       TestRunRequestName = "message"
+	TestRunRequestNameReplyInThread TestRunRequestName = "reply_in_thread"
+	TestRunRequestNameUpdate        TestRunRequestName = "update"
+)
+
+// Valid indicates whether the value is a known member of the TestRunRequestName enum.
+func (e TestRunRequestName) Valid() bool {
+	switch e {
+	case TestRunRequestNameMessage:
+		return true
+	case TestRunRequestNameReplyInThread:
+		return true
+	case TestRunRequestNameUpdate:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TestRunStepName.
 const (
 	TestRunStepNameAcknowledge TestRunStepName = "acknowledge"
@@ -4132,12 +4153,10 @@ func (e TestSourceKind) Valid() bool {
 
 // Defines values for TestStepName.
 const (
-	TestStepNameCreate        TestStepName = "create"
-	TestStepNameEvent         TestStepName = "event"
-	TestStepNameMessage       TestStepName = "message"
-	TestStepNamePress         TestStepName = "press"
-	TestStepNameReplyInThread TestStepName = "reply_in_thread"
-	TestStepNameUpdate        TestStepName = "update"
+	TestStepNameCreate  TestStepName = "create"
+	TestStepNameEvent   TestStepName = "event"
+	TestStepNameMessage TestStepName = "message"
+	TestStepNamePress   TestStepName = "press"
 )
 
 // Valid indicates whether the value is a known member of the TestStepName enum.
@@ -4150,10 +4169,6 @@ func (e TestStepName) Valid() bool {
 	case TestStepNameMessage:
 		return true
 	case TestStepNamePress:
-		return true
-	case TestStepNameReplyInThread:
-		return true
-	case TestStepNameUpdate:
 		return true
 	default:
 		return false
@@ -6488,7 +6503,7 @@ type DestinationTestStepResult struct {
 	Name TestRunStepName `json:"name"`
 
 	// Requests Each request of the step, in order, with Secrets, the Signing secret and tokens masked and the answer truncated and masked. The step failed when one of them has an `error_class` other than `none`.
-	Requests []TestStep `json:"requests"`
+	Requests []TestRunRequest `json:"requests"`
 
 	// WouldMention Whom the step would mention; null for a Quiet step.
 	WouldMention nullable.Nullable[WouldMention] `json:"would_mention"`
@@ -10912,6 +10927,30 @@ type TestMessageButton struct {
 // TestMessageButtonMessage `root` — on the Root message; `reply` — on the Thread reply of the step, the Reminder's.
 type TestMessageButtonMessage string
 
+// TestRunRequest A request of a step of a step-by-step test, in the shape of `TestStep`.
+type TestRunRequest struct {
+	DurationMs int `json:"duration_ms"`
+
+	// Error What failed, in English. Secrets, the Signing secret and tokens are masked.
+	Error nullable.Nullable[string] `json:"error,omitempty"`
+
+	// ErrorClass How a delivery attempt ended. `limited`: no limiter token was free within `delivery.interactive_budget`, so nothing was sent (a test only; the attempt did not reach the remote side).
+	ErrorClass DeliveryErrorClass `json:"error_class"`
+
+	// Name `message` — the Root message posted by the step `created`; `update` — an edit of it; `reply_in_thread` — a Thread reply under it.
+	Name TestRunRequestName `json:"name"`
+
+	// Request A request as it would be or was sent, with Secrets, the Signing secret and tokens masked.
+	Request *RenderedRequest `json:"request,omitempty"`
+
+	// ResponseBody Truncated. Untrusted text; render as plain text. Secrets, the Signing secret and tokens are masked.
+	ResponseBody   nullable.Nullable[string] `json:"response_body,omitempty"`
+	ResponseStatus nullable.Nullable[int]    `json:"response_status,omitempty"`
+}
+
+// TestRunRequestName `message` — the Root message posted by the step `created`; `update` — an edit of it; `reply_in_thread` — a Thread reply under it.
+type TestRunRequestName string
+
 // TestRunStepName A step of a step-by-step test, in their order (C-42.FR-2): `created` — the Root message, Loud; `new_alert` — a second Alert joins, Loud: an edit and a Thread reply; `acknowledge` — by the person who runs the test as the Owner, or by "Example person" when a Service account runs it: an edit; `reminder` — a Thread reply to the Owner with "Still on it" and "Unack", Loud; `takeover` — by "Example person" ("Second example person" for a Service account), Loud: an edit and a Thread reply; `snooze` — for the first Snooze duration of the Destination's button set, or 1 hour: an edit; `resolve` — by the person who runs the test: an edit; `unresolve` — Firing again without an Owner: an edit.
 type TestRunStepName string
 
@@ -10939,7 +10978,7 @@ type TestStep struct {
 	ErrorCode nullable.Nullable[NullableTestStepErrorCode] `json:"error_code,omitempty"`
 	Extracted *map[string]string                           `json:"extracted,omitempty"`
 
-	// Name `message` — the test message to a messenger; `press` — for a Mattermost Destination, the bot's own press of the test message's first button (`POST /api/v4/posts/{post_id}/actions/{action_id}`): `error_class` `none` when the press reached Muster's callback; otherwise `error` says to add the host of `MUSTER_INGEST_URL` to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server, and `limited` means no limiter token was free for it; `event` and `create` — the requests of an outgoing webhook. A Slack Destination's `message` is sent with `chat.postMessage`. In a step of a step-by-step test (`requests` of `DestinationTestStepResult`): `message` — the Root message posted by the step `created`, `update` — an edit of it, `reply_in_thread` — a Thread reply under it.
+	// Name `message` — the test message to a messenger; `press` — for a Mattermost Destination, the bot's own press of the test message's first button (`POST /api/v4/posts/{post_id}/actions/{action_id}`): `error_class` `none` when the press reached Muster's callback; otherwise `error` says to add the host of `MUSTER_INGEST_URL` to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server, and `limited` means no limiter token was free for it; `event` and `create` — the requests of an outgoing webhook. A Slack Destination's `message` is sent with `chat.postMessage`.
 	Name TestStepName `json:"name"`
 
 	// Request A request as it would be or was sent, with Secrets, the Signing secret and tokens masked.
@@ -10950,7 +10989,7 @@ type TestStep struct {
 	ResponseStatus nullable.Nullable[int]    `json:"response_status,omitempty"`
 }
 
-// TestStepName `message` — the test message to a messenger; `press` — for a Mattermost Destination, the bot's own press of the test message's first button (`POST /api/v4/posts/{post_id}/actions/{action_id}`): `error_class` `none` when the press reached Muster's callback; otherwise `error` says to add the host of `MUSTER_INGEST_URL` to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server, and `limited` means no limiter token was free for it; `event` and `create` — the requests of an outgoing webhook. A Slack Destination's `message` is sent with `chat.postMessage`. In a step of a step-by-step test (`requests` of `DestinationTestStepResult`): `message` — the Root message posted by the step `created`, `update` — an edit of it, `reply_in_thread` — a Thread reply under it.
+// TestStepName `message` — the test message to a messenger; `press` — for a Mattermost Destination, the bot's own press of the test message's first button (`POST /api/v4/posts/{post_id}/actions/{action_id}`): `error_class` `none` when the press reached Muster's callback; otherwise `error` says to add the host of `MUSTER_INGEST_URL` to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server, and `limited` means no limiter token was free for it; `event` and `create` — the requests of an outgoing webhook. A Slack Destination's `message` is sent with `chat.postMessage`.
 type TestStepName string
 
 // Theme The theme of the web UI a User chose in the profile. `system` follows the browser's `prefers-color-scheme`; `light` and `dark` ignore it.
