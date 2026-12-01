@@ -283,7 +283,7 @@ func TestLayoutTestMessage(t *testing.T) {
 	t.Logf("slack: %q %q", sm.Text, slFields)
 	if slAfter != slBefore+1 || !strings.Contains(sm.Text, "PaymentsDown") ||
 		!slices.Equal(slFields, []string{"*Firing / total*\n2 / 2", "*Severity*\ncritical"}) ||
-		strings.Contains(string(sm.Message.Blocks)+string(sm.Message.Attachments), "<@") {
+		strings.Contains(string(sm.Blocks)+string(sm.Message.Attachments), "<@") {
 		t.Errorf("slack %q %q", sm.Text, slFields)
 	}
 	_, _, _, brBefore := l.brTest()
