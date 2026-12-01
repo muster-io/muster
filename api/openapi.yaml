@@ -20685,8 +20685,8 @@ components:
           - integer
           - 'null'
           minimum: 1
-          description: Messenger length limit to apply, for example 4096. For `root_message` without one, the
-            `messenger_limit` of the result applies.
+          description: Messenger length limit to apply, for example 4096. For `root_message` without one, the adapter
+            of `format` shortens the message to its `messenger_limit` as it does to send it.
         message_layout:
           description: For `root_message`, the unsaved message layout to render with in place of the Route's own
             (C-38.FR-10); null or absent renders with the Route's effective layout. It is checked as a save of the Route
@@ -20790,10 +20790,12 @@ components:
           type:
           - string
           - 'null'
-          description: Rendered text; null when the template failed.
+          description: Rendered text; null when the template failed. For `root_message`, laid out without what
+            shortening cut (`cut`).
         truncated:
           type: boolean
-          description: The output was shortened to the length limit.
+          description: The output was shortened to the length limit or, for `root_message` without one, to
+            `messenger_limit`, as the adapter of `format` shortens it.
         format:
           type:
           - string
@@ -20824,17 +20826,22 @@ components:
         layout:
           description: For `root_message`, the content of the rendered message as structured data, as a bridge receives
             it, its `order` that of the bridge's CommonMark — the four blocks of the layout, hidden ones included —
-            whatever the `format`; null when the template failed, and when a template of the Route renders the content,
-            which the structured data cannot carry, as a bridge then receives no `layout`. The preview renders without
-            the Route's line template, so for a Route with a line template it shows the compact layout, although a
-            bridge receives none.
+            whatever the `format`, and shortened only as the bridge of the Bridge Destination `destination_id` shortens
+            its body to the `limits.max_body_length` of its cached `info` — not at all without one, and never to
+            `length_limit`; null when the template failed, and when a template of the Route renders the content, which
+            the structured data cannot carry, as a bridge then receives no `layout`. The preview renders without the
+            Route's line template, so for a Route with a line template it shows the compact layout, although a bridge
+            receives none.
           oneOf:
           - $ref: '#/components/schemas/MessageLayout'
           - type: 'null'
         length:
           type: integer
-          description: For `root_message`, the length of `output` as its messenger counts it — UTF-16 code units for
-            `html`, characters otherwise.
+          description: For `root_message`, the length the adapter of `format` compares with `messenger_limit`, as it
+            measures it — the message without its fields in Mattermost, the text under the fields in Slack, the text in
+            UTF-16 code units in Telegram, the body without its heading and buttons for a bridge; with a
+            `length_limit`, the length of `output` as its messenger counts it, UTF-16 code units for `html` and
+            characters otherwise.
         messenger_limit:
           type:
           - integer
@@ -20856,8 +20863,9 @@ components:
           description: For `root_message` in `mrkdwn`, the number of blocks of the Slack message, against Slack's limit
             of 50 (F-076); null otherwise.
         cut:
-          description: For `root_message`, what shortening removed to fit `length_limit`, or without one the
-            `messenger_limit`; null when the template failed and for other kinds.
+          description: For `root_message`, what the adapter of `format` cut to fit `messenger_limit`, which `payload`
+            lacks — or, with a `length_limit`, what shortening cut to fit that; null when the template failed and for
+            other kinds.
           oneOf:
           - $ref: '#/components/schemas/TemplatePreviewCut'
           - type: 'null'

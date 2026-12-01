@@ -289,6 +289,14 @@ func length(s string) int {
 // keeps its heading with the status word, its Mentions, its fields, its line of links and its footer only. The
 // Mentions of a Page stand in its Lead (C-32.FR-9): "Step 1: <a href="tg://user?id=…">Ivan</a>, you are needed".
 func fit(m messages.Message, w writer, mentions string, limit int) string {
+	text, _ := fitted(m, w, mentions, limit)
+	return text
+}
+
+// fitted is fit and how it fitted m: its Short the message shortened, its Length that of the text in UTF-16 code units,
+// as Telegram counts it (C-38.FR-12); when only the heading, the fields, the links and the footer are left, every block
+// went.
+func fitted(m messages.Message, w writer, mentions string, limit int) (string, messages.Fit) {
 	markup := messages.MarkupHTML
 	if w.plain {
 		markup = messages.MarkupPlain
@@ -300,11 +308,12 @@ func fit(m messages.Message, w writer, mentions string, limit int) string {
 	m.Fields = capFields(m.Fields)
 	budget := limit - length(mentions)
 	for budget > 0 {
-		short, _ := messages.Shorten(m, budget, markup)
-		text := w.text(short, mentions)
+		fit := messages.FitTo(m, budget, markup)
+		text := w.text(fit.Short, mentions)
 		n := length(text)
 		if n <= limit {
-			return text
+			fit.Length = n
+			return text, fit
 		}
 		budget -= max(n-limit, 1)
 	}
@@ -312,16 +321,22 @@ func fit(m messages.Message, w writer, mentions string, limit int) string {
 		StatusWord: m.StatusWord, Fields: m.Fields, Links: m.Links, Footer: m.Footer, FooterMention: m.FooterMention,
 		FooterName: m.FooterName},
 		max(limit/2-length(mentions), 1), markup)
+	fit := messages.FitTo(m, 1, markup)
+	fit.Short, fit.Shortened = short, true
 	// The line of links goes whole after the cut rest, so that "Open in Muster" keeps its link.
 	links := short
 	links.Heading, links.StatusWord, links.Fields, links.Footer, links.FooterMention = nil, "", nil, "", ""
 	tail := w.text(links, "")
 	head := short
 	head.Links = nil
+	var text string
 	if room := limit - length(tail) - 1; tail != "" && room > 0 {
-		return cutEnd(w.text(head, mentions), room, w.plain) + "\n" + tail
+		text = cutEnd(w.text(head, mentions), room, w.plain) + "\n" + tail
+	} else {
+		text = cutEnd(w.text(short, mentions), limit, w.plain)
 	}
-	return cutEnd(w.text(short, mentions), limit, w.plain)
+	fit.Length = length(text)
+	return text, fit
 }
 
 // cutEnd cuts a text that does not fit at its end; HTML is cut only as plain text would break no tag, so a cut HTML

@@ -5,6 +5,7 @@ package mattermost
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -53,6 +54,38 @@ func TestPreviewAttachment(t *testing.T) {
 		got.Actions[0].Integration.Context.Action != messages.PreviewActionPrefix+"acknowledge" ||
 		strings.Contains(string(raw), "secret") {
 		t.Errorf("attachment %s", raw)
+	}
+
+	// The fit does not count the fields, which are the attachment's own: with ten long fields, a message ten
+	// characters under the limit without them keeps its description, in the fit and in the attachment, though the
+	// whole message laid out would have lost it; ten characters over and it goes from both.
+	wide := m
+	wide.Fields = nil
+	for i := range 10 {
+		wide.Fields = append(wide.Fields, messages.Label{Name: fmt.Sprint("f", i), Value: strings.Repeat("v", 200)})
+	}
+	wide.Description = ""
+	base := PreviewFit(wide).Length
+	for _, tc := range []struct {
+		extra int
+		cut   []string
+	}{{-10, nil}, {10, []string{messages.CutDescription}}} {
+		fits := wide
+		fits.Description = strings.Repeat("d", LengthLimit-base-1+tc.extra)
+		f := PreviewFit(fits)
+		raw, err := PreviewAttachment(fits, "1.2.3", "http://localhost:8080")
+		var att attachment
+		if err != nil || json.Unmarshal(raw, &att) != nil {
+			t.Fatal(err)
+		}
+		kept := strings.Contains(att.Text, "ddddd")
+		if !slices.Equal(f.Cut, tc.cut) || f.Length > LengthLimit || len([]rune(att.Text)) > f.Length ||
+			kept != (tc.cut == nil) || len(att.Fields) != 10 || f.Shortened != (tc.cut != nil) {
+			t.Errorf("%+d: cut %v, length %d, description in the attachment %v", tc.extra, f.Cut, f.Length, kept)
+		}
+		if whole := messages.FitTo(fits, LengthLimit, messages.MarkupMarkdown); tc.cut == nil && len(whole.Cut) == 0 {
+			t.Errorf("the whole message laid out fits too, %d characters: no boundary", whole.Length)
+		}
 	}
 
 	long := m

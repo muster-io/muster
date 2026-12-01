@@ -27,6 +27,21 @@ func PreviewButtons(m messages.Message, info json.RawMessage) (json.RawMessage, 
 	return json.Marshal(content(m, i, nil).Buttons)
 }
 
+// PreviewFitter fits a Root message as an edit of it fits it for a bridge whose info, as a Bridge Connection caches
+// it, is info: its body within limits.max_body_length, built by fitted as content builds it, the blocks cut, which the
+// body and the layout lack, and the length of the body (C-38.FR-12). Nil without a cached info that decodes: the
+// limit of such a bridge is not known.
+func PreviewFitter(info json.RawMessage) func(messages.Message) messages.Fit {
+	i, ok := cachedInfo(info)
+	if !ok {
+		return nil
+	}
+	return func(m messages.Message) messages.Fit {
+		_, f := fitted(withFooterIn(m, 0), i, nil)
+		return f
+	}
+}
+
 // PreviewBodyLimit is limits.max_body_length of the info that a Bridge Connection caches, info, which a preview gives
 // as the limit of the bridge's CommonMark (C-22.FR-7, C-38.FR-12); 0 without a cached info that decodes.
 func PreviewBodyLimit(info json.RawMessage) int {

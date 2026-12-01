@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -97,13 +98,13 @@ func TestPreviewTemplateAPI(t *testing.T) {
 		"stored_snapshot_id":"SS0000000000AA","language":"ru","length_limit":4096}`)
 	out := a.json(t)
 	req := fake.reqs[0]
-	set := req.Buttons
-	req.Buttons = nil
+	set, fit, bridgeFit := req.Buttons, req.Fit, req.BridgeFit
+	req.Buttons, req.Fit, req.BridgeFit = nil, nil, nil
 	if a.status != http.StatusOK || out["valid"] != true || out["truncated"] != true || out["output"] != "🔴 [#1 A](u)" ||
 		out["format"] != "html" || out["source"] != "built-in" || out["sample"] != "alert_group" ||
-		req != (messages.PreviewRequest{Kind: "root_message", Format: messages.MarkupHTML, RouteID: "RTAAAAAAAAAAAA",
-			AlertGroupID: "AGK7M3QX9P2RTA", SnapshotID: "SS0000000000AA", Language: "ru", LengthLimit: 4096}) ||
-		set == nil || !set.All {
+		!reflect.DeepEqual(req, messages.PreviewRequest{Kind: "root_message", Format: messages.MarkupHTML,
+			RouteID: "RTAAAAAAAAAAAA", AlertGroupID: "AGK7M3QX9P2RTA", SnapshotID: "SS0000000000AA", Language: "ru",
+			LengthLimit: 4096}) || set == nil || !set.All || fit == nil || bridgeFit != nil {
 		t.Errorf("preview = %d %s, request %+v, buttons %+v", a.status, a.body, req, set)
 	}
 	a = x.as(t, previewToken, http.MethodPost, "/api/v1/template-previews",
@@ -336,9 +337,39 @@ func TestPreviewMessageLayoutAPI(t *testing.T) {
 		!reflect.DeepEqual(*req.Buttons, buttons.Set{Items: resolveOnly}) {
 		t.Errorf("the Organization's set %v, request %+v", out, req)
 	}
+	if req := fake.reqs[len(fake.reqs)-1]; req.Fit != nil || req.BridgeFit != nil {
+		t.Error("a bridge without a cached info has a fit")
+	}
 	if _, out = preview(previewToken, "commonmark", `,"destination_id":"DSAAAAAAAAAAA3"`); out == nil ||
 		fake.reqs[len(fake.reqs)-1].BridgeLimit != 0 {
 		t.Errorf("a Connection gone: %v", out)
+	}
+
+	// The fit of each format is its adapter's, against the adapter's limit as it measures it — a Telegram text in
+	// UTF-16 code units — and the layout's is the bridge's of the Destination's cached info, whatever the format.
+	long := payloadMessage()
+	long.Summary = strings.Repeat("🔥", 20_000)
+	for format, limit := range map[string]int{"markdown": 16_383, "mrkdwn": 3000, "html": 4096, "commonmark": 1000} {
+		if _, out = preview(previewToken, format, `,"destination_id":"DSAAAAAAAAAAA2"`); out == nil {
+			t.Fatalf("%s failed", format)
+		}
+		req := fake.reqs[len(fake.reqs)-1]
+		if req.Fit == nil || req.BridgeFit == nil {
+			t.Fatalf("%s: no fit", format)
+		}
+		f, bf := req.Fit(long), req.BridgeFit(long)
+		if f.Length > limit || !slices.Equal(f.Cut, []string{messages.CutSummary}) || !f.Shortened ||
+			bf.Length > 1000 || !slices.Equal(bf.Cut, []string{messages.CutSummary}) {
+			t.Errorf("%s: fit %d %v, bridge fit %d %v", format, f.Length, f.Cut, bf.Length, bf.Cut)
+		}
+		// 2,030 emoji are 2,030 characters and 4,060 UTF-16 code units: within the limits of Mattermost and of a Slack
+		// section, over Telegram's with the rest of the text, and over the bridge's 1,000.
+		emoji := payloadMessage()
+		emoji.Summary = strings.Repeat("🔥", 2030)
+		over := format == "html" || format == "commonmark"
+		if cut := req.Fit(emoji).Cut; over != slices.Contains(cut, messages.CutSummary) {
+			t.Errorf("%s: 2,030 emoji cut %v", format, cut)
+		}
 	}
 
 	// Refusals: a Destination the Organization does not have, a layout a save refuses, one the spec refuses, an Alert

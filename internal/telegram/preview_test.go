@@ -5,6 +5,7 @@ package telegram
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -48,5 +49,33 @@ func TestPreviewMessage(t *testing.T) {
 	bare.Buttons = []messages.Button{}
 	if _, raw, err := PreviewMessage(bare); err != nil || string(raw) != "[]" {
 		t.Errorf("without buttons = %s, %v", raw, err)
+	}
+}
+
+// TestPreviewFit is C-38.FR-12 for Telegram at the boundary: the fit counts UTF-16 code units, as Telegram does, so a
+// description of emoji that keeps the message within 4,096 characters but takes it past 4,096 code units goes, from
+// the fit and from the text, though the whole message counted in characters would have kept it; ten code units fewer
+// than the limit and it stays in both. The fit's length is that of the text, in code units.
+func TestPreviewFit(t *testing.T) {
+	m := root(messages.ColourFiring)
+	m.Description = ""
+	base := PreviewFit(m).Length
+	for _, tc := range []struct {
+		units int
+		cut   []string
+	}{{LengthLimit - base - 10, nil}, {LengthLimit - base + 10, []string{messages.CutDescription}}} {
+		fits := m
+		fits.Description = strings.Repeat("🔥", tc.units/2)
+		f := PreviewFit(fits)
+		html, _, err := PreviewMessage(fits)
+		kept := strings.Contains(html, "🔥🔥🔥")
+		if err != nil || !slices.Equal(f.Cut, tc.cut) || f.Length != length(html) || f.Length > LengthLimit ||
+			f.Shortened != (tc.cut != nil) || kept != (tc.cut == nil) {
+			t.Errorf("%d units: cut %v, length %d of %d, description in the text %v", tc.units, f.Cut, f.Length,
+				length(html), kept)
+		}
+		if whole := messages.FitTo(fits, LengthLimit, messages.MarkupHTML); tc.cut != nil && len(whole.Cut) != 0 {
+			t.Errorf("the whole message counted in characters is over too, %d: no boundary", whole.Length)
+		}
 	}
 }

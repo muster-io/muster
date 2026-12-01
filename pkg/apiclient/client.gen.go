@@ -10940,7 +10940,7 @@ type TemplatePreviewRequest struct {
 	// Language UI or template language; null follows the default.
 	Language nullable.Nullable[NullableLanguage] `json:"language,omitempty"`
 
-	// LengthLimit Messenger length limit to apply, for example 4096. For `root_message` without one, the `messenger_limit` of the result applies.
+	// LengthLimit Messenger length limit to apply, for example 4096. For `root_message` without one, the adapter of `format` shortens the message to its `messenger_limit` as it does to send it.
 	LengthLimit nullable.Nullable[int] `json:"length_limit,omitempty"`
 
 	// MessageLayout For `root_message`, the unsaved message layout to render with in place of the Route's own (C-38.FR-10); null or absent renders with the Route's effective layout. It is checked as a save of the Route checks it, with `422` at its pointers under `/message_layout` (C-38.FR-4). Ignored for other kinds.
@@ -10961,23 +10961,23 @@ type TemplatePreviewRequestFormat string
 
 // TemplatePreviewResult defines model for TemplatePreviewResult.
 type TemplatePreviewResult struct {
-	// Cut For `root_message`, what shortening removed to fit `length_limit`, or without one the `messenger_limit`; null when the template failed and for other kinds.
+	// Cut For `root_message`, what the adapter of `format` cut to fit `messenger_limit`, which `payload` lacks — or, with a `length_limit`, what shortening cut to fit that; null when the template failed and for other kinds.
 	Cut    nullable.Nullable[TemplatePreviewCut] `json:"cut,omitempty"`
 	Errors []ProblemError                        `json:"errors"`
 
 	// Format The markup of `output`; null for kinds without markup.
 	Format nullable.Nullable[TemplatePreviewResultFormat] `json:"format,omitempty"`
 
-	// Layout For `root_message`, the content of the rendered message as structured data, as a bridge receives it, its `order` that of the bridge's CommonMark — the four blocks of the layout, hidden ones included — whatever the `format`; null when the template failed, and when a template of the Route renders the content, which the structured data cannot carry, as a bridge then receives no `layout`. The preview renders without the Route's line template, so for a Route with a line template it shows the compact layout, although a bridge receives none.
+	// Layout For `root_message`, the content of the rendered message as structured data, as a bridge receives it, its `order` that of the bridge's CommonMark — the four blocks of the layout, hidden ones included — whatever the `format`, and shortened only as the bridge of the Bridge Destination `destination_id` shortens its body to the `limits.max_body_length` of its cached `info` — not at all without one, and never to `length_limit`; null when the template failed, and when a template of the Route renders the content, which the structured data cannot carry, as a bridge then receives no `layout`. The preview renders without the Route's line template, so for a Route with a line template it shows the compact layout, although a bridge receives none.
 	Layout nullable.Nullable[MessageLayout] `json:"layout,omitempty"`
 
-	// Length For `root_message`, the length of `output` as its messenger counts it — UTF-16 code units for `html`, characters otherwise.
+	// Length For `root_message`, the length the adapter of `format` compares with `messenger_limit`, as it measures it — the message without its fields in Mattermost, the text under the fields in Slack, the text in UTF-16 code units in Telegram, the body without its heading and buttons for a bridge; with a `length_limit`, the length of `output` as its messenger counts it, UTF-16 code units for `html` and characters otherwise.
 	Length *int `json:"length,omitempty"`
 
 	// MessengerLimit For `root_message`, the length limit the adapter of `format` declares — 16,383 for Mattermost (F-057), 4,096 for Telegram, 3,000 for a Slack section (F-076) — and for `commonmark` the `limits.max_body_length` of the Connection of the Bridge Destination `destination_id`, from its cached `info`, or null without one, as each bridge declares its own.
 	MessengerLimit nullable.Nullable[int] `json:"messenger_limit,omitempty"`
 
-	// Output Rendered text; null when the template failed.
+	// Output Rendered text; null when the template failed. For `root_message`, laid out without what shortening cut (`cut`).
 	Output nullable.Nullable[string] `json:"output,omitempty"`
 
 	// Payload For `root_message`, the payload the messenger of `format` would receive; null when the template failed and for other kinds.
@@ -10990,7 +10990,7 @@ type TemplatePreviewResult struct {
 	// Source The source of the rendered template — the request's `template`, or for an empty one the built-in template of the kind in the preview's language, for an editor to start from; null for `link_rule` and `webhook_request`, which have no built-in template.
 	Source nullable.Nullable[string] `json:"source,omitempty"`
 
-	// Truncated The output was shortened to the length limit.
+	// Truncated The output was shortened to the length limit or, for `root_message` without one, to `messenger_limit`, as the adapter of `format` shortens it.
 	Truncated *bool `json:"truncated,omitempty"`
 	Valid     bool  `json:"valid"`
 }
