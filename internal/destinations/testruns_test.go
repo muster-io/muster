@@ -39,6 +39,8 @@ type fakeRuns struct {
 	loud     []string
 	fail     map[string]error
 	locked   []string
+	// deadlines are the deadlines of the transactions that inserted or locked a run, zero for none.
+	deadlines []time.Time
 }
 
 func newFakeRuns() *fakeRuns {
@@ -76,15 +78,19 @@ func (f *fakeRuns) LockDestinationTestRun(ctx context.Context, arg dbgen.LockDes
 	if slices.Contains(f.locked, arg.PublicID) {
 		return dbgen.LockDestinationTestRunRow{}, &pgconn.PgError{Code: lockNotAvailable}
 	}
+	deadline, _ := ctx.Deadline()
+	f.deadlines = append(f.deadlines, deadline)
 	f.locked = append(f.locked, arg.PublicID)
 	return dbgen.LockDestinationTestRunRow(row), nil
 }
 
-func (f *fakeRuns) InsertDestinationTestRun(_ context.Context, arg dbgen.InsertDestinationTestRunParams) (int64,
+func (f *fakeRuns) InsertDestinationTestRun(ctx context.Context, arg dbgen.InsertDestinationTestRunParams) (int64,
 	error) {
 	if err := f.fail["Insert"]; err != nil {
 		return 0, err
 	}
+	deadline, _ := ctx.Deadline()
+	f.deadlines = append(f.deadlines, deadline)
 	f.next++
 	f.rows[arg.PublicID] = &dbgen.GetDestinationTestRunRow{ID: f.next, PublicID: arg.PublicID,
 		CreatedByUserID: arg.UserID, CreatedByServiceAccountID: arg.ServiceAccountID, Source: arg.Source,
@@ -464,6 +470,37 @@ func TestTestRunCancelledAfterSend(t *testing.T) {
 	}
 	if next := e.step(t, run.PublicID); next.Name != messages.StepAcknowledge || len(e.runs.audit) != 3 {
 		t.Errorf("the next call %s, %d audit entries", next.Name, len(e.runs.audit))
+	}
+}
+
+// TestTestRunTimeouts: the transaction of a step, which the request does not cancel, still ends within
+// testRunTxTimeout — two requests of the interactive budget and a margin — when the request has no deadline, and the
+// end of a Broken state after it within testRunAfterTimeout.
+func TestTestRunTimeouts(t *testing.T) {
+	e := newRunEnv(t)
+	e.store.rows[0].Health = "broken"
+	var healed time.Time
+	e.s.writer.Healthy = func(ctx context.Context, _ int64) error {
+		healed, _ = ctx.Deadline()
+		return nil
+	}
+	start := time.Now()
+	run, err := e.tr.Create(t.Context(), saver, "DSAAAAAAAAAAA1", Source{Kind: SourceExample}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.step(t, run.PublicID)
+	if testRunTxTimeout != 2*delivery.InteractiveBudget+10*time.Second || len(e.runs.deadlines) != 2 {
+		t.Fatalf("timeout %v, %d deadlines", testRunTxTimeout, len(e.runs.deadlines))
+	}
+	for i, d := range append(e.runs.deadlines, healed) {
+		limit := testRunTxTimeout
+		if i == 2 {
+			limit = testRunAfterTimeout
+		}
+		if d.IsZero() || d.Before(start) || d.After(time.Now().Add(limit)) {
+			t.Errorf("deadline %d: %v, want within %v", i, d, limit)
+		}
 	}
 }
 
