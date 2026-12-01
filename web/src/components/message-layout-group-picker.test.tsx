@@ -331,8 +331,8 @@ describe("the picker", () => {
   });
 
   test("a choice made while Find by number waits wins over its answer", async () => {
-    let release = () => {};
-    server.holdFind = new Promise((resolve) => {
+    let release: (() => void) | undefined;
+    server.holdFind = new Promise<void>((resolve) => {
       release = resolve;
     });
     await renderPicker();
@@ -340,7 +340,7 @@ describe("the picker", () => {
     await userEvent.fill(page.getByLabelText("Alert Group number"), "1350");
     await page.getByRole("button", { name: "Find by number" }).click();
     await userEvent.selectOptions(select(), "AG000000001201");
-    release();
+    release?.();
     await expect.poll(() => server.calls.some((c) => c.get("number") === "1350")).toBe(true);
     await new Promise((r) => setTimeout(r, 200));
     expect(source()).toBe("AG000000001201");
