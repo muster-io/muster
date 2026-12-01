@@ -10,26 +10,48 @@
 // 30 minutes, and the chart 2 critical and 3 below critical; the Team, the period and "Acknowledged first by" follow the
 // URL; one failing part leaves the others; "Refresh" reads each part once and a hint of the live stream reads "Open
 // now" alone; an empty selection says so; a Viewer reads the same; and at 360 px in Russian nothing scrolls sideways.
+//
+// Then "Who was Paged" and "Noisy alerts", on data of their own with the label scope of the run and an "t" after it,
+// made as test/e2e/dashboard_pages_test.go and dashboard_statistics_test.go make it: the chain of the Team payments-…,
+// whose Working hours are Monday to Friday 09:00 to 18:00 in Berlin, Pages Petr importantly (a Mention, a wait of 5
+// minutes and a call through the demo Notification gateway), olga normally (a Mention, without an Account link) and
+// the whole Team; one Alert Group at the next 11:00 of a weekday in Berlin, with Petr's Mattermost Account link, and
+// one at 21:00 the same day, once the Admin removed it, advanced with the development clock. Petr reads Paged 2,
+// Calls 2, Outside Working hours 2, Not reached 1, and Acknowledged first 1 once he acknowledges one; the titles of
+// C-40.AC-5 read KubePodCrashLooping 3, 2, 2, then NodeDown, then DiskFull, and the link of KubePodCrashLooping opens
+// the list with exactly its 3 Alert Groups. These tests run last, as the clock goes at most 3 days and 10 hours on,
+// which keeps the whole file well within the 14 days of retention.stored_snapshots.
 
-import { type Page, type Request, expect, test } from "@playwright/test";
+import { TZDate } from "@date-fns/tz";
+import { type Locator, type Page, type Request, expect, test } from "@playwright/test";
 
 import {
   APP,
+  Api,
   TEAM_SPEC_PASSWORD,
   adminApi,
   advance,
+  confirmContact,
+  createChain,
   createRoute,
   deleteRoute,
+  devClockOffset,
+  dropRouting,
+  ensureGateway,
   ensureLocalUser,
   ensureTeam,
   expectNoHorizontalScroll,
   fakeIntegration,
   fam,
+  linkMattermost,
   notify,
+  removeChains,
   removeTeamsBySlug,
+  seedRouting,
   shot,
   signIn,
   signInAdmin,
+  teamIdOf,
   watchCsp,
 } from "./support";
 
@@ -228,15 +250,17 @@ function statistics(url: URL): boolean {
   return url.pathname === "/api/v1/alert-group-statistics";
 }
 
-/** Counts the reads of the statistics and of the counts that the page sends. */
-function watchReads(page: Page): { statistics: Request[]; counts: Request[] } {
-  const reads = { statistics: [] as Request[], counts: [] as Request[] };
+/** Counts the reads of the statistics, of the counts and of the two tables that the page sends. */
+function watchReads(page: Page): { statistics: Request[]; counts: Request[]; tables: Request[] } {
+  const reads = { statistics: [] as Request[], counts: [] as Request[], tables: [] as Request[] };
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
     if (path === "/api/v1/alert-group-statistics") {
       reads.statistics.push(request);
     } else if (path === "/api/v1/alert-group-counts") {
       reads.counts.push(request);
+    } else if (path === "/api/v1/page-statistics" || path === "/api/v1/alert-title-statistics") {
+      reads.tables.push(request);
     }
   });
   return reads;
@@ -387,7 +411,7 @@ test("the Team and the period follow the URL and Open in Statistics; Acknowledge
   await dashboard(page).getByLabel("Acknowledged first by").selectOption("me");
   await expect(page).toHaveURL(/first_acknowledged_by=me/);
   await expect(dashboard(page).getByTestId("first-acknowledged-by-hint")).toHaveText(
-    "Not applied to Open now and its links.",
+    "Not applied to Open now and the links to the Alert Group list.",
   );
   await expect(figure(page, "alert-groups").getByTestId("figure-value")).toHaveText("2");
   await expect(openNow(page, "firing")).toHaveText(firing);
@@ -475,12 +499,17 @@ test("a failing part shows its error and Try again, and Refresh reads each part 
   await expect(groups.getByTestId("figure-value")).toHaveText("5");
   await expect(groups.getByTestId("figure-change")).toHaveText("+150 % vs the previous 7 days");
 
-  // Refresh: the period and the period before it once, the two counts once.
+  // Refresh: the period and the period before it once, the two counts once, the two tables once.
   const reads = watchReads(page);
   await dashboard(page).getByRole("button", { name: "Refresh" }).click();
   await expect.poll(() => reads.statistics.length).toBe(2);
   await expect.poll(() => reads.counts.length).toBe(2);
+  await expect.poll(() => reads.tables.length).toBe(2);
   await page.waitForTimeout(1000);
+  expect(reads.tables.map((r) => new URL(r.url()).pathname).toSorted()).toEqual([
+    "/api/v1/alert-title-statistics",
+    "/api/v1/page-statistics",
+  ]);
   expect(reads.statistics.map((r) => new URL(r.url()).searchParams.has("to"))).toEqual([
     false,
     true,
@@ -531,6 +560,12 @@ test("an empty selection says so, a Viewer reads the same dashboard, and a token
   }
   await expect(dashboard(page).getByTestId("dashboard-chart-empty")).toHaveText(
     "No Alert Groups started in this period.",
+  );
+  await expect(
+    dashboard(page).getByTestId("paged-empty").getByText("Nobody was Paged in this period."),
+  ).toBeVisible();
+  await expect(dashboard(page).getByTestId("noisy-empty")).toHaveText(
+    "No alert started more than one Alert Group in this period.",
   );
   await expect(dashboard(page)).not.toContainText("0 min");
   await shot(page, "home-dashboard-empty");
@@ -640,7 +675,7 @@ test("at 360 px in Russian the figures stack, the chart scrolls inside its regio
   const sheet = page.getByRole("dialog", { name: "Фильтры" });
   await expect(sheet.getByLabel("Команда", { exact: true })).toBeVisible();
   await expect(sheet.getByTestId("first-acknowledged-by-hint")).toHaveText(
-    "Не применяется к разделу «Открыто сейчас» и его ссылкам.",
+    "Не применяется к разделу «Открыто сейчас» и к ссылкам на список групп алертов.",
   );
   await expectNoHorizontalScroll(page);
   await shot(page, "home-dashboard-ru-360-filters");
@@ -673,5 +708,827 @@ test("a hint of the live stream reads Open now again, and no other part", async 
   expect(reads.counts.length).toBeGreaterThanOrEqual(2);
   await page.waitForTimeout(1500);
   expect(reads.statistics).toHaveLength(0);
+  // Neither "Who was Paged" nor "Noisy alerts" is read again (C-40.FR-8).
+  expect(reads.tables).toHaveLength(0);
   expect(csp).toEqual([]);
+});
+
+// "Who was Paged" and "Noisy alerts".
+
+const KEY = `dpg${RUN}`;
+const TSCOPE = `${SCOPE}t`;
+const TMATCHER = `scope="${TSCOPE}"`;
+const RECEIVER_T = `${KEY}-routing`;
+const BERLIN = "Europe/Berlin";
+const PETR = `${KEY}-petr`;
+const OLGA = `${KEY}-olga`;
+const CONTACT = `+1226${String(Math.floor(Math.random() * 1e7)).padStart(7, "0")}`;
+const TITLES_ROUTE = `${KEY}-titles`;
+const WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday"];
+
+interface PageRow {
+  user: { id: string; name: string; login?: string };
+  paged_count: number;
+  calls_count: number;
+  outside_working_hours_count: number;
+  not_reached_count: number;
+  acknowledged_first_count: number;
+}
+interface TitleRow {
+  title: string;
+  alert_group_count: number;
+  reopen_count: number;
+  never_acknowledged_count: number;
+  routes: { name: string }[];
+}
+
+let seed: Awaited<ReturnType<typeof seedRouting>>;
+let paymentsId = "";
+let petrId = "";
+const made = new Set<string>();
+const groupIds: Record<string, string> = {};
+
+/** The Home page filtered by the label of these tables, with more of the dashboard's search. */
+const tables = (extra = "") => `/?label=${encodeURIComponent(TMATCHER)}${extra}`;
+const pagedPart = (page: Page) => dashboard(page).getByTestId("dashboard-paged-part");
+const noisyPart = (page: Page) => dashboard(page).getByTestId("dashboard-noisy-part");
+const pagedRow = (page: Page, login: string) =>
+  pagedPart(page).getByTestId("paged-row").filter({ hasText: login });
+
+/** A row as the page shows it: Paged, Calls, Outside Working hours, Not reached and Acknowledged first. */
+async function shownRow(row: Locator): Promise<string> {
+  const cells = ["paged-paged", "paged-calls", "paged-outside", "paged-not-reached", "paged-first"];
+  const values = await Promise.all(cells.map((id) => row.getByTestId(id).textContent()));
+  return values.join("/");
+}
+
+function numbers(row: PageRow | undefined): string {
+  return row === undefined
+    ? ""
+    : [
+        row.paged_count,
+        row.calls_count,
+        row.outside_working_hours_count,
+        row.not_reached_count,
+        row.acknowledged_first_count,
+      ].join("/");
+}
+
+/** What getPageStatistics answers for the label of these tables, the oracle of the table. */
+async function pageStats(
+  query = "",
+): Promise<{ outside_working_hours_since: string | null; items: PageRow[] }> {
+  const admin = await adminApi();
+  try {
+    return await admin.call(
+      "GET",
+      `/api/v1/page-statistics?label=${encodeURIComponent(TMATCHER)}${query}`,
+    );
+  } finally {
+    await admin.dispose();
+  }
+}
+
+/** What getAlertTitleStatistics answers for the label of these tables. */
+async function titleStats(query = ""): Promise<TitleRow[]> {
+  const admin = await adminApi();
+  try {
+    const read = await admin.call<{ items: TitleRow[] }>(
+      "GET",
+      `/api/v1/alert-title-statistics?label=${encodeURIComponent(TMATCHER)}&time_zone=Europe%2FBerlin${query}`,
+    );
+    return read.items;
+  } finally {
+    await admin.dispose();
+  }
+}
+
+async function waitRow(login: string, want: string): Promise<void> {
+  await expect
+    .poll(async () => numbers((await pageStats()).items.find((i) => i.user.login === login)), {
+      message: `${login}: ${want}`,
+      timeout: 90_000,
+    })
+    .toBe(want);
+}
+
+/** The business clock of `muster dev` now: the real clock, which the specs share with it, plus its offset. */
+async function businessNow(): Promise<Date> {
+  return new Date(Date.now() + (await devClockOffset()) * 1000);
+}
+
+/** Moves the development clock forward to the instant. */
+async function advanceTo(at: Date): Promise<void> {
+  const seconds = Math.ceil((at.getTime() - (await businessNow()).getTime()) / 1000) + 1;
+  expect(seconds).toBeGreaterThan(0);
+  await advance(seconds);
+}
+
+function alertLabels(group: string, title: string, team: string, category: string) {
+  return {
+    alertname: title,
+    category,
+    cluster: group,
+    severity: "warning",
+    team,
+    scope: TSCOPE,
+  };
+}
+
+/** Fires the Alert of the fake group, its own Alert Group, and notifies; returns its id. */
+async function fireAlert(
+  group: string,
+  alert: string,
+  title: string,
+  team: string,
+  category: string,
+): Promise<string> {
+  const name = `${KEY}-${group}`;
+  if (!made.has(name)) {
+    // Group labels of its own give the group a groupKey of its own, so that no other group's notification leaves its
+    // Alert out of a Snapshot of the same groupKey, which would resolve it as Gone.
+    await fam("PUT", `/groups/${name}`, {
+      receiver: RECEIVER_T,
+      route: "{}",
+      labels: { cluster: name },
+    });
+    made.add(name);
+  }
+  await fam("PUT", `/groups/${name}/alerts/${alert}`, {
+    labels: alertLabels(name, title, team, category),
+  });
+  await notify(seed.integrationId, name, { reason: "new alerts" });
+  const admin = await adminApi();
+  try {
+    let id = "";
+    await expect
+      .poll(async () => {
+        const list = await admin.call<{ items: { id: string }[] }>(
+          "GET",
+          `/api/v1/alert-groups?status=firing&status=acknowledged&status=snoozed&status=resolved&label=${encodeURIComponent(`cluster="${name}"`)}`,
+        );
+        id = list.items[0]?.id ?? "";
+        return id;
+      })
+      .not.toBe("");
+    groupIds[group] = id;
+    return id;
+  } finally {
+    await admin.dispose();
+  }
+}
+
+/** Resolves the Alert of the fake group and notifies. */
+async function endAlert(
+  group: string,
+  alert: string,
+  title: string,
+  team: string,
+  category: string,
+): Promise<void> {
+  const name = `${KEY}-${group}`;
+  await fam("PUT", `/groups/${name}/alerts/${alert}`, {
+    labels: alertLabels(name, title, team, category),
+    status: "resolved",
+  });
+  await notify(seed.integrationId, name, { reason: "some alerts resolved" });
+}
+
+/** Sets the Working hours of the Team payments-… and its Team mention, as the Team page saves them. */
+async function workingHours(start: string, finish: string): Promise<void> {
+  const admin = await adminApi();
+  try {
+    const res = await admin.context.get(`/api/v1/teams/${paymentsId}`);
+    const team: { name: string; slug: string } = await res.json();
+    await admin.call(
+      "PUT",
+      `/api/v1/teams/${paymentsId}`,
+      {
+        name: team.name,
+        slug: team.slug,
+        own_working_hours: true,
+        working_hours: { days: WEEKDAYS, start, end: finish, time_zone: BERLIN },
+        team_mentions: [{ connection_id: seed.connectionId, group: "payments-oncall" }],
+      },
+      { "If-Match": res.headers().etag ?? "" },
+    );
+  } finally {
+    await admin.dispose();
+  }
+}
+
+/** Removes what these tests made: the Routes that name the chain, the chain, the people, then the rest of the seed. */
+async function dropPaging(): Promise<void> {
+  const admin = await adminApi();
+  try {
+    const routes = await admin.call<{ items: { id: string; matchers: { value: string }[] }[] }>(
+      "GET",
+      "/api/v1/routes",
+    );
+    for (const r of routes.items.filter((x) =>
+      x.matchers.some((m) => m.value.startsWith(`infra-${KEY}-`)),
+    )) {
+      await admin.call("POST", `/api/v1/routes/${r.id}/move-open-alert-groups`);
+      await admin.call("DELETE", `/api/v1/routes/${r.id}`);
+    }
+    await removeChains(admin, `${KEY}-`);
+    for (const login of [PETR, OLGA]) {
+      const found = await admin.call<{ items: { id: string; login?: string }[] }>(
+        "GET",
+        `/api/v1/user-directory?q=${encodeURIComponent(login)}`,
+      );
+      for (const u of found.items.filter((x) => x.login === login)) {
+        await admin.call("DELETE", `/api/v1/users/${u.id}`);
+      }
+    }
+  } finally {
+    await admin.dispose();
+  }
+  await dropRouting(KEY);
+}
+
+/** Saves a screenshot of a part of the page for the pull request next to the other test output. */
+async function partShot(part: Locator, name: string): Promise<void> {
+  const dir = process.env.MUSTER_E2E_SCREENSHOTS;
+  if (dir !== undefined && dir !== "") {
+    await part.screenshot({ path: `${dir}/${name}.png` });
+  }
+}
+
+/** An instant as the page writes a date with its time, formatted by the page's own Intl. */
+function shown(page: Page, iso: string, locale: "en" | "ru"): Promise<string> {
+  return page.evaluate(
+    ([at, language, timeZone]) =>
+      new Intl.DateTimeFormat(language, {
+        dateStyle: "medium",
+        timeStyle: "short",
+        hourCycle: "h23",
+        timeZone,
+      }).format(new Date(at)),
+    [iso, locale, BERLIN] as const,
+  );
+}
+
+/** The reads of the Escalation chains and of "Who was Paged", which some checks answer themselves. */
+function escalationChains(url: URL): boolean {
+  return url.pathname === "/api/v1/escalation-chains";
+}
+
+function pageStatistics(url: URL): boolean {
+  return url.pathname === "/api/v1/page-statistics";
+}
+
+test.describe("Who was Paged and Noisy alerts", () => {
+  test.beforeAll(async () => {
+    test.setTimeout(360_000);
+    seed = await seedRouting(KEY);
+    const admin = await adminApi();
+    let olgaId = "";
+    try {
+      petrId = await ensureLocalUser(admin, PETR, "responder");
+      olgaId = await ensureLocalUser(admin, OLGA, "responder");
+      const gateway = await ensureGateway(admin);
+      await confirmContact(PETR, gateway, CONTACT);
+      // Petr's important rule: a Mention, a wait of 5 minutes and a call through the gateway; olga keeps the
+      // Organization's, whose normal rule is a Mention.
+      await admin.setUserNotificationRules(petrId, {
+        state: "custom",
+        normal: [{ kind: "mention" }],
+        important: [
+          { kind: "mention" },
+          { kind: "wait", wait_seconds: 300 },
+          { kind: "call", gateway_id: gateway },
+        ],
+      });
+      paymentsId = await teamIdOf(admin, seed.slugs.pay);
+    } finally {
+      await admin.dispose();
+    }
+    await workingHours("09:00", "18:00");
+    const again = await adminApi();
+    try {
+      const chain = await createChain(again, `${KEY}-chain`, paymentsId, [
+        { kind: "page_people", user_ids: [petrId], importance: "important" },
+        { kind: "page_people", user_ids: [olgaId], importance: "normal" },
+        { kind: "page_team" },
+      ]);
+      const profiles = await again.call<{ items: { id: string; policy: unknown }[] }>(
+        "GET",
+        "/api/v1/route-profiles",
+      );
+      const policy = profiles.items.find((p) => p.id === "paging")?.policy;
+      await again.call("POST", "/api/v1/routes", {
+        name: `${KEY}-pages`,
+        matchers: [{ label: "category", op: "=", value: seed.category }],
+        group_key: ["alertname", "cluster"],
+        deliver_to_teams: false,
+        run_team_chains: false,
+        policy,
+        chain_entries: [{ chain_id: chain }],
+        destination_entries: [
+          { destination_id: seed.destination("payments-notice").id, severity_condition: "any" },
+        ],
+      });
+      await again.call("POST", "/api/v1/routes", {
+        name: TITLES_ROUTE,
+        matchers: [{ label: "category", op: "=", value: `${seed.category}-t` }],
+        group_key: ["alertname", "cluster"],
+        destination_ids: [],
+        policy,
+      });
+    } finally {
+      await again.dispose();
+    }
+    // Petr links his Mattermost account now, as the jumps of the development clock end his sessions.
+    await linkMattermost(PETR, seed.connectionId, "petr", "u-petr");
+
+    // To the next 11:00 of a weekday in Berlin that is still ahead, at most 3 days on: inside the Working hours of
+    // payments.
+    const now = new TZDate((await businessNow()).getTime(), BERLIN);
+    const elevenAt = (days: number) =>
+      new TZDate(now.getFullYear(), now.getMonth(), now.getDate() + days, 11, 0, BERLIN);
+    let ahead = 0;
+    while (
+      elevenAt(ahead).getDay() === 0 ||
+      elevenAt(ahead).getDay() === 6 ||
+      elevenAt(ahead).getTime() <= now.getTime() + 60_000
+    ) {
+      ahead++;
+    }
+    const morning = elevenAt(ahead);
+    await advanceTo(morning);
+    await fireAlert("w1", "a", `PayMorning${RUN}`, seed.slugs.pay, seed.category);
+    await waitRow(PETR, "1/0/0/0/0");
+    await advance(300);
+    await waitRow(PETR, "1/1/0/0/0");
+
+    // The Admin removes Petr's Account link; the same day, 21:00 in Berlin, outside the Working hours.
+    const admin2 = await adminApi();
+    try {
+      const links = await admin2.call<{ items: { id: string }[] }>(
+        "GET",
+        `/api/v1/users/${petrId}/account-links`,
+      );
+      expect(links.items).toHaveLength(1);
+      for (const link of links.items) {
+        await admin2.call("DELETE", `/api/v1/users/${petrId}/account-links/${link.id}`);
+      }
+    } finally {
+      await admin2.dispose();
+    }
+    const evening = new TZDate(
+      morning.getFullYear(),
+      morning.getMonth(),
+      morning.getDate(),
+      21,
+      0,
+      BERLIN,
+    );
+    await advanceTo(evening);
+    await fireAlert("w2", "a", `PayEvening${RUN}`, seed.slugs.sea, seed.category);
+    await waitRow(PETR, "2/1/1/1/0");
+    await advance(300);
+    await waitRow(PETR, "2/2/2/1/0");
+    await waitRow(OLGA, "2/0/1/2/0");
+
+    // The titles of C-40.AC-5 on the Route of titles: KubePodCrashLooping 3, one reopened twice and two resolved
+    // without an acknowledgement; NodeDown 2 with one Reopen; DiskFull 2; CertExpiring 1. Those of payments: two
+    // KubePodCrashLooping and both DiskFull.
+    const titles = `${seed.category}-t`;
+    const pay = seed.slugs.pay;
+    const sea = seed.slugs.sea;
+    const starts: [string, string, string][] = [
+      ["k1", "KubePodCrashLooping", pay],
+      ["k2", "KubePodCrashLooping", pay],
+      ["k3", "KubePodCrashLooping", sea],
+      ["n1", "NodeDown", sea],
+      ["n2", "NodeDown", sea],
+      ["df1", "DiskFull", pay],
+      ["df2", "DiskFull", pay],
+      ["c1", "CertExpiring", sea],
+    ];
+    for (const [group, title, team] of starts) {
+      await fireAlert(group, "a", title, team, titles);
+    }
+    await endAlert("k2", "a", "KubePodCrashLooping", pay, titles);
+    await endAlert("k3", "a", "KubePodCrashLooping", sea, titles);
+    for (const [group, title, team, before, after] of [
+      ["k1", "KubePodCrashLooping", pay, "a", "b"],
+      ["k1", "KubePodCrashLooping", pay, "b", "c"],
+      ["n1", "NodeDown", sea, "a", "b"],
+    ] as const) {
+      await endAlert(group, before, title, team, titles);
+      await advance(60);
+      await fireAlert(group, after, title, team, titles);
+    }
+    await expect
+      .poll(async () =>
+        (await titleStats()).map(
+          (t) =>
+            `${t.title}:${t.alert_group_count}:${t.reopen_count}:${t.never_acknowledged_count}`,
+        ),
+      )
+      .toEqual(["KubePodCrashLooping:3:2:2", "NodeDown:2:1:0", "DiskFull:2:0:0"]);
+  });
+
+  test.afterAll(async () => {
+    await dropPaging();
+  });
+
+  test("the Admin reads Who was Paged with Petr's numbers of C-40.AC-4, sorts it by every header and reads its hint", async ({
+    page,
+  }) => {
+    const csp = watchCsp(page);
+    const api = await pageStats();
+    const petrApi = api.items.find((i) => i.user.login === PETR);
+    expect(numbers(petrApi)).toBe("2/2/2/1/0");
+    await signInAdmin(page);
+    await page.goto(tables());
+
+    // 1. After the chart: "Who was Paged", then "Noisy alerts".
+    const headings = await dashboard(page).getByRole("heading", { level: 3 }).allTextContents();
+    const chart = headings.indexOf("Volume and times per day");
+    expect(chart).toBeGreaterThanOrEqual(0);
+    expect(headings.slice(chart)).toEqual([
+      "Volume and times per day",
+      "Who was Paged",
+      "Noisy alerts",
+    ]);
+    const paged = pagedPart(page);
+    await expect(
+      paged.getByRole("table", {
+        name: "Who was Paged: 2 people, by Paged plus Calls, most first, then by name",
+      }),
+    ).toBeVisible();
+    await expect(paged.getByRole("columnheader")).toHaveText([
+      "Name",
+      "Paged",
+      "Calls",
+      "Outside Working hours",
+      "Not reached",
+      "Acknowledged first",
+    ]);
+    await expect(paged.getByTestId("paged-name")).toHaveText([PETR, OLGA]);
+    expect(await shownRow(pagedRow(page, PETR))).toBe("2/2/2/1/0");
+    expect(await shownRow(pagedRow(page, PETR))).toBe(numbers(petrApi));
+    expect(await shownRow(pagedRow(page, OLGA))).toBe(
+      numbers(api.items.find((i) => i.user.login === OLGA)),
+    );
+    // A step that Pages the whole Team adds no row.
+    await expect(paged.getByTestId("paged-row")).toHaveCount(api.items.length);
+
+    // Petr acknowledges the Alert Group of the evening first; Refresh reads it.
+    const petr = await Api.signIn(PETR, TEAM_SPEC_PASSWORD);
+    try {
+      await petr.call("POST", `/api/v1/alert-groups/${groupIds.w2}/acknowledge`);
+    } finally {
+      await petr.dispose();
+    }
+    await dashboard(page).getByRole("button", { name: "Refresh" }).click();
+    await expect(pagedRow(page, PETR).getByTestId("paged-first")).toHaveText("1");
+    expect(numbers((await pageStats()).items.find((i) => i.user.login === PETR))).toBe("2/2/2/1/1");
+
+    // After the Team's Working hours change to 12:00 to 22:00, which would put the morning outside and the
+    // evening inside, the counts stay: each Page keeps what was recorded when it was made.
+    await workingHours("12:00", "22:00");
+    await dashboard(page).getByRole("button", { name: "Refresh" }).click();
+    await expect(pagedRow(page, PETR).getByTestId("paged-first")).toHaveText("1");
+    expect(await shownRow(pagedRow(page, PETR))).toBe("2/2/2/1/1");
+    await shot(page, "s226-tables-1280");
+    await partShot(paged, "s226-paged-1280");
+
+    // Sorting: Not reached, most first, puts olga first; again, Petr; Calls, most first, Petr; again, olga.
+    const header = (name: string) => paged.getByRole("columnheader", { name });
+    await paged.getByRole("button", { name: "Not reached" }).click();
+    await expect(header("Not reached")).toHaveAttribute("aria-sort", "descending");
+    await expect(paged.getByTestId("paged-name")).toHaveText([OLGA, PETR]);
+    await paged.getByRole("button", { name: "Not reached" }).click();
+    await expect(header("Not reached")).toHaveAttribute("aria-sort", "ascending");
+    await expect(paged.getByTestId("paged-name")).toHaveText([PETR, OLGA]);
+    await paged.getByRole("button", { name: "Calls" }).click();
+    await expect(header("Calls")).toHaveAttribute("aria-sort", "descending");
+    await expect(header("Not reached")).not.toHaveAttribute("aria-sort");
+    await expect(paged.getByTestId("paged-name")).toHaveText([PETR, OLGA]);
+    await paged.getByRole("button", { name: "Calls" }).click();
+    await expect(header("Calls")).toHaveAttribute("aria-sort", "ascending");
+    await expect(paged.getByTestId("paged-name")).toHaveText([OLGA, PETR]);
+
+    // 2. The hint and the notes: from the moment of outside_working_hours_since on, Pages count outside Working hours.
+    await expect(paged.getByTestId("dashboard-part-hint")).toHaveText(
+      "Pages of Escalation chains that named a person on the Alert Groups of the period, whenever they were made: Paged by a Mention, Calls through a Notification gateway, one per Page however many Alert Groups its call combined. Pages of a Team or of everyone in the chat name nobody and are not counted.",
+    );
+    expect(api.outside_working_hours_since).not.toBeNull();
+    const since = await shown(page, api.outside_working_hours_since ?? "", "en");
+    await expect(paged.getByTestId("paged-outside-note")).toHaveText(
+      `Outside Working hours: by the Working hours of the chain's owning Team, else the Organization's, as they were when the Page was made. It counts from ${since}; Pages made before then count as inside Working hours.`,
+    );
+    await expect(paged.getByTestId("paged-notes")).toContainText(
+      "Time On-call is not shown: for a past period it would be computed from the current Rotation layers and Overrides, so it would change whenever a Schedule changes.",
+    );
+    await expect(paged.getByTestId("paged-notes")).toContainText(
+      "Only people who were Paged are listed here; By people on the statistics page lists everyone who acknowledged.",
+    );
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await settle(page);
+    await shot(page, "s226-tables-1280-dark");
+    await partShot(paged, "s226-paged-1280-dark");
+    await partShot(noisyPart(page), "s226-noisy-1280-dark");
+    await page.emulateMedia({ colorScheme: "light" });
+    expect(csp).toEqual([]);
+  });
+
+  test("Noisy alerts lists the titles of C-40.AC-5, and a title opens the list searched by it with its 3 Alert Groups", async ({
+    page,
+  }) => {
+    const csp = watchCsp(page);
+    const api = await titleStats();
+    await signInAdmin(page);
+    await page.goto(tables());
+
+    // 3. KubePodCrashLooping 3, 2, 2 first, then NodeDown, then DiskFull, with their Routes; no CertExpiring.
+    const noisy = noisyPart(page);
+    await expect(noisy.getByRole("table", { name: "Noisy alerts: 3 titles" })).toBeVisible();
+    await expect(noisy.getByRole("columnheader")).toHaveText([
+      "Title",
+      "Alert Groups",
+      "Reopens",
+      "Never acknowledged",
+      "Median time to resolve",
+      "Routes",
+    ]);
+    await expect(noisy.getByTestId("noisy-title")).toHaveText([
+      "KubePodCrashLooping",
+      "NodeDown",
+      "DiskFull",
+    ]);
+    await expect(noisy.getByTestId("noisy-title")).toHaveText(api.map((t) => t.title));
+    await expect(noisy.getByTestId("noisy-count")).toHaveText(["3", "2", "2"]);
+    await expect(noisy.getByTestId("noisy-reopens")).toHaveText(["2", "1", "0"]);
+    await expect(noisy.getByTestId("noisy-never-acknowledged")).toHaveText(["2", "0", "0"]);
+    await expect(noisy.getByTestId("noisy-routes")).toHaveText(
+      api.map((t) => t.routes.map((r) => r.name).join(", ")),
+    );
+    await expect(noisy.getByTestId("noisy-routes").first()).toHaveText(TITLES_ROUTE);
+    // DiskFull has nothing resolved: "—".
+    await expect(noisy.getByTestId("noisy-resolve").nth(2)).toHaveText("—");
+    await expect(noisy.getByTestId("noisy-resolve").first()).toHaveText(/^\d+ (s|min)$/);
+    await expect(noisy).not.toContainText("CertExpiring");
+    await expect(noisy.getByTestId("dashboard-part-hint")).toHaveText(
+      "Up to 10 titles with the most Alert Groups that started in the period, from their summary rows; a title with a single Alert Group is not listed. A title opens the Alert Group list searched by it with the dashboard's filters: the search also matches Alert Groups whose title or summary only contains it, and those whose lifetime overlaps the period.",
+    );
+    await shot(page, "s226-tables-noisy-1280");
+    await partShot(noisy, "s226-noisy-1280");
+
+    // The title opens the list searched by it, with the label, on every tab, over a range covering the period.
+    await noisy.getByRole("link", { name: "KubePodCrashLooping" }).click();
+    await expect(page).toHaveURL(/\/alert-groups\?/);
+    const url = new URL(page.url());
+    expect(url.searchParams.get("q")).toBe("KubePodCrashLooping");
+    expect(url.searchParams.get("tab")).toBe("all");
+    expect(url.searchParams.get("label")).toContain(TSCOPE);
+    expect(url.searchParams.get("range")).toBe("custom");
+    // The bounds the server answered for the last 7 days.
+    const from = Date.parse(url.searchParams.get("from") ?? "");
+    const to = Date.parse(url.searchParams.get("to") ?? "");
+    expect(Math.abs(to - from - 7 * DAY * 1000)).toBeLessThan(1000);
+    expect(url.searchParams.has("title")).toBe(false);
+    expect(url.searchParams.has("first_acknowledged_by")).toBe(false);
+    await expect(page.getByRole("tab", { name: /^All/ })).toHaveAttribute("aria-selected", "true");
+    const rows = page
+      .getByRole("table", { name: "Alert Groups" })
+      .getByRole("row")
+      .filter({ has: page.getByRole("link", { name: /^#\d+$/ }) });
+    await expect(rows).toHaveCount(3);
+    await expect(rows.filter({ hasText: "KubePodCrashLooping" })).toHaveCount(3);
+    await shot(page, "s226-noisy-list");
+    expect(csp).toEqual([]);
+  });
+
+  test("with the Team payments both tables count only its Alert Groups, and a Viewer reads the same rows", async ({
+    page,
+  }) => {
+    await signInAdmin(page);
+    await page.goto(tables());
+    await expect(pagedPart(page).getByTestId("paged-row")).toHaveCount(2);
+    const admin = {
+      people: await pagedPart(page).getByTestId("paged-row").allTextContents(),
+      titles: await noisyPart(page).getByTestId("noisy-row").allTextContents(),
+    };
+
+    // 4. The Team payments: Petr's morning alone, olga's morning alone, and two titles; the URL carries the Team.
+    await dashboard(page)
+      .getByLabel("Team", { exact: true })
+      .selectOption({ label: seed.slugs.pay });
+    await expect.poll(() => new URL(page.url()).searchParams.get("team")).toBe(paymentsId);
+    const api = await pageStats(`&team=${paymentsId}`);
+    await expect(pagedRow(page, PETR).getByTestId("paged-paged")).toHaveText("1");
+    expect(await shownRow(pagedRow(page, PETR))).toBe("1/1/0/0/0");
+    expect(await shownRow(pagedRow(page, PETR))).toBe(
+      numbers(api.items.find((i) => i.user.login === PETR)),
+    );
+    expect(await shownRow(pagedRow(page, OLGA))).toBe(
+      numbers(api.items.find((i) => i.user.login === OLGA)),
+    );
+    const titles = await titleStats(`&team=${paymentsId}`);
+    await expect(noisyPart(page).getByTestId("noisy-title")).toHaveText([
+      "KubePodCrashLooping",
+      "DiskFull",
+    ]);
+    await expect(noisyPart(page).getByTestId("noisy-count")).toHaveText(
+      titles.map((t) => String(t.alert_group_count)),
+    );
+    const href =
+      (await noisyPart(page)
+        .getByRole("link", { name: "KubePodCrashLooping" })
+        .getAttribute("href")) ?? "";
+    expect(href).toContain(`team=${paymentsId}`);
+    await shot(page, "s226-tables-team");
+
+    // A Viewer reads both tables with the same rows as the Admin.
+    await page.context().clearCookies();
+    await signIn(page, VIEWER, TEAM_SPEC_PASSWORD);
+    await page.goto(tables());
+    await expect(pagedPart(page).getByTestId("paged-row")).toHaveCount(2);
+    await expect(pagedPart(page).getByTestId("paged-row")).toHaveText(admin.people);
+    await expect(noisyPart(page).getByTestId("noisy-row")).toHaveText(admin.titles);
+  });
+
+  test("an empty selection shows the empty states, the link to Escalation chains for the Admin alone, and a failing table its error", async ({
+    page,
+  }) => {
+    const csp = watchCsp(page);
+    // 5. No Escalation chain: the specs share one installation, whose other specs leave chains, so the read of the
+    // chains answers none here; the empty installation of the live check reads it from the server.
+    await page.route(escalationChains, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: '{"items":[],"next_cursor":null}',
+      }),
+    );
+    await signInAdmin(page);
+    await page.goto(`/?label=${encodeURIComponent(`scope="${TSCOPE}-none"`)}`);
+    const paged = pagedPart(page);
+    await expect(
+      paged.getByTestId("paged-empty").getByText("Nobody was Paged in this period."),
+    ).toBeVisible();
+    await expect(paged.getByTestId("paged-no-chains")).toHaveText(
+      "No Escalation chain Pages anyone yet. Escalation chains",
+    );
+    await expect(paged.getByRole("link", { name: "Escalation chains" })).toHaveAttribute(
+      "href",
+      "/escalation-chains",
+    );
+    await expect(noisyPart(page).getByTestId("noisy-empty")).toHaveText(
+      "No alert started more than one Alert Group in this period.",
+    );
+    await expect(figure(page, "alert-groups").getByTestId("dashboard-empty")).toHaveText(
+      "No Alert Groups started in this period.",
+    );
+    await shot(page, "s226-empty");
+    await partShot(paged, "s226-paged-empty");
+    await page.context().clearCookies();
+    await signIn(page, VIEWER, TEAM_SPEC_PASSWORD);
+    await page.goto(`/?label=${encodeURIComponent(`scope="${TSCOPE}-none"`)}`);
+    await expect(pagedPart(page).getByTestId("paged-no-chains")).toHaveText(
+      "No Escalation chain Pages anyone yet.",
+    );
+    await expect(pagedPart(page).getByRole("link")).toHaveCount(0);
+    await partShot(pagedPart(page), "s226-paged-empty-viewer");
+    await page.unroute(escalationChains);
+
+    // page-statistics answers 500: its table shows the error and Try again; the other parts their numbers.
+    await page.route(pageStatistics, (route) =>
+      route.fulfill({
+        status: 500,
+        contentType: "application/problem+json",
+        body: JSON.stringify({ type: "about:blank", title: "Internal Server Error", status: 500 }),
+      }),
+    );
+    await page.goto(tables());
+    await expect(pagedPart(page).getByTestId("dashboard-part-error")).toBeVisible({
+      timeout: 20_000,
+    });
+    await expect(pagedPart(page).getByRole("button", { name: "Try again" })).toBeVisible();
+    await expect(noisyPart(page).getByTestId("noisy-title").first()).toHaveText(
+      "KubePodCrashLooping",
+    );
+    await expect(figure(page, "alert-groups").getByTestId("figure-value")).toHaveText(/^\d+$/);
+    await expect(dashboard(page).getByTestId("dashboard-chart-summary")).toBeVisible();
+    await shot(page, "s226-paged-error");
+    await page.unroute(pageStatistics);
+    await pagedPart(page).getByRole("button", { name: "Try again" }).click();
+    await expect(pagedRow(page, PETR).getByTestId("paged-paged")).toHaveText("2");
+    expect(csp).toEqual([]);
+  });
+
+  test("a hint of the live stream reads neither table", async ({ page }) => {
+    await signInAdmin(page);
+    await page.goto(tables());
+    await expect(pagedRow(page, PETR).getByTestId("paged-paged")).toHaveText("2");
+    await expect(page.getByTestId("live-indicator")).toBeVisible();
+    const acknowledged = Number(await openNow(page, "acknowledged").textContent());
+    const reads = watchReads(page);
+
+    // 6. Acknowledging NodeDown's open Alert Group through the API: "Open now" changes, the tables are not read. A
+    // second acknowledgement bounds the wait: once its hint has read the counts, the first hint has been handled, and
+    // any read of a table that either started would have been sent with the counts' read.
+    const admin = await adminApi();
+    try {
+      await admin.call("POST", `/api/v1/alert-groups/${groupIds.n1}/acknowledge`);
+      await expect(openNow(page, "acknowledged")).toHaveText(String(acknowledged + 1));
+      await admin.call("POST", `/api/v1/alert-groups/${groupIds.k1}/acknowledge`);
+      await expect(openNow(page, "acknowledged")).toHaveText(String(acknowledged + 2));
+    } finally {
+      await admin.dispose();
+    }
+    expect(reads.counts.length).toBeGreaterThanOrEqual(4);
+    expect(reads.tables).toHaveLength(0);
+    expect(reads.statistics).toHaveLength(0);
+  });
+
+  for (const language of ["en", "ru"] as const) {
+    test(`at 360 px in ${language === "en" ? "English" : "Russian"} both tables scroll inside their regions and the page does not scroll sideways`, async ({
+      page,
+    }) => {
+      const csp = watchCsp(page);
+      await signIn(page, VIEWER, TEAM_SPEC_PASSWORD);
+      if (language === "ru") {
+        await page.goto("/profile");
+        await page.getByLabel("Language").selectOption("ru");
+        await expect(page.getByRole("navigation", { name: "Основная" })).toBeVisible();
+      }
+      await page.setViewportSize({ width: 360, height: 740 });
+      await page.goto(tables());
+      const paged = pagedPart(page);
+      const noisy = noisyPart(page);
+      await expect(paged.getByTestId("paged-row")).toHaveCount(2);
+      await expect(noisy.getByTestId("noisy-row")).toHaveCount(3);
+
+      // 7. The texts, the headers and the plurals of the language.
+      if (language === "ru") {
+        await expect(paged.getByRole("heading", { name: "Кого звали" })).toBeVisible();
+        await expect(noisy.getByRole("heading", { name: "Шумные алерты" })).toBeVisible();
+        await expect(paged.getByRole("columnheader")).toHaveText([
+          "Имя",
+          "Призывов",
+          "Звонков",
+          "Вне рабочего времени",
+          "Не дошли",
+          "Подтверждено первым",
+        ]);
+        await expect(noisy.getByRole("columnheader")).toHaveText([
+          "Название",
+          "Группы алертов",
+          "Переоткрытий",
+          "Ни разу не подтверждены",
+          "Медиана времени до закрытия",
+          "Маршруты",
+        ]);
+        await expect(
+          paged.getByRole("table", {
+            name: "Кого звали: 2 человека, по сумме призывов и звонков, по убыванию, затем по имени",
+          }),
+        ).toBeVisible();
+        await expect(noisy.getByRole("table", { name: "Шумные алерты: 3 названия" })).toBeVisible();
+        await expect(noisy.getByTestId("dashboard-part-hint")).toContainText(
+          "До 10 названий с наибольшим числом групп алертов",
+        );
+        await expect(paged.getByTestId("paged-outside-note")).toContainText(
+          "призывы до этого момента считаются сделанными в рабочее время.",
+        );
+      } else {
+        await expect(paged.getByRole("table", { name: /^Who was Paged: 2 people/ })).toBeVisible();
+      }
+
+      for (const region of [paged.getByTestId("paged-region"), noisy.getByTestId("noisy-region")]) {
+        await expect(region).toBeVisible();
+        const widths = await region.evaluate((el) => ({
+          scroll: el.scrollWidth,
+          client: el.clientWidth,
+        }));
+        expect(widths.scroll).toBeGreaterThan(widths.client);
+      }
+      await expectNoHorizontalScroll(page);
+      const suffix = language === "en" ? "360" : "ru-360";
+      await paged.scrollIntoViewIfNeeded();
+      await shot(page, `s226-tables-${suffix}`);
+      await partShot(paged, `s226-paged-${suffix}`);
+      await partShot(noisy, `s226-noisy-${suffix}`);
+      await page.emulateMedia({ colorScheme: "dark" });
+      await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+      await settle(page);
+      await expectNoHorizontalScroll(page);
+      await shot(page, `s226-tables-${suffix}-dark`);
+      await partShot(paged, `s226-paged-${suffix}-dark`);
+      await partShot(noisy, `s226-noisy-${suffix}-dark`);
+      await page.emulateMedia({ colorScheme: "light" });
+      if (language === "ru") {
+        await page.goto("/profile");
+        await page.getByLabel("Язык").selectOption("en");
+      }
+      expect(csp).toEqual([]);
+    });
+  }
 });

@@ -186,6 +186,25 @@ export function listParams(search: AlertGroupSearch, now: number): ListAlertGrou
   };
 }
 
+/**
+ * The view of the list searched by a text, with the filters, on every status tab, over the custom time range of the
+ * bounds: the Alert Groups whose title or summary contains the text and whose lifetime overlaps the range.
+ */
+export function textSearch(
+  q: string,
+  filters: AlertGroupSearch,
+  bounds: { from: string; to: string },
+): AlertGroupSearch {
+  return compact<AlertGroupSearch>({
+    tab: "all",
+    ...filters,
+    range: "custom",
+    from: bounds.from,
+    to: bounds.to,
+    q,
+  });
+}
+
 /** The parameters without the unset ones, so that equal views make equal query keys. */
 export function compact<T extends object>(params: T): T {
   const out = { ...params };

@@ -3,10 +3,11 @@
 
 // "Dashboard" on the Home page (C-40.FR-1, FR-2, FR-8, FR-11): under "I am an Assignee" and "On call now", the period
 // and the filters of the statistics page, which the Home page keeps in its URL so that a view is a link, "Refresh",
-// "Open in Statistics" with the same period and filters, and the parts: the figures, "Open now" and the chart per day.
-// Below 640 CSS pixels the filters open in a sheet; from there they show in a panel under the header. The figures and
-// the chart read the period and the period before it once; "Open now" reads the counts of the Alert Group list, which
-// the hints of the live stream read again. "Refresh" reads every part again.
+// "Open in Statistics" with the same period and filters, and the parts: the figures, "Open now", the chart per day,
+// "Who was Paged" and "Noisy alerts". Below 640 CSS pixels the filters open in a sheet; from there they show in a panel
+// under the header. The figures and the chart read the period and the period before it once, and each table its own
+// statistics; "Open now" reads the counts of the Alert Group list, which the hints of the live stream read again.
+// "Refresh" reads every part again.
 
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -18,7 +19,11 @@ import {
   countsQuery,
   dashboardStatisticsParams,
   openNowParams,
+  pageStatisticsParams,
+  pageStatisticsQuery,
   periodStatisticsQuery,
+  titleStatisticsParams,
+  titleStatisticsQuery,
 } from "../lib/dashboard";
 import {
   type PeriodFilterSearch,
@@ -28,6 +33,8 @@ import {
 import { useTimeFormat } from "../lib/time";
 import { DashboardChart } from "./dashboard-chart";
 import { AlertGroupsFigure, OpenNowFigure, TimeFigure } from "./dashboard-figures";
+import { DashboardNoisyTable } from "./dashboard-noisy-table";
+import { DashboardPagedTable } from "./dashboard-paged-table";
 import { PeriodPicker, StatisticsFilters } from "./statistics-filters";
 import { Alert, AlertDescription } from "./ui/alert";
 import { Button, buttonVariants } from "./ui/button";
@@ -75,6 +82,10 @@ export function HomeDashboard({ search, onChange }: HomeDashboardProps) {
   );
   const period =
     typeof params === "string" ? undefined : periodStatisticsQuery(params, search, timeZone);
+  const paged =
+    typeof params === "string" ? undefined : pageStatisticsQuery(pageStatisticsParams(params));
+  const noisy =
+    typeof params === "string" ? undefined : titleStatisticsQuery(titleStatisticsParams(params));
   const openNow = openNowParams(search);
 
   const refresh = () => {
@@ -82,6 +93,8 @@ export function HomeDashboard({ search, onChange }: HomeDashboardProps) {
       countsQuery(openNow).queryKey,
       countsQuery({ ...openNow, unclaimed: true }).queryKey,
       ...(period === undefined ? [] : [period.queryKey]),
+      ...(paged === undefined ? [] : [paged.queryKey]),
+      ...(noisy === undefined ? [] : [noisy.queryKey]),
     ];
     for (const queryKey of keys) {
       void queryClient.refetchQueries({ queryKey, exact: true });
@@ -202,6 +215,8 @@ export function HomeDashboard({ search, onChange }: HomeDashboardProps) {
         <OpenNowFigure search={search} />
       </div>
       {period !== undefined && <DashboardChart query={period} timeZone={timeZone} />}
+      {paged !== undefined && <DashboardPagedTable query={paged} />}
+      {noisy !== undefined && <DashboardNoisyTable query={noisy} search={search} />}
     </section>
   );
 }

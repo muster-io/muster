@@ -3,15 +3,18 @@
 
 // Complete reads of the dashboard of the Home page for the web tests: the statistics of the whole selection
 // (group_by=all) with its days or hours, the counts of the Alert Group list, the noisy alert titles and the people
-// Paged, each with neutral values that a test overrides field by field; and the data of C-40.AC-1: 5 Alert Groups in
-// the period, 2 critical, acknowledged after 2, 4 and 6 minutes and resolved after 10, 20, 40 and 60 minutes, and 2 in
-// the 7 days before. A required field added to a read is set here, the one place the TypeScript check names.
+// Paged, each with neutral values that a test overrides field by field; the data of C-40.AC-1: 5 Alert Groups in the
+// period, 2 critical, acknowledged after 2, 4 and 6 minutes and resolved after 10, 20, 40 and 60 minutes, and 2 in the
+// 7 days before; Petr's row of C-40.AC-4; and the titles of C-40.AC-5. A required field added to a read is set here,
+// the one place the TypeScript check names.
 
 import type {
   AlertGroupCounts,
   AlertGroupStatistics,
   AlertGroupStatisticsItem,
+  AlertTitleStatistics,
   AlertTitleStatisticsItem,
+  PageStatistics,
   PageStatisticsItem,
   StatisticsDay,
   StatisticsHour,
@@ -131,4 +134,64 @@ export function pageItem(overrides: Partial<PageStatisticsItem> = {}): PageStati
     acknowledged_first_count: 0,
     ...overrides,
   };
+}
+
+/** The moment from which the Pages of the acceptance data record whether they were made outside Working hours. */
+export const OUTSIDE_SINCE = "2026-11-30T10:00:00Z";
+
+/** A read of "Who was Paged" for the bounds. */
+export function pageRead(
+  items: PageStatisticsItem[] = [],
+  overrides: Partial<PageStatistics> = {},
+): PageStatistics {
+  return { ...PERIOD, outside_working_hours_since: OUTSIDE_SINCE, items, ...overrides };
+}
+
+/** The person of C-40.AC-4. */
+export const PETR_PAGED = actor({ id: "SR0000000000PE", name: "Petr", login: "petr" });
+
+/**
+ * The row of C-40.AC-4: Petr Paged importantly on two Alert Groups by a Mention and, 5 minutes later, a call, the
+ * second time outside the Working hours of the chain's owning Team and without his Account link; the number of Alert
+ * Groups he acknowledged first is the test's.
+ */
+export function acceptancePetr(acknowledgedFirst = 0): PageStatisticsItem {
+  return pageItem({
+    user: PETR_PAGED,
+    paged_count: 2,
+    calls_count: 2,
+    outside_working_hours_count: 2,
+    not_reached_count: 1,
+    acknowledged_first_count: acknowledgedFirst,
+  });
+}
+
+/** A read of "Noisy alerts" for the bounds. */
+export function titleRead(items: AlertTitleStatisticsItem[] = []): AlertTitleStatistics {
+  return { ...PERIOD, items };
+}
+
+/**
+ * The titles of C-40.AC-5 in the order the server gives them: KubePodCrashLooping 3 with 2 Reopens and 2 never
+ * acknowledged, NodeDown 2 with 1 Reopen through two Routes, DiskFull 2; CertExpiring, with one Alert Group, is none.
+ */
+export function acceptanceTitles(): AlertTitleStatisticsItem[] {
+  const route = { id: "RT00000000DASH", name: "dash" };
+  return [
+    titleItem({
+      title: "KubePodCrashLooping",
+      alert_group_count: 3,
+      reopen_count: 2,
+      never_acknowledged_count: 2,
+      time_to_resolve: { count: 2, median_seconds: 90, p95_seconds: 117 },
+      routes: [route],
+    }),
+    titleItem({
+      title: "NodeDown",
+      alert_group_count: 2,
+      reopen_count: 1,
+      routes: [route, { id: "RT0000000DASH2", name: "dash2" }],
+    }),
+    titleItem({ title: "DiskFull", alert_group_count: 2, routes: [route] }),
+  ];
 }

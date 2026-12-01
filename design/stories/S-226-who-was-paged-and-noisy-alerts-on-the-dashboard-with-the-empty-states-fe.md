@@ -66,13 +66,17 @@ issue: 833
   title link.
 - **Permissions**: `alert-groups:read` for both tables; the link to Escalation chains in the empty state needs
   `escalation-chains:write`, checked with `useCan`, so a Viewer reads the sentence without the link.
-- **Texts** (EN / RU; a missing key fails CI): "Who was Paged" / «Кого вызывали»; "Paged" / «Вызовов»; "Calls" /
-  «Звонков»; "Outside Working hours" / «Вне рабочих часов»; "Not reached" / «Не дошли»; "Acknowledged first" /
-  «Подтвердил первым»; "Noisy alerts" / «Шумные алерты»; "Reopens" / «Переоткрытий»; "Never acknowledged" / «Ни разу не
-  подтверждены»; "Median time to resolve" / «Медианное время до решения»; "Routes" / «Маршруты»; "Nobody was Paged in
-  this period." / «За этот период никого не вызывали.»; "No Escalation chain Pages anyone yet." / «Ни одна цепочка
-  эскалации пока никого не вызывает.»; "No alert started more than one Alert Group in this period." / «За этот период ни
-  один алерт не начал больше одной группы.»; the hints.
+- **Texts** (EN / RU; a missing key fails CI): "Who was Paged" / «Кого звали»; "Paged" / «Призывов»; "Calls" /
+  «Звонков»; "Outside Working hours" / «Вне рабочего времени»; "Not reached" / «Не дошли»; "Acknowledged first" /
+  «Подтверждено первым»; "Noisy alerts" / «Шумные алерты»; "Reopens" / «Переоткрытий»; "Never acknowledged" / «Ни разу
+  не подтверждены»; "Median time to resolve" / «Медиана времени до закрытия»; "Routes" / «Маршруты»; "Nobody was Paged
+  in this period." / «За этот период никого не звали.»; "No Escalation chain Pages anyone yet." / «Ни одна цепочка
+  эскалации пока никого не зовёт.»; "No alert started more than one Alert Group in this period." / «За этот период ни
+  один алерт не начал больше одной группы.»; the hints. The Russian words are those of the rest of the UI and of the
+  vocabulary of L2 (S-162): a Page «призыв», to Page «позвать», Working hours «рабочее время», Resolve «закрыть», the
+  column "Acknowledged first" as on the statistics page, and the chart's «Медиана времени до закрытия» of S-225. The
+  hint "Acknowledged first by" of S-225 says that it does not apply to the links to the Alert Group list, which the
+  titles' links now are too.
 - **Fixtures**: `web/src/test/fixtures/dashboard.ts` gains the builders of titles and Pages.
 
 ## Steps
@@ -91,12 +95,14 @@ issue: 833
 Playwright against `make dev`, in English and then Russian, with the data of S-225 plus those of C-40.AC-4 (an
 Escalation chain Paging Petr importantly on two Alert Groups, his rule a Mention, a wait of 5 minutes and a call through
 the fake gateway, once inside and once outside the Working hours of the Team, advanced with the development clock, one
-without an Account link of his; as `test/e2e/dashboard_pages_test.go` sets it up) and those of C-40.AC-5 (the titles).
+without an Account link of his; as `test/e2e/dashboard_pages_test.go` sets it up, with olga Paged normally by the same
+chain, without an Account link, so that a header can change the order) and those of C-40.AC-5 (the titles).
 
 1. Sign in as the Admin, open `/`. Expect, after the chart, "Who was Paged" with the row Petr — Paged 2, Calls 2,
    Outside Working hours 2, Not reached 1, Acknowledged first 0 — compared with `curl -s "${A[@]}"
    "$API/page-statistics?…" | jq '.items[0]'`. Acknowledge one of the two Alert Groups as Petr through the API and press
-   "Refresh": Acknowledged first 1. Press the header "Calls": the order flips; press again: back.
+   "Refresh": Acknowledged first 1. Press the header "Calls": most first, as the statistics page sorts a count, Petr
+   before olga; press again: least first, the order flips.
 2. Read the hint: expect the sentence about the Pages made before the moment of `outside_working_hours_since`.
 3. Expect "Noisy alerts": `KubePodCrashLooping` 3, 2, 2 first, then `NodeDown`, then `DiskFull`, no `CertExpiring`,
    with the Routes of each. Press `KubePodCrashLooping`: expect `/alert-groups` searched by it, the dashboard's Team and
@@ -106,9 +112,10 @@ without an Account link of his; as `test/e2e/dashboard_pages_test.go` sets it up
    expect both tables, the same rows.
 5. On an empty database: expect "Nobody was Paged in this period.", "No Escalation chain Pages anyone yet." with the
    link "Escalation chains" for the Admin and without it for a Viewer, and "No alert started more than one Alert Group
-   in
-   this period.". Make `page-statistics` answer `500` (Playwright route): expect that table's error and "Try again" and
-   the other parts with their numbers.
+   in this period.". `home-dashboard.spec.ts` shares one installation with specs that leave chains, so there a
+   Playwright route answers the read of the chains with none; the live check reads an empty database. Make
+   `page-statistics` answer `500` (Playwright route): expect that table's error and "Try again" and the other parts
+   with their numbers.
 6. Acknowledge an Alert Group through the API without pressing "Refresh": expect the counts of "Open now" to change
    from the live hint and the network log to show no request of the two tables.
 7. At 360 px: both tables scroll inside their own regions, the page does not scroll sideways. Switch to Russian: the
