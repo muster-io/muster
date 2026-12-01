@@ -37,10 +37,10 @@ import (
 // `channel`, `here` and `group` tokens that the bridge declares to its Mentions, as Slack and Mattermost do
 // (C-12.FR-8). A Root message and a test message of Muster's compact default content also carry `layout`
 // (C-29.FR-8): the same content as plain-text data with the order of its movable blocks (C-38.FR-6), shortened
-// together with the body (C-29.FR-6), with the Owner of
-// an acknowledged Alert Group, without a Team (P-89), and the Assignees of a firing one, each with the owning Team of
-// their chain (C-32.FR-12), each person with the `ref` of their entry in `mentions` only where the message carries
-// their marker — a new message to a bridge with `native_mentions` — and null otherwise.
+// together with the body (C-29.FR-6), with the Owner of an acknowledged Alert Group, without a Team (P-89), and the
+// Assignees of a firing one, each with the owning Team of their chain (C-32.FR-12), each person with the `ref` of their
+// entry in `mentions` only where the message carries their marker — a new message to a bridge with `native_mentions`
+// — and null otherwise.
 
 // MinBodyLength is the protocol's floor of limits.max_body_length, in code points: the body limit when info has none.
 const MinBodyLength = 500

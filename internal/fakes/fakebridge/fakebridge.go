@@ -41,12 +41,12 @@
 // The control endpoints under /_fake/ come from the fake-server harness (requests, faults) and add GET and PUT
 // /_fake/config: the protocol version, the capabilities, the limits, the user lookup, the link_url_template, the event
 // delivery modes, the revoked tokens, a padding that makes info larger, the channels, which the bots share, replays,
-// the push target, the people the bot cannot write to, the roles of each bot and whether the bots ignore the `order` of a
-// layout; GET /_fake/messages, the messages of both bots with their edits and replies, and DELETE
-// /_fake/messages/{id}, which deletes a message as a person would;
-// the event endpoints above; GET /_fake/events, the events of both bots with their bot; GET /_fake/answers, the answers
-// Muster made; and GET /_fake/direct-messages, the direct messages the bots sent; GET /_fake/notifications, the
-// notifications the bots sent, and POST /_fake/acknowledge {notification_id[, occurred_at][, data][, bot]}, which
+// the push target, the people the bot cannot write to, the roles of each bot and whether the bots ignore the `order`
+// of a layout; GET /_fake/messages, the messages of both bots with their edits and replies, and DELETE
+// /_fake/messages/{id}, which deletes a message as a person would; the event endpoints above; GET /_fake/events, the
+// events of both bots with their bot; GET /_fake/answers, the answers Muster made; and GET /_fake/direct-messages, the
+// direct messages the bots sent; GET /_fake/notifications, the notifications the bots sent, and POST
+// /_fake/acknowledge {notification_id[, occurred_at][, data][, bot]}, which
 // acknowledges one as its person would and queues notification_acknowledged with its action data, or the data given,
 // for its bot, or the bot given, and {event_id} queues that earlier event again under its id (notifications.go). The
 // fake answers what it is configured to, also when that breaks the protocol, so that the checks of Muster can be tried
