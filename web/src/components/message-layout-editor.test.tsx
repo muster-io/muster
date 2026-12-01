@@ -9,7 +9,10 @@
 // default" sends `own_message_layout` false and shows Muster's default read back, keeping the labels; a refused save
 // (412) offers "Reload the Route", which drops the draft; leaving with unsaved changes asks first; on a Route with a
 // Root message template the blocks it renders say so, link to its editor and "Remove the template" goes in the same
-// save as the layout; a User without routes:write reads the same blocks — in English and Russian.
+// save as the layout; a User without routes:write reads the same blocks — in English and Russian. Beside the blocks,
+// "Preview on real Alert Groups" renders the draft before it is saved, with the Route's template unless the draft
+// removes it, and says so without templates:preview; every text of the preview and the test message exists in
+// English and Russian (C-38.FR-12, AC-10).
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -25,12 +28,25 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import type { Permission, Route, RouteInput, Session } from "../api/gen/model";
+import type {
+  Permission,
+  Route,
+  RouteInput,
+  Session,
+  TemplatePreviewRequest,
+} from "../api/gen/model";
 import i18n from "../i18n";
 import { SESSION_QUERY_KEY, type SessionRead } from "../lib/api";
 import { draftOf } from "../lib/message-layout";
+import en from "../locales/en.json";
+import ru from "../locales/ru.json";
 import { MessageLayoutPage } from "../routes/routes.$routeId_.message-layout";
-import { LAYOUT_ROUTE_ID, layoutRoute, routeMessageLayout } from "../test/fixtures/message-layout";
+import {
+  LAYOUT_ROUTE_ID,
+  layoutRoute,
+  previewResult,
+  routeMessageLayout,
+} from "../test/fixtures/message-layout";
 import { hasText } from "../test/fixtures/schedules";
 import { applyInput } from "./message-layout-editor";
 
@@ -44,6 +60,8 @@ interface Server {
   /** The answer to the next PUT, instead of saving it. */
   refuse: Problem | null;
   puts: { ifMatch: string | null; body: RouteInput }[];
+  /** The previews the page asked for. */
+  previews: TemplatePreviewRequest[];
 }
 
 let server: Server;
@@ -76,7 +94,7 @@ function saved(route: Route, input: RouteInput): Route {
 
 beforeEach(async () => {
   await i18n.changeLanguage("en");
-  server = { route: layoutRoute(), refuse: null, puts: [] };
+  server = { route: layoutRoute(), refuse: null, puts: [], previews: [] };
   vi.spyOn(window, "fetch").mockImplementation((input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const method = init?.method ?? "GET";
@@ -103,6 +121,16 @@ beforeEach(async () => {
           { label: "pod", example_value: "checkout-api-7d9f4", alert_group_count: 2 },
         ],
       });
+    }
+    if (url === "/api/v1/organization") {
+      return reply(200, { retention: { alert_details_days: 90 } });
+    }
+    if (url === "/api/v1/template-previews") {
+      const raw = init?.body;
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the request the page sent
+      const body = JSON.parse(typeof raw === "string" ? raw : "{}") as TemplatePreviewRequest;
+      server.previews.push(body);
+      return reply(200, previewResult("markdown", { sample: "example" }));
     }
     return reply(200, { items: [], next_cursor: null });
   });
@@ -212,8 +240,11 @@ describe("the page", () => {
     await expect.element(button("Apply to the Route")).toBeDisabled();
     await expect.element(button("Reset to default")).toBeDisabled();
     await expect.element(page.getByTestId("layout-unsaved")).not.toBeInTheDocument();
-    // The place of the preview is there, empty.
+    // The preview has its place beside the blocks; without templates:preview it says why it shows nothing.
     await expect.element(page.getByTestId("message-layout-preview-slot")).toBeInTheDocument();
+    await expect
+      .element(page.getByTestId("message-layout-preview-slot").getByTestId("layout-preview-denied"))
+      .toHaveTextContent("The preview needs the Permission to preview templates.");
     await expect.element(alertsInput()).toHaveValue(5);
     await expect
       .element(page.getByRole("spinbutton", { name: "Up to 5 values", exact: true }))
@@ -629,6 +660,87 @@ describe("in Russian", () => {
     await expect
       .element(page.getByTestId("layout-alerts-listed-error"))
       .toHaveTextContent("Введите целое число от 1 до 20.");
+  });
+});
+
+const PREVIEWING: Permission[] = ["routes:read", "routes:write", "templates:preview"];
+
+describe("the preview beside the blocks", () => {
+  test("renders the draft before it is saved, and asks again once it is applied", async () => {
+    await renderPage(PREVIEWING);
+    const slot = page.getByTestId("message-layout-preview-slot");
+    await expect
+      .element(slot.getByRole("heading", { name: "Preview on real Alert Groups", level: 2 }))
+      .toBeVisible();
+    await expect.element(slot.getByTestId("layout-mattermost")).toBeVisible();
+    expect(server.previews.at(-1)).toMatchObject({
+      kind: "root_message",
+      route_id: LAYOUT_ROUTE_ID,
+      template: "",
+      message_layout: routeMessageLayout(),
+    });
+    await row("Text").getByRole("switch", { name: "Description" }).click();
+    await vi.waitFor(() =>
+      expect(server.previews.at(-1)?.message_layout?.show_description).toBe(false),
+    );
+    // Nothing is saved for the preview.
+    expect(server.puts).toHaveLength(0);
+    const asked = server.previews.length;
+    await button("Apply to the Route").click();
+    await vi.waitFor(() => expect(server.puts).toHaveLength(1));
+    // The saved Route renders anew: the previews of its old version are out of date.
+    await vi.waitFor(() => expect(server.previews.length).toBeGreaterThan(asked));
+  });
+
+  test("previews the Route's template unless the draft removes it", async () => {
+    server.route = layoutRoute({
+      policy: {
+        ...layoutRoute().policy,
+        templates: { root_message: "Custom {{ .Title }}", line: null, ack_timeout_notice: null },
+      },
+    });
+    await renderPage(PREVIEWING);
+    await vi.waitFor(() => expect(server.previews.at(-1)?.template).toBe("Custom {{ .Title }}"));
+    await row("Alert list").getByRole("button", { name: "Remove the template" }).click();
+    await vi.waitFor(() => expect(server.previews.at(-1)?.template).toBe(""));
+    expect(server.puts).toHaveLength(0);
+  });
+});
+
+/** The keys of a subtree of a translation file, without the plural suffixes. */
+function keysOf(tree: unknown, prefix = ""): string[] {
+  if (typeof tree !== "object" || tree === null) {
+    return [prefix.replace(/_(zero|one|two|few|many|other)$/u, "")];
+  }
+  const keys = Object.entries(tree).flatMap(([key, value]) =>
+    keysOf(value, prefix === "" ? key : `${prefix}.${key}`),
+  );
+  return [...new Set(keys)].toSorted();
+}
+
+describe("the texts of the preview", () => {
+  test("every text of the preview and the test message exists in English and Russian", () => {
+    expect(keysOf(ru.routes.messageLayout.preview)).toEqual(keysOf(en.routes.messageLayout.preview));
+    expect(keysOf(ru.routes.messageLayout.test)).toEqual(keysOf(en.routes.messageLayout.test));
+    expect(keysOf(en.routes.messageLayout.preview)).toContain("shortenedDescription");
+  });
+
+  test("in Russian, the pane's texts and the Route's language for the message", async () => {
+    await i18n.changeLanguage("ru");
+    await renderPage(PREVIEWING);
+    const slot = page.getByTestId("message-layout-preview-slot");
+    await expect
+      .element(slot.getByRole("heading", { name: "Превью на реальных группах алертов" }))
+      .toBeVisible();
+    await expect.element(slot.getByRole("button", { name: "Найти по номеру" })).toBeVisible();
+    await expect.element(slot.getByLabelText("Кнопки как в")).toBeVisible();
+    await expect.element(slot.getByTestId("layout-preview-example")).toHaveTextContent("Пример");
+    await expect
+      .element(slot.getByTestId("layout-length"))
+      .toMatchTextContent(/^Длина: 812 \/ 16\s383 \(Mattermost\)$/u);
+    await expect.element(slot.getByRole("button", { name: "Показать содержимое" })).toBeVisible();
+    // The message is rendered in the Route's language, English, whatever the language of the page.
+    expect(server.previews.at(-1)?.language).toBe("en");
   });
 });
 

@@ -5,21 +5,33 @@
 // title with the status word, the fields, the texts, the key labels with "N values", the Alerts with "…and K more" and
 // the resolved ones struck through, the people, the notices and the links in Mattermost, Slack and Telegram form; the
 // Bridge's JSON beside the CommonMark body, or the note that a Route with a template of its own has no layout; values
-// drawn as text, links opened only when they are http(s); English and Russian.
+// drawn as text, links opened only when they are http(s); English and Russian. For the editor's preview (C-38.FR-12,
+// AC-8): the blocks in the layout's order, Mattermost's fields under the text, what shortening cut left out, the
+// buttons of the payload, and the length lines — "Length: 812 / 4,096 (Telegram)", "Blocks: 9 / 50 (Slack)", a
+// Bridge's limit or none — with "Shortened: the description and 4 Alerts are cut" in the order of the cut.
 
 import { I18nextProvider } from "react-i18next";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import type { MessageLayout } from "../api/gen/model";
+import type { MessageLayout, TemplatePreviewResult } from "../api/gen/model";
 import i18n from "../i18n";
-import { messageLayout } from "../test/fixtures/message-layout";
+import {
+  type PreviewMarkup,
+  messageLayout,
+  previewCut,
+  previewResult,
+} from "../test/fixtures/message-layout";
 import {
   BridgeLayoutPreview,
+  LayoutLengthLines,
   type LayoutMarkup,
   MessageLayoutPreview,
   keyLabelTexts,
+  layoutOrder,
+  shortenedText,
+  withoutCut,
 } from "./message-layout-preview";
 
 /** Waits until an element's text holds a text: toHaveTextContent with a string compares all of it. */
@@ -223,5 +235,229 @@ describe("the Bridge tab", () => {
     );
     expect(page.getByTestId("layout-json").elements()).toHaveLength(0);
     await hasText(page.getByTestId("layout-body"), "Own body");
+  });
+});
+
+/** The test ids of a card's blocks in the order the page shows them. */
+function orderOf(root: string, ids: string[]): string[] {
+  const card = page.getByTestId(root).element();
+  return Array.from(card.querySelectorAll(ids.map((id) => `[data-testid="${id}"]`).join(",")))
+    .map((e) => e.getAttribute("data-testid") ?? "")
+    .filter((id, index, all) => all.indexOf(id) === index);
+}
+
+describe("the editor's preview of a layout", () => {
+  const moved = messageLayout({ order: ["alerts", "fields", "labels", "text"] });
+
+  test("takes the layout's order, else Muster's default", () => {
+    expect(layoutOrder(messageLayout())).toEqual(["fields", "text", "labels", "alerts"]);
+    expect(layoutOrder(moved)).toEqual(["alerts", "fields", "labels", "text"]);
+    expect(layoutOrder(messageLayout({ order: ["labels", "labels", "alerts"] }))).toEqual([
+      "labels",
+      "alerts",
+      "fields",
+      "text",
+    ]);
+  });
+
+  test.each<[LayoutMarkup, string]>([
+    ["mrkdwn", "layout-slack"],
+    ["html", "layout-telegram"],
+  ])("draws the blocks of %s in the layout's order", async (markup, root) => {
+    await renderLayout(moved, markup);
+    expect(orderOf(root, ["layout-alerts", "layout-fields", "layout-labels"])).toEqual([
+      "layout-alerts",
+      "layout-fields",
+      "layout-labels",
+    ]);
+  });
+
+  test("draws Mattermost's text in the layout's order and its fields under the text, as Mattermost does", async () => {
+    await renderLayout(moved, "markdown");
+    expect(
+      orderOf("layout-mattermost", ["layout-alerts", "layout-labels", "layout-links", "layout-fields"]),
+    ).toEqual(["layout-alerts", "layout-labels", "layout-links", "layout-fields"]);
+  });
+
+  test("leaves out what shortening cut", async () => {
+    const cut = withoutCut(
+      messageLayout(),
+      previewCut({ blocks: ["description", "alerts"], description: true, alerts: 3 }),
+    );
+    expect(cut.description).toBe("");
+    expect(cut.alerts).toBeNull();
+    expect(cut.summary).toBe("Container restarted for lack of memory");
+    expect(withoutCut(messageLayout(), previewCut())).toEqual(messageLayout());
+    await renderLayout(cut, "html");
+    expect(page.getByText("A container in checkout", { exact: false }).elements()).toHaveLength(0);
+    expect(page.getByTestId("layout-alerts").elements()).toHaveLength(0);
+  });
+
+  test.each<[LayoutMarkup, string[][]]>([
+    ["markdown", [["Acknowledge", "Resolve", "Snooze 1h"]]],
+    ["mrkdwn", [["Acknowledge", "Resolve", "Snooze 1h"]]],
+    ["html", [["Acknowledge", "Resolve"], ["Snooze 1h"]]],
+  ])("draws the buttons of the %s payload, which press nothing", async (markup, rows) => {
+    await render(
+      <I18nextProvider i18n={i18n}>
+        <MessageLayoutPreview layout={messageLayout()} markup={markup} buttons={rows} />
+      </I18nextProvider>,
+    );
+    const group = page.getByRole("group", { name: "Buttons of the message" });
+    expect(
+      group
+        .getByTestId("layout-button-row")
+        .elements()
+        .map((row) =>
+          Array.from(row.querySelectorAll('[data-testid="layout-button"]'), (b) => b.textContent),
+        ),
+    ).toEqual(rows);
+    expect(group.getByRole("button").elements()).toHaveLength(0);
+    expect(
+      page.getByText("The buttons of the Destination are added", { exact: false }).elements(),
+    ).toHaveLength(0);
+  });
+});
+
+async function renderLines(result: TemplatePreviewResult, markup: PreviewMarkup) {
+  await render(
+    <I18nextProvider i18n={i18n}>
+      <LayoutLengthLines result={result} markup={markup} />
+    </I18nextProvider>,
+  );
+}
+
+describe("the length lines", () => {
+  test.each<[PreviewMarkup, Partial<TemplatePreviewResult>, string]>([
+    ["html", {}, "Length: 812 / 4,096 (Telegram)"],
+    ["markdown", { length: 4512 }, "Length: 4,512 / 16,383 (Mattermost)"],
+    ["mrkdwn", {}, "Length: 412 / 3,000 (Slack)"],
+    ["commonmark", { messenger_limit: 1000 }, "Length: 812 / 1,000 (Bridge)"],
+    ["commonmark", {}, "Length: 812 (Bridge), no limit"],
+  ])("show the %s length against its limit", async (markup, overrides, text) => {
+    await renderLines(previewResult(markup, overrides), markup);
+    await expect.element(page.getByTestId("layout-length")).toHaveTextContent(text);
+    expect(page.getByTestId("layout-length").element().className).toContain(
+      "text-muted-foreground",
+    );
+    expect(page.getByTestId("layout-shortened").elements()).toHaveLength(0);
+  });
+
+  test("Slack also counts its blocks against 50", async () => {
+    await renderLines(previewResult("mrkdwn"), "mrkdwn");
+    await expect
+      .element(page.getByTestId("layout-blocks-count"))
+      .toHaveTextContent("Blocks: 9 / 50 (Slack)");
+  });
+
+  test("the other messengers have no block count", async () => {
+    await renderLines(previewResult("html", { slack_block_count: 9 }), "html");
+    expect(page.getByTestId("layout-blocks-count").elements()).toHaveLength(0);
+  });
+
+  test("a message over its limit is red and says what shortening cut, the description first", async () => {
+    await renderLines(
+      previewResult("html", {
+        length: 5210,
+        cut: previewCut({ blocks: ["description", "alerts"], description: true, alerts: 4 }),
+      }),
+      "html",
+    );
+    const length = page.getByTestId("layout-length");
+    await expect.element(length).toHaveTextContent("Length: 5,210 / 4,096 (Telegram)");
+    expect(length.element().className).toContain("text-destructive");
+    await expect
+      .element(page.getByTestId("layout-shortened"))
+      .toHaveTextContent("Shortened: the description and 4 Alerts are cut");
+  });
+
+  test("with the description hidden the Alert list is cut first", async () => {
+    await renderLines(
+      previewResult("mrkdwn", {
+        slack_block_count: 51,
+        cut: previewCut({ blocks: ["alerts"], alerts: 4 }),
+      }),
+      "mrkdwn",
+    );
+    expect(page.getByTestId("layout-blocks-count").element().className).toContain(
+      "text-destructive",
+    );
+    await expect
+      .element(page.getByTestId("layout-shortened"))
+      .toHaveTextContent("Shortened: 4 Alerts are cut");
+  });
+
+  test("in Russian", async () => {
+    await i18n.changeLanguage("ru");
+    await renderLines(
+      previewResult("html", {
+        cut: previewCut({ blocks: ["description", "alerts"], description: true, alerts: 5 }),
+      }),
+      "html",
+    );
+    await expect
+      .element(page.getByTestId("layout-length"))
+      .toMatchTextContent(/^Длина: 812 \/ 4\s096 \(Telegram\)$/u);
+    await expect
+      .element(page.getByTestId("layout-shortened"))
+      .toHaveTextContent("Сокращено: отрезано описание и 5 алертов");
+  });
+});
+
+describe("shortenedText", () => {
+  const text = (blocks: TemplatePreviewResult["cut"], locale = "en") =>
+    shortenedText(i18n.t, blocks, locale);
+
+  test("names the cut blocks in their order and agrees with them", () => {
+    expect(text(previewCut())).toBeNull();
+    expect(text(null)).toBeNull();
+    expect(text(previewCut({ blocks: ["description"], description: true }))).toBe(
+      "Shortened: the description is cut",
+    );
+    expect(text(previewCut({ blocks: ["alerts"], alerts: 1 }))).toBe(
+      "Shortened: 1 Alert is cut",
+    );
+    expect(text(previewCut({ blocks: ["alerts", "summary"], summary: true, alerts: 1 }))).toBe(
+      "Shortened: 1 Alert and the summary are cut",
+    );
+    expect(
+      text(
+        previewCut({
+          blocks: ["description", "alerts", "summary", "labels"],
+          description: true,
+          summary: true,
+          labels: true,
+          alerts: 12,
+        }),
+      ),
+    ).toBe("Shortened: the description, 12 Alerts, the summary, and the key labels are cut");
+    expect(text(previewCut({ blocks: ["labels"], labels: true }))).toBe(
+      "Shortened: the key labels are cut",
+    );
+    expect(text(previewCut({ blocks: ["body"] }))).toBe(
+      "Shortened: the end of the template's text is cut",
+    );
+  });
+
+  test("in Russian, with Russian plurals", async () => {
+    await i18n.changeLanguage("ru");
+    expect(text(previewCut({ blocks: ["description"], description: true }), "ru")).toBe(
+      "Сокращено: отрезано описание",
+    );
+    expect(text(previewCut({ blocks: ["description", "alerts"], description: true, alerts: 4 }), "ru")).toBe(
+      "Сокращено: отрезано описание и 4 алерта",
+    );
+    expect(text(previewCut({ blocks: ["alerts"], alerts: 21 }), "ru")).toBe(
+      "Сокращено: отрезан 21 алерт",
+    );
+    expect(text(previewCut({ blocks: ["alerts", "summary"], summary: true, alerts: 5 }), "ru")).toBe(
+      "Сокращено: отрезано 5 алертов и краткое описание",
+    );
+    expect(text(previewCut({ blocks: ["labels"], labels: true }), "ru")).toBe(
+      "Сокращено: отрезаны ключевые метки",
+    );
+    expect(text(previewCut({ blocks: ["body"] }), "ru")).toBe(
+      "Сокращено: отрезано окончание текста шаблона",
+    );
   });
 });

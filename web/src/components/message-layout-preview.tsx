@@ -534,6 +534,11 @@ export function shortenedText(
   }
 }
 
+/** The tone of a length line: red above its limit. */
+function tone(over: boolean): string {
+  return cn("text-xs", over ? "font-medium text-destructive" : "text-muted-foreground");
+}
+
 /**
  * The length of the message against its messenger's limit — "Length: 812 / 4,096 (Telegram)", for a Bridge without a
  * limit "Length: 812 (Bridge), no limit", and for Slack also "Blocks: 9 / 50 (Slack)" — each red above its limit, and
@@ -553,8 +558,6 @@ export function LayoutLengthLines({
   const limit = result.messenger_limit ?? null;
   const blocks = markup === "mrkdwn" ? (result.slack_block_count ?? null) : null;
   const shortened = shortenedText(t, result.cut, locale);
-  const tone = (over: boolean) =>
-    cn("text-xs", over ? "font-medium text-destructive" : "text-muted-foreground");
   return (
     <div className="flex min-w-0 flex-col gap-0.5" data-testid="layout-length-lines">
       {blocks !== null && (
