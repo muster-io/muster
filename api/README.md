@@ -237,6 +237,7 @@ them when a story touches the operation.
   call of `createDestinationTestRunStep` at a time, with no body: each call makes the next step, a call after a
   failed step makes that same step again ("Try again"), and a call after the last step finds the run ended and answers
   `404`, as a call or a read of a run that was ended with `deleteDestinationTestRun` or idled past
-  `destination_test.idle_timeout` does. Nothing of an ended run is kept, and its Test messages stay in the messenger.
+  `destination_test.idle_timeout` does. One call at a time makes a step of a run: a call while another makes one
+  sends nothing and answers `409` `test_step_in_progress`, so that each step is sent and audited once. Nothing of an ended run is kept, and its Test messages stay in the messenger.
   A Destination of a type whose steps a build cannot make answers `501` on `createDestinationTestRun` and
   `createDestinationTestRunStep`.

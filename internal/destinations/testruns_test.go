@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/muster-io/muster/internal/audit"
 	auditdb "github.com/muster-io/muster/internal/audit/dbgen"
@@ -24,7 +25,8 @@ import (
 	"github.com/muster-io/muster/internal/messages"
 )
 
-// fakeRuns are the runs in memory, with the Audit log entries their steps wrote.
+// fakeRuns are the runs in memory, with the Audit log entries their steps wrote, the row locks of the transactions
+// open, and a transaction that fails left as it was before.
 type fakeRuns struct {
 	rows     map[string]*dbgen.GetDestinationTestRunRow
 	dest     map[string]int64
@@ -32,21 +34,49 @@ type fakeRuns struct {
 	audit    []auditdb.InsertAuditEntryParams
 	names    map[int64]string
 	accounts map[int64]string
-	lang     string
+	route    *dbgen.GetTestRunRouteRow
+	loud     []string
 	fail     map[string]error
-	stale    bool
+	locked   []string
 }
 
 func newFakeRuns() *fakeRuns {
 	return &fakeRuns{rows: map[string]*dbgen.GetDestinationTestRunRow{}, dest: map[string]int64{},
-		names: map[int64]string{1: "Anna"}, accounts: map[int64]string{9: "ci"}, fail: map[string]error{}}
+		names: map[int64]string{1: "Anna"}, accounts: map[int64]string{9: "ci"}, fail: map[string]error{},
+		loud: mentions.Events}
 }
 
 func (f *fakeRuns) InTx(_ context.Context, fn func(RunQueries) error) error {
 	if err := f.fail["InTx"]; err != nil {
 		return err
 	}
-	return fn(f)
+	rows := make(map[string]dbgen.GetDestinationTestRunRow, len(f.rows))
+	for id, r := range f.rows {
+		rows[id] = *r
+	}
+	audited, held := len(f.audit), len(f.locked)
+	err := fn(f)
+	f.locked = f.locked[:held]
+	if err != nil {
+		f.rows, f.audit = map[string]*dbgen.GetDestinationTestRunRow{}, f.audit[:audited]
+		for id, r := range rows {
+			f.rows[id] = &r
+		}
+	}
+	return err
+}
+
+func (f *fakeRuns) LockDestinationTestRun(ctx context.Context, arg dbgen.LockDestinationTestRunParams) (
+	dbgen.LockDestinationTestRunRow, error) {
+	row, err := f.GetDestinationTestRun(ctx, dbgen.GetDestinationTestRunParams(arg))
+	if err != nil {
+		return dbgen.LockDestinationTestRunRow{}, err
+	}
+	if slices.Contains(f.locked, arg.PublicID) {
+		return dbgen.LockDestinationTestRunRow{}, &pgconn.PgError{Code: lockNotAvailable}
+	}
+	f.locked = append(f.locked, arg.PublicID)
+	return dbgen.LockDestinationTestRunRow(row), nil
 }
 
 func (f *fakeRuns) InsertDestinationTestRun(_ context.Context, arg dbgen.InsertDestinationTestRunParams) (int64,
@@ -74,18 +104,16 @@ func (f *fakeRuns) GetDestinationTestRun(_ context.Context, arg dbgen.GetDestina
 	return *r, nil
 }
 
-func (f *fakeRuns) RecordDestinationTestStep(_ context.Context, arg dbgen.RecordDestinationTestStepParams) (int64,
-	error) {
+func (f *fakeRuns) RecordDestinationTestStep(_ context.Context, arg dbgen.RecordDestinationTestStepParams) error {
 	if err := f.fail["Record"]; err != nil {
-		return 0, err
+		return err
 	}
 	for _, r := range f.rows {
-		if r.ID == arg.ID && arg.OrgID == 1 && r.StepNumber == arg.ReadStepNumber && !f.stale {
+		if r.ID == arg.ID && arg.OrgID == 1 {
 			r.StepNumber, r.Results, r.MessageRef, r.LastStepAt = arg.StepNumber, arg.Results, arg.MessageRef, arg.Now
-			return 1, nil
 		}
 	}
-	return 0, nil
+	return nil
 }
 
 func (f *fakeRuns) DeleteDestinationTestRun(_ context.Context, arg dbgen.DeleteDestinationTestRunParams) (int64,
@@ -128,14 +156,25 @@ func (f *fakeRuns) GetTestRunServiceAccount(_ context.Context, arg dbgen.GetTest
 	return f.accounts[arg.ID], nil
 }
 
-func (f *fakeRuns) GetTestRunLanguage(context.Context, dbgen.GetTestRunLanguageParams) (string, error) {
-	if err := f.fail["Language"]; err != nil {
-		return "", err
+func (f *fakeRuns) GetTestRunRoute(context.Context, dbgen.GetTestRunRouteParams) (dbgen.GetTestRunRouteRow, error) {
+	if err := f.fail["Route"]; err != nil {
+		return dbgen.GetTestRunRouteRow{}, err
 	}
-	if f.lang == "" {
-		return "", pgx.ErrNoRows
+	if f.route == nil {
+		return dbgen.GetTestRunRouteRow{}, pgx.ErrNoRows
 	}
-	return f.lang, nil
+	return *f.route, nil
+}
+
+func (f *fakeRuns) GetTestRunRouteLoudEvents(context.Context, dbgen.GetTestRunRouteLoudEventsParams) ([]string,
+	error) {
+	if err := f.fail["LoudEvents"]; err != nil {
+		return nil, err
+	}
+	if f.loud == nil {
+		return nil, pgx.ErrNoRows
+	}
+	return f.loud, nil
 }
 
 func (f *fakeRuns) InsertAuditEntry(_ context.Context, arg auditdb.InsertAuditEntryParams) error {
@@ -144,15 +183,23 @@ func (f *fakeRuns) InsertAuditEntry(_ context.Context, arg auditdb.InsertAuditEn
 }
 
 // fakeStepper answers each step with requests of the classes it is given, the next of classes first, else success,
-// and records what it was given.
+// as sent unless unsent says it failed before anything left, runs during while it makes the step, and records what
+// it was given.
 type fakeStepper struct {
 	classes [][]string
 	err     error
+	unsent  bool
+	during  func()
 	ins     []delivery.StepInput
 }
 
 func (f *fakeStepper) Step(_ context.Context, in delivery.StepInput) (delivery.StepOutcome, error) {
 	f.ins = append(f.ins, in)
+	if f.during != nil {
+		during := f.during
+		f.during = nil
+		during()
+	}
 	if f.err != nil {
 		return delivery.StepOutcome{}, f.err
 	}
@@ -163,7 +210,8 @@ func (f *fakeStepper) Step(_ context.Context, in delivery.StepInput) (delivery.S
 	out := delivery.StepOutcome{MessageRef: in.MessageRef, Buttons: []delivery.StepButton{{
 		Message: delivery.ButtonOnRoot, Command: "acknowledge", Label: "Ack"}}}
 	for _, c := range classes {
-		out.Requests = append(out.Requests, delivery.TestStep{Name: delivery.RequestUpdate, ErrorClass: c})
+		st := delivery.TestStep{Name: delivery.RequestUpdate, ErrorClass: c}
+		out.Requests, out.Sent = append(out.Requests, st), out.Sent || (delivery.Left(st) && !f.unsent)
 	}
 	if in.Step == messages.StepCreated && out.OK() {
 		out.MessageRef = "post-1"
@@ -304,19 +352,27 @@ func TestTestRunAllSteps(t *testing.T) {
 	}
 }
 
-// TestTestRunFailedStep is C-42.FR-3: a step that failed is kept as the run's last result and stops the run — the next
-// call makes it again — and is recorded since it sent; a limited one sends nothing and is not recorded; another call
-// that recorded a step meanwhile keeps its own.
+// TestTestRunFailedStep is C-42.FR-3 and FR-10: a step that failed is kept as the run's last result and stops the run
+// — the next call makes it again — and each step that sent is exactly one Audit log entry: the first step, the failed
+// one, the one tried again; a limited one, and one that failed before anything left, send nothing and add none.
 func TestTestRunFailedStep(t *testing.T) {
 	e := newRunEnv(t)
 	run, err := e.tr.Create(t.Context(), saver, "DSAAAAAAAAAAA1", Source{Kind: SourceExample}, "critical")
 	if err != nil {
 		t.Fatal(err)
 	}
+	audited := func(want int) {
+		t.Helper()
+		if len(e.runs.audit) != want {
+			t.Errorf("%d audit entries, want %d", len(e.runs.audit), want)
+		}
+	}
+	audited(1)
 	e.stepper.classes = [][]string{{delivery.ClassNone, "transient"}, {delivery.ClassLimited}}
 	if st := e.step(t, run.PublicID); st.Name != messages.StepNewAlert || st.OK() {
 		t.Fatalf("failed %+v", st)
 	}
+	audited(2)
 	got, _ := e.tr.Get(t.Context(), "DSAAAAAAAAAAA1", run.PublicID)
 	if got.NextStep != messages.StepNewAlert || len(got.Steps) != 2 || got.Steps[1].OK() {
 		t.Errorf("after a failure %+v", got)
@@ -324,19 +380,103 @@ func TestTestRunFailedStep(t *testing.T) {
 	if st := e.step(t, run.PublicID); st.Name != messages.StepNewAlert || st.Requests[0].ErrorClass != "limited" {
 		t.Errorf("limited %+v", st)
 	}
-	if len(e.runs.audit) != 2 {
-		t.Errorf("%d audit entries", len(e.runs.audit))
+	audited(2)
+	e.stepper.classes, e.stepper.unsent = [][]string{{"transient"}}, true
+	if st := e.step(t, run.PublicID); st.Name != messages.StepNewAlert || st.OK() {
+		t.Errorf("unsent %+v", st)
 	}
+	audited(2)
+	e.stepper.unsent = false
 	if st := e.step(t, run.PublicID); st.Name != messages.StepNewAlert || !st.OK() {
 		t.Errorf("tried again %+v", st)
 	}
+	audited(3)
 	got, _ = e.tr.Get(t.Context(), "DSAAAAAAAAAAA1", run.PublicID)
 	if got.NextStep != messages.StepAcknowledge || len(got.Steps) != 2 || !got.Steps[1].OK() {
 		t.Errorf("after the retry %+v", got)
 	}
-	e.runs.stale = true
-	if st := e.step(t, run.PublicID); st.Name != messages.StepAcknowledge || len(e.runs.audit) != 3 {
-		t.Errorf("a concurrent step %+v, %d audit entries", st, len(e.runs.audit))
+}
+
+// TestTestRunConcurrentStep is C-42.FR-3 and FR-10 for a double click: a step called while another call makes a step
+// of the same run finds the run locked, sends nothing and is ErrRunBusy; the first call sends once, records once and
+// is audited once; a step of another run goes on meanwhile.
+func TestTestRunConcurrentStep(t *testing.T) {
+	e := newRunEnv(t)
+	run, err := e.tr.Create(t.Context(), saver, "DSAAAAAAAAAAA1", Source{Kind: SourceExample}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := e.tr.Create(t.Context(), saver, "DSAAAAAAAAAAA1", Source{Kind: SourceExample}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var second, third error
+	e.stepper.during = func() {
+		_, second = e.tr.Step(t.Context(), saver, "DSAAAAAAAAAAA1", run.PublicID)
+		_, third = e.tr.Step(t.Context(), saver, "DSAAAAAAAAAAA1", other.PublicID)
+	}
+	sends, audited := len(e.stepper.ins), len(e.runs.audit)
+	if st := e.step(t, run.PublicID); st.Name != messages.StepNewAlert || !st.OK() {
+		t.Fatalf("the first call %+v", st)
+	}
+	if !errors.Is(second, ErrRunBusy) || third != nil {
+		t.Errorf("the call at the same time: %v; the other run's: %v", second, third)
+	}
+	if n := len(e.stepper.ins) - sends; n != 2 {
+		t.Errorf("%d steps sent, want the first call's and the other run's", n)
+	}
+	if n := len(e.runs.audit) - audited; n != 2 {
+		t.Errorf("%d audit entries, want one per step sent", n)
+	}
+	got, _ := e.tr.Get(t.Context(), "DSAAAAAAAAAAA1", run.PublicID)
+	if got.NextStep != messages.StepAcknowledge || len(got.Steps) != 2 {
+		t.Errorf("run %+v", got)
+	}
+}
+
+// TestTestRunCreateRollsBack is C-42.FR-1: a first step that fails inside Muster leaves no run and no audit entry.
+func TestTestRunCreateRollsBack(t *testing.T) {
+	e := newRunEnv(t)
+	e.stepper.err = errBoom
+	if _, err := e.tr.Create(t.Context(), saver, "DSAAAAAAAAAAA1", Source{Kind: SourceExample}, ""); !errors.Is(err,
+		errBoom) {
+		t.Fatalf("create %v", err)
+	}
+	if len(e.runs.rows) != 0 || len(e.runs.audit) != 0 || strings.Contains(e.log.String(), "run_started") {
+		t.Errorf("%d rows, %d audit entries; log %s", len(e.runs.rows), len(e.runs.audit), e.log)
+	}
+}
+
+// TestTestRunLoudness is C-42.FR-2 and FR-4 with C-36.FR-2, FR-3: on a Route whose Loud events leave out
+// new_alert_group, created is Quiet and would mention nobody, while new_alert, which new_alerts governs, stays Loud;
+// a Route that is gone keeps every Loud event.
+func TestTestRunLoudness(t *testing.T) {
+	e := newRunEnv(t)
+	e.s.writer.Mentions.(*fakeMentions).entries[1] = []mentions.EntryInput{{Target: mentions.EntryTarget{
+		Kind: mentions.TargetGroup, Group: "devops"}}}
+	e.runs.route = &dbgen.GetTestRunRouteRow{Language: messages.LanguageEnglish,
+		LoudEvents: []string{mentions.KindNewAlerts}}
+	run, err := e.tr.Create(t.Context(), saver, "DSAAAAAAAAAAA1", Source{Kind: SourceExample}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := e.step(t, run.PublicID)
+	if run.Steps[0].WouldMention != nil || e.stepper.ins[0].WouldMention != "" || st.WouldMention == nil ||
+		e.stepper.ins[1].WouldMention != "Would mention: devops" {
+		t.Errorf("created %+v / %q, new alert %+v / %q", run.Steps[0].WouldMention, e.stepper.ins[0].WouldMention,
+			st.WouldMention, e.stepper.ins[1].WouldMention)
+	}
+	// An Alert Group's own Route decides; one that is gone keeps the table of L1.
+	e.runs.loud = nil
+	ag, err := e.tr.Create(t.Context(), saver, "DSAAAAAAAAAAA1", Source{Kind: SourceAlertGroup,
+		AlertGroupID: "AGAAAAAAAAAA21"}, "")
+	if err != nil || ag.Steps[0].WouldMention == nil {
+		t.Errorf("alert group of a gone route %+v %v", ag, err)
+	}
+	e.runs.fail["LoudEvents"] = errBoom
+	if _, err := e.tr.Create(t.Context(), saver, "DSAAAAAAAAAAA1", Source{Kind: SourceAlertGroup,
+		AlertGroupID: "AGAAAAAAAAAA21"}, ""); !errors.Is(err, errBoom) {
+		t.Errorf("failed loud events %v", err)
 	}
 }
 
@@ -464,8 +604,24 @@ func TestTestRunServiceAccount(t *testing.T) {
 		t.Errorf("acknowledge %+v, reminder %q", ack.People, reminder.WouldMention)
 	}
 	got, _ := e.tr.Get(t.Context(), "DSAAAAAAAAAAA1", run.PublicID)
-	if w := got.Steps[3].WouldMention; w == nil || len(w.Entries) != 1 || w.Entries[0].Reason != ReasonExamplePerson {
+	if w := got.Steps[3].WouldMention; w == nil || len(w.Entries) != 1 || w.Entries[0].Reason != ReasonExamplePerson ||
+		w.Entries[0].Name != "Example person" {
 		t.Errorf("would mention %+v", w)
+	}
+	// The example of a Destination whose first Route is in Russian names the example people in Russian, also where the
+	// Reminder would mention the Owner.
+	e.runs.route = &dbgen.GetTestRunRouteRow{Language: messages.LanguageRussian, LoudEvents: mentions.Events}
+	ru, err := e.tr.Create(t.Context(), ci, "DSAAAAAAAAAAA1", Source{Kind: SourceExample}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		e.step(t, ru.PublicID)
+	}
+	got, _ = e.tr.Get(t.Context(), "DSAAAAAAAAAAA1", ru.PublicID)
+	if w := got.Steps[3].WouldMention; w == nil || len(w.Entries) != 1 || w.Entries[0].Name != "Пример человека" ||
+		e.stepper.ins[len(e.stepper.ins)-2].Source.Owner != "Пример человека" {
+		t.Errorf("russian would mention %+v", w)
 	}
 }
 
@@ -473,11 +629,11 @@ func TestTestRunServiceAccount(t *testing.T) {
 // Destination; an Alert Group keeps its Route's; an example of a Destination no Route names keeps the Default route's.
 func TestTestRunLanguage(t *testing.T) {
 	e := newRunEnv(t)
-	e.runs.lang = messages.LanguageRussian
+	e.runs.route = &dbgen.GetTestRunRouteRow{Language: messages.LanguageRussian, LoudEvents: mentions.Events}
 	if _, err := e.tr.Create(t.Context(), saver, "DSAAAAAAAAAAA1", Source{Kind: SourceExample}, ""); err != nil {
 		t.Fatal(err)
 	}
-	e.runs.lang = ""
+	e.runs.route = nil
 	if _, err := e.tr.Create(t.Context(), saver, "DSAAAAAAAAAAA1", Source{Kind: SourceExample}, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -485,10 +641,10 @@ func TestTestRunLanguage(t *testing.T) {
 		messages.LanguageRussian || got[1] != "" {
 		t.Errorf("languages %v", got)
 	}
-	e.runs.fail["Language"] = errBoom
+	e.runs.fail["Route"] = errBoom
 	if _, err := e.tr.Create(t.Context(), saver, "DSAAAAAAAAAAA1", Source{Kind: SourceExample}, ""); !errors.Is(err,
 		errBoom) {
-		t.Errorf("failed language %v", err)
+		t.Errorf("failed route %v", err)
 	}
 }
 

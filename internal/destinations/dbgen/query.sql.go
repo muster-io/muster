@@ -263,8 +263,8 @@ func (q *Queries) GetDestinationTestRun(ctx context.Context, arg GetDestinationT
 	return i, err
 }
 
-const getTestRunLanguage = `-- name: GetTestRunLanguage :one
-SELECT r.language
+const getTestRunRoute = `-- name: GetTestRunRoute :one
+SELECT r.language, r.loud_events
 FROM route_destinations rd
 JOIN routes r ON r.org_id = rd.org_id AND r.id = rd.route_id
 WHERE rd.org_id = $1 AND rd.destination_id = $2 AND r.deleted_at IS NULL
@@ -272,18 +272,44 @@ ORDER BY r.name, r.id
 LIMIT 1
 `
 
-type GetTestRunLanguageParams struct {
+type GetTestRunRouteParams struct {
 	OrgID         int64
 	DestinationID int64
 }
 
-// GetTestRunLanguage reads the language of the first Route, by name, that names the Destination, which the built-in
-// texts of a run from the built-in example take (C-42.FR-11).
-func (q *Queries) GetTestRunLanguage(ctx context.Context, arg GetTestRunLanguageParams) (string, error) {
-	row := q.db.QueryRow(ctx, getTestRunLanguage, arg.OrgID, arg.DestinationID)
-	var language string
-	err := row.Scan(&language)
-	return language, err
+type GetTestRunRouteRow struct {
+	Language   string
+	LoudEvents []string
+}
+
+// GetTestRunRoute reads the first Route, by name, that names the Destination: its language, which the built-in texts
+// of a run from the built-in example take (C-42.FR-11), and its Loud events (C-36.FR-2).
+func (q *Queries) GetTestRunRoute(ctx context.Context, arg GetTestRunRouteParams) (GetTestRunRouteRow, error) {
+	row := q.db.QueryRow(ctx, getTestRunRoute, arg.OrgID, arg.DestinationID)
+	var i GetTestRunRouteRow
+	err := row.Scan(&i.Language, &i.LoudEvents)
+	return i, err
+}
+
+const getTestRunRouteLoudEvents = `-- name: GetTestRunRouteLoudEvents :one
+SELECT loud_events
+FROM routes
+WHERE org_id = $1 AND deleted_at IS NULL
+  AND (public_id = $2::text OR ($2::text = '' AND is_default))
+`
+
+type GetTestRunRouteLoudEventsParams struct {
+	OrgID    int64
+	PublicID string
+}
+
+// GetTestRunRouteLoudEvents reads the Loud events of the Route public_id, or of the Default route for an empty one,
+// which decide whether the steps of a run that they govern are Loud (C-36.FR-2, FR-3).
+func (q *Queries) GetTestRunRouteLoudEvents(ctx context.Context, arg GetTestRunRouteLoudEventsParams) ([]string, error) {
+	row := q.db.QueryRow(ctx, getTestRunRouteLoudEvents, arg.OrgID, arg.PublicID)
+	var loud_events []string
+	err := row.Scan(&loud_events)
+	return loud_events, err
 }
 
 const getTestRunServiceAccount = `-- name: GetTestRunServiceAccount :one
@@ -1299,6 +1325,56 @@ func (q *Queries) LockDestination(ctx context.Context, arg LockDestinationParams
 	return i, err
 }
 
+const lockDestinationTestRun = `-- name: LockDestinationTestRun :one
+SELECT id, public_id, created_by_user_id, created_by_service_account_id, source, severity_level, step_number, results,
+       message_ref, created_at, last_step_at
+FROM destination_test_runs
+WHERE org_id = $1 AND destination_id = $2 AND public_id = $3
+FOR UPDATE NOWAIT
+`
+
+type LockDestinationTestRunParams struct {
+	OrgID         int64
+	DestinationID int64
+	PublicID      string
+}
+
+type LockDestinationTestRunRow struct {
+	ID                        int64
+	PublicID                  string
+	CreatedByUserID           pgtype.Int8
+	CreatedByServiceAccountID pgtype.Int8
+	Source                    []byte
+	SeverityLevel             string
+	StepNumber                int32
+	Results                   []byte
+	MessageRef                pgtype.Text
+	CreatedAt                 time.Time
+	LastStepAt                time.Time
+}
+
+// LockDestinationTestRun reads the run public_id of the Destination and locks it for the step a call makes, in the
+// transaction that sends the step and records it, without waiting: a run another call is making a step of fails with
+// lock_not_available (55P03), so that only one call sends a step.
+func (q *Queries) LockDestinationTestRun(ctx context.Context, arg LockDestinationTestRunParams) (LockDestinationTestRunRow, error) {
+	row := q.db.QueryRow(ctx, lockDestinationTestRun, arg.OrgID, arg.DestinationID, arg.PublicID)
+	var i LockDestinationTestRunRow
+	err := row.Scan(
+		&i.ID,
+		&i.PublicID,
+		&i.CreatedByUserID,
+		&i.CreatedByServiceAccountID,
+		&i.Source,
+		&i.SeverityLevel,
+		&i.StepNumber,
+		&i.Results,
+		&i.MessageRef,
+		&i.CreatedAt,
+		&i.LastStepAt,
+	)
+	return i, err
+}
+
 const lockMattermostConnection = `-- name: LockMattermostConnection :one
 SELECT id
 FROM connections
@@ -1423,38 +1499,32 @@ func (q *Queries) NotifyOpenGroupUpdates(ctx context.Context, channel string) er
 	return err
 }
 
-const recordDestinationTestStep = `-- name: RecordDestinationTestStep :execrows
+const recordDestinationTestStep = `-- name: RecordDestinationTestStep :exec
 UPDATE destination_test_runs
 SET step_number = $1, results = $2, message_ref = $3, last_step_at = $4
-WHERE org_id = $5 AND id = $6 AND step_number = $7
+WHERE org_id = $5 AND id = $6
 `
 
 type RecordDestinationTestStepParams struct {
-	StepNumber     int32
-	Results        []byte
-	MessageRef     pgtype.Text
-	Now            time.Time
-	OrgID          int64
-	ID             int64
-	ReadStepNumber int32
+	StepNumber int32
+	Results    []byte
+	MessageRef pgtype.Text
+	Now        time.Time
+	OrgID      int64
+	ID         int64
 }
 
-// RecordDestinationTestStep records a step made or tried, unless another call recorded a step of the run since its
-// step_number was read.
-func (q *Queries) RecordDestinationTestStep(ctx context.Context, arg RecordDestinationTestStepParams) (int64, error) {
-	result, err := q.db.Exec(ctx, recordDestinationTestStep,
+// RecordDestinationTestStep records a step made or tried of the run the transaction locked.
+func (q *Queries) RecordDestinationTestStep(ctx context.Context, arg RecordDestinationTestStepParams) error {
+	_, err := q.db.Exec(ctx, recordDestinationTestStep,
 		arg.StepNumber,
 		arg.Results,
 		arg.MessageRef,
 		arg.Now,
 		arg.OrgID,
 		arg.ID,
-		arg.ReadStepNumber,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	return err
 }
 
 const setDestinationMark = `-- name: SetDestinationMark :exec

@@ -15781,7 +15781,7 @@ type ClientInterface interface {
 
 	// CreateDestinationTestRunStep Make the next step of a step-by-step test
 	//
-	// Makes the next step of the run, in the order `created`, `new_alert`, `acknowledge`, `reminder`, `takeover`, `snooze`, `resolve`, `unresolve`, each a valid transition of the step before it, and answers its result. Each step sends what delivery sends for that lifecycle event to the Destination — an edit of the Root message, a Thread reply, or both, as the Loud and Quiet table says — with the compact layout and the Destination's button set, through the interactive path under `delivery.interactive_budget`; it never mentions anyone: a Loud step writes whom it would mention as plain text after "Would mention:". A step that got no limiter token in time ends with `error_class` `limited`, and a step that failed stops the run: the next call makes that same step again ("Try again"). After the last step, `unresolve`, the run has ended, so a further call answers `404`, as a call on an ended or expired run does. Each step that sends is audited as `destination.tested` with the run and the step. Takes no body.
+	// Makes the next step of the run, in the order `created`, `new_alert`, `acknowledge`, `reminder`, `takeover`, `snooze`, `resolve`, `unresolve`, each a valid transition of the step before it, and answers its result. Each step sends what delivery sends for that lifecycle event to the Destination — an edit of the Root message, a Thread reply, or both, as the Loud and Quiet table says — with the compact layout and the Destination's button set, through the interactive path under `delivery.interactive_budget`; it never mentions anyone: a Loud step writes whom it would mention as plain text after "Would mention:". A step that got no limiter token in time ends with `error_class` `limited`, and a step that failed stops the run: the next call makes that same step again ("Try again"). After the last step, `unresolve`, the run has ended, so a further call answers `404`, as a call on an ended or expired run does. A step is made by one call at a time: a call while another makes a step of the same run sends nothing and answers `409` (`test_step_in_progress`). Each step that sends is audited once as `destination.tested` with the run and the step. Takes no body.
 	//
 	// Corresponds with POST /destinations/{destination_id}/test-runs/{run_id}/steps (the `CreateDestinationTestRunStep` operationId).
 	CreateDestinationTestRunStep(ctx context.Context, destinationId DestinationId, runId DestinationTestRunId, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -18626,7 +18626,7 @@ func (c *Client) GetDestinationTestRun(ctx context.Context, destinationId Destin
 
 // CreateDestinationTestRunStep Make the next step of a step-by-step test
 //
-// Makes the next step of the run, in the order `created`, `new_alert`, `acknowledge`, `reminder`, `takeover`, `snooze`, `resolve`, `unresolve`, each a valid transition of the step before it, and answers its result. Each step sends what delivery sends for that lifecycle event to the Destination — an edit of the Root message, a Thread reply, or both, as the Loud and Quiet table says — with the compact layout and the Destination's button set, through the interactive path under `delivery.interactive_budget`; it never mentions anyone: a Loud step writes whom it would mention as plain text after "Would mention:". A step that got no limiter token in time ends with `error_class` `limited`, and a step that failed stops the run: the next call makes that same step again ("Try again"). After the last step, `unresolve`, the run has ended, so a further call answers `404`, as a call on an ended or expired run does. Each step that sends is audited as `destination.tested` with the run and the step. Takes no body.
+// Makes the next step of the run, in the order `created`, `new_alert`, `acknowledge`, `reminder`, `takeover`, `snooze`, `resolve`, `unresolve`, each a valid transition of the step before it, and answers its result. Each step sends what delivery sends for that lifecycle event to the Destination — an edit of the Root message, a Thread reply, or both, as the Loud and Quiet table says — with the compact layout and the Destination's button set, through the interactive path under `delivery.interactive_budget`; it never mentions anyone: a Loud step writes whom it would mention as plain text after "Would mention:". A step that got no limiter token in time ends with `error_class` `limited`, and a step that failed stops the run: the next call makes that same step again ("Try again"). After the last step, `unresolve`, the run has ended, so a further call answers `404`, as a call on an ended or expired run does. A step is made by one call at a time: a call while another makes a step of the same run sends nothing and answers `409` (`test_step_in_progress`). Each step that sends is audited once as `destination.tested` with the run and the step. Takes no body.
 //
 // Corresponds with POST /destinations/{destination_id}/test-runs/{run_id}/steps (the `CreateDestinationTestRunStep` operationId).
 func (c *Client) CreateDestinationTestRunStep(ctx context.Context, destinationId DestinationId, runId DestinationTestRunId, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -33448,7 +33448,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateDestinationTestRunStepWithResponse Make the next step of a step-by-step test
 	//
-	// Makes the next step of the run, in the order `created`, `new_alert`, `acknowledge`, `reminder`, `takeover`, `snooze`, `resolve`, `unresolve`, each a valid transition of the step before it, and answers its result. Each step sends what delivery sends for that lifecycle event to the Destination — an edit of the Root message, a Thread reply, or both, as the Loud and Quiet table says — with the compact layout and the Destination's button set, through the interactive path under `delivery.interactive_budget`; it never mentions anyone: a Loud step writes whom it would mention as plain text after "Would mention:". A step that got no limiter token in time ends with `error_class` `limited`, and a step that failed stops the run: the next call makes that same step again ("Try again"). After the last step, `unresolve`, the run has ended, so a further call answers `404`, as a call on an ended or expired run does. Each step that sends is audited as `destination.tested` with the run and the step. Takes no body.
+	// Makes the next step of the run, in the order `created`, `new_alert`, `acknowledge`, `reminder`, `takeover`, `snooze`, `resolve`, `unresolve`, each a valid transition of the step before it, and answers its result. Each step sends what delivery sends for that lifecycle event to the Destination — an edit of the Root message, a Thread reply, or both, as the Loud and Quiet table says — with the compact layout and the Destination's button set, through the interactive path under `delivery.interactive_budget`; it never mentions anyone: a Loud step writes whom it would mention as plain text after "Would mention:". A step that got no limiter token in time ends with `error_class` `limited`, and a step that failed stops the run: the next call makes that same step again ("Try again"). After the last step, `unresolve`, the run has ended, so a further call answers `404`, as a call on an ended or expired run does. A step is made by one call at a time: a call while another makes a step of the same run sends nothing and answers `409` (`test_step_in_progress`). Each step that sends is audited once as `destination.tested` with the run and the step. Takes no body.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -39525,6 +39525,8 @@ type CreateDestinationTestRunStepResponse struct {
 	ApplicationproblemJSON403 *Forbidden
 	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
 	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
 	ApplicationproblemJSON429 *TooManyRequests
 	// ApplicationproblemJSON501 the response for an HTTP 501 `application/problem+json` response
@@ -39551,6 +39553,11 @@ func (r CreateDestinationTestRunStepResponse) GetApplicationproblemJSON403() *Fo
 // GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
 func (r CreateDestinationTestRunStepResponse) GetApplicationproblemJSON404() *NotFound {
 	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r CreateDestinationTestRunStepResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
 }
 
 // GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
@@ -53755,7 +53762,7 @@ func (c *ClientWithResponses) GetDestinationTestRunWithResponse(ctx context.Cont
 
 // CreateDestinationTestRunStepWithResponse Make the next step of a step-by-step test
 //
-// Makes the next step of the run, in the order `created`, `new_alert`, `acknowledge`, `reminder`, `takeover`, `snooze`, `resolve`, `unresolve`, each a valid transition of the step before it, and answers its result. Each step sends what delivery sends for that lifecycle event to the Destination — an edit of the Root message, a Thread reply, or both, as the Loud and Quiet table says — with the compact layout and the Destination's button set, through the interactive path under `delivery.interactive_budget`; it never mentions anyone: a Loud step writes whom it would mention as plain text after "Would mention:". A step that got no limiter token in time ends with `error_class` `limited`, and a step that failed stops the run: the next call makes that same step again ("Try again"). After the last step, `unresolve`, the run has ended, so a further call answers `404`, as a call on an ended or expired run does. Each step that sends is audited as `destination.tested` with the run and the step. Takes no body.
+// Makes the next step of the run, in the order `created`, `new_alert`, `acknowledge`, `reminder`, `takeover`, `snooze`, `resolve`, `unresolve`, each a valid transition of the step before it, and answers its result. Each step sends what delivery sends for that lifecycle event to the Destination — an edit of the Root message, a Thread reply, or both, as the Loud and Quiet table says — with the compact layout and the Destination's button set, through the interactive path under `delivery.interactive_budget`; it never mentions anyone: a Loud step writes whom it would mention as plain text after "Would mention:". A step that got no limiter token in time ends with `error_class` `limited`, and a step that failed stops the run: the next call makes that same step again ("Try again"). After the last step, `unresolve`, the run has ended, so a further call answers `404`, as a call on an ended or expired run does. A step is made by one call at a time: a call while another makes a step of the same run sends nothing and answers `409` (`test_step_in_progress`). Each step that sends is audited once as `destination.tested` with the run and the step. Takes no body.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -60756,6 +60763,13 @@ func ParseCreateDestinationTestRunStepResponse(rsp *http.Response) (*CreateDesti
 			return nil, err
 		}
 		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
 		var dest TooManyRequests

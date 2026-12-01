@@ -443,12 +443,21 @@ SELECT id, public_id, created_by_user_id, created_by_service_account_id, source,
 FROM destination_test_runs
 WHERE org_id = @org_id AND destination_id = @destination_id AND public_id = @public_id;
 
--- RecordDestinationTestStep records a step made or tried, unless another call recorded a step of the run since its
--- step_number was read.
--- name: RecordDestinationTestStep :execrows
+-- LockDestinationTestRun reads the run public_id of the Destination and locks it for the step a call makes, in the
+-- transaction that sends the step and records it, without waiting: a run another call is making a step of fails with
+-- lock_not_available (55P03), so that only one call sends a step.
+-- name: LockDestinationTestRun :one
+SELECT id, public_id, created_by_user_id, created_by_service_account_id, source, severity_level, step_number, results,
+       message_ref, created_at, last_step_at
+FROM destination_test_runs
+WHERE org_id = @org_id AND destination_id = @destination_id AND public_id = @public_id
+FOR UPDATE NOWAIT;
+
+-- RecordDestinationTestStep records a step made or tried of the run the transaction locked.
+-- name: RecordDestinationTestStep :exec
 UPDATE destination_test_runs
 SET step_number = @step_number, results = @results, message_ref = sqlc.narg('message_ref'), last_step_at = @now
-WHERE org_id = @org_id AND id = @id AND step_number = @read_step_number;
+WHERE org_id = @org_id AND id = @id;
 
 -- DeleteDestinationTestRun ends the run public_id of the Destination.
 -- name: DeleteDestinationTestRun :execrows
@@ -483,12 +492,20 @@ WHERE u.org_id = @org_id AND u.id = @user_id;
 -- name: GetTestRunServiceAccount :one
 SELECT name FROM service_accounts WHERE org_id = @org_id AND id = @id;
 
--- GetTestRunLanguage reads the language of the first Route, by name, that names the Destination, which the built-in
--- texts of a run from the built-in example take (C-42.FR-11).
--- name: GetTestRunLanguage :one
-SELECT r.language
+-- GetTestRunRoute reads the first Route, by name, that names the Destination: its language, which the built-in texts
+-- of a run from the built-in example take (C-42.FR-11), and its Loud events (C-36.FR-2).
+-- name: GetTestRunRoute :one
+SELECT r.language, r.loud_events
 FROM route_destinations rd
 JOIN routes r ON r.org_id = rd.org_id AND r.id = rd.route_id
 WHERE rd.org_id = @org_id AND rd.destination_id = @destination_id AND r.deleted_at IS NULL
 ORDER BY r.name, r.id
 LIMIT 1;
+
+-- GetTestRunRouteLoudEvents reads the Loud events of the Route public_id, or of the Default route for an empty one,
+-- which decide whether the steps of a run that they govern are Loud (C-36.FR-2, FR-3).
+-- name: GetTestRunRouteLoudEvents :one
+SELECT loud_events
+FROM routes
+WHERE org_id = @org_id AND deleted_at IS NULL
+  AND (public_id = @public_id::text OR (@public_id::text = '' AND is_default));

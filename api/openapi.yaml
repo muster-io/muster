@@ -6405,8 +6405,9 @@ paths:
         mentions anyone: a Loud step writes whom it would mention as plain text after "Would mention:". A step that got
         no limiter token in time ends with `error_class` `limited`, and a step that failed stops the run: the next call
         makes that same step again ("Try again"). After the last step, `unresolve`, the run has ended, so a further
-        call answers `404`, as a call on an ended or expired run does. Each step that sends is audited as
-        `destination.tested` with the run and the step. Takes no body.'
+        call answers `404`, as a call on an ended or expired run does. A step is made by one call at a time: a call
+        while another makes a step of the same run sends nothing and answers `409` (`test_step_in_progress`). Each
+        step that sends is audited once as `destination.tested` with the run and the step. Takes no body.'
       x-permission: destinations:test
       x-listener: app
       security:
@@ -6429,6 +6430,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '501':
@@ -10503,6 +10506,9 @@ components:
         - code: last_admin
           description: The change would leave the Organization without an active Admin; the last active Admin cannot be
             disabled, deleted or given a lower Role.
+        - code: test_step_in_progress
+          description: Another call is making a step of the same step-by-step test (`createDestinationTestRunStep`);
+            nothing was sent. Read the run, then make its next step.
       - type: command-refused
         in: code
         codes:

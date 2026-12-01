@@ -7,6 +7,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messages"
 )
@@ -38,21 +39,26 @@ const (
 
 // StepPlan is what a step of a run sends, from the lifecycle event it stands for (the Loud and Quiet table, C-09.FR-22,
 // C-10.FR-15, C-17.FR-11): the change of the Root message, whether a Thread reply follows it, whether the step is Loud,
-// and the symbolic Mentions of its event, whom its Test message names after "Would mention:" instead (C-42.FR-4).
+// the symbolic Mentions of its event, whom its Test message names after "Would mention:" instead (C-42.FR-4), and the
+// Loud event of a Route that governs its row (C-36.FR-2), none for a row that stays Loud on every Route.
 type StepPlan struct {
-	Root     RootChange
-	Reply    bool
-	Loud     bool
-	Mentions []string
+	Root       RootChange
+	Reply      bool
+	Loud       bool
+	Mentions   []string
+	GovernedBy groups.Mention
 }
 
 // stepPlans are the plans of the steps: created posts the Root message Loud, as new_alert_group; new_alert, a second
 // Alert joining a firing Alert Group, edits it and replies Loud, as new_alerts; acknowledge, snooze, resolve and
 // unresolve are Quiet edits; the Reminder is a Loud reply to the Owner; the Takeover a Loud reply naming the previous
-// Owner, with the edit to the new Owner.
+// Owner, with the edit to the new Owner. The Loud events of the Route govern created and new_alert; the Reminder and
+// the Takeover stay Loud on every Route.
 var stepPlans = map[string]StepPlan{
-	messages.StepCreated:     {Root: RootCreate, Loud: true, Mentions: []string{mentions.KindNewAlertGroup}},
-	messages.StepNewAlert:    {Root: RootEdit, Reply: true, Loud: true, Mentions: []string{mentions.KindNewAlerts}},
+	messages.StepCreated: {Root: RootCreate, Loud: true, Mentions: []string{mentions.KindNewAlertGroup},
+		GovernedBy: groups.MentionNewAlertGroup},
+	messages.StepNewAlert: {Root: RootEdit, Reply: true, Loud: true, Mentions: []string{mentions.KindNewAlerts},
+		GovernedBy: groups.MentionNewAlerts},
 	messages.StepAcknowledge: {Root: RootEdit},
 	messages.StepReminder:    {Reply: true, Loud: true, Mentions: []string{mentions.Owner}},
 	messages.StepTakeover:    {Root: RootEdit, Reply: true, Loud: true, Mentions: []string{mentions.PreviousOwner}},
@@ -65,6 +71,16 @@ var stepPlans = map[string]StepPlan{
 func PlanOf(step string) (StepPlan, bool) {
 	p, ok := stepPlans[step]
 	return p, ok
+}
+
+// On is the plan on a Route whose Loud events are loud (route.loud_events), as delivery reads them (C-36.FR-2,
+// FR-3): a step whose governing Loud event the Route does not list is Quiet and mentions nobody, and sends the same
+// messages.
+func (p StepPlan) On(loud []string) StepPlan {
+	if p.GovernedBy != "" && !lists(loud, p.GovernedBy) {
+		p.Loud, p.Mentions = false, nil
+	}
+	return p
 }
 
 // FirstRequest is the name of the request the step makes first: the Root message's, or its reply's.
@@ -107,12 +123,14 @@ const (
 )
 
 // StepOutcome is a step made or tried: each request in order, masked as a Destination test shows them, the Root
-// message's identifier — the one the step created posted, else the run's — and the buttons the Test message shows
-// after the step.
+// message's identifier — the one the step created posted, else the run's — the buttons the Test message shows after
+// the step, and whether it sent anything, which is what the Audit log records: false when every request was limited
+// or refused before it left, or failed before any, such as when the Destination's Connection could not be read.
 type StepOutcome struct {
 	Requests   []TestStep
 	MessageRef string
 	Buttons    []StepButton
+	Sent       bool
 }
 
 // OK reports whether the step had requests and each succeeded; a step that did not is made again by the next call.
@@ -120,9 +138,10 @@ func (o StepOutcome) OK() bool {
 	return len(o.Requests) > 0 && !slices.ContainsFunc(o.Requests, func(st TestStep) bool { return !st.OK() })
 }
 
-// Sent reports whether the step sent anything: a request that was not limited, which is what the Audit log records.
-func (o StepOutcome) Sent() bool {
-	return slices.ContainsFunc(o.Requests, func(st TestStep) bool { return st.ErrorClass != ClassLimited })
+// Left reports whether a request that ended as st went out: neither limited nor refused by the outbound address
+// policy.
+func Left(st TestStep) bool {
+	return st.ErrorClass != ClassLimited && st.ErrorClass != ClassBlocked
 }
 
 // Stepper makes the steps of the test runs of one Destination type through the interactive path, each request within

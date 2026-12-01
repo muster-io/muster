@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,19 +29,36 @@ import (
 	"github.com/muster-io/muster/internal/routing"
 )
 
-// recordingStepper makes every step succeed without sending anything, and records what it was given.
+// recordingStepper makes every step succeed as sent, records what it was given and, while hold is set, tells entered
+// that a step started and waits for hold to close before it answers.
 type recordingStepper struct {
-	ins []delivery.StepInput
+	mu      sync.Mutex
+	ins     []delivery.StepInput
+	entered chan struct{}
+	hold    chan struct{}
 }
 
 func (r *recordingStepper) Step(_ context.Context, in delivery.StepInput) (delivery.StepOutcome, error) {
+	r.mu.Lock()
 	r.ins = append(r.ins, in)
+	hold, entered := r.hold, r.entered
+	r.mu.Unlock()
+	if hold != nil {
+		entered <- struct{}{}
+		<-hold
+	}
 	ref := in.MessageRef
 	if in.Step == messages.StepCreated {
 		ref = "post-" + in.Source.Route.Language
 	}
-	return delivery.StepOutcome{MessageRef: ref, Requests: []delivery.TestStep{{Name: delivery.RequestUpdate,
-		ErrorClass: delivery.ClassNone}}}, nil
+	return delivery.StepOutcome{MessageRef: ref, Sent: true, Requests: []delivery.TestStep{{
+		Name: delivery.RequestUpdate, ErrorClass: delivery.ClassNone}}}, nil
+}
+
+func (r *recordingStepper) steps() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.ins)
 }
 
 // TestIntegrationTestRuns is C-42.FR-1, FR-4, FR-6, FR-11, AC-4 and AC-5 against PostgreSQL: runs are rows of the
@@ -241,6 +259,43 @@ func TestIntegrationTestRuns(t *testing.T) {
 		}
 		if n := count(`SELECT count(*) FROM destination_test_runs`); n != 0 {
 			t.Errorf("%d runs after the end", n)
+		}
+
+		// A double click: while one call makes a step of a run, another finds the run locked, sends nothing and is
+		// ErrRunBusy; the first sends once, records the step and writes one destination.tested.
+		dc, err := runs.Create(ctx, person, "DS0000000000D1", destinations.Source{Kind: destinations.SourceExample},
+			"")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tested := func() int64 {
+			return count(`SELECT count(*) FROM audit_log WHERE action = 'destination.tested' AND details ->> 'run' = $1`,
+				dc.PublicID)
+		}
+		sends, audited := stepper.steps(), tested()
+		hold := make(chan struct{})
+		stepper.mu.Lock()
+		stepper.entered, stepper.hold = make(chan struct{}), hold
+		stepper.mu.Unlock()
+		first := make(chan error, 1)
+		go func() {
+			_, err := runs.Step(ctx, person, "DS0000000000D1", dc.PublicID)
+			first <- err
+		}()
+		<-stepper.entered
+		stepper.mu.Lock()
+		stepper.hold = nil
+		stepper.mu.Unlock()
+		_, second := runs.Step(ctx, person, "DS0000000000D1", dc.PublicID)
+		close(hold)
+		if err := <-first; err != nil || !errors.Is(second, destinations.ErrRunBusy) {
+			t.Errorf("the first call: %v; the second: %v", err, second)
+		}
+		if n := stepper.steps() - sends; n != 1 || tested()-audited != 1 {
+			t.Errorf("%d steps sent and %d destination.tested, want one of each", n, tested()-audited)
+		}
+		if n := count(`SELECT step_number FROM destination_test_runs WHERE public_id = $1`, dc.PublicID); n != 2 {
+			t.Errorf("the run made %d steps", n)
 		}
 	})
 }

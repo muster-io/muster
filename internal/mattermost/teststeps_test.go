@@ -59,22 +59,24 @@ func names(out delivery.StepOutcome) string {
 	return strings.Join(s, ",")
 }
 
-// TestMattermostSteps is C-42.FR-2, FR-3, FR-4 and AC-1 against the fake server: the eight steps make one Root
+// TestMattermostSteps is C-42.FR-2, FR-3, FR-4, AC-1 and AC-10 against the fake server: the eight steps make one Root
 // message marked as a test and then, in order, the edits and the Thread replies of their lifecycle events; each
 // request is shown with the bot token, the key ids and the callback secrets masked and its answer; the Loud steps name
-// whom they would mention after "Would mention:" as plain text and nobody is notified; the buttons are those of each
-// status, the Reminder's with "Still on it" and "Unack".
+// whom they would mention after "Would mention:" as plain text and nobody is notified; no post or edit carries Mention
+// markup, even where a name has an @ — the Owner in the footer of the Acknowledge edit and in the Reminder, a name
+// after "Would mention:"; the buttons are those of each status, the Reminder's with "Still on it" and "Unack".
 func TestMattermostSteps(t *testing.T) {
 	e := newStepper(t)
+	e.people = messages.TestPeople{Runner: "Anna @ops"}
 	want := map[string]string{
 		messages.StepCreated: "message:none", messages.StepNewAlert: "update:none,reply_in_thread:none",
 		messages.StepAcknowledge: "update:none", messages.StepReminder: "reply_in_thread:none",
 		messages.StepTakeover: "update:none,reply_in_thread:none", messages.StepSnooze: "update:none",
 		messages.StepResolve: "update:none", messages.StepUnresolve: "update:none",
 	}
-	would := map[string]string{messages.StepCreated: "Would mention: devops, ivan",
-		messages.StepNewAlert: "Would mention: devops", messages.StepReminder: "Would mention: anna",
-		messages.StepTakeover: "Would mention: anna"}
+	line := func(names ...string) string { return messages.WouldMentionLine(messages.LanguageEnglish, names) }
+	would := map[string]string{messages.StepCreated: line("@devops", "ivan"), messages.StepNewAlert: line("devops"),
+		messages.StepReminder: line("anna"), messages.StepTakeover: line("anna")}
 	var titles []string
 	var created string
 	for _, step := range messages.TestRunSteps {
@@ -82,7 +84,7 @@ func TestMattermostSteps(t *testing.T) {
 		if step == messages.StepCreated {
 			created = *out.Requests[0].Request.Body
 		}
-		if got := names(out); got != want[step] || !out.OK() || !out.Sent() || e.ref == "" {
+		if got := names(out); got != want[step] || !out.OK() || !out.Sent || e.ref == "" {
 			t.Fatalf("%s: %s, ref %q", step, got, e.ref)
 		}
 		for _, r := range out.Requests {
@@ -125,7 +127,7 @@ func TestMattermostSteps(t *testing.T) {
 		t.Fatalf("%d roots, %d replies", len(roots), len(replies))
 	}
 	// The Root message names whom it would mention as it is posted; an edit, as delivery's, carries no Mentions.
-	if !strings.Contains(created, `"text":"Would mention: devops, ivan\n`) ||
+	if !strings.Contains(created, `"text":"Would mention: @`+"​"+`devops, ivan\n`) ||
 		strings.Contains(attachmentOf(t, roots[0])["text"].(string), "Would mention") {
 		t.Errorf("created %s, root text %q", created, attachmentOf(t, roots[0])["text"])
 	}
@@ -135,13 +137,27 @@ func TestMattermostSteps(t *testing.T) {
 	}
 	reminder := attachmentOf(t, replies[1])
 	if replies[1].Message != "Would mention: anna" || !strings.Contains(reminder["text"].(string),
-		"Reminder: Anna, are you still on it?") || len(reminder["actions"].([]any)) != 2 {
+		"Reminder: Anna @​ops, are you still on it?") || len(reminder["actions"].([]any)) != 2 {
 		t.Errorf("reminder %q %v", replies[1].Message, reminder)
 	}
+	// No @ stands without a zero-width space after it, which keeps Mattermost from reading a Mention, in any post or
+	// any of its edits; the Acknowledge edit names the Owner with an @ in its footer.
+	marked := func(s string) bool { return strings.Count(s, "@") != strings.Count(s, "@​") }
+	footer := false
 	for _, p := range posts {
-		if strings.Contains(p.Message, "@") || strings.Contains(string(p.Props), "@devops") {
-			t.Errorf("a mention in %+v", p)
+		texts := []string{p.Message, string(p.Props)}
+		for _, ed := range p.Edits {
+			texts = append(texts, ed.Message, string(ed.Props))
+			footer = footer || strings.Contains(string(ed.Props), "Acknowledged by Anna @​ops")
 		}
+		for _, s := range texts {
+			if marked(s) {
+				t.Errorf("Mention markup in post %s: %s", p.ID, s)
+			}
+		}
+	}
+	if !footer {
+		t.Error("no edit names the Owner in its footer")
 	}
 	if n := e.fake.Notifications(); len(n) != 0 {
 		t.Errorf("notifications %+v", n)
@@ -191,14 +207,14 @@ func TestMattermostStepFailures(t *testing.T) {
 	e := newStepper(t)
 	e.stepper.Path = &limitedPath{}
 	out := e.step(t, messages.StepCreated, "")
-	if names(out) != "message:limited" || out.OK() || out.Sent() || len(e.fake.Posts()) != 0 || e.ref != "" {
+	if names(out) != "message:limited" || out.OK() || out.Sent || len(e.fake.Posts()) != 0 || e.ref != "" {
 		t.Errorf("limited %+v", out)
 	}
 	e.stepper.Path = e.cfg.Path
 	e.step(t, messages.StepCreated, "")
 	fault(t, e.fake, fakeserver.Fault{Path: "/api/v4/posts/" + e.ref + "/patch", Status: 500, Times: 1})
 	out = e.step(t, messages.StepNewAlert, "Would mention: devops")
-	if names(out) != "update:transient" || out.OK() || !out.Sent() || out.Requests[0].ResponseStatus != 500 {
+	if names(out) != "update:transient" || out.OK() || !out.Sent || out.Requests[0].ResponseStatus != 500 {
 		t.Errorf("failed edit %+v", out)
 	}
 	if n := len(e.fake.Posts()); n != 1 {
@@ -211,11 +227,12 @@ func TestMattermostStepFailures(t *testing.T) {
 	if out = e.step(t, messages.StepReminder, ""); names(out) != "reply_in_thread:transient" {
 		t.Errorf("failed reply %+v", out)
 	}
+	// The Connection cannot be read: the step fails before anything leaves, and sends nothing.
 	e.targets.err = errors.New("db down")
-	if out = e.step(t, messages.StepTakeover, ""); names(out) != "update:transient" {
+	if out = e.step(t, messages.StepTakeover, ""); names(out) != "update:transient" || out.Sent {
 		t.Errorf("no target %+v", out)
 	}
-	if out = e.step(t, messages.StepReminder, ""); names(out) != "reply_in_thread:transient" {
+	if out = e.step(t, messages.StepReminder, ""); names(out) != "reply_in_thread:transient" || out.Sent {
 		t.Errorf("no target of a reply %+v", out)
 	}
 	e.targets.err = nil
