@@ -244,6 +244,90 @@ func TestConformanceLayout(t *testing.T) {
 	}
 }
 
+// refusingOrder is a bridge in front of f that refuses, as invalid, every postMessage and editMessage whose layout has
+// `order`, as a bridge that rejects a property it does not know does, which version 1 of the protocol forbids; it
+// passes every other request on to f.
+func refusingOrder(t *testing.T, f *fakebridge.Fake) string {
+	t.Helper()
+	target, err := url.Parse(f.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.FlushInterval = -1
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if (r.Method == http.MethodPost && r.URL.Path == "/v1/messages") ||
+			(r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/v1/messages/")) {
+			raw, _ := io.ReadAll(r.Body)
+			var body struct {
+				Layout map[string]json.RawMessage `json:"layout"`
+			}
+			if err := json.Unmarshal(raw, &body); err == nil && body.Layout["order"] != nil {
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"class":"invalid","title":"Invalid","detail":"unknown field layout.order"}`)
+				return
+			}
+			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(raw)), int64(len(raw))
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// TestConformanceLayoutOrder covers C-38.FR-6, C-38.AC-11 and C-22.FR-21: muster bridge check sends the `order` of the
+// blocks with the layout of every message it posts and edits — the Alert list first, the key labels empty — and passes
+// against a bridge that keeps it, the fake, as against one that ignores it, the fake with ignore_order; only a bridge
+// that refuses the additive property fails, on the steps that post or edit a message.
+func TestConformanceLayoutOrder(t *testing.T) {
+	f := startFake(t)
+	lines, failed := run(t, conf(f, nil))
+	sameLines(t, lines, everyFeature)
+	if failed {
+		t.Fatal("failed against a bridge that renders order")
+	}
+	want := []string{"alerts", "fields", "text", "labels"}
+	ms := f.Messages()
+	if len(ms) != 2 || len(ms[0].Edits) != 1 {
+		t.Fatalf("messages %+v", ms)
+	}
+	for _, l := range []*gen.Layout{ms[0].Envelope.Layout, ms[0].Edits[0].Layout, ms[1].Envelope.Layout} {
+		if !slices.Equal(orderOf(l), want) || l.Labels == nil || len(l.Labels) != 0 || !l.Alerts.IsNull() {
+			t.Errorf("a layout of the check %+v", l)
+		}
+	}
+
+	configure(t, f, `{"ignore_order":true}`)
+	lines, failed = run(t, conf(f, nil))
+	sameLines(t, lines, everyFeature)
+	if failed {
+		t.Fatal("failed against a bridge that ignores order")
+	}
+	if ms := f.Messages(); len(ms) != 4 || ms[2].Envelope.Layout == nil || ms[2].Envelope.Layout.Order != nil ||
+		ms[3].Envelope.Layout == nil || ms[3].Envelope.Layout.Order != nil || len(ms[2].Edits) != 1 ||
+		ms[2].Edits[0].Layout.Order != nil {
+		t.Fatalf("messages to a bridge that ignores order %+v", ms)
+	}
+	configure(t, f, `{"ignore_order":false}`)
+
+	cfg := conf(f, nil)
+	cfg.BaseURL = refusingOrder(t, f)
+	lines, failed = run(t, cfg)
+	if !failed {
+		t.Fatal("passed against a bridge that refuses order")
+	}
+	for _, step := range []string{"post", "buttons"} {
+		if !slices.Contains(lines, "FAIL "+step+": answered 400 invalid: unknown field layout.order") {
+			t.Errorf("no failure of %s for the refused order:\n%s", step, strings.Join(lines, "\n"))
+		}
+	}
+	if !slices.Contains(lines, "PASS info") || !slices.Contains(lines, "PASS channel_check") ||
+		!slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "FAIL edit:") }) {
+		t.Errorf("lines\n%s", strings.Join(lines, "\n"))
+	}
+}
+
 // TestConformanceReducedFeatures: the steps of a feature the bridge does not offer, or of a flag not given, are
 // skipped with the first reason that applies, and the run passes; a person the bridge does not find fails user_lookup
 // and skips direct_message.

@@ -932,6 +932,101 @@ func TestMessageLayouts(t *testing.T) {
 	}
 }
 
+// TestMessageLayoutOrder covers C-38.FR-6 and C-38.AC-11 for the fake: each message and each edit keeps the `order` of
+// its layout as Muster sent it, and /_fake/messages shows it in the layout — the Alert list first, the key labels
+// hidden and empty; an order without the four blocks once each is refused as invalid; with ignore_order the fake drops
+// the order of every layout it receives, accepting any, as a bridge that ignores `order` does, and keeps it again once
+// the flag is off.
+func TestMessageLayoutOrder(t *testing.T) {
+	s := start(t)
+	order := []gen.LayoutBlock{gen.LayoutBlockAlerts, gen.LayoutBlockFields, gen.LayoutBlockText,
+		gen.LayoutBlockLabels}
+	root := envelope(fakebridge.ChannelAlerts)
+	root.Layout = layoutOf(gen.LayoutStatusKeyFiring)
+	root.Layout.Order, root.Layout.Labels = &order, []gen.LayoutLabel{}
+	s.post(t, fakebridge.Token, "pub-1", root).posted(t)
+	edit := content(gen.StatusAcknowledged)
+	edit.Layout = layoutOf(gen.LayoutStatusKeyAcknowledged)
+	edit.Layout.Order = &order
+	s.edit(t, fakebridge.Token, "m1", edit).ok(t, http.StatusOK, &gen.MessageEdited{})
+	const want = `"order":["alerts","fields","text","labels"]`
+	layouts := func(t *testing.T) (envelopes, edits []string) {
+		t.Helper()
+		_, body := s.listing(t)
+		var raw []struct {
+			Envelope map[string]json.RawMessage   `json:"envelope"`
+			Edits    []map[string]json.RawMessage `json:"edits"`
+		}
+		if err := json.Unmarshal([]byte(body), &raw); err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range raw {
+			envelopes = append(envelopes, string(m.Envelope["layout"]))
+			for _, e := range m.Edits {
+				edits = append(edits, string(e["layout"]))
+			}
+		}
+		return envelopes, edits
+	}
+	envelopes, edits := layouts(t)
+	if len(envelopes) != 1 || !strings.Contains(envelopes[0], want) || !strings.Contains(envelopes[0], `"labels":[]`) ||
+		len(edits) != 1 || !strings.Contains(edits[0], want) {
+		t.Fatalf("layouts %v, edits %v", envelopes, edits)
+	}
+	if ms := s.fake.Messages(); !reflect.DeepEqual(ms[0].Envelope.Layout, root.Layout) ||
+		!reflect.DeepEqual(ms[0].Edits[0].Layout, edit.Layout) {
+		t.Errorf("messages %+v", ms)
+	}
+	bad := map[string][]gen.LayoutBlock{
+		"three blocks":     order[:3],
+		"a block twice":    {gen.LayoutBlockAlerts, gen.LayoutBlockFields, gen.LayoutBlockText, gen.LayoutBlockText},
+		"an unknown block": {gen.LayoutBlockAlerts, gen.LayoutBlockFields, gen.LayoutBlockText, "people"},
+	}
+	for name, o := range bad {
+		in := envelope(fakebridge.ChannelAlerts)
+		in.Layout = layoutOf(gen.LayoutStatusKeyFiring)
+		in.Layout.Order = &o
+		if p := s.exchange(t, request{method: http.MethodPost, path: "/v1/messages", token: fakebridge.Token,
+			key: "bad-" + strings.ReplaceAll(name, " ", "-"), body: in, broken: true}).refused(t,
+			http.StatusBadRequest, gen.ErrorClassInvalid); p.Detail == nil ||
+			!strings.Contains(*p.Detail, "layout.order") {
+			t.Errorf("%s: %+v", name, p)
+		}
+		c := content(gen.StatusFiring)
+		c.Layout = in.Layout
+		s.exchange(t, request{method: http.MethodPatch, path: "/v1/messages/m1", token: fakebridge.Token, body: c,
+			broken: true}).refused(t, http.StatusBadRequest, gen.ErrorClassInvalid)
+	}
+	if ms := s.fake.Messages(); len(ms) != 1 || len(ms[0].Edits) != 1 {
+		t.Fatalf("a refused order was kept: %+v", ms)
+	}
+
+	s.configure(t, `{"ignore_order":true}`)
+	if !s.fake.Config().IgnoreOrder {
+		t.Fatal("ignore_order is off")
+	}
+	s.post(t, fakebridge.Token, "pub-2", root).posted(t)
+	unknown := envelope(fakebridge.ChannelAlerts)
+	unknown.Layout = layoutOf(gen.LayoutStatusKeyFiring)
+	twice := bad["a block twice"]
+	unknown.Layout.Order = &twice
+	s.exchange(t, request{method: http.MethodPost, path: "/v1/messages", token: fakebridge.Token, key: "pub-3",
+		body: unknown, broken: true}).posted(t)
+	s.edit(t, fakebridge.Token, "m1", edit).ok(t, http.StatusOK, &gen.MessageEdited{})
+	envelopes, edits = layouts(t)
+	if len(envelopes) != 3 || strings.Contains(envelopes[1], `"order"`) || strings.Contains(envelopes[2], `"order"`) ||
+		!strings.Contains(envelopes[1], `"title":"DiskFull"`) || len(edits) != 2 ||
+		strings.Contains(edits[1], `"order"`) {
+		t.Fatalf("ignoring order: layouts %v, edits %v", envelopes, edits)
+	}
+
+	s.configure(t, `{"ignore_order":false}`)
+	s.post(t, fakebridge.Token, "pub-4", root).posted(t)
+	if envelopes, _ = layouts(t); len(envelopes) != 4 || !strings.Contains(envelopes[3], want) {
+		t.Fatalf("keeping order again: layouts %v", envelopes)
+	}
+}
+
 func mustJSON(t *testing.T, v any) string {
 	t.Helper()
 	b, err := json.Marshal(v)

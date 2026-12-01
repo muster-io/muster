@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -18,11 +19,14 @@ import (
 
 	"github.com/muster-io/muster/internal/bridge/gen"
 	"github.com/muster-io/muster/internal/buttons"
+	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/keyring"
+	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messages"
+	"github.com/muster-io/muster/internal/routing"
 	"github.com/muster-io/muster/internal/templates"
 )
 
@@ -1013,7 +1017,8 @@ func TestLayoutEnvelope(t *testing.T) {
 		`"fields":[{"name":"Severity","value":"warning"},{"name":"Route","value":"br"},` +
 		`{"name":"Started","value":"2026-10-09 12:00 UTC"}],"labels":[{"key":"svc","value":"br"},` +
 		`{"key":"namespace","value":"2 values"}],"links":[{"label":"Open in Muster","url":"` + groupPage + `"},` +
-		`{"label":"Runbook","url":"` + runbook + `"}],"notices":["🔁 Reopened ×2"],"number":42,"owner":null,` +
+		`{"label":"Runbook","url":"` + runbook + `"}],"notices":["🔁 Reopened ×2"],"number":42,` +
+		`"order":["fields","text","labels","alerts"],"owner":null,` +
 		`"status":{"key":"firing","word":"Firing"},"summary":"Queue *full* on #1","title":"QueueFull"}`
 	if got, _ := json.Marshal(l); string(got) != want {
 		t.Fatalf("layout\n%s\nwant\n%s", got, want)
@@ -1220,5 +1225,148 @@ func TestLayoutAssignees(t *testing.T) {
 	o, err := l.Owner.Get()
 	if err != nil || o.Team != nil || len(l.Notices) == 0 || l.Notices[len(l.Notices)-1] != "Escalation chains stopped" {
 		t.Errorf("acknowledged %+v %v", o, l.Notices)
+	}
+}
+
+// orderRenderer renders Root messages as delivery does, its buttons signed by testKeys.
+func orderRenderer() *messages.Renderer {
+	return messages.New(messages.Config{OrgID: 1, PublicURL: "https://muster.example.org",
+		Business: clock.NewManual(time.Date(2026, 10, 9, 12, 30, 0, 0, time.UTC)), Real: clock.Real{}, Keys: testKeys{},
+		Log: logging.New(&bytes.Buffer{}, logging.LevelInfo)})
+}
+
+// orderSource is the Alert Group of C-38.AC-2 as the renderer reads it: #42 "PodDown" with its summary and
+// description, three Alerts on the pods p1 to p3 of the namespace shop in the clusters prod, prod and staging, of which
+// p2 is resolved, on a Route that shows the labels namespace and cluster, under the message layout l, nil for Muster's
+// default.
+func orderSource(l *messages.LayoutSettings) *messages.Source {
+	start := time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
+	s := &messages.Source{ID: 9, PublicID: "AGK7M3QX9P2RTA", Number: 42, Title: "PodDown", Summary: "Pods are down",
+		Description: "The pods of the shop do not answer.", Status: messages.ColourFiring, SeverityLevel: "critical",
+		StartedAt: start, TimeZone: "UTC", TotalAlerts: 3, InstanceLabels: []string{"pod", "instance"},
+		Route: messages.RouteRef{ID: 3, PublicID: "RTK7M3QX9P2RTA", Name: "br", Language: "en",
+			SnoozeDurations: snoozeSeconds, MessageLabels: []string{"namespace", "cluster"}, Layout: l}}
+	for n, cluster := range []string{"prod", "prod", "staging"} {
+		s.Alerts = append(s.Alerts, messages.SourceAlert{Fingerprint: fmt.Sprintf("fp%d", n+1),
+			Labels: map[string]string{"alertname": "PodDown", "namespace": "shop", "cluster": cluster,
+				"pod": fmt.Sprintf("p%d", n+1)}, Annotations: map[string]string{}, StartsAt: start, Firing: n != 1})
+	}
+	return s
+}
+
+// orderLayout is a message layout with the blocks in order and the fields of C-38.AC-2 — Severity, Started, "Firing /
+// total" and the label cluster — that shows every block but the description.
+func orderLayout(order ...string) *messages.LayoutSettings {
+	l := messages.DefaultLayout(messages.CompactAlertsListed)
+	l.Order = order
+	l.Fields = []routing.LayoutField{{Field: routing.FieldSeverity}, {Field: routing.FieldStarted},
+		{Field: routing.FieldFiringTotal}, {Field: routing.FieldLabel, Label: "cluster"}}
+	l.ShowDescription = false
+	return &l
+}
+
+// orderOf is the order of a layout, nil without one.
+func orderOf(l *gen.Layout) []string {
+	if l == nil || l.Order == nil {
+		return nil
+	}
+	out := make([]string, 0, len(*l.Order))
+	for _, b := range *l.Order {
+		out = append(out, string(b))
+	}
+	return out
+}
+
+// TestLayoutOrderEnvelope covers C-38.FR-6, C-38.AC-2 and C-38.AC-11 for the Bridge adapter: under the layout of
+// C-38.AC-2 the envelope's `layout` has the four fields of the layout in its order — the label cluster as one more
+// entry, "2 values" — an empty description, the key labels without cluster and `order` fields, text, alerts, labels,
+// while the body lays the blocks out in the same order; under a layout with the Alert list first and the key labels
+// hidden, `order` is alerts, fields, text, labels and `labels` is an empty list; a layout that hides every block keeps
+// all four in `order` with empty fields, an empty text and null Alerts; Muster's default spells its order out; every
+// envelope passes the schema of api/bridge.yaml, which refuses an order without all four blocks once each; a Route's
+// own template, a line template and the Fallback template send no layout, so no order.
+func TestLayoutOrderEnvelope(t *testing.T) {
+	r, i := orderRenderer(), infoOf(t)
+	envelope := func(t *testing.T, src *messages.Source) (gen.MessageInput, string) {
+		t.Helper()
+		in := postInput(gen.Root, "ch-alerts", content(r.Root(src, messages.MarkupCommonMark).Message, i, nil), false)
+		b, err := json.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := visit(t, bridgeSchema(t, "MessageInput"), b); err != nil {
+			t.Fatalf("%s: %v", b, err)
+		}
+		return in, string(b)
+	}
+	in, raw := envelope(t, orderSource(orderLayout("fields", "text", "alerts", "labels")))
+	l := in.Layout
+	var fields []string
+	for _, f := range l.Fields {
+		fields = append(fields, f.Name+"="+f.Value)
+	}
+	if got := orderOf(l); !slices.Equal(got, []string{"fields", "text", "alerts", "labels"}) ||
+		!slices.Equal(fields, []string{"Severity=critical", "Started=2026-10-09 12:00 UTC", "Firing / total=2 / 3",
+			"cluster=2 values"}) || l.Description != "" || l.Summary != "Pods are down" ||
+		!slices.Equal(l.Labels, []gen.LayoutLabel{{Key: "namespace", Value: "shop"}}) || l.Alerts.IsNull() ||
+		!strings.Contains(raw, `"order":["fields","text","alerts","labels"]`) {
+		t.Fatalf("the layout of C-38.AC-2 %s", raw)
+	}
+	pos := func(s string) int { return strings.Index(in.Body, s) }
+	if pos("critical") < 0 || pos("critical") > pos("Pods are down") || pos("Pods are down") > pos("p1") ||
+		pos("p1") > pos("shop") || strings.Contains(in.Body, "do not answer") {
+		t.Fatalf("the body of C-38.AC-2 is not in the layout's order: %q", in.Body)
+	}
+
+	ac11 := orderLayout("alerts", "fields", "text", "labels")
+	ac11.ShowLabels = false
+	in, raw = envelope(t, orderSource(ac11))
+	if got := orderOf(in.Layout); !slices.Equal(got, []string{"alerts", "fields", "text", "labels"}) ||
+		in.Layout.Labels == nil || len(in.Layout.Labels) != 0 || !strings.Contains(raw, `"labels":[]`) ||
+		in.Layout.Alerts.IsNull() || len(in.Layout.Fields) != 4 || pos("p1") > pos("critical") {
+		t.Fatalf("the layout of C-38.AC-11 %s", raw)
+	}
+
+	hidden := &messages.LayoutSettings{Order: []string{"text", "alerts", "fields", "labels"}, AlertsListed: 5}
+	in, raw = envelope(t, orderSource(hidden))
+	if got := orderOf(in.Layout); !slices.Equal(got, []string{"text", "alerts", "fields", "labels"}) ||
+		!strings.Contains(raw, `"fields":[]`) || !strings.Contains(raw, `"labels":[]`) ||
+		!strings.Contains(raw, `"summary":""`) || !strings.Contains(raw, `"description":""`) ||
+		!strings.Contains(raw, `"alerts":null`) {
+		t.Fatalf("every block hidden %s", raw)
+	}
+
+	if in, raw = envelope(t, orderSource(nil)); !slices.Equal(orderOf(in.Layout),
+		[]string{"fields", "text", "labels", "alerts"}) || len(in.Layout.Fields) != 3 {
+		t.Fatalf("Muster's default %s", raw)
+	}
+
+	for name, change := range map[string]func(*messages.Source){
+		"a Route's own template": func(s *messages.Source) { tpl := "{{ .AlertGroup.Title }}"; s.Route.RootMessage = &tpl },
+		"a line template":        func(s *messages.Source) { tpl := "{{ .Labels.pod }}"; s.Route.Line = &tpl },
+		"the Fallback template":  func(s *messages.Source) { tpl := "{{ fail }}"; s.Route.RootMessage = &tpl },
+	} {
+		src := orderSource(ac11)
+		change(src)
+		if in, raw := envelope(t, src); in.Layout != nil || strings.Contains(raw, `"order"`) {
+			t.Errorf("%s: %s", name, raw)
+		}
+	}
+
+	schema := bridgeSchema(t, "Layout")
+	in, _ = envelope(t, orderSource(ac11))
+	for _, order := range [][]gen.LayoutBlock{{gen.LayoutBlockAlerts, gen.LayoutBlockFields, gen.LayoutBlockText},
+		{gen.LayoutBlockAlerts, gen.LayoutBlockFields, gen.LayoutBlockText, gen.LayoutBlockText},
+		{gen.LayoutBlockAlerts, gen.LayoutBlockFields, gen.LayoutBlockText, gen.LayoutBlockLabels, "people"}} {
+		bad := *in.Layout
+		bad.Order = &order
+		if b, _ := json.Marshal(bad); visit(t, schema, b) == nil {
+			t.Errorf("the schema takes the order %v", order)
+		}
+	}
+	bad := *in.Layout
+	bad.Order = nil
+	if b, _ := json.Marshal(bad); visit(t, schema, b) != nil || strings.Contains(string(b), `"order"`) {
+		t.Errorf("a layout of an earlier version without order does not pass: %s", b)
 	}
 }
