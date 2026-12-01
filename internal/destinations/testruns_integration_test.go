@@ -91,9 +91,9 @@ func TestIntegrationTestRuns(t *testing.T) {
 				t0)
 		}
 		anna := user("SR0000000000AN", "anna", "Anna")
-		user("SR0000000000OL", "olga", "Olga")
+		user("SR0000000000B2", "olga", "Olga")
 		ci := id(`INSERT INTO service_accounts (org_id, public_id, name, role, status, created_at, updated_at)
-			VALUES ($1, 'SA0000000000CI', 'ci', 'admin', 'active', $2, $2) RETURNING id`, org.ID, t0)
+			VALUES ($1, 'SA0000000000C1', 'ci', 'admin', 'active', $2, $2) RETURNING id`, org.ID, t0)
 		mm := id(`INSERT INTO connections (org_id, public_id, type, name, mattermost_server_url, bot_token_ciphertext,
 			bot_token_key_id, bot_token_updated_at, limiter_limit, limiter_per_seconds, created_at, updated_at)
 			VALUES ($1, 'CN0000000000MM', 'mattermost', 'mm', 'http://mm', '\x01', 'k1', $2, 1, 1, $2, $2)
@@ -107,8 +107,8 @@ func TestIntegrationTestRuns(t *testing.T) {
 				VALUES ($1, $2, 'mattermost', $2, $3, 'team', 'chan', '{}', 1, 1, 'healthy', $4, $4) RETURNING id`,
 				org.ID, publicID, mm, t0)
 		}
-		infra := dest("DS0000000000IN")
-		dest("DS0000000000OT")
+		infra := dest("DS0000000000D1")
+		dest("DS0000000000D2")
 		route := func(publicID, name, lang string, position int) int64 {
 			r := id(`INSERT INTO routes (org_id, public_id, name, position, urgent, group_key, reopen_window_seconds,
 				grace_period_seconds, urgent_rise_removes_ack, snooze_durations_seconds, thread_batching_window_seconds,
@@ -120,12 +120,12 @@ func TestIntegrationTestRuns(t *testing.T) {
 				org.ID, r, infra, t0)
 			return r
 		}
-		billing := route("RT0000000000BI", "Billing", "en", 10)
-		route("RT0000000000IN", "Infrastructure", "ru", 11)
+		billing := route("RT0000000000R1", "Billing", "en", 10)
+		route("RT0000000000R2", "Infrastructure", "ru", 11)
 		ms := mentions.New(org.ID, d.Pool)
 		ms.Wire(nil, nil, business)
 		if err := ms.WriteEntries(ctx, d.Pool, infra, []mentions.EntryInput{{Target: mentions.EntryTarget{
-			Kind: mentions.TargetUser, UserID: "SR0000000000OL"}, Events: []string{mentions.KindNewAlertGroup}}},
+			Kind: mentions.TargetUser, UserID: "SR0000000000B2"}, Events: []string{mentions.KindNewAlertGroup}}},
 			t0); err != nil {
 			t.Fatal(err)
 		}
@@ -138,19 +138,19 @@ func TestIntegrationTestRuns(t *testing.T) {
 		runs := destinations.NewTestRuns(svc, destinations.NewRunStore(d.Pool),
 			map[string]delivery.Stepper{destinations.TypeMattermost: stepper})
 		person := destinations.Requester{Actor: audit.User(anna, "SR0000000000AN"), Transport: audit.TransportAPI}
-		robot := destinations.Requester{Actor: audit.ServiceAccount(ci, "SA0000000000CI"),
+		robot := destinations.Requester{Actor: audit.ServiceAccount(ci, "SA0000000000C1"),
 			Transport: audit.TransportAPI}
-		before, err := svc.Get(ctx, "DS0000000000IN")
+		before, err := svc.Get(ctx, "DS0000000000D1")
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		a, err := runs.Create(ctx, person, "DS0000000000IN", destinations.Source{Kind: destinations.SourceExample},
+		a, err := runs.Create(ctx, person, "DS0000000000D1", destinations.Source{Kind: destinations.SourceExample},
 			"critical")
 		if err != nil {
 			t.Fatal(err)
 		}
-		b, err := runs.Create(ctx, robot, "DS0000000000IN", destinations.Source{Kind: destinations.SourceExample}, "")
+		b, err := runs.Create(ctx, robot, "DS0000000000D1", destinations.Source{Kind: destinations.SourceExample}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -170,7 +170,7 @@ func TestIntegrationTestRuns(t *testing.T) {
 		}
 		for range 7 {
 			business.Advance(time.Minute)
-			if _, err := runs.Step(ctx, person, "DS0000000000IN", a.PublicID); err != nil {
+			if _, err := runs.Step(ctx, person, "DS0000000000D1", a.PublicID); err != nil {
 				t.Fatal(err)
 			}
 			if n := count(`SELECT step_number FROM destination_test_runs WHERE public_id = $1`, b.PublicID); n != 1 {
@@ -180,20 +180,20 @@ func TestIntegrationTestRuns(t *testing.T) {
 		if n := count(`SELECT count(*) FROM destination_test_runs WHERE public_id = $1`, a.PublicID); n != 0 {
 			t.Errorf("the run that made its last step is still there")
 		}
-		if _, err := runs.Step(ctx, person, "DS0000000000IN", a.PublicID); !errors.Is(err,
+		if _, err := runs.Step(ctx, person, "DS0000000000D1", a.PublicID); !errors.Is(err,
 			destinations.ErrRunNotFound) {
 			t.Errorf("a ninth step: %v", err)
 		}
-		if _, err := runs.Get(ctx, "DS0000000000OT", b.PublicID); !errors.Is(err, destinations.ErrRunNotFound) {
+		if _, err := runs.Get(ctx, "DS0000000000D2", b.PublicID); !errors.Is(err, destinations.ErrRunNotFound) {
 			t.Errorf("a run of another destination: %v", err)
 		}
-		if got, err := runs.Get(ctx, "DS0000000000IN", b.PublicID); err != nil || got.NextStep != messages.StepNewAlert ||
+		if got, err := runs.Get(ctx, "DS0000000000D1", b.PublicID); err != nil || got.NextStep != messages.StepNewAlert ||
 			!got.ExpiresAt.Equal(t0.Add(time.Hour)) {
 			t.Errorf("read %+v %v", got, err)
 		}
 		// The run of the Service account idles past the timeout: the next step that finds it deletes it.
 		business.Set(t0.Add(61 * time.Minute))
-		if _, err := runs.Step(ctx, robot, "DS0000000000IN", b.PublicID); !errors.Is(err, destinations.ErrRunNotFound) {
+		if _, err := runs.Step(ctx, robot, "DS0000000000D1", b.PublicID); !errors.Is(err, destinations.ErrRunNotFound) {
 			t.Errorf("a step after the timeout: %v", err)
 		}
 		if n := count(`SELECT count(*) FROM destination_test_runs`); n != 0 {
@@ -213,13 +213,13 @@ func TestIntegrationTestRuns(t *testing.T) {
 			+ (SELECT count(*) FROM notes)`); n != 0 {
 			t.Errorf("a run wrote %d rows outside its own", n)
 		}
-		after, err := svc.Get(ctx, "DS0000000000IN")
+		after, err := svc.Get(ctx, "DS0000000000D1")
 		if err != nil || len(after.MentionWarnings) != len(before.MentionWarnings) || after.Version != before.Version {
 			t.Errorf("the destination changed: %+v → %+v", before.MentionWarnings, after.MentionWarnings)
 		}
 		// The example takes the language of the first Route by name: Billing, English; without it, Infrastructure.
 		exec(`DELETE FROM route_destinations WHERE route_id = $1`, billing)
-		c, err := runs.Create(ctx, person, "DS0000000000IN", destinations.Source{Kind: destinations.SourceExample}, "")
+		c, err := runs.Create(ctx, person, "DS0000000000D1", destinations.Source{Kind: destinations.SourceExample}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -227,10 +227,10 @@ func TestIntegrationTestRuns(t *testing.T) {
 			stepper.ins[0].Source.Route.Language != messages.LanguageEnglish {
 			t.Errorf("languages %q then %q", stepper.ins[0].Source.Route.Language, lang)
 		}
-		if err := runs.End(ctx, "DS0000000000OT", c.PublicID); !errors.Is(err, destinations.ErrRunNotFound) {
+		if err := runs.End(ctx, "DS0000000000D2", c.PublicID); !errors.Is(err, destinations.ErrRunNotFound) {
 			t.Errorf("end through another destination: %v", err)
 		}
-		if err := runs.End(ctx, "DS0000000000IN", c.PublicID); err != nil {
+		if err := runs.End(ctx, "DS0000000000D1", c.PublicID); err != nil {
 			t.Fatal(err)
 		}
 		if n := count(`SELECT count(*) FROM destination_test_runs`); n != 0 {
