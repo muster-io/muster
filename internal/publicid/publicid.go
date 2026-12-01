@@ -26,6 +26,7 @@ const (
 	CheckRun           Prefix = "CR"
 	DeliveryEvent      Prefix = "DE"
 	Destination        Prefix = "DS"
+	DestinationTestRun Prefix = "DT"
 	EscalationChain    Prefix = "EC"
 	EscalationRun      Prefix = "ER"
 	GatewayContact     Prefix = "GC"

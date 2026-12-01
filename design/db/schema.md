@@ -307,7 +307,7 @@ and the Alert Groups each Storm counts, `storm_alert_groups` (0043), and the Esc
 the Pages with their people and the runs of the Notification rules, `pages`, `page_users` and `notification_rule_runs`
 (0049), and the Assignees of Alert Groups, `alert_group_assignees` (0050), and the Maintenance windows,
 `maintenance_windows` (0063), and the windows that keep Alert Groups back, `alert_group_maintenance_windows` (0065),
-which makes 93 tables.
+and the step-by-step tests of Destinations, `destination_test_runs` (0067), which makes 94 tables.
 
 | Group | Tables | Writer | Retention |
 |---|---|---|---|
@@ -316,7 +316,7 @@ which makes 93 tables.
 | Organization | `organizations`, `outbound_policies`, `alert_group_counters` | organization; `alert_group_counters` only `groups` | — |
 | Users and sign-in | `users`, `user_totp`, `user_recovery_codes`, `sessions`, `sign_in_throttles`, `password_setups`, `oidc_auth_requests`, `oidc_settings`, `oidc_checks` | users / auth | expired rows pruned |
 | API tokens | `service_accounts`, `api_tokens`, `api_token_permissions` | users / auth | — |
-| Messengers | `connections`, `destinations`, `destination_secrets`, `mention_entries`, `account_links`, `account_link_requests`, `bridge_events_seen` | destinations, account links, connections; `teams` clears `destinations.owning_team_id` when it deletes the Team; `mention_entries` mentions, called by destinations at a save and by teams when a Team names a Destination | expired requests and handled Bridge event ids pruned; `mention_entries` with their Destination's row |
+| Messengers | `connections`, `destinations`, `destination_secrets`, `destination_test_runs`, `mention_entries`, `account_links`, `account_link_requests`, `bridge_events_seen` | destinations, account links, connections; `teams` clears `destinations.owning_team_id` when it deletes the Team; `mention_entries` mentions, called by destinations at a save and by teams when a Team names a Destination | expired requests and handled Bridge event ids pruned; `mention_entries` with their Destination's row; `destination_test_runs` when they end or idle past `destination_test.idle_timeout`, lazily, and with their Destination's row |
 | Ingestion | `integrations`, `integration_tokens`, `ingest_claims`, **`stored_snapshots`**, **`snapshot_bodies`** | integrations, ingest | 14 days, daily partitions |
 | Snapshot semantics | `alertmanager_routes`, `alertmanager_groups`, `alerts`, `alert_presences`, `alert_teams` | ingest, routing; `alert_teams` routing, and `groups`, which only adds | 90 days after resolution, batched delete; `alert_teams` with its Alert |
 | Routing | `routes`, `route_matchers`, `route_destinations`, `route_escalation_chains`, `route_suggestion_dismissals` | routing; `teams` clears `routes.owning_team_id` when it deletes the Team | `route_escalation_chains` with its chain |
@@ -1132,6 +1132,18 @@ Serves C-11.FR-18, C-12.FR-8, C-13, C-14, C-15, C-18, C-22, C-24;
   "Team {Team}" for every event when no entry names that Team.
 - **`destination_secrets`** — the named Secrets of an outgoing webhook, referenced as `{{ .Secrets.<name> }}`; the name
   is checked to be a template identifier.
+- **`destination_test_runs`** (migration 0067, C-42.FR-1) — the step-by-step tests of a Destination, one row per run,
+  so that any replica makes its next step: its `public_id` (`DT`), its Destination (`ON DELETE CASCADE`), who started
+  it — `created_by_user_id` or `created_by_service_account_id`, exactly one (`destination_test_runs_creator_check`) —
+  its `source` (the `TestSource` as JSON), its `severity_level`, `step_number`, how many of its eight steps were made,
+  `results`, the result of each step made or tried, in order, with its requests masked, and `message_ref`, the Root
+  message's identifier in its messenger once the first step posted it, which lives as long as the run (journal D768).
+  `last_step_at` is the business time of its last step, or of its start before one. A run is deleted when its last step
+  is made, by `deleteDestinationTestRun`, and once it has made no step for `destination_test.idle_timeout`: the next
+  step, read or new run of its Destination that finds it so deletes it, with no Leader task (ADR-0007), through
+  `destination_test_runs_last_step_idx` `(org_id, last_step_at)`; `destination_test_runs_destination_idx`
+  `(org_id, destination_id)` serves the reads of a Destination's runs. Nothing points at its Test messages, which stay
+  in the messenger (C-42.FR-6). A soft-deleted Destination's runs answer `404` with it and stay until its row goes.
 - **`account_links`** — a new, replaced or removed link, and a link made again whose username or display name
   changed, insert a row `account_links` of `open_group_updates` in the transaction of the change, under the lock of
   the User, unless one of the User is still unclaimed (migration 0040, [section 5](#5-queues-and-claims)). The identity
