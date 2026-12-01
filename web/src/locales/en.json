@@ -906,6 +906,57 @@
       "slack": "Slack"
     }
   },
+  "dashboard": {
+    "change": {
+      "days_one": "{{count}} day",
+      "days_other": "{{count}} days",
+      "percent": "{{value}} %",
+      "vsPrevious": "vs the previous {{period}}",
+      "vsPreviousDay": "vs the previous day"
+    },
+    "chart": {
+      "ackMedian": "Median time to acknowledge",
+      "below_one": "{{count}} below critical",
+      "below_other": "{{count}} below critical",
+      "belowColumn": "Below critical",
+      "captionDays": "Alert Groups per day of start",
+      "captionHours": "Alert Groups per hour of start",
+      "critical_one": "{{count}} critical",
+      "critical_other": "{{count}} critical",
+      "criticalColumn": "Critical",
+      "day": "Day",
+      "groups_one": "{{count}} Alert Group",
+      "groups_other": "{{count}} Alert Groups",
+      "hint": "Alert Groups per day of start, critical and below critical, with the median times of each day; a period of one day goes by hour. In your time zone, {{timeZone}}.",
+      "hour": "Hour",
+      "resolveMedian": "Median time to resolve",
+      "summary": "{{groups}}: {{critical}}, {{below}}",
+      "title": "Volume and times per day"
+    },
+    "controls": "Period and filters of the dashboard",
+    "empty": "No Alert Groups started in this period.",
+    "figures": {
+      "alertGroups": "Alert Groups",
+      "alertGroupsHint": "Started in the period.",
+      "median": "median",
+      "openNow": "Open now",
+      "openNowHint": "Open Alert Groups that match the filters now, whatever the period.",
+      "p95": "95th percentile",
+      "timeToAcknowledge": "Time to acknowledge",
+      "timeToAcknowledgeHint": "From the start to the first acknowledgement, over the Alert Groups acknowledged at least once.",
+      "timeToResolve": "Time to resolve",
+      "timeToResolveHint": "From the start to the resolve, over the resolved Alert Groups."
+    },
+    "filters": {
+      "done": "Show dashboard",
+      "firstAcknowledgedByHint": "Not applied to Open now and its links."
+    },
+    "hint": "Alert Groups that started in the period and match the filters, against the period of the same length just before it. Days are split in your time zone, {{timeZone}}.",
+    "openInStatistics": "Open in Statistics",
+    "refresh": "Refresh",
+    "title": "Dashboard",
+    "tryAgain": "Try again"
+  },
   "deliveries": {
     "entries": {
       "label": "Reached by",

@@ -8,6 +8,7 @@ depends_on: [S-223, S-175, S-159, S-136, S-030]
 covers: [C-40.FR-1, C-40.FR-2, C-40.FR-3, C-40.FR-4, C-40.FR-5, C-40.FR-8, C-40.FR-9, C-40.FR-11, C-40.AC-1, C-40.AC-3, C-40.AC-6, C-40.AC-7, C-40.AC-8]
 files_touched:
   - web/src/routes/index.tsx
+  - web/src/routes/statistics.tsx
   - web/src/components/home-dashboard.tsx
   - web/src/components/home-dashboard.test.tsx
   - web/src/components/dashboard-part.tsx
@@ -86,7 +87,7 @@ issue: 832
 - **Texts** (EN / RU; `en.json` and `ru.json` are the real files; a missing key fails CI): "Dashboard" / «Дашборд»;
   "Period" / «Период»; "Last 7 days" / «Последние 7 дней»; "Refresh" / «Обновить»; "Open in Statistics" / «Открыть в
   статистике»; "Alert Groups" / «Группы алертов»; "Time to acknowledge" / «Время до подтверждения»; "Time to resolve" /
-  «Время до решения»; "median" / «медиана»; "95th percentile" / «95-й процентиль»; "vs the previous {period}" / «к
+  «Время до закрытия»; "median" / «медиана»; "95th percentile" / «95-й перцентиль»; "vs the previous {period}" / «к
   предыдущим {period}»; "Open now" / «Открыто сейчас»; "Firing", "Acknowledged", "Snoozed", "Unclaimed" as the list's
   words; "Volume and times per day" / «Объём и время по дням»; "No Alert Groups started in this period." / «За этот
   период не начато ни одной группы алертов.»; "Try again" / «Повторить»; the hints of each part. Russian plurals for the
@@ -149,6 +150,8 @@ None.
 - No charting dependency: the chart is drawn like the statistics page's, in SVG sized by attributes, because the Content
   Security Policy of the app listener is `style-src 'self'` and a library would need the licence statement of ADR-0001.
 - The design pass of the UI belongs to the later layers (journal D315); this section uses the existing components.
+- "Period" moves from `web/src/routes/statistics.tsx` into `statistics-filters.tsx`, so that the statistics page and
+  the Home page share it with the filters; the statistics page imports it from there.
 
 ## Coverage
 
