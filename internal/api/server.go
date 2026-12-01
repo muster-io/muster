@@ -216,11 +216,13 @@ type Config struct {
 	Directory    UserDirectory
 	Connections  Connections
 	Destinations Destinations
-	Webhooks     Webhooks
-	Deliveries   Deliveries
-	Templates    Templates
-	Links        Links
-	AccountLinks AccountLinks
+	// DestinationTestRuns are the step-by-step tests of the Destinations (C-42).
+	DestinationTestRuns DestinationTestRuns
+	Webhooks            Webhooks
+	Deliveries          Deliveries
+	Templates           Templates
+	Links               Links
+	AccountLinks        AccountLinks
 	// GatewayContacts are the contacts of people at the Notification gateways (C-30.FR-3).
 	GatewayContacts GatewayContacts
 	// NotificationRules are the Notification rules of the Users (C-31).
@@ -264,6 +266,7 @@ type Server struct {
 	directory         UserDirectory
 	connections       Connections
 	destinations      Destinations
+	testRuns          DestinationTestRuns
 	webhooks          Webhooks
 	deliveries        Deliveries
 	templates         Templates
@@ -330,8 +333,9 @@ var implemented = map[string]bool{
 	"UpdateDestination": true, "CheckDestination": true, "ListDestinationSecrets": true, "SetDestinationSecret": true,
 	"DeleteDestinationSecret": true, "GetSigningSecret": true, "GenerateSigningSecret": true,
 	"RetirePreviousSigningSecret": true, "TestDestination": true, "PreviewDestination": true,
-	"ListMyAccountLinks": true, "ListLinkableConnections": true, "DeleteMyAccountLink": true,
-	"StartTelegramLink": true, "StartMattermostLink": true, "ConfirmMattermostLink": true,
+	"CreateDestinationTestRun": true, "GetDestinationTestRun": true, "DeleteDestinationTestRun": true,
+	"CreateDestinationTestRunStep": true, "ListMyAccountLinks": true, "ListLinkableConnections": true,
+	"DeleteMyAccountLink": true, "StartTelegramLink": true, "StartMattermostLink": true, "ConfirmMattermostLink": true,
 	"StartBridgeLink": true, "StartBridgeCodeLink": true, "ConfirmBridgeLink": true,
 	"StartSlackLink": true, "ConfirmSlackLink": true,
 	"ListUserAccountLinks": true, "DeleteUserAccountLink": true, "GetSystemStatus": true, "GetKeyring": true,
@@ -386,7 +390,8 @@ func New(cfg Config) (*Server, error) {
 		organization: cfg.Organization, keyring: cfg.Keyring, notices: cfg.Notices, live: cfg.Live, oidc: cfg.OIDC, tokens: cfg.Tokens,
 		integrations: cfg.Integrations, snapshots: cfg.Snapshots, alerts: cfg.Alerts, routes: cfg.Routes,
 		alertGroups: cfg.AlertGroups, commands: cfg.Commands, directory: cfg.Directory,
-		connections: cfg.Connections, destinations: cfg.Destinations, webhooks: cfg.Webhooks, deliveries: cfg.Deliveries, templates: cfg.Templates, links: cfg.Links,
+		connections: cfg.Connections, destinations: cfg.Destinations, testRuns: cfg.DestinationTestRuns,
+		webhooks: cfg.Webhooks, deliveries: cfg.Deliveries, templates: cfg.Templates, links: cfg.Links,
 		accountLinks: cfg.AccountLinks, gatewayContacts: cfg.GatewayContacts, notificationRules: cfg.NotificationRules, systemStatus: cfg.SystemStatus, requestLog: cfg.RequestLog, teams: cfg.Teams,
 		schedules: cfg.Schedules, icalFeeds: cfg.IcalFeeds, escalationChains: cfg.EscalationChains,
 		chainRuns: cfg.ChainRuns, trustedProxies: cfg.TrustedProxies, log: cfg.Log, real: cfg.Real,

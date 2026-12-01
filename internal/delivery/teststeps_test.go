@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright The Muster Authors
+
+package delivery_test
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/muster-io/muster/internal/delivery"
+	"github.com/muster-io/muster/internal/mentions"
+	"github.com/muster-io/muster/internal/messages"
+)
+
+// TestStepPlans is C-42.FR-2 with the Loud and Quiet table: created posts the Root message Loud for new_alert_group;
+// new_alert edits it and replies Loud for new_alerts; acknowledge, snooze, resolve and unresolve are Quiet edits; the
+// Reminder replies Loud to the Owner and the Takeover edits and replies Loud to the previous Owner; every step of a run
+// has a plan, in their order, and nothing else does.
+func TestStepPlans(t *testing.T) {
+	want := []struct {
+		root     delivery.RootChange
+		reply    bool
+		loud     bool
+		mentions []string
+		first    string
+	}{
+		{delivery.RootCreate, false, true, []string{mentions.KindNewAlertGroup}, delivery.RequestMessage},
+		{delivery.RootEdit, true, true, []string{mentions.KindNewAlerts}, delivery.RequestUpdate},
+		{delivery.RootEdit, false, false, nil, delivery.RequestUpdate},
+		{delivery.RootNone, true, true, []string{mentions.Owner}, delivery.RequestReply},
+		{delivery.RootEdit, true, true, []string{mentions.PreviousOwner}, delivery.RequestUpdate},
+		{delivery.RootEdit, false, false, nil, delivery.RequestUpdate},
+		{delivery.RootEdit, false, false, nil, delivery.RequestUpdate},
+		{delivery.RootEdit, false, false, nil, delivery.RequestUpdate},
+	}
+	for i, step := range messages.TestRunSteps {
+		p, ok := delivery.PlanOf(step)
+		w := want[i]
+		if !ok || p.Root != w.root || p.Reply != w.reply || p.Loud != w.loud || !slices.Equal(p.Mentions, w.mentions) ||
+			p.FirstRequest() != w.first {
+			t.Errorf("%s: %+v, first request %s", step, p, p.FirstRequest())
+		}
+	}
+	if _, ok := delivery.PlanOf("press"); ok {
+		t.Error("a plan of no step")
+	}
+}
+
+// TestStepOutcome is C-42.FR-3 and FR-10: a step succeeded when it had requests and each did; a request left unless
+// it was limited or refused by the outbound address policy, which is what a stepper records as sent.
+func TestStepOutcome(t *testing.T) {
+	ok := delivery.TestStep{Name: delivery.RequestUpdate, ErrorClass: delivery.ClassNone}
+	failed := delivery.TestStep{Name: delivery.RequestReply, ErrorClass: "transient"}
+	limited := delivery.TestStep{Name: delivery.RequestMessage, ErrorClass: delivery.ClassLimited}
+	blocked := delivery.TestStep{Name: delivery.RequestMessage, ErrorClass: delivery.ClassBlocked}
+	cases := []struct {
+		requests []delivery.TestStep
+		ok       bool
+	}{
+		{nil, false},
+		{[]delivery.TestStep{ok}, true},
+		{[]delivery.TestStep{ok, failed}, false},
+		{[]delivery.TestStep{limited}, false},
+	}
+	for i, c := range cases {
+		if o := (delivery.StepOutcome{Requests: c.requests}); o.OK() != c.ok {
+			t.Errorf("case %d: ok %v", i, o.OK())
+		}
+	}
+	if !delivery.Left(ok) || !delivery.Left(failed) || delivery.Left(limited) || delivery.Left(blocked) {
+		t.Error("what left")
+	}
+}
+
+// TestStepPlanOn is C-42.FR-2 with C-36.FR-2 and FR-3: on a Route whose Loud events leave out the one that governs a
+// step, the step is Quiet and mentions nobody, with the same messages; the Reminder and the Takeover stay Loud on every
+// Route, and a Route listing every Loud event changes nothing.
+func TestStepPlanOn(t *testing.T) {
+	none := []string{}
+	for _, step := range messages.TestRunSteps {
+		p, _ := delivery.PlanOf(step)
+		on := p.On(none)
+		governed := step == messages.StepCreated || step == messages.StepNewAlert
+		if governed && (on.Loud || on.Mentions != nil || on.Root != p.Root || on.Reply != p.Reply) {
+			t.Errorf("%s on a quiet route: %+v", step, on)
+		}
+		if !governed && (on.Loud != p.Loud || !slices.Equal(on.Mentions, p.Mentions)) {
+			t.Errorf("%s changed on a quiet route: %+v", step, on)
+		}
+		if all := p.On(mentions.Events); all.Loud != p.Loud || !slices.Equal(all.Mentions, p.Mentions) {
+			t.Errorf("%s on a route with every loud event: %+v", step, all)
+		}
+	}
+	created, _ := delivery.PlanOf(messages.StepCreated)
+	if !created.On([]string{mentions.KindNewAlertGroup}).Loud || created.On([]string{mentions.KindNewAlerts}).Loud {
+		t.Error("created follows new_alert_group alone")
+	}
+}
+
+// TestStepButtons is C-42.FR-5: the buttons of a step's result are those of its Root message and, when the step
+// replies, those of its reply.
+func TestStepButtons(t *testing.T) {
+	m := messages.TestStepMessages{Root: messages.Message{Buttons: []messages.Button{{Command: "unacknowledge",
+		Label: "Unack"}}}, Reply: &messages.Message{Buttons: []messages.Button{{Command: "still_on_it",
+		Label: "Still on it"}}}}
+	reminder, _ := delivery.PlanOf(messages.StepReminder)
+	got := delivery.StepButtons(m, reminder)
+	if len(got) != 2 || got[0] != (delivery.StepButton{Message: delivery.ButtonOnRoot, Command: "unacknowledge",
+		Label: "Unack"}) || got[1].Message != delivery.ButtonOnReply || got[1].Command != "still_on_it" {
+		t.Errorf("reminder %+v", got)
+	}
+	ack, _ := delivery.PlanOf(messages.StepAcknowledge)
+	if got := delivery.StepButtons(m, ack); len(got) != 1 {
+		t.Errorf("acknowledge %+v", got)
+	}
+	if got := delivery.StepButtons(messages.TestStepMessages{}, ack); got == nil || len(got) != 0 {
+		t.Errorf("none %+v", got)
+	}
+}

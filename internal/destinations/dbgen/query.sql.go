@@ -28,6 +28,74 @@ func (q *Queries) DeleteDestinationRoutes(ctx context.Context, arg DeleteDestina
 	return err
 }
 
+const deleteDestinationTestRun = `-- name: DeleteDestinationTestRun :execrows
+DELETE FROM destination_test_runs
+WHERE org_id = $1 AND destination_id = $2 AND public_id = $3
+`
+
+type DeleteDestinationTestRunParams struct {
+	OrgID         int64
+	DestinationID int64
+	PublicID      string
+}
+
+// DeleteDestinationTestRun ends the run public_id of the Destination.
+func (q *Queries) DeleteDestinationTestRun(ctx context.Context, arg DeleteDestinationTestRunParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteDestinationTestRun, arg.OrgID, arg.DestinationID, arg.PublicID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteIdleDestinationTestRuns = `-- name: DeleteIdleDestinationTestRuns :many
+WITH gone AS (
+    DELETE FROM destination_test_runs r
+    WHERE r.org_id = $1 AND r.id IN (
+        SELECT i.id FROM destination_test_runs i
+        WHERE i.org_id = $1 AND i.last_step_at <= $2::timestamptz
+        FOR UPDATE SKIP LOCKED)
+    RETURNING r.public_id, r.destination_id
+)
+SELECT g.public_id, d.public_id AS destination_public_id
+FROM gone g
+JOIN destinations d ON d.org_id = $1 AND d.id = g.destination_id
+ORDER BY g.public_id
+`
+
+type DeleteIdleDestinationTestRunsParams struct {
+	OrgID      int64
+	IdleBefore time.Time
+}
+
+type DeleteIdleDestinationTestRunsRow struct {
+	PublicID            string
+	DestinationPublicID string
+}
+
+// DeleteIdleDestinationTestRuns ends the runs of the Organization that made no step since idle_before
+// (destination_test.idle_timeout ago), lazily (no Leader task), with the public_id of each and of its Destination. A
+// run whose row a step or another expiry holds is skipped, so that nothing waits on it; the next expiry finds it.
+func (q *Queries) DeleteIdleDestinationTestRuns(ctx context.Context, arg DeleteIdleDestinationTestRunsParams) ([]DeleteIdleDestinationTestRunsRow, error) {
+	rows, err := q.db.Query(ctx, deleteIdleDestinationTestRuns, arg.OrgID, arg.IdleBefore)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DeleteIdleDestinationTestRunsRow{}
+	for rows.Next() {
+		var i DeleteIdleDestinationTestRunsRow
+		if err := rows.Scan(&i.PublicID, &i.DestinationPublicID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getDestination = `-- name: GetDestination :one
 SELECT d.id, d.public_id, d.type, d.name, c.public_id AS connection_public_id, d.mattermost_team_id,
        d.mattermost_channel_id, d.mattermost_team_name, d.mattermost_channel_name, d.telegram_channel_id,
@@ -152,6 +220,150 @@ func (q *Queries) GetDestination(ctx context.Context, arg GetDestinationParams) 
 	return i, err
 }
 
+const getDestinationTestRun = `-- name: GetDestinationTestRun :one
+SELECT id, public_id, created_by_user_id, created_by_service_account_id, source, severity_level, step_number, results,
+       message_ref, created_at, last_step_at
+FROM destination_test_runs
+WHERE org_id = $1 AND destination_id = $2 AND public_id = $3
+`
+
+type GetDestinationTestRunParams struct {
+	OrgID         int64
+	DestinationID int64
+	PublicID      string
+}
+
+type GetDestinationTestRunRow struct {
+	ID                        int64
+	PublicID                  string
+	CreatedByUserID           pgtype.Int8
+	CreatedByServiceAccountID pgtype.Int8
+	Source                    []byte
+	SeverityLevel             string
+	StepNumber                int32
+	Results                   []byte
+	MessageRef                pgtype.Text
+	CreatedAt                 time.Time
+	LastStepAt                time.Time
+}
+
+// GetDestinationTestRun reads the run public_id of the Destination.
+func (q *Queries) GetDestinationTestRun(ctx context.Context, arg GetDestinationTestRunParams) (GetDestinationTestRunRow, error) {
+	row := q.db.QueryRow(ctx, getDestinationTestRun, arg.OrgID, arg.DestinationID, arg.PublicID)
+	var i GetDestinationTestRunRow
+	err := row.Scan(
+		&i.ID,
+		&i.PublicID,
+		&i.CreatedByUserID,
+		&i.CreatedByServiceAccountID,
+		&i.Source,
+		&i.SeverityLevel,
+		&i.StepNumber,
+		&i.Results,
+		&i.MessageRef,
+		&i.CreatedAt,
+		&i.LastStepAt,
+	)
+	return i, err
+}
+
+const getTestRunRoute = `-- name: GetTestRunRoute :one
+SELECT r.language, r.loud_events
+FROM route_destinations rd
+JOIN routes r ON r.org_id = rd.org_id AND r.id = rd.route_id
+WHERE rd.org_id = $1 AND rd.destination_id = $2 AND r.deleted_at IS NULL
+ORDER BY r.name, r.id
+LIMIT 1
+`
+
+type GetTestRunRouteParams struct {
+	OrgID         int64
+	DestinationID int64
+}
+
+type GetTestRunRouteRow struct {
+	Language   string
+	LoudEvents []string
+}
+
+// GetTestRunRoute reads the first Route, by name, that names the Destination: its language, which the built-in texts
+// of a run from the built-in example take (C-42.FR-11), and its Loud events (C-36.FR-2).
+func (q *Queries) GetTestRunRoute(ctx context.Context, arg GetTestRunRouteParams) (GetTestRunRouteRow, error) {
+	row := q.db.QueryRow(ctx, getTestRunRoute, arg.OrgID, arg.DestinationID)
+	var i GetTestRunRouteRow
+	err := row.Scan(&i.Language, &i.LoudEvents)
+	return i, err
+}
+
+const getTestRunRouteLoudEvents = `-- name: GetTestRunRouteLoudEvents :one
+SELECT loud_events
+FROM routes
+WHERE org_id = $1 AND deleted_at IS NULL
+  AND (public_id = $2::text OR ($2::text = '' AND is_default))
+`
+
+type GetTestRunRouteLoudEventsParams struct {
+	OrgID    int64
+	PublicID string
+}
+
+// GetTestRunRouteLoudEvents reads the Loud events of the Route public_id, or of the Default route for an empty one,
+// which decide whether the steps of a run that they govern are Loud (C-36.FR-2, FR-3).
+func (q *Queries) GetTestRunRouteLoudEvents(ctx context.Context, arg GetTestRunRouteLoudEventsParams) ([]string, error) {
+	row := q.db.QueryRow(ctx, getTestRunRouteLoudEvents, arg.OrgID, arg.PublicID)
+	var loud_events []string
+	err := row.Scan(&loud_events)
+	return loud_events, err
+}
+
+const getTestRunServiceAccount = `-- name: GetTestRunServiceAccount :one
+SELECT name FROM service_accounts WHERE org_id = $1 AND id = $2
+`
+
+type GetTestRunServiceAccountParams struct {
+	OrgID int64
+	ID    int64
+}
+
+// GetTestRunServiceAccount reads the name of the Service account whose token runs a test.
+func (q *Queries) GetTestRunServiceAccount(ctx context.Context, arg GetTestRunServiceAccountParams) (string, error) {
+	row := q.db.QueryRow(ctx, getTestRunServiceAccount, arg.OrgID, arg.ID)
+	var name string
+	err := row.Scan(&name)
+	return name, err
+}
+
+const getTestRunUser = `-- name: GetTestRunUser :one
+SELECT u.name, coalesce(al.username, '')::text AS username, (al.user_id IS NOT NULL)::boolean AS linked
+FROM users u
+JOIN destinations d ON d.org_id = u.org_id AND d.id = $1
+LEFT JOIN account_links al ON al.org_id = u.org_id AND al.user_id = u.id AND al.messenger = d.type
+                          AND (d.type = 'telegram' OR al.connection_id = d.connection_id)
+WHERE u.org_id = $2 AND u.id = $3
+`
+
+type GetTestRunUserParams struct {
+	DestinationID int64
+	OrgID         int64
+	UserID        int64
+}
+
+type GetTestRunUserRow struct {
+	Name     string
+	Username string
+	Linked   bool
+}
+
+// GetTestRunUser reads the User who runs a test of the Destination: their display name and the username of their
+// Account link in the Destination's identity space — every Telegram link for a Telegram Destination, the links through
+// its Connection otherwise — if they have one.
+func (q *Queries) GetTestRunUser(ctx context.Context, arg GetTestRunUserParams) (GetTestRunUserRow, error) {
+	row := q.db.QueryRow(ctx, getTestRunUser, arg.DestinationID, arg.OrgID, arg.UserID)
+	var i GetTestRunUserRow
+	err := row.Scan(&i.Name, &i.Username, &i.Linked)
+	return i, err
+}
+
 const insertBridgeDestination = `-- name: InsertBridgeDestination :one
 INSERT INTO destinations (
     org_id, public_id, type, name, connection_id, bridge_channel_id, bridge_channel_name, mentions, limiter_limit,
@@ -195,6 +407,45 @@ func (q *Queries) InsertBridgeDestination(ctx context.Context, arg InsertBridgeD
 		arg.LimiterPerSeconds,
 		arg.Buttons,
 		arg.ManagedBy,
+		arg.Now,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const insertDestinationTestRun = `-- name: InsertDestinationTestRun :one
+
+INSERT INTO destination_test_runs (org_id, public_id, destination_id, created_by_user_id,
+                                   created_by_service_account_id, source, severity_level, created_at, last_step_at)
+VALUES ($1, $2, $3, $4, $5, $6,
+        $7, $8, $8)
+RETURNING id
+`
+
+type InsertDestinationTestRunParams struct {
+	OrgID            int64
+	PublicID         string
+	DestinationID    int64
+	UserID           pgtype.Int8
+	ServiceAccountID pgtype.Int8
+	Source           []byte
+	SeverityLevel    string
+	Now              time.Time
+}
+
+// The step-by-step tests of Destinations (C-42.FR-1): a run is a row, so that any replica makes its next step. Every
+// time is the business clock's, passed in.
+// InsertDestinationTestRun starts a run of the Destination, by a User or a Service account, before its first step.
+func (q *Queries) InsertDestinationTestRun(ctx context.Context, arg InsertDestinationTestRunParams) (int64, error) {
+	row := q.db.QueryRow(ctx, insertDestinationTestRun,
+		arg.OrgID,
+		arg.PublicID,
+		arg.DestinationID,
+		arg.UserID,
+		arg.ServiceAccountID,
+		arg.Source,
+		arg.SeverityLevel,
 		arg.Now,
 	)
 	var id int64
@@ -1078,6 +1329,56 @@ func (q *Queries) LockDestination(ctx context.Context, arg LockDestinationParams
 	return i, err
 }
 
+const lockDestinationTestRun = `-- name: LockDestinationTestRun :one
+SELECT id, public_id, created_by_user_id, created_by_service_account_id, source, severity_level, step_number, results,
+       message_ref, created_at, last_step_at
+FROM destination_test_runs
+WHERE org_id = $1 AND destination_id = $2 AND public_id = $3
+FOR UPDATE NOWAIT
+`
+
+type LockDestinationTestRunParams struct {
+	OrgID         int64
+	DestinationID int64
+	PublicID      string
+}
+
+type LockDestinationTestRunRow struct {
+	ID                        int64
+	PublicID                  string
+	CreatedByUserID           pgtype.Int8
+	CreatedByServiceAccountID pgtype.Int8
+	Source                    []byte
+	SeverityLevel             string
+	StepNumber                int32
+	Results                   []byte
+	MessageRef                pgtype.Text
+	CreatedAt                 time.Time
+	LastStepAt                time.Time
+}
+
+// LockDestinationTestRun reads the run public_id of the Destination and locks it for the step a call makes, in the
+// transaction that sends the step and records it, without waiting: a run another call is making a step of fails with
+// lock_not_available (55P03), so that only one call sends a step.
+func (q *Queries) LockDestinationTestRun(ctx context.Context, arg LockDestinationTestRunParams) (LockDestinationTestRunRow, error) {
+	row := q.db.QueryRow(ctx, lockDestinationTestRun, arg.OrgID, arg.DestinationID, arg.PublicID)
+	var i LockDestinationTestRunRow
+	err := row.Scan(
+		&i.ID,
+		&i.PublicID,
+		&i.CreatedByUserID,
+		&i.CreatedByServiceAccountID,
+		&i.Source,
+		&i.SeverityLevel,
+		&i.StepNumber,
+		&i.Results,
+		&i.MessageRef,
+		&i.CreatedAt,
+		&i.LastStepAt,
+	)
+	return i, err
+}
+
 const lockMattermostConnection = `-- name: LockMattermostConnection :one
 SELECT id
 FROM connections
@@ -1199,6 +1500,34 @@ SELECT pg_notify($1::text, '')
 // NotifyOpenGroupUpdates wakes the open Alert Group update workers of every replica once the transaction commits.
 func (q *Queries) NotifyOpenGroupUpdates(ctx context.Context, channel string) error {
 	_, err := q.db.Exec(ctx, notifyOpenGroupUpdates, channel)
+	return err
+}
+
+const recordDestinationTestStep = `-- name: RecordDestinationTestStep :exec
+UPDATE destination_test_runs
+SET step_number = $1, results = $2, message_ref = $3, last_step_at = $4
+WHERE org_id = $5 AND id = $6
+`
+
+type RecordDestinationTestStepParams struct {
+	StepNumber int32
+	Results    []byte
+	MessageRef pgtype.Text
+	Now        time.Time
+	OrgID      int64
+	ID         int64
+}
+
+// RecordDestinationTestStep records a step made or tried of the run the transaction locked.
+func (q *Queries) RecordDestinationTestStep(ctx context.Context, arg RecordDestinationTestStepParams) error {
+	_, err := q.db.Exec(ctx, recordDestinationTestStep,
+		arg.StepNumber,
+		arg.Results,
+		arg.MessageRef,
+		arg.Now,
+		arg.OrgID,
+		arg.ID,
+	)
 	return err
 }
 

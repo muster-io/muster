@@ -32,15 +32,25 @@ type Post struct {
 	ReplyCount int64 `json:"reply_count"`
 }
 
-// RecordedPost is a post as GET /_fake/posts lists it, with the users who follow its Thread.
+// RecordedPost is a post as GET /_fake/posts lists it, with the users who follow its Thread and each edit it had, in
+// the order they came: its Thread replies are the posts whose root_id names it, in the order they were created.
 type RecordedPost struct {
 	Post
 	Followers []string `json:"followers"`
+	Edits     []Edit   `json:"edits"`
+}
+
+// Edit is one edit of a post as the patch left it: its message and props, and when it came.
+type Edit struct {
+	AtMs    int64           `json:"at_ms"`
+	Message string          `json:"message"`
+	Props   json.RawMessage `json:"props"`
 }
 
 type post struct {
 	Post
 	followers []string
+	edits     []Edit
 }
 
 func (p *post) follow(userID string) {
@@ -98,7 +108,8 @@ func (f *Fake) Posts() []RecordedPost {
 	out := make([]RecordedPost, 0, len(f.st.order))
 	for _, id := range f.st.order {
 		p := f.st.posts[id]
-		out = append(out, RecordedPost{Post: p.Post, Followers: append([]string{}, p.followers...)})
+		out = append(out, RecordedPost{Post: p.Post, Followers: append([]string{}, p.followers...),
+			Edits: append([]Edit{}, p.edits...)})
 	}
 	return out
 }
@@ -371,6 +382,7 @@ func (f *Fake) handlePatchPost(w http.ResponseWriter, r *http.Request) {
 	}
 	p.EditAt = f.nowMs()
 	p.UpdateAt = p.EditAt
+	p.edits = append(p.edits, Edit{AtMs: p.EditAt, Message: p.Message, Props: p.Props})
 	fakeserver.WriteJSON(w, http.StatusOK, p.Post)
 }
 

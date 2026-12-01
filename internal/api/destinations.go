@@ -51,6 +51,16 @@ type Webhooks interface {
 	RetirePreviousSigningSecret(ctx context.Context, r webhooks.Requester, publicID string) error
 }
 
+// DestinationTestRuns is what the API needs of the step-by-step tests of Destinations (C-42): start a run with its
+// first step, make its next step, read it and end it.
+type DestinationTestRuns interface {
+	Create(ctx context.Context, r destinations.Requester, publicID string, src destinations.Source, severity string) (
+		destinations.TestRun, error)
+	Step(ctx context.Context, r destinations.Requester, publicID, runID string) (destinations.TestRunStep, error)
+	Get(ctx context.Context, publicID, runID string) (destinations.TestRun, error)
+	End(ctx context.Context, publicID, runID string) error
+}
+
 // errNoTester is the 501 of a test or a preview of a Destination whose type has no Tester in this build.
 var errNoTester = problem(http.StatusNotImplemented, typeNotImplemented, "",
 	"This build cannot test or preview Destinations of this type yet.")
@@ -58,6 +68,9 @@ var errNoTester = problem(http.StatusNotImplemented, typeNotImplemented, "",
 // codeNotWebhook is the conflict of a Secret or Signing secret operation on a Destination that is not an outgoing
 // webhook.
 const codeNotWebhook = "not_webhook_destination"
+
+// codeTestStepInProgress is the conflict of a step of a step-by-step test that another call is making.
+const codeTestStepInProgress = "test_step_in_progress"
 
 // Deliveries is what the API needs of internal/delivery: the delivery state of an Alert Group per Destination.
 type Deliveries interface {
@@ -282,6 +295,122 @@ func (s *Server) TestDestination(ctx context.Context, req gen.TestDestinationReq
 		out.Steps = append(out.Steps, testStepOf(st))
 	}
 	return out, nil
+}
+
+// CreateDestinationTestRun is createDestinationTestRun (C-42.FR-1): a run from the source with the Severity level,
+// answered with the result of its first step. A type without a Stepper in this build answers 501.
+func (s *Server) CreateDestinationTestRun(ctx context.Context, req gen.CreateDestinationTestRunRequestObject) (
+	gen.CreateDestinationTestRunResponseObject, error) {
+	r, err := destinationRequester(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if req.Body == nil {
+		return nil, fieldProblem(http.StatusBadRequest, "", fieldRequired, "The request body is missing.")
+	}
+	severity := ""
+	if req.Body.SeverityLevel != nil {
+		severity = string(*req.Body.SeverityLevel)
+	}
+	run, err := s.testRuns.Create(ctx, r, req.DestinationId, sourceOf(req.Body.Source), severity)
+	if errors.Is(err, destinations.ErrNoTester) {
+		return nil, errNoTester
+	}
+	if err != nil {
+		return nil, err
+	}
+	return gen.CreateDestinationTestRun201JSONResponse(testRunOf(run)), nil
+}
+
+// GetDestinationTestRun is getDestinationTestRun (C-42.FR-1): the run with its steps; an ended or expired one is 404.
+func (s *Server) GetDestinationTestRun(ctx context.Context, req gen.GetDestinationTestRunRequestObject) (
+	gen.GetDestinationTestRunResponseObject, error) {
+	run, err := s.testRuns.Get(ctx, req.DestinationId, req.RunId)
+	if err != nil {
+		return nil, err
+	}
+	return gen.GetDestinationTestRun200JSONResponse(testRunOf(run)), nil
+}
+
+// DeleteDestinationTestRun is deleteDestinationTestRun (C-42.FR-1): the run ends and its Test messages stay.
+func (s *Server) DeleteDestinationTestRun(ctx context.Context, req gen.DeleteDestinationTestRunRequestObject) (
+	gen.DeleteDestinationTestRunResponseObject, error) {
+	if err := s.testRuns.End(ctx, req.DestinationId, req.RunId); err != nil {
+		return nil, err
+	}
+	return gen.DeleteDestinationTestRun204Response{}, nil
+}
+
+// CreateDestinationTestRunStep is createDestinationTestRunStep (C-42.FR-2, FR-3): the next step of the run, or the
+// one that failed again; a run whose last step was made has ended and answers 404.
+func (s *Server) CreateDestinationTestRunStep(ctx context.Context, req gen.CreateDestinationTestRunStepRequestObject) (
+	gen.CreateDestinationTestRunStepResponseObject, error) {
+	r, err := destinationRequester(ctx)
+	if err != nil {
+		return nil, err
+	}
+	st, err := s.testRuns.Step(ctx, r, req.DestinationId, req.RunId)
+	switch {
+	case errors.Is(err, destinations.ErrNoTester):
+		return nil, errNoTester
+	case errors.Is(err, destinations.ErrRunBusy):
+		return nil, problem(http.StatusConflict, typeConflict, codeTestStepInProgress,
+			"Another call is making a step of this test; nothing was sent.")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return gen.CreateDestinationTestRunStep201JSONResponse(testRunStepOf(st)), nil
+}
+
+// testRunOf is the API form of a run; it shows no presses in this build.
+func testRunOf(r destinations.TestRun) gen.DestinationTestRun {
+	src := gen.TestSource{Kind: gen.TestSourceKind(r.Source.Kind)}
+	if r.Source.AlertGroupID != "" {
+		src.AlertGroupId.Set(r.Source.AlertGroupID)
+	}
+	out := gen.DestinationTestRun{Id: r.PublicID, Source: src, SeverityLevel: gen.SeverityLevel(r.SeverityLevel),
+		Steps: make([]gen.DestinationTestStepResult, 0, len(r.Steps)), NextStep: gen.TestRunStepName(r.NextStep),
+		Presses: []gen.DestinationTestPress{}, CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt}
+	for _, st := range r.Steps {
+		out.Steps = append(out.Steps, testRunStepOf(st))
+	}
+	return out
+}
+
+// testRunStepOf is the API form of a step of a run.
+func testRunStepOf(st destinations.TestRunStep) gen.DestinationTestStepResult {
+	out := gen.DestinationTestStepResult{Name: gen.TestRunStepName(st.Name),
+		Requests: make([]gen.TestRunRequest, 0, len(st.Requests)),
+		Buttons:  make([]gen.TestMessageButton, 0, len(st.Buttons)), MadeAt: st.MadeAt}
+	for _, r := range st.Requests {
+		s := testStepOf(r)
+		out.Requests = append(out.Requests, gen.TestRunRequest{Name: gen.TestRunRequestName(r.Name),
+			Request: s.Request, ResponseStatus: s.ResponseStatus, ResponseBody: s.ResponseBody,
+			DurationMs: s.DurationMs, ErrorClass: s.ErrorClass, Error: s.Error})
+	}
+	for _, b := range st.Buttons {
+		out.Buttons = append(out.Buttons, gen.TestMessageButton{Message: gen.TestMessageButtonMessage(b.Message),
+			Command: b.Command, Label: b.Label})
+	}
+	out.WouldMention.SetNull()
+	if w := st.WouldMention; w != nil {
+		m := gen.WouldMention{Entries: make([]gen.WouldMentionEntry, 0, len(w.Entries))}
+		for _, e := range w.Entries {
+			entry := gen.WouldMentionEntry{Kind: gen.WouldMentionKind(e.Kind), Name: e.Name}
+			entry.Team.SetNull()
+			if e.Team != "" {
+				entry.Team.Set(e.Team)
+			}
+			entry.Reason.SetNull()
+			if e.Reason != "" {
+				entry.Reason.Set(gen.WouldMentionReason(e.Reason))
+			}
+			m.Entries = append(m.Entries, entry)
+		}
+		out.WouldMention.Set(m)
+	}
+	return out
 }
 
 // testStepOf is the API form of a step of a test.

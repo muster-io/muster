@@ -12,6 +12,8 @@ files_touched:
   - internal/db/migrations/00NN_destination_test_runs.up.sql
   - internal/db/migrations/00NN_destination_test_runs.down.sql
   - internal/db/migrate_test.go
+  - internal/db/db_test.go
+  - docs/install/versions.md
   - design/db/schema.md
   - internal/publicid/publicid.go
   - internal/publicid/publicid_test.go
@@ -147,7 +149,7 @@ D=$(curl -s "${A[@]}" $API/destinations | jq -r '.items[] | select(.name=="infra
 # C-42.AC-1: the run, step by step
 R=$(curl -s -X POST "${A[@]}" $API/destinations/$D/test-runs -d '{"source":{"kind":"example"},"severity_level":"critical"}')
 RID=$(jq -r .id <<<"$R"); jq -c '{s: .steps[0].name, w: .steps[0].would_mention.entries[].name}' <<<"$R"
-# {"s":"created","w":"@devops"} ...
+# {"s":"created","w":"devops"} ...   (names without the @, as the Notes say)
 curl -s $FMM/posts | jq -r '.[] | select(.root_id=="") | .message' | head -3   # contains "🧪 Test message"
 for i in 2 3 4 5 6 7 8; do curl -s -X POST "${A[@]}" $API/destinations/$D/test-runs/$RID/steps | jq -r '.name + " " + (.requests[0].response_status|tostring)'; done
 # new_alert 200 / acknowledge 200 / reminder 200 / takeover 200 / snooze 200 / resolve 200 / unresolve 200
