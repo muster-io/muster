@@ -201,8 +201,8 @@ func TestLayoutPreview(t *testing.T) {
 	}
 
 	// The layout's order is the four blocks, the hidden key labels included, in every markup (C-38.FR-6).
-	hiddenLabels := strings.Replace(`{"order":["alerts","fields","text","labels"],`+previewLayout[strings.Index(
-		previewLayout, `"fields":[`):], `"show_labels":true`, `"show_labels":false`, 1)
+	hiddenLabels := strings.Replace(strings.Replace(previewLayout, `"fields","text","alerts","labels"`,
+		`"alerts","fields","text","labels"`, 1), `"show_labels":true`, `"show_labels":false`, 1)
 	for _, f := range []string{"markdown", "commonmark"} {
 		out = p.of(route, g, brD, f, hiddenLabels)
 		labels, _ := out["layout"].(map[string]any)["labels"].([]any)
@@ -258,7 +258,7 @@ func TestLayoutPreview(t *testing.T) {
 		`"message_layout":%s`, body, templated, g, strings.Replace(previewLayout, `"fields","text","alerts"`,
 		`"alerts","fields","text"`, 1)))
 	output, _ := out["output"].(string)
-	if out["layout"] != nil || strings.Index(output, "BODY KubernetesContainerOOMKilled") < 0 ||
+	if out["layout"] != nil || !strings.Contains(output, "BODY KubernetesContainerOOMKilled") ||
 		strings.Index(output, "Firing / total") < strings.Index(output, "BODY") {
 		t.Errorf("templated %v", out)
 	}
