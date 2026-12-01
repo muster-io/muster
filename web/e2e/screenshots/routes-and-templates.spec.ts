@@ -47,9 +47,8 @@ const INFRA_GROUP = "infra-oom";
 const OOM = "KubernetesContainerOOMKilled";
 const LONG_GROUP = "infra-oom-long";
 /** The description of the twelve Alerts of the long Alert Group: about 4,500 characters, over Telegram's limit alone. */
-const LONG_DESCRIPTION = "Memory pressure on the node: the kernel kills containers that exceed their limit. ".repeat(
-  55,
-);
+const LONG_DESCRIPTION =
+  "Memory pressure on the node: the kernel kills containers that exceed their limit. ".repeat(55);
 const LONG_POD_TAIL = "-memory-limit".repeat(12);
 /** The pods of the three KubernetesContainerOOMKilled Alerts of the preview of the Root message. */
 /** The pod name that the capture would take for an id, as it is quoted in the layout's JSON and has 20 characters or more. */
