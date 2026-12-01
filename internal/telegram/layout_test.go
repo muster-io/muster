@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -388,6 +389,43 @@ func TestLongFields(t *testing.T) {
 	short := []messages.Label{{Name: "a", Value: "b"}}
 	if capped := capFields(short); &capped[0] != &short[0] {
 		t.Error("short fields were copied")
+	}
+}
+
+// TestLongDefaultFieldsWhole is C-38.AC-1 and C-38.FR-3 for the fields of Muster's default layout: a Route name and
+// five Team names of 200 characters each, within the budget of the fields, are written whole, exactly as before the
+// layout — the fields are returned as they are — and a value is cut only when the fields alone exceed the budget, the
+// longest first, leaving the others whole.
+func TestLongDefaultFieldsWhole(t *testing.T) {
+	c := clock.NewManual(time.Date(2026, 10, 4, 3, 12, 0, 0, time.UTC))
+	r := messages.New(messages.Config{OrgID: 1, PublicURL: "http://localhost:8080", Business: c, Real: c,
+		Log: logging.New(io.Discard, logging.LevelInfo)})
+	var teams []string
+	for i := range 5 {
+		teams = append(teams, fmt.Sprintf("team%d-%s", i, strings.Repeat("t", 194)))
+	}
+	route := strings.Repeat("r", 200)
+	src := &messages.Source{ID: 1, PublicID: "AG0000000000A1", Number: 7, Title: "Teams", Summary: "Many teams",
+		Status: "firing", SeverityLevel: "warning", StartedAt: c.Now(), TimeZone: "UTC", Teams: teams,
+		Route: messages.RouteRef{Name: route, Language: "en"}}
+	m := r.Root(src, messages.MarkupHTML).Message
+	if capped := capFields(m.Fields); &capped[0] != &m.Fields[0] {
+		t.Fatal("the default fields within the budget were copied")
+	}
+	got := fit(m, writer{}, "", LengthLimit)
+	want := strings.Join([]string{
+		`<b><a href="http://localhost:8080/alert-groups/AG0000000000A1">#7 Teams</a></b> — 🔴 Firing`,
+		"Severity: warning", "Route: " + route, "Teams: " + strings.Join(teams, ", "),
+		"Started: 2026-10-04 03:12 UTC", "Many teams",
+		`<a href="http://localhost:8080/alert-groups/AG0000000000A1">Open in Muster</a>`}, "\n")
+	if got != want {
+		t.Errorf("long default fields\n%s\nwant\n%s", got, want)
+	}
+	over := slices.Clone(m.Fields)
+	over[1].Value = strings.Repeat("r", 1500)
+	capped := capFields(over)
+	if length(capped[1].Value) != fieldValueLimit || capped[3] != over[3] || capped[0] != over[0] {
+		t.Errorf("over the budget: route %d, teams %d", length(capped[1].Value), length(capped[3].Value))
 	}
 }
 

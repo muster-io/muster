@@ -35,10 +35,12 @@ import (
 // parsed the entities; Muster counts the UTF-16 code units of the HTML it sends, which are never fewer.
 const LengthLimit = 4096
 
-// The longest name and value of a field line, in UTF-16 code units escaped: a layout shows up to ten fields, a label
-// among them with a value of up to messages.ValueCap bytes, and shortening never cuts the fields (C-38.FR-3), so each
-// is cut here to keep the fields within the message's limit beside its heading, text and links.
+// The fields of a message within Telegram's limit, in UTF-16 code units escaped: a layout shows up to ten fields, a
+// label among them with a value of up to messages.ValueCap bytes, and shortening never cuts the fields (C-38.FR-3).
+// Only when the fields alone take more than fieldsBudget, half the limit, are their longest values cut, each to
+// fieldValueLimit, so that the heading, the text and the links keep room beside them; a name is at most fieldNameLimit.
 const (
+	fieldsBudget    = LengthLimit / 2
 	fieldNameLimit  = 64
 	fieldValueLimit = 256
 )
@@ -138,18 +140,37 @@ func (w writer) text(m messages.Message, mentions string) string {
 	return strings.Join(out, "\n")
 }
 
-// capFields are the fields with each name and value cut so that, escaped for HTML, they take at most fieldNameLimit
-// and fieldValueLimit code units, ending with "…"; fields within them are returned as they are.
+// capFields are the fields within fieldsBudget (C-38.FR-3): each name cut to fieldNameLimit code units escaped for
+// HTML, and only when the fields escaped together still exceed the budget, their longest values first cut to
+// fieldValueLimit, ending with "…", until they fit or none is longer. Fields within the budget, the fields of Muster's
+// default layout among them however long a Route's name or its Teams are, are returned as they are.
 func capFields(fs []messages.Label) []messages.Label {
-	if !slices.ContainsFunc(fs, func(f messages.Label) bool {
-		return length(messages.EscapeHTML(f.Name)) > fieldNameLimit ||
-			length(messages.EscapeHTML(f.Value)) > fieldValueLimit
+	size := func(s string) int { return length(messages.EscapeHTML(s)) }
+	total := 0
+	for _, f := range fs {
+		total += min(size(f.Name), fieldNameLimit) + size(": "+f.Value) + 1
+	}
+	if total <= fieldsBudget && !slices.ContainsFunc(fs, func(f messages.Label) bool {
+		return size(f.Name) > fieldNameLimit
 	}) {
 		return fs
 	}
 	out := make([]messages.Label, len(fs))
 	for i, f := range fs {
-		out[i] = messages.Label{Name: capEscaped(f.Name, fieldNameLimit), Value: capEscaped(f.Value, fieldValueLimit)}
+		out[i] = messages.Label{Name: capEscaped(f.Name, fieldNameLimit), Value: f.Value}
+	}
+	longest := make([]int, len(out))
+	for i := range longest {
+		longest[i] = i
+	}
+	slices.SortStableFunc(longest, func(a, b int) int { return size(out[b].Value) - size(out[a].Value) })
+	for _, i := range longest {
+		if total <= fieldsBudget || size(out[i].Value) <= fieldValueLimit {
+			break
+		}
+		before := size(out[i].Value)
+		out[i].Value = capEscaped(out[i].Value, fieldValueLimit)
+		total -= before - size(out[i].Value)
 	}
 	return out
 }
