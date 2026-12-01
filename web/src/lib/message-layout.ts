@@ -136,12 +136,16 @@ export function layoutOf(draft: LayoutDraft): RouteMessageLayout {
   };
 }
 
+/** The keys of a layout's fields in their order, as one string. */
+function fieldKeys(layout: RouteMessageLayout): string {
+  return fieldsOf(layout.fields).map(fieldKey).join("\n");
+}
+
 /** Whether two layouts render the same: the same order, fields and switches. */
 export function sameLayout(a: RouteMessageLayout, b: RouteMessageLayout): boolean {
-  const keys = (l: RouteMessageLayout) => fieldsOf(l.fields).map(fieldKey).join("\n");
   return (
     orderOf(a.order).join() === orderOf(b.order).join() &&
-    keys(a) === keys(b) &&
+    fieldKeys(a) === fieldKeys(b) &&
     a.show_summary === b.show_summary &&
     a.show_description === b.show_description &&
     a.show_labels === b.show_labels &&
