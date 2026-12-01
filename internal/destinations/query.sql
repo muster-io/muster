@@ -465,12 +465,16 @@ DELETE FROM destination_test_runs
 WHERE org_id = @org_id AND destination_id = @destination_id AND public_id = @public_id;
 
 -- DeleteIdleDestinationTestRuns ends the runs of the Organization that made no step since idle_before
--- (destination_test.idle_timeout ago), lazily (no Leader task), with the public_id of each and of its Destination.
+-- (destination_test.idle_timeout ago), lazily (no Leader task), with the public_id of each and of its Destination. A
+-- run whose row a step or another expiry holds is skipped, so that nothing waits on it; the next expiry finds it.
 -- name: DeleteIdleDestinationTestRuns :many
 WITH gone AS (
-    DELETE FROM destination_test_runs
-    WHERE org_id = @org_id AND last_step_at <= @idle_before
-    RETURNING public_id, destination_id
+    DELETE FROM destination_test_runs r
+    WHERE r.org_id = @org_id AND r.id IN (
+        SELECT i.id FROM destination_test_runs i
+        WHERE i.org_id = @org_id AND i.last_step_at <= @idle_before::timestamptz
+        FOR UPDATE SKIP LOCKED)
+    RETURNING r.public_id, r.destination_id
 )
 SELECT g.public_id, d.public_id AS destination_public_id
 FROM gone g

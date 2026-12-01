@@ -218,27 +218,30 @@ func (t *TestRuns) Create(ctx context.Context, r Requester, publicID string, src
 	default:
 		p.UserID, rn.user = pgtype.Int8{Int64: r.Actor.ID, Valid: true}, r.Actor.ID
 	}
-	// The row and its first step are one transaction: a first step that fails inside Muster leaves no run.
+	// The row and its first step are one transaction: a first step that fails inside Muster leaves no run. It is not
+	// cancelled with the request, so that a step sent before the client went away is still recorded and audited; only
+	// the send is.
+	kept := context.WithoutCancel(ctx)
 	var expired []dbgen.DeleteIdleDestinationTestRunsRow
 	var made madeStep
-	err = t.store.InTx(ctx, func(q RunQueries) error {
+	err = t.store.InTx(kept, func(q RunQueries) error {
 		var err error
-		if expired, err = t.expire(ctx, q, now); err != nil {
+		if expired, err = t.expire(kept, q, now); err != nil {
 			return err
 		}
-		if rn.id, err = q.InsertDestinationTestRun(ctx, p); err != nil {
+		if rn.id, err = q.InsertDestinationTestRun(kept, p); err != nil {
 			return err
 		}
-		made, err = t.make(ctx, q, r, d, stepper, &rn, in)
+		made, err = t.make(kept, ctx, q, r, d, stepper, &rn, in)
 		return err
 	})
 	if err != nil {
 		return TestRun{}, fmt.Errorf("start a test run of destination %s: %w", d.PublicID, err)
 	}
-	t.ended(ctx, expired)
-	t.log(ctx, logging.DestinationTestRunStarted, logging.F("destination", d.PublicID), logging.F("run", rn.publicID),
+	t.ended(kept, expired)
+	t.log(kept, logging.DestinationTestRunStarted, logging.F("destination", d.PublicID), logging.F("run", rn.publicID),
 		logging.F("source", src.Kind), logging.F("severity_level", rn.severity))
-	if err := t.after(ctx, d, rn, made); err != nil {
+	if err := t.after(kept, d, rn, made); err != nil {
 		return TestRun{}, err
 	}
 	return rn.view(), nil
@@ -267,10 +270,13 @@ func (t *TestRuns) Step(ctx context.Context, r Requester, publicID, runID string
 		return TestRunStep{}, err
 	}
 	t.ended(ctx, expired)
+	// The transaction is not cancelled with the request, so that a step sent before the client went away is still
+	// recorded and audited and is not sent again by the next call; only the send is.
+	kept := context.WithoutCancel(ctx)
 	var rn run
 	var made madeStep
-	err = t.store.InTx(ctx, func(q RunQueries) error {
-		row, err := q.LockDestinationTestRun(ctx, dbgen.LockDestinationTestRunParams{OrgID: t.s.orgID,
+	err = t.store.InTx(kept, func(q RunQueries) error {
+		row, err := q.LockDestinationTestRun(kept, dbgen.LockDestinationTestRunParams{OrgID: t.s.orgID,
 			DestinationID: d.ID, PublicID: id})
 		var pe *pgconn.PgError
 		switch {
@@ -284,7 +290,7 @@ func (t *TestRuns) Step(ctx context.Context, r Requester, publicID, runID string
 		if rn, err = runOf(dbgen.GetDestinationTestRunRow(row), d.PublicID); err != nil {
 			return err
 		}
-		in, err := t.s.input(ctx, d, rn.source)
+		in, err := t.s.input(kept, d, rn.source)
 		var fe *FieldError
 		switch {
 		case errors.As(err, &fe):
@@ -292,13 +298,13 @@ func (t *TestRuns) Step(ctx context.Context, r Requester, publicID, runID string
 		case err != nil:
 			return err
 		}
-		made, err = t.make(ctx, q, r, d, stepper, &rn, in)
+		made, err = t.make(kept, ctx, q, r, d, stepper, &rn, in)
 		return err
 	})
 	if err != nil {
 		return TestRunStep{}, err
 	}
-	if err := t.after(ctx, d, rn, made); err != nil {
+	if err := t.after(kept, d, rn, made); err != nil {
 		return TestRunStep{}, err
 	}
 	return made.step, nil
@@ -448,8 +454,9 @@ type madeStep struct {
 // make makes the next step of rn on d from the source of in through stepper, inside the transaction q that holds the
 // run: the step made, or tried and failed, which the next call makes again, is recorded — the row is deleted after
 // the last step — and, when the step sent anything, so is its one Audit log entry destination.tested with the run and
-// the step (C-42.FR-10). The step's loudness follows the Loud events of the source's Route (C-36.FR-2, FR-3).
-func (t *TestRuns) make(ctx context.Context, q RunQueries, r Requester, d Destination, stepper delivery.Stepper,
+// the step (C-42.FR-10). The step's loudness follows the Loud events of the source's Route (C-36.FR-2, FR-3). ctx is
+// the transaction's, which the request does not cancel; send, the request's, is the stepper's alone.
+func (t *TestRuns) make(ctx, send context.Context, q RunQueries, r Requester, d Destination, stepper delivery.Stepper,
 	rn *run, in delivery.TestInput) (madeStep, error) {
 	n := rn.stepNumber + 1
 	name := messages.TestStepName(n)
@@ -472,7 +479,7 @@ func (t *TestRuns) make(ctx context.Context, q RunQueries, r Requester, d Destin
 		return madeStep{}, err
 	}
 	would := wouldMention(d.MentionEntries, plan, in.Source.Teams, owner)
-	sctx, _ := outbound.StartCheck(ctx, outbound.CheckTest, d.ID)
+	sctx, _ := outbound.StartCheck(send, outbound.CheckTest, d.ID)
 	out, err := stepper.Step(sctx, delivery.StepInput{Destination: in.Destination, Step: name, Source: src,
 		People: people, MessageRef: rn.messageRef, WouldMention: messages.WouldMentionLine(src.Route.Language,
 			would.Names())})

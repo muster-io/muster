@@ -297,5 +297,41 @@ func TestIntegrationTestRuns(t *testing.T) {
 		if n := count(`SELECT step_number FROM destination_test_runs WHERE public_id = $1`, dc.PublicID); n != 2 {
 			t.Errorf("the run made %d steps", n)
 		}
+
+		// The lazy expiry skips an idle run whose row a transaction holds, without waiting for it, and the next
+		// expiry ends it.
+		idle, err := runs.Create(ctx, person, "DS0000000000D1", destinations.Source{Kind: destinations.SourceExample},
+			"")
+		if err != nil {
+			t.Fatal(err)
+		}
+		business.Advance(61 * time.Minute)
+		held, err := d.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = held.Rollback(ctx) }()
+		if _, err := held.Exec(ctx, `SELECT id FROM destination_test_runs WHERE org_id = $1 AND public_id = $2
+			FOR UPDATE`, org.ID, idle.PublicID); err != nil {
+			t.Fatal(err)
+		}
+		quick, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_, err = runs.Get(quick, "DS0000000000D1", "DT0000000000Z9")
+		cancel()
+		if !errors.Is(err, destinations.ErrRunNotFound) {
+			t.Fatalf("a read while an idle run is held: %v", err)
+		}
+		if n := count(`SELECT count(*) FROM destination_test_runs WHERE public_id = $1`, idle.PublicID); n != 1 {
+			t.Errorf("the held idle run is gone: %d", n)
+		}
+		if err := held.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runs.Get(ctx, "DS0000000000D1", idle.PublicID); !errors.Is(err, destinations.ErrRunNotFound) {
+			t.Errorf("the idle run after it was released: %v", err)
+		}
+		if n := count(`SELECT count(*) FROM destination_test_runs`); n != 0 {
+			t.Errorf("%d runs after the next expiry", n)
+		}
 	})
 }

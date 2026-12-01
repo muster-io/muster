@@ -4,6 +4,7 @@
 package destinations
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -46,8 +47,8 @@ func newFakeRuns() *fakeRuns {
 		loud: mentions.Events}
 }
 
-func (f *fakeRuns) InTx(_ context.Context, fn func(RunQueries) error) error {
-	if err := f.fail["InTx"]; err != nil {
+func (f *fakeRuns) InTx(ctx context.Context, fn func(RunQueries) error) error {
+	if err := cmp.Or(f.fail["InTx"], ctx.Err()); err != nil {
 		return err
 	}
 	rows := make(map[string]dbgen.GetDestinationTestRunRow, len(f.rows))
@@ -104,8 +105,8 @@ func (f *fakeRuns) GetDestinationTestRun(_ context.Context, arg dbgen.GetDestina
 	return *r, nil
 }
 
-func (f *fakeRuns) RecordDestinationTestStep(_ context.Context, arg dbgen.RecordDestinationTestStepParams) error {
-	if err := f.fail["Record"]; err != nil {
+func (f *fakeRuns) RecordDestinationTestStep(ctx context.Context, arg dbgen.RecordDestinationTestStepParams) error {
+	if err := cmp.Or(f.fail["Record"], ctx.Err()); err != nil {
 		return err
 	}
 	for _, r := range f.rows {
@@ -177,7 +178,10 @@ func (f *fakeRuns) GetTestRunRouteLoudEvents(context.Context, dbgen.GetTestRunRo
 	return f.loud, nil
 }
 
-func (f *fakeRuns) InsertAuditEntry(_ context.Context, arg auditdb.InsertAuditEntryParams) error {
+func (f *fakeRuns) InsertAuditEntry(ctx context.Context, arg auditdb.InsertAuditEntryParams) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.audit = append(f.audit, arg)
 	return nil
 }
@@ -191,15 +195,18 @@ type fakeStepper struct {
 	unsent  bool
 	during  func()
 	ins     []delivery.StepInput
+	// cancelled is whether the context of the last step was cancelled once during ran.
+	cancelled bool
 }
 
-func (f *fakeStepper) Step(_ context.Context, in delivery.StepInput) (delivery.StepOutcome, error) {
+func (f *fakeStepper) Step(ctx context.Context, in delivery.StepInput) (delivery.StepOutcome, error) {
 	f.ins = append(f.ins, in)
 	if f.during != nil {
 		during := f.during
 		f.during = nil
 		during()
 	}
+	f.cancelled = ctx.Err() != nil
 	if f.err != nil {
 		return delivery.StepOutcome{}, f.err
 	}
@@ -431,6 +438,32 @@ func TestTestRunConcurrentStep(t *testing.T) {
 	got, _ := e.tr.Get(t.Context(), "DSAAAAAAAAAAA1", run.PublicID)
 	if got.NextStep != messages.StepAcknowledge || len(got.Steps) != 2 {
 		t.Errorf("run %+v", got)
+	}
+}
+
+// TestTestRunCancelledAfterSend is C-42.FR-3 and FR-10 when the client goes away once the step was sent: the send has
+// the request's context, which is cancelled, while the step is still recorded and audited once, so that the next call
+// makes the next step rather than sending this one again; a first step behaves the same.
+func TestTestRunCancelledAfterSend(t *testing.T) {
+	e := newRunEnv(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	e.stepper.during = cancel
+	run, err := e.tr.Create(ctx, saver, "DSAAAAAAAAAAA1", Source{Kind: SourceExample}, "")
+	if err != nil || !e.stepper.cancelled || len(e.runs.audit) != 1 || run.NextStep != messages.StepNewAlert {
+		t.Fatalf("create %+v %v, cancelled %v, %d audit entries", run, err, e.stepper.cancelled, len(e.runs.audit))
+	}
+	ctx, cancel = context.WithCancel(t.Context())
+	e.stepper.during = cancel
+	st, err := e.tr.Step(ctx, saver, "DSAAAAAAAAAAA1", run.PublicID)
+	if err != nil || st.Name != messages.StepNewAlert || !st.OK() || !e.stepper.cancelled {
+		t.Fatalf("step %+v %v, cancelled %v", st, err, e.stepper.cancelled)
+	}
+	got, _ := e.tr.Get(t.Context(), "DSAAAAAAAAAAA1", run.PublicID)
+	if got.NextStep != messages.StepAcknowledge || len(e.runs.audit) != 2 {
+		t.Errorf("next %s, %d audit entries", got.NextStep, len(e.runs.audit))
+	}
+	if next := e.step(t, run.PublicID); next.Name != messages.StepAcknowledge || len(e.runs.audit) != 3 {
+		t.Errorf("the next call %s, %d audit entries", next.Name, len(e.runs.audit))
 	}
 }
 
