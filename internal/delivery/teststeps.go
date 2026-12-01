@@ -5,8 +5,13 @@ package delivery
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/muster-io/muster/internal/delivery/dbgen"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messages"
@@ -97,8 +102,9 @@ func (p StepPlan) FirstRequest() string {
 
 // StepInput is one step of a run for a Stepper: the Destination, the step, its Alert Group as the step leaves it
 // (messages.TestStepSource), the people the steps name, the Root message's identifier in its messenger once the step
-// created posted it, and WouldMention, the line a Loud step writes where its Mentions would stand
-// (messages.WouldMentionLine), empty for none.
+// created posted it, WouldMention, the line a Loud step writes where its Mentions would stand
+// (messages.WouldMentionLine), empty for none, and Loud, whether the step is Loud on the source's Route (StepPlan.On),
+// which a messenger that notifies of a Quiet new message less follows, as Telegram's disable_notification does.
 type StepInput struct {
 	Destination  Destination
 	Step         string
@@ -106,6 +112,22 @@ type StepInput struct {
 	People       messages.TestPeople
 	MessageRef   string
 	WouldMention string
+	Loud         bool
+}
+
+// PostCopy is the automatic copy of the channel post postID in the channel channelChatID, as the Connection
+// connectionID learned it into the copy buffer (copies.go), which the Thread reply of a step of a Telegram test run goes
+// under, as a Thread reply of delivery does; false while it is not known.
+func (s *Service) PostCopy(ctx context.Context, connectionID, channelChatID, postID int64) (int64, bool, error) {
+	c, err := s.store.q().GetPostCopy(ctx, dbgen.GetPostCopyParams{OrgID: s.orgID, ConnectionID: connectionID,
+		ChannelChatID: channelChatID, ChannelMessageID: postID})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return 0, false, nil
+	case err != nil:
+		return 0, false, fmt.Errorf("read the copy of post %d: %w", postID, err)
+	}
+	return c.CopyMessageID, true, nil
 }
 
 // StepButton is a button the Test message shows after a step (TestMessageButton): on the Root message or on the step's

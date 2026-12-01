@@ -493,7 +493,7 @@ func (t *TestRuns) make(ctx, send context.Context, q RunQueries, r Requester, d 
 	sctx, _ := outbound.StartCheck(send, outbound.CheckTest, d.ID)
 	out, err := stepper.Step(sctx, delivery.StepInput{Destination: in.Destination, Step: name, Source: src,
 		People: people, MessageRef: rn.messageRef, WouldMention: messages.WouldMentionLine(src.Route.Language,
-			would.Names())})
+			would.Names()), Loud: plan.Loud})
 	if err != nil {
 		return madeStep{}, fmt.Errorf("make the step %s of test run %s: %w", name, rn.publicID, err)
 	}
