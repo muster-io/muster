@@ -14,6 +14,8 @@ import { render } from "vitest-browser-react";
 import type { TemplatePreviewResult } from "../api/gen/model";
 import i18n from "../i18n";
 import { type PreviewMarkup, messageLayout, previewResult } from "../test/fixtures/message-layout";
+// oxlint-disable-next-line import/no-unassigned-import -- the stylesheet is imported for its side effect
+import "../styles.css";
 import { MessageLayoutPayload, payloadButtons, payloadText } from "./message-layout-payload";
 
 beforeEach(async () => {

@@ -87,18 +87,30 @@ export function payloadText(result: TemplatePreviewResult, markup: MessengerMark
   }
 }
 
-/** "Show the payload": a button that reveals the exact payload of the tab in a box with its own scroll. */
+/**
+ * "Show the payload": a button that reveals the exact payload of the tab in a box with its own scroll. A preview that
+ * keeps the box open across its tabs holds whether it is open.
+ */
 export function MessageLayoutPayload({
   id,
   result,
   markup,
+  open: held,
+  onOpenChange,
 }: {
   id: string;
   result: TemplatePreviewResult;
   markup: MessengerMarkup;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+  const [own, setOwn] = useState(false);
+  const open = held ?? own;
+  const setOpen = (next: boolean) => {
+    setOwn(next);
+    onOpenChange?.(next);
+  };
   const boxId = `${id}-payload`;
   return (
     <div className="flex min-w-0 flex-col gap-2" data-testid="layout-payload-toggle">
@@ -109,7 +121,7 @@ export function MessageLayoutPayload({
           size="sm"
           aria-expanded={open}
           aria-controls={boxId}
-          onClick={() => setOpen((v) => !v)}
+          onClick={() => setOpen(!open)}
         >
           {open
             ? t("routes.messageLayout.preview.hidePayload")

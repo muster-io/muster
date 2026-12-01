@@ -129,7 +129,7 @@ describe("Send test message", () => {
     expect(calls).toHaveLength(1);
     const call = calls[0];
     expect(call?.method).toBe("POST");
-    expect(call?.url).toBe("/api/v1/destinations/DS0000000000MM/test");
+    expect(call?.url).toBe("/api/v1/destinations/DS0000000000MM/tests");
     const body: DestinationTestRequest = {
       source: { kind: "alert_group", alert_group_id: "AG000000001290" },
       message_layout: LAYOUT,
