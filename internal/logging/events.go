@@ -464,18 +464,20 @@ var TimerFired = newEvent("timer_fired", LevelInfo, "C-17",
 // (C-26.FR-9).
 var OpenGroupUpdateDone = newEvent("open_group_update_done", LevelInfo, "C-26",
 	"A change of configuration reached the open Alert Groups of its scope: kind is the kind of the change, such as "+
-		"route_minimum_severity; the scope is named by route, destination, team, user or service_account, the "+
-		"public_id of the Route, the Destination, the Team, the User or the Service account, whichever the kind has, "+
-		"and by none for the Organization; alert_groups is how many open Alert Groups it changed.",
-	"kind", "route", "destination", "team", "user", "service_account", "alert_groups")
+		"route_minimum_severity; the scope is named by route, destination, team, user, service_account or "+
+		"maintenance_window, the public_id of the Route, the Destination, the Team, the User, the Service account or "+
+		"the Maintenance window, whichever the kind has, and by none for the Organization; alert_groups is how many "+
+		"open Alert Groups it changed.",
+	"kind", "route", "destination", "team", "user", "service_account", "maintenance_window", "alert_groups")
 
 // OpenGroupUpdateFailed is logged when a change of configuration could not reach the open Alert Groups of its scope;
 // any replica runs it again from where it stopped once its lease runs out (C-26.FR-9).
 var OpenGroupUpdateFailed = newEvent("open_group_update_failed", LevelWarn, "C-26",
 	"A change of configuration could not reach the open Alert Groups of its scope: kind is the kind of the change, "+
-		"route, destination, team, user or service_account names its scope as in open_group_update_done, and error is "+
-		"what failed. Any replica runs it again from the last Alert Group it reached once its lease runs out.",
-	"kind", "route", "destination", "team", "user", "service_account", "error")
+		"route, destination, team, user, service_account or maintenance_window names its scope as in "+
+		"open_group_update_done, and error is what failed. Any replica runs it again from the last Alert Group it "+
+		"reached once its lease runs out.",
+	"kind", "route", "destination", "team", "user", "service_account", "maintenance_window", "error")
 
 // ReminderSkipped is logged when a Reminder came due on an Alert Group that no longer wants it (C-17.FR-4).
 var ReminderSkipped = newEvent("reminder_skipped", LevelInfo, "C-17",
@@ -1108,6 +1110,26 @@ var MaintenanceReleaseUnexplained = newEvent("maintenance_release_unexplained", 
 		"kept it back; group is the public_id of the Alert Group and windows how many windows kept it back. Report it "+
 		"with the Alert Group's Timeline and its windows.",
 	"group", "windows", "cause")
+
+// MaintenanceWindowStarted is logged once the start of a Maintenance window reached the open Alert Groups its object
+// covers (C-34.FR-5, FR-22).
+var MaintenanceWindowStarted = newEvent("maintenance_window_started", LevelInfo, "C-34",
+	"A Maintenance window started and every open Alert Group its object covers was decided, on whichever replica "+
+		"walked its work row: window is the public_id of the window, object_type its object's type (integration, "+
+		"route or team) and object that object's public_id, and affected_count how many Alert Groups it started to "+
+		"keep back, 0 when the window had ended or been closed before its start was walked.",
+	"window", "object_type", "object", "affected_count")
+
+// MaintenanceWindowEnded is logged once the end of a Maintenance window reached the Alert Groups it kept back
+// (C-34.FR-5, FR-16, FR-22).
+var MaintenanceWindowEnded = newEvent("maintenance_window_ended", LevelInfo, "C-34",
+	"A Maintenance window ended and every Alert Group it kept back was decided again, on whichever replica walked "+
+		"its work row: window, object_type and object name the window and its object as in "+
+		"maintenance_window_started, cause is window_ended at its end, window_closed at an early close or "+
+		"window_deleted at the deletion of its object, and affected_count how many Alert Groups it stopped keeping "+
+		"back; one that another window still keeps back is not counted. A change that lets Urgent Alert Groups "+
+		"through releases them without this line.",
+	"window", "object_type", "object", "cause", "affected_count")
 
 // Event is a registered log event. Its zero value is not registered, and the logger refuses it.
 type Event struct {

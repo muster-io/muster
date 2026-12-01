@@ -1703,6 +1703,9 @@ func (p *process) configureWorker() {
 	// The open Alert Group updates run on every replica, under leases of their own; they are not a Leader task.
 	p.openUpdates.Service = p.groups
 	p.openUpdates.Lease = db.Lease{Owner: p.replica.ID(), Duration: groups.UpdateLease, Clocks: p.clocks}
+	// The same worker walks the rows of a Maintenance window's start and end, reading the window and logging its
+	// moments through maintenance, which groups does not import (C-34.FR-16, ADR-0016).
+	p.openUpdates.Windows = maintenance.NewEffects(p.maintenance, p.log)
 	p.deliverer.Store = p.db.DeliveryStore()
 	p.deliverer.Lease = db.Lease{Owner: p.replica.ID(), Duration: delivery.Lease, Clocks: p.clocks}
 	p.deliverer.Organizations = func(context.Context) ([]int64, error) { return []int64{p.orgID}, nil }

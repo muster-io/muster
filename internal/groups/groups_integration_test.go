@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/muster-io/muster/internal/audit"
@@ -32,13 +34,17 @@ import (
 	"github.com/muster-io/muster/internal/ingest"
 	ingestdb "github.com/muster-io/muster/internal/ingest/dbgen"
 	"github.com/muster-io/muster/internal/integrations"
+	integrationsdb "github.com/muster-io/muster/internal/integrations/dbgen"
 	"github.com/muster-io/muster/internal/leader"
 	leaderdb "github.com/muster-io/muster/internal/leader/dbgen"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/maintenance"
+	"github.com/muster-io/muster/internal/metrics"
 	"github.com/muster-io/muster/internal/organization"
 	"github.com/muster-io/muster/internal/routing"
+	routingdb "github.com/muster-io/muster/internal/routing/dbgen"
 	"github.com/muster-io/muster/internal/teams"
+	teamsdb "github.com/muster-io/muster/internal/teams/dbgen"
 	"github.com/muster-io/muster/internal/timers"
 	timersdb "github.com/muster-io/muster/internal/timers/dbgen"
 	"github.com/muster-io/muster/internal/users"
@@ -2538,4 +2544,754 @@ func TestIntegrationKeptBackInternalAlerts(t *testing.T) {
 				v.Integrations, err)
 		}
 	})
+}
+
+// windowsEnv is an env with the Maintenance windows wired as internal/runtime wires them: the decision of the
+// dispatcher, the handlers of the windows' timers and the effects of the update worker, which log to lines.
+type windowsEnv struct {
+	*env
+	windows *maintenance.Service
+	effects groups.WindowEffects
+	lines   *lockedWriter
+	logger  *logging.Logger
+	by      maintenance.Requester
+}
+
+func (e *env) withWindows(t *testing.T) *windowsEnv {
+	t.Helper()
+	lines := &lockedWriter{}
+	logger := logging.New(lines, logging.LevelInfo)
+	w := &windowsEnv{env: e, lines: lines, logger: logger,
+		windows: maintenance.New(maintenance.Config{OrgID: e.orgID, Store: maintenance.NewStore(e.d.Pool),
+			Audit: audit.NewWriter(logger, e.clock), Business: e.clock}),
+		by: maintenance.Requester{Actor: audit.User(e.user(t, "SRAAAAAAAAAAA1", "alice"), "SRAAAAAAAAAAA1"),
+			Transport: audit.TransportAPI}}
+	w.effects = maintenance.NewEffects(w.windows, logger)
+	e.groups.SetKeepBack(w.windows)
+	return w
+}
+
+// open opens a window on the object of objectType, objectID, from start to end, letting Urgent Alert Groups through
+// when urgent.
+func (w *windowsEnv) open(t *testing.T, objectType, objectID string, start, end time.Time,
+	urgent bool) maintenance.Window {
+	t.Helper()
+	win, err := w.windows.Create(t.Context(), w.by, maintenance.Input{Object: maintenance.ObjectInput{Type: objectType,
+		ID: objectID}, Start: start, End: end, UrgentPasses: &urgent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return win
+}
+
+// fire fires the due timers of the windows' starts and ends, as the timer worker of any replica does.
+func (w *windowsEnv) fire(t *testing.T) {
+	t.Helper()
+	tw := &timers.Worker{Store: timers.NewStore(w.d.Pool), Lease: db.Lease{Owner: "timers", Duration: timers.Lease,
+		Clocks: clock.Clocks{Business: w.clock, Real: clock.Real{}}},
+		Organizations: func(context.Context) ([]int64, error) { return []int64{w.orgID}, nil }, Log: w.logger,
+		Handlers: map[string]timers.Handler{maintenance.TimerStart: w.windows.FireStart,
+			maintenance.TimerEnd: w.windows.FireEnd}}
+	if _, err := tw.Round(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// worker is the update worker of the replica owner, which walks the rows of the windows' moments two Alert Groups a
+// batch through fx.
+func (w *windowsEnv) worker(owner string, fx groups.WindowEffects) *groups.UpdateWorker {
+	return &groups.UpdateWorker{Service: w.groups, Batch: 2, Log: w.logger, Windows: fx,
+		Lease: db.Lease{Owner: owner, Duration: groups.UpdateLease, Clocks: clock.Clocks{Business: w.clock,
+			Real: clock.Real{}}}}
+}
+
+// walk runs a round of the update worker of a replica, two Alert Groups a batch, and fails on a batch that failed.
+func (w *windowsEnv) walk(t *testing.T) {
+	t.Helper()
+	if _, err := w.worker("r1", w.effects).Round(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(w.lines.String(), `"event":"open_group_update_failed"`) {
+		t.Fatalf("a batch failed: %s", w.lines.String())
+	}
+}
+
+func (w *lockedWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.String()
+}
+
+// system are the maintenance_started and maintenance_ended entries of the Alert Group id, as
+// event/loudness/cause/window.
+func (w *windowsEnv) system(t *testing.T, id string) []string {
+	t.Helper()
+	page, err := w.groups.Timeline(t.Context(), id, groups.TimelineFilter{Ascending: true, Limit: 100,
+		Kinds: []groups.Kind{groups.KindSystem}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, x := range page.Entries {
+		if x.Event != string(groups.EventMaintenanceStarted) && x.Event != string(groups.EventMaintenanceEnded) {
+			continue
+		}
+		s := x.Event + "/" + string(x.Loudness) + "/"
+		if x.Cause != nil {
+			s += *x.Cause
+		}
+		if x.Window != nil {
+			s += "/" + x.Window.PublicID
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// keptBy are the public_ids of the windows that keep the Alert Group id back, none when it is not kept back.
+func (w *windowsEnv) keptBy(t *testing.T, id string) []string {
+	t.Helper()
+	v, err := w.groups.Get(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := []string{}
+	for _, m := range v.MaintenanceWindows {
+		out = append(out, m.PublicID)
+	}
+	if v.KeptBack != (len(out) > 0) {
+		t.Errorf("%s: kept back %v by %v", id, v.KeptBack, out)
+	}
+	return out
+}
+
+// logged are the lines of the event that name the window.
+func (w *windowsEnv) logged(event, window string) []string {
+	var out []string
+	for _, l := range strings.Split(w.lines.String(), "\n") {
+		if strings.Contains(l, `"event":"`+event+`"`) && strings.Contains(l, `"window":"`+window+`"`) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// TestIntegrationWindowMoments is C-34.FR-5, FR-8, FR-9, FR-13, FR-16, FR-22, C-34.AC-4, C-34.AC-9, C-34.AC-12 and
+// C-34.AC-17 on PostgreSQL, through the timers of the windows and the batches of their work rows: the start of a
+// window on a Route keeps back its open Alert Groups, published or not, each with a Quiet maintenance_started naming
+// it, counted by the Route and logged once with the count; a second window that starts later gains them without an
+// entry; closing the first early leaves them kept back by the second, naming it alone; at the end of the second each is
+// released with window_ended, Loud while it fires and nobody owns it, Quiet once its Alerts resolved, and the end is
+// logged once with the count. A window closed after the Alerts of its Alert Group resolved releases it Quietly with
+// window_closed. A new window keeps back Urgent Alert Groups unless it lets them through; urgent_passes turned on
+// releases them at once with window_changed, which logs nothing, while one that is not Urgent stays; urgent_passes
+// turned off again and an extended end take back nothing.
+func TestIntegrationWindowMoments(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		w := e.withWindows(t)
+		const s1 = "2026-10-07T11:00:00Z"
+		fire := func(team, name, status, severity string) string {
+			t.Helper()
+			e.process(t, `{}:{alertname=\"`+name+`\"}`, alert(status, s1, "alertname", name, "team", team, "pod", name,
+				"severity", severity))
+			return e.groupOf(t, name)
+		}
+		minutes := func(n int) time.Time { return e.clock.Now().Add(time.Duration(n) * time.Minute) }
+		pay := e.route(t, "pay", "payments", "alertname")
+		g1, g2, g3 := fire("payments", "A1", "firing", "warning"), fire("payments", "A2", "firing", "warning"),
+			fire("payments", "A3", "firing", "warning")
+		if _, err := e.d.Pool.Exec(ctx, `UPDATE alert_groups SET first_published_at = $1 WHERE public_id = $2`,
+			e.clock.Now(), g1); err != nil {
+			t.Fatal(err)
+		}
+		before := metrics.MaintenanceKeptBack.With(pay.PublicID).Get()
+		w1 := w.open(t, maintenance.ObjectRoute, pay.PublicID, e.clock.Now(), minutes(30), false)
+		w.fire(t)
+		w.walk(t)
+		for _, g := range []string{g1, g2, g3} {
+			if got := w.system(t, g); !slices.Equal(got, []string{"maintenance_started/quiet//" + w1.PublicID}) ||
+				!slices.Equal(w.keptBy(t, g), []string{w1.PublicID}) {
+				t.Errorf("%s at the start: %v", g, got)
+			}
+		}
+		if n := metrics.MaintenanceKeptBack.With(pay.PublicID).Get() - before; n != 3 {
+			t.Errorf("counted %d at the start", n)
+		}
+		if got := w.logged("maintenance_window_started", w1.PublicID); len(got) != 1 ||
+			!strings.Contains(got[0], `"object_type":"route","object":"`+pay.PublicID+`","affected_count":3`) {
+			t.Errorf("logged %v", got)
+		}
+		if n := e.count(t, `SELECT count(*) FROM open_group_updates`); n != 0 {
+			t.Errorf("%d rows left after the start", n)
+		}
+
+		// A second window of the Route starts later: each Alert Group gains it without an entry.
+		e.clock.Advance(time.Minute)
+		w2 := w.open(t, maintenance.ObjectRoute, pay.PublicID, e.clock.Now(), minutes(60), false)
+		w.fire(t)
+		w.walk(t)
+		for _, g := range []string{g1, g2, g3} {
+			if got := w.system(t, g); len(got) != 1 || !slices.Equal(w.keptBy(t, g),
+				[]string{w1.PublicID, w2.PublicID}) {
+				t.Errorf("%s after the second start: %v", g, got)
+			}
+		}
+		if got := w.logged("maintenance_window_started", w2.PublicID); len(got) != 1 ||
+			!strings.Contains(got[0], `"affected_count":0`) {
+			t.Errorf("logged %v", got)
+		}
+
+		// The first closes early: the second still keeps them back, naming it alone.
+		e.clock.Advance(time.Minute)
+		if _, err := w.windows.End(ctx, w.by, w1.PublicID); err != nil {
+			t.Fatal(err)
+		}
+		w.walk(t)
+		for _, g := range []string{g1, g2, g3} {
+			if got := w.system(t, g); len(got) != 1 || !slices.Equal(w.keptBy(t, g), []string{w2.PublicID}) {
+				t.Errorf("%s after the early close: %v", g, got)
+			}
+		}
+		if got := w.logged("maintenance_window_ended", w1.PublicID); len(got) != 1 ||
+			!strings.Contains(got[0], `"cause":"window_closed","affected_count":0`) {
+			t.Errorf("logged %v", got)
+		}
+
+		// The Alerts of g3 resolve while it is kept back; then the second window ends.
+		fire("payments", "A3", "resolved", "warning")
+		e.clock.Advance(time.Hour)
+		w.fire(t)
+		w.walk(t)
+		for g, loud := range map[string]string{g1: "loud", g2: "loud", g3: "quiet"} {
+			want := []string{"maintenance_started/quiet//" + w1.PublicID,
+				"maintenance_ended/" + loud + "/window_ended/" + w2.PublicID}
+			if got := w.system(t, g); !slices.Equal(got, want) || len(w.keptBy(t, g)) != 0 {
+				t.Errorf("%s at the end: %v, want %v", g, got, want)
+			}
+		}
+		if got := w.logged("maintenance_window_ended", w2.PublicID); len(got) != 1 ||
+			!strings.Contains(got[0], `"cause":"window_ended","affected_count":3`) {
+			t.Errorf("logged %v", got)
+		}
+		if n := e.count(t, `SELECT (SELECT count(*) FROM open_group_updates)
+			+ (SELECT count(*) FROM alert_group_maintenance_windows)`); n != 0 {
+			t.Errorf("%d rows left after the end", n)
+		}
+
+		// C-34.AC-4: the window is closed early after the Alerts of its Alert Group resolved.
+		ops := e.route(t, "ops", "ops", "alertname")
+		g4 := fire("ops", "B1", "firing", "warning")
+		w3 := w.open(t, maintenance.ObjectRoute, ops.PublicID, e.clock.Now(), minutes(30), false)
+		w.fire(t)
+		w.walk(t)
+		fire("ops", "B1", "resolved", "warning")
+		e.clock.Advance(time.Minute)
+		if _, err := w.windows.End(ctx, w.by, w3.PublicID); err != nil {
+			t.Fatal(err)
+		}
+		w.walk(t)
+		if got := w.system(t, g4); !slices.Equal(got, []string{"maintenance_started/quiet//" + w3.PublicID,
+			"maintenance_ended/quiet/window_closed/" + w3.PublicID}) {
+			t.Errorf("closed after the alerts resolved: %v", got)
+		}
+
+		// C-34.AC-12: a new window keeps back an Urgent Alert Group unless it lets them through; urgent_passes turned
+		// on releases it at once.
+		dbr := e.route(t, "databases", "db", "alertname")
+		cache := e.route(t, "cache", "cache", "alertname")
+		urgent, warning := fire("db", "C1", "firing", "critical"), fire("db", "C2", "firing", "warning")
+		passed := fire("cache", "C3", "firing", "critical")
+		w4 := w.open(t, maintenance.ObjectRoute, dbr.PublicID, e.clock.Now(), minutes(30), false)
+		w.open(t, maintenance.ObjectRoute, cache.PublicID, e.clock.Now(), minutes(30), true)
+		w.fire(t)
+		w.walk(t)
+		if len(w.keptBy(t, urgent)) != 1 || len(w.keptBy(t, warning)) != 1 || len(w.keptBy(t, passed)) != 0 {
+			t.Errorf("the urgent one, the warning one and the one let through: %v %v %v", w.keptBy(t, urgent),
+				w.keptBy(t, warning), w.keptBy(t, passed))
+		}
+		yes, no := true, false
+		change := func(urgentPasses *bool, end time.Time) {
+			t.Helper()
+			cur, err := w.windows.Get(ctx, w4.PublicID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.windows.Update(ctx, w.by, w4.PublicID, nil, maintenance.Input{
+				Object: maintenance.ObjectInput{Type: maintenance.ObjectRoute, ID: dbr.PublicID}, Start: cur.Start,
+				End: end, UrgentPasses: urgentPasses}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e.clock.Advance(time.Minute)
+		change(&yes, w4.End)
+		w.walk(t)
+		if got := w.system(t, urgent); !slices.Equal(got, []string{"maintenance_started/quiet//" + w4.PublicID,
+			"maintenance_ended/loud/window_changed/" + w4.PublicID}) || len(w.keptBy(t, warning)) != 1 {
+			t.Errorf("urgent_passes turned on: %v, the warning one %v", got, w.keptBy(t, warning))
+		}
+		if got := w.logged("maintenance_window_ended", w4.PublicID); len(got) != 0 {
+			t.Errorf("a change logged %v", got)
+		}
+		e.clock.Advance(time.Minute)
+		change(&no, w4.End.Add(time.Hour))
+		w.walk(t)
+		if got := w.system(t, urgent); len(got) != 2 || len(w.keptBy(t, urgent)) != 0 ||
+			e.count(t, `SELECT count(*) FROM open_group_updates`) != 0 {
+			t.Errorf("urgent_passes turned off again and the end extended took it back: %v", got)
+		}
+	})
+}
+
+// TestIntegrationWindowStartByOtherWindows is C-34.FR-8 and FR-9 on PostgreSQL: only the start of a window that keeps
+// an Alert Group back makes it kept back. An Urgent Alert Group of two Integrations, which the window of its Route let
+// through, stays released once urgent_passes is turned off; a window on one of its Integrations then starts, which
+// keeps it back by nothing, since the other is in no window: although the window of its Route would keep it back now,
+// it records no maintenance_started, is not counted and the start is logged with a count of 0.
+func TestIntegrationWindowStartByOtherWindows(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		w := e.withWindows(t)
+		other, err := e.ints.Create(ctx, integrations.Requester{Actor: audit.System, Transport: audit.TransportSystem},
+			integrations.Input{Name: "other", ConnectionMode: "webhook_only", DuplicateWindowSeconds: 45})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dbr := e.route(t, "databases", "db", "alertname")
+		const s1, key = "2026-10-07T11:00:00Z", `{}:{alertname=\"C1\"}`
+		wr := w.open(t, maintenance.ObjectRoute, dbr.PublicID, e.clock.Now(), e.clock.Now().Add(time.Hour), true)
+		w.fire(t)
+		w.walk(t)
+		e.process(t, key, alert("firing", s1, "alertname", "C1", "team", "db", "pod", "c1", "severity", "critical"))
+		if err := e.snapshotOf(t, e.sink, other.ID, key, alert("firing", s1, "alertname", "C1", "team", "db", "pod",
+			"c2", "severity", "critical")); err != nil {
+			t.Fatal(err)
+		}
+		g := e.groupOf(t, "c1")
+		if e.groupOf(t, "c2") != g || len(w.keptBy(t, g)) != 0 {
+			t.Fatalf("one Alert Group let through: %s and %s, kept back by %v", g, e.groupOf(t, "c2"), w.keptBy(t, g))
+		}
+		no := false
+		e.clock.Advance(time.Minute)
+		if _, err := w.windows.Update(ctx, w.by, wr.PublicID, nil, maintenance.Input{
+			Object: maintenance.ObjectInput{Type: maintenance.ObjectRoute, ID: dbr.PublicID}, Start: wr.Start,
+			End: wr.End, UrgentPasses: &no}); err != nil {
+			t.Fatal(err)
+		}
+		w.walk(t)
+		before := metrics.MaintenanceKeptBack.With(dbr.PublicID).Get()
+		wi := w.open(t, maintenance.ObjectIntegration, e.integrationPublicID(t), e.clock.Now(),
+			e.clock.Now().Add(30*time.Minute), false)
+		w.fire(t)
+		w.walk(t)
+		if got := w.system(t, g); len(got) != 0 || len(w.keptBy(t, g)) != 0 {
+			t.Errorf("at the start of the window of an Integration: %v, kept back by %v", got, w.keptBy(t, g))
+		}
+		if n := metrics.MaintenanceKeptBack.With(dbr.PublicID).Get() - before; n != 0 {
+			t.Errorf("counted %d", n)
+		}
+		if got := w.logged("maintenance_window_started", wi.PublicID); len(got) != 1 ||
+			!strings.Contains(got[0], `"affected_count":0`) {
+			t.Errorf("logged %v", got)
+		}
+	})
+}
+
+// failingWindow is the effects of a replica that stops before its batch number n, counted from 0: the read of the
+// window fails from then on.
+type failingWindow struct {
+	groups.WindowEffects
+	n int
+}
+
+func (f *failingWindow) Window(ctx context.Context, tx groups.DBTX, id int64) (groups.MaintenanceWindow, bool,
+	error) {
+	if f.n == 0 {
+		return groups.MaintenanceWindow{}, false, errors.New("the replica stopped")
+	}
+	f.n--
+	return f.WindowEffects.Window(ctx, tx, id)
+}
+
+// TestIntegrationWindowBatchesResume is C-34.FR-16 and ADR-0007 on PostgreSQL: a replica that stops after the first
+// batch of a start, two Alert Groups, leaves the row with its cursor and count to another replica once its lease runs
+// out, which resumes after that batch, so that each Alert Group records maintenance_started once and the start is
+// logged once with the five it kept back; a start that runs twice records nothing more and logs a count of 0.
+func TestIntegrationWindowBatchesResume(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		w := e.withWindows(t)
+		pay := e.route(t, "pay", "payments", "alertname")
+		var ids []string
+		for i := range 5 {
+			name := fmt.Sprintf("A%d", i)
+			e.process(t, `{}:{alertname=\"`+name+`\"}`, alert("firing", "2026-10-07T11:00:00Z", "alertname", name,
+				"team", "payments", "pod", name))
+			ids = append(ids, e.groupOf(t, name))
+		}
+		win := w.open(t, maintenance.ObjectRoute, pay.PublicID, e.clock.Now(), e.clock.Now().Add(time.Hour), false)
+		w.fire(t)
+		if _, err := w.worker("a", &failingWindow{WindowEffects: w.effects, n: 1}).Round(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var after, affected int64
+		var leased string
+		if err := e.d.Pool.QueryRow(ctx, `SELECT after_alert_group_id, affected_count, leased_by
+			FROM open_group_updates`).Scan(&after, &affected, &leased); err != nil {
+			t.Fatal(err)
+		}
+		if after != e.groupID(t, ids[1]) || affected != 2 || leased != "a" ||
+			!strings.Contains(w.lines.String(), `"event":"open_group_update_failed"`) {
+			t.Fatalf("after the stop: after %d, affected %d, leased by %s", after, affected, leased)
+		}
+		if _, err := e.d.Pool.Exec(ctx, `UPDATE open_group_updates SET lease_until = $1`,
+			time.Now().Add(-time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.worker("b", w.effects).Round(ctx); err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range ids {
+			if got := w.system(t, g); !slices.Equal(got, []string{"maintenance_started/quiet//" + win.PublicID}) {
+				t.Errorf("%s: %v", g, got)
+			}
+		}
+		if got := w.logged("maintenance_window_started", win.PublicID); len(got) != 1 ||
+			!strings.Contains(got[0], `"affected_count":5`) {
+			t.Errorf("logged %v", got)
+		}
+		entries := e.count(t, `SELECT count(*) FROM timeline_entries`)
+		if _, err := e.d.Pool.Exec(ctx, `INSERT INTO open_group_updates (org_id, kind, maintenance_window_id,
+			requested_at) VALUES ($1, 'maintenance_window_keep_back', $2, $3)`, e.orgID, win.ID,
+			e.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.worker("b", w.effects).Round(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := w.logged("maintenance_window_started", win.PublicID); len(got) != 2 ||
+			!strings.Contains(got[1], `"affected_count":0`) ||
+			e.count(t, `SELECT count(*) FROM timeline_entries`) != entries {
+			t.Errorf("a second run: %v", got)
+		}
+	})
+}
+
+// pausedDecision is the decision of the windows that waits, after its first decision, until resume closes, holding
+// what that decision locked: the windows that keep the Alert Group back FOR SHARE.
+type pausedDecision struct {
+	groups.KeepBack
+	held, resume chan struct{}
+	once         sync.Once
+}
+
+func (p *pausedDecision) Decide(ctx context.Context, tx groups.DBTX, g *groups.Group) (groups.Decision, error) {
+	d, err := p.KeepBack.Decide(ctx, tx, g)
+	p.once.Do(func() {
+		close(p.held)
+		<-p.resume
+	})
+	return d, err
+}
+
+// storeSnapshot stores a Snapshot of the groupKey listing the Alerts, which drain processes.
+func (e *env) storeSnapshot(t *testing.T, groupKey string, alerts ...string) {
+	t.Helper()
+	body := `{"groupKey":"` + groupKey + `","status":"firing","alerts":[` + strings.Join(alerts, ",") + `]}`
+	if _, err := e.snaps.Store(t.Context(), ingest.Received{IntegrationID: e.intID, Body: []byte(body)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// drain processes the stored Snapshots through routing and grouping.
+func (e *env) drain(ctx context.Context) error {
+	p := ingest.NewProcessor(ingest.ProcessorConfig{OrgID: e.orgID, Store: ingest.NewProcessStore(e.d.Pool),
+		Business: e.clock, Log: logging.New(&bytes.Buffer{}, logging.LevelInfo), Sink: e.sink,
+		Lease: db.Lease{Owner: "r1", Duration: ingest.Lease, Clocks: clock.Clocks{Business: e.clock,
+			Real: clock.Real{}}}})
+	_, err := p.Drain(ctx)
+	return err
+}
+
+// waitForLock waits until a statement of the query named waits for a lock.
+func (e *env) waitForLock(t *testing.T, query string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for e.count(t, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+		AND wait_event_type = 'Lock' AND strpos(query, $1) > 0`, "-- name: "+query+" :") == 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("nothing waits for a lock in %s", query)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestIntegrationWindowEndRace is C-34.FR-8 and FR-16 on PostgreSQL: a creation that commits around the end of its
+// window is released by the window's release row, in either order of the two transactions' locks. The creation's
+// business clock reads before the end and the end handler's after it, as on two replicas. When the creation's
+// decision holds the window FOR SHARE first, the end handler waits for it in the statement that locks the window, so
+// the Alert Group is kept back by the window and listed before the release row exists, and the release row releases it
+// with window_ended and is deleted with its last batch once no Alert Group lists the window. When the end handler holds
+// the window first, the decision waits for it in its lock of the windows and then finds the window released, so the
+// Alert Group is not kept back and the release row walks nothing.
+func TestIntegrationWindowEndRace(t *testing.T) {
+	for _, first := range []string{"the creation", "the end"} {
+		t.Run(first, func(t *testing.T) {
+			dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+				e := setup(t, s)
+				ctx := t.Context()
+				w := e.withWindows(t)
+				pay := e.route(t, "pay", "payments", "alertname")
+				win := w.open(t, maintenance.ObjectRoute, pay.PublicID, e.clock.Now(),
+					e.clock.Now().Add(10*time.Minute), false)
+				w.fire(t)
+				w.walk(t)
+				// The replica that creates reads its business clock before the end, the one that ends after it.
+				creating := maintenance.New(maintenance.Config{OrgID: e.orgID, Store: maintenance.NewStore(e.d.Pool),
+					Business: clock.NewManual(win.End.Add(-time.Second))})
+				ending := maintenance.New(maintenance.Config{OrgID: e.orgID, Store: maintenance.NewStore(e.d.Pool),
+					Business: clock.NewManual(win.End.Add(time.Second))})
+				end := func(tx pgx.Tx) error {
+					_, err := ending.FireEnd(ctx, tx, e.orgID, timers.Timer{Kind: maintenance.TimerEnd,
+						MaintenanceWindowID: &win.ID})
+					return err
+				}
+				e.storeSnapshot(t, `{}:{alertname=\"Race\"}`, alert("firing", "2026-10-07T11:00:00Z",
+					"alertname", "Race", "team", "payments", "pod", "race"))
+				created := make(chan error, 1)
+				if first == "the creation" {
+					p := &pausedDecision{KeepBack: creating, held: make(chan struct{}), resume: make(chan struct{})}
+					e.groups.SetKeepBack(p)
+					go func() { created <- e.drain(ctx) }()
+					<-p.held
+					ended := make(chan error, 1)
+					go func() { ended <- pgx.BeginFunc(ctx, e.d.Pool, end) }()
+					e.waitForLock(t, "LockWindowByID")
+					close(p.resume)
+					if err := <-created; err != nil {
+						t.Fatal(err)
+					}
+					if err := <-ended; err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					e.groups.SetKeepBack(creating)
+					tx, err := e.d.Pool.Begin(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = tx.Rollback(ctx) }()
+					if err := end(tx); err != nil {
+						t.Fatal(err)
+					}
+					go func() { created <- e.drain(ctx) }()
+					e.waitForLock(t, "ShareWindows")
+					if err := tx.Commit(ctx); err != nil {
+						t.Fatal(err)
+					}
+					if err := <-created; err != nil {
+						t.Fatal(err)
+					}
+				}
+				g := e.groupOf(t, "race")
+				listed := e.count(t, `SELECT count(*) FROM alert_group_maintenance_windows
+					WHERE maintenance_window_id = $1`, win.ID)
+				if n := e.count(t, `SELECT count(*) FROM open_group_updates WHERE maintenance_window_id = $1
+					AND kind = 'maintenance_window_release' AND cause = 'window_ended'`, win.ID); n != 1 ||
+					listed != map[string]int64{"the creation": 1, "the end": 0}[first] {
+					t.Fatalf("%d release rows, %d listed", n, listed)
+				}
+				e.groups.SetKeepBack(w.windows)
+				w.walk(t)
+				want := map[string][]string{"the creation": {"maintenance_started/quiet//" + win.PublicID,
+					"maintenance_ended/loud/window_ended/" + win.PublicID}, "the end": nil}[first]
+				if got := w.system(t, g); !slices.Equal(got, want) || len(w.keptBy(t, g)) != 0 {
+					t.Errorf("entries %v, want %v", got, want)
+				}
+				if n := e.count(t, `SELECT (SELECT count(*) FROM open_group_updates)
+					+ (SELECT count(*) FROM alert_group_maintenance_windows)`); n != 0 {
+					t.Errorf("%d rows left", n)
+				}
+			})
+		})
+	}
+}
+
+// windowCloser closes the Maintenance windows of an Integration, a Route or a Team that its domain deletes, as
+// internal/runtime wires it.
+type windowCloser[T maintenance.DBTX] struct {
+	windows    *maintenance.Service
+	objectType string
+}
+
+func (c windowCloser[T]) CloseOnDelete(ctx context.Context, tx T, orgID, objectID int64, actor audit.Actor,
+	transport audit.Transport, address netip.Addr) error {
+	return c.windows.CloseOnDelete(ctx, tx, orgID, c.objectType, objectID,
+		maintenance.Requester{Actor: actor, Transport: transport, Address: address})
+}
+
+// pausedWindow is the effects of the windows that wait, after the first window they lock, until resume closes,
+// holding its object and the window as a batch does.
+type pausedWindow struct {
+	groups.WindowEffects
+	held, resume chan struct{}
+	once         sync.Once
+}
+
+func (p *pausedWindow) Window(ctx context.Context, tx groups.DBTX, id int64) (groups.MaintenanceWindow, bool,
+	error) {
+	m, ok, err := p.WindowEffects.Window(ctx, tx, id)
+	p.once.Do(func() {
+		close(p.held)
+		<-p.resume
+	})
+	return m, ok, err
+}
+
+// TestIntegrationWindowBatchDeletions is the lock order of C-34, object then window, between a batch of a window's work
+// row and the real deletion of the window's object, for a Team, a Route and an Integration, each with two active
+// windows. The batch runs on the later window, whose Alert Group the earlier one covers too, so that its decision locks
+// the earlier window after the later: it holds the object — the Team and the Route FOR SHARE, the Integration FOR KEY
+// SHARE — and then its window when the deletion starts, and the deletion, which locks the object before its windows,
+// waits at the object, holding none of the windows and no membership lock of the Team. The batch then decides its Alert
+// Group under both windows, takes the membership locks of a start and commits; the deletion ends without a deadlock
+// (40P01), closing both windows with window_deleted, and their release rows release the Alert Group.
+func TestIntegrationWindowBatchDeletions(t *testing.T) {
+	for _, c := range []struct {
+		name, objectType string
+		// waits is the query in which the deletion waits for the batch; release is whether the batch is the release
+		// row of urgent_passes turned on over a resolved Alert Group kept back by both windows, since a Route with
+		// open Alert Groups is not deleted, rather than a start.
+		waits   string
+		release bool
+	}{
+		{"a Team", maintenance.ObjectTeam, "LockTeam", false},
+		{"a Route", maintenance.ObjectRoute, "LockRoute", true},
+		{"an Integration", maintenance.ObjectIntegration, "LockIntegration", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+				e := setup(t, s)
+				ctx := t.Context()
+				w := e.withWindows(t)
+				writer := audit.NewWriter(logging.New(&bytes.Buffer{}, logging.LevelInfo), e.clock)
+				payments, err := teams.New(teams.Config{OrgID: e.orgID, Store: teams.NewStore(e.d.Pool),
+					Audit: writer, Business: e.clock}).Create(ctx, teamsBy, teams.Input{Name: "Payments",
+					Slug: "payments"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				// payments names a Destination, so that its deletion takes its membership lock exclusively.
+				var dest int64
+				if err := e.d.Pool.QueryRow(ctx, `INSERT INTO destinations (org_id, public_id, type, name,
+					webhook_mode, webhook_template_config, signing_secret_ciphertext, signing_secret_key_id,
+					signing_secret_updated_at, mentions, limiter_limit, limiter_per_seconds, health, created_at,
+					updated_at)
+					VALUES ($1, 'DS0000000000WH', 'webhook', 'hook', 'template', '{}', '\x00', 'k1', $2, '{}', 1, 1,
+						'healthy', $2, $2) RETURNING id`, e.orgID, t0).Scan(&dest); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := e.d.Pool.Exec(ctx, `INSERT INTO team_destinations (org_id, team_id, destination_id,
+					added_at) VALUES ($1, $2, $3, $4)`, e.orgID, payments.ID, dest, t0); err != nil {
+					t.Fatal(err)
+				}
+				pay := e.route(t, "pay", "payments", "alertname")
+				e.process(t, `{}:{alertname=\"Deleted\"}`, alert("firing", "2026-10-07T11:00:00Z", "alertname",
+					"Deleted", "team", "payments", "pod", "deleted", "muster_team", "payments"))
+				g := e.groupOf(t, "deleted")
+				objectID := map[string]string{maintenance.ObjectTeam: payments.PublicID,
+					maintenance.ObjectRoute: pay.PublicID, maintenance.ObjectIntegration: e.integrationPublicID(t)}[c.objectType]
+				first := w.open(t, c.objectType, objectID, e.clock.Now(), e.clock.Now().Add(time.Hour), false)
+				later := w.open(t, c.objectType, objectID, e.clock.Now(), e.clock.Now().Add(2*time.Hour), false)
+				w.fire(t)
+				if c.release {
+					w.walk(t)
+					e.process(t, `{}:{alertname=\"Deleted\"}`, alert("resolved", "2026-10-07T11:00:00Z",
+						"alertname", "Deleted", "team", "payments", "pod", "deleted", "muster_team", "payments"))
+					yes := true
+					if _, err := w.windows.Update(ctx, w.by, later.PublicID, nil, maintenance.Input{
+						Object: maintenance.ObjectInput{Type: c.objectType, ID: objectID}, Start: later.Start,
+						End: later.End, UrgentPasses: &yes}); err != nil {
+						t.Fatal(err)
+					}
+				} else if _, err := e.d.Pool.Exec(ctx, `DELETE FROM open_group_updates
+					WHERE maintenance_window_id = $1`, first.ID); err != nil {
+					t.Fatal(err)
+				}
+				remove := map[string]func() error{
+					maintenance.ObjectTeam: func() error {
+						return teams.New(teams.Config{OrgID: e.orgID, Store: teams.NewStore(e.d.Pool), Audit: writer,
+							Business: e.clock, Windows: windowCloser[teamsdb.DBTX]{windows: w.windows,
+								objectType: maintenance.ObjectTeam}}).Delete(ctx, teamsBy, payments.PublicID, nil)
+					},
+					maintenance.ObjectRoute: func() error {
+						return routing.New(routing.Config{OrgID: e.orgID, Store: routing.NewStore(e.d.Pool),
+							Audit: writer, Business: e.clock, Real: clock.Real{},
+							Log: logging.New(&bytes.Buffer{}, logging.LevelInfo),
+							Windows: windowCloser[routingdb.DBTX]{windows: w.windows,
+								objectType: maintenance.ObjectRoute}}).Delete(ctx, by, pay.PublicID, nil)
+					},
+					maintenance.ObjectIntegration: func() error {
+						return integrations.New(integrations.Config{OrgID: e.orgID,
+							Store: integrations.NewStore(e.d.Pool), Audit: writer, Business: e.clock,
+							Windows: windowCloser[integrationsdb.DBTX]{windows: w.windows,
+								objectType: maintenance.ObjectIntegration}}).Delete(ctx,
+							integrations.Requester{Actor: audit.System, Transport: audit.TransportSystem}, objectID,
+							nil)
+					},
+				}[c.objectType]
+				e.clock.Advance(time.Minute)
+				p := &pausedWindow{WindowEffects: w.effects, held: make(chan struct{}), resume: make(chan struct{})}
+				walked := make(chan error, 1)
+				go func() {
+					_, err := w.worker("r1", p).Round(ctx)
+					walked <- err
+				}()
+				<-p.held
+				deleted := make(chan error, 1)
+				go func() { deleted <- remove() }()
+				e.waitForLock(t, c.waits)
+				if n := e.count(t, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'
+					AND mode = 'ExclusiveLock' AND granted AND classid::bigint = $1`,
+					db.TeamMembershipLockClass); n != 0 {
+					t.Errorf("the deletion waits holding %d membership locks of Teams", n)
+				}
+				close(p.resume)
+				if err := <-walked; err != nil {
+					t.Fatal(err)
+				}
+				err = <-deleted
+				var pe *pgconn.PgError
+				if errors.As(err, &pe) && pe.Code == "40P01" {
+					t.Fatalf("the deletion deadlocked with the batch: %v", err)
+				}
+				if err != nil {
+					t.Fatalf("the deletion = %v", err)
+				}
+				if strings.Contains(w.lines.String(), `"event":"open_group_update_failed"`) {
+					t.Fatalf("the batch failed: %s", w.lines.String())
+				}
+				wantStart := "maintenance_started/quiet//" + later.PublicID
+				if c.release {
+					wantStart = "maintenance_started/quiet//" + first.PublicID
+				}
+				if got := w.system(t, g); !slices.Equal(got, []string{wantStart}) ||
+					!slices.Equal(w.keptBy(t, g), []string{first.PublicID, later.PublicID}) {
+					t.Fatalf("after the batch: %v", got)
+				}
+				if n := e.count(t, `SELECT count(*) FROM open_group_updates WHERE cause = 'window_deleted'`); n != 2 {
+					t.Fatalf("%d release rows window_deleted", n)
+				}
+				w.walk(t)
+				loudness := map[bool]string{false: "loud", true: "quiet"}[c.release]
+				if got := w.system(t, g); !slices.Equal(got, []string{wantStart,
+					"maintenance_ended/" + loudness + "/window_deleted/" + first.PublicID}) || len(w.keptBy(t, g)) != 0 {
+					t.Errorf("after the deletion: %v", got)
+				}
+			})
+		})
+	}
 }

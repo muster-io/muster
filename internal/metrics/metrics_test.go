@@ -401,13 +401,19 @@ func TestCommandsTransports(t *testing.T) {
 }
 
 // TestMaintenanceKeptBack is C-34.FR-22 and C-34.AC-17: muster_maintenance_kept_back_total counts by Route alone, by
-// its public_id, and its row has moved from "Metrics added in L2" of reference.md into the metrics catalogue, which
-// TestCatalogueConstructed holds to the registry.
+// its public_id, the Alert Groups kept back at their creation, a move and the start of a window, which its help says,
+// on every replica, since the batches of a window's start run on any; its row has moved from "Metrics added in L2" of
+// reference.md into the metrics catalogue, which TestCatalogueConstructed holds to the registry.
 func TestMaintenanceKeptBack(t *testing.T) {
 	d := MaintenanceKeptBack.def
 	if d.Name != "muster_maintenance_kept_back_total" || len(d.Labels) != 1 || d.Labels[0].Name != "route" ||
 		d.Capability != "C-34" || d.LeaderOnly {
 		t.Errorf("definition %+v", d)
+	}
+	for _, moment := range []string{"creation", "a move", "the start of a window"} {
+		if !strings.Contains(d.Help, moment) {
+			t.Errorf("the help %q does not name %s", d.Help, moment)
+		}
 	}
 	data, err := os.ReadFile("../../design/prd/l1/reference.md")
 	if err != nil {

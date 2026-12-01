@@ -12,8 +12,10 @@
 // line also prints the exact share delivered within 5 s. When nothing listens at the ingestion endpoint it reports
 // that it skipped. With -scenario l2 the storm goes to -teams Teams whose Escalation chains Page their people by
 // Mention and through the Notification gateway of `muster dev`, and the run also reports Pages, calls, statistics and
-// the database's load (l2.go). The scenarios dataset and light build a dataset of Alert Groups, some acknowledged and
-// resolved, and keep a light load on it, for the compose example's check through an upgrade (dataset.go).
+// the database's load (l2.go); with -maintenance-teams it opens Maintenance windows on that many of the Teams when half
+// the storm has been sent and closes them at its end. The scenarios dataset and light build a dataset of Alert Groups,
+// some acknowledged and resolved, and keep a light load on it, for the compose example's check through an upgrade
+// (dataset.go).
 package main
 
 import (
@@ -88,6 +90,7 @@ type options struct {
 	destination               string
 	scenario                  string
 	teams, teamUsers          int
+	maintenanceTeams          int
 	groupsPerWebhook          int
 	integrations              int
 	state, failures           string
@@ -120,6 +123,9 @@ func parse(args []string, stderr io.Writer) (options, int) {
 			"`muster dev`, the data the dashboard's reads are measured on")
 	flags.IntVar(&o.teams, "teams", 200, "Teams of the l2 scenario, each with its Escalation chain; group g belongs to Team g mod -teams")
 	flags.IntVar(&o.teamUsers, "team-users", 1, "Users of each Team in the l2 scenario, all Paged by its chain")
+	flags.IntVar(&o.maintenanceTeams, "maintenance-teams", 0,
+		"Teams of the l2 scenario on which a Maintenance window opens from now when half the storm has been sent; the "+
+			"run fails when their starts reach their Alert Groups later than 60 s after it, and closes them at its end")
 	flags.IntVar(&o.groupsPerWebhook, "groups-per-webhook", datasetGroupsPerWebhook,
 		"Alert Groups in each webhook of the dataset scenario, which the Route's Group key splits its Snapshot into")
 	flags.IntVar(&o.integrations, "integrations", datasetIntegrations,
@@ -160,6 +166,10 @@ func parse(args []string, stderr io.Writer) (options, int) {
 		o.destination != destinationMattermost):
 		fmt.Fprintf(stderr, "load test: -scenario l2 needs -teams, -team-users from 1 to %d and -destination mattermost\n",
 			maxTeamUsers)
+		return o, 2
+	case o.maintenanceTeams < 0 || (o.maintenanceTeams > 0 && (o.scenario != scenarioL2 ||
+		o.maintenanceTeams > o.teams)):
+		fmt.Fprintln(stderr, "load test: -maintenance-teams is taken by -scenario l2 only, at most -teams")
 		return o, 2
 	case storm && (o.webhooks() < o.groups || o.webhooks()%o.groups != 0 || o.alerts%o.groups != 0):
 		fmt.Fprintf(stderr, "load test: the %d webhooks of -rate × -duration must be a multiple of -groups (%d), and "+
@@ -301,12 +311,14 @@ var httpClient = &http.Client{
 
 // setup is what provision created: the Personal access token, which auth sends, the Integration token, and the
 // public_ids of the Integration, the Route and the Destination, empty with -destination=none. session is the Admin's
-// web session, which api.rate_limit does not limit.
+// web session, which api.rate_limit does not limit. keptBack, when set, reads how many Alert Groups the run's
+// Maintenance windows keep back, which its check of NFR-2 does not expect to be delivered (l2.go).
 type setup struct {
 	api                             *apiclient.ClientWithResponses
 	auth, session                   apiclient.RequestEditorFn
 	pat, token                      string
 	integration, route, destination string
+	keptBack                        func(ctx context.Context) (int, error)
 }
 
 // provision signs in, creates a Personal access token with the session, then with it an Integration and its token,
@@ -518,12 +530,13 @@ func check(step string, resp response, err error, ok bool) error {
 // plan spreads the run over groups Alertmanager groups of perGroup Alerts, each notified passes times: webhook j
 // notifies group j mod groups, whose Snapshot lists a further share of its Alerts each time and all of them the last
 // time. With teams, group g carries the Team label of teams[g mod len(teams)]; began, when set, learns when the first
-// webhook of each group was sent.
+// webhook of each group was sent, and midway, when set, runs on its own once half the webhooks have been sent.
 type plan struct {
 	groups, perGroup, passes int
 	run                      string
 	teams                    []string
 	began                    func(group int, at time.Time)
+	midway                   func()
 }
 
 func (p plan) webhooks() int { return p.groups * p.passes }
@@ -565,6 +578,9 @@ func (p plan) send(ctx context.Context, fake *fakealertmanager.Fake, rate int) (
 	}, func(j int, at time.Time) {
 		if p.began != nil && j < p.groups {
 			p.began(j, at)
+		}
+		if p.midway != nil && j == p.webhooks()/2 {
+			go p.midway()
 		}
 	})
 }
@@ -639,26 +655,36 @@ func percentile(sorted []time.Duration, p float64) time.Duration {
 }
 
 // outcome is what Muster holds at the end of the run: the open Alert Groups with Alerts of the run's Integration and
-// their firing Alerts, and the deliveries still waiting for the run's Destination.
+// their firing Alerts, those of them that the run's Maintenance windows keep back, and the deliveries still waiting
+// for the run's Destination.
 type outcome struct {
 	open, firing int
+	keptBack     int
 	queued       float64
 	err          error
 }
 
+// deliveries are the Alert Groups whose Root messages the run expects: those that no Maintenance window keeps back.
+func (st outcome) deliveries(o options) float64 { return float64(o.groups - st.keptBack) }
+
 // settle waits until the Alert Groups and Alerts of the run are all there and, with a Destination, nothing waits for
-// it any more and every Alert Group's Root message was delivered, or until o.settle passes.
+// it any more and the Root message of every Alert Group that no Maintenance window keeps back was delivered, or until
+// o.settle passes; s.keptBack, when set, reads how many the windows keep back once they are all there.
 func (s setup) settle(ctx context.Context, o options, before metrics) outcome {
 	deadline := time.Now().Add(o.settle)
 	for {
 		st := s.state(ctx)
 		done := st.err == nil && st.open >= o.groups && st.firing >= o.alerts
+		if done && s.keptBack != nil {
+			st.keptBack, st.err = s.keptBack(ctx)
+			done = st.err == nil
+		}
 		if done && s.destination != "" {
 			m, err := scrape(ctx, o.metricsURL)
 			match := `destination="` + s.destination + `"`
 			delivered := deltaOf(before.buckets(deliveryHistogram, match), m.buckets(deliveryHistogram, match))
 			done = err == nil && m.value(deliveryQueue+`{destination="`+s.destination+`"}`) == 0 &&
-				delivered.count() >= float64(o.groups)
+				delivered.count() >= st.deliveries(o)
 			st.queued = m.value(deliveryQueue + `{destination="` + s.destination + `"}`)
 		}
 		if done || time.Now().After(deadline) || ctx.Err() != nil {
@@ -851,10 +877,10 @@ func verdict(w io.Writer, o options, report fakealertmanager.LoadReport, st outc
 		match := `destination="` + destination + `"`
 		delivery := deltaOf(before.buckets(deliveryHistogram, match), after.buckets(deliveryHistogram, match))
 		p95 := delivery.quantile(0.95)
-		fmt.Fprintf(w, "load test: delivery p95 %s (≤ %v, %s within %v, %.0f root message changes, %.0f still waiting)\n",
-			seconds(p95), deliveryP95Max, share(delivery.within(deliveryP95Max.Seconds())), deliveryP95Max,
-			delivery.count(), st.queued)
-		if math.IsNaN(p95) || p95 > deliveryP95Max.Seconds() || delivery.count() < float64(o.groups) {
+		fmt.Fprintf(w, "load test: delivery p95 %s (≤ %v, %s within %v, %.0f root message changes for %.0f Alert Groups "+
+			"no window kept back, %.0f still waiting)\n", seconds(p95), deliveryP95Max,
+			share(delivery.within(deliveryP95Max.Seconds())), deliveryP95Max, delivery.count(), st.deliveries(o), st.queued)
+		if math.IsNaN(p95) || p95 > deliveryP95Max.Seconds() || delivery.count() < st.deliveries(o) {
 			failures = append(failures, "the delivery latency's 95th percentile is above "+deliveryP95Max.String()+
 				" or not every Alert Group was delivered (NFR-2)")
 		}

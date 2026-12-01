@@ -41,6 +41,19 @@ type fakeUpdate struct {
 	requested          time.Time
 	leasedBy           string
 	leaseUntil         *time.Time
+	// windowID, cause and affected are the Maintenance window of a row of its moments, the cause of a release row and
+	// the Alert Groups its batches changed (maintenance_test.go).
+	windowID int64
+	cause    string
+	affected int32
+}
+
+// windowPublicID is the public_id of the Maintenance window id in the fake.
+func windowPublicID(id int64) string {
+	if id == 0 {
+		return ""
+	}
+	return fmt.Sprintf("MW%012d", id)
 }
 
 // destinationPublicID is the public_id of the Destination id in the fake.
@@ -74,14 +87,17 @@ func (f *fakeDB) ClaimOpenGroupUpdate(_ context.Context, arg dbgen.ClaimOpenGrou
 		}
 		return []dbgen.ClaimOpenGroupUpdateRow{{ID: u.id, Kind: u.kind, RouteID: pgtype.Int8{Int64: u.routeID,
 			Valid: u.routeID != 0}, RequestedAt: u.requested, AfterAlertGroupID: u.after, RoutePublicID: route,
-			DestinationID:          pgtype.Int8{Int64: u.destinationID, Valid: u.destinationID != 0},
-			DestinationPublicID:    destinationPublicID(u.destinationID),
-			TeamID:                 pgtype.Int8{Int64: u.teamID, Valid: u.teamID != 0},
-			TeamPublicID:           f.teamsOf().refs[u.teamID].PublicID,
-			UserID:                 pgtype.Int8{Int64: u.userID, Valid: u.userID != 0},
-			UserPublicID:           f.users[u.userID].PublicID,
-			ServiceAccountID:       pgtype.Int8{Int64: u.accountID, Valid: u.accountID != 0},
-			ServiceAccountPublicID: f.accounts[u.accountID].PublicID}}, nil
+			DestinationID:             pgtype.Int8{Int64: u.destinationID, Valid: u.destinationID != 0},
+			DestinationPublicID:       destinationPublicID(u.destinationID),
+			TeamID:                    pgtype.Int8{Int64: u.teamID, Valid: u.teamID != 0},
+			TeamPublicID:              f.teamsOf().refs[u.teamID].PublicID,
+			UserID:                    pgtype.Int8{Int64: u.userID, Valid: u.userID != 0},
+			UserPublicID:              f.users[u.userID].PublicID,
+			ServiceAccountID:          pgtype.Int8{Int64: u.accountID, Valid: u.accountID != 0},
+			ServiceAccountPublicID:    f.accounts[u.accountID].PublicID,
+			MaintenanceWindowID:       pgtype.Int8{Int64: u.windowID, Valid: u.windowID != 0},
+			Cause:                     pgtype.Text{String: u.cause, Valid: u.cause != ""},
+			MaintenanceWindowPublicID: windowPublicID(u.windowID)}}, nil
 	}
 	return nil, nil
 }
@@ -164,7 +180,9 @@ func (f *fakeDB) LockOpenGroupUpdate(_ context.Context, arg dbgen.LockOpenGroupU
 		Valid: u.routeID != 0}, DestinationID: pgtype.Int8{Int64: u.destinationID, Valid: u.destinationID != 0},
 		TeamID:           pgtype.Int8{Int64: u.teamID, Valid: u.teamID != 0},
 		UserID:           pgtype.Int8{Int64: u.userID, Valid: u.userID != 0},
-		ServiceAccountID: pgtype.Int8{Int64: u.accountID, Valid: u.accountID != 0}, AfterAlertGroupID: u.after}, nil
+		ServiceAccountID: pgtype.Int8{Int64: u.accountID, Valid: u.accountID != 0}, AfterAlertGroupID: u.after,
+		MaintenanceWindowID: pgtype.Int8{Int64: u.windowID, Valid: u.windowID != 0},
+		Cause:               pgtype.Text{String: u.cause, Valid: u.cause != ""}, AffectedCount: u.affected}, nil
 }
 
 func (f *fakeDB) AdvanceOpenGroupUpdate(_ context.Context, arg dbgen.AdvanceOpenGroupUpdateParams) error {
@@ -176,6 +194,19 @@ func (f *fakeDB) AdvanceOpenGroupUpdate(_ context.Context, arg dbgen.AdvanceOpen
 	if u := f.update(arg.ID); u != nil && arg.OrgID == orgID {
 		until := arg.LeaseUntil
 		u.after, u.leaseUntil = arg.AfterAlertGroupID, &until
+	}
+	return nil
+}
+
+func (f *fakeDB) AdvanceWindowUpdate(_ context.Context, arg dbgen.AdvanceWindowUpdateParams) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("AdvanceWindowUpdate"); err != nil {
+		return err
+	}
+	if u := f.update(arg.ID); u != nil && arg.OrgID == orgID {
+		until := arg.LeaseUntil
+		u.after, u.affected, u.leaseUntil = arg.AfterAlertGroupID, arg.AffectedCount, &until
 	}
 	return nil
 }
@@ -554,7 +585,7 @@ func TestUpdateClaims(t *testing.T) {
 	u := newUpdates(t)
 	b := u.workerOf("replica-b")
 	u.request("critical")
-	claimed, ok, err := u.svc.claimUpdate(t.Context(), u.worker.Lease)
+	claimed, ok, err := u.svc.claimUpdate(t.Context(), u.worker.Lease, updateKinds)
 	if err != nil || !ok || claimed.routePID != "RTDBAAAAAAAAAA" || claimed.kind != KindRouteMinimumSeverity {
 		t.Fatalf("claim = %+v %v %v", claimed, ok, err)
 	}
@@ -571,7 +602,7 @@ func TestUpdateClaims(t *testing.T) {
 	}
 	// A lost lease: the first worker claimed the row, its lease ran out, the second took it over and finished it.
 	u.request("warning")
-	claimed, _, _ = u.svc.claimUpdate(t.Context(), u.worker.Lease)
+	claimed, _, _ = u.svc.claimUpdate(t.Context(), u.worker.Lease, updateKinds)
 	u.real.Advance(UpdateLease)
 	u.round(t, b)
 	entries := len(u.db.entries)
@@ -1127,7 +1158,7 @@ func TestTeamEvaluationClaims(t *testing.T) {
 	_, g := e.fire(t, 2, map[string]string{"alertname": "Latency", "cluster": "a", "team": "search"})
 	b := e.workerOf("replica-b")
 	e.save(search)
-	claimed, ok, err := e.svc.claimUpdate(t.Context(), e.worker.Lease)
+	claimed, ok, err := e.svc.claimUpdate(t.Context(), e.worker.Lease, updateKinds)
 	if err != nil || !ok || claimed.kind != KindTeamEvaluation || claimed.teamPID != "TMSEARCHAAAAAA" {
 		t.Fatalf("claim = %+v %v %v", claimed, ok, err)
 	}
@@ -1690,15 +1721,16 @@ func TestUpdateKindsOfOlderVersions(t *testing.T) {
 				r.id, r.requested = e.db.id(), e.clock.Now()
 				e.db.updates = append(e.db.updates, r)
 			}
-			if _, ok, err := e.svc.claimUpdate(t.Context(), e.worker.Lease); ok || err != nil {
+			if _, ok, err := e.svc.claimUpdate(t.Context(), e.worker.Lease, e.worker.kinds()); ok || err != nil {
 				t.Errorf("an older replica claimed a row of a newer kind: %v, %v", ok, err)
 			}
-			if next, err := e.svc.nextUpdate(t.Context(), e.worker.Lease, time.Hour); next != time.Hour || err != nil {
+			if next, err := e.svc.nextUpdate(t.Context(), e.worker.Lease, time.Hour,
+				e.worker.kinds()); next != time.Hour || err != nil {
 				t.Errorf("an older replica waits %v for a row of a newer kind, %v", next, err)
 			}
 			updateKinds = known
 			for _, r := range c.rows {
-				u, ok, err := e.svc.claimUpdate(t.Context(), e.worker.Lease)
+				u, ok, err := e.svc.claimUpdate(t.Context(), e.worker.Lease, e.worker.kinds())
 				if !ok || err != nil || u.kind != r.kind {
 					t.Errorf("claimed %+v, %v, %v; want %s", u, ok, err, r.kind)
 				}

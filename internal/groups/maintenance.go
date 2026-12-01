@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/groups/dbgen"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/metrics"
@@ -74,6 +75,12 @@ type maintenanceQueries interface {
 	ListGroupsMaintenanceWindows(ctx context.Context, arg dbgen.ListGroupsMaintenanceWindowsParams) (
 		[]dbgen.ListGroupsMaintenanceWindowsRow, error)
 	ListWindowRefs(ctx context.Context, arg dbgen.ListWindowRefsParams) ([]dbgen.ListWindowRefsRow, error)
+	ListCoveredRouteGroupsAfter(ctx context.Context, arg dbgen.ListCoveredRouteGroupsAfterParams) ([]int64, error)
+	ListCoveredIntegrationGroupsAfter(ctx context.Context, arg dbgen.ListCoveredIntegrationGroupsAfterParams) ([]int64,
+		error)
+	ListCoveredTeamGroupsAfter(ctx context.Context, arg dbgen.ListCoveredTeamGroupsAfterParams) ([]int64, error)
+	ListKeptBackGroupsAfter(ctx context.Context, arg dbgen.ListKeptBackGroupsAfterParams) ([]int64, error)
+	WindowKeepsBack(ctx context.Context, arg dbgen.WindowKeepsBackParams) (bool, error)
 }
 
 // keepBackState is what of an Alert Group the decision reads, as it was before a transition.
@@ -104,10 +111,12 @@ var (
 )
 
 // maintenanceStarted is the system transition by which Maintenance windows start to keep an Alert Group back
-// (C-34.FR-8, FR-13): it records the windows and the Quiet maintenance_started naming the first of them.
+// (C-34.FR-8, FR-13): it records the windows and the Quiet maintenance_started naming named, the window whose start
+// keeps it back, or at its creation or move the first of the windows.
 type maintenanceStarted struct {
 	orgID   int64
 	windows []int64
+	named   *int64
 }
 
 func (*maintenanceStarted) precondition(g *Group) error {
@@ -122,7 +131,7 @@ func (t *maintenanceStarted) apply(ctx context.Context, q Queries, g *Group, c *
 		return err
 	}
 	g.KeptBack = true
-	c.add(entry{Event: EventMaintenanceStarted, System: SystemMaintenanceStarted, Window: firstWindow(t.windows)})
+	c.add(entry{Event: EventMaintenanceStarted, System: SystemMaintenanceStarted, Window: t.named})
 	return nil
 }
 
@@ -205,7 +214,8 @@ func (d *dispatcher) keepBackAfter(ctx context.Context, q Queries, g *Group, fro
 	}
 	switch {
 	case dec.KeptBack && !g.KeptBack:
-		if err := (&maintenanceStarted{orgID: d.orgID, windows: dec.Windows}).apply(ctx, q, g, c); err != nil {
+		if err := (&maintenanceStarted{orgID: d.orgID, windows: dec.Windows,
+			named: firstWindow(dec.Windows)}).apply(ctx, q, g, c); err != nil {
 			return nil, err
 		}
 		return nil, d.countKeptBack(ctx, q, g, after)
@@ -326,6 +336,286 @@ func causeOf(recorded []Recorded) MaintenanceCause {
 		}
 	}
 	return ""
+}
+
+// A window's moments (C-34.FR-8, FR-9, FR-13, FR-16; schema.md §5): its start leaves a row
+// maintenance_window_keep_back in open_group_updates, and its end, its early close, a change that can only release and
+// the deletion of its object a row maintenance_window_release with that cause (internal/maintenance). The worker of
+// every replica walks them as every kind (updates.go), 50 Alert Groups a batch by id, each batch in one transaction:
+//
+//   - the window, read through WindowEffects, which locks its object and then the window FOR SHARE, so that a close
+//     waits for a running batch of the start, a batch after the close finds the window ended, and the deletion of the
+//     object, which locks it before its windows, waits for the batch or the batch for it;
+//   - the Alert Groups of the batch, locked in id order;
+//   - KeepBack.Decide for each, which takes the objects of the windows that keep it back FOR KEY SHARE and then those
+//     windows FOR SHARE, all before any membership lock, so that no deletion of a Team that holds its windows waits
+//     for a membership lock this batch holds;
+//   - the membership locks of the re-render, shared, up front, the Routes' then the Teams' in id order;
+//   - the changes, as system transitions of the dispatcher with Muster as the actor.
+//
+// An Alert Group already as decided is skipped, so a batch that runs twice records nothing more (ADR-0007).
+
+// The objects of a Maintenance window, as MaintenanceWindow.ObjectType names them.
+const (
+	WindowOfIntegration = "integration"
+	WindowOfRoute       = "route"
+	WindowOfTeam        = "team"
+)
+
+// MaintenanceWindow is a Maintenance window as a batch of its work rows reads it under its lock: its id and public_id,
+// its object by type, id and public_id, whether it keeps anything back at the business clock — started, neither ended
+// nor closed, and its release not queued — whether its release was queued (released_at), and whether it lets Urgent
+// Alert Groups through.
+type MaintenanceWindow struct {
+	ID             int64
+	PublicID       string
+	ObjectType     string
+	ObjectID       int64
+	ObjectPublicID string
+	Active         bool
+	Released       bool
+	UrgentPasses   bool
+}
+
+// WindowEffects are what the batches of a window's work rows need of the window (C-34.FR-5, FR-16, FR-22), which
+// internal/maintenance implements and internal/runtime wires, since groups imports no maintenance (ADR-0016).
+type WindowEffects interface {
+	// Window locks the window id in the batch's transaction tx, its object first and then the window FOR SHARE, and
+	// reads it at the business clock; false when it no longer exists.
+	Window(ctx context.Context, tx DBTX, id int64) (MaintenanceWindow, bool, error)
+	// Started logs the start of the window w, once the last batch of its keep_back row committed, with the Alert Groups
+	// its batches kept back.
+	Started(ctx context.Context, w MaintenanceWindow, affected int64)
+	// Ended logs the end of the window w by cause, once the last batch of its release row committed, with the Alert
+	// Groups its batches stopped keeping back.
+	Ended(ctx context.Context, w MaintenanceWindow, cause MaintenanceCause, affected int64)
+}
+
+// windowBatch runs, in the transaction of q, the next batch of at most limit Alert Groups of the claimed row of a
+// window's moment, row, under the lease l: a keep_back row decides the open Alert Groups that the window's object
+// covers (startWindow), a release row those that the window keeps back (releaseWindow). It then adds the Alert Groups
+// it changed to the row's affected_count and moves the cursor and the lease on, or, with the last batch, deletes the
+// row and logs the window's start or end once the transaction committed (after); a release row logs nothing for the
+// cause window_changed. A keep_back row whose window no longer keeps anything back — closed, ended or released — is
+// done without a change. The last batch of a release row of a released window walks again from the first Alert Group
+// while one still lists the window, kept back by it by a creation or a move while the walk ran.
+func (s *Service) windowBatch(ctx context.Context, q Queries, fx WindowEffects, l db.Lease,
+	row dbgen.LockOpenGroupUpdateRow, limit int, after *committed) (batchOutcome, error) {
+	var out batchOutcome
+	if fx == nil || !row.MaintenanceWindowID.Valid {
+		return out, fmt.Errorf("no handler for the kind %q", row.Kind)
+	}
+	w, found, err := fx.Window(ctx, q.DB(), row.MaintenanceWindowID.Int64)
+	if err != nil {
+		return out, err
+	}
+	keepBack := row.Kind == KindMaintenanceWindowKeepBack
+	cause := MaintenanceCause(row.Cause.String)
+	lim := int32(limit) //nolint:gosec // G115: a batch is UpdateBatch or the small one of a test
+	var ids []int64
+	switch {
+	case !found, keepBack && !w.Active:
+	case keepBack:
+		if ids, err = s.coveredGroups(ctx, q, w, row.AfterAlertGroupID, lim); err != nil {
+			return out, err
+		}
+		if out.changed, err = s.startWindow(ctx, q, w, ids, after); err != nil {
+			return out, err
+		}
+	default:
+		if ids, err = q.ListKeptBackGroupsAfter(ctx, dbgen.ListKeptBackGroupsAfterParams{OrgID: s.orgID,
+			MaintenanceWindowID: w.ID, AfterID: row.AfterAlertGroupID, Lim: lim}); err != nil {
+			return out, fmt.Errorf("list the alert groups that the maintenance window %s keeps back: %w", w.PublicID,
+				err)
+		}
+		if out.changed, err = s.releaseWindow(ctx, q, w, cause, ids, after); err != nil {
+			return out, err
+		}
+	}
+	affected := row.AffectedCount + int32(out.changed) //nolint:gosec // G115: at most a batch
+	advance := func(cursor int64) error {
+		if err := q.AdvanceWindowUpdate(ctx, dbgen.AdvanceWindowUpdateParams{OrgID: s.orgID, ID: row.ID,
+			AfterAlertGroupID: cursor, AffectedCount: affected,
+			LeaseUntil: l.Clocks.Real.Now().UTC().Add(l.Duration)}); err != nil {
+			return fmt.Errorf("record the progress of the maintenance window %s: %w", w.PublicID, err)
+		}
+		return nil
+	}
+	if len(ids) == limit {
+		return out, advance(ids[len(ids)-1])
+	}
+	if found && !keepBack && w.Released {
+		listed, err := q.WindowKeepsBack(ctx, dbgen.WindowKeepsBackParams{OrgID: s.orgID, MaintenanceWindowID: w.ID})
+		if err != nil {
+			return out, fmt.Errorf("ask whether the maintenance window %s still keeps an alert group back: %w",
+				w.PublicID, err)
+		}
+		if listed {
+			return out, advance(0)
+		}
+	}
+	if err := q.DeleteOpenGroupUpdate(ctx, dbgen.DeleteOpenGroupUpdateParams{OrgID: s.orgID, ID: row.ID}); err != nil {
+		return out, fmt.Errorf("delete the done open alert group update: %w", err)
+	}
+	out.done = true
+	total := int64(affected)
+	switch {
+	case !found:
+	case keepBack:
+		after.add(func(ctx context.Context) { fx.Started(ctx, w, total) })
+	case cause != CauseWindowChanged:
+		after.add(func(ctx context.Context) { fx.Ended(ctx, w, cause, total) })
+	}
+	return out, nil
+}
+
+// coveredGroups lists, by id after the cursor afterID, at most lim open Alert Groups that the object of the window w
+// covers: those of its Route; those with an Alert of its Integration, the Internal alerts that name it included; those
+// with its Team among their Teams.
+func (s *Service) coveredGroups(ctx context.Context, q Queries, w MaintenanceWindow, afterID int64, lim int32) (
+	[]int64, error) {
+	var (
+		ids []int64
+		err error
+	)
+	switch w.ObjectType {
+	case WindowOfRoute:
+		ids, err = q.ListCoveredRouteGroupsAfter(ctx, dbgen.ListCoveredRouteGroupsAfterParams{OrgID: s.orgID,
+			RouteID: w.ObjectID, AfterID: afterID, Lim: lim})
+	case WindowOfIntegration:
+		ids, err = q.ListCoveredIntegrationGroupsAfter(ctx, dbgen.ListCoveredIntegrationGroupsAfterParams{
+			OrgID: s.orgID, IntegrationID: w.ObjectID, IntegrationPublicID: w.ObjectPublicID, AfterID: afterID,
+			Lim: lim})
+	case WindowOfTeam:
+		ids, err = q.ListCoveredTeamGroupsAfter(ctx, dbgen.ListCoveredTeamGroupsAfterParams{OrgID: s.orgID,
+			TeamID: w.ObjectID, AfterID: afterID, Lim: lim})
+	default:
+		return nil, fmt.Errorf("the maintenance window %s covers an object of the unknown type %q", w.PublicID,
+			w.ObjectType)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list the open alert groups that the maintenance window %s covers: %w", w.PublicID, err)
+	}
+	return ids, nil
+}
+
+// decided is an Alert Group of a batch with what the windows decided for it.
+type decided struct {
+	g   *Group
+	dec Decision
+}
+
+// decideAll locks the Alert Groups ids in id order and decides each that keep says to, in id order, before any change
+// of the batch, so that every lock the decisions take precedes the membership locks of the changes.
+func (s *Service) decideAll(ctx context.Context, q Queries, ids []int64, keep func(g *Group) bool) ([]decided,
+	error) {
+	locked, err := lock(ctx, q, s.orgID, ids)
+	if err != nil {
+		return nil, err
+	}
+	var out []decided
+	for _, id := range ids {
+		g := locked[id]
+		if g == nil || !keep(g) {
+			continue
+		}
+		d := decided{g: g}
+		if s.d.keepBack != nil {
+			if d.dec, err = s.d.keepBack.Decide(ctx, q.DB(), g); err != nil {
+				return nil, fmt.Errorf("decide whether maintenance windows keep alert group #%d back: %w", g.Number,
+					err)
+			}
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// startWindow decides at the start of the window w the open Alert Groups ids it covers (C-34.FR-8, FR-9, FR-13): one
+// that the rules now keep back by w, among others, records the Quiet maintenance_started naming w, as a system
+// transition, and is counted in muster_maintenance_kept_back_total by its Route once the transaction committed
+// (after); one that other windows already keep back takes the windows that keep it back now, without an entry. One
+// that the rules would keep back only by other windows, those it passed while Urgent, say, since the rule of w does not
+// hold for it, is left as it is: only the start of a window that covers it makes it kept back. It returns how many
+// became kept back.
+func (s *Service) startWindow(ctx context.Context, q Queries, w MaintenanceWindow, ids []int64, after *committed) (
+	int, error) {
+	all, err := s.decideAll(ctx, q, ids, func(g *Group) bool { return g.Status != StatusResolved })
+	if err != nil {
+		return 0, err
+	}
+	var (
+		starts []decided
+		open   []*Group
+	)
+	for _, d := range all {
+		switch {
+		case !d.dec.KeptBack:
+		case d.g.KeptBack:
+			if err := setWindows(ctx, q, s.orgID, d.g, d.dec.Windows); err != nil {
+				return 0, err
+			}
+		case slices.Contains(d.dec.Windows, w.ID):
+			starts, open = append(starts, d), append(open, d.g)
+		}
+	}
+	if err := s.shareMemberships(ctx, q, open, nil); err != nil {
+		return 0, err
+	}
+	for _, d := range starts {
+		t := &maintenanceStarted{orgID: s.orgID, windows: d.dec.Windows, named: &w.ID}
+		if err := s.d.dispatch(ctx, q, d.g, System, t, after); err != nil {
+			return 0, err
+		}
+		if err := s.d.countKeptBack(ctx, q, d.g, after); err != nil {
+			return 0, err
+		}
+	}
+	return len(starts), nil
+}
+
+// releaseWindow decides again, at the end, early close, change or deletion of the window w, the Alert Groups ids that
+// it keeps back (C-34.FR-8, FR-9, FR-13, FR-16): one that other windows still keep back stays so with the windows left;
+// the others record maintenance_ended with cause naming w, as a system transition, Loud when firing and nobody owns
+// it. A row of the window left on an Alert Group that is no longer kept back is removed, so that the walk ends. It
+// returns how many stopped being kept back.
+func (s *Service) releaseWindow(ctx context.Context, q Queries, w MaintenanceWindow, cause MaintenanceCause,
+	ids []int64, after *committed) (int, error) {
+	var stale []*Group
+	all, err := s.decideAll(ctx, q, ids, func(g *Group) bool {
+		if !g.KeptBack {
+			stale = append(stale, g)
+		}
+		return g.KeptBack
+	})
+	if err != nil {
+		return 0, err
+	}
+	for _, g := range stale {
+		if err := setWindows(ctx, q, s.orgID, g, nil); err != nil {
+			return 0, err
+		}
+	}
+	var releases []*Group
+	for _, d := range all {
+		if !d.dec.KeptBack {
+			releases = append(releases, d.g)
+			continue
+		}
+		if err := setWindows(ctx, q, s.orgID, d.g, d.dec.Windows); err != nil {
+			return 0, err
+		}
+	}
+	if err := s.shareMemberships(ctx, q, releases, nil); err != nil {
+		return 0, err
+	}
+	for _, g := range releases {
+		t := &maintenanceEnded{orgID: s.orgID, cause: cause, window: &w.ID}
+		if err := s.d.dispatch(ctx, q, g, System, t, after); err != nil {
+			return 0, err
+		}
+	}
+	return len(releases), nil
 }
 
 // WindowRef is a Maintenance window as the reads of an Alert Group name it: its public_id, its object and its span.

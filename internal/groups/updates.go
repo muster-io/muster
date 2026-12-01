@@ -42,8 +42,9 @@ import (
 // computed (C-12.FR-9), which links writes; a changed display name or Account links of a User, and a renamed Service
 // account, whom the footer of a Root message names (C-12.FR-12), which users, accountlinks and tokens write; the
 // changed Connection of a Destination, whose identity space decides the footer of its Root messages (C-12.FR-12),
-// which destinations writes; and OpenGroupUpdatesChannel, the LISTEN/NOTIFY channel that wakes the workers of every
-// replica when a row is inserted.
+// which destinations writes; the start of a Maintenance window, and its end, early close, change that can only
+// release and the deletion of its object (C-34.FR-16), which maintenance writes; and OpenGroupUpdatesChannel, the
+// LISTEN/NOTIFY channel that wakes the workers of every replica when a row is inserted.
 const (
 	KindRouteMinimumSeverity        = "route_minimum_severity"
 	KindRouteMessageLabels          = "route_message_labels"
@@ -59,15 +60,21 @@ const (
 	KindAccountLinks                = "account_links"
 	KindServiceAccountName          = "service_account_name"
 	KindDestinationConnection       = "destination_connection"
+	KindMaintenanceWindowKeepBack   = "maintenance_window_keep_back"
+	KindMaintenanceWindowRelease    = "maintenance_window_release"
 	OpenGroupUpdatesChannel         = "muster_open_group_updates"
 )
 
 // updateKinds are the kinds of open_group_updates rows this version handles: a replica claims only these, so that a row
-// of a kind a later version adds waits for a replica that knows it.
-var updateKinds = []string{KindRouteMinimumSeverity, KindRouteMessageLabels, KindDestinationButtons,
-	KindOrganizationButtons, KindTeamEvaluation, KindOrganizationMessageSettings, KindTeamName, KindTeamDestinations,
-	KindRouteMessageSettings, KindOrganizationLinks, KindUserName, KindAccountLinks, KindServiceAccountName,
-	KindDestinationConnection}
+// of a kind a later version adds waits for a replica that knows it. The rows of a Maintenance window's moments,
+// windowKinds, are claimed only by a worker that has the window's effects (UpdateWorker.Windows).
+var (
+	updateKinds = []string{KindRouteMinimumSeverity, KindRouteMessageLabels, KindDestinationButtons,
+		KindOrganizationButtons, KindTeamEvaluation, KindOrganizationMessageSettings, KindTeamName,
+		KindTeamDestinations, KindRouteMessageSettings, KindOrganizationLinks, KindUserName, KindAccountLinks,
+		KindServiceAccountName, KindDestinationConnection}
+	windowKinds = []string{KindMaintenanceWindowKeepBack, KindMaintenanceWindowRelease}
+)
 
 // The defaults of the worker: the lease of a claimed row, renewed with each batch, the open Alert Groups one batch
 // takes, the longest wait between rounds, which bounds what a missed notification costs, the shortest one, and the
@@ -86,6 +93,7 @@ type updateQueries interface {
 		[]dbgen.ClaimOpenGroupUpdateRow, error)
 	LockOpenGroupUpdate(ctx context.Context, arg dbgen.LockOpenGroupUpdateParams) (dbgen.LockOpenGroupUpdateRow, error)
 	AdvanceOpenGroupUpdate(ctx context.Context, arg dbgen.AdvanceOpenGroupUpdateParams) error
+	AdvanceWindowUpdate(ctx context.Context, arg dbgen.AdvanceWindowUpdateParams) error
 	DeleteOpenGroupUpdate(ctx context.Context, arg dbgen.DeleteOpenGroupUpdateParams) error
 	NextOpenGroupUpdate(ctx context.Context, arg dbgen.NextOpenGroupUpdateParams) (time.Time, error)
 	ListOpenGroupsOfRouteAfter(ctx context.Context, arg dbgen.ListOpenGroupsOfRouteAfterParams) ([]int64, error)
@@ -105,8 +113,8 @@ type updateQueries interface {
 	AddAlertTeams(ctx context.Context, arg dbgen.AddAlertTeamsParams) error
 }
 
-// update is a claimed open_group_updates row: its kind and the Route, the Destination, the Team, the User or the
-// Service account its kind names, with their public_ids for the log lines.
+// update is a claimed open_group_updates row: its kind and the Route, the Destination, the Team, the User, the Service
+// account or the Maintenance window its kind names, with their public_ids for the log lines.
 type update struct {
 	id                int64
 	kind              string
@@ -116,6 +124,7 @@ type update struct {
 	teamPID           string
 	userPID           string
 	serviceAccountPID string
+	windowPID         string
 }
 
 // minimumSeverityChanged is the system transition of an open Alert Group whose Route's Minimum severity changed
@@ -402,15 +411,15 @@ func firingLevels(ctx context.Context, q Queries, orgID int64, ids []int64) (map
 	return out, nil
 }
 
-// claimUpdate leases the earliest open_group_updates row that is free under l, in a short transaction; false when
-// there is none.
-func (s *Service) claimUpdate(ctx context.Context, l db.Lease) (update, bool, error) {
+// claimUpdate leases the earliest open_group_updates row of kinds that is free under l, in a short transaction; false
+// when there is none.
+func (s *Service) claimUpdate(ctx context.Context, l db.Lease, kinds []string) (update, bool, error) {
 	var rows []dbgen.ClaimOpenGroupUpdateRow
 	now := l.Clocks.Real.Now().UTC()
 	err := s.store.InTx(ctx, func(q Queries) error {
 		var err error
 		rows, err = q.ClaimOpenGroupUpdate(ctx, dbgen.ClaimOpenGroupUpdateParams{OrgID: s.orgID, Owner: l.Owner,
-			Now: now, LeaseUntil: now.Add(l.Duration), Kinds: updateKinds})
+			Now: now, LeaseUntil: now.Add(l.Duration), Kinds: kinds})
 		return err
 	})
 	if err != nil {
@@ -422,7 +431,7 @@ func (s *Service) claimUpdate(ctx context.Context, l db.Lease) (update, bool, er
 	r := rows[0]
 	return update{id: r.ID, kind: r.Kind, routeID: r.RouteID.Int64, routePID: r.RoutePublicID,
 		destinationPID: r.DestinationPublicID, teamPID: r.TeamPublicID, userPID: r.UserPublicID,
-		serviceAccountPID: r.ServiceAccountPublicID}, true, nil
+		serviceAccountPID: r.ServiceAccountPublicID, windowPID: r.MaintenanceWindowPublicID}, true, nil
 }
 
 // batchOutcome is what one batch of a claimed row did: how many Alert Groups it changed, whether it was the last,
@@ -435,8 +444,10 @@ type batchOutcome struct {
 
 // updateBatch runs the next batch of at most limit open Alert Groups of the claimed row u in one transaction that
 // still holds its lease under l: it changes them, then deletes the row when the batch was the last, or records the
-// last Alert Group it reached and renews the lease.
-func (s *Service) updateBatch(ctx context.Context, l db.Lease, u update, limit int) (batchOutcome, error) {
+// last Alert Group it reached and renews the lease. The rows of a Maintenance window's moments run through the
+// window's effects fx (windowBatch).
+func (s *Service) updateBatch(ctx context.Context, l db.Lease, u update, limit int, fx WindowEffects) (batchOutcome,
+	error) {
 	var out batchOutcome
 	var after committed
 	err := s.store.InTx(ctx, func(q Queries) error {
@@ -449,6 +460,10 @@ func (s *Service) updateBatch(ctx context.Context, l db.Lease, u update, limit i
 		}
 		if err != nil {
 			return fmt.Errorf("check the lease: %w", err)
+		}
+		if slices.Contains(windowKinds, row.Kind) {
+			out, err = s.windowBatch(ctx, q, fx, l, row, limit, &after)
+			return err
 		}
 		if evaluationBarrier(row.Kind) {
 			// The lock order of these batches: the claimed open_group_updates row, the lock of the evaluation of the
@@ -629,12 +644,13 @@ func evaluationBarrier(kind string) bool {
 	return false
 }
 
-// nextUpdate is how long until a row can be claimed, at most limit: none when one is free, else until the end of the
-// earliest lease still held.
-func (s *Service) nextUpdate(ctx context.Context, l db.Lease, limit time.Duration) (time.Duration, error) {
+// nextUpdate is how long until a row of kinds can be claimed, at most limit: none when one is free, else until the end
+// of the earliest lease still held.
+func (s *Service) nextUpdate(ctx context.Context, l db.Lease, limit time.Duration, kinds []string) (time.Duration,
+	error) {
 	now := l.Clocks.Real.Now().UTC()
 	next, err := s.store.NextOpenGroupUpdate(ctx, dbgen.NextOpenGroupUpdateParams{OrgID: s.orgID, Now: now,
-		Kinds: updateKinds})
+		Kinds: kinds})
 	if err != nil {
 		return 0, fmt.Errorf("read the next open alert group update: %w", err)
 	}
@@ -654,6 +670,9 @@ type UpdateWorker struct {
 	// MaxWait bounds the wait between rounds, and Batch the open Alert Groups of one batch; zero is the default.
 	MaxWait time.Duration
 	Batch   int
+	// Windows are the effects of the Maintenance windows whose moments the rows maintenance_window_keep_back and
+	// maintenance_window_release carry (C-34.FR-16), which internal/maintenance implements; nil claims none of them.
+	Windows WindowEffects
 	// Wait waits for d or until a wake arrives; nil waits on the real clock.
 	Wait func(ctx context.Context, d time.Duration, wake <-chan struct{})
 
@@ -710,6 +729,14 @@ func (w *UpdateWorker) batch() int {
 	return w.Batch
 }
 
+// kinds are the kinds of rows the worker claims: those of the Maintenance windows only with their effects.
+func (w *UpdateWorker) kinds() []string {
+	if w.Windows == nil {
+		return updateKinds
+	}
+	return slices.Concat(updateKinds, windowKinds)
+}
+
 func waitReal(ctx context.Context, d time.Duration, wake <-chan struct{}) {
 	t := time.NewTimer(d)
 	defer t.Stop()
@@ -723,8 +750,9 @@ func waitReal(ctx context.Context, d time.Duration, wake <-chan struct{}) {
 // Round claims and runs every row that is free, one at a time, and returns how long until the next one can be
 // claimed. A row that fails is logged and runs again on any replica once its lease runs out; the round goes on.
 func (w *UpdateWorker) Round(ctx context.Context) (time.Duration, error) {
+	kinds := w.kinds()
 	for {
-		u, ok, err := w.Service.claimUpdate(ctx, w.Lease)
+		u, ok, err := w.Service.claimUpdate(ctx, w.Lease, kinds)
 		if err != nil {
 			return 0, err
 		}
@@ -733,7 +761,7 @@ func (w *UpdateWorker) Round(ctx context.Context) (time.Duration, error) {
 		}
 		w.run(ctx, u)
 	}
-	return w.Service.nextUpdate(ctx, w.Lease, w.maxWait())
+	return w.Service.nextUpdate(ctx, w.Lease, w.maxWait(), kinds)
 }
 
 // run runs the batches of a claimed row until it is done, fails or its lease is lost.
@@ -741,7 +769,7 @@ func (w *UpdateWorker) run(ctx context.Context, u update) {
 	scope := scopeOf(u)
 	total := 0
 	for {
-		out, err := w.Service.updateBatch(ctx, w.Lease, u, w.batch())
+		out, err := w.Service.updateBatch(ctx, w.Lease, u, w.batch(), w.Windows)
 		if err != nil {
 			if ctx.Err() == nil {
 				w.Log.Log(ctx, logging.OpenGroupUpdateFailed, append(scope, logging.F("error", err.Error()))...)
@@ -776,6 +804,9 @@ func scopeOf(u update) []logging.Field {
 	}
 	if u.serviceAccountPID != "" {
 		out = append(out, logging.F("service_account", u.serviceAccountPID))
+	}
+	if u.windowPID != "" {
+		out = append(out, logging.F("maintenance_window", u.windowPID))
 	}
 	return out
 }
