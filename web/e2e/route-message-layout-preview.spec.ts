@@ -648,6 +648,7 @@ test("in Russian at 1280 and 360 px: the preview follows the draft, applies, and
         await picker(page).selectOption(groups.disk.id);
         await tab(page, "Telegram").click();
         await expect(panel(page).getByTestId("layout-telegram")).toBeVisible();
+        await shows(page, groups.disk.number);
         await page.getByRole("button", { name: "Показать содержимое" }).click();
         await payloadScrollsInside(
           page,

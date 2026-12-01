@@ -5,8 +5,8 @@
 // the Alert Group picker with "Find by number", the language of the message (the Route's by default), "Buttons as in"
 // with the Route's Destinations and "The Organization's set", and one tab per messenger — Mattermost, Slack, Telegram
 // and Bridge. Each tab renders the editor's unsaved draft through previewTemplate, a short while after the draft stops
-// changing; a tab, a language or a button set renders at once from the cache when it rendered before, and a request
-// that a newer draft replaced is cancelled. The tab draws the message as its messenger does, from the `layout` and the
+// changing; a tab, an Alert Group, a language or a button set renders at once, from the cache when it rendered before,
+// and a request that a newer one replaced is cancelled. The tab draws the message as its messenger does, from the `layout` and the
 // buttons of the payload, with its length against the messenger's limit, what shortening cut, and "Show the payload".
 // A Route with a Root message template has no layout: the tab shows the template's body. The preview needs
 // templates:preview; without it the pane says so and the editor still works. "Send test message" sends the same draft
@@ -210,13 +210,9 @@ function Rendered({
   onGone: (id: string) => void;
 }) {
   const { t } = useTranslation();
-  const current = layoutPreviewRequest(params, markup);
-  const settled = useDebounced(
-    current,
-    JSON.stringify({ ...current, format: null }),
-    PREVIEW_DELAY_MS,
-  );
-  const request: TemplatePreviewRequest = { ...settled, format: markup };
+  // Only the draft waits until it stops changing; a tab, an Alert Group, a language or a button set is one choice.
+  const layout = useDebounced(params.layout, JSON.stringify(params.layout), PREVIEW_DELAY_MS);
+  const request = layoutPreviewRequest({ ...params, layout }, markup);
   const query = useQuery({
     queryKey: [...PREVIEW_QUERY_KEY, "layout", request],
     // The signal cancels a request whose draft a newer one replaced.
