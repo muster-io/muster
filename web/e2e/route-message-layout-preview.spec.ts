@@ -215,7 +215,11 @@ test.beforeAll(async () => {
   // The bot of the fake Telegram server administers the channel's discussion group, as the Telegram specs set it.
   const member = await fetch(`${FTG}/chats/${TELEGRAM_GROUP}/members/${TELEGRAM_BOT}`, {
     method: "PUT",
-    body: JSON.stringify({ status: "administrator", can_post_messages: true, can_edit_messages: true }),
+    body: JSON.stringify({
+      status: "administrator",
+      can_post_messages: true,
+      can_edit_messages: true,
+    }),
   });
   expect(member.ok).toBe(true);
   mattermostName = seed.destination("infra-notice").name;
