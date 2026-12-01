@@ -7,7 +7,7 @@ import type { TestSourceKind } from './testSourceKind';
 export interface TestSource {
   kind: TestSourceKind;
   /**
-     * A recent Alert Group of one of the Destination's Routes; required for `alert_group`.
+     * A recent Alert Group of one of the Destination's Routes; required for `alert_group`. A test with a `message_layout` takes any Alert Group of the Organization, of whichever Route, as the preview does (C-16.FR-1 as revised for L2, C-38.FR-17).
      * @nullable
      */
   alert_group_id?: string | null;

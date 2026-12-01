@@ -6500,7 +6500,7 @@ export const CheckDestinationResponse = zod.object({
 })
 
 /**
- * One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster.
+ * One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17).
  * @summary Send a test message
  */
 export const testDestinationPathDestinationIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -6510,11 +6510,28 @@ export const TestDestinationParams = zod.object({
   "destination_id": zod.string().regex(testDestinationPathDestinationIdRegExp).describe('Destination `public_id`.')
 })
 
+export const testDestinationBodyRouteIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+
+
 export const TestDestinationBody = zod.object({
   "source": zod.object({
   "kind": zod.enum(['alert_group', 'example']),
-  "alert_group_id": zod.string().nullish().describe('A recent Alert Group of one of the Destination\'s Routes; required for `alert_group`.')
-})
+  "alert_group_id": zod.string().nullish().describe('A recent Alert Group of one of the Destination\'s Routes; required for `alert_group`. A test with a `message_layout` takes any Alert Group of the Organization, of whichever Route, as the preview does (C-16.FR-1 as revised for L2, C-38.FR-17).')
+}),
+  "message_layout": zod.union([zod.object({
+  "order": zod.array(zod.enum(['fields', 'text', 'labels', 'alerts']).describe('A movable block of a message layout (C-38.FR-2) — the fields, the text (the summary and the description), the key labels and the Alert list.')).describe('The four movable blocks in the layout\'s order, hidden ones included, so that showing a block again puts it back; Muster\'s default is `fields`, `text`, `labels`, `alerts`. A block given twice is refused with `422` `duplicate` at `/message_layout/order/{i}`, and an order without all four with `422` `invalid_format` at `/message_layout/order`.'),
+  "fields": zod.array(zod.object({
+  "field": zod.enum(['severity', 'route', 'teams', 'started', 'firing_total', 'label']).describe('A field of the catalogue of a message layout (C-38.FR-2): Severity, Route, Teams (left out when the Alert Group has none), Started, "Firing / total" (`firing_total`, the firing Alerts and all Alerts of the Alert Group) and a label by its name (`label`).'),
+  "label": zod.string().optional().describe('For the field `label` only, and required there: the name of the label shown as its value, as "N values" when the firing Alerts differ, left out when no Alert has it, and then left out of the key labels. An empty name, or one with a space, a control character, a backtick or any of `{}!=~,\\"\'` — a name that Alertmanager\'s matchers do not take without quotes — is refused with `422` `invalid_format` at `/message_layout/fields/{i}/label`, as is a label given on another field; an empty `label` on another field is no label, and a read leaves it out.')
+}).describe('A field of the Fields block of a message layout (C-38.FR-2).')).describe('The fields of the Fields block in their order (Muster\'s default `severity`, `route`, `teams`, `started`), at most `message.layout_fields` (10, the `fields` Slack takes in one `section`), more refused with `422` `too_long` at `/message_layout/fields`. Each field appears once, a label field once per label; a field given twice is refused with `422` `duplicate` at `/message_layout/fields/{i}`.'),
+  "show_summary": zod.boolean().describe('Whether the Text block shows the Alert Group\'s `summary`.'),
+  "show_description": zod.boolean().describe('Whether the Text block shows the `description` annotation of the first Alert that has one.'),
+  "show_labels": zod.boolean().describe('Whether the Key labels block shows; the labels it lists stay the Route\'s "Labels in the message" (`own_message_labels`, `message_labels`), of which the layout holds no copy.'),
+  "show_alerts": zod.boolean().describe('Whether the Alert list block shows.'),
+  "alerts_listed": zod.int().describe('The values the Alert list names before "…and K more" (`route.message_layout_alerts_listed`), from 1 to 20, otherwise refused with `422` `out_of_range` at `/message_layout/alerts_listed`; Muster\'s default lists `message.compact_alerts_listed` (5).'),
+  "show_links": zod.boolean().describe('Whether the other links show after "Open in Muster" (C-12.FR-9) — Runbook, Dashboard, Source and the Link rules; "Open in Muster" always shows.')
+}).describe('The message layout of a Route (`route.message_layout`, C-38.FR-2): the order of the four movable blocks between the title and the notices of a Root message, the fields of the Fields block, and whether the summary, the description, the key labels, the Alert list and the other links show. The title with the status, the notices, the people and the footer, the buttons and "Open in Muster" always show. Only the names of the blocks and of the fields of the catalogue are enums, which request validation refuses with `400` `invalid_format`; the label name of a field, the number of fields and the bounds of `alerts_listed` are checked by the domain with `422` at their pointers, so this schema has no `pattern`, `maxItems`, `minimum` or `maximum` for them (C-38.FR-4).'),zod.null()]).optional().describe('The unsaved message layout of the Route `route_id` that the message layout editor sends a test message with (C-38.FR-17); null or absent renders with the saved layout of the source — the layout of the Alert Group\'s Route, or Muster\'s default for the example, whatever the Default route saved (C-38.FR-7). It is checked as a save of the Route checks it, with `422` at its pointers under `/message_layout` (C-38.FR-4). With it, the source may be an Alert Group of any Route, rendered as if the Route `route_id` had taken it, as the preview renders it (C-38.FR-10) — its status, Alerts, Owner or Assignees, notices and links, with the Route\'s language, templates, Snooze durations, "Labels in the message" and this layout. The test message mentions nobody, changes no Desired state and no Route, and the layout is stored nowhere; the Audit log entry `destination.tested` says that one was given, with the Route. An outgoing webhook ignores the layout and runs its steps as before.'),
+  "route_id": zod.string().regex(testDestinationBodyRouteIdRegExp).nullish().describe('The Route the `message_layout` belongs to, one of the Destination\'s Routes; required with `message_layout` (`422` `required` at `/route_id`), and a Route that is not one of the Destination\'s is refused with `422` `unknown_id` at `/route_id`. Ignored without `message_layout`.')
 })
 
 
@@ -6563,7 +6580,7 @@ export const PreviewDestinationParams = zod.object({
 export const PreviewDestinationBody = zod.object({
   "source": zod.object({
   "kind": zod.enum(['alert_group', 'example']),
-  "alert_group_id": zod.string().nullish().describe('A recent Alert Group of one of the Destination\'s Routes; required for `alert_group`.')
+  "alert_group_id": zod.string().nullish().describe('A recent Alert Group of one of the Destination\'s Routes; required for `alert_group`. A test with a `message_layout` takes any Alert Group of the Organization, of whichever Route, as the preview does (C-16.FR-1 as revised for L2, C-38.FR-17).')
 })
 })
 
