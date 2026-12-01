@@ -80,6 +80,8 @@ func TestIntegrationTestRuns(t *testing.T) {
 				t.Fatalf("%s: %v", sql, err)
 			}
 		}
+		exec(`CREATE TABLE audit_log_p202612 PARTITION OF audit_log FOR VALUES FROM ('2026-12-01T00:00:00Z')
+			TO ('2027-01-01T00:00:00Z')`)
 		id := func(sql string, args ...any) int64 {
 			t.Helper()
 			var n int64
