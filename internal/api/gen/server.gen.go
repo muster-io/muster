@@ -2146,25 +2146,25 @@ func (e MentionTargetKind) Valid() bool {
 
 // Defines values for MentionUnavailableReason.
 const (
-	MentionUnavailableReasonBridgeNoGroupMentions MentionUnavailableReason = "bridge_no_group_mentions"
-	MentionUnavailableReasonBridgeNotDeclared     MentionUnavailableReason = "bridge_not_declared"
-	MentionUnavailableReasonMessengerHasNoToken   MentionUnavailableReason = "messenger_has_no_token"
-	MentionUnavailableReasonTelegramNoGroups      MentionUnavailableReason = "telegram_no_groups"
-	MentionUnavailableReasonUsergroupsReadMissing MentionUnavailableReason = "usergroups_read_missing"
+	BridgeNoGroupMentions MentionUnavailableReason = "bridge_no_group_mentions"
+	BridgeNotDeclared     MentionUnavailableReason = "bridge_not_declared"
+	MessengerHasNoToken   MentionUnavailableReason = "messenger_has_no_token"
+	TelegramNoGroups      MentionUnavailableReason = "telegram_no_groups"
+	UsergroupsReadMissing MentionUnavailableReason = "usergroups_read_missing"
 )
 
 // Valid indicates whether the value is a known member of the MentionUnavailableReason enum.
 func (e MentionUnavailableReason) Valid() bool {
 	switch e {
-	case MentionUnavailableReasonBridgeNoGroupMentions:
+	case BridgeNoGroupMentions:
 		return true
-	case MentionUnavailableReasonBridgeNotDeclared:
+	case BridgeNotDeclared:
 		return true
-	case MentionUnavailableReasonMessengerHasNoToken:
+	case MessengerHasNoToken:
 		return true
-	case MentionUnavailableReasonTelegramNoGroups:
+	case TelegramNoGroups:
 		return true
-	case MentionUnavailableReasonUsergroupsReadMissing:
+	case UsergroupsReadMissing:
 		return true
 	default:
 		return false
@@ -4807,34 +4807,26 @@ func (e WouldMentionKind) Valid() bool {
 
 // Defines values for WouldMentionReason.
 const (
-	WouldMentionReasonBridgeNoGroupMentions WouldMentionReason = "bridge_no_group_mentions"
-	WouldMentionReasonBridgeNotDeclared     WouldMentionReason = "bridge_not_declared"
-	WouldMentionReasonDeleted               WouldMentionReason = "deleted"
-	WouldMentionReasonExamplePerson         WouldMentionReason = "example_person"
-	WouldMentionReasonLessThannil           WouldMentionReason = "<nil>"
-	WouldMentionReasonMessengerHasNoToken   WouldMentionReason = "messenger_has_no_token"
-	WouldMentionReasonNoAccountLink         WouldMentionReason = "no_account_link"
-	WouldMentionReasonNoOnCall              WouldMentionReason = "no_on_call"
-	WouldMentionReasonNoTeamMention         WouldMentionReason = "no_team_mention"
-	WouldMentionReasonNoTeams               WouldMentionReason = "no_teams"
-	WouldMentionReasonTelegramNoGroups      WouldMentionReason = "telegram_no_groups"
-	WouldMentionReasonUsergroupsReadMissing WouldMentionReason = "usergroups_read_missing"
+	WouldMentionReasonDeleted            WouldMentionReason = "deleted"
+	WouldMentionReasonExamplePerson      WouldMentionReason = "example_person"
+	WouldMentionReasonLessThannil        WouldMentionReason = "<nil>"
+	WouldMentionReasonMentionUnavailable WouldMentionReason = "mention_unavailable"
+	WouldMentionReasonNoAccountLink      WouldMentionReason = "no_account_link"
+	WouldMentionReasonNoOnCall           WouldMentionReason = "no_on_call"
+	WouldMentionReasonNoTeamMention      WouldMentionReason = "no_team_mention"
+	WouldMentionReasonNoTeams            WouldMentionReason = "no_teams"
 )
 
 // Valid indicates whether the value is a known member of the WouldMentionReason enum.
 func (e WouldMentionReason) Valid() bool {
 	switch e {
-	case WouldMentionReasonBridgeNoGroupMentions:
-		return true
-	case WouldMentionReasonBridgeNotDeclared:
-		return true
 	case WouldMentionReasonDeleted:
 		return true
 	case WouldMentionReasonExamplePerson:
 		return true
 	case WouldMentionReasonLessThannil:
 		return true
-	case WouldMentionReasonMessengerHasNoToken:
+	case WouldMentionReasonMentionUnavailable:
 		return true
 	case WouldMentionReasonNoAccountLink:
 		return true
@@ -4843,10 +4835,6 @@ func (e WouldMentionReason) Valid() bool {
 	case WouldMentionReasonNoTeamMention:
 		return true
 	case WouldMentionReasonNoTeams:
-		return true
-	case WouldMentionReasonTelegramNoGroups:
-		return true
-	case WouldMentionReasonUsergroupsReadMissing:
 		return true
 	default:
 		return false
@@ -11780,7 +11768,7 @@ type WouldMentionEntry struct {
 	// Name The name it would mention — a username, a group, a Team mention or the word of everyone, without `@` — or, when it would mention nobody, what the entry names.
 	Name string `json:"name"`
 
-	// Reason Why the entry would mention nobody, null when it would mention `name`: `no_account_link` — the person has no linked account in the Destination's Identity space; `deleted` — the User or the Team was deleted; `no_team_mention` — the Team has no Team mention for the Destination's Connection; `no_on_call` — the Team's main Schedule has nobody on call now; `no_teams` — the source has no Teams for a target from the label; `example_person` — the Owner is one of the example people a test made up; and the reasons of `MentionUnavailableReason` for a target the Connection cannot mention now.
+	// Reason Why the entry would mention nobody, null when it would mention `name`: `no_account_link` — the person has no linked account in the Destination's Identity space; `deleted` — the User or the Team was deleted; `no_team_mention` — the Team has no Team mention for the Destination's Connection; `no_on_call` — the Team's main Schedule has nobody on call now; `no_teams` — the source has no Teams for a target from the label; `example_person` — the Owner is one of the example people a test made up; `mention_unavailable` — the Destination's Connection cannot mention the target now, for the `unavailable_reason` its Mention entry shows.
 	Reason nullable.Nullable[WouldMentionReason] `json:"reason"`
 
 	// Team The Team an On-call or a target from the label is of, by name; null otherwise.
@@ -11790,7 +11778,7 @@ type WouldMentionEntry struct {
 // WouldMentionKind Whom a Loud step would mention: everyone in the chat (`everyone`), a person (`user`), a messenger group (`group`), a Team by its Team mention (`team`), the On-call of a Team (`on_call`), and the Owner of a Reminder (`owner`) and the previous Owner of a Takeover (`previous_owner`), whom L1 mentions whatever the Mention entries.
 type WouldMentionKind string
 
-// WouldMentionReason Why the entry would mention nobody, null when it would mention `name`: `no_account_link` — the person has no linked account in the Destination's Identity space; `deleted` — the User or the Team was deleted; `no_team_mention` — the Team has no Team mention for the Destination's Connection; `no_on_call` — the Team's main Schedule has nobody on call now; `no_teams` — the source has no Teams for a target from the label; `example_person` — the Owner is one of the example people a test made up; and the reasons of `MentionUnavailableReason` for a target the Connection cannot mention now.
+// WouldMentionReason Why the entry would mention nobody, null when it would mention `name`: `no_account_link` — the person has no linked account in the Destination's Identity space; `deleted` — the User or the Team was deleted; `no_team_mention` — the Team has no Team mention for the Destination's Connection; `no_on_call` — the Team's main Schedule has nobody on call now; `no_teams` — the source has no Teams for a target from the label; `example_person` — the Owner is one of the example people a test made up; `mention_unavailable` — the Destination's Connection cannot mention the target now, for the `unavailable_reason` its Mention entry shows.
 type WouldMentionReason string
 
 // AccountLinkId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
