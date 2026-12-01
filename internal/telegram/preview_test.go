@@ -75,7 +75,7 @@ func TestPreviewFit(t *testing.T) {
 				length(html), kept)
 		}
 		if whole := messages.FitTo(fits, LengthLimit, messages.MarkupHTML); tc.cut != nil && len(whole.Cut) != 0 {
-			t.Errorf("the whole message counted in characters is over too, %d: no boundary", whole.Length)
+			t.Errorf("the whole message counted in characters is over too, cut %v: no boundary", whole.Cut)
 		}
 	}
 }

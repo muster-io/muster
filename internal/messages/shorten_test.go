@@ -203,3 +203,28 @@ func TestAlertsCut(t *testing.T) {
 		t.Error("the lines of a line template")
 	}
 }
+
+// TestCuttable: the blocks a message has that shortening may cut are, in their order, what shortening reports cut when
+// it leaves none of them, without shortening it; a message without them has none. FitTo leaves the Length to whoever
+// reads it.
+func TestCuttable(t *testing.T) {
+	r := newRenderer(t)
+	src := source("firing", 12)
+	l := acLayout()
+	l.ShowDescription = true
+	src.Route.Layout = &l
+	m := r.Root(src, MarkupHTML).Message
+	body := m
+	body.Body = &Body{Text: "one\ntwo", Markup: MarkupHTML}
+	for _, msg := range []Message{m, body} {
+		if _, cut := ShortenCut(msg, 1, MarkupHTML); !slices.Equal(Cuttable(msg), cut) {
+			t.Errorf("cuttable %v, cut %v", Cuttable(msg), cut)
+		}
+	}
+	if got := Cuttable(Message{Heading: m.Heading, Notices: []string{"n"}}); got != nil {
+		t.Errorf("nothing to cut %v", got)
+	}
+	if f := FitTo(m, 100, MarkupHTML); f.Length != 0 || !f.Shortened || len(f.Cut) == 0 {
+		t.Errorf("fit %+v", f.Cut)
+	}
+}

@@ -32,6 +32,7 @@ func PreviewBlocks(m messages.Message, version string) (json.RawMessage, int, er
 // compact cut, which the blocks lack, and the length of the text under the fields as compact measures it — the
 // heading, the fields and the buttons are not counted (C-38.FR-12).
 func PreviewFit(m messages.Message) messages.Fit {
-	_, fit := compactFit(laidOut(m, look{}))
+	out, fit := compactFit(laidOut(m, look{}))
+	fit.Length = sectionBound.size(messages.Layout(out, messages.MarkupMrkdwn))
 	return fit
 }

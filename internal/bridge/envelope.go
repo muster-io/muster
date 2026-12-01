@@ -514,8 +514,8 @@ func bodyOf(m messages.Message, i Info, head []string) string {
 	return body
 }
 
-// fitted is the body of bodyOf and how m was fitted for it (C-12.FR-11, C-29.FR-6): its Short m as shortened, which
-// the layout follows, and its Length that of the body, which limits.max_body_length counts (C-38.FR-12).
+// fitted is the body of bodyOf and how m was fitted for it (C-12.FR-11, C-29.FR-6, C-38.FR-12), its Short m as
+// shortened, which the layout follows.
 func fitted(m messages.Message, i Info, head []string) (string, messages.Fit) {
 	limit := bodyLimit(i)
 	var line string
@@ -533,7 +533,6 @@ func fitted(m messages.Message, i Info, head []string) (string, messages.Fit) {
 	joined := strings.Join(parts, blockBreak)
 	body := cutEnd(joined, limit)
 	f.Shortened = f.Shortened || body != joined
-	f.Length = utf8.RuneCountInString(body)
 	return body, f
 }
 

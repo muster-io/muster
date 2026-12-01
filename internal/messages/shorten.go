@@ -51,7 +51,8 @@ func ShortenCut(m Message, limit int, markup Markup) (Message, []string) {
 // Fit is how a Root message was fitted to a limit (C-38.FR-12): Short, the message as shortening left it, of which a
 // preview takes the blocks shortening may cut (Fitted); Cut, the blocks it cut in their order (ShortenCut); Shortened,
 // whether it changed anything; and Length, the length measured against the limit, as the adapter that fitted it
-// measures it. An adapter fits only the part of a message its limit counts, so its Short may lack the rest.
+// measures it, which only a preview reads and sets. An adapter fits only the part of a message its limit counts, so its
+// Short may lack the rest.
 type Fit struct {
 	Short     Message
 	Cut       []string
@@ -59,11 +60,27 @@ type Fit struct {
 	Length    int
 }
 
-// FitTo shortens m to the limit in a markup as Shorten does, as a Fit whose Length is that of the message left laid
-// out in the markup, in characters; a limit of 0 or less is none.
+// FitTo shortens m to the limit in a markup as Shorten does, as a Fit without its Length, which delivery never reads;
+// a limit of 0 or less is none.
 func FitTo(m Message, limit int, markup Markup) Fit {
 	short, changed, cut := shorten(m, limit, markup)
-	return Fit{Short: short, Cut: cut, Shortened: changed, Length: Length(short, markup)}
+	return Fit{Short: short, Cut: cut, Shortened: changed}
+}
+
+// Cuttable are the blocks of m that shortening may cut, in the order it cuts them (ShortenCut): what a fit that left
+// none of them reports cut.
+func Cuttable(m Message) []string {
+	var out []string
+	for _, b := range []struct {
+		name string
+		has  bool
+	}{{CutDescription, m.Description != ""}, {CutAlerts, m.AlertsLine != nil}, {CutSummary, m.Summary != ""},
+		{CutLabels, len(m.KeyLabels) > 0}, {CutBody, m.Body != nil}} {
+		if b.has {
+			out = append(out, b.name)
+		}
+	}
+	return out
 }
 
 // Fitted is m with the blocks shortening may cut as short, m fitted to a limit, has them: the description, the Alert
