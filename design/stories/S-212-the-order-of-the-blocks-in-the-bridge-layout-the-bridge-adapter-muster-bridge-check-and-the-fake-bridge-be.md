@@ -101,7 +101,9 @@ curl -s $FB/messages | jq -c "$LY | {order: .order, f: [.fields[] | .name], d: .
 # C-38.AC-11: the Alert list first, the key labels hidden
 curl -s $FB/messages | jq -c "$LY | {order: .order, labels: .labels}"
 # {"order":["alerts","fields","text","labels"],"labels":[]}
-./bin/muster dev bridge check --url http://127.0.0.1:18094 --token muster-dev-bridge-token | tail -3   # every step passes, the message steps included
+echo muster-dev-bridge-token-b > token
+./bin/muster dev bridge check http://127.0.0.1:18094 --token-file token --channel ch-alerts --no-interactive | tail -3   # every step passes, the message steps included
+# the same with PUT $FB/config {"ignore_order":true}, a bridge that ignores order: every step passes, and the fake keeps no order
 # a Route with a policy.templates.root_message: its Alert Group "TemplatedAlert" has no layout, so no order
 curl -s $FB/messages | jq -c '[.[] | select(.envelope.title | test("TemplatedAlert"))] | last | (.edits[-1] // .envelope).layout'   # null
 # a body limit of 1000 (/_fake/config) with a long description: the layout's description is cut with the body's, order unchanged
@@ -123,6 +125,8 @@ curl -s $FB/messages | jq -c '[.[] | select(.envelope.title | test("TemplatedAle
 - `files_touched` gained `internal/fakes/fakebridge/fakebridge.go` during implementation: the flag that makes the fake
   ignore `order`, which the Verification asks for, is a field of the fake's configuration, and the configuration and
   its `/_fake/config` live there, not in `messages.go`.
+- The Verification's `muster bridge check` line was corrected during implementation to the command's real syntax, a
+  URL and `--token-file` (C-22.FR-21), with the second bot so that the check's messages stay apart from deliveries.
 - Muster sends `order` with every `layout`, Muster's default order spelled out, although a Root message in that order
   carries none in its Desired state (S-211 leaves it out so that the hash stays the same): a bridge can then rely on
   `order` whenever `layout` is there, and a `layout` without it comes only from a Muster before this story.
