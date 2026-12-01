@@ -216,6 +216,42 @@ func (q *Queries) GetWindow(ctx context.Context, arg GetWindowParams) (GetWindow
 	return i, err
 }
 
+const getWindowObject = `-- name: GetWindowObject :one
+SELECT w.public_id, w.object_type, coalesce(w.integration_id, w.route_id, w.team_id)::bigint AS object_id,
+       coalesce(i.public_id, r.public_id, t.public_id)::text AS object_public_id
+FROM maintenance_windows w
+LEFT JOIN integrations i ON i.org_id = w.org_id AND i.id = w.integration_id
+LEFT JOIN routes r ON r.org_id = w.org_id AND r.id = w.route_id
+LEFT JOIN teams t ON t.org_id = w.org_id AND t.id = w.team_id
+WHERE w.org_id = $1 AND w.id = $2
+`
+
+type GetWindowObjectParams struct {
+	OrgID int64
+	ID    int64
+}
+
+type GetWindowObjectRow struct {
+	PublicID       string
+	ObjectType     string
+	ObjectID       int64
+	ObjectPublicID string
+}
+
+// GetWindowObject reads, without a lock, the public_id of a window and its object, by type, id and public_id, which
+// never change: a batch of its work rows locks the object by it before the window (effects.go).
+func (q *Queries) GetWindowObject(ctx context.Context, arg GetWindowObjectParams) (GetWindowObjectRow, error) {
+	row := q.db.QueryRow(ctx, getWindowObject, arg.OrgID, arg.ID)
+	var i GetWindowObjectRow
+	err := row.Scan(
+		&i.PublicID,
+		&i.ObjectType,
+		&i.ObjectID,
+		&i.ObjectPublicID,
+	)
+	return i, err
+}
+
 const insertWindow = `-- name: InsertWindow :exec
 INSERT INTO maintenance_windows (
     org_id, public_id, object_type, integration_id, route_id, team_id, starts_at, ends_at, reason, urgent_passes,
@@ -800,7 +836,9 @@ type LockRouteRow struct {
 	Name     string
 }
 
-// LockRoute reads a Route that is not deleted FOR SHARE before a window of it is created, as LockIntegration.
+// LockRoute reads a Route that is not deleted FOR SHARE before a window of it is created, as LockIntegration, and
+// before a batch of a window's work row locks the window (effects.go), so that the Route's deletion, which locks it
+// FOR NO KEY UPDATE before its windows, waits for the batch or the batch for it.
 func (q *Queries) LockRoute(ctx context.Context, arg LockRouteParams) (LockRouteRow, error) {
 	row := q.db.QueryRow(ctx, lockRoute, arg.OrgID, arg.PublicID)
 	var i LockRouteRow
@@ -862,7 +900,8 @@ type LockTeamRow struct {
 	Name     string
 }
 
-// LockTeam reads a Team that is not deleted FOR SHARE before a window of it is created, as LockIntegration.
+// LockTeam reads a Team that is not deleted FOR SHARE before a window of it is created, and before a batch of a
+// window's work row locks the window, as LockRoute.
 func (q *Queries) LockTeam(ctx context.Context, arg LockTeamParams) (LockTeamRow, error) {
 	row := q.db.QueryRow(ctx, lockTeam, arg.OrgID, arg.PublicID)
 	var i LockTeamRow

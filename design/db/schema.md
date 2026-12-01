@@ -2566,7 +2566,7 @@ WITH due AS MATERIALIZED (
 UPDATE open_group_updates u SET leased_by = $replica, lease_until = $real_now + $lease
   FROM due WHERE u.org_id = $1 AND u.id = due.id
 RETURNING u.id, u.kind, u.route_id, u.destination_id, u.team_id, u.user_id, u.service_account_id,
-          u.after_alert_group_id;
+          u.maintenance_window_id, u.cause, u.after_alert_group_id;
 ```
 
 A replica claims only the kinds it handles, so a row of a kind added by a later 0.2.x waits for a replica that knows it.
@@ -2680,7 +2680,10 @@ The rows of a Maintenance window's moments (migration 0063, C-34.FR-16) are writ
 `maintenance_window_keep_back` walks the open Alert Groups that the window's object covers, published or not — those
 of its Route; those with an Alert of its Integration; those with its Team among their Teams —, and a row
 `maintenance_window_release` walks the Alert Groups that `alert_group_maintenance_windows` lists for the window and
-decides each again; the claim and the walk are S-242's, and until a replica handles these kinds the rows wait. `cause`
+decides each again. The worker of every replica claims both kinds and walks them in batches like every kind; each
+batch locks the window's object (the Integration `FOR KEY SHARE`, the Route or the Team `FOR SHARE`), then the window
+`FOR SHARE`, then its Alert Groups by id, and a keep_back row whose window is no longer active is deleted without
+effect; the last batch of a release row walks again while an Alert Group still lists the window. `cause`
 is null on every row but a release row, which has `window_ended` (its end), `window_closed` (its early close),
 `window_changed` (`urgent_passes` turned on in an active window) or `window_deleted` (the deletion of its object), as
 `open_group_updates_cause_check` requires; `affected_count`, 0 when inserted, counts the Alert Groups its batches

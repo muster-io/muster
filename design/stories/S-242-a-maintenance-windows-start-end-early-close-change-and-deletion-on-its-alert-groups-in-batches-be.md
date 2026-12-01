@@ -21,10 +21,12 @@ files_touched:
   - internal/logging/events.go
   - internal/metrics/metrics_test.go
   - test/e2e/maintenance_window_effects_test.go
+  - test/e2e/maintenance_window_timers_test.go
+  - design/db/schema.md
   - test/load/main.go
   - test/load/l2.go
 acceptance:
-  - "[C-34.FR-16, C-34.AC-9] The worker of `open_group_updates` on every replica claims the rows `maintenance_window_keep_back` and `maintenance_window_release` and walks them as every kind: 50 Alert Groups a batch by id after `after_alert_group_id`, each batch one transaction that checks the lease, reads the window `FOR SHARE`, locks the Alert Groups in id order under the lock order of grouping, decides each with `KeepBack.Decide` and records the change through the dispatcher as a system transition, then adds to `affected_count` and moves the cursor and the lease; the transaction of the last batch deletes the row; a lost lease leaves the row to another replica, which resumes after the last committed batch, and an Alert Group already as decided is skipped, so a batch that runs twice records nothing more (`updates_test.go`, `groups_integration_test.go`, `test/e2e/maintenance_window_effects_test.go` with `E2E_REPLICAS=2`)."
+  - "[C-34.FR-16, C-34.AC-9] The worker of `open_group_updates` on every replica claims the rows `maintenance_window_keep_back` and `maintenance_window_release` and walks them as every kind: 50 Alert Groups a batch by id after `after_alert_group_id`, each batch one transaction that checks the lease, reads the window `FOR SHARE`, locks the Alert Groups in id order under the lock order of grouping, decides each with `KeepBack.Decide` and records the change through the dispatcher as a system transition, then adds to `affected_count` and moves the cursor and the lease; the transaction of the last batch deletes the row; a lost lease leaves the row to another replica, which resumes after the last committed batch, and an Alert Group already as decided is skipped, so a batch that runs twice records nothing more (`maintenance_test.go`, `updates_test.go`, `groups_integration_test.go`, `test/e2e/maintenance_window_effects_test.go` with `E2E_REPLICAS=2`)."
   - "[C-34.FR-8, C-34.FR-13, C-34.AC-9] At the start of a window its keep_back row decides every open Alert Group that the window's object covers — of its Route; with an Alert of its Integration; with its Team among its Teams —, published or not, and each that the rules now keep back records a Quiet `maintenance_started` naming the window, once; one that another window already keeps back gains the window without a second entry; a keep_back row whose window is no longer active at the business clock is deleted without changing an Alert Group (`maintenance_test.go`, `effects_test.go`, `groups_integration_test.go`)."
   - "[C-34.FR-8, C-34.FR-13, C-34.FR-16, C-34.AC-9] At the end, the early close or the deletion of a window with its object, its release row decides again every Alert Group that `alert_group_maintenance_windows` lists for the window: one that another window still keeps back stays so, naming the windows left, until that one ends; the others record `maintenance_ended` with the row's cause — `window_ended`, `window_closed` or `window_deleted` — Loud with the Mentions of the entries for `new_alert_group` when firing and nobody owns it, Quiet otherwise (`maintenance_test.go`, `groups_integration_test.go`, `test/e2e/maintenance_window_effects_test.go`)."
   - "[C-34.FR-8, C-34.FR-16] A creation that commits around the end of its window is released by the window's release row: in an integration test with two transactions, one creating an Alert Group that the window would keep back and one running the end handler, in either order of their locks, the Alert Group is either not kept back by the window or kept back and then released by the release row, whose last batch deletes the row only once no Alert Group lists the window in `alert_group_maintenance_windows` (`groups_integration_test.go`)."
@@ -91,9 +93,12 @@ issue: 849
   - The walk queries are `groups`' own in `internal/groups/query.sql`, with `org_id` in every one (lint 1).
 - **`maintenance.Effects`** (`internal/maintenance/effects.go`, moved from S-191): the implementation of the interface
   that `groups` declares and consumes for the batches (ADR-0016: declared by its consumer), which `internal/runtime`
-  wires. It reads the window in the batch's transaction — its object, its state at the business clock, its
-  `urgent_passes` and its `public_id`, with the lock above — and, once the transaction of the last batch commits, logs
-  the window's event. `groups` still imports no `maintenance`.
+  wires into `groups.UpdateWorker.Windows`; a worker without it claims neither kind. It reads the window in the
+  batch's transaction — its object, its state at the business clock, its `urgent_passes` and its `public_id` — after
+  its object: the Integration `FOR KEY SHARE`, the Route or the Team `FOR SHARE`, then the window `FOR SHARE`, so that
+  the batch and the delete of the object meet at the object (S-191's lock order) — and, once the transaction of the
+  last batch commits, logs the window's event. `groups` still imports no `maintenance`. The log events
+  `open_group_update_done` and `open_group_update_failed` gain the field `maintenance_window` for these kinds.
 - **Log events** (`internal/logging/events.go`, moved from S-190; the reference pages regenerate):
   `maintenance_window_started` and `maintenance_window_ended` (INFO), logged once after the last batch of a keep_back
   row — with the count 0 when the row is deleted without effect — and of a release row whose cause is `window_ended`,
@@ -179,6 +184,9 @@ None.
   has ended meanwhile is deleted without effect, and a release row releases what S-191 kept back meanwhile.
 - Interim on `edge` until S-192, S-243 and S-193 merge: an Alert Group kept back is still delivered and its chains
   still run, and nothing is published at the end (S-191 Notes).
+- `test/e2e/maintenance_window_timers_test.go` (S-241) asserted that the work rows wait unclaimed; with this story they
+  are walked and gone, so its checks change, and its retention check keeps a window whose release row a gone replica
+  still leases. `design/db/schema.md` says who claims and walks the rows, with the lock order of a batch.
 
 ## Coverage
 

@@ -144,14 +144,17 @@ FROM integrations
 WHERE org_id = @org_id AND public_id = @public_id AND deleted_at IS NULL
 FOR SHARE;
 
--- LockRoute reads a Route that is not deleted FOR SHARE before a window of it is created, as LockIntegration.
+-- LockRoute reads a Route that is not deleted FOR SHARE before a window of it is created, as LockIntegration, and
+-- before a batch of a window's work row locks the window (effects.go), so that the Route's deletion, which locks it
+-- FOR NO KEY UPDATE before its windows, waits for the batch or the batch for it.
 -- name: LockRoute :one
 SELECT id, public_id, name
 FROM routes
 WHERE org_id = @org_id AND public_id = @public_id AND deleted_at IS NULL
 FOR SHARE;
 
--- LockTeam reads a Team that is not deleted FOR SHARE before a window of it is created, as LockIntegration.
+-- LockTeam reads a Team that is not deleted FOR SHARE before a window of it is created, and before a batch of a
+-- window's work row locks the window, as LockRoute.
 -- name: LockTeam :one
 SELECT id, public_id, name
 FROM teams
@@ -345,6 +348,17 @@ FROM maintenance_windows
 WHERE org_id = @org_id AND id = ANY(@ids::bigint[])
 ORDER BY id
 FOR SHARE;
+
+-- GetWindowObject reads, without a lock, the public_id of a window and its object, by type, id and public_id, which
+-- never change: a batch of its work rows locks the object by it before the window (effects.go).
+-- name: GetWindowObject :one
+SELECT w.public_id, w.object_type, coalesce(w.integration_id, w.route_id, w.team_id)::bigint AS object_id,
+       coalesce(i.public_id, r.public_id, t.public_id)::text AS object_public_id
+FROM maintenance_windows w
+LEFT JOIN integrations i ON i.org_id = w.org_id AND i.id = w.integration_id
+LEFT JOIN routes r ON r.org_id = w.org_id AND r.id = w.route_id
+LEFT JOIN teams t ON t.org_id = w.org_id AND t.id = w.team_id
+WHERE w.org_id = @org_id AND w.id = @id;
 
 -- CountKeptBack counts the Alert Groups that the windows @ids keep back, each once.
 -- name: CountKeptBack :one
