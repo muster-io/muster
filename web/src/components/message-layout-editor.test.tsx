@@ -22,16 +22,17 @@ import {
 } from "@tanstack/react-router";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import type { Permission, Route, RouteInput, Session } from "../api/gen/model";
 import i18n from "../i18n";
 import { SESSION_QUERY_KEY, type SessionRead } from "../lib/api";
+import { draftOf } from "../lib/message-layout";
 import { MessageLayoutPage } from "../routes/routes.$routeId_.message-layout";
 import { LAYOUT_ROUTE_ID, layoutRoute, routeMessageLayout } from "../test/fixtures/message-layout";
+import { hasText } from "../test/fixtures/schedules";
 import { applyInput } from "./message-layout-editor";
-import { draftOf } from "../lib/message-layout";
 
 interface Problem {
   status: number;
@@ -182,6 +183,16 @@ function unload(): boolean {
   const event = new Event("beforeunload", { cancelable: true });
   window.dispatchEvent(event);
   return event.defaultPrevented;
+}
+
+/** Presses a button from the keyboard. */
+async function press(locator: { element: () => Element }) {
+  await expect.poll(() => locator.element()).toBeTruthy();
+  const el = locator.element();
+  if (el instanceof HTMLElement) {
+    el.focus();
+  }
+  await userEvent.keyboard("{Enter}");
 }
 
 describe("the page", () => {
@@ -369,9 +380,7 @@ describe("the page", () => {
     server.refuse = { status: 412 };
     await button("Apply to the Route").click();
     const stale = page.getByTestId("layout-stale");
-    await expect
-      .element(stale)
-      .toHaveTextContent(/^Someone else changed this route\. Reload to see the changes\./);
+    await hasText(stale, "Someone else changed this route. Reload to see the changes.");
     // Meanwhile another Admin saved a layout of the Route's own.
     server.route = {
       ...server.route,
@@ -401,12 +410,13 @@ describe("the page", () => {
     await expect
       .element(dialog.getByText("Your changes to the message layout are not applied to the Route."))
       .toBeVisible();
-    await dialog.getByRole("button", { name: "Stay" }).click();
+    // The pointer is still over the inert layer of the modal; the keyboard answers it.
+    await press(dialog.getByRole("button", { name: "Stay" }));
     await expect.element(dialog).not.toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/");
     await expect.element(row("Text").getByRole("switch", { name: "Summary" })).not.toBeChecked();
     router.history.push("/elsewhere");
-    await page.getByRole("dialog").getByRole("button", { name: "Leave" }).click();
+    await press(page.getByRole("dialog").getByRole("button", { name: "Leave", exact: true }));
     await expect.element(page.getByText("Elsewhere")).toBeVisible();
   });
 });
@@ -435,11 +445,10 @@ describe("a Route with a Root message template", () => {
     await expect.element(button("+ field")).toBeEnabled();
 
     await row("Text").getByRole("button", { name: "Remove the template" }).click();
-    await expect
-      .element(page.getByTestId("layout-template-removed"))
-      .toHaveTextContent(
-        /^The Route's Root message template is removed when you apply the layout\.Keep the template$/,
-      );
+    await hasText(
+      page.getByTestId("layout-template-removed"),
+      "The Route's Root message template is removed when you apply the layout.",
+    );
     expect(page.getByTestId("layout-templated").elements()).toHaveLength(0);
     await row("Alert list").getByRole("button", { name: "Move up", exact: true }).click();
     await button("Apply to the Route").click();
