@@ -3,14 +3,14 @@
  * Do not edit manually.
  */
 import type { TestMessageButton } from './testMessageButton';
+import type { TestRunRequest } from './testRunRequest';
 import type { TestRunStepName } from './testRunStepName';
-import type { TestStep } from './testStep';
 import type { WouldMention } from './wouldMention';
 
 export interface DestinationTestStepResult {
   name: TestRunStepName;
   /** Each request of the step, in order, with Secrets, the Signing secret and tokens masked and the answer truncated and masked. The step failed when one of them has an `error_class` other than `none`. */
-  requests: TestStep[];
+  requests: TestRunRequest[];
   /** Whom the step would mention; null for a Quiet step. */
   would_mention: WouldMention | null;
   buttons: TestMessageButton[];

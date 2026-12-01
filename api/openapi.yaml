@@ -20934,16 +20934,12 @@ components:
             `none` when the press reached Muster''s callback; otherwise `error` says to add the host of `MUSTER_INGEST_URL`
             to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server, and `limited` means no
             limiter token was free for it; `event` and `create` — the requests of an outgoing webhook. A Slack
-            Destination''s `message` is sent with `chat.postMessage`. In a step of a step-by-step test (`requests` of
-            `DestinationTestStepResult`): `message` — the Root message posted by the step `created`, `update` — an
-            edit of it, `reply_in_thread` — a Thread reply under it.'
+            Destination''s `message` is sent with `chat.postMessage`.'
           enum:
           - message
           - press
           - event
           - create
-          - update
-          - reply_in_thread
         request:
           $ref: '#/components/schemas/RenderedRequest'
         response_status:
@@ -20971,6 +20967,42 @@ components:
             detail of `error_code`, or of `error_class` without one.
         error_code:
           $ref: '#/components/schemas/NullableTestStepErrorCode'
+    TestRunRequest:
+      type: object
+      description: A request of a step of a step-by-step test, in the shape of `TestStep`.
+      required:
+      - name
+      - error_class
+      - duration_ms
+      properties:
+        name:
+          type: string
+          description: '`message` — the Root message posted by the step `created`; `update` — an edit of it;
+            `reply_in_thread` — a Thread reply under it.'
+          enum:
+          - message
+          - update
+          - reply_in_thread
+        request:
+          $ref: '#/components/schemas/RenderedRequest'
+        response_status:
+          type:
+          - integer
+          - 'null'
+        response_body:
+          type:
+          - string
+          - 'null'
+          description: Truncated. Untrusted text; render as plain text. Secrets, the Signing secret and tokens are masked.
+        duration_ms:
+          type: integer
+        error_class:
+          $ref: '#/components/schemas/DeliveryErrorClass'
+        error:
+          type:
+          - string
+          - 'null'
+          description: What failed, in English. Secrets, the Signing secret and tokens are masked.
     NullableTestStepErrorCode:
       type:
       - string
@@ -21134,7 +21166,7 @@ components:
           description: Each request of the step, in order, with Secrets, the Signing secret and tokens masked and the
             answer truncated and masked. The step failed when one of them has an `error_class` other than `none`.
           items:
-            $ref: '#/components/schemas/TestStep'
+            $ref: '#/components/schemas/TestRunRequest'
         would_mention:
           description: Whom the step would mention; null for a Quiet step.
           oneOf:

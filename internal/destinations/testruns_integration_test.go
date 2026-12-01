@@ -25,6 +25,7 @@ import (
 	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/organization"
+	"github.com/muster-io/muster/internal/routing"
 )
 
 // recordingStepper makes every step succeed without sending anything, and records what it was given.
@@ -68,6 +69,9 @@ func TestIntegrationTestRuns(t *testing.T) {
 		}
 		org, err := organization.NewStore(d.Pool).GetOrganization(ctx)
 		if err != nil {
+			t.Fatal(err)
+		}
+		if err := routing.EnsureDefault(ctx, routing.NewStore(d.Pool), org.ID, t0); err != nil {
 			t.Fatal(err)
 		}
 		exec := func(sql string, args ...any) {
