@@ -58,9 +58,10 @@ Names in the form `area.setting` refer to rows of [defaults.md](../l1/defaults.m
   **Other links** — the links of C-12.FR-9 after "Open in Muster": Runbook, Dashboard, Source and the Link rules — are
   shown or not, and stay in the line of links. The title with the status (C-29.FR-1 item 1) stays first; the notices,
   the people and the footer (items 6 and 7), the buttons (item 8) and "Open in Muster" always show, in the places
-  C-29.FR-4 gives them in each messenger: the notices and the people have no switch, since C-29.FR-6 never cuts them
-  and Pages rely on the Assignees being visible (C-32.FR-12). The four movable blocks take any order between the title
-  and the notices; a hidden block keeps its place in the order, so that showing it again puts it back.
+  C-29.FR-4 gives them in each messenger: the notices and the people have no switch, since C-29.FR-6 cuts the people
+  never and the notices only as its last resort, and Pages rely on the Assignees being visible (C-32.FR-12). The four
+  movable blocks take any order between the title and the notices; a hidden block keeps its place in the order, so
+  that showing it again puts it back.
 - **C-38.FR-3** Shortening (C-29.FR-6) keeps its order whatever the layout: the description first, then the Alert list,
   then the summary, then the key labels, and never what FR-2 always shows or the fields. A hidden block is not rendered
   and is not counted against the limit.

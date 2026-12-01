@@ -82,7 +82,9 @@ Names in the form `area.setting` refer to rows of [defaults.md](../l1/defaults.m
   keeps every label.
 - **C-29.FR-6** A rendered message longer than the limit its adapter declares is shortened by cutting the description of
   item 3 first, then the Alerts of item 5, then the summary of item 3, then the key labels of item 4, always keeping the
-  title, the status, the fields, the people of item 7, the buttons and the link to Muster (C-12.FR-11).
+  title, the status, the fields, the people of item 7, the buttons and the link to Muster (C-12.FR-11), and keeping the
+  notices of item 6 unless the message still does not fit once every part it may cut is gone, when the notices go
+  last, before the title and the footer would be cut.
 - **C-29.FR-7** The default layout replaces the layout of L1 for every Route from 0.2.0 on; a Route with its own Root
   message template keeps its body. The upgrade notes say so.
 
