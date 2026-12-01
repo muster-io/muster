@@ -111,7 +111,10 @@ function Switching({
   return (
     <>
       <p>before</p>
-      <button type="button" onClick={() => setSource({ kind: "alert_group", id: "AG000000001287" })}>
+      <button
+        type="button"
+        onClick={() => setSource({ kind: "alert_group", id: "AG000000001287" })}
+      >
         Show another Alert Group
       </button>
       <button type="button" onClick={() => setLayout({ ...LAYOUT, show_links: false })}>
