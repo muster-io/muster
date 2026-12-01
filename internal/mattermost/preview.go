@@ -16,7 +16,20 @@ import (
 // their Muster display names, as no Connection is read, and its actions call no callback and carry no callback
 // secret. Nothing is sent.
 func PreviewAttachment(m messages.Message, version, publicURL string) (json.RawMessage, error) {
-	l := look{markup: messages.MarkupMarkdown, footer: "Muster v" + strings.TrimPrefix(version, "v"),
+	return json.Marshal(rootPost(m, previewLook(version, publicURL), nil).Props.Attachments[0])
+}
+
+// PreviewFit is how rootPost fits the Root message m to LengthLimit for an edit, as PreviewAttachment lays it out: the
+// blocks it cut, which the attachment lacks, and the length it compared with the limit — the message without its
+// fields, which are the attachment's own (C-38.FR-12).
+func PreviewFit(m messages.Message) messages.Fit {
+	_, fit := rootPostFit(m, previewLook("", ""), nil)
+	return fit
+}
+
+// previewLook is the look of a preview: Markdown, the footer of Muster of version with its icon at publicURL, no
+// identity space, callback or secret.
+func previewLook(version, publicURL string) look {
+	return look{markup: messages.MarkupMarkdown, footer: "Muster v" + strings.TrimPrefix(version, "v"),
 		icon: strings.TrimSuffix(publicURL, "/") + markPath, limit: LengthLimit}
-	return json.Marshal(rootPost(m, l, nil).Props.Attachments[0])
 }

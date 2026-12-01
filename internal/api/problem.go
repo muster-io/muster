@@ -108,6 +108,7 @@ const (
 	fieldTooShort      = "too_short"
 	fieldTooLong       = "too_long"
 	fieldUnsupported   = "unsupported"
+	fieldUnknownID     = "unknown_id"
 	// fieldGroupMentionsUnsupported is a Team mention for a Connection that cannot mention a group (C-25.FR-8), which
 	// internal/teams refuses with teams.CodeGroupMentionsUnsupported.
 	fieldGroupMentionsUnsupported = teams.CodeGroupMentionsUnsupported

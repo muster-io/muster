@@ -89,16 +89,23 @@ type PreviewRequest struct {
 	Layout       *LayoutSettings
 	Buttons      *buttons.Set
 	BridgeLimit  int
+	// Fit fits a Root message to its messenger's limit as the adapter of the markup does to send it, so that what the
+	// preview reports cut is what the payload lacks (C-38.FR-12); nil shortens it to MessengerLimit as Layout counts.
+	// A LengthLimit given takes its place. BridgeFit fits it as the bridge of the request's Bridge Destination does,
+	// for the layout; nil shortens it to BridgeLimit in CommonMark, or not at all for 0.
+	Fit       func(Message) Fit
+	BridgeFit func(Message) Fit
 }
 
 // PreviewResult is what a preview shows: whether the template rendered against every sample, the output against the
 // first one in the requested markup, whether it was shortened, the source of the template — the built-in one for an
 // empty template — the sample and the errors with their positions. A Root message also has its Layout, nil when the
 // template failed or when its content is not Muster's compact default (HasLayout), as a bridge then receives none, its
-// order that of CommonMark, the four blocks hidden ones included, whatever the markup (C-38.FR-6); the Length of its
-// output as its messenger counts it and the MessengerLimit of the adapter of its markup, 0 for none (C-29.FR-7); Cut,
-// the blocks shortening removed to fit the length limit, or without one the MessengerLimit, in the order it removed
-// them, and CutAlerts, the number of Alerts the Alert list named when it went (C-38.FR-12); and Message, the Root
+// order that of CommonMark, the four blocks hidden ones included, whatever the markup (C-38.FR-6), shortened only as a
+// bridge would shorten it; the Length of the message as its adapter measures it against the MessengerLimit of the
+// adapter of its markup, 0 for none, or of its output for a length limit given (C-29.FR-7); Cut, the blocks removed to
+// fit — as the adapter of the markup fits it (PreviewRequest.Fit), or to the length limit given — in the order they
+// went, and CutAlerts, the number of Alerts the Alert list named when it went (C-38.FR-12); and Message, the Root
 // message as delivery hands it to the adapter of the markup — not shortened, with the buttons of the set, each with an
 // action id of PreviewActionPrefix — from which the API builds the payload of the messenger. Message is nil when the
 // template failed.
@@ -238,23 +245,47 @@ func (r *Renderer) Preview(ctx context.Context, req PreviewRequest) (PreviewResu
 
 // previewRoot fills res with the Root message m of the sample src in format (C-38.FR-10 to FR-12): m with the buttons
 // of the request's set, each with a placeholder for its signed action id, as the Message the payload is built from;
-// shortened to the request's length limit, or without one to its messenger's — a bridge's the request's BridgeLimit —
-// as the output, with what shortening cut; its length; and its layout, whose order is the one CommonMark carries, the
-// four blocks of the Route's layout, hidden ones included, as a bridge receives it whatever the markup (C-38.FR-6).
+// fitted as the adapter of the markup fits it (req.Fit) — or shortened to the request's length limit, or to
+// MessengerLimit as Layout counts — as the output without what was cut, with the blocks cut and the length as it was
+// measured; and its layout as a bridge receives it whatever the markup (bridgeLayout).
 func previewRoot(res *PreviewResult, src *Source, m Message, req PreviewRequest, format Markup) {
 	m = withPreviewActions(ShownButtons(m, req.Buttons, src.Route.SnoozeDurations))
 	res.MessengerLimit = MessengerLimit(format)
 	if format == MarkupCommonMark {
 		res.MessengerLimit = max(req.BridgeLimit, 0)
 	}
-	short, changed, cut := shorten(m, cmp.Or(req.LengthLimit, res.MessengerLimit), format)
-	res.Output, res.Truncated, res.Cut, res.CutAlerts = Layout(short, format), changed, cut, AlertsCut(m, cut)
-	res.Length, res.Message = MessengerLength(res.Output, format), &m
-	if HasLayout(short) {
-		short.Order = orderFor(short, src.Route.layout(), MarkupCommonMark)
-		l := LayoutOf(short)
-		res.Layout = &l
+	var fit Fit
+	var short Message
+	if req.LengthLimit <= 0 && req.Fit != nil {
+		fit = req.Fit(m)
+		short = Fitted(m, fit.Short)
+	} else {
+		fit = FitTo(m, cmp.Or(req.LengthLimit, res.MessengerLimit), format)
+		short = fit.Short
+		fit.Length = MessengerLength(Layout(short, format), format)
 	}
+	res.Output, res.Truncated, res.Cut, res.CutAlerts = Layout(short, format), fit.Shortened, fit.Cut,
+		AlertsCut(m, fit.Cut)
+	res.Length, res.Message = fit.Length, &m
+	if HasLayout(m) {
+		res.Layout = bridgeLayout(m, src.Route.layout(), req)
+	}
+}
+
+// bridgeLayout is the layout of the Root message m of the Route's layout l as a bridge receives it, whatever the markup
+// of m (C-38.FR-6, C-29.FR-8): m fitted as the bridge of the request's Bridge Destination fits it (req.BridgeFit), or
+// shortened to req.BridgeLimit in CommonMark, or not at all without one — never to the request's length limit — with
+// the order that CommonMark carries, the four blocks of l, hidden ones included.
+func bridgeLayout(m Message, l LayoutSettings, req PreviewRequest) *MessageLayout {
+	var short Message
+	if req.BridgeFit != nil {
+		short = Fitted(m, req.BridgeFit(m).Short)
+	} else {
+		short = Fitted(m, FitTo(m, req.BridgeLimit, MarkupCommonMark).Short)
+	}
+	short.Order = orderFor(short, l, MarkupCommonMark)
+	out := LayoutOf(short)
+	return &out
 }
 
 // withPreviewActions is m with an action id of PreviewActionPrefix in place of the signed one of each button, and no
@@ -446,6 +477,7 @@ func (r *Renderer) readGroup(ctx context.Context, db DBTX, publicID string, offe
 	if err != nil {
 		return nil, fmt.Errorf("read the alert group %s: %w", id, err)
 	}
+	// The same test as the reads of internal/groups (detailsRemoved, C-09.FR-16).
 	removedBefore := r.business.Now().Add(-time.Duration(g.RetentionAlertDetailsDays) * 24 * time.Hour)
 	if offered && g.ResolvedAt.Valid && g.ResolvedAt.Time.Before(removedBefore) {
 		return nil, ErrDetailsRemoved

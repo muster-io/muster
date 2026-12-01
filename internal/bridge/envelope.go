@@ -83,10 +83,10 @@ func content(m messages.Message, i Info, head []string) gen.MessageContent {
 		}
 	}
 	c.Title = cutEnd(strings.TrimSpace(c.Title), maxTitle)
-	var short messages.Message
-	c.Body, short = fitted(rest, i, head)
+	var fit messages.Fit
+	c.Body, fit = fitted(rest, i, head)
 	if messages.HasLayout(m) {
-		l := layoutOf(m, short)
+		l := layoutOf(m, fit.Short)
 		c.Layout = &l
 	}
 	return c
@@ -514,8 +514,9 @@ func bodyOf(m messages.Message, i Info, head []string) string {
 	return body
 }
 
-// fitted is the body of bodyOf and m as shortened for it (C-12.FR-11, C-29.FR-6), which the layout follows.
-func fitted(m messages.Message, i Info, head []string) (string, messages.Message) {
+// fitted is the body of bodyOf and how m was fitted for it (C-12.FR-11, C-29.FR-6): its Short m as shortened, which
+// the layout follows, and its Length that of the body, which limits.max_body_length counts (C-38.FR-12).
+func fitted(m messages.Message, i Info, head []string) (string, messages.Fit) {
 	limit := bodyLimit(i)
 	var line string
 	if caps := i.Capabilities; m.Kind == messages.KindRoot && caps.Buttons == nil && caps.ThreadMessages != nil {
@@ -526,10 +527,14 @@ func fitted(m messages.Message, i Info, head []string) (string, messages.Message
 	for _, s := range others {
 		room -= utf8.RuneCountInString(s) + utf8.RuneCountInString(blockBreak)
 	}
-	text, short := fit(laidOut(m), max(room, 0))
+	text, f := fit(laidOut(m), max(room, 0))
 	parts := append(slices.Clone(head), text, line)
 	parts = slices.DeleteFunc(parts, func(s string) bool { return s == "" })
-	return cutEnd(strings.Join(parts, blockBreak), limit), short
+	joined := strings.Join(parts, blockBreak)
+	body := cutEnd(joined, limit)
+	f.Shortened = f.Shortened || body != joined
+	f.Length = utf8.RuneCountInString(body)
+	return body, f
 }
 
 // laidOut is m as the body lays it out: without buttons, with the footer withFooterIn chose, and the trusted Mention
@@ -572,8 +577,8 @@ func tokenText(tk templates.Token) string {
 
 // fit lays m out without its heading in CommonMark within room characters: shortened as C-12.FR-11 says, and when
 // that is not enough, its line of links, notices and footer kept whole after the start of the rest, cut. It also
-// returns m as shortened.
-func fit(m messages.Message, room int) (string, messages.Message) {
+// returns how m was fitted, its Short m as shortened, without its heading.
+func fit(m messages.Message, room int) (string, messages.Fit) {
 	extra := 0
 	if h := m.Heading; h != nil {
 		// The heading is not in the body: shortening lays it out only so that the full list of Alerts links to the
@@ -582,17 +587,19 @@ func fit(m messages.Message, room int) (string, messages.Message) {
 		extra = messages.Length(messages.Message{Heading: m.Heading, Colour: m.Colour}, messages.MarkupCommonMark) +
 			utf8.RuneCountInString(blockBreak)
 	}
-	short, _ := messages.Shorten(m, room+extra, messages.MarkupCommonMark)
-	short.Heading = nil
+	f := messages.FitTo(m, room+extra, messages.MarkupCommonMark)
+	f.Short.Heading = nil
+	short := f.Short
 	full := messages.Layout(short, messages.MarkupCommonMark)
 	if utf8.RuneCountInString(full) <= room {
-		return full, short
+		return full, f
 	}
 	tail := messages.Layout(messages.Message{Links: short.Links, Notices: short.Notices, Footer: short.Footer,
 		FooterMention: short.FooterMention}, messages.MarkupCommonMark)
 	rest := short
 	rest.Links, rest.Notices, rest.Footer, rest.FooterMention = nil, nil, "", ""
-	return cutMiddle(messages.Layout(rest, messages.MarkupCommonMark), tail, room), short
+	f.Shortened = true
+	return cutMiddle(messages.Layout(rest, messages.MarkupCommonMark), tail, room), f
 }
 
 // cutMiddle joins head and tail as two blocks within limit characters, cutting the end of head; a tail that does not

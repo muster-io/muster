@@ -48,6 +48,35 @@ func ShortenCut(m Message, limit int, markup Markup) (Message, []string) {
 	return out, cut
 }
 
+// Fit is how a Root message was fitted to a limit (C-38.FR-12): Short, the message as shortening left it, of which a
+// preview takes the blocks shortening may cut (Fitted); Cut, the blocks it cut in their order (ShortenCut); Shortened,
+// whether it changed anything; and Length, the length measured against the limit, as the adapter that fitted it
+// measures it. An adapter fits only the part of a message its limit counts, so its Short may lack the rest.
+type Fit struct {
+	Short     Message
+	Cut       []string
+	Shortened bool
+	Length    int
+}
+
+// FitTo shortens m to the limit in a markup as Shorten does, as a Fit whose Length is that of the message left laid
+// out in the markup, in characters; a limit of 0 or less is none.
+func FitTo(m Message, limit int, markup Markup) Fit {
+	short, changed, cut := shorten(m, limit, markup)
+	return Fit{Short: short, Cut: cut, Shortened: changed, Length: Length(short, markup)}
+}
+
+// Fitted is m with the blocks shortening may cut as short, m fitted to a limit, has them: the description, the Alert
+// list, the summary, the key labels, and a template's body and the lines of its Alerts and of the Fallback template;
+// the rest of m stays as it is.
+func Fitted(m, short Message) Message {
+	m.Description, m.AlertsLine, m.Summary, m.KeyLabels, m.Body = short.Description, short.AlertsLine, short.Summary,
+		short.KeyLabels, short.Body
+	m.Alerts, m.Lines, m.CommonAnnotations, m.CommonLabels, m.GroupLabels, m.Environment = short.Alerts, short.Lines,
+		short.CommonAnnotations, short.CommonLabels, short.GroupLabels, short.Environment
+	return m
+}
+
 // AlertsCut is the number of Alerts that the Alert list of m named and that went with it when shortening cut the
 // blocks cut (ShortenCut): its values, or its lines of a line template; 0 when the Alert list stayed (C-38.FR-12).
 func AlertsCut(m Message, cut []string) int {

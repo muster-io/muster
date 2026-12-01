@@ -27,8 +27,13 @@ files_touched:
   - internal/telegram/preview_test.go
   - internal/bridge/preview.go
   - internal/bridge/preview_test.go
+  - internal/mattermost/layout.go
+  - internal/slack/layout.go
+  - internal/telegram/layout.go
+  - internal/bridge/envelope.go
   - internal/api/templates.go
   - internal/api/templates_test.go
+  - internal/api/problem.go
   - test/e2e/layout_preview_test.go
 acceptance:
   - "[C-12.FR-5, C-38.FR-10, C-38.FR-12] `previewTemplate` for `root_message` takes an unsaved `message_layout` and a `destination_id` and returns, besides `output`, `length` and `messenger_limit`, the messenger payload of the requested `format` — the Mattermost attachment, the Slack blocks, the Telegram HTML with the inline keyboard, the Bridge body with its `layout` and `buttons` — the number of Slack blocks, and the blocks that shortening cut; the buttons are those of the chosen Destination's set or, without one, of the Organization's set; nothing is sent and no Desired state or `open_group_updates` row changes (`preview_test.go`, `templates_test.go`, `test/e2e/layout_preview_test.go`)."
@@ -172,14 +177,27 @@ the place of the first of the three blocks) and the Bridge Destination whose fak
     callback address or secret; the spec says so.
   - `cut` also lists `blocks`, the blocks cut in the order shortening cut them, which "reports the description cut
     first" of C-38.AC-8 needs; `alerts` counts the Alerts the Alert list named when it went.
-  - Without a `length_limit`, a Root message is shortened to its `messenger_limit` — for `commonmark` the chosen Bridge
-    Destination's `limits.max_body_length` — so that `cut` reports what the messenger's limit cuts (C-38.FR-12).
+  - Without a `length_limit`, `cut`, `output` and `length` come from the adapter of the `format`, as it fits the
+    message to send it, so that what the preview reports cut is what the payload lacks (C-38.FR-12): each adapter
+    exports a `PreviewFit` (`bridge.PreviewFitter` for the cached info of a Bridge Destination), which runs the
+    function its delivery runs — `rootPost`, `compact`, `fit` and `fitted`, which now report how they fitted the
+    message through `messages.FitTo` (`internal/mattermost/layout.go`, `internal/slack/layout.go`,
+    `internal/telegram/layout.go`, `internal/bridge/envelope.go`; what they send is unchanged) — and the handler hands
+    it to `Preview` as `PreviewRequest.Fit`. `length` is what the adapter compares with its limit: the message without
+    its fields in Mattermost, the text under the fields in Slack, UTF-16 code units in Telegram, the body for a
+    bridge. A `length_limit` given still shortens generically to it.
+  - The `layout` is shortened only as the bridge of the Bridge Destination shortens its body (`PreviewRequest.BridgeFit`),
+    not at all without one, and never by the `length_limit` or the limit of another `format`.
+  - The `unknown_id` code of the handler is the api package's own (`internal/api/problem.go`).
   - An `alert_group_id` that does not exist stays `404`, as S-129 answers it; only one past retention is `422`.
 - **PRD wording proposed for the maintainer to decide.** C-38.FR-2 said the notices have no switch "since C-29.FR-6
-  never cuts them", while C-29.FR-6 did not list the notices among what shortening keeps and `shorten.go` drops them
-  only as its last resort, once every part it may cut is gone, before the title and the footer. Both texts now say
-  what the code does: C-29.FR-6 keeps the notices of item 6 unless the message still does not fit once every part it
-  may cut is gone, and C-38.FR-2 says C-29.FR-6 cuts the people never and the notices only as its last resort.
+  never cuts them", C-38.FR-3 that shortening never cuts "what FR-2 always shows", and C-29.FR-6 that it always keeps
+  the title, the people and the link to Muster and did not list the notices; `shorten.go` keeps the notices, the
+  people, the title and the links, and only when these cannot fit even alone drops the notices from their end and then
+  cuts the title and the footer. The three texts now say so: C-29.FR-6 keeps the notices with the rest, "Only when these
+  cannot fit even alone do the notices go from their end, and then the title and the footer get cut"; C-38.FR-2 says
+  C-29.FR-6 cuts the notices and the people "only as its last resort, when they cannot fit even alone"; C-38.FR-3 says
+  shortening cuts "never the fields, nor what FR-2 always shows except as C-29.FR-6's last resort".
 
 ## Coverage
 

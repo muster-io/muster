@@ -59,6 +59,7 @@ func (s *Server) PreviewTemplate(ctx context.Context, req gen.PreviewTemplateReq
 			return nil, err
 		}
 		in.Buttons, in.BridgeLimit = &target.buttons, bridge.PreviewBodyLimit(target.info)
+		in.Fit, in.BridgeFit = previewFit(in.Format, target.info), bridge.PreviewFitter(target.info)
 	}
 	res, err := s.templates.Preview(ctx, in)
 	switch {
@@ -70,7 +71,7 @@ func (s *Server) PreviewTemplate(ctx context.Context, req gen.PreviewTemplateReq
 	case errors.Is(err, messages.ErrNotFound):
 		return nil, problem(http.StatusNotFound, typeNotFound, "", "No such Alert Group.")
 	case errors.Is(err, messages.ErrDetailsRemoved):
-		return nil, fieldProblem(http.StatusUnprocessableEntity, "/alert_group_id", destinations.CodeUnknownID,
+		return nil, fieldProblem(http.StatusUnprocessableEntity, "/alert_group_id", fieldUnknownID,
 			"The details of this Alert Group are past retention; the preview offers it no more.")
 	case errors.Is(err, messages.ErrSnapshotNotFound):
 		return nil, problem(http.StatusNotFound, typeNotFound, "", "No such Stored Snapshot, or it is past retention.")
@@ -144,7 +145,7 @@ func (s *Server) previewTarget(ctx context.Context, publicID string) (previewTar
 	d, err := s.destinations.Get(ctx, publicID)
 	if errors.Is(err, destinations.ErrNotFound) {
 		return previewTarget{}, fieldProblem(http.StatusUnprocessableEntity, "/destination_id",
-			destinations.CodeUnknownID, "No such Destination.")
+			fieldUnknownID, "No such Destination.")
 	}
 	if err != nil {
 		return previewTarget{}, err
@@ -162,6 +163,22 @@ func (s *Server) previewTarget(ctx context.Context, publicID string) (previewTar
 		t.info = c.BridgeInfo
 	}
 	return t, nil
+}
+
+// previewFit is how the adapter of format — Markdown by default — fits a previewed Root message to its own limit, the
+// function that also lays out its payload, so that what the preview reports cut is what the payload lacks
+// (C-38.FR-12): for a bridge, the bridge whose cached info is info, none without one.
+func previewFit(format messages.Markup, info json.RawMessage) func(messages.Message) messages.Fit {
+	switch format {
+	case messages.MarkupHTML:
+		return telegram.PreviewFit
+	case messages.MarkupMrkdwn:
+		return slack.PreviewFit
+	case messages.MarkupCommonMark:
+		return bridge.PreviewFitter(info)
+	default:
+		return mattermost.PreviewFit
+	}
 }
 
 // previewPayload sets the payload of the previewed Root message res on out, built by the adapter of its markup as
@@ -204,7 +221,8 @@ func (s *Server) previewPayload(out *gen.TemplatePreviewResult, res messages.Pre
 			err = json.Unmarshal(raw, &p.BridgeButtons)
 		}
 	default:
-		// The spec offers no other markup: plain text is no messenger's.
+		// The spec offers no other markup: plain text is no messenger's, and has no payload.
+		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("build the payload of the preview: %w", err)

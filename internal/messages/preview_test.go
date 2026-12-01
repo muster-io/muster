@@ -265,6 +265,59 @@ func TestPreviewCut(t *testing.T) {
 	}
 }
 
+// TestPreviewFits is C-38.FR-12 and C-38.FR-6 for the fits of the adapters: without a length limit, the output, the cut
+// and the length are the adapter's fit (PreviewRequest.Fit), the output without the blocks it cut; a length limit
+// given takes its place; the layout is the bridge's fit (BridgeFit), whatever the markup, and without one a markdown
+// preview past Mattermost's 16,383 characters keeps its description in the layout of a bridge without a limit.
+func TestPreviewFits(t *testing.T) {
+	f := &fakeQueries{group: source("firing", 3)}
+	long := strings.Repeat("x", ValueCap)
+	f.group.Summary, f.group.Description = strings.Repeat("s", ValueCap), strings.Repeat("d", ValueCap)
+	for i := range f.group.Alerts {
+		for _, l := range []string{"namespace", "team", "cluster"} {
+			f.group.Alerts[i].Labels[l] = l + long
+		}
+	}
+	r := withFake(t, f)
+	ctx := t.Context()
+	l := acLayout()
+	l.ShowDescription = true
+	l.Fields = nil
+	req := PreviewRequest{Kind: TemplateRootMessage, AlertGroupID: "AGK7M3QX9P2RTA", Layout: &l}
+	res, err := r.Preview(ctx, req)
+	if err != nil || !res.Truncated || len(res.Cut) == 0 || res.Cut[0] != CutDescription || res.Length > 16_383 ||
+		res.Layout == nil || res.Layout.Description == "" || res.Layout.Summary == "" {
+		t.Fatalf("past 16,383 = cut %v, length %d, layout %v", res.Cut, res.Length, res.Layout != nil)
+	}
+	// The adapter's fit: the blocks it cut go from the output, its length is the result's.
+	var fitted []Message
+	req.Fit = func(m Message) Fit {
+		fitted = append(fitted, m)
+		short := m
+		short.Summary = ""
+		return Fit{Short: short, Cut: []string{CutSummary}, Shortened: true, Length: 42}
+	}
+	req.BridgeFit = func(m Message) Fit {
+		short := m
+		short.Description, short.KeyLabels = "", nil
+		return Fit{Short: short, Cut: []string{CutDescription, CutLabels}, Shortened: true, Length: 7}
+	}
+	res, err = r.Preview(ctx, req)
+	if err != nil || !slices.Equal(res.Cut, []string{CutSummary}) || res.Length != 42 || !res.Truncated ||
+		strings.Contains(res.Output, "sss") || !strings.Contains(res.Output, "ddd") || len(fitted) != 1 ||
+		fitted[0].Description == "" || res.Layout.Description != "" || len(res.Layout.Labels) != 0 ||
+		res.Layout.Summary == "" {
+		t.Errorf("fit = cut %v, length %d, layout %+v, %v", res.Cut, res.Length, res.Layout, err)
+	}
+	// A length limit takes the place of the adapter's fit, never of the bridge's.
+	req.LengthLimit = 5000
+	res, err = r.Preview(ctx, req)
+	if err != nil || len(fitted) != 1 || res.Cut[0] != CutDescription || res.Length > 5000 ||
+		res.Layout.Description != "" || res.Layout.Summary == "" {
+		t.Errorf("length limit = cut %v, length %d, %v", res.Cut, res.Length, err)
+	}
+}
+
 // TestPreviewTemplateRoute is C-38.FR-8 and C-38.AC-6 for the preview: a Root message template renders its body in
 // the place of the first of the text, the key labels and the Alert list in the layout's order, with the fields of the
 // layout, and the preview has no layout, as a bridge then receives none.

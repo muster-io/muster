@@ -18,3 +18,10 @@ func PreviewMessage(m messages.Message) (string, json.RawMessage, error) {
 	b, err := json.Marshal(out.ReplyMarkup.InlineKeyboard)
 	return out.Text, b, err
 }
+
+// PreviewFit is how the text of PreviewMessage fits the Root message m to LengthLimit: the blocks fit cut, which the
+// text lacks, and the length of the text in UTF-16 code units, as Telegram counts it (C-38.FR-12).
+func PreviewFit(m messages.Message) messages.Fit {
+	_, fit := fitted(m, writer{}, "", LengthLimit)
+	return fit
+}

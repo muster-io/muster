@@ -27,3 +27,11 @@ func PreviewBlocks(m messages.Message, version string) (json.RawMessage, int, er
 	b, err := json.Marshal(blocks)
 	return b, len(blocks), err
 }
+
+// PreviewFit is how the blocks of PreviewBlocks fit the Root message m to the section's LengthLimit: the blocks
+// compact cut, which the blocks lack, and the length of the text under the fields as compact measures it — the
+// heading, the fields and the buttons are not counted (C-38.FR-12).
+func PreviewFit(m messages.Message) messages.Fit {
+	_, fit := compactFit(laidOut(m, look{}))
+	return fit
+}

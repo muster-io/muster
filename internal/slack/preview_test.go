@@ -6,6 +6,7 @@ package slack
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/muster-io/muster/internal/delivery"
@@ -62,5 +63,47 @@ func TestPreviewBlocks(t *testing.T) {
 	}
 	if raw, n, err := PreviewBlocks(messages.Message{}, ""); err != nil || string(raw) != "[]" || n != 0 {
 		t.Errorf("no blocks = %s %d %v", raw, n, err)
+	}
+}
+
+// TestPreviewFit is C-38.FR-12 for Slack at the boundary: the fit counts the text under the fields only, as the
+// section's limit does, so a message whose heading, fields and buttons take it past 3,000 characters while its body
+// fits keeps its description, in the fit and in the blocks, though the whole message laid out would have lost it; ten
+// characters more and the description goes from both. The fit's length is that of the body as compact measures it.
+func TestPreviewFit(t *testing.T) {
+	m := newLayoutEnv(t).root(t, layoutSource(messages.ColourFiring))
+	m.Description = ""
+	base := PreviewFit(m).Length
+	body := func(m messages.Message) string {
+		raw, _, err := PreviewBlocks(m, "1.2.3")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var blocks []block
+		if err := json.Unmarshal(raw, &blocks); err != nil {
+			t.Fatal(err)
+		}
+		for _, b := range blocks {
+			if b.BlockID == blockBody && b.Text != nil {
+				return b.Text.Text
+			}
+		}
+		return ""
+	}
+	for _, tc := range []struct {
+		extra int
+		cut   []string
+	}{{-10, nil}, {10, []string{messages.CutDescription}}} {
+		fits := m
+		fits.Description = strings.Repeat("d", LengthLimit-base-1+tc.extra)
+		f := PreviewFit(fits)
+		kept := strings.Contains(body(fits), "ddddd")
+		if !slices.Equal(f.Cut, tc.cut) || f.Length > LengthLimit || f.Shortened != (tc.cut != nil) ||
+			kept != (tc.cut == nil) {
+			t.Errorf("%+d: cut %v, length %d, description in the blocks %v", tc.extra, f.Cut, f.Length, kept)
+		}
+		if whole := messages.FitTo(fits, LengthLimit, messages.MarkupMrkdwn); tc.cut == nil && len(whole.Cut) == 0 {
+			t.Errorf("the whole message laid out fits too, %d characters: no boundary", whole.Length)
+		}
 	}
 }
