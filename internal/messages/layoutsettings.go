@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/muster-io/muster/internal/routing"
 )
@@ -75,6 +76,62 @@ func (l LayoutSettings) messageOrder() []string {
 		return nil
 	}
 	return o
+}
+
+// orderFor is the order that the Root message m of the layout l carries in markup (C-38.FR-6, FR-14). In CommonMark
+// it is the order of l whole, hidden blocks included, which a bridge's layout names (S-212). In any other markup it
+// holds only what changes the message as its messenger shows it — the blocks that show anything, a template's body as
+// the text, and in Markdown no fields, which Mattermost draws under the attachment's text wherever their block stands
+// (F-148) — so that a change of the layout that shows nothing new changes no Desired state and edits no Root message;
+// nil when Muster's default order shows the same, as it always does for Muster's default.
+func orderFor(m Message, l LayoutSettings, markup Markup) []string {
+	if markup == MarkupCommonMark {
+		return l.messageOrder()
+	}
+	shown := shownOrder(m, l.order(), markup)
+	if slices.Equal(shown, shownOrder(m, defaultOrder, markup)) {
+		return nil
+	}
+	return shown
+}
+
+// shownOrder are the blocks of order that m shows in markup, in that order: a template's body, which stands at the
+// place of the first block but the fields, as the text — the text, the key labels and the Alert list are empty beside
+// it — and in Markdown no fields.
+func shownOrder(m Message, order []string, markup Markup) []string {
+	slot := order[slices.IndexFunc(order, func(b string) bool { return b != BlockFields })]
+	var out []string
+	for _, b := range order {
+		switch {
+		case b == slot && m.Body != nil:
+			out = append(out, BlockText)
+		case b == BlockFields && markup == MarkupMarkdown:
+		case shows(m, b):
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// shows reports whether the block b of m shows anything.
+func shows(m Message, b string) bool {
+	switch b {
+	case BlockFields:
+		return len(m.Fields) > 0
+	case BlockText:
+		return strings.TrimSpace(m.Summary) != "" || strings.TrimSpace(m.Description) != ""
+	case BlockLabels:
+		return len(m.KeyLabels) > 0
+	}
+	return m.AlertsLine != nil
+}
+
+// AlertsLast reports whether no block follows the Alert list in the order of m: its own order ends with it or has no
+// Alert list, which then shows nothing and stands last, or m has Muster's default order. An adapter that keeps the
+// notices with the Alerts in Muster's default keeps them there then.
+func AlertsLast(m Message) bool {
+	i := slices.Index(m.Order, BlockAlerts)
+	return i < 0 || i == len(m.Order)-1
 }
 
 // alertsListed is how many values the Alert list of l names: CompactAlertsListed for a layout without a number.

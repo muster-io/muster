@@ -631,6 +631,30 @@ func TestRootPostLayout(t *testing.T) {
 	}
 }
 
+// TestRootPostLongFields is C-38.FR-2 within Mattermost's limits: ten label fields of values as long as a label value
+// may be are the attachment's short `fields` whole, escaped, which F-057's limit on a post's message does not count,
+// and the attachment's text keeps its summary and links within it.
+func TestRootPostLongFields(t *testing.T) {
+	m := layoutRoot(t, nil)
+	m.Fields = nil
+	for i := range 10 {
+		m.Fields = append(m.Fields, messages.Label{Name: fmt.Sprintf("label%d", i),
+			Value: messages.Value(strings.Repeat("*", 5000))})
+	}
+	p := rootPost(m, testLook(), nil)
+	a := p.Props.Attachments[0]
+	if len(a.Fields) != 10 || utf8.RuneCountInString(a.Text) > LengthLimit || p.Message != "" ||
+		!strings.HasPrefix(a.Text, "Container killed for memory\n") || !strings.Contains(a.Text, "[Open in Muster](") {
+		t.Fatalf("%d fields, text %d\n%.200s", len(a.Fields), utf8.RuneCountInString(a.Text), a.Text)
+	}
+	for i, f := range a.Fields {
+		if f.Title != fmt.Sprintf("label%d", i) || !f.Short || !strings.HasPrefix(f.Value, `\*\*`) ||
+			!strings.HasSuffix(f.Value, "…") {
+			t.Errorf("field %d %.40s", i, f.Value)
+		}
+	}
+}
+
 // TestPlain lays out the same message without markup after the messenger rejected it (C-11.FR-8).
 func TestPlain(t *testing.T) {
 	l := testLook()

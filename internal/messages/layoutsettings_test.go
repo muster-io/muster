@@ -104,6 +104,63 @@ func TestBlockOrder(t *testing.T) {
 	}
 }
 
+// TestOrderPerMarkup is C-38.FR-14 for the Desired state: a Root message carries only the order its messenger shows,
+// so a change of the layout that shows nothing new changes no JSON, which is the Desired state's payload and the input
+// of its hash. The Fields block moved below the Text block changes nothing in Markdown, where Mattermost draws the
+// fields under the text (F-148), and changes Telegram's HTML and Slack's mrkdwn; a hidden block moved changes no markup
+// but CommonMark, whose order names every block for a bridge; when what shows is in the default's order there is no
+// order; and the Alert list counts as last when nothing shown follows it.
+func TestOrderPerMarkup(t *testing.T) {
+	r := newRenderer(t)
+	render := func(l LayoutSettings, markup Markup) string {
+		t.Helper()
+		src := acSource()
+		src.Route.Layout = &l
+		b, _ := json.Marshal(r.Root(src, markup).Message)
+		return string(b)
+	}
+	ac, moved := acLayout(), acLayout()
+	moved.Order = []string{BlockText, BlockFields, BlockAlerts, BlockLabels}
+	for markup, same := range map[Markup]bool{MarkupMarkdown: true, MarkupHTML: false, MarkupMrkdwn: false,
+		MarkupPlain: false, MarkupCommonMark: false} {
+		if (render(ac, markup) == render(moved, markup)) != same {
+			t.Errorf("%s: the fields moved below the text, the same %v", markup, !same)
+		}
+	}
+	hiddenA, hiddenB := DefaultLayout(CompactAlertsListed), DefaultLayout(CompactAlertsListed)
+	hiddenA.ShowSummary, hiddenA.ShowDescription, hiddenB.ShowSummary, hiddenB.ShowDescription = false, false, false,
+		false
+	hiddenB.Order = []string{BlockFields, BlockLabels, BlockAlerts, BlockText}
+	for _, markup := range []Markup{MarkupMarkdown, MarkupHTML, MarkupMrkdwn, MarkupPlain} {
+		if a, b := render(hiddenA, markup), render(hiddenB, markup); a != b || strings.Contains(a, `"order"`) {
+			t.Errorf("%s: a hidden block moved\n%s\n%s", markup, a, b)
+		}
+	}
+	if render(hiddenA, MarkupCommonMark) == render(hiddenB, MarkupCommonMark) {
+		t.Error("commonmark: a hidden block moved changes no order")
+	}
+	labelsOff := acLayout()
+	labelsOff.ShowLabels = false
+	src := acSource()
+	src.Route.Layout = &labelsOff
+	if m := r.Root(src, MarkupMrkdwn).Message; m.Order != nil || !AlertsLast(m) {
+		t.Errorf("mrkdwn with the key labels hidden after the alerts: %v", m.Order)
+	}
+	labelsOff.Order = []string{BlockAlerts, BlockFields, BlockText, BlockLabels}
+	if m := r.Root(src, MarkupMrkdwn).Message; !slices.Equal(m.Order, []string{"alerts", "fields", "text"}) ||
+		AlertsLast(m) {
+		t.Errorf("mrkdwn with the alerts first: %v", m.Order)
+	}
+	for _, c := range []struct {
+		order []string
+		last  bool
+	}{{nil, true}, {[]string{"alerts", "text"}, false}, {[]string{"text", "alerts"}, true}, {[]string{"text"}, true}} {
+		if AlertsLast(Message{Order: c.order}) != c.last {
+			t.Errorf("%v: alerts last %v", c.order, !c.last)
+		}
+	}
+}
+
 // TestLoadLayout is the read of a Route's layout with its Alert Group (C-38.FR-1): GetRenderGroup gives the stored
 // layout, which the Root message follows; a Route without one renders the default; a stored layout that no longer
 // reads renders as the default, with neither a failure nor the Route's template error, and its Settle logs the existing
@@ -121,7 +178,7 @@ func TestLoadLayout(t *testing.T) {
 	if src, err = r.Load(t.Context(), nil, f.group.ID); err != nil || src.Route.Layout == nil {
 		t.Fatalf("with a layout %+v %v", src.Route, err)
 	}
-	m := r.Root(src, MarkupMarkdown).Message
+	m := r.Root(src, MarkupHTML).Message
 	if !slices.Equal(m.Order, []string{"fields", "text", "alerts", "labels"}) || m.Description != "" ||
 		len(m.Fields) != 4 || m.Fields[2] != (Label{Name: "Firing / total", Value: "2 / 3"}) {
 		t.Errorf("the stored layout %+v", m)

@@ -7,7 +7,6 @@ package delivery_test
 
 import (
 	"context"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -27,9 +26,9 @@ import (
 // Mattermost Destinations. A route_message_settings row of the Route while it has no layout of its own — the release
 // that brings the editor — edits no Root message. Three saves of a layout before the re-render runs leave one row, whose
 // run edits each of the four open Root messages once, Quietly, with no Mention and no new message, to the last layout
-// saved; the resolved Alert Group's are not edited. A save that changes the layout but no Root message — one more value
-// of the Alert list, which lists two Alerts — writes its row and edits nothing; a reset to Muster's default edits them
-// back.
+// saved; the resolved Alert Group's are not edited. A save that changes the layout but no Root message in Mattermost —
+// the Fields block moved, the empty text block moved, one more value of the Alert list, which lists two Alerts — writes
+// its row and edits nothing; a reset to Muster's default edits them back.
 func TestIntegrationRouteMessageLayoutRerender(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		l := setupLive(t, s)
@@ -121,20 +120,33 @@ func TestIntegrationRouteMessageLayoutRerender(t *testing.T) {
 		if n := rows(t); n != 1 {
 			t.Fatalf("three saves wrote %d rows", n)
 		}
+		// The Alert list first shows as Muster's default does here, where it is the one block with content: the
+		// Mattermost message carries no order.
 		edited(t, "the layout", run(t), func(m messages.Message) bool {
-			return slices.Equal(m.Order, last.Order) && len(m.Fields) == 2 && m.Fields[0].Name == "Firing / total" &&
+			return m.Order == nil && len(m.Fields) == 2 && m.Fields[0].Name == "Firing / total" &&
 				m.Fields[1].Name == "Severity"
 		})
 
-		// One more value of the Alert list changes the layout but no Root message.
-		more := last
+		// Changes of the layout that alter no Root message in Mattermost edit none: the Fields block moved, which
+		// Mattermost draws under the text wherever it stands (F-148); the empty text block moved; one more value of
+		// the Alert list, which lists two Alerts. Each writes its row.
+		fieldsMoved := last
+		fieldsMoved.Order = []string{routing.BlockFields, routing.BlockAlerts, routing.BlockText, routing.BlockLabels}
+		textMoved := fieldsMoved
+		textMoved.Order = []string{routing.BlockFields, routing.BlockText, routing.BlockAlerts, routing.BlockLabels}
+		more := textMoved
 		more.AlertsListed++
-		save(t, true, more)
-		if n := rows(t); n != 1 {
-			t.Fatalf("a changed alerts_listed wrote %d rows", n)
-		}
-		if calls := run(t); len(calls) != 0 {
-			t.Errorf("an unchanged root message was edited: %s", methods(calls))
+		for _, c := range []struct {
+			name   string
+			layout routing.MessageLayout
+		}{{"the fields moved", fieldsMoved}, {"the empty text moved", textMoved}, {"one more value", more}} {
+			save(t, true, c.layout)
+			if n := rows(t); n != 1 {
+				t.Fatalf("%s wrote %d rows", c.name, n)
+			}
+			if calls := run(t); len(calls) != 0 {
+				t.Errorf("%s edited an unchanged root message: %s", c.name, methods(calls))
+			}
 		}
 
 		// The reset to Muster's default edits them back.

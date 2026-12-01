@@ -511,8 +511,7 @@ func bodyBlocks(m messages.Message, l look) []block {
 			out = append(out, section(id, text))
 		}
 	}
-	order, body := messages.BlockOrder(m), messages.BodyBlock(m)
-	alertsLast := order[len(order)-1] == messages.BlockAlerts
+	order, body, alertsLast := messages.BlockOrder(m), messages.BodyBlock(m), messages.AlertsLast(m)
 	for _, b := range order {
 		switch b {
 		case messages.BlockFields:

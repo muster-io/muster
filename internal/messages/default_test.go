@@ -894,24 +894,29 @@ func TestRouteMessageLayout(t *testing.T) {
 	out := r.Root(src, MarkupMarkdown)
 	m := out.Message
 	link := "https://muster.example.org/alert-groups/AGK7M3QX9P2RTA"
+	// In Markdown the fields are the attachment's, which Mattermost draws under its text (F-148): the order leaves
+	// them out, and the text layout puts them after the blocks.
 	want := strings.Join([]string{
 		"[#12 PodDown](" + link + ") — 🔴 Firing",
+		"Pods are down",
+		"pod: p1, p3, ~~p2~~",
+		"namespace=shop",
 		"Severity: critical",
 		"Started: 2026-10-04 14:05 UTC",
 		"Firing / total: 2 / 3",
 		"cluster: 2 values",
-		"Pods are down",
-		"pod: p1, p3, ~~p2~~",
-		"namespace=shop",
 		"[Open in Muster](" + link + ")",
 		"[Ack] [Resolve] [Snooze 1 h] [Snooze 4 h] [Snooze 24 h] [Until tomorrow 09:00] [Until Monday 09:00]",
 	}, "\n")
 	if got := Layout(m, MarkupMarkdown); out.Failure != nil || got != want {
 		t.Errorf("markdown\n%s\nwant\n%s", got, want)
 	}
-	if !slices.Equal(m.Order, []string{"fields", "text", "alerts", "labels"}) || m.Description != "" ||
+	if !slices.Equal(m.Order, []string{"text", "alerts", "labels"}) || m.Description != "" ||
 		slices.ContainsFunc(m.KeyLabels, func(k KeyLabel) bool { return k.Name == "cluster" }) || !HasLayout(m) {
 		t.Errorf("message %+v", m)
+	}
+	if o := r.Root(src, MarkupHTML).Message.Order; !slices.Equal(o, []string{"fields", "text", "alerts", "labels"}) {
+		t.Errorf("html order %v", o)
 	}
 	fields := "Severity: critical\nStarted: 2026-10-04 14:05 UTC\nFiring / total: 2 / 3\ncluster: 2 values\n"
 	for markup, rest := range map[Markup]string{
