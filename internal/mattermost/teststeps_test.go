@@ -126,8 +126,10 @@ func TestMattermostSteps(t *testing.T) {
 	if len(roots) != 1 || len(replies) != 3 || roots[0].ID != e.ref {
 		t.Fatalf("%d roots, %d replies", len(roots), len(replies))
 	}
+	// neutral is an @ that the zero-width space after it keeps Mattermost from reading as a Mention.
+	neutral := "@" + string(rune(0x200B))
 	// The Root message names whom it would mention as it is posted; an edit, as delivery's, carries no Mentions.
-	if !strings.Contains(created, `"text":"Would mention: @`+"​"+`devops, ivan\n`) ||
+	if !strings.Contains(created, `"text":"Would mention: `+neutral+`devops, ivan\n`) ||
 		strings.Contains(attachmentOf(t, roots[0])["text"].(string), "Would mention") {
 		t.Errorf("created %s, root text %q", created, attachmentOf(t, roots[0])["text"])
 	}
@@ -137,18 +139,18 @@ func TestMattermostSteps(t *testing.T) {
 	}
 	reminder := attachmentOf(t, replies[1])
 	if replies[1].Message != "Would mention: anna" || !strings.Contains(reminder["text"].(string),
-		"Reminder: Anna @​ops, are you still on it?") || len(reminder["actions"].([]any)) != 2 {
+		"Reminder: Anna "+neutral+"ops, are you still on it?") || len(reminder["actions"].([]any)) != 2 {
 		t.Errorf("reminder %q %v", replies[1].Message, reminder)
 	}
 	// No @ stands without a zero-width space after it, which keeps Mattermost from reading a Mention, in any post or
 	// any of its edits; the Acknowledge edit names the Owner with an @ in its footer.
-	marked := func(s string) bool { return strings.Count(s, "@") != strings.Count(s, "@​") }
+	marked := func(s string) bool { return strings.Count(s, "@") != strings.Count(s, neutral) }
 	footer := false
 	for _, p := range posts {
 		texts := []string{p.Message, string(p.Props)}
 		for _, ed := range p.Edits {
 			texts = append(texts, ed.Message, string(ed.Props))
-			footer = footer || strings.Contains(string(ed.Props), "Acknowledged by Anna @​ops")
+			footer = footer || strings.Contains(string(ed.Props), "Acknowledged by Anna "+neutral+"ops")
 		}
 		for _, s := range texts {
 			if marked(s) {
