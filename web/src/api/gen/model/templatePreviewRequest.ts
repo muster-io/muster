@@ -27,7 +27,7 @@ export interface TemplatePreviewRequest {
   alert_group_id?: NullablePublicId | null;
   language?: NullableLanguage | null;
   /**
-     * Messenger length limit to apply, for example 4096. For `root_message` without one, the `messenger_limit` of the result applies.
+     * Messenger length limit to apply, for example 4096. For `root_message` without one, the adapter of `format` shortens the message to its `messenger_limit` as it does to send it.
      * @minimum 1
      * @nullable
      */

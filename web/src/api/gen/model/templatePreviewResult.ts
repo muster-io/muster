@@ -12,11 +12,11 @@ import type { TemplatePreviewResultSample } from './templatePreviewResultSample'
 export interface TemplatePreviewResult {
   valid: boolean;
   /**
-     * Rendered text; null when the template failed.
+     * Rendered text; null when the template failed. For `root_message`, laid out without what shortening cut (`cut`).
      * @nullable
      */
   output?: string | null;
-  /** The output was shortened to the length limit. */
+  /** The output was shortened to the length limit or, for `root_message` without one, to `messenger_limit`, as the adapter of `format` shortens it. */
   truncated?: boolean;
   /**
      * The markup of `output`; null for kinds without markup.
@@ -30,9 +30,9 @@ export interface TemplatePreviewResult {
   source?: string | null;
   /** @nullable */
   sample?: TemplatePreviewResultSample;
-  /** For `root_message`, the content of the rendered message as structured data, as a bridge receives it, its `order` that of the bridge's CommonMark — the four blocks of the layout, hidden ones included — whatever the `format`; null when the template failed, and when a template of the Route renders the content, which the structured data cannot carry, as a bridge then receives no `layout`. The preview renders without the Route's line template, so for a Route with a line template it shows the compact layout, although a bridge receives none. */
+  /** For `root_message`, the content of the rendered message as structured data, as a bridge receives it, its `order` that of the bridge's CommonMark — the four blocks of the layout, hidden ones included — whatever the `format`, and shortened only as the bridge of the Bridge Destination `destination_id` shortens its body to the `limits.max_body_length` of its cached `info` — not at all without one, and never to `length_limit`; null when the template failed, and when a template of the Route renders the content, which the structured data cannot carry, as a bridge then receives no `layout`. The preview renders without the Route's line template, so for a Route with a line template it shows the compact layout, although a bridge receives none. */
   layout?: MessageLayout | null;
-  /** For `root_message`, the length of `output` as its messenger counts it — UTF-16 code units for `html`, characters otherwise. */
+  /** For `root_message`, the length the adapter of `format` compares with `messenger_limit`, as it measures it — the message without its fields in Mattermost, the text under the fields in Slack, the text in UTF-16 code units in Telegram, the body without its heading and buttons for a bridge; with a `length_limit`, the length of `output` as its messenger counts it, UTF-16 code units for `html` and characters otherwise. */
   length?: number;
   /**
      * For `root_message`, the length limit the adapter of `format` declares — 16,383 for Mattermost (F-057), 4,096 for Telegram, 3,000 for a Slack section (F-076) — and for `commonmark` the `limits.max_body_length` of the Connection of the Bridge Destination `destination_id`, from its cached `info`, or null without one, as each bridge declares its own.
@@ -46,7 +46,7 @@ export interface TemplatePreviewResult {
      * @nullable
      */
   slack_block_count?: number | null;
-  /** For `root_message`, what shortening removed to fit `length_limit`, or without one the `messenger_limit`; null when the template failed and for other kinds. */
+  /** For `root_message`, what the adapter of `format` cut to fit `messenger_limit`, which `payload` lacks — or, with a `length_limit`, what shortening cut to fit that; null when the template failed and for other kinds. */
   cut?: TemplatePreviewCut | null;
   errors: ProblemError[];
 }
