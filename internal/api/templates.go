@@ -203,6 +203,8 @@ func (s *Server) previewPayload(out *gen.TemplatePreviewResult, res messages.Pre
 		if raw, err = bridge.PreviewButtons(m, info); err == nil {
 			err = json.Unmarshal(raw, &p.BridgeButtons)
 		}
+	default:
+		// The spec offers no other markup: plain text is no messenger's.
 	}
 	if err != nil {
 		return fmt.Errorf("build the payload of the preview: %w", err)
