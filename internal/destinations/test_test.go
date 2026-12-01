@@ -22,14 +22,22 @@ import (
 	"github.com/muster-io/muster/internal/routing"
 )
 
-// fakeSamples are the sources of tests: the example, and Alert Groups by public_id; TestAs renders one as the Routes in
-// routes, records its calls and fails with asErr.
+// fakeSamples are the sources of tests: the example, and Alert Groups by public_id, of which TestPreviewed refuses those
+// in removed as past retention; TestAs renders one as the Routes in routes, records its calls and fails with asErr.
 type fakeSamples struct {
-	groups map[string]*messages.Source
-	err    error
-	routes map[string]messages.RouteRef
-	as     []string
-	asErr  error
+	groups  map[string]*messages.Source
+	removed map[string]bool
+	err     error
+	routes  map[string]messages.RouteRef
+	as      []string
+	asErr   error
+}
+
+func (f *fakeSamples) TestPreviewed(ctx context.Context, id string) (*messages.Source, error) {
+	if f.removed[id] {
+		return nil, messages.ErrDetailsRemoved
+	}
+	return f.TestSample(ctx, id)
 }
 
 func (f *fakeSamples) TestAs(_ context.Context, src *messages.Source, routeID string,
@@ -303,7 +311,7 @@ func layoutEnv(t *testing.T) (*testEnv, *messages.LayoutSettings) {
 // Destination, an Alert Group of another Route reaches the Tester of each type — Mattermost, Telegram, a Bridge, Slack
 // and an outgoing webhook, which ignores the layout and runs its steps — rendered as that Route with the layout and
 // with the Destination's buttons, and so does the example. The Audit log entry destination.tested names the source,
-// the Route and message_layout "unsaved", and not the layout's content.
+// the Route and message_layout, the layout as given, with empty lists rather than null ones.
 func TestDestinationTestLayout(t *testing.T) {
 	e, saved := layoutEnv(t)
 	ctx := t.Context()
@@ -343,8 +351,11 @@ func TestDestinationTestLayout(t *testing.T) {
 		var details map[string]any
 		_ = json.Unmarshal(e.w.audit[audits].Details, &details)
 		b, _ := json.Marshal(details)
-		if string(b) != `{"message_layout":"unsaved","route_id":"RTAAAAAAAAAAA1","source":{"alert_group_id":`+
-			`"AGAAAAAAAAAA22","kind":"alert_group"},"steps":[{"error_class":"none","name":"message"},`+
+		if string(b) != `{"message_layout":{"alerts_listed":3,"fields":[{"field":"severity"},{"field":"started"},`+
+			`{"field":"firing_total"},{"field":"label","label":"cluster"}],"order":["fields","text","alerts",`+
+			`"labels"],"show_alerts":true,"show_description":false,"show_labels":true,"show_links":true,`+
+			`"show_summary":true},"route_id":"RTAAAAAAAAAAA1","source":{"alert_group_id":"AGAAAAAAAAAA22",`+
+			`"kind":"alert_group"},"steps":[{"error_class":"none","name":"message"},`+
 			`{"error_class":"none","name":"press"}]}` {
 			t.Errorf("%s: details %s", id, b)
 		}
@@ -353,8 +364,11 @@ func TestDestinationTestLayout(t *testing.T) {
 		"RTAAAAAAAAAAA1", "RTAAAAAAAAAAA1"}) {
 		t.Errorf("rendered as %v", e.samples.as)
 	}
+	// The example, with a layout without fields, which the Audit log records with an empty list.
 	n := len(e.tester.ins)
-	if _, err := e.s.Test(ctx, saver, "DSAAAAAAAAAAA1", Source{Kind: SourceExample, Layout: layout,
+	bare := unsavedLayout()
+	bare.Fields = nil
+	if _, err := e.s.Test(ctx, saver, "DSAAAAAAAAAAA1", Source{Kind: SourceExample, Layout: bare,
 		RouteID: "RTAAAAAAAAAAA1"}); err != nil {
 		t.Fatal(err)
 	}
@@ -362,20 +376,27 @@ func TestDestinationTestLayout(t *testing.T) {
 		in.Source.Route.Name != "payments" {
 		t.Errorf("the example with the unsaved layout %+v", in.Source)
 	}
-	if strings.Contains(string(e.w.audit[len(e.w.audit)-1].Details), "alerts_listed") {
-		t.Errorf("the layout's content is in the Audit log: %s", e.w.audit[len(e.w.audit)-1].Details)
+	if got := string(e.w.audit[len(e.w.audit)-1].Details); !strings.Contains(got,
+		`"message_layout":{"order":["fields","text","alerts","labels"],"fields":[],"show_summary":true,`+
+			`"show_description":false,"show_labels":true,"show_alerts":true,"alerts_listed":5,"show_links":true}`) {
+		t.Errorf("the layout as given in the Audit log: %s", got)
 	}
 }
 
 // TestDestinationTestLayoutRefusals is C-38.FR-17 and C-38.FR-4 at the service: an unsaved layout without its Route is
 // required at /route_id, an invalid one gets routing's codes at its pointers under /message_layout, a Route that is
 // not one of the Destination's or no longer exists is unknown_id at /route_id, and an unknown Alert Group stays
-// unknown_id; a failing read of the Route is an error; none of them tests or records anything.
+// unknown_id, as does one past retention.alert_details, which the editor's preview no longer offers (C-38.FR-11); a
+// failing read of the Route is an error; none of them tests or records anything. Without a layout, the Destination
+// test still renders an Alert Group of its Route past retention.
 func TestDestinationTestLayoutRefusals(t *testing.T) {
 	e, _ := layoutEnv(t)
 	ctx := t.Context()
 	e.store.routes = append(e.store.routes, dbgen.ListDestinationRoutesRow{DestinationID: 1,
 		PublicID: "RTAAAAAAAAAAA7", Name: "gone"})
+	e.samples.groups["AGAAAAAAAAAA23"] = &messages.Source{Number: 23,
+		Route: messages.RouteRef{PublicID: "RTAAAAAAAAAAA1"}}
+	e.samples.removed = map[string]bool{"AGAAAAAAAAAA23": true}
 	zero, twice := unsavedLayout(), unsavedLayout()
 	zero.AlertsListed = 0
 	twice.Order = []string{routing.BlockFields, routing.BlockFields, routing.BlockAlerts, routing.BlockLabels}
@@ -396,6 +417,7 @@ func TestDestinationTestLayoutRefusals(t *testing.T) {
 		{with(group("AGAAAAAAAAAA22"), unsavedLayout(), "RTAAAAAAAAAAA9"), "/route_id", CodeUnknownID},
 		{with(group("AGAAAAAAAAAA22"), unsavedLayout(), "RTAAAAAAAAAAA7"), "/route_id", CodeUnknownID},
 		{with(group("AGAAAAAAAAAA99"), unsavedLayout(), "RTAAAAAAAAAAA1"), "/source/alert_group_id", CodeUnknownID},
+		{with(group("AGAAAAAAAAAA23"), unsavedLayout(), "RTAAAAAAAAAAA1"), "/source/alert_group_id", CodeUnknownID},
 	} {
 		_, err := e.s.Test(ctx, saver, "DSAAAAAAAAAAA1", c.src)
 		pointer, code := "", ""
@@ -415,6 +437,11 @@ func TestDestinationTestLayoutRefusals(t *testing.T) {
 	}
 	if len(e.tester.ins) != 0 || len(e.w.audit) != 0 {
 		t.Errorf("tested %d, recorded %d", len(e.tester.ins), len(e.w.audit))
+	}
+	e.samples.asErr = nil
+	if _, err := e.s.Test(ctx, saver, "DSAAAAAAAAAAA1", group("AGAAAAAAAAAA23")); err != nil ||
+		len(e.tester.ins) != 1 || e.tester.ins[0].Source.Number != 23 {
+		t.Errorf("past retention without a layout: %v", err)
 	}
 }
 

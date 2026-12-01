@@ -38,13 +38,11 @@ const (
 	pointerRoute       = "/route_id"
 )
 
-// The Audit log's word for a test with an unsaved layout, whose content is not stored.
-const layoutUnsaved = "unsaved"
-
 // Source is the source of a test or a preview (TestSource): a recent Alert Group of one of the Destination's Routes,
 // by its public_id, or the built-in example. A test from the message layout editor also carries the unsaved Layout of
 // the Route RouteID, which must be one of the Destination's (C-38.FR-17): its source may then be an Alert Group of any
-// Route, rendered as if that Route had taken it. A nil Layout renders with the source's own, and RouteID is not read.
+// Route that the editor's preview offers, rendered as if that Route had taken it. A nil Layout renders with the
+// source's own, and RouteID is not read.
 type Source struct {
 	Kind         string
 	AlertGroupID string
@@ -53,10 +51,12 @@ type Source struct {
 }
 
 // Samples read the Alert Group a test or a preview renders, declared by their consumer; *messages.Renderer implements
-// them. An unknown Alert Group is messages.ErrNotFound. TestAs renders a source as if the Route routeID had taken it
-// with an unsaved layout; an unknown Route is messages.ErrRouteNotFound.
+// them. An unknown Alert Group is messages.ErrNotFound; TestPreviewed reads one as the editor's preview offers it, and
+// one past retention.alert_details is messages.ErrDetailsRemoved. TestAs renders a source as if the Route routeID had
+// taken it with an unsaved layout; an unknown Route is messages.ErrRouteNotFound.
 type Samples interface {
 	TestSample(ctx context.Context, publicID string) (*messages.Source, error)
+	TestPreviewed(ctx context.Context, publicID string) (*messages.Source, error)
 	TestExample(ctx context.Context) (*messages.Source, error)
 	TestAs(ctx context.Context, src *messages.Source, routeID string, layout messages.LayoutSettings) error
 }
@@ -85,9 +85,9 @@ type TestResult struct {
 // The test message shows the layout of its source's Route, Muster's default for the example, or the unsaved layout of
 // src (C-38.FR-7, FR-17), which an outgoing webhook ignores; it mentions nobody and changes no Desired state and no
 // Route. Every test is recorded in the Audit log as destination.tested, with the source, each step's class and, for
-// an unsaved layout, the Route and that one was given — its content is stored nowhere — and logged as
-// destination_tested; its requests are recorded as the kind test with the Destination under one check run, which the
-// result names (C-23.FR-2, FR-5).
+// an unsaved layout, the Route and the layout as given — stored nowhere else — and logged as destination_tested; its
+// requests are recorded as the kind test with the Destination under one check run, which the result names (C-23.FR-2,
+// FR-5).
 func (s *Service) Test(ctx context.Context, r Requester, publicID string, src Source) (TestResult, error) {
 	d, tester, err := s.tester(ctx, publicID)
 	if err != nil {
@@ -144,7 +144,8 @@ func (s *Service) tester(ctx context.Context, publicID string) (Destination, Tes
 // input is the test or preview of d from the source src, which shows the buttons of d's button set (C-16.FR-4,
 // C-28.FR-9): an Alert Group that is not of one of the Destination's Routes is unknown_id at /source/alert_group_id,
 // as one that does not exist, unless src carries an unsaved layout, with which any Alert Group of the Organization
-// renders as if the layout's Route had taken it (C-38.FR-17, testRoute).
+// that the editor's preview offers renders as if the layout's Route had taken it (C-38.FR-17, testRoute); one resolved
+// longer than retention.alert_details ago, which the preview refuses, is then unknown_id too (C-38.FR-11).
 func (s *Service) input(ctx context.Context, d Destination, src Source) (delivery.TestInput, error) {
 	route, err := testRoute(d, src)
 	if err != nil {
@@ -162,7 +163,15 @@ func (s *Service) input(ctx context.Context, d Destination, src Source) (deliver
 			return delivery.TestInput{}, &FieldError{Pointer: pointerSourceGroup, Code: CodeRequired,
 				Detail: "The source alert_group needs an alert_group_id."}
 		}
-		in.Source, err = s.writer.Samples.TestSample(ctx, id)
+		if src.Layout == nil {
+			in.Source, err = s.writer.Samples.TestSample(ctx, id)
+		} else {
+			in.Source, err = s.writer.Samples.TestPreviewed(ctx, id)
+		}
+		if errors.Is(err, messages.ErrDetailsRemoved) {
+			return delivery.TestInput{}, &FieldError{Pointer: pointerSourceGroup, Code: CodeUnknownID,
+				Detail: "The details of this Alert Group are past retention; the preview offers it no more."}
+		}
 		if errors.Is(err, messages.ErrNotFound) || (err == nil && src.Layout == nil && !slices.ContainsFunc(d.Routes,
 			func(r RouteRef) bool { return r.PublicID == in.Source.Route.PublicID })) {
 			return delivery.TestInput{}, &FieldError{Pointer: pointerSourceGroup, Code: CodeUnknownID,
@@ -195,7 +204,8 @@ func routeUnknown() error {
 
 // testRoute is the Route of the unsaved layout of src, empty for a source without one (C-38.FR-17): the layout needs
 // its Route, required at /route_id, which must be one of d's Routes, unknown_id otherwise; and the layout is checked
-// by routing's checks of a save, at its pointers under /message_layout (C-38.FR-4).
+// by routing's checks of a save, at its pointers under /message_layout (C-38.FR-4). The checks run in that order —
+// the Route required, then the layout, then the Route's membership — so the first refusal is the one answered.
 func testRoute(d Destination, src Source) (string, error) {
 	if src.Layout == nil {
 		return "", nil
@@ -214,9 +224,16 @@ func testRoute(d Destination, src Source) (string, error) {
 	return id, nil
 }
 
+// auditLayout is the checked layout l as the Audit log records it, as given, with empty lists rather than null ones.
+func auditLayout(l routing.MessageLayout) routing.MessageLayout {
+	l.Order = append([]string{}, l.Order...)
+	l.Fields = append([]routing.LayoutField{}, l.Fields...)
+	return l
+}
+
 // recordTest writes the Audit log entry destination.tested of a test of d — the source, each step's name and class
-// and, for an unsaved layout, its Route and message_layout "unsaved", never its content (C-38.FR-17) — and its log
-// line.
+// and, for an unsaved layout, its Route and message_layout, the layout as given, which is stored nowhere else
+// (C-38.FR-17) — and its log line.
 func (s *Service) recordTest(ctx context.Context, r Requester, d Destination, src Source,
 	steps []delivery.TestStep) error {
 	source := map[string]any{"kind": src.Kind}
@@ -231,7 +248,7 @@ func (s *Service) recordTest(ctx context.Context, r Requester, d Destination, sr
 	}
 	details := map[string]any{"source": source, "steps": list}
 	if src.Layout != nil {
-		details["route_id"], details["message_layout"] = strings.TrimSpace(src.RouteID), layoutUnsaved
+		details["route_id"], details["message_layout"] = strings.TrimSpace(src.RouteID), auditLayout(*src.Layout)
 	}
 	err := s.writer.Writer.InTx(ctx, func(q TxQueries) error {
 		return s.writer.Audit.Record(ctx, q, audit.Entry{OrgID: s.orgID, Actor: r.Actor, Transport: r.Transport,

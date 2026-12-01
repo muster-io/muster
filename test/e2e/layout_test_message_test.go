@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -188,7 +189,7 @@ func (l *layoutTest) problem(dest, body string, status int) (string, string) {
 // is 422 required at /route_id, an invalid layout gets the codes of S-210 under /message_layout, a Route that is not
 // one of the Destination's is 422 unknown_id at /route_id, and without a layout an Alert Group of another Route is
 // still 422 unknown_id. A Responder's token gets 403 and sends nothing, and the Audit log entry destination.tested
-// names the source, the Route and message_layout "unsaved" without the layout's content.
+// names the source, the Route and message_layout, the layout as given, which the Route does not store.
 func TestLayoutTestMessage(t *testing.T) {
 	h := Start(t, DevProcess)
 	r := h.Replicas[0]
@@ -227,7 +228,8 @@ func TestLayoutTestMessage(t *testing.T) {
 	c.root(c.number(other))
 	c.settled()
 	const desiredSQL = `SELECT count(*) + coalesce(sum(desired_version), 0) FROM deliveries`
-	desired, edits := h.count(t, desiredSQL), l.edits()
+	const updatesSQL = `SELECT count(*) FROM open_group_updates`
+	desired, updates, edits := h.count(t, desiredSQL), h.count(t, updatesSQL), l.edits()
 
 	// C-38.AC-9: from an Alert Group of the Route, the Route's layout; from the example, Muster's default.
 	if got := l.sent(mmD, fmt.Sprintf(`{"kind":"alert_group","alert_group_id":%q}`, g), "", ""); got !=
@@ -307,8 +309,9 @@ func TestLayoutTestMessage(t *testing.T) {
 	}
 
 	// Nothing else changed: no Desired state, no open_group_updates row, no edit, the saved layout.
-	if d, u := h.count(t, desiredSQL), h.count(t, `SELECT count(*) FROM open_group_updates`); d != desired || u != 0 {
-		t.Errorf("the deliveries and their Desired states %d, before %d; open_group_updates %d", d, desired, u)
+	if d, u := h.count(t, desiredSQL), h.count(t, updatesSQL); d != desired || u != updates {
+		t.Errorf("the deliveries and their Desired states %d, before %d; open_group_updates %d, before %d", d,
+			desired, u, updates)
 	}
 	if got := l.edits(); got != edits {
 		t.Errorf("the tests edited %d messages", got-edits)
@@ -356,7 +359,7 @@ func TestLayoutTestMessage(t *testing.T) {
 		t.Errorf("the responder's test sent %d messages", n-mmBefore)
 	}
 
-	// The Audit log names the source, the Route and that an unsaved layout was given, never its content.
+	// The Audit log names the source, the Route and the layout as given, which the Route did not store.
 	type entry struct {
 		ResourceID string         `json:"resource_id"`
 		Details    map[string]any `json:"details"`
@@ -372,9 +375,12 @@ func TestLayoutTestMessage(t *testing.T) {
 	b, _ := json.Marshal(audit.Items[i].Details)
 	t.Logf("destination.tested: %s", b)
 	src, _ := audit.Items[i].Details["source"].(map[string]any)
-	if audit.Items[i].Details["route_id"] != route || audit.Items[i].Details["message_layout"] != "unsaved" ||
-		src["alert_group_id"] != other || strings.Contains(string(b), "alerts_listed") ||
-		strings.Contains(string(b), "firing_total") {
+	var given any
+	if err := json.Unmarshal([]byte(unsavedTestLayout), &given); err != nil {
+		t.Fatal(err)
+	}
+	if audit.Items[i].Details["route_id"] != route || src["alert_group_id"] != other ||
+		!reflect.DeepEqual(audit.Items[i].Details["message_layout"], given) {
 		t.Errorf("the audit log entry %s", b)
 	}
 }
