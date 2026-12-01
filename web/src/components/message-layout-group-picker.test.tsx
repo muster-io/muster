@@ -18,7 +18,7 @@ import type { AlertGroup } from "../api/gen/model";
 import i18n from "../i18n";
 import { alertGroup } from "../test/fixtures/alert-groups";
 import { LAYOUT_ROUTE_ID, openGroups, resolvedGroups } from "../test/fixtures/message-layout";
-import { reply } from "../test/fixtures/schedules";
+import { problem, reply } from "../test/fixtures/schedules";
 import {
   MessageLayoutGroupPicker,
   PREVIEW_GROUPS,
@@ -37,6 +37,14 @@ interface Server {
   /** Every Alert Group of the Organization, which a number finds whatever its Route. */
   all: AlertGroup[];
   calls: URLSearchParams[];
+  /** The list of the open Alert Groups answers 503. */
+  failOpen: boolean;
+  /** The list of the resolved Alert Groups answers 500. */
+  failResolved: boolean;
+  /** The read of the Organization never answers. */
+  organizationWaits: boolean;
+  /** Releases the answer to the next lookup by number; it answers at once without one. */
+  holdFind: Promise<void> | null;
 }
 
 let server: Server;
@@ -69,27 +77,44 @@ beforeEach(async () => {
     resolved: resolvedGroups(),
     all: [...openGroups(), ...resolvedGroups(), OTHER, REMOVED],
     calls: [],
+    failOpen: false,
+    failResolved: false,
+    organizationWaits: false,
+    holdFind: null,
   };
-  vi.spyOn(window, "fetch").mockImplementation((input) => {
+  vi.spyOn(window, "fetch").mockImplementation(async (input) => {
     const url = new URL(
       typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
       window.location.origin,
     );
     if (url.pathname === "/api/v1/organization") {
-      return Promise.resolve(reply(200, { retention: { alert_details_days: 90 } }));
+      if (server.organizationWaits) {
+        return new Promise<Response>(() => {});
+      }
+      return reply(200, { retention: { alert_details_days: 90 } });
     }
     if (url.pathname === "/api/v1/alert-groups") {
       server.calls.push(url.searchParams);
       const number = url.searchParams.get("number");
+      const resolved = url.searchParams.getAll("status").includes("resolved");
+      if (number === null && !resolved && server.failOpen) {
+        return reply(503, problem(503, { title: "The database is not reachable." }));
+      }
+      if (number === null && resolved && server.failResolved) {
+        return reply(500, problem(500, { title: "Internal error." }));
+      }
+      if (number !== null && server.holdFind !== null) {
+        await server.holdFind;
+      }
       const items =
         number !== null
           ? server.all.filter((g) => g.number === Number(number))
-          : url.searchParams.getAll("status").includes("resolved")
+          : resolved
             ? server.resolved
             : server.open;
-      return Promise.resolve(reply(200, { items, next_cursor: null }));
+      return reply(200, { items, next_cursor: null });
     }
-    return Promise.resolve(reply(404, { status: 404 }));
+    return reply(404, { status: 404 });
   });
 });
 
@@ -279,6 +304,54 @@ describe("the picker", () => {
     await renderPicker();
     await expect.poll(source).toBe("AG000000001290");
     expect(options().some((o) => o.includes("OldOutage"))).toBe(false);
+  });
+
+  test("a list that cannot be read says why and offers no example in its place", async () => {
+    server.failOpen = true;
+    server.resolved = [];
+    await renderPicker();
+    await expect
+      .element(page.getByTestId("layout-group-error"))
+      .toHaveTextContent("Something went wrong. Try again.");
+    expect(options()).toEqual([]);
+    expect(source()).toBe("");
+    await expect.element(select()).toBeDisabled();
+    // "Find by number" still finds one, which the preview then shows.
+    await userEvent.fill(page.getByLabelText("Alert Group number"), "1350");
+    await page.getByRole("button", { name: "Find by number" }).click();
+    await expect.poll(source).toBe("AG000000001350");
+  });
+
+  test("a failed resolved list keeps the open ones offered and says why", async () => {
+    server.failResolved = true;
+    await renderPicker();
+    await expect.poll(source).toBe("AG000000001290");
+    expect(options()).toHaveLength(2);
+    await expect.element(page.getByTestId("layout-group-error")).toBeVisible();
+  });
+
+  test("a choice made while Find by number waits wins over its answer", async () => {
+    let release = () => {};
+    server.holdFind = new Promise((resolve) => {
+      release = resolve;
+    });
+    await renderPicker();
+    await expect.poll(source).toBe("AG000000001290");
+    await userEvent.fill(page.getByLabelText("Alert Group number"), "1350");
+    await page.getByRole("button", { name: "Find by number" }).click();
+    await userEvent.selectOptions(select(), "AG000000001201");
+    release();
+    await expect.poll(() => server.calls.some((c) => c.get("number") === "1350")).toBe(true);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(source()).toBe("AG000000001201");
+    expect(options().some((o) => o.includes("PaymentsLatencyHigh"))).toBe(false);
+  });
+
+  test("Find by number waits until the retention that bounds it is read", async () => {
+    server.organizationWaits = true;
+    await renderPicker();
+    await userEvent.fill(page.getByLabelText("Alert Group number"), "1350");
+    await expect.element(page.getByRole("button", { name: "Find by number" })).toBeDisabled();
   });
 
   test("in Russian, with Russian plurals", async () => {

@@ -8,6 +8,7 @@
 // destinations:test there is no button — in English and Russian.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useState } from "react";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -90,17 +91,40 @@ async function renderTest(
   await render(
     <I18nextProvider i18n={i18n}>
       <QueryClientProvider client={queryClient}>
-        <p>before</p>
-        <MessageLayoutTestMessage
-          routeId={LAYOUT_ROUTE_ID}
-          destinations={destinations}
-          layout={LAYOUT}
-          source={source}
-        />
+        <Switching first={source} destinations={destinations} />
       </QueryClientProvider>
     </I18nextProvider>,
   );
   await expect.element(page.getByText("before")).toBeVisible();
+}
+
+/** The test message of a preview whose Alert Group and draft change by a button each. */
+function Switching({
+  first,
+  destinations,
+}: {
+  first: PreviewSource | null;
+  destinations: DestinationRef[];
+}) {
+  const [source, setSource] = useState(first);
+  const [layout, setLayout] = useState(LAYOUT);
+  return (
+    <>
+      <p>before</p>
+      <button type="button" onClick={() => setSource({ kind: "alert_group", id: "AG000000001287" })}>
+        Show another Alert Group
+      </button>
+      <button type="button" onClick={() => setLayout({ ...LAYOUT, show_links: false })}>
+        Edit the draft
+      </button>
+      <MessageLayoutTestMessage
+        routeId={LAYOUT_ROUTE_ID}
+        destinations={destinations}
+        layout={layout}
+        source={source}
+      />
+    </>
+  );
 }
 
 describe("testMessageRequest", () => {
@@ -196,6 +220,32 @@ describe("Send test message", () => {
       .element(page.getByTestId("layout-test-none"))
       .toHaveTextContent("The Route has no Destination to send a test message to.");
     expect(page.getByRole("button", { name: "Send test message" }).elements()).toHaveLength(0);
+  });
+
+  test("a result goes once the Alert Group or the draft changes, so that it never names another message", async () => {
+    await renderTest();
+    for (const change of ["Show another Alert Group", "Edit the draft"]) {
+      await page.getByRole("button", { name: "Send test message" }).click();
+      await expect
+        .element(page.getByTestId("layout-test-sent"))
+        .toHaveTextContent("Sent to infra-notice");
+      await page.getByRole("button", { name: change }).click();
+      await expect.element(page.getByTestId("layout-test-sent")).not.toBeInTheDocument();
+      expect(page.getByTestId("test-step").elements()).toHaveLength(0);
+    }
+  });
+
+  test("offers no outgoing webhook, which ignores the layout", async () => {
+    await renderTest(undefined, undefined, [
+      { id: "DS0000000000WH", name: "chat-webhook", type: "webhook", health: { state: "healthy" } },
+      ...DESTINATIONS,
+    ]);
+    expect(
+      Array.from(
+        page.getByLabelText("Destination").element().querySelectorAll("option"),
+        (o) => o.textContent,
+      ),
+    ).toEqual(["infra-notice", "infra-telegram"]);
   });
 
   test("is not there without destinations:test", async () => {

@@ -539,11 +539,56 @@ function tone(over: boolean): string {
   return cn("text-xs", over ? "font-medium text-destructive" : "text-muted-foreground");
 }
 
+/** The lines under a message, each null when it does not apply, with whether each is over its limit. */
+export interface LengthTexts {
+  blocks: string | null;
+  blocksOver: boolean;
+  length: string | null;
+  lengthOver: boolean;
+  shortened: string | null;
+}
+
 /**
  * The length of the message against its messenger's limit — "Length: 812 / 4,096 (Telegram)", for a Bridge without a
- * limit "Length: 812 (Bridge), no limit", and for Slack also "Blocks: 9 / 50 (Slack)" — each red above its limit, and
- * "Shortened: …" when shortening cut blocks.
+ * limit "Length: 812 (Bridge), no limit" — for Slack also "Blocks: 9 / 50 (Slack)", and "Shortened: …" when shortening
+ * cut blocks.
  */
+export function lengthTexts(
+  t: TFunction,
+  result: TemplatePreviewResult,
+  markup: MessengerMarkup,
+  locale: string,
+): LengthTexts {
+  const number = (n: number) => new Intl.NumberFormat(locale).format(n);
+  const messenger = messengerName(t, markup);
+  const limit = result.messenger_limit ?? null;
+  const blocks = markup === "mrkdwn" ? (result.slack_block_count ?? null) : null;
+  const length = result.length ?? null;
+  return {
+    blocks:
+      blocks === null
+        ? null
+        : t("routes.messageLayout.preview.blocks", {
+            n: number(blocks),
+            limit: number(SLACK_BLOCKS_LIMIT),
+          }),
+    blocksOver: blocks !== null && blocks > SLACK_BLOCKS_LIMIT,
+    length:
+      length === null
+        ? null
+        : limit === null
+          ? t("routes.messageLayout.preview.lengthNoLimit", { n: number(length), messenger })
+          : t("routes.messageLayout.preview.length", {
+              n: number(length),
+              limit: number(limit),
+              messenger,
+            }),
+    lengthOver: length !== null && limit !== null && length > limit,
+    shortened: shortenedText(t, result.cut, locale),
+  };
+}
+
+/** The lines of lengthTexts under the message, each red above its limit. */
 export function LayoutLengthLines({
   result,
   markup,
@@ -552,39 +597,22 @@ export function LayoutLengthLines({
   markup: MessengerMarkup;
 }) {
   const { t, i18n } = useTranslation();
-  const locale = i18n.resolvedLanguage ?? "en";
-  const number = (n: number) => new Intl.NumberFormat(locale).format(n);
-  const messenger = messengerName(t, markup);
-  const limit = result.messenger_limit ?? null;
-  const blocks = markup === "mrkdwn" ? (result.slack_block_count ?? null) : null;
-  const shortened = shortenedText(t, result.cut, locale);
+  const lines = lengthTexts(t, result, markup, i18n.resolvedLanguage ?? "en");
   return (
     <div className="flex min-w-0 flex-col gap-0.5" data-testid="layout-length-lines">
-      {blocks !== null && (
-        <p className={tone(blocks > SLACK_BLOCKS_LIMIT)} data-testid="layout-blocks-count">
-          {t("routes.messageLayout.preview.blocks", {
-            n: number(blocks),
-            limit: number(SLACK_BLOCKS_LIMIT),
-          })}
+      {lines.blocks !== null && (
+        <p className={tone(lines.blocksOver)} data-testid="layout-blocks-count">
+          {lines.blocks}
         </p>
       )}
-      {result.length !== undefined && (
-        <p className={tone(limit !== null && result.length > limit)} data-testid="layout-length">
-          {limit === null
-            ? t("routes.messageLayout.preview.lengthNoLimit", {
-                n: number(result.length),
-                messenger,
-              })
-            : t("routes.messageLayout.preview.length", {
-                n: number(result.length),
-                limit: number(limit),
-                messenger,
-              })}
+      {lines.length !== null && (
+        <p className={tone(lines.lengthOver)} data-testid="layout-length">
+          {lines.length}
         </p>
       )}
-      {shortened !== null && (
+      {lines.shortened !== null && (
         <p className="text-xs font-medium text-destructive" data-testid="layout-shortened">
-          {shortened}
+          {lines.shortened}
         </p>
       )}
     </div>

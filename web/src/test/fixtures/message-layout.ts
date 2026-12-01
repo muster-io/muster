@@ -177,11 +177,22 @@ function payloadOf(markup: PreviewMarkup): Partial<TemplatePreviewResult> {
             { type: "section", fields: [{ type: "mrkdwn", text: "*Severity*\nwarning" }] },
             {
               type: "actions",
-              elements: BUTTONS.map((text, i) => ({
-                type: "button",
-                action_id: `preview:${i}`,
-                text: { type: "plain_text", text },
-              })),
+              // Slack folds the Snooze buttons into one menu.
+              elements: [
+                ...["Acknowledge", "Resolve"].map((text, i) => ({
+                  type: "button",
+                  action_id: `preview:${i}`,
+                  text: { type: "plain_text", text },
+                })),
+                {
+                  type: "static_select",
+                  action_id: "snooze",
+                  placeholder: { type: "plain_text", text: "Snooze" },
+                  options: [
+                    { text: { type: "plain_text", text: "1h" }, value: "preview:snooze:3600" },
+                  ],
+                },
+              ],
             },
           ],
         },

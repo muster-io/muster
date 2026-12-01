@@ -10,7 +10,7 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -80,7 +80,9 @@ export function MessageLayoutTestMessage({
   const canTest = useCan("destinations:test");
   const selectId = useId();
   const headingId = useId();
-  const [destinationId, setDestinationId] = useState(destinations[0]?.id ?? "");
+  // An outgoing webhook ignores the layout, so it has nothing to show of it.
+  const offered = destinations.filter((d) => d.type !== "webhook");
+  const [destinationId, setDestinationId] = useState(offered[0]?.id ?? "");
   // The name the result names, of the Destination it was sent to.
   const [sentTo, setSentTo] = useState("");
   const test = useTestDestination({
@@ -92,10 +94,20 @@ export function MessageLayoutTestMessage({
       },
     },
   });
+  // A result belongs to the layout and the Alert Group it was sent with; another draft or source starts empty.
+  const { reset } = test;
+  const sentWith = JSON.stringify({ layout, source });
+  const shownWith = useRef(sentWith);
+  useEffect(() => {
+    if (shownWith.current !== sentWith) {
+      shownWith.current = sentWith;
+      reset();
+    }
+  }, [sentWith, reset]);
   if (!canTest) {
     return null;
   }
-  const chosen = destinations.find((d) => d.id === destinationId);
+  const chosen = offered.find((d) => d.id === destinationId);
   const sent = test.isSuccess ? sentText(t, test.data, sentTo) : null;
   const refusal = test.isError ? problemText(t, test.error) : null;
   return (
@@ -108,7 +120,7 @@ export function MessageLayoutTestMessage({
         {t("destinationTest.send")}
       </h3>
       <p className="text-sm text-muted-foreground">{t("routes.messageLayout.test.hint")}</p>
-      {destinations.length === 0 ? (
+      {offered.length === 0 ? (
         <p className="text-sm text-muted-foreground" data-testid="layout-test-none">
           {t("routes.messageLayout.test.noDestinations")}
         </p>
@@ -126,7 +138,7 @@ export function MessageLayoutTestMessage({
                 test.reset();
               }}
             >
-              {destinations.map((d) => (
+              {offered.map((d) => (
                 <NativeSelectOption key={d.id} value={d.id}>
                   {d.name}
                 </NativeSelectOption>

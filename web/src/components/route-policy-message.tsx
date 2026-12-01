@@ -84,8 +84,8 @@ function templateHint(t: TFunction, name: MessageTemplate): string {
   }
 }
 
-/** A language by its own name, as the profile offers it. */
-function languageName(language: Language): string {
+/** A language by its own name, as the profile offers it; the message layout editor's preview offers the same. */
+export function languageName(language: Language): string {
   return language === "ru" ? "Русский" : "English";
 }
 

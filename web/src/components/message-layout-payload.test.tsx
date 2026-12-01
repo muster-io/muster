@@ -29,7 +29,7 @@ afterEach(async () => {
 describe("payloadButtons", () => {
   test.each<[PreviewMarkup, string[][]]>([
     ["markdown", [["Acknowledge", "Resolve", "Snooze 1h"]]],
-    ["mrkdwn", [["Acknowledge", "Resolve", "Snooze 1h"]]],
+    ["mrkdwn", [["Acknowledge", "Resolve", "Snooze ▾"]]],
     ["html", [["Acknowledge", "Resolve"], ["Snooze 1h"]]],
     ["commonmark", [["Acknowledge", "Resolve", "Snooze 1h"]]],
   ])("reads the buttons of the %s payload row by row", (markup, rows) => {
