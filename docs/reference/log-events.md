@@ -488,6 +488,12 @@ INFO · no fields · C-03
 
 A replica listens for live-update hints again after live_updates_listen_failed; it sent every connected browser the hints of everything, so that they read it again.
 
+### `maintenance_release_unexplained`
+
+WARN · fields: `group`, `windows`, `cause` · C-34
+
+An Alert Group kept back by Maintenance windows that are all still active was released at its own moment although no Team or Alert joined it, it did not move and not every window lets Urgent Alert Groups through, which the rules say cannot happen. The release is recorded all the same, so that the change behind it, such as a Snapshot, completes, with cause, here urgent, which names no window's end, naming the first window that kept it back; group is the public_id of the Alert Group and windows how many windows kept it back. Report it with the Alert Group's Timeline and its windows.
+
 ### `mattermost_press`
 
 INFO · fields: `connection`, `group`, `command`, `outcome`, `answer`, `error` · C-13

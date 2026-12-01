@@ -12,6 +12,52 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const anyActiveWindow = `-- name: AnyActiveWindow :one
+
+SELECT EXISTS (
+    SELECT 1
+    FROM maintenance_windows
+    WHERE org_id = $1 AND ends_at > $2 AND starts_at <= $2 AND closed_at IS NULL AND released_at IS NULL
+)::boolean
+`
+
+type AnyActiveWindowParams struct {
+	OrgID int64
+	Now   time.Time
+}
+
+// Which Alert Groups a window keeps back (C-34.FR-6 to FR-10, keepback.go): a window keeps something back while it is
+// active at @now, the business clock — started, not ended, not closed early — and its release was not queued; the
+// end, the early close and the close with its object stamp released_at under the window's row lock.
+// AnyActiveWindow asks whether any window of the Organization is active at @now, before any other query of the
+// decision: maintenance_windows_ends_at_idx reads only the windows that have not ended, so with none active a Snapshot
+// pays this one index probe per decision.
+func (q *Queries) AnyActiveWindow(ctx context.Context, arg AnyActiveWindowParams) (bool, error) {
+	row := q.db.QueryRow(ctx, anyActiveWindow, arg.OrgID, arg.Now)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countKeptBack = `-- name: CountKeptBack :one
+SELECT count(DISTINCT k.alert_group_id)::bigint
+FROM alert_group_maintenance_windows k
+WHERE k.org_id = $1 AND k.maintenance_window_id = ANY($2::bigint[])
+`
+
+type CountKeptBackParams struct {
+	OrgID int64
+	Ids   []int64
+}
+
+// CountKeptBack counts the Alert Groups that the windows @ids keep back, each once.
+func (q *Queries) CountKeptBack(ctx context.Context, arg CountKeptBackParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countKeptBack, arg.OrgID, arg.Ids)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const deleteEndedWindows = `-- name: DeleteEndedWindows :execrows
 WITH doomed AS MATERIALIZED (
     SELECT w.id
@@ -96,6 +142,9 @@ func (q *Queries) GetRetentionAuditLogDays(ctx context.Context, orgID int64) (in
 const getWindow = `-- name: GetWindow :one
 SELECT w.id, w.public_id, w.object_type, w.starts_at, w.ends_at, w.reason, w.urgent_passes, w.created_at,
        w.closed_at, w.version,
+       (SELECT count(*)
+        FROM alert_group_maintenance_windows k
+        WHERE k.org_id = w.org_id AND k.maintenance_window_id = w.id)::bigint AS kept_back_count,
        coalesce(i.public_id, r.public_id, t.public_id)::text AS object_public_id,
        coalesce(i.name, r.name, t.name)::text AS object_name,
        u.public_id AS by_user_public_id, u.name AS by_user_name, u.login AS by_user_login,
@@ -126,6 +175,7 @@ type GetWindowRow struct {
 	CreatedAt                time.Time
 	ClosedAt                 pgtype.Timestamptz
 	Version                  int64
+	KeptBackCount            int64
 	ObjectPublicID           string
 	ObjectName               string
 	ByUserPublicID           pgtype.Text
@@ -152,6 +202,7 @@ func (q *Queries) GetWindow(ctx context.Context, arg GetWindowParams) (GetWindow
 		&i.CreatedAt,
 		&i.ClosedAt,
 		&i.Version,
+		&i.KeptBackCount,
 		&i.ObjectPublicID,
 		&i.ObjectName,
 		&i.ByUserPublicID,
@@ -245,6 +296,9 @@ func (q *Queries) InsertWindowUpdate(ctx context.Context, arg InsertWindowUpdate
 const listActiveWindows = `-- name: ListActiveWindows :many
 SELECT w.id, w.public_id, w.object_type, w.starts_at, w.ends_at, w.reason, w.urgent_passes, w.created_at,
        w.closed_at, w.version,
+       (SELECT count(*)
+        FROM alert_group_maintenance_windows k
+        WHERE k.org_id = w.org_id AND k.maintenance_window_id = w.id)::bigint AS kept_back_count,
        coalesce(i.public_id, r.public_id, t.public_id)::text AS object_public_id,
        coalesce(i.name, r.name, t.name)::text AS object_name,
        u.public_id AS by_user_public_id, u.name AS by_user_name, u.login AS by_user_login,
@@ -291,6 +345,7 @@ type ListActiveWindowsRow struct {
 	CreatedAt                time.Time
 	ClosedAt                 pgtype.Timestamptz
 	Version                  int64
+	KeptBackCount            int64
 	ObjectPublicID           string
 	ObjectName               string
 	ByUserPublicID           pgtype.Text
@@ -334,6 +389,7 @@ func (q *Queries) ListActiveWindows(ctx context.Context, arg ListActiveWindowsPa
 			&i.CreatedAt,
 			&i.ClosedAt,
 			&i.Version,
+			&i.KeptBackCount,
 			&i.ObjectPublicID,
 			&i.ObjectName,
 			&i.ByUserPublicID,
@@ -354,11 +410,175 @@ func (q *Queries) ListActiveWindows(ctx context.Context, arg ListActiveWindowsPa
 	return items, nil
 }
 
+const listAlertGroupTeams = `-- name: ListAlertGroupTeams :many
+SELECT team_id
+FROM alert_group_teams
+WHERE org_id = $1 AND alert_group_id = $2
+ORDER BY team_id
+`
+
+type ListAlertGroupTeamsParams struct {
+	OrgID        int64
+	AlertGroupID int64
+}
+
+// ListAlertGroupTeams reads the Teams of an Alert Group (C-25.FR-6), those of every Alert that ever joined it.
+func (q *Queries) ListAlertGroupTeams(ctx context.Context, arg ListAlertGroupTeamsParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listAlertGroupTeams, arg.OrgID, arg.AlertGroupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var team_id int64
+		if err := rows.Scan(&team_id); err != nil {
+			return nil, err
+		}
+		items = append(items, team_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listBuiltinIntegrations = `-- name: ListBuiltinIntegrations :many
+SELECT id
+FROM integrations
+WHERE org_id = $1 AND id = ANY($2::bigint[]) AND builtin
+`
+
+type ListBuiltinIntegrationsParams struct {
+	OrgID int64
+	Ids   []int64
+}
+
+// ListBuiltinIntegrations names the built-in Integration among the Integrations @ids, whose Alerts are Internal alerts
+// (C-06.FR-14); none when it is not among them.
+func (q *Queries) ListBuiltinIntegrations(ctx context.Context, arg ListBuiltinIntegrationsParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listBuiltinIntegrations, arg.OrgID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCoveringWindows = `-- name: ListCoveringWindows :many
+SELECT w.id, w.object_type, coalesce(w.integration_id, w.route_id, w.team_id)::bigint AS object_id, w.urgent_passes
+FROM maintenance_windows w
+WHERE w.org_id = $1 AND w.ends_at > $2 AND w.starts_at <= $2 AND w.closed_at IS NULL
+  AND w.released_at IS NULL
+  AND (w.route_id = $3::bigint OR w.integration_id = ANY($4::bigint[])
+       OR w.team_id = ANY($5::bigint[]))
+ORDER BY w.id
+`
+
+type ListCoveringWindowsParams struct {
+	OrgID          int64
+	Now            time.Time
+	RouteID        int64
+	IntegrationIds []int64
+	TeamIds        []int64
+}
+
+type ListCoveringWindowsRow struct {
+	ID           int64
+	ObjectType   string
+	ObjectID     int64
+	UrgentPasses bool
+}
+
+// ListCoveringWindows reads, without a lock, the windows active at @now of the Route @route_id, of the Integrations
+// @integration_ids and of the Teams @team_ids, in id order, with their object and urgent_passes.
+func (q *Queries) ListCoveringWindows(ctx context.Context, arg ListCoveringWindowsParams) ([]ListCoveringWindowsRow, error) {
+	rows, err := q.db.Query(ctx, listCoveringWindows,
+		arg.OrgID,
+		arg.Now,
+		arg.RouteID,
+		arg.IntegrationIds,
+		arg.TeamIds,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListCoveringWindowsRow{}
+	for rows.Next() {
+		var i ListCoveringWindowsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ObjectType,
+			&i.ObjectID,
+			&i.UrgentPasses,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listInternalAlertIntegrations = `-- name: ListInternalAlertIntegrations :many
+SELECT DISTINCT coalesce(li.id, a.integration_id)::bigint AS integration_id
+FROM alert_group_alerts m
+JOIN alerts a ON a.org_id = m.org_id AND a.id = m.alert_id
+LEFT JOIN integrations li ON li.org_id = a.org_id AND li.public_id = a.labels ->> 'integration'
+WHERE m.org_id = $1 AND m.alert_group_id = $2 AND a.integration_id = $3::bigint
+`
+
+type ListInternalAlertIntegrationsParams struct {
+	OrgID        int64
+	AlertGroupID int64
+	BuiltinID    int64
+}
+
+// ListInternalAlertIntegrations reads, for the Alerts of the Alert Group @alert_group_id of the built-in Integration
+// @builtin_id, the Integration each is about: the one its integration label names by its public_id (C-34.FR-22), or
+// the built-in Integration itself for an Alert without the label or whose label names none.
+func (q *Queries) ListInternalAlertIntegrations(ctx context.Context, arg ListInternalAlertIntegrationsParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listInternalAlertIntegrations, arg.OrgID, arg.AlertGroupID, arg.BuiltinID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var integration_id int64
+		if err := rows.Scan(&integration_id); err != nil {
+			return nil, err
+		}
+		items = append(items, integration_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWindows = `-- name: ListWindows :many
 
 
 SELECT w.id, w.public_id, w.object_type, w.starts_at, w.ends_at, w.reason, w.urgent_passes, w.created_at,
        w.closed_at, w.version,
+       (SELECT count(*)
+        FROM alert_group_maintenance_windows k
+        WHERE k.org_id = w.org_id AND k.maintenance_window_id = w.id)::bigint AS kept_back_count,
        coalesce(i.public_id, r.public_id, t.public_id)::text AS object_public_id,
        coalesce(i.name, r.name, t.name)::text AS object_name,
        u.public_id AS by_user_public_id, u.name AS by_user_name, u.login AS by_user_login,
@@ -416,6 +636,7 @@ type ListWindowsRow struct {
 	CreatedAt                time.Time
 	ClosedAt                 pgtype.Timestamptz
 	Version                  int64
+	KeptBackCount            int64
 	ObjectPublicID           string
 	ObjectName               string
 	ByUserPublicID           pgtype.Text
@@ -468,6 +689,7 @@ func (q *Queries) ListWindows(ctx context.Context, arg ListWindowsParams) ([]Lis
 			&i.CreatedAt,
 			&i.ClosedAt,
 			&i.Version,
+			&i.KeptBackCount,
 			&i.ObjectPublicID,
 			&i.ObjectName,
 			&i.ByUserPublicID,
@@ -802,6 +1024,167 @@ func (q *Queries) SetWindowTimer(ctx context.Context, arg SetWindowTimerParams) 
 		arg.Now,
 	)
 	return err
+}
+
+const shareIntegrations = `-- name: ShareIntegrations :many
+SELECT id
+FROM integrations
+WHERE org_id = $1 AND id = ANY($2::bigint[])
+ORDER BY id
+FOR KEY SHARE
+`
+
+type ShareIntegrationsParams struct {
+	OrgID int64
+	Ids   []int64
+}
+
+// ShareIntegrations, ShareRoutes and ShareTeams lock the objects of the windows that keep an Alert Group back FOR KEY
+// SHARE, in id order, before the windows (lock order: object, then window). The deletion of an Integration locks it
+// FOR UPDATE and then its windows, so it waits here for a decision or the decision waits for it; the deletions of a
+// Route and of a Team lock their row FOR NO KEY UPDATE, which FOR KEY SHARE lets through, and keep the order by the
+// locks around the decision (keepback.go). FOR KEY SHARE lets the updates of a Snapshot's own Integration row through.
+func (q *Queries) ShareIntegrations(ctx context.Context, arg ShareIntegrationsParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, shareIntegrations, arg.OrgID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const shareRoutes = `-- name: ShareRoutes :many
+SELECT id
+FROM routes
+WHERE org_id = $1 AND id = ANY($2::bigint[])
+ORDER BY id
+FOR KEY SHARE
+`
+
+type ShareRoutesParams struct {
+	OrgID int64
+	Ids   []int64
+}
+
+func (q *Queries) ShareRoutes(ctx context.Context, arg ShareRoutesParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, shareRoutes, arg.OrgID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const shareTeams = `-- name: ShareTeams :many
+SELECT id
+FROM teams
+WHERE org_id = $1 AND id = ANY($2::bigint[])
+ORDER BY id
+FOR KEY SHARE
+`
+
+type ShareTeamsParams struct {
+	OrgID int64
+	Ids   []int64
+}
+
+func (q *Queries) ShareTeams(ctx context.Context, arg ShareTeamsParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, shareTeams, arg.OrgID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const shareWindows = `-- name: ShareWindows :many
+SELECT id, object_type, coalesce(integration_id, route_id, team_id)::bigint AS object_id, urgent_passes, starts_at,
+       ends_at, closed_at, released_at
+FROM maintenance_windows
+WHERE org_id = $1 AND id = ANY($2::bigint[])
+ORDER BY id
+FOR SHARE
+`
+
+type ShareWindowsParams struct {
+	OrgID int64
+	Ids   []int64
+}
+
+type ShareWindowsRow struct {
+	ID           int64
+	ObjectType   string
+	ObjectID     int64
+	UrgentPasses bool
+	StartsAt     time.Time
+	EndsAt       time.Time
+	ClosedAt     pgtype.Timestamptz
+	ReleasedAt   pgtype.Timestamptz
+}
+
+// ShareWindows reads the windows @ids FOR SHARE, in id order, with what decides whether each is active: a window whose
+// end, early close or object's deletion stamped released_at while this transaction waited keeps nothing back, and a
+// creation or a move that locked it first is listed in alert_group_maintenance_windows before its release row exists.
+func (q *Queries) ShareWindows(ctx context.Context, arg ShareWindowsParams) ([]ShareWindowsRow, error) {
+	rows, err := q.db.Query(ctx, shareWindows, arg.OrgID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ShareWindowsRow{}
+	for rows.Next() {
+		var i ShareWindowsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ObjectType,
+			&i.ObjectID,
+			&i.UrgentPasses,
+			&i.StartsAt,
+			&i.EndsAt,
+			&i.ClosedAt,
+			&i.ReleasedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const updateWindow = `-- name: UpdateWindow :exec

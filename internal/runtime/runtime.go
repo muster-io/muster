@@ -1073,6 +1073,10 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 		RunbookBase: p.cfg.RunbookBaseURL.String(), Real: p.clocks.Real, Bodies: p.webhooks, Mentions: p.mentions,
 		Requests: p.requests, TeamMentions: p.teams})
 	p.groups.SetRerender(p.delivery.Enqueue)
+	// The dispatcher asks the Maintenance windows whether they keep an Alert Group back after its creation, a move, a
+	// joining Alert or Team and a rise, in its transaction (C-34.FR-6 to FR-9); groups declares the interface and imports
+	// no maintenance (ADR-0016).
+	p.groups.SetKeepBack(p.maintenance)
 	// The dispatcher starts and stops the runs of the Escalation chains in its transaction, and each step of a run is a
 	// system transition of the dispatcher (C-32.FR-5, ADR-0016). A step Pages people by runs of their Notification
 	// rules and a Team by its Team mention, in the Threads of its chain's Destinations, which delivery finds and fans

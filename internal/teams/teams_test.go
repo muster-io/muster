@@ -838,11 +838,13 @@ func (s *fakeStore) On(dbgen.DBTX) Queries { return s }
 
 func (s *fakeStore) DB() dbgen.DBTX { return nil }
 
-// fakeWindows records the closes of the Maintenance windows of deleted Teams.
+// fakeWindows records the closes of the Maintenance windows of deleted Teams; the first deadlocks closes end as
+// PostgreSQL ends a transaction it picked to break a deadlock.
 type fakeWindows struct {
-	closed []int64
-	by     Requester
-	err    error
+	closed    []int64
+	by        Requester
+	err       error
+	deadlocks int
 }
 
 func (w *fakeWindows) CloseOnDelete(_ context.Context, _ dbgen.DBTX, org, id int64, actor audit.Actor,
@@ -851,7 +853,37 @@ func (w *fakeWindows) CloseOnDelete(_ context.Context, _ dbgen.DBTX, org, id int
 		return errors.New("another organization")
 	}
 	w.closed, w.by = append(w.closed, id), Requester{Actor: actor, Transport: transport, Address: address}
+	if len(w.closed) <= w.deadlocks {
+		return &pgconn.PgError{Code: "40P01", Message: "deadlock detected"}
+	}
 	return w.err
+}
+
+// TestDeleteRunsAgainAfterADeadlock: a deadlock PostgreSQL detects, such as one with a Snapshot that takes the Team's
+// membership lock for one Alert Group and reads its Maintenance windows for a later one, rolls the deletion back and
+// runs it again, up to three times; the third deadlock is returned and the Team stays.
+func TestDeleteRunsAgainAfterADeadlock(t *testing.T) {
+	for _, deadlocks := range []int{2, 3} {
+		svc, store := newService(t)
+		ctx := t.Context()
+		team, err := svc.Create(ctx, by, Input{Name: "Payments", Slug: "payments"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		audits := len(store.audit)
+		windows := &fakeWindows{deadlocks: deadlocks}
+		svc.windows = windows
+		err = svc.Delete(ctx, by, team.PublicID, nil)
+		deleted := store.teams[0].deleted
+		if deadlocks == 2 && (err != nil || !deleted || len(windows.closed) != 3 || len(store.audit) != audits+1) {
+			t.Errorf("after two deadlocks: %v, deleted %v, %d attempts, %d audits", err, deleted,
+				len(windows.closed), len(store.audit)-audits)
+		}
+		if pe, ok := errors.AsType[*pgconn.PgError](err); deadlocks == 3 && (!ok || pe.Code != "40P01" ||
+			deleted || len(windows.closed) != 3 || len(store.audit) != audits) {
+			t.Errorf("after three deadlocks: %v, deleted %v, %d attempts", err, deleted, len(windows.closed))
+		}
+	}
 }
 
 // TestDeleteClosesItsMaintenanceWindows is C-34.FR-3: the deletion of a Team closes its Maintenance windows in the

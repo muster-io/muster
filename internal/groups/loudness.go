@@ -104,7 +104,9 @@ var ownerRows = []governed{
 }
 
 // alwaysLoudRows are the Loud rows that no Loud event governs, Loud with the Mentions of Table on every Route
-// (C-36.FR-2): each is about one person, or comes from an Escalation chain that the Route or a Team names on purpose.
+// (C-36.FR-2): each is about one person, or comes from an Escalation chain that the Route or a Team names on purpose;
+// the maintenance_ended of a firing Alert Group that nobody owns is Loud with the Mentions of a new Alert Group whatever
+// released it, a change of configuration included, by the rule of C-34.FR-13 (ADR-0018 as amended).
 var alwaysLoudRows = []rowCase{
 	{EventTakeover, VariantAny, ""},
 	{EventReminder, VariantAny, ""},
@@ -112,6 +114,7 @@ var alwaysLoudRows = []rowCase{
 	{EventUnacknowledged, VariantOwnerReleased, ""},
 	{EventNoticesMissed, VariantAny, caseReminders},
 	{EventPaged, VariantAny, ""},
+	{EventMaintenanceEnded, VariantFiring, ""},
 }
 
 // governedBy is the Loud event that governs the case c in list, false when it governs none there.

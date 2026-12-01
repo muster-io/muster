@@ -1098,6 +1098,17 @@ var IcalFeedFailed = newEvent("ical_feed_failed", LevelError, "C-27",
 		"known, and error what failed; calendar applications fetch the feed again later.",
 	"path", "user", "error")
 
+// MaintenanceReleaseUnexplained is logged when an Alert Group stopped being kept back at its own moment although
+// nothing that releases it changed (C-34.FR-8, FR-13): a broken invariant of the decision, recorded rather than failed.
+var MaintenanceReleaseUnexplained = newEvent("maintenance_release_unexplained", LevelWarn, "C-34",
+	"An Alert Group kept back by Maintenance windows that are all still active was released at its own moment "+
+		"although no Team or Alert joined it, it did not move and not every window lets Urgent Alert Groups through, "+
+		"which the rules say cannot happen. The release is recorded all the same, so that the change behind it, such "+
+		"as a Snapshot, completes, with cause, here urgent, which names no window's end, naming the first window that "+
+		"kept it back; group is the public_id of the Alert Group and windows how many windows kept it back. Report it "+
+		"with the Alert Group's Timeline and its windows.",
+	"group", "windows", "cause")
+
 // Event is a registered log event. Its zero value is not registered, and the logger refuses it.
 type Event struct {
 	def *eventDef

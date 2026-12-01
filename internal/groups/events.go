@@ -72,6 +72,16 @@ const EventPageNotDelivered Event = "page_not_delivered"
 // assignees (assignees.go).
 const EventAssigneesChanged Event = "assignees_changed"
 
+// The lifecycle events of Maintenance windows (C-34.FR-13, revised C-09.FR-22), both of the Timeline kind system with
+// the system entry of the same name, and system transitions with Muster as the actor (maintenance.go):
+// maintenance_started, Quiet without Mentions, when a window starts to keep the Alert Group back, naming the window;
+// maintenance_ended when it stops being kept back, naming its cause — Loud with the Mentions of a new Alert Group while
+// it is firing and nobody owns it, whatever the cause, Quiet while it is acknowledged, snoozed or resolved.
+const (
+	EventMaintenanceStarted Event = "maintenance_started"
+	EventMaintenanceEnded   Event = "maintenance_ended"
+)
+
 // EventPaged is the lifecycle event of C-32.FR-9 and FR-19 (revised C-09.FR-22): an Escalation step, or an action of a
 // Notification rule, Pages people, a Team or everyone in the chat by Mention — Loud with the Mention paged, of the
 // Timeline kind escalation, a Thread reply in the Threads of its chain's Destinations (C-32.FR-8). Its entry names
@@ -149,6 +159,8 @@ const (
 	VariantCommand       Variant = "command"
 	VariantOwnerReleased Variant = "owner_released"
 	VariantCall          Variant = "call"
+	// VariantResolved is the row of maintenance_ended of an Alert Group that resolved while it was kept back.
+	VariantResolved Variant = "resolved"
 )
 
 // Row is one row of the lifecycle event table: its event and variant, its Timeline kind, loudness and Mentions.
@@ -160,8 +172,8 @@ type Row struct {
 	Mentions []Mention
 }
 
-// Table is the lifecycle event table of C-09.FR-22 with the rows of C-10.FR-15, C-17.FR-11, C-25, C-26, C-30 and C-32,
-// a closed list:
+// Table is the lifecycle event table of C-09.FR-22 with the rows of C-10.FR-15, C-17.FR-11, C-25, C-26, C-30, C-32 and
+// C-34, a closed list:
 // every transition and change of an Alert Group records exactly one entry of one of its rows. The CHECKs of
 // timeline_entries back the kinds and Mentions. notices_missed has no Mentions of its own: its entry carries those of
 // the notices it stands for (ack_timeout or owner). The loudness and Mentions are those of L1, which a Route that lists
@@ -211,6 +223,11 @@ var Table = []Row{
 	{EventEscalationStepSkipped, VariantAny, KindEscalation, Quiet, nil},
 	{EventEscalationWebhook, VariantAny, KindEscalation, Quiet, nil},
 	{EventAssigneesChanged, VariantAny, KindEscalation, Quiet, nil},
+	{EventMaintenanceStarted, VariantAny, KindSystem, Quiet, nil},
+	{EventMaintenanceEnded, VariantFiring, KindSystem, Loud, []Mention{MentionNewAlertGroup}},
+	{EventMaintenanceEnded, VariantAcknowledged, KindSystem, Quiet, nil},
+	{EventMaintenanceEnded, VariantSnoozed, KindSystem, Quiet, nil},
+	{EventMaintenanceEnded, VariantResolved, KindSystem, Quiet, nil},
 }
 
 // rowOf is the row of the event and variant; an event outside the table is a programming error.
@@ -235,6 +252,15 @@ func statusVariant(s Status) Variant {
 	}
 }
 
+// endedVariant is the variant of the maintenance_ended of an Alert Group in the status s: firing, which nobody owns
+// (C-34.FR-13), acknowledged, snoozed, or resolved while it was kept back.
+func endedVariant(s Status) Variant {
+	if s == StatusResolved {
+		return VariantResolved
+	}
+	return statusVariant(s)
+}
+
 // SystemEvent is the system_event of a system entry.
 type SystemEvent string
 
@@ -248,6 +274,8 @@ const (
 	SystemFallbackTemplateUsed SystemEvent = "fallback_template_used"
 	SystemUnknownTeamValue     SystemEvent = "unknown_team_value"
 	SystemDestinationJoined    SystemEvent = "destination_joined"
+	SystemMaintenanceStarted   SystemEvent = "maintenance_started"
+	SystemMaintenanceEnded     SystemEvent = "maintenance_ended"
 )
 
 // ReasonMinimumSeverity is the reason of a severity_raised, or of the Quiet urgency_raised that removes nothing, that

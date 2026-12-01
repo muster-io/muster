@@ -146,6 +146,10 @@ type View struct {
 	NextNotice *NextNotice
 	// Assignees are its Assignees, by chain in the order the runs started (C-32.FR-12, FR-18).
 	Assignees []Assignee
+	// KeptBack says that Maintenance windows keep it back, and MaintenanceWindows are those windows, in id order
+	// (C-34.FR-21).
+	KeptBack           bool
+	MaintenanceWindows []WindowRef
 	// ownerID is the Owner's id, stillFiring the Alerts still firing in it, routeDeleted whether its Route was
 	// deleted and reminderPending whether a Reminder waits for the Owner's answer, which allowed_commands needs.
 	ownerID         int64
@@ -221,7 +225,8 @@ func (s *Service) groupID(ctx context.Context, publicID string) (int64, bool, er
 
 // Get reads the Alert Group publicID (C-09.FR-1, FR-10, FR-14): its status, Route, Integrations, title and summary,
 // Severity level, urgency as that level gives it (critical, C-26.FR-8), counts, the resolution, its
-// Owner and Snooze, its labels, its links and the notices of its page — newer_alert_group_exists for a person-resolved one whose
+// Owner and Snooze, whether Maintenance windows keep it back and which (C-34.FR-21), its labels, its links and the
+// notices of its page — newer_alert_group_exists for a person-resolved one whose
 // key another open Alert Group took (C-10.FR-7); once its details are removed, the notice details_removed with the
 // period (C-09.FR-16).
 func (s *Service) Get(ctx context.Context, publicID string) (View, error) {
@@ -242,7 +247,8 @@ func (s *Service) Get(ctx context.Context, publicID string) (View, error) {
 		LastChangedAt: r.LastChangedAt.UTC(), ResolvedAt: timeOf(r.ResolvedAt), ReopenCount: r.ReopenCount,
 		FiringCount: r.FiringAlertCount, ResolvedCount: r.ResolvedAlertCount, Integrations: []Ref{},
 		Notices: []Notice{}, Links: []Link{}, DeliveryProblem: r.DeliveryProblem, Unclaimed: r.Unclaimed,
-		NextNotice: nextNoticeOf(r.NextNoticeKind, r.NextNoticeAt)}
+		NextNotice: nextNoticeOf(r.NextNoticeKind, r.NextNoticeAt), KeptBack: r.KeptBack,
+		MaintenanceWindows: []WindowRef{}}
 	for _, f := range []struct {
 		raw  []byte
 		into *map[string]string
@@ -308,6 +314,13 @@ func (s *Service) Get(ctx context.Context, publicID string) (View, error) {
 		return View{}, err
 	}
 	v.Assignees = orNoTeams(assignees[r.ID])
+	if v.KeptBack {
+		windows, err := s.groupWindows(ctx, []int64{r.ID})
+		if err != nil {
+			return View{}, err
+		}
+		v.MaintenanceWindows = orNoTeams(windows[r.ID])
+	}
 	return v, nil
 }
 
@@ -642,6 +655,11 @@ type TimelineEntry struct {
 	// Assignees are the Assignees after an assignees_changed (C-32.FR-12), none once cleared; assignees are those of
 	// its row, which entryAssignees names.
 	Assignees []Assignee
+	// Window is the Maintenance window a maintenance_started or maintenance_ended names, nil once deleted, and Cause the
+	// cause of a maintenance_ended (C-34.FR-13); windowID is the id of Window, which entryWindows names.
+	Window    *WindowRef
+	Cause     *string
+	windowID  int64
 	assignees []assigneeRecord
 	position  TimelinePosition
 	// teamID is the id of Team, which entryTeams names, destinationID the id of Destination, which entryDestinations
@@ -799,6 +817,9 @@ func (s *Service) Timeline(ctx context.Context, publicID string, f TimelineFilte
 	if err := s.entryAssignees(ctx, out.Entries); err != nil {
 		return TimelinePage{}, err
 	}
+	if err := s.entryWindows(ctx, out.Entries); err != nil {
+		return TimelinePage{}, err
+	}
 	return out, nil
 }
 
@@ -842,7 +863,8 @@ func (s *Service) entries(ctx context.Context, gid int64, asc bool, kinds []stri
 			Detail: textOf(r.Detail), position: TimelinePosition{At: r.At.UTC(), Source: sourceEntries, ID: r.ID},
 			TeamRule: textOf(r.TeamRule), TeamMatcher: textOf(r.TeamMatcher), TeamValue: textOf(r.TeamValue),
 			teamID: r.TeamID.Int64, destinationID: r.DestinationID.Int64, gatewayID: r.GatewayConnectionID.Int64,
-			runID: r.EscalationRunID.Int64, Everyone: textOf(r.PageEveryone), Importance: textOf(r.PageImportance)}
+			runID: r.EscalationRunID.Int64, Everyone: textOf(r.PageEveryone), Importance: textOf(r.PageImportance),
+			windowID: r.MaintenanceWindowID.Int64, Cause: textOf(r.Cause)}
 		if r.StepNumber.Valid {
 			e.Step = ptr(int(r.StepNumber.Int32))
 		}

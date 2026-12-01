@@ -60,6 +60,7 @@ type fakeFilter struct {
 	snoozedNoEnd  pgtype.Bool
 	problem       pgtype.Bool
 	unclaimed     pgtype.Bool
+	keptBack      pgtype.Bool
 	assignee      pgtype.Int8
 }
 
@@ -109,6 +110,9 @@ func (f *fakeDB) matches(g *dbgen.LockGroupsRow, p fakeFilter) bool {
 	if p.unclaimed.Valid && g.Unclaimed != p.unclaimed.Bool {
 		return false
 	}
+	if p.keptBack.Valid && g.KeptBack != p.keptBack.Bool {
+		return false
+	}
 	if p.assignee.Valid && !slices.ContainsFunc(f.pages.assignees, func(a *fakeAssignee) bool {
 		return a.group == g.ID && a.user == p.assignee.Int64
 	}) {
@@ -148,7 +152,7 @@ func (f *fakeDB) listRow(g *dbgen.LockGroupsRow) listRow {
 		SnoozeUntil: g.SnoozeUntil, SnoozedByUserID: g.SnoozedByUserID,
 		SnoozedByServiceAccountID: g.SnoozedByServiceAccountID, NewerPublicID: newerID, NewerNumber: newerNumber,
 		RouteDeleted: r.deleted, DeliveryProblem: f.problems[g.ID], Unclaimed: g.Unclaimed,
-		ReminderPending: rowReminderPending(g)}
+		ReminderPending: rowReminderPending(g), KeptBack: g.KeptBack}
 	r2.NextNoticeKind, r2.NextNoticeAt = f.nextNotice(g.ID)
 	return r2
 }
@@ -181,7 +185,7 @@ func (f *fakeDB) list(name string, p dbgen.ListGroupsStartedDescParams, changed,
 		severities: p.Severities, urgent: p.Urgent, resolvedBy: p.ResolvedBy, reason: p.ResolveReason,
 		reopened: p.Reopened, contains: p.Contains, pattern: p.Pattern, statuses: p.Statuses, ownerSet: p.OwnerSet,
 		owner: p.OwnerID, snoozedNoEnd: p.SnoozedNoEnd, problem: p.DeliveryProblem,
-		unclaimed: p.Unclaimed, assignee: p.Assignee}
+		unclaimed: p.Unclaimed, keptBack: p.KeptBack, assignee: p.Assignee}
 	key := func(g *dbgen.LockGroupsRow) time.Time {
 		if changed {
 			return g.LastChangedAt
@@ -264,7 +268,7 @@ func (f *fakeDB) CountGroups(_ context.Context, p dbgen.CountGroupsParams) ([]db
 		severities: p.Severities, urgent: p.Urgent, resolvedBy: p.ResolvedBy, reason: p.ResolveReason,
 		reopened: p.Reopened, contains: p.Contains, pattern: p.Pattern, withoutStatus: true, ownerSet: p.OwnerSet,
 		owner: p.OwnerID, snoozedNoEnd: p.SnoozedNoEnd, problem: p.DeliveryProblem,
-		unclaimed: p.Unclaimed, assignee: p.Assignee}
+		unclaimed: p.Unclaimed, keptBack: p.KeptBack, assignee: p.Assignee}
 	counts := map[[2]string]int64{}
 	for _, g := range f.groups {
 		if !f.matches(g, ff) {
@@ -1152,6 +1156,66 @@ func TestUnclaimedAndNextNotice(t *testing.T) {
 		if err != nil || v.Unclaimed != (n == 1) || !same(v.NextNotice, next) {
 			t.Errorf("get #%d = %v %+v %v", n, v.Unclaimed, v.NextNotice, err)
 		}
+	}
+}
+
+// TestKeptBackFilter is C-34.FR-21 and C-09.FR-1: kept_back selects the list and the counts, the Alert Groups kept back
+// or the others, and the list items carry kept_back with the Maintenance windows that keep them back, read once for
+// the page and only when an item is kept back.
+func TestKeptBackFilter(t *testing.T) {
+	h := newHarness(t)
+	h.summary(1, 2, t0.Add(-time.Hour), time.Time{}, "A", nil).KeptBack = true
+	h.summary(2, 2, t0.Add(-time.Hour), time.Time{}, "B", nil)
+	resolved := h.summary(3, 2, t0.Add(-time.Hour), t0.Add(-time.Minute), "C", nil)
+	resolved.KeptBack = true
+	h.window(71, "MW0000000000K1")
+	h.db.maint().kept[1001] = []int64{71}
+	h.db.maint().kept[1003] = []int64{71}
+	yes, no := true, false
+	for _, c := range []struct {
+		name     string
+		f        Filter
+		statuses []Status
+		want     []int64
+		counts   Counts
+	}{
+		{"kept back", Filter{KeptBack: &yes}, nil, []int64{1}, Counts{Firing: 1, Resolved: 1, All: 2}},
+		{"kept back, every status", Filter{KeptBack: &yes}, allStatuses, []int64{3, 1},
+			Counts{Firing: 1, Resolved: 1, All: 2}},
+		{"not kept back", Filter{KeptBack: &no}, nil, []int64{2}, Counts{Firing: 1, All: 1}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := c.f
+			f.Statuses = c.statuses
+			if got := numbers(h.list(t, ListRequest{Filter: f})); !slices.Equal(got, c.want) {
+				t.Errorf("list = %v, want %v", got, c.want)
+			}
+			if got, err := h.svc.Counts(t.Context(), c.f); err != nil || got != c.counts {
+				t.Errorf("counts = %+v %v, want %+v", got, err, c.counts)
+			}
+		})
+	}
+	reads := h.db.calls["ListGroupsMaintenanceWindows"]
+	for _, v := range h.list(t, ListRequest{}).Groups {
+		if v.KeptBack != (v.Number == 1) || len(v.MaintenanceWindows) != map[int64]int{1: 1, 2: 0}[v.Number] ||
+			v.MaintenanceWindows == nil {
+			t.Errorf("#%d kept back %v by %+v", v.Number, v.KeptBack, v.MaintenanceWindows)
+		}
+		if v.Number == 1 && v.MaintenanceWindows[0].PublicID != "MW0000000000K1" {
+			t.Errorf("#1 windows %+v", v.MaintenanceWindows)
+		}
+	}
+	if h.db.calls["ListGroupsMaintenanceWindows"] != reads+1 {
+		t.Errorf("read the windows %d times for a page", h.db.calls["ListGroupsMaintenanceWindows"]-reads)
+	}
+	reads = h.db.calls["ListGroupsMaintenanceWindows"]
+	h.list(t, ListRequest{Filter: Filter{KeptBack: &no}})
+	if h.db.calls["ListGroupsMaintenanceWindows"] != reads {
+		t.Error("a page without an Alert Group kept back read the windows")
+	}
+	h.db.fail["ListGroupsMaintenanceWindows"] = errBoom
+	if _, err := h.svc.List(t.Context(), ListRequest{Limit: 10}); !errors.Is(err, errBoom) {
+		t.Errorf("a failed read of the windows = %v", err)
 	}
 }
 

@@ -1610,6 +1610,8 @@ const (
 	LifecycleEventDestinationJoined     LifecycleEvent = "destination_joined"
 	LifecycleEventEscalationStepSkipped LifecycleEvent = "escalation_step_skipped"
 	LifecycleEventEscalationWebhook     LifecycleEvent = "escalation_webhook"
+	LifecycleEventMaintenanceEnded      LifecycleEvent = "maintenance_ended"
+	LifecycleEventMaintenanceStarted    LifecycleEvent = "maintenance_started"
 	LifecycleEventMovedToDefaultRoute   LifecycleEvent = "moved_to_default_route"
 	LifecycleEventNoteAdded             LifecycleEvent = "note_added"
 	LifecycleEventNoticesMissed         LifecycleEvent = "notices_missed"
@@ -1660,6 +1662,10 @@ func (e LifecycleEvent) Valid() bool {
 	case LifecycleEventEscalationStepSkipped:
 		return true
 	case LifecycleEventEscalationWebhook:
+		return true
+	case LifecycleEventMaintenanceEnded:
+		return true
+	case LifecycleEventMaintenanceStarted:
 		return true
 	case LifecycleEventMovedToDefaultRoute:
 		return true
@@ -1781,6 +1787,45 @@ func (e Loudness) Valid() bool {
 	case Loud:
 		return true
 	case Quiet:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MaintenanceEndedCause.
+const (
+	MaintenanceEndedCauseIntegrationJoined MaintenanceEndedCause = "integration_joined"
+	MaintenanceEndedCauseLessThannil       MaintenanceEndedCause = "<nil>"
+	MaintenanceEndedCauseMoved             MaintenanceEndedCause = "moved"
+	MaintenanceEndedCauseTeamJoined        MaintenanceEndedCause = "team_joined"
+	MaintenanceEndedCauseUrgent            MaintenanceEndedCause = "urgent"
+	MaintenanceEndedCauseWindowChanged     MaintenanceEndedCause = "window_changed"
+	MaintenanceEndedCauseWindowClosed      MaintenanceEndedCause = "window_closed"
+	MaintenanceEndedCauseWindowDeleted     MaintenanceEndedCause = "window_deleted"
+	MaintenanceEndedCauseWindowEnded       MaintenanceEndedCause = "window_ended"
+)
+
+// Valid indicates whether the value is a known member of the MaintenanceEndedCause enum.
+func (e MaintenanceEndedCause) Valid() bool {
+	switch e {
+	case MaintenanceEndedCauseIntegrationJoined:
+		return true
+	case MaintenanceEndedCauseLessThannil:
+		return true
+	case MaintenanceEndedCauseMoved:
+		return true
+	case MaintenanceEndedCauseTeamJoined:
+		return true
+	case MaintenanceEndedCauseUrgent:
+		return true
+	case MaintenanceEndedCauseWindowChanged:
+		return true
+	case MaintenanceEndedCauseWindowClosed:
+		return true
+	case MaintenanceEndedCauseWindowDeleted:
+		return true
+	case MaintenanceEndedCauseWindowEnded:
 		return true
 	default:
 		return false
@@ -4380,6 +4425,8 @@ func (e TimelineSystemEntryKind) Valid() bool {
 const (
 	TimelineSystemEntrySystemEventDestinationJoined    TimelineSystemEntrySystemEvent = "destination_joined"
 	TimelineSystemEntrySystemEventFallbackTemplateUsed TimelineSystemEntrySystemEvent = "fallback_template_used"
+	TimelineSystemEntrySystemEventMaintenanceEnded     TimelineSystemEntrySystemEvent = "maintenance_ended"
+	TimelineSystemEntrySystemEventMaintenanceStarted   TimelineSystemEntrySystemEvent = "maintenance_started"
 	TimelineSystemEntrySystemEventMovedToDefaultRoute  TimelineSystemEntrySystemEvent = "moved_to_default_route"
 	TimelineSystemEntrySystemEventMusterUnavailable    TimelineSystemEntrySystemEvent = "muster_unavailable"
 	TimelineSystemEntrySystemEventTemplateValueMissing TimelineSystemEntrySystemEvent = "template_value_missing"
@@ -4392,6 +4439,10 @@ func (e TimelineSystemEntrySystemEvent) Valid() bool {
 	case TimelineSystemEntrySystemEventDestinationJoined:
 		return true
 	case TimelineSystemEntrySystemEventFallbackTemplateUsed:
+		return true
+	case TimelineSystemEntrySystemEventMaintenanceEnded:
+		return true
+	case TimelineSystemEntrySystemEventMaintenanceStarted:
 		return true
 	case TimelineSystemEntrySystemEventMovedToDefaultRoute:
 		return true
@@ -4664,6 +4715,8 @@ const (
 	WebhookEventNameDestinationJoined     WebhookEventName = "destination_joined"
 	WebhookEventNameEscalationStepSkipped WebhookEventName = "escalation_step_skipped"
 	WebhookEventNameEscalationWebhook     WebhookEventName = "escalation_webhook"
+	WebhookEventNameMaintenanceEnded      WebhookEventName = "maintenance_ended"
+	WebhookEventNameMaintenanceStarted    WebhookEventName = "maintenance_started"
 	WebhookEventNameMovedToDefaultRoute   WebhookEventName = "moved_to_default_route"
 	WebhookEventNameNoteAdded             WebhookEventName = "note_added"
 	WebhookEventNameNoticesMissed         WebhookEventName = "notices_missed"
@@ -4715,6 +4768,10 @@ func (e WebhookEventName) Valid() bool {
 	case WebhookEventNameEscalationStepSkipped:
 		return true
 	case WebhookEventNameEscalationWebhook:
+		return true
+	case WebhookEventNameMaintenanceEnded:
+		return true
+	case WebhookEventNameMaintenanceStarted:
 		return true
 	case WebhookEventNameMovedToDefaultRoute:
 		return true
@@ -5093,10 +5150,16 @@ type AlertGroup struct {
 	Id           PublicId    `json:"id"`
 	Integrations []EntityRef `json:"integrations"`
 
+	// KeptBack A Maintenance window keeps the Alert Group back (C-34.FR-6 to FR-9, FR-21); it is ingested and grouped as usual and its status changes as usual. Changes arrive as the `alert-group` hint.
+	KeptBack bool `json:"kept_back"`
+
 	// LabelValues Values of the labels requested with `label_columns`, when all Alerts share them.
 	LabelValues   *Labels           `json:"label_values,omitempty"`
 	LastChangedAt time.Time         `json:"last_changed_at"`
 	Links         *[]AlertGroupLink `json:"links,omitempty"`
+
+	// MaintenanceWindows The Maintenance windows that keep it back, by id; empty while it is not kept back.
+	MaintenanceWindows []MaintenanceWindowRef `json:"maintenance_windows"`
 
 	// NextNotice The next scheduled ack timeout notice or Reminder.
 	NextNotice *NextNotice         `json:"next_notice,omitempty"`
@@ -7035,7 +7098,7 @@ type HeartbeatState string
 //
 // | `type` | `id` | Meaning |
 // |---|---|---|
-// | `alert-group` | the Alert Group `public_id` | It changed (status, Alerts, Timeline, delivery state, the runs of its Escalation chains): refresh its page and any list row. |
+// | `alert-group` | the Alert Group `public_id` | It changed (status, Alerts, Timeline, delivery state, the runs of its Escalation chains, whether a Maintenance window keeps it back): refresh its page and any list row. |
 // | `alert-groups` | null | New Alert Groups may match the current list filters or counts: the UI announces "N new". |
 // | `integration`, `route`, `connection`, `destination`, `team`, `schedule`, `escalation-chain` | the resource `public_id`, or null for the whole collection | A configuration resource changed; for an Integration, a Route or a Team, also a Maintenance window of it. |
 // | `organization` | null | Organization settings changed. |
@@ -7465,6 +7528,9 @@ type LookupTableList struct {
 // Loudness defines model for Loudness.
 type Loudness string
 
+// MaintenanceEndedCause Why an Alert Group stopped being kept back (C-34.FR-13): a window that kept it back ended (`window_ended`), was closed early (`window_closed`), was changed to let Urgent Alert Groups through (`window_changed`) or was closed with its deleted object (`window_deleted`); it became Urgent and every window that kept it back lets Urgent Alert Groups through (`urgent`); a Team outside every window joined it (`team_joined`); an Alert of an Integration outside every window joined an Alert Group kept back by the windows of its Integrations (`integration_joined`); or it moved to another Route (`moved`). Later versions add causes; clients show an unknown one as it is.
+type MaintenanceEndedCause string
+
 // MaintenanceObjectType The kind of object a Maintenance window covers.
 type MaintenanceObjectType string
 
@@ -7486,7 +7552,7 @@ type MaintenanceWindow struct {
 	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	Id PublicId `json:"id"`
 
-	// KeptBackCount The Alert Groups the window keeps back now; 0 in this version, which keeps none back yet.
+	// KeptBackCount The Alert Groups the window keeps back now, those resolved while kept back included.
 	KeptBackCount int `json:"kept_back_count"`
 
 	// Object The Integration, Route or Team a Maintenance window covers, by name.
@@ -8310,7 +8376,7 @@ type NullableTestStepErrorCode string
 
 // ObjectMaintenance The maintenance of an Integration, a Route or a Team (C-34.FR-21).
 type ObjectMaintenance struct {
-	// KeptBackCount The Alert Groups these windows keep back; 0 in this version, which keeps none back yet.
+	// KeptBackCount The Alert Groups these windows keep back, each counted once however many of them keep it back.
 	KeptBackCount int `json:"kept_back_count"`
 
 	// Windows Its active Maintenance windows, the earliest start first; at most 500, the 500 that started first.
@@ -11470,6 +11536,9 @@ type TimelineSystemEntry struct {
 	Actor TimelineActor `json:"actor"`
 	At    time.Time     `json:"at"`
 
+	// Cause Why a `maintenance_ended` released the Alert Group; null for the other entries.
+	Cause nullable.Nullable[MaintenanceEndedCause] `json:"cause,omitempty"`
+
 	// Destination The Destination the Alert Group joined, for `destination_joined`.
 	Destination *DestinationRef           `json:"destination,omitempty"`
 	Detail      nullable.Nullable[string] `json:"detail,omitempty"`
@@ -11478,13 +11547,19 @@ type TimelineSystemEntry struct {
 	Event *LifecycleEvent `json:"event,omitempty"`
 
 	// Id `TE` for lifecycle and system entries, `NE` for a Note (the same id as its `note`), `DE` for a delivery event.
-	Id          PublicId                       `json:"id"`
-	Kind        TimelineSystemEntryKind        `json:"kind"`
-	Loudness    *Loudness                      `json:"loudness,omitempty"`
-	Mentions    *[]MentionName                 `json:"mentions,omitempty"`
-	PeriodFrom  nullable.Nullable[time.Time]   `json:"period_from,omitempty"`
-	PeriodTo    nullable.Nullable[time.Time]   `json:"period_to,omitempty"`
-	SystemEvent TimelineSystemEntrySystemEvent `json:"system_event"`
+	Id       PublicId                `json:"id"`
+	Kind     TimelineSystemEntryKind `json:"kind"`
+	Loudness *Loudness               `json:"loudness,omitempty"`
+
+	// MaintenanceWindow For `maintenance_started`, the first of the Maintenance windows that started to keep the Alert Group back; for `maintenance_ended`, the window whose end, close, change or deletion released it, or else the first that kept it back. Null once the window was deleted, and for the other entries.
+	MaintenanceWindow nullable.Nullable[MaintenanceWindowRef] `json:"maintenance_window,omitempty"`
+	Mentions          *[]MentionName                          `json:"mentions,omitempty"`
+	PeriodFrom        nullable.Nullable[time.Time]            `json:"period_from,omitempty"`
+	PeriodTo          nullable.Nullable[time.Time]            `json:"period_to,omitempty"`
+	SystemEvent       TimelineSystemEntrySystemEvent          `json:"system_event"`
+
+	// Team For `maintenance_ended` with the cause `team_joined`, the Team that joined outside any Maintenance window; null otherwise.
+	Team nullable.Nullable[TeamRef] `json:"team,omitempty"`
 
 	// TeamValue The value of the Team label that names no Team, for `unknown_team_value`.
 	TeamValue nullable.Nullable[string] `json:"team_value,omitempty"`
@@ -12020,6 +12095,9 @@ type AgFirstAcknowledgedBy = string
 // AgIntegration defines model for AgIntegration.
 type AgIntegration = []string
 
+// AgKeptBack defines model for AgKeptBack.
+type AgKeptBack = bool
+
 // AgLabelColumns defines model for AgLabelColumns.
 type AgLabelColumns = []string
 
@@ -12286,6 +12364,9 @@ type GetAlertGroupCountsParams struct {
 	// Unclaimed Only Unclaimed Alert Groups.
 	Unclaimed *AgUnclaimed `form:"unclaimed,omitempty" json:"unclaimed,omitempty"`
 
+	// KeptBack Only the Alert Groups a Maintenance window keeps back (C-34.FR-21), or, with `false`, the others.
+	KeptBack *AgKeptBack `form:"kept_back,omitempty" json:"kept_back,omitempty"`
+
 	// From Start of the time range (RFC 3339, UTC).
 	From *From `form:"from,omitempty" json:"from,omitempty"`
 
@@ -12390,6 +12471,9 @@ type ListAlertGroupsParams struct {
 
 	// Unclaimed Only Unclaimed Alert Groups.
 	Unclaimed *AgUnclaimed `form:"unclaimed,omitempty" json:"unclaimed,omitempty"`
+
+	// KeptBack Only the Alert Groups a Maintenance window keeps back (C-34.FR-21), or, with `false`, the others.
+	KeptBack *AgKeptBack `form:"kept_back,omitempty" json:"kept_back,omitempty"`
 
 	// From Start of the time range (RFC 3339, UTC).
 	From *From `form:"from,omitempty" json:"from,omitempty"`
@@ -16467,6 +16551,19 @@ func (siw *ServerInterfaceWrapper) GetAlertGroupCounts(w http.ResponseWriter, r 
 		return
 	}
 
+	// ------------- Optional query parameter "kept_back" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "kept_back", r.URL.Query(), &params.KeptBack, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "kept_back"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kept_back", Err: err})
+		}
+		return
+	}
+
 	// ------------- Optional query parameter "from" -------------
 
 	err = runtime.BindQueryParameterWithOptions("form", true, false, "from", r.URL.Query(), &params.From, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
@@ -16919,6 +17016,19 @@ func (siw *ServerInterfaceWrapper) ListAlertGroups(w http.ResponseWriter, r *htt
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "unclaimed"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "unclaimed", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "kept_back" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "kept_back", r.URL.Query(), &params.KeptBack, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "kept_back"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kept_back", Err: err})
 		}
 		return
 	}

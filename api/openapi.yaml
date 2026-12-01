@@ -79,8 +79,9 @@ tags:
   description: Maintenance windows of Integrations, Routes and Teams (C-34), each from a start to an end and planned,
     active or ended by the business clock. Admins and Responders open, plan, change, close and delete them with
     `maintenance:write`, as does a CI pipeline with the token of a Service account whose Role is Responder; every Role
-    reads them with `maintenance:read`. In this version a window is configuration only and keeps no Alert Group back
-    yet, so `kept_back_count` is 0.
+    reads them with `maintenance:read`. An active window keeps back Alert Groups of its object as C-34.FR-6 to FR-9
+    say, and `kept_back_count` counts them; whether an Alert Group is kept back, and by which windows, is part of its
+    read (`kept_back`, `maintenance_windows`).
 - name: Notification gateways
   description: The contacts of people at Notification gateways — Bridge Connections in the role `gateway` that call or
     text people — added and confirmed with a code only by their person, from the web session, and seen and removed by
@@ -4779,6 +4780,7 @@ paths:
       - $ref: '#/components/parameters/AgSnoozedNoEnd'
       - $ref: '#/components/parameters/AgDeliveryProblem'
       - $ref: '#/components/parameters/AgUnclaimed'
+      - $ref: '#/components/parameters/AgKeptBack'
       - $ref: '#/components/parameters/From'
       - $ref: '#/components/parameters/To'
       - $ref: '#/components/parameters/AgNumber'
@@ -4829,6 +4831,7 @@ paths:
       - $ref: '#/components/parameters/AgSnoozedNoEnd'
       - $ref: '#/components/parameters/AgDeliveryProblem'
       - $ref: '#/components/parameters/AgUnclaimed'
+      - $ref: '#/components/parameters/AgKeptBack'
       - $ref: '#/components/parameters/From'
       - $ref: '#/components/parameters/To'
       - $ref: '#/components/parameters/AgQuery'
@@ -9845,6 +9848,12 @@ components:
       description: Only Unclaimed Alert Groups.
       schema:
         type: boolean
+    AgKeptBack:
+      name: kept_back
+      in: query
+      description: Only the Alert Groups a Maintenance window keeps back (C-34.FR-21), or, with `false`, the others.
+      schema:
+        type: boolean
     AgNumber:
       name: number
       in: query
@@ -14311,7 +14320,7 @@ components:
           kept_back_count:
             type: integer
             minimum: 0
-            description: The Alert Groups the window keeps back now; 0 in this version, which keeps none back yet.
+            description: The Alert Groups the window keeps back now, those resolved while kept back included.
           etag:
             type: string
             readOnly: true
@@ -14346,7 +14355,7 @@ components:
         kept_back_count:
           type: integer
           minimum: 0
-          description: The Alert Groups these windows keep back; 0 in this version, which keeps none back yet.
+          description: The Alert Groups these windows keep back, each counted once however many of them keep it back.
     NotPageableReason:
       type: string
       description: 'Why a person may not be Paged: a Viewer, a disabled User, or a User who is not in the Team.'
@@ -15685,6 +15694,8 @@ components:
       - teams
       - escalation_chains
       - assignees
+      - kept_back
+      - maintenance_windows
       properties:
         id:
           $ref: '#/components/schemas/PublicId'
@@ -15756,6 +15767,15 @@ components:
           $ref: '#/components/schemas/ResolvedBy'
         unclaimed:
           type: boolean
+        kept_back:
+          type: boolean
+          description: A Maintenance window keeps the Alert Group back (C-34.FR-6 to FR-9, FR-21); it is ingested and
+            grouped as usual and its status changes as usual. Changes arrive as the `alert-group` hint.
+        maintenance_windows:
+          type: array
+          description: The Maintenance windows that keep it back, by id; empty while it is not kept back.
+          items:
+            $ref: '#/components/schemas/MaintenanceWindowRef'
         next_notice:
           description: The next scheduled ack timeout notice or Reminder.
           $ref: '#/components/schemas/NextNotice'
@@ -16662,6 +16682,8 @@ components:
       - escalation_step_skipped
       - escalation_webhook
       - assignees_changed
+      - maintenance_started
+      - maintenance_ended
       x-event-kinds:
         status:
         - created
@@ -16696,6 +16718,8 @@ components:
         - moved_to_default_route
         - unknown_team_value
         - destination_joined
+        - maintenance_started
+        - maintenance_ended
         escalation:
         - paged
         - page_not_delivered
@@ -17023,6 +17047,8 @@ components:
             - template_value_missing
             - unknown_team_value
             - destination_joined
+            - maintenance_started
+            - maintenance_ended
           event:
             description: Set for lifecycle events of kind `system`.
             $ref: '#/components/schemas/LifecycleEvent'
@@ -17054,6 +17080,43 @@ components:
           destination:
             description: The Destination the Alert Group joined, for `destination_joined`.
             $ref: '#/components/schemas/DestinationRef'
+          maintenance_window:
+            description: For `maintenance_started`, the first of the Maintenance windows that started to keep the
+              Alert Group back; for `maintenance_ended`, the window whose end, close, change or deletion released it,
+              or else the first that kept it back. Null once the window was deleted, and for the other entries.
+            oneOf:
+            - $ref: '#/components/schemas/MaintenanceWindowRef'
+            - type: 'null'
+          cause:
+            description: Why a `maintenance_ended` released the Alert Group; null for the other entries.
+            $ref: '#/components/schemas/MaintenanceEndedCause'
+          team:
+            description: For `maintenance_ended` with the cause `team_joined`, the Team that joined outside any
+              Maintenance window; null otherwise.
+            oneOf:
+            - $ref: '#/components/schemas/TeamRef'
+            - type: 'null'
+    MaintenanceEndedCause:
+      type:
+      - string
+      - 'null'
+      description: 'Why an Alert Group stopped being kept back (C-34.FR-13): a window that kept it back ended
+        (`window_ended`), was closed early (`window_closed`), was changed to let Urgent Alert Groups through
+        (`window_changed`) or was closed with its deleted object (`window_deleted`); it became Urgent and every window
+        that kept it back lets Urgent Alert Groups through (`urgent`); a Team outside every window joined it
+        (`team_joined`); an Alert of an Integration outside every window joined an Alert Group kept back by the
+        windows of its Integrations (`integration_joined`); or it moved to another Route (`moved`). Later versions add
+        causes; clients show an unknown one as it is.'
+      enum:
+      - window_ended
+      - window_closed
+      - window_changed
+      - window_deleted
+      - urgent
+      - team_joined
+      - integration_joined
+      - moved
+      - null
     PageNotDeliveredReason:
       type:
       - string
@@ -17549,7 +17612,7 @@ components:
 
         | `type` | `id` | Meaning |
         |---|---|---|
-        | `alert-group` | the Alert Group `public_id` | It changed (status, Alerts, Timeline, delivery state, the runs of its Escalation chains): refresh its page and any list row. |
+        | `alert-group` | the Alert Group `public_id` | It changed (status, Alerts, Timeline, delivery state, the runs of its Escalation chains, whether a Maintenance window keeps it back): refresh its page and any list row. |
         | `alert-groups` | null | New Alert Groups may match the current list filters or counts: the UI announces "N new". |
         | `integration`, `route`, `connection`, `destination`, `team`, `schedule`, `escalation-chain` | the resource `public_id`, or null for the whole collection | A configuration resource changed; for an Integration, a Route or a Team, also a Maintenance window of it. |
         | `organization` | null | Organization settings changed. |
@@ -22273,6 +22336,8 @@ components:
       - escalation_step_skipped
       - escalation_webhook
       - assignees_changed
+      - maintenance_started
+      - maintenance_ended
       - test
     WebhookMentionTarget:
       type: object

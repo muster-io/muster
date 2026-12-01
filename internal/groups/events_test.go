@@ -299,10 +299,10 @@ func TestLifecycleEventTable(t *testing.T) {
 		})
 	}
 	// TestCommandEventTable and TestNoteAddedEvent cover the rows of the Commands (C-10.FR-15), TestTimerEventTable
-	// those of the timers (C-17.FR-11).
+	// those of the timers (C-17.FR-11), TestMaintenanceEventTable those of Maintenance windows (C-34.FR-13).
 	for _, e := range []Event{EventAcknowledged, EventTakeover, EventUnresolved, EventSnoozed, EventUnsnoozed,
 		EventNoteAdded, EventAckTimeout, EventUnclaimed, EventReminder, EventReminderAnswered, EventAutoUnacknowledged,
-		EventNoticesMissed} {
+		EventNoticesMissed, EventMaintenanceStarted, EventMaintenanceEnded} {
 		produced[e] = true
 	}
 	for _, r := range Table {
@@ -1459,5 +1459,115 @@ func TestPageNotDelivered(t *testing.T) {
 	if _, err := h.svc.SettleCall(t.Context(), nil, callOutcome([]int64{ga.ID}, PageCallRefused)); !errors.Is(err,
 		errBoom) {
 		t.Errorf("a failed re-render: %v", err)
+	}
+}
+
+// TestMaintenanceEventTable is C-34.AC-18, C-34.FR-13 and C-09.FR-22, table-driven: every row of the L2 lifecycle
+// event table for maintenance_started and maintenance_ended records exactly one Timeline entry with the row's event,
+// kind, loudness and Mentions, of the system entry of the same name, made by Muster through the Transport system:
+// maintenance_started is Quiet without Mentions; maintenance_ended is Loud with the Mentions of a new Alert Group while
+// it is firing and nobody owns it, and Quiet while it is acknowledged, snoozed or resolved. The expected values are
+// the PRD table's, written out here; the rows are made at the Alert Group's own moments, and the resolved one as the
+// release of a window's end records it.
+func TestMaintenanceEventTable(t *testing.T) {
+	type want struct {
+		event    Event
+		loudness Loudness
+		mentions []string
+	}
+	// keptBack starts an Alert Group of payments that a window keeps back, sets it up with set, and has an Alert of
+	// search, which no window covers, join it.
+	keptBack := func(t *testing.T, h *harness, set func(*dbgen.LockGroupsRow)) *dbgen.LockGroupsRow {
+		t.Helper()
+		keep := &fakeKeep{decide: keptBy(71)}
+		h.svc.SetKeepBack(keep)
+		a := h.teamAlert("x", "", byLabel(payments))
+		h.changes(t, ingest.ChangeFired, a)
+		g := h.groupOf(t, a)
+		if set == nil {
+			return g
+		}
+		set(g)
+		h.clock.Advance(time.Minute)
+		keep.decide = func(*Group) Decision { return Decision{UncoveredTeams: []int64{search}} }
+		h.changes(t, ingest.ChangeFired, h.teamAlert("x", "", byLabel(search)))
+		return g
+	}
+	for _, c := range []struct {
+		name string
+		want want
+		run  func(t *testing.T, h *harness) *dbgen.LockGroupsRow
+	}{
+		{"maintenance_started", want{EventMaintenanceStarted, Quiet, nil},
+			func(t *testing.T, h *harness) *dbgen.LockGroupsRow { return keptBack(t, h, nil) }},
+		{"maintenance_ended while firing and nobody owns it",
+			want{EventMaintenanceEnded, Loud, []string{"new_alert_group"}},
+			func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+				return keptBack(t, h, func(*dbgen.LockGroupsRow) {})
+			}},
+		{"maintenance_ended while acknowledged", want{EventMaintenanceEnded, Quiet, nil},
+			func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+				return keptBack(t, h, func(g *dbgen.LockGroupsRow) { h.acknowledge(g) })
+			}},
+		{"maintenance_ended while snoozed", want{EventMaintenanceEnded, Quiet, nil},
+			func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+				return keptBack(t, h, func(g *dbgen.LockGroupsRow) { h.snooze(g, t0.Add(time.Hour), false) })
+			}},
+		{"maintenance_ended after it resolved", want{EventMaintenanceEnded, Quiet, nil},
+			func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+				g := keptBack(t, h, nil)
+				h.resolve(t, h.db.members[0].alert)
+				h.clock.Advance(time.Minute)
+				locked, err := lock(t.Context(), h.db, orgID, []int64{g.ID})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var after committed
+				if err := h.svc.d.dispatch(t.Context(), h.db, locked[g.ID], System,
+					&maintenanceEnded{orgID: orgID, cause: CauseWindowEnded, window: ptr(int64(71))},
+					&after); err != nil {
+					t.Fatal(err)
+				}
+				return g
+			}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.withTeams()
+			g := c.run(t, h)
+			var matching []*fakeEntry
+			for _, e := range h.entriesOf(g) {
+				if e.Event.String == string(c.want.event) && e.At.Equal(h.clock.Now()) {
+					matching = append(matching, e)
+				}
+			}
+			if len(matching) != 1 {
+				t.Fatalf("%d %s entries in %v", len(matching), c.want.event, h.events(g))
+			}
+			e := matching[0]
+			mentions := c.want.mentions
+			if mentions == nil {
+				mentions = []string{}
+			}
+			if e.Kind != string(KindSystem) || e.SystemEvent.String != string(c.want.event) ||
+				e.Loudness.String != string(c.want.loudness) || !slices.Equal(e.Mentions, mentions) ||
+				!e.EventSeq.Valid || e.ActorKind != "system" || e.Transport != "system" ||
+				e.MaintenanceWindowID.Int64 != 71 || e.Cause.Valid != (c.want.event == EventMaintenanceEnded) {
+				t.Errorf("entry %+v, want %+v", e.InsertTimelineEntryParams, c.want)
+			}
+		})
+	}
+	// Every row of the two events is one of these five.
+	n := 0
+	for _, r := range Table {
+		if r.Event == EventMaintenanceStarted || r.Event == EventMaintenanceEnded {
+			n++
+			if r.Kind != KindSystem {
+				t.Errorf("%s (%s) is of the kind %s", r.Event, r.Variant, r.Kind)
+			}
+		}
+	}
+	if n != 5 {
+		t.Errorf("%d rows of the two events", n)
 	}
 }

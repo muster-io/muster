@@ -695,6 +695,93 @@ func TestUnclaimedAPI(t *testing.T) {
 	}
 }
 
+// TestKeptBackAPI is C-34.FR-21 and C-09.FR-1 on the API: kept_back reaches the list and the counts, and the Alert
+// Group and the list items carry kept_back and maintenance_windows, an empty list while it is not kept back, under
+// alert-groups:read.
+func TestKeptBackAPI(t *testing.T) {
+	x, fg, _ := newAlertGroupsAPI(t)
+	for _, path := range []string{"/api/v1/alert-groups", "/api/v1/alert-group-counts"} {
+		for _, v := range []string{"true", "false"} {
+			if a := x.as(t, groupsReader, http.MethodGet, path+"?kept_back="+v, ""); a.status != http.StatusOK {
+				t.Fatalf("%s %s = %d %s", path, v, a.status, a.body)
+			}
+		}
+	}
+	for i, f := range []groups.Filter{fg.lists[0].Filter, fg.lists[1].Filter, fg.counts[0], fg.counts[1]} {
+		if f.KeptBack == nil || *f.KeptBack != (i%2 == 0) {
+			t.Errorf("filter %d %+v", i, f)
+		}
+	}
+	a := x.as(t, groupsReader, http.MethodGet, "/api/v1/alert-groups/"+groupID, "")
+	if a.status != http.StatusOK || !strings.Contains(string(a.body), `"kept_back":false`) ||
+		!strings.Contains(string(a.body), `"maintenance_windows":[]`) {
+		t.Errorf("not kept back = %d %s", a.status, a.body)
+	}
+	start := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
+	fg.view.KeptBack = true
+	fg.view.MaintenanceWindows = []groups.WindowRef{{PublicID: "MW0000000000K1", Start: start,
+		End: start.Add(30 * time.Minute), Object: groups.WindowObject{Type: "team", PublicID: "TM0000000000PA",
+			Name: "payments"}}}
+	a = x.as(t, groupsReader, http.MethodGet, "/api/v1/alert-groups/"+groupID, "")
+	var g gen.AlertGroup
+	decodeInto(t, a, &g)
+	if a.status != http.StatusOK || !g.KeptBack || len(g.MaintenanceWindows) != 1 ||
+		g.MaintenanceWindows[0].Id != "MW0000000000K1" || g.MaintenanceWindows[0].Object.Name != "payments" ||
+		g.MaintenanceWindows[0].Object.Type != gen.MaintenanceObjectTypeTeam ||
+		!g.MaintenanceWindows[0].End.Equal(start.Add(30*time.Minute)) {
+		t.Errorf("alert group = %d %s", a.status, a.body)
+	}
+	a = x.as(t, groupsReader, http.MethodGet, "/api/v1/alert-groups", "")
+	var list gen.AlertGroupList
+	decodeInto(t, a, &list)
+	if a.status != http.StatusOK || len(list.Items) != 1 || !list.Items[0].KeptBack ||
+		len(list.Items[0].MaintenanceWindows) != 1 {
+		t.Errorf("list = %d %s", a.status, a.body)
+	}
+}
+
+// TestTimelineMaintenanceAPI is C-34.FR-13 and C-09.FR-22 on the API: maintenance_started and maintenance_ended are
+// system entries with their event, naming the window, null once deleted, the cause of a maintenance_ended, and the
+// Team of the cause team_joined; the other system entries carry none of these fields.
+func TestTimelineMaintenanceAPI(t *testing.T) {
+	system := groups.TimelineActor{Kind: "system", Transport: "system"}
+	start := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
+	entry := func(event string, e groups.TimelineEntry) string {
+		t.Helper()
+		e.PublicID, e.At, e.Kind, e.Event, e.System, e.Actor = "TEAAAAAAAAAAM1", t0, groups.KindSystem, event, event,
+			system
+		e.Loudness, e.Mentions = groups.Quiet, []string{}
+		v, err := timelineEntryOf(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(v)
+		return string(raw)
+	}
+	started := entry("maintenance_started", groups.TimelineEntry{Window: &groups.WindowRef{PublicID: "MW0000000000K1",
+		Start: start, End: start.Add(time.Hour), Object: groups.WindowObject{Type: "route",
+			PublicID: "RT0000000000DB", Name: "db"}}})
+	for _, want := range []string{`"system_event":"maintenance_started"`, `"event":"maintenance_started"`,
+		`"maintenance_window":{"end":"2026-10-07T13:00:00Z","id":"MW0000000000K1","object":{"id":"RT0000000000DB",` +
+			`"name":"db","type":"route"},"start":"2026-10-07T12:00:00Z"}`, `"cause":null`, `"team":null`} {
+		if !strings.Contains(started, want) {
+			t.Errorf("maintenance_started lacks %s: %s", want, started)
+		}
+	}
+	ended := entry("maintenance_ended", groups.TimelineEntry{Cause: ptr("team_joined"),
+		Team: &groups.TeamRef{PublicID: "TM0000000000AN", Name: "Analytics", Slug: "analytics"}})
+	for _, want := range []string{`"cause":"team_joined"`, `"maintenance_window":null`,
+		`"team":{"deleted":false,"id":"TM0000000000AN","name":"Analytics","slug":"analytics"}`} {
+		if !strings.Contains(ended, want) {
+			t.Errorf("maintenance_ended lacks %s: %s", want, ended)
+		}
+	}
+	if other := entry("unknown_team_value", groups.TimelineEntry{}); strings.Contains(other, "maintenance_window") ||
+		strings.Contains(other, "cause") {
+		t.Errorf("another system entry %s", other)
+	}
+}
+
 // TestAlertGroupNotesAPI is listAlertGroupNotes and createAlertGroupNote (C-10.FR-8, C-04.AC-6, C-10.AC-18): the
 // Notes by cursor with their author, readable with alert-groups:read; a Note created through the dispatcher, which
 // checks alert-groups:note, so a reader is refused with 403; a Note longer than alert_group.note_max_length is

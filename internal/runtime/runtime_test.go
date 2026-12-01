@@ -1869,6 +1869,14 @@ func TestMaintenanceWindowWiring(t *testing.T) {
 		netip.Addr{}); err == nil {
 		t.Error("the windows of another organization were closed")
 	}
+	// The dispatcher decides through the Maintenance windows whether they keep an Alert Group back, in its
+	// transaction (C-34.FR-6 to FR-9): the decision runs on the transaction it is given, and with no database the
+	// first query, whether any window is active, fails.
+	var keep groups.KeepBack = p.maintenance
+	if _, err := keep.Decide(t.Context(), noDB{}, &groups.Group{ID: 1, RouteID: 1}); !errors.Is(err, errNoDB) ||
+		!strings.Contains(err.Error(), "maintenance window is active") {
+		t.Errorf("the decision = %v", err)
+	}
 }
 
 // TestHintWakesDelivery: the listener's hint of a change of a Destination or a Connection wakes the delivery worker,

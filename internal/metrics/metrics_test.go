@@ -399,3 +399,36 @@ func TestCommandsTransports(t *testing.T) {
 		t.Errorf("transport values %v, want %v", values, want)
 	}
 }
+
+// TestMaintenanceKeptBack is C-34.FR-22 and C-34.AC-17: muster_maintenance_kept_back_total counts by Route alone, by
+// its public_id, and its row has moved from "Metrics added in L2" of reference.md into the metrics catalogue, which
+// TestCatalogueConstructed holds to the registry.
+func TestMaintenanceKeptBack(t *testing.T) {
+	d := MaintenanceKeptBack.def
+	if d.Name != "muster_maintenance_kept_back_total" || len(d.Labels) != 1 || d.Labels[0].Name != "route" ||
+		d.Capability != "C-34" || d.LeaderOnly {
+		t.Errorf("definition %+v", d)
+	}
+	data, err := os.ReadFile("../../design/prd/l1/reference.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	start, end, l2 := strings.Index(text, "## Metrics catalogue"), strings.Index(text, "## Chart rules"),
+		strings.Index(text, "## Metrics added in L2")
+	if start < 0 || end < start || l2 < 0 {
+		t.Fatal("the sections of the metrics were not found")
+	}
+	catalogue, added := text[start:end], text[l2:]
+	row := "| `muster_maintenance_kept_back_total` |"
+	if !strings.Contains(catalogue, row) {
+		t.Error("the row is not in the metrics catalogue")
+	}
+	if strings.Contains(added, row) {
+		t.Error("the row is still in Metrics added in L2")
+	}
+	MaintenanceKeptBack.With("RT0000000000KB").Inc()
+	if got := exposition(t); !strings.Contains(got, `muster_maintenance_kept_back_total{route="RT0000000000KB"} `) {
+		t.Errorf("the scrape lacks the series:\n%s", got)
+	}
+}
