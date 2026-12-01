@@ -252,6 +252,10 @@ while the schema is still dirty.
     expand only and fills nothing: the Pages made before the upgrade, or by a 0.2.0 replica that still runs during a
     rolling update, keep no value, are never classified and count as inside Working hours.
 
+    Migration 0067 adds the step-by-step tests of Destinations, one row per test going on, which a test deletes when
+    it ends or an hour after its last step. It is expand only: the table is new and empty, and a 0.2.0 replica that
+    still runs during a rolling update neither reads nor writes it.
+
 0.2.0
 :   **0.1.x can crash-loop on a Route with a line template.** On 0.1.4 and earlier, Muster panics when it re-renders
     the Root message of an Alert Group that has no Alerts to list on a Route with a
