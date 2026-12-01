@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/muster-io/muster/internal/devmode"
 	"github.com/muster-io/muster/internal/fakes/fakemattermost"
 	"github.com/muster-io/muster/internal/fakes/fakeserver"
 )
@@ -74,12 +75,16 @@ func runAdmin(e *mm, name, login string) patClient {
 	return patClient{t: e.t, base: e.r.App, token: token}
 }
 
-// serviceToken is a token of a new Service account with the role.
+// serviceToken is a token of a new Service account with the role, which only the web session issues.
 func serviceToken(e *mm, name, role string) patClient {
 	e.t.Helper()
+	admin := newAgent(e.t, e.r.App)
+	if a := admin.signIn(devmode.AdminEmail, devmode.AdminPassword); a.status != http.StatusCreated {
+		e.t.Fatalf("sign in = %d %s", a.status, a.body)
+	}
 	sa := e.api.json(http.MethodPost, "/api/v1/service-accounts", `{"name":"`+name+`","role":"`+role+`"}`,
 		http.StatusCreated)["id"].(string)
-	return patClient{t: e.t, base: e.r.App, token: e.api.json(http.MethodPost, "/api/v1/service-accounts/"+sa+
+	return patClient{t: e.t, base: e.r.App, token: admin.json(http.MethodPost, "/api/v1/service-accounts/"+sa+
 		"/tokens", `{"name":"`+name+`"}`, http.StatusCreated)["value"].(string)}
 }
 
