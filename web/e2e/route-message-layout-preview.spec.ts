@@ -616,7 +616,7 @@ test("in Russian at 1280 and 360 px: the preview follows the draft, applies, and
         await page
           .getByRole("listitem")
           .filter({ has: page.getByRole("heading", { name: "Текст", exact: true }) })
-          .getByRole("switch", { name: "Описание" })
+          .getByRole("switch", { name: "Описание", exact: true })
           .click();
         await expect(page.getByTestId("layout-shortened")).toHaveText(
           "Сокращено: отрезано описание и 12 алертов",
