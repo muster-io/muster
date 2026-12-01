@@ -58,11 +58,12 @@ Group of three `KubernetesContainerOOMKilled` Alerts on the Route "Infrastructur
 English.
 
 **Mattermost**
-:   One attachment in the colour of the status: the title of item 1 as its title, the fields as short fields, items 3
-    to 7 as its text with the links as its last line, and the buttons under it. A Loud message has its Mentions as the
+:   One attachment in the colour of the status: the title of item 1 as its title, items 3
+    to 7 as its text with the links as its last line, the fields as short fields, which the attachment always draws
+    under its text, and the buttons under it. A Loud message has its Mentions as the
     first line of the text. See [Connect Mattermost](../messengers/mattermost.md#what-muster-posts).
 
-    ![The Mattermost tab of the preview: the title, the fields Severity, Route, Teams and Started, the summary, the description, the key labels, the pods and the link Open in Muster](../assets/screenshots/configure/messages-and-templates/07-preview-mattermost.png){ .screenshot }
+    ![The Mattermost tab of the preview: the title, the summary, the description, the key labels, the pods and the link Open in Muster, and under them the fields Severity, Route, Teams and Started](../assets/screenshots/configure/messages-and-templates/07-preview-mattermost.png){ .screenshot }
 
 **Slack**
 :   One attachment in the colour of the status: a section with the title, one section with the fields, a section with
