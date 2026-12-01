@@ -243,7 +243,7 @@ func TestTestStepMessages(t *testing.T) {
 // language of the Route, and no line without names.
 func TestWouldMentionLine(t *testing.T) {
 	if got := WouldMentionLine(LanguageEnglish, []string{"devops", "ivan", "@olga"}); got !=
-		"Would mention: devops, ivan, @​olga" {
+		"Would mention: devops, ivan, @"+zeroWidthSpace+"olga" {
 		t.Errorf("line %q", got)
 	}
 	if got := WouldMentionLine(LanguageRussian, []string{"devops"}); got != "Упомянуло бы: devops" {
