@@ -6,10 +6,12 @@ package telegram
 import (
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/clock"
@@ -345,6 +347,47 @@ func TestRootMessageLayout(t *testing.T) {
 	if got := text(); !strings.HasPrefix(got, heading+"\n<b>Body</b> of KubernetesContainerOOMKilled\n"+
 		"Severity: warning\nRoute: Infrastructure\nStarted: 2026-10-04 03:12 UTC\n🔁 Reopened ×1\n") {
 		t.Errorf("a template's body first\n%s", got)
+	}
+}
+
+// TestLongFields is C-38.FR-2 and C-38.FR-3 within Telegram's limit: ten label fields of values as long as a label
+// value may be, which shortening never cuts, are each cut to a line of their own, so that the message keeps its
+// heading, its fields, its text and its links within 4,096 code units without falling back to text cut as a whole.
+func TestLongFields(t *testing.T) {
+	c := clock.NewManual(time.Date(2026, 10, 4, 3, 12, 0, 0, time.UTC))
+	r := messages.New(messages.Config{OrgID: 1, PublicURL: "http://localhost:8080", Business: c, Real: c,
+		Log: logging.New(io.Discard, logging.LevelInfo)})
+	src := &messages.Source{ID: 1, PublicID: "AG0000000000A1", Number: 7, Title: "LongLabels", Summary: "Long labels",
+		Status: "firing", SeverityLevel: "warning", StartedAt: c.Now(), TimeZone: "UTC",
+		Route: messages.RouteRef{Name: "Infrastructure", Language: "en"}}
+	m := r.Root(src, messages.MarkupHTML).Message
+	m.Fields = nil
+	for i := range 10 {
+		m.Fields = append(m.Fields, messages.Label{Name: fmt.Sprintf("label%d", i),
+			Value: messages.Value(strings.Repeat("<&>", 2000))})
+	}
+	got := fit(m, writer{}, "", LengthLimit)
+	lines := strings.Split(got, "\n")
+	if length(got) > LengthLimit || !strings.HasPrefix(got, `<b><a href="http://localhost:8080/alert-groups/`) ||
+		len(lines) != 13 || lines[11] != "Long labels" ||
+		lines[12] != `<a href="http://localhost:8080/alert-groups/AG0000000000A1">Open in Muster</a>` {
+		t.Fatalf("%d code units, %d lines\n%.400s", length(got), len(lines), got)
+	}
+	for i, l := range lines[1:11] {
+		name, value, _ := strings.Cut(l, ": ")
+		whole := strings.TrimSuffix(value, "…")
+		if name != fmt.Sprintf("label%d", i) || !strings.HasPrefix(value, "&lt;&amp;&gt;") || whole == value ||
+			length(value) > fieldValueLimit || length(value) < fieldValueLimit-5 ||
+			messages.EscapeHTML(html.UnescapeString(whole)) != whole {
+			t.Errorf("field %d (%d): %.80s…", i, length(value), l)
+		}
+	}
+	if long := capEscaped(strings.Repeat("ab", 100), 64); utf8.RuneCountInString(long) != 64 {
+		t.Errorf("a long name %q", long)
+	}
+	short := []messages.Label{{Name: "a", Value: "b"}}
+	if capped := capFields(short); &capped[0] != &short[0] {
+		t.Error("short fields were copied")
 	}
 }
 

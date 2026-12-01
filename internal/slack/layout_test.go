@@ -832,12 +832,22 @@ func TestRootLayout(t *testing.T) {
 	src.Route.RootMessage = new("Body of {{ .AlertGroup.Title }}")
 	o = rootRequest(e.root(t, src), testLook(), nil)
 	slackRules(t, "template", o)
-	if ids, s := blockIDs(o), sections(o); !slices.Equal(ids, []string{blockHeading, blockFields, blockTemplate,
-		blockAlerts, blockLinks, blockContext, blockActions}) || s[blockTemplate] != "Body of DiskFull" ||
+	// The renderer stands a template's body as the text: after the fields, which are the only other block shown.
+	if ids, s := blockIDs(o), sections(o); !slices.Equal(ids, []string{blockHeading, blockFields, blockBody,
+		blockAlerts, blockLinks, blockContext, blockActions}) || s[blockBody] != "Body of DiskFull" ||
 		s[blockAlerts] != "🔁 Reopened ×1" {
 		t.Errorf("a template's body %v %q", ids, s)
 	}
 	m := e.root(t, src)
+	// A body whose order puts it at another block than the text has a section of its own there.
+	m.Order = []string{messages.BlockLabels, messages.BlockFields, messages.BlockText, messages.BlockAlerts}
+	o = rootRequest(m, testLook(), nil)
+	slackRules(t, "template elsewhere", o)
+	if ids, s := blockIDs(o), sections(o); !slices.Equal(ids, []string{blockHeading, blockTemplate, blockFields,
+		blockAlerts, blockLinks, blockContext, blockActions}) || s[blockTemplate] != "Body of DiskFull" {
+		t.Errorf("a template's body at the labels %v %q", ids, s)
+	}
+	m.Order = nil
 	for i := range 12 {
 		m.Fields = append(m.Fields, messages.Label{Name: fmt.Sprint("f", i), Value: "v"})
 	}
@@ -845,6 +855,18 @@ func TestRootLayout(t *testing.T) {
 	slackRules(t, "twelve fields", o)
 	if f, _ := fieldsBlock(m); len(f.Fields) != maxFields {
 		t.Errorf("%d fields", len(f.Fields))
+	}
+	// Ten label fields of values as long as a label value may be are each cut to the 2,000 code points of a field.
+	m.Fields = nil
+	for i := range 10 {
+		m.Fields = append(m.Fields, messages.Label{Name: fmt.Sprint("label", i),
+			Value: messages.Value(strings.Repeat("<&>", 2000))})
+	}
+	o = rootRequest(m, testLook(), nil)
+	slackRules(t, "long fields", o)
+	if f, _ := fieldsBlock(m); len(f.Fields) != 10 || utf8.RuneCountInString(f.Fields[9].Text) > fieldLimit ||
+		!strings.HasPrefix(f.Fields[9].Text, "*label9*\n&lt;&amp;&gt;") {
+		t.Errorf("long fields %d, %.60s", len(f.Fields), f.Fields[9].Text)
 	}
 }
 

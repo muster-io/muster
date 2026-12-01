@@ -90,7 +90,12 @@ func rootPost(m messages.Message, l look, mentions []string) post {
 	if line := strings.Join(mentions, " "); line != "" {
 		limit -= utf8.RuneCountInString(line) + 1
 	}
+	// The fields are the attachment's own, outside its text, which alone the limit counts: ten label fields of a
+	// layout as long as a label value may be cut nothing of the text.
+	fields := m.Fields
+	m.Fields = nil
 	m, _ = messages.Shorten(m, max(limit, 1), l.markup)
+	m.Fields = fields
 	att := attachment{Fallback: cutEnd(fallback(m), l.limit), Color: messages.StatusColour(m.Colour),
 		Text: text(m, l, mentions), Actions: actions(m.Buttons, l)}
 	if h := m.Heading; h != nil {

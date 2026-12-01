@@ -431,7 +431,6 @@ func (r *Renderer) root(src *Source, markup Markup, sign bool) Rendered {
 	lang := language(src.Route.Language)
 	layout := src.Route.layout()
 	m, keyID := r.frame(src, lang, sign, layout)
-	m.Order = layout.messageOrder()
 	if markup == MarkupCommonMark || markup == MarkupMrkdwn {
 		m.SnoozeSeconds = slices.Clone(src.Route.SnoozeDurations)
 	}
@@ -458,6 +457,7 @@ func (r *Renderer) root(src *Source, markup Markup, sign bool) Rendered {
 			return out
 		}
 		m.Body = &Body{Text: Neutralize(body), Markup: markup}
+		m.Order = orderFor(m, layout, markup)
 		out.Rendered = append(out.Rendered, TemplateRootMessage)
 		out.Message = m
 		return out
@@ -467,6 +467,7 @@ func (r *Renderer) root(src *Source, markup Markup, sign bool) Rendered {
 		out.Message = fallback()
 		return out
 	}
+	m.Order = orderFor(m, layout, markup)
 	if src.Route.Line != nil && m.AlertsLine != nil && len(m.AlertsLine.Lines) > 0 {
 		out.Rendered = append(out.Rendered, TemplateLine)
 	}

@@ -6,6 +6,7 @@ package telegram
 import (
 	"html"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -33,6 +34,14 @@ import (
 // LengthLimit is the longest text of a message (C-14.FR-13, C-12.FR-11). Telegram counts UTF-16 code units after it
 // parsed the entities; Muster counts the UTF-16 code units of the HTML it sends, which are never fewer.
 const LengthLimit = 4096
+
+// The longest name and value of a field line, in UTF-16 code units escaped: a layout shows up to ten fields, a label
+// among them with a value of up to messages.ValueCap bytes, and shortening never cuts the fields (C-38.FR-3), so each
+// is cut here to keep the fields within the message's limit beside its heading, text and links.
+const (
+	fieldNameLimit  = 64
+	fieldValueLimit = 256
+)
 
 // space is the identity space of Telegram, whose Account links the footer mentions users by (C-12.FR-12).
 const space = "telegram"
@@ -76,6 +85,7 @@ func (w writer) link(text, url string) string {
 // first in a message without one.
 func (w writer) text(m messages.Message, mentions string) string {
 	m = w.withFooter(m)
+	m.Fields = capFields(m.Fields)
 	var out []string
 	add := func(s string) {
 		if s != "" {
@@ -126,6 +136,39 @@ func (w writer) text(m messages.Message, mentions string) string {
 		add(strings.Join(links, " · "))
 	}
 	return strings.Join(out, "\n")
+}
+
+// capFields are the fields with each name and value cut so that, escaped for HTML, they take at most fieldNameLimit
+// and fieldValueLimit code units, ending with "…"; fields within them are returned as they are.
+func capFields(fs []messages.Label) []messages.Label {
+	if !slices.ContainsFunc(fs, func(f messages.Label) bool {
+		return length(messages.EscapeHTML(f.Name)) > fieldNameLimit ||
+			length(messages.EscapeHTML(f.Value)) > fieldValueLimit
+	}) {
+		return fs
+	}
+	out := make([]messages.Label, len(fs))
+	for i, f := range fs {
+		out[i] = messages.Label{Name: capEscaped(f.Name, fieldNameLimit), Value: capEscaped(f.Value, fieldValueLimit)}
+	}
+	return out
+}
+
+// capEscaped cuts the neutral text s at a character so that, escaped for HTML, it takes at most n code units with
+// the "…" that ends it when it was cut; an entity is never cut, since a character is escaped whole.
+func capEscaped(s string, n int) string {
+	if length(messages.EscapeHTML(s)) <= n {
+		return s
+	}
+	size := length("…")
+	for i, r := range s {
+		w := length(messages.EscapeHTML(string(r)))
+		if size+w > n {
+			return s[:i] + "…"
+		}
+		size += w
+	}
+	return s
 }
 
 // labelQuote is the label sections of L1 that the Fallback template keeps, inside one `<blockquote expandable>`; empty
@@ -233,6 +276,7 @@ func fit(m messages.Message, w writer, mentions string, limit int) string {
 		mentions = m.MentionLine([]string{mentions}, " ", w.esc)
 	}
 	m = w.withFooter(m)
+	m.Fields = capFields(m.Fields)
 	budget := limit - length(mentions)
 	for budget > 0 {
 		short, _ := messages.Shorten(m, budget, markup)

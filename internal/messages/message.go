@@ -126,8 +126,9 @@ type Message struct {
 	// line out without Mentions.
 	Lead *Lead `json:"lead,omitempty"`
 	// Order is the order of the four movable blocks of a Root message under its Route's message layout (C-38.FR-2) —
-	// BlockFields, BlockText, BlockLabels and BlockAlerts, hidden ones included — and empty for the order of Muster's
-	// default, so that the Desired state of a Root message in that order keeps its hash. BlockOrder reads it.
+	// BlockFields, BlockText, BlockLabels and BlockAlerts — and empty for the order of Muster's default, so that the
+	// Desired state of a Root message in that order keeps its hash. In CommonMark it names every block, hidden ones
+	// included; in any other markup only those its messenger shows in that order (orderFor). BlockOrder reads it.
 	Order []string `json:"order,omitempty"`
 }
 

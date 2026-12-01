@@ -326,18 +326,23 @@ func TestTemplatesUnderLayout(t *testing.T) {
 		Fields:      []routing.LayoutField{{Field: routing.FieldStarted}, {Field: routing.FieldSeverity}},
 		ShowSummary: true, ShowDescription: true, ShowLabels: true, ShowAlerts: true, AlertsListed: 2}
 	src.Route.Layout = &l
-	out := r.Root(src, MarkupMarkdown)
+	out := r.Root(src, MarkupHTML)
 	want := strings.Join([]string{
-		"[#12 PodDown](" + link + ") — 🟠 Acknowledged",
+		`<a href="` + link + `">#12 PodDown</a> — 🟠 Acknowledged`,
 		"Body of PodDown",
 		"Started: 2026-10-04 14:05 UTC",
 		"Severity: critical",
 		"Acknowledged by Alice",
-		"[Open in Muster](" + link + ")",
+		`<a href="` + link + `">Open in Muster</a>`,
 	}, "\n")
-	if got := Layout(out.Message, MarkupMarkdown); out.Failure != nil || !strings.HasPrefix(got, want+"\n[Unack]") ||
-		HasLayout(out.Message) {
-		t.Errorf("the body first\n%s\nwant\n%s", got, want)
+	if got := Layout(out.Message, MarkupHTML); out.Failure != nil || !strings.HasPrefix(got, want+"\n[Unack]") ||
+		HasLayout(out.Message) || !slices.Equal(out.Message.Order, []string{"text", "fields"}) {
+		t.Errorf("the body first %v\n%s\nwant\n%s", out.Message.Order, got, want)
+	}
+	// In Markdown the fields are under the attachment's text wherever they stand: the body alone is the order of
+	// Muster's default.
+	if md := r.Root(src, MarkupMarkdown).Message; md.Order != nil || md.Body == nil {
+		t.Errorf("markdown order %v", md.Order)
 	}
 	l.Order, l.ShowLinks = []string{"fields", "labels", "text", "alerts"}, true
 	html := Layout(r.Root(src, MarkupHTML).Message, MarkupHTML)

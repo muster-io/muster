@@ -200,16 +200,24 @@ func TestRouteMessageLayoutRender(t *testing.T) {
 	t.Logf("C-38.AC-2 slack: %q %v", fields, ids)
 
 	// C-38.AC-3: the Fields block below the Text block keeps the attachment's fields; everything hidden keeps the frame.
-	edits = len(c.patches(root.ID))
+	// Mattermost draws the fields under the text wherever their block stands (F-148), so it gets no edit; Telegram and
+	// Slack, which lay the fields out in their place, get one each.
+	edits, slackEdits := len(c.patches(root.ID)), len(c.sl.requests("chat.update"))
 	put(withLayout(messageLayout(`"text","fields","alerts","labels"`, acFields, false, true, 5)))
-	eventually(t, "the fields moved below the text", func() bool { return len(c.patches(root.ID)) > edits })
+	eventually(t, "the fields moved below the text in telegram", func() bool {
+		return strings.Contains(tgLatest(c.tgPost(n)), "\nContainer killed for memory\nSeverity: warning\n")
+	})
 	c.settled()
 	if a := c.post(root.ID).attachment(t); !slices.Equal(mmFields(a), acMM) ||
-		!slices.Equal(strings.Split(a.Text, "\n"), acText) {
-		t.Errorf("the fields below the text %v\n%s", mmFields(a), a.Text)
+		!slices.Equal(strings.Split(a.Text, "\n"), acText) || len(c.patches(root.ID)) != edits {
+		t.Errorf("the fields below the text, %d edits %v\n%s", len(c.patches(root.ID))-edits, mmFields(a), a.Text)
 	}
-	if text := tgLatest(c.tgPost(n)); !strings.Contains(text, "\nContainer killed for memory\nSeverity: warning\n") {
-		t.Errorf("telegram with the fields below the text\n%s", text)
+	if got := len(c.sl.requests("chat.update")) - slackEdits; got != 1 {
+		t.Errorf("slack edits for the fields below the text: %d", got)
+	}
+	if _, ids := c.slFields(n, "KubernetesContainerOOMKilled"); !slices.Equal(ids[:3], []string{"muster_heading",
+		"muster_body", "muster_fields"}) {
+		t.Errorf("slack blocks with the fields below the text %v", ids)
 	}
 	put(withLayout(`{"order":["alerts","labels","text","fields"],"fields":[],"show_summary":false,` +
 		`"show_description":false,"show_labels":false,"show_alerts":false,"alerts_listed":5,"show_links":false}`))
