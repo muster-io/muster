@@ -4,7 +4,7 @@
  */
 
 /**
- * Why the entry would mention nobody, null when it would mention `name`: `no_account_link` — the person has no linked account in the Destination's Identity space; `deleted` — the User or the Team was deleted; `no_team_mention` — the Team has no Team mention for the Destination's Connection; `no_on_call` — the Team's main Schedule has nobody on call now; `no_teams` — the source has no Teams for a target from the label; `example_person` — the Owner is one of the example people a test made up; and the reasons of `MentionUnavailableReason` for a target the Connection cannot mention now.
+ * Why the entry would mention nobody, null when it would mention `name`: `no_account_link` — the person has no linked account in the Destination's Identity space; `deleted` — the User or the Team was deleted; `no_team_mention` — the Team has no Team mention for the Destination's Connection; `no_on_call` — the Team's main Schedule has nobody on call now; `no_teams` — the source has no Teams for a target from the label; `example_person` — the Owner is one of the example people a test made up; `mention_unavailable` — the Destination's Connection cannot mention the target now, for the `unavailable_reason` its Mention entry shows.
  * @nullable
  */
 export type WouldMentionReason = typeof WouldMentionReason[keyof typeof WouldMentionReason] | null;
@@ -17,9 +17,5 @@ export const WouldMentionReason = {
   no_on_call: 'no_on_call',
   no_teams: 'no_teams',
   example_person: 'example_person',
-  telegram_no_groups: 'telegram_no_groups',
-  usergroups_read_missing: 'usergroups_read_missing',
-  bridge_no_group_mentions: 'bridge_no_group_mentions',
-  bridge_not_declared: 'bridge_not_declared',
-  messenger_has_no_token: 'messenger_has_no_token',
+  mention_unavailable: 'mention_unavailable',
 } as const;
