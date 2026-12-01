@@ -8,6 +8,7 @@ import type { MessageLayoutLabel } from './messageLayoutLabel';
 import type { MessageLayoutLink } from './messageLayoutLink';
 import type { MessageLayoutPerson } from './messageLayoutPerson';
 import type { MessageLayoutStatus } from './messageLayoutStatus';
+import type { RouteMessageLayoutBlock } from './routeMessageLayoutBlock';
 
 /**
  * The content of a Root message as structured, plain-text data (C-29.FR-1, FR-8), the same that the Bridge protocol carries next to `body`. Its values are never escaped for any markup.
@@ -18,7 +19,13 @@ export interface MessageLayout {
   /** The title without the number. */
   title: string;
   status: MessageLayoutStatus;
-  /** Severity, Route, Teams (left out when the Alert Group has none) and Started. */
+  /**
+     * The four movable blocks in the order of the Route's message layout, each once, hidden ones included, as the Bridge protocol's `layout.order` carries them (C-38.FR-6). A hidden block keeps its place and is empty in the layout — an empty `fields` or `labels`, an empty `summary` and `description`, or a null `alerts`. The title with the status, the notices, the people, the buttons and the links are not in it, since they never move (C-38.FR-2).
+     * @minItems 4
+     * @maxItems 4
+     */
+  order?: RouteMessageLayoutBlock[];
+  /** The fields of the Route's message layout in its order (C-38.FR-2), by default Severity, Route, Teams (left out when the Alert Group has none) and Started; a label field is the label's name and its value. */
   fields: MessageLayoutField[];
   /** Empty when there is none. */
   summary: string;

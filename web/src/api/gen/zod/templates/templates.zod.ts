@@ -25,6 +25,9 @@ export const PreviewTemplateBody = zod.object({
   "length_limit": zod.int().min(1).nullish().describe('Messenger length limit to apply, for example 4096.')
 })
 
+export const previewTemplateResponseLayoutOneOrderMin = 4;
+export const previewTemplateResponseLayoutOneOrderMax = 4;
+
 
 
 
@@ -43,10 +46,11 @@ export const PreviewTemplateResponse = zod.object({
   "key": zod.enum(['firing', 'acknowledged', 'snoozed', 'resolved']),
   "word": zod.string().describe('The status as a word in the Route\'s language.')
 }),
+  "order": zod.array(zod.enum(['fields', 'text', 'labels', 'alerts']).describe('A movable block of a message layout (C-38.FR-2) — the fields, the text (the summary and the description), the key labels and the Alert list.')).min(previewTemplateResponseLayoutOneOrderMin).max(previewTemplateResponseLayoutOneOrderMax).optional().describe('The four movable blocks in the order of the Route\'s message layout, each once, hidden ones included, as the Bridge protocol\'s `layout.order` carries them (C-38.FR-6). A hidden block keeps its place and is empty in the layout — an empty `fields` or `labels`, an empty `summary` and `description`, or a null `alerts`. The title with the status, the notices, the people, the buttons and the links are not in it, since they never move (C-38.FR-2).'),
   "fields": zod.array(zod.object({
   "name": zod.string(),
   "value": zod.string()
-})).describe('Severity, Route, Teams (left out when the Alert Group has none) and Started.'),
+})).describe('The fields of the Route\'s message layout in its order (C-38.FR-2), by default Severity, Route, Teams (left out when the Alert Group has none) and Started; a label field is the label\'s name and its value.'),
   "summary": zod.string().describe('Empty when there is none.'),
   "description": zod.string().describe('The `description` annotation of the first Alert that has one; empty when there is none.'),
   "labels": zod.array(zod.object({
