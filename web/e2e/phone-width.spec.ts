@@ -760,7 +760,9 @@ test("the message layout editor fits 360 px with the blocks full width, in Engli
       // The preview follows the blocks at full width, and its payload scrolls inside its own box.
       const blocks = await page.getByTestId("layout-blocks").boundingBox();
       const pane = await page.getByTestId("message-layout-preview-pane").boundingBox();
-      expect(pane?.y ?? 0).toBeGreaterThanOrEqual((blocks?.y ?? 0) + (blocks?.height ?? 0) - SUBPIXEL);
+      expect(pane?.y ?? 0).toBeGreaterThanOrEqual(
+        (blocks?.y ?? 0) + (blocks?.height ?? 0) - SUBPIXEL,
+      );
       expect(pane?.width ?? 0).toBeGreaterThan(width * 0.8);
       await expect(page.getByTestId("layout-mattermost")).toBeVisible();
       await page.getByRole("button", { name: texts.payload, exact: true }).tap();

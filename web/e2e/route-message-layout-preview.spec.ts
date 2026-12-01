@@ -65,7 +65,9 @@ const MENTIONS = Object.fromEntries(
 );
 // A description of about 3,000 characters and node names of about 400: twelve Alerts listed in full pass Telegram's
 // 4,096 even without the description.
-const DESCRIPTION = "Disk pressure on the node: the kubelet evicts pods to reclaim space. ".repeat(45);
+const DESCRIPTION = "Disk pressure on the node: the kubelet evicts pods to reclaim space. ".repeat(
+  45,
+);
 const NODE_TAIL = "-ephemeral-storage".repeat(22);
 
 interface Group {
@@ -412,12 +414,17 @@ test("the Admin previews the draft on real Alert Groups in the four messengers, 
   await expect(panel(page).getByTestId("layout-json")).toContainText(
     `"number": ${groups.disk.number}`,
   );
-  await expect(page.getByTestId("layout-length")).toHaveText(/^Length: [\d,]+ \(Bridge\), no limit$/);
+  await expect(page.getByTestId("layout-length")).toHaveText(
+    /^Length: [\d,]+ \(Bridge\), no limit$/,
+  );
   // "Show the payload": the Bridge body with its layout and buttons, in a box that scrolls by itself.
   await page.getByRole("button", { name: "Show the payload" }).click();
   const payload = page.getByRole("region", { name: "The payload Bridge receives" });
   const body: unknown = JSON.parse((await payload.textContent()) ?? "");
-  expect(body).toMatchObject({ layout: { number: groups.disk.number }, buttons: expect.any(Array) });
+  expect(body).toMatchObject({
+    layout: { number: groups.disk.number },
+    buttons: expect.any(Array),
+  });
   await payloadScrollsInside(page, payload);
   await shot(page, "preview-disk-bridge-payload");
   await page.getByRole("button", { name: "Hide the payload" }).click();
@@ -471,7 +478,9 @@ test("the Admin previews the draft on real Alert Groups in the four messengers, 
   // A Bridge Destination's max_body_length of 1,000 is the Bridge tab's limit.
   await page.getByLabel("Buttons as in").selectOption(bridgeId);
   await tab(page, "Bridge").click();
-  await expect(page.getByTestId("layout-length")).toHaveText(/^Length: [\d,]+ \/ 1,000 \(Bridge\)$/);
+  await expect(page.getByTestId("layout-length")).toHaveText(
+    /^Length: [\d,]+ \/ 1,000 \(Bridge\)$/,
+  );
   await shot(page, "preview-bridge-limit");
 
   // 6. "Send test message" to the Mattermost Destination: one test message with the unsaved layout, no Root message
