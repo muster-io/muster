@@ -331,9 +331,10 @@ func TestDestinationTestRuns(t *testing.T) {
 	robotRoot := lastRoot()
 	sa.do(http.MethodPost, base+"/"+robot.ID+"/steps", "")
 	decode(t, sa.do(http.MethodPost, base+"/"+robot.ID+"/steps", ""), &step)
+	// Infrastructure, in Russian, is the only Route of the Destination now: "Acknowledged by Example person" in Russian.
 	text := e.post(robotRoot.ID).attachment(t).Text
-	if robot.ID == "" || step.Name != "acknowledge" || !strings.Contains(text, "Acknowledged by Example person") {
+	if robot.ID == "" || step.Name != "acknowledge" || !strings.Contains(text, "Подтвердил(а): Пример человека") {
 		t.Errorf("the service account's acknowledgement %s: %q", step.Name, text)
 	}
-	t.Logf("service account step %s: %q", step.Name, text[strings.LastIndex(text, "Acknowledged by"):])
+	t.Logf("service account step %s: %q", step.Name, text[strings.LastIndex(text, "Подтвердил"):])
 }
