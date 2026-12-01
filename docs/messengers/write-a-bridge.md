@@ -1096,8 +1096,16 @@ What `layout` has, in the order a message shows it:
 :   `key` (`firing`, `acknowledged`, `snoozed` or `resolved`) for your colour or emoji, and `word`, the status in the
     Route's language.
 
+`order`
+:   The four movable blocks — `fields`, `text` (the summary and the description), `labels` and `alerts` — in the order of
+    the Route's [message layout](../configure/messages-and-templates.md#message-layout), each once. See
+    [The order of the blocks](#the-order-of-the-blocks).
+
 `fields`
-:   A list of `name` and `value`: Severity, Route, Teams (left out when the Alert Group has none) and Started.
+:   A list of `name` and `value`, in the order of the Route's message layout: by default Severity, Route, Teams (left
+    out when the Alert Group has none) and Started. A Route may add "Firing / total", such as `2 / 3`, and any label by
+    its name, with its value, "3 values" when the firing Alerts differ, left out when no Alert has it. Write them as
+    they come.
 
 `summary` and `description`
 :   Two texts, empty when there is none.
@@ -1148,14 +1156,45 @@ open.
 first, then the Alerts, the summary and the labels, while the title, the status, the fields, the people and the links
 stay. A bridge that has to cut more cuts in the same order.
 
-**A `layout` that does not match the protocol** is no reason to refuse the message. The libraries for Go and Python,
-from 0.1.1, drop it, accept the message and give your code `Layout` nil, or `layout` `None`, so that you render the
-`body`, and log one warning with the place and the reason, never the content. A bridge without a library does the same:
-it treats a `layout` it cannot read as absent.
+**A `layout` that does not match the protocol** is no reason to refuse the message, and an `order` that does not match
+it — a block other than the four, one twice, or fewer or more than four — makes the whole `layout` one that does not.
+The libraries for Go and Python, from 0.1.1, drop such a layout, and so do the library releases that carry `order`:
+they accept the message and give your code `Layout` nil, or `layout` `None`, so that you render the `body`, and log one
+warning with the place and the reason, never the content. A bridge without a library does the same: it treats a
+`layout` it cannot read as absent.
+
+### The order of the blocks
+
+An Admin chooses the order of the blocks of a Route's message in
+[the message layout editor](../configure/messages-and-templates.md#message-layout), and `order` carries it. Muster sends
+`order` with every `layout`, in Muster's default order `fields`, `text`, `labels`, `alerts` when the Route has no layout
+of its own:
+
+```json
+{ "order": ["alerts", "fields", "text", "labels"] }
+```
+
+- The names are the four movable blocks, each once, in the layout's order. They sit between the title with the status
+  and the notices.
+- **A block that the Route hides keeps its place in `order` and is empty in `layout`**: `fields` or `labels` is an empty
+  list, `summary` and `description` are empty texts, `alerts` is `null`. Skip the empty block and write the rest in
+  order.
+- The title with the status, the notices, the people, the links and the buttons are not in `order`: they never move.
+- **A bridge that renders `layout` natively follows `order`**; one that ignores it keeps its own order, and nothing
+  breaks. A `layout` without `order`, from an earlier version of Muster, is in the default order. A bridge that renders
+  `body` gets it in the layout's order already.
+
+The Go library's `Layout.Order` is a pointer to a slice of `bridge.LayoutBlock`, nil when Muster sends none, and the
+Python library's `layout.order` is a list of `LayoutBlock`, `None` when Muster sends none. `LayoutBlock` is a string
+type, so the examples below compare its values with `"fields"`, `"text"`, `"labels"` and `"alerts"`. The libraries
+reject an `order` that does not match the protocol before your code runs, as they reject any other invalid `layout`.
+The library releases that carry `order` are the ones whose notes say so; an earlier release does not give your code the
+field.
 
 The examples below render the message for Parley, the fictional messenger of [Start with a library](#start-with-a-library).
 Parley reads `*bold*`, `~strikethrough~`, `` `code` `` and `<@id>` mentions, so a hashtag `#42` and the other
-characters it reads are escaped. They print the same lines for the same message:
+characters it reads are escaped. They lay the movable blocks out by `order`, and print the same lines for the same
+message; for the default order they are:
 
 ```text
 *Acknowledged* KubernetesContainerOOMKilled
@@ -1208,35 +1247,17 @@ func renderLayout(l *bridge.Layout, kind bridge.MessageKind, mentions []bridge.M
 	}
 	add("*%s* %s", parleyEscape(l.Status.Word), parleyEscape(l.Title))
 	add("Alert Group %d", l.Number)
-	for _, f := range l.Fields {
-		add("%s: %s", parleyEscape(f.Name), parleyEscape(f.Value))
-	}
-	for _, text := range []string{l.Summary, l.Description} {
-		if text != "" {
-			lines = append(lines, parleyEscape(text))
+	// The four movable blocks come in the layout's order. A bridge that ignores order keeps an order of its own, which
+	// is also what this one does for a layout from a version of Muster that sends none.
+	order := []string{"fields", "text", "labels", "alerts"}
+	if l.Order != nil {
+		order = order[:0]
+		for _, block := range *l.Order {
+			order = append(order, string(block))
 		}
 	}
-	if len(l.Labels) > 0 {
-		pairs := make([]string, len(l.Labels))
-		for i, label := range l.Labels {
-			pairs[i] = parleyEscape(label.Key) + "=" + parleyEscape(label.Value)
-		}
-		lines = append(lines, strings.Join(pairs, " · "))
-	}
-	if a := l.Alerts; a != nil {
-		values := make([]string, len(a.Values))
-		for i, v := range a.Values {
-			values[i] = parleyEscape(v.Value)
-			if v.Resolved {
-				values[i] = "~" + values[i] + "~"
-			}
-		}
-		line := parleyEscape(a.Label) + ": " + strings.Join(values, ", ")
-		// The bridge counts what it does not show: Muster sends the total, not "…and K more".
-		if more := a.Total - len(a.Values); more > 0 {
-			line += fmt.Sprintf(" …and %d more", more)
-		}
-		lines = append(lines, line)
+	for _, block := range order {
+		lines = append(lines, renderBlock(l, block)...)
 	}
 	for _, notice := range notices {
 		lines = append(lines, parleyEscape(notice))
@@ -1255,6 +1276,49 @@ func renderLayout(l *bridge.Layout, kind bridge.MessageKind, mentions []bridge.M
 		add("%s: %s", parleyEscape(link.Label), link.Url)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// renderBlock writes the lines of one movable block. A block that the Route hides keeps its place in order and is empty
+// in the layout, so it writes no line.
+func renderBlock(l *bridge.Layout, block string) []string {
+	var lines []string
+	switch block {
+	case "fields":
+		for _, f := range l.Fields {
+			lines = append(lines, parleyEscape(f.Name)+": "+parleyEscape(f.Value))
+		}
+	case "text":
+		for _, text := range []string{l.Summary, l.Description} {
+			if text != "" {
+				lines = append(lines, parleyEscape(text))
+			}
+		}
+	case "labels":
+		if len(l.Labels) > 0 {
+			pairs := make([]string, len(l.Labels))
+			for i, label := range l.Labels {
+				pairs[i] = parleyEscape(label.Key) + "=" + parleyEscape(label.Value)
+			}
+			lines = append(lines, strings.Join(pairs, " · "))
+		}
+	case "alerts":
+		if a := l.Alerts; a != nil {
+			values := make([]string, len(a.Values))
+			for i, v := range a.Values {
+				values[i] = parleyEscape(v.Value)
+				if v.Resolved {
+					values[i] = "~" + values[i] + "~"
+				}
+			}
+			line := parleyEscape(a.Label) + ": " + strings.Join(values, ", ")
+			// The bridge counts what it does not show: Muster sends the total, not "…and K more".
+			if more := a.Total - len(a.Values); more > 0 {
+				line += fmt.Sprintf(" …and %d more", more)
+			}
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
 ```
 
@@ -1318,17 +1382,11 @@ def render_layout(layout: Layout, kind: MessageKind, mentions: list[Mention]) ->
         lines.append(f"*{parley_escape(notices.pop(0))}*")
     lines.append(f"*{parley_escape(layout.status.word)}* {parley_escape(layout.title)}")
     lines.append(f"Alert Group {layout.number}")
-    lines += [f"{parley_escape(f.name)}: {parley_escape(f.value)}" for f in layout.fields]
-    lines += [parley_escape(text) for text in (layout.summary, layout.description) if text]
-    if layout.labels:
-        lines.append(" · ".join(f"{parley_escape(l.key)}={parley_escape(l.value)}" for l in layout.labels))
-    if layout.alerts:
-        values = [f"~{parley_escape(v.value)}~" if v.resolved else parley_escape(v.value) for v in layout.alerts.values]
-        line = f"{parley_escape(layout.alerts.label)}: {', '.join(values)}"
-        # The bridge counts what it does not show: Muster sends the total, not "…and K more".
-        if (more := layout.alerts.total - len(values)) > 0:
-            line += f" …and {more} more"
-        lines.append(line)
+    # The four movable blocks come in the layout's order. A bridge that ignores `order` keeps an order of its own, which
+    # is also what this one does for a layout from a version of Muster that sends none.
+    order = [str(block) for block in layout.order] if layout.order else ["fields", "text", "labels", "alerts"]
+    for block in order:
+        lines += render_block(layout, block)
     lines += [parley_escape(notice) for notice in notices]
     if layout.owner:
         lines.append(f"Acknowledged by {person(layout.owner)}")
@@ -1336,6 +1394,30 @@ def render_layout(layout: Layout, kind: MessageKind, mentions: list[Mention]) ->
         lines.append("Paged: " + ", ".join(person(who) for who in layout.assignees))
     lines += [f"{parley_escape(link.label)}: {link.url}" for link in layout.links]
     return "\n".join(lines)
+
+
+def render_block(layout: Layout, block: str) -> list[str]:
+    """Write the lines of one movable block. A block that the Route hides keeps its place in `order` and is empty in
+    the layout, so it writes no line."""
+    match block:
+        case "fields":
+            return [f"{parley_escape(f.name)}: {parley_escape(f.value)}" for f in layout.fields]
+        case "text":
+            return [parley_escape(text) for text in (layout.summary, layout.description) if text]
+        case "labels":
+            if not layout.labels:
+                return []
+            return [" · ".join(f"{parley_escape(l.key)}={parley_escape(l.value)}" for l in layout.labels)]
+        case "alerts":
+            if not layout.alerts:
+                return []
+            values = [f"~{parley_escape(v.value)}~" if v.resolved else parley_escape(v.value) for v in layout.alerts.values]
+            line = f"{parley_escape(layout.alerts.label)}: {', '.join(values)}"
+            # The bridge counts what it does not show: Muster sends the total, not "…and K more".
+            if (more := layout.alerts.total - len(values)) > 0:
+                line += f" …and {more} more"
+            return [line]
+    return []
 ```
 
 ```python

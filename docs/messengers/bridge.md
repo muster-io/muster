@@ -216,7 +216,10 @@ and with the class of the bridge's answer otherwise; a Destination that fails th
 
 - **The envelope.** Every Root message carries its status with a colour and an emoji, the title `#N` and the Alert
   Group's title, the link "Open in Muster" to the Alert Group page, and its text in CommonMark as `body`: the fields,
-  the summary and the description, the key labels, the Alerts, the links, the notices and the footer. A Thread reply
+  the summary and the description, the key labels, the Alerts, the links, the notices and the footer. The fields, the
+  summary and the description, the key labels and the Alerts come in the order that the Route's
+  [message layout](../configure/messages-and-templates.md#message-layout) gives, and a block the layout hides is not in
+  the `body`. A Thread reply
   carries its text in CommonMark. Alert data are escaped, so a label value cannot format the message, link anywhere or
   mention anyone. A Loud message asks the bridge to notify; a Quiet one does not.
 - **Mentions.** A Loud message starts its `body` with its Mentions, each a marker `[@name](muster-mention:m1)` whose
@@ -270,22 +273,26 @@ and with the class of the bridge's answer otherwise; a Destination that fails th
     ```
 
 - **The layout.** Beside `body`, a Root message and a test message carry the same content as structured data in
-  `layout`: the number alone and the title without it, the status as a key and a word, the fields as name and value,
-  the summary and the description, the key labels as key and value, the Alerts by the label that tells them apart
+  `layout`: the number alone and the title without it, the status as a key and a word, `order`, the four movable blocks
+  — `fields`, `text`, `labels` and `alerts` — in the order of the Route's message layout, the fields as name and
+  value, the summary and the description, the key labels as key and value, the Alerts by the label that tells them apart
   with whether each is resolved and how many there are in all, the notices, the people and the links. Its values are
   plain text, never CommonMark, so `Queue *full* on #1` arrives as it is, and the bridge escapes it for its
   messenger. The people are the Owner while the Alert Group is acknowledged, with the `ref` of their entry in
   `mentions` when the message carries their Mention, and `null` in an edit and through a bridge without native
   mentions; its `name` is their display name in Muster, which may differ from the `display_name` of their entry in
   `mentions`. Who snoozed or resolved the Alert Group is only text in a line of `notices`, such as "Snoozed by Bob until
-  …", with no `ref`: a bridge cannot mention them from `layout`. A bridge renders either `body` or `layout`; a bridge
+  …", with no `ref`: a bridge cannot mention them from `layout`. A block that the Route hides keeps its place in `order` and is empty in `layout`; a bridge that renders `layout`
+  follows `order`, skipping the empty block, and one that ignores `order` keeps its own order, as
+  [Write a bridge](write-a-bridge.md#the-order-of-the-blocks) says. A bridge renders either `body` or `layout`; a bridge
   that ignores `layout` works as before. Storm summaries and Thread replies have no `layout`, nor has a Root message
   whose Route has its own Root message template or line template, or that the fallback template shows after a template
   failed, since part of its content exists only in `body`: render `body` whenever `layout` is absent. A test message
   has "🧪 Test message" as the first of its `notices`, which a bridge shows before the rest. A link's `url` is an
   absolute `http` or `https` address as the Route gives it, and may be an IRI, with characters outside ASCII in its
   host or path. The libraries for Go and Python, from 0.1.1, drop a `layout` that does not match the protocol and
-  render `body`, rather than refuse the message. How a bridge renders `layout` is in
+  render `body`, rather than refuse the message; an `order` that does not match it makes the `layout` one that does
+  not, in the library releases that carry `order`. How a bridge renders `layout` is in
   [Render the structured layout](write-a-bridge.md#render-the-structured-layout); the
   [Bridge protocol](../reference/bridge-protocol.md) reference shows its schema, and
   [Messages and templates](../configure/messages-and-templates.md#the-default-message) shows what it says in each
