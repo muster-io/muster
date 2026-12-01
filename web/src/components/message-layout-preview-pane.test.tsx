@@ -294,7 +294,11 @@ describe("the preview pane", () => {
       "infra-telegram",
       "example-bridge",
     ]);
-    expect(optionLabels("Destination")).toEqual(["infra-notice", "infra-telegram", "example-bridge"]);
+    expect(optionLabels("Destination")).toEqual([
+      "infra-notice",
+      "infra-telegram",
+      "example-bridge",
+    ]);
     // The other Alert Group of the picker.
     await userEvent.selectOptions(group(), "AG000000001287");
     await expect
