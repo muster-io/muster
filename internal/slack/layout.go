@@ -561,8 +561,8 @@ func compact(cp messages.Message) messages.Message {
 	return out
 }
 
-// compactFit is compact and how it fitted cp: its Short the message shortened, its Length that of the body laid out,
-// which the section's limit counts (C-38.FR-12); when the notices, footer and links leave no room, every block went.
+// compactFit is compact and how it fitted cp, its Short the message shortened (C-38.FR-12); when the notices, footer
+// and links leave no room, every block went.
 func compactFit(cp messages.Message) (messages.Message, messages.Fit) {
 	cp.Fields, cp.StatusWord = nil, ""
 	tail := messages.Message{Language: cp.Language, Links: cp.Links, Notices: cp.Notices, Footer: cp.Footer,
@@ -582,16 +582,12 @@ func compactFit(cp messages.Message) (messages.Message, messages.Fit) {
 		out := with(fit.Short)
 		n := sectionBound.size(messages.Layout(out, messages.MarkupMrkdwn))
 		if n <= sectionBound.limit {
-			fit.Length = n
 			return out, fit
 		}
 		budget = min(budget*sectionBound.limit/n, budget-1)
 	}
-	out := with(messages.Message{Language: cp.Language})
-	fit := messages.FitTo(cp, 1, messages.MarkupMrkdwn)
-	fit.Short, fit.Shortened = messages.Message{Language: cp.Language}, true
-	fit.Length = sectionBound.size(messages.Layout(out, messages.MarkupMrkdwn))
-	return out, fit
+	short := messages.Message{Language: cp.Language}
+	return with(short), messages.Fit{Short: short, Cut: messages.Cuttable(cp), Shortened: true}
 }
 
 // laidOut is m as its body lays it out for the Destination: without buttons, with the footer of its identity space,

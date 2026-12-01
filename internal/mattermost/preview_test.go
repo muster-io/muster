@@ -84,7 +84,7 @@ func TestPreviewAttachment(t *testing.T) {
 			t.Errorf("%+d: cut %v, length %d, description in the attachment %v", tc.extra, f.Cut, f.Length, kept)
 		}
 		if whole := messages.FitTo(fits, LengthLimit, messages.MarkupMarkdown); tc.cut == nil && len(whole.Cut) == 0 {
-			t.Errorf("the whole message laid out fits too, %d characters: no boundary", whole.Length)
+			t.Errorf("the whole message laid out fits too, cut %v: no boundary", whole.Cut)
 		}
 	}
 

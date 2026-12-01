@@ -6,6 +6,7 @@ package bridge
 import (
 	"encoding/json"
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/muster-io/muster/internal/messages"
 )
@@ -37,7 +38,8 @@ func PreviewFitter(info json.RawMessage) func(messages.Message) messages.Fit {
 		return nil
 	}
 	return func(m messages.Message) messages.Fit {
-		_, f := fitted(withFooterIn(m, 0), i, nil)
+		body, f := fitted(withFooterIn(m, 0), i, nil)
+		f.Length = utf8.RuneCountInString(body)
 		return f
 	}
 }

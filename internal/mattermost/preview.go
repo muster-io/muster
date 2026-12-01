@@ -24,6 +24,7 @@ func PreviewAttachment(m messages.Message, version, publicURL string) (json.RawM
 // fields, which are the attachment's own (C-38.FR-12).
 func PreviewFit(m messages.Message) messages.Fit {
 	_, fit := rootPostFit(m, previewLook("", ""), nil)
+	fit.Length = messages.Length(fit.Short, messages.MarkupMarkdown)
 	return fit
 }
 

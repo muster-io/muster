@@ -89,8 +89,7 @@ func rootPost(m messages.Message, l look, mentions []string) post {
 	return p
 }
 
-// rootPostFit is rootPost and how it fitted m to the limit, its Length that of m without its fields laid out in its
-// markup, which shortening compares with the limit (C-38.FR-12).
+// rootPostFit is rootPost and how it fitted m to the limit, its Short m without its fields as shortened (C-38.FR-12).
 func rootPostFit(m messages.Message, l look, mentions []string) (post, messages.Fit) {
 	m = l.withFooter(m)
 	limit := l.limit

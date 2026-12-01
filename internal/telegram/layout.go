@@ -293,9 +293,8 @@ func fit(m messages.Message, w writer, mentions string, limit int) string {
 	return text
 }
 
-// fitted is fit and how it fitted m: its Short the message shortened, its Length that of the text in UTF-16 code units,
-// as Telegram counts it (C-38.FR-12); when only the heading, the fields, the links and the footer are left, every block
-// went.
+// fitted is fit and how it fitted m, its Short the message shortened (C-38.FR-12); when only the heading, the fields,
+// the links and the footer are left, every block went.
 func fitted(m messages.Message, w writer, mentions string, limit int) (string, messages.Fit) {
 	markup := messages.MarkupHTML
 	if w.plain {
@@ -312,7 +311,6 @@ func fitted(m messages.Message, w writer, mentions string, limit int) (string, m
 		text := w.text(fit.Short, mentions)
 		n := length(text)
 		if n <= limit {
-			fit.Length = n
 			return text, fit
 		}
 		budget -= max(n-limit, 1)
@@ -321,22 +319,17 @@ func fitted(m messages.Message, w writer, mentions string, limit int) (string, m
 		StatusWord: m.StatusWord, Fields: m.Fields, Links: m.Links, Footer: m.Footer, FooterMention: m.FooterMention,
 		FooterName: m.FooterName},
 		max(limit/2-length(mentions), 1), markup)
-	fit := messages.FitTo(m, 1, markup)
-	fit.Short, fit.Shortened = short, true
+	fit := messages.Fit{Short: short, Cut: messages.Cuttable(m), Shortened: true}
 	// The line of links goes whole after the cut rest, so that "Open in Muster" keeps its link.
 	links := short
 	links.Heading, links.StatusWord, links.Fields, links.Footer, links.FooterMention = nil, "", nil, "", ""
 	tail := w.text(links, "")
 	head := short
 	head.Links = nil
-	var text string
 	if room := limit - length(tail) - 1; tail != "" && room > 0 {
-		text = cutEnd(w.text(head, mentions), room, w.plain) + "\n" + tail
-	} else {
-		text = cutEnd(w.text(short, mentions), limit, w.plain)
+		return cutEnd(w.text(head, mentions), room, w.plain) + "\n" + tail, fit
 	}
-	fit.Length = length(text)
-	return text, fit
+	return cutEnd(w.text(short, mentions), limit, w.plain), fit
 }
 
 // cutEnd cuts a text that does not fit at its end; HTML is cut only as plain text would break no tag, so a cut HTML
