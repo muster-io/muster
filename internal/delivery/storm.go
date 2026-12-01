@@ -86,9 +86,15 @@ type storm struct {
 
 // joinStorm counts a new Alert Group of the Route against its Storm: it joins the active Storm, or starts one when
 // the count of the last minute exceeds the Storm threshold — with the calm check, the hint and the storm_started line,
-// which later logs once the dispatcher's transaction committed — and returns the Storm, or nil when there is none.
+// which later logs once the dispatcher's transaction committed — and returns the Storm, or nil when there is none. An
+// Alert Group created while Maintenance windows keep it back counts toward no Storm threshold of its Route and is in no
+// Storm summary (C-34.FR-12, C-11.FR-6): it only takes the active Storm FOR SHARE, as any other rendering does, and the
+// count of the last minute leaves out the Alert Groups kept back when it is taken (CountRecentGroups).
 func (s *Service) joinStorm(ctx context.Context, q queries, g *groups.Group, route dbgen.GetRouteDeliveryRow,
 	now time.Time, later func(func(ctx context.Context))) (*storm, error) {
+	if g.KeptBack {
+		return s.activeStorm(ctx, q, g.RouteID)
+	}
 	joined, err := q.JoinStorm(ctx, dbgen.JoinStormParams{OrgID: s.orgID, RouteID: g.RouteID, Urgent: g.Urgent,
 		AlertGroupID: g.ID})
 	if err == nil {

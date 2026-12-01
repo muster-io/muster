@@ -31,8 +31,10 @@ import (
 // event — every row of the lifecycle event tables, Quiet ones and those with nothing to show in a messenger included,
 // never a delivery event — for each events-mode Destination of the Alert Group's Route, with a new webhook-id and the
 // version 1 body rendered at that moment, whether the Destination is Broken or a Storm holds the Alert Group. The
-// worker claims only the head event of each Alert Group and Destination, so that the events of an Alert Group are
-// sent in order and at least once, never collapsed, while other Alert Groups do not wait; a retry keeps the webhook-id
+// Maintenance windows that keep an Alert Group back hold none of its events either, and its body says so in
+// alert_group.kept_back (C-34.FR-12). The worker claims only the head event of each Alert Group and Destination, so
+// that the events of an Alert Group are sent in order and at least once, never collapsed, while other Alert Groups do
+// not wait; a retry keeps the webhook-id
 // and the body. escalation_webhook is the one event that does not fan out: it is queued only for the outgoing webhook
 // Destination its step names, whether or not that Destination is one of the Alert Group's, with the Alert Group's
 // sequence, so that a Destination that is also one of the Alert Group's receives it in order among its other events
@@ -453,10 +455,13 @@ func (w *Worker) releaseEvent(ctx context.Context, q queries, org, id int64, rea
 // delivered while the Alert Group is still unmarked, when its created event was delivered there, or at now when none
 // was (a webhook added to a Route with open Alert Groups, or a created event not delivered). It starts the Escalation
 // chains, as an Alert made the Alert Group (C-32.FR-5): no change of configuration releases an event. An
-// escalation_webhook is no Publication: its Destination need not be one of the Alert Group's (C-32.FR-13).
+// escalation_webhook is no Publication: its Destination need not be one of the Alert Group's (C-32.FR-13). Nor is an
+// event delivered while Maintenance windows keep the Alert Group back, whose events go on while nothing else is
+// delivered: a Route whose only Destination is such a webhook starts no ack timeout and no chain until they release it
+// (C-34.FR-12, C-17.FR-1).
 func (w *Worker) eventPublished(ctx context.Context, q queries, org int64, a eventAttempt, now time.Time,
 	logs *after) error {
-	if !a.row.GroupUnpublished || a.row.Event == string(groups.EventEscalationWebhook) {
+	if !a.row.GroupUnpublished || a.row.GroupKeptBack || a.row.Event == string(groups.EventEscalationWebhook) {
 		return nil
 	}
 	at := now

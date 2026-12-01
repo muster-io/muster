@@ -306,6 +306,31 @@ func TestAlertsLine(t *testing.T) {
 
 // TestFootersAndNotices: every status has its footer and buttons; the notices apply when their condition holds; times
 // are absolute in organization.time_zone; Russian per route.language.
+// TestMaintenanceMarkOnTheDefault is C-34.FR-11 on the built-in Root message: the mark "In a Maintenance window until
+// {time}" follows the notices of the status, in English and in Russian, in the Organization's time zone and with its
+// date, made safe in every markup, and the buttons stay, so that a press on a kept-back Alert Group's Root message is
+// answered as usual (C-34.FR-10).
+func TestMaintenanceMarkOnTheDefault(t *testing.T) {
+	r := newRenderer(t)
+	for _, c := range []struct {
+		lang, tz, want string
+	}{
+		{"en", "", "In a Maintenance window until 2026-10-05 02:05 UTC"},
+		{"ru", "Europe/Moscow", "В окне обслуживания до 2026-10-05 05:05 MSK"},
+	} {
+		src := source("firing", 2)
+		src.Route.Language, src.TimeZone, src.Unclaimed = c.lang, c.tz, true
+		for _, mk := range []Markup{MarkupMarkdown, MarkupHTML, MarkupCommonMark, MarkupMrkdwn} {
+			rd := r.Root(src, mk)
+			m := MaintenanceNote(rd.Message, t0.Add(12*time.Hour))
+			if len(m.Notices) != 2 || m.Notices[1] != c.want || !strings.Contains(m.Text(), c.want) ||
+				len(m.Buttons) != len(rd.Message.Buttons) || len(m.Buttons) == 0 {
+				t.Errorf("%s %s: notices %q, buttons %d", c.lang, mk, m.Notices, len(m.Buttons))
+			}
+		}
+	}
+}
+
 func TestFootersAndNotices(t *testing.T) {
 	r := newRenderer(t)
 	until := t0.Add(2 * time.Hour)

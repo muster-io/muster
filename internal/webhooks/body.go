@@ -120,6 +120,9 @@ type AlertGroup struct {
 	// Assignees are its Assignees with the owning Teams of their chains (C-32.FR-12), none once acknowledged, snoozed
 	// or resolved; the Owner is named without a Team (P-89).
 	Assignees []Assignee `json:"assignees"`
+	// KeptBack says that Maintenance windows keep the Alert Group back: nothing else is delivered for it, while the
+	// events mode receives every event (C-34.FR-12, FR-21).
+	KeptBack bool `json:"kept_back"`
 }
 
 // Assignee is an Assignee of the Alert Group (WebhookAssignee): the User, and the owning Team of their chain, null for
@@ -175,7 +178,8 @@ func (s *Service) eventBodies(ctx context.Context, q bodyQueries, in delivery.Ev
 		Route: RouteRef{ID: in.RoutePublicID, Name: in.RouteName}, Urgent: g.Urgent,
 		SeverityLevel: string(g.Severity), StartedAt: g.CreatedAt.UTC(), ResolvedAt: utc(g.ResolvedAt),
 		SnoozeUntil: utc(g.SnoozeUntil), ReopenCount: g.ReopenCount,
-		URL: strings.TrimSuffix(s.cfg.PublicURL, "/") + "/alert-groups/" + g.PublicID}
+		URL:      strings.TrimSuffix(s.cfg.PublicURL, "/") + "/alert-groups/" + g.PublicID,
+		KeptBack: g.KeptBack}
 	if g.OwnerUserID != nil {
 		u, err := q.GetBodyUser(ctx, dbgen.GetBodyUserParams{OrgID: s.orgID, ID: *g.OwnerUserID})
 		if err != nil {

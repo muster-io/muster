@@ -39,4 +39,6 @@ export interface WebhookAlertGroup {
   teams: WebhookTeam[];
   /** The Assignees of the Alert Group (C-32.FR-12), each with the owning Team of their chain; empty once acknowledged, snoozed or resolved. The Owner is `owner`, named without a Team. */
   assignees: WebhookAssignee[];
+  /** True while Maintenance windows keep the Alert Group back (C-34.FR-12, FR-21). Nothing else is delivered for it then, while the events mode receives every event, `maintenance_started` and `maintenance_ended` included; a delivered `created` is then not its first Publication. */
+  kept_back: boolean;
 }

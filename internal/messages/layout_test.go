@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/muster-io/muster/internal/links"
 	"github.com/muster-io/muster/internal/mentions"
@@ -399,6 +400,36 @@ func TestLayoutInTheDesiredState(t *testing.T) {
 		if reflect.DeepEqual(LayoutOf(cp), LayoutOf(m)) || string(changed) == string(payload) {
 			t.Errorf("%s: the layout or the payload did not change", name)
 		}
+	}
+}
+
+// TestLayoutCarriesMaintenanceMark is C-34.FR-11 with C-29.FR-8: the `layout` a bridge receives of a Root message whose
+// Alert Group a Maintenance window keeps back carries the mark "In a Maintenance window until {time}" among its
+// notices, before the footer's line, in the Root message's data and not only in its rendered text, also once the
+// Desired state is stored and read back; the compact default keeps its layout.
+func TestLayoutCarriesMaintenanceMark(t *testing.T) {
+	r := newRenderer(t)
+	src := source("firing", 3)
+	src.Unclaimed = true
+	m := MaintenanceNote(r.Root(src, MarkupCommonMark).Message, t0.Add(time.Hour))
+	payload, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored Message
+	if err := json.Unmarshal(payload, &restored); err != nil {
+		t.Fatal(err)
+	}
+	const mark = "In a Maintenance window until 2026-10-04 15:05 UTC"
+	for _, msg := range []Message{m, restored} {
+		l := LayoutOf(msg)
+		if !HasLayout(msg) || !slices.Contains(l.Notices, mark) ||
+			slices.Index(l.Notices, mark) != slices.Index(l.Notices, T("en", "notice.unclaimed", nil))+1 {
+			t.Errorf("the layout's notices %q", l.Notices)
+		}
+	}
+	if !strings.Contains(m.Text(), mark) {
+		t.Errorf("the rendered text %q", m.Text())
 	}
 }
 

@@ -1330,6 +1330,11 @@ func TestDestinationJoined(t *testing.T) {
 		if joinsByAlerts(&change{entries: []entry{{Event: EventTeamJoined}}}, resolved) {
 			t.Error("a resolved alert group joins")
 		}
+		// While Maintenance windows keep it back, destination_joined waits for the end (C-26.FR-5, C-34.FR-11).
+		kept := &Group{FirstPublishedAt: &t0, Status: StatusFiring, KeptBack: true}
+		if joinsByAlerts(&change{entries: []entry{{Event: EventAlertsAdded}, {Event: EventSeverityRaised}}}, kept) {
+			t.Error("a kept-back alert group joins")
+		}
 		for _, e := range []entry{{Event: EventTeamJoined}, {Event: EventSeverityRaised},
 			{Event: EventUrgencyRaised, Variant: VariantRemoves}} {
 			if !joinsByAlerts(&change{entries: []entry{{Event: EventAlertsAdded}, e}}, g) ||

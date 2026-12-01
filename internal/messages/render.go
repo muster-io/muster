@@ -684,6 +684,16 @@ func LateNote(m Message, started, resolved time.Time) Message {
 	return m
 }
 
+// MaintenanceNote adds the mark of a Root message whose Alert Group a Maintenance window keeps back to m (C-34.FR-11):
+// "In a Maintenance window until {time}", with until in m's time zone and its date, since a window may end on another
+// day. Unlike the other notes it is part of the Desired state, so the Root messages are edited when it comes and goes,
+// and the `layout` a bridge receives carries it among its notices (C-29.FR-8).
+func MaintenanceNote(m Message, until time.Time) Message {
+	m.Notices = append(append([]string{}, m.Notices...), T(m.Language, "notice.maintenance",
+		Args{"time": FullTime(until, m.TimeZone)}))
+	return m
+}
+
 // DeletedNote adds the note of a Root message published again after it was deleted in the messenger (C-11.FR-13).
 func DeletedNote(m Message, at time.Time) Message {
 	m.Notices = append(m.Notices, T(m.Language, "notice.deleted", Args{"time": NoteTime(at, m.TimeZone)}))

@@ -62,8 +62,8 @@ func (s *Service) RefreshButtons(ctx context.Context, groupID, destinationID int
 		}
 		status := groups.Status(g.Status)
 		view := GroupView{ID: g.ID, PublicID: g.PublicID, Number: g.Number, Title: g.Title, Status: status,
-			Urgent: g.Urgent}
-		roots, err := s.renderer.Roots(ctx, tx, view, markupsOf([]string{row.DestinationType}))
+			Urgent: g.Urgent, KeptBack: g.KeptBack}
+		roots, err := s.roots(ctx, tx, q, view, markupsOf([]string{row.DestinationType}))
 		if err != nil {
 			return fmt.Errorf("render alert group #%d: %w", g.Number, err)
 		}

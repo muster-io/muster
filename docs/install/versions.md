@@ -165,7 +165,37 @@ while the schema is still dirty.
 
     4. Start the 0.2.3 replica again, or run `muster migrate`.
 
-    A 0.2.2 replica that starts after these migrations refuses schema 65 with `schema_too_new`, so going back to
+    Migration 0066 lets a Maintenance window hold the Publication of an Alert Group it keeps back, none after the
+    upgrade, as every existing delivery reads not held, and replaces the index the delivery worker claims due
+    deliveries through by one that leaves the held ones out. It is expand only: a 0.2.2 replica that still runs during a
+    rolling update neither reads nor writes the new column and keeps nothing back, so it may publish an Alert Group
+    that a window keeps back, and it may claim its due deliveries more slowly until it stops. It runs in two
+    transactions, each under a `lock_timeout` of 5 seconds and a `statement_timeout` of 5 minutes: the first adds the
+    column, the second builds the new index of `deliveries` while it holds the table's lock, so an installation with
+    many deliveries can expect delivery to pause briefly while it runs, and drops the index it replaces. A failure
+    leaves the schema recorded as dirty at version 66. To recover, with the same database role as Muster:
+
+    1. Check whether the first transaction took effect:
+
+        ```sql
+        SELECT count(*) FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = 'deliveries' AND column_name = 'held_by_maintenance';
+        ```
+
+    2. If it returns 0, clear the failed attempt: `UPDATE schema_migrations SET version = 65, dirty = false;`.
+    3. If it returns 1, finish the second transaction and clear the mark:
+
+        ```sql
+        CREATE INDEX IF NOT EXISTS deliveries_due_v3_idx
+            ON deliveries (org_id, urgent DESC, configuration_only, next_attempt_at)
+            WHERE state = 'pending' AND NOT held_by_maintenance;
+        DROP INDEX IF EXISTS deliveries_due_v2_idx;
+        UPDATE schema_migrations SET dirty = false;
+        ```
+
+    4. Start the 0.2.3 replica again, or run `muster migrate`.
+
+    A 0.2.2 replica that starts after these migrations refuses schema 66 with `schema_too_new`, so going back to
     0.2.2 needs the database backup taken before the upgrade, as [Upgrades](../operations/upgrades.md) describes.
 
 0.2.2
