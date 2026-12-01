@@ -146,9 +146,9 @@ func TestLayoutPreview(t *testing.T) {
 	}
 	twelve := c.fire("c2", "NodeDiskPressure", map[string]string{"summary": "Disk pressure on the nodes",
 		"description": strings.Repeat("The kubelet reports disk pressure. ", 12)}, nodes...)
-	other := c.fire("p1", "PaymentsDown", map[string]string{"summary": "Payments *fail*"},
-		map[string]string{"category": "payments", "severity": "critical", "pod": "<pay-1>"},
-		map[string]string{"category": "payments", "severity": "critical", "pod": "<pay-2>"})
+	pay := []map[string]string{{"category": "payments", "severity": "critical", "pod": "<pay-1>"},
+		{"category": "payments", "severity": "critical", "pod": "<pay-2>"}}
+	other := c.fire("p1", "PaymentsDown", map[string]string{"summary": "Payments *fail*"}, pay...)
 	n := c.number(g)
 	c.root(n)
 	c.settled()
@@ -292,8 +292,18 @@ func TestLayoutPreview(t *testing.T) {
 		t.Errorf("the deliveries and their Desired states %d, before %d; open_group_updates %d", d, desired, u)
 	}
 
-	// C-38.FR-11: a resolved Alert Group past retention.alert_details is offered no more.
-	c.command(other, "resolve")
+	// C-38.FR-11: a resolved Alert Group past retention.alert_details is offered no more: its Alerts resolve, then the
+	// clock passes 91 days and the Leader removes its details.
+	for i, l := range pay {
+		b, _ := json.Marshal(l)
+		c.alert("p1", fmt.Sprint("p1-", i), string(b), `,"status":"resolved"`)
+	}
+	c.notify("p1", "resolved")
+	eventually(t, "the alert group to resolve", func() bool { return c.alertGroup(other)["status"] == "resolved" })
+	if a := c.api.do(http.MethodPost, "/api/v1/template-previews", fmt.Sprintf(`{"kind":"root_message",`+
+		`"template":"","route_id":%q,"alert_group_id":%q}`, route, other)); a.status != http.StatusOK {
+		t.Errorf("resolved within retention = %d %s", a.status, a.body)
+	}
 	advance(t, r, 91*86400)
 	eventually(t, "the leader to purge the details", func() bool {
 		return h.count(t, `SELECT count(*) FROM alert_group_alerts m JOIN alert_groups g ON g.id = m.alert_group_id
