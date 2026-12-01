@@ -13,6 +13,9 @@
 -- name: ListWindows :many
 SELECT w.id, w.public_id, w.object_type, w.starts_at, w.ends_at, w.reason, w.urgent_passes, w.created_at,
        w.closed_at, w.version,
+       (SELECT count(*)
+        FROM alert_group_maintenance_windows k
+        WHERE k.org_id = w.org_id AND k.maintenance_window_id = w.id)::bigint AS kept_back_count,
        coalesce(i.public_id, r.public_id, t.public_id)::text AS object_public_id,
        coalesce(i.name, r.name, t.name)::text AS object_name,
        u.public_id AS by_user_public_id, u.name AS by_user_name, u.login AS by_user_login,
@@ -53,6 +56,9 @@ LIMIT @page_size;
 -- name: ListActiveWindows :many
 SELECT w.id, w.public_id, w.object_type, w.starts_at, w.ends_at, w.reason, w.urgent_passes, w.created_at,
        w.closed_at, w.version,
+       (SELECT count(*)
+        FROM alert_group_maintenance_windows k
+        WHERE k.org_id = w.org_id AND k.maintenance_window_id = w.id)::bigint AS kept_back_count,
        coalesce(i.public_id, r.public_id, t.public_id)::text AS object_public_id,
        coalesce(i.name, r.name, t.name)::text AS object_name,
        u.public_id AS by_user_public_id, u.name AS by_user_name, u.login AS by_user_login,
@@ -82,6 +88,9 @@ LIMIT @page_size;
 -- name: GetWindow :one
 SELECT w.id, w.public_id, w.object_type, w.starts_at, w.ends_at, w.reason, w.urgent_passes, w.created_at,
        w.closed_at, w.version,
+       (SELECT count(*)
+        FROM alert_group_maintenance_windows k
+        WHERE k.org_id = w.org_id AND k.maintenance_window_id = w.id)::bigint AS kept_back_count,
        coalesce(i.public_id, r.public_id, t.public_id)::text AS object_public_id,
        coalesce(i.name, r.name, t.name)::text AS object_name,
        u.public_id AS by_user_public_id, u.name AS by_user_name, u.login AS by_user_login,
@@ -250,3 +259,95 @@ WITH doomed AS MATERIALIZED (
 DELETE FROM maintenance_windows m
 USING doomed d
 WHERE m.org_id = @org_id AND m.id = d.id;
+
+-- Which Alert Groups a window keeps back (C-34.FR-6 to FR-10, keepback.go): a window keeps something back while it is
+-- active at @now, the business clock — started, not ended, not closed early — and its release was not queued; the
+-- end, the early close and the close with its object stamp released_at under the window's row lock.
+
+-- AnyActiveWindow asks whether any window of the Organization is active at @now, before any other query of the
+-- decision: maintenance_windows_ends_at_idx reads only the windows that have not ended, so with none active a Snapshot
+-- pays this one index probe per decision.
+-- name: AnyActiveWindow :one
+SELECT EXISTS (
+    SELECT 1
+    FROM maintenance_windows
+    WHERE org_id = @org_id AND ends_at > @now AND starts_at <= @now AND closed_at IS NULL AND released_at IS NULL
+)::boolean;
+
+-- ListBuiltinIntegrations names the built-in Integration among the Integrations @ids, whose Alerts are Internal alerts
+-- (C-06.FR-14); none when it is not among them.
+-- name: ListBuiltinIntegrations :many
+SELECT id
+FROM integrations
+WHERE org_id = @org_id AND id = ANY(@ids::bigint[]) AND builtin;
+
+-- ListInternalAlertIntegrations reads, for the Alerts of the Alert Group @alert_group_id of the built-in Integration
+-- @builtin_id, the Integration each is about: the one its integration label names by its public_id (C-34.FR-22), or
+-- the built-in Integration itself for an Alert without the label or whose label names none.
+-- name: ListInternalAlertIntegrations :many
+SELECT DISTINCT coalesce(li.id, a.integration_id)::bigint AS integration_id
+FROM alert_group_alerts m
+JOIN alerts a ON a.org_id = m.org_id AND a.id = m.alert_id
+LEFT JOIN integrations li ON li.org_id = a.org_id AND li.public_id = a.labels ->> 'integration'
+WHERE m.org_id = @org_id AND m.alert_group_id = @alert_group_id AND a.integration_id = @builtin_id::bigint;
+
+-- ListAlertGroupTeams reads the Teams of an Alert Group (C-25.FR-6), those of every Alert that ever joined it.
+-- name: ListAlertGroupTeams :many
+SELECT team_id
+FROM alert_group_teams
+WHERE org_id = @org_id AND alert_group_id = @alert_group_id
+ORDER BY team_id;
+
+-- ListCoveringWindows reads, without a lock, the windows active at @now of the Route @route_id, of the Integrations
+-- @integration_ids and of the Teams @team_ids, in id order, with their object and urgent_passes.
+-- name: ListCoveringWindows :many
+SELECT w.id, w.object_type, coalesce(w.integration_id, w.route_id, w.team_id)::bigint AS object_id, w.urgent_passes
+FROM maintenance_windows w
+WHERE w.org_id = @org_id AND w.ends_at > @now AND w.starts_at <= @now AND w.closed_at IS NULL
+  AND w.released_at IS NULL
+  AND (w.route_id = @route_id::bigint OR w.integration_id = ANY(@integration_ids::bigint[])
+       OR w.team_id = ANY(@team_ids::bigint[]))
+ORDER BY w.id;
+
+-- ShareIntegrations, ShareRoutes and ShareTeams lock the objects of the windows that keep an Alert Group back FOR KEY
+-- SHARE, in id order, before the windows (lock order: object, then window). The deletion of an Integration locks it
+-- FOR UPDATE and then its windows, so it waits here for a decision or the decision waits for it; the deletions of a
+-- Route and of a Team lock their row FOR NO KEY UPDATE, which FOR KEY SHARE lets through, and keep the order by the
+-- locks around the decision (keepback.go). FOR KEY SHARE lets the updates of a Snapshot's own Integration row through.
+-- name: ShareIntegrations :many
+SELECT id
+FROM integrations
+WHERE org_id = @org_id AND id = ANY(@ids::bigint[])
+ORDER BY id
+FOR KEY SHARE;
+
+-- name: ShareRoutes :many
+SELECT id
+FROM routes
+WHERE org_id = @org_id AND id = ANY(@ids::bigint[])
+ORDER BY id
+FOR KEY SHARE;
+
+-- name: ShareTeams :many
+SELECT id
+FROM teams
+WHERE org_id = @org_id AND id = ANY(@ids::bigint[])
+ORDER BY id
+FOR KEY SHARE;
+
+-- ShareWindows reads the windows @ids FOR SHARE, in id order, with what decides whether each is active: a window whose
+-- end, early close or object's deletion stamped released_at while this transaction waited keeps nothing back, and a
+-- creation or a move that locked it first is listed in alert_group_maintenance_windows before its release row exists.
+-- name: ShareWindows :many
+SELECT id, object_type, coalesce(integration_id, route_id, team_id)::bigint AS object_id, urgent_passes, starts_at,
+       ends_at, closed_at, released_at
+FROM maintenance_windows
+WHERE org_id = @org_id AND id = ANY(@ids::bigint[])
+ORDER BY id
+FOR SHARE;
+
+-- CountKeptBack counts the Alert Groups that the windows @ids keep back, each once.
+-- name: CountKeptBack :one
+SELECT count(DISTINCT k.alert_group_id)::bigint
+FROM alert_group_maintenance_windows k
+WHERE k.org_id = @org_id AND k.maintenance_window_id = ANY(@ids::bigint[]);

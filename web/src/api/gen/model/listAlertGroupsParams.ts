@@ -5,6 +5,7 @@
 import type { AgAssigneeParameter } from './agAssigneeParameter';
 import type { AgDeliveryProblemParameter } from './agDeliveryProblemParameter';
 import type { AgIntegrationParameter } from './agIntegrationParameter';
+import type { AgKeptBackParameter } from './agKeptBackParameter';
 import type { AgLabelColumnsParameter } from './agLabelColumnsParameter';
 import type { AgNumberParameter } from './agNumberParameter';
 import type { AgOwnerParameter } from './agOwnerParameter';
@@ -97,6 +98,10 @@ delivery_problem?: AgDeliveryProblemParameter;
  * Only Unclaimed Alert Groups.
  */
 unclaimed?: AgUnclaimedParameter;
+/**
+ * Only the Alert Groups a Maintenance window keeps back (C-34.FR-21), or, with `false`, the others.
+ */
+kept_back?: AgKeptBackParameter;
 /**
  * Start of the time range (RFC 3339, UTC).
  */

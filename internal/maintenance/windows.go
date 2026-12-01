@@ -129,7 +129,7 @@ type Window struct {
 	CreatedAt    time.Time
 	// ClosedAt is the early close, which set End to the same time; nil for none.
 	ClosedAt *time.Time
-	// KeptBackCount is the number of Alert Groups the window keeps back; nothing is kept back yet, so it is 0.
+	// KeptBackCount is the number of Alert Groups the window keeps back (alert_group_maintenance_windows).
 	KeptBackCount int64
 	Version       int64
 }
@@ -218,6 +218,7 @@ type Queries interface {
 	LockTeamWindows(ctx context.Context, arg dbgen.LockTeamWindowsParams) ([]string, error)
 	GetRetentionAuditLogDays(ctx context.Context, orgID int64) (int64, error)
 	DeleteEndedWindows(ctx context.Context, arg dbgen.DeleteEndedWindowsParams) (int64, error)
+	CountKeptBack(ctx context.Context, arg dbgen.CountKeptBackParams) (int64, error)
 	audit.Store
 	Notify(ctx context.Context, h db.Hint) error
 }
@@ -314,6 +315,7 @@ type windowRow struct {
 	CreatedAt                time.Time
 	ClosedAt                 pgtype.Timestamptz
 	Version                  int64
+	KeptBackCount            int64
 	ObjectPublicID           string
 	ObjectName               string
 	ByUserPublicID           pgtype.Text
@@ -328,7 +330,7 @@ type windowRow struct {
 // windowOf is the window of r with its state at now.
 func windowOf(r windowRow, now time.Time) Window {
 	w := Window{ID: r.ID, PublicID: r.PublicID, Start: r.StartsAt.UTC(), End: r.EndsAt.UTC(), Reason: r.Reason,
-		UrgentPasses: r.UrgentPasses, CreatedAt: r.CreatedAt.UTC(), Version: r.Version,
+		UrgentPasses: r.UrgentPasses, CreatedAt: r.CreatedAt.UTC(), Version: r.Version, KeptBackCount: r.KeptBackCount,
 		Object: Object{Type: r.ObjectType, PublicID: r.ObjectPublicID, Name: r.ObjectName}}
 	w.State = StateAt(w.Start, w.End, r.ClosedAt.Valid, now)
 	if r.ClosedAt.Valid {
@@ -446,10 +448,19 @@ func (s *Service) Active(ctx context.Context, objectType, objectID string) (Obje
 			err)
 	}
 	out := ObjectMaintenance{Windows: make([]Window, 0, len(rows))}
+	ids := make([]int64, 0, len(rows))
 	for _, r := range rows {
-		w := windowOf(windowRow(r), now)
-		out.Windows = append(out.Windows, w)
-		out.KeptBackCount += w.KeptBackCount
+		out.Windows = append(out.Windows, windowOf(windowRow(r), now))
+		ids = append(ids, r.ID)
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	// An Alert Group that two windows of the object keep back counts once.
+	if out.KeptBackCount, err = s.store.CountKeptBack(ctx, dbgen.CountKeptBackParams{OrgID: s.orgID,
+		Ids: ids}); err != nil {
+		return ObjectMaintenance{}, fmt.Errorf("count the alert groups kept back by the %s %s: %w", objectType, id,
+			err)
 	}
 	return out, nil
 }

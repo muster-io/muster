@@ -138,10 +138,10 @@ export const ListRoutesResponse = zod.object({
 }).describe('Who opened or planned the window.'),
   "created_at": zod.iso.datetime({"offset":true}),
   "closed_at": zod.iso.datetime({"offset":true}).nullable().describe('When the window was closed early with `endMaintenanceWindow`; null otherwise.'),
-  "kept_back_count": zod.int().min(listRoutesResponseItemsItemTwoMaintenanceWindowsItemTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now; 0 in this version, which keeps none back yet.'),
+  "kept_back_count": zod.int().min(listRoutesResponseItemsItemTwoMaintenanceWindowsItemTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now, those resolved while kept back included.'),
   "etag": zod.string().describe('The same value as the `ETag` header; send it as `If-Match` on the next update.')
 }))).describe('Its active Maintenance windows, the earliest start first; at most 500, the 500 that started first.'),
-  "kept_back_count": zod.int().min(listRoutesResponseItemsItemTwoMaintenanceKeptBackCountMin).describe('The Alert Groups these windows keep back; 0 in this version, which keeps none back yet.')
+  "kept_back_count": zod.int().min(listRoutesResponseItemsItemTwoMaintenanceKeptBackCountMin).describe('The Alert Groups these windows keep back, each counted once however many of them keep it back.')
 }).optional().describe('Set on `getRoute` for a caller who holds `maintenance:read`, omitted otherwise. The Default route may have windows like any Route.'),
   "position": zod.int().describe('Zero-based position in evaluation order; the Default route is last.'),
   "is_default": zod.boolean(),
@@ -392,10 +392,10 @@ export const CreateRouteResponse = zod.object({
 }).describe('Who opened or planned the window.'),
   "created_at": zod.iso.datetime({"offset":true}),
   "closed_at": zod.iso.datetime({"offset":true}).nullable().describe('When the window was closed early with `endMaintenanceWindow`; null otherwise.'),
-  "kept_back_count": zod.int().min(createRouteResponseTwoMaintenanceWindowsItemTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now; 0 in this version, which keeps none back yet.'),
+  "kept_back_count": zod.int().min(createRouteResponseTwoMaintenanceWindowsItemTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now, those resolved while kept back included.'),
   "etag": zod.string().describe('The same value as the `ETag` header; send it as `If-Match` on the next update.')
 }))).describe('Its active Maintenance windows, the earliest start first; at most 500, the 500 that started first.'),
-  "kept_back_count": zod.int().min(createRouteResponseTwoMaintenanceKeptBackCountMin).describe('The Alert Groups these windows keep back; 0 in this version, which keeps none back yet.')
+  "kept_back_count": zod.int().min(createRouteResponseTwoMaintenanceKeptBackCountMin).describe('The Alert Groups these windows keep back, each counted once however many of them keep it back.')
 }).optional().describe('Set on `getRoute` for a caller who holds `maintenance:read`, omitted otherwise. The Default route may have windows like any Route.'),
   "position": zod.int().describe('Zero-based position in evaluation order; the Default route is last.'),
   "is_default": zod.boolean(),
@@ -568,10 +568,10 @@ export const GetRouteResponse = zod.object({
 }).describe('Who opened or planned the window.'),
   "created_at": zod.iso.datetime({"offset":true}),
   "closed_at": zod.iso.datetime({"offset":true}).nullable().describe('When the window was closed early with `endMaintenanceWindow`; null otherwise.'),
-  "kept_back_count": zod.int().min(getRouteResponseTwoMaintenanceWindowsItemTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now; 0 in this version, which keeps none back yet.'),
+  "kept_back_count": zod.int().min(getRouteResponseTwoMaintenanceWindowsItemTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now, those resolved while kept back included.'),
   "etag": zod.string().describe('The same value as the `ETag` header; send it as `If-Match` on the next update.')
 }))).describe('Its active Maintenance windows, the earliest start first; at most 500, the 500 that started first.'),
-  "kept_back_count": zod.int().min(getRouteResponseTwoMaintenanceKeptBackCountMin).describe('The Alert Groups these windows keep back; 0 in this version, which keeps none back yet.')
+  "kept_back_count": zod.int().min(getRouteResponseTwoMaintenanceKeptBackCountMin).describe('The Alert Groups these windows keep back, each counted once however many of them keep it back.')
 }).optional().describe('Set on `getRoute` for a caller who holds `maintenance:read`, omitted otherwise. The Default route may have windows like any Route.'),
   "position": zod.int().describe('Zero-based position in evaluation order; the Default route is last.'),
   "is_default": zod.boolean(),
@@ -832,10 +832,10 @@ export const UpdateRouteResponse = zod.object({
 }).describe('Who opened or planned the window.'),
   "created_at": zod.iso.datetime({"offset":true}),
   "closed_at": zod.iso.datetime({"offset":true}).nullable().describe('When the window was closed early with `endMaintenanceWindow`; null otherwise.'),
-  "kept_back_count": zod.int().min(updateRouteResponseTwoMaintenanceWindowsItemTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now; 0 in this version, which keeps none back yet.'),
+  "kept_back_count": zod.int().min(updateRouteResponseTwoMaintenanceWindowsItemTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now, those resolved while kept back included.'),
   "etag": zod.string().describe('The same value as the `ETag` header; send it as `If-Match` on the next update.')
 }))).describe('Its active Maintenance windows, the earliest start first; at most 500, the 500 that started first.'),
-  "kept_back_count": zod.int().min(updateRouteResponseTwoMaintenanceKeptBackCountMin).describe('The Alert Groups these windows keep back; 0 in this version, which keeps none back yet.')
+  "kept_back_count": zod.int().min(updateRouteResponseTwoMaintenanceKeptBackCountMin).describe('The Alert Groups these windows keep back, each counted once however many of them keep it back.')
 }).optional().describe('Set on `getRoute` for a caller who holds `maintenance:read`, omitted otherwise. The Default route may have windows like any Route.'),
   "position": zod.int().describe('Zero-based position in evaluation order; the Default route is last.'),
   "is_default": zod.boolean(),
@@ -1031,10 +1031,10 @@ export const ReorderRoutesResponse = zod.object({
 }).describe('Who opened or planned the window.'),
   "created_at": zod.iso.datetime({"offset":true}),
   "closed_at": zod.iso.datetime({"offset":true}).nullable().describe('When the window was closed early with `endMaintenanceWindow`; null otherwise.'),
-  "kept_back_count": zod.int().min(reorderRoutesResponseItemsItemTwoMaintenanceWindowsItemTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now; 0 in this version, which keeps none back yet.'),
+  "kept_back_count": zod.int().min(reorderRoutesResponseItemsItemTwoMaintenanceWindowsItemTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now, those resolved while kept back included.'),
   "etag": zod.string().describe('The same value as the `ETag` header; send it as `If-Match` on the next update.')
 }))).describe('Its active Maintenance windows, the earliest start first; at most 500, the 500 that started first.'),
-  "kept_back_count": zod.int().min(reorderRoutesResponseItemsItemTwoMaintenanceKeptBackCountMin).describe('The Alert Groups these windows keep back; 0 in this version, which keeps none back yet.')
+  "kept_back_count": zod.int().min(reorderRoutesResponseItemsItemTwoMaintenanceKeptBackCountMin).describe('The Alert Groups these windows keep back, each counted once however many of them keep it back.')
 }).optional().describe('Set on `getRoute` for a caller who holds `maintenance:read`, omitted otherwise. The Default route may have windows like any Route.'),
   "position": zod.int().describe('Zero-based position in evaluation order; the Default route is last.'),
   "is_default": zod.boolean(),
@@ -1499,10 +1499,10 @@ export const AcceptRouteSuggestionResponse = zod.object({
 }).describe('Who opened or planned the window.'),
   "created_at": zod.iso.datetime({"offset":true}),
   "closed_at": zod.iso.datetime({"offset":true}).nullable().describe('When the window was closed early with `endMaintenanceWindow`; null otherwise.'),
-  "kept_back_count": zod.int().min(acceptRouteSuggestionResponseTwoMaintenanceWindowsItemTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now; 0 in this version, which keeps none back yet.'),
+  "kept_back_count": zod.int().min(acceptRouteSuggestionResponseTwoMaintenanceWindowsItemTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now, those resolved while kept back included.'),
   "etag": zod.string().describe('The same value as the `ETag` header; send it as `If-Match` on the next update.')
 }))).describe('Its active Maintenance windows, the earliest start first; at most 500, the 500 that started first.'),
-  "kept_back_count": zod.int().min(acceptRouteSuggestionResponseTwoMaintenanceKeptBackCountMin).describe('The Alert Groups these windows keep back; 0 in this version, which keeps none back yet.')
+  "kept_back_count": zod.int().min(acceptRouteSuggestionResponseTwoMaintenanceKeptBackCountMin).describe('The Alert Groups these windows keep back, each counted once however many of them keep it back.')
 }).optional().describe('Set on `getRoute` for a caller who holds `maintenance:read`, omitted otherwise. The Default route may have windows like any Route.'),
   "position": zod.int().describe('Zero-based position in evaluation order; the Default route is last.'),
   "is_default": zod.boolean(),

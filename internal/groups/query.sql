@@ -108,7 +108,7 @@ SELECT id, public_id, number, route_id, moved_from_route_id, group_key_labels, g
        prior_snoozed_by_service_account_id, grace_deadline, firing_again_after_id, event_seq, created_at,
        last_changed_at, first_acknowledged_at, first_published_at, ack_timeout_started_at, ack_timeout_notices_sent,
        unclaimed, reminders_sent, reminders_unanswered, last_reminder_at, owner_answered_at,
-       first_acknowledged_by_user_id, chain_generation
+       first_acknowledged_by_user_id, chain_generation, kept_back
 FROM alert_groups
 WHERE org_id = @org_id AND id = ANY(@ids::bigint[])
 ORDER BY id
@@ -203,7 +203,7 @@ SET route_id = @route_id, moved_from_route_id = sqlc.narg('moved_from_route_id')
     first_published_at = sqlc.narg('first_published_at'), ack_timeout_started_at = sqlc.narg('ack_timeout_started_at'),
     ack_timeout_notices_sent = @ack_timeout_notices_sent, unclaimed = @unclaimed, reminders_sent = @reminders_sent,
     reminders_unanswered = @reminders_unanswered, last_reminder_at = sqlc.narg('last_reminder_at'),
-    owner_answered_at = sqlc.narg('owner_answered_at'), chain_generation = @chain_generation
+    owner_answered_at = sqlc.narg('owner_answered_at'), chain_generation = @chain_generation, kept_back = @kept_back
 WHERE org_id = @org_id AND id = @id;
 
 -- IsActiveUser reports whether a User can still own an Alert Group: a disabled or deleted Owner has no
@@ -289,7 +289,7 @@ INSERT INTO timeline_entries (
     owner_user_id, previous_owner_user_id, snooze_until, fingerprints, replaced_label, label_conflicts, period_from,
     period_to, detail, notice_number, missed_count, team_id, team_rule, team_matcher, team_value, destination_id,
     paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, page_everyone,
-    page_importance, assignees
+    page_importance, assignees, maintenance_window_id, cause
 )
 VALUES (
     @org_id, @public_id, @alert_group_id, @at, @kind, sqlc.narg('event'), sqlc.narg('event_seq'),
@@ -302,7 +302,8 @@ VALUES (
     sqlc.narg('team_id'), sqlc.narg('team_rule'), sqlc.narg('team_matcher'), sqlc.narg('team_value'),
     sqlc.narg('destination_id'), sqlc.narg('paged_user_ids')::bigint[], sqlc.narg('gateway_connection_id'),
     sqlc.narg('escalation_run_id'), sqlc.narg('escalation_chain_id'), sqlc.narg('step_number'),
-    sqlc.narg('page_everyone'), sqlc.narg('page_importance'), sqlc.narg('assignees')::jsonb
+    sqlc.narg('page_everyone'), sqlc.narg('page_importance'), sqlc.narg('assignees')::jsonb,
+    sqlc.narg('maintenance_window_id')::bigint, sqlc.narg('cause')::text
 );
 
 -- InsertNote records a Note with the event_seq of its note_added lifecycle event (C-10.FR-8).
@@ -442,7 +443,7 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.snoozed_by_service_account_id,
        coalesce(nw.public_id, '')::text AS newer_public_id, coalesce(nw.number, 0)::bigint AS newer_number,
        (r.deleted_at IS NOT NULL)::boolean AS route_deleted, dp.delivery_problem::boolean AS delivery_problem,
-       g.unclaimed, coalesce(nn.kind, '')::text AS next_notice_kind,
+       g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
         AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
@@ -536,7 +537,7 @@ SELECT id, public_id, at, kind, event, event_seq, system_event, loudness, mentio
        previous_owner_user_id, snooze_until, fingerprints, replaced_label, label_conflicts, notice_number,
        missed_count, period_from, period_to, detail, team_id, team_rule, team_matcher, team_value, destination_id,
        paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, assignees,
-       page_everyone, page_importance
+       page_everyone, page_importance, maintenance_window_id, cause
 FROM timeline_entries
 WHERE org_id = @org_id AND alert_group_id = @alert_group_id
   AND (cardinality(@kinds::text[]) = 0 OR kind = ANY(@kinds::text[]))
@@ -552,7 +553,7 @@ SELECT id, public_id, at, kind, event, event_seq, system_event, loudness, mentio
        previous_owner_user_id, snooze_until, fingerprints, replaced_label, label_conflicts, notice_number,
        missed_count, period_from, period_to, detail, team_id, team_rule, team_matcher, team_value, destination_id,
        paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, assignees,
-       page_everyone, page_importance
+       page_everyone, page_importance, maintenance_window_id, cause
 FROM timeline_entries
 WHERE org_id = @org_id AND alert_group_id = @alert_group_id
   AND (cardinality(@kinds::text[]) = 0 OR kind = ANY(@kinds::text[]))
@@ -637,7 +638,7 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.owner_user_id, g.snooze_until, g.snoozed_by_user_id, g.snoozed_by_service_account_id,
        coalesce(nw.public_id, '')::text AS newer_public_id, coalesce(nw.number, 0)::bigint AS newer_number,
        (r.deleted_at IS NOT NULL)::boolean AS route_deleted, dp.delivery_problem::boolean AS delivery_problem,
-       g.unclaimed, coalesce(nn.kind, '')::text AS next_notice_kind,
+       g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
         AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
@@ -690,6 +691,7 @@ WHERE g.org_id = @org_id AND g.status = ANY(@statuses::text[])
   AND (sqlc.narg('delivery_problem')::boolean IS NULL
        OR dp.delivery_problem = sqlc.narg('delivery_problem')::boolean)
   AND (sqlc.narg('unclaimed')::boolean IS NULL OR g.unclaimed = sqlc.narg('unclaimed')::boolean)
+  AND (sqlc.narg('kept_back')::boolean IS NULL OR g.kept_back = sqlc.narg('kept_back')::boolean)
   AND (sqlc.narg('contains')::jsonb IS NULL OR g.common_labels @> sqlc.narg('contains')::jsonb)
   AND (sqlc.narg('pattern')::text IS NULL OR g.title ILIKE sqlc.narg('pattern')::text
        OR g.summary ILIKE sqlc.narg('pattern')::text)
@@ -708,7 +710,7 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.owner_user_id, g.snooze_until, g.snoozed_by_user_id, g.snoozed_by_service_account_id,
        coalesce(nw.public_id, '')::text AS newer_public_id, coalesce(nw.number, 0)::bigint AS newer_number,
        (r.deleted_at IS NOT NULL)::boolean AS route_deleted, dp.delivery_problem::boolean AS delivery_problem,
-       g.unclaimed, coalesce(nn.kind, '')::text AS next_notice_kind,
+       g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
         AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
@@ -761,6 +763,7 @@ WHERE g.org_id = @org_id AND g.status = ANY(@statuses::text[])
   AND (sqlc.narg('delivery_problem')::boolean IS NULL
        OR dp.delivery_problem = sqlc.narg('delivery_problem')::boolean)
   AND (sqlc.narg('unclaimed')::boolean IS NULL OR g.unclaimed = sqlc.narg('unclaimed')::boolean)
+  AND (sqlc.narg('kept_back')::boolean IS NULL OR g.kept_back = sqlc.narg('kept_back')::boolean)
   AND (sqlc.narg('contains')::jsonb IS NULL OR g.common_labels @> sqlc.narg('contains')::jsonb)
   AND (sqlc.narg('pattern')::text IS NULL OR g.title ILIKE sqlc.narg('pattern')::text
        OR g.summary ILIKE sqlc.narg('pattern')::text)
@@ -779,7 +782,7 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.owner_user_id, g.snooze_until, g.snoozed_by_user_id, g.snoozed_by_service_account_id,
        coalesce(nw.public_id, '')::text AS newer_public_id, coalesce(nw.number, 0)::bigint AS newer_number,
        (r.deleted_at IS NOT NULL)::boolean AS route_deleted, dp.delivery_problem::boolean AS delivery_problem,
-       g.unclaimed, coalesce(nn.kind, '')::text AS next_notice_kind,
+       g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
         AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
@@ -832,6 +835,7 @@ WHERE g.org_id = @org_id AND g.status = ANY(@statuses::text[])
   AND (sqlc.narg('delivery_problem')::boolean IS NULL
        OR dp.delivery_problem = sqlc.narg('delivery_problem')::boolean)
   AND (sqlc.narg('unclaimed')::boolean IS NULL OR g.unclaimed = sqlc.narg('unclaimed')::boolean)
+  AND (sqlc.narg('kept_back')::boolean IS NULL OR g.kept_back = sqlc.narg('kept_back')::boolean)
   AND (sqlc.narg('contains')::jsonb IS NULL OR g.common_labels @> sqlc.narg('contains')::jsonb)
   AND (sqlc.narg('pattern')::text IS NULL OR g.title ILIKE sqlc.narg('pattern')::text
        OR g.summary ILIKE sqlc.narg('pattern')::text)
@@ -850,7 +854,7 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.owner_user_id, g.snooze_until, g.snoozed_by_user_id, g.snoozed_by_service_account_id,
        coalesce(nw.public_id, '')::text AS newer_public_id, coalesce(nw.number, 0)::bigint AS newer_number,
        (r.deleted_at IS NOT NULL)::boolean AS route_deleted, dp.delivery_problem::boolean AS delivery_problem,
-       g.unclaimed, coalesce(nn.kind, '')::text AS next_notice_kind,
+       g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
         AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
@@ -903,6 +907,7 @@ WHERE g.org_id = @org_id AND g.status = ANY(@statuses::text[])
   AND (sqlc.narg('delivery_problem')::boolean IS NULL
        OR dp.delivery_problem = sqlc.narg('delivery_problem')::boolean)
   AND (sqlc.narg('unclaimed')::boolean IS NULL OR g.unclaimed = sqlc.narg('unclaimed')::boolean)
+  AND (sqlc.narg('kept_back')::boolean IS NULL OR g.kept_back = sqlc.narg('kept_back')::boolean)
   AND (sqlc.narg('contains')::jsonb IS NULL OR g.common_labels @> sqlc.narg('contains')::jsonb)
   AND (sqlc.narg('pattern')::text IS NULL OR g.title ILIKE sqlc.narg('pattern')::text
        OR g.summary ILIKE sqlc.narg('pattern')::text)
@@ -954,6 +959,7 @@ WHERE g.org_id = @org_id
   AND (sqlc.narg('delivery_problem')::boolean IS NULL
        OR dp.delivery_problem = sqlc.narg('delivery_problem')::boolean)
   AND (sqlc.narg('unclaimed')::boolean IS NULL OR g.unclaimed = sqlc.narg('unclaimed')::boolean)
+  AND (sqlc.narg('kept_back')::boolean IS NULL OR g.kept_back = sqlc.narg('kept_back')::boolean)
   AND (sqlc.narg('contains')::jsonb IS NULL OR g.common_labels @> sqlc.narg('contains')::jsonb)
   AND (sqlc.narg('pattern')::text IS NULL OR g.title ILIKE sqlc.narg('pattern')::text
        OR g.summary ILIKE sqlc.narg('pattern')::text)
@@ -1989,3 +1995,59 @@ FROM alert_group_assignees a
 JOIN alert_groups g ON g.org_id = a.org_id AND g.id = a.alert_group_id AND g.status = 'firing'
 WHERE a.org_id = @org_id AND a.alert_group_id = ANY(@alert_group_ids::bigint[])
 ORDER BY a.alert_group_id, a.escalation_run_id, a.since, a.user_id;
+
+-- Kept back (C-34.FR-6 to FR-9, FR-13, FR-21): alert_groups.kept_back and the Maintenance windows that keep an Alert
+-- Group back, alert_group_maintenance_windows, which only the dispatcher writes, on the locked Alert Group.
+
+-- DeleteGroupMaintenanceWindows removes the windows of an Alert Group other than @keep: those that no longer keep it
+-- back, or every one at its release.
+-- name: DeleteGroupMaintenanceWindows :exec
+DELETE FROM alert_group_maintenance_windows
+WHERE org_id = @org_id AND alert_group_id = @alert_group_id AND NOT (maintenance_window_id = ANY(@keep::bigint[]));
+
+-- AddGroupMaintenanceWindows records the windows that keep an Alert Group back, those it has already kept.
+-- name: AddGroupMaintenanceWindows :exec
+INSERT INTO alert_group_maintenance_windows (org_id, alert_group_id, maintenance_window_id)
+SELECT @org_id, @alert_group_id, w
+FROM unnest(@window_ids::bigint[]) AS w
+ON CONFLICT (alert_group_id, maintenance_window_id) DO NOTHING;
+
+-- ListKeptBackWindows lists the windows that keep an Alert Group back, in id order, with what decides whether each
+-- still keeps anything back at @now, the business clock, and whether its object was deleted, which closed it: the
+-- cause of a release names the first that no longer does (C-34.FR-13).
+-- name: ListKeptBackWindows :many
+SELECT w.id, w.starts_at, w.ends_at, w.closed_at, w.released_at,
+       (coalesce(i.deleted_at, r.deleted_at, t.deleted_at) IS NOT NULL)::boolean AS object_deleted
+FROM alert_group_maintenance_windows k
+JOIN maintenance_windows w ON w.org_id = k.org_id AND w.id = k.maintenance_window_id
+LEFT JOIN integrations i ON i.org_id = w.org_id AND i.id = w.integration_id
+LEFT JOIN routes r ON r.org_id = w.org_id AND r.id = w.route_id
+LEFT JOIN teams t ON t.org_id = w.org_id AND t.id = w.team_id
+WHERE k.org_id = @org_id AND k.alert_group_id = @alert_group_id
+ORDER BY w.id;
+
+-- ListGroupsMaintenanceWindows names the windows that keep the Alert Groups of @alert_group_ids back, with their object
+-- and span, for their reads, each Alert Group's in id order.
+-- name: ListGroupsMaintenanceWindows :many
+SELECT k.alert_group_id, w.id, w.public_id, w.object_type, w.starts_at, w.ends_at,
+       coalesce(i.public_id, r.public_id, t.public_id)::text AS object_public_id,
+       coalesce(i.name, r.name, t.name)::text AS object_name
+FROM alert_group_maintenance_windows k
+JOIN maintenance_windows w ON w.org_id = k.org_id AND w.id = k.maintenance_window_id
+LEFT JOIN integrations i ON i.org_id = w.org_id AND i.id = w.integration_id
+LEFT JOIN routes r ON r.org_id = w.org_id AND r.id = w.route_id
+LEFT JOIN teams t ON t.org_id = w.org_id AND t.id = w.team_id
+WHERE k.org_id = @org_id AND k.alert_group_id = ANY(@alert_group_ids::bigint[])
+ORDER BY k.alert_group_id, w.id;
+
+-- ListWindowRefs names the Maintenance windows of the Timeline entries by id, with their object and span; a window
+-- deleted since is not listed.
+-- name: ListWindowRefs :many
+SELECT w.id, w.public_id, w.object_type, w.starts_at, w.ends_at,
+       coalesce(i.public_id, r.public_id, t.public_id)::text AS object_public_id,
+       coalesce(i.name, r.name, t.name)::text AS object_name
+FROM maintenance_windows w
+LEFT JOIN integrations i ON i.org_id = w.org_id AND i.id = w.integration_id
+LEFT JOIN routes r ON r.org_id = w.org_id AND r.id = w.route_id
+LEFT JOIN teams t ON t.org_id = w.org_id AND t.id = w.team_id
+WHERE w.org_id = @org_id AND w.id = ANY(@ids::bigint[]);

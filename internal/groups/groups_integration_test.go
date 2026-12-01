@@ -35,8 +35,10 @@ import (
 	"github.com/muster-io/muster/internal/leader"
 	leaderdb "github.com/muster-io/muster/internal/leader/dbgen"
 	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/maintenance"
 	"github.com/muster-io/muster/internal/organization"
 	"github.com/muster-io/muster/internal/routing"
+	"github.com/muster-io/muster/internal/teams"
 	"github.com/muster-io/muster/internal/timers"
 	timersdb "github.com/muster-io/muster/internal/timers/dbgen"
 	"github.com/muster-io/muster/internal/users"
@@ -170,8 +172,16 @@ func alert(status, startsAt string, labels ...string) string {
 // snapshot stores a Snapshot of the groupKey listing the Alerts and processes it through routing and grouping.
 func (e *env) snapshot(t *testing.T, sink ingest.Sink, groupKey string, alerts ...string) error {
 	t.Helper()
+	return e.snapshotOf(t, sink, e.intID, groupKey, alerts...)
+}
+
+// snapshotOf is snapshot for the Integration integrationID.
+func (e *env) snapshotOf(t *testing.T, sink ingest.Sink, integrationID int64, groupKey string,
+	alerts ...string) error {
+	t.Helper()
 	body := `{"groupKey":"` + groupKey + `","status":"firing","alerts":[` + strings.Join(alerts, ",") + `]}`
-	if _, err := e.snaps.Store(t.Context(), ingest.Received{IntegrationID: e.intID, Body: []byte(body)}); err != nil {
+	if _, err := e.snaps.Store(t.Context(), ingest.Received{IntegrationID: integrationID,
+		Body: []byte(body)}); err != nil {
 		t.Fatal(err)
 	}
 	p := ingest.NewProcessor(ingest.ProcessorConfig{OrgID: e.orgID, Store: ingest.NewProcessStore(e.d.Pool),
@@ -2301,6 +2311,231 @@ func TestIntegrationPagesOutsideWorkingHours(t *testing.T) {
 		}
 		if n := e.count(t, `SELECT count(*) FROM pages WHERE outside_working_hours IS NULL AND step_number = 6`); n != 1 {
 			t.Errorf("%d pages of an earlier binary with null", n)
+		}
+	})
+}
+
+// TestIntegrationKeptBack is C-34.FR-7, FR-8, FR-10, FR-13, C-34.AC-8 and C-34.AC-11 through Snapshot processing on
+// PostgreSQL, with the Maintenance windows wired into the dispatcher as internal/runtime wires them: during a window on
+// payments, an Alert Group of payments alone is created kept back — created, team_joined, then a Quiet
+// maintenance_started naming the window, counted in the window's kept_back_count and selected by the filter kept_back
+// — while one with Alerts of payments and analytics is not; an Alert of analytics joining the first releases it with a
+// Loud maintenance_ended, cause team_joined, naming analytics. While another is kept back, an Alert joins it, a Snooze
+// ends with snooze_ended, Acknowledge and the system's resolve change it, each in the Timeline, and it stays kept back.
+func TestIntegrationKeptBack(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		ts := e.teamsOf()
+		if _, err := ts.Create(ctx, teamsBy, teams.Input{Name: "Payments", Slug: "payments"}); err != nil {
+			t.Fatal(err)
+		}
+		analytics, err := ts.Create(ctx, teamsBy, teams.Input{Name: "Analytics", Slug: "analytics"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		windows := maintenance.New(maintenance.Config{OrgID: e.orgID, Store: maintenance.NewStore(e.d.Pool),
+			Audit: audit.NewWriter(logging.New(&bytes.Buffer{}, logging.LevelInfo), e.clock), Business: e.clock})
+		e.groups.SetKeepBack(windows)
+		e.route(t, "payments", "payments", "alertname")
+		perms := []auth.Permission{groups.PermissionAcknowledge, groups.PermissionResolve, groups.PermissionSnooze}
+		alice := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAA1", "alice"), "SRAAAAAAAAAAA1"),
+			Transport: audit.TransportUI, Permissions: perms}
+		var teamID string
+		if err := e.d.Pool.QueryRow(ctx, `SELECT public_id FROM teams WHERE slug = 'payments'`).Scan(&teamID); err != nil {
+			t.Fatal(err)
+		}
+		w, err := windows.Create(ctx, maintenance.Requester{Actor: alice.Actor, Transport: audit.TransportAPI},
+			maintenance.Input{Object: maintenance.ObjectInput{Type: maintenance.ObjectTeam, ID: teamID},
+				Start: e.clock.Now(), End: e.clock.Now().Add(30 * time.Minute)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		const s1 = "2026-10-07T11:00:00Z"
+		firing := func(name, pod, team string) string {
+			return alert("firing", s1, "alertname", name, "team", "payments", "pod", pod, "muster_team", team)
+		}
+		e.process(t, `{}:{alertname=\"PaymentsAPIDown\"}`, firing("PaymentsAPIDown", "p1", "payments"))
+		e.process(t, `{}:{alertname=\"KubePodCrashLooping\"}`, firing("KubePodCrashLooping", "k1", "payments"),
+			firing("KubePodCrashLooping", "k2", "analytics"))
+		g, shared := e.groupOf(t, "p1"), e.groupOf(t, "k1")
+		system := func(id string) []string {
+			t.Helper()
+			var out []string
+			page, err := e.groups.Timeline(ctx, id, groups.TimelineFilter{Ascending: true, Limit: 100,
+				Kinds: []groups.Kind{groups.KindSystem}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, x := range page.Entries {
+				s := x.Event + "/" + string(x.Loudness)
+				if x.Cause != nil {
+					s += "/" + *x.Cause
+				}
+				if x.Window != nil {
+					s += "/" + x.Window.PublicID
+				}
+				if x.Team != nil {
+					s += "/" + x.Team.Slug
+				}
+				out = append(out, s)
+			}
+			return out
+		}
+		if got := e.events(t, g); !slices.Equal(got, []string{"created", "team_joined", "maintenance_started"}) {
+			t.Errorf("events %v", got)
+		}
+		if got := system(g); !slices.Equal(got, []string{"maintenance_started/quiet/" + w.PublicID}) {
+			t.Errorf("system entries %v", got)
+		}
+		if v, err := e.groups.Get(ctx, g); err != nil || !v.KeptBack || len(v.MaintenanceWindows) != 1 ||
+			v.MaintenanceWindows[0].PublicID != w.PublicID {
+			t.Errorf("read %+v, %v", v.MaintenanceWindows, err)
+		}
+		if v, err := e.groups.Get(ctx, shared); err != nil || v.KeptBack || len(system(shared)) != 0 {
+			t.Errorf("payments and analytics: kept back %v, %v", v.KeptBack, err)
+		}
+		if got, err := windows.Get(ctx, w.PublicID); err != nil || got.KeptBackCount != 1 {
+			t.Errorf("kept_back_count %d, %v", got.KeptBackCount, err)
+		}
+		yes := true
+		page, err := e.groups.List(ctx, groups.ListRequest{Filter: groups.Filter{KeptBack: &yes}, Limit: 10})
+		if err != nil || len(page.Groups) != 1 || page.Groups[0].PublicID != g {
+			t.Errorf("kept_back=true listed %d, %v", len(page.Groups), err)
+		}
+
+		// An Alert of analytics joins: released, naming analytics.
+		e.clock.Advance(time.Minute)
+		e.process(t, `{}:{alertname=\"PaymentsAPIDown\"}`, firing("PaymentsAPIDown", "p1", "payments"),
+			firing("PaymentsAPIDown", "p2", "analytics"))
+		if got := system(g); !slices.Equal(got, []string{"maintenance_started/quiet/" + w.PublicID,
+			"maintenance_ended/loud/team_joined/" + w.PublicID + "/" + analytics.Slug}) {
+			t.Errorf("after analytics joined: %v", got)
+		}
+		if v, err := e.groups.Get(ctx, g); err != nil || v.KeptBack || len(v.MaintenanceWindows) != 0 {
+			t.Errorf("released: %+v, %v", v, err)
+		}
+		if got, err := windows.Get(ctx, w.PublicID); err != nil || got.KeptBackCount != 0 {
+			t.Errorf("kept_back_count after the release %d, %v", got.KeptBackCount, err)
+		}
+
+		// While kept back, everything goes on.
+		e.process(t, `{}:{alertname=\"LedgerLag\"}`, firing("LedgerLag", "l1", "payments"))
+		k := e.groupOf(t, "l1")
+		until := e.clock.Now().Add(5 * time.Minute)
+		if _, err := e.groups.Snooze(ctx, alice, k, groups.SnoozeEnd{Until: &until}); err != nil {
+			t.Fatal(err)
+		}
+		e.clock.Advance(time.Minute)
+		// The second Alert differs by a label that is not an Instance label: it is added, not a Replacement.
+		second := alert("firing", s1, "alertname", "LedgerLag", "team", "payments", "pod", "l2", "muster_team",
+			"payments", "shard", "2")
+		e.process(t, `{}:{alertname=\"LedgerLag\"}`, firing("LedgerLag", "l1", "payments"), second)
+		e.clock.Advance(5 * time.Minute)
+		if _, err := e.groups.EndSnooze(ctx, e.d.Pool, e.groupID(t, k)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.groups.Acknowledge(ctx, alice, k); err != nil {
+			t.Fatal(err)
+		}
+		e.clock.Advance(time.Minute)
+		e.process(t, `{}:{alertname=\"LedgerLag\"}`, alert("resolved", s1, "alertname", "LedgerLag", "team",
+			"payments", "pod", "l1", "muster_team", "payments"), alert("resolved", s1, "alertname", "LedgerLag", "team",
+			"payments", "pod", "l2", "muster_team", "payments", "shard", "2"))
+		want := []string{"created", "team_joined", "maintenance_started", "snoozed", "alerts_added", "snooze_ended",
+			"acknowledged", "resolved"}
+		if got := e.events(t, k); !slices.Equal(got, want) {
+			t.Errorf("kept back throughout: %v, want %v", got, want)
+		}
+		if v, err := e.groups.Get(ctx, k); err != nil || !v.KeptBack || v.Status != groups.StatusResolved {
+			t.Errorf("after it resolved: kept back %v, status %s, %v", v.KeptBack, v.Status, err)
+		}
+	})
+}
+
+// TestIntegrationKeptBackInternalAlerts is C-34.FR-6, FR-8 and FR-22 through Snapshot processing on PostgreSQL, with
+// the Maintenance windows wired into the dispatcher: during a window on the Integration lab, an Alert Group of the
+// built-in "Muster" Integration whose MusterHeartbeatLost names lab by its integration label is created kept back;
+// the MusterHeartbeatLost of the Integration other, in no window, joining it comes from the built-in Integration as
+// the first did, so the Alert Group's Integrations stay the same, and still releases it with a Loud maintenance_ended,
+// cause integration_joined, naming the window.
+func TestIntegrationKeptBackInternalAlerts(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		windows := maintenance.New(maintenance.Config{OrgID: e.orgID, Store: maintenance.NewStore(e.d.Pool),
+			Audit: audit.NewWriter(logging.New(&bytes.Buffer{}, logging.LevelInfo), e.clock), Business: e.clock})
+		e.groups.SetKeepBack(windows)
+		e.route(t, "muster", "muster", "alertname")
+		other, err := e.ints.Create(ctx, integrations.Requester{Actor: audit.System, Transport: audit.TransportSystem},
+			integrations.Input{Name: "other", ConnectionMode: "webhook_only", DuplicateWindowSeconds: 45})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lab string
+		var builtin int64
+		if err := e.d.Pool.QueryRow(ctx, `SELECT (SELECT public_id FROM integrations WHERE id = $1),
+			(SELECT id FROM integrations WHERE org_id = $2 AND builtin)`, e.intID, e.orgID).Scan(&lab,
+			&builtin); err != nil {
+			t.Fatal(err)
+		}
+		alice := audit.User(e.user(t, "SRAAAAAAAAAAA1", "alice"), "SRAAAAAAAAAAA1")
+		w, err := windows.Create(ctx, maintenance.Requester{Actor: alice, Transport: audit.TransportAPI},
+			maintenance.Input{Object: maintenance.ObjectInput{Type: maintenance.ObjectIntegration, ID: lab},
+				Start: e.clock.Now(), End: e.clock.Now().Add(30 * time.Minute)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		const s1, key = "2026-10-07T11:00:00Z", `{}:{alertname=\"MusterHeartbeatLost\"}`
+		lost := func(integration, pod string) string {
+			return alert("firing", s1, "alertname", "MusterHeartbeatLost", "team", "muster", "integration",
+				integration, "pod", pod)
+		}
+		internal := func(alerts ...string) {
+			t.Helper()
+			if err := e.snapshotOf(t, e.sink, builtin, key, alerts...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		system := func(id string) []string {
+			t.Helper()
+			page, err := e.groups.Timeline(ctx, id, groups.TimelineFilter{Ascending: true, Limit: 100,
+				Kinds: []groups.Kind{groups.KindSystem}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out []string
+			for _, x := range page.Entries {
+				s := x.Event + "/" + string(x.Loudness)
+				if x.Cause != nil {
+					s += "/" + *x.Cause
+				}
+				if x.Window != nil {
+					s += "/" + x.Window.PublicID
+				}
+				out = append(out, s)
+			}
+			return out
+		}
+		internal(lost(lab, "h1"))
+		g := e.groupOf(t, "h1")
+		if v, err := e.groups.Get(ctx, g); err != nil || !v.KeptBack || !slices.Equal(system(g),
+			[]string{"maintenance_started/quiet/" + w.PublicID}) {
+			t.Fatalf("the Internal alert of lab: kept back %v, %v, %v", v.KeptBack, system(g), err)
+		}
+		e.clock.Advance(time.Minute)
+		internal(lost(lab, "h1"), lost(other.PublicID, "h2"))
+		if e.groupOf(t, "h2") != g {
+			t.Fatalf("the Internal alert of other joined %s, not %s", e.groupOf(t, "h2"), g)
+		}
+		if got := system(g); !slices.Equal(got, []string{"maintenance_started/quiet/" + w.PublicID,
+			"maintenance_ended/loud/integration_joined/" + w.PublicID}) {
+			t.Errorf("after other's Internal alert joined: %v", got)
+		}
+		if v, err := e.groups.Get(ctx, g); err != nil || v.KeptBack || len(v.MaintenanceWindows) != 0 ||
+			len(v.Integrations) != 1 {
+			t.Errorf("released: kept back %v, windows %v, integrations %v, %v", v.KeptBack, v.MaintenanceWindows,
+				v.Integrations, err)
 		}
 	})
 }

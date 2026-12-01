@@ -123,6 +123,8 @@ type fakeDB struct {
 	pending map[int64]bool
 	// runSteps are the steps of the runs of Escalation chains, by Alert Group (retention_test.go).
 	runSteps map[int64]int
+	// maintenance are the Maintenance windows of the Alert Groups kept back (maintenance_test.go).
+	maintenance fakeMaintenance
 	// teams are the Teams of the Alerts and of the Alert Groups (teams_test.go).
 	teams fakeTeams
 	// reach is what the reach of an Alert Group is computed from (events_test.go).
@@ -474,7 +476,7 @@ func (f *fakeDB) SaveGroup(_ context.Context, a dbgen.SaveGroupParams) error {
 		a.AckTimeoutNoticesSent
 	g.Unclaimed, g.RemindersSent, g.RemindersUnanswered = a.Unclaimed, a.RemindersSent, a.RemindersUnanswered
 	g.LastReminderAt, g.OwnerAnsweredAt = a.LastReminderAt, a.OwnerAnsweredAt
-	g.ChainGeneration = a.ChainGeneration
+	g.ChainGeneration, g.KeptBack = a.ChainGeneration, a.KeptBack
 	return nil
 }
 
@@ -736,7 +738,8 @@ func (f *fakeDB) GetGroup(_ context.Context, arg dbgen.GetGroupParams) (dbgen.Ge
 		RoutePublicID: r.PublicID, RouteName: r.name, RetentionAlertDetailsDays: f.details,
 		OwnerUserID: g.OwnerUserID, SnoozeUntil: g.SnoozeUntil, SnoozedByUserID: g.SnoozedByUserID,
 		SnoozedByServiceAccountID: g.SnoozedByServiceAccountID, RouteDeleted: r.deleted,
-		DeliveryProblem: f.problems[g.ID], Unclaimed: g.Unclaimed, ReminderPending: rowReminderPending(g)}
+		DeliveryProblem: f.problems[g.ID], Unclaimed: g.Unclaimed, ReminderPending: rowReminderPending(g),
+		KeptBack: g.KeptBack}
 	out.NewerPublicID, out.NewerNumber = f.newer(g)
 	out.NextNoticeKind, out.NextNoticeAt = f.nextNotice(g.ID)
 	if g.FiringAgainAfterID.Valid {
@@ -912,7 +915,8 @@ func (f *fakeDB) timeline(group int64, kinds []string, at pgtype.Timestamptz, so
 			TeamMatcher: e.TeamMatcher, TeamValue: e.TeamValue, DestinationID: e.DestinationID,
 			PagedUserIds: e.PagedUserIds, GatewayConnectionID: e.GatewayConnectionID,
 			EscalationRunID: e.EscalationRunID, EscalationChainID: e.EscalationChainID, StepNumber: e.StepNumber,
-			Assignees: e.Assignees, PageEveryone: e.PageEveryone, PageImportance: e.PageImportance})
+			Assignees: e.Assignees, PageEveryone: e.PageEveryone, PageImportance: e.PageImportance,
+			MaintenanceWindowID: e.MaintenanceWindowID, Cause: e.Cause})
 	}
 	slices.SortFunc(out, func(a, b dbgen.ListTimelineDescRow) int {
 		c := cmp.Or(a.At.Compare(b.At), cmp.Compare(a.ID, b.ID))

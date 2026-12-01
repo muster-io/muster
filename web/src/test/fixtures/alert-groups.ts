@@ -36,6 +36,8 @@ export function alertGroup(overrides: Partial<AlertGroup> = {}): AlertGroup {
     teams: [],
     escalation_chains: [],
     assignees: [],
+    kept_back: false,
+    maintenance_windows: [],
     ...overrides,
   };
 }

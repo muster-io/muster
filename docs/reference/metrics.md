@@ -333,6 +333,14 @@ Failed sign-ins that were evaluated, by method; attempts refused by the sign-in 
 
 - `method`: `local`, `oidc`, `totp` — local is a wrong login or password, oidc a refused OIDC sign-in, totp a wrong TOTP or recovery code
 
+### `muster_maintenance_kept_back_total`
+
+counter · labels: `route` · C-34 · exported by every replica
+
+Alert Groups that a Maintenance window started to keep back, at their creation, a move or the start of a window, by Route.
+
+- `route` (entity): the public_id of the route
+
 ### `muster_notification_gateway_broken`
 
 gauge · labels: `connection` · C-30 · exported by the Leader only

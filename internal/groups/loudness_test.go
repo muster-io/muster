@@ -494,3 +494,28 @@ func TestLoudnessOf(t *testing.T) {
 		}
 	}
 }
+
+// TestMaintenanceEndedLoudOnEveryRoute is C-34.FR-13 and C-36.FR-2: maintenance_ended is on the always-Loud list, so
+// that on a Route that lists no Loud event, where created is Quiet, the release of a firing Alert Group that nobody
+// owns is still Loud with the Mentions of a new Alert Group; maintenance_started is Quiet there as everywhere.
+func TestMaintenanceEndedLoudOnEveryRoute(t *testing.T) {
+	h := newHarness(t)
+	h.withTeams()
+	h.db.routes[2].LoudEvents = []string{}
+	keep := &fakeKeep{decide: keptBy(71)}
+	h.svc.SetKeepBack(keep)
+	a := h.teamAlert("x", "", byLabel(payments))
+	h.changes(t, ingest.ChangeFired, a)
+	g := h.groupOf(t, a)
+	keep.decide = func(*Group) Decision { return Decision{UncoveredTeams: []int64{search}} }
+	h.changes(t, ingest.ChangeFired, h.teamAlert("x", "", byLabel(search)))
+	var got []string
+	for _, ev := range []Event{EventCreated, EventMaintenanceStarted, EventMaintenanceEnded} {
+		e := h.only(t, g, ev)
+		got = append(got, e.Event.String+"/"+e.Loudness.String+"/"+strings.Join(e.Mentions, ","))
+	}
+	if want := []string{"created/quiet/", "maintenance_started/quiet/",
+		"maintenance_ended/loud/new_alert_group"}; !slices.Equal(got, want) {
+		t.Errorf("entries %v, want %v", got, want)
+	}
+}

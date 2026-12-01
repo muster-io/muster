@@ -1897,3 +1897,45 @@ func TestTeamEvaluationLocksUpFront(t *testing.T) {
 		})
 	}
 }
+
+// TestMinimumSeverityReleasesKeptBack is C-34.FR-9, C-34.AC-12 and C-34.FR-13 through the raised Minimum severity of a
+// Route: the rise to Urgent that the Route's setting makes asks the windows again, and an Alert Group kept back by
+// windows that all let Urgent Alert Groups through stops being kept back with maintenance_ended, cause urgent, Loud
+// with the Mentions of a new Alert Group as it is firing — a change of configuration releases as any cause does; under
+// two overlapping windows of which one does not let them through, the same rise keeps it back; when the level falls
+// again, neither is kept back again nor is the decision asked.
+func TestMinimumSeverityReleasesKeptBack(t *testing.T) {
+	u := newUpdates(t)
+	keep := &fakeKeep{decide: keptBy(71)}
+	u.svc.SetKeepBack(keep)
+	let := u.firingOn(t, 2, "kb1")
+	keep.decide = keptBy(71, 72)
+	hold := u.firingOn(t, 2, "kb2")
+	keep.decide = func(g *Group) Decision {
+		if g.ID == let.ID {
+			return Decision{UrgentPass: true}
+		}
+		return Decision{KeptBack: true, Windows: []int64{71, 72}}
+	}
+	u.clock.Advance(time.Minute)
+	u.request("critical")
+	u.round(t, u.worker)
+	if let.KeptBack || !hold.KeptBack || !slices.Equal(u.db.maint().kept[hold.ID], []int64{71, 72}) {
+		t.Errorf("kept back %v and %v", let.KeptBack, hold.KeptBack)
+	}
+	e := u.last(t, let)
+	if e.Event.String != "maintenance_ended" || e.Cause.String != string(CauseUrgent) || e.Loudness.String != "loud" ||
+		!slices.Equal(e.Mentions, []string{"new_alert_group"}) || e.ActorKind != "system" {
+		t.Errorf("released %v: %+v", u.events(let), e.InsertTimelineEntryParams)
+	}
+	if got := u.events(hold); got[len(got)-1] != "urgency_raised" {
+		t.Errorf("held %v", got)
+	}
+	calls := keep.calls
+	u.request("none")
+	u.round(t, u.worker)
+	if let.KeptBack || let.SeverityLevel != "warning" || keep.calls != calls {
+		t.Errorf("after the fall: kept back %v, level %s, %d more decisions", let.KeptBack, let.SeverityLevel,
+			keep.calls-calls)
+	}
+}

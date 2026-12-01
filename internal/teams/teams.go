@@ -103,6 +103,10 @@ const (
 	uniqueViolation = "23505"
 	nameKey         = "teams_name_key"
 	slugKey         = "teams_slug_key"
+	// deadlockDetected is the SQLSTATE of a transaction PostgreSQL ended to break a deadlock, and deletionAttempts how
+	// often a deletion of a Team runs before such an end is returned.
+	deadlockDetected = "40P01"
+	deletionAttempts = 3
 )
 
 // slugFormat is team.slug_format (P-74): 1 to 63 characters — lowercase letters, digits, -, _ and . — starting with
@@ -1081,11 +1085,33 @@ func (s *Service) Update(ctx context.Context, r Requester, publicID string, vers
 // and that a save of a chain naming it as its owner waits for (P-64); the chains the Team names leave it. The row stays,
 // marked deleted, for the names that point at it, and its name and slug are free at once; its people, Working hours and
 // Team mentions are removed, and the Destinations, then the Routes, it owned are left without an owner, each with a new version and
-// its own Audit log entry by the system, in the same transaction. Its Destination entries are removed last, under its
-// membership lock, with the row team_destinations that gives their final edits to the open Alert Groups that had the
-// Team wherever no other entry names them (C-25.FR-10, C-26.FR-6). Then its active Maintenance windows are closed and
-// its planned ones deleted, each in the Audit log as this deletion (C-34.FR-3).
+// its own Audit log entry by the system, in the same transaction. Then its active Maintenance windows are closed and
+// its planned ones deleted, each in the Audit log as this deletion (C-34.FR-3). Its Destination entries are removed
+// after them, under its membership lock, with the row team_destinations that gives their final edits to the open Alert
+// Groups that had the Team wherever no other entry names them (C-25.FR-10, C-26.FR-6). A deadlock PostgreSQL detects
+// against a transaction that changes several Alert Groups (see the close of the Maintenance windows) rolls the
+// deletion back, and it is run again, up to deletionAttempts times, rather than refused.
 func (s *Service) Delete(ctx context.Context, r Requester, publicID string, version *int64) error {
+	var (
+		before Team
+		err    error
+	)
+	for attempt := 1; ; attempt++ {
+		before, err = s.delete(ctx, r, publicID, version)
+		if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.Code != deadlockDetected ||
+			attempt == deletionAttempts {
+			break
+		}
+	}
+	if err != nil {
+		return err
+	}
+	s.unexportInfo(before.PublicID)
+	return nil
+}
+
+// delete deletes the Team publicID in one transaction and returns it as it was (Delete).
+func (s *Service) delete(ctx context.Context, r Requester, publicID string, version *int64) (Team, error) {
 	var before Team
 	err := s.store.InTx(ctx, func(q Queries) error {
 		if err := s.lockVersion(ctx, q); err != nil {
@@ -1140,9 +1166,22 @@ func (s *Service) Delete(ctx context.Context, r Requester, publicID string, vers
 				return err
 			}
 		}
-		// The Team's Destinations go last, after its Destinations and Routes: grouping holds a Route's row FOR SHARE
-		// before it takes the Team's membership lock shared, so taking the lock before the Routes' rows would close a
-		// cycle with it.
+		// Its Maintenance windows after its Routes and before its membership lock, in the order a change of an Alert
+		// Group takes them: grouping holds a Route's row FOR SHARE, the decision whether windows keep the Alert Group
+		// back then reads the Team's windows FOR SHARE, and the re-render takes the Team's membership lock shared.
+		// Closing them under the membership lock would close a cycle with such a change. One cycle remains: a
+		// transaction that changes several Alert Groups (a Snapshot) can take the Team's membership lock for one and
+		// then read its windows FOR SHARE in the decision for a later one; PostgreSQL detects that deadlock and Delete
+		// runs the deletion again.
+		if s.windows != nil {
+			if err := s.windows.CloseOnDelete(ctx, q.DB(), s.orgID, before.ID, r.Actor, r.Transport,
+				r.Address); err != nil {
+				return fmt.Errorf("close the maintenance windows of the team %s: %w", before.PublicID, err)
+			}
+		}
+		// The Team's Destinations go last, after its Destinations, Routes and Maintenance windows: grouping holds a
+		// Route's row FOR SHARE before it takes the Team's membership lock shared, so taking the lock before the
+		// Routes' rows would close a cycle with it.
 		if len(before.DestinationEntries) > 0 {
 			if err := s.changeDestinations(ctx, q, before.ID, now, func() ([]int64, error) {
 				if err := q.DeleteAllTeamDestinations(ctx, dbgen.DeleteAllTeamDestinationsParams{OrgID: s.orgID,
@@ -1174,13 +1213,6 @@ func (s *Service) Delete(ctx context.Context, r Requester, publicID string, vers
 		if err := s.writeChains(ctx, q, before.ID, nil, now); err != nil {
 			return err
 		}
-		// Its Maintenance windows after its Routes and its membership lock, in the order grouping takes them.
-		if s.windows != nil {
-			if err := s.windows.CloseOnDelete(ctx, q.DB(), s.orgID, before.ID, r.Actor, r.Transport,
-				r.Address); err != nil {
-				return fmt.Errorf("close the maintenance windows of the team %s: %w", before.PublicID, err)
-			}
-		}
 		if err := q.DeleteTeam(ctx, dbgen.DeleteTeamParams{OrgID: s.orgID, ID: before.ID,
 			Now: pgtype.Timestamptz{Time: now, Valid: true}}); err != nil {
 			return fmt.Errorf("delete the team %s: %w", before.PublicID, err)
@@ -1199,11 +1231,7 @@ func (s *Service) Delete(ctx context.Context, r Requester, publicID string, vers
 		// The chains the deleted object named no longer read it among their referrers.
 		return s.notifyChains(ctx, q, before.ChainEntries, nil, false)
 	})
-	if err != nil {
-		return err
-	}
-	s.unexportInfo(before.PublicID)
-	return nil
+	return before, err
 }
 
 // released records that the deletion of the Team t left a Route or a Destination without an owner: an Audit log entry

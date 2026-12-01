@@ -5,7 +5,10 @@
 import type { DestinationRef } from './destinationRef';
 import type { LifecycleEvent } from './lifecycleEvent';
 import type { Loudness } from './loudness';
+import type { MaintenanceEndedCause } from './maintenanceEndedCause';
+import type { MaintenanceWindowRef } from './maintenanceWindowRef';
 import type { MentionName } from './mentionName';
+import type { TeamRef } from './teamRef';
 import type { TimelineEntryBase } from './timelineEntryBase';
 import type { TimelineSystemEntryKind } from './timelineSystemEntryKind';
 import type { TimelineSystemEntrySystemEvent } from './timelineSystemEntrySystemEvent';
@@ -30,4 +33,10 @@ export type TimelineSystemEntry = TimelineEntryBase & ({
   team_value?: string | null;
   /** The Destination the Alert Group joined, for `destination_joined`. */
   destination?: DestinationRef;
+  /** For `maintenance_started`, the first of the Maintenance windows that started to keep the Alert Group back; for `maintenance_ended`, the window whose end, close, change or deletion released it, or else the first that kept it back. Null once the window was deleted, and for the other entries. */
+  maintenance_window?: MaintenanceWindowRef | null;
+  /** Why a `maintenance_ended` released the Alert Group; null for the other entries. */
+  cause?: MaintenanceEndedCause | null;
+  /** For `maintenance_ended` with the cause `team_joined`, the Team that joined outside any Maintenance window; null otherwise. */
+  team?: TeamRef | null;
 });

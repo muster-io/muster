@@ -39,12 +39,27 @@ var person = groups.Actor{Kind: audit.ActorUser, Transport: audit.TransportUI}
 // revised) — the three of destination_joined of C-26, a new Root message, page_not_delivered of C-30, paged of C-32,
 // a Thread reply in the Threads of its chain, and paged by a call through a Notification gateway, escalation_step_skipped
 // and escalation_webhook of C-32, nothing in a messenger, assignees_changed of C-32, a Root message update, and
-// alerts_added that removes the acknowledgement of C-36, a Thread reply and a Root message update, complete the 44; a
-// Loud row of the lifecycle event tables is always a new message and an edit is always Quiet (C-11.FR-7). The loudness
-// and Mentions are the event's, not delivery's: its table keeps only the messenger form.
+// alerts_added that removes the acknowledgement of C-36, a Thread reply and a Root message update, and the five of
+// C-34, maintenance_started, a Root message update, and the four of maintenance_ended, nothing of their own until the
+// release publishes what was kept back, complete the 49; a Loud row of the lifecycle event tables is always a new
+// message and an edit is always Quiet (C-11.FR-7), the Loud maintenance_ended aside, which sends nothing yet. The
+// loudness and Mentions are the event's, not delivery's: its table keeps only the messenger form.
 func TestTableMatchesLifecycleEvents(t *testing.T) {
-	if len(delivery.Table) != 44 {
+	if len(delivery.Table) != 49 {
 		t.Errorf("%d rows", len(delivery.Table))
+	}
+	for _, v := range []groups.Variant{groups.VariantFiring, groups.VariantAcknowledged, groups.VariantSnoozed,
+		groups.VariantResolved} {
+		if i := slices.IndexFunc(delivery.Table, func(r delivery.Row) bool {
+			return r.Event == groups.EventMaintenanceEnded && r.Variant == v
+		}); i < 0 || delivery.Table[i].Form != delivery.FormNothing {
+			t.Errorf("maintenance_ended/%s: no row that sends nothing", v)
+		}
+	}
+	if i := slices.IndexFunc(delivery.Table, func(r delivery.Row) bool {
+		return r.Event == groups.EventMaintenanceStarted
+	}); i < 0 || delivery.Table[i].Form != delivery.FormUpdate {
+		t.Error("maintenance_started: no row that updates the Root message")
 	}
 	seen := map[string]bool{}
 	for _, r := range delivery.Table {
@@ -67,7 +82,7 @@ func TestTableMatchesLifecycleEvents(t *testing.T) {
 			}
 			r, key := delivery.Table[i], string(g.Event)+"/"+string(v)
 			if g.Loudness == groups.Loud && r.Form != delivery.FormPublication && r.Form != delivery.FormReply &&
-				r.Form != delivery.FormReplyAndUpdate {
+				r.Form != delivery.FormReplyAndUpdate && g.Event != groups.EventMaintenanceEnded {
 				t.Errorf("%s is Loud without a new message", key)
 			}
 			if r.Form == delivery.FormUpdate && g.Loudness != groups.Quiet {

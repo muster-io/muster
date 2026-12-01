@@ -631,3 +631,13 @@ var NotificationGatewayBroken = newGauge(Definition{
 	Capability: "C-30",
 	LeaderOnly: true,
 })
+
+// MaintenanceKeptBack counts the Alert Groups that a Maintenance window started to keep back, by the Route of each
+// (C-34.FR-22): at their creation and at a move to another Route, and at the start of a window that covers them.
+var MaintenanceKeptBack = newCounter(Definition{
+	Name: "muster_maintenance_kept_back_total",
+	Help: "Alert Groups that a Maintenance window started to keep back, at their creation, a move or the start of " +
+		"a window, by Route.",
+	Labels:     []Label{entity("route")},
+	Capability: "C-34",
+})

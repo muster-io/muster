@@ -71,7 +71,7 @@ type filterParams struct {
 	team                  *string
 	firstAcknowledgedBy   *string
 	snoozedNoEnd, problem *bool
-	unclaimed             *bool
+	unclaimed, keptBack   *bool
 	from, to              *time.Time
 	q                     *string
 	// me is the caller, whom owner=me, assignee=me, team=mine and first_acknowledged_by=me name.
@@ -81,7 +81,7 @@ type filterParams struct {
 // filterOf is the groups.Filter of the parameters.
 func filterOf(p filterParams) (groups.Filter, error) {
 	f := groups.Filter{Urgent: p.urgent, Reopened: p.reopened, From: p.from, To: p.to, SnoozedNoEnd: p.snoozedNoEnd,
-		DeliveryProblem: p.problem, Unclaimed: p.unclaimed, Me: p.me}
+		DeliveryProblem: p.problem, Unclaimed: p.unclaimed, KeptBack: p.keptBack, Me: p.me}
 	if p.owner != nil {
 		f.Owner = *p.owner
 	}
@@ -139,7 +139,8 @@ func (s *Server) ListAlertGroups(ctx context.Context, req gen.ListAlertGroupsReq
 	f, err := filterOf(filterParams{route: p.Route, integration: p.Integration, severity: p.Severity,
 		urgent: p.Urgent, reopened: p.Reopened, resolvedBy: p.ResolvedBy, resolveReason: p.ResolveReason,
 		label: p.Label, owner: p.Owner, assignee: p.Assignee, team: p.Team, snoozedNoEnd: p.SnoozedNoEnd,
-		problem: p.DeliveryProblem, unclaimed: p.Unclaimed, from: p.From, to: p.To, q: p.Q, me: c.Actor})
+		problem: p.DeliveryProblem, unclaimed: p.Unclaimed, keptBack: p.KeptBack, from: p.From, to: p.To, q: p.Q,
+		me: c.Actor})
 	if err != nil {
 		return nil, err
 	}
@@ -201,7 +202,8 @@ func (s *Server) GetAlertGroupCounts(ctx context.Context, req gen.GetAlertGroupC
 	f, err := filterOf(filterParams{route: p.Route, integration: p.Integration, severity: p.Severity,
 		urgent: p.Urgent, reopened: p.Reopened, resolvedBy: p.ResolvedBy, resolveReason: p.ResolveReason,
 		label: p.Label, owner: p.Owner, assignee: p.Assignee, team: p.Team, snoozedNoEnd: p.SnoozedNoEnd,
-		problem: p.DeliveryProblem, unclaimed: p.Unclaimed, from: p.From, to: p.To, q: p.Q, me: me.Actor})
+		problem: p.DeliveryProblem, unclaimed: p.Unclaimed, keptBack: p.KeptBack, from: p.From, to: p.To, q: p.Q,
+		me: me.Actor})
 	if err != nil {
 		return nil, err
 	}
@@ -393,7 +395,11 @@ func alertGroupOf(v groups.View, c groups.Caller, chains []escalation.GroupChain
 		Links: linksOf(v.Links), DetailsRemoved: &v.DetailsRemoved, Resolution: resolvedByOf(v.Resolution),
 		Owner: userRefOf(v.Owner), DeliveryProblem: v.DeliveryProblem, Unclaimed: v.Unclaimed,
 		Teams: alertGroupTeamsOf(v.Teams), EscalationChains: alertGroupChainsOf(chains),
-		Assignees: assigneesOf(v.Assignees),
+		Assignees: assigneesOf(v.Assignees), KeptBack: v.KeptBack,
+		MaintenanceWindows: make([]gen.MaintenanceWindowRef, 0, len(v.MaintenanceWindows)),
+	}
+	for _, w := range v.MaintenanceWindows {
+		out.MaintenanceWindows = append(out.MaintenanceWindows, maintenanceWindowRefOf(w))
 	}
 	if v.NextNotice != nil {
 		out.NextNotice = &gen.NextNotice{Kind: gen.NextNoticeKind(v.NextNotice.Kind), At: v.NextNotice.At}
@@ -442,6 +448,13 @@ func alertGroupOf(v groups.View, c groups.Caller, chains []escalation.GroupChain
 	}
 	out.Notices = &notices
 	return out
+}
+
+// maintenanceWindowRefOf is the API form of a Maintenance window an Alert Group or its Timeline names.
+func maintenanceWindowRefOf(w groups.WindowRef) gen.MaintenanceWindowRef {
+	return gen.MaintenanceWindowRef{Id: w.PublicID, Start: w.Start.UTC(), End: w.End.UTC(),
+		Object: gen.MaintenanceWindowObject{Type: gen.MaintenanceObjectType(w.Object.Type), Id: w.Object.PublicID,
+			Name: w.Object.Name}}
 }
 
 // resolvedByOf is the API form of who resolved an Alert Group, nil while it is open.
@@ -831,6 +844,20 @@ func timelineEntryOf(e groups.TimelineEntry) (gen.TimelineEntry, error) {
 		if d := e.Destination; d != nil {
 			v.Destination = &gen.DestinationRef{Id: d.PublicID, Name: d.Name, Type: gen.DestinationType(d.Type),
 				Health: healthOf(destinations.Health{State: d.Health, Since: d.BrokenSince, Reason: d.BrokenReason})}
+		}
+		if e.Event == string(groups.EventMaintenanceStarted) || e.Event == string(groups.EventMaintenanceEnded) {
+			v.MaintenanceWindow.SetNull()
+			if w := e.Window; w != nil {
+				v.MaintenanceWindow.Set(maintenanceWindowRefOf(*w))
+			}
+			v.Cause.SetNull()
+			if e.Cause != nil {
+				v.Cause.Set(gen.MaintenanceEndedCause(*e.Cause))
+			}
+			v.Team.SetNull()
+			if t := e.Team; t != nil {
+				v.Team.Set(gen.TeamRef{Id: t.PublicID, Name: t.Name, Slug: t.Slug, Deleted: t.Deleted})
+			}
 		}
 		err = out.FromTimelineSystemEntry(v)
 	}
