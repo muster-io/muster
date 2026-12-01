@@ -370,7 +370,12 @@ describe("the page", () => {
     await button("Apply to the Route").click();
     const hidden = page.getByTestId("layout-hidden-problem");
     await expect
-      .element(hidden.getByText("Key labels — the block is hidden: This value is listed twice. Show it to correct the value.", { exact: true }))
+      .element(
+        hidden.getByText(
+          "Key labels — the block is hidden: This value is listed twice. Show it to correct the value.",
+          { exact: true },
+        ),
+      )
       .toBeVisible();
     await expect.element(page.getByTestId("layout-failure")).not.toBeInTheDocument();
     // Shown again, the block marks the refusal itself.
@@ -651,7 +656,11 @@ describe("applyInput", () => {
     const route = layoutRoute({
       policy: {
         ...layoutRoute().policy,
-        templates: { root_message: "{{ .Summary }}", line: "{{ .Labels.pod }}", ack_timeout_notice: null },
+        templates: {
+          root_message: "{{ .Summary }}",
+          line: "{{ .Labels.pod }}",
+          ack_timeout_notice: null,
+        },
       },
     });
     const labels = { own: false, names: [...route.message_labels] };

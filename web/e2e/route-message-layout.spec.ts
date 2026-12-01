@@ -564,8 +564,16 @@ test("a Viewer reads the layout; 360 px and Russian", async ({ browser }) => {
           .getByTestId("layout-fields-panel")
           .getByRole("button", { name: "Горят / всего", exact: true })
           .click();
-        expect(await chips(page)).toEqual(["severity", "route", "teams", "started", "firing_total"]);
-        await row(page, "Список алертов").getByRole("button", { name: "Выше", exact: true }).focus();
+        expect(await chips(page)).toEqual([
+          "severity",
+          "route",
+          "teams",
+          "started",
+          "firing_total",
+        ]);
+        await row(page, "Список алертов")
+          .getByRole("button", { name: "Выше", exact: true })
+          .focus();
         await page.keyboard.press("Enter");
         expect(await blocks(page)).toEqual(["fields", "alerts", "text", "labels"]);
         await row(page, "Текст").getByRole("switch", { name: "Описание", exact: true }).click();
