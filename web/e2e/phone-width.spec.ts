@@ -10,7 +10,7 @@
 // The editor of Notification rule sequences in the profile, on a User's page and on Organization → Alert handling puts
 // one rule under the other with the preview under each, and moves actions with its buttons alone. The theme switch fits
 // on one line in the profile and the user menu. The tables of the Home page's dashboard scroll inside their own
-// regions, in English and in Russian.
+// regions, in English and in Russian. The message layout editor of a Route has its blocks full width.
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
@@ -793,4 +793,52 @@ test("the editor on a User's page and on Alert handling fits 360 px and moves ac
   } finally {
     await adminLanguage("en");
   }
+});
+
+const LAYOUT_TEXTS = {
+  en: { title: "Message layout · Route pw-layout", field: "+ field", up: "Move up", down: "Move down" },
+  ru: { title: "Макет сообщения · маршрут pw-layout", field: "+ поле", up: "Выше", down: "Ниже" },
+} as const;
+
+// The message layout editor of a Route at 360 × 740 (C-38 UI, C-38.AC-10): the blocks fill the width, "+ field" opens
+// its panel and the Alert list moves up with its button, without horizontal scrolling, in English and in Russian.
+test("the message layout editor fits 360 px with the blocks full width, in English and in Russian", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const csp = watchCsp(page);
+  const id = await createRoute("pw-layout", "pw-layout", ["alertname"]);
+  await signInAdmin(page);
+  try {
+    for (const language of ["en", "ru"] as const) {
+      await adminLanguage(language);
+      const texts = LAYOUT_TEXTS[language];
+      await page.goto(`/routes/${id}/message-layout`);
+      await expect(page.getByRole("heading", { name: texts.title, level: 1 })).toBeVisible();
+      const width = page.viewportSize()?.width ?? 360;
+      const widths = await page
+        .getByTestId("layout-block")
+        .evaluateAll((els) => els.map((e) => e.getBoundingClientRect().width));
+      expect(widths).toHaveLength(4);
+      for (const w of widths) {
+        expect(w).toBeGreaterThan(width * 0.8);
+      }
+      await expectNoHorizontalScroll(page);
+      await page.getByRole("button", { name: texts.field, exact: true }).tap();
+      await expect(page.getByTestId("layout-fields-panel")).toBeVisible();
+      await expectNoHorizontalScroll(page);
+      const alerts = page.locator('[data-testid="layout-block"][data-block="alerts"]');
+      await alerts.getByRole("button", { name: texts.up, exact: true }).tap();
+      await expect(page.getByTestId("layout-block").nth(2)).toHaveAttribute("data-block", "alerts");
+      await expectNoHorizontalScroll(page);
+      await shot(page, `message-layout-${language}-360`);
+      // Back where it was, so that the page leaves without unsaved changes.
+      await alerts.getByRole("button", { name: texts.down, exact: true }).tap();
+      await expect(page.getByTestId("layout-unsaved")).toHaveCount(0);
+    }
+  } finally {
+    await adminLanguage("en");
+    await deleteRoute(id);
+  }
+  expect(csp).toEqual([]);
 });

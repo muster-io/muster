@@ -106,6 +106,10 @@ function routeField(t: TFunction, pointer: string): string | undefined {
       return t("audit.fields.messageLabels");
     case "/own_message_labels":
       return t("audit.fields.ownMessageLabels");
+    case "/message_layout":
+      return t("audit.fields.messageLayout");
+    case "/own_message_layout":
+      return t("audit.fields.ownMessageLayout");
     case "/policy/reopen_window_seconds":
       return t("audit.fields.reopenWindowSeconds");
     case "/policy/grace_period_seconds":
