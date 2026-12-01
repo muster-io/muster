@@ -292,11 +292,10 @@ func (s *Service) retireSummaries(ctx context.Context, q queries, routeID int64,
 // Destination once it was published, and before that gains one held by the windows instead of a Storm, with no Storm
 // summary, for its first Publication at their release (C-34.FR-11, FR-12). Locks: after the Route's membership lock,
 // the membership locks of the Teams of its open Alert Groups shared, by Team id, when the Route delivers to the Teams,
-// so that no Team save
-// commits between the read of its entries and the deliveries; then the Route's active Storm FOR SHARE
-// (LockActiveStorm), before any delivery is written, as in the lock order of worker.go: a calm check waits until the
-// deliveries this change holds for the Storm are committed, or ends the Storm before this change reads it. It wakes the
-// delivery workers once tx commits.
+// so that no Team save commits between the read of its entries and the deliveries; then the Route's active Storm FOR
+// SHARE (LockActiveStorm), before any delivery is written, as in the lock order of worker.go: a calm check waits until
+// the deliveries this change holds for the Storm are committed, or ends the Storm before this change reads it. It wakes
+// the delivery workers once tx commits.
 func (s *Service) RouteDestinationsChanged(ctx context.Context, tx dbgen.DBTX, c routing.MembershipChange) error {
 	if !c.Changed() {
 		return nil
