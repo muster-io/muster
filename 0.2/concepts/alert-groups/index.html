@@ -3319,11 +3319,11 @@ attention:</p>
 <tbody>
 <tr>
 <td>firing</td>
-<td>a Loud event, added to the Thread in batches</td>
+<td>a Loud event, added to the Thread in batches; Quiet on a Route that does not list <strong>New Alerts</strong> (<a href="../loud-and-quiet/#set-per-route">Loud and Quiet</a>)</td>
 </tr>
 <tr>
 <td>acknowledged</td>
-<td>a Quiet event; the acknowledgement stays, always</td>
+<td>a Quiet event; the acknowledgement stays, unless the Route has <a href="../loud-and-quiet/#new-alerts-remove-the-acknowledgement">New Alerts remove the acknowledgement</a> on</td>
 </tr>
 <tr>
 <td>snoozed</td>
@@ -3366,7 +3366,8 @@ went <a href="../snapshot-semantics/">Gone or Stale</a>, or its Integration was 
 </table>
 <p>A reopen is keyed by the Route and the Group key values, not by one Alert: any Alert with the same values brings the
 Alert Group back, whether it is one of its own Alerts or a new one. How loud a reopen is depends on where it returns:
-Loud into firing, Loud into acknowledged but Mentioning only the Owner, Quiet into snoozed.</p>
+Loud into firing (Quiet on a Route that does not list <strong>Reopen</strong>), Loud into acknowledged but Mentioning only the
+Owner, Quiet into snoozed.</p>
 <p>A person who resolved the wrong Alert Group presses <strong>Unresolve</strong> in the web UI or the API. Unresolve is not offered in
 messengers, and it works only on an Alert Group that a person resolved, not on one that reopens by itself.</p>
 <p>The reason is always visible. A resolution by the system carries the reason, such as "Alertmanager no longer reports this

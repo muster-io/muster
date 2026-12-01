@@ -105,6 +105,18 @@ release is on the releases page of the repository, written from the commit messa
   that time, and run the old version on it. Everything written since is lost.
 - Read the release notes of every version you skip. Settings that change are named there.
 
+## Loud and Quiet per Route
+
+The release that adds the Loud and Quiet settings of a Route changes nothing in what your Routes do. Every existing
+Route, the Default route included, keeps all seven Loud events and has **New Alerts remove the acknowledgement** off,
+whatever profile it was created with: the profiles are not stored, so Muster cannot tell an Informational Route from a
+Paging one. No Alert Group, Timeline entry or Root message changes. During a rolling update the replicas of the earlier
+version record every event as before, whatever a Route edited meanwhile on a new replica says.
+
+After the upgrade, open the Routes that carry alerts nobody needs to act on at once, and untick the events in the
+section **Loud and Quiet** that should not ring, for example everything but **New Alert Group** on an Informational
+Route. See [Loud and Quiet](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md#set-per-route).
+
 ## Upgrade with Helm
 
 1. Take a backup.

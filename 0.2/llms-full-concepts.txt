@@ -155,8 +155,8 @@ attention:
 
 | The Alert Group is | A new Alert joining it is |
 |---|---|
-| firing | a Loud event, added to the Thread in batches |
-| acknowledged | a Quiet event; the acknowledgement stays, always |
+| firing | a Loud event, added to the Thread in batches; Quiet on a Route that does not list **New Alerts** ([Loud and Quiet](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md#set-per-route)) |
+| acknowledged | a Quiet event; the acknowledgement stays, unless the Route has [New Alerts remove the acknowledgement](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md#new-alerts-remove-the-acknowledgement) on |
 | snoozed | a Quiet update of the Root message only; what accumulated is listed when the Snooze ends |
 
 ### Replacements
@@ -188,7 +188,8 @@ The two ways to resolve differ in what happens when the problem returns:
 
 A reopen is keyed by the Route and the Group key values, not by one Alert: any Alert with the same values brings the
 Alert Group back, whether it is one of its own Alerts or a new one. How loud a reopen is depends on where it returns:
-Loud into firing, Loud into acknowledged but Mentioning only the Owner, Quiet into snoozed.
+Loud into firing (Quiet on a Route that does not list **Reopen**), Loud into acknowledged but Mentioning only the
+Owner, Quiet into snoozed.
 
 A person who resolved the wrong Alert Group presses **Unresolve** in the web UI or the API. Unresolve is not offered in
 messengers, and it works only on an Alert Group that a person resolved, not on one that reopens by itself.
@@ -421,8 +422,15 @@ Group key (`route.group_key`)
 Reopen window and Grace period
 :   Paging: 15 minutes each · Informational: the same
 
+Loud events (`route.loud_events`)
+:   Paging: all seven · Informational: **New Alert Group** only
+
+New Alerts remove the acknowledgement (`route.new_alerts_remove_ack`)
+:   Paging: off · Informational: off
+
 Choose **Informational** for alerts nobody needs to act on at once, such as a certificate that expires in a month: no
-notices, no Reminders, and long Snooze durations. Choose **Paging** for the rest. See [Statuses and
+notices, no Reminders, long Snooze durations, and Quiet new Alerts, Reopens and ends of a Snooze (see [Loud and Quiet
+per Route](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md#set-per-route)). Choose **Paging** for the rest. See [Statuses and
 commands](https://muster-io.github.io/muster/0.2/concepts/statuses-and-commands.md#ack-timeouts-reminders-and-auto-unacknowledge) for what the timers do.
 
 ### Minimum severity
@@ -811,7 +819,8 @@ already right.
 # Loud and Quiet
 
 Every change to an Alert Group is either **Loud** or **Quiet**. A Loud change should make people's devices ring. A Quiet
-change should only update what they see when they look. Muster fixes the loudness of every change; you decide only whom
+change should only update what they see when they look. Muster fixes the loudness of most changes, and each Route
+decides, for seven of them, whether they are Loud on it ([Set per Route](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md#set-per-route)); each Destination decides whom
 a Loud change **Mentions**.
 
 The rule behind it is simple, and it is the same in Mattermost, Slack and Telegram: **an edit never notifies anybody.**
@@ -829,6 +838,9 @@ New Alerts join a **firing** Alert Group
 
 New Alerts join an acknowledged or snoozed Alert Group
 :   Quiet · mentions: nobody
+
+New Alerts remove an acknowledgement (a Route setting)
+:   Loud, as a Thread reply · mentions: the Owner it removed, and `new_alerts`
 
 A Reopen into firing
 :   Loud · mentions: `reopen`
@@ -895,7 +907,178 @@ Delivery adds a few cases of its own:
 | A Storm summary, when it first appears | Loud |
 | A Storm summary's updates, and the Alert Groups posted after the Storm | Quiet |
 
-You cannot change the loudness of an event. You can change whom it Mentions.
+The tables above give the loudness of a Route that keeps all seven Loud events and has **New Alerts remove the
+acknowledgement** off, which is what every Route did before the settings below existed. A Route can make some of these
+changes Quiet ([Set per Route](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md#set-per-route)); no Route can make an edit Loud. Whom a Loud change Mentions is set on each Destination.
+
+## Set per Route
+
+A Route has two Loud and Quiet settings. In the web UI they are the section **Loud and Quiet** of the Route form, which
+has a **Learn more** link to this page.
+
+![The section Loud and Quiet of the Route form: one tick box for each of the seven Loud events and the tick box New Alerts remove the acknowledgement](https://muster-io.github.io/muster/0.2/assets/screenshots/concepts/routes-and-group-keys/10-loud-and-quiet.png){ .screenshot }
+
+Loud events (`route.loud_events`)
+:   The Loud events that are Loud on the Route. A tick box each: **New Alert Group**, **New Alerts**, **Reopen**,
+    **Ack timeout**, **End of Snooze**, **Rise to critical** and **Start of a Storm**. They are the names that a
+    Destination's Mention entries use. The Route's profile fills them in when you create it.
+
+**New Alerts remove the acknowledgement** (`route.new_alerts_remove_ack`)
+:   Off by default. See [New Alerts remove the acknowledgement](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md#new-alerts-remove-the-acknowledgement).
+
+An event that the Route does not list is still delivered, in the same place and with the same text, but Quietly: see
+[What Quiet means](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md#what-quiet-means). A Destination's Mention entries for that event stay as they are and mention
+nobody there.
+
+### Which Loud event governs which row
+
+A Loud event governs these rows of the tables above; every other row keeps the loudness the tables give.
+
+| Loud event | Rows it governs |
+|---|---|
+| **New Alert Group** | A new Alert Group starts; an Alert Group that reaches a further Destination while it is firing, such as the Destination of a Team ([One Alert Group, one status](https://muster-io.github.io/muster/0.2/concepts/routing-to-teams.md#one-alert-group-one-status)); the publication after a [Broken Destination](https://muster-io.github.io/muster/0.2/concepts/broken-destinations.md) recovers, for an Alert Group that is firing |
+| **New Alerts** | New Alerts join a firing Alert Group; the Mentions of the entries for `new_alerts` when new Alerts remove the acknowledgement |
+| **Reopen** | A Reopen into firing |
+| **Ack timeout** | An ack timeout notice, and the one notice that stands for several missed ack timeout notices |
+| **End of Snooze** | A Snooze ends while Alerts still fire |
+| **Rise to critical** | A rise to Urgent that ends a Snooze; the Mentions of the entries for `rise_to_urgent` when it removes the acknowledgement |
+| **Start of a Storm** | The first publication of a Storm summary |
+
+A Route that does not list the event records the row Quiet, without Mentions. A row about the Owner is the exception:
+it stays Loud and drops only the Destination's entries for that event
+([Rows that stay Loud on every Route](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md#rows-that-stay-loud-on-every-route)).
+
+### Rows that stay Loud on every Route
+
+Some rows are about one person, or come from an Escalation chain that a Route or a Team names on purpose. No setting
+makes them Quiet:
+
+- a **Takeover**, which Mentions the previous Owner;
+- a **Reminder** and an auto-unacknowledge, which Mention the Owner, and the one notice that stands for missed Reminders;
+- a Loud Thread reply when the Owner is disabled or deleted;
+- a **Page** of an Escalation chain that Mentions people, a Team or everyone in the chat.
+
+The Owner of an acknowledgement that a change ends or returns is Mentioned on every Route too: a Reopen into
+acknowledged, a rise to Urgent that removes the acknowledgement, and new Alerts that remove it. What the Loud event of
+those rows decides is only whether the Destination's entries for it are Mentioned as well. In the form these rows are
+the note "Pages of Escalation chains, Reminders, Takeovers and the Mention of an Owner who loses an acknowledgement are
+always Loud."
+
+### Route profiles
+
+The profile only pre-fills the two settings of a new Route:
+
+Loud events (`route.loud_events`)
+:   Paging: all seven · Informational: **New Alert Group** only
+
+New Alerts remove the acknowledgement (`route.new_alerts_remove_ack`)
+:   Paging: off · Informational: off
+
+On a Route made from **Informational**, a new Alert Group is Loud, and the new Alerts that join it, its Reopens into
+firing and the end of its Snoozes reach the Thread Quietly. See [Route profiles](https://muster-io.github.io/muster/0.2/concepts/routes-and-group-keys.md#route-profiles).
+
+### Good to know
+
+- **The Route decides at the time of the change.** The loudness of a change is fixed when it is recorded, from the
+  settings of the Alert Group's Route at that moment. A change to the Route applies to the events after it; one that was
+  recorded before keeps its loudness even if its message is sent later. Saving the Route edits nothing and sends
+  nothing. For an Alert Group that reaches the Destinations of its Teams, the Route is still the Alert Group's.
+- **Ack timeout.** While the Route's ack timeout is off, the form shows **Ack timeout** unavailable with "The ack
+  timeout is off on this Route", and keeps its value. Turning the ack timeout on ticks it, so that a Route that gains an
+  ack timeout does not send Quiet notices unless you untick it.
+- **Nothing else changes.** Statuses, the Destinations an Alert Group reaches, timers, Storms and Escalation chains
+  behave as before. A Quiet new Alert Group still starts its Escalation chains, and Pages stay Loud.
+
+## What Quiet means
+
+A Quiet row of a Route is delivered as the same new Root message, Thread reply or Storm summary, Quietly:
+
+Mattermost
+:   A new post without Mentions.
+
+Slack
+:   A new message without Mentions.
+
+Telegram
+:   A new message sent with `disable_notification`.
+
+Bridge
+:   A new message with no Mentions, posted without a notification where the bridge declares `quiet_messages`.
+
+Outgoing webhook
+:   In events mode the event has `notify` false and `mentions` `[]`. In template mode `.Notify` is false.
+
+Quiet is not silent everywhere. Telegram's `disable_notification` silences the sound but not the push, and in Mattermost
+and Slack a new message notifies by each member's own settings; see [What Loud means in each
+Destination](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md#what-loud-means-in-each-destination).
+
+## New Alerts remove the acknowledgement
+
+By default an Alert that joins an acknowledged Alert Group changes nothing but the list of Alerts: the change is Quiet
+and the acknowledgement stays. A Route can say otherwise: tick **New Alerts remove the acknowledgement** and an
+acknowledged Alert Group becomes Firing again, without an Owner, when a new Alert joins it. Use it where an
+acknowledgement should not cover whatever comes next, such as on a Paging Route.
+
+### What it does
+
+An Alert that newly fires in an acknowledged Alert Group of the Route removes the acknowledgement. The Alert is one the
+Alert Group never had, or one of its own that fires again. The change is a transition of the system: the Alert Group is
+Firing without an Owner, with the reason "New Alerts arrived", and the Timeline shows it. In a messenger:
+
+- a **Loud** Thread reply says "New Alerts arrived; the acknowledgement of {owner} is removed", lists the new Alerts and
+  Mentions the former Owner, and also the entries for `new_alerts` where the Route lists **New Alerts**;
+- the Root message is updated to Firing, with the buttons of that status.
+
+The former Owner is Mentioned whatever the Route lists. The reply opens the batching window of the Thread: further new
+Alerts within it go into one reply when it closes.
+
+### The order against the rise to Urgent
+
+The rise to Urgent is checked first. When an Alert makes the Alert Group Urgent and **A rise to Urgent removes the
+acknowledgement** (`route.urgent_rise_removes_ack`) is on, which it is by default, that rise removes the acknowledgement,
+with its own reason, and the new Alerts join a Firing Alert Group: they do not remove an acknowledgement a second time,
+and their own row stays the Quiet one of an acknowledged Alert Group. If **A rise to Urgent removes the
+acknowledgement** is off for the Route, the same Alert removes the acknowledgement as described here. See [What
+critical changes](https://muster-io.github.io/muster/0.2/concepts/what-critical-changes.md#what-an-urgent-alert-group-changes).
+
+### What it never does
+
+New Alerts do not remove the acknowledgement in these cases:
+
+- an Alert that **replaces** another one, or that **continues** an Alert that resolved: they are not new Alerts;
+- new Alerts in a **snoozed** Alert Group: the Snooze stays;
+- a **Reopen**: the Alert Group keeps its Owner, whatever the Route says.
+
+### What it starts over
+
+It is a point at which the Alert Group becomes Firing again, like an Unacknowledge:
+
+- the Escalation chains that apply to it **start over at step 1**, in a new start; the runs of the earlier starts stay
+  stopped by the acknowledgement. Where no chain applies, the **ack timeout** starts over from the Route's value
+  (`route.ack_timeout`);
+- the **Reminders** of the former Owner end, and the count of unanswered Reminders that auto-unacknowledge uses goes with them;
+- the Alert Group can become Unclaimed again, and its Assignees are filled in again by the Pages that follow.
+
+What it keeps: the first acknowledgement and the time to acknowledge do not change. The next Acknowledge, by anyone,
+the former Owner included, is an Acknowledge and not a Takeover, and an Acknowledge through a Notification gateway
+applies again, because nobody owns the Alert Group.
+
+### A worked scenario
+
+The Route "payments-critical" has **New Alerts remove the acknowledgement** on, an ack timeout of 15 minutes and an
+Escalation chain that Pages the on-call of the payments team.
+
+1. At 10:00 Alice acknowledges Alert Group `#812`, which has one Alert, `HighLatency` of the service `checkout`. The
+   chain stops, and Alice's Reminders are due from 14:00.
+2. At 10:20 an Alert `HighErrorRate` of the service `cart` joins `#812`.
+3. `#812` is Firing, without an Owner. A Loud Thread reply says "New Alerts arrived; the acknowledgement of @alice is
+   removed", lists `HighErrorRate` and Mentions Alice. The Root message shows Firing with the buttons **Ack**,
+   **Resolve** and the Snooze buttons.
+4. The chain starts over at its first step, and pages the on-call again. Alice's Reminder of 14:00 is not sent.
+5. Bob acknowledges at 10:25: he becomes the Owner, and it is an Acknowledge, not a Takeover. The first acknowledgement of
+   `#812` is still Alice's, at 10:00.
+
+On a Route without Escalation chains, step 4 is the ack timeout: the next notice comes 15 minutes after 10:20.
 
 ## What Loud means in each Destination
 
@@ -962,7 +1145,8 @@ nobody. [Whom a message mentions](https://muster-io.github.io/muster/0.2/concept
 [what each messenger supports](https://muster-io.github.io/muster/0.2/concepts/mentions.md#what-each-messenger-supports).
 
 Some Mentions are not an entry. A **Reminder** and an auto-unacknowledge always Mention the Owner, a **Takeover**
-Mentions the previous Owner, and a Reopen into acknowledged Mentions only the Owner.
+Mentions the previous Owner, a Reopen into acknowledged Mentions only the Owner, and a rise to Urgent or new Alerts
+that remove an acknowledgement Mention the Owner they removed.
 
 ### Account links
 
@@ -998,12 +1182,21 @@ Destinations gets one **Storm summary** instead of a message per Alert Group:
   posted gradually and Quietly. Those that already resolved are not posted.
 - Messengers and the template mode of outgoing webhooks follow Storms. The events mode does not: it receives every event.
 
-## Why the rule is fixed
+## What stays fixed
 
-A rule of thumb for on-call: the phones should ring for problems that need a human, and nothing else. Because an edit is
-always silent, a person can acknowledge, snooze and resolve all day, and the message changes under their eyes without a
-sound; and because the loudness of every change is fixed, a team never has to wonder whether a change will ring. The
-Mention entries are the one place to tune who rings.
+A rule of thumb for on-call: the phones should ring for problems that need a human, and nothing else. Two things hold on
+every Route, whatever its settings:
+
+- **An edit never notifies anybody.** In Mattermost, Slack and Telegram an edit, even one that adds a Mention, does not
+  ring a phone. So a Quiet change is an edit of the Root message or a new message without Mentions, and no setting
+  turns an edit Loud. A person can acknowledge, snooze and resolve all day and the message changes under their eyes
+  without a sound.
+- **The rows that are about one person stay Loud.** A Takeover, a Reminder, an auto-unacknowledge and the Mention of an
+  Owner who loses an acknowledgement ring on every Route, as do the Pages of an Escalation chain.
+
+Commands, such as Acknowledge, Snooze and Resolve, are Quiet on every Route, because the person who ran them is looking.
+The rest is chosen per Route and per Destination: the Route lists which of the seven Loud events ring
+([Set per Route](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md#set-per-route)), and each Destination's Mention entries decide whom they ring.
 
 <!-- Source: https://muster-io.github.io/muster/0.2/concepts/statuses-and-commands.md -->
 # Statuses and commands
@@ -1093,6 +1286,14 @@ Snoozed or Acknowledged → Firing
     default).
 
 Acknowledged → Firing
+:   reason you see: "New Alerts arrived"
+
+    A new Alert joins an acknowledged Alert Group of a Route that has **New Alerts remove the acknowledgement**
+    (`route.new_alerts_remove_ack`) on; it is off by default. The Alert Group has no Owner, the Escalation chains or the
+    ack timeout start over, and the Reminders end. The rise to Urgent is checked first. See [New Alerts remove the
+    acknowledgement](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md#new-alerts-remove-the-acknowledgement).
+
+Acknowledged → Firing
 :   reason you see: "No answer to the last two Reminders"
 
     The Route's auto-unacknowledge removes the acknowledgement of an Owner who stopped answering.
@@ -1139,7 +1340,7 @@ Details:
 - Commands on one Alert Group are serialized. Two people acknowledging at the same moment leave the later one as Owner and
   one Takeover in the Timeline.
 
-Every command is a Quiet event except the Takeover. See [Loud and Quiet](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md).
+Every command is a Quiet event except the Takeover, on every Route. See [Loud and Quiet](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md).
 
 ### Snooze presets
 
@@ -2045,8 +2246,9 @@ it — the Route, or a Team — with their conditions.
 
 When an Alert Group reaches a Destination after its first Publication elsewhere — a new Alert raised its Severity level
 into the Destination's condition, or brought a Team — the lifecycle event `destination_joined` publishes it there:
-Loudly, with the Mentions of a new Alert Group, while it is firing; Quietly while it is acknowledged or snoozed. The
-other Destinations see only an update of their Root message. During a Storm of the Route the Destination counts it in
+Loudly, with the Mentions of a new Alert Group, while it is firing (Quietly on a Route that does not list
+**New Alert Group**, [Loud and Quiet](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md#set-per-route)); Quietly while it is acknowledged or snoozed.
+The other Destinations see only an update of their Root message. During a Storm of the Route the Destination counts it in
 its Storm summary instead, unless it is Urgent.
 
 A change of configuration publishes Quietly and never with `destination_joined`: a raised Minimum severity, or a new
@@ -2334,12 +2536,17 @@ Individual publication during a Storm
 
 The end of a Snooze or of an acknowledgement on a rise
 :   When a rise in Severity level makes an Alert Group Urgent, it ends a Snooze, unless the Snooze was set while the
-    Alert Group was already Urgent. It also removes the acknowledgement where the Route's setting "Rise to Urgent
+    Alert Group was already Urgent. It also removes the acknowledgement where the Route's setting "A rise to Urgent
     removes the acknowledgement" (`route.urgent_rise_removes_ack`) is on, which it is by default. The Alert Group is
-    Firing again, and the change is Loud, with the reason. It Mentions the Owner it removed and the Destination's
-    Mention entries for `rise_to_urgent` ([Loud and Quiet](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md#which-changes-are-loud),
+    Firing again, with the reason. On a Route that lists **Rise to critical**, the change is Loud and Mentions the Owner
+    it removed and the Destination's Mention entries for `rise_to_urgent`; on a Route that does not, a rise that ends a
+    Snooze is Quiet, and one that removes the acknowledgement Mentions only the Owner
+    ([Loud and Quiet](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md#which-changes-are-loud),
     [Statuses and commands](https://muster-io.github.io/muster/0.2/concepts/statuses-and-commands.md#transitions-muster-makes-on-its-own)). A rise that changes
-    nothing else is Quiet.
+    nothing else is Quiet. The rise is checked first: where a Route also has **New Alerts remove the acknowledgement**
+    on, an Alert that raises the Alert Group to Urgent and removes the acknowledgement does so as a rise, and not a second
+    time as a new Alert ([New Alerts remove the
+    acknowledgement](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md#the-order-against-the-rise-to-urgent)).
 
 The filter and the column of the list
 :   The list of [Alert Groups](https://muster-io.github.io/muster/0.2/concepts/alert-groups.md#in-the-web-ui) has the filter **Urgent**, which shows only the Urgent
@@ -2709,9 +2916,10 @@ The Organization sets the default rules, the field `notification_rules` of the O
 - **normal**: a Mention;
 - **important**: a Mention, a wait of 5 minutes and a second Mention.
 
-In 0.2.0 an Admin changes them only through the API, with `updateOrganization`; the change is recorded in the Audit
-log as `organization.updated`, at `/notification_rules/normal` and `/notification_rules/important`. A call in the
-Organization's rules needs only an existing Notification gateway.
+An Admin changes them on **Organization → Alert handling** with the [editor of sequences](https://muster-io.github.io/muster/0.2/concepts/notification-rules.md#editor), or through the API
+with `updateOrganization`, with the same checks; the change is recorded in the Audit log as `organization.updated`, at
+`/notification_rules/normal` and `/notification_rules/important`. A call in the Organization's rules needs only an
+existing Notification gateway.
 
 A rule has at least one Mention or call and at most 10 actions, and a wait lasts from 1 to 60 minutes
 (`notification_rule.limits`). The API gives a wait in seconds, `wait_seconds`, a multiple of 60 from 60 to 3600: a wait
@@ -2777,6 +2985,109 @@ Organization's rules change. "Reset to the Organization's rules" brings back "As
 
 Deleting a User deletes their rules. How the rules run when an Escalation step Pages a person is described below.
 
+## The editor of sequences { #editor }
+
+**Edit sequences**, next to the rules in words in **Profile → Personal notification rules** and, for an Admin, on a
+User's page, opens the editor of both rules together: **Normal** and **Important**, each starting from the sequence in
+effect — the Organization's rules, those of "Call" or "Don't call", or the custom ones. The switch "Also call through
+the Notification gateway" stays as the short way for the common case.
+
+Each rule is a list of actions, and each action has its kind:
+
+**Mention in the Thread**
+:   A Thread reply that mentions the person.
+
+**Call through a Notification gateway**
+:   A call to the person's confirmed contact at a gateway. With more than one gateway, **Call through** chooses it.
+
+**Wait**
+:   A pause of whole **minutes** before the next action.
+
+**Add action** below a rule adds an action at its end, and the **Add action** of an action adds one right after it; a
+new action is a Mention; its select changes its kind. **Move up** and **Move down** move an action, **Remove** removes
+it. These are buttons, which work from the keyboard and on a phone: the editor offers no dragging. Actions without a
+wait between them happen at the same moment and are marked as one: the first says when, such as "At once" or "After
+3 min", and the others "at the same time".
+
+The editor checks each rule as the API does (`notification_rule.limits`), while you edit:
+
+- at most 10 actions, waits included: at 10, **Add action** is unavailable with "A rule has at most 10 actions, waits
+  included.";
+- each wait a whole number of minutes from 1 to 60: "A wait is 1 to 60 minutes." at the wait;
+- at least one Mention or call: "A rule needs a Mention or a call." under the rule.
+
+A problem shows at its action or rule, and **Save** stays unavailable while one remains, with "Fix the problems shown
+above to save.". A refusal of the server shows at the same places. Two things are allowed, as the API allows them and
+rules already stored may have them, but warned about at the action: "A wait at the end does nothing", and "Two waits in
+a row add up", with **Merge the waits**, which makes one wait of their sum when it is at most 60 minutes: waits of 20
+and 30 minutes become one of 50. A warning never keeps **Save** unavailable.
+
+Under each rule, "What happens when you are Paged importantly" (or normally) previews a Page of that rule, from the
+moment an Escalation step Pages you: each moment, "At once" or "After N min", with what is made then — a Mention in the
+Thread, a call to your contact, masked, through its named gateway, or the same again — and then "Stops as soon as
+someone acknowledges, snoozes or resolves the Alert Group, or the chain stops or starts over". The preview follows
+every change at once. The important rule Mention, a wait of 3 minutes, a call through the gateway "Phone gateway", a
+wait of 10 minutes and a second call reads:
+
+- At once: a Mention in the Thread
+- After 3 min: a call to +7 900 *** ** 00 through Phone gateway
+- After 13 min: the call again
+
+![The editor of the profile: the normal rule a Mention, the important rule a Mention, a wait of 3 minutes and a call through Phone gateway, with the preview of each](https://muster-io.github.io/muster/0.2/assets/screenshots/concepts/notification-rules/01-editor.png){ .screenshot }
+
+### Saving
+
+**Save** stores both rules as custom, `updateMyNotificationRules` with the state `custom`, and **Cancel** leaves them
+as they were. From "As in the Organization", "Call" or "Don't call", **Save** stores the rules as custom even when you
+changed nothing in them, since their state changes; custom rules saved unchanged send nothing, and the editor just
+closes. Custom rules do not follow later changes of the
+Organization's rules, even when you save rules equal to the Organization's: before the first save of rules that
+follow the Organization, the editor says "Your rules will no longer follow the Organization's rules. 'Reset to the
+Organization's rules' brings that back.", and while the edited rules equal the Organization's current ones, "These are
+the Organization's rules. Saved here, they will no longer follow its changes." with **Reset to the Organization's
+rules** beside **Save**. That button, in the editor or under the rules in words, returns you to "As in the
+Organization". When the rules changed in another tab since the editor opened, **Save** answers "The rules changed in
+the meantime. They are shown as they are now; try again.", shows the current rules in words, and keeps your edits;
+**Save** again stores them. Leaving the page with unsaved edits asks "Leave without saving?" first.
+
+### Calls in the editor
+
+A call is offered only while a Notification gateway exists, and only through a gateway at which the person has a
+confirmed contact. The other gateways are listed as unavailable, in the profile with "Confirm your contact for calls and
+SMS below first." and on a User's page with "{name} has no confirmed contact for calls and SMS.". Without any gateway
+the action reads "Unavailable: a Notification gateway is needed (a bridge for calls and SMS)". A stored call whose
+gateway was deleted reads "unavailable: the Notification gateway was deleted", and one whose contact is gone reads the
+contact text; such a call may stay, since a save keeps as many calls through that gateway as the stored rules have, or
+be removed, and its preview reads "a call that reaches nobody: …". Rules that follow the Organization's are not the
+person's own: there, a call at a gateway where the person has no confirmed contact is a problem until it is removed.
+
+### A User's rules
+
+An Admin (`users:write`) opens **Edit sequences** on a User's page and edits that User's rules with the same editor,
+which names them — "What happens when {name} is Paged importantly" — and saves through `updateUserNotificationRules`.
+The User is not notified; their profile shows the rules as custom, and the Audit log records `notification_rules.updated`
+with the diff of both rules. Viewers and Responders cannot open a User's page, and the API refuses their requests for
+another User's rules with `403`.
+
+The Terraform provider manages only the Organization's default rules, never a person's or a User's, so neither editor
+shows a "Managed by" mark.
+
+### The Organization's default rules
+
+On **Organization → Alert handling**, an Admin with `organization:write` opens **Edit sequences** under **Default
+notification rules**: the same editor, with its checks and warnings, for the rules every User in the state "As in the
+Organization" follows. A call is offered through any Notification gateway, since the Organization has no contacts,
+and names its gateway in the preview, "What happens when someone who follows these rules is Paged importantly". The
+editor says "Users who follow these rules follow a change at once.": **Save** stores the rules as a change of the
+Organization's settings, `updateOrganization` with `If-Match`, recorded in the Audit log as `organization.updated`, and
+the Users who follow them read the new rules at once. The version covers every setting of the Organization, so a
+change of another one meanwhile answers "The rules changed in the meantime…" with your edits kept. When the
+Organization's settings are managed by the Terraform provider, the page's warning "This organization is managed by
+terraform. Changes you save here are undone by the next run of terraform: change its code instead." stays shown while
+you edit; the save succeeds and keeps the mark. A Responder cannot open the page.
+
+![The editor of the Organization's default rules on Organization → Alert handling: the normal rule a Mention, the important rule a Mention, a wait of 5 minutes and a Mention, the preview of each for someone who follows these rules, and the note that Users who follow these rules follow a change at once](https://muster-io.github.io/muster/0.2/assets/screenshots/concepts/notification-rules/02-organization-editor.png){ .screenshot }
+
 ## In the web UI
 
 In **Profile**, the section **Personal notification rules** shows "Normal" and "Important" each in words, as the
@@ -2785,8 +3096,11 @@ the switch "Also call through the Notification gateway":
 "As in the Organization", "Call" and "Don't call", the contact a call goes to ("to +10000000001") and, with several
 gateways, "Call through" to choose one. Without a confirmed contact the section says "Confirm your contact for calls
 and SMS below first.", and without a gateway "Unavailable: a Notification gateway is needed (a bridge for calls and
-SMS)". Custom rules show as "These rules are custom: they were set through the API or by an Admin." and **Reset to the
-Organization's rules** brings back the default. An Admin sees and changes the rules of any User on the User's page.
+SMS)". Custom rules show as "These rules are custom: they were set by you, through the API or by an Admin.", since you
+may have set them yourself in the [editor](https://muster-io.github.io/muster/0.2/concepts/notification-rules.md#editor), and **Reset to the Organization's rules** brings back the default.
+An Admin sees and changes the rules of any User on the User's page, where custom rules read "These rules are custom:
+they were set by {name}, through the API or by an Admin.". **Edit sequences** opens the [editor of
+sequences](https://muster-io.github.io/muster/0.2/concepts/notification-rules.md#editor) in both places.
 **Linked accounts**, the first section of the Profile, says what a Mention needs: "A Page is a Mention in the Thread; it
 reaches only a linked account."
 
@@ -3018,9 +3332,15 @@ Notification rules decide what exactly a Page does, and that Muster sends no dir
 Thread of the Root message.
 
 "How it went" lists the recent Alert Groups the chain ran on, with their Pages, the steps it skipped and what stopped
-it. The screenshot is of a run that a person acknowledged:
+it. Each Page has its outcome, and each person it names one of their own: where these differ, as for a Page delivered
+to one person and not to another who has no linked account, the Page lists its people, each with theirs and the
+reason it did not reach them. A person without an Account link is named with the messengers of the Destinations the
+Page wrote in, such as "no linked Mattermost or Telegram account". A run keeps the steps its chain had when it
+started, so a skipped step reads with the condition it had then, such as "Step 3 skipped: only for critical", even
+after the chain was changed; the Timeline of the Alert Group says the same. The screenshot is of two runs that a
+person acknowledged:
 
-![How it went on the chain page of payments: the Alert Group, step 1 with its Page not delivered, and Stopped: acknowledged](https://muster-io.github.io/muster/0.2/assets/screenshots/concepts/escalation-chains/03-how-it-went.png){ .screenshot }
+![How it went on the chain page of payments: an Alert Group whose Page did not reach petr, and one whose Page reached petr and not olga, each Stopped: acknowledged](https://muster-io.github.io/muster/0.2/assets/screenshots/concepts/escalation-chains/03-how-it-went.png){ .screenshot }
 
 ## When chains run
 
@@ -3037,7 +3357,7 @@ A chain runs only while the Alert Group is firing, and only Alerts and Commands 
 |---|---|
 | The Alert Group's first Publication; for one that a Storm summary stood for, its own Publication; for an outgoing webhook in events mode, its delivered `created` event | The chains that apply start at their first step |
 | The Alert Group is created while no Destination reaches it, or only Broken ones | The chains that apply start at once |
-| It becomes firing again: a Reopen into firing, Unacknowledge, Unsnooze, the end of a Snooze, Unresolve, a rise to critical that ends an acknowledgement or a Snooze, an auto-unacknowledge, its Owner disabled or deleted | The chains that apply start over at their first step |
+| It becomes firing again: a Reopen into firing, Unacknowledge, Unsnooze, the end of a Snooze, Unresolve, a rise to critical that ends an acknowledgement or a Snooze, an auto-unacknowledge, new Alerts that remove the acknowledgement, its Owner disabled or deleted | The chains that apply start over at their first step |
 | Its Severity level rises by its Alerts while it is firing and nobody owns it | The chains whose condition it now meets start; running chains go on |
 | A Team joins it by a new Alert while it is firing and nobody owns it | That Team's chains start, where the Route runs the chains of Teams |
 | A change of configuration: saving a Team, turning on "Also to the Teams from the label" or "Run the Teams' Escalation chains", naming a chain on a Route or a Team or changing its condition, changing the Severity condition of a Destination, changing the Minimum severity | No chain starts, and the running chains go on |

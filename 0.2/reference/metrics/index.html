@@ -3125,6 +3125,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#muster_gateway_call_delay_seconds" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>muster_gateway_call_delay_seconds</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#muster_gateway_calls_total" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3905,6 +3916,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#muster_gateway_call_delay_seconds" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>muster_gateway_call_delay_seconds</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#muster_gateway_calls_total" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -4381,6 +4403,13 @@ metric is exported only by the replica that is the Leader. The capability is the
 <ul>
 <li><code>chain</code> (entity): the public_id of the chain</li>
 <li><code>name</code> (info): the name of the Escalation chain</li>
+</ul>
+<h3 id="muster_gateway_call_delay_seconds"><code>muster_gateway_call_delay_seconds</code><a class="headerlink" href="#muster_gateway_call_delay_seconds" title="Permanent link">&para;</a></h3>
+<p>histogram · labels: <code>connection</code> · C-30 · exported by every replica</p>
+<p>Time from when a call through a Notification gateway could first be made — the later of its queueing and the end of the person's previous call through the gateway plus gateway.combine_window — to its first attempt, one per call with an attempt, by the gateway's Connection.</p>
+<p>Buckets (<code>le</code>): 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300, 900.</p>
+<ul>
+<li><code>connection</code> (entity): the public_id of the connection</li>
 </ul>
 <h3 id="muster_gateway_calls_total"><code>muster_gateway_calls_total</code><a class="headerlink" href="#muster_gateway_calls_total" title="Permanent link">&para;</a></h3>
 <p>counter · labels: <code>connection</code>, <code>outcome</code> · C-30 · exported by every replica</p>

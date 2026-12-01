@@ -147,16 +147,23 @@ One `POST` per lifecycle event, with the version 1 body as `application/json`:
 :   The lifecycle event, one of the names below.
 
 `notify`
-:   `true` exactly when the event is Loud.
+:   `true` exactly when the event is Loud. An event whose governing Loud event its Route does not list is `false`, with
+    `mentions` `[]`; a row about the Owner (`reopened` into acknowledged, or `urgency_raised` or `alerts_added` that
+    removes the acknowledgement) stays `true` and mentions only the Owner
+    ([Loud and Quiet](../concepts/loud-and-quiet.md#which-loud-event-governs-which-row)).
 
 `mentions`
-:   Who the event mentions under the Destination's Mention entries, as data: `{"type": "everyone"}`,
+:   Who the event mentions under the Destination's Mention entries, as data: `{"type": "everyone", "token": …}`,
     `{"type": "group", "name": …}`, `{"type": "user", "id": …, "name": …, "login": …}` — the On-call of a Team too —
     or `{"type": "team", "slug": …, "name": …}`, with one target per Team of the Alert Group for "Team from the label".
-    Always `[]` for a Quiet event. A Team is a target of the Destination's
+    Always `[]` for a Quiet event. The `token` of everyone in the chat is the word its entry chose — `channel`,
+    `here`, `all` or `everyone` — for the receiver to pick its own mention of the chat, as the template mode's
+    `Everyone` does; two entries with different words are two targets. A target leaves out the fields of the other
+    types: only `everyone` has `token`. A Team is a target of the Destination's
     [Mention entries](../concepts/mentions.md#what-each-messenger-supports), given by its `team_id`, and the receiver
     gets its slug and name. On `paged` they are not the Destination's Mention entries but the people of the Page, each
-    a `user` target, or for a step "Page the whole Team" its Team as a `team` target or `{"type": "everyone"}`.
+    a `user` target, or for a step "Page the whole Team" its Team as a `team` target or everyone in the chat with the
+    step's word, such as `{"type": "everyone", "token": "here"}`.
 
 `sequence`
 :   The Alert Group's lifecycle event number. It grows with every lifecycle event of the Alert Group, may have gaps,
@@ -213,7 +220,8 @@ never sent.
 :   `notify`: true
 
 `alerts_added`
-:   `notify`: true while firing; false while acknowledged or snoozed
+:   `notify`: true while firing; false while acknowledged or snoozed; true when it removes the acknowledgement
+    ([New Alerts remove the acknowledgement](../concepts/loud-and-quiet.md#new-alerts-remove-the-acknowledgement))
 
 `alert_replaced`, `alert_resolved`, `alert_continued`, `annotations_changed`, `severity_raised`
 :   `notify`: false
@@ -280,7 +288,8 @@ never sent.
     or everyone in the chat by a Mention in the Threads of the chain's Destinations
     ([Where chains Page](../concepts/escalation-chains.md#where-chains-page)). It carries the people of the Page as
     `user` targets of `mentions` — every one of them, whether or not they have an Account link — or the Team of a step
-    "Page the whole Team" as a `team` target, or `{"type": "everyone"}` for everyone in the chat, and the Page in
+    "Page the whole Team" as a `team` target, or everyone in the chat as an `everyone` target with the step's word in
+    `token` (`{"type": "everyone", "token": "here"}` for `here`), and the Page in
     `page`, with its chain, step and importance. The receiver acts on it to reach them
     ([How a Page reaches a person](../concepts/escalation-chains.md#how-a-page-reaches-a-person)). An events-mode
     Destination has no Root message and takes no reply, so it receives `paged` only when the Page replies in another

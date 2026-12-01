@@ -393,11 +393,12 @@ the container to 768 MiB of memory and sets PostgreSQL to fit inside the limit:
 - `maintenance_work_mem=32MB`
 - `max_connections=30`
 
-They were checked with 50,000 to 100,000 Alert Groups under a light load of alerts and API reads, and through an
-upgrade of Muster with migrations at about 65,000: PostgreSQL lost no process to the kernel's out-of-memory killer,
-which ends a process that would take the container past its limit. Once the database outgrows the limit, `docker stats`
-shows the container close to it: that is the page cache of the database files, which the kernel frees before it kills
-anything.
+They were checked on a machine with 8 CPUs, while building up to 118,000 Alert Groups from alerts, acknowledgements and
+resolutions, and under a light load of alerts and API reads: 30 minutes of it right after an upgrade of Muster from
+0.1.4 to 0.2.0 with migrations at 52,000, and 10 minutes at 118,000. PostgreSQL lost no process to the kernel's
+out-of-memory killer, which ends a process that would take the container past its limit. Once the database outgrows
+the limit, `docker stats` shows the container close to it: that is the page cache of the database files, which the
+kernel frees before it kills anything.
 
 For a larger installation, edit the `postgres` service in `docker-compose.yml`: raise `mem_limit` and the settings
 under `command` together, so that the settings still fit inside the limit. Count `shared_buffers` and about 20 MiB more
@@ -637,6 +638,26 @@ Muster's versions are `0.N.x`, and 1.0 is a long way off.
 After a recovery from a failed migration below, run [`muster doctor`](https://muster-io.github.io/muster/0.2/operations/cli.md#muster-doctor): its `schema`
 line is `WARN` while migrations remain, `OK` once `muster migrate` or a replica's start has applied them, and `FAIL`
 while the schema is still dirty.
+
+0.2.1
+:   Migration 0058 keeps with each Page the types of the Destinations of its Thread replies, which "How it went" and
+    the Timeline name, for example in "no linked Mattermost or Telegram account". Thread replies are deleted
+    `retention.alert_details` after they were written, also while their Alert Group stays open, and the Pages of 0.2.0
+    lost their types then. The migration fills the types of the earlier Pages from the Thread replies they still have,
+    in a transaction of its own after the one that adds the column, which locks only the Pages it updates; a Page
+    whose replies were deleted already keeps none. It is expand only: a 0.2.0 replica that still runs during a rolling
+    update neither reads nor writes the column, and the Pages it makes read as on 0.2.0. Each transaction runs under a
+    `lock_timeout` of 5 seconds and a `statement_timeout` of 5 minutes. A 0.2.0 replica that starts after the
+    migration refuses schema 58 with `schema_too_new`, so going back to 0.2.0 needs the database backup taken before
+    the upgrade, as [Upgrades](https://muster-io.github.io/muster/0.2/operations/upgrades.md) describes.
+
+    Migration 0060 adds the theme of the web UI to each User's profile; every existing User reads `system`, which
+    follows the browser as before. It is expand only: a 0.2.0 replica that still runs during a rolling update neither
+    reads nor writes the column, and a profile it saves keeps the theme already there.
+
+    Migration 0061 records on each Page whether it was made outside the Working hours of its Escalation chain. It is
+    expand only and fills nothing: the Pages made before the upgrade, or by a 0.2.0 replica that still runs during a
+    rolling update, keep no value, are never classified and count as inside Working hours.
 
 0.2.0
 :   **0.1.x can crash-loop on a Route with a line template.** On 0.1.4 and earlier, Muster panics when it re-renders

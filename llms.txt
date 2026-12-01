@@ -126,12 +126,12 @@
 The full text, one file per section of the document map; [`llms-full.txt`](https://muster-io.github.io/muster/0.2/llms-full.txt) lists them.
 
 - [Home, Quick start, First alert in a messenger](https://muster-io.github.io/muster/0.2/llms-full-home.txt): 3 pages, about 7378 tokens.
-- [Install](https://muster-io.github.io/muster/0.2/llms-full-install.txt): 3 pages, about 30576 tokens.
-- [Configure](https://muster-io.github.io/muster/0.2/llms-full-configure.txt): 3 pages, about 12825 tokens.
+- [Install](https://muster-io.github.io/muster/0.2/llms-full-install.txt): 3 pages, about 31061 tokens.
+- [Configure](https://muster-io.github.io/muster/0.2/llms-full-configure.txt): 3 pages, about 13099 tokens.
 - [Integrations](https://muster-io.github.io/muster/0.2/llms-full-integrations.txt): 3 pages, about 11322 tokens.
-- [Messengers](https://muster-io.github.io/muster/0.2/llms-full-messengers.txt): 10 pages, about 70097 tokens.
-- [Outgoing webhooks](https://muster-io.github.io/muster/0.2/llms-full-outgoing-webhooks.txt): 3 pages, about 13805 tokens.
-- [Sign-in](https://muster-io.github.io/muster/0.2/llms-full-sign-in.txt): 5 pages, about 11187 tokens.
-- [Concepts](https://muster-io.github.io/muster/0.2/llms-full-concepts.txt): 14 pages, about 64104 tokens.
-- [Operations](https://muster-io.github.io/muster/0.2/llms-full-operations.txt): 26 pages, about 32118 tokens.
-- [Reference](https://muster-io.github.io/muster/0.2/llms-full-reference.txt): 8 pages, about 33313 tokens.
+- [Messengers](https://muster-io.github.io/muster/0.2/llms-full-messengers.txt): 10 pages, about 70235 tokens.
+- [Outgoing webhooks](https://muster-io.github.io/muster/0.2/llms-full-outgoing-webhooks.txt): 3 pages, about 14081 tokens.
+- [Sign-in](https://muster-io.github.io/muster/0.2/llms-full-sign-in.txt): 5 pages, about 11398 tokens.
+- [Concepts](https://muster-io.github.io/muster/0.2/llms-full-concepts.txt): 14 pages, about 69979 tokens.
+- [Operations](https://muster-io.github.io/muster/0.2/llms-full-operations.txt): 26 pages, about 32353 tokens.
+- [Reference](https://muster-io.github.io/muster/0.2/llms-full-reference.txt): 8 pages, about 33442 tokens.

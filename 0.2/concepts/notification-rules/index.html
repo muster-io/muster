@@ -1865,6 +1865,67 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#editor" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        The editor of sequences
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The editor of sequences">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#saving" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Saving
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#calls-in-the-editor" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Calls in the editor
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-users-rules" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        A User's rules
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-organizations-default-rules" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        The Organization's default rules
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#in-the-web-ui" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3190,6 +3251,67 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#editor" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        The editor of sequences
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The editor of sequences">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#saving" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Saving
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#calls-in-the-editor" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Calls in the editor
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-users-rules" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        A User's rules
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-organizations-default-rules" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        The Organization's default rules
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#in-the-web-ui" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3274,9 +3396,10 @@ in the <a href="../../reference/api/">API reference</a>.</p>
 <li><strong>normal</strong>: a Mention;</li>
 <li><strong>important</strong>: a Mention, a wait of 5 minutes and a second Mention.</li>
 </ul>
-<p>In 0.2.0 an Admin changes them only through the API, with <code>updateOrganization</code>; the change is recorded in the Audit
-log as <code>organization.updated</code>, at <code>/notification_rules/normal</code> and <code>/notification_rules/important</code>. A call in the
-Organization's rules needs only an existing Notification gateway.</p>
+<p>An Admin changes them on <strong>Organization → Alert handling</strong> with the <a href="#editor">editor of sequences</a>, or through the API
+with <code>updateOrganization</code>, with the same checks; the change is recorded in the Audit log as <code>organization.updated</code>, at
+<code>/notification_rules/normal</code> and <code>/notification_rules/important</code>. A call in the Organization's rules needs only an
+existing Notification gateway.</p>
 <p>A rule has at least one Mention or call and at most 10 actions, and a wait lasts from 1 to 60 minutes
 (<code>notification_rule.limits</code>). The API gives a wait in seconds, <code>wait_seconds</code>, a multiple of 60 from 60 to 3600: a wait
 of 5 minutes is <code>{"kind": "wait", "wait_seconds": 300}</code>. A rule outside the limits is refused with <code>422</code>: <code>out_of_range</code>
@@ -3327,6 +3450,92 @@ one gets <code>412</code>.</p>
 a call while no gateway exists is <code>gateway_required</code> at the action. Custom rules stay as they are when the
 Organization's rules change. "Reset to the Organization's rules" brings back "As in the Organization".</p>
 <p>Deleting a User deletes their rules. How the rules run when an Escalation step Pages a person is described below.</p>
+<h2 id="editor">The editor of sequences<a class="headerlink" href="#editor" title="Permanent link">&para;</a></h2>
+<p><strong>Edit sequences</strong>, next to the rules in words in <strong>Profile → Personal notification rules</strong> and, for an Admin, on a
+User's page, opens the editor of both rules together: <strong>Normal</strong> and <strong>Important</strong>, each starting from the sequence in
+effect — the Organization's rules, those of "Call" or "Don't call", or the custom ones. The switch "Also call through
+the Notification gateway" stays as the short way for the common case.</p>
+<p>Each rule is a list of actions, and each action has its kind:</p>
+<dl>
+<dt><strong>Mention in the Thread</strong></dt>
+<dd>A Thread reply that mentions the person.</dd>
+<dt><strong>Call through a Notification gateway</strong></dt>
+<dd>A call to the person's confirmed contact at a gateway. With more than one gateway, <strong>Call through</strong> chooses it.</dd>
+<dt><strong>Wait</strong></dt>
+<dd>A pause of whole <strong>minutes</strong> before the next action.</dd>
+</dl>
+<p><strong>Add action</strong> below a rule adds an action at its end, and the <strong>Add action</strong> of an action adds one right after it; a
+new action is a Mention; its select changes its kind. <strong>Move up</strong> and <strong>Move down</strong> move an action, <strong>Remove</strong> removes
+it. These are buttons, which work from the keyboard and on a phone: the editor offers no dragging. Actions without a
+wait between them happen at the same moment and are marked as one: the first says when, such as "At once" or "After
+3 min", and the others "at the same time".</p>
+<p>The editor checks each rule as the API does (<code>notification_rule.limits</code>), while you edit:</p>
+<ul>
+<li>at most 10 actions, waits included: at 10, <strong>Add action</strong> is unavailable with "A rule has at most 10 actions, waits
+  included.";</li>
+<li>each wait a whole number of minutes from 1 to 60: "A wait is 1 to 60 minutes." at the wait;</li>
+<li>at least one Mention or call: "A rule needs a Mention or a call." under the rule.</li>
+</ul>
+<p>A problem shows at its action or rule, and <strong>Save</strong> stays unavailable while one remains, with "Fix the problems shown
+above to save.". A refusal of the server shows at the same places. Two things are allowed, as the API allows them and
+rules already stored may have them, but warned about at the action: "A wait at the end does nothing", and "Two waits in
+a row add up", with <strong>Merge the waits</strong>, which makes one wait of their sum when it is at most 60 minutes: waits of 20
+and 30 minutes become one of 50. A warning never keeps <strong>Save</strong> unavailable.</p>
+<p>Under each rule, "What happens when you are Paged importantly" (or normally) previews a Page of that rule, from the
+moment an Escalation step Pages you: each moment, "At once" or "After N min", with what is made then — a Mention in the
+Thread, a call to your contact, masked, through its named gateway, or the same again — and then "Stops as soon as
+someone acknowledges, snoozes or resolves the Alert Group, or the chain stops or starts over". The preview follows
+every change at once. The important rule Mention, a wait of 3 minutes, a call through the gateway "Phone gateway", a
+wait of 10 minutes and a second call reads:</p>
+<ul>
+<li>At once: a Mention in the Thread</li>
+<li>After 3 min: a call to +7 900 *** ** 00 through Phone gateway</li>
+<li>After 13 min: the call again</li>
+</ul>
+<p><img alt="The editor of the profile: the normal rule a Mention, the important rule a Mention, a wait of 3 minutes and a call through Phone gateway, with the preview of each" class="screenshot" src="../../assets/screenshots/concepts/notification-rules/01-editor.png" /></p>
+<h3 id="saving">Saving<a class="headerlink" href="#saving" title="Permanent link">&para;</a></h3>
+<p><strong>Save</strong> stores both rules as custom, <code>updateMyNotificationRules</code> with the state <code>custom</code>, and <strong>Cancel</strong> leaves them
+as they were. From "As in the Organization", "Call" or "Don't call", <strong>Save</strong> stores the rules as custom even when you
+changed nothing in them, since their state changes; custom rules saved unchanged send nothing, and the editor just
+closes. Custom rules do not follow later changes of the
+Organization's rules, even when you save rules equal to the Organization's: before the first save of rules that
+follow the Organization, the editor says "Your rules will no longer follow the Organization's rules. 'Reset to the
+Organization's rules' brings that back.", and while the edited rules equal the Organization's current ones, "These are
+the Organization's rules. Saved here, they will no longer follow its changes." with <strong>Reset to the Organization's
+rules</strong> beside <strong>Save</strong>. That button, in the editor or under the rules in words, returns you to "As in the
+Organization". When the rules changed in another tab since the editor opened, <strong>Save</strong> answers "The rules changed in
+the meantime. They are shown as they are now; try again.", shows the current rules in words, and keeps your edits;
+<strong>Save</strong> again stores them. Leaving the page with unsaved edits asks "Leave without saving?" first.</p>
+<h3 id="calls-in-the-editor">Calls in the editor<a class="headerlink" href="#calls-in-the-editor" title="Permanent link">&para;</a></h3>
+<p>A call is offered only while a Notification gateway exists, and only through a gateway at which the person has a
+confirmed contact. The other gateways are listed as unavailable, in the profile with "Confirm your contact for calls and
+SMS below first." and on a User's page with "{name} has no confirmed contact for calls and SMS.". Without any gateway
+the action reads "Unavailable: a Notification gateway is needed (a bridge for calls and SMS)". A stored call whose
+gateway was deleted reads "unavailable: the Notification gateway was deleted", and one whose contact is gone reads the
+contact text; such a call may stay, since a save keeps as many calls through that gateway as the stored rules have, or
+be removed, and its preview reads "a call that reaches nobody: …". Rules that follow the Organization's are not the
+person's own: there, a call at a gateway where the person has no confirmed contact is a problem until it is removed.</p>
+<h3 id="a-users-rules">A User's rules<a class="headerlink" href="#a-users-rules" title="Permanent link">&para;</a></h3>
+<p>An Admin (<code>users:write</code>) opens <strong>Edit sequences</strong> on a User's page and edits that User's rules with the same editor,
+which names them — "What happens when {name} is Paged importantly" — and saves through <code>updateUserNotificationRules</code>.
+The User is not notified; their profile shows the rules as custom, and the Audit log records <code>notification_rules.updated</code>
+with the diff of both rules. Viewers and Responders cannot open a User's page, and the API refuses their requests for
+another User's rules with <code>403</code>.</p>
+<p>The Terraform provider manages only the Organization's default rules, never a person's or a User's, so neither editor
+shows a "Managed by" mark.</p>
+<h3 id="the-organizations-default-rules">The Organization's default rules<a class="headerlink" href="#the-organizations-default-rules" title="Permanent link">&para;</a></h3>
+<p>On <strong>Organization → Alert handling</strong>, an Admin with <code>organization:write</code> opens <strong>Edit sequences</strong> under <strong>Default
+notification rules</strong>: the same editor, with its checks and warnings, for the rules every User in the state "As in the
+Organization" follows. A call is offered through any Notification gateway, since the Organization has no contacts,
+and names its gateway in the preview, "What happens when someone who follows these rules is Paged importantly". The
+editor says "Users who follow these rules follow a change at once.": <strong>Save</strong> stores the rules as a change of the
+Organization's settings, <code>updateOrganization</code> with <code>If-Match</code>, recorded in the Audit log as <code>organization.updated</code>, and
+the Users who follow them read the new rules at once. The version covers every setting of the Organization, so a
+change of another one meanwhile answers "The rules changed in the meantime…" with your edits kept. When the
+Organization's settings are managed by the Terraform provider, the page's warning "This organization is managed by
+terraform. Changes you save here are undone by the next run of terraform: change its code instead." stays shown while
+you edit; the save succeeds and keeps the mark. A Responder cannot open the page.</p>
+<p><img alt="The editor of the Organization's default rules on Organization → Alert handling: the normal rule a Mention, the important rule a Mention, a wait of 5 minutes and a Mention, the preview of each for someone who follows these rules, and the note that Users who follow these rules follow a change at once" class="screenshot" src="../../assets/screenshots/concepts/notification-rules/02-organization-editor.png" /></p>
 <h2 id="in-the-web-ui">In the web UI<a class="headerlink" href="#in-the-web-ui" title="Permanent link">&para;</a></h2>
 <p>In <strong>Profile</strong>, the section <strong>Personal notification rules</strong> shows "Normal" and "Important" each in words, as the
 person's own sequence — "a Mention in the Thread of the Root message" for the normal rule with the default rules — with
@@ -3334,8 +3543,11 @@ the switch "Also call through the Notification gateway":
 "As in the Organization", "Call" and "Don't call", the contact a call goes to ("to +10000000001") and, with several
 gateways, "Call through" to choose one. Without a confirmed contact the section says "Confirm your contact for calls
 and SMS below first.", and without a gateway "Unavailable: a Notification gateway is needed (a bridge for calls and
-SMS)". Custom rules show as "These rules are custom: they were set through the API or by an Admin." and <strong>Reset to the
-Organization's rules</strong> brings back the default. An Admin sees and changes the rules of any User on the User's page.
+SMS)". Custom rules show as "These rules are custom: they were set by you, through the API or by an Admin.", since you
+may have set them yourself in the <a href="#editor">editor</a>, and <strong>Reset to the Organization's rules</strong> brings back the default.
+An Admin sees and changes the rules of any User on the User's page, where custom rules read "These rules are custom:
+they were set by {name}, through the API or by an Admin.". <strong>Edit sequences</strong> opens the <a href="#editor">editor of
+sequences</a> in both places.
 <strong>Linked accounts</strong>, the first section of the Profile, says what a Mention needs: "A Page is a Mention in the Thread; it
 reaches only a linked account."</p>
 <h2 id="with-the-steps-of-a-chain">With the steps of a chain<a class="headerlink" href="#with-the-steps-of-a-chain" title="Permanent link">&para;</a></h2>

@@ -3477,10 +3477,15 @@ calls with their steps "Call through a Notification gateway", and Notification r
 </ul>
 <p>The text of a call, which names its Alert Groups, is cleared when the call ends; the call itself is kept until every
 Alert Group it is about is removed by <code>retention.alert_group_summaries</code>.</p>
-<p><code>muster_gateway_calls_total{connection,outcome}</code> counts the attempts of calls, <code>muster_notification_gateway_broken</code>
-is 1 while a gateway is Broken, and the log has the events <code>gateway_call_queued</code>, <code>gateway_call_attempted</code>,
-<code>gateway_call_not_delivered</code>, <code>gateway_call_dropped</code>, <code>gateway_call_failed</code>, <code>gateway_broken</code> and
-<code>gateway_recovered</code>, none with the contact or the text.</p>
+<p><code>muster_gateway_calls_total{connection,outcome}</code> counts the attempts of calls.
+<code>muster_gateway_call_delay_seconds{connection}</code> shows how long calls wait for their first attempt: once per call, the
+time from when it could first be made — the later of its queueing and the end of the person's previous call through
+the gateway plus the 60 seconds of <code>gateway.combine_window</code>, which are not counted — to its first attempt. A wait for
+the gateway's limiter, for a gateway that asked to wait, or for a sender that falls behind shows there; a call that
+ends without any attempt is not counted. <code>muster_notification_gateway_broken</code> is 1 while a gateway is Broken, and the
+log has the events <code>gateway_call_queued</code>, <code>gateway_call_attempted</code>, <code>gateway_call_not_delivered</code>,
+<code>gateway_call_dropped</code>, <code>gateway_call_failed</code>, <code>gateway_broken</code> and <code>gateway_recovered</code>, none with the contact or the
+text.</p>
 <h2 id="acknowledging-from-a-call">Acknowledging from a call<a class="headerlink" href="#acknowledging-from-a-call" title="Permanent link">&para;</a></h2>
 <p>When the person acknowledges in the call — presses 1, for example — the gateway reports <code>notification_acknowledged</code> with
 the call's action data. Muster verifies the data, which names the call and its Connection, and acknowledges each Alert
