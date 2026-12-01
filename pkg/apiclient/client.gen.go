@@ -2148,25 +2148,25 @@ func (e MentionTargetKind) Valid() bool {
 
 // Defines values for MentionUnavailableReason.
 const (
-	BridgeNoGroupMentions MentionUnavailableReason = "bridge_no_group_mentions"
-	BridgeNotDeclared     MentionUnavailableReason = "bridge_not_declared"
-	MessengerHasNoToken   MentionUnavailableReason = "messenger_has_no_token"
-	TelegramNoGroups      MentionUnavailableReason = "telegram_no_groups"
-	UsergroupsReadMissing MentionUnavailableReason = "usergroups_read_missing"
+	MentionUnavailableReasonBridgeNoGroupMentions MentionUnavailableReason = "bridge_no_group_mentions"
+	MentionUnavailableReasonBridgeNotDeclared     MentionUnavailableReason = "bridge_not_declared"
+	MentionUnavailableReasonMessengerHasNoToken   MentionUnavailableReason = "messenger_has_no_token"
+	MentionUnavailableReasonTelegramNoGroups      MentionUnavailableReason = "telegram_no_groups"
+	MentionUnavailableReasonUsergroupsReadMissing MentionUnavailableReason = "usergroups_read_missing"
 )
 
 // Valid indicates whether the value is a known member of the MentionUnavailableReason enum.
 func (e MentionUnavailableReason) Valid() bool {
 	switch e {
-	case BridgeNoGroupMentions:
+	case MentionUnavailableReasonBridgeNoGroupMentions:
 		return true
-	case BridgeNotDeclared:
+	case MentionUnavailableReasonBridgeNotDeclared:
 		return true
-	case MessengerHasNoToken:
+	case MentionUnavailableReasonMessengerHasNoToken:
 		return true
-	case TelegramNoGroups:
+	case MentionUnavailableReasonTelegramNoGroups:
 		return true
-	case UsergroupsReadMissing:
+	case MentionUnavailableReasonUsergroupsReadMissing:
 		return true
 	default:
 		return false
@@ -4060,6 +4060,60 @@ func (e TemplatePreviewResultSample) Valid() bool {
 	}
 }
 
+// Defines values for TestMessageButtonMessage.
+const (
+	Reply TestMessageButtonMessage = "reply"
+	Root  TestMessageButtonMessage = "root"
+)
+
+// Valid indicates whether the value is a known member of the TestMessageButtonMessage enum.
+func (e TestMessageButtonMessage) Valid() bool {
+	switch e {
+	case Reply:
+		return true
+	case Root:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TestRunStepName.
+const (
+	TestRunStepNameAcknowledge TestRunStepName = "acknowledge"
+	TestRunStepNameCreated     TestRunStepName = "created"
+	TestRunStepNameNewAlert    TestRunStepName = "new_alert"
+	TestRunStepNameReminder    TestRunStepName = "reminder"
+	TestRunStepNameResolve     TestRunStepName = "resolve"
+	TestRunStepNameSnooze      TestRunStepName = "snooze"
+	TestRunStepNameTakeover    TestRunStepName = "takeover"
+	TestRunStepNameUnresolve   TestRunStepName = "unresolve"
+)
+
+// Valid indicates whether the value is a known member of the TestRunStepName enum.
+func (e TestRunStepName) Valid() bool {
+	switch e {
+	case TestRunStepNameAcknowledge:
+		return true
+	case TestRunStepNameCreated:
+		return true
+	case TestRunStepNameNewAlert:
+		return true
+	case TestRunStepNameReminder:
+		return true
+	case TestRunStepNameResolve:
+		return true
+	case TestRunStepNameSnooze:
+		return true
+	case TestRunStepNameTakeover:
+		return true
+	case TestRunStepNameUnresolve:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TestSourceKind.
 const (
 	TestSourceKindAlertGroup TestSourceKind = "alert_group"
@@ -4080,10 +4134,12 @@ func (e TestSourceKind) Valid() bool {
 
 // Defines values for TestStepName.
 const (
-	TestStepNameCreate  TestStepName = "create"
-	TestStepNameEvent   TestStepName = "event"
-	TestStepNameMessage TestStepName = "message"
-	TestStepNamePress   TestStepName = "press"
+	TestStepNameCreate        TestStepName = "create"
+	TestStepNameEvent         TestStepName = "event"
+	TestStepNameMessage       TestStepName = "message"
+	TestStepNamePress         TestStepName = "press"
+	TestStepNameReplyInThread TestStepName = "reply_in_thread"
+	TestStepNameUpdate        TestStepName = "update"
 )
 
 // Valid indicates whether the value is a known member of the TestStepName enum.
@@ -4096,6 +4152,10 @@ func (e TestStepName) Valid() bool {
 	case TestStepNameMessage:
 		return true
 	case TestStepNamePress:
+		return true
+	case TestStepNameReplyInThread:
+		return true
+	case TestStepNameUpdate:
 		return true
 	default:
 		return false
@@ -4708,6 +4768,87 @@ func (e Weekday) Valid() bool {
 	case Tuesday:
 		return true
 	case Wednesday:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WouldMentionKind.
+const (
+	WouldMentionKindEveryone      WouldMentionKind = "everyone"
+	WouldMentionKindGroup         WouldMentionKind = "group"
+	WouldMentionKindOnCall        WouldMentionKind = "on_call"
+	WouldMentionKindOwner         WouldMentionKind = "owner"
+	WouldMentionKindPreviousOwner WouldMentionKind = "previous_owner"
+	WouldMentionKindTeam          WouldMentionKind = "team"
+	WouldMentionKindUser          WouldMentionKind = "user"
+)
+
+// Valid indicates whether the value is a known member of the WouldMentionKind enum.
+func (e WouldMentionKind) Valid() bool {
+	switch e {
+	case WouldMentionKindEveryone:
+		return true
+	case WouldMentionKindGroup:
+		return true
+	case WouldMentionKindOnCall:
+		return true
+	case WouldMentionKindOwner:
+		return true
+	case WouldMentionKindPreviousOwner:
+		return true
+	case WouldMentionKindTeam:
+		return true
+	case WouldMentionKindUser:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WouldMentionReason.
+const (
+	WouldMentionReasonBridgeNoGroupMentions WouldMentionReason = "bridge_no_group_mentions"
+	WouldMentionReasonBridgeNotDeclared     WouldMentionReason = "bridge_not_declared"
+	WouldMentionReasonDeleted               WouldMentionReason = "deleted"
+	WouldMentionReasonExamplePerson         WouldMentionReason = "example_person"
+	WouldMentionReasonLessThannil           WouldMentionReason = "<nil>"
+	WouldMentionReasonMessengerHasNoToken   WouldMentionReason = "messenger_has_no_token"
+	WouldMentionReasonNoAccountLink         WouldMentionReason = "no_account_link"
+	WouldMentionReasonNoOnCall              WouldMentionReason = "no_on_call"
+	WouldMentionReasonNoTeamMention         WouldMentionReason = "no_team_mention"
+	WouldMentionReasonNoTeams               WouldMentionReason = "no_teams"
+	WouldMentionReasonTelegramNoGroups      WouldMentionReason = "telegram_no_groups"
+	WouldMentionReasonUsergroupsReadMissing WouldMentionReason = "usergroups_read_missing"
+)
+
+// Valid indicates whether the value is a known member of the WouldMentionReason enum.
+func (e WouldMentionReason) Valid() bool {
+	switch e {
+	case WouldMentionReasonBridgeNoGroupMentions:
+		return true
+	case WouldMentionReasonBridgeNotDeclared:
+		return true
+	case WouldMentionReasonDeleted:
+		return true
+	case WouldMentionReasonExamplePerson:
+		return true
+	case WouldMentionReasonLessThannil:
+		return true
+	case WouldMentionReasonMessengerHasNoToken:
+		return true
+	case WouldMentionReasonNoAccountLink:
+		return true
+	case WouldMentionReasonNoOnCall:
+		return true
+	case WouldMentionReasonNoTeamMention:
+		return true
+	case WouldMentionReasonNoTeams:
+		return true
+	case WouldMentionReasonTelegramNoGroups:
+		return true
+	case WouldMentionReasonUsergroupsReadMissing:
 		return true
 	default:
 		return false
@@ -6293,6 +6434,17 @@ type DestinationSecretList struct {
 	Items []DestinationSecret `json:"items"`
 }
 
+// DestinationTestPress A press on a Test message of the run that reached Muster (C-42.FR-5).
+type DestinationTestPress struct {
+	At time.Time `json:"at"`
+
+	// Button The command of the button pressed.
+	Button string `json:"button"`
+
+	// Person Who pressed, as the messenger names them.
+	Person string `json:"person"`
+}
+
 // DestinationTestRequest defines model for DestinationTestRequest.
 type DestinationTestRequest struct {
 	Source TestSource `json:"source"`
@@ -6308,6 +6460,52 @@ type DestinationTestResult struct {
 
 	// Steps The `message` step for a messenger — alone for Telegram, a Bridge and Slack — followed by the `press` step for Mattermost; for an outgoing webhook the `event` step and the `create` step, in this order, as the Destination's mode requires.
 	Steps []TestStep `json:"steps"`
+}
+
+// DestinationTestRun defines model for DestinationTestRun.
+type DestinationTestRun struct {
+	CreatedAt time.Time `json:"created_at"`
+
+	// ExpiresAt When the run ends unless it makes a step before, its last step or its start plus `destination_test.idle_timeout`, on the business clock.
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	Id PublicId `json:"id"`
+
+	// NextStep The step the next call of `createDestinationTestRunStep` makes; a run whose last step was made has ended.
+	NextStep TestRunStepName `json:"next_step"`
+
+	// Presses The presses on the run's Test messages that reached Muster, in order; empty in this build.
+	Presses       []DestinationTestPress `json:"presses"`
+	SeverityLevel SeverityLevel          `json:"severity_level"`
+	Source        TestSource             `json:"source"`
+
+	// Steps The steps made, in order, and the step last tried when it failed, which the next call of `createDestinationTestRunStep` makes again.
+	Steps []DestinationTestStepResult `json:"steps"`
+}
+
+// DestinationTestRunRequest defines model for DestinationTestRunRequest.
+type DestinationTestRunRequest struct {
+	// SeverityLevel The Severity level of the Test message; the source's when it is left out.
+	SeverityLevel *SeverityLevel `json:"severity_level,omitempty"`
+	Source        TestSource     `json:"source"`
+}
+
+// DestinationTestStepResult defines model for DestinationTestStepResult.
+type DestinationTestStepResult struct {
+	Buttons []TestMessageButton `json:"buttons"`
+
+	// MadeAt When the step was made or tried, on the business clock.
+	MadeAt time.Time `json:"made_at"`
+
+	// Name A step of a step-by-step test, in their order (C-42.FR-2): `created` — the Root message, Loud; `new_alert` — a second Alert joins, Loud: an edit and a Thread reply; `acknowledge` — by the person who runs the test as the Owner, or by "Example person" when a Service account runs it: an edit; `reminder` — a Thread reply to the Owner with "Still on it" and "Unack", Loud; `takeover` — by "Example person" ("Second example person" for a Service account), Loud: an edit and a Thread reply; `snooze` — for the first Snooze duration of the Destination's button set, or 1 hour: an edit; `resolve` — by the person who runs the test: an edit; `unresolve` — Firing again without an Owner: an edit.
+	Name TestRunStepName `json:"name"`
+
+	// Requests Each request of the step, in order, with Secrets, the Signing secret and tokens masked and the answer truncated and masked. The step failed when one of them has an `error_class` other than `none`.
+	Requests []TestStep `json:"requests"`
+
+	// WouldMention Whom the step would mention; null for a Quiet step.
+	WouldMention nullable.Nullable[WouldMention] `json:"would_mention"`
 }
 
 // DestinationType defines model for DestinationType.
@@ -10716,6 +10914,21 @@ type TemplatePreviewResultFormat string
 // TemplatePreviewResultSample defines model for TemplatePreviewResult.Sample.
 type TemplatePreviewResultSample string
 
+// TestMessageButton A button the Test message shows after the step, from the Destination's button set (C-42.FR-5).
+type TestMessageButton struct {
+	Command string `json:"command"`
+	Label   string `json:"label"`
+
+	// Message `root` — on the Root message; `reply` — on the Thread reply of the step, the Reminder's.
+	Message TestMessageButtonMessage `json:"message"`
+}
+
+// TestMessageButtonMessage `root` — on the Root message; `reply` — on the Thread reply of the step, the Reminder's.
+type TestMessageButtonMessage string
+
+// TestRunStepName A step of a step-by-step test, in their order (C-42.FR-2): `created` — the Root message, Loud; `new_alert` — a second Alert joins, Loud: an edit and a Thread reply; `acknowledge` — by the person who runs the test as the Owner, or by "Example person" when a Service account runs it: an edit; `reminder` — a Thread reply to the Owner with "Still on it" and "Unack", Loud; `takeover` — by "Example person" ("Second example person" for a Service account), Loud: an edit and a Thread reply; `snooze` — for the first Snooze duration of the Destination's button set, or 1 hour: an edit; `resolve` — by the person who runs the test: an edit; `unresolve` — Firing again without an Owner: an edit.
+type TestRunStepName string
+
 // TestSource defines model for TestSource.
 type TestSource struct {
 	// AlertGroupId A recent Alert Group of one of the Destination's Routes; required for `alert_group`.
@@ -10740,7 +10953,7 @@ type TestStep struct {
 	ErrorCode nullable.Nullable[NullableTestStepErrorCode] `json:"error_code,omitempty"`
 	Extracted *map[string]string                           `json:"extracted,omitempty"`
 
-	// Name `message` — the test message to a messenger; `press` — for a Mattermost Destination, the bot's own press of the test message's first button (`POST /api/v4/posts/{post_id}/actions/{action_id}`): `error_class` `none` when the press reached Muster's callback; otherwise `error` says to add the host of `MUSTER_INGEST_URL` to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server, and `limited` means no limiter token was free for it; `event` and `create` — the requests of an outgoing webhook. A Slack Destination's `message` is sent with `chat.postMessage`.
+	// Name `message` — the test message to a messenger; `press` — for a Mattermost Destination, the bot's own press of the test message's first button (`POST /api/v4/posts/{post_id}/actions/{action_id}`): `error_class` `none` when the press reached Muster's callback; otherwise `error` says to add the host of `MUSTER_INGEST_URL` to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server, and `limited` means no limiter token was free for it; `event` and `create` — the requests of an outgoing webhook. A Slack Destination's `message` is sent with `chat.postMessage`. In a step of a step-by-step test (`requests` of `DestinationTestStepResult`): `message` — the Root message posted by the step `created`, `update` — an edit of it, `reply_in_thread` — a Thread reply under it.
 	Name TestStepName `json:"name"`
 
 	// Request A request as it would be or was sent, with Secrets, the Signing secret and tokens masked.
@@ -10751,7 +10964,7 @@ type TestStep struct {
 	ResponseStatus nullable.Nullable[int]    `json:"response_status,omitempty"`
 }
 
-// TestStepName `message` — the test message to a messenger; `press` — for a Mattermost Destination, the bot's own press of the test message's first button (`POST /api/v4/posts/{post_id}/actions/{action_id}`): `error_class` `none` when the press reached Muster's callback; otherwise `error` says to add the host of `MUSTER_INGEST_URL` to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server, and `limited` means no limiter token was free for it; `event` and `create` — the requests of an outgoing webhook. A Slack Destination's `message` is sent with `chat.postMessage`.
+// TestStepName `message` — the test message to a messenger; `press` — for a Mattermost Destination, the bot's own press of the test message's first button (`POST /api/v4/posts/{post_id}/actions/{action_id}`): `error_class` `none` when the press reached Muster's callback; otherwise `error` says to add the host of `MUSTER_INGEST_URL` to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server, and `limited` means no limiter token was free for it; `event` and `create` — the requests of an outgoing webhook. A Slack Destination's `message` is sent with `chat.postMessage`. In a step of a step-by-step test (`requests` of `DestinationTestStepResult`): `message` — the Root message posted by the step `created`, `update` — an edit of it, `reply_in_thread` — a Thread reply under it.
 type TestStepName string
 
 // Theme The theme of the web UI a User chose in the profile. `system` follows the browser's `prefers-color-scheme`; `light` and `dark` ignore it.
@@ -11556,6 +11769,32 @@ type WorkingHours struct {
 	TimeZone string `json:"time_zone"`
 }
 
+// WouldMention Whom a Loud step would mention (C-42.FR-4): for each Mention entry of the Destination for the step's event, in their order, each person, messenger group, Team and On-call it names, and each entry that would mention nobody with its reason; for the Reminder the Owner, and for the Takeover the previous Owner. The Test message mentions none of them: it writes the names after "Would mention:" as plain text.
+type WouldMention struct {
+	Entries []WouldMentionEntry `json:"entries"`
+}
+
+// WouldMentionEntry defines model for WouldMentionEntry.
+type WouldMentionEntry struct {
+	// Kind Whom a Loud step would mention: everyone in the chat (`everyone`), a person (`user`), a messenger group (`group`), a Team by its Team mention (`team`), the On-call of a Team (`on_call`), and the Owner of a Reminder (`owner`) and the previous Owner of a Takeover (`previous_owner`), whom L1 mentions whatever the Mention entries.
+	Kind WouldMentionKind `json:"kind"`
+
+	// Name The name it would mention — a username, a group, a Team mention or the word of everyone, without `@` — or, when it would mention nobody, what the entry names.
+	Name string `json:"name"`
+
+	// Reason Why the entry would mention nobody, null when it would mention `name`: `no_account_link` — the person has no linked account in the Destination's Identity space; `deleted` — the User or the Team was deleted; `no_team_mention` — the Team has no Team mention for the Destination's Connection; `no_on_call` — the Team's main Schedule has nobody on call now; `no_teams` — the source has no Teams for a target from the label; `example_person` — the Owner is one of the example people a test made up; and the reasons of `MentionUnavailableReason` for a target the Connection cannot mention now.
+	Reason nullable.Nullable[WouldMentionReason] `json:"reason"`
+
+	// Team The Team an On-call or a target from the label is of, by name; null otherwise.
+	Team nullable.Nullable[string] `json:"team"`
+}
+
+// WouldMentionKind Whom a Loud step would mention: everyone in the chat (`everyone`), a person (`user`), a messenger group (`group`), a Team by its Team mention (`team`), the On-call of a Team (`on_call`), and the Owner of a Reminder (`owner`) and the previous Owner of a Takeover (`previous_owner`), whom L1 mentions whatever the Mention entries.
+type WouldMentionKind string
+
+// WouldMentionReason Why the entry would mention nobody, null when it would mention `name`: `no_account_link` — the person has no linked account in the Destination's Identity space; `deleted` — the User or the Team was deleted; `no_team_mention` — the Team has no Team mention for the Destination's Connection; `no_on_call` — the Team's main Schedule has nobody on call now; `no_teams` — the source has no Teams for a target from the label; `example_person` — the Owner is one of the example people a test made up; and the reasons of `MentionUnavailableReason` for a target the Connection cannot mention now.
+type WouldMentionReason string
+
 // AccountLinkId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 type AccountLinkId = PublicId
 
@@ -11627,6 +11866,9 @@ type Cursor = string
 
 // DestinationId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 type DestinationId = PublicId
+
+// DestinationTestRunId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+type DestinationTestRunId = PublicId
 
 // EscalationChainId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 type EscalationChainId = PublicId
@@ -12632,6 +12874,9 @@ type PreviewDestinationJSONRequestBody = DestinationPreviewRequest
 
 // SetDestinationSecretJSONRequestBody defines body for SetDestinationSecret for application/json ContentType.
 type SetDestinationSecretJSONRequestBody = DestinationSecretInput
+
+// CreateDestinationTestRunJSONRequestBody defines body for CreateDestinationTestRun for application/json ContentType.
+type CreateDestinationTestRunJSONRequestBody = DestinationTestRunRequest
 
 // TestDestinationJSONRequestBody defines body for TestDestination for application/json ContentType.
 type TestDestinationJSONRequestBody = DestinationTestRequest
@@ -15475,6 +15720,45 @@ type ClientInterface interface {
 	// Corresponds with DELETE /destinations/{destination_id}/signing-secret/previous (the `RetirePreviousSigningSecret` operationId).
 	RetirePreviousSigningSecret(ctx context.Context, destinationId DestinationId, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// CreateDestinationTestRunWithBody Start a step-by-step test
+	//
+	// Starts a test run of the Destination from a source — a recent Alert Group of one of its Routes or the built-in example, as `testDestination` takes it — and a Severity level, by default the source's, and makes its first step, `created`: the Root message, Loud, marked "🧪 Test message", through the interactive path. The run is stored, so that any replica makes its next step; several runs, of one person or of several, go on at once on one Destination and share nothing. A run ends when its last step is made, on `deleteDestinationTestRun`, or once it has made no step for `destination_test.idle_timeout` (1 hour) on the business clock; then its steps and reads answer `404`, and its Test messages stay in the Destination. A run writes no Alert Group, Timeline or delivery and counts in no statistic; its requests count only in `muster_client_requests_total` with the client `interactive`. A first step that succeeds on a Broken Destination ends the Broken state. Each step that sends is audited as `destination.tested`. A Destination of a type whose steps this build cannot make answers `501`; in this build only Mattermost Destinations have them.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /destinations/{destination_id}/test-runs (the `CreateDestinationTestRun` operationId).
+	CreateDestinationTestRunWithBody(ctx context.Context, destinationId DestinationId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateDestinationTestRun Start a step-by-step test
+	//
+	// Starts a test run of the Destination from a source — a recent Alert Group of one of its Routes or the built-in example, as `testDestination` takes it — and a Severity level, by default the source's, and makes its first step, `created`: the Root message, Loud, marked "🧪 Test message", through the interactive path. The run is stored, so that any replica makes its next step; several runs, of one person or of several, go on at once on one Destination and share nothing. A run ends when its last step is made, on `deleteDestinationTestRun`, or once it has made no step for `destination_test.idle_timeout` (1 hour) on the business clock; then its steps and reads answer `404`, and its Test messages stay in the Destination. A run writes no Alert Group, Timeline or delivery and counts in no statistic; its requests count only in `muster_client_requests_total` with the client `interactive`. A first step that succeeds on a Broken Destination ends the Broken state. Each step that sends is audited as `destination.tested`. A Destination of a type whose steps this build cannot make answers `501`; in this build only Mattermost Destinations have them.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /destinations/{destination_id}/test-runs (the `CreateDestinationTestRun` operationId).
+	CreateDestinationTestRun(ctx context.Context, destinationId DestinationId, body CreateDestinationTestRunJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeleteDestinationTestRun End a step-by-step test
+	//
+	// Ends the run before its last step. Its Test messages stay in the Destination; ending a run is not audited. An ended or expired run answers `404`.
+	//
+	// Corresponds with DELETE /destinations/{destination_id}/test-runs/{run_id} (the `DeleteDestinationTestRun` operationId).
+	DeleteDestinationTestRun(ctx context.Context, destinationId DestinationId, runId DestinationTestRunId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetDestinationTestRun Read a step-by-step test
+	//
+	// The run with its source, its Severity level, the steps made — and the last step tried when it failed — with their results, the next step and the presses on its Test messages that reached Muster. A run of another Destination, an ended or an expired one answers `404`; reading a run makes no step and does not keep it from expiring.
+	//
+	// Corresponds with GET /destinations/{destination_id}/test-runs/{run_id} (the `GetDestinationTestRun` operationId).
+	GetDestinationTestRun(ctx context.Context, destinationId DestinationId, runId DestinationTestRunId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateDestinationTestRunStep Make the next step of a step-by-step test
+	//
+	// Makes the next step of the run, in the order `created`, `new_alert`, `acknowledge`, `reminder`, `takeover`, `snooze`, `resolve`, `unresolve`, each a valid transition of the step before it, and answers its result. Each step sends what delivery sends for that lifecycle event to the Destination — an edit of the Root message, a Thread reply, or both, as the Loud and Quiet table says — with the compact layout and the Destination's button set, through the interactive path under `delivery.interactive_budget`; it never mentions anyone: a Loud step writes whom it would mention as plain text after "Would mention:". A step that got no limiter token in time ends with `error_class` `limited`, and a step that failed stops the run: the next call makes that same step again ("Try again"). After the last step, `unresolve`, the run has ended, so a further call answers `404`, as a call on an ended or expired run does. Each step that sends is audited as `destination.tested` with the run and the step. Takes no body.
+	//
+	// Corresponds with POST /destinations/{destination_id}/test-runs/{run_id}/steps (the `CreateDestinationTestRunStep` operationId).
+	CreateDestinationTestRunStep(ctx context.Context, destinationId DestinationId, runId DestinationTestRunId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// TestDestinationWithBody Send a test message
 	//
 	// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster.
@@ -18231,6 +18515,95 @@ func (c *Client) GenerateSigningSecret(ctx context.Context, destinationId Destin
 // Corresponds with DELETE /destinations/{destination_id}/signing-secret/previous (the `RetirePreviousSigningSecret` operationId).
 func (c *Client) RetirePreviousSigningSecret(ctx context.Context, destinationId DestinationId, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewRetirePreviousSigningSecretRequest(c.Server, destinationId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateDestinationTestRunWithBody Start a step-by-step test
+//
+// Starts a test run of the Destination from a source — a recent Alert Group of one of its Routes or the built-in example, as `testDestination` takes it — and a Severity level, by default the source's, and makes its first step, `created`: the Root message, Loud, marked "🧪 Test message", through the interactive path. The run is stored, so that any replica makes its next step; several runs, of one person or of several, go on at once on one Destination and share nothing. A run ends when its last step is made, on `deleteDestinationTestRun`, or once it has made no step for `destination_test.idle_timeout` (1 hour) on the business clock; then its steps and reads answer `404`, and its Test messages stay in the Destination. A run writes no Alert Group, Timeline or delivery and counts in no statistic; its requests count only in `muster_client_requests_total` with the client `interactive`. A first step that succeeds on a Broken Destination ends the Broken state. Each step that sends is audited as `destination.tested`. A Destination of a type whose steps this build cannot make answers `501`; in this build only Mattermost Destinations have them.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /destinations/{destination_id}/test-runs (the `CreateDestinationTestRun` operationId).
+func (c *Client) CreateDestinationTestRunWithBody(ctx context.Context, destinationId DestinationId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateDestinationTestRunRequestWithBody(c.Server, destinationId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateDestinationTestRun Start a step-by-step test
+//
+// Starts a test run of the Destination from a source — a recent Alert Group of one of its Routes or the built-in example, as `testDestination` takes it — and a Severity level, by default the source's, and makes its first step, `created`: the Root message, Loud, marked "🧪 Test message", through the interactive path. The run is stored, so that any replica makes its next step; several runs, of one person or of several, go on at once on one Destination and share nothing. A run ends when its last step is made, on `deleteDestinationTestRun`, or once it has made no step for `destination_test.idle_timeout` (1 hour) on the business clock; then its steps and reads answer `404`, and its Test messages stay in the Destination. A run writes no Alert Group, Timeline or delivery and counts in no statistic; its requests count only in `muster_client_requests_total` with the client `interactive`. A first step that succeeds on a Broken Destination ends the Broken state. Each step that sends is audited as `destination.tested`. A Destination of a type whose steps this build cannot make answers `501`; in this build only Mattermost Destinations have them.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /destinations/{destination_id}/test-runs (the `CreateDestinationTestRun` operationId).
+func (c *Client) CreateDestinationTestRun(ctx context.Context, destinationId DestinationId, body CreateDestinationTestRunJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateDestinationTestRunRequest(c.Server, destinationId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DeleteDestinationTestRun End a step-by-step test
+//
+// Ends the run before its last step. Its Test messages stay in the Destination; ending a run is not audited. An ended or expired run answers `404`.
+//
+// Corresponds with DELETE /destinations/{destination_id}/test-runs/{run_id} (the `DeleteDestinationTestRun` operationId).
+func (c *Client) DeleteDestinationTestRun(ctx context.Context, destinationId DestinationId, runId DestinationTestRunId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteDestinationTestRunRequest(c.Server, destinationId, runId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetDestinationTestRun Read a step-by-step test
+//
+// The run with its source, its Severity level, the steps made — and the last step tried when it failed — with their results, the next step and the presses on its Test messages that reached Muster. A run of another Destination, an ended or an expired one answers `404`; reading a run makes no step and does not keep it from expiring.
+//
+// Corresponds with GET /destinations/{destination_id}/test-runs/{run_id} (the `GetDestinationTestRun` operationId).
+func (c *Client) GetDestinationTestRun(ctx context.Context, destinationId DestinationId, runId DestinationTestRunId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetDestinationTestRunRequest(c.Server, destinationId, runId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateDestinationTestRunStep Make the next step of a step-by-step test
+//
+// Makes the next step of the run, in the order `created`, `new_alert`, `acknowledge`, `reminder`, `takeover`, `snooze`, `resolve`, `unresolve`, each a valid transition of the step before it, and answers its result. Each step sends what delivery sends for that lifecycle event to the Destination — an edit of the Root message, a Thread reply, or both, as the Loud and Quiet table says — with the compact layout and the Destination's button set, through the interactive path under `delivery.interactive_budget`; it never mentions anyone: a Loud step writes whom it would mention as plain text after "Would mention:". A step that got no limiter token in time ends with `error_class` `limited`, and a step that failed stops the run: the next call makes that same step again ("Try again"). After the last step, `unresolve`, the run has ended, so a further call answers `404`, as a call on an ended or expired run does. Each step that sends is audited as `destination.tested` with the run and the step. Takes no body.
+//
+// Corresponds with POST /destinations/{destination_id}/test-runs/{run_id}/steps (the `CreateDestinationTestRunStep` operationId).
+func (c *Client) CreateDestinationTestRunStep(ctx context.Context, destinationId DestinationId, runId DestinationTestRunId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateDestinationTestRunStepRequest(c.Server, destinationId, runId)
 	if err != nil {
 		return nil, err
 	}
@@ -25186,6 +25559,176 @@ func NewRetirePreviousSigningSecretRequest(server string, destinationId Destinat
 	}
 
 	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewCreateDestinationTestRunRequest calls the generic CreateDestinationTestRun builder with application/json body
+func NewCreateDestinationTestRunRequest(server string, destinationId DestinationId, body CreateDestinationTestRunJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateDestinationTestRunRequestWithBody(server, destinationId, "application/json", bodyReader)
+}
+
+// NewCreateDestinationTestRunRequestWithBody constructs an http.Request for the CreateDestinationTestRun method, with any body, and a specified content type
+func NewCreateDestinationTestRunRequestWithBody(server string, destinationId DestinationId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "destination_id", destinationId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/destinations/%s/test-runs", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewDeleteDestinationTestRunRequest constructs an http.Request for the DeleteDestinationTestRun method
+func NewDeleteDestinationTestRunRequest(server string, destinationId DestinationId, runId DestinationTestRunId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "destination_id", destinationId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "run_id", runId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/destinations/%s/test-runs/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetDestinationTestRunRequest constructs an http.Request for the GetDestinationTestRun method
+func NewGetDestinationTestRunRequest(server string, destinationId DestinationId, runId DestinationTestRunId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "destination_id", destinationId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "run_id", runId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/destinations/%s/test-runs/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewCreateDestinationTestRunStepRequest constructs an http.Request for the CreateDestinationTestRunStep method
+func NewCreateDestinationTestRunStepRequest(server string, destinationId DestinationId, runId DestinationTestRunId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "destination_id", destinationId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "run_id", runId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/destinations/%s/test-runs/%s/steps", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -32840,6 +33383,51 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with DELETE /destinations/{destination_id}/signing-secret/previous (the `RetirePreviousSigningSecret` operationId).
 	RetirePreviousSigningSecretWithResponse(ctx context.Context, destinationId DestinationId, reqEditors ...RequestEditorFn) (*RetirePreviousSigningSecretResponse, error)
 
+	// CreateDestinationTestRunWithBodyWithResponse Start a step-by-step test
+	//
+	// Starts a test run of the Destination from a source — a recent Alert Group of one of its Routes or the built-in example, as `testDestination` takes it — and a Severity level, by default the source's, and makes its first step, `created`: the Root message, Loud, marked "🧪 Test message", through the interactive path. The run is stored, so that any replica makes its next step; several runs, of one person or of several, go on at once on one Destination and share nothing. A run ends when its last step is made, on `deleteDestinationTestRun`, or once it has made no step for `destination_test.idle_timeout` (1 hour) on the business clock; then its steps and reads answer `404`, and its Test messages stay in the Destination. A run writes no Alert Group, Timeline or delivery and counts in no statistic; its requests count only in `muster_client_requests_total` with the client `interactive`. A first step that succeeds on a Broken Destination ends the Broken state. Each step that sends is audited as `destination.tested`. A Destination of a type whose steps this build cannot make answers `501`; in this build only Mattermost Destinations have them.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /destinations/{destination_id}/test-runs (the `CreateDestinationTestRun` operationId).
+	CreateDestinationTestRunWithBodyWithResponse(ctx context.Context, destinationId DestinationId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateDestinationTestRunResponse, error)
+
+	// CreateDestinationTestRunWithResponse Start a step-by-step test
+	//
+	// Starts a test run of the Destination from a source — a recent Alert Group of one of its Routes or the built-in example, as `testDestination` takes it — and a Severity level, by default the source's, and makes its first step, `created`: the Root message, Loud, marked "🧪 Test message", through the interactive path. The run is stored, so that any replica makes its next step; several runs, of one person or of several, go on at once on one Destination and share nothing. A run ends when its last step is made, on `deleteDestinationTestRun`, or once it has made no step for `destination_test.idle_timeout` (1 hour) on the business clock; then its steps and reads answer `404`, and its Test messages stay in the Destination. A run writes no Alert Group, Timeline or delivery and counts in no statistic; its requests count only in `muster_client_requests_total` with the client `interactive`. A first step that succeeds on a Broken Destination ends the Broken state. Each step that sends is audited as `destination.tested`. A Destination of a type whose steps this build cannot make answers `501`; in this build only Mattermost Destinations have them.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /destinations/{destination_id}/test-runs (the `CreateDestinationTestRun` operationId).
+	CreateDestinationTestRunWithResponse(ctx context.Context, destinationId DestinationId, body CreateDestinationTestRunJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateDestinationTestRunResponse, error)
+
+	// DeleteDestinationTestRunWithResponse End a step-by-step test
+	//
+	// Ends the run before its last step. Its Test messages stay in the Destination; ending a run is not audited. An ended or expired run answers `404`.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /destinations/{destination_id}/test-runs/{run_id} (the `DeleteDestinationTestRun` operationId).
+	DeleteDestinationTestRunWithResponse(ctx context.Context, destinationId DestinationId, runId DestinationTestRunId, reqEditors ...RequestEditorFn) (*DeleteDestinationTestRunResponse, error)
+
+	// GetDestinationTestRunWithResponse Read a step-by-step test
+	//
+	// The run with its source, its Severity level, the steps made — and the last step tried when it failed — with their results, the next step and the presses on its Test messages that reached Muster. A run of another Destination, an ended or an expired one answers `404`; reading a run makes no step and does not keep it from expiring.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /destinations/{destination_id}/test-runs/{run_id} (the `GetDestinationTestRun` operationId).
+	GetDestinationTestRunWithResponse(ctx context.Context, destinationId DestinationId, runId DestinationTestRunId, reqEditors ...RequestEditorFn) (*GetDestinationTestRunResponse, error)
+
+	// CreateDestinationTestRunStepWithResponse Make the next step of a step-by-step test
+	//
+	// Makes the next step of the run, in the order `created`, `new_alert`, `acknowledge`, `reminder`, `takeover`, `snooze`, `resolve`, `unresolve`, each a valid transition of the step before it, and answers its result. Each step sends what delivery sends for that lifecycle event to the Destination — an edit of the Root message, a Thread reply, or both, as the Loud and Quiet table says — with the compact layout and the Destination's button set, through the interactive path under `delivery.interactive_budget`; it never mentions anyone: a Loud step writes whom it would mention as plain text after "Would mention:". A step that got no limiter token in time ends with `error_class` `limited`, and a step that failed stops the run: the next call makes that same step again ("Try again"). After the last step, `unresolve`, the run has ended, so a further call answers `404`, as a call on an ended or expired run does. Each step that sends is audited as `destination.tested` with the run and the step. Takes no body.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /destinations/{destination_id}/test-runs/{run_id}/steps (the `CreateDestinationTestRunStep` operationId).
+	CreateDestinationTestRunStepWithResponse(ctx context.Context, destinationId DestinationId, runId DestinationTestRunId, reqEditors ...RequestEditorFn) (*CreateDestinationTestRunStepResponse, error)
+
 	// TestDestinationWithBodyWithResponse Send a test message
 	//
 	// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster.
@@ -38646,6 +39234,331 @@ func (r RetirePreviousSigningSecretResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r RetirePreviousSigningSecretResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// CreateDestinationTestRunResponse429Headers the declared response headers of an HTTP 429 response for CreateDestinationTestRun
+type CreateDestinationTestRunResponse429Headers struct {
+	RetryAfter *int
+}
+
+type CreateDestinationTestRunResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *DestinationTestRun
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Unprocessable
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *TooManyRequests
+	// ApplicationproblemJSON501 the response for an HTTP 501 `application/problem+json` response
+	ApplicationproblemJSON501 *NotImplemented
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *CreateDestinationTestRunResponse429Headers
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r CreateDestinationTestRunResponse) GetJSON201() *DestinationTestRun {
+	return r.JSON201
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r CreateDestinationTestRunResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r CreateDestinationTestRunResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r CreateDestinationTestRunResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r CreateDestinationTestRunResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r CreateDestinationTestRunResponse) GetApplicationproblemJSON422() *Unprocessable {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r CreateDestinationTestRunResponse) GetApplicationproblemJSON429() *TooManyRequests {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON501 returns the response for an HTTP 501 `application/problem+json` response
+func (r CreateDestinationTestRunResponse) GetApplicationproblemJSON501() *NotImplemented {
+	return r.ApplicationproblemJSON501
+}
+
+// GetBody returns the raw response body bytes
+func (r CreateDestinationTestRunResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateDestinationTestRunResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateDestinationTestRunResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateDestinationTestRunResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// DeleteDestinationTestRunResponse429Headers the declared response headers of an HTTP 429 response for DeleteDestinationTestRun
+type DeleteDestinationTestRunResponse429Headers struct {
+	RetryAfter *int
+}
+
+type DeleteDestinationTestRunResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *TooManyRequests
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *DeleteDestinationTestRunResponse429Headers
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r DeleteDestinationTestRunResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r DeleteDestinationTestRunResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r DeleteDestinationTestRunResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r DeleteDestinationTestRunResponse) GetApplicationproblemJSON429() *TooManyRequests {
+	return r.ApplicationproblemJSON429
+}
+
+// GetBody returns the raw response body bytes
+func (r DeleteDestinationTestRunResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteDestinationTestRunResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteDestinationTestRunResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DeleteDestinationTestRunResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// GetDestinationTestRunResponse429Headers the declared response headers of an HTTP 429 response for GetDestinationTestRun
+type GetDestinationTestRunResponse429Headers struct {
+	RetryAfter *int
+}
+
+type GetDestinationTestRunResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *DestinationTestRun
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *TooManyRequests
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *GetDestinationTestRunResponse429Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetDestinationTestRunResponse) GetJSON200() *DestinationTestRun {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetDestinationTestRunResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetDestinationTestRunResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r GetDestinationTestRunResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetDestinationTestRunResponse) GetApplicationproblemJSON429() *TooManyRequests {
+	return r.ApplicationproblemJSON429
+}
+
+// GetBody returns the raw response body bytes
+func (r GetDestinationTestRunResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetDestinationTestRunResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetDestinationTestRunResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetDestinationTestRunResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// CreateDestinationTestRunStepResponse429Headers the declared response headers of an HTTP 429 response for CreateDestinationTestRunStep
+type CreateDestinationTestRunStepResponse429Headers struct {
+	RetryAfter *int
+}
+
+type CreateDestinationTestRunStepResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *DestinationTestStepResult
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *TooManyRequests
+	// ApplicationproblemJSON501 the response for an HTTP 501 `application/problem+json` response
+	ApplicationproblemJSON501 *NotImplemented
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *CreateDestinationTestRunStepResponse429Headers
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r CreateDestinationTestRunStepResponse) GetJSON201() *DestinationTestStepResult {
+	return r.JSON201
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r CreateDestinationTestRunStepResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r CreateDestinationTestRunStepResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r CreateDestinationTestRunStepResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r CreateDestinationTestRunStepResponse) GetApplicationproblemJSON429() *TooManyRequests {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON501 returns the response for an HTTP 501 `application/problem+json` response
+func (r CreateDestinationTestRunStepResponse) GetApplicationproblemJSON501() *NotImplemented {
+	return r.ApplicationproblemJSON501
+}
+
+// GetBody returns the raw response body bytes
+func (r CreateDestinationTestRunStepResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateDestinationTestRunStepResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateDestinationTestRunStepResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateDestinationTestRunStepResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -52753,6 +53666,81 @@ func (c *ClientWithResponses) RetirePreviousSigningSecretWithResponse(ctx contex
 	return ParseRetirePreviousSigningSecretResponse(rsp)
 }
 
+// CreateDestinationTestRunWithBodyWithResponse Start a step-by-step test
+//
+// Starts a test run of the Destination from a source — a recent Alert Group of one of its Routes or the built-in example, as `testDestination` takes it — and a Severity level, by default the source's, and makes its first step, `created`: the Root message, Loud, marked "🧪 Test message", through the interactive path. The run is stored, so that any replica makes its next step; several runs, of one person or of several, go on at once on one Destination and share nothing. A run ends when its last step is made, on `deleteDestinationTestRun`, or once it has made no step for `destination_test.idle_timeout` (1 hour) on the business clock; then its steps and reads answer `404`, and its Test messages stay in the Destination. A run writes no Alert Group, Timeline or delivery and counts in no statistic; its requests count only in `muster_client_requests_total` with the client `interactive`. A first step that succeeds on a Broken Destination ends the Broken state. Each step that sends is audited as `destination.tested`. A Destination of a type whose steps this build cannot make answers `501`; in this build only Mattermost Destinations have them.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /destinations/{destination_id}/test-runs (the `CreateDestinationTestRun` operationId).
+func (c *ClientWithResponses) CreateDestinationTestRunWithBodyWithResponse(ctx context.Context, destinationId DestinationId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateDestinationTestRunResponse, error) {
+	rsp, err := c.CreateDestinationTestRunWithBody(ctx, destinationId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateDestinationTestRunResponse(rsp)
+}
+
+// CreateDestinationTestRunWithResponse Start a step-by-step test
+//
+// Starts a test run of the Destination from a source — a recent Alert Group of one of its Routes or the built-in example, as `testDestination` takes it — and a Severity level, by default the source's, and makes its first step, `created`: the Root message, Loud, marked "🧪 Test message", through the interactive path. The run is stored, so that any replica makes its next step; several runs, of one person or of several, go on at once on one Destination and share nothing. A run ends when its last step is made, on `deleteDestinationTestRun`, or once it has made no step for `destination_test.idle_timeout` (1 hour) on the business clock; then its steps and reads answer `404`, and its Test messages stay in the Destination. A run writes no Alert Group, Timeline or delivery and counts in no statistic; its requests count only in `muster_client_requests_total` with the client `interactive`. A first step that succeeds on a Broken Destination ends the Broken state. Each step that sends is audited as `destination.tested`. A Destination of a type whose steps this build cannot make answers `501`; in this build only Mattermost Destinations have them.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /destinations/{destination_id}/test-runs (the `CreateDestinationTestRun` operationId).
+func (c *ClientWithResponses) CreateDestinationTestRunWithResponse(ctx context.Context, destinationId DestinationId, body CreateDestinationTestRunJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateDestinationTestRunResponse, error) {
+	rsp, err := c.CreateDestinationTestRun(ctx, destinationId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateDestinationTestRunResponse(rsp)
+}
+
+// DeleteDestinationTestRunWithResponse End a step-by-step test
+//
+// Ends the run before its last step. Its Test messages stay in the Destination; ending a run is not audited. An ended or expired run answers `404`.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /destinations/{destination_id}/test-runs/{run_id} (the `DeleteDestinationTestRun` operationId).
+func (c *ClientWithResponses) DeleteDestinationTestRunWithResponse(ctx context.Context, destinationId DestinationId, runId DestinationTestRunId, reqEditors ...RequestEditorFn) (*DeleteDestinationTestRunResponse, error) {
+	rsp, err := c.DeleteDestinationTestRun(ctx, destinationId, runId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteDestinationTestRunResponse(rsp)
+}
+
+// GetDestinationTestRunWithResponse Read a step-by-step test
+//
+// The run with its source, its Severity level, the steps made — and the last step tried when it failed — with their results, the next step and the presses on its Test messages that reached Muster. A run of another Destination, an ended or an expired one answers `404`; reading a run makes no step and does not keep it from expiring.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /destinations/{destination_id}/test-runs/{run_id} (the `GetDestinationTestRun` operationId).
+func (c *ClientWithResponses) GetDestinationTestRunWithResponse(ctx context.Context, destinationId DestinationId, runId DestinationTestRunId, reqEditors ...RequestEditorFn) (*GetDestinationTestRunResponse, error) {
+	rsp, err := c.GetDestinationTestRun(ctx, destinationId, runId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetDestinationTestRunResponse(rsp)
+}
+
+// CreateDestinationTestRunStepWithResponse Make the next step of a step-by-step test
+//
+// Makes the next step of the run, in the order `created`, `new_alert`, `acknowledge`, `reminder`, `takeover`, `snooze`, `resolve`, `unresolve`, each a valid transition of the step before it, and answers its result. Each step sends what delivery sends for that lifecycle event to the Destination — an edit of the Root message, a Thread reply, or both, as the Loud and Quiet table says — with the compact layout and the Destination's button set, through the interactive path under `delivery.interactive_budget`; it never mentions anyone: a Loud step writes whom it would mention as plain text after "Would mention:". A step that got no limiter token in time ends with `error_class` `limited`, and a step that failed stops the run: the next call makes that same step again ("Try again"). After the last step, `unresolve`, the run has ended, so a further call answers `404`, as a call on an ended or expired run does. Each step that sends is audited as `destination.tested` with the run and the step. Takes no body.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /destinations/{destination_id}/test-runs/{run_id}/steps (the `CreateDestinationTestRunStep` operationId).
+func (c *ClientWithResponses) CreateDestinationTestRunStepWithResponse(ctx context.Context, destinationId DestinationId, runId DestinationTestRunId, reqEditors ...RequestEditorFn) (*CreateDestinationTestRunStepResponse, error) {
+	rsp, err := c.CreateDestinationTestRunStep(ctx, destinationId, runId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateDestinationTestRunStepResponse(rsp)
+}
+
 // TestDestinationWithBodyWithResponse Send a test message
 //
 // One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster.
@@ -59469,6 +60457,298 @@ func ParseRetirePreviousSigningSecretResponse(rsp *http.Response) (*RetirePrevio
 	switch {
 	case rsp.StatusCode == 429:
 		var headers RetirePreviousSigningSecretResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseCreateDestinationTestRunResponse parses an HTTP response from a CreateDestinationTestRunWithResponse call
+func ParseCreateDestinationTestRunResponse(rsp *http.Response) (*CreateDestinationTestRunResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateDestinationTestRunResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest DestinationTestRun
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Unprocessable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
+		var dest NotImplemented
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON501 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers CreateDestinationTestRunResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseDeleteDestinationTestRunResponse parses an HTTP response from a DeleteDestinationTestRunWithResponse call
+func ParseDeleteDestinationTestRunResponse(rsp *http.Response) (*DeleteDestinationTestRunResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteDestinationTestRunResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers DeleteDestinationTestRunResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseGetDestinationTestRunResponse parses an HTTP response from a GetDestinationTestRunWithResponse call
+func ParseGetDestinationTestRunResponse(rsp *http.Response) (*GetDestinationTestRunResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetDestinationTestRunResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest DestinationTestRun
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers GetDestinationTestRunResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseCreateDestinationTestRunStepResponse parses an HTTP response from a CreateDestinationTestRunStepWithResponse call
+func ParseCreateDestinationTestRunStepResponse(rsp *http.Response) (*CreateDestinationTestRunStepResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateDestinationTestRunStepResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest DestinationTestStepResult
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
+		var dest NotImplemented
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON501 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers CreateDestinationTestRunStepResponse429Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {

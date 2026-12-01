@@ -36,6 +36,9 @@ import type {
   DestinationSecretList,
   DestinationTestRequest,
   DestinationTestResult,
+  DestinationTestRun,
+  DestinationTestRunRequest,
+  DestinationTestStepResult,
   ForbiddenResponse,
   LimitedResponse,
   ListDestinationsParams,
@@ -782,6 +785,356 @@ export const usePreviewDestination = <TError = BadRequestResponse | Unauthorized
         TContext
       > => {
       return useMutation(getPreviewDestinationMutationOptions(options), queryClient);
+    }
+    export const getCreateDestinationTestRunUrl = (destinationId: string,) => {
+
+
+
+
+  return `/api/v1/destinations/${destinationId}/test-runs`
+}
+
+/**
+ * Starts a test run of the Destination from a source — a recent Alert Group of one of its Routes or the built-in example, as `testDestination` takes it — and a Severity level, by default the source's, and makes its first step, `created`: the Root message, Loud, marked "🧪 Test message", through the interactive path. The run is stored, so that any replica makes its next step; several runs, of one person or of several, go on at once on one Destination and share nothing. A run ends when its last step is made, on `deleteDestinationTestRun`, or once it has made no step for `destination_test.idle_timeout` (1 hour) on the business clock; then its steps and reads answer `404`, and its Test messages stay in the Destination. A run writes no Alert Group, Timeline or delivery and counts in no statistic; its requests count only in `muster_client_requests_total` with the client `interactive`. A first step that succeeds on a Broken Destination ends the Broken state. Each step that sends is audited as `destination.tested`. A Destination of a type whose steps this build cannot make answers `501`; in this build only Mattermost Destinations have them.
+ * @summary Start a step-by-step test
+ */
+export const createDestinationTestRun = async (destinationId: string,
+    destinationTestRunRequest: DestinationTestRunRequest, options?: Parameters<typeof apiFetch>[1]): Promise<DestinationTestRun> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return apiFetch<DestinationTestRun>(getCreateDestinationTestRunUrl(destinationId),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(destinationTestRunRequest)
+  }
+);}
+
+
+
+
+
+export const getCreateDestinationTestRunMutationKey = () => ['createDestinationTestRun'] as const;
+
+export const getCreateDestinationTestRunMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createDestinationTestRun>>, TError,CreateDestinationTestRunMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createDestinationTestRun>>, TError,CreateDestinationTestRunMutationVariables, TContext> => {
+
+const mutationKey = getCreateDestinationTestRunMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createDestinationTestRun>>, CreateDestinationTestRunMutationVariables> = (props) => {
+          const {destinationId,data} = props ?? {};
+
+          return  createDestinationTestRun(destinationId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateDestinationTestRunMutationResult = NonNullable<Awaited<ReturnType<typeof createDestinationTestRun>>>
+    export type CreateDestinationTestRunMutationBody = DestinationTestRunRequest
+    export type CreateDestinationTestRunMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse
+    export type CreateDestinationTestRunMutationVariables = {destinationId: string;data: DestinationTestRunRequest}
+
+    /**
+ * @summary Start a step-by-step test
+ */
+export const useCreateDestinationTestRun = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createDestinationTestRun>>, TError,CreateDestinationTestRunMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof createDestinationTestRun>>,
+        TError,
+        CreateDestinationTestRunMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCreateDestinationTestRunMutationOptions(options), queryClient);
+    }
+    export const getGetDestinationTestRunUrl = (destinationId: string,
+    runId: string,) => {
+
+
+
+
+  return `/api/v1/destinations/${destinationId}/test-runs/${runId}`
+}
+
+/**
+ * The run with its source, its Severity level, the steps made — and the last step tried when it failed — with their results, the next step and the presses on its Test messages that reached Muster. A run of another Destination, an ended or an expired one answers `404`; reading a run makes no step and does not keep it from expiring.
+ * @summary Read a step-by-step test
+ */
+export const getDestinationTestRun = async (destinationId: string,
+    runId: string, options?: Parameters<typeof apiFetch>[1]): Promise<DestinationTestRun> => {
+
+  return apiFetch<DestinationTestRun>(getGetDestinationTestRunUrl(destinationId,runId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetDestinationTestRunQueryKey = (destinationId: string,
+    runId: string,) => {
+    return [
+    `/api/v1/destinations/${destinationId}/test-runs/${runId}`
+    ] as const;
+    }
+
+
+export const getGetDestinationTestRunQueryOptions = <TData = Awaited<ReturnType<typeof getDestinationTestRun>>, TError = UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | TooManyRequestsResponse>(destinationId: string,
+    runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getDestinationTestRun>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetDestinationTestRunQueryKey(destinationId,runId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getDestinationTestRun>>> = ({ signal }) => getDestinationTestRun(destinationId,runId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: destinationId !== null && destinationId !== undefined && runId !== null && runId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getDestinationTestRun>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetDestinationTestRunQueryResult = NonNullable<Awaited<ReturnType<typeof getDestinationTestRun>>>
+export type GetDestinationTestRunQueryError = UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | TooManyRequestsResponse
+
+
+export function useGetDestinationTestRun<TData = Awaited<ReturnType<typeof getDestinationTestRun>>, TError = UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | TooManyRequestsResponse>(
+ destinationId: string,
+    runId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getDestinationTestRun>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getDestinationTestRun>>,
+          TError,
+          Awaited<ReturnType<typeof getDestinationTestRun>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetDestinationTestRun<TData = Awaited<ReturnType<typeof getDestinationTestRun>>, TError = UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | TooManyRequestsResponse>(
+ destinationId: string,
+    runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getDestinationTestRun>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getDestinationTestRun>>,
+          TError,
+          Awaited<ReturnType<typeof getDestinationTestRun>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetDestinationTestRun<TData = Awaited<ReturnType<typeof getDestinationTestRun>>, TError = UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | TooManyRequestsResponse>(
+ destinationId: string,
+    runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getDestinationTestRun>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Read a step-by-step test
+ */
+
+export function useGetDestinationTestRun<TData = Awaited<ReturnType<typeof getDestinationTestRun>>, TError = UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | TooManyRequestsResponse>(
+ destinationId: string,
+    runId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getDestinationTestRun>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetDestinationTestRunQueryOptions(destinationId,runId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getDeleteDestinationTestRunUrl = (destinationId: string,
+    runId: string,) => {
+
+
+
+
+  return `/api/v1/destinations/${destinationId}/test-runs/${runId}`
+}
+
+/**
+ * Ends the run before its last step. Its Test messages stay in the Destination; ending a run is not audited. An ended or expired run answers `404`.
+ * @summary End a step-by-step test
+ */
+export const deleteDestinationTestRun = async (destinationId: string,
+    runId: string, options?: Parameters<typeof apiFetch>[1]): Promise<void> => {
+
+  return apiFetch<void>(getDeleteDestinationTestRunUrl(destinationId,runId),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getDeleteDestinationTestRunMutationKey = () => ['deleteDestinationTestRun'] as const;
+
+export const getDeleteDestinationTestRunMutationOptions = <TError = UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | TooManyRequestsResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteDestinationTestRun>>, TError,DeleteDestinationTestRunMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof deleteDestinationTestRun>>, TError,DeleteDestinationTestRunMutationVariables, TContext> => {
+
+const mutationKey = getDeleteDestinationTestRunMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof deleteDestinationTestRun>>, DeleteDestinationTestRunMutationVariables> = (props) => {
+          const {destinationId,runId} = props ?? {};
+
+          return  deleteDestinationTestRun(destinationId,runId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DeleteDestinationTestRunMutationResult = NonNullable<Awaited<ReturnType<typeof deleteDestinationTestRun>>>
+
+    export type DeleteDestinationTestRunMutationError = UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | TooManyRequestsResponse
+    export type DeleteDestinationTestRunMutationVariables = {destinationId: string;runId: string}
+
+    /**
+ * @summary End a step-by-step test
+ */
+export const useDeleteDestinationTestRun = <TError = UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | TooManyRequestsResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteDestinationTestRun>>, TError,DeleteDestinationTestRunMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof deleteDestinationTestRun>>,
+        TError,
+        DeleteDestinationTestRunMutationVariables,
+        TContext
+      > => {
+      return useMutation(getDeleteDestinationTestRunMutationOptions(options), queryClient);
+    }
+    export const getCreateDestinationTestRunStepUrl = (destinationId: string,
+    runId: string,) => {
+
+
+
+
+  return `/api/v1/destinations/${destinationId}/test-runs/${runId}/steps`
+}
+
+/**
+ * Makes the next step of the run, in the order `created`, `new_alert`, `acknowledge`, `reminder`, `takeover`, `snooze`, `resolve`, `unresolve`, each a valid transition of the step before it, and answers its result. Each step sends what delivery sends for that lifecycle event to the Destination — an edit of the Root message, a Thread reply, or both, as the Loud and Quiet table says — with the compact layout and the Destination's button set, through the interactive path under `delivery.interactive_budget`; it never mentions anyone: a Loud step writes whom it would mention as plain text after "Would mention:". A step that got no limiter token in time ends with `error_class` `limited`, and a step that failed stops the run: the next call makes that same step again ("Try again"). After the last step, `unresolve`, the run has ended, so a further call answers `404`, as a call on an ended or expired run does. Each step that sends is audited as `destination.tested` with the run and the step. Takes no body.
+ * @summary Make the next step of a step-by-step test
+ */
+export const createDestinationTestRunStep = async (destinationId: string,
+    runId: string, options?: Parameters<typeof apiFetch>[1]): Promise<DestinationTestStepResult> => {
+
+  return apiFetch<DestinationTestStepResult>(getCreateDestinationTestRunStepUrl(destinationId,runId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getCreateDestinationTestRunStepMutationKey = () => ['createDestinationTestRunStep'] as const;
+
+export const getCreateDestinationTestRunStepMutationOptions = <TError = UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | TooManyRequestsResponse | NotImplementedResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createDestinationTestRunStep>>, TError,CreateDestinationTestRunStepMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createDestinationTestRunStep>>, TError,CreateDestinationTestRunStepMutationVariables, TContext> => {
+
+const mutationKey = getCreateDestinationTestRunStepMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createDestinationTestRunStep>>, CreateDestinationTestRunStepMutationVariables> = (props) => {
+          const {destinationId,runId} = props ?? {};
+
+          return  createDestinationTestRunStep(destinationId,runId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateDestinationTestRunStepMutationResult = NonNullable<Awaited<ReturnType<typeof createDestinationTestRunStep>>>
+
+    export type CreateDestinationTestRunStepMutationError = UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | TooManyRequestsResponse | NotImplementedResponse
+    export type CreateDestinationTestRunStepMutationVariables = {destinationId: string;runId: string}
+
+    /**
+ * @summary Make the next step of a step-by-step test
+ */
+export const useCreateDestinationTestRunStep = <TError = UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | TooManyRequestsResponse | NotImplementedResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createDestinationTestRunStep>>, TError,CreateDestinationTestRunStepMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof createDestinationTestRunStep>>,
+        TError,
+        CreateDestinationTestRunStepMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCreateDestinationTestRunStepMutationOptions(options), queryClient);
     }
     export const getListDestinationSecretsUrl = (destinationId: string,) => {
 

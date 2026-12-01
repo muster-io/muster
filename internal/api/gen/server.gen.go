@@ -2146,25 +2146,25 @@ func (e MentionTargetKind) Valid() bool {
 
 // Defines values for MentionUnavailableReason.
 const (
-	BridgeNoGroupMentions MentionUnavailableReason = "bridge_no_group_mentions"
-	BridgeNotDeclared     MentionUnavailableReason = "bridge_not_declared"
-	MessengerHasNoToken   MentionUnavailableReason = "messenger_has_no_token"
-	TelegramNoGroups      MentionUnavailableReason = "telegram_no_groups"
-	UsergroupsReadMissing MentionUnavailableReason = "usergroups_read_missing"
+	MentionUnavailableReasonBridgeNoGroupMentions MentionUnavailableReason = "bridge_no_group_mentions"
+	MentionUnavailableReasonBridgeNotDeclared     MentionUnavailableReason = "bridge_not_declared"
+	MentionUnavailableReasonMessengerHasNoToken   MentionUnavailableReason = "messenger_has_no_token"
+	MentionUnavailableReasonTelegramNoGroups      MentionUnavailableReason = "telegram_no_groups"
+	MentionUnavailableReasonUsergroupsReadMissing MentionUnavailableReason = "usergroups_read_missing"
 )
 
 // Valid indicates whether the value is a known member of the MentionUnavailableReason enum.
 func (e MentionUnavailableReason) Valid() bool {
 	switch e {
-	case BridgeNoGroupMentions:
+	case MentionUnavailableReasonBridgeNoGroupMentions:
 		return true
-	case BridgeNotDeclared:
+	case MentionUnavailableReasonBridgeNotDeclared:
 		return true
-	case MessengerHasNoToken:
+	case MentionUnavailableReasonMessengerHasNoToken:
 		return true
-	case TelegramNoGroups:
+	case MentionUnavailableReasonTelegramNoGroups:
 		return true
-	case UsergroupsReadMissing:
+	case MentionUnavailableReasonUsergroupsReadMissing:
 		return true
 	default:
 		return false
@@ -4058,6 +4058,60 @@ func (e TemplatePreviewResultSample) Valid() bool {
 	}
 }
 
+// Defines values for TestMessageButtonMessage.
+const (
+	Reply TestMessageButtonMessage = "reply"
+	Root  TestMessageButtonMessage = "root"
+)
+
+// Valid indicates whether the value is a known member of the TestMessageButtonMessage enum.
+func (e TestMessageButtonMessage) Valid() bool {
+	switch e {
+	case Reply:
+		return true
+	case Root:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TestRunStepName.
+const (
+	TestRunStepNameAcknowledge TestRunStepName = "acknowledge"
+	TestRunStepNameCreated     TestRunStepName = "created"
+	TestRunStepNameNewAlert    TestRunStepName = "new_alert"
+	TestRunStepNameReminder    TestRunStepName = "reminder"
+	TestRunStepNameResolve     TestRunStepName = "resolve"
+	TestRunStepNameSnooze      TestRunStepName = "snooze"
+	TestRunStepNameTakeover    TestRunStepName = "takeover"
+	TestRunStepNameUnresolve   TestRunStepName = "unresolve"
+)
+
+// Valid indicates whether the value is a known member of the TestRunStepName enum.
+func (e TestRunStepName) Valid() bool {
+	switch e {
+	case TestRunStepNameAcknowledge:
+		return true
+	case TestRunStepNameCreated:
+		return true
+	case TestRunStepNameNewAlert:
+		return true
+	case TestRunStepNameReminder:
+		return true
+	case TestRunStepNameResolve:
+		return true
+	case TestRunStepNameSnooze:
+		return true
+	case TestRunStepNameTakeover:
+		return true
+	case TestRunStepNameUnresolve:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TestSourceKind.
 const (
 	TestSourceKindAlertGroup TestSourceKind = "alert_group"
@@ -4078,10 +4132,12 @@ func (e TestSourceKind) Valid() bool {
 
 // Defines values for TestStepName.
 const (
-	TestStepNameCreate  TestStepName = "create"
-	TestStepNameEvent   TestStepName = "event"
-	TestStepNameMessage TestStepName = "message"
-	TestStepNamePress   TestStepName = "press"
+	TestStepNameCreate        TestStepName = "create"
+	TestStepNameEvent         TestStepName = "event"
+	TestStepNameMessage       TestStepName = "message"
+	TestStepNamePress         TestStepName = "press"
+	TestStepNameReplyInThread TestStepName = "reply_in_thread"
+	TestStepNameUpdate        TestStepName = "update"
 )
 
 // Valid indicates whether the value is a known member of the TestStepName enum.
@@ -4094,6 +4150,10 @@ func (e TestStepName) Valid() bool {
 	case TestStepNameMessage:
 		return true
 	case TestStepNamePress:
+		return true
+	case TestStepNameReplyInThread:
+		return true
+	case TestStepNameUpdate:
 		return true
 	default:
 		return false
@@ -4706,6 +4766,87 @@ func (e Weekday) Valid() bool {
 	case Tuesday:
 		return true
 	case Wednesday:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WouldMentionKind.
+const (
+	WouldMentionKindEveryone      WouldMentionKind = "everyone"
+	WouldMentionKindGroup         WouldMentionKind = "group"
+	WouldMentionKindOnCall        WouldMentionKind = "on_call"
+	WouldMentionKindOwner         WouldMentionKind = "owner"
+	WouldMentionKindPreviousOwner WouldMentionKind = "previous_owner"
+	WouldMentionKindTeam          WouldMentionKind = "team"
+	WouldMentionKindUser          WouldMentionKind = "user"
+)
+
+// Valid indicates whether the value is a known member of the WouldMentionKind enum.
+func (e WouldMentionKind) Valid() bool {
+	switch e {
+	case WouldMentionKindEveryone:
+		return true
+	case WouldMentionKindGroup:
+		return true
+	case WouldMentionKindOnCall:
+		return true
+	case WouldMentionKindOwner:
+		return true
+	case WouldMentionKindPreviousOwner:
+		return true
+	case WouldMentionKindTeam:
+		return true
+	case WouldMentionKindUser:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WouldMentionReason.
+const (
+	WouldMentionReasonBridgeNoGroupMentions WouldMentionReason = "bridge_no_group_mentions"
+	WouldMentionReasonBridgeNotDeclared     WouldMentionReason = "bridge_not_declared"
+	WouldMentionReasonDeleted               WouldMentionReason = "deleted"
+	WouldMentionReasonExamplePerson         WouldMentionReason = "example_person"
+	WouldMentionReasonLessThannil           WouldMentionReason = "<nil>"
+	WouldMentionReasonMessengerHasNoToken   WouldMentionReason = "messenger_has_no_token"
+	WouldMentionReasonNoAccountLink         WouldMentionReason = "no_account_link"
+	WouldMentionReasonNoOnCall              WouldMentionReason = "no_on_call"
+	WouldMentionReasonNoTeamMention         WouldMentionReason = "no_team_mention"
+	WouldMentionReasonNoTeams               WouldMentionReason = "no_teams"
+	WouldMentionReasonTelegramNoGroups      WouldMentionReason = "telegram_no_groups"
+	WouldMentionReasonUsergroupsReadMissing WouldMentionReason = "usergroups_read_missing"
+)
+
+// Valid indicates whether the value is a known member of the WouldMentionReason enum.
+func (e WouldMentionReason) Valid() bool {
+	switch e {
+	case WouldMentionReasonBridgeNoGroupMentions:
+		return true
+	case WouldMentionReasonBridgeNotDeclared:
+		return true
+	case WouldMentionReasonDeleted:
+		return true
+	case WouldMentionReasonExamplePerson:
+		return true
+	case WouldMentionReasonLessThannil:
+		return true
+	case WouldMentionReasonMessengerHasNoToken:
+		return true
+	case WouldMentionReasonNoAccountLink:
+		return true
+	case WouldMentionReasonNoOnCall:
+		return true
+	case WouldMentionReasonNoTeamMention:
+		return true
+	case WouldMentionReasonNoTeams:
+		return true
+	case WouldMentionReasonTelegramNoGroups:
+		return true
+	case WouldMentionReasonUsergroupsReadMissing:
 		return true
 	default:
 		return false
@@ -6291,6 +6432,17 @@ type DestinationSecretList struct {
 	Items []DestinationSecret `json:"items"`
 }
 
+// DestinationTestPress A press on a Test message of the run that reached Muster (C-42.FR-5).
+type DestinationTestPress struct {
+	At time.Time `json:"at"`
+
+	// Button The command of the button pressed.
+	Button string `json:"button"`
+
+	// Person Who pressed, as the messenger names them.
+	Person string `json:"person"`
+}
+
 // DestinationTestRequest defines model for DestinationTestRequest.
 type DestinationTestRequest struct {
 	Source TestSource `json:"source"`
@@ -6306,6 +6458,52 @@ type DestinationTestResult struct {
 
 	// Steps The `message` step for a messenger — alone for Telegram, a Bridge and Slack — followed by the `press` step for Mattermost; for an outgoing webhook the `event` step and the `create` step, in this order, as the Destination's mode requires.
 	Steps []TestStep `json:"steps"`
+}
+
+// DestinationTestRun defines model for DestinationTestRun.
+type DestinationTestRun struct {
+	CreatedAt time.Time `json:"created_at"`
+
+	// ExpiresAt When the run ends unless it makes a step before, its last step or its start plus `destination_test.idle_timeout`, on the business clock.
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	Id PublicId `json:"id"`
+
+	// NextStep The step the next call of `createDestinationTestRunStep` makes; a run whose last step was made has ended.
+	NextStep TestRunStepName `json:"next_step"`
+
+	// Presses The presses on the run's Test messages that reached Muster, in order; empty in this build.
+	Presses       []DestinationTestPress `json:"presses"`
+	SeverityLevel SeverityLevel          `json:"severity_level"`
+	Source        TestSource             `json:"source"`
+
+	// Steps The steps made, in order, and the step last tried when it failed, which the next call of `createDestinationTestRunStep` makes again.
+	Steps []DestinationTestStepResult `json:"steps"`
+}
+
+// DestinationTestRunRequest defines model for DestinationTestRunRequest.
+type DestinationTestRunRequest struct {
+	// SeverityLevel The Severity level of the Test message; the source's when it is left out.
+	SeverityLevel *SeverityLevel `json:"severity_level,omitempty"`
+	Source        TestSource     `json:"source"`
+}
+
+// DestinationTestStepResult defines model for DestinationTestStepResult.
+type DestinationTestStepResult struct {
+	Buttons []TestMessageButton `json:"buttons"`
+
+	// MadeAt When the step was made or tried, on the business clock.
+	MadeAt time.Time `json:"made_at"`
+
+	// Name A step of a step-by-step test, in their order (C-42.FR-2): `created` — the Root message, Loud; `new_alert` — a second Alert joins, Loud: an edit and a Thread reply; `acknowledge` — by the person who runs the test as the Owner, or by "Example person" when a Service account runs it: an edit; `reminder` — a Thread reply to the Owner with "Still on it" and "Unack", Loud; `takeover` — by "Example person" ("Second example person" for a Service account), Loud: an edit and a Thread reply; `snooze` — for the first Snooze duration of the Destination's button set, or 1 hour: an edit; `resolve` — by the person who runs the test: an edit; `unresolve` — Firing again without an Owner: an edit.
+	Name TestRunStepName `json:"name"`
+
+	// Requests Each request of the step, in order, with Secrets, the Signing secret and tokens masked and the answer truncated and masked. The step failed when one of them has an `error_class` other than `none`.
+	Requests []TestStep `json:"requests"`
+
+	// WouldMention Whom the step would mention; null for a Quiet step.
+	WouldMention nullable.Nullable[WouldMention] `json:"would_mention"`
 }
 
 // DestinationType defines model for DestinationType.
@@ -10714,6 +10912,21 @@ type TemplatePreviewResultFormat string
 // TemplatePreviewResultSample defines model for TemplatePreviewResult.Sample.
 type TemplatePreviewResultSample string
 
+// TestMessageButton A button the Test message shows after the step, from the Destination's button set (C-42.FR-5).
+type TestMessageButton struct {
+	Command string `json:"command"`
+	Label   string `json:"label"`
+
+	// Message `root` — on the Root message; `reply` — on the Thread reply of the step, the Reminder's.
+	Message TestMessageButtonMessage `json:"message"`
+}
+
+// TestMessageButtonMessage `root` — on the Root message; `reply` — on the Thread reply of the step, the Reminder's.
+type TestMessageButtonMessage string
+
+// TestRunStepName A step of a step-by-step test, in their order (C-42.FR-2): `created` — the Root message, Loud; `new_alert` — a second Alert joins, Loud: an edit and a Thread reply; `acknowledge` — by the person who runs the test as the Owner, or by "Example person" when a Service account runs it: an edit; `reminder` — a Thread reply to the Owner with "Still on it" and "Unack", Loud; `takeover` — by "Example person" ("Second example person" for a Service account), Loud: an edit and a Thread reply; `snooze` — for the first Snooze duration of the Destination's button set, or 1 hour: an edit; `resolve` — by the person who runs the test: an edit; `unresolve` — Firing again without an Owner: an edit.
+type TestRunStepName string
+
 // TestSource defines model for TestSource.
 type TestSource struct {
 	// AlertGroupId A recent Alert Group of one of the Destination's Routes; required for `alert_group`.
@@ -10738,7 +10951,7 @@ type TestStep struct {
 	ErrorCode nullable.Nullable[NullableTestStepErrorCode] `json:"error_code,omitempty"`
 	Extracted *map[string]string                           `json:"extracted,omitempty"`
 
-	// Name `message` — the test message to a messenger; `press` — for a Mattermost Destination, the bot's own press of the test message's first button (`POST /api/v4/posts/{post_id}/actions/{action_id}`): `error_class` `none` when the press reached Muster's callback; otherwise `error` says to add the host of `MUSTER_INGEST_URL` to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server, and `limited` means no limiter token was free for it; `event` and `create` — the requests of an outgoing webhook. A Slack Destination's `message` is sent with `chat.postMessage`.
+	// Name `message` — the test message to a messenger; `press` — for a Mattermost Destination, the bot's own press of the test message's first button (`POST /api/v4/posts/{post_id}/actions/{action_id}`): `error_class` `none` when the press reached Muster's callback; otherwise `error` says to add the host of `MUSTER_INGEST_URL` to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server, and `limited` means no limiter token was free for it; `event` and `create` — the requests of an outgoing webhook. A Slack Destination's `message` is sent with `chat.postMessage`. In a step of a step-by-step test (`requests` of `DestinationTestStepResult`): `message` — the Root message posted by the step `created`, `update` — an edit of it, `reply_in_thread` — a Thread reply under it.
 	Name TestStepName `json:"name"`
 
 	// Request A request as it would be or was sent, with Secrets, the Signing secret and tokens masked.
@@ -10749,7 +10962,7 @@ type TestStep struct {
 	ResponseStatus nullable.Nullable[int]    `json:"response_status,omitempty"`
 }
 
-// TestStepName `message` — the test message to a messenger; `press` — for a Mattermost Destination, the bot's own press of the test message's first button (`POST /api/v4/posts/{post_id}/actions/{action_id}`): `error_class` `none` when the press reached Muster's callback; otherwise `error` says to add the host of `MUSTER_INGEST_URL` to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server, and `limited` means no limiter token was free for it; `event` and `create` — the requests of an outgoing webhook. A Slack Destination's `message` is sent with `chat.postMessage`.
+// TestStepName `message` — the test message to a messenger; `press` — for a Mattermost Destination, the bot's own press of the test message's first button (`POST /api/v4/posts/{post_id}/actions/{action_id}`): `error_class` `none` when the press reached Muster's callback; otherwise `error` says to add the host of `MUSTER_INGEST_URL` to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server, and `limited` means no limiter token was free for it; `event` and `create` — the requests of an outgoing webhook. A Slack Destination's `message` is sent with `chat.postMessage`. In a step of a step-by-step test (`requests` of `DestinationTestStepResult`): `message` — the Root message posted by the step `created`, `update` — an edit of it, `reply_in_thread` — a Thread reply under it.
 type TestStepName string
 
 // Theme The theme of the web UI a User chose in the profile. `system` follows the browser's `prefers-color-scheme`; `light` and `dark` ignore it.
@@ -11554,6 +11767,32 @@ type WorkingHours struct {
 	TimeZone string `json:"time_zone"`
 }
 
+// WouldMention Whom a Loud step would mention (C-42.FR-4): for each Mention entry of the Destination for the step's event, in their order, each person, messenger group, Team and On-call it names, and each entry that would mention nobody with its reason; for the Reminder the Owner, and for the Takeover the previous Owner. The Test message mentions none of them: it writes the names after "Would mention:" as plain text.
+type WouldMention struct {
+	Entries []WouldMentionEntry `json:"entries"`
+}
+
+// WouldMentionEntry defines model for WouldMentionEntry.
+type WouldMentionEntry struct {
+	// Kind Whom a Loud step would mention: everyone in the chat (`everyone`), a person (`user`), a messenger group (`group`), a Team by its Team mention (`team`), the On-call of a Team (`on_call`), and the Owner of a Reminder (`owner`) and the previous Owner of a Takeover (`previous_owner`), whom L1 mentions whatever the Mention entries.
+	Kind WouldMentionKind `json:"kind"`
+
+	// Name The name it would mention — a username, a group, a Team mention or the word of everyone, without `@` — or, when it would mention nobody, what the entry names.
+	Name string `json:"name"`
+
+	// Reason Why the entry would mention nobody, null when it would mention `name`: `no_account_link` — the person has no linked account in the Destination's Identity space; `deleted` — the User or the Team was deleted; `no_team_mention` — the Team has no Team mention for the Destination's Connection; `no_on_call` — the Team's main Schedule has nobody on call now; `no_teams` — the source has no Teams for a target from the label; `example_person` — the Owner is one of the example people a test made up; and the reasons of `MentionUnavailableReason` for a target the Connection cannot mention now.
+	Reason nullable.Nullable[WouldMentionReason] `json:"reason"`
+
+	// Team The Team an On-call or a target from the label is of, by name; null otherwise.
+	Team nullable.Nullable[string] `json:"team"`
+}
+
+// WouldMentionKind Whom a Loud step would mention: everyone in the chat (`everyone`), a person (`user`), a messenger group (`group`), a Team by its Team mention (`team`), the On-call of a Team (`on_call`), and the Owner of a Reminder (`owner`) and the previous Owner of a Takeover (`previous_owner`), whom L1 mentions whatever the Mention entries.
+type WouldMentionKind string
+
+// WouldMentionReason Why the entry would mention nobody, null when it would mention `name`: `no_account_link` — the person has no linked account in the Destination's Identity space; `deleted` — the User or the Team was deleted; `no_team_mention` — the Team has no Team mention for the Destination's Connection; `no_on_call` — the Team's main Schedule has nobody on call now; `no_teams` — the source has no Teams for a target from the label; `example_person` — the Owner is one of the example people a test made up; and the reasons of `MentionUnavailableReason` for a target the Connection cannot mention now.
+type WouldMentionReason string
+
 // AccountLinkId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 type AccountLinkId = PublicId
 
@@ -11625,6 +11864,9 @@ type Cursor = string
 
 // DestinationId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 type DestinationId = PublicId
+
+// DestinationTestRunId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+type DestinationTestRunId = PublicId
 
 // EscalationChainId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 type EscalationChainId = PublicId
@@ -12630,6 +12872,9 @@ type PreviewDestinationJSONRequestBody = DestinationPreviewRequest
 
 // SetDestinationSecretJSONRequestBody defines body for SetDestinationSecret for application/json ContentType.
 type SetDestinationSecretJSONRequestBody = DestinationSecretInput
+
+// CreateDestinationTestRunJSONRequestBody defines body for CreateDestinationTestRun for application/json ContentType.
+type CreateDestinationTestRunJSONRequestBody = DestinationTestRunRequest
 
 // TestDestinationJSONRequestBody defines body for TestDestination for application/json ContentType.
 type TestDestinationJSONRequestBody = DestinationTestRequest
@@ -15049,6 +15294,18 @@ type ServerInterface interface {
 	// RetirePreviousSigningSecret Retire the previous Signing secret
 	// (DELETE /destinations/{destination_id}/signing-secret/previous)
 	RetirePreviousSigningSecret(w http.ResponseWriter, r *http.Request, destinationId DestinationId)
+	// CreateDestinationTestRun Start a step-by-step test
+	// (POST /destinations/{destination_id}/test-runs)
+	CreateDestinationTestRun(w http.ResponseWriter, r *http.Request, destinationId DestinationId)
+	// DeleteDestinationTestRun End a step-by-step test
+	// (DELETE /destinations/{destination_id}/test-runs/{run_id})
+	DeleteDestinationTestRun(w http.ResponseWriter, r *http.Request, destinationId DestinationId, runId DestinationTestRunId)
+	// GetDestinationTestRun Read a step-by-step test
+	// (GET /destinations/{destination_id}/test-runs/{run_id})
+	GetDestinationTestRun(w http.ResponseWriter, r *http.Request, destinationId DestinationId, runId DestinationTestRunId)
+	// CreateDestinationTestRunStep Make the next step of a step-by-step test
+	// (POST /destinations/{destination_id}/test-runs/{run_id}/steps)
+	CreateDestinationTestRunStep(w http.ResponseWriter, r *http.Request, destinationId DestinationId, runId DestinationTestRunId)
 	// TestDestination Send a test message
 	// (POST /destinations/{destination_id}/tests)
 	TestDestination(w http.ResponseWriter, r *http.Request, destinationId DestinationId)
@@ -18172,6 +18429,137 @@ func (siw *ServerInterfaceWrapper) RetirePreviousSigningSecret(w http.ResponseWr
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.RetirePreviousSigningSecret(w, r, destinationId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateDestinationTestRun operation middleware
+func (siw *ServerInterfaceWrapper) CreateDestinationTestRun(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "destination_id" -------------
+	var destinationId DestinationId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "destination_id", r.PathValue("destination_id"), &destinationId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "destination_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateDestinationTestRun(w, r, destinationId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteDestinationTestRun operation middleware
+func (siw *ServerInterfaceWrapper) DeleteDestinationTestRun(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "destination_id" -------------
+	var destinationId DestinationId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "destination_id", r.PathValue("destination_id"), &destinationId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "destination_id", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "run_id" -------------
+	var runId DestinationTestRunId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "run_id", r.PathValue("run_id"), &runId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "run_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteDestinationTestRun(w, r, destinationId, runId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetDestinationTestRun operation middleware
+func (siw *ServerInterfaceWrapper) GetDestinationTestRun(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "destination_id" -------------
+	var destinationId DestinationId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "destination_id", r.PathValue("destination_id"), &destinationId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "destination_id", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "run_id" -------------
+	var runId DestinationTestRunId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "run_id", r.PathValue("run_id"), &runId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "run_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetDestinationTestRun(w, r, destinationId, runId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateDestinationTestRunStep operation middleware
+func (siw *ServerInterfaceWrapper) CreateDestinationTestRunStep(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "destination_id" -------------
+	var destinationId DestinationId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "destination_id", r.PathValue("destination_id"), &destinationId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "destination_id", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "run_id" -------------
+	var runId DestinationTestRunId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "run_id", r.PathValue("run_id"), &runId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "run_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateDestinationTestRunStep(w, r, destinationId, runId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -23339,6 +23727,10 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/destinations/{destination_id}/checks", wrapper.CheckDestination)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/destinations/{destination_id}/tests", wrapper.TestDestination)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/destinations/{destination_id}/previews", wrapper.PreviewDestination)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/destinations/{destination_id}/test-runs", wrapper.CreateDestinationTestRun)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/destinations/{destination_id}/test-runs/{run_id}", wrapper.DeleteDestinationTestRun)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/destinations/{destination_id}/test-runs/{run_id}", wrapper.GetDestinationTestRun)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/destinations/{destination_id}/test-runs/{run_id}/steps", wrapper.CreateDestinationTestRunStep)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/destinations/{destination_id}/secrets", wrapper.ListDestinationSecrets)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/destinations/{destination_id}/secrets/{secret_name}", wrapper.DeleteDestinationSecret)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/destinations/{destination_id}/secrets/{secret_name}", wrapper.SetDestinationSecret)
@@ -28682,6 +29074,424 @@ func (response RetirePreviousSigningSecret429ApplicationProblemPlusJSONResponse)
 		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
 	}
 	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestinationTestRunRequestObject struct {
+	DestinationId DestinationId `json:"destination_id"`
+	Body          *CreateDestinationTestRunJSONRequestBody
+}
+
+type CreateDestinationTestRunResponseObject interface {
+	VisitCreateDestinationTestRunResponse(w http.ResponseWriter) error
+}
+
+type CreateDestinationTestRun201JSONResponse DestinationTestRun
+
+func (response CreateDestinationTestRun201JSONResponse) VisitCreateDestinationTestRunResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestinationTestRun400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response CreateDestinationTestRun400ApplicationProblemPlusJSONResponse) VisitCreateDestinationTestRunResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestinationTestRun401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response CreateDestinationTestRun401ApplicationProblemPlusJSONResponse) VisitCreateDestinationTestRunResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestinationTestRun403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response CreateDestinationTestRun403ApplicationProblemPlusJSONResponse) VisitCreateDestinationTestRunResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestinationTestRun404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response CreateDestinationTestRun404ApplicationProblemPlusJSONResponse) VisitCreateDestinationTestRunResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestinationTestRun422ApplicationProblemPlusJSONResponse struct {
+	UnprocessableApplicationProblemPlusJSONResponse
+}
+
+func (response CreateDestinationTestRun422ApplicationProblemPlusJSONResponse) VisitCreateDestinationTestRunResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestinationTestRun429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response CreateDestinationTestRun429ApplicationProblemPlusJSONResponse) VisitCreateDestinationTestRunResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestinationTestRun501ApplicationProblemPlusJSONResponse struct {
+	NotImplementedApplicationProblemPlusJSONResponse
+}
+
+func (response CreateDestinationTestRun501ApplicationProblemPlusJSONResponse) VisitCreateDestinationTestRunResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(501)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteDestinationTestRunRequestObject struct {
+	DestinationId DestinationId        `json:"destination_id"`
+	RunId         DestinationTestRunId `json:"run_id"`
+}
+
+type DeleteDestinationTestRunResponseObject interface {
+	VisitDeleteDestinationTestRunResponse(w http.ResponseWriter) error
+}
+
+type DeleteDestinationTestRun204Response struct {
+}
+
+func (response DeleteDestinationTestRun204Response) VisitDeleteDestinationTestRunResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteDestinationTestRun401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteDestinationTestRun401ApplicationProblemPlusJSONResponse) VisitDeleteDestinationTestRunResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteDestinationTestRun403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteDestinationTestRun403ApplicationProblemPlusJSONResponse) VisitDeleteDestinationTestRunResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteDestinationTestRun404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteDestinationTestRun404ApplicationProblemPlusJSONResponse) VisitDeleteDestinationTestRunResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteDestinationTestRun429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteDestinationTestRun429ApplicationProblemPlusJSONResponse) VisitDeleteDestinationTestRunResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDestinationTestRunRequestObject struct {
+	DestinationId DestinationId        `json:"destination_id"`
+	RunId         DestinationTestRunId `json:"run_id"`
+}
+
+type GetDestinationTestRunResponseObject interface {
+	VisitGetDestinationTestRunResponse(w http.ResponseWriter) error
+}
+
+type GetDestinationTestRun200JSONResponse DestinationTestRun
+
+func (response GetDestinationTestRun200JSONResponse) VisitGetDestinationTestRunResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDestinationTestRun401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetDestinationTestRun401ApplicationProblemPlusJSONResponse) VisitGetDestinationTestRunResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDestinationTestRun403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response GetDestinationTestRun403ApplicationProblemPlusJSONResponse) VisitGetDestinationTestRunResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDestinationTestRun404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetDestinationTestRun404ApplicationProblemPlusJSONResponse) VisitGetDestinationTestRunResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDestinationTestRun429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response GetDestinationTestRun429ApplicationProblemPlusJSONResponse) VisitGetDestinationTestRunResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestinationTestRunStepRequestObject struct {
+	DestinationId DestinationId        `json:"destination_id"`
+	RunId         DestinationTestRunId `json:"run_id"`
+}
+
+type CreateDestinationTestRunStepResponseObject interface {
+	VisitCreateDestinationTestRunStepResponse(w http.ResponseWriter) error
+}
+
+type CreateDestinationTestRunStep201JSONResponse DestinationTestStepResult
+
+func (response CreateDestinationTestRunStep201JSONResponse) VisitCreateDestinationTestRunStepResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestinationTestRunStep401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response CreateDestinationTestRunStep401ApplicationProblemPlusJSONResponse) VisitCreateDestinationTestRunStepResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestinationTestRunStep403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response CreateDestinationTestRunStep403ApplicationProblemPlusJSONResponse) VisitCreateDestinationTestRunStepResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestinationTestRunStep404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response CreateDestinationTestRunStep404ApplicationProblemPlusJSONResponse) VisitCreateDestinationTestRunStepResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestinationTestRunStep429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response CreateDestinationTestRunStep429ApplicationProblemPlusJSONResponse) VisitCreateDestinationTestRunStepResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestinationTestRunStep501ApplicationProblemPlusJSONResponse struct {
+	NotImplementedApplicationProblemPlusJSONResponse
+}
+
+func (response CreateDestinationTestRunStep501ApplicationProblemPlusJSONResponse) VisitCreateDestinationTestRunStepResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(501)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -45541,6 +46351,18 @@ type StrictServerInterface interface {
 	// RetirePreviousSigningSecret Retire the previous Signing secret
 	// (DELETE /destinations/{destination_id}/signing-secret/previous)
 	RetirePreviousSigningSecret(ctx context.Context, request RetirePreviousSigningSecretRequestObject) (RetirePreviousSigningSecretResponseObject, error)
+	// CreateDestinationTestRun Start a step-by-step test
+	// (POST /destinations/{destination_id}/test-runs)
+	CreateDestinationTestRun(ctx context.Context, request CreateDestinationTestRunRequestObject) (CreateDestinationTestRunResponseObject, error)
+	// DeleteDestinationTestRun End a step-by-step test
+	// (DELETE /destinations/{destination_id}/test-runs/{run_id})
+	DeleteDestinationTestRun(ctx context.Context, request DeleteDestinationTestRunRequestObject) (DeleteDestinationTestRunResponseObject, error)
+	// GetDestinationTestRun Read a step-by-step test
+	// (GET /destinations/{destination_id}/test-runs/{run_id})
+	GetDestinationTestRun(ctx context.Context, request GetDestinationTestRunRequestObject) (GetDestinationTestRunResponseObject, error)
+	// CreateDestinationTestRunStep Make the next step of a step-by-step test
+	// (POST /destinations/{destination_id}/test-runs/{run_id}/steps)
+	CreateDestinationTestRunStep(ctx context.Context, request CreateDestinationTestRunStepRequestObject) (CreateDestinationTestRunStepResponseObject, error)
 	// TestDestination Send a test message
 	// (POST /destinations/{destination_id}/tests)
 	TestDestination(ctx context.Context, request TestDestinationRequestObject) (TestDestinationResponseObject, error)
@@ -47381,6 +48203,120 @@ func (sh *strictHandler) RetirePreviousSigningSecret(w http.ResponseWriter, r *h
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(RetirePreviousSigningSecretResponseObject); ok {
 		if err := validResponse.VisitRetirePreviousSigningSecretResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateDestinationTestRun operation middleware
+func (sh *strictHandler) CreateDestinationTestRun(w http.ResponseWriter, r *http.Request, destinationId DestinationId) {
+	var request CreateDestinationTestRunRequestObject
+
+	request.DestinationId = destinationId
+
+	var body CreateDestinationTestRunJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.CreateDestinationTestRun(ctx, request.(CreateDestinationTestRunRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateDestinationTestRun")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateDestinationTestRunResponseObject); ok {
+		if err := validResponse.VisitCreateDestinationTestRunResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteDestinationTestRun operation middleware
+func (sh *strictHandler) DeleteDestinationTestRun(w http.ResponseWriter, r *http.Request, destinationId DestinationId, runId DestinationTestRunId) {
+	var request DeleteDestinationTestRunRequestObject
+
+	request.DestinationId = destinationId
+	request.RunId = runId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DeleteDestinationTestRun(ctx, request.(DeleteDestinationTestRunRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteDestinationTestRun")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteDestinationTestRunResponseObject); ok {
+		if err := validResponse.VisitDeleteDestinationTestRunResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetDestinationTestRun operation middleware
+func (sh *strictHandler) GetDestinationTestRun(w http.ResponseWriter, r *http.Request, destinationId DestinationId, runId DestinationTestRunId) {
+	var request GetDestinationTestRunRequestObject
+
+	request.DestinationId = destinationId
+	request.RunId = runId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetDestinationTestRun(ctx, request.(GetDestinationTestRunRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetDestinationTestRun")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetDestinationTestRunResponseObject); ok {
+		if err := validResponse.VisitGetDestinationTestRunResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateDestinationTestRunStep operation middleware
+func (sh *strictHandler) CreateDestinationTestRunStep(w http.ResponseWriter, r *http.Request, destinationId DestinationId, runId DestinationTestRunId) {
+	var request CreateDestinationTestRunStepRequestObject
+
+	request.DestinationId = destinationId
+	request.RunId = runId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.CreateDestinationTestRunStep(ctx, request.(CreateDestinationTestRunStepRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateDestinationTestRunStep")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateDestinationTestRunStepResponseObject); ok {
+		if err := validResponse.VisitCreateDestinationTestRunStepResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
