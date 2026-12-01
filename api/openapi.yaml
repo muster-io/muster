@@ -19910,8 +19910,10 @@ components:
           - string
           - 'null'
           description: A recent Alert Group of one of the Destination's Routes; required for `alert_group`. A test with
-            a `message_layout` takes any Alert Group of the Organization, of whichever Route, as the preview does
-            (C-16.FR-1 as revised for L2, C-38.FR-17).
+            a `message_layout` takes any Alert Group of the Organization that the preview offers, of whichever Route
+            (C-16.FR-1 as revised for L2, C-38.FR-17); one resolved past `retention.alert_details`, whose details are
+            removed, is then refused with `422` `unknown_id` at `/source/alert_group_id`, as the preview refuses it
+            (C-38.FR-11).
     DestinationTestRequest:
       type: object
       required:
@@ -19927,8 +19929,8 @@ components:
             With it, the source may be an Alert Group of any Route, rendered as if the Route `route_id` had taken it, as
             the preview renders it (C-38.FR-10) — its status, Alerts, Owner or Assignees, notices and links, with the
             Route's language, templates, Snooze durations, "Labels in the message" and this layout. The test message
-            mentions nobody, changes no Desired state and no Route, and the layout is stored nowhere; the Audit log
-            entry `destination.tested` says that one was given, with the Route. An outgoing webhook ignores the layout
+            mentions nobody and changes no Desired state and no Route; the Audit log entry `destination.tested` records
+            the layout as given, with the Route, and it is stored nowhere else. An outgoing webhook ignores the layout
             and runs its steps as before.
           oneOf:
           - $ref: '#/components/schemas/RouteMessageLayout'

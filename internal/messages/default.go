@@ -574,6 +574,13 @@ func (r *Renderer) TestSample(ctx context.Context, publicID string) (*Source, er
 	return r.previewGroup(ctx, r.db, publicID)
 }
 
+// TestPreviewed reads the Alert Group publicID as TestSample does, as the preview of the message layout editor offers
+// it, for the test message that the editor builds from it (C-38.FR-17): one resolved longer than
+// retention.alert_details ago is ErrDetailsRemoved, as the preview refuses it (C-38.FR-11, C-09.FR-16).
+func (r *Renderer) TestPreviewed(ctx context.Context, publicID string) (*Source, error) {
+	return r.readGroup(ctx, r.db, publicID, true)
+}
+
 // TestExample is the built-in example of a Destination test or preview, with the settings of the Default route but
 // Muster's default layout, whatever layout the Default route saved (C-38.FR-7): three firing Alerts of one rule in a
 // production cluster, ten minutes old.

@@ -61,8 +61,8 @@ issue: 823
   one for an Alert Group, the built-in default for the example, the request's for an unsaved one — so a test message
   and the preview of S-215 are the same render; its buttons still name the Destination and change nothing when pressed
   (C-16.FR-4, C-28.FR-9), and it mentions nobody (C-16.FR-1, ADR-0005).
-- **Audit log**: `destination.tested` records the source and the layout's presence; the layout's content is the
-  request's and is not stored.
+- **Audit log**: `destination.tested` records the source and, for an unsaved layout, the Route and the layout as
+  given; the layout is stored nowhere else — not in the Route, not in any Desired state.
 - **Permissions**: `destinations:test`, unchanged. The preview needs `templates:preview` and the test
   `destinations:test`: an Admin has both; the editor offers the test only to who has it (S-218).
 
@@ -133,8 +133,12 @@ an outgoing webhook Destination runs its steps as before with the layout in the 
   - `route_id` must name one of the Destination's Routes, `422` `unknown_id` at `/route_id` otherwise: C-38.FR-17
     sends the layout "to a chosen Destination of the Route". Without `message_layout`, `route_id` is not read.
   - The example with an unsaved layout gets its links computed again for the Route, as its preview computes them.
-  - The Audit log entry `destination.tested` of a test with an unsaved layout has `route_id` and `message_layout`
-    `"unsaved"` besides the source and the steps; the layout's content is stored nowhere.
+  - The Audit log entry `destination.tested` of a test with an unsaved layout has `route_id` and `message_layout`, the
+    layout as given once checked, with empty lists rather than null ones, besides the source and the steps, as
+    acceptance #4 says; the Audit log row is the only place that stores it.
+  - With an unsaved layout the Alert Group is read as the editor's preview offers it (`messages.Renderer.TestPreviewed`):
+    one resolved past `retention.alert_details`, which the preview refuses (C-38.FR-11, C-09.FR-16), is `422`
+    `unknown_id` at `/source/alert_group_id`. Without a layout, the Destination test reads it as before.
   - The Verification expected the example's fields as `Severity`, `Route`, `Teams`, `Started`; the example has no
     Teams, and the field Teams is left out of a message without them (C-29.FR-1), so it reads `Severity`, `Route`,
     `Started`.

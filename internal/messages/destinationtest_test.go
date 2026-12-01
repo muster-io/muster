@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/routing"
@@ -147,7 +148,8 @@ func TestTestAs(t *testing.T) {
 
 // TestDestinationTestSources is C-16.FR-1 and FR-4: the source of a test is an Alert Group by public_id with its Route,
 // or the built-in example of three firing Alerts with the settings of the Default route and its links; an unknown
-// Alert Group is ErrNotFound.
+// Alert Group is ErrNotFound; one past retention.alert_details is ErrDetailsRemoved as the editor's preview offers it
+// (TestPreviewed) and still a source of the Destination test without a layout.
 func TestDestinationTestSources(t *testing.T) {
 	f := &fakeQueries{group: source("firing", 2)}
 	r := withFake(t, f)
@@ -158,6 +160,23 @@ func TestDestinationTestSources(t *testing.T) {
 	if _, err := r.TestSample(t.Context(), "AG000000000000"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown %v", err)
 	}
+	// C-38.FR-17 and FR-11: as the editor's preview offers it, one resolved past retention.alert_details is refused,
+	// which the Destination test without a layout still reads.
+	if got, err := r.TestPreviewed(t.Context(), "AGK7M3QX9P2RTA"); err != nil || got.Number != 12 {
+		t.Fatalf("previewed %+v %v", got, err)
+	}
+	resolved := t0.Add(-91 * 24 * time.Hour)
+	f.resolvedAt, f.details = &resolved, 90
+	if _, err := r.TestPreviewed(t.Context(), "AGK7M3QX9P2RTA"); !errors.Is(err, ErrDetailsRemoved) {
+		t.Errorf("past retention %v", err)
+	}
+	if _, err := r.TestSample(t.Context(), "AGK7M3QX9P2RTA"); err != nil {
+		t.Errorf("the test without a layout past retention %v", err)
+	}
+	if _, err := r.TestPreviewed(t.Context(), "AG000000000000"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown previewed %v", err)
+	}
+	f.resolvedAt = nil
 	r.links = &fakeLinks{}
 	ex, err := r.TestExample(t.Context())
 	if err != nil || len(ex.Alerts) != 3 || ex.Status != ColourFiring || ex.Route.Name != "Default" ||
