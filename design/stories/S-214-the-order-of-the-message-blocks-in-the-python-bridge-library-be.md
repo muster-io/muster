@@ -10,13 +10,14 @@ covers: [C-38.FR-6]
 files_touched:
   - api/bridge.yaml
   - src/muster_bridge/__init__.py
+  - src/muster_bridge/app.py
   - README.md
   - tests/test_spec.py
   - tests/test_app.py
   - tests/test_layout.py
 acceptance:
   - "[C-38.FR-6] `api/bridge.yaml` is Muster's copy from `master` byte for byte, the copy check passes, and the generated models are current with `Layout.order`, which is `None` when Muster sends none."
-  - "[C-38.FR-6] `post_message` and `edit_message` of a messenger receive the `order` that Muster sent, unchanged, and a request without it reaches them with it `None`; a request whose `order` names a block other than `fields`, `text`, `labels` or `alerts` is refused as `invalid` before the messenger is called (`tests/test_app.py`, `tests/test_spec.py`)."
+  - "[C-38.FR-6] `post_message` and `edit_message` of a messenger receive the `order` that Muster sent, unchanged, and a request without it reaches them with it `None`; a request whose `order` names a block other than `fields`, `text`, `labels` or `alerts`, names one twice, has other than four or is `null` reaches them with `layout` `None` and its `body`, and the library logs one warning that says where and why, never the message's content (`tests/test_app.py`, `tests/test_spec.py`)."
   - "[C-38.FR-6] `tests/test_layout.py` renders the blocks of a `layout` in the order of `order`, skipping an empty one, and falls back to its own order when `order` is `None`; its output is checked, and README.md says that a bridge that renders natively follows `order` and one that ignores it keeps its own order."
   - "[C-38.FR-6] The library's CI, the conformance check from `ghcr.io/muster-io/muster:edge` included, passes, and the release pull request that release-please opens names the property in its changelog."
 verify: "make ci conformance"
@@ -43,7 +44,8 @@ issue: 821
   says `Part of muster-io/muster#<issue>` and `Story: S-214`, and the issue here is closed by hand once it merges.
 - **Specification copy** (`api/bridge.yaml`): replaced by Muster's from `master`; the generated models are regenerated
   (never listed); `src/muster_bridge/__init__.py` keeps re-exporting `Layout`, whose `order` is the new field.
-- **Tests**: `test_spec.py` validates a request with `order` against the copy and refuses an unknown block;
+- **Tests**: `test_spec.py` validates a request with `order` against the copy, which refuses an unknown block, and the
+  library drops that `layout`;
   `test_app.py` checks that the messenger receives it; `test_layout.py` is the rendering example.
 
 ## Steps
