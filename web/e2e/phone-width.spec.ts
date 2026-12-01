@@ -8,7 +8,8 @@
 // the Timeline, a tap opens the full reason of the Gone Alert, and neither page scrolls sideways. As the Admin, the main
 // navigation scrolls inside itself and the sub-navigations of Organization and Access wrap, so every entry is reachable.
 // The editor of Notification rule sequences in the profile puts one rule under the other with the preview under each,
-// and moves actions with its buttons alone. The theme switch fits on one line in the profile and the user menu.
+// and moves actions with its buttons alone. The theme switch fits on one line in the profile and the user menu. The
+// tables of the Home page's dashboard scroll inside their own regions, in English and in Russian.
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
@@ -387,6 +388,70 @@ test("the Home page with On call now and the dashboard fits 360 px, without hori
     await removeOnCall(admin, "pw-");
     await admin.dispose();
   }
+});
+
+test("the tables of the dashboard scroll inside their regions 360 px wide, in English and in Russian", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const csp = watchCsp(page);
+  // Two Alert Groups with one long title make a noisy alert; nobody is Paged on them.
+  const run = Math.random().toString(36).slice(2, 7);
+  const name = `pw-dash-${run}`;
+  const scope = `pwdash${run}`;
+  const integration = await fakeIntegration(name);
+  const route = await createRoute(name, scope, ["alertname", "cluster"], "paging", "scope");
+  const admin = await adminApi();
+  try {
+    await fam("PUT", `/groups/${name}`, { receiver: name, route: "{}", labels: {} });
+    for (const cluster of ["east", "west"]) {
+      await fam("PUT", `/groups/${name}/alerts/${cluster}`, {
+        labels: { alertname: TITLE, cluster, scope, severity: "warning" },
+      });
+    }
+    await notify(integration, name, { reason: "first notification" });
+    await ensureLocalUser(admin, name, "viewer");
+    await signIn(page, name, TEAM_SPEC_PASSWORD);
+    for (const language of ["en", "ru"] as const) {
+      if (language === "ru") {
+        await page.goto("/profile");
+        await page.getByLabel("Language").selectOption("ru");
+        await expect(page.getByRole("navigation", { name: "Основная" })).toBeVisible();
+      }
+      await page.goto(`/?label=${encodeURIComponent(`scope="${scope}"`)}`);
+      const dashboard = page.getByTestId("home-dashboard");
+      const noisy = dashboard.getByTestId("dashboard-noisy-part");
+      await expect(noisy.getByRole("link", { name: TITLE })).toBeVisible();
+      await expect(noisy.getByTestId("noisy-count")).toHaveText(["2"]);
+      await expect(dashboard.getByTestId("paged-empty")).toContainText(
+        language === "en" ? "Nobody was Paged in this period." : "За этот период никого не звали.",
+      );
+      await expect(noisy.getByRole("heading")).toHaveText(
+        language === "en" ? "Noisy alerts" : "Шумные алерты",
+      );
+      const region = noisy.getByTestId("noisy-region");
+      const widths = await region.evaluate((el) => ({
+        scroll: el.scrollWidth,
+        client: el.clientWidth,
+      }));
+      expect(widths.scroll).toBeGreaterThan(widths.client);
+      // The long title wraps inside its cell instead of widening the table.
+      const lines = await noisy
+        .getByRole("link", { name: TITLE })
+        .evaluate((el) => el.getClientRects().length);
+      expect(lines).toBeGreaterThan(1);
+      await expectNoHorizontalScroll(page);
+      await noisy.scrollIntoViewIfNeeded();
+      await shot(page, `home-dashboard-tables-${language}-360`);
+    }
+    await page.goto("/profile");
+    await page.getByLabel("Язык").selectOption("en");
+  } finally {
+    await deleteRoute(route);
+    await removeIntegration(admin, name);
+    await admin.dispose();
+  }
+  expect(csp).toEqual([]);
 });
 
 /** The three buttons of a theme switch sit on one line, inside the viewport. */

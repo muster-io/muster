@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-// The Home page with its dashboard in a real browser, against a stubbed API (C-40.FR-1 to FR-3, FR-8, FR-11, C-40.AC-3,
-// AC-6, AC-7): the section "Dashboard" after "I am an Assignee" and "On call now", for everyone who reads Alert Groups
-// and for nobody else; its header with "Period", the filters, "Refresh" and "Open in Statistics"; the period and the
-// filters in the URL of the Home page and nowhere else; the reads of each part when the page opens, on "Refresh" and,
-// for "Open now" alone, on a hint of the live stream; one failing part beside the others; the filters in a sheet below
-// 640 CSS pixels; and the Russian texts.
+// The Home page with its dashboard in a real browser, against a stubbed API (C-40.FR-1 to FR-3, FR-6 to FR-8, FR-11,
+// C-40.AC-3, AC-6, AC-7): the section "Dashboard" after "I am an Assignee" and "On call now", for everyone who reads
+// Alert Groups and for nobody else; its header with "Period", the filters, "Refresh" and "Open in Statistics"; the
+// period and the filters in the URL of the Home page and nowhere else, which every part reads with; "Who was Paged" and
+// "Noisy alerts" after the chart; the reads of each part when the page opens, on "Refresh", every
+// dashboard.refresh_interval and, for "Open now" alone, on a hint of the live stream; one failing part beside the
+// others; the filters in a sheet below 640 CSS pixels; and the Russian texts.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -27,9 +28,13 @@ import { Route as HomeRoute } from "../routes/index";
 import {
   PREVIOUS,
   acceptanceItem,
+  acceptancePetr,
   acceptancePrevious,
+  acceptanceTitles,
   counts,
+  pageRead,
   selectionRead,
+  titleRead,
 } from "../test/fixtures/dashboard";
 import { PETR, reply, seedSession } from "../test/fixtures/schedules";
 // The layout is by classes, as in the application.
@@ -41,10 +46,14 @@ const TEAM = { id: "TM0000000000PA", name: "payments", slug: "payments" };
 
 let requests: URL[] = [];
 let failPrevious = false;
+let failPages = false;
+
+const BOOM = { type: "about:blank", title: "Boom", status: 500 };
 
 beforeEach(async () => {
   requests = [];
   failPrevious = false;
+  failPages = false;
   await i18n.changeLanguage("en");
   vi.spyOn(window, "fetch").mockImplementation((input) => {
     const url = new URL(
@@ -71,6 +80,12 @@ beforeEach(async () => {
               : counts({ firing: 3, acknowledged: 2, snoozed: 1 }),
           ),
         );
+      case "/api/v1/page-statistics":
+        return Promise.resolve(
+          failPages ? reply(500, BOOM) : reply(200, pageRead([acceptancePetr(1)])),
+        );
+      case "/api/v1/alert-title-statistics":
+        return Promise.resolve(reply(200, titleRead(acceptanceTitles())));
       case "/api/v1/alert-groups":
         return Promise.resolve(reply(200, { items: [], next_cursor: null }));
       case "/api/v1/on-call-now":
@@ -86,6 +101,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   await i18n.changeLanguage("en");
   await page.viewport(1280, 800);
@@ -136,6 +152,8 @@ describe("the Home page", () => {
     expect(dashboard().elements()).toHaveLength(0);
     expect(reads("alert-group-statistics")).toBe(0);
     expect(reads("alert-group-counts")).toBe(0);
+    expect(reads("page-statistics")).toBe(0);
+    expect(reads("alert-title-statistics")).toBe(0);
   });
 });
 
@@ -184,6 +202,24 @@ describe("the dashboard", () => {
     const last = requests.filter((u) => u.pathname === "/api/v1/alert-group-statistics").at(-2);
     expect(last?.searchParams.get("team")).toBe(TEAM.id);
     expect(last?.searchParams.has("from")).toBe(true);
+    // The two tables read the same period and filters: Who was Paged without a time zone, which it has no use for.
+    const withTeam = (path: string) =>
+      requests.filter((u) => u.pathname === `/api/v1/${path}` && u.searchParams.get("team"));
+    await expect.poll(() => withTeam("page-statistics")).toHaveLength(1);
+    await expect.poll(() => withTeam("alert-title-statistics")).toHaveLength(1);
+    const [pages] = withTeam("page-statistics");
+    const [titles] = withTeam("alert-title-statistics");
+    for (const read of [pages, titles]) {
+      expect(read?.searchParams.get("team")).toBe(TEAM.id);
+      expect(read?.searchParams.get("from")).toBe(last?.searchParams.get("from"));
+      expect(read?.searchParams.has("group_by")).toBe(false);
+    }
+    expect(pages?.searchParams.has("time_zone")).toBe(false);
+    expect(titles?.searchParams.get("time_zone")).toBe(last?.searchParams.get("time_zone"));
+    // The link of a noisy title carries the Team too.
+    const link = dashboard().getByRole("link", { name: "KubePodCrashLooping" });
+    await expect.element(link).toBeVisible();
+    expect(link.element().getAttribute("href")).toContain(`team=${TEAM.id}`);
   });
 
   test("opens a link with its view, and the bare address on the last 7 days without filters", async () => {
@@ -193,12 +229,21 @@ describe("the dashboard", () => {
     // The panel opens with the filters a link set, and says what Acknowledged first by does not apply to.
     await expect
       .element(dashboard().getByTestId("first-acknowledged-by-hint"))
-      .toHaveTextContent("Not applied to Open now and its links.");
+      .toHaveTextContent("Not applied to Open now and the links to the Alert Group list.");
     const countReads = requests.filter((u) => u.pathname === "/api/v1/alert-group-counts");
     expect(countReads.length).toBeGreaterThanOrEqual(2);
     for (const u of countReads) {
       expect(u.searchParams.has("first_acknowledged_by")).toBe(false);
     }
+    // The tables take it, as the statistics do; the link of a noisy title does not carry it.
+    const link = dashboard().getByRole("link", { name: "KubePodCrashLooping" });
+    await expect.element(link).toBeVisible();
+    for (const path of ["page-statistics", "alert-title-statistics"]) {
+      const read = requests.find((u) => u.pathname === `/api/v1/${path}`);
+      expect(read?.searchParams.get("first_acknowledged_by"), path).toBe("me");
+    }
+    expect(link.element().getAttribute("href")).not.toContain("first_acknowledged_by");
+    expect(link.element().getAttribute("href")).toContain(`team=${TEAM.id}`);
   });
 
   test("on a fresh open of the bare address there is no period and no filter", async () => {
@@ -216,17 +261,86 @@ describe("the dashboard", () => {
     await expect
       .element(dashboard().getByTestId("dashboard-chart-summary"))
       .toHaveTextContent("5 Alert Groups: 2 critical, 3 below critical");
+    await expect.element(dashboard().getByTestId("paged-name")).toHaveTextContent("Petr");
+    await expect
+      .element(dashboard().getByRole("link", { name: "KubePodCrashLooping" }))
+      .toBeVisible();
     expect(reads("alert-group-statistics")).toBe(2);
     expect(reads("alert-group-counts")).toBe(2);
+    expect(reads("page-statistics")).toBe(1);
+    expect(reads("alert-title-statistics")).toBe(1);
 
     await dashboard().getByRole("button", { name: "Refresh" }).click();
     await expect.poll(() => reads("alert-group-statistics")).toBe(4);
     await expect.poll(() => reads("alert-group-counts")).toBe(4);
+    await expect.poll(() => reads("page-statistics")).toBe(2);
+    await expect.poll(() => reads("alert-title-statistics")).toBe(2);
 
     applyHint(queryClient, { type: "alert-group", id: "AG0000000000OM" });
     await expect.poll(() => reads("alert-group-counts")).toBe(6);
-    await new Promise((done) => setTimeout(done, 300));
+    // Once nothing is being read any more, the hint has read the counts and nothing else.
+    await expect.poll(() => queryClient.isFetching()).toBe(0);
     expect(reads("alert-group-statistics")).toBe(4);
+    expect(reads("page-statistics")).toBe(2);
+    expect(reads("alert-title-statistics")).toBe(2);
+  });
+
+  test("Who was Paged and Noisy alerts follow the chart, with the numbers of C-40.AC-4 and AC-5", async () => {
+    await renderHome();
+    await expect.element(dashboard().getByTestId("paged-name")).toHaveTextContent("Petr");
+    const parts = [...dashboard().element().querySelectorAll("section[data-testid]")]
+      .map((el) => el.getAttribute("data-testid"))
+      .filter((id) => id?.endsWith("-part"));
+    expect(parts).toEqual(["dashboard-chart-part", "dashboard-paged-part", "dashboard-noisy-part"]);
+    const petr = dashboard().getByTestId("paged-row");
+    expect(
+      ["paged-paged", "paged-calls", "paged-outside", "paged-not-reached", "paged-first"].map(
+        (id) => petr.getByTestId(id).element().textContent,
+      ),
+    ).toEqual(["2", "2", "2", "1", "1"]);
+    await expect
+      .element(dashboard().getByTestId("noisy-row").first().getByTestId("noisy-count"))
+      .toHaveTextContent("3");
+  });
+
+  test("a failing table shows its error and Try again, and the other parts their numbers", async () => {
+    failPages = true;
+    await renderHome();
+    const paged = dashboard().getByTestId("dashboard-paged-part");
+    await expect.element(paged.getByRole("button", { name: "Try again" })).toBeVisible();
+    await expect
+      .element(paged.getByRole("alert"))
+      .toHaveTextContent("Something went wrong. Try again.");
+    await expect
+      .element(dashboard().getByTestId("figure-alert-groups").getByTestId("figure-value"))
+      .toHaveTextContent("5");
+    await expect
+      .element(dashboard().getByTestId("dashboard-chart-summary"))
+      .toHaveTextContent("5 Alert Groups: 2 critical, 3 below critical");
+    await expect.element(dashboard().getByTestId("open-now-firing")).toHaveTextContent("3Firing");
+    await expect
+      .element(dashboard().getByRole("link", { name: "KubePodCrashLooping" }))
+      .toBeVisible();
+    failPages = false;
+    await paged.getByRole("button", { name: "Try again" }).click();
+    await expect.element(paged.getByTestId("paged-name")).toHaveTextContent("Petr");
+  });
+
+  test("the tables are read again every dashboard.refresh_interval", async () => {
+    // The interval and the clock of the reads' age are fake; setTimeout stays real for the browser's assertions.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    await renderHome();
+    await expect.element(dashboard().getByTestId("paged-name")).toHaveTextContent("Petr");
+    await expect
+      .element(dashboard().getByRole("link", { name: "KubePodCrashLooping" }))
+      .toBeVisible();
+    expect(reads("page-statistics")).toBe(1);
+    expect(reads("alert-title-statistics")).toBe(1);
+    await vi.advanceTimersByTimeAsync(4 * 60 * 1000);
+    expect(reads("page-statistics")).toBe(1);
+    await vi.advanceTimersByTimeAsync(60 * 1000);
+    await expect.poll(() => reads("page-statistics")).toBe(2);
+    await expect.poll(() => reads("alert-title-statistics")).toBe(2);
   });
 
   test("a failing part shows its error and Try again, and the others their numbers", async () => {
@@ -327,6 +441,11 @@ describe("the dashboard", () => {
       .toBeVisible();
     await expect
       .element(dashboard().getByRole("heading", { name: "Объём и время по дням" }))
+      .toBeVisible();
+    await expect.element(dashboard().getByRole("heading", { name: "Кого звали" })).toBeVisible();
+    await expect.element(dashboard().getByRole("heading", { name: "Шумные алерты" })).toBeVisible();
+    await expect
+      .element(dashboard().getByRole("columnheader", { name: "Вне рабочего времени" }))
       .toBeVisible();
   });
 });

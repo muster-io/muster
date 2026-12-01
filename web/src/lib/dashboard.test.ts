@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-// The dashboard's arithmetic (C-40.FR-2, FR-4, FR-5): the read of the period, the period just before it, the change of a
-// figure as "+150 %" or "−2 min" and none without a previous count, the filters and links of "Open now" without the
-// period and without "Acknowledged first by", and the days and hours of the chart with the empty ones filled in.
+// The dashboard's arithmetic (C-40.FR-2, FR-4 to FR-7): the read of the period, the period just before it, the change of
+// a figure as "+150 %" or "−2 min" and none without a previous count, the filters and links of "Open now" without the
+// period and without "Acknowledged first by", the days and hours of the chart with the empty ones filled in, the reads
+// of the two tables, the order of "Who was Paged" and the link of a noisy title.
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import i18n from "../i18n";
-import { statisticsDay, statisticsHour } from "../test/fixtures/dashboard";
+import { PERIOD, pageItem, statisticsDay, statisticsHour } from "../test/fixtures/dashboard";
+import { actor } from "../test/fixtures/statistics";
+import { alertGroupSearchSchema, countParams, tabStatuses } from "./alert-group-search";
 import {
   chartDays,
   chartHours,
@@ -16,11 +19,16 @@ import {
   dashboardStatisticsParams,
   durationChange,
   durationChangeText,
+  nextPagedSort,
+  noisyTitleSearch,
   openNowParams,
   openNowSearch,
+  pageStatisticsParams,
   percentChangeText,
   previousPeriod,
   previousPeriodText,
+  sortPaged,
+  titleStatisticsParams,
 } from "./dashboard";
 
 const NOW = Date.parse("2026-12-01T12:00:00Z");
@@ -212,5 +220,146 @@ describe("the days and hours of the chart", () => {
     );
     expect(hours).toHaveLength(24);
     expect(hours.every((h) => h.hour.slice(14, 16) === "30")).toBe(true);
+  });
+});
+
+describe("the reads of the tables", () => {
+  test("take the period and the filters of the statistics, Acknowledged first by included", () => {
+    const params = dashboardStatisticsParams({ ...FILTERED, period: "30d" }, "UTC", NOW);
+    expect(typeof params).toBe("object");
+    if (typeof params === "string") {
+      return;
+    }
+    // getPageStatistics has no time zone; getAlertTitleStatistics takes it, so that one query string serves both.
+    expect(pageStatisticsParams(params)).toEqual({ ...FILTERED, from: "2026-11-01T12:00:00.000Z" });
+    expect(titleStatisticsParams(params)).toEqual({
+      ...FILTERED,
+      from: "2026-11-01T12:00:00.000Z",
+      time_zone: "UTC",
+    });
+    expect(pageStatisticsParams({ group_by: "all", time_zone: "UTC" })).toEqual({});
+  });
+});
+
+const PETR = actor({ id: "SR0000000000PE", name: "Petr", login: "petr" });
+const OLGA = actor({ id: "SR0000000000OL", name: "olga", login: "olga" });
+const IVAN = actor({ id: "SR0000000000IV", name: "Ivan", login: "ivan" });
+
+/** Petr 2 + 2, olga 4 + 0 and Ivan 1 + 3, three people with 4 Pages each, and anna 1 + 0, in no particular order. */
+function people() {
+  return [
+    pageItem({
+      user: PETR,
+      paged_count: 2,
+      calls_count: 2,
+      outside_working_hours_count: 2,
+      not_reached_count: 1,
+      acknowledged_first_count: 1,
+    }),
+    pageItem({ user: OLGA, paged_count: 4, outside_working_hours_count: 1 }),
+    pageItem({ user: IVAN, paged_count: 1, calls_count: 3, acknowledged_first_count: 4 }),
+    pageItem({ user: actor({ id: "SR0000000000AN", name: "anna" }), paged_count: 1 }),
+  ];
+}
+
+const names = (rows: ReturnType<typeof people>) => rows.map((r) => r.user.name);
+
+describe("the order of Who was Paged", () => {
+  test("goes by Paged plus Calls, most first, then by name regardless of case", () => {
+    expect(names(sortPaged(people(), undefined))).toEqual(["Ivan", "olga", "Petr", "anna"]);
+  });
+
+  test("a column sorts both ways, its ties in the order of Paged plus Calls", () => {
+    expect(names(sortPaged(people(), { column: "calls", descending: true }))).toEqual([
+      "Ivan",
+      "Petr",
+      "olga",
+      "anna",
+    ]);
+    expect(names(sortPaged(people(), { column: "calls", descending: false }))).toEqual([
+      "olga",
+      "anna",
+      "Petr",
+      "Ivan",
+    ]);
+    expect(names(sortPaged(people(), { column: "paged", descending: true }))).toEqual([
+      "olga",
+      "Petr",
+      "Ivan",
+      "anna",
+    ]);
+    expect(
+      names(sortPaged(people(), { column: "outside_working_hours", descending: true })),
+    ).toEqual(["Petr", "olga", "Ivan", "anna"]);
+    expect(names(sortPaged(people(), { column: "not_reached", descending: true }))[0]).toBe("Petr");
+    expect(names(sortPaged(people(), { column: "acknowledged_first", descending: true }))).toEqual([
+      "Ivan",
+      "Petr",
+      "olga",
+      "anna",
+    ]);
+    expect(names(sortPaged(people(), { column: "name", descending: false }))).toEqual([
+      "anna",
+      "Ivan",
+      "olga",
+      "Petr",
+    ]);
+    expect(names(sortPaged(people(), { column: "name", descending: true }))).toEqual([
+      "Petr",
+      "olga",
+      "Ivan",
+      "anna",
+    ]);
+  });
+
+  test("a header sorts its column most first, names from A, and the other way when pressed again", () => {
+    const calls = nextPagedSort(undefined, "calls");
+    expect(calls).toEqual({ column: "calls", descending: true });
+    expect(nextPagedSort(calls, "calls")).toEqual({ column: "calls", descending: false });
+    expect(nextPagedSort({ column: "calls", descending: false }, "calls")).toEqual(calls);
+    expect(nextPagedSort(calls, "name")).toEqual({ column: "name", descending: false });
+    expect(nextPagedSort(undefined, "acknowledged_first")).toEqual({
+      column: "acknowledged_first",
+      descending: true,
+    });
+  });
+});
+
+describe("the link of a noisy title", () => {
+  test("searches the list by the title on every tab, with the filters and the period, without Acknowledged first by", () => {
+    const search = noisyTitleSearch({ ...FILTERED, period: "30d" }, "KubePodCrashLooping", PERIOD);
+    expect(search).toEqual({
+      tab: "all",
+      route: FILTERED.route,
+      severity: FILTERED.severity,
+      urgent: true,
+      team: FILTERED.team,
+      reopened: false,
+      label: FILTERED.label,
+      range: "custom",
+      from: PERIOD.from,
+      to: PERIOD.to,
+      q: "KubePodCrashLooping",
+    });
+    // The list reads it as its own view: no new filter, the statuses of every tab, the range of the period.
+    expect(alertGroupSearchSchema.parse(search)).toEqual(search);
+    expect(tabStatuses("all")).toEqual(["firing", "acknowledged", "snoozed", "resolved"]);
+    expect(countParams(search, NOW)).toMatchObject({
+      q: "KubePodCrashLooping",
+      from: PERIOD.from,
+      to: PERIOD.to,
+      team: FILTERED.team,
+    });
+    expect(Object.keys(search)).not.toContain("first_acknowledged_by");
+  });
+
+  test("without filters it carries the title and the range alone", () => {
+    expect(noisyTitleSearch({}, "Disk full: /var", PERIOD)).toEqual({
+      tab: "all",
+      range: "custom",
+      from: PERIOD.from,
+      to: PERIOD.to,
+      q: "Disk full: /var",
+    });
   });
 });
