@@ -16,6 +16,7 @@ import (
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/outbound"
+	"github.com/muster-io/muster/internal/routing"
 )
 
 // The Audit log action of a Destination test (C-16.FR-5).
@@ -30,24 +31,34 @@ const (
 	SourceExample    = "example"
 )
 
-// The JSON pointers of the source of a test or a preview.
+// The JSON pointers of the source of a test or a preview, and of the Route of an unsaved layout.
 const (
 	pointerSourceKind  = "/source/kind"
 	pointerSourceGroup = "/source/alert_group_id"
+	pointerRoute       = "/route_id"
 )
 
+// The Audit log's word for a test with an unsaved layout, whose content is not stored.
+const layoutUnsaved = "unsaved"
+
 // Source is the source of a test or a preview (TestSource): a recent Alert Group of one of the Destination's Routes,
-// by its public_id, or the built-in example.
+// by its public_id, or the built-in example. A test from the message layout editor also carries the unsaved Layout of
+// the Route RouteID, which must be one of the Destination's (C-38.FR-17): its source may then be an Alert Group of any
+// Route, rendered as if that Route had taken it. A nil Layout renders with the source's own, and RouteID is not read.
 type Source struct {
 	Kind         string
 	AlertGroupID string
+	Layout       *routing.MessageLayout
+	RouteID      string
 }
 
 // Samples read the Alert Group a test or a preview renders, declared by their consumer; *messages.Renderer implements
-// them. An unknown Alert Group is messages.ErrNotFound.
+// them. An unknown Alert Group is messages.ErrNotFound. TestAs renders a source as if the Route routeID had taken it
+// with an unsaved layout; an unknown Route is messages.ErrRouteNotFound.
 type Samples interface {
 	TestSample(ctx context.Context, publicID string) (*messages.Source, error)
 	TestExample(ctx context.Context) (*messages.Source, error)
+	TestAs(ctx context.Context, src *messages.Source, routeID string, layout messages.LayoutSettings) error
 }
 
 // Tester runs the test of one Destination type through the interactive path and renders its preview without sending
@@ -71,7 +82,10 @@ type TestResult struct {
 // to a messenger, or the test event and the "create" request of an outgoing webhook, through the interactive path. A
 // step that found no limiter token in time is limited and sent nothing; the operation still succeeds. When every step
 // succeeded on a Broken Destination its Broken state ends, as after a successful probe; a failed test changes nothing.
-// Every test is recorded in the Audit log as destination.tested, with the source and each step's class, and logged as
+// The test message shows the layout of its source's Route, Muster's default for the example, or the unsaved layout of
+// src (C-38.FR-7, FR-17), which an outgoing webhook ignores; it mentions nobody and changes no Desired state and no
+// Route. Every test is recorded in the Audit log as destination.tested, with the source, each step's class and, for
+// an unsaved layout, the Route and that one was given — its content is stored nowhere — and logged as
 // destination_tested; its requests are recorded as the kind test with the Destination under one check run, which the
 // result names (C-23.FR-2, FR-5).
 func (s *Service) Test(ctx context.Context, r Requester, publicID string, src Source) (TestResult, error) {
@@ -129,12 +143,16 @@ func (s *Service) tester(ctx context.Context, publicID string) (Destination, Tes
 
 // input is the test or preview of d from the source src, which shows the buttons of d's button set (C-16.FR-4,
 // C-28.FR-9): an Alert Group that is not of one of the Destination's Routes is unknown_id at /source/alert_group_id,
-// as one that does not exist.
+// as one that does not exist, unless src carries an unsaved layout, with which any Alert Group of the Organization
+// renders as if the layout's Route had taken it (C-38.FR-17, testRoute).
 func (s *Service) input(ctx context.Context, d Destination, src Source) (delivery.TestInput, error) {
+	route, err := testRoute(d, src)
+	if err != nil {
+		return delivery.TestInput{}, err
+	}
 	set := d.EffectiveButtons()
 	in := delivery.TestInput{Destination: delivery.Destination{ID: d.ID, PublicID: d.PublicID, Name: d.Name,
 		Type: d.Type, Buttons: &set}}
-	var err error
 	switch src.Kind {
 	case SourceExample:
 		in.Source, err = s.writer.Samples.TestExample(ctx)
@@ -145,7 +163,7 @@ func (s *Service) input(ctx context.Context, d Destination, src Source) (deliver
 				Detail: "The source alert_group needs an alert_group_id."}
 		}
 		in.Source, err = s.writer.Samples.TestSample(ctx, id)
-		if errors.Is(err, messages.ErrNotFound) || (err == nil && !slices.ContainsFunc(d.Routes,
+		if errors.Is(err, messages.ErrNotFound) || (err == nil && src.Layout == nil && !slices.ContainsFunc(d.Routes,
 			func(r RouteRef) bool { return r.PublicID == in.Source.Route.PublicID })) {
 			return delivery.TestInput{}, &FieldError{Pointer: pointerSourceGroup, Code: CodeUnknownID,
 				Detail: "No such Alert Group of a Route of this Destination."}
@@ -157,12 +175,48 @@ func (s *Service) input(ctx context.Context, d Destination, src Source) (deliver
 	if err != nil {
 		return delivery.TestInput{}, fmt.Errorf("read the source of the test: %w", err)
 	}
+	if src.Layout != nil {
+		err := s.writer.Samples.TestAs(ctx, in.Source, route, messages.LayoutSettings(*src.Layout))
+		if errors.Is(err, messages.ErrRouteNotFound) {
+			return delivery.TestInput{}, routeUnknown()
+		}
+		if err != nil {
+			return delivery.TestInput{}, fmt.Errorf("read the route of the test: %w", err)
+		}
+	}
 	in.Source.Buttons = &set
 	return in, nil
 }
 
-// recordTest writes the Audit log entry destination.tested of a test of d — the source and each step's name and
-// class — and its log line.
+// routeUnknown is a route_id that names no Route of the Destination.
+func routeUnknown() error {
+	return &FieldError{Pointer: pointerRoute, Code: CodeUnknownID, Detail: "No such Route of this Destination."}
+}
+
+// testRoute is the Route of the unsaved layout of src, empty for a source without one (C-38.FR-17): the layout needs
+// its Route, required at /route_id, which must be one of d's Routes, unknown_id otherwise; and the layout is checked
+// by routing's checks of a save, at its pointers under /message_layout (C-38.FR-4).
+func testRoute(d Destination, src Source) (string, error) {
+	if src.Layout == nil {
+		return "", nil
+	}
+	id := strings.TrimSpace(src.RouteID)
+	if id == "" {
+		return "", &FieldError{Pointer: pointerRoute, Code: CodeRequired,
+			Detail: "An unsaved message_layout needs the route_id of its Route."}
+	}
+	if err := src.Layout.Validate(); err != nil {
+		return "", err
+	}
+	if !slices.ContainsFunc(d.Routes, func(r RouteRef) bool { return r.PublicID == id }) {
+		return "", routeUnknown()
+	}
+	return id, nil
+}
+
+// recordTest writes the Audit log entry destination.tested of a test of d — the source, each step's name and class
+// and, for an unsaved layout, its Route and message_layout "unsaved", never its content (C-38.FR-17) — and its log
+// line.
 func (s *Service) recordTest(ctx context.Context, r Requester, d Destination, src Source,
 	steps []delivery.TestStep) error {
 	source := map[string]any{"kind": src.Kind}
@@ -175,10 +229,14 @@ func (s *Service) recordTest(ctx context.Context, r Requester, d Destination, sr
 		list = append(list, map[string]any{"name": st.Name, "error_class": st.ErrorClass})
 		names = append(names, st.Name+":"+st.ErrorClass)
 	}
+	details := map[string]any{"source": source, "steps": list}
+	if src.Layout != nil {
+		details["route_id"], details["message_layout"] = strings.TrimSpace(src.RouteID), layoutUnsaved
+	}
 	err := s.writer.Writer.InTx(ctx, func(q TxQueries) error {
 		return s.writer.Audit.Record(ctx, q, audit.Entry{OrgID: s.orgID, Actor: r.Actor, Transport: r.Transport,
 			Action: ActionTested, Resource: audit.Resource{Type: ResourceDestination, PublicID: d.PublicID,
-				Name: d.Name}, Details: map[string]any{"source": source, "steps": list}, SourceAddress: r.Address})
+				Name: d.Name}, Details: details, SourceAddress: r.Address})
 	})
 	if err != nil {
 		return fmt.Errorf("record the test of destination %s: %w", d.PublicID, err)

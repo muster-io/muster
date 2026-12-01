@@ -6196,7 +6196,9 @@ paths:
         ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`.
         A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one
         test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test
-        cannot show that presses reach Muster.
+        cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's
+        default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with
+        the Alert Group its preview shows, of any Route (C-38.FR-17).
       x-permission: destinations:test
       x-listener: app
       security:
@@ -19907,7 +19909,9 @@ components:
           type:
           - string
           - 'null'
-          description: A recent Alert Group of one of the Destination's Routes; required for `alert_group`.
+          description: A recent Alert Group of one of the Destination's Routes; required for `alert_group`. A test with
+            a `message_layout` takes any Alert Group of the Organization, of whichever Route, as the preview does
+            (C-16.FR-1 as revised for L2, C-38.FR-17).
     DestinationTestRequest:
       type: object
       required:
@@ -19915,6 +19919,25 @@ components:
       properties:
         source:
           $ref: '#/components/schemas/TestSource'
+        message_layout:
+          description: The unsaved message layout of the Route `route_id` that the message layout editor sends a test
+            message with (C-38.FR-17); null or absent renders with the saved layout of the source — the layout of the
+            Alert Group's Route, or Muster's default for the example, whatever the Default route saved (C-38.FR-7). It is
+            checked as a save of the Route checks it, with `422` at its pointers under `/message_layout` (C-38.FR-4).
+            With it, the source may be an Alert Group of any Route, rendered as if the Route `route_id` had taken it, as
+            the preview renders it (C-38.FR-10) — its status, Alerts, Owner or Assignees, notices and links, with the
+            Route's language, templates, Snooze durations, "Labels in the message" and this layout. The test message
+            mentions nobody, changes no Desired state and no Route, and the layout is stored nowhere; the Audit log
+            entry `destination.tested` says that one was given, with the Route. An outgoing webhook ignores the layout
+            and runs its steps as before.
+          oneOf:
+          - $ref: '#/components/schemas/RouteMessageLayout'
+          - type: 'null'
+        route_id:
+          description: The Route the `message_layout` belongs to, one of the Destination's Routes; required with
+            `message_layout` (`422` `required` at `/route_id`), and a Route that is not one of the Destination's is
+            refused with `422` `unknown_id` at `/route_id`. Ignored without `message_layout`.
+          $ref: '#/components/schemas/NullablePublicId'
     RenderedRequest:
       type: object
       description: A request as it would be or was sent, with Secrets, the Signing secret and tokens masked.

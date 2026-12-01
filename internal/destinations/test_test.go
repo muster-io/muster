@@ -15,15 +15,36 @@ import (
 
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/delivery"
+	"github.com/muster-io/muster/internal/destinations/dbgen"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/outbound"
+	"github.com/muster-io/muster/internal/routing"
 )
 
-// fakeSamples are the sources of tests: the example, and Alert Groups by public_id.
+// fakeSamples are the sources of tests: the example, and Alert Groups by public_id; TestAs renders one as the Routes in
+// routes, records its calls and fails with asErr.
 type fakeSamples struct {
 	groups map[string]*messages.Source
 	err    error
+	routes map[string]messages.RouteRef
+	as     []string
+	asErr  error
+}
+
+func (f *fakeSamples) TestAs(_ context.Context, src *messages.Source, routeID string,
+	layout messages.LayoutSettings) error {
+	f.as = append(f.as, routeID)
+	if f.asErr != nil {
+		return f.asErr
+	}
+	rt, ok := f.routes[routeID]
+	if !ok {
+		return messages.ErrRouteNotFound
+	}
+	src.Route = rt
+	src.Route.Layout = &layout
+	return nil
 }
 
 func (f *fakeSamples) TestSample(_ context.Context, id string) (*messages.Source, error) {
@@ -34,7 +55,8 @@ func (f *fakeSamples) TestSample(_ context.Context, id string) (*messages.Source
 	if !ok {
 		return nil, messages.ErrNotFound
 	}
-	return src, nil
+	cp := *src
+	return &cp, nil
 }
 
 func (f *fakeSamples) TestExample(context.Context) (*messages.Source, error) {
@@ -242,6 +264,157 @@ func TestDestinationPreview(t *testing.T) {
 	if _, err := e.s.Preview(t.Context(), "DSAAAAAAAAAAA9", Source{Kind: SourceExample}); !errors.Is(err,
 		ErrNotFound) {
 		t.Errorf("unknown %v", err)
+	}
+}
+
+// unsavedLayout is the layout of C-38.AC-2 as the editor sends it: Severity, Started, "Firing / total" and the label
+// cluster, the Alert list before the key labels, the description hidden.
+func unsavedLayout() *routing.MessageLayout {
+	l := routing.DefaultMessageLayout()
+	l.Order = []string{routing.BlockFields, routing.BlockText, routing.BlockAlerts, routing.BlockLabels}
+	l.Fields = []routing.LayoutField{{Field: routing.FieldSeverity}, {Field: routing.FieldStarted},
+		{Field: routing.FieldFiringTotal}, {Field: routing.FieldLabel, Label: "cluster"}}
+	l.ShowDescription = false
+	return &l
+}
+
+// layoutEnv is the environment of the tests with an unsaved layout: the Bridge and Slack Destinations besides the
+// Mattermost, Telegram and webhook ones, each a Destination of the Route RTAAAAAAAAAAA1, which the samples render
+// as the Route "payments" in Russian; the Alert Group AGAAAAAAAAAA21 has its Route's own layout.
+func layoutEnv(t *testing.T) (*testEnv, *messages.LayoutSettings) {
+	t.Helper()
+	e := newTestEnv(t)
+	e.store.rows = append(e.store.rows, bridgeRow(), slackRow())
+	for id := int64(2); id <= 5; id++ {
+		e.store.routes = append(e.store.routes, dbgen.ListDestinationRoutesRow{DestinationID: id,
+			PublicID: "RTAAAAAAAAAAA1", Name: "payments"})
+	}
+	e.s.writer.Testers[TypeBridge], e.s.writer.Testers[TypeSlack] = e.tester, e.tester
+	saved := messages.LayoutSettings(*unsavedLayout())
+	e.samples.groups["AGAAAAAAAAAA21"].Route.Layout = &saved
+	e.samples.routes = map[string]messages.RouteRef{"RTAAAAAAAAAAA1": {PublicID: "RTAAAAAAAAAAA1",
+		Name: "payments", Language: "ru"}}
+	return e, &saved
+}
+
+// TestDestinationTestLayout is C-38.FR-7, FR-17, AC-9 and AC-12 and C-16.FR-1 as revised for L2 at the service.
+// Without a layout the source reaches the Tester as Samples read it — an Alert Group with its Route's own layout, the
+// example with none, which is Muster's default — and a route_id is not read. With an unsaved layout and a Route of the
+// Destination, an Alert Group of another Route reaches the Tester of each type — Mattermost, Telegram, a Bridge, Slack
+// and an outgoing webhook, which ignores the layout and runs its steps — rendered as that Route with the layout and
+// with the Destination's buttons, and so does the example. The Audit log entry destination.tested names the source,
+// the Route and message_layout "unsaved", and not the layout's content.
+func TestDestinationTestLayout(t *testing.T) {
+	e, saved := layoutEnv(t)
+	ctx := t.Context()
+	if _, err := e.s.Test(ctx, saver, "DSAAAAAAAAAAA1", Source{Kind: SourceAlertGroup,
+		AlertGroupID: "AGAAAAAAAAAA21", RouteID: "RTAAAAAAAAAAA9"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Test(ctx, saver, "DSAAAAAAAAAAA1", Source{Kind: SourceExample}); err != nil {
+		t.Fatal(err)
+	}
+	if in := e.tester.ins[0]; in.Source.Route.Layout != saved || in.Source.Route.PublicID != "RTAAAAAAAAAAA1" ||
+		e.tester.ins[1].Source.Route.Layout != nil || len(e.samples.as) != 0 {
+		t.Fatalf("the saved layouts: %+v, %+v, %v", in.Source.Route, e.tester.ins[1].Source.Route, e.samples.as)
+	}
+	var details map[string]any
+	_ = json.Unmarshal(e.w.audit[0].Details, &details)
+	if _, ok := details["message_layout"]; ok || details["route_id"] != nil {
+		t.Errorf("a test with the saved layout %v", details)
+	}
+
+	layout := unsavedLayout()
+	layout.AlertsListed = 3
+	for _, id := range []string{"DSAAAAAAAAAAA1", "DSAAAAAAAAAAA2", "DSAAAAAAAAAAA4", "DSAAAAAAAAAAA5",
+		"DSAAAAAAAAAAA3"} {
+		n, audits := len(e.tester.ins), len(e.w.audit)
+		res, err := e.s.Test(ctx, saver, id, Source{Kind: SourceAlertGroup, AlertGroupID: "AGAAAAAAAAAA22",
+			Layout: layout, RouteID: " RTAAAAAAAAAAA1 "})
+		if err != nil || len(res.Steps) != 2 || len(e.tester.ins) != n+1 || len(e.w.audit) != audits+1 {
+			t.Fatalf("%s: %+v %v", id, res, err)
+		}
+		in := e.tester.ins[n]
+		if in.Destination.PublicID != id || in.Source.Number != 22 || in.Source.Route.PublicID != "RTAAAAAAAAAAA1" ||
+			in.Source.Route.Language != "ru" || in.Source.Route.Layout == nil ||
+			!routing.MessageLayout(*in.Source.Route.Layout).Equal(*layout) || in.Source.Buttons == nil {
+			t.Errorf("%s: input %+v", id, in.Source)
+		}
+		var details map[string]any
+		_ = json.Unmarshal(e.w.audit[audits].Details, &details)
+		b, _ := json.Marshal(details)
+		if string(b) != `{"message_layout":"unsaved","route_id":"RTAAAAAAAAAAA1","source":{"alert_group_id":`+
+			`"AGAAAAAAAAAA22","kind":"alert_group"},"steps":[{"error_class":"none","name":"message"},`+
+			`{"error_class":"none","name":"press"}]}` {
+			t.Errorf("%s: details %s", id, b)
+		}
+	}
+	if !slices.Equal(e.samples.as, []string{"RTAAAAAAAAAAA1", "RTAAAAAAAAAAA1", "RTAAAAAAAAAAA1",
+		"RTAAAAAAAAAAA1", "RTAAAAAAAAAAA1"}) {
+		t.Errorf("rendered as %v", e.samples.as)
+	}
+	n := len(e.tester.ins)
+	if _, err := e.s.Test(ctx, saver, "DSAAAAAAAAAAA1", Source{Kind: SourceExample, Layout: layout,
+		RouteID: "RTAAAAAAAAAAA1"}); err != nil {
+		t.Fatal(err)
+	}
+	if in := e.tester.ins[n]; in.Source.Title != "example" || in.Source.Route.Layout == nil ||
+		in.Source.Route.Name != "payments" {
+		t.Errorf("the example with the unsaved layout %+v", in.Source)
+	}
+	if strings.Contains(string(e.w.audit[len(e.w.audit)-1].Details), "alerts_listed") {
+		t.Errorf("the layout's content is in the Audit log: %s", e.w.audit[len(e.w.audit)-1].Details)
+	}
+}
+
+// TestDestinationTestLayoutRefusals is C-38.FR-17 and C-38.FR-4 at the service: an unsaved layout without its Route is
+// required at /route_id, an invalid one gets routing's codes at its pointers under /message_layout, a Route that is
+// not one of the Destination's or no longer exists is unknown_id at /route_id, and an unknown Alert Group stays
+// unknown_id; a failing read of the Route is an error; none of them tests or records anything.
+func TestDestinationTestLayoutRefusals(t *testing.T) {
+	e, _ := layoutEnv(t)
+	ctx := t.Context()
+	e.store.routes = append(e.store.routes, dbgen.ListDestinationRoutesRow{DestinationID: 1,
+		PublicID: "RTAAAAAAAAAAA7", Name: "gone"})
+	zero, twice := unsavedLayout(), unsavedLayout()
+	zero.AlertsListed = 0
+	twice.Order = []string{routing.BlockFields, routing.BlockFields, routing.BlockAlerts, routing.BlockLabels}
+	group := func(id string) Source { return Source{Kind: SourceAlertGroup, AlertGroupID: id} }
+	with := func(src Source, l *routing.MessageLayout, route string) Source {
+		src.Layout, src.RouteID = l, route
+		return src
+	}
+	for _, c := range []struct {
+		src     Source
+		pointer string
+		code    string
+	}{
+		{with(group("AGAAAAAAAAAA22"), unsavedLayout(), ""), "/route_id", CodeRequired},
+		{with(Source{Kind: SourceExample}, unsavedLayout(), "  "), "/route_id", CodeRequired},
+		{with(group("AGAAAAAAAAAA22"), zero, "RTAAAAAAAAAAA1"), "/message_layout/alerts_listed", "out_of_range"},
+		{with(group("AGAAAAAAAAAA22"), twice, "RTAAAAAAAAAAA1"), "/message_layout/order/1", "duplicate"},
+		{with(group("AGAAAAAAAAAA22"), unsavedLayout(), "RTAAAAAAAAAAA9"), "/route_id", CodeUnknownID},
+		{with(group("AGAAAAAAAAAA22"), unsavedLayout(), "RTAAAAAAAAAAA7"), "/route_id", CodeUnknownID},
+		{with(group("AGAAAAAAAAAA99"), unsavedLayout(), "RTAAAAAAAAAAA1"), "/source/alert_group_id", CodeUnknownID},
+	} {
+		_, err := e.s.Test(ctx, saver, "DSAAAAAAAAAAA1", c.src)
+		pointer, code := "", ""
+		if fe, ok := errors.AsType[*FieldError](err); ok {
+			pointer, code = fe.Pointer, fe.Code
+		} else if fe, ok := errors.AsType[*routing.FieldError](err); ok {
+			pointer, code = fe.Pointer, fe.Code
+		}
+		if pointer != c.pointer || code != c.code {
+			t.Errorf("%+v: %v", c.src, err)
+		}
+	}
+	e.samples.asErr = errBoom
+	if _, err := e.s.Test(ctx, saver, "DSAAAAAAAAAAA1", with(group("AGAAAAAAAAAA22"), unsavedLayout(),
+		"RTAAAAAAAAAAA1")); !errors.Is(err, errBoom) {
+		t.Errorf("the read of the route %v", err)
+	}
+	if len(e.tester.ins) != 0 || len(e.w.audit) != 0 {
+		t.Errorf("tested %d, recorded %d", len(e.tester.ins), len(e.w.audit))
 	}
 }
 

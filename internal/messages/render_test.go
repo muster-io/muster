@@ -55,6 +55,16 @@ type fakeQueries struct {
 	// other is a second Route a preview may name, and otherLayout what its routes.message_layout stores.
 	other       *RouteRef
 	otherLayout []byte
+	// defaultLayout is what routes.message_layout of the Default route stores.
+	defaultLayout []byte
+}
+
+// pgText is a template column: NULL for nil.
+func pgText(p *string) pgtype.Text {
+	if p == nil {
+		return pgtype.Text{}
+	}
+	return pgtype.Text{String: *p, Valid: true}
 }
 
 func (f *fakeQueries) err(name string) error { return f.fail[name] }
@@ -162,20 +172,22 @@ func (f *fakeQueries) GetPreviewRoute(_ context.Context, arg dbgen.GetPreviewRou
 		r := f.other
 		return dbgen.GetPreviewRouteRow{ID: r.ID, PublicID: r.PublicID, Name: r.Name, Language: r.Language,
 			SnoozeDurationsSeconds: r.SnoozeDurations, MessageLabels: r.MessageLabels,
-			MessageLayout: f.otherLayout}, f.err("GetPreviewRoute")
+			MessageLayout: f.otherLayout, TemplateRootMessage: pgText(r.RootMessage),
+			TemplateLine: pgText(r.Line)}, f.err("GetPreviewRoute")
 	}
 	if f.group == nil || arg.PublicID != f.group.Route.PublicID {
 		return dbgen.GetPreviewRouteRow{}, pgx.ErrNoRows
 	}
 	r := f.group.Route
 	row := dbgen.GetPreviewRouteRow{ID: r.ID, PublicID: r.PublicID, Name: r.Name, Language: r.Language,
-		SnoozeDurationsSeconds: r.SnoozeDurations, MessageLabels: r.MessageLabels, MessageLayout: f.layout}
+		SnoozeDurationsSeconds: r.SnoozeDurations, MessageLabels: r.MessageLabels, MessageLayout: f.layout,
+		TemplateRootMessage: pgText(r.RootMessage), TemplateLine: pgText(r.Line)}
 	return row, f.err("GetPreviewRoute")
 }
 
 func (f *fakeQueries) GetRenderSettings(context.Context, int64) (dbgen.GetRenderSettingsRow, error) {
 	row := dbgen.GetRenderSettingsRow{TimeZone: "UTC", WorkdayStart: "09:00", WeekStart: "monday", Name: "Default",
-		Language: "en", SnoozeDurationsSeconds: []int64{3600}}
+		Language: "en", SnoozeDurationsSeconds: []int64{3600}, MessageLayout: f.defaultLayout}
 	if f.group != nil && f.group.WorkdayStart != "" {
 		row.WorkdayStart, row.WeekStart = f.group.WorkdayStart, f.group.WeekStart
 	}

@@ -102,10 +102,12 @@ LEFT JOIN users u ON u.org_id = e.org_id AND u.id = coalesce(e.owner_user_id, e.
 WHERE e.org_id = @org_id AND e.alert_group_id = @alert_group_id AND e.event_seq = @event_seq::bigint
 LIMIT 1;
 
--- GetPreviewRoute reads a Route that is not deleted by public_id, for a preview, with its Group key, own "Labels in
--- the message" and own message layout.
+-- GetPreviewRoute reads a Route that is not deleted by public_id, for a preview or a test message, with its Group key,
+-- own "Labels in the message", own message layout and its root_message and line templates, which a test message
+-- renders with.
 -- name: GetPreviewRoute :one
-SELECT id, public_id, name, language, snooze_durations_seconds, group_key, message_labels, message_layout
+SELECT id, public_id, name, language, snooze_durations_seconds, group_key, message_labels, message_layout,
+       template_root_message, template_line
 FROM routes
 WHERE org_id = @org_id AND public_id = @public_id AND deleted_at IS NULL;
 

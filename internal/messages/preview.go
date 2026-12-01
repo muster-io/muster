@@ -128,7 +128,9 @@ type PreviewResult struct {
 // settings are what a preview takes from its Route, or from the Default route without one, and from the
 // Organization: its time zone, start of the working day and first day of the week, its Instance labels and the
 // severity and Team labels its computed "Labels in the message" are made of, and the Route's own message layout, nil
-// for Muster's default, which only a preview applies.
+// for Muster's default, which only a preview applies. The route of a Route named by public_id carries its root_message
+// and line templates, which a test message with an unsaved layout renders with and a preview replaces with the
+// request's template.
 type settings struct {
 	route          RouteRef
 	layout         *LayoutSettings
@@ -438,8 +440,9 @@ func (r *Renderer) settings(ctx context.Context, q queries, publicID string) (se
 		return settings{}, fmt.Errorf("read the route %s: %w", id, err)
 	}
 	set.route = RouteRef{ID: rt.ID, PublicID: rt.PublicID, Name: rt.Name, Language: rt.Language,
-		SnoozeDurations: rt.SnoozeDurationsSeconds,
-		MessageLabels:   routing.MessageLabels(rt.MessageLabels, rt.GroupKey, set.severityLabel, set.teamLabel)}
+		SnoozeDurations: rt.SnoozeDurationsSeconds, RootMessage: textOf(rt.TemplateRootMessage),
+		Line:          textOf(rt.TemplateLine),
+		MessageLabels: routing.MessageLabels(rt.MessageLabels, rt.GroupKey, set.severityLabel, set.teamLabel)}
 	set.layout = storedLayout(rt.MessageLayout)
 	return set, nil
 }
