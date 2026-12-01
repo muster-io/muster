@@ -42,7 +42,9 @@ export function payloadButtons(result: TemplatePreviewResult, markup: MessengerM
   let rows: string[][];
   switch (markup) {
     case "markdown":
-      rows = [list(prop(payload.mattermost_attachment, "actions")).map((a) => text(prop(a, "name")))];
+      rows = [
+        list(prop(payload.mattermost_attachment, "actions")).map((a) => text(prop(a, "name"))),
+      ];
       break;
     case "mrkdwn":
       rows = (payload.slack_blocks ?? [])

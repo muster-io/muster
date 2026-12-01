@@ -275,7 +275,12 @@ describe("the editor's preview of a layout", () => {
   test("draws Mattermost's text in the layout's order and its fields under the text, as Mattermost does", async () => {
     await renderLayout(moved, "markdown");
     expect(
-      orderOf("layout-mattermost", ["layout-alerts", "layout-labels", "layout-links", "layout-fields"]),
+      orderOf("layout-mattermost", [
+        "layout-alerts",
+        "layout-labels",
+        "layout-links",
+        "layout-fields",
+      ]),
     ).toEqual(["layout-alerts", "layout-labels", "layout-links", "layout-fields"]);
   });
 
@@ -414,9 +419,7 @@ describe("shortenedText", () => {
     expect(text(previewCut({ blocks: ["description"], description: true }))).toBe(
       "Shortened: the description is cut",
     );
-    expect(text(previewCut({ blocks: ["alerts"], alerts: 1 }))).toBe(
-      "Shortened: 1 Alert is cut",
-    );
+    expect(text(previewCut({ blocks: ["alerts"], alerts: 1 }))).toBe("Shortened: 1 Alert is cut");
     expect(text(previewCut({ blocks: ["alerts", "summary"], summary: true, alerts: 1 }))).toBe(
       "Shortened: 1 Alert and the summary are cut",
     );
@@ -444,15 +447,15 @@ describe("shortenedText", () => {
     expect(text(previewCut({ blocks: ["description"], description: true }), "ru")).toBe(
       "Сокращено: отрезано описание",
     );
-    expect(text(previewCut({ blocks: ["description", "alerts"], description: true, alerts: 4 }), "ru")).toBe(
-      "Сокращено: отрезано описание и 4 алерта",
-    );
+    expect(
+      text(previewCut({ blocks: ["description", "alerts"], description: true, alerts: 4 }), "ru"),
+    ).toBe("Сокращено: отрезано описание и 4 алерта");
     expect(text(previewCut({ blocks: ["alerts"], alerts: 21 }), "ru")).toBe(
       "Сокращено: отрезан 21 алерт",
     );
-    expect(text(previewCut({ blocks: ["alerts", "summary"], summary: true, alerts: 5 }), "ru")).toBe(
-      "Сокращено: отрезано 5 алертов и краткое описание",
-    );
+    expect(
+      text(previewCut({ blocks: ["alerts", "summary"], summary: true, alerts: 5 }), "ru"),
+    ).toBe("Сокращено: отрезано 5 алертов и краткое описание");
     expect(text(previewCut({ blocks: ["labels"], labels: true }), "ru")).toBe(
       "Сокращено: отрезаны ключевые метки",
     );

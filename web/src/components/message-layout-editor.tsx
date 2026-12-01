@@ -552,7 +552,9 @@ function LayoutForm({
           <MessageLayoutPreviewPane
             route={base}
             layout={layoutOf(draft)}
-            template={templated && !removeTemplate ? (base.policy.templates.root_message ?? "") : ""}
+            template={
+              templated && !removeTemplate ? (base.policy.templates.root_message ?? "") : ""
+            }
             labelsUnsaved={labelsChanged}
           />
         </div>

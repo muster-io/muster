@@ -136,9 +136,7 @@ describe("Send test message", () => {
       route_id: LAYOUT_ROUTE_ID,
     };
     expect(call?.body).toEqual(body);
-    await expect
-      .element(page.getByTestId("test-step").first())
-      .toMatchTextContent("Message: Sent");
+    await expect.element(page.getByTestId("test-step").first()).toMatchTextContent("Message: Sent");
     await expect.element(page.getByTestId("test-step").nth(1)).toMatchTextContent("Button press");
   });
 

@@ -176,9 +176,7 @@ export function useGroupPicker(routeId: string): GroupPicker {
   if (settled) {
     const kept =
       chosen !== null &&
-      (chosen.kind === "example"
-        ? exampleOffered
-        : options.some((g) => g.id === chosen.id));
+      (chosen.kind === "example" ? exampleOffered : options.some((g) => g.id === chosen.id));
     const first = options[0];
     source = kept
       ? chosen

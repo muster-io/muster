@@ -170,7 +170,10 @@ function payloadOf(markup: PreviewMarkup): Partial<TemplatePreviewResult> {
         slack_block_count: 9,
         payload: {
           slack_blocks: [
-            { type: "header", text: { type: "plain_text", text: "#1287 KubernetesContainerOOMKilled" } },
+            {
+              type: "header",
+              text: { type: "plain_text", text: "#1287 KubernetesContainerOOMKilled" },
+            },
             { type: "section", fields: [{ type: "mrkdwn", text: "*Severity*\nwarning" }] },
             {
               type: "actions",

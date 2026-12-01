@@ -720,7 +720,9 @@ function keysOf(tree: unknown, prefix = ""): string[] {
 
 describe("the texts of the preview", () => {
   test("every text of the preview and the test message exists in English and Russian", () => {
-    expect(keysOf(ru.routes.messageLayout.preview)).toEqual(keysOf(en.routes.messageLayout.preview));
+    expect(keysOf(ru.routes.messageLayout.preview)).toEqual(
+      keysOf(en.routes.messageLayout.preview),
+    );
     expect(keysOf(ru.routes.messageLayout.test)).toEqual(keysOf(en.routes.messageLayout.test));
     expect(keysOf(en.routes.messageLayout.preview)).toContain("shortenedDescription");
   });

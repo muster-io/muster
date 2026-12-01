@@ -569,10 +569,7 @@ export function LayoutLengthLines({
         </p>
       )}
       {result.length !== undefined && (
-        <p
-          className={tone(limit !== null && result.length > limit)}
-          data-testid="layout-length"
-        >
+        <p className={tone(limit !== null && result.length > limit)} data-testid="layout-length">
           {limit === null
             ? t("routes.messageLayout.preview.lengthNoLimit", {
                 n: number(result.length),
