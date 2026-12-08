@@ -31,6 +31,7 @@ files_touched:
   - internal/delivery/worker_test.go
   - internal/delivery/query.sql
   - internal/delivery/maintenance_integration_test.go
+  - internal/delivery/live_test.go
   - internal/groups/dispatcher.go
   - internal/groups/dispatcher_test.go
   - internal/groups/query.sql
