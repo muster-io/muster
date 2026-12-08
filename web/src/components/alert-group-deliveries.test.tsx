@@ -2,7 +2,7 @@
 // Copyright The Muster Authors
 
 // The Delivery section of the Alert Group page in a real browser: the text of every delivery state and mark (a Bridge
-// message past its bridge's edit window among them), a message link that opens only http and https addresses in a new
+// message past its bridge's edit window and "Not posted: resolved during a Maintenance window" among them), a message link that opens only http and https addresses in a new
 // tab without the opener, the error of the messenger as text, a section that follows the alert-group hint instead of
 // polling, and a Destination's name whose tooltip and accessible description are its full label with destinations:read
 // (a deleted Destination keeps its name alone). With destinations:read each row has "Requests", which opens the
@@ -164,6 +164,33 @@ describe("the Delivery section", () => {
       "Not posted: resolved during a Storm or while the Destination was Broken",
     );
     expect(text({ state: "retired" })).toBe("No longer updated here");
+  });
+
+  test("says a delivery withheld while a Maintenance window kept the Alert Group back, in English and Russian", async () => {
+    const withheld = { state: "withheld", withheld_reason: "resolved_in_maintenance" } as const;
+    expect(text(withheld)).toBe("Not posted: resolved during a Maintenance window");
+    // A withheld delivery without a reason is one of a Storm or of a Broken Destination.
+    expect(text({ state: "withheld", withheld_reason: null })).toBe(
+      "Not posted: resolved during a Storm or while the Destination was Broken",
+    );
+    vi.spyOn(window, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ items: [delivery(withheld)] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await render(providers(<AlertGroupDeliveries alertGroupId="AG0000000000AA" />));
+    const state = page.getByTestId("delivery-state");
+    await expect
+      .element(state)
+      .toHaveTextContent("Not posted: resolved during a Maintenance window");
+    await expect
+      .element(page.getByTestId("delivery-row"))
+      .toHaveAttribute("data-state", "withheld");
+    await i18n.changeLanguage("ru");
+    await expect
+      .element(state)
+      .toHaveTextContent("Не опубликовано: закрыто во время окна обслуживания");
   });
 
   test("links only http and https addresses", () => {

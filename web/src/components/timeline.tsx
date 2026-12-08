@@ -5,7 +5,8 @@
 // time, the actor ("Muster" for the system) with the Transport, a text for its event — the ack timeout notices,
 // Unclaimed, Reminders and their answer of C-17 among them —, a "Loud" or, for a lifecycle event, "Quiet" mark and the
 // symbolic Mentions it asked for, and its details: fingerprints, the replaced label, Static label conflicts, the period
-// of Muster's downtime, a Note's text, a delivery error. Notes, names and errors are untrusted text and show as such. A
+// of Muster's downtime, a Note's text, a delivery error, the Maintenance window that kept the Alert Group back or
+// released it with the cause of its release (C-34.FR-13). Notes, names and errors are untrusted text and show as such. A
 // delivery entry names its Destination; the Destination's full label (D309) is the text's tooltip and accessible
 // description while the Destinations list shows it.
 
@@ -21,21 +22,25 @@ import {
 } from "../api/gen/endpoints/alert-groups/alert-groups";
 import {
   type GetAlertGroupTimelineParams,
+  type MaintenanceWindowRef,
   type NullableStatusChangeReason,
   TimelineKind,
   type TimelineActor,
   type TimelineEntry,
   type TimelineEscalationEntry,
+  type TimelineSystemEntry,
   type Transport,
   type UserRef,
 } from "../api/gen/model";
 import { problemText } from "../lib/api";
+import { objectTypeText, windowSpan } from "../lib/maintenance";
 import { eventName, notDeliveredReasonText, targetLabel } from "../lib/mention-entries";
 import { useTimeFormat } from "../lib/time";
 import { assigneesText } from "./alert-group-header";
 import { notDeliveredText, skipText, type UndeliveredPage } from "./escalation-chain-runs";
 import { reasonLabel } from "./integration-alerts";
 import { useDestinationLabels } from "./destination-label";
+import { useNow } from "./relative-time";
 import { unreachable } from "./destination-test-panel";
 import { templateName } from "./template-editor";
 import { teamNameText } from "./team-membership";
@@ -423,10 +428,76 @@ export function entryText(
           return entry.destination === undefined
             ? t("timeline.events.other")
             : t("timeline.system.destinationJoined", { destination: entry.destination.name });
+        case "maintenance_started":
+          return t("timeline.maintenance.started");
+        case "maintenance_ended":
+          return maintenanceEndedText(t, entry);
         default:
           return t("timeline.events.other");
       }
   }
+}
+
+/**
+ * Why a maintenance_ended released the Alert Group (C-34.FR-13): "No longer kept back: the Maintenance window was
+ * closed early"; a cause of a later version of the server shows as it is.
+ */
+function maintenanceEndedText(
+  t: TFunction,
+  entry: Pick<TimelineSystemEntry, "cause" | "team">,
+): string {
+  const cause = entry.cause ?? null;
+  const why = (text: string) => t("timeline.maintenance.endedWith", { cause: text });
+  switch (cause) {
+    case null:
+      return t("timeline.maintenance.ended");
+    case "window_ended":
+      return why(t("timeline.maintenance.causes.windowEnded"));
+    case "window_closed":
+      return why(t("timeline.maintenance.causes.windowClosed"));
+    case "window_changed":
+      return why(t("timeline.maintenance.causes.windowChanged"));
+    case "window_deleted":
+      return why(t("timeline.maintenance.causes.windowDeleted"));
+    case "urgent":
+      return why(t("timeline.maintenance.causes.urgent"));
+    case "team_joined":
+      return why(
+        entry.team === null || entry.team === undefined
+          ? t("timeline.maintenance.causes.teamJoinedUnnamed")
+          : t("timeline.maintenance.causes.teamJoined", { team: teamNameText(t, entry.team) }),
+      );
+    case "integration_joined":
+      return why(t("timeline.maintenance.causes.integrationJoined"));
+    case "moved":
+      return why(t("timeline.maintenance.causes.moved"));
+    default:
+      return why(String(cause));
+  }
+}
+
+/** The Maintenance window a maintenance_started or maintenance_ended names: "Team payments, 14:00 – 14:30". */
+function MaintenanceWindowDetail({ window }: { window: MaintenanceWindowRef }) {
+  const { t, i18n } = useTranslation();
+  const { timeZone } = useTimeFormat();
+  const now = useNow();
+  return (
+    <Detail term={t("timeline.details.maintenanceWindow")}>
+      <span data-testid="timeline-maintenance-window">
+        {t("timeline.details.maintenanceWindowValue", {
+          type: objectTypeText(t, window.object.type),
+          name: window.object.name,
+          span: windowSpan(
+            window.start,
+            window.end,
+            new Date(now),
+            timeZone,
+            i18n.resolvedLanguage ?? "en",
+          ),
+        })}
+      </span>
+    </Detail>
+  );
 }
 
 function Detail({ term, children }: { term: string; children: ReactNode }) {
@@ -541,6 +612,13 @@ function EntryDetails({ entry }: { entry: TimelineEntry }) {
         {entry.error}
       </Detail>,
     );
+  }
+  if (
+    entry.kind === "system" &&
+    entry.maintenance_window !== null &&
+    entry.maintenance_window !== undefined
+  ) {
+    rows.push(<MaintenanceWindowDetail key="maintenance" window={entry.maintenance_window} />);
   }
   // The detail of a fallback_template_used entry is already in its text when it could be read.
   if (

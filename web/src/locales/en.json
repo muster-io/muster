@@ -229,6 +229,13 @@
       "urgentOnly": "Urgent only",
       "userWithLogin": "{{name}} ({{login}})"
     },
+    "keptBack": {
+      "badge": "Kept back",
+      "banner_one": "Kept back by the Maintenance window of <objects></objects> until {{time}}: nothing is delivered and no Escalation chain runs.",
+      "banner_other": "Kept back by the Maintenance windows of <objects></objects> until {{time}}: nothing is delivered and no Escalation chain runs.",
+      "filter": "Kept back",
+      "rowLabel": "{{label}}, kept back"
+    },
     "labels": {
       "annotations": "Common annotations",
       "common": "Common labels",
@@ -1009,7 +1016,8 @@
       "pending": "Pending",
       "retired": "No longer updated here",
       "waiting": "Waiting: {{destination}} is Broken",
-      "withheld": "Not posted: resolved during a Storm or while the Destination was Broken"
+      "withheld": "Not posted: resolved during a Storm or while the Destination was Broken",
+      "withheldInMaintenance": "Not posted: resolved during a Maintenance window"
     },
     "threadNotAttached": "Thread not attached to the Root message",
     "title": "Delivery"
@@ -4035,6 +4043,8 @@
       "fingerprints_one": "{{count}} fingerprint",
       "fingerprints_other": "{{count}} fingerprints",
       "labelConflicts": "Static labels the alerts already had",
+      "maintenanceWindow": "Maintenance window",
+      "maintenanceWindowValue": "{{type}} {{name}}, {{span}}",
       "mentionEntry": "Entry",
       "mentionEvent": "Event",
       "mentionFromTemplate": "the message template",
@@ -4113,6 +4123,22 @@
     },
     "kindsLabel": "Kinds of entries to show",
     "loud": "Loud",
+    "maintenance": {
+      "causes": {
+        "integrationJoined": "an Alert joined from an Integration that is in no Maintenance window",
+        "moved": "it moved to another Route",
+        "teamJoined": "{{team}} joined, which is in no Maintenance window",
+        "teamJoinedUnnamed": "a Team that is in no Maintenance window joined",
+        "urgent": "it became Urgent, and every window that kept it back lets Urgent Alert Groups through",
+        "windowChanged": "the Maintenance window now lets Urgent Alert Groups through",
+        "windowClosed": "the Maintenance window was closed early",
+        "windowDeleted": "the Maintenance window was closed with its deleted object",
+        "windowEnded": "the Maintenance window ended"
+      },
+      "ended": "No longer kept back by a Maintenance window",
+      "endedWith": "No longer kept back: {{cause}}",
+      "started": "Kept back by a Maintenance window"
+    },
     "mentions": "Mentions: {{mentions}}",
     "muster": "Muster",
     "nobody": "nobody",

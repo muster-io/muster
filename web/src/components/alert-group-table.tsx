@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-// The rows of the Alert Group list (C-09.FR-13, FR-24; C-10.FR-13, FR-14, FR-16; C-13.FR-12; C-17.FR-3). On a desktop a
-// table: status with the Delivery problem mark, #N, title, Severity level, Urgent, Route, Integrations, Teams, firing and
-// total Alerts, Owner, Assignees (C-32.FR-18), Snooze end, the badge "Unclaimed", start, duration, last change, Reopen count, the label columns
-// the user picked and the "…" menu of Commands. On a phone compact rows — status, the badge "Unclaimed", #N, title,
-// Urgent mark, duration, Owner, Assignees and the Delivery problem in words, a link to the page, with the menu beside it — so that
+// The rows of the Alert Group list (C-09.FR-13, FR-24; C-10.FR-13, FR-14, FR-16; C-13.FR-12; C-17.FR-3; C-34.FR-20). On a
+// desktop a table: status with the badge "Kept back" and the Delivery problem mark, #N, title, Severity level, Urgent,
+// Route, Integrations, Teams, firing and total Alerts, Owner, Assignees (C-32.FR-18), Snooze end, the badge "Unclaimed",
+// start, duration, last change, Reopen count, the label columns the user picked and the "…" menu of Commands. On a phone
+// compact rows — status, the badges "Unclaimed" and "Kept back", #N, title, Urgent mark, duration, Owner, Assignees and
+// the Delivery problem in words, a link to the page, with the menu beside it — so that
 // nothing scrolls sideways. While the user selects, each row has a checkbox. Titles, summaries and label values come
 // from alerts: text only.
 
@@ -26,6 +27,7 @@ import {
   assigneesText,
   statusLabel,
 } from "./alert-group-header";
+import { KeptBackBadge } from "./alert-group-kept-back";
 import { useCan } from "./app-shell";
 import { CommandMenu, personName } from "./command-buttons";
 import { type CursorList, type DataColumn, DataTable } from "./data-table";
@@ -97,8 +99,9 @@ export function DeliveryProblemMark() {
 
 function StatusCell({ row }: { row: AlertGroup }) {
   return (
-    <span className="inline-flex items-center gap-1.5">
+    <span className="inline-flex flex-wrap items-center gap-1.5">
       <StatusBadge status={row.status} />
+      {row.kept_back && <KeptBackBadge />}
       {row.delivery_problem && <DeliveryProblemMark />}
     </span>
   );
@@ -327,9 +330,12 @@ function CompactRow({ row }: { row: AlertGroup }) {
   const withUnclaimed = row.unclaimed
     ? t("alertGroups.rowLabelUnclaimed", { label: withOwner })
     : withOwner;
-  const label = row.delivery_problem
-    ? t("alertGroups.rowLabelDeliveryProblem", { label: withUnclaimed })
+  const withKeptBack = row.kept_back
+    ? t("alertGroups.keptBack.rowLabel", { label: withUnclaimed })
     : withUnclaimed;
+  const label = row.delivery_problem
+    ? t("alertGroups.rowLabelDeliveryProblem", { label: withKeptBack })
+    : withKeptBack;
   return (
     <li
       className="flex min-w-0 items-start border-t first:border-t-0"
@@ -349,6 +355,7 @@ function CompactRow({ row }: { row: AlertGroup }) {
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <StatusBadge status={row.status} />
           {row.unclaimed && <UnclaimedBadge />}
+          {row.kept_back && <KeptBackBadge />}
           <span className="font-mono text-sm text-muted-foreground">#{row.number}</span>
           {row.urgent && <UrgentMark />}
           <Duration
