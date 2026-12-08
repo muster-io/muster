@@ -2772,11 +2772,11 @@ func TestIntegrationMigrate(t *testing.T) {
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":66`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":62`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":66`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":62`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -6284,7 +6284,7 @@ func TestIntegrationPagesOutsideWorkingHours(t *testing.T) {
 	})
 }
 
-// TestIntegrationRouteMessageLayout runs 0066 over a database at 61 with the Default route and a Route with "Labels in
+// TestIntegrationRouteMessageLayout runs 0062 over a database at 61 with the Default route and a Route with "Labels in
 // the message" of its own. Up adds routes.message_layout, a nullable jsonb without a default, with no CHECK, and every
 // existing Route reads null, so that it follows Muster's default (C-38.FR-1), its labels untouched; a layout of its own
 // is stored as given; down drops the column and keeps the Routes; up again gives every Route null again.
@@ -6335,7 +6335,7 @@ func TestIntegrationRouteMessageLayout(t *testing.T) {
 		routes := []string{"routes"}
 		before := e.constraints(t, routes, "")
 		if got := others(t); got != 0 {
-			t.Fatalf("before 0066: %d columns, constraints or indexes name message_layout", got)
+			t.Fatalf("before 0062: %d columns, constraints or indexes name message_layout", got)
 		}
 		e.step(t, 1)
 		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 66 {

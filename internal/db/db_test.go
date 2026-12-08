@@ -341,8 +341,8 @@ func TestMigrationsContiguous(t *testing.T) {
 
 func TestKnownVersion(t *testing.T) {
 	v, err := KnownVersion()
-	if err != nil || v != 66 {
-		t.Errorf("KnownVersion = %d, %v; want 66", v, err)
+	if err != nil || v != 62 {
+		t.Errorf("KnownVersion = %d, %v; want 62", v, err)
 	}
 	fsys := fstest.MapFS{
 		"m/0001_init.up.sql":   {Data: []byte("SELECT 1;")},
@@ -787,12 +787,12 @@ func TestSchemaVersion(t *testing.T) {
 		})
 	}
 	d, pool, _ := fakeDB()
-	pool.rows["SELECT version, dirty"] = stubRow{values: []any{int64(67), false}}
+	pool.rows["SELECT version, dirty"] = stubRow{values: []any{int64(63), false}}
 	var out bytes.Buffer
 	err := d.CheckSchema(t.Context(), logging.New(&out, logging.LevelInfo))
-	if err == nil || !strings.Contains(err.Error(), "database schema version 67 is newer than this binary knows (66)") ||
+	if err == nil || !strings.Contains(err.Error(), "database schema version 63 is newer than this binary knows (62)") ||
 		!strings.Contains(out.String(), `"event":"schema_too_new"`) {
-		t.Errorf("CheckSchema on version 67: %v, logged %s", err, out.String())
+		t.Errorf("CheckSchema on version 63: %v, logged %s", err, out.String())
 	}
 }
 
@@ -841,7 +841,7 @@ func TestMigrate(t *testing.T) {
 		{name: "current", m: &fakeMigrator{versions: []uint{2, 2}, upErr: migrate.ErrNoChange}, wantUps: 1,
 			wantLine: `"event":"migrations_current","version":2`},
 		{name: "newer", m: &fakeMigrator{versions: []uint{999}},
-			wantErr: "database schema version 999 is newer than this binary knows (66)", wantLine: `"event":"schema_too_new"`},
+			wantErr: "database schema version 999 is newer than this binary knows (62)", wantLine: `"event":"schema_too_new"`},
 		{name: "dirty", m: &fakeMigrator{versions: []uint{1}, dirty: true},
 			wantErr: "the database schema is dirty at version 1", wantLine: `"event":"schema_dirty"`},
 		{name: "up fails", m: &fakeMigrator{versions: []uint{0}, upErr: errors.New("syntax error")}, wantUps: 1,
@@ -1163,9 +1163,9 @@ func TestDriver(t *testing.T) {
 		c.execs[181] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (61, true)" ||
 		!strings.Contains(c.execs[182], "ALTER TABLE pages ADD COLUMN outside_working_hours boolean") ||
 		c.execs[183] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (61, false)" ||
-		c.execs[184] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (66, true)" ||
+		c.execs[184] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (62, true)" ||
 		!strings.Contains(c.execs[185], "ALTER TABLE routes ADD COLUMN message_layout jsonb") ||
-		c.execs[186] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (66, false)" {
+		c.execs[186] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (62, false)" {
 		t.Errorf("statements %q", c.execs)
 	}
 

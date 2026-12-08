@@ -9,8 +9,8 @@ covers: [C-38.FR-1, C-38.FR-2, C-38.FR-4, C-38.FR-5, C-38.FR-9, C-38.FR-14, C-38
 files_touched:
   - api/openapi.yaml
   - api/README.md
-  - internal/db/migrations/0066_route_message_layout.up.sql
-  - internal/db/migrations/0066_route_message_layout.down.sql
+  - internal/db/migrations/0062_route_message_layout.up.sql
+  - internal/db/migrations/0062_route_message_layout.down.sql
   - design/db/schema.md
   - design/prd/L2.md
   - internal/db/db_test.go
