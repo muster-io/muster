@@ -1621,7 +1621,7 @@ Serves C-09.FR-12, C-11.FR-6, C-17; [ADR-0006](../adr/0006-postgresql-only-stora
   same three transactions); `timers_notification_rule_run_key` on `(notification_rule_run_id) WHERE
   notification_rule_run_id IS NOT NULL` keeps one timer per rule run and serves the cascade of its deletion. The rule
   runs' own upsert in `internal/notificationrules` conflicts on that index, never `UpsertTimer`'s. A rule run cascades
-  from the run of its chain and from its Alert Group, and its timer from it. Migration 0063 adds the kinds
+  from the run of its chain and from its Alert Group, and its timer from it. Migration 0064 adds the kinds
   `maintenance_window_start` and `maintenance_window_end`, the start and the end of a Maintenance window (C-34.FR-1),
   whose subject is the window, `maintenance_window_id` (`ON DELETE CASCADE`; `timers_maintenance_window_id_fkey`, added
   `NOT VALID` and validated with the CHECKs), with `alert_group_id`, `storm_id`, `escalation_run_id` and
@@ -2379,7 +2379,7 @@ Only `internal/maintenance` writes the table.
   the window's row lock, taken `FOR UPDATE`, in the transaction that inserts its release row and before it, so that a
   reader that holds the window `FOR SHARE` delays the release until it commits; it stays null until then, and a window
   with `released_at` set keeps nothing back any more. `version` is the ETag.
-- **Moments** (C-34.FR-1, FR-16, migration 0063) — the start and the end of a window are its two timer rows
+- **Moments** (C-34.FR-1, FR-16, migration 0064) — the start and the end of a window are its two timer rows
   ([4.10](#410-timers-and-storms)); their handlers, the early close, a change of an active window that turns
   `urgent_passes` on and the close of a deleted object each leave one work row in `open_group_updates` for the Alert
   Groups the window covers ([section 5](#5-queues-and-claims)): `maintenance_window_keep_back` at the start, only while
@@ -2578,8 +2578,8 @@ Destination in `destination_id`, which `open_group_updates_destination_connectio
 migration 0041, which decides the identity space of the footers of its Root messages (C-12.FR-12), and the moments of
 a Maintenance window (`maintenance_window_keep_back` and `maintenance_window_release`, with the window in
 `maintenance_window_id`, which `open_group_updates_maintenance_window_scope_check` requires of these two kinds and
-refuses on every other) from migration 0063 (C-34.FR-16) — more kinds as later stories add them to the kind `CHECK`,
-versioned `open_group_updates_kind_v10_check` since migration 0063 — is one row of
+refuses on every other) from migration 0064 (C-34.FR-16) — more kinds as later stories add them to the kind `CHECK`,
+versioned `open_group_updates_kind_v10_check` since migration 0064 — is one row of
 `open_group_updates`, inserted in the transaction of the change with a `NOTIFY` on `muster_open_group_updates`. The
 worker of every replica — not a Leader task — is woken at start, by that notification and by the development clock, and
 claims one row at a time:
@@ -2702,7 +2702,7 @@ one of the same Service account is, a row `route_minimum_severity` while one of 
 `route_message_labels` or `route_message_settings` while one of either kind of the same Route is: the run renders with
 the settings, the name, the rules, the tables, the links and the Route as they are then.
 
-The rows of a Maintenance window's moments (migration 0063, C-34.FR-16) are written by `internal/maintenance`: a row
+The rows of a Maintenance window's moments (migration 0064, C-34.FR-16) are written by `internal/maintenance`: a row
 `maintenance_window_keep_back` walks the open Alert Groups that the window's object covers, published or not — those
 of its Route; those with an Alert of its Integration; those with its Team among their Teams —, and a row
 `maintenance_window_release` walks the Alert Groups that `alert_group_maintenance_windows` lists for the window and

@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright The Muster Authors
--- Migration 0063 adds the moments of the Maintenance windows of C-34 (C-34.FR-1, FR-16): the timer kinds
+-- Migration 0064 adds the moments of the Maintenance windows of C-34 (C-34.FR-1, FR-16): the timer kinds
 -- maintenance_window_start and maintenance_window_end, whose subject is the window in timers.maintenance_window_id,
 -- one per window and kind (timers_maintenance_window_key), which any replica claims on the business clock like every
 -- timer; and the work rows those moments leave for the Alert Groups the window covers, open_group_updates of the kinds
@@ -101,10 +101,10 @@ ALTER TABLE timers DROP CONSTRAINT timers_kind_v3_check;
 ALTER TABLE timers DROP CONSTRAINT timers_subject_v3_check;
 ALTER TABLE open_group_updates DROP CONSTRAINT open_group_updates_kind_v9_check;
 
--- A window opened by an edge build with 0062 and without this migration has no timers: each that is neither released
+-- A window opened by an edge build with 0063 and without this migration has no timers: each that is neither released
 -- nor closed gets the timer of its start and of its end, as the code sets them, dated by the window's last change.
 -- Their handlers read the window at the business clock when they fire: a start inserts nothing unless the window is
--- active then, and an end releases once it has ended. On an installation that upgrades from a release, 0062 has just
+-- active then, and an end releases once it has ended. On an installation that upgrades from a release, 0063 has just
 -- created maintenance_windows empty, and this inserts nothing.
 INSERT INTO timers (org_id, maintenance_window_id, kind, deadline, created_at, updated_at)
 SELECT w.org_id, w.id, k.kind, CASE k.kind WHEN 'maintenance_window_start' THEN w.starts_at ELSE w.ends_at END,

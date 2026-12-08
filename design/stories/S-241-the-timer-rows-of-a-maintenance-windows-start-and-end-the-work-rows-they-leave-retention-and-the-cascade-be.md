@@ -7,8 +7,8 @@ layer: L2
 depends_on: [S-190]
 covers: [C-34.FR-1, C-34.FR-3, C-34.FR-5, C-34.FR-16, C-34.AC-2, C-34.AC-9]
 files_touched:
-  - internal/db/migrations/00NN_maintenance_window_timers.up.sql
-  - internal/db/migrations/00NN_maintenance_window_timers.down.sql
+  - internal/db/migrations/0064_maintenance_window_timers.up.sql
+  - internal/db/migrations/0064_maintenance_window_timers.down.sql
   - design/db/schema.md
   - internal/db/db_test.go
   - internal/db/migrate_test.go
@@ -72,7 +72,7 @@ issue: 848
 
 ## Contracts
 
-- **Schema** (a new migration `00NN_maintenance_window_timers`, expand only; the number is assigned by the orchestrator
+- **Schema** (a new migration `0064_maintenance_window_timers`, expand only; the number is assigned by the orchestrator
   at dispatch; `schema.md` §4.10, §5 and its paragraph "Open Alert Group updates"; each transaction sets
   `SET LOCAL lock_timeout = '5s'`, as `0049` does):
   - `timers`: `kind` gains `maintenance_window_start` and `maintenance_window_end`, and the table gains

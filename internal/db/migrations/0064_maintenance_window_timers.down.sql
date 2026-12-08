@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright The Muster Authors
--- Reverts 0063_maintenance_window_timers.up.sql. The timers of the windows' starts and ends and the work rows of their
+-- Reverts 0064_maintenance_window_timers.up.sql. The timers of the windows' starts and ends and the work rows of their
 -- moments still waiting are lost: the windows stay, read planned, active or ended by the business clock, and no longer
 -- start or end for their Alert Groups. The CHECKs of 0049 and 0041 are restored NOT VALID under their names first, so
 -- that no timer or work row of the new kinds is written after the deletion of those rows, and validated in a second
