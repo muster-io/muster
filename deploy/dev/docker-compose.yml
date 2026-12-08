@@ -13,6 +13,12 @@ services:
       POSTGRES_USER: muster
       POSTGRES_PASSWORD: muster
       POSTGRES_DB: muster
+    # Autovacuum visits each database every 5 s instead of every 60 s. On a new volume, as in the nightly workflow, the
+    # load test's database starts empty and its tables grow to about 10,000 rows within the minute; until autovacuum
+    # analyzes them with rows in them, the plans the connections cached for the empty tables make handling each
+    # Snapshot slower as the tables grow, and whether the run meets NFR-2 would depend on when that analysis comes. A
+    # database that has been running was analyzed long before.
+    command: ["postgres", "-c", "autovacuum_naptime=5s"]
     ports:
       - "127.0.0.1:55432:5432"
     # Over TCP: while the image initialises the database, its temporary server listens on the socket only, so it does
