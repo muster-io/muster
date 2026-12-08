@@ -20,12 +20,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/config"
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
+	"github.com/muster-io/muster/internal/db/dbtest/migrated"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
 	"github.com/muster-io/muster/internal/gateways"
@@ -64,16 +67,13 @@ type env struct {
 func setup(t *testing.T, s dbtest.Server) *env {
 	t.Helper()
 	ctx := t.Context()
-	conn := config.Database{URL: logging.Secret(s.NewDatabase(t)), SSLMode: "disable"}
+	conn := config.Database{URL: logging.Secret(migrated.NewDatabase(t, s)), SSLMode: "disable"}
 	d, err := db.Open(ctx, conn, conn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(d.Close)
 	log := logging.New(&bytes.Buffer{}, logging.LevelInfo)
-	if err := d.Migrate(ctx, log); err != nil {
-		t.Fatal(err)
-	}
 	if err := organization.Ensure(ctx, organization.NewStore(d.Pool), log, t0); err != nil {
 		t.Fatal(err)
 	}
@@ -629,6 +629,88 @@ func TestIntegrationSetupLinkRaces(t *testing.T) {
 			case i > 0 && first != nil && !errors.Is(first, users.ErrLinkUsed):
 				t.Errorf("race %d: the setup failed with %v", i, first)
 			}
+		}
+	})
+}
+
+// TestIntegrationProfileTheme is C-39.FR-1 and FR-2 against PostgreSQL: every User reads system until they choose, the
+// theme is written with the rest of the profile and kept when left out, also by the update of a replica that knows no
+// theme; a change of the theme alone is user.profile_updated with the diff /theme and no re-render row, and the CHECK
+// refuses a value outside the three.
+func TestIntegrationProfileTheme(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		svc := users.NewService(e.orgID, users.NewStore(e.d.Pool),
+			audit.NewWriter(logging.New(&bytes.Buffer{}, logging.LevelInfo), e.clock), e.clock)
+		alice := e.create(t, "Alice", "alice", auth.RoleResponder, "alice-password-1")
+		for _, id := range []int64{e.ops.ID, alice.ID} {
+			if u, err := svc.Get(ctx, id); err != nil || u.Theme != users.ThemeSystem {
+				t.Errorf("user %d = %+v, %v", id, u, err)
+			}
+		}
+		rerenders := func(t *testing.T) int {
+			t.Helper()
+			var n int
+			if err := e.d.Pool.QueryRow(ctx, `SELECT count(*) FROM open_group_updates WHERE org_id = $1 AND kind = $2`,
+				e.orgID, users.KindUserName).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		stored := func(t *testing.T) string {
+			t.Helper()
+			var theme string
+			if err := e.d.Pool.QueryRow(ctx, `SELECT theme FROM users WHERE org_id = $1 AND id = $2`, e.orgID,
+				alice.ID).Scan(&theme); err != nil {
+				t.Fatal(err)
+			}
+			return theme
+		}
+		actor := audit.User(alice.ID, alice.PublicID)
+
+		e.clock.Advance(time.Minute)
+		u, err := svc.UpdateProfile(ctx, alice.ID, actor, users.Profile{Name: "Alice", Theme: ptr(users.ThemeDark)},
+			e.address)
+		if err != nil || u.Theme != users.ThemeDark || stored(t) != users.ThemeDark || rerenders(t) != 0 {
+			t.Fatalf("the theme alone: %+v, %v, stored %s, %d re-render rows", u, err, stored(t), rerenders(t))
+		}
+		page, err := e.reader.List(ctx, audit.Filter{Action: audit.ActionProfileUpdated, Limit: 10})
+		if err != nil || len(page.Entries) != 1 {
+			t.Fatalf("entries = %+v, %v", page, err)
+		}
+		if en := page.Entries[0]; en.ResourceID != alice.PublicID || len(en.Diff) != 1 || en.Diff[0].Pointer != "/theme" ||
+			en.Diff[0].Before != users.ThemeSystem || en.Diff[0].After != users.ThemeDark {
+			t.Errorf("user.profile_updated = %+v", en)
+		}
+		listed, err := e.admin.List(ctx, users.ListFilter{Q: "alice", Limit: 1})
+		if err != nil || len(listed.Users) != 1 || listed.Users[0].Theme != users.ThemeDark {
+			t.Errorf("the list of users = %+v, %v", listed, err)
+		}
+		if u, err := e.admin.Get(ctx, alice.PublicID); err != nil || u.Theme != users.ThemeDark {
+			t.Errorf("the Admin's read = %+v, %v", u, err)
+		}
+
+		e.clock.Advance(time.Minute)
+		u, err = svc.UpdateProfile(ctx, alice.ID, actor, users.Profile{Name: "Alice P", Language: ptr("ru")}, e.address)
+		if err != nil || u.Theme != users.ThemeDark || u.Name != "Alice P" || rerenders(t) != 1 {
+			t.Errorf("a new name with the theme left out: %+v, %v, %d re-render rows", u, err, rerenders(t))
+		}
+		// The profile update of a replica without the theme leaves it as it is.
+		if _, err := e.d.Pool.Exec(ctx, `UPDATE users SET name = 'Alice Q', time_zone = NULL, language = NULL,
+			version = version + 1 WHERE org_id = $1 AND id = $2`, e.orgID, alice.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got := stored(t); got != users.ThemeDark {
+			t.Errorf("after an update that knows no theme: %s", got)
+		}
+		_, err = e.d.Pool.Exec(ctx, `UPDATE users SET theme = 'sepia' WHERE org_id = $1 AND id = $2`, e.orgID, alice.ID)
+		if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.ConstraintName != "users_theme_check" {
+			t.Errorf("sepia: %v", err)
+		}
+		_, err = svc.UpdateProfile(ctx, alice.ID, actor, users.Profile{Name: "Alice", Theme: ptr("sepia")}, e.address)
+		if fe, ok := errors.AsType[*users.FieldError](err); !ok || fe.Pointer != "/theme" || stored(t) != users.ThemeDark {
+			t.Errorf("sepia through the profile: %v", err)
 		}
 	})
 }

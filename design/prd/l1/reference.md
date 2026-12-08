@@ -91,7 +91,7 @@ recorded on an attached Alert Group, whatever its row, is Quiet and carries no M
 | `assignees_changed` | the Assignees change (C-32.FR-12) | Quiet | — | `escalation` | Root message update | C-32 |
 | `escalation_webhook` | a step sends to an outgoing webhook (C-32.FR-13) | Quiet | — | `escalation` | nothing; sent only to the outgoing webhook Destination of the step | C-32 |
 | `maintenance_started` | a Maintenance window starts to keep the Alert Group back (C-34.FR-13) | Quiet | — | `system` | Root message update with "In a Maintenance window until {time}" where it has a Root message; nothing otherwise | C-34 |
-| `maintenance_ended` | it stops being kept back while firing and nobody owns it (C-34.FR-13, C-34.FR-18, C-34.FR-19) | Loud | `new_alert_group` | `system` | new Root message with "Published after a Maintenance window that ended at {time}" where it was never published; otherwise a Thread reply "The Maintenance window ended: still firing, {N} alerts" | C-34 |
+| `maintenance_ended` | it stops being kept back while firing and nobody owns it (C-34.FR-13, C-34.FR-18, C-34.FR-19) | Loud | `new_alert_group` | `system` | new Root message with "Published after a Maintenance window that ended at {time}" where it was never published; otherwise a Thread reply "The Maintenance window ended: still firing, {N} alerts"; when no window ended (Urgent, a joined Team, a move, an Attach or a Detach), "Published after a Maintenance window" and "No longer kept back by a Maintenance window: still firing, {N} alerts" | C-34 |
 | `maintenance_ended` | it stops being kept back while acknowledged or snoozed (C-34.FR-18, C-34.FR-19) | Quiet | — | `system` | new Root message in its status, with the same mark, where it was never published; otherwise a Root message update | C-34 |
 | `maintenance_ended` | it stops being kept back after it resolved (C-34.FR-17) | Quiet | — | `system` | nothing where it was never published, whose delivery state reads "Not posted: resolved during a Maintenance window"; otherwise a Root message update | C-34 |
 | `alerts_added` | new Alerts remove the acknowledgement, where the Route lets them (C-36.FR-6) | Loud | `owner`, and `new_alerts` where the Route lists it | `alerts` | Thread reply with the reason, and Root message update | C-36 |
@@ -240,7 +240,9 @@ the UI and the API (C-37.FR-1, C-37.FR-10).
 | Alert Group page | a Maintenance window keeps it back | "Kept back by the Maintenance window of {object} until {time}: nothing is delivered and no Escalation chain runs." | C-34 |
 | Root message | a Maintenance window keeps back an Alert Group published before it | "In a Maintenance window until {time}" | C-34 |
 | Root message | first published when a Maintenance window stopped keeping it back | "Published after a Maintenance window that ended at {time}" | C-34 |
+| Root message | first published when it stopped being kept back while no window ended (C-34.FR-18) | "Published after a Maintenance window" | C-34 |
 | Thread reply | a Maintenance window stopped keeping back a firing Alert Group, published before it, that nobody owns | "The Maintenance window ended: still firing, {N} alerts" | C-34 |
+| Thread reply | a firing Alert Group, published before it was kept back, that nobody owns stopped being kept back while no window ended (C-34.FR-19) | "No longer kept back by a Maintenance window: still firing, {N} alerts" | C-34 |
 | Alert Group page, delivery state | resolved while a Maintenance window kept it back, never published there | "Not posted: resolved during a Maintenance window" | C-34 |
 
 ## Documentation links
@@ -512,6 +514,7 @@ Unacknowledge and Reopen do not observe it again, and an Alert Group closed with
 | `muster_schedule_info` | gauge | `schedule`, `name` | C-27 |
 | `muster_schedule_gap` | gauge (Leader) | `schedule` — 1 while the Schedule, whose gap alert is active, has a gap now or one that starts within `schedule.gap_alert_horizon`, 0 for every other Schedule, those whose gap alert is not active included | C-27 |
 | `muster_gateway_calls_total` | counter | `connection`, `outcome` (`accepted`, `retry_after`, `transient`, `fatal`, `unknown`) — every attempt of a call through a Notification gateway that ended, a replayed answer counted as accepted | C-30 |
+| `muster_gateway_call_delay_seconds` | histogram | `connection` — once per call, at its first attempt; a call without any attempt is not observed | C-30 |
 | `muster_notification_gateway_broken` | gauge (Leader) | `connection` — 1 while the Notification gateway is Broken, 0 for every other Notification gateway | C-30 |
 | `muster_escalation_chain_info` | gauge | `chain`, `name` | C-32 |
 | `muster_pages_total` | counter | `chain`, `kind` (`mention`, `call`), `outcome` (`delivered`, `not_delivered`) — one per Page once it ended; a Page by Mention is delivered once a delivered Thread reply mentioned one of its people or, for a Team or everyone in the chat, once one of its replies was delivered; a Page whose chain was deleted while it ran is not counted | C-32 |

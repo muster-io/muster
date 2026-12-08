@@ -39,7 +39,7 @@ acceptance:
   - "[C-41.FR-10, C-41.AC-7] At 360 CSS pixels wide the editor is one rule under the other with the preview under each, every control reachable with no horizontal scrolling of the page and the actions moved with the buttons alone, in English and in Russian; every new text exists in English and Russian with Russian plurals, and a missing key fails `make ci` (`phone-width.spec.ts`, `notification-rules-editor.spec.ts`, the missing-key check of `make ci`)."
 verify: "make ci e2e-web"
 operator_attention: false
-issue: null
+issue: 835
 ---
 
 # S-228. The editor of whole Notification rule sequences in the profile, with its checks, warnings and preview (FE)
@@ -82,7 +82,7 @@ issue: null
   `confirmedContact`, which the editor reuses.
 - **Texts** (EN / RU; `en.json` and `ru.json` are the real files; a missing key fails CI): "Edit sequences" /
   «Редактировать цепочки»; "Normal" / «Обычное»; "Important" / «Важное»; "Mention in the Thread" / «Упоминание в
-  треде»; "Call through a Notification gateway" / «Звонок через шлюз уведомлений»; "Call through" / «Звонить через»;
+  треде»; "Call through a Notification gateway" / «Звонок через шлюз оповещений»; "Call through" / «Звонить через»;
   "Wait" / «Ожидание»; "minutes" with Russian plurals; "Move up" / «Выше»; "Move down" / «Ниже»; "Remove" / «Убрать»;
   "Add action" / «Добавить действие»; "What happens when you are Paged {importance}" / «Что произойдёт, когда вас
   вызовут

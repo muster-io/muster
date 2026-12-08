@@ -13,7 +13,7 @@
 // development clock does not move, so this is no clock spec. The spec removes what it created. The names carry the key
 // of the run, which the images show without it.
 
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 
 import {
   adminApi,
@@ -31,7 +31,7 @@ import {
   waitAssignees,
   type AssigneeSeed,
 } from "../support";
-import { capture } from "./capture";
+import { capture, test } from "./capture";
 
 const CHAINS = "concepts/escalation-chains";
 const KEY = "escdocs";
@@ -203,9 +203,10 @@ test("shows the Alert Group with its Assignees and chains, the chain page and Ho
     replace: SHOWN,
   });
 
-  // petr loses his Mattermost Account link, so that the Page of a second warning Alert of payments, CheckoutQueueBacklog,
-  // is not delivered: "How it went" then shows the line "Page not delivered: @petr has no linked Mattermost account",
-  // as the first Alert Group, where petr is linked, does not.
+  // petr loses his Mattermost Account link, so that the Page of the On-call petr for a second warning Alert of payments,
+  // CheckoutQueueBacklog, is not delivered: "How it went" then shows the line "Page not delivered: @petr has no linked
+  // Mattermost account". The Page of the first Alert Group, made by the steps the chain had before, delivered to petr
+  // while he was linked and not to olga, who has no link, lists its people each with their outcome instead.
   const petrApi = await Api.signIn(assign.logins.petr, TEAM_SPEC_PASSWORD);
   try {
     await removeAccountLinks(petrApi, "mattermost");

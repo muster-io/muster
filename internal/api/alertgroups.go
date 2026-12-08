@@ -724,11 +724,17 @@ func timelineEntryOf(e groups.TimelineEntry) (gen.TimelineEntry, error) {
 	case groups.KindAlerts:
 		v := gen.TimelineAlertsEntry{Id: e.PublicID, At: e.At, Kind: gen.TimelineAlertsEntryKindAlerts, Actor: actor,
 			Event: event, Loudness: loudness, Mentions: mentions, Reason: nullableString(e.Reason),
-			ReplacedLabel: nullableString(e.ReplacedLabel)}
+			ReplacedLabel: nullableString(e.ReplacedLabel), PreviousOwner: userRefOf(e.PreviousOwner)}
 		if e.ReasonCode != "" {
 			v.ReasonCode.Set(gen.NullableStatusChangeReason(e.ReasonCode))
 		} else {
 			v.ReasonCode.SetNull()
+		}
+		// Only new Alerts that removed the acknowledgement change the status (C-36.FR-6).
+		if e.From != "" && e.To != "" {
+			v.FromStatus.Set(gen.NullableAlertGroupStatus(e.From))
+			to := gen.AlertGroupStatus(e.To)
+			v.ToStatus = &to
 		}
 		if e.Fingerprints != nil {
 			v.Fingerprints = &e.Fingerprints
@@ -800,6 +806,9 @@ func timelineEntryOf(e groups.TimelineEntry) (gen.TimelineEntry, error) {
 			v.Reason.Set(gen.PageNotDeliveredReason(*e.Reason))
 		}
 		v.Chain, v.ChainName, v.Step = timelineChainOf(e)
+		v.SeverityCondition, v.WorkingHoursOnly = stepConditionOf(e.Condition)
+		types := destinationTypesOf(e.DestinationTypes)
+		v.DestinationTypes = &types
 		if d := e.Destination; d != nil {
 			v.Destination = &gen.DestinationRef{Id: d.PublicID, Name: d.Name, Type: gen.DestinationType(d.Type),
 				Health: healthOf(destinations.Health{State: d.Health, Since: d.BrokenSince, Reason: d.BrokenReason})}

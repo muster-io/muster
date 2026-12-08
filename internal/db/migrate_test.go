@@ -2765,18 +2765,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (57)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (61)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":57`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":61`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":57`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":61`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2792,10 +2792,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (57)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (61)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":57`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":61`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -5883,6 +5883,403 @@ func TestIntegrationConnectionsManagedByVersion(t *testing.T) {
 		e.step(t, 1)
 		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 57 || column(t) != 1 {
 			t.Errorf("up again: version %d, dirty %v, %v, %d columns", v, dirty, err, column(t))
+		}
+	})
+}
+
+// TestIntegrationPagesDestinationTypes runs 0058 over a database at 57 with an Alert Group, its deliveries in a
+// Mattermost and a Telegram Destination and three Pages by Mention: one with Thread replies in both, two of them in
+// Telegram, one with a reply in Telegram alone and one whose replies are gone. Up adds pages.destination_types, a
+// nullable text[] without a default, a CHECK or an index, and fills it from the replies each Page still has, each type
+// once in alphabetical order, leaving null the Page without any; the whole file runs again over the column, as after a
+// failed fill; down drops the column and keeps the Pages; up again fills it again.
+func TestIntegrationPagesDestinationTypes(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, 57)
+		e.exec(t, `INSERT INTO routes (org_id, public_id, name, position, urgent, group_key, reopen_window_seconds,
+			grace_period_seconds, urgent_rise_removes_ack, snooze_durations_seconds, thread_batching_window_seconds,
+			storm_threshold, language, ack_timeout_enabled, ack_timeout_first_interval_seconds, reminders_enabled,
+			reminders_first_interval_seconds, reminders_cap_seconds, auto_unacknowledge, created_at, updated_at)
+			SELECT id, 'RT0000000000DT', 'r', 1, false, '{alertname}', 0, 0, true, '{}', 0, 10, 'en', true, 900,
+				false, 60, 60, false, '2026-11-30', '2026-11-30'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO alert_groups (org_id, public_id, number, route_id, group_key_labels, group_key_values,
+			group_key_sha256, title, common_labels, common_annotations, integration_ids, status, severity_level, urgent,
+			created_at, last_changed_at)
+			SELECT org_id, 'AG0000000000DT', 1, id, '{alertname}', '{}', sha256('g'), 't', '{}', '{}', '{}', 'firing',
+				'warning', false, '2026-11-30', '2026-11-30'
+			FROM routes`)
+		e.exec(t, `INSERT INTO connections (org_id, public_id, type, name, mattermost_server_url, bot_token_ciphertext,
+			bot_token_key_id, bot_token_updated_at, limiter_limit, limiter_per_seconds, created_at, updated_at)
+			SELECT id, 'CN0000000000M1', 'mattermost', 'mm', 'http://mm', '\x00', 'k1', '2026-11-30', 1, 1,
+				'2026-11-30', '2026-11-30'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO connections (org_id, public_id, type, name, telegram_bot_api_base_url,
+			telegram_update_mode, bot_token_ciphertext, bot_token_key_id, bot_token_updated_at, limiter_limit,
+			limiter_per_seconds, created_at, updated_at)
+			SELECT id, 'CN0000000000T1', 'telegram', 'tg', 'https://api.telegram.org', 'long_polling', '\x00', 'k1',
+				'2026-11-30', 1, 1, '2026-11-30', '2026-11-30'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO destinations (org_id, public_id, type, name, connection_id, mattermost_team_id,
+			mattermost_channel_id, mentions, limiter_limit, limiter_per_seconds, health, created_at, updated_at)
+			SELECT org_id, 'DS0000000000M1', 'mattermost', 'mm', id, 'team', 'alerts', '{}', 1, 1, 'healthy',
+				'2026-11-30', '2026-11-30'
+			FROM connections WHERE type = 'mattermost'`)
+		e.exec(t, `INSERT INTO destinations (org_id, public_id, type, name, connection_id, telegram_channel_id, mentions,
+			limiter_limit, limiter_per_seconds, health, created_at, updated_at)
+			SELECT org_id, 'DS0000000000T1', 'telegram', 'tg', id, '@alerts', '{}', 1, 1, 'healthy', '2026-11-30',
+				'2026-11-30'
+			FROM connections WHERE type = 'telegram'`)
+		e.exec(t, `INSERT INTO deliveries (org_id, destination_id, alert_group_id, state, urgent, next_attempt_at,
+			created_at, updated_at)
+			SELECT g.org_id, d.id, g.id, 'delivered', false, '2026-11-30', '2026-11-30', '2026-11-30'
+			FROM alert_groups g, destinations d`)
+		e.exec(t, `INSERT INTO escalation_runs (org_id, public_id, alert_group_id, chain_name, sources, steps, state,
+			generation, started_at)
+			SELECT org_id, 'ER0000000000DT', id, 'payments', '[{"kind":"route"}]', '[]', 'running', 1, '2026-11-30'
+			FROM alert_groups`)
+		e.exec(t, `INSERT INTO pages (org_id, alert_group_id, escalation_run_id, step_number, kind, importance, state,
+			created_at)
+			SELECT org_id, alert_group_id, id, n, 'mention', 'normal', 'pending', '2026-11-30'
+			FROM escalation_runs, generate_series(1, 3) AS n`)
+		reply := func(step int, dest string) {
+			t.Helper()
+			e.exec(t, `INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event,
+				event_seqs, loudness, mentions, state, next_attempt_at, sent_at, created_at, page_id, paged_user_ids,
+				page_source)
+				SELECT x.org_id, x.id, x.alert_group_id, x.destination_id, 'paged', '{1}', 'loud', '{paged}', 'sent',
+					'2026-11-30', '2026-11-30', '2026-11-30', p.id, '{}', 'route'
+				FROM deliveries x
+				JOIN destinations d ON d.id = x.destination_id
+				JOIN pages p ON p.alert_group_id = x.alert_group_id
+				WHERE d.public_id = '`+dest+`' AND p.step_number = `+strconv.Itoa(step))
+		}
+		reply(1, "DS0000000000T1")
+		reply(1, "DS0000000000M1")
+		reply(1, "DS0000000000T1")
+		reply(2, "DS0000000000T1")
+		column := func(t *testing.T) int {
+			t.Helper()
+			return e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
+				AND table_name = 'pages' AND column_name = 'destination_types' AND data_type = 'ARRAY'
+				AND udt_name = '_text' AND is_nullable = 'YES' AND column_default IS NULL`)
+		}
+		others := func(t *testing.T) int {
+			t.Helper()
+			return e.count(t, `SELECT (SELECT count(*) FROM information_schema.columns
+				WHERE table_schema = current_schema() AND column_name = 'destination_types')
+				+ (SELECT count(*) FROM pg_constraint WHERE pg_get_constraintdef(oid) LIKE '%destination_types%')
+				+ (SELECT count(*) FROM pg_indexes WHERE indexdef LIKE '%destination_types%')`)
+		}
+		filled := func(t *testing.T) string {
+			t.Helper()
+			var out string
+			if err := e.d.Pool.QueryRow(t.Context(), `SELECT string_agg(step_number || ':' ||
+				coalesce(array_to_string(destination_types, ','), 'null'), ' ' ORDER BY step_number)
+				FROM pages`).Scan(&out); err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		if got := others(t); got != 0 {
+			t.Fatalf("before 0058: %d columns, constraints or indexes name destination_types", got)
+		}
+		e.step(t, 1)
+		if got, all := column(t), others(t); got != 1 || all != 1 {
+			t.Errorf("after up: %d columns destination_types, %d columns, constraints or indexes name it", got, all)
+		}
+		if got := filled(t); got != "1:mattermost,telegram 2:telegram 3:null" {
+			t.Errorf("after up: the pages read %s", got)
+		}
+		// A fill that failed, as on its statement_timeout, leaves the schema dirty at 58 with the column: once the
+		// version is set back, the whole file runs again.
+		e.exec(t, `UPDATE pages SET destination_types = NULL`)
+		if err := e.mm.Force(57); err != nil {
+			t.Fatal(err)
+		}
+		e.step(t, 1)
+		if got := filled(t); got != "1:mattermost,telegram 2:telegram 3:null" || column(t) != 1 {
+			t.Errorf("run again over the column: the pages read %s, %d columns", got, column(t))
+		}
+		e.exec(t, `INSERT INTO pages (org_id, alert_group_id, escalation_run_id, step_number, kind, importance, state,
+			created_at, destination_types)
+			SELECT org_id, alert_group_id, id, 4, 'mention', 'normal', 'pending', '2026-11-30', '{}'
+			FROM escalation_runs`)
+		e.step(t, -1)
+		if got := others(t); got != 0 {
+			t.Errorf("after down: %d columns, constraints or indexes name destination_types", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM pages`); got != 4 {
+			t.Errorf("after down: %d pages", got)
+		}
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 58 || column(t) != 1 {
+			t.Errorf("up again: version %d, dirty %v, %v, %d columns", v, dirty, err, column(t))
+		}
+		if got := filled(t); got != "1:mattermost,telegram 2:telegram 3:null 4:null" {
+			t.Errorf("up again: the pages read %s", got)
+		}
+	})
+}
+
+// TestIntegrationRouteLoudEvents runs 0059 over a database at 58 with the Default route, a Route made from the Paging
+// profile and one from the Informational profile, its ack timeout and Reminders off. Up adds routes.loud_events and
+// routes.new_alerts_remove_ack, NOT NULL with their defaults, and gives every Route all seven Loud events in the order
+// of the PRD and false, whatever profile it was made with (C-36.FR-10, AC-8); routes_loud_events_check, validated,
+// refuses an eighth name and takes none or a name twice, which the domain refuses; down drops both columns and the
+// CHECK and keeps the Routes; up again gives them the defaults again.
+func TestIntegrationRouteLoudEvents(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, 58)
+		for _, r := range []struct {
+			id, name             string
+			isDefault, reminders bool
+			position             int
+		}{
+			{"RT0000000000DF", "Default", true, true, 0},
+			{"RT0000000000PG", "paging", false, true, 1},
+			{"RT0000000000NF", "informational", false, false, 2},
+		} {
+			e.exec(t, fmt.Sprintf(`INSERT INTO routes (org_id, public_id, name, position, is_default, urgent, group_key,
+				reopen_window_seconds, grace_period_seconds, urgent_rise_removes_ack, snooze_durations_seconds,
+				thread_batching_window_seconds, storm_threshold, language, ack_timeout_enabled,
+				ack_timeout_first_interval_seconds, reminders_enabled, reminders_first_interval_seconds,
+				reminders_cap_seconds, auto_unacknowledge, created_at, updated_at)
+				SELECT id, '%s', '%s', %d, %t, false, '{alertname}', 900, 900, true, '{3600}', 60, 20, 'en', %t, 900, %t,
+					14400, 86400, false, '2026-11-30', '2026-11-30'
+				FROM organizations`, r.id, r.name, r.position, r.isDefault, r.reminders, r.reminders))
+		}
+		columns := func(t *testing.T) int {
+			t.Helper()
+			return e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
+				AND table_name = 'routes' AND column_name IN ('loud_events', 'new_alerts_remove_ack')`)
+		}
+		read := func(t *testing.T) string {
+			t.Helper()
+			var out string
+			if err := e.d.Pool.QueryRow(t.Context(), `SELECT string_agg(name || ':' ||
+				array_to_string(loud_events, ',') || ':' || new_alerts_remove_ack::text, ' ' ORDER BY id)
+				FROM routes`).Scan(&out); err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		seven := "new_alert_group,new_alerts,reopen,ack_timeout,snooze_ended,rise_to_urgent,storm_started:false"
+		defaults := "Default:" + seven + " paging:" + seven + " informational:" + seven
+		if got := columns(t); got != 0 {
+			t.Fatalf("before 0059: %d columns", got)
+		}
+		if err := e.mm.Migrate(59); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
+			AND table_name = 'routes' AND is_nullable = 'NO' AND ((column_name = 'loud_events' AND udt_name = '_text'
+			AND column_default LIKE '%new_alert_group%storm_started%')
+			OR (column_name = 'new_alerts_remove_ack' AND data_type = 'boolean' AND column_default = 'false'))`); got != 2 {
+			t.Errorf("after up: %d columns as expected", got)
+		}
+		if got := e.constraints(t, []string{"routes"}, "routes_loud_events"); got != "routes.routes_loud_events_check:true" {
+			t.Errorf("after up: constraints %s", got)
+		}
+		if got := read(t); got != defaults {
+			t.Errorf("after up: the Routes read %s", got)
+		}
+		_, err := e.d.Pool.Exec(t.Context(), `UPDATE routes SET loud_events = '{reopen,shout}' WHERE name = 'paging'`)
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.ConstraintName != "routes_loud_events_check" {
+			t.Errorf("an eighth name = %v", err)
+		}
+		e.exec(t, `UPDATE routes SET loud_events = '{}' WHERE name = 'paging'`)
+		e.exec(t, `UPDATE routes SET loud_events = '{reopen,reopen}', new_alerts_remove_ack = true
+			WHERE name = 'informational'`)
+		if got := read(t); got != "Default:"+seven+" paging::false informational:reopen,reopen:true" {
+			t.Errorf("after the updates: the Routes read %s", got)
+		}
+		e.step(t, -1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v >= 59 || columns(t) != 0 ||
+			e.constraints(t, []string{"routes"}, "routes_loud_events") != "" {
+			t.Errorf("after down: version %d, dirty %v, %v, %d columns", v, dirty, err, columns(t))
+		}
+		if got := e.count(t, `SELECT count(*) FROM routes`); got != 3 {
+			t.Errorf("after down: %d Routes", got)
+		}
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 59 || columns(t) != 2 {
+			t.Errorf("up again: version %d, dirty %v, %v, %d columns", v, dirty, err, columns(t))
+		}
+		if got := read(t); got != defaults {
+			t.Errorf("up again: the Routes read %s", got)
+		}
+	})
+}
+
+// userThemeVersion is the migration that adds users.theme.
+const userThemeVersion = 60
+
+// TestIntegrationUserTheme runs 0060 over a database at 59 with a local and an OIDC User: up adds
+// users.theme, a text NOT NULL with the default system and a CHECK of system, light and dark, which every existing
+// User reads and which a User inserted without it, as a replica of the earlier version inserts one, reads too; sepia
+// is refused; down drops the column and keeps the Users; up again adds it, every User reading system.
+func TestIntegrationUserTheme(t *testing.T) {
+	versions := embeddedVersions(t)
+	i := slices.Index(versions, userThemeVersion)
+	if i < 1 {
+		t.Fatalf("no migration %d after another in %v", userThemeVersion, versions)
+	}
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, versions[i-1])
+		e.exec(t, `INSERT INTO users (org_id, public_id, login, name, role, source, status, oidc_issuer, oidc_subject,
+			created_at, updated_at)
+			SELECT id, u.public_id, u.login, u.login, 'responder', u.source, 'active', u.issuer, u.subject, '2026-10-05',
+				'2026-10-05'
+			FROM organizations, (VALUES ('SR0000000000A1', 'bob', 'local', NULL, NULL),
+				('SR0000000000A2', 'olga', 'oidc', 'http://idp', 'olga')) AS u (public_id, login, source, issuer, subject)`)
+		column := func(t *testing.T) int {
+			t.Helper()
+			return e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
+				AND table_name = 'users' AND column_name = 'theme' AND data_type = 'text' AND is_nullable = 'NO'
+				AND column_default = '''system''::text'`)
+		}
+		others := func(t *testing.T) int {
+			t.Helper()
+			return e.count(t, `SELECT (SELECT count(*) FROM information_schema.columns
+				WHERE table_schema = current_schema() AND column_name = 'theme')
+				+ (SELECT count(*) FROM pg_constraint WHERE pg_get_constraintdef(oid) LIKE '%theme%')
+				+ (SELECT count(*) FROM pg_indexes WHERE indexdef LIKE '%theme%')`)
+		}
+		system := func(t *testing.T) int {
+			t.Helper()
+			return e.count(t, `SELECT count(*) FROM users WHERE theme = 'system'`)
+		}
+		if got := others(t); got != 0 {
+			t.Fatalf("before %04d: %d columns, constraints or indexes name theme", userThemeVersion, got)
+		}
+		e.step(t, 1)
+		if got, all := column(t), others(t); got != 1 || all != 2 {
+			t.Errorf("after up: %d columns theme, %d columns, constraints or indexes name it", got, all)
+		}
+		if got := e.count(t, `SELECT count(*) FROM pg_constraint WHERE conname = 'users_theme_check'
+			AND pg_get_constraintdef(oid) = 'CHECK ((theme = ANY (ARRAY[''system''::text, ''light''::text, ''dark''::text])))'`); got != 1 {
+			t.Errorf("after up: %d CHECKs of the three themes", got)
+		}
+		if got := system(t); got != 2 {
+			t.Errorf("after up: %d of the 2 existing Users read system", got)
+		}
+		e.exec(t, `INSERT INTO users (org_id, public_id, login, name, role, source, status, created_at, updated_at)
+			SELECT id, 'SR0000000000A3', 'vera', 'vera', 'viewer', 'local', 'active', '2026-11-30', '2026-11-30'
+			FROM organizations`)
+		if got := system(t); got != 3 {
+			t.Errorf("a User inserted without a theme: %d Users read system", got)
+		}
+		e.exec(t, `UPDATE users SET theme = 'dark' WHERE public_id = 'SR0000000000A1'`)
+		e.exec(t, `UPDATE users SET theme = 'light' WHERE public_id = 'SR0000000000A2'`)
+		_, err := e.d.Pool.Exec(t.Context(), `UPDATE users SET theme = 'sepia' WHERE public_id = 'SR0000000000A3'`)
+		if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.Code != "23514" || pe.ConstraintName != "users_theme_check" {
+			t.Errorf("sepia: %v", err)
+		}
+		e.step(t, -1)
+		if got := others(t); got != 0 {
+			t.Errorf("after down: %d columns, constraints or indexes name theme", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM users`); got != 3 {
+			t.Errorf("after down: %d Users", got)
+		}
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != userThemeVersion || column(t) != 1 {
+			t.Errorf("up again: version %d, dirty %v, %v, %d columns", v, dirty, err, column(t))
+		}
+		if got := system(t); got != 3 {
+			t.Errorf("up again: %d of the 3 Users read system", got)
+		}
+	})
+}
+
+// TestIntegrationPagesOutsideWorkingHours runs 0061 over a database at 60 with two Pages by Mention written before it.
+// Up adds pages.outside_working_hours, a nullable boolean without a default, a CHECK or an index, fills nothing, so
+// both read null, which the dashboard counts as inside Working hours, and leaves the constraints of pages as they
+// were; a Page written after it keeps true or false; down drops the column and keeps the Pages; up again adds it with
+// null on every Page.
+func TestIntegrationPagesOutsideWorkingHours(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, 60)
+		e.exec(t, `INSERT INTO routes (org_id, public_id, name, position, urgent, group_key, reopen_window_seconds,
+			grace_period_seconds, urgent_rise_removes_ack, snooze_durations_seconds, thread_batching_window_seconds,
+			storm_threshold, language, ack_timeout_enabled, ack_timeout_first_interval_seconds, reminders_enabled,
+			reminders_first_interval_seconds, reminders_cap_seconds, auto_unacknowledge, created_at, updated_at)
+			SELECT id, 'RT0000000000WH', 'r', 1, false, '{alertname}', 0, 0, true, '{}', 0, 10, 'en', true, 900,
+				false, 60, 60, false, '2026-11-30', '2026-11-30'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO alert_groups (org_id, public_id, number, route_id, group_key_labels, group_key_values,
+			group_key_sha256, title, common_labels, common_annotations, integration_ids, status, severity_level, urgent,
+			created_at, last_changed_at)
+			SELECT org_id, 'AG0000000000WH', 1, id, '{alertname}', '{}', sha256('g'), 't', '{}', '{}', '{}', 'firing',
+				'warning', false, '2026-11-30', '2026-11-30'
+			FROM routes`)
+		e.exec(t, `INSERT INTO escalation_runs (org_id, public_id, alert_group_id, chain_name, sources, steps, state,
+			generation, started_at)
+			SELECT org_id, 'ER0000000000WH', id, 'payments', '[{"kind":"route"}]', '[]', 'running', 1, '2026-11-30'
+			FROM alert_groups`)
+		e.exec(t, `INSERT INTO pages (org_id, alert_group_id, escalation_run_id, step_number, kind, importance, state,
+			created_at)
+			SELECT org_id, alert_group_id, id, n, 'mention', 'normal', 'pending', '2026-11-30'
+			FROM escalation_runs, generate_series(1, 2) AS n`)
+		column := func(t *testing.T) int {
+			t.Helper()
+			return e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
+				AND table_name = 'pages' AND column_name = 'outside_working_hours' AND data_type = 'boolean'
+				AND is_nullable = 'YES' AND column_default IS NULL`)
+		}
+		others := func(t *testing.T) int {
+			t.Helper()
+			return e.count(t, `SELECT (SELECT count(*) FROM information_schema.columns
+				WHERE table_schema = current_schema() AND column_name = 'outside_working_hours')
+				+ (SELECT count(*) FROM pg_constraint WHERE pg_get_constraintdef(oid) LIKE '%outside_working_hours%')
+				+ (SELECT count(*) FROM pg_indexes WHERE indexdef LIKE '%outside_working_hours%')`)
+		}
+		values := func(t *testing.T) string {
+			t.Helper()
+			var out string
+			if err := e.d.Pool.QueryRow(t.Context(), `SELECT string_agg(step_number || ':' ||
+				coalesce(outside_working_hours::text, 'null'), ' ' ORDER BY step_number) FROM pages`).Scan(
+				&out); err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		pages := []string{"pages"}
+		before := e.constraints(t, pages, "")
+		if got := others(t); got != 0 {
+			t.Fatalf("before 0061: %d columns, constraints or indexes name outside_working_hours", got)
+		}
+		e.step(t, 1)
+		if got, all := column(t), others(t); got != 1 || all != 1 {
+			t.Errorf("after up: %d columns outside_working_hours, %d columns, constraints or indexes name it", got, all)
+		}
+		if got := values(t); got != "1:null 2:null" {
+			t.Errorf("after up: the pages read %s", got)
+		}
+		if got := e.constraints(t, pages, ""); got != before {
+			t.Errorf("after up: the constraints of pages %s, before %s", got, before)
+		}
+		e.exec(t, `INSERT INTO pages (org_id, alert_group_id, escalation_run_id, step_number, kind, importance, state,
+			created_at, outside_working_hours)
+			SELECT org_id, alert_group_id, id, n + 2, 'mention', 'normal', 'pending', '2026-11-30', n = 1
+			FROM escalation_runs, generate_series(1, 2) AS n`)
+		if got := values(t); got != "1:null 2:null 3:true 4:false" {
+			t.Errorf("written after up: the pages read %s", got)
+		}
+		e.step(t, -1)
+		if got := others(t); got != 0 {
+			t.Errorf("after down: %d columns, constraints or indexes name outside_working_hours", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM pages`); got != 4 {
+			t.Errorf("after down: %d pages", got)
+		}
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 61 || column(t) != 1 {
+			t.Errorf("up again: version %d, dirty %v, %v, %d columns", v, dirty, err, column(t))
+		}
+		if got := values(t); got != "1:null 2:null 3:null 4:null" {
+			t.Errorf("up again: the pages read %s", got)
 		}
 	})
 }

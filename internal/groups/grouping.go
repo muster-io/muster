@@ -163,17 +163,30 @@ type membership struct {
 }
 
 // routeInfo is the policy of a Route that grouping and the system transitions use. Minimum is its Minimum severity
-// (route.minimum_severity) as a Severity level, info for none.
+// (route.minimum_severity) as a Severity level, info for none; Loud its Loud events (route.loud_events), read with
+// the rest of the policy so that the rows grouping records take their loudness without another read (C-36.FR-2), as
+// NewAlertsRemoveAck is (route.new_alerts_remove_ack, C-36.FR-6). RemovesAck is route.urgent_rise_removes_ack.
 type routeInfo struct {
-	ID           int64
-	PublicID     string
-	IsDefault    bool
-	Minimum      organization.SeverityLevel
-	Key          []string
-	ReopenWindow time.Duration
-	Grace        time.Duration
-	RemovesAck   bool
+	ID                 int64
+	PublicID           string
+	IsDefault          bool
+	Minimum            organization.SeverityLevel
+	Key                []string
+	ReopenWindow       time.Duration
+	Grace              time.Duration
+	RemovesAck         bool
+	Loud               []string
+	NewAlertsRemoveAck bool
 }
+
+// loud are the Loud events of the Route as the dispatcher reads them.
+func (r *routeInfo) loud() *loudSettings { return loudOf(r.Loud) }
+
+// loudEvents are the Loud events of the Route of a new Alert Group, read with its Route FOR SHARE (loudReader).
+func (t *creation) loudEvents() *loudSettings { return t.slot.route.loud() }
+
+// loudEvents are the Loud events of the Route of the Alert Group, read with its policy (loudReader).
+func (t *snapshotChange) loudEvents() *loudSettings { return t.route.loud() }
 
 // slot is the newly firing Alerts of one Route and Group key values, and where they go: an open Alert Group, a
 // Reopen of a system-resolved one, or a new one (target 0).
@@ -522,7 +535,7 @@ func (e *engine) policy(ctx context.Context, id int64) (*routeInfo, error) {
 func policyOf(r dbgen.GetRoutePolicyRow) *routeInfo {
 	return &routeInfo{ID: r.ID, PublicID: r.PublicID, IsDefault: r.IsDefault, Minimum: minimumOf(r.MinimumSeverity),
 		Key: r.GroupKey, ReopenWindow: seconds(r.ReopenWindowSeconds), Grace: seconds(r.GracePeriodSeconds),
-		RemovesAck: r.UrgentRiseRemovesAck}
+		RemovesAck: r.UrgentRiseRemovesAck, Loud: r.LoudEvents, NewAlertsRemoveAck: r.NewAlertsRemoveAck}
 }
 
 // discover finds the Alert Group of each slot in the order of C-09.FR-3: the open one, else one to reopen, else a

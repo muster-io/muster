@@ -19,12 +19,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/config"
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
+	"github.com/muster-io/muster/internal/db/dbtest/migrated"
 	"github.com/muster-io/muster/internal/ingest"
 	"github.com/muster-io/muster/internal/integrations"
 	"github.com/muster-io/muster/internal/logging"
@@ -51,16 +53,13 @@ type env struct {
 func setup(t *testing.T, s dbtest.Server) *env {
 	t.Helper()
 	ctx := t.Context()
-	conn := config.Database{URL: logging.Secret(s.NewDatabase(t)), SSLMode: "disable"}
+	conn := config.Database{URL: logging.Secret(migrated.NewDatabase(t, s)), SSLMode: "disable"}
 	d, err := db.Open(ctx, conn, conn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(d.Close)
 	logger := logging.New(&bytes.Buffer{}, logging.LevelInfo)
-	if err := d.Migrate(ctx, logger); err != nil {
-		t.Fatal(err)
-	}
 	if err := organization.Ensure(ctx, organization.NewStore(d.Pool), logger, t0); err != nil {
 		t.Fatal(err)
 	}
@@ -782,6 +781,112 @@ func TestIntegrationSeverityMappingChange(t *testing.T) {
 		}
 		if got := e.routeOf(t, before); got != "Default/warning/P1" {
 			t.Errorf("the Alert routed before = %s", got)
+		}
+	})
+}
+
+// loudOf is the Loud and Quiet settings of the Route publicID as stored, "events/remove".
+func (e *env) loudOf(t *testing.T, publicID string) string {
+	t.Helper()
+	var events []string
+	var remove bool
+	if err := e.d.Pool.QueryRow(t.Context(), `SELECT loud_events, new_alerts_remove_ack FROM routes
+		WHERE org_id = $1 AND public_id = $2`, e.orgID, publicID).Scan(&events, &remove); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(events, ",") + "/" + fmt.Sprint(remove)
+}
+
+// TestIntegrationRouteLoudAndQuiet is C-36.FR-1, FR-8 to FR-10, AC-1 and AC-8 on PostgreSQL: the Default route
+// stores the Loud and Quiet settings of Paging; a creation without them stores those of Paging and one from
+// Informational its own; an update with a stale version changes nothing, one without the fields keeps them, and
+// turning the ack timeout on or off keeps every Loud event; a Loud event listed twice is refused before the database,
+// whose CHECK refuses a name outside the seven; the Audit log has the diff of both fields; an empty list is stored and
+// read as empty.
+func TestIntegrationRouteLoudAndQuiet(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		seven := "new_alert_group,new_alerts,reopen,ack_timeout,snooze_ended,rise_to_urgent,storm_started/false"
+		list, err := e.svc.List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := e.loudOf(t, list.Routes[0].PublicID); !list.Routes[0].IsDefault || got != seven {
+			t.Errorf("the Default route stores %s", got)
+		}
+		left := input("left")
+		left.Policy.LoudEvents, left.KeepNewAlertsRemoveAck = nil, true
+		created, err := e.svc.Create(ctx, by, left)
+		if err != nil || e.loudOf(t, created.PublicID) != seven || len(created.Policy.LoudEvents) != 7 {
+			t.Errorf("created without them: %s, %v", e.loudOf(t, created.PublicID), err)
+		}
+		info := input("certificates")
+		info.Policy = routing.Profiles()[1].Policy
+		r, err := e.svc.Create(ctx, by, info)
+		if err != nil || e.loudOf(t, r.PublicID) != "new_alert_group/false" {
+			t.Fatalf("informational: %v", err)
+		}
+
+		in := input("certificates")
+		in.Policy = r.Policy
+		in.Policy.LoudEvents, in.Policy.NewAlertsRemoveAck = []string{"reopen", "ack_timeout"}, true
+		stale := r.Version + 1
+		if _, err := e.svc.Update(ctx, by, r.PublicID, &stale, in); !errors.Is(err, routing.ErrVersionMismatch) ||
+			e.loudOf(t, r.PublicID) != "new_alert_group/false" {
+			t.Errorf("stale = %v, stored %s", err, e.loudOf(t, r.PublicID))
+		}
+		u, err := e.svc.Update(ctx, by, r.PublicID, &r.Version, in)
+		if err != nil || e.loudOf(t, r.PublicID) != "reopen,ack_timeout/true" || u.Version != r.Version+1 {
+			t.Fatalf("update: %s, %v", e.loudOf(t, r.PublicID), err)
+		}
+		var diff string
+		if err := e.d.Pool.QueryRow(ctx, `SELECT (SELECT jsonb_agg(c ORDER BY c->>'pointer') FROM jsonb_array_elements(diff) c)
+			FROM audit_log WHERE org_id = $1 AND action = 'route.updated' AND resource_public_id = $2
+			ORDER BY id DESC LIMIT 1`, e.orgID, r.PublicID).Scan(&diff); err != nil {
+			t.Fatal(err)
+		}
+		if diff != `[{"after": ["reopen", "ack_timeout"], "before": ["new_alert_group"], "pointer": "/policy/loud_events"}, `+
+			`{"after": true, "before": false, "pointer": "/policy/new_alerts_remove_ack"}]` {
+			t.Errorf("audit diff %s", diff)
+		}
+
+		keep := input("certificates")
+		keep.Policy = u.Policy
+		keep.Policy.LoudEvents, keep.Policy.NewAlertsRemoveAck, keep.KeepNewAlertsRemoveAck = nil, false, true
+		for _, enabled := range []bool{true, false} {
+			keep.Policy.AckTimeout.Enabled = enabled
+			got, err := e.svc.Update(ctx, by, r.PublicID, nil, keep)
+			if err != nil || got.Policy.AckTimeout.Enabled != enabled ||
+				e.loudOf(t, r.PublicID) != "reopen,ack_timeout/true" ||
+				!slices.Equal(got.Policy.LoudEvents, []string{"reopen", "ack_timeout"}) {
+				t.Errorf("ack timeout %v: %s, %v", enabled, e.loudOf(t, r.PublicID), err)
+			}
+		}
+
+		dup := keep
+		dup.Policy.LoudEvents = []string{"reopen", "reopen"}
+		_, err = e.svc.Update(ctx, by, r.PublicID, nil, dup)
+		if f, ok := errors.AsType[*routing.FieldError](err); !ok || f.Pointer != "/policy/loud_events/1" ||
+			f.Code != routing.CodeDuplicate || e.loudOf(t, r.PublicID) != "reopen,ack_timeout/true" {
+			t.Errorf("twice = %v, stored %s", err, e.loudOf(t, r.PublicID))
+		}
+		_, err = e.d.Pool.Exec(ctx, `UPDATE routes SET loud_events = '{reopen,shout}' WHERE org_id = $1 AND public_id = $2`,
+			e.orgID, r.PublicID)
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.ConstraintName != "routes_loud_events_check" {
+			t.Errorf("an eighth name = %v", err)
+		}
+
+		quiet := keep
+		quiet.Policy.LoudEvents = []string{}
+		got, err := e.svc.Update(ctx, by, r.PublicID, nil, quiet)
+		if err != nil || got.Policy.LoudEvents == nil || len(got.Policy.LoudEvents) != 0 ||
+			e.loudOf(t, r.PublicID) != "/true" {
+			t.Errorf("none Loud: %+v, %s, %v", got.Policy.LoudEvents, e.loudOf(t, r.PublicID), err)
+		}
+		if again, err := e.svc.Get(ctx, r.PublicID); err != nil || again.Policy.LoudEvents == nil ||
+			len(again.Policy.LoudEvents) != 0 {
+			t.Errorf("read again %+v %v", again.Policy.LoudEvents, err)
 		}
 	})
 }

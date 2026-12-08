@@ -226,3 +226,55 @@ func TestRuleCalls(t *testing.T) {
 		t.Errorf("without the queue %+v %v", made, err)
 	}
 }
+
+// TestCallsOutsideWorkingHours is C-40.FR-6 and C-40.AC-4 for the Pages by a call: the call of a call step, and the
+// Mention and the call that an important rule calling at once makes for a step, carry whether the step was made outside
+// the run's Working hours, read once for all of them; the later Mention and the call of the rule after its wait carry
+// those of the moment they are made, of the owning Team the run had when it started: at Saturday 03:00 in Berlin
+// outside, at Monday 11:00 inside.
+func TestCallsOutsideWorkingHours(t *testing.T) {
+	calls := &fakeGatewayCalls{contacts: []int64{21}}
+	rules := &fakeRuleRuns{calls: func(s notificationrules.Start) []notificationrules.Call {
+		return []notificationrules.Call{{User: s.Users[0], RuleRun: 70, Gateway: testGatewayPublic}}
+	}, group: 9, due: &notificationrules.Due{RuleRun: 70, User: 21, Run: 501, Chain: 1, OwningTeam: 7, Step: 3,
+		Importance: ImportanceImportant, Mention: true, Again: true, Calls: []string{testGatewayPublic}}}
+	hours := &fakeRunHours{hours: berlinHours}
+	business := clock.NewManual(saturday0300)
+	p := NewPages(PagesConfig{OnCalls: &fakeOnCalls{onCall: map[string]int64{schedMain: 21}}, Rules: rules,
+		Calls: calls, Hours: hours, Business: business})
+	g := &groups.Group{ID: 9, Status: groups.StatusFiring}
+	d := &fakeDispatcher{group: g}
+	reads := 0
+	run := pageRun
+	run.WorkingHours = countedHours(berlinHours, &reads)
+	for i, c := range []struct {
+		at   time.Time
+		want bool
+	}{{saturday0300, true}, {monday1100, false}} {
+		business.Set(c.at)
+		reads = 0
+		made, err := p.MakeStep(t.Context(), nil, g, run, StepRef{Number: 2, Kind: KindCall, CallTarget: CallPeople,
+			GatewayID: testGateway}, []int64{21})
+		if err != nil || len(made.Pages) != 1 || made.Pages[0].Call == nil ||
+			!slices.Equal(outsideOf(made.Pages), []bool{c.want}) || reads != 1 {
+			t.Errorf("%v, a call step: %+v %v, %d reads", c.at, made, err, reads)
+		}
+		reads = 0
+		made, err = p.MakeStep(t.Context(), nil, g, run, StepRef{Number: 3, Kind: KindPageOnCall,
+			Importance: ImportanceImportant, ScheduleID: 11, Schedule: schedMain}, nil)
+		if err != nil || len(made.Pages) != 2 || made.Pages[1].Call == nil ||
+			!slices.Equal(outsideOf(made.Pages), []bool{c.want, c.want}) || reads != 1 {
+			t.Errorf("%v, a Mention and a call at once: %+v %v, %d reads", c.at, made, err, reads)
+		}
+		if _, err := p.FireRule(t.Context(), d, nil, 70, c.at); err != nil {
+			t.Fatal(err)
+		}
+		if pg := d.progress[i].Pages; len(pg) != 2 || pg[1].Call == nil || pg[1].RuleRun != 70 ||
+			!slices.Equal(outsideOf(pg), []bool{c.want, c.want}) {
+			t.Errorf("%v, a later Mention and a call: %+v", c.at, pg)
+		}
+	}
+	if !slices.Equal(hours.owners, []int64{7, 7}) {
+		t.Errorf("read for the owning teams %v", hours.owners)
+	}
+}

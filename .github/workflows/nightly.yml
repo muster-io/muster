@@ -81,7 +81,8 @@ jobs:
           cache-dependency-path: web/pnpm-lock.yaml
       - run: make vulncheck
 
-  # The end-to-end suites on master as two jobs side by side: the Go suite with two replicas, and the Playwright specs.
+  # The end-to-end suites on master as jobs side by side: the Go suite with two replicas, and the Playwright specs in
+  # three shards by spec file, as in the ci workflow.
   e2e-two-replicas:
     name: e2e-two-replicas
     runs-on: ubuntu-latest
@@ -106,9 +107,13 @@ jobs:
       - run: make e2e-go E2E_REPLICAS=2
 
   e2e-web:
-    name: e2e-web
+    name: e2e-web (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -146,13 +151,14 @@ jobs:
         env:
           PLAYWRIGHT_DEBS_RESTORED: ${{ steps.playwright-debs-restore.outputs.cache-matched-key }}
         run: ./scripts/ci/install-playwright-deps.sh
+      # Every shard installs the same packages and would save them under the same key, so the first one alone does.
       - name: save the Playwright system packages
-        if: steps.playwright-deps.outputs.key != ''
+        if: steps.playwright-deps.outputs.key != '' && matrix.shard == 1
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/playwright-debs
           key: ${{ steps.playwright-deps.outputs.key }}
-      - run: make e2e-web
+      - run: make e2e-web E2E_WEB_SHARD=${{ matrix.shard }}/3
 
   # The load test runs its full profile against muster dev, delivering to the fake Mattermost server, then without a
   # Destination against the compose example started with the build under test, whose internal listener is published on
@@ -292,42 +298,10 @@ jobs:
           kill "$sampler" 2>/dev/null || true
           sample
       # Runs after a failed load test too. The example's memory limit and settings must hold, so the job fails when the
-      # OOM killer ended a PostgreSQL process: a backend, which PostgreSQL logs as terminated by signal 9 and the
-      # container's memory cgroup counts as oom_kill, or the postmaster, after which Docker marks the container
-      # OOM-killed and restarts it with a fresh cgroup. A running container whose memory.events cannot be read fails
-      # it too.
+      # OOM killer ended a PostgreSQL process; the script says which signals count.
       - name: check that PostgreSQL lost no process to the OOM killer
         if: always() && steps.compose.outcome != 'skipped'
-        run: |
-          set -euo pipefail
-          compose=(docker compose -f deploy/compose/docker-compose.yml)
-          id=$("${compose[@]}" ps -aq postgres)
-          if [ -z "$id" ]; then
-            echo "the compose example has no PostgreSQL container"
-            exit 1
-          fi
-          failed=0
-          state=$(docker inspect -f '{{.State.Running}} {{.State.OOMKilled}} {{.RestartCount}}' "$id")
-          echo "PostgreSQL container: running, OOM-killed, restarts: $state"
-          if [ "${state#* }" != "false 0" ]; then
-            echo "the PostgreSQL container was OOM-killed or restarted"
-            failed=1
-          fi
-          if [ "${state%% *}" = true ]; then
-            if oom=$(docker exec "$id" sed -n 's/^oom_kill //p' /sys/fs/cgroup/memory.events) && [ -n "$oom" ]; then
-              echo "oom_kill of its memory cgroup: $oom"
-              if [ "$oom" != 0 ]; then failed=1; fi
-            else
-              echo "the memory.events of the running PostgreSQL container cannot be read"
-              failed=1
-            fi
-          fi
-          killed=$("${compose[@]}" logs --no-color postgres | grep -F -A 1 'terminated by signal 9' || true)
-          if [ -n "$killed" ]; then
-            printf 'The OOM killer ended a PostgreSQL process:\n%s\n' "$killed"
-            failed=1
-          fi
-          exit "$failed"
+        run: ./scripts/ci/compose-oom-check.sh -f deploy/compose/docker-compose.yml
       - name: write the job summary
         if: always()
         run: |

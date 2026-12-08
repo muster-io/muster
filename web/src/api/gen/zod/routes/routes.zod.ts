@@ -95,7 +95,9 @@ export const ListRoutesResponse = zod.object({
   "first_interval_seconds": zod.int().min(1),
   "cap_seconds": zod.int().min(1).describe('Intervals double up to this cap.')
 }),
-  "auto_unacknowledge": zod.boolean()
+  "auto_unacknowledge": zod.boolean(),
+  "loud_events": zod.array(zod.enum(['new_alert_group', 'new_alerts', 'reopen', 'ack_timeout', 'snooze_ended', 'rise_to_urgent', 'storm_started']).describe('A Loud event a Mention entry applies to (C-28.FR-1) and a Route makes Loud (`policy.loud_events`, C-36.FR-1): a new Alert Group (`new_alert_group`, which also applies to `destination_joined`), new Alerts, a Reopen, an ack timeout notice, the end of a Snooze, a rise to critical, and the start of a Storm (`storm_started`, the first publication of a Storm summary).')).optional().describe('The Loud events that are Loud on the Route (`route.loud_events`, C-36.FR-1), each listed once and read in the order of `MentionEvent`; the others are Quiet. `ack_timeout` keeps its stored value while the ack timeout is off (C-36.FR-9). A name outside `MentionEvent` is refused by the request validation with `400`, a name listed twice with `422` `duplicate` at `/policy/loud_events/{i}`. Always present in a read; omitted on a create, the seven of the Paging profile; omitted on an update, kept (C-36.FR-10).'),
+  "new_alerts_remove_ack": zod.boolean().optional().describe('"New Alerts remove the acknowledgement" (`route.new_alerts_remove_ack`, C-36.FR-1). Always present in a read; omitted on a create, false, the value of the Paging profile; omitted on an update, kept (C-36.FR-10).')
 }),
   "managed_by": zod.string().max(listRoutesResponseItemsItemOneManagedByMax).regex(listRoutesResponseItemsItemOneManagedByRegExp).nullish().describe('The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it. The Default route takes it like any Route.')
 }).and(zod.object({
@@ -224,7 +226,9 @@ export const CreateRouteBody = zod.object({
   "first_interval_seconds": zod.int().min(1),
   "cap_seconds": zod.int().min(1).describe('Intervals double up to this cap.')
 }),
-  "auto_unacknowledge": zod.boolean()
+  "auto_unacknowledge": zod.boolean(),
+  "loud_events": zod.array(zod.enum(['new_alert_group', 'new_alerts', 'reopen', 'ack_timeout', 'snooze_ended', 'rise_to_urgent', 'storm_started']).describe('A Loud event a Mention entry applies to (C-28.FR-1) and a Route makes Loud (`policy.loud_events`, C-36.FR-1): a new Alert Group (`new_alert_group`, which also applies to `destination_joined`), new Alerts, a Reopen, an ack timeout notice, the end of a Snooze, a rise to critical, and the start of a Storm (`storm_started`, the first publication of a Storm summary).')).optional().describe('The Loud events that are Loud on the Route (`route.loud_events`, C-36.FR-1), each listed once and read in the order of `MentionEvent`; the others are Quiet. `ack_timeout` keeps its stored value while the ack timeout is off (C-36.FR-9). A name outside `MentionEvent` is refused by the request validation with `400`, a name listed twice with `422` `duplicate` at `/policy/loud_events/{i}`. Always present in a read; omitted on a create, the seven of the Paging profile; omitted on an update, kept (C-36.FR-10).'),
+  "new_alerts_remove_ack": zod.boolean().optional().describe('"New Alerts remove the acknowledgement" (`route.new_alerts_remove_ack`, C-36.FR-1). Always present in a read; omitted on a create, false, the value of the Paging profile; omitted on an update, kept (C-36.FR-10).')
 }),
   "managed_by": zod.string().max(createRouteBodyManagedByMax).regex(createRouteBodyManagedByRegExp).nullish().describe('The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it. The Default route takes it like any Route.')
 })
@@ -310,7 +314,9 @@ export const CreateRouteResponse = zod.object({
   "first_interval_seconds": zod.int().min(1),
   "cap_seconds": zod.int().min(1).describe('Intervals double up to this cap.')
 }),
-  "auto_unacknowledge": zod.boolean()
+  "auto_unacknowledge": zod.boolean(),
+  "loud_events": zod.array(zod.enum(['new_alert_group', 'new_alerts', 'reopen', 'ack_timeout', 'snooze_ended', 'rise_to_urgent', 'storm_started']).describe('A Loud event a Mention entry applies to (C-28.FR-1) and a Route makes Loud (`policy.loud_events`, C-36.FR-1): a new Alert Group (`new_alert_group`, which also applies to `destination_joined`), new Alerts, a Reopen, an ack timeout notice, the end of a Snooze, a rise to critical, and the start of a Storm (`storm_started`, the first publication of a Storm summary).')).optional().describe('The Loud events that are Loud on the Route (`route.loud_events`, C-36.FR-1), each listed once and read in the order of `MentionEvent`; the others are Quiet. `ack_timeout` keeps its stored value while the ack timeout is off (C-36.FR-9). A name outside `MentionEvent` is refused by the request validation with `400`, a name listed twice with `422` `duplicate` at `/policy/loud_events/{i}`. Always present in a read; omitted on a create, the seven of the Paging profile; omitted on an update, kept (C-36.FR-10).'),
+  "new_alerts_remove_ack": zod.boolean().optional().describe('"New Alerts remove the acknowledgement" (`route.new_alerts_remove_ack`, C-36.FR-1). Always present in a read; omitted on a create, false, the value of the Paging profile; omitted on an update, kept (C-36.FR-10).')
 }),
   "managed_by": zod.string().max(createRouteResponseOneManagedByMax).regex(createRouteResponseOneManagedByRegExp).nullish().describe('The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it. The Default route takes it like any Route.')
 }).and(zod.object({
@@ -449,7 +455,9 @@ export const GetRouteResponse = zod.object({
   "first_interval_seconds": zod.int().min(1),
   "cap_seconds": zod.int().min(1).describe('Intervals double up to this cap.')
 }),
-  "auto_unacknowledge": zod.boolean()
+  "auto_unacknowledge": zod.boolean(),
+  "loud_events": zod.array(zod.enum(['new_alert_group', 'new_alerts', 'reopen', 'ack_timeout', 'snooze_ended', 'rise_to_urgent', 'storm_started']).describe('A Loud event a Mention entry applies to (C-28.FR-1) and a Route makes Loud (`policy.loud_events`, C-36.FR-1): a new Alert Group (`new_alert_group`, which also applies to `destination_joined`), new Alerts, a Reopen, an ack timeout notice, the end of a Snooze, a rise to critical, and the start of a Storm (`storm_started`, the first publication of a Storm summary).')).optional().describe('The Loud events that are Loud on the Route (`route.loud_events`, C-36.FR-1), each listed once and read in the order of `MentionEvent`; the others are Quiet. `ack_timeout` keeps its stored value while the ack timeout is off (C-36.FR-9). A name outside `MentionEvent` is refused by the request validation with `400`, a name listed twice with `422` `duplicate` at `/policy/loud_events/{i}`. Always present in a read; omitted on a create, the seven of the Paging profile; omitted on an update, kept (C-36.FR-10).'),
+  "new_alerts_remove_ack": zod.boolean().optional().describe('"New Alerts remove the acknowledgement" (`route.new_alerts_remove_ack`, C-36.FR-1). Always present in a read; omitted on a create, false, the value of the Paging profile; omitted on an update, kept (C-36.FR-10).')
 }),
   "managed_by": zod.string().max(getRouteResponseOneManagedByMax).regex(getRouteResponseOneManagedByRegExp).nullish().describe('The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it. The Default route takes it like any Route.')
 }).and(zod.object({
@@ -588,7 +596,9 @@ export const UpdateRouteBody = zod.object({
   "first_interval_seconds": zod.int().min(1),
   "cap_seconds": zod.int().min(1).describe('Intervals double up to this cap.')
 }),
-  "auto_unacknowledge": zod.boolean()
+  "auto_unacknowledge": zod.boolean(),
+  "loud_events": zod.array(zod.enum(['new_alert_group', 'new_alerts', 'reopen', 'ack_timeout', 'snooze_ended', 'rise_to_urgent', 'storm_started']).describe('A Loud event a Mention entry applies to (C-28.FR-1) and a Route makes Loud (`policy.loud_events`, C-36.FR-1): a new Alert Group (`new_alert_group`, which also applies to `destination_joined`), new Alerts, a Reopen, an ack timeout notice, the end of a Snooze, a rise to critical, and the start of a Storm (`storm_started`, the first publication of a Storm summary).')).optional().describe('The Loud events that are Loud on the Route (`route.loud_events`, C-36.FR-1), each listed once and read in the order of `MentionEvent`; the others are Quiet. `ack_timeout` keeps its stored value while the ack timeout is off (C-36.FR-9). A name outside `MentionEvent` is refused by the request validation with `400`, a name listed twice with `422` `duplicate` at `/policy/loud_events/{i}`. Always present in a read; omitted on a create, the seven of the Paging profile; omitted on an update, kept (C-36.FR-10).'),
+  "new_alerts_remove_ack": zod.boolean().optional().describe('"New Alerts remove the acknowledgement" (`route.new_alerts_remove_ack`, C-36.FR-1). Always present in a read; omitted on a create, false, the value of the Paging profile; omitted on an update, kept (C-36.FR-10).')
 }),
   "managed_by": zod.string().max(updateRouteBodyManagedByMax).regex(updateRouteBodyManagedByRegExp).nullish().describe('The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it. The Default route takes it like any Route.')
 })
@@ -674,7 +684,9 @@ export const UpdateRouteResponse = zod.object({
   "first_interval_seconds": zod.int().min(1),
   "cap_seconds": zod.int().min(1).describe('Intervals double up to this cap.')
 }),
-  "auto_unacknowledge": zod.boolean()
+  "auto_unacknowledge": zod.boolean(),
+  "loud_events": zod.array(zod.enum(['new_alert_group', 'new_alerts', 'reopen', 'ack_timeout', 'snooze_ended', 'rise_to_urgent', 'storm_started']).describe('A Loud event a Mention entry applies to (C-28.FR-1) and a Route makes Loud (`policy.loud_events`, C-36.FR-1): a new Alert Group (`new_alert_group`, which also applies to `destination_joined`), new Alerts, a Reopen, an ack timeout notice, the end of a Snooze, a rise to critical, and the start of a Storm (`storm_started`, the first publication of a Storm summary).')).optional().describe('The Loud events that are Loud on the Route (`route.loud_events`, C-36.FR-1), each listed once and read in the order of `MentionEvent`; the others are Quiet. `ack_timeout` keeps its stored value while the ack timeout is off (C-36.FR-9). A name outside `MentionEvent` is refused by the request validation with `400`, a name listed twice with `422` `duplicate` at `/policy/loud_events/{i}`. Always present in a read; omitted on a create, the seven of the Paging profile; omitted on an update, kept (C-36.FR-10).'),
+  "new_alerts_remove_ack": zod.boolean().optional().describe('"New Alerts remove the acknowledgement" (`route.new_alerts_remove_ack`, C-36.FR-1). Always present in a read; omitted on a create, false, the value of the Paging profile; omitted on an update, kept (C-36.FR-10).')
 }),
   "managed_by": zod.string().max(updateRouteResponseOneManagedByMax).regex(updateRouteResponseOneManagedByRegExp).nullish().describe('The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it. The Default route takes it like any Route.')
 }).and(zod.object({
@@ -836,7 +848,9 @@ export const ReorderRoutesResponse = zod.object({
   "first_interval_seconds": zod.int().min(1),
   "cap_seconds": zod.int().min(1).describe('Intervals double up to this cap.')
 }),
-  "auto_unacknowledge": zod.boolean()
+  "auto_unacknowledge": zod.boolean(),
+  "loud_events": zod.array(zod.enum(['new_alert_group', 'new_alerts', 'reopen', 'ack_timeout', 'snooze_ended', 'rise_to_urgent', 'storm_started']).describe('A Loud event a Mention entry applies to (C-28.FR-1) and a Route makes Loud (`policy.loud_events`, C-36.FR-1): a new Alert Group (`new_alert_group`, which also applies to `destination_joined`), new Alerts, a Reopen, an ack timeout notice, the end of a Snooze, a rise to critical, and the start of a Storm (`storm_started`, the first publication of a Storm summary).')).optional().describe('The Loud events that are Loud on the Route (`route.loud_events`, C-36.FR-1), each listed once and read in the order of `MentionEvent`; the others are Quiet. `ack_timeout` keeps its stored value while the ack timeout is off (C-36.FR-9). A name outside `MentionEvent` is refused by the request validation with `400`, a name listed twice with `422` `duplicate` at `/policy/loud_events/{i}`. Always present in a read; omitted on a create, the seven of the Paging profile; omitted on an update, kept (C-36.FR-10).'),
+  "new_alerts_remove_ack": zod.boolean().optional().describe('"New Alerts remove the acknowledgement" (`route.new_alerts_remove_ack`, C-36.FR-1). Always present in a read; omitted on a create, false, the value of the Paging profile; omitted on an update, kept (C-36.FR-10).')
 }),
   "managed_by": zod.string().max(reorderRoutesResponseItemsItemOneManagedByMax).regex(reorderRoutesResponseItemsItemOneManagedByRegExp).nullish().describe('The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it. The Default route takes it like any Route.')
 }).and(zod.object({
@@ -924,7 +938,7 @@ export const MoveOpenAlertGroupsResponse = zod.object({
 })
 
 /**
- * The two starting sets of Route settings, Paging and Informational, read from the built-in defaults. They only pre-fill the create form; they cannot be edited or stored.
+ * The two starting sets of Route settings, Paging and Informational, read from the built-in defaults. They only pre-fill the create form; they cannot be edited or stored. Paging makes all seven Loud events Loud and Informational only `new_alert_group`; neither has `new_alerts_remove_ack` (C-36.FR-8).
  * @summary List Route profiles
  */
 export const listRouteProfilesResponseItemsItemPolicyReopenWindowSecondsMin = 0;
@@ -969,7 +983,9 @@ export const ListRouteProfilesResponse = zod.object({
   "first_interval_seconds": zod.int().min(1),
   "cap_seconds": zod.int().min(1).describe('Intervals double up to this cap.')
 }),
-  "auto_unacknowledge": zod.boolean()
+  "auto_unacknowledge": zod.boolean(),
+  "loud_events": zod.array(zod.enum(['new_alert_group', 'new_alerts', 'reopen', 'ack_timeout', 'snooze_ended', 'rise_to_urgent', 'storm_started']).describe('A Loud event a Mention entry applies to (C-28.FR-1) and a Route makes Loud (`policy.loud_events`, C-36.FR-1): a new Alert Group (`new_alert_group`, which also applies to `destination_joined`), new Alerts, a Reopen, an ack timeout notice, the end of a Snooze, a rise to critical, and the start of a Storm (`storm_started`, the first publication of a Storm summary).')).optional().describe('The Loud events that are Loud on the Route (`route.loud_events`, C-36.FR-1), each listed once and read in the order of `MentionEvent`; the others are Quiet. `ack_timeout` keeps its stored value while the ack timeout is off (C-36.FR-9). A name outside `MentionEvent` is refused by the request validation with `400`, a name listed twice with `422` `duplicate` at `/policy/loud_events/{i}`. Always present in a read; omitted on a create, the seven of the Paging profile; omitted on an update, kept (C-36.FR-10).'),
+  "new_alerts_remove_ack": zod.boolean().optional().describe('"New Alerts remove the acknowledgement" (`route.new_alerts_remove_ack`, C-36.FR-1). Always present in a read; omitted on a create, false, the value of the Paging profile; omitted on an update, kept (C-36.FR-10).')
 })
 }).describe('A starting set of Route settings. Profiles only pre-fill the create form and are not stored.'))
 })
@@ -1160,7 +1176,9 @@ export const ListRouteSuggestionsResponse = zod.object({
   "first_interval_seconds": zod.int().min(1),
   "cap_seconds": zod.int().min(1).describe('Intervals double up to this cap.')
 }),
-  "auto_unacknowledge": zod.boolean()
+  "auto_unacknowledge": zod.boolean(),
+  "loud_events": zod.array(zod.enum(['new_alert_group', 'new_alerts', 'reopen', 'ack_timeout', 'snooze_ended', 'rise_to_urgent', 'storm_started']).describe('A Loud event a Mention entry applies to (C-28.FR-1) and a Route makes Loud (`policy.loud_events`, C-36.FR-1): a new Alert Group (`new_alert_group`, which also applies to `destination_joined`), new Alerts, a Reopen, an ack timeout notice, the end of a Snooze, a rise to critical, and the start of a Storm (`storm_started`, the first publication of a Storm summary).')).optional().describe('The Loud events that are Loud on the Route (`route.loud_events`, C-36.FR-1), each listed once and read in the order of `MentionEvent`; the others are Quiet. `ack_timeout` keeps its stored value while the ack timeout is off (C-36.FR-9). A name outside `MentionEvent` is refused by the request validation with `400`, a name listed twice with `422` `duplicate` at `/policy/loud_events/{i}`. Always present in a read; omitted on a create, the seven of the Paging profile; omitted on an update, kept (C-36.FR-10).'),
+  "new_alerts_remove_ack": zod.boolean().optional().describe('"New Alerts remove the acknowledgement" (`route.new_alerts_remove_ack`, C-36.FR-1). Always present in a read; omitted on a create, false, the value of the Paging profile; omitted on an update, kept (C-36.FR-10).')
 }),
   "managed_by": zod.string().max(listRouteSuggestionsResponseItemsItemRouteManagedByMax).regex(listRouteSuggestionsResponseItemsItemRouteManagedByRegExp).nullish().describe('The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it. The Default route takes it like any Route.')
 }).describe('The Route that accepting would create at the top of the list, or for `internal_alerts` directly below the last Route other than the Default route that takes an Internal alert.')
@@ -1263,7 +1281,9 @@ export const AcceptRouteSuggestionResponse = zod.object({
   "first_interval_seconds": zod.int().min(1),
   "cap_seconds": zod.int().min(1).describe('Intervals double up to this cap.')
 }),
-  "auto_unacknowledge": zod.boolean()
+  "auto_unacknowledge": zod.boolean(),
+  "loud_events": zod.array(zod.enum(['new_alert_group', 'new_alerts', 'reopen', 'ack_timeout', 'snooze_ended', 'rise_to_urgent', 'storm_started']).describe('A Loud event a Mention entry applies to (C-28.FR-1) and a Route makes Loud (`policy.loud_events`, C-36.FR-1): a new Alert Group (`new_alert_group`, which also applies to `destination_joined`), new Alerts, a Reopen, an ack timeout notice, the end of a Snooze, a rise to critical, and the start of a Storm (`storm_started`, the first publication of a Storm summary).')).optional().describe('The Loud events that are Loud on the Route (`route.loud_events`, C-36.FR-1), each listed once and read in the order of `MentionEvent`; the others are Quiet. `ack_timeout` keeps its stored value while the ack timeout is off (C-36.FR-9). A name outside `MentionEvent` is refused by the request validation with `400`, a name listed twice with `422` `duplicate` at `/policy/loud_events/{i}`. Always present in a read; omitted on a create, the seven of the Paging profile; omitted on an update, kept (C-36.FR-10).'),
+  "new_alerts_remove_ack": zod.boolean().optional().describe('"New Alerts remove the acknowledgement" (`route.new_alerts_remove_ack`, C-36.FR-1). Always present in a read; omitted on a create, false, the value of the Paging profile; omitted on an update, kept (C-36.FR-10).')
 }),
   "managed_by": zod.string().max(acceptRouteSuggestionResponseOneManagedByMax).regex(acceptRouteSuggestionResponseOneManagedByRegExp).nullish().describe('The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it. The Default route takes it like any Route.')
 }).and(zod.object({

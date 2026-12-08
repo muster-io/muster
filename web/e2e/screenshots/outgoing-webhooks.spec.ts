@@ -7,10 +7,10 @@
 // Destination "team chat" for the fake chat behind the receiver, with its Create and Update requests. The images show
 // the receiver at https://hooks.example.org instead of its loopback address (capture.ts). It deletes both.
 
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 import { adminApi, removeNamed, signInAdmin } from "../support";
-import { capture, nav, scrollToTop } from "./capture";
+import { capture, nav, scrollToTop, test } from "./capture";
 
 const EVENTS = "outgoing-webhooks/events";
 const TEMPLATES = "outgoing-webhooks/templates";

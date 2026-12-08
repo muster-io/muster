@@ -6,10 +6,13 @@ package groups
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/groups/dbgen"
 	"github.com/muster-io/muster/internal/ingest"
@@ -570,6 +573,13 @@ func TestEscalationStepSkipped(t *testing.T) {
 		page.Entries[1].PagedUsers[0].PublicID != "SRAAAAAAAAAAB0" {
 		t.Errorf("timeline %+v", page.Entries)
 	}
+	// The skipped step 3 gives the condition of the run's own copy of it (C-32.FR-16): for critical only, in the
+	// Working hours; the run of a deleted chain whose copy has no step 2 gives none.
+	if c := page.Entries[0].Condition; c == nil || *c != (StepCondition{Severity: "critical", WorkingHoursOnly: true}) ||
+		page.Entries[1].Condition != nil || len(page.Entries[0].DestinationTypes) != 0 ||
+		page.Entries[0].DestinationTypes == nil {
+		t.Errorf("conditions %+v %+v", page.Entries[0], page.Entries[1])
+	}
 	if h.hintsOf("alert-group", g) == 0 {
 		t.Error("no alert-group hint")
 	}
@@ -617,6 +627,162 @@ func TestTimelinePageFields(t *testing.T) {
 	want := []string{"paged/important", "page_not_delivered/important", "paged/team:devops", "paged/everyone:here"}
 	if !slices.Equal(got, want) {
 		t.Errorf("entries %v, want %v", got, want)
+	}
+}
+
+// TestTimelinePageDestinationTypes is C-32.FR-8, FR-16 and FR-19 on the Timeline: the paged and page_not_delivered of
+// a Page by Mention give the types of the Destinations its own Page wrote its Thread replies in, which the Page keeps
+// — a later Page of the same step and person, which wrote in one Destination only, gives its own —, a Page of a Team
+// written before migration 0058, which keeps none, gives those of its own Thread replies, and each entry of a step the
+// condition the run's own copy of the step has.
+func TestTimelinePageDestinationTypes(t *testing.T) {
+	h, g, targets, _ := pageHarness(t)
+	h.db.teamsOf().refs[3] = dbgen.ListTeamRefsRow{ID: 3, PublicID: "TM0000000000DE", Name: "devops", Slug: "devops"}
+	targets.targets = []PageTarget{{DestinationID: 11, Type: "mattermost", Source: PageSourceRoute,
+		Linked: []int64{owner}}, {DestinationID: 12, Type: "telegram", Source: PageSourceRoute, Linked: []int64{owner}}}
+	step3 := paymentsStep
+	step3.Step = 3
+	if err := h.step(t, g, ChainProgress{Pages: []StepPage{
+		{ChainEntry: paymentsStep, People: []int64{owner, bobID}, Importance: "normal"},
+		{ChainEntry: step3, Team: 3, Seq: 1},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	h.clock.Advance(time.Minute)
+	targets.targets = targets.targets[1:]
+	if err := h.step(t, g, ChainProgress{Pages: []StepPage{
+		{ChainEntry: paymentsStep, People: []int64{bobID}, Importance: "normal", Again: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	pages := h.db.pages.list
+	if len(pages) != 3 {
+		t.Fatalf("pages %+v", pages)
+	}
+	pages[1].DestinationTypes = nil
+	h.db.pages.types = map[int64][]string{pages[0].id: {"slack"}, pages[1].id: {"mattermost"}, pages[2].id: {"slack"}}
+	page, err := h.svc.Timeline(t.Context(), g.PublicID, TimelineFilter{Kinds: []Kind{KindEscalation}, Limit: 10,
+		Ascending: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range page.Entries {
+		s := fmt.Sprintf("%s/%d:%s", e.Event, *e.Step, strings.Join(e.DestinationTypes, ","))
+		if c := e.Condition; c != nil {
+			s += fmt.Sprintf("/%s/%t", c.Severity, c.WorkingHoursOnly)
+		}
+		got = append(got, s)
+	}
+	want := []string{"paged/1:mattermost,telegram/any/false", "page_not_delivered/1:mattermost,telegram/any/false",
+		"paged/3:mattermost/critical/true", "paged/1:telegram/any/false", "page_not_delivered/1:telegram/any/false"}
+	if !slices.Equal(got, want) {
+		t.Errorf("entries\n%v\nwant\n%v", got, want)
+	}
+	h.db.fail["ListTimelinePages"] = errors.New("boom")
+	if _, err := h.svc.Timeline(t.Context(), g.PublicID, TimelineFilter{Kinds: []Kind{KindEscalation},
+		Limit: 10}); err == nil {
+		t.Error("a failure to read the pages")
+	}
+}
+
+// TestPageOfEntry: an entry of a Page by Mention is linked to the latest Page of its run and step made at or before it
+// that names everyone it names — with its reason for a page_not_delivered — or its Team or token; an entry of a call,
+// of no run or of nobody is not linked, and a Page made after an entry, of another step or run, or that recorded
+// another reason for the person is not its Page.
+func TestPageOfEntry(t *testing.T) {
+	row := func(id, run int64, step int32, at time.Duration, users []int64, reasons []string) dbgen.ListTimelinePagesRow {
+		return dbgen.ListTimelinePagesRow{ID: id, RunID: run, StepNumber: step, CreatedAt: t0.Add(at), UserIds: users,
+			UserReasons: reasons}
+	}
+	team := row(3, runID, 2, 0, []int64{}, []string{})
+	team.TeamID = pgtype.Int8{Int64: 3, Valid: true}
+	here := row(5, runID, 2, 0, []int64{}, []string{})
+	here.Everyone = pgtype.Text{String: "here", Valid: true}
+	// Two Pages of step 1 that both missed alice once their replies ended: the first made at +2m and ended at +6m, the
+	// second, a later Mention of her rule, made at +3m and ended at +9m.
+	first := row(6, runID, 1, 2*time.Minute, []int64{owner}, []string{PageRepliesFailed})
+	first.EndedAt = pgtype.Timestamptz{Time: t0.Add(6 * time.Minute), Valid: true}
+	second := row(7, runID, 1, 3*time.Minute, []int64{owner}, []string{PageRepliesFailed})
+	second.EndedAt = pgtype.Timestamptz{Time: t0.Add(9 * time.Minute), Valid: true}
+	pages := []dbgen.ListTimelinePagesRow{
+		row(1, runID, 1, 0, []int64{owner, bobID}, []string{"", PageNoAccountLink}),
+		team, here, row(4, deletedRunID, 1, 0, []int64{bobID}, []string{""}),
+		row(2, runID, 1, time.Minute, []int64{bobID}, []string{PageRepliesFailed}), first, second,
+	}
+	entry := func(event Event, at time.Duration, reason string, ids ...int64) TimelineEntry {
+		e := TimelineEntry{Kind: KindEscalation, Event: string(event), At: t0.Add(at), Step: ptr(1), runID: runID,
+			pagedIDs: ids}
+		if reason != "" {
+			e.Reason = &reason
+		}
+		return e
+	}
+	teamEntry := entry(EventPaged, 0, "")
+	teamEntry.Step, teamEntry.teamID = ptr(2), 3
+	hereEntry := entry(EventPaged, 0, "")
+	hereEntry.Step, hereEntry.Everyone = ptr(2), ptr("here")
+	call := entry(EventPageNotDelivered, 0, PageCallRefused, bobID)
+	call.gatewayID = 77
+	noRun := entry(EventPaged, 0, "", bobID)
+	noRun.runID = 0
+	for i, c := range []struct {
+		e    TimelineEntry
+		want int64
+	}{
+		{entry(EventPageNotDelivered, 0, PageNoAccountLink, bobID), 1},
+		{entry(EventPageNotDelivered, 5*time.Minute, PageRepliesFailed, bobID), 2},
+		{entry(EventPageNotDelivered, 5*time.Minute, PageNoAccountLink, bobID), 1},
+		{entry(EventPaged, 0, "", owner, bobID), 1},
+		{entry(EventPaged, 2*time.Minute, "", bobID), 2},
+		{teamEntry, 3},
+		{hereEntry, 5},
+		{entry(EventPageNotDelivered, 0, PageRepliesFailed, owner), 0},
+		{entry(EventPaged, -time.Minute, "", bobID), 0},
+		{entry(EventPaged, 0, ""), 0},
+		// The end of the first Page's replies at +6m is its own, though the second was made since and missed her too.
+		{entry(EventPageNotDelivered, 6*time.Minute, PageRepliesFailed, owner), 6},
+		{entry(EventPageNotDelivered, 9*time.Minute, PageRepliesFailed, owner), 7},
+		{entry(EventPaged, 2*time.Minute, "", owner), 6},
+		{entry(EventPaged, 3*time.Minute, "", owner), 7},
+	} {
+		var got int64
+		if p := pageOfEntry(pages, c.e); p != nil {
+			got = p.ID
+		}
+		if got != c.want || !pageEntry(c.e) {
+			t.Errorf("%d: page %d, want %d", i, got, c.want)
+		}
+	}
+	for _, e := range []TimelineEntry{call, noRun, {Kind: KindEscalation, Event: string(EventEscalationStepSkipped),
+		runID: runID, Step: ptr(1)}} {
+		if pageEntry(e) {
+			t.Errorf("an entry of no page by mention %+v", e)
+		}
+	}
+}
+
+// TestRunStepConditions: the conditions of the steps of a run's own copy by their numbers, any when the copy has none;
+// none for a wait, a repeat and a number the copy does not have; a copy that is no JSON array of steps fails.
+func TestRunStepConditions(t *testing.T) {
+	got, err := RunStepConditions([]byte(`[{"number":1,"kind":"page_team","working_hours_only":true},` +
+		`{"number":2,"kind":"wait","wait_seconds":600,"severity_condition":"any"},{"number":3,"kind":"repeat"},` +
+		`{"number":4,"kind":"call","severity_condition":"below_critical"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := got[1]; c == nil || *c != (StepCondition{Severity: "any", WorkingHoursOnly: true}) {
+		t.Errorf("step 1: %+v", c)
+	}
+	if c := got[4]; c == nil || *c != (StepCondition{Severity: "below_critical"}) {
+		t.Errorf("step 4: %+v", c)
+	}
+	for _, n := range []int{2, 3, 5} {
+		if c := got[n]; c != nil {
+			t.Errorf("step %d: %+v", n, c)
+		}
+	}
+	if _, err := RunStepConditions([]byte(`{`)); err == nil {
+		t.Error("a broken copy")
 	}
 }
 

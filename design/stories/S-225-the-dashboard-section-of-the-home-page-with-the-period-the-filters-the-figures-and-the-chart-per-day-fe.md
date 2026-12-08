@@ -39,7 +39,7 @@ acceptance:
   - "[C-40.FR-11, C-40.AC-8] At 360 CSS pixels wide the figures stack in one column, the chart scrolls inside its own region and the Home page does not scroll sideways, in English and in Russian; every new text exists in English and Russian, with Russian plurals, and a missing key fails `make ci` (`phone-width.spec.ts`, `home-dashboard.spec.ts`, the missing-key check of `make ci`)."
 verify: "make ci e2e-web"
 operator_attention: false
-issue: null
+issue: 832
 ---
 
 # S-225. The Dashboard section of the Home page with the period, the filters, the figures and the chart per day (FE)

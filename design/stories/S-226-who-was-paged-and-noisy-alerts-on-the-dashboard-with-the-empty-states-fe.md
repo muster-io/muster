@@ -32,7 +32,7 @@ acceptance:
   - "[C-40.FR-11, C-40.AC-8] At 360 CSS pixels wide each table scrolls inside its own region and the Home page does not scroll sideways, in English and in Russian; every new text exists in English and Russian with Russian plurals (`phone-width.spec.ts`, the missing-key check of `make ci`)."
 verify: "make ci e2e-web"
 operator_attention: false
-issue: null
+issue: 833
 ---
 
 # S-226. The tables "Who was Paged" and "Noisy alerts" of the dashboard with their empty states (FE)

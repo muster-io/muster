@@ -440,9 +440,11 @@
       "limiterPerSeconds": "Rate limit: period (seconds)",
       "lineTemplate": "Line template",
       "login": "Login",
+      "loudEvents": "Loud events",
       "messageLabels": "Labels in the message",
       "messageLanguage": "Message language",
       "name": "Name",
+      "newAlertsRemoveAck": "New Alerts remove the acknowledgement",
       "oidcEnabled": "OIDC sign-in",
       "ownMessageLabels": "Own labels in the message",
       "password": "Password",
@@ -1543,6 +1545,22 @@
       "notDelivered": "not delivered",
       "other": "Page not delivered: {{reason}}",
       "pending": "pending",
+      "person": {
+        "callBudgetUsed": "the gateway kept failing until the retries ran out",
+        "callRefused": "the gateway refused the call",
+        "callUnknown": "the gateway answered something Muster cannot classify",
+        "delivered": "{{person}} — delivered",
+        "gatewayBroken": "the gateway was Broken when the call came due",
+        "gatewayDeleted": "the gateway was deleted before the call was sent",
+        "noAccountLink": "no linked {{messenger}} account",
+        "noAccountLinkHere": "no linked account",
+        "noConfirmedContact": "no confirmed contact at the gateway",
+        "noRootMessage": "no Root message in the chain's Destinations",
+        "notDelivered": "{{person}} — not delivered",
+        "notDeliveredWhy": "{{person}} — not delivered: {{reason}}",
+        "pending": "{{person}} — pending",
+        "threadNotDelivered": "no Thread reply reached them"
+      },
       "severalReasons": "Page not delivered: {{people}} were missed for several reasons",
       "team": "Team mention: {{team}}",
       "threadNotDelivered": "Page not delivered: the Thread replies ended Not delivered"
@@ -1562,7 +1580,7 @@
       "alertGroup": "#{{number}} {{title}}",
       "byMuster": "Muster",
       "empty": "No Alert Group has run through this chain yet.",
-      "hint": "The recent Alert Groups this chain ran on: its Pages, the steps it skipped and what stopped it. Conditions of skipped steps are those the chain has now.",
+      "hint": "The recent Alert Groups this chain ran on: its Pages, the steps it skipped and what stopped it. Each run keeps the steps the chain had when it started, so a skipped step reads as it was then.",
       "noSteps": "No steps are kept for this run.",
       "ranOut": "Ran out: nobody acknowledged",
       "resolved": "Stopped: resolved by {{who}}",
@@ -2164,7 +2182,75 @@
   },
   "notificationRules": {
     "callTo": "to {{contact}}",
-    "custom": "These rules are custom: they were set through the API or by an Admin.",
+    "custom": "These rules are custom: they were set by {{name}}, through the API or by an Admin.",
+    "customOwn": "These rules are custom: they were set by you, through the API or by an Admin.",
+    "edit": "Edit sequences",
+    "editor": {
+      "actionLabel": "Action {{number}}",
+      "add": "Add action",
+      "addAfter": "Add action after action {{number}}",
+      "after": "After {{minutes}} min",
+      "again": {
+        "call": "the call again",
+        "mention": "the Mention again",
+        "same": "the same again"
+      },
+      "atOnce": "At once",
+      "blocked": "Fix the problems shown above to save.",
+      "callTo": "a call to {{contact}} through {{gateway}}",
+      "current": "The rules as they are now:",
+      "equalOrganization": "These are the Organization's rules. Saved here, they will no longer follow its changes.",
+      "firstSave": "Your rules will no longer follow the Organization's rules. 'Reset to the Organization's rules' brings that back.",
+      "firstSaveUser": "{{name}}'s rules will no longer follow the Organization's rules. 'Reset to the Organization's rules' brings that back.",
+      "gatewayAt": "Call through: action {{number}}",
+      "kinds": {
+        "call": "Call through a Notification gateway",
+        "mention": "Mention in the Thread",
+        "wait": "Wait"
+      },
+      "leave": {
+        "leave": "Leave",
+        "stay": "Stay",
+        "text": "Your changes to the Notification rules are not saved.",
+        "title": "Leave without saving?"
+      },
+      "merge": "Merge the waits",
+      "minutes_one": "minute",
+      "minutes_other": "minutes",
+      "moveDown": "Move down",
+      "moveDownAt": "Move down: action {{number}}",
+      "moveUp": "Move up",
+      "moveUpAt": "Move up: action {{number}}",
+      "optionUnavailable": "{{name}} — {{reason}}",
+      "organizationFollow": "Users who follow these rules follow a change at once.",
+      "preview": {
+        "importantly": "importantly",
+        "moment": "{{when}}: {{what}}",
+        "normally": "normally",
+        "stops": "Stops as soon as someone acknowledges, snoozes or resolves the Alert Group, or the chain stops or starts over",
+        "title": "What happens when you are Paged {{importance}}",
+        "titleOrganization": "What happens when someone who follows these rules is Paged {{importance}}",
+        "titleUser": "What happens when {{name}} is Paged {{importance}}",
+        "unreachable": "a call that reaches nobody: {{reason}}"
+      },
+      "problems": {
+        "needsPage": "A rule needs a Mention or a call.",
+        "tooMany": "A rule has at most 10 actions, waits included.",
+        "waitRange": "A wait is 1 to 60 minutes."
+      },
+      "reasons": {
+        "gatewayDeleted": "the Notification gateway was deleted",
+        "noContact": "no confirmed contact for calls and SMS"
+      },
+      "remove": "Remove",
+      "removeAt": "Remove: action {{number}}",
+      "unavailable": "unavailable: {{reason}}",
+      "waitMinutes": "Wait in minutes: action {{number}}",
+      "warnings": {
+        "waitAtEnd": "A wait at the end does nothing",
+        "waitsInRow": "Two waits in a row add up"
+      }
+    },
     "gatewayChoice": "Call through",
     "hint": "What happens when an Escalation step calls you 'normally' or 'importantly'. Muster sends no direct messages.",
     "important": "Important",
@@ -2288,8 +2374,8 @@
       "instanceLabelsHint": "A new Alert that differs from a firing one only in these labels is a Replacement: it stays in the same Alert Group and the Timeline names the label that changed."
     },
     "defaultRules": {
-      "hint": "They change through the API until an editor comes.",
-      "note": "Change them with updateOrganization, in the field notification_rules; a User who follows the Organization's rules gets the change at once.",
+      "hint": "The rules every User follows until they choose others.",
+      "note": "Change them here or through the API (updateOrganization, field notification_rules), with the same checks; a User who follows the Organization's rules gets the change at once.",
       "title": "Default notification rules"
     },
     "evaluationNote": "Changes apply to Alerts evaluated from now on; open Alert Groups keep their status.",
@@ -2760,6 +2846,21 @@
       "stale": "Someone else changed the order. Reload to see it.",
       "teamsPlus": "+ Teams from the label",
       "templateError": "Template error"
+    },
+    "loudQuiet": {
+      "ackTimeout": "Ack timeout",
+      "ackTimeoutOff": "The ack timeout is off on this Route",
+      "alwaysLoud": "Pages of Escalation chains, Reminders, Takeovers and the Mention of an Owner who loses an acknowledgement are always Loud.",
+      "intro": "Which events of this Route are Loud. A Quiet event is still delivered, without Mentions and without a sound where the messenger allows it. Whom to mention is set on each Destination.",
+      "newAlertGroup": "New Alert Group",
+      "newAlerts": "New Alerts",
+      "newAlertsRemoveAck": "New Alerts remove the acknowledgement",
+      "newAlertsRemoveAckHint": "An acknowledged Alert Group becomes firing without an Owner when a new Alert joins it; its Escalation chains, or its ack timeout, start over.",
+      "reopen": "Reopen",
+      "riseToUrgent": "Rise to critical",
+      "snoozeEnded": "End of Snooze",
+      "stormStarted": "Start of a Storm",
+      "title": "Loud and Quiet"
     },
     "matchers": {
       "hint": "An alert must match every Matcher. =~ and !~ take an RE2 regular expression that must match the whole value.",
@@ -3609,6 +3710,19 @@
       "snapshotsOf": "Stored Snapshots of {{integration}}"
     }
   },
+  "theme": {
+    "dark": "Dark",
+    "hint": "Applies at once, on this device and in your profile.",
+    "light": "Light",
+    "status": {
+      "dark": "Always dark.",
+      "light": "Always light.",
+      "systemDark": "As in the system: now dark.",
+      "systemLight": "As in the system: now light."
+    },
+    "system": "System",
+    "title": "Theme"
+  },
   "timeline": {
     "actorFromCall": "{{actor}} from a call through {{gateway}}",
     "actorVia": "{{actor}} via {{transport}}",
@@ -3673,6 +3787,8 @@
       "alertResolved_other": "{{count}} alerts resolved",
       "alertsAdded_one": "{{count}} alert added",
       "alertsAdded_other": "{{count}} alerts added",
+      "alertsAddedRemovingAck_one": "{{count}} alert added, the acknowledgement removed: {{reason}}",
+      "alertsAddedRemovingAck_other": "{{count}} alerts added, the acknowledgement removed: {{reason}}",
       "annotationsChanged": "Annotations changed",
       "autoUnacknowledged": "Unacknowledged automatically",
       "autoUnacknowledgedWith": "Unacknowledged automatically: {{reason}}",
@@ -3725,6 +3841,7 @@
     "quiet": "Quiet",
     "reasons": {
       "minimumSeverity": "Minimum severity of the Route",
+      "newAlerts": "New Alerts arrived",
       "noAnswer": "No answer to the last two Reminders",
       "ownerDeleted": "the owner was deleted",
       "ownerDisabled": "the owner was disabled"

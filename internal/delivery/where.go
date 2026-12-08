@@ -88,8 +88,11 @@ func (r pageRoot) pages() bool {
 // those whose Connection can mention the Team — a Team mention for it — or the token for everyone in the chat, as
 // mentions.Can says with what the Connection can mention (C-28.FR-2): never Telegram, a bridge only with the group
 // mentions or the token it declares, an outgoing webhook always, as data. Each target lists the people of the Page
-// it reaches and those it names by the plain name (linkPeople), and whether it is Broken, which withholds its reply
-// (C-11.FR-19). Reads only: the Enqueue of the same change locks the deliveries.
+// it reaches and those it names by the plain name (linkPeople), its type, which the Page keeps, and whether it is
+// Broken, which withholds its reply (C-11.FR-19). Reads only: the Enqueue of the same change locks the deliveries, and
+// writes one Thread reply of the Page in each target, pending or dropped, and in no other Destination: the targets
+// are Destinations where the Alert Group has a delivery that has not ended, is not retiring and is not held, which
+// that Enqueue renders without starting their Publication again.
 func (s *Service) PageTargets(ctx context.Context, tx groups.DBTX, g *groups.Group, r groups.PageRequest) (
 	[]groups.PageTarget, error) {
 	q := s.store.queries(tx)
@@ -140,7 +143,7 @@ func (s *Service) PageTargets(ctx context.Context, tx groups.DBTX, g *groups.Gro
 				continue
 			}
 		}
-		c.Withheld = root.broken
+		c.Type, c.Withheld = root.typ, root.broken
 		out = append(out, c)
 	}
 	return out, s.linkPeople(ctx, q, out, byID, r.People)

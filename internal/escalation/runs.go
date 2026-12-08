@@ -22,6 +22,7 @@ import (
 	"github.com/muster-io/muster/internal/publicid"
 	"github.com/muster-io/muster/internal/routing"
 	"github.com/muster-io/muster/internal/schedules"
+	"github.com/muster-io/muster/internal/teams"
 )
 
 // The runs of Escalation chains on Alert Groups (C-32.FR-4 to FR-7, FR-14 to FR-16, FR-18). A run is one chain on one
@@ -152,7 +153,9 @@ type StepMade struct {
 }
 
 // RunRef names a run and its chain for StepPages, with the owning Team the chain had when the run started and its
-// sources.
+// sources. WorkingHours reads the Working hours its steps use, at most once per firing (walk.workingHours); without it
+// a Page counts as made inside Working hours. Now is the business time of the firing, at which its skips are decided
+// and its Pages made; zero for the business clock's now.
 type RunRef struct {
 	ID            int64
 	PublicID      string
@@ -161,6 +164,8 @@ type RunRef struct {
 	ChainName     string
 	OwningTeamID  int64
 	Sources       []RunSource
+	WorkingHours  func(ctx context.Context) (teams.WorkingHours, error)
+	Now           time.Time
 }
 
 // RunSource is a source of a run: the Route, or a Team by id.
@@ -622,29 +627,39 @@ type Actor struct {
 	Deactivated bool
 }
 
-// RunStepView is a step a run made or skipped, with the reason of a skip and the Pages of a made step; seq is its place
-// among the steps the run made, repeated ones included (escalation_run_steps.seq).
+// RunStepView is a step a run made or skipped, with its condition, the reason of a skip and the Pages of a made step;
+// seq is its place among the steps the run made, repeated ones included (escalation_run_steps.seq).
 type RunStepView struct {
-	Number  int
-	Kind    string
-	At      time.Time
-	Outcome string
-	Reason  string
-	Pages   []RunPageView
-	seq     int
+	Number    int
+	Kind      string
+	At        time.Time
+	Outcome   string
+	Reason    string
+	Condition *groups.StepCondition
+	Pages     []RunPageView
+	seq       int
 }
 
-// RunPageView is a Page a step of a run made (EscalationRunPage): its kind, the people it names, or the Team or the
-// word for everyone in the chat of a page_team step, the Notification gateway of a call, and its outcome with the
-// reason it was not delivered.
+// RunPageView is a Page a step of a run made (EscalationRunPage): its kind, the people it names with the outcome of
+// each, or the Team or the word for everyone in the chat of a page_team step, the Notification gateway of a call, the
+// types of the Destinations its Thread replies went to, and its outcome with the reason it was not delivered.
 type RunPageView struct {
-	Kind     string
-	Users    []UserRef
-	Team     *TeamRef
-	Everyone string
-	Gateway  *GatewayRef
-	Outcome  string
-	Reason   string
+	Kind             string
+	People           []RunPagePerson
+	Team             *TeamRef
+	Everyone         string
+	Gateway          *GatewayRef
+	DestinationTypes []string
+	Outcome          string
+	Reason           string
+}
+
+// RunPagePerson is a person a Page names with the outcome of the Page for them and the reason it did not reach them
+// (EscalationRunPagePerson, C-32.FR-10, FR-12).
+type RunPagePerson struct {
+	User    UserRef
+	Outcome string
+	Reason  string
 }
 
 // RunPosition is the place of a run in the list of a chain's runs, newest first.
@@ -660,9 +675,9 @@ type RunPage struct {
 }
 
 // ChainRuns lists a page of the recent runs of the chain publicID, newest first, after the position after (C-32.FR-18,
-// "How it went"), each step with its Pages, without the steps — and so the Pages — of a run whose Alert Group's details
-// are removed (C-09.FR-16); an unknown chain is ErrNotFound. It reads the runs, then their steps, then their Pages, one
-// query each per page of runs.
+// "How it went"), each step with its condition and its Pages, without the steps — and so the Pages — of a run whose
+// Alert Group's details are removed (C-09.FR-16); an unknown chain is ErrNotFound. It reads the runs with their own
+// copies of the steps, then their steps, then their Pages, one query each per page of runs.
 func (r *Runs) ChainRuns(ctx context.Context, publicID string, after *RunPosition, limit int) (RunPage, error) {
 	q := r.queries(r.db)
 	id, err := q.GetChainID(ctx, dbgen.GetChainIDParams{OrgID: r.s.orgID, PublicID: publicID})
@@ -690,6 +705,7 @@ func (r *Runs) ChainRuns(ctx context.Context, publicID string, after *RunPositio
 	}
 	ids := make([]int64, 0, len(rows))
 	index := make(map[int64]int, len(rows))
+	conditions := make(map[int64]map[int]*groups.StepCondition, len(rows))
 	page.Runs = make([]ChainRun, len(rows))
 	now := r.s.clock.Now()
 	for i, row := range rows {
@@ -699,8 +715,13 @@ func (r *Runs) ChainRuns(ctx context.Context, publicID string, after *RunPositio
 		if detailsRemoved(row.GroupResolvedAt, row.RetentionAlertDetailsDays, now) {
 			continue
 		}
+		c, err := groups.RunStepConditions(row.Steps)
+		if err != nil {
+			return RunPage{}, fmt.Errorf("read the conditions of run %s: %w", row.PublicID, err)
+		}
 		ids = append(ids, row.ID)
 		index[row.ID] = i
+		conditions[row.ID] = c
 	}
 	if len(ids) == 0 {
 		return page, nil
@@ -711,8 +732,11 @@ func (r *Runs) ChainRuns(ctx context.Context, publicID string, after *RunPositio
 	}
 	for _, st := range steps {
 		run := &page.Runs[index[st.RunID]]
+		// The condition is that of the run's own copy of the step, which a change of the chain since leaves as it was
+		// (C-32.FR-16, P-73).
 		run.Steps = append(run.Steps, RunStepView{Number: int(st.Number), Kind: st.Kind, At: st.At.UTC(),
-			Outcome: st.Outcome, Reason: st.Reason.String, Pages: []RunPageView{}, seq: int(st.Seq)})
+			Outcome: st.Outcome, Reason: st.Reason.String, Condition: conditions[st.RunID][int(st.Number)],
+			Pages: []RunPageView{}, seq: int(st.Seq)})
 	}
 	if err := r.runPages(ctx, q, ids, index, page.Runs); err != nil {
 		return RunPage{}, fmt.Errorf("list the pages of the runs of the escalation chain %s: %w", publicID, err)
@@ -744,11 +768,24 @@ func (r *Runs) runPages(ctx context.Context, q runQueries, ids []int64, index ma
 			}
 		}
 		if cur != nil && row.UserPublicID.Valid {
-			cur.Users = append(cur.Users, UserRef{PublicID: row.UserPublicID.String, Name: row.UserName.String,
-				Login: row.UserLogin.String, Status: row.UserStatus.String})
+			cur.People = append(cur.People, personOf(row))
 		}
 	}
 	return nil
+}
+
+// personOf is the person of a row of ListRunPages with the outcome of the Page for them, as page_users holds it: a
+// person still pending on a Page that ended not delivered — that of a call that ended without a reason, as when its
+// chain or rule stopped first (C-30.FR-4), which ends the Page without settling its person — is not delivered,
+// without a reason, as the Page is.
+func personOf(row dbgen.ListRunPagesRow) RunPagePerson {
+	p := RunPagePerson{User: UserRef{PublicID: row.UserPublicID.String, Name: row.UserName.String,
+		Login: row.UserLogin.String, Status: row.UserStatus.String}, Outcome: row.UserOutcome.String,
+		Reason: row.UserReason.String}
+	if p.Outcome == groups.PagePending && row.State == groups.PageNotDelivered {
+		p.Outcome = groups.PageNotDelivered
+	}
+	return p
 }
 
 // stepOfPage is the step of steps, those of the Page's run in the order of their seqs, that made the Page row: the one
@@ -786,8 +823,11 @@ func stepOfPage(steps []RunStepView, row dbgen.ListRunPagesRow) *RunStepView {
 
 // pageOf is the Page of a row of ListRunPages, without its people.
 func pageOf(row dbgen.ListRunPagesRow) RunPageView {
-	p := RunPageView{Kind: row.Kind, Users: []UserRef{}, Everyone: row.Everyone.String, Outcome: row.State,
-		Reason: row.Reason.String}
+	p := RunPageView{Kind: row.Kind, People: []RunPagePerson{}, Everyone: row.Everyone.String, Outcome: row.State,
+		Reason: row.Reason.String, DestinationTypes: row.DestinationTypes}
+	if p.DestinationTypes == nil {
+		p.DestinationTypes = []string{}
+	}
 	if row.TeamPublicID.Valid {
 		p.Team = &TeamRef{PublicID: row.TeamPublicID.String, Name: row.TeamName.String, Slug: row.TeamSlug.String,
 			Deleted: row.TeamDeleted}

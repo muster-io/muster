@@ -24,6 +24,7 @@ import (
 	"github.com/muster-io/muster/internal/config"
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
+	"github.com/muster-io/muster/internal/db/dbtest/migrated"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/logging"
@@ -93,7 +94,7 @@ type callEnv struct {
 func setupCalls(t *testing.T, s dbtest.Server, n int) *callEnv {
 	t.Helper()
 	ctx := t.Context()
-	conn := config.Database{URL: logging.Secret(s.NewDatabase(t)), SSLMode: "disable"}
+	conn := config.Database{URL: logging.Secret(migrated.NewDatabase(t, s)), SSLMode: "disable"}
 	d, err := db.Open(ctx, conn, conn)
 	if err != nil {
 		t.Fatal(err)
@@ -101,9 +102,6 @@ func setupCalls(t *testing.T, s dbtest.Server, n int) *callEnv {
 	t.Cleanup(d.Close)
 	buf := &bytes.Buffer{}
 	logger := logging.New(&syncWriter{w: buf}, logging.LevelInfo)
-	if err := d.Migrate(ctx, logger); err != nil {
-		t.Fatal(err)
-	}
 	if err := organization.Ensure(ctx, organization.NewStore(d.Pool), logger, c0); err != nil {
 		t.Fatal(err)
 	}
@@ -369,6 +367,43 @@ func TestIntegrationCalls(t *testing.T) {
 	})
 }
 
+// TestIntegrationCallDelay is muster_gateway_call_delay_seconds on PostgreSQL, from the not_before that GetLeasedCall
+// reads: the first call to a person, made at once, observes 0; the next one, held by gateway.combine_window, observes
+// only the time after the window; a call dropped before any attempt is not observed. TestIntegrationRoundRetryAfter
+// shows a call held by the gateway's RetryAfter.
+func TestIntegrationCallDelay(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, srv dbtest.Server) {
+		const id = "CN0000000000G1"
+		e := setupCalls(t, srv, 2)
+		s := e.sender("r1", e.gateway)
+		p1, p2 := e.users[0], e.users[1]
+		before := delaysOf(t, id)
+		e.page(t, p1, e.group(t, "Disk1", "warning"))
+		e.round(t, s)
+		if d := delaysOf(t, id).since(before); len(e.gateway.sentTexts()) != 1 || d.count != 1 || d.sum != 0 {
+			t.Fatalf("the first call observed %+v", d)
+		}
+		e.business.Advance(10 * time.Second)
+		e.page(t, p1, e.group(t, "Disk2", "warning"))
+		e.business.Advance(CombineWindow - 10*time.Second + 2*time.Second)
+		e.round(t, s)
+		if d := delaysOf(t, id).since(before); len(e.gateway.sentTexts()) != 2 || d.count != 2 || !near(d.sum, 2) {
+			t.Fatalf("the call held by the window observed %+v", d)
+		}
+
+		g := e.group(t, "Disk3", "warning")
+		e.page(t, p2, g)
+		e.ack(t, g)
+		e.round(t, s)
+		if n := e.count(t, `SELECT count(*) FROM gateway_calls WHERE user_id = $1 AND state = 'dropped'`, p2); n != 1 {
+			t.Fatalf("%d calls dropped", n)
+		}
+		if d := delaysOf(t, id).since(before); len(e.gateway.sentTexts()) != 2 || d.count != 2 {
+			t.Errorf("the dropped call: %d sent, observed %+v", len(e.gateway.sentTexts()), d)
+		}
+	})
+}
+
 // TestIntegrationTwoSenders is C-30.FR-4 and NFR-4 on PostgreSQL: two senders of two replicas round concurrently over
 // the calls to many people and send each once; a replica that lost its lease during a slow call — here, whose outcome
 // never committed — is followed by the other, which sends again with the same Idempotency-Key and text, gets the
@@ -624,9 +659,9 @@ func (e *callEnv) callStep(t *testing.T, group, run int64, step int, user int64)
 // its run, combined with the call that waits for the person; right before the first attempt the call drops the Alert
 // Group whose run started over, though it still fires, and is about the other; the accepted call makes the person an
 // Assignee of its chain, recording assignees_changed, and delivers its Page, while the Page dropped ends without a
-// record; a call that ends Not delivered records page_not_delivered with the chain, the step, the person, the gateway
-// and the reason and leaves the Assignees as they were; a call being retried ends its retries once its run stopped. No
-// Alert Group here has a Destination or a Root message.
+// record and leaves its person pending; a call that ends Not delivered records page_not_delivered with the chain, the
+// step, the person, the gateway and the reason and leaves the Assignees as they were; a call being retried ends its
+// retries once its run stopped. No Alert Group here has a Destination or a Root message.
 func TestIntegrationCallPages(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, srv dbtest.Server) {
 		e := setupCalls(t, srv, 2)
@@ -674,6 +709,13 @@ func TestIntegrationCallPages(t *testing.T) {
 			AND reason IS NULL`, g2); n != 1 || e.count(t, `SELECT count(*) FROM timeline_entries
 			WHERE alert_group_id = $1 AND event IN ('page_not_delivered', 'assignees_changed')`, g2) != 0 {
 			t.Errorf("the dropped page: %d", n)
+		}
+		// Its person stays pending: the Page ends without settling them, and the runs of the chain read them as not
+		// delivered without a reason, as the Page is.
+		if n := e.count(t, `SELECT count(*) FROM pages p JOIN page_users u ON u.page_id = p.id
+			WHERE p.alert_group_id = $1 AND u.user_id = $2 AND u.outcome = 'pending' AND u.reason IS NULL`, g2,
+			p1); n != 1 {
+			t.Errorf("%d people of the dropped page still pending", n)
 		}
 
 		// Step 4 calls p2, and the gateway refuses it: page_not_delivered with the chain and the step.

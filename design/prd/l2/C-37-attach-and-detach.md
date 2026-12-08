@@ -1,6 +1,6 @@
 # C-37. Attach and Detach
 
-[L2 index](../L2.md) · Release: 0.2.x · UI: yes · Depends on: C-09, C-10, C-11, C-17, C-28, C-29, C-30, C-32, C-36
+[L2 index](../L2.md) · Release: 0.2.x · UI: yes · Depends on: C-09, C-10, C-11, C-17, C-28, C-29, C-30, C-32, C-34, C-36
 
 **Goal.** When several Alert Groups stand for one problem, a person attaches them to one of them, their main Alert
 Group: an attached Alert Group follows the main one's status, stays out of the way — its Escalation chains and timers
@@ -99,6 +99,16 @@ bulk Attach and the limit — the maintainer decided with the draft of this capa
   page lists its Alerts; a Destination it reaches meanwhile receives the line Quietly, and its `destination_joined` is
   Quiet. The main Alert Group's Severity level, Urgent flag, Teams, Destinations and Escalation chains do not take the
   attached Alert Groups' Alerts into account.
+
+  _Revised for L2 (2026-11-30, journal D768):_ whether a Maintenance window keeps an attached Alert Group back
+  (`kept_back`, C-34) is decided on its main Alert Group only: it is kept back exactly while its main Alert Group is,
+  by the main Alert Group's windows, whatever windows cover its own Route, Integrations and Teams, and the main Alert
+  Group is decided by its own Alerts (C-34.FR-8). Attached to a kept-back main Alert Group, it is kept back with
+  `maintenance_started`; attached to one that is not, it stops being kept back with `maintenance_ended`; both are Quiet,
+  as every event on it. While it is kept back nothing new is delivered for it, its line included (C-34.FR-11); when its
+  main Alert Group stops being kept back, its line is published Quietly in each Destination where it was never
+  published and brought to its current state where it was, no Thread reply "The Maintenance window ended" is sent for
+  it, and none of its own Escalation chains, ack timeout or Reminders starts (FR-5).
 - **C-37.FR-8** Detach lets the Alert Group live on its own again with the current state of its own Alerts, which still
   fire, since one whose Alerts are gone has resolved already (FR-6). It keeps the status, Owner and Snooze end it
   followed last, so that whoever handles the problem keeps it. Kept firing, it is a point at which it becomes firing
@@ -106,6 +116,13 @@ bulk Attach and the limit — the maintainer decided with the draft of this capa
   its ack timeout starts over. Kept acknowledged, its Reminders start for the Owner from the Detach; kept snoozed, its
   Snooze ends at the end it kept. The Alert Group records `detached` and the main Alert Group `alert_group_detached`,
   both with the person.
+
+  _Revised for L2 (2026-11-30, journal D768):_ a Detach, by a person or by the system, decides again whether a
+  Maintenance window keeps the Alert Group back, by its own Route, Integrations and Teams as at its creation
+  (C-34.FR-8). Kept back, it starts no chain, ack timeout or Reminder until the window stops keeping it back, and is
+  then published or brought to date, with its chains started over, as C-34.FR-18 and C-34.FR-19 say. No longer kept
+  back after its main Alert Group kept it back, it records `maintenance_ended` (C-34.FR-13) and is published, or
+  brought to date, in its Destinations as at the end of a window.
 - **C-37.FR-9** While an Alert Group is attached, the Commands Acknowledge, Unacknowledge, Resolve, Snooze and Unsnooze
   on it, from any Transport, are refused with `409` `alert_group_attached`, whose message names the main Alert Group:
   "#{N} follows #{M}; act on #{M}, or detach it first", since the next change of the main Alert Group would overwrite
@@ -233,6 +250,12 @@ Checked with the fake Alertmanager, a virtual clock, the fake messenger servers 
   warns that its chains for critical stop; the page of the main Alert Group lists it with its Alerts, the list filter
   "only attached" shows it with "→ #1287", and Detach brings its commands back, in English and in Russian, 360 CSS
   pixels wide without horizontal scrolling of the page.
+- **C-37.AC-13** _Added for L2 (2026-11-30, journal D768)._ With a Maintenance window on the Route of `#1287` only,
+  `#1288` attached to `#1287` is kept back with it and records a Quiet `maintenance_started` naming that window, and
+  its line is not published in a Destination it reaches meanwhile; when the window ends, `#1288` gets no Thread reply
+  and starts none of its chains. An Alert Group kept back by a window of its own Route and attached to `#1287` while no
+  window keeps `#1287` back records a Quiet `maintenance_ended`; detached while its own window is still active, it is
+  kept back again with `maintenance_started` and starts no chain until that window ends.
 
 ## Related ADRs
 
@@ -243,7 +266,8 @@ ADR-0004, ADR-0005, ADR-0016, ADR-0018.
 C-09 — the state machine, the list and the page; C-10 — Commands, refusals and bulk commands; C-11 — delivery of the
 line and the Thread replies; C-17 — the ack timeout and Reminders that stop and start again; C-28 — the buttons of a
 Destination; C-29 — the layout of Root messages and bridges; C-30 — acknowledgements through gateways; C-32 —
-Escalation chains and Assignees that stop and start over; C-36 — the loudness of the rows that FR-7 overrides.
+Escalation chains and Assignees that stop and start over; C-34 — the Maintenance windows whose keeping back an
+attached Alert Group takes from its main Alert Group; C-36 — the loudness of the rows that FR-7 overrides.
 
 ## Suggested story split
 

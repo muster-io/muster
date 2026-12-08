@@ -69,13 +69,37 @@ async function groupOf(pod: string): Promise<{ id: string; number: number }> {
   }
 }
 
-async function readGroup(id: string): Promise<{ status: string; reopen_count: number }> {
+async function readGroup(
+  id: string,
+): Promise<{ status: string; reopen_count: number; severity_level: string }> {
   const admin = await adminApi();
   try {
     return await admin.call("GET", `/api/v1/alert-groups/${id}`);
   } finally {
     await admin.dispose();
   }
+}
+
+/**
+ * Saves the Route's editor and waits for its PUT to answer 200 and for the editor to leave for the list, which it does
+ * only after the save: a page.goto before then drops or aborts the PUT, and the Route keeps its old values.
+ */
+async function saveRoute(page: Page): Promise<void> {
+  const [saved] = await Promise.all([
+    page.waitForResponse(
+      (r) =>
+        new URL(r.url()).pathname === `/api/v1/routes/${routeId}` && r.request().method() === "PUT",
+    ),
+    page.getByRole("button", { name: "Save" }).click(),
+  ]);
+  expect(saved.status()).toBe(200);
+  await expect(page).toHaveURL(/\/routes$/);
+}
+
+function routeRow(page: Page) {
+  return page
+    .getByTestId("route-row")
+    .filter({ has: page.getByRole("link", { name: "ag-db", exact: true }) });
 }
 
 function entry(page: Page, text: string) {
@@ -276,8 +300,12 @@ test("a raised Minimum severity of the Route makes an acknowledged warning Alert
     // The Minimum severity critical on the Route's page, then Save.
     await page.goto(`/routes/${routeId}`);
     await page.getByTestId("route-minimum-severity").selectOption("critical");
-    await page.getByRole("button", { name: "Save" }).click();
-    await expect(page.getByTestId("route-minimum-severity")).toHaveValue("critical");
+    await saveRoute(page);
+    await expect(routeRow(page).getByTestId("route-minimum-severity")).toHaveText(
+      "Minimum severity: critical",
+    );
+    // The open Alert Groups of the Route are raised in the background: the page opens once the server has done it.
+    await expect.poll(async () => (await readGroup(group.id)).severity_level).toBe("critical");
 
     await page.goto(`/alert-groups/${group.id}`);
     await expect(page.getByTestId("fact-severity")).toContainText("critical");
@@ -288,8 +316,9 @@ test("a raised Minimum severity of the Route makes an acknowledged warning Alert
     // The Route is shared with the next test: back to no Minimum severity.
     await page.goto(`/routes/${routeId}`);
     await page.getByTestId("route-minimum-severity").selectOption("none");
-    await page.getByRole("button", { name: "Save" }).click();
-    await expect(page.getByTestId("route-minimum-severity")).toHaveValue("none");
+    await saveRoute(page);
+    await expect(routeRow(page)).toHaveCount(1);
+    await expect(routeRow(page).getByTestId("route-minimum-severity")).toHaveCount(0);
   }
   expect(csp).toEqual([]);
 });
@@ -510,6 +539,15 @@ test.describe("running chains and Assignees", () => {
     page,
   }) => {
     const csp = watchCsp(page);
+    // The page reads no chain: the Timeline's words come from its entries, the condition of a skipped step from its
+    // run's own copy of the step and the messengers of an undelivered Page from the Destinations it wrote in.
+    const chainReads: string[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (/^\/api\/v1\/escalation-chains\/[^/]+$/.test(path)) {
+        chainReads.push(path);
+      }
+    });
     await signIn(page, assign.logins.ivan, TEAM_SPEC_PASSWORD);
     await page.goto(`/alert-groups/${assign.groupId}`);
 
@@ -570,6 +608,7 @@ test.describe("running chains and Assignees", () => {
     ).toHaveCount(1);
     await expect(timelineText(page, "Step 3 skipped: only for critical")).toHaveCount(1);
     await expect(timelineText(page, "Assignees: ").first()).toBeVisible();
+    expect(chainReads).toEqual([]);
     await shot(page, "alert-group-chains-and-assignees");
     expect(csp).toEqual([]);
   });

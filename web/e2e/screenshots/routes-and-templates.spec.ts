@@ -12,7 +12,7 @@
 // KubernetesContainerOOMKilled Alerts, and takes the four tabs of the preview of the Route's Root message against
 // their Alert Group, with the layout of each messenger. It deletes what it created.
 
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 import {
   adminApi,
@@ -27,7 +27,7 @@ import {
   removeTeamsBySlug,
   signInAdmin,
 } from "../support";
-import { capture, nav, organizationNav, scrollToTop } from "./capture";
+import { capture, nav, organizationNav, scrollToTop, test } from "./capture";
 
 const ROUTES = "concepts/routes-and-group-keys";
 const TEMPLATES = "configure/messages-and-templates";
@@ -181,6 +181,10 @@ test("creates a Route, edits its message, and adds a Lookup table and a Link rul
   });
   await scrollToTop(page.getByTestId("route-lifecycle"));
   await capture(page, ROUTES, "08-policy", { waitFor: page.getByTestId("route-timers") });
+  const loudQuiet = page.getByTestId("route-loud-quiet");
+  await expect(loudQuiet.getByRole("checkbox", { name: "New Alerts", exact: true })).toBeChecked();
+  await scrollToTop(loudQuiet);
+  await capture(page, ROUTES, "10-loud-and-quiet", { locator: loudQuiet, padding: 16 });
 
   await page.getByRole("button", { name: "Create", exact: true }).click();
   await expect(page).toHaveURL(/\/routes$/);

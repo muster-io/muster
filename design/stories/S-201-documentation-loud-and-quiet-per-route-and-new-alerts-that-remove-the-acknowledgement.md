@@ -11,6 +11,9 @@ files_touched:
   - docs/concepts/routes-and-group-keys.md
   - docs/concepts/statuses-and-commands.md
   - docs/concepts/what-critical-changes.md
+  - docs/concepts/alert-groups.md
+  - docs/concepts/escalation-chains.md
+  - docs/concepts/routing-to-teams.md
   - docs/outgoing-webhooks/events.md
   - docs/operations/upgrades.md
   - web/e2e/screenshots/routes-and-templates.spec.ts
@@ -21,7 +24,7 @@ acceptance:
   - "[C-36.FR-11] `make docs-check` passes: the page builds strictly, every image has alternative text, every link and anchor resolves and `docslinkcheck` finds `field.loud_quiet`; the screenshot of the section in the Route form is taken by `make docs-screenshots GUIDES=routes-and-templates`."
 verify: "make docs-check"
 operator_attention: false
-issue: null
+issue: 808
 ---
 
 # S-201. Documentation: Loud and Quiet per Route, and new Alerts that remove the acknowledgement
@@ -85,6 +88,8 @@ None.
 
 - Suggested commit: `docs: describe the loud and quiet settings of a route and new alerts that remove the acknowledgement`.
 - Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases.
+- `alert-groups.md`, `escalation-chains.md` and `routing-to-teams.md` are in `files_touched` because they stated the fixed
+  loudness or the points where chains start over, which this capability changes.
 - Placed after the form so that the screenshot shows the finished section.
 
 ## Coverage

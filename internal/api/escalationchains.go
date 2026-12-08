@@ -11,6 +11,7 @@ import (
 	"github.com/muster-io/muster/internal/api/gen"
 	"github.com/muster-io/muster/internal/destinations"
 	"github.com/muster-io/muster/internal/escalation"
+	"github.com/muster-io/muster/internal/groups"
 )
 
 // EscalationChains is what the API needs of internal/escalation: the Escalation chains with their steps (C-32).
@@ -330,6 +331,7 @@ func escalationRunOf(r escalation.ChainRun) gen.EscalationRun {
 		if st.Reason != "" {
 			step.Reason.Set(gen.EscalationSkipReason(st.Reason))
 		}
+		step.SeverityCondition, step.WorkingHoursOnly = stepConditionOf(st.Condition)
 		for j, p := range st.Pages {
 			step.Pages[j] = escalationRunPageOf(p)
 		}
@@ -352,13 +354,44 @@ func escalationRunOf(r escalation.ChainRun) gen.EscalationRun {
 	return out
 }
 
-// escalationRunPageOf is the API form of a Page a step of a run made.
+// stepConditionOf is the API form of the condition of a step of a run, as its own copy of the chain's steps has it:
+// both null for a wait or a repeat step, which take none.
+func stepConditionOf(c *groups.StepCondition) (nullable.Nullable[gen.NullableSeverityCondition],
+	nullable.Nullable[bool]) {
+	severity, hours := nullable.NewNullNullable[gen.NullableSeverityCondition](), nullable.NewNullNullable[bool]()
+	if c != nil {
+		severity.Set(gen.NullableSeverityCondition(c.Severity))
+		hours.Set(c.WorkingHoursOnly)
+	}
+	return severity, hours
+}
+
+// destinationTypesOf is the API form of the types of the Destinations a Page wrote its Thread replies in, empty for
+// none.
+func destinationTypesOf(types []string) gen.PageDestinationTypes {
+	out := make(gen.PageDestinationTypes, len(types))
+	for i, t := range types {
+		out[i] = gen.DestinationType(t)
+	}
+	return out
+}
+
+// escalationRunPageOf is the API form of a Page a step of a run made: its people both as users and, each with the
+// outcome of the Page for them, as people.
 func escalationRunPageOf(p escalation.RunPageView) gen.EscalationRunPage {
-	out := gen.EscalationRunPage{Kind: gen.EscalationRunPageKind(p.Kind), Users: make([]gen.UserRef, len(p.Users)),
-		Outcome: gen.EscalationRunPageOutcome(p.Outcome)}
-	for i, u := range p.Users {
+	out := gen.EscalationRunPage{Kind: gen.EscalationRunPageKind(p.Kind), Users: make([]gen.UserRef, len(p.People)),
+		People: make([]gen.EscalationRunPagePerson, len(p.People)), Outcome: gen.EscalationRunPageOutcome(p.Outcome),
+		DestinationTypes: destinationTypesOf(p.DestinationTypes)}
+	for i, person := range p.People {
+		u := person.User
 		login := u.Login
 		out.Users[i] = gen.UserRef{Id: u.PublicID, Name: u.Name, Login: &login, Deactivated: u.Status == "deleted"}
+		out.People[i] = gen.EscalationRunPagePerson{User: out.Users[i],
+			Outcome: gen.EscalationRunPagePersonOutcome(person.Outcome)}
+		out.People[i].Reason.SetNull()
+		if person.Reason != "" {
+			out.People[i].Reason.Set(gen.PageNotDeliveredReason(person.Reason))
+		}
 	}
 	out.Team.SetNull()
 	if p.Team != nil {

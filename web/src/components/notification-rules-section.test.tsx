@@ -5,8 +5,10 @@
 // C-30.FR-9): both rules in words; the switch unavailable without a Notification gateway and with a gateway but no
 // confirmed contact, available once a contact is confirmed; "Call" shows the important rule as a Mention with a call
 // at the same time, a wait of 5 minutes and a Mention, and "As in the Organization" brings the Organization's rules
-// back; with two gateways the profile asks which one the call uses; custom rules show in words without the switch and
-// with "Reset to the Organization's rules" — in English and in Russian.
+// back; with two gateways the profile asks which one the call uses; custom rules show in words without the switch,
+// with the text that the person, the API or an Admin set them and with "Reset to the Organization's rules"; "Edit
+// sequences" next to the rules in words opens the editor from the sequence in effect in each state (C-41.FR-1, FR-8)
+// — in English and in Russian.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -26,10 +28,13 @@ import {
   GATEWAY,
   type RulesApi,
   SECOND_GATEWAY,
+  callAt,
   contactAt,
   installRulesApi,
   mention,
   newRulesApi,
+  storeRules,
+  wait,
 } from "../test/fixtures/notification-rules";
 import { PETR, hasText, seedSession } from "../test/fixtures/schedules";
 import { NotificationRulesSection } from "./notification-rules-section";
@@ -137,6 +142,22 @@ describe("availability of the switch", () => {
     await expect.element(radio("Call")).toBeDisabled();
     await expect.element(radio("Don't call")).toBeDisabled();
     await hasText(important(), IMPORTANT);
+  });
+
+  test("a contact that outlived its deleted gateway offers no call", async () => {
+    api.gateways = [];
+    api.contacts = [contactAt(GATEWAY, "+10000000002")];
+    await renderSection();
+    await expect.element(page.getByTestId("gateway-unavailable")).toBeVisible();
+    await expect.element(radio("Call")).toBeDisabled();
+  });
+
+  test("for a person who cannot list Connections the gateways of their contacts count", async () => {
+    api.gateways = [];
+    api.contacts = [contactAt(GATEWAY, "+10000000002")];
+    await renderSection([]);
+    await expect.element(radio("Call")).toBeEnabled();
+    expect(api.calls.some((c) => c.url.startsWith("/api/v1/connections"))).toBe(false);
   });
 
   test("without a Notification gateway, in Russian", async () => {
@@ -308,5 +329,60 @@ describe("custom rules", () => {
     await expect
       .element(page.getByRole("button", { name: "Вернуть правила организации" }))
       .toBeVisible();
+    await hasText(
+      page.getByTestId("rules-custom"),
+      "Эти правила особые: их задали вы, через API или администратор.",
+    );
+    await expect.element(page.getByRole("button", { name: "Редактировать цепочки" })).toBeVisible();
+  });
+});
+
+const editorKinds = (rule: string) =>
+  page
+    .getByTestId(`editor-${rule}`)
+    .getByTestId("rule-action")
+    .elements()
+    .map((e) => e.getAttribute("data-kind"));
+
+describe("Edit sequences", () => {
+  const withCall = [callAt(GATEWAY), mention, wait(5), mention];
+  test.each([
+    ["organization", ["mention", "wait", "mention"]],
+    ["call", ["call", "mention", "wait", "mention"]],
+    ["no_call", ["mention", "wait", "mention"]],
+    ["custom", ["mention", "mention"]],
+  ] as const)(
+    "in the state %s opens the editor of both rules from the sequence in effect",
+    async (state, expected) => {
+      api.contacts = [contactAt(GATEWAY, "+10000000002")];
+      if (state === "call") {
+        storeRules(api, state, { normal: [mention], important: withCall });
+      } else if (state === "custom") {
+        storeRules(api, state, { normal: [mention, mention], important: [mention, mention] });
+      } else {
+        storeRules(api, state);
+      }
+      await renderSection();
+      const edit = page.getByRole("button", { name: "Edit sequences" });
+      await userEvent.click(edit);
+      await expect.poll(() => editorKinds("important")).toEqual(expected);
+      const normalKinds = state === "custom" ? ["mention", "mention"] : ["mention"];
+      expect(editorKinds("normal")).toEqual(normalKinds);
+      expect(page.getByTestId("rules-switch").elements()).toHaveLength(0);
+      expect(section().getByText("Managed by").elements()).toHaveLength(0);
+      await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+      await expect.element(edit).toHaveFocus();
+      expect(page.getByTestId("rules-switch").elements()).toHaveLength(state === "custom" ? 0 : 1);
+    },
+  );
+
+  test("custom rules read that the person, the API or an Admin set them", async () => {
+    storeRules(api, "custom", { normal: [mention], important: [mention] });
+    await renderSection();
+    await hasText(
+      page.getByTestId("rules-custom"),
+      "These rules are custom: they were set by you, through the API or by an Admin.",
+    );
+    await expect.element(page.getByRole("button", { name: "Edit sequences" })).toBeVisible();
   });
 });

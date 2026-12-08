@@ -6,11 +6,14 @@
 package delivery_test
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/db/dbtest"
@@ -595,6 +598,197 @@ func TestIntegrationBrokenPageReplies(t *testing.T) {
 		}
 		if h, _ := l.health(t, l.dests[0]); h != "broken" {
 			t.Errorf("destination %s, want it still broken", h)
+		}
+	})
+}
+
+// TestIntegrationPagePeopleReachedInOneDestination is C-32.FR-10 and FR-12 on PostgreSQL for the outcome of each person
+// of a Page by Mention (#656): the Page of alice and bob has a reply in each of two Destinations; the one in the first
+// is sent and mentions alice alone, the one in the second mentions both and ends Not delivered. Once both ended, the
+// worker settles the Page through the dispatcher: alice, reached in one Destination and not in the other, is
+// delivered, as a reached person is for the Assignees; bob is not delivered with not_delivered, which
+// page_not_delivered records for him alone; and the Page is delivered.
+func TestIntegrationPagePeopleReachedInOneDestination(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupLive(t, s)
+		ctx := t.Context()
+		l.fire(t, "two-places", "TwoPlaces/a")
+		l.round(t, l.a)
+		var group, del, alice, bob int64
+		if err := l.d.Pool.QueryRow(ctx, `SELECT a.id, x.id, (SELECT id FROM users WHERE login = 'alice')
+			FROM alert_groups a JOIN deliveries x ON x.alert_group_id = a.id
+			WHERE a.public_id = $1 AND x.destination_id = $2`, l.group(t, "TwoPlaces"), l.dests[0]).Scan(&group,
+			&del, &alice); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.d.Pool.QueryRow(ctx, `INSERT INTO users (org_id, public_id, login, name, role, source, status,
+			created_at, updated_at) VALUES ($1, 'SRBBBBBBBBBBB1', 'bob', 'bob', 'responder', 'local', 'active', $2, $2)
+			RETURNING id`, l.orgID, t0).Scan(&bob); err != nil {
+			t.Fatal(err)
+		}
+		var page int64
+		if err := l.d.Pool.QueryRow(ctx, `INSERT INTO pages (org_id, alert_group_id, step_number, kind, state,
+			importance, created_at) VALUES ($1, $2, 1, 'mention', 'pending', 'normal', $3) RETURNING id`, l.orgID,
+			group, t0).Scan(&page); err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range []int64{alice, bob} {
+			l.exec(t, `INSERT INTO page_users (org_id, page_id, user_id, outcome) VALUES ($1, $2, $3, 'pending')`,
+				l.orgID, page, u)
+		}
+		for _, r := range []struct {
+			dest  int64
+			state string
+			paged []int64
+		}{{l.dests[0], "sent", []int64{alice}}, {l.dests[1], "not_delivered", []int64{alice, bob}}} {
+			l.exec(t, `INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event,
+				event_seqs, loudness, mentions, state, next_attempt_at, created_at, page_id, paged_user_ids, page_source)
+				VALUES ($1, $2, $3, $4, 'paged', '{1}', 'loud', '{paged}', $5, $6, $6, $7, $8, 'route')`, l.orgID, del,
+				group, r.dest, r.state, l.business.Now(), page, r.paged)
+		}
+		w := l.worker("r1")
+		w.Pages = l.groups
+		l.round(t, w)
+		outcomes := map[int64]string{}
+		rows, err := l.d.Pool.Query(ctx, `SELECT user_id, outcome || '/' || coalesce(reason, '') FROM page_users
+			WHERE page_id = $1`, page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var id int64
+			var o string
+			if err := rows.Scan(&id, &o); err != nil {
+				t.Fatal(err)
+			}
+			outcomes[id] = o
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if outcomes[alice] != "delivered/" || outcomes[bob] != "not_delivered/not_delivered" {
+			t.Errorf("alice %q, bob %q; want alice delivered and bob not delivered with not_delivered",
+				outcomes[alice], outcomes[bob])
+		}
+		if n := l.count(t, `SELECT count(*) FROM pages WHERE id = $1 AND state = 'delivered' AND reason IS NULL
+			AND ended_at IS NOT NULL`, page); n != 1 {
+			t.Error("the page did not end delivered")
+		}
+		if n := l.count(t, `SELECT count(*) FROM timeline_entries WHERE alert_group_id = $1
+			AND event = 'page_not_delivered'`, group); n != 1 {
+			t.Errorf("%d page_not_delivered entries, want 1", n)
+		}
+		if n := l.count(t, `SELECT count(*) FROM timeline_entries WHERE alert_group_id = $1
+			AND event = 'page_not_delivered' AND reason = 'not_delivered' AND paged_user_ids = ARRAY[$2::bigint]`,
+			group, bob); n != 1 {
+			t.Error("page_not_delivered does not name bob alone with not_delivered")
+		}
+	})
+}
+
+// TestIntegrationPageKeepsDestinationTypes is C-32.FR-8, FR-19 and #763 on PostgreSQL through delivery's PageTargets
+// and Enqueue: a Page by Mention of the Route's chain, whose Destinations with the Root message are a Mattermost
+// Destination and a Broken Telegram one whose first Publication waits, writes one Thread reply of its paged in each of
+// them — sent in Mattermost, dropped in Telegram — and in no other, and keeps the types of exactly those Destinations;
+// once retention.alert_details passed since the replies were created, PruneReplies deletes them, and the paged of the
+// Timeline of the Alert Group, still open, still names both types.
+func TestIntegrationPageKeepsDestinationTypes(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupLive(t, s)
+		ctx := t.Context()
+		tgConn := l.count(t, `INSERT INTO connections (org_id, public_id, type, name, telegram_bot_api_base_url,
+			telegram_update_mode, bot_token_ciphertext, bot_token_key_id, bot_token_updated_at, limiter_limit,
+			limiter_per_seconds, created_at, updated_at) VALUES ($1, 'CNAAAAAAAAAAT1', 'telegram', 'tg',
+			'https://api.telegram.org', 'long_polling', '\x00', 'k1', $2, 30, 1, $2, $2) RETURNING id`, l.orgID, t0)
+		tg := l.count(t, `INSERT INTO destinations (org_id, public_id, type, name, connection_id, telegram_channel_id,
+			mentions, limiter_limit, limiter_per_seconds, health, created_at, updated_at) VALUES ($1, 'DSAAAAAAAAAAT1',
+			'telegram', 'alerts-tg', $2, '@alerts', '{}', 30, 1, 'healthy', $3, $3) RETURNING id`, l.orgID, tgConn, t0)
+		l.brk(t, tg)
+		l.attach(t, l.dests[0], l.dests[1], tg)
+		l.fire(t, "kept", "Kept/a")
+		l.round(t, l.a)
+		publicID := l.group(t, "Kept")
+		group := l.groupID(t, publicID)
+		// The second Mattermost Destination leaves the Route: the Alert Group keeps its delivery there, which the
+		// rendering of the Page renders, but no entry names it, so the chain does not Page there.
+		l.attach(t, l.dests[0], tg)
+		run := l.count(t, `INSERT INTO escalation_runs (org_id, public_id, alert_group_id, chain_name, sources, steps,
+			state, generation, started_at) VALUES ($1, 'ER000000000001', $2, 'Night', '[{"kind":"route"}]', '[]',
+			'running', 1, $3) RETURNING id`, l.orgID, group, t0)
+		alice := l.count(t, `SELECT id FROM users WHERE public_id = 'SRAAAAAAAAAAA1'`)
+		l.groups.SetPageTargets(l.svc)
+		var after func(context.Context)
+		if err := pgxTx(t, l, func(tx groups.DBTX) error {
+			var err error
+			after, err = l.groups.ChainStep(ctx, tx, group, func(context.Context, *groups.Group) (
+				groups.ChainProgress, error) {
+				return groups.ChainProgress{Pages: []groups.StepPage{{ChainEntry: groups.ChainEntry{Run: run,
+					ChainName: "Night", Step: 1}, Sources: []groups.PageSource{{Kind: groups.PageSourceRoute}},
+					People: []int64{alice}, Importance: "normal", RunStepSeq: 1}}}, nil
+			})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if after != nil {
+			after(ctx)
+		}
+		page := l.count(t, `SELECT id FROM pages WHERE escalation_run_id = $1`, run)
+		replies := func() []string {
+			t.Helper()
+			rows, err := l.d.Pool.Query(ctx, `SELECT d.type || '/' || r.state FROM thread_replies r
+				JOIN destinations d ON d.id = r.destination_id WHERE r.page_id = $1 ORDER BY d.type, r.id`, page)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		if got := replies(); !slices.Equal(got, []string{"mattermost/pending", "telegram/dropped"}) {
+			t.Fatalf("the thread replies of the page %v", got)
+		}
+		paged := func() []string {
+			t.Helper()
+			tl, err := l.groups.Timeline(ctx, publicID, groups.TimelineFilter{Kinds: []groups.Kind{
+				groups.KindEscalation}, Ascending: true, Limit: 50})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out []string
+			for _, e := range tl.Entries {
+				if e.Event == string(groups.EventPaged) {
+					out = append(out, strings.Join(e.DestinationTypes, ","))
+				}
+			}
+			return out
+		}
+		if got := paged(); !slices.Equal(got, []string{"mattermost,telegram"}) {
+			t.Errorf("the paged of the timeline names %v", got)
+		}
+		l.round(t, l.a)
+		if got := replies(); !slices.Equal(got, []string{"mattermost/sent", "telegram/dropped"}) {
+			t.Fatalf("the thread replies of the page after a round %v", got)
+		}
+		days := l.count(t, `SELECT retention_alert_details_days FROM organizations WHERE id = $1`, l.orgID)
+		l.business.Advance(time.Duration(days)*24*time.Hour + time.Hour)
+		if _, err := l.svc.PruneReplies(ctx, l.business.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if got := replies(); len(got) != 0 {
+			t.Fatalf("the thread replies of the page after the retention %v", got)
+		}
+		if n := l.count(t, `SELECT count(*) FROM alert_groups WHERE id = $1 AND status <> 'resolved'`, group); n != 1 {
+			t.Fatal("the alert group resolved")
+		}
+		if got := paged(); !slices.Equal(got, []string{"mattermost,telegram"}) {
+			t.Errorf("after the retention, the paged of the timeline names %v, want mattermost,telegram", got)
+		}
+		if n := l.count(t, `SELECT count(*) FROM pages WHERE id = $1 AND destination_types = '{mattermost,telegram}'`,
+			page); n != 1 {
+			t.Errorf("the page does not keep the types of its destinations")
 		}
 	})
 }

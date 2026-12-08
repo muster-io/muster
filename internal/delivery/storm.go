@@ -26,6 +26,7 @@ import (
 // Storms (C-11.FR-6, revised by C-26.FR-5): the new Alert Groups of a Route are counted over the last minute; the one
 // that makes the count exceed route.storm_threshold starts a Storm. Each Destination its Alert Groups reach, the
 // Destinations of their Teams included, then gets one Storm summary of the Route's Storm, Loud at its first Publication
+// where the Route lists storm_started as it is made and Quiet without Mentions where it does not (C-36.FR-2 to FR-4),
 // and edited Quietly as Alert Groups join, all with the Route's counts; a new Alert Group that is not Urgent is held,
 // not published, while an Urgent one is published at once, ahead in the queue. A Destination that an Alert Group joins
 // by its Alerts during the Storm (destination_joined) holds it there too and gets its summary, unless it is Urgent. The
@@ -62,6 +63,18 @@ type stormQueries interface {
 	LockActiveStorm(ctx context.Context, arg dbgen.LockActiveStormParams) (dbgen.LockActiveStormRow, error)
 	RetireStormSummary(ctx context.Context, arg dbgen.RetireStormSummaryParams) error
 	ListStormActivity(ctx context.Context, orgID int64) ([]dbgen.ListStormActivityRow, error)
+	GetStormLoudEvents(ctx context.Context, arg dbgen.GetStormLoudEventsParams) ([]string, error)
+}
+
+// stormLoud is whether the first publication of a Storm summary of the Storm id, Loud as it was created, is Loud when
+// it is made: only where the Storm's Route lists storm_started then, read in the transaction that starts it; otherwise
+// it is Quiet and carries no Mentions (C-36.FR-2 to FR-4, C-28.FR-4). It records no Timeline entry (C-11.FR-21).
+func stormLoud(ctx context.Context, q queries, org, id int64) (bool, error) {
+	loud, err := q.GetStormLoudEvents(ctx, dbgen.GetStormLoudEventsParams{OrgID: org, ID: id})
+	if err != nil {
+		return false, fmt.Errorf("read the loud events of the route of the storm %d: %w", id, err)
+	}
+	return lists(loud, MentionStormStarted), nil
 }
 
 // storm is the active Storm of a Route that a new Alert Group joined: its counts and when it started.

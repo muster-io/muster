@@ -272,7 +272,9 @@ func (f *fakeDB) GetTimerPolicy(_ context.Context, arg dbgen.GetTimerPolicyParam
 	if r == nil || arg.OrgID != orgID {
 		return dbgen.GetTimerPolicyRow{}, pgx.ErrNoRows
 	}
-	return r.timers, nil
+	p := r.timers
+	p.LoudEvents = r.LoudEvents
+	return p, nil
 }
 
 func (f *fakeDB) FindOpenGroup(_ context.Context, arg dbgen.FindOpenGroupParams) (int64, error) {
@@ -1052,11 +1054,17 @@ func newHarness(t *testing.T) *harness {
 	return h
 }
 
+// allLoud are the seven Loud events of the Paging profile, the loud_events of every Route of the tests unless one
+// says otherwise (C-36.FR-8).
+var allLoud = []string{"new_alert_group", "new_alerts", "reopen", "ack_timeout", "snooze_ended", "rise_to_urgent",
+	"storm_started"}
+
 // route adds a Route with the policy of the Paging profile.
 func (h *harness) route(id int64, publicID, name string, isDefault bool, key []string) {
 	h.db.routes[id] = &fakeRoute{LockRoutesRow: dbgen.LockRoutesRow{ID: id, PublicID: publicID, IsDefault: isDefault,
 		MinimumSeverity: "none", GroupKey: key,
-		ReopenWindowSeconds: 900, GracePeriodSeconds: 900, UrgentRiseRemovesAck: true}, name: name}
+		ReopenWindowSeconds: 900, GracePeriodSeconds: 900, UrgentRiseRemovesAck: true,
+		LoudEvents: slices.Clone(allLoud)}, name: name}
 }
 
 // alert adds a firing Alert on the Route with labels and annotations, at the Severity level, and returns its id.

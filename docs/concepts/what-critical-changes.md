@@ -31,12 +31,17 @@ Individual publication during a Storm
 
 The end of a Snooze or of an acknowledgement on a rise
 :   When a rise in Severity level makes an Alert Group Urgent, it ends a Snooze, unless the Snooze was set while the
-    Alert Group was already Urgent. It also removes the acknowledgement where the Route's setting "Rise to Urgent
+    Alert Group was already Urgent. It also removes the acknowledgement where the Route's setting "A rise to Urgent
     removes the acknowledgement" (`route.urgent_rise_removes_ack`) is on, which it is by default. The Alert Group is
-    Firing again, and the change is Loud, with the reason. It Mentions the Owner it removed and the Destination's
-    Mention entries for `rise_to_urgent` ([Loud and Quiet](loud-and-quiet.md#which-changes-are-loud),
+    Firing again, with the reason. On a Route that lists **Rise to critical**, the change is Loud and Mentions the Owner
+    it removed and the Destination's Mention entries for `rise_to_urgent`; on a Route that does not, a rise that ends a
+    Snooze is Quiet, and one that removes the acknowledgement Mentions only the Owner
+    ([Loud and Quiet](loud-and-quiet.md#which-changes-are-loud),
     [Statuses and commands](statuses-and-commands.md#transitions-muster-makes-on-its-own)). A rise that changes
-    nothing else is Quiet.
+    nothing else is Quiet. The rise is checked first: where a Route also has **New Alerts remove the acknowledgement**
+    on, an Alert that raises the Alert Group to Urgent and removes the acknowledgement does so as a rise, and not a second
+    time as a new Alert ([New Alerts remove the
+    acknowledgement](loud-and-quiet.md#the-order-against-the-rise-to-urgent)).
 
 The filter and the column of the list
 :   The list of [Alert Groups](alert-groups.md#in-the-web-ui) has the filter **Urgent**, which shows only the Urgent

@@ -89,6 +89,9 @@ func (s *fakeStore) UpdateProfile(_ context.Context, arg dbgen.UpdateProfilePara
 	for i, u := range s.users {
 		if u.ID == arg.ID {
 			s.users[i].Name, s.users[i].TimeZone, s.users[i].Language = arg.Name, arg.TimeZone, arg.Language
+			if arg.Theme.Valid {
+				s.users[i].Theme = arg.Theme.String
+			}
 			s.users[i].Version++
 			return 1, nil
 		}
@@ -124,7 +127,7 @@ func alice() dbgen.GetUserRow {
 		ID: 1, PublicID: "SRAAAAAAAAAAAA", Login: "Alice@Example.org", Name: "Alice",
 		Email: pgtype.Text{String: "alice@example.org", Valid: true}, Role: "responder", Source: "local",
 		Status: "active", HasPassword: true, TimeZone: pgtype.Text{String: "Europe/Berlin", Valid: true},
-		LastSignInAt: pgtype.Timestamptz{Time: t0, Valid: true}, CreatedAt: t0, Version: 3,
+		Theme: ThemeSystem, LastSignInAt: pgtype.Timestamptz{Time: t0, Valid: true}, CreatedAt: t0, Version: 3,
 	}
 }
 
@@ -146,7 +149,8 @@ func TestGet(t *testing.T) {
 		t.Fatal(err)
 	}
 	if u.PublicID != "SRAAAAAAAAAAAA" || u.Email != "alice@example.org" || *u.TimeZone != "Europe/Berlin" ||
-		u.Language != nil || !u.LastSignInAt.Equal(t0) || u.SignInMethod() != "local" || u.ETag() != `"3"` {
+		u.Language != nil || u.Theme != ThemeSystem || !u.LastSignInAt.Equal(t0) || u.SignInMethod() != "local" ||
+		u.ETag() != `"3"` {
 		t.Errorf("user = %+v", u)
 	}
 	if _, err := svc.Get(t.Context(), 2); !errors.Is(err, ErrNotFound) {
@@ -174,7 +178,7 @@ func TestUpdateProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u.Name != "Alice B" || u.TimeZone != nil || *u.Language != "ru" || u.Version != 4 {
+	if u.Name != "Alice B" || u.TimeZone != nil || *u.Language != "ru" || u.Theme != ThemeSystem || u.Version != 4 {
 		t.Errorf("user = %+v", u)
 	}
 	e := s.audit[0]
@@ -208,6 +212,8 @@ func TestUpdateProfile(t *testing.T) {
 		"empty zone":   {Profile{Name: "A", TimeZone: ptr("")}, "/time_zone", "invalid_format"},
 		"language":     {Profile{Name: "A", Language: ptr("de")}, "/language", "invalid_format"},
 		"longest zone": {Profile{Name: "A", TimeZone: ptr(strings.Repeat("a", 65))}, "/time_zone", "invalid_format"},
+		"theme":        {Profile{Name: "A", Theme: ptr("sepia")}, "/theme", "invalid_format"},
+		"empty theme":  {Profile{Name: "A", Theme: ptr("")}, "/theme", "invalid_format"},
 	} {
 		_, err := svc.UpdateProfile(t.Context(), 1, audit.User(1, "SRAAAAAAAAAAAA"), c.p, addr)
 		fe, ok := errors.AsType[*FieldError](err)
@@ -217,6 +223,46 @@ func TestUpdateProfile(t *testing.T) {
 	}
 	if err := (Profile{Name: "Ok", TimeZone: ptr("America/New_York"), Language: ptr("en")}).Validate(); err != nil {
 		t.Errorf("a valid profile: %v", err)
+	}
+	for _, theme := range Themes {
+		if err := (Profile{Name: "Ok", Theme: ptr(theme)}).Validate(); err != nil {
+			t.Errorf("the theme %s: %v", theme, err)
+		}
+	}
+}
+
+// TestUpdateProfileTheme is C-39.FR-1 and FR-2: the theme is written with the rest of the profile, an omitted theme
+// keeps the stored one, and a change of the theme alone is recorded in user.profile_updated with the diff /theme and
+// asks for no re-render of Root messages.
+func TestUpdateProfileTheme(t *testing.T) {
+	s := &fakeStore{users: []dbgen.GetUserRow{alice()}}
+	svc, log := newService(s)
+	actor := audit.User(1, "SRAAAAAAAAAAAA")
+	u, err := svc.UpdateProfile(t.Context(), 1, actor, Profile{Name: "Alice", TimeZone: ptr("Europe/Berlin"),
+		Theme: ptr(ThemeDark)}, netip.Addr{})
+	if err != nil || u.Theme != ThemeDark || u.Name != "Alice" || *u.TimeZone != "Europe/Berlin" {
+		t.Fatalf("user = %+v, %v", u, err)
+	}
+	e := s.audit[0]
+	if e.Action != audit.ActionProfileUpdated || string(e.Diff) != `[{"pointer":"/theme","before":"system","after":"dark"}]` {
+		t.Errorf("entry %s diff %s", e.Action, e.Diff)
+	}
+	if len(s.rerenders) != 0 || s.notified != 0 {
+		t.Errorf("a new theme alone asked to re-render %v, %d wakes", s.rerenders, s.notified)
+	}
+	if !strings.Contains(log.String(), `"pointer":"/theme"`) {
+		t.Errorf("the entry was not logged with its diff: %s", log)
+	}
+	u, err = svc.UpdateProfile(t.Context(), 1, actor, Profile{Name: "Alice A", TimeZone: ptr("Europe/Berlin")},
+		netip.Addr{})
+	if err != nil || u.Theme != ThemeDark || u.Name != "Alice A" {
+		t.Errorf("an omitted theme: %+v, %v", u, err)
+	}
+	if d := string(s.audit[1].Diff); d != `[{"pointer":"/name","before":"Alice","after":"Alice A"}]` {
+		t.Errorf("the diff of a new name with the theme left out: %s", d)
+	}
+	if !slices.Equal(s.rerenders, []int64{1}) {
+		t.Errorf("a new name asked to re-render %v", s.rerenders)
 	}
 }
 

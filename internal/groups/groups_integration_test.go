@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/auth"
@@ -26,6 +27,7 @@ import (
 	"github.com/muster-io/muster/internal/config"
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
+	"github.com/muster-io/muster/internal/db/dbtest/migrated"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/ingest"
 	ingestdb "github.com/muster-io/muster/internal/ingest/dbgen"
@@ -62,27 +64,11 @@ type env struct {
 
 var by = routing.Requester{Actor: audit.System, Transport: audit.TransportSystem}
 
-func setup(t *testing.T, s dbtest.Server) *env {
-	t.Helper()
-	ctx := t.Context()
-	conn := config.Database{URL: logging.Secret(s.NewDatabase(t)), SSLMode: "disable"}
-	d, err := db.Open(ctx, conn, conn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(d.Close)
-	var log bytes.Buffer
-	logger := logging.New(&log, logging.LevelInfo)
-	if err := d.Migrate(ctx, logger); err != nil {
-		t.Fatal(err)
-	}
-	if err := organization.Ensure(ctx, organization.NewStore(d.Pool), logger, t0); err != nil {
-		t.Fatal(err)
-	}
+// setupTemplate is a migrated database with the partitions that the tests of setup write in: those of the Audit log,
+// the Timelines and the delivery events of October 2026, and those of the Stored snapshots and their bodies of each day
+// from 1 to 11 October 2026.
+var setupTemplate = migrated.With("groups", func(ctx context.Context, pool *pgxpool.Pool) error {
 	stmts := []string{
-		// The Alerts of these tests carry the label team, by which their Routes take them; the Team label (C-25.FR-5)
-		// moves off it, so that no unknown_team_value joins their Timelines. teams_integration_test.go covers it.
-		`UPDATE organizations SET team_label = 'muster_team'`,
 		`CREATE TABLE audit_log_p202610 PARTITION OF audit_log
 			FOR VALUES FROM ('2026-10-01 00:00:00+00') TO ('2026-11-01 00:00:00+00')`,
 		`CREATE TABLE timeline_entries_p202610 PARTITION OF timeline_entries
@@ -100,9 +86,31 @@ func setup(t *testing.T, s dbtest.Server) *env {
 				day.Format(time.DateOnly)+`') TO ('`+next.Format(time.DateOnly)+`')`)
 	}
 	for _, stmt := range stmts {
-		if _, err := d.Pool.Exec(ctx, stmt); err != nil {
-			t.Fatalf("%s: %v", stmt, err)
+		if _, err := pool.Exec(ctx, stmt); err != nil {
+			return fmt.Errorf("%s: %w", stmt, err)
 		}
+	}
+	return nil
+})
+
+func setup(t *testing.T, s dbtest.Server) *env {
+	t.Helper()
+	ctx := t.Context()
+	conn := config.Database{URL: logging.Secret(s.NewDatabaseFrom(t, setupTemplate)), SSLMode: "disable"}
+	d, err := db.Open(ctx, conn, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	var log bytes.Buffer
+	logger := logging.New(&log, logging.LevelInfo)
+	if err := organization.Ensure(ctx, organization.NewStore(d.Pool), logger, t0); err != nil {
+		t.Fatal(err)
+	}
+	// The Alerts of these tests carry the label team, by which their Routes take them; the Team label (C-25.FR-5)
+	// moves off it, so that no unknown_team_value joins their Timelines. teams_integration_test.go covers it.
+	if _, err := d.Pool.Exec(ctx, `UPDATE organizations SET team_label = 'muster_team'`); err != nil {
+		t.Fatal(err)
 	}
 	org, err := organization.NewStore(d.Pool).GetOrganization(ctx)
 	if err != nil {
@@ -1926,6 +1934,373 @@ func TestIntegrationTimelineMentionEvents(t *testing.T) {
 		}
 		if n := e.count(t, `SELECT count(*) FROM delivery_events WHERE kind = 'mention_delivered'`); n != 1 {
 			t.Errorf("%d mention_delivered rows", n)
+		}
+	})
+}
+
+// TestIntegrationLoudEvents is C-36.AC-2, C-36.AC-4 and C-36.FR-2 to FR-5 on PostgreSQL: the Loud events of the Alert
+// Group's Route, read with its policy in the transaction of each change — LockRoutes and GetRoutePolicy for grouping,
+// GetTimerPolicy for the ack timeout, GetRoutePolicy for the end of a Snooze — decide the loudness its entries are
+// recorded with. On the Route "certificates" of the Informational profile, [new_alert_group], created is Loud with
+// new_alert_group, a joining Alert Quiet without Mentions and a Reopen into acknowledged Loud with the Owner alone. On
+// a Route of the Paging profile, a Reopen into firing recorded before reopen is taken off stays Loud and the next one
+// is Quiet. With no Loud event listed, a Quiet created still has its ack timeout run from its Publication, its notices
+// Quiet, until it is Unclaimed, and a Snooze that runs out records a Quiet snooze_ended: the statuses and timers are
+// those of any Route.
+func TestIntegrationLoudEvents(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		bob := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAA2", "bob"), "SRAAAAAAAAAAA2"),
+			Transport: audit.TransportUI, Permissions: []auth.Permission{groups.PermissionAcknowledge,
+				groups.PermissionSnooze}}
+		create := func(name, team string, p routing.Policy) routing.Route {
+			t.Helper()
+			r, err := e.routes.Create(ctx, by, routing.Input{Name: name, GroupKey: []string{"alertname"}, Policy: p,
+				Matchers: []routing.Matcher{{Label: "team", Op: "=", Value: team}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return r
+		}
+		rows := func(id string, kinds ...groups.Kind) string {
+			t.Helper()
+			page, err := e.groups.Timeline(ctx, id, groups.TimelineFilter{Ascending: true, Limit: 100, Kinds: kinds})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out []string
+			for _, x := range page.Entries {
+				if x.Event != "" {
+					out = append(out, fmt.Sprintf("%s/%s/%s", x.Event, x.Loudness, strings.Join(x.Mentions, ",")))
+				}
+			}
+			return strings.Join(out, " ")
+		}
+		inTx := func(f func(tx pgx.Tx) (func(context.Context), error)) {
+			t.Helper()
+			tx, err := e.d.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, err := f(tx)
+			if err != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatal(err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if after != nil {
+				after(ctx)
+			}
+		}
+		const s1, s2, s3 = "2026-10-07T11:00:00Z", "2026-10-07T12:10:00Z", "2026-10-07T12:20:00Z"
+		create("certificates", "certs", routing.Profiles()[1].Policy)
+		const ck = `{}:{alertname=\"CertExpiring\"}`
+		// The Alerts differ in a label that is no Instance label, so that the second joins as a new Alert rather than a
+		// Replacement.
+		cert := func(status, startsAt, pod string) string {
+			return alert(status, startsAt, "alertname", "CertExpiring", "team", "certs", "pod", pod, "domain",
+				pod+".example.org")
+		}
+		e.process(t, ck, cert("firing", s1, "a"))
+		gc := e.groupOf(t, "a")
+		e.clock.Advance(time.Minute)
+		e.process(t, ck, cert("firing", s1, "a"), cert("firing", s1, "b"))
+		if got := rows(gc); got != "created/loud/new_alert_group alerts_added/quiet/" {
+			t.Errorf("certificates: %s", got)
+		}
+		if _, err := e.groups.Acknowledge(ctx, bob, gc); err != nil {
+			t.Fatal(err)
+		}
+		e.clock.Advance(time.Minute)
+		e.process(t, ck, cert("resolved", s1, "a"), cert("resolved", s1, "b"))
+		e.clock.Advance(2 * time.Minute)
+		e.process(t, ck, cert("firing", s2, "a"))
+		if got := rows(gc, groups.KindStatus); !strings.HasSuffix(got, "resolved/quiet/ reopened/loud/owner") {
+			t.Errorf("a reopen into acknowledged: %s", got)
+		}
+		// A Route edit applies to the entries recorded after it only.
+		databases := create("databases", "db", routing.Profiles()[0].Policy)
+		disk := func(status, startsAt string) string {
+			return alert(status, startsAt, "alertname", "DiskFull", "team", "db", "pod", "d")
+		}
+		e.process(t, gk, disk("firing", s1))
+		gd := e.groupOf(t, "d")
+		// Each cycle resolves the Alert as it fires now and fires it again from a later start.
+		cycle := func(from, to string) {
+			t.Helper()
+			e.clock.Advance(time.Minute)
+			e.process(t, gk, disk("resolved", from))
+			e.clock.Advance(2 * time.Minute)
+			e.process(t, gk, disk("firing", to))
+		}
+		cycle(s1, s2)
+		if _, err := e.d.Pool.Exec(ctx, `UPDATE routes SET loud_events = array_remove(loud_events, 'reopen')
+			WHERE id = $1`, databases.ID); err != nil {
+			t.Fatal(err)
+		}
+		cycle(s2, s3)
+		if got := rows(gd, groups.KindStatus); got != "created/loud/new_alert_group resolved/quiet/ "+
+			"reopened/loud/reopen resolved/quiet/ reopened/quiet/" {
+			t.Errorf("databases: %s", got)
+		}
+		// No Loud event listed: the ack timeout runs from the Publication of a Quiet created until it is Unclaimed, and
+		// a Snooze runs out as on any Route, all Quietly.
+		if _, err := e.d.Pool.Exec(ctx, `UPDATE routes SET loud_events = '{}' WHERE id = $1`,
+			databases.ID); err != nil {
+			t.Fatal(err)
+		}
+		e.process(t, `{}:{alertname=\"Replication\"}`, alert("firing", s1, "alertname", "Replication", "team", "db",
+			"pod", "r"))
+		gr := e.groupOf(t, "r")
+		id := e.groupID(t, gr)
+		published := e.clock.Now()
+		if err := e.groups.MarkPublished(ctx, id, published, true); err != nil {
+			t.Fatal(err)
+		}
+		e.clock.Set(published.Add(15 * time.Minute))
+		inTx(func(tx pgx.Tx) (func(context.Context), error) { return e.groups.FireAckTimeout(ctx, tx, id) })
+		e.clock.Set(published.Add(3 * time.Hour))
+		inTx(func(tx pgx.Tx) (func(context.Context), error) { return e.groups.FireAckTimeout(ctx, tx, id) })
+		if got := rows(gr, groups.KindStatus, groups.KindTimers); got != "created/quiet/ ack_timeout/quiet/ "+
+			"notices_missed/quiet/ unclaimed/quiet/" {
+			t.Errorf("replication: %s", got)
+		}
+		if v, err := e.groups.Get(ctx, gr); err != nil || !v.Unclaimed || v.Status != groups.StatusFiring {
+			t.Errorf("replication = %+v %v", v, err)
+		}
+		until := e.clock.Now().Add(time.Hour)
+		if _, err := e.groups.Snooze(ctx, bob, gd, groups.SnoozeEnd{Until: &until}); err != nil {
+			t.Fatal(err)
+		}
+		e.clock.Set(until)
+		inTx(func(tx pgx.Tx) (func(context.Context), error) { return e.groups.EndSnooze(ctx, tx, e.groupID(t, gd)) })
+		if got := rows(gd, groups.KindStatus); !strings.HasSuffix(got, "snoozed/quiet/ snooze_ended/quiet/") {
+			t.Errorf("the end of a snooze: %s", got)
+		}
+	})
+}
+
+// TestIntegrationNewAlertsRemoveAck is C-36.FR-6, FR-7, C-36.AC-5 and AC-7 on PostgreSQL: on the Route
+// "payments-critical" with new_alerts_remove_ack on, read with its policy by grouping, a new Alert of another service
+// joining the Alert Group Alice acknowledged makes it firing without an Owner and records alerts_added of the kind alerts,
+// Loud with owner and new_alerts, from acknowledged to firing, Alice as the previous Owner and the reason code
+// new_alerts, as the system; nothing goes to the Audit log, the first acknowledgement stays Alice's, the Reminder
+// timer goes and the ack timeout starts over at 15 minutes; her next Acknowledge is an acknowledged, not a takeover. A
+// critical Alert joining an acknowledged warning Alert Group records the rise that removes the acknowledgement and
+// the Quiet alerts_added with urgent_rise_removes_ack on, and alerts_added that removes it with it off; a new Alert of a
+// snoozed Alert Group leaves it snoozed.
+func TestIntegrationNewAlertsRemoveAck(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		aliceID := e.user(t, "SRAAAAAAAAAAA1", "alice")
+		alice := groups.Caller{Actor: audit.User(aliceID, "SRAAAAAAAAAAA1"), Transport: audit.TransportUI,
+			Permissions: []auth.Permission{groups.PermissionAcknowledge, groups.PermissionSnooze}}
+		p := routing.Profiles()[0].Policy
+		p.NewAlertsRemoveAck = true
+		r, err := e.routes.Create(ctx, by, routing.Input{Name: "payments-critical", GroupKey: []string{"alertname"},
+			Policy: p, Matchers: []routing.Matcher{{Label: "team", Op: "=", Value: "payments"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		const s1 = "2026-10-07T11:00:00Z"
+		pay := func(name, service, severity string) string {
+			return alert("firing", s1, "alertname", name, "team", "payments", "service", service, "severity", severity)
+		}
+		acknowledged := func(name string) (string, int64) {
+			t.Helper()
+			key := `{}:{alertname=\"` + name + `\"}`
+			e.process(t, key, pay(name, "api", "warning"))
+			var id string
+			if err := e.d.Pool.QueryRow(ctx, `SELECT g.public_id FROM alert_group_alerts m
+				JOIN alerts a ON a.id = m.alert_id JOIN alert_groups g ON g.id = m.alert_group_id
+				WHERE a.labels->>'alertname' = $1 ORDER BY m.id DESC LIMIT 1`, name).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			gid := e.groupID(t, id)
+			if err := e.groups.MarkPublished(ctx, gid, e.clock.Now(), true); err != nil {
+				t.Fatal(err)
+			}
+			e.clock.Advance(time.Minute)
+			if _, err := e.groups.Acknowledge(ctx, alice, id); err != nil {
+				t.Fatal(err)
+			}
+			e.clock.Advance(time.Minute)
+			return id, gid
+		}
+		ga, id := acknowledged("PaymentsDown")
+		removed := e.clock.Now()
+		e.process(t, `{}:{alertname=\"PaymentsDown\"}`, pay("PaymentsDown", "api", "warning"),
+			pay("PaymentsDown", "web", "warning"))
+		v, err := e.groups.Get(ctx, ga)
+		if err != nil || v.Status != groups.StatusFiring || v.Owner != nil {
+			t.Fatalf("after the new alert = %v %+v", err, v)
+		}
+		page, err := e.groups.Timeline(ctx, ga, groups.TimelineFilter{Ascending: true, Limit: 100,
+			Kinds: []groups.Kind{groups.KindAlerts}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		x := page.Entries[len(page.Entries)-1]
+		if x.Event != string(groups.EventAlertsAdded) || x.Kind != groups.KindAlerts || x.Loudness != groups.Loud ||
+			!slices.Equal(x.Mentions, []string{"owner", "new_alerts"}) || x.From != groups.StatusAcknowledged ||
+			x.To != groups.StatusFiring || x.PreviousOwner == nil || x.PreviousOwner.PublicID != "SRAAAAAAAAAAA1" ||
+			x.ReasonCode != groups.ReasonCodeNewAlerts || x.Actor.Kind != "system" || x.Actor.Transport != "system" {
+			t.Errorf("the removal %+v", x)
+		}
+		if n := e.count(t, `SELECT count(*) FROM alert_groups WHERE id = $1 AND first_acknowledged_by_user_id = $2
+			AND owner_user_id IS NULL AND acknowledged_at IS NULL AND ack_timeout_started_at = $3`, id, aliceID,
+			removed); n != 1 {
+			t.Error("the first acknowledgement, the owner or the ack timeout is wrong")
+		}
+		if n := e.count(t, `SELECT count(*) FROM timers WHERE alert_group_id = $1 AND kind = 'ack_timeout'
+			AND notice_number = 1 AND deadline = $2`, id, removed.Add(15*time.Minute)) +
+			e.count(t, `SELECT count(*) FROM timers WHERE alert_group_id = $1 AND kind = 'reminder'`, id); n != 1 {
+			t.Error("the ack timeout did not start over, or a reminder timer is left")
+		}
+		if n := e.count(t, `SELECT count(*) FROM audit_log WHERE action LIKE 'alert_group.%'`); n != 1 {
+			t.Errorf("%d audit entries, want the acknowledgement alone", n)
+		}
+		e.clock.Advance(time.Minute)
+		if _, err := e.groups.Acknowledge(ctx, alice, ga); err != nil {
+			t.Fatal(err)
+		}
+		if n := e.count(t, `SELECT count(*) FROM timeline_entries WHERE alert_group_id = $1 AND event = 'takeover'`,
+			id) + e.count(t, `SELECT count(*) FROM timeline_entries WHERE alert_group_id = $1 AND event = 'acknowledged'`,
+			id); n != 2 {
+			t.Errorf("acknowledged again: %d acknowledged and takeover entries, want 2 acknowledged", n)
+		}
+
+		// The rise to Urgent is checked first.
+		lines := func(id string) []string {
+			t.Helper()
+			page, err := e.groups.Timeline(ctx, id, groups.TimelineFilter{Ascending: true, Limit: 100})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out []string
+			for _, x := range page.Entries {
+				if x.Event == string(groups.EventAlertsAdded) || x.Event == string(groups.EventUrgencyRaised) {
+					out = append(out, fmt.Sprintf("%s/%s/%s>%s", x.Event, x.Loudness, x.From, x.To))
+				}
+			}
+			return out
+		}
+		gr, _ := acknowledged("PaymentsLatency")
+		e.process(t, `{}:{alertname=\"PaymentsLatency\"}`, pay("PaymentsLatency", "api", "warning"),
+			pay("PaymentsLatency", "web", "critical"))
+		if got, want := lines(gr), []string{"alerts_added/quiet/>",
+			"urgency_raised/loud/acknowledged>firing"}; !slices.Equal(got, want) {
+			t.Errorf("urgent_rise_removes_ack on: %v, want %v", got, want)
+		}
+		if _, err := e.d.Pool.Exec(ctx, `UPDATE routes SET urgent_rise_removes_ack = false WHERE id = $1`,
+			r.ID); err != nil {
+			t.Fatal(err)
+		}
+		go2, _ := acknowledged("PaymentsErrors")
+		e.process(t, `{}:{alertname=\"PaymentsErrors\"}`, pay("PaymentsErrors", "api", "warning"),
+			pay("PaymentsErrors", "web", "critical"))
+		if got, want := lines(go2), []string{"alerts_added/loud/acknowledged>firing",
+			"urgency_raised/quiet/firing>firing"}; !slices.Equal(got, want) {
+			t.Errorf("urgent_rise_removes_ack off: %v, want %v", got, want)
+		}
+
+		// A snoozed Alert Group keeps its Snooze.
+		gs, _ := acknowledged("PaymentsQueue")
+		until := e.clock.Now().Add(time.Hour)
+		if _, err := e.groups.Snooze(ctx, alice, gs, groups.SnoozeEnd{Until: &until}); err != nil {
+			t.Fatal(err)
+		}
+		e.process(t, `{}:{alertname=\"PaymentsQueue\"}`, pay("PaymentsQueue", "api", "warning"),
+			pay("PaymentsQueue", "web", "warning"))
+		if v, err := e.groups.Get(ctx, gs); err != nil || v.Status != groups.StatusSnoozed {
+			t.Errorf("snoozed = %v %+v", err, v)
+		}
+	})
+}
+
+// routeTarget is where the Pages of TestIntegrationPagesOutsideWorkingHours go: one Destination of the Route, where
+// everyone has an Account link, except for a Page of carol, which finds none.
+type routeTarget struct{ carol int64 }
+
+func (r routeTarget) PageTargets(_ context.Context, _ groups.DBTX, _ *groups.Group, req groups.PageRequest) (
+	[]groups.PageTarget, error) {
+	if slices.Contains(req.People, r.carol) {
+		return nil, nil
+	}
+	return []groups.PageTarget{{DestinationID: 1, Type: "mattermost", Source: groups.PageSourceRoute,
+		Linked: req.People}}, nil
+}
+
+// TestIntegrationPagesOutsideWorkingHours is C-40.FR-6 on PostgreSQL for the write of groups: a Page of people, a Page
+// of a Team and a Page of people without a Destination, which ends at once, keep whether escalation made them outside
+// Working hours, true or false and never null, and a Page written before migration 0061 keeps null.
+func TestIntegrationPagesOutsideWorkingHours(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		e.route(t, "db", "db", "alertname")
+		e.process(t, gk, alert("firing", "2026-10-07T11:00:00Z", "alertname", "DiskFull", "team", "db", "pod", "a"))
+		var group, team int64
+		if err := e.d.Pool.QueryRow(ctx, `SELECT id FROM alert_groups WHERE public_id = $1`,
+			e.groupOf(t, "a")).Scan(&group); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.d.Pool.QueryRow(ctx, `INSERT INTO teams (org_id, public_id, name, slug, created_at, updated_at)
+			VALUES ($1, 'TMAAAAAAAAAAP1', 'Payments', 'payments', $2, $2) RETURNING id`, e.orgID, t0).Scan(
+			&team); err != nil {
+			t.Fatal(err)
+		}
+		bob, carol := e.user(t, "SRAAAAAAAAAAB1", "bob"), e.user(t, "SRAAAAAAAAAAC1", "carol")
+		e.groups.SetPageTargets(routeTarget{carol: carol})
+		route := []groups.PageSource{{Kind: groups.PageSourceRoute}}
+		step := func(n int) groups.ChainEntry { return groups.ChainEntry{Step: n} }
+		pages := []groups.StepPage{
+			{ChainEntry: step(1), Sources: route, People: []int64{bob}, Importance: "important",
+				OutsideWorkingHours: true},
+			{ChainEntry: step(2), Sources: route, People: []int64{bob}, Importance: "normal"},
+			{ChainEntry: step(3), Sources: route, Team: team, OutsideWorkingHours: true},
+			{ChainEntry: step(4), Sources: route, Team: team},
+			{ChainEntry: step(5), Sources: route, People: []int64{carol}, Importance: "normal",
+				OutsideWorkingHours: true},
+		}
+		for i := range pages {
+			pages[i].Seq = i
+		}
+		var after func(context.Context)
+		if err := pgx.BeginFunc(ctx, e.d.Pool, func(tx pgx.Tx) error {
+			var err error
+			after, err = e.groups.ChainStep(ctx, tx, group, func(context.Context, *groups.Group) (
+				groups.ChainProgress, error) {
+				return groups.ChainProgress{Pages: pages}, nil
+			})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if after != nil {
+			after(ctx)
+		}
+		var got string
+		if err := e.d.Pool.QueryRow(ctx, `SELECT string_agg(step_number || ':' || state || ':'
+			|| coalesce(outside_working_hours::text, 'null'), ' ' ORDER BY id) FROM pages WHERE alert_group_id = $1`,
+			group).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if want := "1:pending:true 2:pending:false 3:pending:true 4:pending:false 5:not_delivered:true"; got != want {
+			t.Errorf("the pages %s, want %s", got, want)
+		}
+		// A Page written as an earlier binary writes it, without the column, keeps null.
+		if _, err := e.d.Pool.Exec(ctx, `INSERT INTO pages (org_id, alert_group_id, step_number, kind, importance,
+			state, created_at) VALUES ($1, $2, 6, 'mention', 'normal', 'pending', $3)`, e.orgID, group,
+			t0); err != nil {
+			t.Fatal(err)
+		}
+		if n := e.count(t, `SELECT count(*) FROM pages WHERE outside_working_hours IS NULL AND step_number = 6`); n != 1 {
+			t.Errorf("%d pages of an earlier binary with null", n)
 		}
 	})
 }

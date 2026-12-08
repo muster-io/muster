@@ -138,6 +138,9 @@ func (f *fakeUsers) UpdateProfile(_ context.Context, id int64, _ audit.Actor, p 
 	f.profiles = append(f.profiles, p)
 	u := f.users[id]
 	u.Name, u.TimeZone, u.Language = p.Name, p.TimeZone, p.Language
+	if p.Theme != nil {
+		u.Theme = *p.Theme
+	}
 	u.Version++
 	f.users[id] = u
 	return u, nil
@@ -153,7 +156,8 @@ type testAPI struct {
 
 func user(id int64, publicID, name, role string) users.User {
 	return users.User{ID: id, PublicID: publicID, Login: name + "@example.org", Name: name, Email: name + "@example.org",
-		Role: role, Source: "local", Status: "active", HasPassword: true, CreatedAt: t0, Version: 1}
+		Role: role, Source: "local", Status: "active", HasPassword: true, Theme: users.ThemeSystem, CreatedAt: t0,
+		Version: 1}
 }
 
 func session(id int64, u users.User, state auth.SessionState) auth.Session {
@@ -530,6 +534,40 @@ func TestRequestValidation(t *testing.T) {
 	x.srv.ServeHTTP(w, r)
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("a body that is not JSON = %d", w.Code)
+	}
+}
+
+// TestRouteLoudEventsValidation is C-36.FR-1 and AC-8 at the request validation: a Loud event outside MentionEvent,
+// or new_alerts_remove_ack that is not a boolean, is 400 validation-failed at its pointer on createRoute and
+// updateRoute, before routing sees the request, while a name listed twice passes it for routing to refuse with 422.
+func TestRouteLoudEventsValidation(t *testing.T) {
+	x, fr := newRoutesAPI(t)
+	with := func(extra string) string {
+		return strings.Replace(routeBody, `"auto_unacknowledge":true`, `"auto_unacknowledge":true,`+extra, 1)
+	}
+	for _, c := range []struct{ method, path, body, pointer string }{
+		{http.MethodPost, "/api/v1/routes", with(`"loud_events":["new_alert_group","shout"]`), "/policy/loud_events/1"},
+		{http.MethodPut, "/api/v1/routes/" + routeID, with(`"loud_events":["shout"]`), "/policy/loud_events/0"},
+		{http.MethodPost, "/api/v1/routes", with(`"loud_events":"reopen"`), "/policy/loud_events"},
+		{http.MethodPut, "/api/v1/routes/" + routeID, with(`"new_alerts_remove_ack":"yes"`),
+			"/policy/new_alerts_remove_ack"},
+	} {
+		a := x.as(t, routesWriter, c.method, c.path, c.body, "If-Match", `"3"`)
+		var p struct {
+			Errors []struct{ Pointer, Code string } `json:"errors"`
+		}
+		_ = json.Unmarshal(a.body, &p)
+		if a.status != http.StatusBadRequest || a.json(t)["type"] != problemBase+"validation-failed" ||
+			len(p.Errors) == 0 || p.Errors[0].Pointer != c.pointer || p.Errors[0].Code != fieldInvalidFormat {
+			t.Errorf("%s %s = %d %s", c.method, c.body, a.status, a.body)
+		}
+	}
+	if len(fr.inputs) != 0 {
+		t.Errorf("routing got %d requests the validation refused", len(fr.inputs))
+	}
+	if a := x.as(t, routesWriter, http.MethodPut, "/api/v1/routes/"+routeID, with(`"loud_events":["reopen","reopen"]`),
+		"If-Match", `"3"`); a.status != http.StatusOK || len(fr.inputs) != 1 {
+		t.Errorf("a name twice = %d %s", a.status, a.body)
 	}
 }
 

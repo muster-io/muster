@@ -6,6 +6,8 @@ package webhooks
 import (
 	"context"
 	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,7 +81,7 @@ func TestBodyEveryRow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for i, row := range delivery.Table {
+		for i, row := range groups.Table {
 			loud := row.Loudness == groups.Loud
 			var targets []mentions.Target
 			if loud {
@@ -187,7 +189,8 @@ func TestBodyFields(t *testing.T) {
 
 // TestMentionTargetTeams is C-15.FR-11 revised for L2: in outgoing webhook data a Team is a target of the type team
 // with its slug and name — "Team from the label" one such target per Team of the Alert Group, as Resolve gives them —
-// and the On-call of a Team a user target; two mentions of everyone are one target, which has only its type.
+// and the On-call of a Team a user target; everyone is a target with its token, once per token, `all` when its entry
+// gave none, as a template's `.Mentions` reads it.
 func TestMentionTargetTeams(t *testing.T) {
 	got := MentionTargets([]mentions.Target{
 		{Kind: mentions.TargetTeam, Team: &mentions.TeamTarget{Slug: "payments", Name: "Payments"}},
@@ -195,16 +198,106 @@ func TestMentionTargetTeams(t *testing.T) {
 		{Kind: mentions.TargetTeam},
 		{Kind: mentions.TargetUser, User: &mentions.User{PublicID: "SRAAAAAAAAAAA7", Name: "Alice Smith",
 			Login: "alice"}},
-		{Kind: mentions.TargetEveryone, Everyone: "here"}, {Kind: mentions.TargetEveryone, Everyone: "channel"}})
+		{Kind: mentions.TargetEveryone, Everyone: "here"}, {Kind: mentions.TargetEveryone, Everyone: "channel"},
+		{Kind: mentions.TargetEveryone, Everyone: "here"}, {Kind: mentions.TargetEveryone}})
 	b, err := json.Marshal(got)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := `[{"type":"team","name":"Payments","slug":"payments"},{"type":"team","name":"Search","slug":"search"},` +
-		`{"type":"user","id":"SRAAAAAAAAAAA7","name":"Alice Smith","login":"alice"},{"type":"everyone"}]`
+		`{"type":"user","id":"SRAAAAAAAAAAA7","name":"Alice Smith","login":"alice"},` +
+		`{"type":"everyone","token":"here"},{"type":"everyone","token":"channel"},{"type":"everyone","token":"all"}]`
 	if string(b) != want {
 		t.Errorf("targets %s, want %s", b, want)
 	}
+}
+
+// TestBodyEveryoneToken is C-15.FR-11 with C-32.FR-11: everyone in the chat carries its token in events mode, as in
+// template mode — on paged, the token of a step "Page the whole Team" that Pages everyone, and on another Loud event
+// the token of the Destination's Mention entry — each of channel, here, all and everyone; a group, a user and a team
+// target carry no token key at all, as they leave out every field of another type. The body is valid against
+// OutgoingWebhookEvent, and each target also against WebhookMentionTarget without token, the shape of receivers
+// written before it: the field is optional and the schema takes unknown fields.
+func TestBodyEveryoneToken(t *testing.T) {
+	schema := eventSchema(t)
+	prev := previousMentionTarget(t)
+	s, f := newService(t)
+	render, err := s.eventBodies(t.Context(), f, bodyFixture(f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain := &groups.ChainEntry{Run: 3, Chain: 2, ChainPublicID: "ECAAAAAAAAAADV", ChainName: "devops", Step: 1}
+	others := []mentions.Target{{Kind: mentions.TargetGroup, Group: "sre"},
+		{Kind: mentions.TargetUser, User: &mentions.User{PublicID: "SRAAAAAAAAAAA7", Name: "Alice Smith",
+			Login: "alice"}},
+		{Kind: mentions.TargetTeam, Team: &mentions.TeamTarget{Slug: "payments", Name: "Payments"}}}
+	for _, token := range []string{mentions.EveryoneChannel, mentions.EveryoneHere, mentions.EveryoneAll,
+		mentions.EveryoneEveryone} {
+		everyone := mentions.Target{Kind: mentions.TargetEveryone, Everyone: token}
+		for _, c := range []struct {
+			name    string
+			event   groups.Recorded
+			targets []mentions.Target
+		}{
+			{"paged", groups.Recorded{Seq: 8, Event: groups.EventPaged, Loudness: groups.Loud, Chain: chain,
+				Page: &groups.Page{ID: 11, Everyone: token}}, []mentions.Target{everyone}},
+			{"created", groups.Recorded{Seq: 1, Event: groups.EventCreated, Loudness: groups.Loud},
+				append([]mentions.Target{everyone}, others...)},
+		} {
+			raw, err := render(delivery.EventBody{Event: c.event, Notify: true, Mentions: c.targets, OccurredAt: t0})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var v any
+			if err := json.Unmarshal(raw, &v); err != nil {
+				t.Fatal(err)
+			}
+			if err := schema.VisitJSON(v); err != nil {
+				t.Fatalf("%s/%s: %v\n%s", c.name, token, err, raw)
+			}
+			var b struct {
+				Mentions []map[string]any `json:"mentions"`
+			}
+			if err := json.Unmarshal(raw, &b); err != nil {
+				t.Fatal(err)
+			}
+			if len(b.Mentions) != len(c.targets) {
+				t.Fatalf("%s/%s: mentions %s", c.name, token, raw)
+			}
+			if m := b.Mentions[0]; m["type"] != "everyone" || m["token"] != token || len(m) != 2 {
+				t.Errorf("%s/%s: everyone %v, want {type:everyone token:%s}", c.name, token, m, token)
+			}
+			for _, m := range b.Mentions {
+				if _, ok := m["token"]; ok && m["type"] != "everyone" {
+					t.Errorf("%s/%s: a %s target with a token key %v", c.name, token, m["type"], m)
+				}
+				if err := prev.VisitJSON(m); err != nil {
+					t.Errorf("%s/%s: %v against the previous shape: %v", c.name, token, m, err)
+				}
+			}
+		}
+	}
+}
+
+// previousMentionTarget is WebhookMentionTarget of the API specification as it was before token: the same schema
+// without that property.
+func previousMentionTarget(t *testing.T) *openapi3.Schema {
+	t.Helper()
+	doc, err := openapi3.NewLoader().LoadFromData(spec.Spec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := doc.Components.Schemas["WebhookMentionTarget"]
+	if ref == nil || ref.Value == nil || ref.Value.Properties["token"] == nil {
+		t.Fatal("no WebhookMentionTarget with token in the specification")
+	}
+	if slices.Contains(ref.Value.Required, "token") {
+		t.Fatal("token is required in WebhookMentionTarget")
+	}
+	prev := *ref.Value
+	prev.Properties = maps.Clone(prev.Properties)
+	delete(prev.Properties, "token")
+	return &prev
 }
 
 // bodyTeams are the Teams of the Alert Groups of the tests by id: payments and the deleted search for #412.
@@ -554,7 +647,8 @@ func TestBodyPaged(t *testing.T) {
 			`[{"type":"team","name":"Payments","slug":"payments"}]`,
 			`{"users":[],"gateway":null,"reason":null,"chain":null,"step":2,"importance":null}`},
 		{"everyone", groups.EventPaged, true, chain, &groups.Page{ID: 11, Everyone: "here"},
-			[]mentions.Target{{Kind: mentions.TargetEveryone, Everyone: "here"}}, `[{"type":"everyone"}]`,
+			[]mentions.Target{{Kind: mentions.TargetEveryone, Everyone: "here"}},
+			`[{"type":"everyone","token":"here"}]`,
 			`{"users":[],"gateway":null,"reason":null,"chain":{"id":"ECAAAAAAAAAADV","name":"devops"},"step":1,` +
 				`"importance":null}`},
 		{"not delivered", groups.EventPageNotDelivered, false, chain, &groups.Page{ID: 9,

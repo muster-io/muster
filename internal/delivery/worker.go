@@ -337,6 +337,14 @@ func waitReal(ctx context.Context, d time.Duration, wake <-chan struct{}) {
 // token for Urgent edits, two for the others, when nothing else wakes the worker, against 169 and 611 refused takes and
 // a round every MinWait when the memo lasted one round and the skipped rows kept the worker awake.
 //
+// Broken fronts. The due deliveries of a Broken Destination stay at the front of their rank's range while it is Broken,
+// and every claim of the rank reads past them row by row. So the reconcile first reads, once, which ranks start with
+// such a run, due by its start and after the round's probes, so that a recovery is seen first (brokenFronts); it claims
+// those ranks past the run and the others as before (claimDeliveries). Both claims take the same rows in the same
+// order, so a run that ends or starts during the round costs speed, never order. With 37,000 due deliveries of Broken
+// Destinations at the front of rank 3 among 1,000,000, a claim of the rank takes 3 to 5 ms instead of 80; the read of
+// the fronts costs a round 0.3 to 1 ms, planning included, against 1.6 to 2.2 ms for each claim.
+//
 // Attempts at once. A round makes up to Concurrency attempts at once (batchOnce). Its own goroutine claims and
 // prepares the claimed rows one after another in the order of the claim, and only the preparation takes tokens and
 // notes a refusal in the memo, so the ranks, the memo and the order of the tokens above are those of one attempt at a
@@ -406,7 +414,9 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 	start := w.Lease.Clocks.Business.Now()
 	memo, memoErr := w.memoOf(ctx, org, start)
 	defer w.keepMemo(org, memo)
+	broken, frontsErr := w.brokenFronts(ctx, org, start)
 	ctx = context.WithValue(ctx, refusedKey{}, memo)
+	ctx = context.WithValue(ctx, frontsKey{}, broken)
 	f := newFlight(w.concurrency())
 	if w.Concurrency <= 0 {
 		f.narrow()
@@ -424,9 +434,10 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 	// Ranks 3, 4 and 5 again, due now: one batch of each between two batches of rank 6.
 	live := []pass{{w.claimDeliveries(false, false, time.Time{}, time.Time{}), w.startDelivery},
 		{w.claimReplies(time.Time{}), w.startReply}, {w.claimEvents(time.Time{}), w.startEvent}}
-	// The first error of each rank, rank 1's at 0, and the memo's: the loops may claim a rank many times.
-	errs := make([]error, 2+len(passes), 3+len(passes))
-	errs = append(errs, memoErr)
+	// The first error of each rank, rank 1's at 0, the memo's and the Broken fronts': the loops may claim a rank many
+	// times.
+	errs := make([]error, 2+len(passes), 4+len(passes))
+	errs = append(errs, memoErr, frontsErr)
 	keep := func(i int, err error) {
 		if errs[i] == nil {
 			errs[i] = err
@@ -705,11 +716,36 @@ func refusedUrgent(ctx context.Context, at time.Time, bounded, configurationOnly
 	return dests, conns
 }
 
+// rank is a rank of ClaimDueDeliveries: Urgent or not, configuration edits or the rest.
+type rank struct{ urgent, configurationOnly bool }
+
+type frontsKey struct{}
+
+// brokenFronts are the ranks of the Organization org whose front is Broken by due, the start of the round: whose first
+// due deliveries all belong to Broken Destinations (BrokenFronts). The round claims them past that run
+// (claimDeliveries). A failed read names none, so that ClaimDueDeliveries claims every rank, the same rows, only
+// slower behind such a run; the round goes on and fails, as when the memo cannot be read.
+func (w *Worker) brokenFronts(ctx context.Context, org int64, due time.Time) (map[rank]bool, error) {
+	rows, err := w.Store.q().BrokenFronts(ctx, dbgen.BrokenFrontsParams{OrgID: org, Due: due.UTC()})
+	if err != nil {
+		return nil, fmt.Errorf("read the broken fronts of the due deliveries: %w", err)
+	}
+	broken := map[rank]bool{}
+	for _, r := range rows {
+		if r.Broken.Bool {
+			broken[rank{urgent: r.Urgent, configurationOnly: r.ConfigurationOnly}] = true
+		}
+	}
+	return broken, nil
+}
+
 // claimDeliveries is the claim of the due deliveries of an Organization of one rank — Urgent or not, configuration
 // edits or the rest — in the order of ClaimDueDeliveries: the earliest first, then the one delivered longest ago. A
 // non-zero until claims only the deliveries due by then; an Urgent claim skips the limiters of the memo as they stand
-// at at, the start of its step of the visit, or when it claims for a zero at. A delivery's attempt is keyed by its Root
-// message.
+// at at, the start of its step of the visit, or when it claims for a zero at. A rank whose front was Broken at the
+// start of the round (brokenFronts) is claimed with ClaimDueDeliveriesPastBroken, which takes the same rows past the
+// due work of Broken Destinations at the front of the range, the others with ClaimDueDeliveries, which costs less to
+// plan. A delivery's attempt is keyed by its Root message.
 func (w *Worker) claimDeliveries(urgent, configurationOnly bool, until, at time.Time) claimFunc {
 	return func(ctx context.Context, org int64) ([]claimedRow, error) {
 		dests, conns := refusedOf(ctx)
@@ -717,12 +753,23 @@ func (w *Worker) claimDeliveries(urgent, configurationOnly bool, until, at time.
 			dests, conns = refusedUrgent(ctx, cmp.Or(at, w.Lease.Clocks.Business.Now()), !until.IsZero(),
 				configurationOnly)
 		}
+		broken, _ := ctx.Value(frontsKey{}).(map[rank]bool)
+		past := broken[rank{urgent: urgent, configurationOnly: configurationOnly}]
 		rows, err := db.Claim(ctx, w.Store.begin, w.Lease, w.batch(),
 			func(ctx context.Context, tx pgx.Tx, p db.ClaimParams) ([]dbgen.ClaimDueDeliveriesRow, error) {
-				return w.Store.queries(tx).ClaimDueDeliveries(ctx, dbgen.ClaimDueDeliveriesParams{OrgID: org,
-					Owner: p.Owner, LeaseUntil: p.LeaseUntil, Due: dueBy(p.Due, until), Now: p.Now, Urgent: urgent,
-					ConfigurationOnly: configurationOnly, SkipDestinations: dests, SkipConnections: conns,
-					Lim: p.Limit})
+				q := w.Store.queries(tx)
+				arg := dbgen.ClaimDueDeliveriesParams{OrgID: org, Owner: p.Owner, LeaseUntil: p.LeaseUntil,
+					Due: dueBy(p.Due, until), Now: p.Now, Urgent: urgent, ConfigurationOnly: configurationOnly,
+					SkipDestinations: dests, SkipConnections: conns, Lim: p.Limit}
+				if !past {
+					return q.ClaimDueDeliveries(ctx, arg)
+				}
+				rows, err := q.ClaimDueDeliveriesPastBroken(ctx, dbgen.ClaimDueDeliveriesPastBrokenParams(arg))
+				out := make([]dbgen.ClaimDueDeliveriesRow, len(rows))
+				for i, r := range rows {
+					out[i] = dbgen.ClaimDueDeliveriesRow(r)
+				}
+				return out, err
 			})
 		if err != nil {
 			return nil, fmt.Errorf("claim the due deliveries: %w", err)
@@ -757,27 +804,49 @@ func dueBy(due, until time.Time) time.Time {
 
 // next is how long until a delivery, a Thread reply, a head event of an outgoing webhook or a Broken probe of the
 // Organization can be claimed, at most limit (NextDeliveryWork): the work of the limiters the memo still waits for
-// counts only from their token's time plus TokenMargin.
+// counts only from their token's time plus TokenMargin. The work behind a leased first row of its queue is read
+// (NextLeasedWork) only when no free work is due now: free work due now makes the wait end at once anyway.
 func (w *Worker) next(ctx context.Context, org int64, limit time.Duration) (time.Duration, error) {
 	realNow := w.Lease.Clocks.Real.Now().UTC()
 	now := w.Lease.Clocks.Business.Now()
 	dests, conns, wake := w.waiting(org, now)
-	r, err := w.Store.q().NextDeliveryWork(ctx, dbgen.NextDeliveryWorkParams{OrgID: org, Now: realNow,
+	q := w.Store.q()
+	r, err := q.NextDeliveryWork(ctx, dbgen.NextDeliveryWorkParams{OrgID: org, Now: realNow,
 		SkipDestinations: dests, SkipConnections: conns})
 	if err != nil {
 		return 0, fmt.Errorf("read when the next delivery is due: %w", err)
+	}
+	free, leaseEnd := r.FreeAt, r.LeaseEnd
+	leased := len(r.LeasedDestinations) > 0 || r.ReplyLeased || r.EventLeased
+	if leased && (free.Year() <= 1 || free.After(now)) {
+		b, err := q.NextLeasedWork(ctx, dbgen.NextLeasedWorkParams{OrgID: org, Now: realNow,
+			SkipDestinations: dests, SkipConnections: conns, Destinations: r.LeasedDestinations,
+			Replies: r.ReplyLeased, Events: r.EventLeased})
+		if err != nil {
+			return 0, fmt.Errorf("read when the work behind the leased rows is due: %w", err)
+		}
+		free, leaseEnd = earliest(free, b.FreeAt), earliest(leaseEnd, b.LeaseEnd)
 	}
 	d := limit
 	if !wake.IsZero() {
 		d = min(d, wake.Sub(now))
 	}
-	if r.FreeAt.Year() > 1 {
-		d = min(d, r.FreeAt.Sub(now))
+	if free.Year() > 1 {
+		d = min(d, free.Sub(now))
 	}
-	if r.LeaseEnd.Year() > 1 {
-		d = min(d, r.LeaseEnd.Sub(realNow))
+	if leaseEnd.Year() > 1 {
+		d = min(d, leaseEnd.Sub(realNow))
 	}
 	return d, nil
+}
+
+// earliest is the earlier of two times that NextDeliveryWork and NextLeasedWork come back with, of which the zero time
+// is none.
+func earliest(a, b time.Time) time.Time {
+	if a.Year() <= 1 || b.Year() > 1 && b.Before(a) {
+		return b
+	}
+	return a
 }
 
 // attempt is a delivery that has its tokens and is about to be called; late says that its Publication carries the
@@ -1048,7 +1117,15 @@ func (w *Worker) prepare(ctx context.Context, org, id int64, win *editWindow) (a
 			if a.message, a.late, err = publicationNotes(ctx, q, org, row, a.message); err != nil {
 				return err
 			}
-			loud, ms := publicationLoudness(row.PublicationLoud, row.StormID.Valid)
+			// The first publication of a Storm summary reads its Route's storm_started on every attempt, a retry included,
+			// on purpose: it follows the Route at the moment delivery decides, and records no Timeline entry that could
+			// keep an earlier decision (C-36.FR-4, C-11.FR-21).
+			if row.StormID.Valid && row.PublicationLoud.Bool {
+				if a.row.PublicationLoud.Bool, err = stormLoud(ctx, q, org, row.StormID.Int64); err != nil {
+					return err
+				}
+			}
+			loud, ms := publicationLoudness(a.row.PublicationLoud, row.StormID.Valid)
 			if a.resolved, err = w.targets(ctx, tx, org, d, row.AlertGroupID, row.StormID.Int64, 0, loud,
 				ms); err != nil {
 				return err
@@ -1085,10 +1162,11 @@ func unpublished(row dbgen.GetLeasedDeliveryRow) bool {
 }
 
 // publicationLoudness is the loudness and Mentions of a first Publication: Loud with new_alert_group when it comes
-// from `created` or a recovery finds its Alert Group firing, and with storm_started when it is a Storm summary
-// (C-28.FR-7); Quiet otherwise — in a Destination
-// added to the Route, after a Storm, late, published again after a deletion, or recovered while not firing
-// (C-11.FR-6, FR-11, FR-13, FR-14, FR-19).
+// from a Loud `created` or destination_joined or a recovery finds its Alert Group firing on a Route that lists
+// new_alert_group, and with storm_started when it is a Storm summary whose Route lists storm_started as it is made
+// (C-28.FR-7, C-36.FR-2 to FR-4, prepare); Quiet otherwise — in a Destination added to the Route, after a Storm, late,
+// published again after a deletion, recovered while not firing, or made Quiet by the Route's Loud events
+// (C-11.FR-6, FR-11, FR-13, FR-14, FR-19, C-36.FR-3).
 func publicationLoudness(loud pgtype.Bool, summary bool) (groups.Loudness, []groups.Mention) {
 	switch {
 	case summary && loud.Valid && loud.Bool:

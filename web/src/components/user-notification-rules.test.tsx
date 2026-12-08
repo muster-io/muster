@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-// A User's Notification rules on their page in a real browser (C-31.FR-4): both rules in words with the switch and
-// "Reset to the Organization's rules", which users:write changes, and read-only for a viewer without it; a call only
-// for a gateway at which the User has a confirmed contact, the note naming the User otherwise.
+// A User's Notification rules on their page in a real browser (C-31.FR-4, C-41.FR-3, FR-7, C-41.AC-3, AC-6): both
+// rules in words with the switch and "Reset to the Organization's rules", which users:write changes, and read-only
+// without "Edit sequences" for a viewer without it; a refused read shown; "Edit sequences" for users:write opening the
+// editor that names the User and saves custom rules with If-Match; a call only for a gateway at which the User has a
+// confirmed contact, the note naming the User otherwise.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -22,6 +24,7 @@ import i18n from "../i18n";
 import {
   GATEWAY,
   type RulesApi,
+  SECOND_GATEWAY,
   contactAt,
   installRulesApi,
   mention,
@@ -150,6 +153,16 @@ describe("an Admin", () => {
       "Важное: упоминание в треде и звонок на +10000000002 одновременно, ещё раз через 5 минут.",
     );
   });
+
+  test("custom rules name the User among who may have set them, in Russian too", async () => {
+    api.stored = { ...api.stored, state: "custom", normal: [mention], important: [mention] };
+    await i18n.changeLanguage("ru");
+    await renderRules(true);
+    await hasText(
+      page.getByTestId("rules-custom"),
+      "Эти правила особые: их задал пользователь Petr Example, администратор или кто-то через API.",
+    );
+  });
 });
 
 describe("anyone without users:write", () => {
@@ -165,9 +178,84 @@ describe("anyone without users:write", () => {
   test("sees no Reset on custom rules", async () => {
     api.stored = { ...api.stored, state: "custom", normal: [mention], important: [mention] };
     await renderRules(false);
-    await hasText(page.getByTestId("rules-custom"), "These rules are custom");
+    await hasText(
+      page.getByTestId("rules-custom"),
+      "These rules are custom: they were set by Petr Example, through the API or by an Admin.",
+    );
     expect(
       page.getByRole("button", { name: "Reset to the Organization's rules" }).elements(),
     ).toHaveLength(0);
+  });
+
+  test("sees no Edit sequences", async () => {
+    await renderRules(false);
+    await hasText(page.getByTestId("rule-normal"), "Normal: a Mention in the Thread");
+    expect(page.getByRole("button", { name: "Edit sequences" }).elements()).toHaveLength(0);
+  });
+
+  test("a refused read of another User's rules shows the refusal", async () => {
+    api.readStatus = 403;
+    await renderRules(false);
+    await hasText(card(), "You do not have permission to do this.");
+    expect(page.getByTestId("rule-normal").elements()).toHaveLength(0);
+  });
+});
+
+describe("Edit sequences, for users:write", () => {
+  test("opens the editor of the User's rules, which saves them as custom with If-Match", async () => {
+    await renderRules(true);
+    await userEvent.click(page.getByRole("button", { name: "Edit sequences" }));
+    const editor = page.getByTestId("notification-rules-editor");
+    await expect.element(editor).toBeVisible();
+    await hasText(
+      editor,
+      "Petr Example's rules will no longer follow the Organization's rules. 'Reset to the Organization's rules' brings that back.",
+    );
+    await expect
+      .element(
+        editor.getByRole("heading", { name: "What happens when Petr Example is Paged normally" }),
+      )
+      .toBeVisible();
+    expect(editor.getByText("Managed by").elements()).toHaveLength(0);
+    const normal = page.getByTestId("editor-normal");
+    await userEvent.click(normal.getByRole("button", { name: "Add action", exact: true }));
+    await userEvent.selectOptions(
+      normal.getByRole("combobox", { name: "Action 2", exact: true }),
+      "wait",
+    );
+    await userEvent.fill(
+      normal.getByRole("spinbutton", { name: "Wait in minutes: action 2", exact: true }),
+      "10",
+    );
+    await userEvent.click(normal.getByRole("button", { name: "Add action", exact: true }));
+    await hasText(normal, "After 10 min: the Mention again");
+    await userEvent.click(editor.getByRole("button", { name: "Save", exact: true }));
+    await expect.element(editor).not.toBeInTheDocument();
+    const put = api.calls.filter((c) => c.method === "PUT").at(-1);
+    expect(put?.url).toBe(`/api/v1/users/${USER.id}/notification-rules`);
+    expect(put?.ifMatch).toBe('"1"');
+    expect(put?.body).toMatchObject({
+      state: "custom",
+      normal: [{ kind: "mention" }, { kind: "wait", wait_seconds: 600 }, { kind: "mention" }],
+    });
+    await hasText(page.getByTestId("rules-custom"), "These rules are custom");
+    await expect.element(page.getByRole("button", { name: "Edit sequences" })).toHaveFocus();
+  });
+
+  test("lists a gateway without the User's contact as unavailable, naming them", async () => {
+    api.gateways = [GATEWAY, SECOND_GATEWAY];
+    await renderRules(true);
+    await userEvent.click(page.getByRole("button", { name: "Edit sequences" }));
+    const normal = page.getByTestId("editor-normal");
+    await userEvent.selectOptions(
+      normal.getByRole("combobox", { name: "Action 1", exact: true }),
+      "call",
+    );
+    const through = normal.getByRole("combobox", { name: "Call through: action 1", exact: true });
+    const options = [...through.element().querySelectorAll("option")];
+    expect(options.map((o) => [o.textContent, o.disabled])).toEqual([
+      ["Example Gateway", false],
+      ["Backup Gateway — Petr Example has no confirmed contact for calls and SMS.", true],
+    ]);
   });
 });

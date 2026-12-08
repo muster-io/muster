@@ -8,7 +8,7 @@
 // shows its loading, empty, refused and failed states, in English and in Russian.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useState } from "react";
+import { act, useState } from "react";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -140,6 +140,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   await i18n.changeLanguage("en");
 });
@@ -174,6 +175,22 @@ async function renderPreview(props: Parameters<typeof Harness>[0] = {}) {
       </QueryClientProvider>
     </I18nextProvider>,
   );
+}
+
+/**
+ * Moves the fake clock, and lets React render what the timers that ran changed and run its effects, the preview's
+ * request included, before it returns.
+ */
+async function advance(ms: number) {
+  const previous: unknown = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  try {
+    await act(async () => {
+      vi.advanceTimersByTime(ms);
+    });
+  } finally {
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previous);
+  }
 }
 
 const groups = () => page.getByTestId("delivery-group");
@@ -271,13 +288,21 @@ describe("the preview Where alerts go", () => {
         release = () =>
           resolve(reply(200, previewOf(deliveryOf({ alert_groups: [DEVOPS_GROUP] }), 1)));
       });
+    // The pause runs on a clock the test moves, so a slow runner cannot end it in the middle of the burst.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await page.getByRole("button", { name: "warning" }).click();
+    await advance(PREVIEW_PAUSE - 1);
+    // A change before the pause ends starts it again; nothing is asked before it ends, and the list stays.
     await page.getByRole("button", { name: "critical" }).click();
-    // Nothing is asked before the pause ends; the list stays.
+    await advance(PREVIEW_PAUSE - 1);
     expect(server.bodies).toHaveLength(1);
     expect(groups().elements()).toHaveLength(2);
-    await vi.waitFor(() => expect(server.bodies).toHaveLength(2), { timeout: PREVIEW_PAUSE * 10 });
+    await advance(1);
+    expect(server.bodies).toHaveLength(2);
     expect(server.bodies[1]?.minimum_severity).toBe("critical");
+    // The Query notifications that wait on the fake clock run before the real clock takes over again.
+    vi.runOnlyPendingTimers();
+    vi.useRealTimers();
     await expect.element(page.getByText("Updating…")).toBeVisible();
     expect(groups().elements()).toHaveLength(2);
     release?.();
@@ -313,12 +338,17 @@ describe("the preview Where alerts go", () => {
   });
 
   test("asks nothing for a new Route without a Matcher", async () => {
+    // The pause that the render starts runs on a clock the test moves, so the test ends it without waiting.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await renderPreview({ enabled: false });
     await expect
       .element(page.getByTestId("delivery-preview-needs-matchers"))
       .toHaveTextContent("Add a Matcher to see where alerts go.");
-    await new Promise((done) => setTimeout(done, PREVIEW_PAUSE + 200));
+    await advance(PREVIEW_PAUSE);
     expect(server.bodies).toHaveLength(0);
+    // The Query notifications that wait on the fake clock run before the real clock takes over again.
+    vi.runOnlyPendingTimers();
+    vi.useRealTimers();
   });
 
   test("tells a refusal about the fields, and a failure with its reason", async () => {

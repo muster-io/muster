@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-// "Personal notification rules" of the profile (C-31.FR-4, FR-5, C-30.FR-9): the normal and the important rule in
-// words, and the switch "Also call through the Notification gateway" with "As in the Organization", "Call" and "Don't
-// call". The switch is unavailable without a Notification gateway ("Unavailable: ...") and until the person has a
-// confirmed contact at one ("Confirm your contact for calls and SMS below first."); with contacts at several gateways
-// the person chooses which one the call uses. Custom rules, set through the API or by an Admin, show in words without
-// the switch and with "Reset to the Organization's rules". NotificationRulesBody is the same view on a User's page.
+// "Personal notification rules" of the profile (C-31.FR-4, FR-5, C-30.FR-9, C-41.FR-1): the normal and the important
+// rule in words with "Edit sequences", which opens the editor of both rules as whole sequences, and the switch "Also
+// call through the Notification gateway" with "As in the Organization", "Call" and "Don't call". The switch is
+// unavailable without a Notification gateway ("Unavailable: ...") and until the person has a confirmed contact at one
+// ("Confirm your contact for calls and SMS below first."); with contacts at several gateways the person chooses which
+// one the call uses. Custom rules, set by the person, through the API or by an Admin, show in words without the switch
+// and with "Reset to the Organization's rules". NotificationRulesBody is the same view on a User's page.
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useListConnections } from "../api/gen/endpoints/connections/connections";
 import { useListMyGatewayContacts } from "../api/gen/endpoints/notification-gateways/notification-gateways";
+import { useGetOrganization } from "../api/gen/endpoints/organization/organization";
 import {
   getGetMyNotificationRulesQueryKey,
   resetMyNotificationRules,
@@ -32,6 +34,7 @@ import { confirmedContact, ruleWords } from "../lib/notification-rules";
 import { useCan } from "./app-shell";
 import { DocsLink } from "./docs-link";
 import { GatewayUnavailable } from "./gateway-unavailable";
+import { NotificationRulesEditor } from "./notification-rules-editor";
 import { Alert, AlertDescription } from "./ui/alert";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
@@ -39,8 +42,8 @@ import { Label } from "./ui/label";
 import { NativeSelect, NativeSelectOption } from "./ui/native-select";
 
 /**
- * The Notification gateways a person can see: those of the list of Connections, then any gateway only a contact names,
- * for a person who cannot read Connections.
+ * The Notification gateways a person can see: those of the list of Connections, or, for a person who cannot read
+ * Connections, those their contacts name. A contact may outlive its deleted gateway, which the list leaves out.
  */
 export function useKnownGateways(contacts: readonly GatewayContact[]): {
   gateways: EntityRef[];
@@ -50,7 +53,7 @@ export function useKnownGateways(contacts: readonly GatewayContact[]): {
   const canRead = useCan("connections:read");
   const list = useListConnections({ role: "gateway", limit: 500 }, { query: { enabled: canRead } });
   const gateways: EntityRef[] = (list.data?.items ?? []).map((c) => ({ id: c.id, name: c.name }));
-  for (const c of contacts) {
+  for (const c of canRead ? [] : contacts) {
     if (!gateways.some((g) => g.id === c.connection.id)) {
       gateways.push(c.connection);
     }
@@ -69,6 +72,10 @@ export interface RulesBodyProps {
   pending: boolean;
   error: unknown;
   onChange: (update: NotificationRulesUpdate) => void;
+  /** Opens the editor of whole sequences; without it there is no "Edit sequences". */
+  onEdit?: () => void;
+  /** The "Edit sequences" button, which takes the focus back when the editor closes. */
+  editRef?: RefObject<HTMLButtonElement | null>;
 }
 
 const STATES: NotificationRulesState[] = ["organization", "call", "no_call"];
@@ -83,6 +90,8 @@ export function NotificationRulesBody({
   pending,
   error,
   onChange,
+  onEdit,
+  editRef,
 }: RulesBodyProps) {
   const { t } = useTranslation();
   const confirmed = contacts.filter((c) => c.confirmed);
@@ -130,9 +139,27 @@ export function NotificationRulesBody({
           {line(t("notificationRules.important"), rules.important, "rule-important")}
         </div>
       </div>
+      {onEdit !== undefined && (
+        <div>
+          <Button
+            ref={editRef}
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={pending}
+            onClick={onEdit}
+          >
+            {t("notificationRules.edit")}
+          </Button>
+        </div>
+      )}
       {custom ? (
         <div className="flex flex-col items-start gap-2" data-testid="rules-custom">
-          <p className="text-sm text-muted-foreground">{t("notificationRules.custom")}</p>
+          <p className="text-sm text-muted-foreground">
+            {subject === undefined
+              ? t("notificationRules.customOwn")
+              : t("notificationRules.custom", { name: subject })}
+          </p>
           {editable && (
             <Button
               variant="outline"
@@ -235,6 +262,17 @@ export function NotificationRulesSection() {
   const contacts = useListMyGatewayContacts();
   const items = contacts.data?.items ?? [];
   const known = useKnownGateways(items);
+  const [editing, setEditing] = useState(false);
+  const organization = useGetOrganization({ query: { enabled: editing } });
+  // The focus goes back to "Edit sequences" when the editor closes, not to the top of the page.
+  const editButton = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  useEffect(() => {
+    if (refocus.current && !editing) {
+      refocus.current = false;
+      editButton.current?.focus();
+    }
+  });
   const key = getGetMyNotificationRulesQueryKey();
   const update = useMutation({
     mutationFn: (change: NotificationRulesUpdate) =>
@@ -275,6 +313,18 @@ export function NotificationRulesSection() {
           <p className="text-sm text-muted-foreground" role="status">
             {t("common.loading")}
           </p>
+        ) : editing ? (
+          <NotificationRulesEditor
+            owner={{ kind: "me" }}
+            rules={rules.data}
+            contacts={items}
+            gateways={known.gateways}
+            organization={organization.data?.notification_rules}
+            onClose={() => {
+              refocus.current = true;
+              setEditing(false);
+            }}
+          />
         ) : (
           <NotificationRulesBody
             rules={rules.data}
@@ -287,6 +337,11 @@ export function NotificationRulesSection() {
               update.reset();
               update.mutate(change);
             }}
+            onEdit={() => {
+              update.reset();
+              setEditing(true);
+            }}
+            editRef={editButton}
           />
         )}
       </CardContent>

@@ -91,14 +91,9 @@ func (f *fakeRuns) run(id int64) *fakeRun {
 	return nil
 }
 
-func (f *fakeRuns) GetOrganizationWorkingHours(ctx context.Context, orgID int64) (
-	dbgen.GetOrganizationWorkingHoursRow, error) {
-	return f.store.GetOrganizationWorkingHours(ctx, orgID)
-}
-
-func (f *fakeRuns) GetTeamWorkingHours(ctx context.Context, arg dbgen.GetTeamWorkingHoursParams) (
-	dbgen.GetTeamWorkingHoursRow, error) {
-	return f.store.GetTeamWorkingHours(ctx, arg)
+func (f *fakeRuns) GetWorkingHours(ctx context.Context, arg dbgen.GetWorkingHoursParams) (dbgen.GetWorkingHoursRow,
+	error) {
+	return f.store.GetWorkingHours(ctx, arg)
 }
 
 func (f *fakeRuns) ListChainSources(context.Context, dbgen.ListChainSourcesParams) ([]dbgen.ListChainSourcesRow,
@@ -319,7 +314,7 @@ func (f *fakeRuns) ListChainRuns(_ context.Context, arg dbgen.ListChainRunsParam
 			continue
 		}
 		row := dbgen.ListChainRunsRow{ID: r.id, PublicID: r.PublicID, State: r.state, StartedAt: r.Now,
-			EndedAt: r.endedAt, StopCommand: r.stop, GroupPublicID: "AG0000000000G1", GroupNumber: 1,
+			EndedAt: r.endedAt, StopCommand: r.stop, Steps: r.Steps, GroupPublicID: "AG0000000000G1", GroupNumber: 1,
 			GroupTitle: "OOM", GroupSeverity: "warning", RetentionAlertDetailsDays: 90,
 			GroupResolvedAt: pgtype.Timestamptz{Time: f.resolved, Valid: !f.resolved.IsZero()}}
 		if r.stopSeq.Valid {
@@ -846,7 +841,59 @@ func TestChainRunsHideRemovedDetails(t *testing.T) {
 	}
 }
 
-// pageRow is a Page of ListRunPages: its rows, one per person of people, or one without a person.
+// TestChainRunsStepCondition is C-32.FR-16, FR-18 and P-73 in "How it went": each step of a run gives the condition
+// its run's own copy of the chain's steps has — a step for any severity, one for critical only that was skipped, none
+// for a wait —, so a change of the chain's steps after the run started changes none of them.
+func TestChainRunsStepCondition(t *testing.T) {
+	e := newRunsEnv(t)
+	e.chain(1, "payments", true, page(schedMain), critical(people(21)), wait(600), workingHours(page(schedMain)))
+	e.source(1, 0, ConditionAny)
+	e.start(t, groups.ChainStart{All: true})
+	e.fire(t, e.q.runs[0].id)
+	// The chain's steps change: step 2 is for below critical only, and step 1 only in the Working hours.
+	e.q.steps[1][0].WorkingHoursOnly, e.q.steps[1][1].SeverityCondition = true, ConditionBelowCritical
+	got, err := e.runs.ChainRuns(t.Context(), e.q.chains[1].PublicID, nil, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := got.Runs[0].Steps
+	if len(steps) != 3 || steps[1].Outcome != OutcomeSkipped || steps[1].Reason != groups.SkipSeverity {
+		t.Fatalf("steps %+v", steps)
+	}
+	for i, want := range []*groups.StepCondition{{Severity: ConditionAny}, {Severity: ConditionCritical}, nil} {
+		if c := steps[i].Condition; (c == nil) != (want == nil) || (c != nil && *c != *want) {
+			t.Errorf("the condition of step %d: %+v, want %+v", steps[i].Number, c, want)
+		}
+	}
+}
+
+// TestRunStepConditionsOfTheCopy: groups.RunStepConditions reads the copy of the steps a run writes (runStep), so the
+// two cannot drift apart: a step's Severity condition and its limit to Working hours, none for a wait.
+func TestRunStepConditionsOfTheCopy(t *testing.T) {
+	copied, err := json.Marshal([]runStep{
+		{Number: 1, Kind: KindPageTeam, WorkingHoursOnly: true, Condition: ConditionCritical},
+		{Number: 2, Kind: KindWait, WaitSeconds: 600, Condition: ConditionAny},
+		{Number: 3, Kind: KindWebhook, Condition: ConditionAny}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := groups.RunStepConditions(copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := got[1]; c == nil || *c != (groups.StepCondition{Severity: ConditionCritical, WorkingHoursOnly: true}) {
+		t.Errorf("step 1: %+v", c)
+	}
+	if c := got[3]; c == nil || *c != (groups.StepCondition{Severity: ConditionAny}) {
+		t.Errorf("step 3: %+v", c)
+	}
+	if c, ok := got[2]; ok {
+		t.Errorf("a wait: %+v", c)
+	}
+}
+
+// pageRow is a Page of ListRunPages: its rows, one per person of people, each with the Page's outcome and reason, or
+// one without a person.
 func (e *runsEnv) pageRow(id, run int64, step, seq int32, at time.Duration, state, reason string,
 	people ...int64) []dbgen.ListRunPagesRow {
 	row := dbgen.ListRunPagesRow{ID: id, RunID: run, StepNumber: step, RunStepSeq: pgtype.Int4{Int32: seq,
@@ -863,8 +910,19 @@ func (e *runsEnv) pageRow(id, run int64, step, seq int32, at time.Duration, stat
 			pgtype.Text{String: u.Name, Valid: true}
 		out[i].UserLogin, out[i].UserStatus = pgtype.Text{String: u.Login, Valid: true},
 			pgtype.Text{String: u.Status, Valid: true}
+		out[i].UserOutcome, out[i].UserReason = pgtype.Text{String: state, Valid: true}, row.Reason
 	}
 	return out
+}
+
+// settle gives the person login of the rows of the Page id the outcome and the reason of the Page for them.
+func settle(rows []dbgen.ListRunPagesRow, id int64, login, outcome, reason string) {
+	for i := range rows {
+		if rows[i].ID == id && rows[i].UserLogin.String == login {
+			rows[i].UserOutcome = pgtype.Text{String: outcome, Valid: true}
+			rows[i].UserReason = pgtype.Text{String: reason, Valid: reason != ""}
+		}
+	}
 }
 
 // pagesOf renders the Pages of the steps of a run, a step per line as number/outcome: and its Pages as
@@ -875,8 +933,8 @@ func pagesOf(r ChainRun) string {
 		fmt.Fprintf(&b, "%d/%s:", st.Number, st.Outcome)
 		for _, p := range st.Pages {
 			fmt.Fprintf(&b, " %s/%s/%s", p.Kind, p.Outcome, p.Reason)
-			for _, u := range p.Users {
-				b.WriteString("/" + u.Login)
+			for _, u := range p.People {
+				b.WriteString("/" + u.User.Login)
 			}
 			if p.Team != nil {
 				b.WriteString("/team:" + p.Team.Slug)
@@ -945,6 +1003,7 @@ func TestChainRunsPages(t *testing.T) {
 			rows[i].TeamPublicID, rows[i].TeamName = pgtype.Text{String: teamPay, Valid: true},
 				pgtype.Text{String: "payments", Valid: true}
 			rows[i].TeamSlug = pgtype.Text{String: "payments", Valid: true}
+			rows[i].DestinationTypes = []string{"mattermost", "telegram"}
 		case 9:
 			rows[i].Everyone = pgtype.Text{String: "here", Valid: true}
 		case 11:
@@ -977,9 +1036,13 @@ func TestChainRunsPages(t *testing.T) {
 	if len(got.Runs[0].Steps) != 0 {
 		t.Errorf("a run without steps %+v", got.Runs[0])
 	}
-	if p := got.Runs[1].Steps[1].Pages[0]; p.Team == nil || p.Team.PublicID != teamPay || len(p.Users) != 0 ||
-		p.Users == nil {
+	if p := got.Runs[1].Steps[1].Pages[0]; p.Team == nil || p.Team.PublicID != teamPay || len(p.People) != 0 ||
+		p.People == nil || !slices.Equal(p.DestinationTypes, []string{"mattermost", "telegram"}) {
 		t.Errorf("a page of a team %+v", p)
+	}
+	// A Page whose Thread replies the query finds none of has no types, never nil.
+	if p := got.Runs[1].Steps[0].Pages[0]; p.DestinationTypes == nil || len(p.DestinationTypes) != 0 {
+		t.Errorf("a page without replies %+v", p)
 	}
 
 	// Once the details are removed, neither the steps nor the Pages are read.
@@ -987,6 +1050,83 @@ func TestChainRunsPages(t *testing.T) {
 	got, err = e.runs.ChainRuns(t.Context(), e.q.chains[1].PublicID, nil, 10)
 	if err != nil || len(got.Runs) != 2 || len(got.Runs[1].Steps) != 0 || len(e.q.pageCalls) != 1 {
 		t.Errorf("details removed %+v, %v, pages read %v", got.Runs, err, e.q.pageCalls)
+	}
+}
+
+// TestChainRunsPagePeople is C-32.FR-10, FR-12 and FR-18 for the people of the Pages of "How it went": each Page names
+// its people with the outcome and the reason of the Page for each, as page_users holds them — on a Page delivered to
+// ivan, petr without an Account link; on a Page still pending, ivan reached by one reply and petr still pending —,
+// the person of a call that ended delivered or with its reason has the call's, the person still pending on a call
+// that ended without being made is not delivered without a reason, as the call is, while one pending on a Page
+// delivered is left pending, and a Page of a Team names nobody.
+func TestChainRunsPagePeople(t *testing.T) {
+	e := newRunsEnv(t)
+	e.chain(1, "devops", true, page(schedMain), team(), wait(600))
+	e.source(1, 0, ConditionAny)
+	e.start(t, groups.ChainStart{All: true})
+	run := e.q.runs[0].id
+	e.fire(t, run)
+	var rows []dbgen.ListRunPagesRow
+	for _, r := range [][]dbgen.ListRunPagesRow{
+		e.pageRow(1, run, 1, 1, 0, groups.PageDelivered, "", 22, 21),
+		e.pageRow(2, run, 1, 1, time.Minute, groups.PagePending, "", 22, 21),
+		e.pageRow(3, run, 1, 1, 2*time.Minute, groups.PageDelivered, "", 23),
+		e.pageRow(4, run, 1, 1, 3*time.Minute, groups.PageNotDelivered, groups.PageNoConfirmedContact, 22),
+		e.pageRow(5, run, 1, 1, 4*time.Minute, groups.PageNotDelivered, "", 24),
+		e.pageRow(7, run, 1, 1, 5*time.Minute, groups.PageDelivered, "", 22, 24),
+		e.pageRow(6, run, 2, 2, 0, groups.PageDelivered, ""),
+	} {
+		rows = append(rows, r...)
+	}
+	settle(rows, 1, "petr", groups.PageNotDelivered, groups.PageNoAccountLink)
+	settle(rows, 2, "ivan", groups.PageDelivered, "")
+	// A call not made, as its chain stopped first, ends the Page and leaves its person pending (callSettled).
+	settle(rows, 5, "dora", groups.PagePending, "")
+	// Only a Page not delivered makes its pending people not delivered: one delivered leaves them as they are.
+	settle(rows, 7, "dora", groups.PagePending, "")
+	for i := range rows {
+		switch rows[i].ID {
+		case 3, 4, 5:
+			rows[i].Kind = groups.PageKindCall
+		case 6:
+			rows[i].Everyone = pgtype.Text{String: "here", Valid: true}
+		}
+	}
+	e.q.pages = rows
+	got, err := e.runs.ChainRuns(t.Context(), e.q.chains[1].PublicID, nil, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for _, st := range got.Runs[0].Steps {
+		fmt.Fprintf(&b, "%d:", st.Number)
+		for _, p := range st.Pages {
+			fmt.Fprintf(&b, " %s/%s/%s[", p.Kind, p.Outcome, p.Reason)
+			for i, u := range p.People {
+				if i > 0 {
+					b.WriteString(" ")
+				}
+				fmt.Fprintf(&b, "%s=%s/%s", u.User.Login, u.Outcome, u.Reason)
+			}
+			b.WriteString("]")
+		}
+		b.WriteString("\n")
+	}
+	want := "1: mention/delivered/[ivan=delivered/ petr=not_delivered/no_account_link] " +
+		"mention/pending/[ivan=delivered/ petr=pending/] call/delivered/[vic=delivered/] " +
+		"call/not_delivered/no_confirmed_contact[ivan=not_delivered/no_confirmed_contact] " +
+		"call/not_delivered/[dora=not_delivered/] mention/delivered/[ivan=delivered/ dora=pending/]\n" +
+		"2: mention/delivered/[]\n" +
+		"3:\n"
+	if s := b.String(); s != want {
+		t.Errorf("people\n%s\nwant\n%s", s, want)
+	}
+	if p := got.Runs[0].Steps[0].Pages[0].People[0].User; p.PublicID != userIvan || p.Name != "Ivan" ||
+		p.Status != "active" {
+		t.Errorf("the person %+v", p)
+	}
+	if p := got.Runs[0].Steps[1].Pages[0]; p.People == nil {
+		t.Errorf("a page of everyone %+v, want no people", p)
 	}
 }
 

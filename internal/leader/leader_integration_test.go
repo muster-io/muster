@@ -27,6 +27,7 @@ import (
 	"github.com/muster-io/muster/internal/config"
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
+	"github.com/muster-io/muster/internal/db/dbtest/migrated"
 	"github.com/muster-io/muster/internal/keyring"
 	kdb "github.com/muster-io/muster/internal/keyring/dbgen"
 	"github.com/muster-io/muster/internal/logging"
@@ -37,18 +38,15 @@ func TestMain(m *testing.M) {
 	os.Exit(dbtest.Main(context.Background(), m))
 }
 
-func migrated(t *testing.T, s dbtest.Server) (*db.DB, string) {
+func openMigrated(t *testing.T, s dbtest.Server) (*db.DB, string) {
 	t.Helper()
-	u := s.NewDatabase(t)
+	u := migrated.NewDatabase(t, s)
 	conn := config.Database{URL: logging.Secret(u), SSLMode: "disable"}
 	d, err := db.Open(t.Context(), conn, conn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(d.Close)
-	if err := d.Migrate(t.Context(), logging.New(&bytes.Buffer{}, logging.LevelInfo)); err != nil {
-		t.Fatal(err)
-	}
 	return d, u
 }
 
@@ -215,7 +213,7 @@ func eventually(t *testing.T, what string, cond func() bool) time.Duration {
 // C-02.AC-3 on running replicas.
 func TestIntegrationLeaderLease(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
-		_, u := migrated(t, s)
+		_, u := openMigrated(t, s)
 		parsed, err := url.Parse(u)
 		if err != nil {
 			t.Fatal(err)
@@ -271,7 +269,7 @@ func TestIntegrationLeaderLease(t *testing.T) {
 // Leader and its successor would: one downtime period, one runtime state, every partition once, and no error.
 func TestIntegrationOverlappingLeaders(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
-		d, _ := migrated(t, s)
+		d, _ := openMigrated(t, s)
 		if _, err := d.Pool.Exec(t.Context(), `INSERT INTO organizations (public_id, name, time_zone, severity_label,
 			severity_mapping, severity_styles, critical_is_urgent, instance_labels, retention_stored_snapshots_days,
 			retention_alert_details_days, retention_alert_group_summaries_days, retention_audit_log_days,
@@ -427,7 +425,7 @@ func TestIntegrationDatabaseOutageIsDowntime(t *testing.T) {
 			{name: "replica b keeps the database", bLosesTheDB: false, wantDowntime: 0},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
-				d, _ := migrated(t, s)
+				d, _ := openMigrated(t, s)
 				realClock := clock.NewManual(time.Now())
 				business := clock.NewManual(realClock.Now())
 				clocks := clock.Clocks{Business: business, Real: realClock}

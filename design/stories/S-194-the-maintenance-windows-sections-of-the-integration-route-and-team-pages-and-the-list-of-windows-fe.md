@@ -39,7 +39,7 @@ acceptance:
   - "[C-34.AC-16] The sections and the list work at 360 CSS pixels without horizontal scrolling of the page, in English and in Russian, and every new text exists in both (`maintenance-windows.spec.ts`, `phone-width.spec.ts`); the Audit log shows the entries `maintenance_window.*` with their diff (`audit-diff.test.tsx`)."
 verify: "make ci e2e-web"
 operator_attention: false
-issue: null
+issue: 801
 ---
 
 # S-194. The Maintenance windows sections of the Integration, Route and Team pages, and the list of windows (FE)

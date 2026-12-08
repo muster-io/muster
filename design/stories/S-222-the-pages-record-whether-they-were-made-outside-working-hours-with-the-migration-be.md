@@ -7,20 +7,30 @@ layer: L2
 depends_on: [S-154, S-155, S-157, S-169, S-177]
 covers: [C-40.FR-6, C-40.AC-4]
 files_touched:
-  - internal/db/migrations/00NN_pages_outside_working_hours.up.sql
-  - internal/db/migrations/00NN_pages_outside_working_hours.down.sql
+  - internal/db/migrations/0061_pages_outside_working_hours.up.sql
+  - internal/db/migrations/0061_pages_outside_working_hours.down.sql
   - internal/db/migrate_test.go
+  - internal/db/db_test.go
   - design/db/schema.md
+  - docs/install/versions.md
   - internal/groups/query.sql
   - internal/groups/pages.go
   - internal/groups/pages_test.go
   - internal/groups/groups_integration_test.go
+  - internal/escalation/query.sql
   - internal/escalation/pages.go
   - internal/escalation/engine.go
-  - internal/escalation/calls.go
+  - internal/escalation/runs.go
+  - internal/escalation/steps.go
+  - internal/escalation/chains.go
+  - internal/runtime/runtime.go
   - internal/escalation/pages_test.go
   - internal/escalation/pages_integration_test.go
   - internal/escalation/calls_test.go
+  - internal/escalation/fake_test.go
+  - internal/escalation/runs_test.go
+  - internal/escalation/steps_test.go
+  - internal/escalation/engine_test.go
   - test/e2e/pages_test.go
 acceptance:
   - "[C-40.FR-6, C-40.AC-4] Every Page written from now on carries `pages.outside_working_hours`, true or false, set when the Page is made with the Working hours of that moment — those of the owning Team the run of its chain had when it started, else the Organization's (C-25.FR-9, P-73) — for a Page by Mention of a step, a later Mention of a Notification rule, and a call, whether of a call step or of a call action of a rule: the same Page made at Saturday 03:00 and at Monday 11:00 of the Team's time zone reads true and false (`pages_test.go`, `pages_integration_test.go`, `calls_test.go`)."
@@ -29,7 +39,7 @@ acceptance:
   - "[C-40.FR-6] The Page's Timeline entry, the Thread replies, the Assignees, the metric `muster_pages_total` and the API of the Pages (`getAlertGroup`, the chain runs) are unchanged: nothing reads the column yet (`pages_test.go`, `make lint-arch`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 829
 ---
 
 # S-222. The Pages record whether they were made outside Working hours, with the migration (BE)
@@ -58,14 +68,20 @@ issue: null
   nothing is backfilled: the dashboard reads null as inside Working hours, so a null is a Page the hint of the column
   says "counts as inside" (S-224 gives the dashboard the moment from which values exist). A replica of the earlier
   version neither reads nor writes the column, so its Pages keep null. The down migration drops the column.
-- **Package `groups`** (ADR-0016, lint 2: `groups` is the only writer of `pages`): `Page` and `StepPage` gain
+- **Package `groups`** (ADR-0016, lint 2: `groups` is the only writer of `pages`): `StepPage` gains
   `OutsideWorkingHours bool`; `InsertPage` in `query.sql` writes it; `chainSteps.page` and `chainSteps.call` pass it
-  through. `groups` never computes it, since it knows no package of Paging (S-169); the callers fill it.
+  through. `groups` never computes it, since it knows no package of Paging (S-169); the callers fill it. `Page`, the
+  Page of a Timeline entry, does not carry it: nothing reads it there, and the entries stay as they are.
 - **Package `escalation`**: `walk.workingHours` (reads the Working hours of the run's chain once per firing) already
   decides the skips of "only during Working hours" (S-169); the same value, tested with `WorkingHours.Contains` at the
-  moment of the Page on the business clock, fills `StepPage.OutsideWorkingHours` in `Pages.MakeStep`, in `FireRule` for
-  the later Mentions and calls of a rule (the run's owning Team is read from the rule run's escalation run), and in the
-  calls of `calls.go`. The Page of a `page_team` step carries it too.
+  moment of the Page on the business clock, fills `StepPage.OutsideWorkingHours` in `Pages.MakeStep`, for every Page
+  of the step, the calls of `calls.go` included (the walk hands its cached Working hours and its time, the one its
+  skips were decided at, to it in `RunRef`), and in `FireRule` for the later Mentions and calls of a rule (the run's
+  owning Team is read from the rule run's escalation run, and the hours through `PagesConfig.Hours`, the escalation
+  `Service`, which `internal/runtime` wires). The Page of a `page_team` step carries it too. The Working hours are
+  read in one query without a lock, `GetWorkingHours` (the Organization's row and the owning Team's left-joined),
+  which replaces `GetOrganizationWorkingHours` and `GetTeamWorkingHours`, so the skips of "only during Working hours"
+  take one round trip too.
 - **Clock**: the business clock, injected (AGENTS.md "Two clocks"): the Working hours are domain time and follow the
   development clock.
 - **Documents**: `schema.md` §4.18 (the column and what null means).
@@ -74,7 +90,7 @@ issue: null
 
 1. Write the migration and `schema.md`. Check: `make test-integration` runs up, down and up; `migrate_test.go` finds
    existing Pages with a null value.
-2. Add the field to `groups.Page`/`StepPage` and `InsertPage`. Check: `pages_test.go`, `make generate-check`.
+2. Add the field to `groups.StepPage` and `InsertPage`. Check: `pages_test.go`, `make generate-check`.
 3. Fill it in `escalation` for the three paths. Check: `pages_test.go`, `calls_test.go`, `pages_integration_test.go`
    (inside, outside, after a change of the hours).
 4. Extend `test/e2e/pages_test.go` with the Saturday/Monday case. Check: the Verification below.

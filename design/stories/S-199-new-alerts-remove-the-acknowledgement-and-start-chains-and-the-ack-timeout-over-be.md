@@ -25,8 +25,11 @@ files_touched:
   - internal/escalation/runs_integration_test.go
   - internal/delivery/enqueue.go
   - internal/delivery/enqueue_test.go
+  - internal/delivery/render.go
+  - internal/delivery/threads.go
   - internal/messages/replies.go
   - internal/messages/replies_test.go
+  - internal/messages/query.sql
   - internal/messages/texts/en.json
   - internal/messages/texts/ru.json
   - internal/api/alertgroups.go
@@ -41,13 +44,13 @@ acceptance:
   - "[C-36.FR-6, C-36.FR-2, C-36.AC-5] With `new_alerts_remove_ack` on, a new Alert joining an Alert Group acknowledged by Alice makes it firing without an Owner and records `alerts_added` (removes) of kind `alerts` with the reason \"New Alerts arrived\", Loud with the Mentions `[owner, new_alerts]`; the Thread reply names the reason, mentions Alice and lists the new Alerts, the Root message shows Ack again, and the first acknowledgement is still Alice's (`transitions_test.go`, `groups_integration_test.go`, `test/e2e/new_alerts_remove_ack_test.go`)."
   - "[C-36.FR-6, C-36.AC-5] With `new_alerts` off in `loud_events` as well, the same entry is Loud with `[owner]` only, and the Thread reply still mentions Alice; with `new_alerts_remove_ack` off, new Alerts in an acknowledged Alert Group stay the Quiet `alerts_added` of L1 and the acknowledgement stays (`loudness_test.go`, `events_test.go`, `test/e2e/new_alerts_remove_ack_test.go`)."
   - "[C-36.FR-7, C-36.AC-5] The removal is a system transition of the dispatcher with Muster as the actor and the Transport `system`, in the Timeline and not in the Audit log; where no chain applies the next ack timeout notice comes 15 minutes later (`route.ack_timeout`) on the development clock, no Reminder follows, the count of unanswered Reminders ends, and the Alert Group can become Unclaimed again (`timers_test.go`, `groups_integration_test.go`, `test/e2e/new_alerts_remove_ack_test.go`)."
-  - "[C-36.FR-7, C-36.AC-6, C-32.FR-5] With a chain named on the Route, the removal starts the chain over at step 1 with `started_over` on the runs it replaces, and the Assignees, cleared by the acknowledgement, are filled again by the Pages that follow; an Acknowledge by Alice afterwards records `acknowledged`, not `takeover`, and an Acknowledge through a Notification gateway applies again (`runs_integration_test.go`, `test/e2e/new_alerts_remove_ack_test.go`, `test/e2e/gateway_acknowledge_test.go`)."
+  - "[C-36.FR-7, C-36.AC-6, C-32.FR-5] With a chain named on the Route, the removal starts the chain over at step 1 in a new start, the runs of the earlier start keeping the stop of the acknowledgement, and the Assignees, cleared by the acknowledgement, are filled again by the Pages that follow; an Acknowledge by Alice afterwards records `acknowledged`, not `takeover`, and an Acknowledge through a Notification gateway applies again (`runs_integration_test.go`, `test/e2e/new_alerts_remove_ack_test.go`, `test/e2e/gateway_acknowledge_test.go`)."
   - "[C-36.FR-6, C-36.AC-7] With `new_alerts_remove_ack` on, a Replacement, a Continuation and a new Alert in a snoozed Alert Group leave the status as it was, and so do the Alerts of a Reopen into acknowledged, which keeps its Owner; a critical Alert joining an acknowledged warning Alert Group with `urgent_rise_removes_ack` on records `alerts_added` (acknowledged) and `urgency_raised` (removes) and no `alerts_added` (removes); with `urgent_rise_removes_ack` off it records `alerts_added` (removes) (`transitions_test.go`, `groups_integration_test.go`)."
   - "[C-36.FR-6] The reply of the removal is sent at once and opens the Thread batching window; further new Alerts within it go into one reply when it closes; the entry is of the kind `alerts` on `alert-groups/{id}/timeline` with `from_status`, `to_status`, `previous_owner` and `reason_code` `new_alerts`, which the web Timeline shows as \"New Alerts arrived\" in English and Russian (`enqueue_test.go`, `alertgroups_test.go`, `timeline.test.tsx`)."
   - "[C-36.AC-3] The table-driven test of S-198 gains the removal row: Loud with `[owner]` whatever `loud_events` holds, plus `new_alerts` when the Route lists it (`loudness_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 806
 ---
 
 # S-199. New Alerts remove the acknowledgement, and start Escalation chains and the ack timeout over (BE)
@@ -96,9 +99,9 @@ issue: null
   `grouping.go` carries the setting from `GetRoutePolicy`. The transition is the dispatcher's system transition with
   Muster as the actor and the Transport `system`; nothing goes to the Audit log (ADR-0016).
 - **Chains and timers**: it is a point at which the Alert Group becomes firing again (ADR-0004, C-17.FR-1, C-32.FR-5):
-  `syncChains` (`escalation.go`) already starts every chain that applies over, with `started_over` on the runs it
-  replaces, once the status is firing and the chains did not run; where no chain applies, the ack timeout of
-  `timers.go` starts from `route.ack_timeout` as for any return to firing. The Reminders of the former Owner and the
+  `syncChains` (`escalation.go`) already starts every chain that applies over in a new start, once the status is
+  firing and the chains did not run, the runs of the earlier start keeping the stop of the acknowledgement; where no
+  chain applies, the ack timeout of `timers.go` starts from `route.ack_timeout` as for any return to firing. The Reminders of the former Owner and the
   count of unanswered Reminders for auto-unacknowledge end with the acknowledgement; Unclaimed is re-evaluated as at any
   return to firing, and the Assignees refill from the Pages that follow, not by this transition. The first
   acknowledgement and the time to acknowledge do not change (C-09.FR-27). The tests prove each; the code changes only
@@ -172,6 +175,16 @@ None.
   Quiet Root message update is not a separate row.
 - This story changes the web Timeline only for the reason code, so that the type check passes after the spec changes;
   the Route form is S-200.
+- `internal/messages/query.sql` was added to `files_touched` while the story was worked: the reply names the Owner the
+  removal took the acknowledgement from, who is the entry's `previous_owner_user_id`, and `GetReplyEntry` read the
+  Owner's name from `owner_user_id` only, which the removal leaves empty; it now falls back to the previous Owner, and
+  reads the entry's `from_status`. `internal/delivery/render.go` and `threads.go` were added too: the worker hands the
+  renderer the symbolic Mentions of the reply (`ReplyView.Mentions`), so that the renderer reads the entry of new
+  Alerts only for a reply that mentions the Owner, which only the removal does (C-36.FR-2), and tells the removal by
+  the status its entry changed from acknowledged rather than by its reason text.
+- A start-over marks `started_over` only a run still running when it starts the chains again; the acknowledgement that
+  the removal ends already stopped the runs of the earlier start with `acknowledge`, so after a removal they keep that
+  stop and none is `started_over` (`runs_integration_test.go`).
 
 ## Coverage
 

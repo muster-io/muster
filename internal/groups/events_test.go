@@ -71,6 +71,12 @@ func TestLifecycleEventTable(t *testing.T) {
 			func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
 				return h.join(t, func(g *dbgen.LockGroupsRow) { h.snooze(g, t0.Add(time.Hour), false) })
 			}},
+		{"alerts added, removing the acknowledgement",
+			want{EventAlertsAdded, KindAlerts, Loud, []string{"owner", "new_alerts"}},
+			func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+				h.db.routes[2].NewAlertsRemoveAck = true
+				return h.join(t, func(g *dbgen.LockGroupsRow) { h.acknowledge(g) })
+			}},
 		{"alert replaced", want{EventAlertReplaced, KindAlerts, Quiet, nil},
 			func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
 				a := h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "x", "pod": "p1"})
@@ -679,6 +685,71 @@ func (h *harness) reopen(t *testing.T, set func(*dbgen.LockGroupsRow)) *dbgen.Lo
 	return g
 }
 
+// TestEveryLoudRowSaysWhichItIs is C-36.FR-2 over the closed list: every case of every Loud row of Table is in exactly
+// one of the lists of loudness.go — governed by a Loud event of the Route, about the Owner, or Loud on every Route — so
+// that a new Loud lifecycle event must say which it is; no Quiet row is listed, as a Route only makes rows Quiet; each
+// listed case is a Loud row of Table, a governed row mentions its Loud event, and a row about the Owner mentions the
+// Owner.
+func TestEveryLoudRowSaysWhichItIs(t *testing.T) {
+	listed := map[rowCase]string{}
+	add := func(c rowCase, list string) {
+		if other, ok := listed[c]; ok {
+			t.Errorf("%v is in %s and %s", c, other, list)
+		}
+		listed[c] = list
+	}
+	for _, g := range governedRows {
+		add(g.rowCase, "governed")
+	}
+	for _, g := range ownerRows {
+		add(g.rowCase, "owner")
+	}
+	for _, c := range alwaysLoudRows {
+		add(c, "always loud")
+	}
+	cases := map[rowCase]Row{}
+	for _, r := range Table {
+		for _, c := range casesOf(r) {
+			cases[c] = r
+			_, ok := listed[c]
+			switch {
+			case r.Loudness == Loud && !ok:
+				t.Errorf("the loud row %s (%s) %q is neither governed nor always loud", r.Event, r.Variant, c.Of)
+			case r.Loudness == Quiet && ok:
+				t.Errorf("the quiet row %s (%s) is listed as %s", r.Event, r.Variant, listed[c])
+			}
+		}
+	}
+	for c := range listed {
+		if _, ok := cases[c]; !ok {
+			t.Errorf("%v is listed but no row of the table", c)
+		}
+	}
+	for _, g := range governedRows {
+		if r := cases[g.rowCase]; r.Event != EventNoticesMissed && !slices.Contains(r.Mentions, g.By) {
+			t.Errorf("%v is governed by %s, which it does not mention", g.rowCase, g.By)
+		}
+	}
+	for _, g := range ownerRows {
+		if r := cases[g.rowCase]; !slices.Contains(r.Mentions, MentionOwner) {
+			t.Errorf("%v is about the owner without mentioning the owner", g.rowCase)
+		}
+	}
+	// The two rows that stand for two cases are split between the lists as C-36.FR-2 says, and the alerts_added that
+	// removes the acknowledgement is about the Owner (C-36.FR-6).
+	for c, want := range map[rowCase]string{
+		{EventUrgencyRaised, VariantRemoves, caseSnooze}:          "governed",
+		{EventUrgencyRaised, VariantRemoves, caseAcknowledgement}: "owner",
+		{EventNoticesMissed, VariantAny, caseAckTimeouts}:         "governed",
+		{EventNoticesMissed, VariantAny, caseReminders}:           "always loud",
+		{EventAlertsAdded, VariantRemoves, ""}:                    "owner",
+	} {
+		if listed[c] != want {
+			t.Errorf("%v is %q, want %q", c, listed[c], want)
+		}
+	}
+}
+
 // TestRowOf: an event outside the closed list is a programming error.
 func TestRowOf(t *testing.T) {
 	defer func() {
@@ -942,7 +1013,14 @@ func (f *fakeDB) ListTimelineGateways(_ context.Context, arg dbgen.ListTimelineG
 	return out, nil
 }
 
-// ListTimelineChains names the run runID of the escalation_step_skipped tests: its chain chainID, and no other.
+// runSteps is the run runID's own copy of the steps of payments, as escalation writes it: step 1 Pages people for any
+// severity, step 2 waits, step 3 Pages for critical only in Working hours.
+const runSteps = `[{"number":1,"kind":"page_people","user_ids":[1],"severity_condition":"any"},` +
+	`{"number":2,"kind":"wait","wait_seconds":600,"severity_condition":"any"},` +
+	`{"number":3,"kind":"page_people","user_ids":[1],"working_hours_only":true,"severity_condition":"critical"}]`
+
+// ListTimelineChains names the run runID of the escalation_step_skipped tests: its chain chainID with its steps, and no
+// other.
 func (f *fakeDB) ListTimelineChains(_ context.Context, arg dbgen.ListTimelineChainsParams) (
 	[]dbgen.ListTimelineChainsRow, error) {
 	f.mu.Lock()
@@ -954,14 +1032,14 @@ func (f *fakeDB) ListTimelineChains(_ context.Context, arg dbgen.ListTimelineCha
 	for _, id := range arg.Ids {
 		switch id {
 		case runID:
-			out = append(out, dbgen.ListTimelineChainsRow{RunID: id, ChainName: "payments",
+			out = append(out, dbgen.ListTimelineChainsRow{RunID: id, ChainName: "payments", Steps: []byte(runSteps),
 				ChainPublicID: pgtype.Text{String: "EC0000000000PA", Valid: true},
 				ChainNameNow:  pgtype.Text{String: "payments", Valid: true},
 				TeamPublicID:  pgtype.Text{String: "TM0000000000PA", Valid: true},
 				TeamName:      pgtype.Text{String: "Payments", Valid: true},
 				TeamSlug:      pgtype.Text{String: "payments", Valid: true}})
 		case deletedRunID:
-			out = append(out, dbgen.ListTimelineChainsRow{RunID: id, ChainName: "gone"})
+			out = append(out, dbgen.ListTimelineChainsRow{RunID: id, ChainName: "gone", Steps: []byte(`[]`)})
 		}
 	}
 	return out, nil

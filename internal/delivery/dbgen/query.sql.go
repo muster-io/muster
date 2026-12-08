@@ -246,6 +246,78 @@ func (q *Queries) BreakDestination(ctx context.Context, arg BreakDestinationPara
 	return i, err
 }
 
+const brokenFronts = `-- name: BrokenFronts :many
+SELECT r.urgent::boolean AS urgent, r.configuration_only::boolean AS configuration_only,
+       coalesce((SELECT (SELECT f.health = 'broken'
+                         FROM destinations f
+                         WHERE f.org_id = $1 AND f.id = z.destination_id)
+                 FROM deliveries z
+                 WHERE z.org_id = $1 AND z.state = 'pending' AND z.urgent = r.urgent
+                   AND z.configuration_only = r.configuration_only AND z.next_attempt_at <= $2::timestamptz
+                 ORDER BY z.next_attempt_at
+                 LIMIT 1), false)
+       AND (SELECT count(*) = 32 AND bool_and(n.broken)
+            FROM (SELECT (SELECT f.health = 'broken'
+                          FROM destinations f
+                          WHERE f.org_id = $1 AND f.id = z.destination_id) AS broken
+                  FROM deliveries z
+                  WHERE z.org_id = $1 AND z.state = 'pending' AND z.urgent = r.urgent
+                    AND z.configuration_only = r.configuration_only AND z.next_attempt_at <= $2::timestamptz
+                  ORDER BY z.next_attempt_at
+                  LIMIT 32) n) AS broken
+FROM (VALUES (true, false), (true, true), (false, false), (false, true)) AS r (urgent, configuration_only)
+`
+
+type BrokenFrontsParams struct {
+	OrgID int64
+	Due   time.Time
+}
+
+type BrokenFrontsRow struct {
+	Urgent            bool
+	ConfigurationOnly bool
+	Broken            pgtype.Bool
+}
+
+// BrokenFronts says, for each rank of ClaimDueDeliveries, whether its front is Broken: whether the first 32 pending
+// deliveries of the rank due by @due all belong to Broken Destinations. The health of a Destination is a filter of the
+// claim, not part of its range, and the due work of a Broken Destination stopped moving when it broke, so it sits at
+// the front of the range while the healthy work keeps coming due behind it, and every claim of the rank reads past it
+// row by row (ClaimDueDeliveries). The worker reads this once per round, with @due the start of the round, after the
+// round's probes, so that a recovery is seen first, and claims a rank whose front is Broken with
+// ClaimDueDeliveriesPastBroken, which starts past the run; both claim the same rows, so a front that turns Broken or
+// healthy during the round costs speed only. Per rank it reads the first row of the range, and the first 32 only when
+// that one is a Broken Destination's: the second subquery runs only when the first is true, and each looks up the
+// health of a row's Destination by its primary key, row by row, so that the LIMIT bounds what it reads; joined to
+// destinations, the 32 rows were read once per Destination of a test. 32 rows and not the first alone, because the
+// start of the bounded claim costs a probe of every healthy Destination: with the work of Broken Destinations among the
+// healthy work, a first row of a Broken Destination cost the claim 252 probes for a run of a row or two. A count over a
+// LIMIT of 32 rather than a skip to the 32nd row, which query.sql never uses. Only the health counts: a row of a healthy
+// Destination that a Storm holds or that is leased ends the run, as it would end the range that the bounded claim
+// skips, whose start ignores both; the skip lists, which change during the round, do not count either. On 1,000,000
+// deliveries it reads 8 to 243 buffers in 0.1 to 0.7 ms and plans in 0.4 to 0.8 ms; plan_cache_mode auto keeps its
+// custom plans where the first row of a rank is a Broken Destination's, 0.8 to 1 ms a call, and goes generic
+// otherwise, 0.3 to 0.7 ms. A claim of ClaimDueDeliveries takes 1.6 to 2.2 ms under auto, and a round makes several.
+func (q *Queries) BrokenFronts(ctx context.Context, arg BrokenFrontsParams) ([]BrokenFrontsRow, error) {
+	rows, err := q.db.Query(ctx, brokenFronts, arg.OrgID, arg.Due)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []BrokenFrontsRow{}
+	for rows.Next() {
+		var i BrokenFrontsRow
+		if err := rows.Scan(&i.Urgent, &i.ConfigurationOnly, &i.Broken); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const buttonKeyInUse = `-- name: ButtonKeyInUse :one
 SELECT EXISTS (SELECT 1
                FROM deliveries d
@@ -372,6 +444,23 @@ WITH due AS MATERIALIZED (
       AND (ds.connection_id IS NULL
            OR CASE WHEN $9::bigint[] IS NULL THEN true
                    ELSE ds.connection_id <> ALL ($9::bigint[]) END)
+      AND CASE WHEN $8::bigint[] IS NULL
+                    AND $9::bigint[] IS NULL THEN true
+               ELSE EXISTS (SELECT 1
+                            FROM destinations h
+                            CROSS JOIN LATERAL (SELECT 1
+                                                FROM deliveries y
+                                                WHERE y.org_id = h.org_id AND y.destination_id = h.id
+                                                  AND y.state = 'pending' AND y.next_attempt_at <= $4::timestamptz
+                                                ORDER BY y.next_attempt_at
+                                                LIMIT 1) w
+                            WHERE h.org_id = $3 AND h.health = 'healthy'
+                              AND CASE WHEN $8::bigint[] IS NULL THEN true
+                                       ELSE h.id <> ALL ($8::bigint[]) END
+                              AND (h.connection_id IS NULL
+                                   OR CASE WHEN $9::bigint[] IS NULL THEN true
+                                           ELSE h.connection_id <> ALL ($9::bigint[])
+                                      END)) END
     ORDER BY x.next_attempt_at, x.last_delivered_at NULLS FIRST, x.id
     LIMIT $10
     FOR UPDATE OF x SKIP LOCKED
@@ -423,30 +512,47 @@ type ClaimDueDeliveriesRow struct {
 // token's time plus TokenMargin. Their rows are left untouched, so a spent limiter costs a round at most one claimed
 // batch of refused takes of the work that is not Urgent, and of the Urgent work one per visit of the Urgent ranks and
 // one per batch due now that finds its token due; NULL skips none. It is a filter, not part of the index range: the
-// claim reads past the skipped rows due before the others. Within one replica no row takes a token that a refused row
-// of an earlier rank waits for; within a rank the order is by due time, and a refused row is due at its token's time
-// plus TokenMargin. Configuration edits wait as long as the work before them uses up the limiter — Alert Groups that
-// keep flapping, for one — and none is dropped: an edit that waits is carried by the next change of its Alert Group,
-// which ends the mark, and a delivered edit ends it too. A claimed edit without a token is released at once, due when
-// the token is (RescheduleDelivery), so a claimed batch never holds a token or a lease against the work before it. A
-// delivery a Storm holds waits for its Storm, and one of a deleted Destination is claimed only for its final edit or,
-// never published there, to end it (prepare): an Enqueue that read the Destination's entries before its deletion
-// committed can create one after the deletion ended the others, and a Publication claimed before it committed can fail
-// meanwhile (C-11.FR-14). The choice is a materialized CTE, run once: as a subquery in FROM, PostgreSQL may plan it as
-// the inner side of a nested loop over every delivery, run once per row. The two equalities bound a range of
-// deliveries_due_v2_idx, read in next_attempt_at order; an OR of ranks would be a filter over every pending delivery.
-// The skip lists are each a CASE on NULL, not a coalesce: a generic plan, which sees neither array, takes `<> ALL` of
-// an array for ten values it does not know, each kept by 1 − 1/n of a column with n distinct values, so with one
-// Connection it expected no Destination to pass, looped over every Destination through its pending deliveries and
-// sorted them all to keep a batch; it takes the CASE for half the rows and reads deliveries_due_v2_idx in order, while
-// a custom plan folds it to true or to the `<> ALL` of its array, estimated as before.
+// claim reads past the skipped rows due before the others, and with nothing else due it read every due row of its rank
+// to come back empty, 0.4 s under a custom plan and 0.9 s under a generic one for 320,000 due rows of the only
+// Connection held. So, with a skip list, the claim first looks for a healthy Destination outside the lists with a
+// pending delivery due by @due, probing each one's range of deliveries_destination_pending_idx for its first row, and
+// claims nothing without one: a Var-free condition, a one-time filter that skips the whole choice and leaves its row
+// estimates as they are. Any delivery the claim could take passes the probe, which ignores the rank, the lease, the
+// Storm and a deletion, so the probe only spares work. It costs 1.4 to 2.4 µs for each healthy Destination outside
+// the lists that it probes before it finds due work, 2 buffers each and 3 behind the index of 400,000 pending
+// deliveries: 1.5 to 2.5 ms more per claim for 1,000 to 1,251 idle Destinations, and a round makes several such
+// claims, one per rank and batch, while a limiter holds. The ORDER BY of the probe keeps it on that index: a LIMIT 1
+// alone lets a plan that expects every row to match take any index, and with every delivery on one Destination it
+// read each of them for each idle Destination it probed. A claim of one rank still reads past the skipped rows when
+// the Destinations outside the lists have due work of other ranks only. Within one replica no row takes a token that
+// a refused row of an earlier rank waits for; within a rank the order is by due time, and a refused row is due at its
+// token's time plus TokenMargin. Configuration edits wait as long as the work before them uses up the limiter — Alert
+// Groups that keep flapping, for one — and none is dropped: an edit that waits is carried by the next change of its
+// Alert Group, which ends the mark, and a delivered edit ends it too. A claimed edit without a token is released at
+// once, due when the token is (RescheduleDelivery), so a claimed batch never holds a token or a lease against the work
+// before it. A delivery a Storm holds waits for its Storm, and one of a deleted Destination is claimed only for its
+// final edit or, never published there, to end it (prepare): an Enqueue that read the Destination's entries before its
+// deletion committed can create one after the deletion ended the others, and a Publication claimed before it committed
+// can fail meanwhile (C-11.FR-14). The choice is a materialized CTE, run once: as a subquery in FROM, PostgreSQL may
+// plan it as the inner side of a nested loop over every delivery, run once per row. The two equalities bound a range
+// of deliveries_due_v2_idx, read in next_attempt_at order; an OR of ranks would be a filter over every pending
+// delivery. The skip lists are each a CASE on NULL, not a coalesce: a generic plan, which sees neither array, takes
+// `<> ALL` of an array for ten values it does not know, each kept by 1 − 1/n of a column with n distinct values, so
+// with one Connection it expected no Destination to pass, looped over every Destination through its pending
+// deliveries and sorted them all to keep a batch; it takes the CASE for half the rows and reads deliveries_due_v2_idx
+// in order, while a custom plan folds it to true or to the `<> ALL` of its array, estimated as before.
 // The update finds the chosen rows by their primary key, as one array of ids the choice yields once: joined to the
 // CTE, a plan that expects many chosen rows, as a generic plan does, which cannot know @lim and expects a tenth of the
 // due rows, may hash the choice against a sequential scan of the whole table. The rows come back in no particular
 // order, not that of the choice; the worker sorts them. The claims of ClaimDueReplies, ClaimDueWebhookEvents and
 // ClaimBrokenProbes here, of ClaimDueTimers (internal/timers), ClaimDueCalls and ClaimGatewayProbes
 // (internal/gateways), ClaimOpenGroupUpdate (internal/groups) and ClaimIntegrations (internal/ingest) copy this shape,
-// without the ranks, which only Root messages have; a fix of it applies to them too.
+// without the ranks, which only Root messages have; a fix of it applies to them too. Only ClaimDueReplies and
+// ClaimDueWebhookEvents have skip lists, and so a gate of their own. The health of a Destination is a filter too, and
+// the due work of a Broken Destination stays at the front of its rank's range while it is Broken, so the claim reads
+// past it row by row: 80 ms and 112,000 buffers per claim of the work that is neither Urgent nor configuration only
+// behind 37,000 such rows. The worker claims a rank whose front is Broken (BrokenFronts) with
+// ClaimDueDeliveriesPastBroken instead, which takes the same rows past them.
 func (q *Queries) ClaimDueDeliveries(ctx context.Context, arg ClaimDueDeliveriesParams) ([]ClaimDueDeliveriesRow, error) {
 	rows, err := q.db.Query(ctx, claimDueDeliveries,
 		arg.Owner,
@@ -478,6 +584,118 @@ func (q *Queries) ClaimDueDeliveries(ctx context.Context, arg ClaimDueDeliveries
 	return items, nil
 }
 
+const claimDueDeliveriesPastBroken = `-- name: ClaimDueDeliveriesPastBroken :many
+WITH due AS MATERIALIZED (
+    SELECT x.id
+    FROM deliveries x
+    JOIN destinations ds ON ds.org_id = x.org_id AND ds.id = x.destination_id
+    WHERE x.org_id = $3 AND x.state = 'pending' AND x.next_attempt_at <= $4::timestamptz
+      AND (x.lease_until IS NULL OR x.lease_until <= $5::timestamptz) AND ds.health = 'healthy'
+      AND x.held_by_storm_id IS NULL
+      AND (ds.deleted_at IS NULL OR x.desired_retire OR x.published_at IS NULL)
+      AND x.urgent = $6::boolean AND x.configuration_only = $7::boolean
+      AND CASE WHEN $8::bigint[] IS NULL THEN true
+               ELSE x.destination_id <> ALL ($8::bigint[]) END
+      AND (ds.connection_id IS NULL
+           OR CASE WHEN $9::bigint[] IS NULL THEN true
+                   ELSE ds.connection_id <> ALL ($9::bigint[]) END)
+      AND (x.next_attempt_at, x.id) >= ((SELECT min(w.at)
+                                         FROM destinations h
+                                         CROSS JOIN LATERAL (SELECT y.next_attempt_at AS at
+                                                             FROM deliveries y
+                                                             WHERE y.org_id = h.org_id AND y.destination_id = h.id
+                                                               AND y.state = 'pending'
+                                                               AND y.next_attempt_at <= $4::timestamptz
+                                                             ORDER BY y.next_attempt_at
+                                                             LIMIT 1) w
+                                         WHERE h.org_id = $3 AND h.health = 'healthy'
+                                           AND CASE WHEN $8::bigint[] IS NULL THEN true
+                                                    ELSE h.id <> ALL ($8::bigint[]) END
+                                           AND (h.connection_id IS NULL
+                                                OR CASE WHEN $9::bigint[] IS NULL THEN true
+                                                        ELSE h.connection_id
+                                                             <> ALL ($9::bigint[])
+                                                   END)), 0)
+    ORDER BY x.next_attempt_at, x.last_delivered_at NULLS FIRST, x.id
+    LIMIT $10
+    FOR UPDATE OF x SKIP LOCKED
+)
+UPDATE deliveries d
+SET lease_owner = $1::text, lease_until = $2::timestamptz
+WHERE d.org_id = $3 AND d.id = ANY (ARRAY(SELECT due.id FROM due))
+RETURNING d.id, d.next_attempt_at, d.last_delivered_at
+`
+
+type ClaimDueDeliveriesPastBrokenParams struct {
+	Owner             string
+	LeaseUntil        time.Time
+	OrgID             int64
+	Due               time.Time
+	Now               time.Time
+	Urgent            bool
+	ConfigurationOnly bool
+	SkipDestinations  []int64
+	SkipConnections   []int64
+	Lim               int32
+}
+
+type ClaimDueDeliveriesPastBrokenRow struct {
+	ID              int64
+	NextAttemptAt   time.Time
+	LastDeliveredAt pgtype.Timestamptz
+}
+
+// ClaimDueDeliveriesPastBroken is ClaimDueDeliveries for a rank whose front is Broken (BrokenFronts): it claims the same
+// rows in the same order, but its choice starts at the earliest pending delivery due by @due of the healthy
+// Destinations outside the skip lists, which no row the claim can take precedes, instead of at the front of the range.
+// The start comes from a probe of each such Destination's range of deliveries_destination_pending_idx for its first
+// row, as the gate of the skip lists in ClaimDueDeliveries does, which it replaces: without such a Destination the
+// start is NULL and the claim takes nothing, reading no row of the range. It ignores the rank, the lease, the Storm and
+// a deletion, so it may start early, never late. Past 37,000 due deliveries of 28 Broken Destinations of 280, due six
+// hours before the healthy work, it takes 2.9 to 5.4 ms and 1,600 buffers, against 78 to 94 ms and 112,000 for
+// ClaimDueDeliveries; past 2,700, 1.9 to 3.5 ms and 1,200 buffers against 7 to 9 ms and 8,600. Without a run at the
+// front it pays the probes of the 252 healthy Destinations for nothing, 3 to 5 ms and 1,400 to 1,650 buffers where
+// ClaimDueDeliveries takes 1 to 2 ms and 400 to 650, and as a second choice within ClaimDueDeliveries it made every claim
+// plan for 1.3 ms longer, so the worker takes it only for a Broken front. Apart, it plans in 0.7 to 1.3 ms, as
+// ClaimDueDeliveries does, and plan_cache_mode auto gives it generic plans after five calls. The start, unknown to the
+// planner, is a row comparison, (next_attempt_at, id) >= (start, 0), which bounds the same range of
+// deliveries_due_v2_idx: as `next_attempt_at >= start` beside `<= @due` it made a range the planner expects a
+// two-hundredth of the rank's due rows in, so with a few thousand due rows it read them all and sorted them, 3,322 rows
+// past a run of 40; past the row comparison it expects a third of them. A custom plan of a rank that the planner
+// expects few rows of may still sort the healthy due rows past the start: 6 ms and 3,144 buffers for 2,143
+// configuration edits behind 286 of Broken Destinations, where ClaimDueDeliveries takes 2.2 ms; the generic plan reads
+// them in order, 1.8 to 2.8 ms, and 2.2 to 2.4 ms a call under auto against 2.6.
+func (q *Queries) ClaimDueDeliveriesPastBroken(ctx context.Context, arg ClaimDueDeliveriesPastBrokenParams) ([]ClaimDueDeliveriesPastBrokenRow, error) {
+	rows, err := q.db.Query(ctx, claimDueDeliveriesPastBroken,
+		arg.Owner,
+		arg.LeaseUntil,
+		arg.OrgID,
+		arg.Due,
+		arg.Now,
+		arg.Urgent,
+		arg.ConfigurationOnly,
+		arg.SkipDestinations,
+		arg.SkipConnections,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimDueDeliveriesPastBrokenRow{}
+	for rows.Next() {
+		var i ClaimDueDeliveriesPastBrokenRow
+		if err := rows.Scan(&i.ID, &i.NextAttemptAt, &i.LastDeliveredAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const claimDueReplies = `-- name: ClaimDueReplies :many
 WITH due AS MATERIALIZED (
     SELECT x.id
@@ -492,6 +710,17 @@ WITH due AS MATERIALIZED (
       AND (ds.connection_id IS NULL
            OR CASE WHEN $7::bigint[] IS NULL THEN true
                    ELSE ds.connection_id <> ALL ($7::bigint[]) END)
+      AND CASE WHEN $6::bigint[] IS NULL
+                    AND $7::bigint[] IS NULL THEN true
+               ELSE EXISTS (SELECT 1
+                            FROM destinations h
+                            WHERE h.org_id = $3 AND h.health = 'healthy'
+                              AND CASE WHEN $6::bigint[] IS NULL THEN true
+                                       ELSE h.id <> ALL ($6::bigint[]) END
+                              AND (h.connection_id IS NULL
+                                   OR CASE WHEN $7::bigint[] IS NULL THEN true
+                                           ELSE h.connection_id <> ALL ($7::bigint[])
+                                      END)) END
       AND NOT EXISTS (SELECT 1
                       FROM thread_replies p
                       WHERE p.org_id = x.org_id AND p.delivery_id = x.delivery_id AND p.state = 'pending'
@@ -531,8 +760,12 @@ type ClaimDueRepliesRow struct {
 // Destinations of @skip_destinations and of the Connections of @skip_connections as ClaimDueDeliveries does
 // (ClaimDueDeliveries, Round). The choice is a materialized CTE, run once, as in ClaimDueDeliveries: planned as the
 // inner side of a nested loop over every reply, it ran once per row and took seconds once replies had piled up. The
-// skip lists are CASEs on NULL, as there. Each reply comes back with its delivery, whose attempt in flight the worker
-// waits for before it prepares the reply (Round).
+// skip lists are CASEs on NULL, as there. With a skip list the claim first looks for a healthy Destination outside the
+// lists and claims nothing without one, a one-time filter as in ClaimDueDeliveries: when the lists cover every healthy
+// Destination, the only Connection held for one, it read every due reply to come back empty, 0.1 s for 106,600 of
+// them, and now reads none. No index finds the replies of one Destination, so it looks for no due reply there, and a
+// Destination outside the lists with no due reply still lets the claim read past the skipped ones. Each reply comes
+// back with its delivery, whose attempt in flight the worker waits for before it prepares the reply (Round).
 func (q *Queries) ClaimDueReplies(ctx context.Context, arg ClaimDueRepliesParams) ([]ClaimDueRepliesRow, error) {
 	rows, err := q.db.Query(ctx, claimDueReplies,
 		arg.Owner,
@@ -572,6 +805,17 @@ WITH due AS MATERIALIZED (
       AND ds.deleted_at IS NULL
       AND CASE WHEN $6::bigint[] IS NULL THEN true
                ELSE x.destination_id <> ALL ($6::bigint[]) END
+      AND CASE WHEN $6::bigint[] IS NULL THEN true
+               ELSE EXISTS (SELECT 1
+                            FROM destinations h
+                            CROSS JOIN LATERAL (SELECT 1
+                                                FROM webhook_events y
+                                                WHERE y.org_id = h.org_id AND y.destination_id = h.id
+                                                  AND y.state = 'pending'
+                                                ORDER BY y.alert_group_id, y.sequence
+                                                LIMIT 1) w
+                            WHERE h.org_id = $3 AND h.health = 'healthy' AND h.deleted_at IS NULL
+                              AND h.id <> ALL ($6::bigint[])) END
       AND NOT EXISTS (SELECT 1
                       FROM webhook_events p
                       WHERE p.org_id = x.org_id AND p.destination_id = x.destination_id
@@ -612,8 +856,15 @@ type ClaimDueWebhookEventsRow struct {
 // bucket with its Root requests, which a change of configuration can re-render. The choice is a materialized CTE, run
 // once, as in ClaimDueDeliveries, and the skip list a CASE on NULL as there: with one webhook Destination, a generic
 // plan expected `<> ALL` of the array it cannot see to keep no event, and probed the head of every due event before
-// sorting them. Each event comes back with its Destination and Alert Group, whose event in flight the worker waits for
-// before it prepares the next (Round).
+// sorting them. With a skip list the claim first looks for a healthy Destination outside it that is not deleted and
+// has a pending event, probing each one's range of webhook_events_head_idx for its first row, and claims nothing
+// without one, a one-time filter as in ClaimDueDeliveries: with its only Destination skipped, it read every due event
+// to come back empty, 0.04 s under a custom plan and 0.09 s under a generic one for 120,000 pending events, and now
+// reads none. The probe ignores the due time, the lease and the head, so it only spares work, at about 1 µs per
+// Destination it probes. Its ORDER BY keeps it on that index: with every event on one Destination, a plan that expects
+// any Destination to match took LIMIT 1 of another index and read every pending event for each Destination it
+// probed, 11 s for 251 of them. Each event comes back with its Destination and Alert Group, whose event in flight the
+// worker waits for before it prepares the next (Round).
 func (q *Queries) ClaimDueWebhookEvents(ctx context.Context, arg ClaimDueWebhookEventsParams) ([]ClaimDueWebhookEventsRow, error) {
 	rows, err := q.db.Query(ctx, claimDueWebhookEvents,
 		arg.Owner,
@@ -1472,6 +1723,27 @@ func (q *Queries) GetCreatedEventDeliveredAt(ctx context.Context, arg GetCreated
 	return delivered_at, err
 }
 
+const getCreatedLoudness = `-- name: GetCreatedLoudness :one
+SELECT loudness
+FROM timeline_entries
+WHERE org_id = $1 AND alert_group_id = $2 AND event = 'created'
+LIMIT 1
+`
+
+type GetCreatedLoudnessParams struct {
+	OrgID        int64
+	AlertGroupID int64
+}
+
+// GetCreatedLoudness reads the loudness the created entry of an Alert Group was recorded with, for a Destination
+// that a later rendering publishes as part of its first Publication (C-36.FR-4); no row when the entry is gone.
+func (q *Queries) GetCreatedLoudness(ctx context.Context, arg GetCreatedLoudnessParams) (pgtype.Text, error) {
+	row := q.db.QueryRow(ctx, getCreatedLoudness, arg.OrgID, arg.AlertGroupID)
+	var loudness pgtype.Text
+	err := row.Scan(&loudness)
+	return loudness, err
+}
+
 const getDesiredMessage = `-- name: GetDesiredMessage :one
 SELECT d.desired_payload,
        (d.published_at IS NOT NULL OR (d.publication_started_at IS NOT NULL AND d.state = 'pending'))::boolean AS shown,
@@ -2159,7 +2431,7 @@ func (q *Queries) GetRetentionDetailsDays(ctx context.Context, orgID int64) (int
 }
 
 const getRouteDelivery = `-- name: GetRouteDelivery :one
-SELECT public_id, name, language, thread_batching_window_seconds, storm_threshold, deliver_to_teams
+SELECT public_id, name, language, thread_batching_window_seconds, storm_threshold, deliver_to_teams, loud_events
 FROM routes
 WHERE org_id = $1 AND id = $2
 `
@@ -2176,10 +2448,13 @@ type GetRouteDeliveryRow struct {
 	ThreadBatchingWindowSeconds int64
 	StormThreshold              int64
 	DeliverToTeams              bool
+	LoudEvents                  []string
 }
 
 // GetRouteDelivery reads what delivery needs of a Route, deleted or not: its public_id and name, its language, its
-// Thread batching window, its Storm threshold and "Also to the Teams from the label".
+// Thread batching window, its Storm threshold, "Also to the Teams from the label" and its Loud events, which decide
+// the loudness of the delivery events that follow the Route's settings at the moment delivery decides (C-36.FR-3,
+// FR-4).
 func (q *Queries) GetRouteDelivery(ctx context.Context, arg GetRouteDeliveryParams) (GetRouteDeliveryRow, error) {
 	row := q.db.QueryRow(ctx, getRouteDelivery, arg.OrgID, arg.ID)
 	var i GetRouteDeliveryRow
@@ -2190,6 +2465,7 @@ func (q *Queries) GetRouteDelivery(ctx context.Context, arg GetRouteDeliveryPara
 		&i.ThreadBatchingWindowSeconds,
 		&i.StormThreshold,
 		&i.DeliverToTeams,
+		&i.LoudEvents,
 	)
 	return i, err
 }
@@ -2337,6 +2613,27 @@ func (q *Queries) GetSlackTestDestination(ctx context.Context, arg GetSlackTestD
 	var i GetSlackTestDestinationRow
 	err := row.Scan(&i.ID, &i.PublicID, &i.Name)
 	return i, err
+}
+
+const getStormLoudEvents = `-- name: GetStormLoudEvents :one
+SELECT r.loud_events
+FROM storms s
+JOIN routes r ON r.org_id = s.org_id AND r.id = s.route_id
+WHERE s.org_id = $1 AND s.id = $2
+`
+
+type GetStormLoudEventsParams struct {
+	OrgID int64
+	ID    int64
+}
+
+// GetStormLoudEvents reads the Loud events of the Route of a Storm, deleted or not, when the first publication of its
+// Storm summary is made: it is Loud only where the Route lists storm_started then (C-36.FR-2 to FR-4).
+func (q *Queries) GetStormLoudEvents(ctx context.Context, arg GetStormLoudEventsParams) ([]string, error) {
+	row := q.db.QueryRow(ctx, getStormLoudEvents, arg.OrgID, arg.ID)
+	var loud_events []string
+	err := row.Scan(&loud_events)
+	return loud_events, err
 }
 
 const getStormRankTime = `-- name: GetStormRankTime :one
@@ -2770,8 +3067,9 @@ WITH oldest AS (
         lease_until      = $5::timestamptz,
         publication_loud = CASE
                                WHEN d.published_at IS NULL AND d.alert_group_id IS NOT NULL
-                                   THEN coalesce((SELECT g.status = 'firing'
+                                   THEN coalesce((SELECT g.status = 'firing' AND 'new_alert_group' = ANY(r.loud_events)
                                                   FROM alert_groups g
+                                                  JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
                                                   WHERE g.org_id = d.org_id AND g.id = d.alert_group_id), false)
                                ELSE d.publication_loud
                            END,
@@ -2800,7 +3098,7 @@ type LeaseOldestWaitingRow struct {
 // LeaseOldestWaiting is the probe's delivery: the oldest pending delivery of a Destination that no Storm holds, leased
 // to this replica when its lease is free. No row when nothing waits; free is false when it is leased elsewhere. A
 // first Publication of an Alert Group it leases follows the recovery rule: Loud only when the Alert Group is firing at
-// that moment, and without the late note (C-11.FR-19).
+// that moment and its Route lists new_alert_group then, and without the late note (C-11.FR-19, C-36.FR-2 to FR-4).
 func (q *Queries) LeaseOldestWaiting(ctx context.Context, arg LeaseOldestWaitingParams) (LeaseOldestWaitingRow, error) {
 	row := q.db.QueryRow(ctx, leaseOldestWaiting,
 		arg.Now,
@@ -4515,17 +4813,38 @@ func (q *Queries) MarkProbeOnNextDelivery(ctx context.Context, arg MarkProbeOnNe
 
 const nextDeliveryWork = `-- name: NextDeliveryWork :one
 WITH due AS (
-    SELECT x.next_attempt_at AS at, x.lease_until
-    FROM deliveries x
-    JOIN destinations ds ON ds.org_id = x.org_id AND ds.id = x.destination_id
-    WHERE x.org_id = $2 AND x.state = 'pending' AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
-      AND x.held_by_storm_id IS NULL
-      AND (ds.deleted_at IS NULL OR x.desired_retire OR x.published_at IS NULL)
-      AND x.destination_id <> ALL (coalesce($3::bigint[], '{}'))
+    SELECT 'delivery' AS kind, f.at, f.lease_until, ds.id AS destination_id
+    FROM destinations ds
+    CROSS JOIN LATERAL (SELECT y.next_attempt_at AS at, y.lease_until
+                        FROM deliveries y
+                        WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
+                          AND y.held_by_storm_id IS NULL
+                        ORDER BY y.next_attempt_at
+                        LIMIT 1) f
+    WHERE ds.org_id = $2 AND ds.deleted_at IS NULL AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
+      AND CASE WHEN $3::bigint[] IS NULL THEN true
+               ELSE ds.id <> ALL ($3::bigint[]) END
       AND (ds.connection_id IS NULL
-           OR ds.connection_id <> ALL (coalesce($4::bigint[], '{}')))
+           OR CASE WHEN $4::bigint[] IS NULL THEN true
+                   ELSE ds.connection_id <> ALL ($4::bigint[]) END)
     UNION ALL
-    SELECT b.next_probe_at, NULL::timestamptz
+    SELECT 'delivery', f.at, f.lease_until, ds.id
+    FROM destinations ds
+    CROSS JOIN LATERAL (SELECT y.next_attempt_at AS at, y.lease_until
+                        FROM deliveries y
+                        WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
+                          AND y.held_by_storm_id IS NULL AND (y.desired_retire OR y.published_at IS NULL)
+                        ORDER BY y.next_attempt_at
+                        LIMIT 1) f
+    WHERE ds.org_id = $2 AND ds.deleted_at IS NOT NULL
+      AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
+      AND CASE WHEN $3::bigint[] IS NULL THEN true
+               ELSE ds.id <> ALL ($3::bigint[]) END
+      AND (ds.connection_id IS NULL
+           OR CASE WHEN $4::bigint[] IS NULL THEN true
+                   ELSE ds.connection_id <> ALL ($4::bigint[]) END)
+    UNION ALL
+    SELECT 'probe', b.next_probe_at, NULL::timestamptz, NULL::bigint
     FROM destinations b
     WHERE b.org_id = $2 AND b.health = 'broken' AND b.next_probe_at <> 'infinity'
       AND (b.deleted_at IS NULL
@@ -4533,35 +4852,47 @@ WITH due AS (
                       FROM deliveries w
                       WHERE w.org_id = b.org_id AND w.destination_id = b.id AND w.state = 'pending'))
     UNION ALL
-    SELECT y.next_attempt_at, y.lease_until
-    FROM thread_replies y
-    JOIN deliveries d ON d.org_id = y.org_id AND d.id = y.delivery_id
-    JOIN destinations ds ON ds.org_id = y.org_id AND ds.id = y.destination_id
-    WHERE y.org_id = $2 AND y.state IN ('collecting', 'pending') AND d.published_at IS NOT NULL
-      AND ds.health = 'healthy'
-      AND y.destination_id <> ALL (coalesce($3::bigint[], '{}'))
-      AND (ds.connection_id IS NULL
-           OR ds.connection_id <> ALL (coalesce($4::bigint[], '{}')))
-      AND NOT EXISTS (SELECT 1
-                      FROM thread_replies p
-                      WHERE p.org_id = y.org_id AND p.delivery_id = y.delivery_id AND p.state = 'pending'
-                        AND p.id < y.id)
+    (SELECT 'reply', y.next_attempt_at, y.lease_until, NULL::bigint
+     FROM thread_replies y
+     JOIN deliveries d ON d.org_id = y.org_id AND d.id = y.delivery_id
+     JOIN destinations ds ON ds.org_id = y.org_id AND ds.id = y.destination_id
+     WHERE y.org_id = $2 AND y.state IN ('collecting', 'pending') AND d.published_at IS NOT NULL
+       AND ds.health = 'healthy'
+       AND CASE WHEN $3::bigint[] IS NULL THEN true
+                ELSE y.destination_id <> ALL ($3::bigint[]) END
+       AND (ds.connection_id IS NULL
+            OR CASE WHEN $4::bigint[] IS NULL THEN true
+                    ELSE ds.connection_id <> ALL ($4::bigint[]) END)
+       AND NOT EXISTS (SELECT 1
+                       FROM thread_replies p
+                       WHERE p.org_id = y.org_id AND p.delivery_id = y.delivery_id AND p.state = 'pending'
+                         AND p.id < y.id)
+     ORDER BY y.next_attempt_at
+     LIMIT 1)
     UNION ALL
-    SELECT e.next_attempt_at, e.lease_until
-    FROM webhook_events e
-    JOIN destinations ds ON ds.org_id = e.org_id AND ds.id = e.destination_id
-    WHERE e.org_id = $2 AND e.state = 'pending' AND ds.deleted_at IS NULL
-      AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
-      AND e.destination_id <> ALL (coalesce($3::bigint[], '{}'))
-      AND NOT EXISTS (SELECT 1
-                      FROM webhook_events p
-                      WHERE p.org_id = e.org_id AND p.destination_id = e.destination_id
-                        AND p.alert_group_id = e.alert_group_id AND p.state = 'pending' AND p.sequence < e.sequence)
+    (SELECT 'event', e.next_attempt_at, e.lease_until, NULL::bigint
+     FROM webhook_events e
+     JOIN destinations ds ON ds.org_id = e.org_id AND ds.id = e.destination_id
+     WHERE e.org_id = $2 AND e.state = 'pending' AND ds.deleted_at IS NULL
+       AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
+       AND CASE WHEN $3::bigint[] IS NULL THEN true
+                ELSE e.destination_id <> ALL ($3::bigint[]) END
+       AND NOT EXISTS (SELECT 1
+                       FROM webhook_events p
+                       WHERE p.org_id = e.org_id AND p.destination_id = e.destination_id
+                         AND p.alert_group_id = e.alert_group_id AND p.state = 'pending' AND p.sequence < e.sequence)
+     ORDER BY e.next_attempt_at
+     LIMIT 1)
 )
 SELECT coalesce(min(at) FILTER (WHERE lease_until IS NULL OR lease_until <= $1::timestamptz),
                 '0001-01-01 00:00:00+00')::timestamptz AS free_at,
        coalesce(min(lease_until) FILTER (WHERE lease_until > $1::timestamptz),
-                '0001-01-01 00:00:00+00')::timestamptz AS lease_end
+                '0001-01-01 00:00:00+00')::timestamptz AS lease_end,
+       coalesce(array_agg(destination_id ORDER BY destination_id)
+                    FILTER (WHERE kind = 'delivery' AND lease_until > $1::timestamptz), '{}')::bigint[]
+           AS leased_destinations,
+       coalesce(bool_or(kind = 'reply' AND lease_until > $1::timestamptz), false)::boolean AS reply_leased,
+       coalesce(bool_or(kind = 'event' AND lease_until > $1::timestamptz), false)::boolean AS event_leased
 FROM due
 `
 
@@ -4573,16 +4904,43 @@ type NextDeliveryWorkParams struct {
 }
 
 type NextDeliveryWorkRow struct {
-	FreeAt   time.Time
-	LeaseEnd time.Time
+	FreeAt             time.Time
+	LeaseEnd           time.Time
+	LeasedDestinations []int64
+	ReplyLeased        bool
+	EventLeased        bool
 }
 
-// NextDeliveryWork is when the next delivery, Thread reply, outgoing webhook event or Broken probe can be claimed: the earliest due time of
-// free work on the business clock, and the earliest end of a lease still held on the real clock; each the zero time
-// when there is none. A Broken Destination marked for its next due delivery wakes the worker when that one is due;
-// deliveries a Storm holds, and those of a deleted Destination other than its final edits, are not work, nor is the
-// work of @skip_destinations and of the Destinations of @skip_connections, whose limiters refused a take and which
-// the worker leaves alone until it wakes for their tokens (Round); NULL skips none.
+// NextDeliveryWork is when the next delivery, Thread reply, outgoing webhook event or Broken probe can be claimed: the
+// earliest due time of free work on the business clock, and the earliest end of a lease still held on the real clock;
+// each the zero time when there is none. A Broken Destination marked for its next due delivery wakes the worker when
+// that one is due; deliveries a Storm holds, and those of a deleted Destination other than its final edits, are not
+// work, nor is the work of @skip_destinations and of the Destinations of @skip_connections, whose limiters refused a
+// take and which the worker leaves alone until it wakes for their tokens (Round); NULL skips none. It reads the first
+// row of each queue of work, free or leased, instead of every pending row: the first pending delivery of each
+// Destination whose deliveries are work, from its range of deliveries_destination_pending_idx, and the first Thread
+// reply and the first head event of an outgoing webhook that are work, from thread_replies_due_idx and
+// webhook_events_due_idx. A free first row is the earliest free work of its queue, and no lease behind it matters: a
+// row behind it is due no earlier, so it cannot be claimed before the free first row wakes the worker. A leased first
+// row may hide free work and other leases behind it, so its queue comes back in leased_destinations, reply_leased or
+// event_leased, and NextLeasedWork reads behind it when no free work is due now (Worker.next). Reading every pending
+// row took 0.84 to 0.86 s per call at 400,000 pending deliveries on 280 Destinations under the generic plan that
+// plan_cache_mode auto keeps after five calls, and 0.1 s at 30,000; this reads about 1,000 buffers in 2 to 3 ms at
+// 400,000, about 3 buffers per Destination with work, and auto keeps its generic plan too, which is that of its custom
+// plans. The ORDER BY of each first row keeps it on its index: a LIMIT 1 alone lets a plan that expects every row to
+// match take another index (ClaimDueDeliveries). Deleted Destinations, whose final edits only are work, have a branch
+// of their own: the rule of the final edits refers to the Destination, which PostgreSQL estimates as true for 0.5 % of
+// the rows, so beside the Storm in one first-row read it expected no row of a Destination with few pending ones to
+// match, and read them all and sorted them, 3,600 buffers for 300 Destinations of 10 instead of 900; the rule of the
+// Storm alone is estimated from the whole table. The skip lists are CASEs on NULL, as in the claims, so that a generic
+// plan neither expects every Destination to be skipped nor reads the first rows in another order. No index finds the
+// Thread replies or the events of one Destination, so their first rows are read past the replies and events of Broken
+// and skipped Destinations due before them, as the claims read past them: 10 ms for 10,600 replies of Broken
+// Destinations due before all others, and 60 to 110 ms with every Destination that has replies skipped, against 0.35 s
+// before. A first row is also read past the rows before it that are not work: the replies and events behind a head
+// that is due later, as when the head waits out a backoff and the rows behind it are due, and the deliveries of a
+// Destination that a Storm holds, due before its first one that no Storm holds. Those rows cost what reading every
+// pending row cost, up to the whole backlog per call, and the 3 buffers per Destination hold only without them.
 func (q *Queries) NextDeliveryWork(ctx context.Context, arg NextDeliveryWorkParams) (NextDeliveryWorkRow, error) {
 	row := q.db.QueryRow(ctx, nextDeliveryWork,
 		arg.Now,
@@ -4591,6 +4949,245 @@ func (q *Queries) NextDeliveryWork(ctx context.Context, arg NextDeliveryWorkPara
 		arg.SkipConnections,
 	)
 	var i NextDeliveryWorkRow
+	err := row.Scan(
+		&i.FreeAt,
+		&i.LeaseEnd,
+		&i.LeasedDestinations,
+		&i.ReplyLeased,
+		&i.EventLeased,
+	)
+	return i, err
+}
+
+const nextLeasedWork = `-- name: NextLeasedWork :one
+WITH RECURSIVE reply_first AS (
+    SELECT p.at
+    FROM (SELECT y.id, y.delivery_id, y.destination_id, y.next_attempt_at AS at, y.lease_until
+          FROM thread_replies y
+          WHERE y.org_id = $1 AND y.state IN ('collecting', 'pending') AND $2::boolean
+          ORDER BY y.next_attempt_at
+          LIMIT 100) p
+    JOIN deliveries d ON d.org_id = $1 AND d.id = p.delivery_id
+    JOIN destinations ds ON ds.org_id = $1 AND ds.id = p.destination_id
+    WHERE d.published_at IS NOT NULL AND ds.health = 'healthy'
+      AND CASE WHEN $3::bigint[] IS NULL THEN true
+               ELSE p.destination_id <> ALL ($3::bigint[]) END
+      AND (ds.connection_id IS NULL
+           OR CASE WHEN $4::bigint[] IS NULL THEN true
+                   ELSE ds.connection_id <> ALL ($4::bigint[]) END)
+      AND (p.lease_until IS NULL OR p.lease_until <= $5::timestamptz)
+      AND NOT EXISTS (SELECT 1
+                      FROM thread_replies q
+                      WHERE q.org_id = $1 AND q.delivery_id = p.delivery_id AND q.state = 'pending'
+                        AND q.id < p.id)
+    ORDER BY p.at
+    LIMIT 1
+), reply_heads AS (
+    (SELECT y.delivery_id, y.destination_id, y.next_attempt_at AS at, y.lease_until
+     FROM thread_replies y
+     WHERE y.org_id = $1 AND y.state = 'pending' AND $2::boolean AND NOT EXISTS (SELECT 1 FROM reply_first)
+     ORDER BY y.delivery_id, y.id
+     LIMIT 1)
+    UNION ALL
+    SELECT z.delivery_id, z.destination_id, z.at, z.lease_until
+    FROM reply_heads r
+    CROSS JOIN LATERAL (SELECT y.delivery_id, y.destination_id, y.next_attempt_at AS at, y.lease_until
+                        FROM thread_replies y
+                        WHERE y.org_id = $1 AND y.state = 'pending' AND y.delivery_id > r.delivery_id
+                        ORDER BY y.delivery_id, y.id
+                        LIMIT 1) z
+), reply_work AS (
+    SELECT u.at, u.lease_until
+    FROM (SELECT r.delivery_id, r.destination_id, r.at, r.lease_until
+          FROM reply_heads r
+          UNION ALL
+          SELECT c.delivery_id, c.destination_id, c.next_attempt_at, c.lease_until
+          FROM thread_replies c
+          WHERE c.org_id = $1 AND c.state = 'collecting' AND $2::boolean
+            AND NOT EXISTS (SELECT 1 FROM reply_first)
+            AND NOT EXISTS (SELECT 1
+                            FROM thread_replies q
+                            WHERE q.org_id = c.org_id AND q.delivery_id = c.delivery_id AND q.state = 'pending'
+                              AND q.id < c.id)) u
+    JOIN deliveries d ON d.org_id = $1 AND d.id = u.delivery_id
+    JOIN destinations ds ON ds.org_id = $1 AND ds.id = u.destination_id
+    WHERE d.published_at IS NOT NULL AND ds.health = 'healthy'
+      AND CASE WHEN $3::bigint[] IS NULL THEN true
+               ELSE u.destination_id <> ALL ($3::bigint[]) END
+      AND (ds.connection_id IS NULL
+           OR CASE WHEN $4::bigint[] IS NULL THEN true
+                   ELSE ds.connection_id <> ALL ($4::bigint[]) END)
+), event_first AS (
+    SELECT p.at
+    FROM (SELECT e.destination_id, e.alert_group_id, e.sequence, e.next_attempt_at AS at, e.lease_until
+          FROM webhook_events e
+          WHERE e.org_id = $1 AND e.state = 'pending' AND $6::boolean
+          ORDER BY e.next_attempt_at
+          LIMIT 100) p
+    JOIN destinations ds ON ds.org_id = $1 AND ds.id = p.destination_id
+    WHERE ds.deleted_at IS NULL AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
+      AND CASE WHEN $3::bigint[] IS NULL THEN true
+               ELSE p.destination_id <> ALL ($3::bigint[]) END
+      AND (p.lease_until IS NULL OR p.lease_until <= $5::timestamptz)
+      AND NOT EXISTS (SELECT 1
+                      FROM webhook_events q
+                      WHERE q.org_id = $1 AND q.destination_id = p.destination_id
+                        AND q.alert_group_id = p.alert_group_id AND q.state = 'pending' AND q.sequence < p.sequence)
+    ORDER BY p.at
+    LIMIT 1
+), event_heads AS (
+    (SELECT e.destination_id, e.alert_group_id, e.next_attempt_at AS at, e.lease_until,
+            EXISTS (SELECT 1
+                    FROM destinations ds
+                    WHERE ds.org_id = $1 AND ds.id = e.destination_id AND ds.deleted_at IS NULL
+                      AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
+                      AND CASE WHEN $3::bigint[] IS NULL THEN true
+                               ELSE ds.id <> ALL ($3::bigint[]) END) AS work
+     FROM webhook_events e
+     WHERE e.org_id = $1 AND e.state = 'pending' AND $6::boolean AND NOT EXISTS (SELECT 1 FROM event_first)
+     ORDER BY e.destination_id, e.alert_group_id, e.sequence
+     LIMIT 1)
+    UNION ALL
+    SELECT z.destination_id, z.alert_group_id, z.at, z.lease_until, z.work
+    FROM event_heads r
+    CROSS JOIN LATERAL (SELECT e.destination_id, e.alert_group_id, e.next_attempt_at AS at, e.lease_until,
+                               EXISTS (SELECT 1
+                                       FROM destinations ds
+                                       WHERE ds.org_id = $1 AND ds.id = e.destination_id
+                                         AND ds.deleted_at IS NULL
+                                         AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
+                                         AND CASE WHEN $3::bigint[] IS NULL THEN true
+                                                  ELSE ds.id <> ALL ($3::bigint[])
+                                             END) AS work
+                        FROM webhook_events e
+                        WHERE e.org_id = $1 AND e.state = 'pending'
+                          AND (e.destination_id, e.alert_group_id)
+                              > (r.destination_id,
+                                 CASE WHEN r.work THEN r.alert_group_id ELSE 9223372036854775807 END)
+                        ORDER BY e.destination_id, e.alert_group_id, e.sequence
+                        LIMIT 1) z
+), work AS (
+    SELECT n.at AS free_at, l.lease_end
+    FROM destinations ds
+    LEFT JOIN LATERAL (SELECT y.next_attempt_at AS at
+                       FROM deliveries y
+                       WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
+                         AND y.held_by_storm_id IS NULL
+                         AND CASE WHEN ds.deleted_at IS NULL THEN true
+                                  ELSE y.desired_retire OR y.published_at IS NULL END
+                         AND (y.lease_until IS NULL OR y.lease_until <= $5::timestamptz)
+                       ORDER BY y.next_attempt_at
+                       LIMIT 1) n ON true
+    CROSS JOIN LATERAL (SELECT min(y.lease_until) AS lease_end
+                        FROM deliveries y
+                        WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
+                          AND y.held_by_storm_id IS NULL
+                          AND (ds.deleted_at IS NULL OR y.desired_retire OR y.published_at IS NULL)
+                          AND y.lease_until > $5::timestamptz
+                          AND y.next_attempt_at < coalesce(n.at, 'infinity')) l
+    WHERE ds.org_id = $1 AND ds.id = ANY ($7::bigint[])
+    UNION ALL
+    SELECT f.at, (SELECT min(y.lease_until)
+                  FROM thread_replies y
+                  JOIN deliveries d ON d.org_id = y.org_id AND d.id = y.delivery_id
+                  JOIN destinations ds ON ds.org_id = y.org_id AND ds.id = y.destination_id
+                  WHERE y.org_id = $1 AND y.state IN ('collecting', 'pending') AND y.next_attempt_at < f.at
+                    AND y.lease_until > $5::timestamptz AND d.published_at IS NOT NULL AND ds.health = 'healthy'
+                    AND CASE WHEN $3::bigint[] IS NULL THEN true
+                             ELSE y.destination_id <> ALL ($3::bigint[]) END
+                    AND (ds.connection_id IS NULL
+                         OR CASE WHEN $4::bigint[] IS NULL THEN true
+                                 ELSE ds.connection_id <> ALL ($4::bigint[]) END)
+                    AND NOT EXISTS (SELECT 1
+                                    FROM thread_replies q
+                                    WHERE q.org_id = y.org_id AND q.delivery_id = y.delivery_id
+                                      AND q.state = 'pending' AND q.id < y.id))
+    FROM reply_first f
+    UNION ALL
+    SELECT x.free_at, (SELECT min(h.lease_until)
+                       FROM reply_work h
+                       WHERE h.lease_until > $5::timestamptz AND h.at < coalesce(x.free_at, 'infinity'))
+    FROM (SELECT min(h.at) FILTER (WHERE h.lease_until IS NULL OR h.lease_until <= $5::timestamptz) AS free_at
+          FROM reply_work h) x
+    UNION ALL
+    SELECT f.at, (SELECT min(e.lease_until)
+                  FROM webhook_events e
+                  JOIN destinations ds ON ds.org_id = e.org_id AND ds.id = e.destination_id
+                  WHERE e.org_id = $1 AND e.state = 'pending' AND e.next_attempt_at < f.at
+                    AND e.lease_until > $5::timestamptz AND ds.deleted_at IS NULL
+                    AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
+                    AND CASE WHEN $3::bigint[] IS NULL THEN true
+                             ELSE e.destination_id <> ALL ($3::bigint[]) END
+                    AND NOT EXISTS (SELECT 1
+                                    FROM webhook_events q
+                                    WHERE q.org_id = e.org_id AND q.destination_id = e.destination_id
+                                      AND q.alert_group_id = e.alert_group_id AND q.state = 'pending'
+                                      AND q.sequence < e.sequence))
+    FROM event_first f
+    UNION ALL
+    SELECT x.free_at, (SELECT min(h.lease_until)
+                       FROM event_heads h
+                       WHERE h.work AND h.lease_until > $5::timestamptz AND h.at < coalesce(x.free_at, 'infinity'))
+    FROM (SELECT min(h.at) FILTER (WHERE h.lease_until IS NULL OR h.lease_until <= $5::timestamptz) AS free_at
+          FROM event_heads h
+          WHERE h.work) x
+)
+SELECT coalesce(min(free_at), '0001-01-01 00:00:00+00')::timestamptz AS free_at,
+       coalesce(min(lease_end), '0001-01-01 00:00:00+00')::timestamptz AS lease_end
+FROM work
+`
+
+type NextLeasedWorkParams struct {
+	OrgID            int64
+	Replies          bool
+	SkipDestinations []int64
+	SkipConnections  []int64
+	Now              time.Time
+	Events           bool
+	Destinations     []int64
+}
+
+type NextLeasedWorkRow struct {
+	FreeAt   time.Time
+	LeaseEnd time.Time
+}
+
+// NextLeasedWork reads behind the leased first rows that NextDeliveryWork came back with: for each Destination of
+// @destinations, and for the Thread replies when @replies and the head events of outgoing webhooks when @events, the
+// earliest due time of their free work and the earliest end of a lease still held on their work due before it, by the
+// rules of NextDeliveryWork; each the zero time when there is none. A lease on work due no earlier than the first free
+// work of its queue cannot let a claim take anything before that free work wakes the worker, since a claim takes due
+// rows only. The Worker reads it only when a first row is leased and no free work is due now, as when another replica
+// works the same queues; the queues not asked for are left out of a custom plan. A Destination's deliveries are read
+// up to its first free one, twice: past the leased ones, which the claims hold a batch at a time, and those a Storm
+// holds. Walking the due order of the Thread replies and of the events so read every row behind their leased heads,
+// twice, with a head probe each: 0.85 to 0.98 s and 365,000 buffers a call with the 5 head events of 120,000 leased,
+// and 0.63 to 0.78 s and 503,000 buffers with the first replies of 20 deliveries of 5,000 each. So each of these
+// queues looks for its first free head that is work among its first 100 rows due (reply_first, event_first), more than
+// the claims of a few replicas hold, Batch rows each and Concurrency at once, and reads the leases due before it,
+// which lie among those rows; only when none of them is one does it read every head instead (reply_heads,
+// event_heads): the first pending reply of each delivery, one step of thread_replies_pending_idx each, beside the
+// collecting batches with no pending reply before them, from thread_replies_collecting_key; and the head event of each
+// Alert Group of each Destination whose events are work, one step of webhook_events_head_idx each, and one step for
+// any other Destination, whose Alert Groups the next step skips. That is at most 100 rows and their head probes, then
+// the heads, never the rows behind them: 330 to 1,400 buffers in 1.5 to 2.9 ms in those cases, on PostgreSQL 14 and 17
+// under custom and generic plans; with a few heads leased and free work right behind them, 20 to 70 buffers in about
+// 1 ms, as before. The first 100 rows also hold no free head while rows of skipped or Broken Destinations are due
+// first, as while a limiter holds back a backlog; reading the heads is then the usual path, and its cost grows with the
+// heads, never past the read of every row. thread_replies_pending_idx has no org_id, so with several Organizations each
+// step of the replies also reads past the pending replies of the others. Under plan_cache_mode auto it is planned for
+// every call, as before: 6 to 7.5 ms of planning, about 1 ms more.
+func (q *Queries) NextLeasedWork(ctx context.Context, arg NextLeasedWorkParams) (NextLeasedWorkRow, error) {
+	row := q.db.QueryRow(ctx, nextLeasedWork,
+		arg.OrgID,
+		arg.Replies,
+		arg.SkipDestinations,
+		arg.SkipConnections,
+		arg.Now,
+		arg.Events,
+		arg.Destinations,
+	)
+	var i NextLeasedWorkRow
 	err := row.Scan(&i.FreeAt, &i.LeaseEnd)
 	return i, err
 }
@@ -5399,8 +5996,10 @@ func (q *Queries) RecoverPublished(ctx context.Context, arg RecoverPublishedPara
 
 const recoverUnpublished = `-- name: RecoverUnpublished :exec
 UPDATE deliveries d
-SET publication_loud = (g.status = 'firing'), late_note = false, next_attempt_at = $1, updated_at = $1
+SET publication_loud = (g.status = 'firing' AND 'new_alert_group' = ANY(r.loud_events)), late_note = false,
+    next_attempt_at = $1, updated_at = $1
 FROM alert_groups g
+JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 WHERE d.org_id = $2 AND d.destination_id = $3 AND d.state = 'pending' AND d.published_at IS NULL
   AND d.held_by_storm_id IS NULL AND g.org_id = $2 AND g.id = d.alert_group_id AND g.status <> 'resolved'
 `
@@ -5412,7 +6011,7 @@ type RecoverUnpublishedParams struct {
 }
 
 // RecoverUnpublished makes the open Alert Groups never published on a recovered Destination due now: Loud when it is
-// firing at that moment, Quiet otherwise (C-11.FR-19).
+// firing at that moment and its Route lists new_alert_group then, Quiet otherwise (C-11.FR-19, C-36.FR-2 to FR-4).
 func (q *Queries) RecoverUnpublished(ctx context.Context, arg RecoverUnpublishedParams) error {
 	_, err := q.db.Exec(ctx, recoverUnpublished, arg.Now, arg.OrgID, arg.DestinationID)
 	return err
@@ -6236,7 +6835,10 @@ type SetDesiredParams struct {
 // (C-11.FR-8); a Not delivered one starts a new delivery (C-11.FR-10), Quiet when it was never published and the
 // change is one of configuration (@quiet: a re-render without lifecycle events, or only rises that the Route's Minimum
 // severity made). An open Alert Group carries no late note: a late Publication whose Alert Group opened again before
-// it was made loses the note and takes the loudness of the recovery rule, Loud when @firing (C-11.FR-11).
+// it was made loses the note and takes the loudness of the recovery rule, Loud when @firing (C-11.FR-11): Enqueue
+// passes firing and the Route listing new_alert_group (C-36.FR-2); only Enqueue reaches this branch for an open
+// Alert Group, as only a Reopen opens one again, so the firing that the re-renders of refresh.go and rerender.go pass
+// never decides a governed Publication.
 // configuration_only marks the edit of a published Root message that a change of configuration alone made
 // (@configuration_only, configurationOnly in enqueue.go), which ClaimDueDeliveries takes after the rest: set only on a
 // delivered row, kept on a pending row that had it, cleared once the edit is delivered (MarkDelivered, RecordDelivered,

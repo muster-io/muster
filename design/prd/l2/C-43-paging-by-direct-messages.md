@@ -7,18 +7,23 @@ This capability reverses what L2's core decided in ADR-0018 ("Pages, not direct 
 "Paging by direct messages"), which ADR-0005 (who calls messenger APIs), ADR-0017, C-11.FR-2, the goal of C-31 and
 C-32 repeated. The questions of the draft were decided by the maintainer in its review (#711; journal D764), who
 accepted every recommendation and amended ADR-0018; ADR-0005, ADR-0017, C-11.FR-2 and FR-3, C-31, C-32, CONTEXT.md and
-L2.md changed with it, and "What changes elsewhere" lists what the stories change. The facts at the end are checked by
-a spike before the stories that rely on them.
+L2.md changed with it, and "What changes elsewhere" lists what the stories change. The spike of this capability checked
+the messengers' direct messages on the test stands with a person's phone (#745, journal D765) and recorded F-131 to
+F-135 in Telegram, F-144 to F-147 in Mattermost and F-151 to F-154 in Slack; [Facts](#facts) cites them per messenger,
+with what stays [Pending](../../facts.md#pending).
 
 **Goal.** A person can choose, in their Notification rules, to be Paged by a direct message from the bot in every
 messenger where they have an Account link — Telegram, Mattermost, Slack, and Bridges that declare the capability —
 instead of, or besides, a Mention in the Thread and a call through a Notification gateway. A Mention in a Thread reaches
 a person only if the messenger pushes Thread replies and only in the chats of the Alert Group's Destinations; a direct
-message needs neither a Root message nor a Destination, and a direct message notifies by default in the messengers' own
-settings (to be verified on phones, see the facts below). The message carries what the person needs to decide and,
-where the messenger allows it, the buttons Acknowledge and Snooze, so that a person who acknowledges from the lock
-screen acknowledges the Alert Group as themselves. Muster
-still ships no gateway and calls or texts nobody by itself; a direct message is one more way to Page, in the same rules.
+message needs neither a Root message nor a Destination. With the person's default settings a direct message pushed to
+their locked phone and showed its text in Telegram ([F-134](../../facts.md#private-chats)) and Slack
+([F-153](../../facts.md#users-and-direct-messages)), but not while they had muted the chat or paused their
+notifications, and an edit pushed in neither; in Mattermost a direct post made no push under Do Not Disturb and its edit
+none, while the push with Do Not Disturb off was not recorded ([F-146](../../facts.md#threads-and-direct-messages)).
+The message carries what the person needs to decide and, where the messenger allows it, the buttons Acknowledge and
+Snooze, so that a person who acknowledges from the lock screen acknowledges the Alert Group as themselves. Muster still
+ships no gateway and calls or texts nobody by itself; a direct message is one more way to Page, in the same rules.
 
 Names in the form `area.setting` refer to rows of [defaults.md](../l1/defaults.md); the settings of this capability are
 under "Settings", and its provisional value is P-99 of
@@ -43,8 +48,8 @@ under "Settings", and its provisional value is P-99 of
 5. A Telegram Page is queued for Dmitry and, before it is sent, someone acknowledges the Alert Group: the direct message
    is never sent, and, as with a call, nothing is counted. Another message, already sent, is edited once to say
    "Acknowledged by Olga at 03:24".
-6. Maria presses Acknowledge in a forwarded copy of a Page that Ivan received; the press comes from an account not
-   linked to Ivan, so nothing changes and she is told privately that the message was not sent to her.
+6. Ivan forwards a Page he received to Maria. Telegram drops the buttons of a forwarded message, so her copy has none,
+   and she opens the Alert Group from its link and acts in Muster as herself.
 7. An Admin who runs a workspace that forbids alert content in personal chats turns the Organization's setting off; the
    direct-message actions of every person's rules are skipped with their reason, and the profile shows them as
    unavailable. An Admin who tries to put the action into the Organization's default rules is refused.
@@ -61,8 +66,8 @@ under "Settings", and its provisional value is P-99 of
   least one), and rules stay within `notification_rule.limits`. An action in the sequence may be placed anywhere among
   the Mentions, the calls and the waits: they run in order and a wait delays what follows, as for the others (C-31.FR-3).
   Each direct-message action that runs, a repeat of the same action included, sends a new message and never edits or
-  deletes an earlier one, since an edit notifies nobody in Telegram and Mattermost (FR-8); only overdue actions of one
-  run through one Account link collapse into one message (FR-5).
+  deletes an earlier one, since an edit pushes nobody in Telegram, Mattermost and Slack (FR-8); only overdue actions of
+  one run through one Account link collapse into one message (FR-5).
 - **C-43.FR-2** A direct message goes through an Account link: the action names the link — the Connection of a
   Telegram, Mattermost, Slack or Bridge account of the person — when the person has more than one Account link in a
   messenger that can receive Pages by direct message, as the call names its gateway when there is more than one
@@ -102,20 +107,28 @@ under "Settings", and its provisional value is P-99 of
   description or summary; the title is the `alertname` or the values of the Group key (C-09.FR-23), so it can carry
   label values (FR-22). The text uses only the built-in texts, in English and Russian (NFR-8).
 - **C-43.FR-7** Where the messenger supports buttons in a private chat and the Connection's bot is set up for presses —
-  Telegram's inline keyboard, Mattermost's interactive message, Slack's Block Kit buttons, a bridge that declares
-  `buttons` — the message has the buttons Acknowledge and Snooze, the latter with the snooze durations of the Alert
+  Telegram's inline keyboard ([F-133](../../facts.md#private-chats)), Mattermost's interactive message
+  ([F-144](../../facts.md#threads-and-direct-messages)), Slack's Block Kit buttons
+  ([F-151](../../facts.md#answers-and-presses)), a bridge that declares `buttons` — the message has the buttons
+  Acknowledge and Snooze, the latter with the snooze durations of the Alert
   Group's Route (C-08), and a link to the Alert Group page. Where it does not, the message is plain text with that link
   and says how to act in the web UI. Resolve, Takeover, Unacknowledge, Notes and the other buttons of a Root message are
   never offered in a direct message.
 - **C-43.FR-8** A direct message is edited at most once. When the Alert Group stops being firing for it — Acknowledge,
   Snooze or Resolve, by anyone, from any Transport — delivery edits the message to its state at that moment, removing
-  the buttons: "Acknowledged by {name} at {time}", "Snoozed by {name} until {time}" or "Resolved at {time}", under the
-  first line of the message. An edit notifies nobody in Telegram ([F-012](../../facts.md#notifications)) and
-  Mattermost ([F-029](../../facts.md#edits-and-notifications)); Slack and bridges are to verify. The edit counts against
-  the Connection's limiter but not against `direct_message.person_spacing`, which paces sends only. Later changes — a Reopen, Unacknowledge, Unsnooze, the end of a Snooze, Unresolve, a new Owner, a Takeover —
-  edit nothing: a Reopen that Pages again makes a new direct message. An edit that the messenger refuses, such as a
-  message deleted by the person, is recorded in the Page's outcome and not retried beyond the usual classification
-  (C-11.FR-8).
+  the buttons (in Telegram an edit without `reply_markup` does, [F-133](../../facts.md#private-chats)): "Acknowledged
+  by {name} at {time}", "Snoozed by {name} until {time}" or "Resolved at {time}", under the first line of the message.
+  An edit pushes nobody in Telegram ([F-012](../../facts.md#notifications), [F-134](../../facts.md#private-chats)),
+  Mattermost ([F-029](../../facts.md#edits-and-notifications), [F-146](../../facts.md#threads-and-direct-messages)) and
+  Slack ([F-153](../../facts.md#users-and-direct-messages)); what an edit through a bridge does depends on its
+  messenger, and the stories check the bridges' part with the fake bridge ([Pending](../../facts.md#pending)). The edit
+  counts against the Connection's limiter but not against `direct_message.person_spacing`, which paces sends only.
+  Later changes — a Reopen, Unacknowledge, Unsnooze, the end of a Snooze, Unresolve, a new Owner, a Takeover — edit
+  nothing: a Reopen that Pages again makes a new direct message. An edit that the messenger refuses, such as a message
+  deleted by the person, is recorded in the Page's outcome and not retried beyond the usual classification
+  (C-11.FR-8). Whether an edit of a message hours or days old still succeeds — of a Telegram private message, and
+  within Slack's workspace edit window ([F-084](../../facts.md#edits-and-deletions)) — was not checked and stays
+  [Pending](../../facts.md#pending); a refusal is recorded the same way.
 
 ### Sending
 
@@ -137,12 +150,17 @@ under "Settings", and its provisional value is P-99 of
   what the messenger accepts, direct messages to one person through one Connection go at most one per
   `direct_message.person_spacing`, in the order of FR-9, and they are not dropped for waiting. A direct message that waits is still stopped by an acknowledgement
   (FR-5).
-- **C-43.FR-11** A direct message goes only through the Connection's limiter (`connection.telegram.limiter`,
-  `connection.mattermost.limiter`, `connection.slack.limiter`, `connection.bridge.limiter`): it names no Destination,
-  so it takes no token of a Destination's limiter. A RetryAfter holds what each messenger's rule holds today: Slack's
-  and Mattermost's the Connection (C-24, C-13), a bridge's `rate_limited` the Connection (C-22), Telegram's the person's
-  chat, and the Connection only after two chats get one within 60 seconds (C-14.FR-7); the stories confirm each. The budget of Slack's Connection, 50 requests a minute shared with every Root message edit, is the one
-  most likely to be reached by Pages; the stories measure it (Facts to verify) before proposing a limiter of its own.
+- **C-43.FR-11** A direct message has no limiter beyond the Connection's limiter (`connection.telegram.limiter`,
+  `connection.mattermost.limiter`, `connection.slack.limiter`, `connection.bridge.limiter`) and the spacing of FR-10
+  (P-98): it names no Destination, so it takes no token of a Destination's limiter. A RetryAfter holds what each
+  messenger's rule holds today: Slack's and Mattermost's the Connection (C-24, C-13), a bridge's `rate_limited` the
+  Connection (C-22), Telegram's the person's chat, and the Connection only after two chats get one within 60 seconds
+  (C-14.FR-7); the stories confirm each. The
+  budget of Slack's Connection, 50 requests a minute shared with every Root message edit, is the one most likely to be
+  reached by Pages: one direct chat took about 1.25 sends a second with no `429`
+  ([F-154](../../facts.md#rate-limits)), but `chat.postMessage` to many direct chats of one workspace at once was not
+  measured and stays [Pending](../../facts.md#pending), and no limiter for direct messages beyond the Connection's
+  limiter and the spacing of FR-10 (P-98) is proposed before it is.
 - **C-43.FR-12** A direct message never makes anything Broken: only a Destination and a Notification gateway can be
   (CONTEXT.md), and a direct message has neither. Answers that name the person — the bot is blocked, the account is
   unavailable, the messenger or workspace does not accept direct messages — end it with their reason (FR-17); other
@@ -152,25 +170,40 @@ under "Settings", and its provisional value is P-99 of
   `direct_refused`, and the Connection's Destinations become Broken through their own deliveries, as they do today, and
   raise `MusterDestinationBroken`. A Connection-level Broken state is not added; it waits until installations show
   Connections that only Page by direct message.
-- **C-43.FR-13** How each messenger is reached, as far as the facts say (the rest is under "Facts to verify"):
+- **C-43.FR-13** How each messenger is reached, as the facts say; what they leave open is under [Facts](#facts):
   - **Telegram:** `sendMessage` to the private chat whose id is the Account link's Telegram user id, with an inline
-    keyboard, and no `disable_notification`, since a Page is meant to ring ([F-012](../../facts.md#notifications)). A person can
-    be reached only after they pressed Start in the bot, which linking requires (C-18.FR-2). A person's private chat
-    with the bot that an Admin makes a Destination (L2 §1.5, #371) stays a Destination, apart from this: it receives
-    Root messages and Thread replies, while a direct message is a Page of one person; the two share Telegram's budget
-    of that chat under their own limiters, which the spike measures, and the story of that Destination says that its
-    person can also have the rule.
+    keyboard, and no `disable_notification`, since a Page is meant to ring ([F-012](../../facts.md#notifications)); such
+    a message pushed to a locked phone with its text ([F-134](../../facts.md#private-chats)). A person can be reached
+    only after they pressed Start in the bot, which linking requires (C-18.FR-2): before Start `sendMessage` answers
+    `403` `Forbidden: bot can't initiate conversation with a user`, after a block `403` `Forbidden: bot was blocked by
+    the user`, and for an id that is no chat `400` `Bad Request: chat not found`, while `getChat` and `getChatMember` do
+    not tell whether a person pressed Start ([F-132](../../facts.md#private-chats)). A person's private chat with the
+    bot is never a Destination ([C-35.FR-1](C-35-telegram-chats-and-topics.md), FR-2: `chat_is_private`); the bot
+    sends there only Pages by direct message and the messages of Account links. One private chat took about 1.4 sends a
+    second for 30 s with no `429`, so its budget was not reached ([F-135](../../facts.md#private-chats)) and stays
+    [Pending](../../facts.md#pending).
   - **Mattermost:** `POST /api/v4/channels/direct` with the bot's and the person's ids, then a post with an interactive
     attachment; a bot can write to a person who never wrote to it ([F-028](../../facts.md#threads-and-direct-messages)).
-    Mattermost accepts the channel and the post for a deactivated person, answering `201` to both
+    A person's press there calls the integration URL with the direct channel and the post, and a bot with the role
+    Member edits its own post there ([F-144](../../facts.md#threads-and-direct-messages)). Mattermost accepts the
+    channel and the post for a deactivated person, answering `201` to both
     ([F-145](../../facts.md#threads-and-direct-messages)), so before it sends a direct message — not before its one
     edit — Muster reads the person with `GET /api/v4/users/{user_id}`, and a `delete_at` above 0 ends the message
-    `account_unavailable` without sending it (journal D765).
+    `account_unavailable` without sending it (journal D765). For an id that names no user the creation of the direct
+    channel answers `400` `api.channel.create_direct_channel.invalid_user.app_error`, which ends the message
+    `account_unavailable` too (F-145). What it answers to a bot whose role lacks the permission to create direct
+    channels was not checked and stays [Pending](../../facts.md#pending); such a refusal ends the message
+    `direct_messages_not_accepted`.
   - **Slack:** `chat.postMessage` with `channel` set to the person's `U…` id or to the `D…` channel of
     `conversations.open`, with Block Kit buttons ([F-096](../../facts.md#users-and-direct-messages)); the scope
-    `im:write` is the one Account links by code already need. A `U…` id that names no user answers `chat.postMessage`
-    with `channel_not_found` ([F-152](../../facts.md#users-and-direct-messages)), which ends a direct message
-    `account_unavailable` (journal D765).
+    `im:write` is the one Account links by code already need. A person's press arrives as a `block_actions` payload with
+    the `D…` channel, and its `response_url` answers in the direct chat ([F-151](../../facts.md#answers-and-presses)),
+    seen in Socket Mode; HTTP mode stays [Pending](../../facts.md#pending). With the app's Messages tab off,
+    `chat.postMessage` answers `messages_tab_disabled` while `conversations.open` still answers `ok`, so only a send
+    tells it; and a `U…` id that names no user answers `chat.postMessage` with `channel_not_found`
+    ([F-152](../../facts.md#users-and-direct-messages)), which ends a direct message `account_unavailable` (journal
+    D765). What Slack answers for a deactivated user was not checked and stays [Pending](../../facts.md#pending); the
+    mapping of C-24 takes it for `account_unavailable`.
   - **Bridge:** the operation of `api/bridge.yaml` that sends a direct message — extended, see "What changes elsewhere"
     — takes, beyond the `Idempotency-Key` and the `message_id` and `replayed` answer it already has, the structured
     `layout` of C-29 and the buttons, answers a problem code that tells a blocked bot from a refusal, and lets Muster
@@ -185,17 +218,35 @@ under "Settings", and its provisional value is P-99 of
   pressed (C-18.FR-8). The button data names the Alert Group and the direct message, a subject of its own kind with the
   message's `public_id` within the 64 bytes of a button's data (C-22.FR-5, as the action data of a call names the call,
   C-30.FR-2); the press is bound to the message in `direct_messages` by the Connection, the chat and the message id,
-  where a press on a Root message is bound to a delivery.
+  where a press on a Root message is bound to a delivery. Each messenger's press names them: Telegram's
+  `callback_query` with `message.chat.type` `private` ([F-133](../../facts.md#private-chats)), which arrives only while
+  `callback_query` is among the bot's `allowed_updates`, as Muster's client sends them with every call
+  ([F-131](../../facts.md#limits)); Mattermost's call of the integration URL with the direct channel's id and the post
+  ([F-144](../../facts.md#threads-and-direct-messages)); and Slack's `block_actions` with the `D…` channel and the
+  message's `ts` ([F-151](../../facts.md#answers-and-presses)).
 - **C-43.FR-15** A press is refused, changes nothing, is logged as a refusal and is answered privately when its account
-  is linked to another User than the one the message was sent to: "This message was not sent to you". A press by an
-  unlinked account gets only the private answer of C-18.FR-8 with a link to the profile; one whose User lacks the
-  Permission or is disabled gets the texts of C-18.FR-8. A press on a message whose Alert Group is no longer firing, or
-  that someone owns, follows the precondition of the Command (ADR-0004): the answer names who has it, "Already taken by
-  {name}", and, as for a gateway, a Takeover is never made from a direct message (C-30.FR-6).
+  is linked to another User than the one the message was sent to: "This message was not sent to you". Since Telegram
+  drops the buttons of a message that is forwarded or copied ([F-133](../../facts.md#private-chats)), such a press comes
+  from the chat the message was sent to, after its account was linked to another User. A press by an unlinked account
+  gets only the private answer of C-18.FR-8 with a link to the profile; one whose User lacks the Permission or is
+  disabled gets the texts of C-18.FR-8. A press on a message whose Alert Group is no longer firing, or that someone
+  owns, follows the precondition of the Command (ADR-0004): the answer names who has it, "Already taken by {name}", and,
+  as for a gateway, a Takeover is never made from a direct message (C-30.FR-6).
 - **C-43.FR-16** Answers to a press go through the interactive path (C-11.FR-2): Telegram's `answerCallbackQuery`
-  within about 15 seconds ([F-010](../../facts.md#buttons)), Slack's `response_url` or ephemeral answer, a Mattermost
-  ephemeral answer, a bridge's `answerEvent`; after a press that changes the Alert Group, the delivery worker's edit of
-  FR-8 shows the new state.
+  within about 15 seconds ([F-010](../../facts.md#buttons)), answered `true` in a private chat too
+  ([F-133](../../facts.md#private-chats)); Slack's `response_url`, whose text appears in the direct chat
+  ([F-151](../../facts.md#answers-and-presses)), or an ephemeral answer; a bridge's `answerEvent`. In Mattermost a
+  press in a direct channel is answered as C-13.FR-4 answers a press on a Root message: a refusal of FR-15 or
+  C-18.FR-8 is a separate ephemeral post without `root_id`, which shows at once in the channel view
+  ([F-026](../../facts.md#button-presses-and-answers), seen in a channel; in a direct channel it stays
+  [Pending](../../facts.md#pending)), and needs the permission `create_post_ephemeral`, which a bot with the role
+  Member lacks ([F-063](../../facts.md#button-presses-and-answers)). Without it the text goes into the answer's
+  `ephemeral_text`, which the server posts in the thread of the pressed post, so that the person did not see it in
+  the direct channel ([F-025](../../facts.md#button-presses-and-answers),
+  [F-144](../../facts.md#threads-and-direct-messages)): such a bot's refusals are not seen there, which the
+  documentation says, and the Connection check already warns about such a bot with `press_answers_in_thread`
+  (C-13.FR-2). After a press that changes the Alert Group, the delivery worker's edit of FR-8 shows the new state in
+  every messenger.
 
 ### Pages and reachability
 
@@ -205,10 +256,12 @@ under "Settings", and its provisional value is P-99 of
   `page_users`, and the outcome Delivered or Not delivered, settled when the message is sent or ends. The reasons of
   Not delivered, which the Timeline and the Alert Group page show in words, are: `no_account_link` (the person has none
   in a messenger that qualifies), `account_link_deleted`, `connection_deleted`, `direct_messages_disabled` (the
-  Organization's setting, FR-23), `bot_blocked` (the person blocked the bot), `account_unavailable` (the account is
-  deactivated or its chat not found), `direct_messages_not_accepted` (the messenger or the workspace does not accept
-  direct messages from the bot — Slack's disabled Messages tab, a Mattermost permission, Telegram's "can't initiate
-  conversation", a bridge's `forbidden`), `direct_refused` (other Fatal answers), `direct_unknown` (unknown answers)
+  Organization's setting, FR-23), `bot_blocked` (the person blocked the bot, [F-132](../../facts.md#private-chats)),
+  `account_unavailable` (the account is deactivated, unknown or its chat not found: F-132,
+  [F-145](../../facts.md#threads-and-direct-messages), [F-152](../../facts.md#users-and-direct-messages)),
+  `direct_messages_not_accepted` (the messenger or the workspace does not accept direct messages from the bot — Slack's
+  disabled Messages tab (F-152), a Mattermost permission, Telegram's "can't initiate conversation" (F-132), a bridge's
+  `forbidden`), `direct_refused` (other Fatal answers), `direct_unknown` (unknown answers)
   and `direct_budget_used` (the retry budget used up, as `call_budget_used`). A message that Muster did not send because its run stopped has no reason and
   is not counted (FR-5). The new reasons join the CHECKs of `pages` and `page_users` in an expand step (ADR-0006).
 - **C-43.FR-18** A delivered direct message counts as reaching the person, so the person becomes an Assignee as they do
@@ -272,8 +325,17 @@ under "Settings", and its provisional value is P-99 of
   Slack: the scope `im:write` and the app's Messages tab; Mattermost: nothing beyond the bot), what a blocked bot does,
   that Do-not-disturb and the messenger's notification settings of the person apply to a direct message as to any
   other, and the Organization's setting; its page on Notification rules and the page "How an alert reaches people" gain
-  the new action and its row in the table of C-32.FR-11. The statement of C-30.FR-11 and C-32.FR-20 that only a
-  Notification gateway is reliable at night is revised to name direct messages once the facts below are verified.
+  the new action and its row in the table of C-32.FR-11. The statement on push of C-30.FR-11 and C-32.FR-20, which no
+  longer says that only a Notification gateway is reliable at night (journal D765, D766), names direct messages beside
+  Mentions in the same words: a direct message pushes to a phone with the person's default settings, as Telegram's and
+  Slack's did ([F-134](../../facts.md#private-chats), [F-153](../../facts.md#users-and-direct-messages)), but not
+  through Do Not Disturb or a muted chat ([F-134](../../facts.md#private-chats),
+  [F-146](../../facts.md#threads-and-direct-messages), [F-153](../../facts.md#users-and-direct-messages)); in a Focus
+  mode of the phone Telegram's push of a private message came at once but without sound (F-134), while a comment,
+  Mattermost and Slack were not checked in one; an edit pushes in none of the three; and a
+  Notification gateway reaches a person whatever their phone and messenger do. Mattermost's push of a direct post with
+  Do Not Disturb off was not recorded (F-146) and stays [Pending](../../facts.md#pending), so for Mattermost the
+  documentation states only that Do Not Disturb stops the push.
 
 ## UI
 
@@ -410,9 +472,9 @@ story: the specification first, the schema by a new migration, the fake servers,
   blocked by the user" to `bot_blocked`, "user is deactivated" and a missing chat to `account_unavailable`, "can't
   initiate conversation" to `direct_messages_not_accepted`; Slack's `messages_tab_disabled` and `cannot_dm_bot` to
   `direct_messages_not_accepted`, `user_not_found`, `channel_not_found` of a direct message (F-152) and deactivated
-  users to `account_unavailable`; Mattermost's refused channel creation to `direct_messages_not_accepted`, and a person
-  whose `delete_at`, read before the send, is above 0 to `account_unavailable` (F-145); a bridge's `forbidden` and its
-  new problem codes likewise. The
+  users to `account_unavailable`; Mattermost's channel creation refused for the bot's permissions (its answer Pending)
+  to `direct_messages_not_accepted`, and its `invalid_user` answer and a person whose `delete_at`, read before the send,
+  is above 0 to `account_unavailable` (F-145); a bridge's `forbidden` and its new problem codes likewise. The
   existing mapping of Telegram's "bot was kicked" to Fatal stays for chats of Destinations. C-22.FR-12, which binds a
   press to a Root message or a Thread reply of a Destination, also binds it to a direct message; C-14.FR-7's holds name
   the person's chat.
@@ -425,7 +487,7 @@ story: the specification first, the schema by a new migration, the fake servers,
   from the bot in a private chat, with buttons — the person has an Account link in a messenger that qualifies and the
   messenger can reach them"; FR-10 adds that a direct message that ends Not delivered records `page_not_delivered` with
   the reasons of C-43.FR-17 and writes nothing in the Thread; FR-12 counts a delivered direct message as reaching a
-  person; FR-17's warning, FR-19's `kind` and FR-20's statement that only a gateway is reliable at night are revised
+  person; FR-17's warning, FR-19's `kind` and FR-20's statement on push, which gains direct messages, are revised
   (C-43.FR-18, FR-20, FR-25).
 - **C-41:** FR-2 adds the action to the list; FR-3 the availability of C-43.FR-4; FR-4's check text "A rule needs a
   Mention or a call" gains the direct message; FR-5 the preview line "a direct message in {messenger}"; AC-1 and AC-3 a
@@ -502,7 +564,8 @@ through the API.
 
 ## Suggested story split
 
-- **Spike** — the facts below on the test stands, with a person's phone; comes before the stories that rely on them.
+- **Spike** — done: F-131 to F-135, F-144 to F-147 and F-151 to F-154 on the test stands, with a person's phone (#745,
+  journal D765); what it did not reach is under [Facts](#facts).
 - **BE** — the action in Notification rules and the API, the Page kind, the reasons, `organization.direct_messages`, the
   run semantics of FR-5, with a fake sender.
 - **BE** — `direct_messages`, the delivery worker's sending, the rank, the spacing, the single edit, Telegram.
@@ -512,62 +575,87 @@ through the API.
 - **FE** — the action in the editors and the profile, the Account link states, the Organization's switch, the Timeline.
 - **docs** — the pages and the revisions above.
 
-## Facts to verify
+## Facts
 
-Verified facts are cited; the rest are checked by the spike that comes first in the story split, on the test stands
-with a person's phone where it matters, before the stories that rely on them, and recorded in
-[facts.md](../../facts.md) (the Pending list gains them).
+The facts the requirements rely on, per messenger. The spike of this capability checked direct messages on the test
+stands with a person's phone on 2026-11-22 and 2026-11-28 (#745, journal D765); what it did not reach stays under
+[Pending](../../facts.md#pending), listed here in its words, and the requirements state what they assume until a check
+settles it.
 
 **Telegram.**
-- Verified: `disable_notification` still pushes without sound, an edit never pushes
+- Earlier: `disable_notification` still pushes without sound, an edit never pushes
   ([F-012](../../facts.md#notifications)); an edit without a keyboard removes the buttons
   ([F-011](../../facts.md#buttons)); a press must be answered within about 15 seconds
   ([F-010](../../facts.md#buttons)); inline buttons take a style ([F-066](../../facts.md#buttons)); a bot edits its own
   messages at any age in a channel and a group ([F-065](../../facts.md#limits)); a group's budget is about 20 sends and
   edits a minute ([F-016](../../facts.md#limits)).
-- To verify: `sendMessage` to a person who pressed Start and then blocked the bot answers `403 Forbidden: bot was blocked
-  by the user` (and what a deactivated account and a deleted chat answer), and to one who never started `403 Forbidden:
-  bot can't initiate conversation with a user` — with the test bot and two test accounts; whether an inline keyboard and
-  `callback_query` work in a private chat as in a group, with `message.chat.type` `private`; whether a forwarded copy of
-  a message keeps its buttons (scenario 6); whether a bot edits its own private messages at any age (F-065 covers a
-  channel and a group); the budget of one private chat (about one message a second, bursts), whether edits count in it
-  as in F-016, and the global budget (about 30 a second), by bursts against two accounts; whether the push of a private
-  message rings a phone with the chat muted and in Do-not-disturb.
+- From the spike: the bot's `allowed_updates` stays as the last `getUpdates` set it, so a client that narrows it loses
+  presses, and Muster's client names every type in every call ([F-131](../../facts.md#limits); FR-14); `sendMessage`
+  answers `403` `Forbidden: bot can't initiate conversation with a user` before Start, `403` `Forbidden: bot was blocked
+  by the user` after a block, and `400` `Bad Request: chat not found` for an id that is no chat, while `getChat` and
+  `getChatMember` do not tell whether a person pressed Start ([F-132](../../facts.md#private-chats); FR-12, FR-13,
+  FR-17); an inline keyboard and `callback_query` work in a private chat, with `message.chat.type` `private`, an edit
+  without `reply_markup` removes the buttons, and a message that the bot or a person forwards or copies has none
+  ([F-133](../../facts.md#private-chats); scenario 6, FR-7, FR-8, FR-14, FR-15, FR-16); a private message pushed to a
+  locked phone with its text, made no push with the chat muted, pushed at once but without sound in a Focus mode, and
+  its edit made no push ([F-134](../../facts.md#private-chats); FR-8, FR-13, FR-25); one private chat took about 1.4
+  sends and 1.3 edits a second for 30 s with no `429` ([F-135](../../facts.md#private-chats); FR-10, FR-11, FR-13,
+  P-98).
+- Pending: a deleted account; whether the bot edits a private message days later; and the budgets of a private chat and
+  across chats, which F-135 did not reach.
 
 **Mattermost.**
-- Verified: `POST /api/v4/channels/direct` with the bot's and a user's ids returns their direct channel, and a bot post
+- Earlier: `POST /api/v4/channels/direct` with the bot's and a user's ids returns their direct channel, and a bot post
   there reaches a user the bot knows only by id ([F-028](../../facts.md#threads-and-direct-messages)); an edit never
-  notifies ([F-029](../../facts.md#edits-and-notifications)); the rate limit is off by default, counted per client address
-  ([F-030](../../facts.md#rate-limit-and-server-settings)); `PostEditTimeLimit` is `-1` by default
-  ([F-032](../../facts.md#rate-limit-and-server-settings)).
-- To verify: a bot's interactive attachment with buttons in a direct channel is shown, and a press calls the integration
-  URL with the person's id and the post in a `D`-type channel (F-054 and F-055 are presses through the API, not a
-  person's, and on root posts and Thread replies; Muster's press binding today looks for a Root message); whether the
-  post notifies the person's phone under `PushNotificationContents` `full` and `generic`; what the direct channel
-  answers when the bot lacks the permission to create it or the person is deactivated; whether a bot with the role
-  Member may edit its own direct post.
+  notifies ([F-029](../../facts.md#edits-and-notifications)); the rate limit is off by default, counted per client
+  address ([F-030](../../facts.md#rate-limit-and-server-settings)); `PostEditTimeLimit` is `-1` by default
+  ([F-032](../../facts.md#rate-limit-and-server-settings)); an answer's `ephemeral_text` goes to the thread of the
+  pressed post ([F-025](../../facts.md#button-presses-and-answers)), while a separate ephemeral post without `root_id`
+  shows in the channel view ([F-026](../../facts.md#button-presses-and-answers)) and needs the permission
+  `create_post_ephemeral`, which a bot with the role Member lacks ([F-063](../../facts.md#button-presses-and-answers);
+  FR-16).
+- From the spike, with a bot of the role Member: a person's press on the bot's interactive attachment in the direct
+  channel calls the integration URL with the person, the direct channel and the post, the answer's `ephemeral_text` was
+  not seen in the direct channel, and the bot edits its own direct post
+  ([F-144](../../facts.md#threads-and-direct-messages); FR-7, FR-13, FR-14, FR-16); for a deactivated person the
+  direct channel and the post are both answered `201`, and for an id that names no user the creation of the channel
+  `400` `api.channel.create_direct_channel.invalid_user.app_error`
+  ([F-145](../../facts.md#threads-and-direct-messages); FR-12, FR-13, FR-17); an edit of a direct post made no push,
+  and a new direct post none under Do Not Disturb ([F-146](../../facts.md#threads-and-direct-messages); FR-8, FR-25);
+  239 posts in 15 s to one direct channel met no `429` ([F-147](../../facts.md#rate-limit-and-server-settings);
+  FR-10, FR-11, P-98).
+- Pending: the push of a Mattermost direct post with Do Not Disturb off and under `PushNotificationContents`
+  `generic` (F-146); what `POST /api/v4/channels/direct` answers to a bot whose role lacks the permission to create
+  direct channels (F-145); and whether a separate ephemeral post without `root_id` shows in a direct channel as it did
+  in a channel (F-026).
 
 **Slack.**
-- Verified: `conversations.open {users}` with the scope `im:write`, `chat.postMessage` to the `U…` id or the `D…`
+- Earlier: `conversations.open {users}` with the scope `im:write`, `chat.postMessage` to the `U…` id or the `D…`
   channel, the Messages tab read-only turning input off, `chat.delete` in the direct chat
-  ([F-096](../../facts.md#users-and-direct-messages)); `chat.postMessage` allows about one message a second per channel
-  and `chat.update` is tier 3 ([F-099](../../facts.md#rate-limits)).
-- To verify: the real `block_actions` payload of a press (F-093 is from the documentation only, no press was seen live,
-  and the Pending list holds it); what `chat.postMessage` answers to a user id with the Messages tab off
-  (`messages_tab_disabled`, already Pending); Block Kit buttons in the app's direct chat with the tab read-only, a press
-  arriving with `channel.id` `D…` and a `response_url` that answers in that chat; whether `chat.update` of a direct
-  message notifies, and the workspace's edit window (F-084, Pending); whether a message of the bot to a person in
-  Do-not-disturb pushes; the budget of `chat.postMessage` to many different direct chats at once, since the
-  Connection's 50 requests a minute is the documented floor of `chat.update`, not of `chat.postMessage`.
+  ([F-096](../../facts.md#users-and-direct-messages)); `chat.postMessage` allows about one message a second per
+  channel and `chat.update` is tier 3 ([F-099](../../facts.md#rate-limits)).
+- From the spike: a person's press in the app's direct chat arrives in Socket Mode as a `block_actions` payload with
+  the `D…` channel and the message's `ts`, and its `response_url` answers in that chat
+  ([F-151](../../facts.md#answers-and-presses); FR-7, FR-13, FR-14, FR-16); with the Messages tab off,
+  `chat.postMessage` to the `U…` id and to the `D…` both answer `messages_tab_disabled`, while `conversations.open`
+  still answers `ok`, and a `U…` id that names no user answers `chat.postMessage` with `channel_not_found`
+  ([F-152](../../facts.md#users-and-direct-messages); FR-12, FR-13, FR-17); an edit in the direct chat made no push, a
+  new direct message none while notifications were paused, and one pushed with its text with them on and the app
+  killed ([F-153](../../facts.md#users-and-direct-messages); FR-8, FR-25); one direct chat took about 1.25 sends or
+  edits a second with no `429` ([F-154](../../facts.md#rate-limits); FR-10, FR-11, P-98).
+- Pending: a deactivated Slack user (F-152); the workspace's edit window for a direct message hours or days old
+  (F-084); `chat.postMessage` to many direct chats of one workspace at once, which F-154 could not try with one person;
+  and a person's press in HTTP mode.
 
 **Bridges.**
 - Verified: the capability `direct_messages` with `bot_can_start` and `sendDirectMessage` (with an `Idempotency-Key`,
   `message_id` and `replayed`) exist for Account link codes (`api/bridge.yaml`), and `forbidden` is the answer for an
   account that cannot receive a message from the bot.
-- To verify: the fake bridge and the bridge libraries carry the extension; a reference bridge for one messenger takes a
-  layout, buttons and an edit in a direct chat; whether an edit of a bridge's message notifies.
+- Pending: the bridges' part of C-43 is checked by its stories with the fake bridge — the fake bridge and the bridge
+  libraries carry the extension, and a bridge takes a layout, buttons and an edit in a direct chat; what an edit does
+  there depends on the bridge's messenger.
 
 **All messengers.**
-- Whether a direct message pushes to a phone reliably, which the Pending spike on Mentions in Threads (S-160) does not
-  cover: the spike is extended to direct messages in the three messengers, to settle whether the documentation may say
-  that a direct message is reliable at night.
+- Pending: a desktop in use. The pushes of F-134, F-146 and F-153 were watched on a locked phone, with the desktop
+  client closed or quit for Mattermost and Slack; whether a direct message still pushes to the phone while the person
+  is active in the desktop client, and after how long, is not checked.

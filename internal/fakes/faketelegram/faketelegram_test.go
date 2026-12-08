@@ -710,6 +710,14 @@ func TestChatControl(t *testing.T) {
 	if !strings.Contains(body, `"text":"p"`) {
 		t.Fatalf("all messages = %s", body)
 	}
+	// Every sent message lists disable_notification, false for one sent with sound (C-36.FR-3).
+	bot(t, base, "sendMessage", `{"chat_id":-1001000000001,"text":"loud"}`)
+	_, body, _ = call(t, http.MethodGet, base+"/_fake/messages?chat=@muster_alerts", "")
+	var listed []map[string]any
+	if err := json.Unmarshal([]byte(body), &listed); err != nil || len(listed) != 2 ||
+		listed[0]["disable_notification"] != true || listed[1]["disable_notification"] != false {
+		t.Fatalf("disable_notification in %s", body)
+	}
 	_, body, _ = call(t, http.MethodGet, base+"/_fake/chats", "")
 	if !strings.Contains(body, faketelegram.GroupTitle) {
 		t.Fatalf("chats = %s", body)

@@ -6,12 +6,24 @@
 /*
   Tailwind CSS with the design tokens of the shadcn/ui components in src/components/ui. The neutral base and the
   token names follow shadcn/ui (MIT); primary and ring take the indigo of the Muster mark, the warning tone its amber
-  (docs/brand). Dark mode follows the operating system. Fonts are the system's: the Content Security Policy allows no
-  other origin.
+  (docs/brand). The theme is the document's data-theme, "light" or "dark", which public/theme-init.js sets before the
+  first paint and src/lib/theme.ts keeps (C-39.FR-3); without it, the operating system's preference decides. Fonts are
+  the system's: the Content Security Policy allows no other origin.
 */
 @import "tailwindcss";
 
-@custom-variant dark (@media (prefers-color-scheme: dark));
+/* The dark tokens and the dark: variants follow the same switch. */
+@custom-variant dark {
+  &:where([data-theme="dark"], [data-theme="dark"] *) {
+    @slot;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme]), :root:not([data-theme]) *) {
+      @slot;
+    }
+  }
+}
 
 /* Base UI marks orientation with data-orientation; these two variants come from shadcn/ui's tailwind.css (MIT). */
 @custom-variant data-horizontal {
@@ -53,10 +65,8 @@
   --warning-surface: oklch(0.97 0.05 85);
   --brand-line: #3b3f9e;
   --brand-point: #f5a524;
-}
 
-@media (prefers-color-scheme: dark) {
-  :root {
+  @variant dark {
     --background: oklch(0.145 0 0);
     --foreground: oklch(0.985 0 0);
     --card: oklch(0.205 0 0);
@@ -116,8 +126,17 @@
     @apply border-border outline-ring/50;
   }
 
+  /* Native controls, scrollbars and menus follow the theme; without one, the system. */
   html {
     color-scheme: light dark;
+  }
+
+  html[data-theme="light"] {
+    color-scheme: light;
+  }
+
+  html[data-theme="dark"] {
+    color-scheme: dark;
   }
 
   body {

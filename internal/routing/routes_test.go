@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,7 @@ import (
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/managedby"
+	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/metrics"
 	"github.com/muster-io/muster/internal/routing/dbgen"
 	teamsdb "github.com/muster-io/muster/internal/teams/dbgen"
@@ -280,7 +282,8 @@ func (s *fakeStore) InsertRoute(_ context.Context, arg dbgen.InsertRouteParams) 
 		RemindersEnabled: arg.RemindersEnabled, RemindersFirstIntervalSeconds: arg.RemindersFirstIntervalSeconds,
 		RemindersCapSeconds: arg.RemindersCapSeconds, AutoUnacknowledge: arg.AutoUnacknowledge, CreatedAt: arg.Now,
 		Version: 1, MessageLabels: arg.MessageLabels, DeliverToTeams: arg.DeliverToTeams,
-		RunTeamChains: arg.RunTeamChains, ManagedBy: arg.ManagedBy,
+		RunTeamChains: arg.RunTeamChains, ManagedBy: arg.ManagedBy, LoudEvents: arg.LoudEvents,
+		NewAlertsRemoveAck: arg.NewAlertsRemoveAck,
 	}})
 	s.own(&s.rows[len(s.rows)-1].ListRoutesRow, arg.OwningTeamID)
 	return s.nextID, nil
@@ -337,6 +340,7 @@ func (s *fakeStore) EnsureDefaultRoute(_ context.Context, arg dbgen.EnsureDefaul
 		AckTimeoutFirstIntervalSeconds: arg.AckTimeoutFirstIntervalSeconds, RemindersEnabled: arg.RemindersEnabled,
 		RemindersFirstIntervalSeconds: arg.RemindersFirstIntervalSeconds, RemindersCapSeconds: arg.RemindersCapSeconds,
 		AutoUnacknowledge: arg.AutoUnacknowledge, CreatedAt: arg.Now, Version: 1, RunTeamChains: true,
+		LoudEvents: arg.LoudEvents, NewAlertsRemoveAck: arg.NewAlertsRemoveAck,
 	}})
 	return arg.PublicID, nil
 }
@@ -362,7 +366,7 @@ func (s *fakeStore) UpdateRoute(_ context.Context, arg dbgen.UpdateRouteParams) 
 				arg.RemindersCapSeconds
 			r.AutoUnacknowledge, r.MessageLabels = arg.AutoUnacknowledge, arg.MessageLabels
 			r.DeliverToTeams, r.RunTeamChains = arg.DeliverToTeams, arg.RunTeamChains
-			r.ManagedBy = arg.ManagedBy
+			r.ManagedBy, r.LoudEvents, r.NewAlertsRemoveAck = arg.ManagedBy, arg.LoudEvents, arg.NewAlertsRemoveAck
 			s.own(&r.ListRoutesRow, arg.OwningTeamID)
 			r.Version++
 		}
@@ -697,7 +701,7 @@ func getRowOf(r dbgen.ListRoutesRow, place int64) dbgen.GetRouteRow {
 		OwningTeamPublicID: r.OwningTeamPublicID, OwningTeamName: r.OwningTeamName, OwningTeamSlug: r.OwningTeamSlug,
 		OwningTeamDeleted: r.OwningTeamDeleted, MessageLabels: r.MessageLabels, SeverityLabel: r.SeverityLabel,
 		TeamLabel: r.TeamLabel, DeliverToTeams: r.DeliverToTeams, RunTeamChains: r.RunTeamChains,
-		ManagedBy: r.ManagedBy}
+		ManagedBy: r.ManagedBy, LoudEvents: r.LoudEvents, NewAlertsRemoveAck: r.NewAlertsRemoveAck}
 }
 
 func newService(t *testing.T) (*Service, *fakeStore, *clock.Manual) {
@@ -901,6 +905,9 @@ func TestCheck(t *testing.T) {
 		"snooze":        {func(in *Input) { in.Policy.SnoozeDurationsSeconds = []int64{60, 0} }, "/policy/snooze_durations_seconds/1", CodeOutOfRange},
 		"cap":           {func(in *Input) { in.Policy.Reminders.CapSeconds = 60 }, "/policy/reminders/cap_seconds", CodeOutOfRange},
 		"language":      {func(in *Input) { in.Policy.Language = "de" }, "/policy/language", CodeInvalidFormat},
+		"loud event":    {func(in *Input) { in.Policy.LoudEvents = []string{"reopen", "shout"} }, "/policy/loud_events/1", CodeInvalidFormat},
+		"loud twice": {func(in *Input) { in.Policy.LoudEvents = []string{"reopen", "new_alerts", "reopen"} },
+			"/policy/loud_events/2", CodeDuplicate},
 	} {
 		in := input("r")
 		c.change(&in)
@@ -1114,6 +1121,160 @@ func TestUpdate(t *testing.T) {
 	}
 	if _, err := svc.Update(t.Context(), by, created.PublicID, nil, Input{}); fieldError(t, err).Pointer != "/name" {
 		t.Errorf("invalid = %v", err)
+	}
+}
+
+// lastDiff is the diff of the last Audit log entry by pointer, each change as "before -> after".
+func lastDiff(t *testing.T, store *fakeStore) map[string]string {
+	t.Helper()
+	var diff []audit.Change
+	if err := json.Unmarshal(store.audit[len(store.audit)-1].Diff, &diff); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, c := range diff {
+		out[c.Pointer] = fmt.Sprint(c.Before) + " -> " + fmt.Sprint(c.After)
+	}
+	return out
+}
+
+// TestLoudAndQuiet is C-36.FR-1, FR-8 to FR-10, AC-1 and AC-8 in the domain: the Default route has the Loud and Quiet
+// settings of Paging; a creation without them takes those of Paging, and one from the Informational profile stores
+// its own; the Loud events are stored once each in the order of mentions.Events, an empty list included, so that
+// another order is no change; an update without them keeps the stored values, "New Alerts remove the
+// acknowledgement" on included, and turning the ack timeout off or on changes no Loud event, ack_timeout included; a
+// Loud event listed twice or unknown is refused at its pointer and changes nothing; the Audit log diff has both fields
+// before and after.
+func TestLoudAndQuiet(t *testing.T) {
+	svc, store, _ := newService(t)
+	all := []string{"new_alert_group", "new_alerts", "reopen", "ack_timeout", "snooze_ended", "rise_to_urgent",
+		"storm_started"}
+	list, err := svc.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def := list.Routes[0]; !def.IsDefault || !slices.Equal(def.Policy.LoudEvents, all) || def.Policy.NewAlertsRemoveAck {
+		t.Errorf("default %+v", def.Policy)
+	}
+	left := input("left")
+	left.Policy.LoudEvents, left.Policy.NewAlertsRemoveAck, left.KeepNewAlertsRemoveAck = nil, true, true
+	got, err := svc.Create(t.Context(), by, left)
+	if row := store.rows[len(store.rows)-1]; err != nil || !slices.Equal(got.Policy.LoudEvents, all) ||
+		got.Policy.NewAlertsRemoveAck || !slices.Equal(row.LoudEvents, all) || row.NewAlertsRemoveAck {
+		t.Errorf("created without them %+v %v, stored %v %v", got.Policy, err, row.LoudEvents, row.NewAlertsRemoveAck)
+	}
+	if d := lastDiff(t, store); d["/policy/loud_events"] != "<nil> -> "+fmt.Sprint(all) ||
+		d["/policy/new_alerts_remove_ack"] != "" {
+		t.Errorf("creation diff %v", d)
+	}
+	info := input("certificates")
+	info.Policy = informational().Policy
+	created, err := svc.Create(t.Context(), by, info)
+	if err != nil || !slices.Equal(created.Policy.LoudEvents, []string{"new_alert_group"}) ||
+		created.Policy.NewAlertsRemoveAck || created.Policy.AckTimeout.Enabled ||
+		!slices.Equal(store.rows[len(store.rows)-1].LoudEvents, []string{"new_alert_group"}) {
+		t.Errorf("informational %+v %v", created.Policy, err)
+	}
+
+	in := input("certificates")
+	in.Policy = created.Policy
+	in.Policy.LoudEvents, in.Policy.NewAlertsRemoveAck = []string{"storm_started", "ack_timeout", "new_alert_group"}, true
+	updated, err := svc.Update(t.Context(), by, created.PublicID, ptr(created.Version), in)
+	want := []string{"new_alert_group", "ack_timeout", "storm_started"}
+	if err != nil || !slices.Equal(updated.Policy.LoudEvents, want) || !updated.Policy.NewAlertsRemoveAck ||
+		updated.Version != created.Version+1 || updated.Policy.AckTimeout.Enabled {
+		t.Fatalf("updated %+v %v", updated.Policy, err)
+	}
+	if d := lastDiff(t, store); len(d) != 2 ||
+		d["/policy/loud_events"] != "[new_alert_group] -> [new_alert_group ack_timeout storm_started]" ||
+		d["/policy/new_alerts_remove_ack"] != "false -> true" {
+		t.Errorf("update diff %v", d)
+	}
+	entries := len(store.audit)
+	in.Policy.LoudEvents = []string{"ack_timeout", "storm_started", "new_alert_group"}
+	if same, err := svc.Update(t.Context(), by, created.PublicID, ptr(updated.Version), in); err != nil ||
+		same.Version != updated.Version || len(store.audit) != entries {
+		t.Errorf("another order = %+v %v, %d entries", same.Policy, err, len(store.audit)-entries)
+	}
+
+	// A client of 0.2.0 sends the policy it knows: both fields left out keep the stored values.
+	keep := input("certificates")
+	keep.Policy = updated.Policy
+	keep.Policy.LoudEvents, keep.Policy.NewAlertsRemoveAck, keep.KeepNewAlertsRemoveAck = nil, false, true
+	keep.Policy.StormThreshold = 30
+	kept, err := svc.Update(t.Context(), by, created.PublicID, ptr(updated.Version), keep)
+	if err != nil || !slices.Equal(kept.Policy.LoudEvents, want) || !kept.Policy.NewAlertsRemoveAck ||
+		kept.Policy.StormThreshold != 30 {
+		t.Errorf("kept %+v %v", kept.Policy, err)
+	}
+	if d := lastDiff(t, store); len(d) != 1 || d["/policy/storm_threshold"] != "20 -> 30" {
+		t.Errorf("kept diff %v", d)
+	}
+
+	// The ack timeout turned on and off again leaves the stored Loud events as they are, ack_timeout included.
+	toggle := keep
+	for _, enabled := range []bool{true, false, true} {
+		toggle.Policy.AckTimeout.Enabled = enabled
+		toggled, err := svc.Update(t.Context(), by, created.PublicID, nil, toggle)
+		if row := store.rows[len(store.rows)-1]; err != nil || toggled.Policy.AckTimeout.Enabled != enabled ||
+			!slices.Equal(toggled.Policy.LoudEvents, want) || !slices.Equal(row.LoudEvents, want) {
+			t.Errorf("ack timeout %v: %+v %v, stored %v", enabled, toggled.Policy, err, row.LoudEvents)
+		}
+		if d := lastDiff(t, store); len(d) != 1 || d["/policy/ack_timeout/enabled"] == "" {
+			t.Errorf("ack timeout %v: diff %v", enabled, d)
+		}
+	}
+
+	version := store.rows[len(store.rows)-1].Version
+	for events, wantErr := range map[string]*FieldError{
+		"reopen,reopen":                         {Pointer: "/policy/loud_events/1", Code: CodeDuplicate},
+		"new_alert_group,new_alerts,shout":      {Pointer: "/policy/loud_events/2", Code: CodeInvalidFormat},
+		"new_alerts,storm_started,new_alerts,x": {Pointer: "/policy/loud_events/2", Code: CodeDuplicate},
+	} {
+		bad := keep
+		bad.Policy.LoudEvents = strings.Split(events, ",")
+		_, err := svc.Update(t.Context(), by, created.PublicID, nil, bad)
+		if f := fieldError(t, err); f.Pointer != wantErr.Pointer || f.Code != wantErr.Code {
+			t.Errorf("%s: %+v", events, f)
+		}
+	}
+	if row := store.rows[len(store.rows)-1]; row.Version != version || !slices.Equal(row.LoudEvents, want) {
+		t.Errorf("a refused update changed the Route: version %d, %v", row.Version, row.LoudEvents)
+	}
+
+	quiet := keep
+	quiet.Policy.LoudEvents = []string{}
+	if got, err := svc.Update(t.Context(), by, created.PublicID, nil, quiet); err != nil ||
+		got.Policy.LoudEvents == nil || len(got.Policy.LoudEvents) != 0 ||
+		len(store.rows[len(store.rows)-1].LoudEvents) != 0 {
+		t.Errorf("none Loud %+v %v", got.Policy, err)
+	}
+	if d := lastDiff(t, store); d["/policy/loud_events"] != fmt.Sprint(want)+" -> []" {
+		t.Errorf("none Loud diff %v", d)
+	}
+}
+
+// TestLoudEventsOfMentions is C-36.FR-1: the Loud events of a Route are checked against mentions.Events itself, the
+// list of Mention entries, so that every name of it is accepted, a name added there is accepted at once, and any other
+// is refused.
+func TestLoudEventsOfMentions(t *testing.T) {
+	if err := checkLoudEvents(mentions.Events); err != nil {
+		t.Errorf("mentions.Events = %v", err)
+	}
+	if err := checkLoudEvents(nil); err != nil {
+		t.Errorf("left out = %v", err)
+	}
+	// It replaces the package variable mentions.Events, so neither it nor any test of this package runs in parallel.
+	saved := mentions.Events
+	t.Cleanup(func() { mentions.Events = saved })
+	mentions.Events = append(slices.Clone(saved), "added_event")
+	if err := checkLoudEvents([]string{"added_event", "reopen"}); err != nil {
+		t.Errorf("a name added to mentions.Events = %v", err)
+	}
+	mentions.Events = saved
+	if f := fieldError(t, checkLoudEvents([]string{"added_event"})); f.Pointer != "/policy/loud_events/0" ||
+		f.Code != CodeInvalidFormat {
+		t.Errorf("a name outside mentions.Events = %+v", f)
 	}
 }
 

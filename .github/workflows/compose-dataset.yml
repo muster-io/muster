@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright The Muster Authors
+
+# The compose example's PostgreSQL limits (C-01.FR-15) are sized for installations of at least 100,000 Alert Groups,
+# but the nightly load test runs them at only about 1,000, where PostgreSQL stays far below its limit. Every week, this
+# workflow builds a dataset on a previous release and upgrades it to the build under test as compose does, so that a
+# regression that shows only with a real dataset, such as larger cached plans per connection or a heavier ANALYZE of
+# alert_groups, fails a job. scripts/ci/compose-dataset.sh runs the whole check: the compose example on a fresh volume
+# with the newest published release whose schema is older than the build's, so that the upgrade migrates; 50,000 Alert
+# Groups through ingestion, 40 % acknowledged and 30 % resolved through the public API; 30 minutes of light load, one
+# webhook and two API reads every 3 s, with the upgrade after 3 minutes, which recreates the muster container and
+# migrates on start. It fails when a request of the light load failed outside the restart window, when the migrations
+# did not run from the previous release's schema to the newest or left it dirty, and when the kernel killed a
+# PostgreSQL process for memory, on the same signals as the nightly load test. The job summary shows the previous
+# release, the migrations, the dataset, the phases and the peak memory of PostgreSQL's cgroup; the logs are an artifact.
+name: compose-dataset
+
+on:
+  schedule:
+    - cron: '41 4 * * 0'
+  workflow_dispatch:
+    inputs:
+      previous:
+        description: The release tag to upgrade from, such as v0.1.4; empty chooses it as the schedule does.
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  compose-dataset:
+    name: compose-dataset
+    runs-on: ubuntu-latest
+    # About an hour on a 4-vCPU runner: the build, the dataset in up to 30 minutes and the light load's 30.
+    timeout-minutes: 120
+    steps:
+      # The release tags and their migrations choose the previous release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: pull Docker Hub images through the mirror
+        run: ./scripts/ci/docker-hub-mirror.sh
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      # bin/muster is the linux/amd64 build of this runner, in an image of its own tag, which compose uses because its
+      # pull policy pulls only a missing image.
+      - name: build the image under test
+        run: |
+          set -euo pipefail
+          make build
+          mkdir -p "$RUNNER_TEMP/image/linux/amd64"
+          cp bin/muster "$RUNNER_TEMP/image/linux/amd64/muster"
+          docker build --platform linux/amd64 -f Dockerfile -t muster:under-test "$RUNNER_TEMP/image"
+      # The script chooses the previous release, or checks the one the input names, which must be a published vX.Y.Z.
+      - name: build a dataset on the previous release and upgrade it under light load
+        env:
+          COMPOSE_DATASET_PREVIOUS: ${{ inputs.previous }}
+        run: ./scripts/ci/compose-dataset.sh muster:under-test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: compose-dataset
+          path: ${{ runner.temp }}/compose-dataset/report/
+          retention-days: 14
+      - name: write the job summary
+        if: always()
+        run: |
+          set -euo pipefail
+          summary="$RUNNER_TEMP/compose-dataset/report/summary.md"
+          if [ -f "$summary" ]; then
+            cat "$summary" >>"$GITHUB_STEP_SUMMARY"
+          else
+            printf '## Compose example with a dataset through an upgrade\n\nDid not run.\n' >>"$GITHUB_STEP_SUMMARY"
+          fi
+      - name: clean up
+        if: always()
+        run: docker compose -p muster-dataset down -v || true
