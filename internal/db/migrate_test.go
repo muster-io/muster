@@ -2765,7 +2765,7 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (66)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (62)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
@@ -2792,7 +2792,7 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (66)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (62)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
 			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":66`) {
