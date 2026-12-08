@@ -4,7 +4,9 @@
 // What happens when an Escalation step Pages the owner with one rule (C-41.FR-5), from the draft alone and without a
 // request: the moments from the Page — "At once", "After N min" — each with what is made then: a Mention in the Thread,
 // a call to the masked contact through the named gateway, "a call that reaches nobody: {reason}" for a call that cannot
-// run, or the same again; then the line on when it stops. It follows every change of the draft at once.
+// run, or the same again; then the line on when it stops. It follows every change of the draft at once. Its title
+// names whom it Pages: the viewer, a User, or anyone who follows the Organization's rules, whose calls name only their
+// gateway.
 
 import type { TFunction } from "i18next";
 import { useId } from "react";
@@ -17,6 +19,7 @@ import {
   type Moment,
   type RuleCheck,
   type RuleName,
+  type RulesOwner,
   maskContact,
   momentsOf,
   sameMoment,
@@ -25,6 +28,8 @@ import { confirmedContact } from "../lib/notification-rules";
 import { momentText } from "./notification-rule-list";
 
 export interface RulePreviewProps {
+  /** Whose rule it is, which the title names: the viewer by default. */
+  owner?: RulesOwner;
   rule: RuleName;
   actions: readonly ActionDraft[];
   check: RuleCheck;
@@ -92,6 +97,18 @@ function makes(
   return parts.join(` ${t("notificationRules.words.and")} `);
 }
 
+/** The title of the preview: what happens when the owner, a User or anyone who follows the rules, is Paged. */
+function titleText(t: TFunction, owner: RulesOwner, importance: string): string {
+  switch (owner.kind) {
+    case "user":
+      return t("notificationRules.editor.preview.titleUser", { name: owner.name, importance });
+    case "organization":
+      return t("notificationRules.editor.preview.titleOrganization", { importance });
+    default:
+      return t("notificationRules.editor.preview.title", { importance });
+  }
+}
+
 function againText(t: TFunction, moment: Moment): string {
   const [only] = moment.actions;
   if (moment.actions.length === 1 && only?.kind === "call") {
@@ -104,6 +121,7 @@ function againText(t: TFunction, moment: Moment): string {
 }
 
 export function NotificationRulePreview({
+  owner = { kind: "me" },
   rule,
   actions,
   check,
@@ -125,7 +143,7 @@ export function NotificationRulePreview({
       data-testid="rule-preview"
     >
       <h4 id={`${id}-title`} className="text-sm font-semibold">
-        {t("notificationRules.editor.preview.title", { importance })}
+        {titleText(t, owner, importance)}
       </h4>
       {moments.length > 0 && (
         <ol className="flex flex-col gap-1 text-sm">

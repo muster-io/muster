@@ -104,11 +104,14 @@ export interface OrganizationForm<V extends FieldValues> {
   formRef: RefObject<HTMLFormElement | null>;
   onSubmit: (event?: BaseSyntheticEvent) => Promise<void>;
   state: SaveState;
+  /** Takes up a version this page's own user saved elsewhere on the page, at once and without a read. */
+  adopt: (org: Organization) => void;
 }
 
 /**
- * The form of one Organization page. The version the form was read at stays until the page saves or the Admin reloads:
- * a newer version on the server never replaces what the Admin sees unasked.
+ * The form of one Organization page. The version the form was read at stays until the page saves, the Admin reloads,
+ * or the page takes up a version its own user saved elsewhere on it: a newer version on the server never replaces what
+ * the Admin sees unasked.
  */
 export function useOrganizationForm<V extends FieldValues>(
   options: OrganizationFormOptions<V>,
@@ -116,6 +119,9 @@ export function useOrganizationForm<V extends FieldValues>(
   const { organization, values, patch, fields, resolver, onSaved } = options;
   const queryClient = useQueryClient();
   const [base, setBase] = useState(organization);
+  // The version a taken-up one replaced: until the query of the Organization shows the new one, which it does a
+  // moment later, the version it still shows is the page's old one, not someone else's change.
+  const [replaced, setReplaced] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [unmatched, setUnmatched] = useState<string[]>([]);
   const [focusRequest, setFocusRequest] = useState(0);
@@ -164,6 +170,11 @@ export function useOrganizationForm<V extends FieldValues>(
         form.reset(values(fresh));
       });
   };
+  const adopt = (org: Organization) => {
+    setReplaced(base.etag);
+    setBase(org);
+    form.reset(values(org));
+  };
   const onSubmit = form.handleSubmit(
     (v) => {
       setSaved(false);
@@ -182,11 +193,14 @@ export function useOrganizationForm<V extends FieldValues>(
       pending: save.isPending,
       saved,
       dirty: form.formState.isDirty,
-      stale: (organization.etag !== base.etag && !save.isPending) || isStale(save.error),
+      stale:
+        (organization.etag !== base.etag && organization.etag !== replaced && !save.isPending) ||
+        isStale(save.error),
       error: save.isError && !isStale(save.error) && !fieldErrors ? save.error : undefined,
       unmatched,
       reload,
     },
+    adopt,
   };
 }
 

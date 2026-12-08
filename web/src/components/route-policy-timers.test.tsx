@@ -5,7 +5,9 @@
 // 105 minutes for 15; 4, 12, 28, 52 and 76 hours for 4 and 24), the fields hidden while their switch is off,
 // auto-unacknowledge disabled while the Reminders are off, the conversion to seconds on save with the checks of the
 // API (at least 1 second once rounded), the API's refusals of the switches and of hidden fields, the profiles' values,
-// the read-only view and the Russian plurals.
+// the read-only view and the Russian plurals. Beside the section "Loud and Quiet", as the Route editor wires them,
+// turning the ack timeout on ticks "Ack timeout" there, which the person may untick, and nothing else ticks it
+// (C-36.FR-9).
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -19,6 +21,14 @@ import { z } from "zod";
 import type { RoutePolicy } from "../api/gen/model";
 import i18n from "../i18n";
 import { SESSION_QUERY_KEY, type SessionRead } from "../lib/api";
+import {
+  type LoudQuietValues,
+  RoutePolicyLoudQuiet,
+  loudQuietSchema,
+  loudQuietValues,
+  ticksAckTimeout,
+  withLoudQuiet,
+} from "./route-policy-loud-quiet";
 import {
   RoutePolicyTimers,
   RoutePolicyTimersReadOnly,
@@ -46,13 +56,24 @@ const PAGING: RoutePolicy = {
   ack_timeout: { enabled: true, first_interval_seconds: 900 },
   reminders: { enabled: true, first_interval_seconds: 4 * HOUR, cap_seconds: 24 * HOUR },
   auto_unacknowledge: false,
+  loud_events: [
+    "new_alert_group",
+    "new_alerts",
+    "reopen",
+    "ack_timeout",
+    "snooze_ended",
+    "rise_to_urgent",
+    "storm_started",
+  ],
+  new_alerts_remove_ack: false,
 };
 
-/** The Informational profile's policy: no ack timeout and no Reminders. */
+/** The Informational profile's policy: no ack timeout, no Reminders, Loud only for a new Alert Group. */
 const INFORMATIONAL: RoutePolicy = {
   ...PAGING,
   ack_timeout: { ...PAGING.ack_timeout, enabled: false },
   reminders: { ...PAGING.reminders, enabled: false },
+  loud_events: ["new_alert_group"],
 };
 
 const schema = z.object(timersSchema).superRefine(refineTimers);
@@ -322,6 +343,131 @@ describe("RoutePolicyTimers", () => {
     await expect
       .element(page.getByTestId("reminder-times"))
       .toHaveTextContent("Напоминания через 1, 3, 7, 15 и 23 часа");
+  });
+});
+
+const bothSchema = z.object({ ...timersSchema, ...loudQuietSchema }).superRefine(refineTimers);
+
+type BothValues = TimersValues & LoudQuietValues;
+
+/** The two sections in one form, wired as the Route editor wires them. */
+function WithLoudQuiet({
+  policy,
+  onSave,
+}: {
+  policy: RoutePolicy;
+  onSave: (p: RoutePolicy) => void;
+}) {
+  const form = useForm<BothValues>({
+    resolver: zodResolver(bothSchema),
+    defaultValues: { ...timersValues(policy), ...loudQuietValues(policy) },
+  });
+  const watched = useWatch({ control: form.control });
+  const values: TimersValues = { ...timersValues(policy), ...watched };
+  return (
+    <form
+      noValidate
+      onSubmit={form.handleSubmit((v) => onSave(withLoudQuiet(withTimers(policy, v), v)))}
+    >
+      <RoutePolicyTimers
+        id="t"
+        fields={{
+          ackEnabled: form.register(
+            "ack_timeout_enabled",
+            ticksAckTimeout(() => form.setValue("loud_ack_timeout", true, { shouldDirty: true })),
+          ),
+          ackFirst: form.register("ack_timeout_first_minutes", { valueAsNumber: true }),
+          remindersEnabled: form.register("reminders_enabled"),
+          remindersFirst: form.register("reminders_first_hours", { valueAsNumber: true }),
+          remindersCap: form.register("reminders_cap_hours", { valueAsNumber: true }),
+          autoUnacknowledge: form.register("auto_unacknowledge"),
+        }}
+        values={values}
+        errors={{}}
+      />
+      <RoutePolicyLoudQuiet
+        id="lq"
+        register={(name) => form.register(name)}
+        ackTimeoutEnabled={values.ack_timeout_enabled}
+        errors={{}}
+      />
+      <button type="submit">Save</button>
+    </form>
+  );
+}
+
+async function renderWithLoudQuiet(policy: RoutePolicy) {
+  const onSave = vi.fn<(p: RoutePolicy) => void>();
+  const queryClient = new QueryClient();
+  queryClient.setQueryData(SESSION_QUERY_KEY, {
+    session: null,
+    ended: false,
+  } satisfies SessionRead);
+  await render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={queryClient}>
+        <WithLoudQuiet policy={policy} onSave={onSave} />
+      </QueryClientProvider>
+    </I18nextProvider>,
+  );
+  return { onSave };
+}
+
+/** "Ack timeout" of the section "Loud and Quiet", a tick box beside the switch of the same name. */
+const loudAck = () => page.getByRole("checkbox", { name: "Ack timeout", exact: true });
+
+describe("the ack timeout and Loud and Quiet", () => {
+  test("turning the ack timeout on ticks Ack timeout, so that its notices stay Loud unless the person unticks it", async () => {
+    const { onSave } = await renderWithLoudQuiet(INFORMATIONAL);
+    await expect.element(loudAck()).toBeDisabled();
+    await expect.element(loudAck()).not.toBeChecked();
+    await expect
+      .element(loudAck())
+      .toHaveAccessibleDescription("The ack timeout is off on this Route");
+
+    await ackSwitch().click();
+    await expect.element(loudAck()).toBeEnabled();
+    await expect.element(loudAck()).toBeChecked();
+    await expect.element(loudAck()).not.toHaveAccessibleDescription(/off on this Route/);
+    await save();
+    await vi.waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave.mock.calls[0]?.[0]).toMatchObject({
+      ack_timeout: { enabled: true, first_interval_seconds: 900 },
+      loud_events: ["new_alert_group", "ack_timeout"],
+      new_alerts_remove_ack: false,
+    });
+
+    await loudAck().click();
+    await expect.element(loudAck()).not.toBeChecked();
+    await save();
+    await vi.waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
+    expect(onSave.mock.calls[1]?.[0]).toMatchObject({
+      ack_timeout: { enabled: true },
+      loud_events: ["new_alert_group"],
+    });
+  });
+
+  test("the values a stored Route starts with tick nothing; turning the ack timeout off keeps the box as it is", async () => {
+    const quietAck = PAGING.loud_events?.filter((e) => e !== "ack_timeout");
+    const { onSave } = await renderWithLoudQuiet({ ...PAGING, loud_events: quietAck });
+    await expect.element(ackSwitch()).toBeChecked();
+    await expect.element(loudAck()).toBeEnabled();
+    await expect.element(loudAck()).not.toBeChecked();
+
+    await ackSwitch().click();
+    await expect.element(loudAck()).toBeDisabled();
+    await expect.element(loudAck()).not.toBeChecked();
+    await save();
+    await vi.waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave.mock.calls[0]?.[0]).toMatchObject({
+      ack_timeout: { enabled: false },
+      loud_events: quietAck,
+    });
+
+    // Turned on again by the person, the ack timeout ticks it.
+    await ackSwitch().click();
+    await expect.element(loudAck()).toBeEnabled();
+    await expect.element(loudAck()).toBeChecked();
   });
 });
 

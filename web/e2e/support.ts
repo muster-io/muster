@@ -7,7 +7,7 @@
 
 import { createHmac } from "node:crypto";
 
-import { expect, request, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, request, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import { Client, type QueryResult } from "pg";
 
 export const APP = "http://localhost:8080";
@@ -846,6 +846,14 @@ export async function shot(page: Page, name: string): Promise<void> {
   const dir = process.env.MUSTER_E2E_SCREENSHOTS;
   if (dir !== undefined && dir !== "") {
     await page.screenshot({ path: `${dir}/${name}.png`, fullPage: true });
+  }
+}
+
+/** Saves a screenshot of one part of a page, such as a section of a form, as shot saves the page. */
+export async function shotOf(locator: Locator, name: string): Promise<void> {
+  const dir = process.env.MUSTER_E2E_SCREENSHOTS;
+  if (dir !== undefined && dir !== "") {
+    await locator.screenshot({ path: `${dir}/${name}.png` });
   }
 }
 

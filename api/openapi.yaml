@@ -1,7 +1,7 @@
 openapi: 3.1.2
 info:
   title: Muster API
-  version: 0.2.0 # x-release-please-version
+  version: 0.2.1 # x-release-please-version
   summary: Muster L1 API
   description: |-
     Spec-first contract of Muster L1: alert grouping and on-call after Alertmanager.
@@ -12153,8 +12153,8 @@ components:
             the state `organization` follows at once; Users in `call`, `no_call` or `custom` keep their rules. Omit it on
             an update to keep it. Validated as `NotificationRuleSet` says, at `/notification_rules/...`; a call needs
             only an existing Notification gateway, never a contact. A change is recorded in the diff of
-            `organization.updated` at `/notification_rules/normal` and `/notification_rules/important`. In 0.2.0 they
-            change only through the API.'
+            `organization.updated` at `/notification_rules/normal` and `/notification_rules/important`. They are edited
+            on Organization → Alert handling or through the API, with the same checks.'
           $ref: '#/components/schemas/NotificationRuleSet'
         managed_by:
           type:

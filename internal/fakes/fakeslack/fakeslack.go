@@ -22,10 +22,11 @@
 // users.lookupByEmail by an address in any letter case: Slackbot, two accounts whose display name is "Sam", a bot
 // whose display name is "Bob", the app's bot user, a deleted account whose display name is "bob", and UserAlice,
 // UserBob, UserCarol and UserDora; conversations.open answers the bot's direct chat with one of them, and
-// chat.postMessage to a person's user id posts into that direct chat (F-096), cannot_dm_bot for a bot and
-// user_not_found for a deleted account. Any other method is unknown_method. A POST
-// to the response_url of a press, /actions/<team>/<n>/<hex>, takes an answer, five at most (presses.go); /link/ is the
-// Socket Mode WebSocket of an address apps.connections.open answered (socket.go); any other path is 404.
+// chat.postMessage to a person's user id, or to the D… of that direct chat, posts into it (F-096), cannot_dm_bot for a
+// bot's user id, channel_not_found for a bot's D… and user_not_found for a deleted account. Any other method is
+// unknown_method. A POST to the response_url of a press, /actions/<team>/<n>/<hex>, takes an answer, five at most
+// (presses.go); /link/ is the Socket Mode WebSocket of an address apps.connections.open answered (socket.go); any other
+// path is 404.
 //
 // The control endpoints under /_fake/ come from the fake-server harness (requests; faults, such as an error answer, a
 // 429 with Retry-After or a delay) and add GET and PUT /_fake/config: the scopes of each app's bot token, the revoked
@@ -35,12 +36,13 @@
 // makes conversations.list answer smaller pages; the request_url of each app, the Interactivity Request URL its
 // presses go to; the extra_connections of each app, the connections of other programs that the hello of its
 // sockets counts; and messages_tab_off, the apps whose Messages tab is off, whose bot's direct messages to a person
-// answer messages_tab_disabled. GET /_fake/messages lists the messages of a channel, with their Thread replies, and POST
-// /_fake/delete deletes one as a person would (messages.go); GET /_fake/dms?user=U…[&app=a|b] lists the direct
-// messages the bot sent to a person (people.go). POST /_fake/press presses a button of a message as one of
-// the people and sends the app's request_url the payload signed with the app's Slack signing secret and with its
-// verification token, answering Muster's status and body, or sends it as an interactive envelope through a socket of
-// the app, answering whether Muster confirmed it; GET /_fake/ephemeral lists what chat.postEphemeral showed and GET
+// answer messages_tab_disabled, to the person's user id and to the D… of the direct chat alike, while
+// conversations.open still answers the chat (F-152). GET /_fake/messages lists the messages of a channel, with their
+// Thread replies, and POST /_fake/delete deletes one as a person would (messages.go); GET /_fake/dms?user=U…[&app=a|b]
+// lists the direct messages the bot sent to a person (people.go). POST /_fake/press presses a button of a message as
+// one of the people and sends the app's request_url the payload signed with the app's Slack signing secret and with
+// its verification token, answering Muster's status and body, or sends it as an interactive envelope through a socket
+// of the app, answering whether Muster confirmed it; GET /_fake/ephemeral lists what chat.postEphemeral showed and GET
 // /_fake/responses what the response_url of presses took (presses.go). GET /_fake/socket shows the sockets of each app
 // and the envelopes sent, and POST /_fake/socket sends a socket disconnect or an envelope, ends a socket, or arms the
 // next sockets to get no hello or too_many_websockets (socket.go).
@@ -146,8 +148,9 @@ func PublishedBotToken(token string) bool {
 // channel id. PageSize, when positive, is the most channels a page of conversations.list holds. RequestURL is the
 // Interactivity Request URL of each app, by app key, where /_fake/press sends its presses. ExtraConnections are the
 // connections of other programs to each app, by app key, which the hello of its sockets counts beside the fake's own
-// (F-102). MessagesTabOff are the keys of the apps whose Messages tab is off: chat.postMessage to a person's user id
-// answers messages_tab_disabled, as Slack's reference lists it for chat.postMessage (not seen on the stand).
+// (F-102). MessagesTabOff are the keys of the apps whose Messages tab is off: chat.postMessage to a person's user id,
+// U…, or to the D… of the bot's direct chat with the person answers messages_tab_disabled, while conversations.open
+// still answers ok with the same D… (F-152).
 // Usergroups are the user groups of each app's workspace, by app key and user group id, which usergroups.list answers.
 type Config struct {
 	Scopes           map[string]string               `json:"scopes"`
@@ -585,7 +588,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	case "conversations.open":
 		conversationsOpen(w, c, scopes, args["users"])
 	case "chat.postMessage":
-		if channel, _ := chatArgs(raw).text("channel"); directTarget(channel) {
+		if channel, _ := chatArgs(raw).text("channel"); directTarget(c.app, channel) {
 			f.postDirect(w, c, scopes, raw)
 			return
 		}

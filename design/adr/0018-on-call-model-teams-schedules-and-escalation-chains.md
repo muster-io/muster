@@ -28,6 +28,11 @@
   of the Page, and no Escalation step and no default rule of the Organization names a direct message; the warning of a
   Route with a chain and no Destinations names direct messages beside Notification gateways. Direct messages about
   Shifts and Overrides stay rejected
+- Amended: 2026-11-30 — with the L2 PRD of Telegram chats and topics (C-35), proposed for the maintainer (journal D759,
+  D768): a person's private chat with the bot is no longer a Telegram Destination, which reverses D554 — the mode Chat
+  refuses it, and Muster Pages a person in their direct messages only through the Notification rule action of C-43;
+  and a person is unreachable through a Telegram Destination when they are not a member of its chat, or of the discussion
+  group of its channel
 
 ## Context
 
@@ -193,11 +198,13 @@ was never a direct message; C-43 adds the direct message as an action of a Notif
 person's Account links, so that it needs neither a Root message nor a Destination. The Schedule warns that its On-call
 is unreachable where the Destinations its Team's chains write to cannot mention them: they have no Account link in the
 Identity space of those Connections, a bridge there has no native mentions, an outgoing webhook there has no reply in a
-Thread, or they are not in the discussion group of a Telegram channel (journal D503, D528); a direct message through an
-Account link that qualifies reaches a person whom such a Mention does not. Until the facts about push for Mentions in
-Threads are verified, the documentation says that at night only a Notification gateway is reliable (journal D532). A
-Telegram Destination may be a person's private chat with the bot (journal D554): that is a Destination like any other,
-chosen by an Admin, not a direct message that Pages.
+Thread, or they are not members of the chat of a Telegram Destination, or of the discussion group of its channel
+(journal D503, D528, D759); a direct message through an Account link that qualifies reaches a person whom such a
+Mention does not. Until the facts about push for Mentions in Threads are verified, the documentation says that at night
+only a Notification gateway is reliable (journal D532). A person's private chat with the bot is not a Telegram
+Destination (C-35; journal D759, which reverses D554): a Destination is a channel, a group chat, a supergroup or a
+forum topic where people work together, and the bot writes to a person's private chat only for their Account link and
+the direct messages of their Notification rules.
 
 **Notification rules.** How a person is Paged is up to their Notification rules: a normal and an important sequence of
 Mentions in the Thread and calls through a Notification gateway, and from C-43 direct messages from the bot, with waits

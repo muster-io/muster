@@ -8,7 +8,11 @@
 // the development clock. The checks of the limits, the warnings and "Merge the waits", a refusal of the server at its
 // pointer, two gateways with a contact at one, a call whose gateway was deleted, a call of the Organization's rules
 // without a contact, a stale If-Match from another tab, rules equal to the Organization's, the leave confirmation, no
-// gateway at all, and the texts in Russian.
+// gateway at all, and the texts in Russian. Then the same editor for an Admin (C-41.AC-3, AC-6, AC-10): on a User's
+// page, saving the User's rules as custom with the Audit log entry, a gateway without the User's contact unavailable,
+// and no way in for a Responder or a Viewer; on Organization → Alert handling, under the page's "Managed by" warning,
+// the default rules saved through updateOrganization, followed at once, with a stale If-Match after a rename, and no way
+// in for a Responder.
 
 import {
   type APIRequestContext,
@@ -43,6 +47,7 @@ import {
   seedRouting,
   shot,
   signIn,
+  signInAdmin,
   watchCsp,
 } from "./support";
 
@@ -806,5 +811,421 @@ test("reads in Russian, with its plurals", async ({ page }) => {
     await expect(editor).toHaveCount(0);
   } finally {
     await page.getByLabel(/^(Language|Язык)$/).selectOption("en");
+  }
+});
+
+const SERGEY = "nre-sergey";
+const IVAN = "nre-ivan";
+const RESPONDER = "nre-resp";
+const VIEWER = "nre-viewer";
+const SERGEY_PHONE = "+10000000073";
+const NO_PERMISSION = "You do not have permission to see this page.";
+
+const STALE_SETTINGS = "Someone else changed these settings. Reload to see them.";
+
+interface OrganizationRead {
+  name: string;
+  instance_labels: string[];
+  managed_by: string | null;
+  notification_rules: { normal: Rules["normal"]; important: Rules["important"] };
+}
+
+async function readOrganization(): Promise<OrganizationRead> {
+  const admin = await adminApi();
+  try {
+    return await admin.call<OrganizationRead>("GET", "/api/v1/organization");
+  } finally {
+    await admin.dispose();
+  }
+}
+
+/**
+ * Writes fields of the Organization's settings at the version read, as the Terraform provider or a script does: the
+ * rest goes back as read, the mark too unless the fields name it.
+ */
+async function putOrganization(patch: Record<string, unknown>): Promise<void> {
+  const admin = await adminApi();
+  try {
+    const { body, etag } = await organizationUpdate(patch);
+    await admin.call("PUT", "/api/v1/organization", body, { "If-Match": etag });
+  } finally {
+    await admin.dispose();
+  }
+}
+
+/** A valid update of the Organization's settings at the version read: everything as read, the fields applied. */
+async function organizationUpdate(
+  patch: Record<string, unknown>,
+): Promise<{ body: Record<string, unknown>; etag: string }> {
+  const admin = await adminApi();
+  try {
+    const res = await admin.context.get("/api/v1/organization");
+    const org: Record<string, unknown> & { outgoing_heartbeat?: { proxy?: object } } =
+      await res.json();
+    const { id: _id, etag: _etag, critical_is_urgent: _urgent, outgoing_heartbeat, ...rest } = org;
+    const proxy: Record<string, unknown> = { ...outgoing_heartbeat?.proxy };
+    delete proxy.password_status;
+    return {
+      body: { ...rest, ...patch, outgoing_heartbeat: { proxy } },
+      etag: res.headers().etag ?? "",
+    };
+  } finally {
+    await admin.dispose();
+  }
+}
+
+/** Sets the Admin's language through the API, which the next page load applies. */
+async function adminLanguage(language: "en" | "ru"): Promise<void> {
+  const admin = await adminApi();
+  try {
+    const me = await admin.call<{ user: { name: string } }>("GET", "/api/v1/me");
+    await admin.call("PUT", "/api/v1/me", { name: me.user.name, language });
+  } finally {
+    await admin.dispose();
+  }
+}
+
+test("an Admin edits a User's sequences on their page, which the User reads as custom; a gateway without the User's contact is unavailable; a Responder and a Viewer cannot open the page and get 403", async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  let sergeyId = "";
+  let ivanId = "";
+  const admin = await adminApi();
+  try {
+    gatewayId = await ensureGateway(admin);
+    await admin.setNotificationRules(DEFAULTS);
+    sergeyId = await ensureLocalUser(admin, SERGEY, "responder");
+    ivanId = await ensureLocalUser(admin, IVAN, "responder");
+    await ensureLocalUser(admin, RESPONDER, "responder");
+    await ensureLocalUser(admin, VIEWER, "viewer");
+    await admin.setUserNotificationRules(sergeyId, { state: "organization" });
+    await admin.setUserNotificationRules(ivanId, { state: "organization" });
+  } finally {
+    await admin.dispose();
+  }
+  if (!(await hasConfirmedContact(sergeyId, gatewayId))) {
+    await confirmContact(SERGEY, gatewayId, SERGEY_PHONE);
+  }
+
+  // 1. sergey's page: his normal rule becomes a Mention, a wait of 10 minutes and a Mention.
+  await signInAdmin(page);
+  await page.goto(`/admin/users/${sergeyId}`);
+  const card = page.getByTestId("user-notification-rules");
+  await expect(card.getByTestId("rule-normal")).toHaveText(
+    "Normal: a Mention in the Thread of the Root message.",
+  );
+  await card.getByRole("button", { name: "Edit sequences" }).click();
+  const editor = card.getByTestId("notification-rules-editor");
+  await expect(editor.getByTestId("rules-first-save")).toHaveText(
+    `${SERGEY}'s rules will no longer follow the Organization's rules. 'Reset to the Organization's rules' brings that back.`,
+  );
+  const normal = ruleOf(editor, "normal");
+  await expect(
+    normal.getByRole("heading", { name: `What happens when ${SERGEY} is Paged normally` }),
+  ).toBeVisible();
+  await addAction(normal);
+  await setKind(normal, 1, "wait");
+  await setMinutes(normal, 1, 10);
+  await addAction(normal);
+  await expect(moments(normal)).toHaveText([
+    "At once: a Mention in the Thread",
+    "After 10 min: the Mention again",
+  ]);
+  await expect(editor).not.toContainText("Managed by");
+  await selectsFit(page, editor);
+  await shot(page, "rules-editor-user");
+  await saveOf(editor).click();
+  await expect(editor).toHaveCount(0);
+  await expect(card.getByTestId("rules-custom")).toBeVisible();
+  const checker = await adminApi();
+  try {
+    const read = await checker.call<Rules>("GET", `/api/v1/users/${sergeyId}/notification-rules`);
+    expect({ s: read.state, n: read.normal.map((a) => a.kind) }).toEqual({
+      s: "custom",
+      n: ["mention", "wait", "mention"],
+    });
+    const audit = await checker.call<{
+      items: { action: string; resource_id: string; diff: { pointer: string }[] }[];
+    }>("GET", "/api/v1/audit-log?action=notification_rules.updated&limit=1");
+    expect(audit.items[0]?.action).toBe("notification_rules.updated");
+    expect(audit.items[0]?.resource_id).toBe(sergeyId);
+    expect(audit.items[0]?.diff.map((d) => d.pointer)).toContain("/normal");
+  } finally {
+    await checker.dispose();
+  }
+  // sergey is not asked anything; his profile shows the rules as custom with Reset.
+  const sergeyContext = await browser.newContext();
+  try {
+    const sergey = await sergeyContext.newPage();
+    await signIn(sergey, SERGEY, TEAM_SPEC_PASSWORD);
+    await openProfile(sergey);
+    const own = sergey.getByTestId("notification-rules-section");
+    await expect(own.getByTestId("rule-normal")).toHaveText(
+      "Normal: a Mention in the Thread and again after 10 minutes if you did not answer.",
+    );
+    await expect(own.getByTestId("rules-custom")).toContainText(
+      "These rules are custom: they were set by you, through the API or by an Admin.",
+    );
+    await expect(
+      own.getByRole("button", { name: "Reset to the Organization's rules" }),
+    ).toBeVisible();
+  } finally {
+    await sergeyContext.close();
+  }
+
+  // 2. ivan has no confirmed contact: the call names him on his page, and asks for the contact in his profile.
+  await page.goto(`/admin/users/${ivanId}`);
+  const ivanCard = page.getByTestId("user-notification-rules");
+  await ivanCard.getByRole("button", { name: "Edit sequences" }).click();
+  const ivanEditor = ivanCard.getByTestId("notification-rules-editor");
+  const ivanCall = ruleOf(ivanEditor, "normal").locator("option[value=call]");
+  await expect(ivanCall).toHaveText(
+    `Call through a Notification gateway — ${IVAN} has no confirmed contact for calls and SMS.`,
+  );
+  await expect(ivanCall).toBeDisabled();
+  await ivanEditor.getByRole("button", { name: "Cancel" }).click();
+  const ivanContext = await browser.newContext();
+  try {
+    const ivan = await ivanContext.newPage();
+    await signIn(ivan, IVAN, TEAM_SPEC_PASSWORD);
+    await openProfile(ivan);
+    const own = await openEditor(ivan);
+    await expect(ruleOf(own, "normal").locator("option[value=call]")).toHaveText(
+      "Call through a Notification gateway — Confirm your contact for calls and SMS below first.",
+    );
+  } finally {
+    await ivanContext.close();
+  }
+
+  // 3. A Responder and a Viewer have no users:read: the page is not theirs, and the API refuses them.
+  for (const login of [RESPONDER, VIEWER]) {
+    const context = await browser.newContext();
+    try {
+      const other = await context.newPage();
+      await signIn(other, login, TEAM_SPEC_PASSWORD);
+      await other.goto(`/admin/users/${sergeyId}`);
+      await expect(other.getByText(NO_PERMISSION)).toBeVisible();
+      await expect(other.getByTestId("user-notification-rules")).toHaveCount(0);
+    } finally {
+      await context.close();
+    }
+    const { ctx, csrf } = await session(login);
+    try {
+      const path = `/api/v1/users/${sergeyId}/notification-rules`;
+      expect((await ctx.get(path)).status()).toBe(403);
+      const put = await ctx.put(path, {
+        data: { state: "organization" },
+        headers: { "X-CSRF-Token": csrf, "If-Match": '"1"' },
+      });
+      expect(put.status()).toBe(403);
+    } finally {
+      await ctx.dispose();
+    }
+  }
+
+  // In Russian.
+  await adminLanguage("ru");
+  try {
+    await page.goto(`/admin/users/${ivanId}`);
+    const ruCard = page.getByTestId("user-notification-rules");
+    await ruCard.getByRole("button", { name: "Редактировать цепочки" }).click();
+    const ruEditor = ruCard.getByTestId("notification-rules-editor");
+    await expect(ruEditor.getByTestId("rules-first-save")).toHaveText(
+      `Правила пользователя ${IVAN} больше не будут следовать правилам организации. «Вернуть правила организации» вернёт их.`,
+    );
+    await expect(
+      ruleOf(ruEditor, "important").getByRole("heading", {
+        name: `Что произойдёт, когда пользователя ${IVAN} вызовут важно`,
+      }),
+    ).toBeVisible();
+    await expect(ruleOf(ruEditor, "normal").locator("option[value=call]")).toHaveText(
+      `Звонок через шлюз оповещений — У пользователя ${IVAN} нет подтверждённого контакта для звонков и SMS.`,
+    );
+    await shot(page, "rules-editor-user-ru");
+  } finally {
+    await adminLanguage("en");
+  }
+});
+
+test("an Admin edits the Organization's default rules on Alert handling under the page's Managed by warning; the rules follow at once, the Audit log has the diff, a stale If-Match keeps the edits, and a Responder cannot open the page", async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const admin = await adminApi();
+  try {
+    await ensureGateway(admin);
+    await admin.setNotificationRules({
+      normal: DEFAULTS.normal,
+      important: [{ kind: "mention" }, { kind: "wait", wait_seconds: 600 }, { kind: "mention" }],
+    });
+    await admin.setUserNotificationRules(olgaId, { state: "organization" });
+  } finally {
+    await admin.dispose();
+  }
+  const { name, instance_labels: labels } = await readOrganization();
+  // The mark is set as the Terraform provider sets it.
+  await putOrganization({ managed_by: "terraform" });
+  try {
+    await signInAdmin(page);
+    await page.goto("/admin/organization/alert-handling");
+    const warning = page.getByText(
+      "This organization is managed by terraform. Changes you save here are undone by the next run of terraform: change its code instead.",
+    );
+    await expect(warning).toBeVisible();
+    const card = page.getByTestId("default-notification-rules");
+    await expect(card.getByTestId("default-rule-important")).toHaveText(
+      "Important: a Mention in the Thread and again after 10 minutes if you did not answer.",
+    );
+    await card.getByRole("button", { name: "Edit sequences" }).click();
+    const editor = card.getByTestId("notification-rules-editor");
+    await expect(editor.getByTestId("rules-follow")).toHaveText(
+      "Users who follow these rules follow a change at once.",
+    );
+    await expect(warning).toBeVisible();
+    await expect(editor.getByText(/managed by/i)).toHaveCount(0);
+    // The Organization has no contacts: a call is offered through the gateway.
+    const normal = ruleOf(editor, "normal");
+    await addAction(normal);
+    await setKind(normal, 1, "call");
+    await expect(moments(normal)).toHaveText([
+      `At once: a Mention in the Thread and a call through ${GATEWAY_NAME}`,
+    ]);
+    await normal.getByRole("button", { name: "Remove: action 2", exact: true }).click();
+    // Mention, wait 2, wait 3, Mention: two waits in a row merge into one of 5 minutes.
+    const important = ruleOf(editor, "important");
+    await expect(
+      important.getByRole("heading", {
+        name: "What happens when someone who follows these rules is Paged importantly",
+      }),
+    ).toBeVisible();
+    await setMinutes(important, 1, 2);
+    await important.getByRole("button", { name: "Add action after action 2", exact: true }).click();
+    await setKind(important, 2, "wait");
+    await setMinutes(important, 2, 3);
+    await expect(actionAt(important, 2).getByTestId("rule-action-warning")).toHaveText(
+      "Two waits in a row add upMerge the waits",
+    );
+    await actionAt(important, 2).getByRole("button", { name: "Merge the waits" }).click();
+    await expect(actionAt(important, 1).getByRole("spinbutton")).toHaveValue("5");
+    await expect(moments(important)).toHaveText([
+      "At once: a Mention in the Thread",
+      "After 5 min: the Mention again",
+    ]);
+    await selectsFit(page, editor);
+    await shot(page, "rules-editor-organization");
+
+    // Another tab renames the Organization first: the stale If-Match keeps the edits beside the rules as they are.
+    await putOrganization({ name: `${name} renamed` });
+    await saveOf(editor).click();
+    await expect(editor.getByTestId("rules-stale")).toContainText(
+      "The rules changed in the meantime. They are shown as they are now; try again.",
+    );
+    await expect(editor.getByTestId("rules-current-important")).toHaveText(
+      "Important: a Mention in the Thread and again after 10 minutes if you did not answer.",
+    );
+    await expect(actionAt(important, 1).getByRole("spinbutton")).toHaveValue("5");
+    await saveOf(editor).click();
+    await expect(editor).toHaveCount(0);
+    await expect(warning).toBeVisible();
+    await expect(card.getByTestId("default-rule-important")).toHaveText(
+      "Important: a Mention in the Thread and again after 5 minutes if you did not answer.",
+    );
+    // The form above, unchanged, takes up the version the rules saved instead of calling it someone else's: no
+    // conflict, and an Instance label then saves without a 412.
+    await expect(page.getByText(STALE_SETTINGS)).toHaveCount(0);
+    await page.getByRole("button", { name: "Add label" }).click();
+    await page
+      .getByRole("textbox", { name: /^Instance labels, entry \d+$/ })
+      .last()
+      .fill("nre_zone");
+    const labelsSaved = page.waitForResponse(
+      (r) => r.url().endsWith("/api/v1/organization") && r.request().method() === "PUT",
+      { timeout: 15_000 },
+    );
+    await page.getByRole("button", { name: "Save", exact: true }).first().click();
+    expect((await labelsSaved).status()).toBe(200);
+    await expect(page.getByTestId("alert-handling-status")).toHaveText("Saved.");
+    await expect(page.getByText(STALE_SETTINGS)).toHaveCount(0);
+
+    const org = await readOrganization();
+    expect(org.instance_labels).toContain("nre_zone");
+    expect(org.managed_by).toBe("terraform");
+    expect(org.name).toBe(`${name} renamed`);
+    expect(org.notification_rules.important.map((a) => a.wait_seconds ?? 0)).toEqual([0, 300, 0]);
+    // A User who follows the Organization's rules reads the new rule at once.
+    const olga = await myRules(OLGA);
+    expect(olga.state).toBe("organization");
+    expect(olga.important.map((a) => a.wait_seconds ?? 0)).toEqual([0, 300, 0]);
+    // The Audit log has the change of the important rule with its before and after.
+    const checker = await adminApi();
+    try {
+      const audit = await checker.call<{
+        items: { action: string; diff: { pointer: string; before: unknown; after: unknown }[] }[];
+      }>("GET", "/api/v1/audit-log?action=organization.updated&limit=5");
+      // The newest entry is the Instance labels' save; the rules' is the one before it.
+      const change = audit.items
+        .flatMap((e) => e.diff)
+        .find((d) => d.pointer === "/notification_rules/important");
+      expect(audit.items.every((e) => e.action === "organization.updated")).toBe(true);
+      expect(JSON.stringify(change?.before ?? null)).toContain('"wait_seconds":600');
+      expect(JSON.stringify(change?.after ?? null)).toContain('"wait_seconds":300');
+    } finally {
+      await checker.dispose();
+    }
+
+    // A Responder has no organization:write: the page is not theirs, and the API refuses their update.
+    const context = await browser.newContext();
+    try {
+      const petr = await context.newPage();
+      await signIn(petr, PETR, TEAM_SPEC_PASSWORD);
+      await petr.goto("/admin/organization/alert-handling");
+      await expect(petr.getByText(NO_PERMISSION)).toBeVisible();
+      await expect(petr.getByTestId("default-notification-rules")).toHaveCount(0);
+    } finally {
+      await context.close();
+    }
+    const { ctx, csrf } = await session(PETR);
+    try {
+      const { body, etag } = await organizationUpdate({ notification_rules: DEFAULTS });
+      const put = await ctx.put("/api/v1/organization", {
+        data: body,
+        headers: { "X-CSRF-Token": csrf, "If-Match": etag },
+      });
+      expect(put.status(), await put.text()).toBe(403);
+    } finally {
+      await ctx.dispose();
+    }
+
+    // In Russian.
+    await adminLanguage("ru");
+    try {
+      await page.goto("/admin/organization/alert-handling");
+      const ruCard = page.getByTestId("default-notification-rules");
+      await ruCard.getByRole("button", { name: "Редактировать цепочки" }).click();
+      const ruEditor = ruCard.getByTestId("notification-rules-editor");
+      await expect(ruEditor.getByTestId("rules-follow")).toHaveText(
+        "Пользователи, которые следуют этим правилам, сразу получат изменение.",
+      );
+      await expect(
+        ruleOf(ruEditor, "normal").getByRole("heading", {
+          name: "Что произойдёт, когда того, кто следует этим правилам, вызовут обычно",
+        }),
+      ).toBeVisible();
+      await expect(ruCard.getByTestId("default-rules-note")).toHaveCount(0);
+      await shot(page, "rules-editor-organization-ru");
+    } finally {
+      await adminLanguage("en");
+    }
+  } finally {
+    await putOrganization({ managed_by: null, name, instance_labels: labels });
+    const restore = await adminApi();
+    try {
+      await restore.setNotificationRules(DEFAULTS);
+    } finally {
+      await restore.dispose();
+    }
   }
 });

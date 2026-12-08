@@ -6,7 +6,8 @@
 // (C-26.FR-1, C-13.FR-11, C-11.FR-9), "Also to the Teams from the label" with "Run the Teams' Escalation chains"
 // (C-26.FR-2), the preview "Where alerts go" (C-26.FR-12), the section "Severity, Escalation chains and owner" with the Minimum severity (C-26.FR-8), the Lifecycle section
 // (C-09.FR-4, FR-5, FR-9), the Delivery section (the Thread batching window and the Storm threshold of C-11), the Snooze
-// durations (C-10.FR-6), the "Ack timeout and Reminders" section (C-17.FR-2) and
+// durations (C-10.FR-6), the "Ack timeout and Reminders" section (C-17.FR-2), the "Loud and Quiet" section, whose "Ack
+// timeout" is ticked when the person turns the ack timeout on (C-36.FR-9), and
 // the Message section (C-12.FR-2, FR-3, FR-5) with "Labels in the message" (C-29.FR-2), with the banner of a template that keeps failing (C-12.FR-6). Every
 // policy field is shown; a new Route starts with the values of its profile. Without routes:write the editor only shows
 // the Route. The Matchers, the Minimum severity and the Group key have "Learn more" beside their labels.
@@ -60,6 +61,16 @@ import {
   lifecycleValues,
   withLifecycle,
 } from "./route-policy-lifecycle";
+import {
+  LOUD_QUIET_POINTERS,
+  RoutePolicyLoudQuiet,
+  RoutePolicyLoudQuietReadOnly,
+  isLoudEventsPointer,
+  loudQuietSchema,
+  loudQuietValues,
+  ticksAckTimeout,
+  withLoudQuiet,
+} from "./route-policy-loud-quiet";
 import {
   LANGUAGE_POINTER,
   MESSAGE_TEMPLATES,
@@ -151,6 +162,7 @@ const formSchema = z
     ...lifecycleSchema,
     ...deliverySchema,
     ...timersSchema,
+    ...loudQuietSchema,
   })
   .superRefine((v, ctx) => {
     refineTimers(v, ctx);
@@ -195,6 +207,7 @@ export function formValues(base: RouteInput, route?: Route): FormValues {
     ...lifecycleValues(base.policy),
     ...deliveryValues(base.policy),
     ...timersValues(base.policy),
+    ...loudQuietValues(base.policy),
   };
 }
 
@@ -225,11 +238,14 @@ export function inputOf(
     own_message_labels: v.labels.own,
     // The list is read only while it is the Route's own; the default one is computed.
     ...(v.labels.own ? { message_labels: v.labels.names } : {}),
-    policy: withTimers(
-      withDelivery(
-        withMessage(
-          { ...withLifecycle(base.policy, v), snooze_durations_seconds: v.snooze_durations },
-          v.message,
+    policy: withLoudQuiet(
+      withTimers(
+        withDelivery(
+          withMessage(
+            { ...withLifecycle(base.policy, v), snooze_durations_seconds: v.snooze_durations },
+            v.message,
+          ),
+          v,
         ),
         v,
       ),
@@ -343,6 +359,7 @@ export function RouteForm({
   );
   const [serverGroupKeyError, setServerGroupKeyError] = useState<string>();
   const [snoozeError, setSnoozeError] = useState<string>();
+  const [loudEventsError, setLoudEventsError] = useState<string>();
   const [templateErrors, setTemplateErrors] = useState<
     Partial<Record<MessageTemplate, ProblemError[]>>
   >({});
@@ -423,6 +440,7 @@ export function RouteForm({
       setServerDestinationErrors({});
       setServerChainErrors({});
       setSnoozeError(undefined);
+      setLoudEventsError(undefined);
       setTemplateErrors({});
       setLanguageError(undefined);
       setLabelsError(undefined);
@@ -456,6 +474,7 @@ export function RouteForm({
         const lifecycleField = LIFECYCLE_POINTERS[item.pointer];
         const deliveryField = DELIVERY_POINTERS[item.pointer];
         const timersField = TIMERS_POINTERS[item.pointer];
+        const loudQuietField = LOUD_QUIET_POINTERS[item.pointer];
         const template = templateOfPointer(item.pointer);
         if (template !== undefined) {
           byTemplate[template] = [...(byTemplate[template] ?? []), item];
@@ -499,6 +518,14 @@ export function RouteForm({
             { type: item.code, message: item.code },
             { shouldFocus: true },
           );
+        } else if (loudQuietField !== undefined) {
+          form.setError(
+            loudQuietField,
+            { type: item.code, message: item.code },
+            { shouldFocus: true },
+          );
+        } else if (isLoudEventsPointer(item.pointer)) {
+          setLoudEventsError((prev) => prev ?? item.code);
         } else if (
           destinationOfPointer(item.pointer, input.destination_entries ?? []) !== undefined
         ) {
@@ -644,6 +671,7 @@ export function RouteForm({
         <RoutePolicyDeliveryReadOnly policy={base.policy} />
         <RoutePolicySnoozeReadOnly durations={base.policy.snooze_durations_seconds} />
         <RoutePolicyTimersReadOnly policy={base.policy} />
+        <RoutePolicyLoudQuietReadOnly id={`${ID}-loud-quiet`} policy={base.policy} />
         <RoutePolicyMessage
           id={`${ID}-message`}
           routeId={route?.id}
@@ -958,7 +986,10 @@ export function RouteForm({
       <RoutePolicyTimers
         id={`${ID}-timers`}
         fields={{
-          ackEnabled: form.register("ack_timeout_enabled"),
+          ackEnabled: form.register(
+            "ack_timeout_enabled",
+            ticksAckTimeout(() => form.setValue("loud_ack_timeout", true, { shouldDirty: true })),
+          ),
           ackFirst: form.register("ack_timeout_first_minutes", { valueAsNumber: true }),
           remindersEnabled: form.register("reminders_enabled"),
           remindersFirst: form.register("reminders_first_hours", { valueAsNumber: true }),
@@ -980,6 +1011,15 @@ export function RouteForm({
           ack_timeout_enabled: errors.ack_timeout_enabled?.message,
           reminders_enabled: errors.reminders_enabled?.message,
           auto_unacknowledge: errors.auto_unacknowledge?.message,
+        }}
+      />
+      <RoutePolicyLoudQuiet
+        id={`${ID}-loud-quiet`}
+        register={(name) => form.register(name)}
+        ackTimeoutEnabled={ackTimeoutEnabled}
+        errors={{
+          loud_events: loudEventsError,
+          new_alerts_remove_ack: errors.new_alerts_remove_ack?.message,
         }}
       />
       <Controller
