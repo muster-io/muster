@@ -2795,7 +2795,7 @@ func TestIntegrationMigrate(t *testing.T) {
 			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (62)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":66`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":62`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -6338,7 +6338,7 @@ func TestIntegrationRouteMessageLayout(t *testing.T) {
 			t.Fatalf("before 0062: %d columns, constraints or indexes name message_layout", got)
 		}
 		e.step(t, 1)
-		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 66 {
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 62 {
 			t.Fatalf("after up: version %d, dirty %v, %v", v, dirty, err)
 		}
 		if got, all := column(t), others(t); got != 1 || all != 1 {
@@ -6365,7 +6365,7 @@ func TestIntegrationRouteMessageLayout(t *testing.T) {
 			t.Errorf("after down: %d Routes", got)
 		}
 		e.step(t, 1)
-		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 66 || column(t) != 1 {
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 62 || column(t) != 1 {
 			t.Errorf("up again: version %d, dirty %v, %v, %d columns", v, dirty, err, column(t))
 		}
 		if got := read(t); got != "Default:null:computed infra:null:cluster,namespace" {
