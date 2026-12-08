@@ -187,7 +187,7 @@ export const ListAlertGroupsResponse = zod.object({
   "deleted": zod.boolean()
 }).describe('The Team an object names, with its slug; `deleted` is true for a Team that was deleted since.'),zod.null()]).describe('The Team, for `team`; null for `route`.')
 }).describe('What named the chain of a run on an Alert Group, its Route or one of its Teams.')).describe('What named the chain on the Alert Group, one run however many name it (P-70).'),
-  "state": zod.enum(['running', 'ran_out', 'stopped']).describe('The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve.'),
+  "state": zod.enum(['running', 'ran_out', 'stopped']).describe('The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve, by a start-over, or when Maintenance windows start to keep the Alert Group back.'),
   "step": zod.union([zod.object({
   "number": zod.int().min(1),
   "kind": zod.enum(['page_on_call', 'page_people', 'page_team', 'call', 'wait', 'webhook', 'repeat']).describe('The kind of an Escalation step (C-32.FR-3): Page the On-call of a Schedule (`page_on_call`), Page chosen people (`page_people`), Page a whole Team or everyone in the chat (`page_team`), call through a Notification gateway (`call`), wait (`wait`), send to an outgoing webhook (`webhook`) and repeat from an earlier step (`repeat`).')
@@ -625,7 +625,7 @@ export const GetAlertGroupResponse = zod.object({
   "deleted": zod.boolean()
 }).describe('The Team an object names, with its slug; `deleted` is true for a Team that was deleted since.'),zod.null()]).describe('The Team, for `team`; null for `route`.')
 }).describe('What named the chain of a run on an Alert Group, its Route or one of its Teams.')).describe('What named the chain on the Alert Group, one run however many name it (P-70).'),
-  "state": zod.enum(['running', 'ran_out', 'stopped']).describe('The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve.'),
+  "state": zod.enum(['running', 'ran_out', 'stopped']).describe('The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve, by a start-over, or when Maintenance windows start to keep the Alert Group back.'),
   "step": zod.union([zod.object({
   "number": zod.int().min(1),
   "kind": zod.enum(['page_on_call', 'page_people', 'page_team', 'call', 'wait', 'webhook', 'repeat']).describe('The kind of an Escalation step (C-32.FR-3): Page the On-call of a Schedule (`page_on_call`), Page chosen people (`page_people`), Page a whole Team or everyone in the chat (`page_team`), call through a Notification gateway (`call`), wait (`wait`), send to an outgoing webhook (`webhook`) and repeat from an earlier step (`repeat`).')
@@ -1390,7 +1390,7 @@ export const AcknowledgeAlertGroupResponse = zod.object({
   "deleted": zod.boolean()
 }).describe('The Team an object names, with its slug; `deleted` is true for a Team that was deleted since.'),zod.null()]).describe('The Team, for `team`; null for `route`.')
 }).describe('What named the chain of a run on an Alert Group, its Route or one of its Teams.')).describe('What named the chain on the Alert Group, one run however many name it (P-70).'),
-  "state": zod.enum(['running', 'ran_out', 'stopped']).describe('The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve.'),
+  "state": zod.enum(['running', 'ran_out', 'stopped']).describe('The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve, by a start-over, or when Maintenance windows start to keep the Alert Group back.'),
   "step": zod.union([zod.object({
   "number": zod.int().min(1),
   "kind": zod.enum(['page_on_call', 'page_people', 'page_team', 'call', 'wait', 'webhook', 'repeat']).describe('The kind of an Escalation step (C-32.FR-3): Page the On-call of a Schedule (`page_on_call`), Page chosen people (`page_people`), Page a whole Team or everyone in the chat (`page_team`), call through a Notification gateway (`call`), wait (`wait`), send to an outgoing webhook (`webhook`) and repeat from an earlier step (`repeat`).')
@@ -1583,7 +1583,7 @@ export const UnacknowledgeAlertGroupResponse = zod.object({
   "deleted": zod.boolean()
 }).describe('The Team an object names, with its slug; `deleted` is true for a Team that was deleted since.'),zod.null()]).describe('The Team, for `team`; null for `route`.')
 }).describe('What named the chain of a run on an Alert Group, its Route or one of its Teams.')).describe('What named the chain on the Alert Group, one run however many name it (P-70).'),
-  "state": zod.enum(['running', 'ran_out', 'stopped']).describe('The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve.'),
+  "state": zod.enum(['running', 'ran_out', 'stopped']).describe('The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve, by a start-over, or when Maintenance windows start to keep the Alert Group back.'),
   "step": zod.union([zod.object({
   "number": zod.int().min(1),
   "kind": zod.enum(['page_on_call', 'page_people', 'page_team', 'call', 'wait', 'webhook', 'repeat']).describe('The kind of an Escalation step (C-32.FR-3): Page the On-call of a Schedule (`page_on_call`), Page chosen people (`page_people`), Page a whole Team or everyone in the chat (`page_team`), call through a Notification gateway (`call`), wait (`wait`), send to an outgoing webhook (`webhook`) and repeat from an earlier step (`repeat`).')
@@ -1784,7 +1784,7 @@ export const ResolveAlertGroupResponse = zod.object({
   "deleted": zod.boolean()
 }).describe('The Team an object names, with its slug; `deleted` is true for a Team that was deleted since.'),zod.null()]).describe('The Team, for `team`; null for `route`.')
 }).describe('What named the chain of a run on an Alert Group, its Route or one of its Teams.')).describe('What named the chain on the Alert Group, one run however many name it (P-70).'),
-  "state": zod.enum(['running', 'ran_out', 'stopped']).describe('The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve.'),
+  "state": zod.enum(['running', 'ran_out', 'stopped']).describe('The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve, by a start-over, or when Maintenance windows start to keep the Alert Group back.'),
   "step": zod.union([zod.object({
   "number": zod.int().min(1),
   "kind": zod.enum(['page_on_call', 'page_people', 'page_team', 'call', 'wait', 'webhook', 'repeat']).describe('The kind of an Escalation step (C-32.FR-3): Page the On-call of a Schedule (`page_on_call`), Page chosen people (`page_people`), Page a whole Team or everyone in the chat (`page_team`), call through a Notification gateway (`call`), wait (`wait`), send to an outgoing webhook (`webhook`) and repeat from an earlier step (`repeat`).')
@@ -1977,7 +1977,7 @@ export const UnresolveAlertGroupResponse = zod.object({
   "deleted": zod.boolean()
 }).describe('The Team an object names, with its slug; `deleted` is true for a Team that was deleted since.'),zod.null()]).describe('The Team, for `team`; null for `route`.')
 }).describe('What named the chain of a run on an Alert Group, its Route or one of its Teams.')).describe('What named the chain on the Alert Group, one run however many name it (P-70).'),
-  "state": zod.enum(['running', 'ran_out', 'stopped']).describe('The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve.'),
+  "state": zod.enum(['running', 'ran_out', 'stopped']).describe('The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve, by a start-over, or when Maintenance windows start to keep the Alert Group back.'),
   "step": zod.union([zod.object({
   "number": zod.int().min(1),
   "kind": zod.enum(['page_on_call', 'page_people', 'page_team', 'call', 'wait', 'webhook', 'repeat']).describe('The kind of an Escalation step (C-32.FR-3): Page the On-call of a Schedule (`page_on_call`), Page chosen people (`page_people`), Page a whole Team or everyone in the chat (`page_team`), call through a Notification gateway (`call`), wait (`wait`), send to an outgoing webhook (`webhook`) and repeat from an earlier step (`repeat`).')
@@ -2177,7 +2177,7 @@ export const SnoozeAlertGroupResponse = zod.object({
   "deleted": zod.boolean()
 }).describe('The Team an object names, with its slug; `deleted` is true for a Team that was deleted since.'),zod.null()]).describe('The Team, for `team`; null for `route`.')
 }).describe('What named the chain of a run on an Alert Group, its Route or one of its Teams.')).describe('What named the chain on the Alert Group, one run however many name it (P-70).'),
-  "state": zod.enum(['running', 'ran_out', 'stopped']).describe('The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve.'),
+  "state": zod.enum(['running', 'ran_out', 'stopped']).describe('The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve, by a start-over, or when Maintenance windows start to keep the Alert Group back.'),
   "step": zod.union([zod.object({
   "number": zod.int().min(1),
   "kind": zod.enum(['page_on_call', 'page_people', 'page_team', 'call', 'wait', 'webhook', 'repeat']).describe('The kind of an Escalation step (C-32.FR-3): Page the On-call of a Schedule (`page_on_call`), Page chosen people (`page_people`), Page a whole Team or everyone in the chat (`page_team`), call through a Notification gateway (`call`), wait (`wait`), send to an outgoing webhook (`webhook`) and repeat from an earlier step (`repeat`).')
@@ -2370,7 +2370,7 @@ export const UnsnoozeAlertGroupResponse = zod.object({
   "deleted": zod.boolean()
 }).describe('The Team an object names, with its slug; `deleted` is true for a Team that was deleted since.'),zod.null()]).describe('The Team, for `team`; null for `route`.')
 }).describe('What named the chain of a run on an Alert Group, its Route or one of its Teams.')).describe('What named the chain on the Alert Group, one run however many name it (P-70).'),
-  "state": zod.enum(['running', 'ran_out', 'stopped']).describe('The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve.'),
+  "state": zod.enum(['running', 'ran_out', 'stopped']).describe('The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve, by a start-over, or when Maintenance windows start to keep the Alert Group back.'),
   "step": zod.union([zod.object({
   "number": zod.int().min(1),
   "kind": zod.enum(['page_on_call', 'page_people', 'page_team', 'call', 'wait', 'webhook', 'repeat']).describe('The kind of an Escalation step (C-32.FR-3): Page the On-call of a Schedule (`page_on_call`), Page chosen people (`page_people`), Page a whole Team or everyone in the chat (`page_team`), call through a Notification gateway (`call`), wait (`wait`), send to an outgoing webhook (`webhook`) and repeat from an earlier step (`repeat`).')
@@ -2642,7 +2642,7 @@ export const AnswerReminderResponse = zod.object({
   "deleted": zod.boolean()
 }).describe('The Team an object names, with its slug; `deleted` is true for a Team that was deleted since.'),zod.null()]).describe('The Team, for `team`; null for `route`.')
 }).describe('What named the chain of a run on an Alert Group, its Route or one of its Teams.')).describe('What named the chain on the Alert Group, one run however many name it (P-70).'),
-  "state": zod.enum(['running', 'ran_out', 'stopped']).describe('The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve.'),
+  "state": zod.enum(['running', 'ran_out', 'stopped']).describe('The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve, by a start-over, or when Maintenance windows start to keep the Alert Group back.'),
   "step": zod.union([zod.object({
   "number": zod.int().min(1),
   "kind": zod.enum(['page_on_call', 'page_people', 'page_team', 'call', 'wait', 'webhook', 'repeat']).describe('The kind of an Escalation step (C-32.FR-3): Page the On-call of a Schedule (`page_on_call`), Page chosen people (`page_people`), Page a whole Team or everyone in the chat (`page_team`), call through a Notification gateway (`call`), wait (`wait`), send to an outgoing webhook (`webhook`) and repeat from an earlier step (`repeat`).')

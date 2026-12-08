@@ -2871,15 +2871,20 @@ WHERE e.org_id = @org_id AND e.id = @id AND e.state = 'pending' AND e.lease_owne
 FOR UPDATE OF e;
 
 -- GetCreatedEventDeliveredAt reads when the created event of an Alert Group was delivered to an outgoing webhook in
--- the events mode, its first Publication there (C-17.FR-1); no row while it is not delivered, nor for a created event
--- of an Alert Group created kept back by Maintenance windows, which is no Publication (C-34.FR-12): its body says so.
+-- the events mode, its first Publication there (C-17.FR-1); no row while it is not delivered, nor once Maintenance
+-- windows kept the Alert Group back: the events mode receives every event (C-15.FR-2), so an Alert Group not yet
+-- published with a maintenance_started event in that Destination was kept back before its Publication, whether at its
+-- creation or before its created event was delivered, and that event is no Publication (C-34.FR-12, FR-18).
 -- name: GetCreatedEventDeliveredAt :one
-SELECT delivered_at::timestamptz
-FROM webhook_events
-WHERE org_id = @org_id AND destination_id = @destination_id AND alert_group_id = @alert_group_id
-  AND event = 'created' AND state = 'delivered'
-  AND NOT coalesce((body -> 'alert_group' ->> 'kept_back')::boolean, false)
-ORDER BY sequence
+SELECT e.delivered_at::timestamptz AS delivered_at
+FROM webhook_events e
+WHERE e.org_id = @org_id AND e.destination_id = @destination_id AND e.alert_group_id = @alert_group_id
+  AND e.event = 'created' AND e.state = 'delivered'
+  AND NOT EXISTS (SELECT 1
+                  FROM webhook_events m
+                  WHERE m.org_id = @org_id AND m.destination_id = @destination_id
+                    AND m.alert_group_id = @alert_group_id AND m.event = 'maintenance_started')
+ORDER BY e.sequence
 LIMIT 1;
 
 -- RenewWebhookEventLease extends the lease of an event this replica holds before its call.

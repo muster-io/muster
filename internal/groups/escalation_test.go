@@ -504,6 +504,28 @@ func TestChainPoints(t *testing.T) {
 				}
 				return g
 			}, []string{"start all", "stop started_over", "start all"}, 2},
+		// Unlike a held Alert Group that a raised Minimum severity releases, which starts no chain, one that a window
+		// letting Urgent Alert Groups through no longer keeps back once the raised Minimum severity makes it Urgent
+		// starts them over as at any other end of being kept back (C-34.AC-12, FR-13, FR-19).
+		{"a raised minimum severity that ends keeping it back starts them over",
+			func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+				g := published(t, h)
+				h.windowStarts(t)
+				h.svc.SetKeepBack(&fakeKeep{decide: func(g *Group) Decision {
+					if g.Urgent {
+						return Decision{UrgentPass: true}
+					}
+					return Decision{KeptBack: true, Windows: []int64{71}}
+				}})
+				h.clock.Advance(time.Minute)
+				u := &updates{harness: h, real: clock.NewManual(t0.Add(-24 * time.Hour))}
+				u.request("critical")
+				u.round(t, u.workerOf("replica-a"))
+				if g.KeptBack || g.SeverityLevel != "critical" {
+					t.Fatalf("kept back %v at %s", g.KeptBack, g.SeverityLevel)
+				}
+				return g
+			}, []string{"start all", "stop started_over", "start all"}, 2},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -15916,7 +15916,8 @@ components:
     EscalationRunState:
       type: string
       description: 'The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement,
-        `stopped` by Acknowledge, Snooze or Resolve.'
+        `stopped` by Acknowledge, Snooze or Resolve, by a start-over, or when Maintenance windows start to keep the
+        Alert Group back.'
       enum:
       - running
       - ran_out
@@ -16008,9 +16009,9 @@ components:
     EscalationRunStop:
       type: object
       description: 'What stopped a run: the Command `acknowledge`, `snooze` or `resolve`, or `started_over` for a run
-        that a start-over of the chains found still running; the person who ran it, null for Muster, as for a Resolve by
-        the Alerts; and the Destination whose message the Command came from, which this version does not record yet:
-        always null.'
+        that a start-over of the chains found still running, or that stopped when Maintenance windows started to keep
+        its Alert Group back (C-34.FR-15); the person who ran it, null for Muster, as for a Resolve by the Alerts; and
+        the Destination whose message the Command came from, which this version does not record yet: always null.'
       required:
       - command
       - actor

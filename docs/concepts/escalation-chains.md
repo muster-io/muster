@@ -202,7 +202,9 @@ A chain runs only while the Alert Group is firing, and only Alerts and Commands 
 A chain whose condition the Alert Group no longer meets after its Severity level falls goes on. A chain that a change of
 configuration would apply to starts at the next point that starts or starts over the chains, such as an Unacknowledge.
 A held Alert Group that a raised Minimum severity releases is published Quietly and starts its ack timeout, but no
-chain: that release is a change of configuration.
+chain: that release is a change of configuration. A kept-back Alert Group is not released that way: when a raised
+Minimum severity makes it Urgent and every window that keeps it back lets Urgent Alert Groups through, its chains start
+over as they do whenever no window keeps it back any more, below.
 
 While a Maintenance window keeps an Alert Group back, no chain starts on it and no step is made: no Page, no action of a
 [Notification rule](notification-rules.md), no call and no `escalation_webhook`. When a window starts to keep it back,
@@ -246,10 +248,12 @@ their place. When the Alert Group becomes firing again, its ack timeout starts o
 An Alert Group on which no chain applies keeps the ack timeout of its Route, as in L1
 ([Statuses and commands](statuses-and-commands.md#ack-timeouts-reminders-and-auto-unacknowledge)). While a Maintenance
 window keeps an Alert Group back its ack timeout sends no notice: it stops when the window starts to keep it back, and
-where no chain applies it starts when no window keeps it back any more while it is firing and nobody owns it, its first
-notice one first interval after the Publication or the Thread reply of the end; a delivered `created` event of a
-kept-back Alert Group is not its Publication. Its Reminders keep their schedule, but a Reminder due while it is kept
-back is not sent and does not count as unanswered for auto-unacknowledge.
+where no chain applies it starts when no window keeps it back any more while it is firing and nobody owns it: its first
+notice comes the Route's first interval (`route.ack_timeout`) after the Publication or the Thread reply of the end. A
+`created` event delivered while a window keeps the Alert Group back is not its Publication: for a Route whose only
+Destination is an outgoing webhook in events mode, the first event delivered after the end is. Its Reminders keep
+their schedule, but a Reminder due while it is kept back is not sent and does not count as unanswered for
+auto-unacknowledge.
 
 ## Where chains Page
 

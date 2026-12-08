@@ -459,8 +459,9 @@ func (w *Worker) releaseEvent(ctx context.Context, q queries, org, id int64, rea
 // event delivered while Maintenance windows keep the Alert Group back, whose events go on while nothing else is
 // delivered: a Route whose only Destination is such a webhook starts no ack timeout and no chain until they release it
 // (C-34.FR-12, C-17.FR-1), and the first event delivered after the release is its Publication, at now, since the
-// created event of an Alert Group created kept back was none (GetCreatedEventDeliveredAt): its ack timeout runs from
-// the end of the window, its first notice one route.ack_timeout after it (C-34.FR-18, C-34.AC-5).
+// created event of an Alert Group kept back before it was published was none (GetCreatedEventDeliveredAt), whether
+// it was created kept back or a window started before its created event was delivered: its ack timeout runs from the
+// end of the window, its first notice route.ack_timeout after it (C-34.FR-18, C-34.AC-5).
 func (w *Worker) eventPublished(ctx context.Context, q queries, org int64, a eventAttempt, now time.Time,
 	logs *after) error {
 	if !a.row.GroupUnpublished || a.row.GroupKeptBack || a.row.Event == string(groups.EventEscalationWebhook) {

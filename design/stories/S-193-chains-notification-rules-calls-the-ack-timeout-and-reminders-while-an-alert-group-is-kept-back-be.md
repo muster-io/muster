@@ -33,6 +33,7 @@ files_touched:
   - internal/delivery/webhookevents.go
   - internal/delivery/webhookevents_test.go
   - internal/delivery/webhookevents_integration_test.go
+  - api/openapi.yaml
   - docs/concepts/escalation-chains.md
   - test/e2e/maintenance_chains_test.go
 acceptance:
@@ -91,11 +92,13 @@ issue: 800
   which calls `Rendering.Unreached` for the release of an open Alert Group never published as for a creation, so that
   the dispatcher starts its chains at the release (`startUnreached`, which starts none while it is kept back). And a
   Route whose only Destination is an outgoing webhook in events mode has its first Publication when the first event
-  after the release is delivered, at that time: `GetCreatedEventDeliveredAt` no longer reads a `created` event whose body
-  says the Alert Group was kept back, which would otherwise date the Publication, and so the ack timeout, inside the
-  window (C-34.AC-5, AC-14).
+  after the release is delivered, at that time: `GetCreatedEventDeliveredAt` no longer reads the `created` event of an
+  Alert Group that has a `maintenance_started` event in that Destination, which would otherwise date the Publication,
+  and so the ack timeout, inside the window (C-34.AC-5, AC-14). The events mode receives every event (C-15.FR-2), so
+  such an Alert Group, not yet published, was kept back before its Publication: created kept back, or kept back by a
+  window that started before its `created` event, rendered not kept back, was delivered.
 - **Escalation, Notification rules, gateways** (`internal/escalation/engine.go`, `runs.go`, `pages.go`, `calls.go`,
-  `webhook.go`; `internal/notificationrules/runs.go`; `internal/gateways/calls.go`, `sender.go`): a step due for a
+  `webhook.go`; `internal/notificationrules/runs.go`; `internal/gateways/calls.go`, `query.sql`): a step due for a
   kept-back Alert Group is not made — its run is already stopped by the transition, and the engine, locking the Alert
   Group through the dispatcher, does nothing when it finds it kept back or the run no longer `running`; a waiting call of
   a stopped run is dropped by the stop check of C-30.FR-4; `escalation_webhook` is not sent. This extends the stop checks:
@@ -104,7 +107,9 @@ issue: 800
   that is the last step of its chain would otherwise still go.
   The runs that become kept back stop with the existing stop command `started_over` (C-34.FR-15: "as at a start-over"),
   as S-204 does for an attach: `escalation_runs.stop_command` and the spec enum `EscalationRunStop.command` need no new
-  value, so there is no migration and no change to `api/openapi.yaml`.
+  value, so there is no migration. `api/openapi.yaml` changes only in descriptions (correction found in review): those
+  of `EscalationRunStop` and `EscalationRunState` name the stop when Maintenance windows start to keep the Alert Group
+  back, with no change to an enum.
 - **Timers** (`internal/timers/worker.go`, `internal/runtime/runtime.go`): no new kind; the handlers read the state, so
   neither file changes.
 - **Log events**: the existing `escalation_run_stopped` and `escalation_run_started` of S-169 are used as they are: a
@@ -120,7 +125,7 @@ issue: 800
 2. Wire the dispatcher: stopping at becoming kept back, starting over at the end, the creation with no Destination, the
    Team that joins. Check: `escalation_test.go`, `timers_test.go`, `groups_integration_test.go`.
 3. Make the engine, the Notification rules, the gateways' sender and `escalation_webhook` do nothing for a kept-back Alert
-   Group, and drop waiting calls. Check: `engine_test.go`, `runs_test.go`, `sender_test.go`,
+   Group, and drop waiting calls. Check: `engine_test.go`, `pages_test.go`, `runs_integration_test.go`,
    `calls_integration_test.go`.
 4. Reminders and auto-unacknowledge. Check: `timers_test.go`.
 5. Write the documentation row and `test/e2e/maintenance_chains_test.go`. Check: the Verification below;

@@ -231,9 +231,14 @@ func (f *fakeDB) GetCreatedEventDeliveredAt(_ context.Context, arg dbgen.GetCrea
 	if err := f.call("GetCreatedEventDeliveredAt"); err != nil {
 		return time.Time{}, err
 	}
+	ours := func(e *fakeEvent) bool { return e.dest == arg.DestinationID && e.group == arg.AlertGroupID }
+	if slices.ContainsFunc(f.webhookEvents, func(e *fakeEvent) bool {
+		return ours(e) && e.event == string(groups.EventMaintenanceStarted)
+	}) {
+		return time.Time{}, pgx.ErrNoRows
+	}
 	for _, e := range f.webhookEvents {
-		if e.dest == arg.DestinationID && e.group == arg.AlertGroupID && e.event == "created" &&
-			e.state == "delivered" && !keptBackBody(e.body) {
+		if ours(e) && e.event == "created" && e.state == "delivered" {
 			return *e.deliveredAt, nil
 		}
 	}
@@ -444,20 +449,6 @@ type stubBody struct {
 	Status   groups.Status      `json:"status"`
 	Kind     audit.ActorKind    `json:"kind"`
 	Extra    map[string]float64 `json:"extra,omitempty"`
-	// AlertGroup carries kept_back as the body of webhooks does, only for a kept-back Alert Group.
-	AlertGroup *stubAlertGroup `json:"alert_group,omitempty"`
-}
-
-// stubAlertGroup is alert_group of a stub body: whether Maintenance windows keep the Alert Group back.
-type stubAlertGroup struct {
-	KeptBack bool `json:"kept_back"`
-}
-
-// keptBackBody reports whether the stored body of an event says that its Alert Group was kept back when it was
-// recorded, as GetCreatedEventDeliveredAt reads it.
-func keptBackBody(body []byte) bool {
-	var b stubBody
-	return json.Unmarshal(body, &b) == nil && b.AlertGroup != nil && b.AlertGroup.KeptBack
 }
 
 // stubBodies renders the stub body of each event of a change; err fails reading the change, and failRender the
@@ -477,13 +468,9 @@ func (b *stubBodies) EventBodies(_ context.Context, _ groups.DBTX, in delivery.E
 		if b.failRender != nil {
 			return nil, b.failRender
 		}
-		body := stubBody{Version: 1, Event: string(e.Event.Event), Notify: e.Notify, Sequence: e.Event.Seq,
+		return json.Marshal(stubBody{Version: 1, Event: string(e.Event.Event), Notify: e.Notify, Sequence: e.Event.Seq,
 			Group: in.Group.ID, Route: in.RoutePublicID, Actor: string(in.Actor.Transport), Mentions: e.Mentions,
-			At: e.OccurredAt, Status: in.Group.Status, Kind: in.Actor.Kind}
-		if in.Group.KeptBack {
-			body.AlertGroup = &stubAlertGroup{KeptBack: true}
-		}
-		return json.Marshal(body)
+			At: e.OccurredAt, Status: in.Group.Status, Kind: in.Actor.Kind})
 	}, nil
 }
 
@@ -1723,6 +1710,34 @@ func TestWebhookEventsKeptBack(t *testing.T) {
 	}
 	// At its delivery, not at that of the created event of the Alert Group created kept back, which was none: its ack
 	// timeout runs from the end of the window (C-34.FR-18, C-34.AC-5).
+	if len(*calls) != 1 || (*calls)[0].group != groupID || !(*calls)[0].at.Equal(e.business.Now()) {
+		t.Errorf("the first event after the release is the Publication, at %v: %+v", e.business.Now(), *calls)
+	}
+}
+
+// TestWebhookEventsKeptBackBeforeCreatedDelivered is C-34.FR-12 and FR-18 with C-17.FR-1: an Alert Group created
+// not kept back on a Route whose only Destination is an events-mode webhook, which a window keeps back before its
+// created event is delivered, is not published by that delivery; after the release the first event delivered is its
+// Publication at its own time, not at the delivery of the created event inside the window, whose body says the Alert
+// Group was not kept back: its ack timeout runs from the end of the window (C-34.AC-5, AC-14).
+func TestWebhookEventsKeptBackBeforeCreatedDelivered(t *testing.T) {
+	e := newEventsEnv(t, nil)
+	calls := e.recordPublished()
+	g := e.group(groups.StatusFiring, "t")
+	e.enqueue(t, g, groups.System, created())
+	e.business.Advance(time.Second)
+	e.renderKeptBack(t, g, nil, maintenanceStarted(2))
+	e.drain(t)
+	if got := e.sender.sent(t); !slices.Equal(got, []string{"created@21", "maintenance_started@21"}) {
+		t.Fatalf("sent while kept back %v", got)
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("the created event delivered while kept back marked the alert group published: %+v", *calls)
+	}
+	e.business.Advance(time.Minute)
+	e.releaseKeptBack(g)
+	e.enqueue(t, g, groups.System, endedEvent(3, groups.StatusFiring, groups.CauseWindowEnded))
+	e.drain(t)
 	if len(*calls) != 1 || (*calls)[0].group != groupID || !(*calls)[0].at.Equal(e.business.Now()) {
 		t.Errorf("the first event after the release is the Publication, at %v: %+v", e.business.Now(), *calls)
 	}
