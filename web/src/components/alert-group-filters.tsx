@@ -366,7 +366,7 @@ export function AlertGroupFilters({
           onChange={(e) => onChange({ kept_back: e.target.checked ? true : undefined })}
         />
         <Label htmlFor={`${id}-kept-back`} className="leading-snug">
-          {t("alertGroups.keptBack.filter")}
+          {t("alertGroups.filters.keptBack")}
         </Label>
       </div>
       <LabelMatchersInput

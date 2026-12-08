@@ -248,6 +248,33 @@ describe("KeptBackBanner", () => {
         "Удержано окнами обслуживания payments и search до 11:30: ничего не доставляется, цепочки эскалации не работают.",
       );
   });
+
+  // Russian plural rules take 21, 31… as one: the number of windows, not those rules, chooses "окном" or "окнами".
+  test.each([
+    { lang: "en", count: 1, words: "the Maintenance window of" },
+    { lang: "en", count: 2, words: "the Maintenance windows of" },
+    { lang: "en", count: 21, words: "the Maintenance windows of" },
+    { lang: "ru", count: 1, words: "Удержано окном обслуживания" },
+    { lang: "ru", count: 2, words: "Удержано окнами обслуживания" },
+    { lang: "ru", count: 21, words: "Удержано окнами обслуживания" },
+  ])("names $count windows of one Route in $lang: $words", async ({ lang, count, words }) => {
+    await i18n.changeLanguage(lang);
+    const windows = Array.from({ length: count }, (_, i) =>
+      windowRef(
+        "route",
+        "RT0000000000DB",
+        "Databases",
+        "2026-12-09T13:00:00Z",
+        `MW000000000${String(i).padStart(3, "0")}`,
+      ),
+    );
+    await renderIn(
+      <KeptBackBanner group={alertGroup({ kept_back: true, maintenance_windows: windows })} />,
+    );
+    await expect.element(banner()).toMatchTextContent(words);
+    await expect.element(banner()).toMatchTextContent("Databases");
+    expect(banner().getByRole("link").elements()).toHaveLength(1);
+  });
 });
 
 describe("KeptBackBadge", () => {

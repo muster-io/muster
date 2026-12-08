@@ -205,6 +205,7 @@
       "deliveryProblemHint": "Not delivered, waiting for a Broken Destination, deleted in the messenger, or a Thread not attached.",
       "done": "Show Alert Groups",
       "integration": "Integrations",
+      "keptBack": "Kept back",
       "me": "me",
       "mine": "Mine",
       "neverReopened": "Never reopened",
@@ -231,9 +232,8 @@
     },
     "keptBack": {
       "badge": "Kept back",
-      "banner_one": "Kept back by the Maintenance window of <objects></objects> until {{time}}: nothing is delivered and no Escalation chain runs.",
-      "banner_other": "Kept back by the Maintenance windows of <objects></objects> until {{time}}: nothing is delivered and no Escalation chain runs.",
-      "filter": "Kept back",
+      "banner": "Kept back by the Maintenance window of <objects></objects> until {{time}}: nothing is delivered and no Escalation chain runs.",
+      "bannerSeveral": "Kept back by the Maintenance windows of <objects></objects> until {{time}}: nothing is delivered and no Escalation chain runs.",
       "rowLabel": "{{label}}, kept back"
     },
     "labels": {

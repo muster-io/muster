@@ -4,8 +4,9 @@
 // A kept-back Alert Group (C-34.FR-20, C-34.AC-16; reference.md "Banners, warnings and notices"): the badge "Kept back"
 // of the Alert Group page and of the rows of the list, and the banner of the page, "Kept back by the Maintenance window
 // of {object} until {time}: nothing is delivered and no Escalation chain runs.", from the windows its read names. The
-// objects of several windows are named together, each a link to its page where the session may read it; the name
-// comes from a person and is never parsed as markup. The time is when the ends of those windows alone stop keeping it
+// objects of several windows are named together, after "Maintenance windows", which one window or several choose and
+// not the plural rules of the language (Russian takes 21 as one), each a link to its page where the session may read
+// it; the name comes from a person and is never parsed as markup. The time is when the ends of those windows alone stop keeping it
 // back (C-34.FR-6, FR-7): the windows of its Route until the last of them ends, those of its Integrations and of its
 // Teams until the first Integration or Team that no window covers any more; the latest of the rules that hold. It is
 // in the time zone of the profile, with its date when it is not today. The live hint alert-group reads the Alert Group
@@ -49,7 +50,9 @@ export function KeptBackBadge({ className }: { className?: string }) {
  * When the ends of the windows alone stop keeping the Alert Group back: the windows of a Route hold until the last of
  * them ends; those of Integrations, and those of Teams, while every Integration, or Team, they cover has one, so until
  * the earliest of the last end of each; the Alert Group is kept back while any of these rules holds. Undefined without
- * a window.
+ * a window. It reads only the objects and the ends: a window's urgent_passes is not in MaintenanceWindowRef, so for an
+ * Urgent Alert Group it also counts the windows that let it through, which alone no longer hold it (C-34.FR-9), and may
+ * name a later time than the end that releases it.
  */
 export function keptBackUntil(
   windows: readonly Pick<MaintenanceWindowRef, "object" | "end">[],
@@ -182,8 +185,11 @@ export function KeptBackBanner({
       />
       <span className="min-w-0">
         <Trans
-          i18nKey="alertGroups.keptBack.banner"
-          count={windows.length}
+          i18nKey={
+            windows.length === 1
+              ? "alertGroups.keptBack.banner"
+              : "alertGroups.keptBack.bannerSeveral"
+          }
           values={{ time: windowTime(until, new Date(now), timeZone, locale) }}
           components={{ objects: <ObjectList objects={objectsOf(windows)} locale={locale} /> }}
         />
