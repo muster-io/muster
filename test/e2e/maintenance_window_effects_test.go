@@ -28,7 +28,7 @@ import (
 //   - C-34.AC-4: a window closed after the Alerts of its Alert Group resolved releases it Quietly with window_closed.
 //   - C-34.AC-12: a new window keeps back an Urgent Alert Group; urgent_passes turned on releases it at once with
 //     window_changed, which logs nothing, while one that is not Urgent stays; urgent_passes turned off again and an
-//     extended end take back nothing.
+//     extended end take back nothing, and the one still kept back names the window with its new end, without an entry.
 //   - C-34.FR-6, FR-7: the windows of an Integration and of a Team keep back at their start the open Alert Groups with
 //     an Alert of it and with the Team among their Teams; deleting the Team closes its window, which releases its Alert
 //     Group with window_deleted.
@@ -199,11 +199,14 @@ func TestMaintenanceWindowEffects(t *testing.T) {
 		t.Errorf("urgent_passes turned on: %v, the warning one kept back by %v", got, keptBy(gw))
 	}
 	end, _ := time.Parse(time.RFC3339, opened["end"].(string))
-	change(false, end.Add(time.Hour).Format(time.RFC3339), 2)
-	queued := !done(wu)
-	if got := system(gu); queued || len(got) != 2 || len(keptBy(gu)) != 0 ||
-		len(logged("maintenance_window_ended", wu)) != 0 {
-		t.Errorf("urgent_passes turned off and the end extended: %v, a work row queued %v", got, queued)
+	extended := end.Add(time.Hour).Format(time.RFC3339)
+	change(false, extended, 2)
+	eventually(t, "the release row window_changed of the extended end", func() bool { return done(wu) })
+	ws := e.alertGroup(gw)["maintenance_windows"].([]any)
+	if got := system(gu); len(got) != 2 || len(keptBy(gu)) != 0 || len(system(gw)) != 1 || len(ws) != 1 ||
+		ws[0].(map[string]any)["end"] != extended || len(logged("maintenance_window_ended", wu)) != 0 {
+		t.Errorf("urgent_passes turned off and the end extended: %v, the warning one %v kept back by %v", got,
+			system(gw), ws)
 	}
 
 	// C-34.FR-6: the window of an Integration keeps back at its start the open Alert Groups with an Alert of it.

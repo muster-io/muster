@@ -16,6 +16,9 @@ files_touched:
   - internal/maintenance/effects.go
   - internal/maintenance/effects_test.go
   - internal/maintenance/query.sql
+  - internal/maintenance/windows.go
+  - internal/maintenance/timers_test.go
+  - internal/maintenance/maintenance_integration_test.go
   - internal/runtime/runtime.go
   - internal/runtime/runtime_test.go
   - internal/logging/events.go
@@ -32,6 +35,7 @@ acceptance:
   - "[C-34.FR-8, C-34.FR-16] A creation that commits around the end of its window is released by the window's release row: in an integration test with two transactions, one creating an Alert Group that the window would keep back and one running the end handler, in either order of their locks, the Alert Group is either not kept back by the window or kept back and then released by the release row, whose last batch deletes the row only once no Alert Group lists the window in `alert_group_maintenance_windows` (`groups_integration_test.go`)."
   - "[C-34.FR-13, C-34.AC-4] A window closed early after the Alerts of its Alert Group resolved records on that Alert Group a Quiet `maintenance_ended` with the cause `window_closed` (`maintenance_test.go`, `test/e2e/maintenance_window_effects_test.go`)."
   - "[C-34.FR-8, C-34.FR-9, C-34.AC-12] A new window keeps back the Urgent Alert Groups it covers unless it lets Urgent Alert Groups through; turning `urgent_passes` on in an active window releases its Urgent Alert Groups at once with the cause `window_changed`, unless another window that does not let them through still keeps them back; an extended end and `urgent_passes` turned off again take back nothing already released (`maintenance_test.go`, `groups_integration_test.go`)."
+  - "[C-34.FR-8, C-34.FR-16] An end of an active window moved later or earlier without ending it leaves one release row `window_changed`, as `urgent_passes` turned on does; its batches release nothing for the moved end and render every Alert Group the window keeps back again, as does every batch for an Alert Group that stays kept back while a window starts or ends among those that keep it back: without a lifecycle event and as a change of configuration — no Timeline entry, nothing Loud, no `maintenance_started` or `maintenance_ended`, nothing saved —, with its `alert-group` hint, so that its read and the time on its Root messages (S-192) follow; a change made while the row walks makes it walk again from the first Alert Group, and a `window_changed` row whose window has ended is deleted without effect, leaving the Alert Groups to the release row of that end (`maintenance_test.go`, `timers_test.go`, `effects_test.go`, `groups_integration_test.go`, `test/e2e/maintenance_window_effects_test.go`)."
   - "[C-34.FR-5, C-34.FR-22, C-34.AC-17] `maintenance_window_started` and `maintenance_window_ended` (INFO) are logged once each, after the last batch of a keep_back row and of a release row whose cause is `window_ended`, `window_closed` or `window_deleted`, with the window's `public_id`, its object and `affected_count`; a `window_changed` row logs nothing; with two replicas each is logged once; `muster_maintenance_kept_back_total{route}` also counts the Alert Groups that a start keeps back (`effects_test.go`, `metrics_test.go`, `test/e2e/maintenance_window_effects_test.go` with `E2E_REPLICAS=2`)."
   - "[NFR-2] On one host, `make load-test` with `LOAD_TEST_FLAGS='-scenario l2 -maintenance-teams 20'` and with `LOAD_TEST_FLAGS='-scenario l2'` against the same `muster dev` built from this branch, interleaved ABBA with at least 3 runs per arm: P-44 (ingestion's 99th percentile at most 1 s) holds in every run, NFR-2 (delivery's 95th percentile at most 5 s), for the Alert Groups that no window kept back, passes in at least as many runs with the flag as without it, every keep_back row of the run finishes within 60 s of its window's start, and the time the release rows took after the close is reported; the pull request carries the table of runs."
 verify: "make ci test-integration e2e-go docs-check"
@@ -47,8 +51,9 @@ issue: 849
 
 - The claim and the walk of the work rows of S-241 by the worker of `open_group_updates`, in batches: at a window's
   start every open Alert Group its object covers is decided and may become kept back; at its end, early close, change
-  that can only release and deletion with its object every Alert Group it keeps back is decided again (C-34.FR-8,
-  FR-9, FR-16).
+  and deletion with its object every Alert Group it keeps back is decided again (C-34.FR-8, FR-9, FR-16). One that
+  stays kept back while its windows or the end of one changed is rendered again and hinted, so that the time its Root
+  messages show while kept back follows (C-34.FR-11 for the mark, S-192's).
 - `maintenance_started` and `maintenance_ended` at these moments, with the causes `window_ended`, `window_closed`,
   `window_changed` and `window_deleted` (C-34.FR-13).
 - `maintenance.Effects`, what the batches call for the window, and the log events `maintenance_window_started` and
@@ -82,6 +87,25 @@ issue: 849
     again: one that another window still keeps back stays so, with its windows updated; the others record
     `maintenance_ended` with the row's cause. A `window_changed` row releases the Urgent ones that every remaining
     window lets through.
+  - A change of an active window's end, later or earlier but still after now (an end at or before now is refused, and
+    closing it early is `endMaintenanceWindow`), leaves a release row `window_changed` under the window's lock, as
+    `urgent_passes` turned on does (`internal/maintenance/windows.go`). Its batches release nothing for the moved end:
+    the window still keeps back what it kept back. A `window_changed` row whose window is no longer active — closed or
+    ended while the row waited — is deleted without effect, so that the release row of that end releases with its own
+    cause.
+  - The re-render of a change of the windows (C-34.FR-11, S-192's mark "In a Maintenance window until {time}"): in
+    every batch, an Alert Group that stays kept back while the windows that keep it back changed — a keep_back row added
+    its window, a release row removed its window — or that a `window_changed` row walks, is rendered again by the
+    dispatcher's re-render step without a lifecycle event and as a change of configuration, after the decisions and the
+    shared membership locks of the batch (its locks are taken up front with those of the changes), and gets its
+    `alert-group` hint. Nothing of it is saved and nothing is recorded in its Timeline but a Route template that failed
+    for a Root message it changed; delivery edits, Quietly, only the Root messages whose Desired state changed. The
+    Snapshot path is unchanged: an Alert Group's own moment re-renders and hints it in its dispatch already.
+  - A `window_changed` row covers the change of the window at its `requested_at`, which `internal/maintenance` sets to
+    the window's `updated_at` of that change. A later change that finds the row waiting inserts none (`ON CONFLICT DO
+    NOTHING`); a batch that reads the window with another `updated_at` walks again from the first Alert Group and
+    stores that `updated_at` as the row's `requested_at` (`AdvanceWindowUpdate`), so that no Alert Group keeps the end
+    of an earlier change. The batch compares two copies of the window's own column, so no clock is involved.
   - Each batch reads the window `FOR SHARE`, so a close waits for a running batch of the start and a batch after the
     close finds the window ended.
   - The last batch of a release row whose window is released (`released_at` set by S-241: every cause but
@@ -94,8 +118,9 @@ issue: 849
 - **`maintenance.Effects`** (`internal/maintenance/effects.go`, moved from S-191): the implementation of the interface
   that `groups` declares and consumes for the batches (ADR-0016: declared by its consumer), which `internal/runtime`
   wires into `groups.UpdateWorker.Windows`; a worker without it claims neither kind. It reads the window in the
-  batch's transaction — its object, its state at the business clock, its `urgent_passes` and its `public_id` — after
-  its object: the Integration `FOR KEY SHARE`, the Route or the Team `FOR SHARE`, then the window `FOR SHARE`, so that
+  batch's transaction — its object, its state at the business clock, its `urgent_passes`, its `public_id` and its
+  `updated_at` — after its object: the Integration `FOR KEY SHARE`, the Route or the Team `FOR SHARE`, then the window
+  `FOR SHARE`, so that
   the batch and the delete of the object meet at the object (S-191's lock order) — and, once the transaction of the
   last batch commits, logs the window's event. `groups` still imports no `maintenance`. The log events
   `open_group_update_done` and `open_group_update_failed` gain the field `maintenance_window` for these kinds.
@@ -157,6 +182,8 @@ grep '"event":"maintenance_window_ended"' dev.log | grep -c "$P"                
 curl -s localhost:8082/metrics | grep 'muster_maintenance_kept_back_total'                            # route="RT..."} counts G
 # overlapping windows: W1 and W2 on R, W1 closed early: G stays kept back by W2 until W2 ends
 # urgent_passes turned on in an active window: its Urgent Alert Groups record maintenance_ended with cause window_changed
+# the end of an active window extended (updateMaintenanceWindow, If-Match): its kept-back Alert Groups name the new end
+# in maintenance_windows, without an entry; once S-192 marks Root messages, one Quiet PUT per Root message shows it
 # a window closed after the Alerts of its Alert Group resolved: a Quiet maintenance_ended with cause window_closed
 ```
 

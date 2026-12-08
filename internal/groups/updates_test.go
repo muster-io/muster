@@ -182,7 +182,8 @@ func (f *fakeDB) LockOpenGroupUpdate(_ context.Context, arg dbgen.LockOpenGroupU
 		UserID:           pgtype.Int8{Int64: u.userID, Valid: u.userID != 0},
 		ServiceAccountID: pgtype.Int8{Int64: u.accountID, Valid: u.accountID != 0}, AfterAlertGroupID: u.after,
 		MaintenanceWindowID: pgtype.Int8{Int64: u.windowID, Valid: u.windowID != 0},
-		Cause:               pgtype.Text{String: u.cause, Valid: u.cause != ""}, AffectedCount: u.affected}, nil
+		Cause:               pgtype.Text{String: u.cause, Valid: u.cause != ""}, AffectedCount: u.affected,
+		RequestedAt: u.requested}, nil
 }
 
 func (f *fakeDB) AdvanceOpenGroupUpdate(_ context.Context, arg dbgen.AdvanceOpenGroupUpdateParams) error {
@@ -206,7 +207,8 @@ func (f *fakeDB) AdvanceWindowUpdate(_ context.Context, arg dbgen.AdvanceWindowU
 	}
 	if u := f.update(arg.ID); u != nil && arg.OrgID == orgID {
 		until := arg.LeaseUntil
-		u.after, u.affected, u.leaseUntil = arg.AfterAlertGroupID, arg.AffectedCount, &until
+		u.after, u.affected, u.requested, u.leaseUntil = arg.AfterAlertGroupID, arg.AffectedCount, arg.RequestedAt,
+			&until
 	}
 	return nil
 }

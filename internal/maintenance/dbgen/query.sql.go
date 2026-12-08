@@ -1171,7 +1171,7 @@ func (q *Queries) ShareTeams(ctx context.Context, arg ShareTeamsParams) ([]int64
 
 const shareWindows = `-- name: ShareWindows :many
 SELECT id, object_type, coalesce(integration_id, route_id, team_id)::bigint AS object_id, urgent_passes, starts_at,
-       ends_at, closed_at, released_at
+       ends_at, closed_at, released_at, updated_at
 FROM maintenance_windows
 WHERE org_id = $1 AND id = ANY($2::bigint[])
 ORDER BY id
@@ -1192,11 +1192,13 @@ type ShareWindowsRow struct {
 	EndsAt       time.Time
 	ClosedAt     pgtype.Timestamptz
 	ReleasedAt   pgtype.Timestamptz
+	UpdatedAt    time.Time
 }
 
 // ShareWindows reads the windows @ids FOR SHARE, in id order, with what decides whether each is active: a window whose
 // end, early close or object's deletion stamped released_at while this transaction waited keeps nothing back, and a
 // creation or a move that locked it first is listed in alert_group_maintenance_windows before its release row exists.
+// Its updated_at tells a release row window_changed whether the window changed again while the row walked.
 func (q *Queries) ShareWindows(ctx context.Context, arg ShareWindowsParams) ([]ShareWindowsRow, error) {
 	rows, err := q.db.Query(ctx, shareWindows, arg.OrgID, arg.Ids)
 	if err != nil {
@@ -1215,6 +1217,7 @@ func (q *Queries) ShareWindows(ctx context.Context, arg ShareWindowsParams) ([]S
 			&i.EndsAt,
 			&i.ClosedAt,
 			&i.ReleasedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

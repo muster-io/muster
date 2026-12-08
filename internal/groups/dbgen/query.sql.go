@@ -160,7 +160,7 @@ func (q *Queries) AddAlertTeams(ctx context.Context, arg AddAlertTeamsParams) er
 	return err
 }
 
-const addGroupMaintenanceWindows = `-- name: AddGroupMaintenanceWindows :exec
+const addGroupMaintenanceWindows = `-- name: AddGroupMaintenanceWindows :execrows
 INSERT INTO alert_group_maintenance_windows (org_id, alert_group_id, maintenance_window_id)
 SELECT $1, $2, w
 FROM unnest($3::bigint[]) AS w
@@ -173,10 +173,14 @@ type AddGroupMaintenanceWindowsParams struct {
 	WindowIds    []int64
 }
 
-// AddGroupMaintenanceWindows records the windows that keep an Alert Group back, those it has already kept.
-func (q *Queries) AddGroupMaintenanceWindows(ctx context.Context, arg AddGroupMaintenanceWindowsParams) error {
-	_, err := q.db.Exec(ctx, addGroupMaintenanceWindows, arg.OrgID, arg.AlertGroupID, arg.WindowIds)
-	return err
+// AddGroupMaintenanceWindows records the windows that keep an Alert Group back, those it has already kept, and returns
+// how many it added.
+func (q *Queries) AddGroupMaintenanceWindows(ctx context.Context, arg AddGroupMaintenanceWindowsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, addGroupMaintenanceWindows, arg.OrgID, arg.AlertGroupID, arg.WindowIds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const addGroupTeams = `-- name: AddGroupTeams :many
@@ -285,24 +289,27 @@ func (q *Queries) AdvanceOpenGroupUpdate(ctx context.Context, arg AdvanceOpenGro
 const advanceWindowUpdate = `-- name: AdvanceWindowUpdate :exec
 UPDATE open_group_updates
 SET after_alert_group_id = $1, affected_count = $2,
-    lease_until = $3::timestamptz
-WHERE org_id = $4 AND id = $5
+    requested_at = $3::timestamptz, lease_until = $4::timestamptz
+WHERE org_id = $5 AND id = $6
 `
 
 type AdvanceWindowUpdateParams struct {
 	AfterAlertGroupID int64
 	AffectedCount     int32
+	RequestedAt       time.Time
 	LeaseUntil        time.Time
 	OrgID             int64
 	ID                int64
 }
 
 // AdvanceWindowUpdate records the last Alert Group a batch of a Maintenance window's row reached, 0 to walk again from
-// the first, the Alert Groups its batches changed so far, and renews the lease.
+// the first, the Alert Groups its batches changed so far and the change of the window its walk covers, and renews the
+// lease.
 func (q *Queries) AdvanceWindowUpdate(ctx context.Context, arg AdvanceWindowUpdateParams) error {
 	_, err := q.db.Exec(ctx, advanceWindowUpdate,
 		arg.AfterAlertGroupID,
 		arg.AffectedCount,
+		arg.RequestedAt,
 		arg.LeaseUntil,
 		arg.OrgID,
 		arg.ID,
@@ -896,7 +903,7 @@ func (q *Queries) DeleteGroupAssignees(ctx context.Context, arg DeleteGroupAssig
 	return result.RowsAffected(), nil
 }
 
-const deleteGroupMaintenanceWindows = `-- name: DeleteGroupMaintenanceWindows :exec
+const deleteGroupMaintenanceWindows = `-- name: DeleteGroupMaintenanceWindows :execrows
 
 DELETE FROM alert_group_maintenance_windows
 WHERE org_id = $1 AND alert_group_id = $2 AND NOT (maintenance_window_id = ANY($3::bigint[]))
@@ -911,10 +918,13 @@ type DeleteGroupMaintenanceWindowsParams struct {
 // Kept back (C-34.FR-6 to FR-9, FR-13, FR-21): alert_groups.kept_back and the Maintenance windows that keep an Alert
 // Group back, alert_group_maintenance_windows, which only the dispatcher writes, on the locked Alert Group.
 // DeleteGroupMaintenanceWindows removes the windows of an Alert Group other than @keep: those that no longer keep it
-// back, or every one at its release.
-func (q *Queries) DeleteGroupMaintenanceWindows(ctx context.Context, arg DeleteGroupMaintenanceWindowsParams) error {
-	_, err := q.db.Exec(ctx, deleteGroupMaintenanceWindows, arg.OrgID, arg.AlertGroupID, arg.Keep)
-	return err
+// back, or every one at its release. It returns how many it removed.
+func (q *Queries) DeleteGroupMaintenanceWindows(ctx context.Context, arg DeleteGroupMaintenanceWindowsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteGroupMaintenanceWindows, arg.OrgID, arg.AlertGroupID, arg.Keep)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteOpenGroupUpdate = `-- name: DeleteOpenGroupUpdate :exec
@@ -6435,7 +6445,7 @@ func (q *Queries) LockGroups(ctx context.Context, arg LockGroupsParams) ([]LockG
 
 const lockOpenGroupUpdate = `-- name: LockOpenGroupUpdate :one
 SELECT id, kind, route_id, destination_id, team_id, user_id, service_account_id, after_alert_group_id,
-       maintenance_window_id, cause, affected_count
+       maintenance_window_id, cause, affected_count, requested_at
 FROM open_group_updates
 WHERE org_id = $1 AND id = $2 AND leased_by = $3::text AND lease_until > $4::timestamptz
 FOR NO KEY UPDATE
@@ -6460,11 +6470,12 @@ type LockOpenGroupUpdateRow struct {
 	MaintenanceWindowID pgtype.Int8
 	Cause               pgtype.Text
 	AffectedCount       int32
+	RequestedAt         time.Time
 }
 
 // LockOpenGroupUpdate locks a claimed row in the transaction of a batch while its lease is still this replica's at
 // now, and reads where its run stands — with the Alert Groups the batches of a Maintenance window's row changed so far
-// — no row when the lease was lost.
+// and the change of the window that its walk covers (requested_at) — no row when the lease was lost.
 func (q *Queries) LockOpenGroupUpdate(ctx context.Context, arg LockOpenGroupUpdateParams) (LockOpenGroupUpdateRow, error) {
 	row := q.db.QueryRow(ctx, lockOpenGroupUpdate,
 		arg.OrgID,
@@ -6485,6 +6496,7 @@ func (q *Queries) LockOpenGroupUpdate(ctx context.Context, arg LockOpenGroupUpda
 		&i.MaintenanceWindowID,
 		&i.Cause,
 		&i.AffectedCount,
+		&i.RequestedAt,
 	)
 	return i, err
 }

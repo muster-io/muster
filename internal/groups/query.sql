@@ -1483,10 +1483,10 @@ RETURNING u.id, u.kind, u.route_id, u.requested_at, u.after_alert_group_id,
 
 -- LockOpenGroupUpdate locks a claimed row in the transaction of a batch while its lease is still this replica's at
 -- now, and reads where its run stands — with the Alert Groups the batches of a Maintenance window's row changed so far
--- — no row when the lease was lost.
+-- and the change of the window that its walk covers (requested_at) — no row when the lease was lost.
 -- name: LockOpenGroupUpdate :one
 SELECT id, kind, route_id, destination_id, team_id, user_id, service_account_id, after_alert_group_id,
-       maintenance_window_id, cause, affected_count
+       maintenance_window_id, cause, affected_count, requested_at
 FROM open_group_updates
 WHERE org_id = @org_id AND id = @id AND leased_by = @owner::text AND lease_until > @now::timestamptz
 FOR NO KEY UPDATE;
@@ -1498,11 +1498,12 @@ SET after_alert_group_id = @after_alert_group_id, lease_until = @lease_until::ti
 WHERE org_id = @org_id AND id = @id;
 
 -- AdvanceWindowUpdate records the last Alert Group a batch of a Maintenance window's row reached, 0 to walk again from
--- the first, the Alert Groups its batches changed so far, and renews the lease.
+-- the first, the Alert Groups its batches changed so far and the change of the window its walk covers, and renews the
+-- lease.
 -- name: AdvanceWindowUpdate :exec
 UPDATE open_group_updates
 SET after_alert_group_id = @after_alert_group_id, affected_count = @affected_count,
-    lease_until = @lease_until::timestamptz
+    requested_at = @requested_at::timestamptz, lease_until = @lease_until::timestamptz
 WHERE org_id = @org_id AND id = @id;
 
 -- DeleteOpenGroupUpdate removes a row with its last batch: the table holds only work still to do.
@@ -2144,13 +2145,14 @@ ORDER BY a.alert_group_id, a.escalation_run_id, a.since, a.user_id;
 -- Group back, alert_group_maintenance_windows, which only the dispatcher writes, on the locked Alert Group.
 
 -- DeleteGroupMaintenanceWindows removes the windows of an Alert Group other than @keep: those that no longer keep it
--- back, or every one at its release.
--- name: DeleteGroupMaintenanceWindows :exec
+-- back, or every one at its release. It returns how many it removed.
+-- name: DeleteGroupMaintenanceWindows :execrows
 DELETE FROM alert_group_maintenance_windows
 WHERE org_id = @org_id AND alert_group_id = @alert_group_id AND NOT (maintenance_window_id = ANY(@keep::bigint[]));
 
--- AddGroupMaintenanceWindows records the windows that keep an Alert Group back, those it has already kept.
--- name: AddGroupMaintenanceWindows :exec
+-- AddGroupMaintenanceWindows records the windows that keep an Alert Group back, those it has already kept, and returns
+-- how many it added.
+-- name: AddGroupMaintenanceWindows :execrows
 INSERT INTO alert_group_maintenance_windows (org_id, alert_group_id, maintenance_window_id)
 SELECT @org_id, @alert_group_id, w
 FROM unnest(@window_ids::bigint[]) AS w

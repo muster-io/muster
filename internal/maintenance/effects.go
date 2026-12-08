@@ -49,7 +49,8 @@ func NewEffects(s *Service, log *logging.Logger) *Effects {
 
 // Window locks the window id in the batch's transaction tx, its object first and then the window FOR SHARE, and reads
 // it at the business clock, taken once the lock is held (groups.WindowEffects): a window active at that time whose
-// release was not queued keeps Alert Groups back. False when the window no longer exists.
+// release was not queued keeps Alert Groups back; its updated_at is when it last changed. False when the window no
+// longer exists.
 func (e *Effects) Window(ctx context.Context, tx groups.DBTX, id int64) (groups.MaintenanceWindow, bool, error) {
 	q := e.queries(tx)
 	o, err := q.GetWindowObject(ctx, dbgen.GetWindowObjectParams{OrgID: e.s.orgID, ID: id})
@@ -72,7 +73,8 @@ func (e *Effects) Window(ctx context.Context, tx groups.DBTX, id int64) (groups.
 	r, now := rows[0], e.s.now()
 	return groups.MaintenanceWindow{ID: id, PublicID: o.PublicID, ObjectType: o.ObjectType, ObjectID: o.ObjectID,
 		ObjectPublicID: o.ObjectPublicID, Released: r.ReleasedAt.Valid, UrgentPasses: r.UrgentPasses,
-		Active: !r.ReleasedAt.Valid && StateAt(r.StartsAt, r.EndsAt, r.ClosedAt.Valid, now) == StateActive}, true, nil
+		Active:    !r.ReleasedAt.Valid && StateAt(r.StartsAt, r.EndsAt, r.ClosedAt.Valid, now) == StateActive,
+		ChangedAt: r.UpdatedAt}, true, nil
 }
 
 // lockObject locks the object o of a window before the window, in the mode that its deletion meets (Effects). An object

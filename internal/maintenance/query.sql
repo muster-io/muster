@@ -341,9 +341,10 @@ FOR KEY SHARE;
 -- ShareWindows reads the windows @ids FOR SHARE, in id order, with what decides whether each is active: a window whose
 -- end, early close or object's deletion stamped released_at while this transaction waited keeps nothing back, and a
 -- creation or a move that locked it first is listed in alert_group_maintenance_windows before its release row exists.
+-- Its updated_at tells a release row window_changed whether the window changed again while the row walked.
 -- name: ShareWindows :many
 SELECT id, object_type, coalesce(integration_id, route_id, team_id)::bigint AS object_id, urgent_passes, starts_at,
-       ends_at, closed_at, released_at
+       ends_at, closed_at, released_at, updated_at
 FROM maintenance_windows
 WHERE org_id = @org_id AND id = ANY(@ids::bigint[])
 ORDER BY id

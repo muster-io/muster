@@ -2899,6 +2899,156 @@ func TestIntegrationWindowStartByOtherWindows(t *testing.T) {
 	})
 }
 
+// rendered records the renderings of the re-render step, as delivery would get them: by Alert Group, each as
+// configuration/kept_back/events.
+type rendered struct {
+	mu  sync.Mutex
+	got map[string][]string
+}
+
+func (r *rendered) record(_ context.Context, _ groups.DBTX, rd groups.Rendering) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.got[rd.Group.PublicID] = append(r.got[rd.Group.PublicID], fmt.Sprintf("%v/%v/%d", rd.Configuration,
+		rd.KeptBack, len(rd.Events)))
+	return nil
+}
+
+// take returns the renderings recorded so far and forgets them.
+func (r *rendered) take() map[string][]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := r.got
+	r.got = map[string][]string{}
+	return out
+}
+
+// alertGroupHints drains the live-update hints that the connection listening on db.HintChannel received and counts
+// those of each Alert Group.
+func alertGroupHints(t *testing.T, listen *pgxpool.Conn) map[string]int {
+	t.Helper()
+	out := map[string]int{}
+	for {
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		n, err := listen.Conn().WaitForNotification(ctx)
+		cancel()
+		if err != nil {
+			return out
+		}
+		if _, id, ok := strings.Cut(n.Payload, `"type":"alert-group","id":"`); ok {
+			out[id[:strings.IndexByte(id, '"')]]++
+		}
+	}
+}
+
+// TestIntegrationWindowEndMoved is C-34.FR-11, FR-8 and FR-16 on PostgreSQL, through the batches of the work rows, two
+// Alert Groups a batch: extending the end of an active window that keeps three Alert Groups back, and then bringing
+// it forward without ending it, leaves each time one release row window_changed, whose walk renders each Alert Group
+// once more, without a lifecycle event and as a change of configuration, kept back, so that delivery edits only,
+// Quietly, the time on its Root messages; each gets its live-update hint and its read names the window with the new
+// end; nothing is released, recorded in a Timeline or logged as an end, and no row is left. A second window that starts
+// on their Integration while they stay kept back renders each once more and hints it, without an entry; when the first
+// window then ends, each stays kept back by the second alone, and is rendered and hinted once more, without an entry.
+func TestIntegrationWindowEndMoved(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		w := e.withWindows(t)
+		r := &rendered{got: map[string][]string{}}
+		e.groups.SetRerender(r.record)
+		listen, err := e.d.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listen.Release()
+		if _, err := listen.Exec(ctx, "LISTEN "+db.HintChannel); err != nil {
+			t.Fatal(err)
+		}
+		const s1 = "2026-10-07T11:00:00Z"
+		pay := e.route(t, "pay", "payments", "alertname")
+		var ids []string
+		for _, name := range []string{"E1", "E2", "E3"} {
+			e.process(t, `{}:{alertname=\"`+name+`\"}`, alert("firing", s1, "alertname", name, "team", "payments",
+				"pod", name, "severity", "warning"))
+			ids = append(ids, e.groupOf(t, name))
+		}
+		w1 := w.open(t, maintenance.ObjectRoute, pay.PublicID, e.clock.Now(), e.clock.Now().Add(30*time.Minute), false)
+		w.fire(t)
+		w.walk(t)
+		started := []string{"maintenance_started/quiet//" + w1.PublicID}
+		for _, g := range ids {
+			if got := w.system(t, g); !slices.Equal(got, started) {
+				t.Fatalf("%s at the start: %v", g, got)
+			}
+		}
+		r.take()
+		alertGroupHints(t, listen)
+
+		// The end moves twice, later and then earlier, each change walked once.
+		end := w1.End
+		for _, move := range []time.Duration{time.Hour, -15 * time.Minute} {
+			e.clock.Advance(time.Minute)
+			end = end.Add(move)
+			if _, err := w.windows.Update(ctx, w.by, w1.PublicID, nil, maintenance.Input{
+				Object: maintenance.ObjectInput{Type: maintenance.ObjectRoute, ID: pay.PublicID}, Start: w1.Start,
+				End: end}); err != nil {
+				t.Fatal(err)
+			}
+			if n := e.count(t, `SELECT count(*) FROM open_group_updates
+				WHERE kind = 'maintenance_window_release' AND cause = 'window_changed'`); n != 1 {
+				t.Fatalf("moved by %v: %d rows window_changed", move, n)
+			}
+			w.walk(t)
+			got, hints := r.take(), alertGroupHints(t, listen)
+			for _, g := range ids {
+				v, err := w.groups.Get(ctx, g)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(got[g], []string{"true/true/0"}) || hints[g] != 1 || !slices.Equal(w.system(t, g),
+					started) || len(v.MaintenanceWindows) != 1 || !v.MaintenanceWindows[0].End.Equal(end) {
+					t.Errorf("moved by %v, %s: rendered %v, %d hints, entries %v, windows %+v", move, g, got[g],
+						hints[g], w.system(t, g), v.MaintenanceWindows)
+				}
+			}
+			if len(got) != len(ids) || e.count(t, `SELECT count(*) FROM open_group_updates`) != 0 ||
+				len(w.logged("maintenance_window_ended", w1.PublicID)) != 0 {
+				t.Errorf("moved by %v: rendered %v, rows %d, ended %v", move, got,
+					e.count(t, `SELECT count(*) FROM open_group_updates`), w.logged("maintenance_window_ended",
+						w1.PublicID))
+			}
+		}
+
+		// A second window starts on their Integration, then the first ends: they stay kept back by the second.
+		e.clock.Advance(time.Minute)
+		w2 := w.open(t, maintenance.ObjectIntegration, e.integrationPublicID(t), e.clock.Now(),
+			e.clock.Now().Add(2*time.Hour), false)
+		for _, step := range []struct {
+			name    string
+			advance time.Duration
+			windows []string
+		}{
+			{"the second starts", 0, []string{w1.PublicID, w2.PublicID}},
+			{"the first ends", 90 * time.Minute, []string{w2.PublicID}},
+		} {
+			e.clock.Advance(step.advance)
+			w.fire(t)
+			w.walk(t)
+			got, hints := r.take(), alertGroupHints(t, listen)
+			for _, g := range ids {
+				if !slices.Equal(got[g], []string{"true/true/0"}) || hints[g] != 1 ||
+					!slices.Equal(w.system(t, g), started) || !slices.Equal(w.keptBy(t, g), step.windows) {
+					t.Errorf("%s, %s: rendered %v, %d hints, entries %v, kept back by %v", step.name, g, got[g],
+						hints[g], w.system(t, g), w.keptBy(t, g))
+				}
+			}
+		}
+		if e.count(t, `SELECT count(*) FROM open_group_updates`) != 0 {
+			t.Errorf("rows left")
+		}
+	})
+}
+
 // failingWindow is the effects of a replica that stops before its batch number n, counted from 0: the read of the
 // window fails from then on.
 type failingWindow struct {

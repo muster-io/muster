@@ -117,7 +117,8 @@ func TestEffectsNames(t *testing.T) {
 // TestEffectsWindow is the lock order of C-34, object then window, for the batches of a window's work rows: the
 // window's object is locked first, in the mode its deletion meets — the Integration FOR KEY SHARE, the Route and the
 // Team FOR SHARE by their public_id — and then the window FOR SHARE, which is read at the business clock taken once the
-// lock is held: active from its start until its end, unless closed or its release queued.
+// lock is held: active from its start until its end, unless closed or its release queued, with the time it last
+// changed.
 func TestEffectsWindow(t *testing.T) {
 	for _, c := range []struct {
 		name, objectType, objectPublicID, lock string
@@ -130,7 +131,7 @@ func TestEffectsWindow(t *testing.T) {
 			f := &fakeEffectsDB{object: dbgen.GetWindowObjectRow{PublicID: "MW0000000000W1", ObjectType: c.objectType,
 				ObjectID: 4, ObjectPublicID: c.objectPublicID}, window: &dbgen.ShareWindowsRow{ID: 9,
 				ObjectType: c.objectType, ObjectID: 4, UrgentPasses: true, StartsAt: t0.Add(time.Minute),
-				EndsAt: t0.Add(time.Hour)}}
+				EndsAt: t0.Add(time.Hour), UpdatedAt: t0.Add(-time.Minute)}}
 			e, clk := newEffects(f, &bytes.Buffer{})
 			var reads []groups.MaintenanceWindow
 			read := func() {
@@ -153,7 +154,7 @@ func TestEffectsWindow(t *testing.T) {
 			clk.Advance(time.Hour)
 			read()
 			want := groups.MaintenanceWindow{ID: 9, PublicID: "MW0000000000W1", ObjectType: c.objectType, ObjectID: 4,
-				ObjectPublicID: c.objectPublicID, UrgentPasses: true}
+				ObjectPublicID: c.objectPublicID, UrgentPasses: true, ChangedAt: t0.Add(-time.Minute)}
 			active, released := want, want
 			active.Active, released.Released = true, true
 			if !slices.Equal(reads, []groups.MaintenanceWindow{want, active, released, want, want}) {

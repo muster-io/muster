@@ -2416,17 +2416,18 @@ Only `internal/maintenance` writes the table.
   reader that holds the window `FOR SHARE` delays the release until it commits; it stays null until then, and a window
   with `released_at` set keeps nothing back any more. `version` is the ETag.
 - **Moments** (C-34.FR-1, FR-16, migration 0064) — the start and the end of a window are its two timer rows
-  ([4.10](#410-timers-and-storms)); their handlers, the early close, a change of an active window that turns
-  `urgent_passes` on and the close of a deleted object each leave one work row in `open_group_updates` for the Alert
-  Groups the window covers ([section 5](#5-queues-and-claims)): `maintenance_window_keep_back` at the start, only while
-  the window is active at the business clock, and `maintenance_window_release` with the cause `window_ended`,
-  `window_closed`, `window_changed` or `window_deleted`. Every cause but `window_changed` stamps `released_at` first,
-  under the lock. The deletion of an object closes its active windows — `ends_at`, `closed_at` and `released_at` now,
-  the timers removed, a release row `window_deleted` — and deletes its planned ones, each recorded in the Audit log as
-  the deletion, its actor and its Transport; its ended windows stay. The Leader task `maintenance_window_retention`
-  deletes, in batches of 1,000, the windows that ended `retention.audit_log` before now and whose release is done —
-  `released_at` set and no work row of the window left in `open_group_updates` — with their timers by cascade; a
-  window whose release row still waits, or whose release was never queued, stays until a later run finds it done.
+  ([4.10](#410-timers-and-storms)); their handlers, the early close, a change of an active window that moves its end
+  or turns `urgent_passes` on and the close of a deleted object each leave one work row in `open_group_updates` for
+  the Alert Groups the window covers ([section 5](#5-queues-and-claims)): `maintenance_window_keep_back` at the start,
+  only while the window is active at the business clock, and `maintenance_window_release` with the cause
+  `window_ended`, `window_closed`, `window_changed` or `window_deleted`. Every cause but `window_changed` stamps
+  `released_at` first, under the lock. The deletion of an object closes its active windows — `ends_at`, `closed_at`
+  and `released_at` now, the timers removed, a release row `window_deleted` — and deletes its planned ones, each
+  recorded in the Audit log as the deletion, its actor and its Transport; its ended windows stay. The Leader task
+  `maintenance_window_retention` deletes, in batches of 1,000, the windows that ended `retention.audit_log` before now
+  and whose release is done — `released_at` set and no work row of the window left in `open_group_updates` — with
+  their timers by cascade; a window whose release row still waits, or whose release was never queued, stays until a
+  later run finds it done.
 - **State** — `planned` while the business clock is before `starts_at`, `active` from `starts_at` until `ends_at`,
   `ended` from `ends_at` (C-34.FR-1). It is never stored: every read computes it from `starts_at` and `ends_at` at the
   business clock's now passed from Go, and so does the filter `state` of `listMaintenanceWindows`, so the development
@@ -2744,12 +2745,19 @@ of its Route; those with an Alert of its Integration; those with its Team among 
 `maintenance_window_release` walks the Alert Groups that `alert_group_maintenance_windows` lists for the window and
 decides each again. The worker of every replica claims both kinds and walks them in batches like every kind; each
 batch locks the window's object (the Integration `FOR KEY SHARE`, the Route or the Team `FOR SHARE`), then the window
-`FOR SHARE`, then its Alert Groups by id, and a keep_back row whose window is no longer active is deleted without
-effect; the last batch of a release row walks again while an Alert Group still lists the window. `cause`
-is null on every row but a release row, which has `window_ended` (its end), `window_closed` (its early close),
-`window_changed` (`urgent_passes` turned on in an active window) or `window_deleted` (the deletion of its object), as
-`open_group_updates_cause_check` requires; `affected_count`, 0 when inserted, counts the Alert Groups its batches
-changed. Every insert is `ON CONFLICT DO NOTHING` against the unique partial index
+`FOR SHARE`, then its Alert Groups by id, and a keep_back row or a `window_changed` row whose window is no longer
+active is deleted without effect, the release row of that end deciding what the window kept back; the last batch of a
+release row walks again while an Alert Group still lists the window. An Alert Group that stays kept back while its
+windows changed — a window started or stopped among them, or a `window_changed` row moved the end of one — is
+rendered again without a lifecycle event and hinted, so that the time on its Root messages follows (C-34.FR-11);
+nothing of it is saved. `cause` is null on every row but a release row, which has `window_ended` (its end),
+`window_closed` (its early close), `window_changed` (the end of an active window moved, or `urgent_passes` turned on
+in it) or `window_deleted` (the deletion of its object), as `open_group_updates_cause_check` requires;
+`affected_count`, 0 when inserted, counts the Alert Groups its batches changed. The `requested_at` of a
+`window_changed` row is the window's `updated_at` at the change it covers: a batch that finds the window changed since
+— a later change found the row waiting and inserted none — walks again from the first Alert Group and stores the new
+`updated_at`, so that no Alert Group keeps the end of the earlier change. Every insert is `ON CONFLICT DO NOTHING`
+against the unique partial index
 `open_group_updates_maintenance_window_key` on `(maintenance_window_id, kind, coalesce(cause, ''))`, so a moment
 inserted twice while its row waits leaves one row, and a release row of another cause is a row of its own; once a
 row's last batch has deleted it, the same moment can insert it again. `maintenance_window_id` cascades from the window
