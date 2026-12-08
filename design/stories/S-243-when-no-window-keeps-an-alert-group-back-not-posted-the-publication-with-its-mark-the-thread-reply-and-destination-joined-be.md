@@ -11,42 +11,43 @@ files_touched:
   - internal/db/migrations/00NN_deliveries_maintenance_release.up.sql
   - internal/db/migrations/00NN_deliveries_maintenance_release.down.sql
   - design/db/schema.md
+  - docs/install/versions.md
+  - internal/db/db_test.go
   - internal/db/migrate_test.go
   - design/prd/l1/reference.md
+  - internal/api/alertgroups.go
+  - internal/delivery/delivery.go
   - internal/delivery/enqueue.go
   - internal/delivery/enqueue_test.go
   - internal/delivery/publication.go
   - internal/delivery/publication_test.go
   - internal/delivery/storm.go
   - internal/delivery/storm_test.go
-  - internal/delivery/outcomes.go
-  - internal/delivery/outcomes_test.go
-  - internal/delivery/membership.go
   - internal/delivery/membership_test.go
-  - internal/delivery/threads.go
   - internal/delivery/threads_test.go
   - internal/delivery/render.go
-  - internal/delivery/render_test.go
+  - internal/delivery/worker.go
+  - internal/delivery/worker_test.go
   - internal/delivery/query.sql
   - internal/delivery/maintenance_integration_test.go
+  - internal/groups/dispatcher.go
   - internal/groups/maintenance.go
   - internal/groups/maintenance_test.go
-  - internal/groups/read.go
-  - internal/groups/query.sql
+  - internal/messages/query.sql
   - internal/messages/texts/en.json
   - internal/messages/texts/ru.json
   - internal/messages/render.go
   - internal/messages/render_test.go
   - internal/messages/replies.go
   - internal/messages/default_test.go
-  - internal/messages/layout.go
   - internal/messages/layout_test.go
   - internal/metrics/catalogue.go
   - internal/metrics/metrics_test.go
   - test/e2e/maintenance_release_test.go
+  - test/e2e/maintenance_delivery_test.go
   - test/load/l2.go
 acceptance:
-  - "[C-34.FR-17, C-34.AC-4] An Alert Group that stops being kept back after it resolved is not published: the delivery state of each Destination where it was never published reads `withheld` with the `withheld_reason` `resolved_in_maintenance` in `listAlertGroupDeliveries`, the Root messages it had before the window get their final update, and `muster_maintenance_released_total{outcome=\"resolved\"}` counts it (`publication_test.go`, `outcomes_test.go`, `maintenance_integration_test.go`)."
+  - "[C-34.FR-17, C-34.AC-4] An Alert Group that stops being kept back after it resolved is not published: the delivery state of each Destination where it was never published reads `withheld` with the `withheld_reason` `resolved_in_maintenance` in `listAlertGroupDeliveries`, the Root messages it had before the window get their final update, and `muster_maintenance_released_total{outcome=\"resolved\"}` counts it (`publication_test.go`, `maintenance_test.go`, `maintenance_integration_test.go`)."
   - "[C-34.FR-13, C-34.FR-18, C-34.AC-5] An open Alert Group that stops being kept back and was never published is published in every Destination it reaches now, with the mark \"Published after a Maintenance window that ended at {time}\", in the rendered text and in the bridge `layout`: Loudly, with the Mentions of the entries for `new_alert_group`, when firing and nobody owns it, Quietly in its status when acknowledged or snoozed, without a `destination_joined` of its own; its first Publication starts its ack timeout and chains as C-17.FR-1 and C-32.FR-5 say (`publication_test.go`, `render_test.go`, `layout_test.go`, `test/e2e/maintenance_release_test.go`)."
   - "[C-34.FR-18, C-34.AC-5, C-11.FR-6] More Alert Groups than `route.storm_threshold` stopping at once are published each on its own through the limiters, Urgent first, and no Storm summary is posted, since a release never starts a Storm; a Storm of the Route still active holds those that are not Urgent (`storm_test.go`, `maintenance_integration_test.go`)."
   - "[C-34.FR-13, C-34.FR-19, C-34.AC-9, C-34.AC-12] An open Alert Group published before the window has its Root messages brought to their current state with the mark removed; where it is firing and nobody owns it one Loud Thread reply \"The Maintenance window ended: still firing, {N} alerts\" is sent in each of its Destinations and the lifecycle events recorded meanwhile are not sent one by one; one released because it became Urgent is published at once, Loudly (`threads_test.go`, `maintenance_integration_test.go`, `test/e2e/maintenance_release_test.go`)."
@@ -100,28 +101,41 @@ issue: 850
   added `NOT VALID`, validated in a second transaction and the old one dropped in a third, with every value present when
   it merges. The down migration deletes the Thread replies of `maintenance_ended` first.
 - **Release** (`internal/groups/maintenance.go`, S-191's transitions): `MaintenanceEnded` hands delivery a
-  `groups.Rendering` with `Released` (the cause, the window's end, whether it resolved, whether it was ever published),
-  whether S-191's moments or S-242's batches record it; the decision of FR-17 to FR-19 is made in `Enqueue` from that,
-  in the dispatcher's transaction. `read.go` and `query.sql` read `withheld_reason` for `listAlertGroupDeliveries`.
+  `groups.Rendering` with `Released` (`groups.Release`: the cause, the window's end, whether it resolved, whether it was
+  ever published, whether its `maintenance_ended` is Loud), whether S-191's moments or S-242's batches record it; the
+  decision of FR-17 to FR-19 is made in `Enqueue` from that, in the dispatcher's transaction. The window's end is its
+  `ends_at`, no later than the release (a change that turns `urgent_passes` on releases before the window ends), nil
+  for a cause that is not a window's end; the transition counts `muster_maintenance_released_total`. The dispatcher
+  (`dispatcher.go`) records at the release, in the same change, the `destination_joined` that S-192 held back for an
+  Alert Group published before: a release counts as a rise for `joinDestinations`, so each Destination its reach has
+  without a Root message joins (C-26.FR-5). `withheld_reason` is read for `listAlertGroupDeliveries` by delivery's
+  `States` (`delivery.go`, `ListGroupDeliveries` of `query.sql`) and written by `internal/api/alertgroups.go`, not by
+  `internal/groups`, which does not read deliveries.
 - **Delivery** (`internal/delivery`): `publication.go` releases the deliveries that S-192 held (`held_by_maintenance`
   cleared and `next_attempt_at`, `'infinity'` while held, set to the business clock's now, by one statement on every
   delivery of the Alert Group after the locks `Enqueue` takes, as the `held_by_maintenance` rule of `schema.md` says),
   settles the resolved ones as `withheld` with the reason and gives the final update to the Root messages they
-  had; `outcomes.go` clears the reason when a delivery comes back from `withheld`; Publications that follow go through
+  had; the queries that make a delivery pending again (`SetDesired`, `RejoinDelivery`, and `RecordDelivered` of
+  `outcomes.go`) clear the reason when a delivery comes back from `withheld`; Publications that follow go through
   the existing limiters and `urgent` ordering of C-11.FR-3, and a release never calls `joinStorm` (`storm.go`), while a
-  Storm of the Route still active holds those that are not Urgent; `threads.go` holds the one Loud Thread reply of the
-  end; `membership.go` and `enqueue.go`'s `withJoined` record at the end the `destination_joined` that S-192 held back,
-  for an Alert Group published before; `render.go` passes the mark with `published_after_maintenance_at` and removes
-  the mark of S-192.
+  Storm of the Route still active holds those that are not Urgent; `enqueue.go` queues the one Loud Thread reply of the
+  end (the row `maintenance_ended`/firing of its table, a reply only for an Alert Group published before), which
+  `threads.go` sends as any reply; `enqueue.go`'s `withJoined` publishes the `destination_joined` the dispatcher
+  recorded at the end; `render.go` no longer passes the mark of S-192 to an Alert Group that is not kept back, and the
+  mark of the release, `published_after_maintenance_at` (`'-infinity'` for the mark without a time), is added by the
+  worker (`worker.go`, `releasedMark` of `publication.go`) to every call of the delivery, its Publication and its edits,
+  from the leased row, as the notes of a late or republished Root message are, so that no rendering reads it and it
+  stays on later edits.
 - **Messages** (`internal/messages/texts/en.json` and `ru.json`, the built-in texts, both languages): the mark
   "Published after a Maintenance window that ended at {time}" as a `notice.*` key rendered like the existing notes
   (`render.go`, tested in `render_test.go` and `default_test.go`), and the Thread reply "The Maintenance window ended:
-  still firing, {N} alerts" as a `reply.*` key built in `replies.go`; for a release whose cause is not a window's end
+  still firing, {N} alerts" as a `reply.*` key built in `replies.go`, with {N} the Alerts firing when it is sent and the
+  cause read with its entry (`GetReplyEntry` of `internal/messages/query.sql`); for a release whose cause is not a window's end
   (`urgent`, `team_joined`, `moved`, `attached`, `detached`), the mark "Published after a Maintenance window" and the
   reply "No longer kept back by a Maintenance window: still firing, {N} alerts" (C-34.FR-18, FR-19; Open question 3),
   each its own key; the time is in the Destination's or the Organization's time zone as other times of a Root message.
-  The mark is part of the `layout` a bridge receives
-  (`layout.go`, C-29.FR-8), as S-192's is.
+  The mark is part of the `layout` a bridge receives (`layout.go` lays out the notices of the message of each call,
+  C-29.FR-8, so it needs no change; tested in `layout_test.go`), as S-192's is.
 - **Load test** (`test/load/l2.go`; finding M5, journal D768): the flag `-maintenance-teams` of S-242 reports, after
   its wait for the release rows, the time from the close of the windows to the last Publication of a released Alert
   Group — the latest `deliveries.published_at` of the Alert Groups that the windows kept back, read through the
@@ -130,6 +144,9 @@ issue: 850
   regenerate. Finding L1 of the plan review: the story that registers it moves its row from "Metrics added in L2" of
   `design/prd/l1/reference.md` into the metrics catalogue, which `internal/metrics/metrics_test.go` checks, so the row
   is in the catalogue when the metric is in the registry.
+- **The end-to-end test of S-192** (`test/e2e/maintenance_delivery_test.go`): its interim check that the Alert Group
+  created during the window stays unposted after the window is closed early ("waits for the release of S-243") becomes
+  the check that it is published then with the mark of the close.
 - **Settings**: `route.storm_threshold`, `route.ack_timeout`, the limiters of the Connections.
 - **Live updates**: the `HintEvent` of S-191 triggers the page refresh; nothing new.
 
