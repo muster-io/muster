@@ -384,7 +384,10 @@ test("the filter Kept back lists only the kept-back Alert Groups, each with its 
     await expect(groupRow(page, free)).toHaveCount(1);
     await expect(groupRow(page, free).getByTestId("kept-back-badge")).toHaveCount(0);
 
-    await page.getByRole("checkbox", { name: "Kept back" }).check();
+    // The box follows the URL, which the router changes a moment after the click.
+    const filter = page.getByRole("checkbox", { name: "Kept back" });
+    await filter.click();
+    await expect(filter).toBeChecked();
     await expect(page).toHaveURL(/[?&]kept_back=true(&|$)/);
     await expect(groupRow(page, kept)).toHaveCount(1);
     await expect(groupRow(page, free)).toHaveCount(0);
@@ -400,7 +403,8 @@ test("the filter Kept back lists only the kept-back Alert Groups, each with its 
     await expect(groupRow(copy, free)).toHaveCount(0);
     await other.close();
 
-    await page.getByRole("checkbox", { name: "Kept back" }).uncheck();
+    await filter.click();
+    await expect(filter).not.toBeChecked();
     await expect(page).not.toHaveURL(/kept_back/);
     await expect(groupRow(page, free)).toHaveCount(1);
   } finally {
