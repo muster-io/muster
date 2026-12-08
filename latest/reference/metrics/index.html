@@ -4374,7 +4374,7 @@ metric is exported only by the replica that is the Leader. The capability is the
 <h3 id="muster_delivery_latency_seconds"><code>muster_delivery_latency_seconds</code><a class="headerlink" href="#muster_delivery_latency_seconds" title="Permanent link">&para;</a></h3>
 <p>histogram · labels: <code>destination</code> · C-11 · exported by every replica</p>
 <p>Time from the receipt of the Snapshot behind a change of a Root message, or behind an event of an outgoing webhook, to the API call that delivered it, by Destination; changes made by Commands or timers are not observed. The service-level indicator of NFR-2.</p>
-<p>Buckets (<code>le</code>): 0.25, 0.5, 1, 2, 3, 5, 10, 30, 60, 300, 900.</p>
+<p>Buckets (<code>le</code>): 0.25, 0.5, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 60, 300, 900.</p>
 <ul>
 <li><code>destination</code> (entity): the public_id of the destination</li>
 </ul>
