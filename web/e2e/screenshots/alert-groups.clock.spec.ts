@@ -11,6 +11,14 @@
 // that the Statistics have times to acknowledge and to resolve. Last come four Alert Groups of the product "shop" that
 // alice and bob acknowledge, bob and the Service account terraform resolve, and that the Teams payments and search
 // share: the images of By team and By people filter by that label. After each move of the clock the Admin signs in again.
+// Then the dashboard of the Home page: the Route "staging" names the chain "payments" of the Team payments and a
+// Mattermost Destination; the chain Pages alice importantly — her rule a Mention and a call through the demo
+// Notification gateway, her Mattermost account linked — and bob normally, who has no Account link, on two Alert Groups
+// KubePodCrashLooping of the cluster staging. The first starts inside the Working hours of payments, every day all
+// day; alice acknowledges it and Alertmanager resolves it. The Team's Working hours then leave out the day of the week,
+// so the Pages on the second count as outside them; Alertmanager resolves it without an acknowledgement. Meanwhile the
+// Alerts that still fire after the Alert Groups resolved by hand start new ones once the Grace period ends, so "Noisy
+// alerts" lists their titles beside KubePodCrashLooping.
 // The times the images show keep their distance from the business time at the start, so that the real time the steps
 // take does not move them; the ends of the Snooze presets are shown for that fixed start, a Wednesday 09:40.
 
@@ -21,16 +29,23 @@ import {
   advance,
   Api,
   APP,
+  confirmContact,
+  connectionNamed,
+  createChain,
   createRoute,
   devClockOffset,
+  ensureGateway,
   ensureLocalUser,
   ensureTeam,
   fakeIntegration,
   fam,
+  linkMattermost,
+  NO_MENTIONS,
   notify,
   removeNamed,
   signInAdmin,
   TEAM_SPEC_PASSWORD,
+  teamIdOf,
 } from "../support";
 import { capture, cardOf, nav, scrollToTop, test, type CaptureOptions } from "./capture";
 
@@ -460,4 +475,230 @@ test("Alert Groups in each status, their commands, the list and the Statistics",
   ).toHaveText("Service account");
   await expect(people.getByTestId("people-name")).toHaveText(["alice", "bob", "terraform"]);
   await shoot(page, GROUPS, "09-statistics-by-people", { waitFor: people.first() });
+});
+
+/** The time zone of the Working hours of payments, the browser's. */
+const BERLIN = "Europe/Berlin";
+const WEEK = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+
+/** The business clock of muster dev now: the real clock, which the spec shares with it, plus its offset. */
+async function businessNow(): Promise<Date> {
+  return new Date(Date.now() + (await devClockOffset()) * 1000);
+}
+
+/**
+ * Sets the Working hours of the Team payments: every day all day, or every day but today in Berlin, so that a Page made
+ * right after falls inside or outside them. Ten minutes before midnight the clock first moves past it, so that today
+ * stays today until the Pages are made.
+ */
+async function paymentsHours(teamId: string, inside: boolean): Promise<void> {
+  const clock = new Intl.DateTimeFormat("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZone: BERLIN,
+  });
+  if (clock.format(await businessNow()) >= "23:50") {
+    await advance(15 * 60);
+  }
+  const today = new Intl.DateTimeFormat("en-US", { weekday: "long", timeZone: BERLIN })
+    .format(await businessNow())
+    .toLowerCase();
+  const admin = await adminApi();
+  try {
+    const team = await admin.call<{ name: string; slug: string; etag: string }>(
+      "GET",
+      `/api/v1/teams/${teamId}`,
+    );
+    await admin.call(
+      "PUT",
+      `/api/v1/teams/${teamId}`,
+      {
+        name: team.name,
+        slug: team.slug,
+        own_working_hours: true,
+        working_hours: {
+          days: inside ? WEEK : WEEK.filter((d) => d !== today),
+          start: "00:00",
+          end: "23:59",
+          time_zone: BERLIN,
+        },
+      },
+      { "If-Match": team.etag },
+    );
+  } finally {
+    await admin.dispose();
+  }
+}
+
+/** An Alert KubePodCrashLooping of the pod in the cluster staging, its own Alert Group on the Route staging. */
+async function sendStaging(pod: string, status: "firing" | "resolved"): Promise<void> {
+  const name = `staging-${pod}`;
+  // Group labels of its own give it a groupKey of its own, so that its Snapshots never leave out the Alert of crash.
+  await fam("PUT", `/groups/${name}`, {
+    receiver: INTEGRATION,
+    route: "{}",
+    labels: { alertname: "KubePodCrashLooping", cluster: "staging", pod },
+  });
+  await fam("PUT", `/groups/${name}/alerts/a`, {
+    labels: {
+      alertname: "KubePodCrashLooping",
+      namespace: "payments",
+      pod,
+      severity: "warning",
+      cluster: "staging",
+    },
+    annotations: { summary: `Pod payments/${pod} is restarting` },
+    status,
+  });
+  await notify(integrationId, name, {
+    reason: status === "firing" ? "first notification" : "some alerts resolved",
+  });
+}
+
+/** The Alert Group of the pod in the cluster staging. */
+async function stagingGroup(pod: string): Promise<string> {
+  const label = encodeURIComponent(`pod="${pod}"`);
+  let id = "";
+  await expect
+    .poll(async () => {
+      const body = await get<{ items: { alert_group?: { id: string } }[] }>(
+        `/api/v1/integrations/${integrationId}/alerts?label=${label}`,
+      );
+      id = body.items[0]?.alert_group?.id ?? "";
+      return id;
+    })
+    .not.toBe("");
+  return id;
+}
+
+/** "Who was Paged" of the last 7 days as the API reads it: each login with Paged/Calls/Outside/Not reached. */
+async function pagedPeople(): Promise<Record<string, string>> {
+  const read = await get<{
+    items: {
+      user: { login?: string; name: string };
+      paged_count: number;
+      calls_count: number;
+      outside_working_hours_count: number;
+      not_reached_count: number;
+    }[];
+  }>("/api/v1/page-statistics");
+  return Object.fromEntries(
+    read.items.map((i) => [
+      i.user.login ?? i.user.name,
+      [i.paged_count, i.calls_count, i.outside_working_hours_count, i.not_reached_count].join("/"),
+    ]),
+  );
+}
+
+test("the dashboard on the Home page", async ({ page }) => {
+  test.setTimeout(300_000);
+  const admin = await adminApi();
+  let paymentsId = "";
+  let connectionId = "";
+  let gatewayId = "";
+  try {
+    const aliceId = await ensureLocalUser(admin, "alice", "responder");
+    const bobId = await ensureLocalUser(admin, "bob", "responder");
+    paymentsId = await teamIdOf(admin, "payments");
+    connectionId = await connectionNamed(admin, "Example Mattermost");
+    gatewayId = await ensureGateway(admin);
+    const destination = await admin.call<{ destination: { id: string } }>(
+      "POST",
+      "/api/v1/destinations",
+      {
+        type: "mattermost",
+        name: "alerts",
+        connection_id: connectionId,
+        team_id: "team-dev",
+        channel_id: "ch-alerts",
+        mentions: NO_MENTIONS,
+        limiter: { limit: 50, per_seconds: 1 },
+      },
+    );
+    // A call through the gateway needs a confirmed contact there first.
+    await confirmContact("alice", gatewayId, "+12025550143");
+    await admin.setUserNotificationRules(aliceId, {
+      state: "custom",
+      normal: [{ kind: "mention" }],
+      important: [{ kind: "mention" }, { kind: "call", gateway_id: gatewayId }],
+    });
+    const chain = await createChain(admin, "payments", paymentsId, [
+      { kind: "page_people", user_ids: [aliceId], importance: "important" },
+      { kind: "page_people", user_ids: [bobId], importance: "normal" },
+    ]);
+    const profiles = await admin.call<{ items: { id: string; policy: unknown }[] }>(
+      "GET",
+      "/api/v1/route-profiles",
+    );
+    await admin.call("POST", "/api/v1/routes", {
+      name: "staging",
+      matchers: [{ label: "cluster", op: "=", value: "staging" }],
+      group_key: ["alertname", "pod"],
+      deliver_to_teams: false,
+      run_team_chains: false,
+      policy: profiles.items.find((p) => p.id === "paging")?.policy,
+      chain_entries: [{ chain_id: chain }],
+      destination_entries: [
+        { destination_id: destination.destination.id, severity_condition: "any" },
+      ],
+    });
+  } finally {
+    await admin.dispose();
+  }
+  await linkMattermost("alice", connectionId, "alice", "u-alice");
+
+  // Inside the Working hours: alice is Paged by a Mention and a call, bob by a Mention that finds no Account link.
+  await paymentsHours(paymentsId, true);
+  await sendStaging("api-2", "firing");
+  const first = await stagingGroup("api-2");
+  await expect.poll(pagedPeople, { timeout: 90_000 }).toEqual({ alice: "1/1/0/0", bob: "1/0/0/1" });
+  await advance(180);
+  const alice = await Api.signIn("alice", TEAM_SPEC_PASSWORD);
+  try {
+    await run(alice, first, "acknowledge");
+  } finally {
+    await alice.dispose();
+  }
+  await advance(720);
+  await sendStaging("api-2", "resolved");
+
+  // Outside the Working hours, which now leave out today; Alertmanager resolves it 20 minutes on, never acknowledged.
+  await advance(600);
+  await paymentsHours(paymentsId, false);
+  await sendStaging("api-3", "firing");
+  await stagingGroup("api-3");
+  await expect
+    .poll(pagedPeople, { timeout: 120_000 })
+    .toEqual({ alice: "2/2/2/0", bob: "2/0/1/2" });
+  await advance(1200);
+  await sendStaging("api-3", "resolved");
+  await move(page, 1);
+
+  await page.goto("/");
+  const dashboard = page.getByTestId("home-dashboard");
+  // The 11 Alert Groups of the spec and the 4 that the Alerts still firing after a resolve by hand started.
+  await expect(dashboard.getByTestId("figure-alert-groups").getByTestId("figure-value")).toHaveText(
+    "15",
+  );
+  const pagedRows = dashboard.getByTestId("paged-row");
+  await expect(pagedRows.getByTestId("paged-name")).toHaveText(["alice", "bob"]);
+  await expect(pagedRows.first().getByTestId("paged-outside")).toHaveText("2");
+  const noisy = dashboard.getByTestId("noisy-row");
+  await expect(noisy.getByTestId("noisy-title")).toHaveText([
+    "KubePodCrashLooping",
+    "CertificateExpiring",
+    "CheckoutLatencyHigh",
+    "GatewayErrors",
+    "PaymentsQueueDeep",
+  ]);
+  await expect(noisy.getByTestId("noisy-count")).toHaveText(["3", "2", "2", "2", "2"]);
+  await expect(dashboard.getByTestId("paged-outside-note")).toContainText("It counts from");
+  // The viewport grows as tall as the page down to the end of the dashboard, which is taller than 800 pixels: the image
+  // takes the whole dashboard inside the viewport, with the same width.
+  const bottom = await dashboard.evaluate((el) =>
+    Math.ceil(el.getBoundingClientRect().bottom + window.scrollY),
+  );
+  await page.setViewportSize({ width: 1280, height: Math.max(800, bottom + 32) });
+  await shoot(page, GROUPS, "10-dashboard", { locator: dashboard, padding: 16 });
 });

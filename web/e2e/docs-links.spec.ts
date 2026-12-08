@@ -5,7 +5,8 @@
 // whose documentation version is "latest": every page of Alert Groups, Integrations, Routes, Connections and
 // Destinations has the Guide link to its row of reference.md, a Connection or a Destination the one of its type or
 // mode; a link opens the page in a new tab, which the spec answers itself, so that the run needs no network, and which
-// receives no Referer; nothing is loaded from the site before; the pages outside an active, full session (sign-in,
+// receives no Referer; nothing is loaded from the site before; "Learn more" beside the dashboard of the Home page opens
+// the section of the dashboard (C-40.FR-12); the pages outside an active, full session (sign-in,
 // password setup, the TOTP enrolment and prompt), the page about a missing Permission and the empty states have none;
 // the link reads «Руководство» in Russian; and the pages keep no horizontal scrollbar at 360 px. "Learn more" in the
 // editor of Notification rule sequences opens their page at the section of the editor.
@@ -372,6 +373,37 @@ test("every page of Alert Groups, Integrations, Routes, Connections and Destinat
   );
 
   expect(requests, "nothing is loaded from the site while the pages are read").toEqual([]);
+  expect(csp).toEqual([]);
+});
+
+test("Learn more beside the dashboard of the Home page opens its section of the guide", async ({
+  page,
+  context,
+}) => {
+  const requests = await answerSite(context);
+  const csp = watchCsp(page);
+  await signInAdmin(page);
+  await page.goto("/");
+  const dashboard = page.getByTestId("home-dashboard");
+  await expect(dashboard.getByRole("heading", { level: 2, name: "Dashboard" })).toBeVisible();
+  const link = dashboard.getByRole("link", {
+    name: "Learn more: Dashboard (opens in a new tab)",
+    exact: true,
+  });
+  await expect(link).toHaveText("Learn more");
+  await expect(link).toHaveAttribute("href", `${DOCS}concepts/alert-groups/#dashboard`);
+  await expect(link).toHaveAttribute("target", "_blank");
+  expect(requests, "nothing is loaded from the site before the link is followed").toEqual([]);
+
+  const opened = context.waitForEvent("page");
+  await link.click();
+  const docs = await opened;
+  await docs.waitForLoadState();
+  expect(docs.url()).toBe(`${DOCS}concepts/alert-groups/#dashboard`);
+  // The fragment stays in the browser: the site is asked for the page.
+  expect(requests).toEqual([{ url: `${DOCS}concepts/alert-groups/`, referer: undefined }]);
+  expect(await docs.evaluate(() => window.opener)).toBeNull();
+  await docs.close();
   expect(csp).toEqual([]);
 });
 

@@ -1501,6 +1501,7 @@
         "telegram": "Подключение Telegram"
       },
       "connections": "Подключения",
+      "dashboard": "Дашборд",
       "destination": {
         "bridge": "Место доставки через мост",
         "mattermost": "Место доставки Mattermost",

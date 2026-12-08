@@ -99,6 +99,7 @@
   "page.connection.slack": "messengers/slack.md",
   "page.connection.telegram": "messengers/telegram.md",
   "page.connections": "messengers/index.md",
+  "page.dashboard": "concepts/alert-groups.md#dashboard",
   "page.destination.bridge": "messengers/bridge.md#add-a-destination",
   "page.destination.mattermost": "messengers/mattermost.md#add-a-destination",
   "page.destination.slack": "messengers/slack.md#invite-the-bot-and-create-destinations",
