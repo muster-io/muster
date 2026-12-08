@@ -11,12 +11,22 @@
 // deleted; an end before the start is refused at the End field. The Route page has the same section; the Viewer
 // "mw-vera" sees the list and the sections without a button; the Audit log has `maintenance_window.created` and
 // `maintenance_window.updated` with their diff and names the Responder.
+//
+// Kept-back Alert Groups, Verification steps 1, 3 and 4 of their story (2 is in alert-group-list.spec.ts, 5 in
+// phone-width.spec.ts): the Team "payments-kb" reaches the Destination "kb-alerts" through the Route "kb-route". An
+// Alert Group of the Team made during a window of it shows on its page why it is kept back, with a link to the Team
+// page, where "End now" closes the window; its page then has no banner, and its Timeline says that the window was closed
+// early. A window that the development clock ends takes the banner away without a reload; an Alert Group that becomes
+// Urgent under a window that lets Urgent Alert Groups through is released; one resolved during a window reads "Not
+// posted: resolved during a Maintenance window" once the window is closed.
 
 import { type Locator, type Page, expect, test } from "@playwright/test";
 
 import {
   TEAM_SPEC_PASSWORD,
   adminApi,
+  advance,
+  alertGroupOf,
   alignBrowserClock,
   clearWindows,
   createRoute,
@@ -26,8 +36,13 @@ import {
   ensureTeam,
   expectNoHorizontalScroll,
   fakeIntegration,
+  fam,
   fireAlert,
+  notify,
+  removeConnection,
   removeIntegration,
+  removeRoute,
+  removeTeamsBySlug,
   shot,
   signIn,
   signInAdmin,
@@ -418,4 +433,283 @@ test("the Audit log has maintenance_window.created and maintenance_window.update
   await expect(updated.getByTestId("audit-diff")).toContainText("Closed early at:");
   await shot(page, "maintenance-audit-log-1280");
   expect(csp).toEqual([]);
+});
+
+async function endWindow(id: string): Promise<void> {
+  const admin = await adminApi();
+  try {
+    await admin.call("POST", `/api/v1/maintenance-windows/${id}/end`);
+  } finally {
+    await admin.dispose();
+  }
+}
+
+function keptBackBanner(page: Page): Locator {
+  return page.getByTestId("kept-back-banner");
+}
+
+function keptBackBadge(page: Page): Locator {
+  return page.getByTestId("alert-group-header").getByTestId("kept-back-badge");
+}
+
+function entry(page: Page, text: string): Locator {
+  return page.getByTestId("timeline-entry").filter({ hasText: text });
+}
+
+function deliveryState(page: Page): Locator {
+  return page.getByTestId("alert-group-deliveries").getByTestId("delivery-state");
+}
+
+test.describe("kept-back Alert Groups", () => {
+  test.describe.configure({ mode: "serial" });
+
+  const KB_TEAM = "payments-kb";
+  const KB_INTEGRATION = "kb-team";
+  const KB_ROUTE = "kb-route";
+  const KB_CONNECTION = "mm-kb";
+  const KB_DESTINATION = "kb-alerts";
+  const NOTHING_DELIVERED = "nothing is delivered and no Escalation chain runs.";
+  const kb = { team: "", integration: "" };
+
+  /** Removes what the tests of kept-back Alert Groups create, whatever an earlier run left. */
+  async function dropKeptBack(): Promise<void> {
+    const admin = await adminApi();
+    try {
+      const teams = await admin.call<{ items: { id: string; slug: string }[] }>(
+        "GET",
+        "/api/v1/teams?limit=500",
+      );
+      for (const team of teams.items.filter((t) => t.slug === KB_TEAM)) {
+        await clearWindows(admin, team.id);
+      }
+      await removeRoute(admin, KB_ROUTE);
+      await removeConnection(admin, KB_CONNECTION);
+      await removeIntegration(admin, KB_INTEGRATION);
+      await removeTeamsBySlug(admin, [KB_TEAM]);
+    } finally {
+      await admin.dispose();
+    }
+  }
+
+  test.beforeAll(async () => {
+    await dropKeptBack();
+    const admin = await adminApi();
+    try {
+      kb.team = await ensureTeam(admin, KB_TEAM);
+      const connection = await admin.call<{ id: string }>("POST", "/api/v1/connections", {
+        type: "mattermost",
+        name: KB_CONNECTION,
+        server_url: "http://127.0.0.1:18065",
+        bot_token: "mm-dev-token",
+        proxy: { enabled: false },
+        limiter: { limit: 50, per_seconds: 1 },
+      });
+      const nobody = { everyone: "none", user_ids: [], groups: [] };
+      const destination = await admin.call<{ destination: { id: string } }>(
+        "POST",
+        "/api/v1/destinations",
+        {
+          type: "mattermost",
+          name: KB_DESTINATION,
+          connection_id: connection.id,
+          team_id: "team-dev",
+          channel_id: "ch-alerts-prod",
+          mentions: Object.fromEntries(
+            [
+              "new_alert_group",
+              "new_alerts",
+              "reopen",
+              "ack_timeout",
+              "snooze_ended",
+              "rise_to_urgent",
+            ].map((k) => [k, nobody]),
+          ),
+          limiter: { limit: 50, per_seconds: 1 },
+        },
+      );
+      const profiles = await admin.call<{ items: { id: string; policy: unknown }[] }>(
+        "GET",
+        "/api/v1/route-profiles",
+      );
+      await admin.call("POST", "/api/v1/routes", {
+        name: KB_ROUTE,
+        matchers: [{ label: "team", op: "=", value: KB_TEAM }],
+        group_key: ["alertname"],
+        destination_ids: [destination.destination.id],
+        policy: profiles.items.find((p) => p.id === "paging")?.policy,
+      });
+    } finally {
+      await admin.dispose();
+    }
+    kb.integration = await fakeIntegration(KB_INTEGRATION);
+  });
+
+  test.afterAll(async () => {
+    await dropKeptBack();
+  });
+
+  /** Opens a window on the Team "payments-kb" from the business clock's now for the minutes, through the API. */
+  async function openWindow(
+    minutes: number,
+    urgentPasses = false,
+  ): Promise<{ id: string; end: string }> {
+    const admin = await adminApi();
+    try {
+      const now = await businessNow();
+      return await admin.call<{ id: string; end: string }>("POST", "/api/v1/maintenance-windows", {
+        object: { type: "team", id: kb.team },
+        start: now.toISOString(),
+        end: new Date(now.getTime() + minutes * 60 * 1000).toISOString(),
+        reason: "kept back",
+        urgent_passes: urgentPasses,
+      });
+    } finally {
+      await admin.dispose();
+    }
+  }
+
+  /** Fires an Alert of the Team "payments-kb" in a group of its own and returns its Alert Group. */
+  async function fireTeamAlert(name: string, severity = "warning"): Promise<string> {
+    await fireAlert(kb.integration, KB_INTEGRATION, name, {
+      alertname: name,
+      team: KB_TEAM,
+      severity,
+    });
+    return alertGroupOf(kb.integration, name);
+  }
+
+  test("the page of a kept-back Alert Group says why with a link to the Team page, where End now takes the banner away", async ({
+    page,
+  }) => {
+    test.setTimeout(150_000);
+    const csp = watchCsp(page);
+    await signInAdmin(page);
+    await alignBrowserClock(page);
+
+    // 1. A window on the Team from its page, then an Alert Group of the Team alone.
+    await page.goto(`/teams/${kb.team}`);
+    const end = await startFromPreset(page, kb.team, "30 minutes", "deploy");
+    const until = windowTimeText(end, await businessNow());
+    const id = await fireTeamAlert(`KbPayments${run}`);
+    await page.goto(`/alert-groups/${id}`);
+    await expect(keptBackBanner(page)).toHaveText(
+      `Kept back by the Maintenance window of ${KB_TEAM} until ${until}: ${NOTHING_DELIVERED}`,
+    );
+    await expect(keptBackBadge(page)).toHaveText("Kept back");
+    const started = entry(page, "Kept back by a Maintenance window");
+    await expect(started.getByTestId("timeline-quiet")).toHaveText("Quiet");
+    await expect(started.getByTestId("timeline-maintenance-window")).toContainText(
+      `Team ${KB_TEAM}, `,
+    );
+    // Nothing is delivered while it is kept back.
+    await expect(deliveryState(page)).toHaveText("Pending");
+    await expectNoHorizontalScroll(page);
+    await shot(page, "kept-back-page-1280");
+
+    // 3. The link opens the Team page, where "End now" closes the window.
+    await keptBackBanner(page).getByRole("link", { name: KB_TEAM }).click();
+    await expect(page).toHaveURL(new RegExp(`/teams/${kb.team}$`));
+    await windows(page).first().getByRole("button", { name: "End now" }).click();
+    await expect(banner(page)).toHaveCount(0);
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`/alert-groups/${id}$`));
+    await expect(keptBackBanner(page)).toHaveCount(0);
+    await expect(keptBackBadge(page)).toHaveCount(0);
+    const closed = entry(page, "No longer kept back: the Maintenance window was closed early");
+    await expect(closed.getByTestId("timeline-loud")).toHaveText("Loud");
+    await expect(closed.getByTestId("timeline-maintenance-window")).toContainText(
+      `Team ${KB_TEAM}, `,
+    );
+    // Published once no window keeps it back.
+    await expect(deliveryState(page)).toHaveText(/^Delivered/);
+    await shot(page, "kept-back-closed-1280");
+    expect(csp).toEqual([]);
+  });
+
+  test("the banner goes without a reload when the development clock reaches the end of the window", async ({
+    page,
+  }) => {
+    test.setTimeout(150_000);
+    const csp = watchCsp(page);
+    await signInAdmin(page);
+    await alignBrowserClock(page);
+    const opened = await openWindow(10);
+    const id = await fireTeamAlert(`KbClock${run}`);
+    await page.goto(`/alert-groups/${id}`);
+    await expect(keptBackBanner(page)).toHaveText(
+      `Kept back by the Maintenance window of ${KB_TEAM} until ${windowTimeText(opened.end, await businessNow())}: ${NOTHING_DELIVERED}`,
+    );
+    await advance(11 * 60);
+    await expect(keptBackBanner(page)).toHaveCount(0);
+    await expect(keptBackBadge(page)).toHaveCount(0);
+    await expect(
+      entry(page, "No longer kept back: the Maintenance window ended").getByTestId("timeline-loud"),
+    ).toHaveText("Loud");
+    expect(csp).toEqual([]);
+  });
+
+  test("an Alert Group that becomes Urgent under a window letting Urgent Alert Groups through is released, and its Timeline says why", async ({
+    page,
+  }) => {
+    test.setTimeout(150_000);
+    const csp = watchCsp(page);
+    const opened = await openWindow(30, true);
+    const name = `KbUrgent${run}`;
+    const id = await fireTeamAlert(name);
+    await signInAdmin(page);
+    await alignBrowserClock(page);
+    await page.goto(`/alert-groups/${id}`);
+    await expect(keptBackBanner(page)).toBeVisible();
+    // A critical Alert joins it: it becomes Urgent, and the window lets it through.
+    await fam("PUT", `/groups/${name}/alerts/two`, {
+      labels: { alertname: name, team: KB_TEAM, severity: "critical", pod: "b" },
+      annotations: { summary: `${name} is critical` },
+    });
+    await notify(kb.integration, name, { reason: "group changed" });
+    await expect(keptBackBanner(page)).toHaveCount(0);
+    await expect(
+      entry(
+        page,
+        "No longer kept back: it became Urgent, and every window that kept it back lets Urgent Alert Groups through",
+      ),
+    ).toHaveCount(1);
+    await endWindow(opened.id);
+    expect(csp).toEqual([]);
+  });
+
+  test("an Alert Group resolved during a window reads Not posted: resolved during a Maintenance window", async ({
+    page,
+  }) => {
+    test.setTimeout(150_000);
+    const csp = watchCsp(page);
+    const opened = await openWindow(30);
+    const id = await fireTeamAlert(`KbResolved${run}`);
+    await signInAdmin(page);
+    await alignBrowserClock(page);
+    await page.goto(`/alert-groups/${id}`);
+    await expect(keptBackBanner(page)).toBeVisible();
+    // 4. Its Commands work while it is kept back: Resolve, then the window is closed.
+    const number = await page.getByTestId("alert-group-number").textContent();
+    await page.getByRole("button", { name: "Resolve", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: `Resolve ${number ?? ""}` });
+    await dialog.getByRole("button", { name: "Resolve", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(
+      page.getByTestId("alert-group-header").getByTestId("alert-group-status"),
+    ).toHaveText("Resolved");
+    await endWindow(opened.id);
+    await expect(keptBackBanner(page)).toHaveCount(0);
+    await expect(deliveryState(page)).toHaveText(
+      "Not posted: resolved during a Maintenance window",
+    );
+    await expect(
+      page.getByTestId("alert-group-deliveries").getByTestId("delivery-row"),
+    ).toHaveAttribute("data-state", "withheld");
+    await expect(
+      entry(page, "No longer kept back: the Maintenance window was closed early"),
+    ).toHaveCount(1);
+    await expectNoHorizontalScroll(page);
+    await shot(page, "kept-back-not-posted-1280");
+    expect(csp).toEqual([]);
+  });
 });
