@@ -1226,6 +1226,28 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#the-order-of-the-blocks" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        The order of the blocks
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#examples" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Examples
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3794,6 +3816,28 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#the-order-of-the-blocks" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        The order of the blocks
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#examples" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Examples
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -5053,8 +5097,15 @@ tag, or as a field.</dd>
 <dt><code>status</code></dt>
 <dd><code>key</code> (<code>firing</code>, <code>acknowledged</code>, <code>snoozed</code> or <code>resolved</code>) for your colour or emoji, and <code>word</code>, the status in the
 Route's language.</dd>
+<dt><code>order</code></dt>
+<dd>The four movable blocks — <code>fields</code>, <code>text</code> (the summary and the description), <code>labels</code> and <code>alerts</code> — in the order of
+the Route's <a href="../../configure/messages-and-templates/#message-layout">message layout</a>, each once. See
+<a href="#the-order-of-the-blocks">The order of the blocks</a>.</dd>
 <dt><code>fields</code></dt>
-<dd>A list of <code>name</code> and <code>value</code>: Severity, Route, Teams (left out when the Alert Group has none) and Started.</dd>
+<dd>A list of <code>name</code> and <code>value</code>, in the order of the Route's message layout: by default Severity, Route, Teams (left
+out when the Alert Group has none) and Started. A Route may add "Firing / total", such as <code>2 / 3</code>, and any label by
+its name, with its value, "3 values" when the firing Alerts differ, left out when no Alert has it. Write them as
+they come.</dd>
 <dt><code>summary</code> and <code>description</code></dt>
 <dd>Two texts, empty when there is none.</dd>
 <dt><code>labels</code></dt>
@@ -5096,13 +5147,42 @@ open.</p>
 <p><strong>When Muster shortens the <code>body</code></strong> to <code>limits.max_body_length</code>, it shortens <code>layout</code> the same way: the description
 first, then the Alerts, the summary and the labels, while the title, the status, the fields, the people and the links
 stay. A bridge that has to cut more cuts in the same order.</p>
-<p><strong>A <code>layout</code> that does not match the protocol</strong> is no reason to refuse the message. The libraries for Go and Python,
-from 0.1.1, drop it, accept the message and give your code <code>Layout</code> nil, or <code>layout</code> <code>None</code>, so that you render the
-<code>body</code>, and log one warning with the place and the reason, never the content. A bridge without a library does the same:
-it treats a <code>layout</code> it cannot read as absent.</p>
+<p><strong>A <code>layout</code> that does not match the protocol</strong> is no reason to refuse the message, and an <code>order</code> that does not match
+it — a block other than the four, one twice, or fewer or more than four — makes the whole <code>layout</code> one that does not.
+The libraries for Go and Python, from 0.1.1, drop such a layout, and so do the library releases that carry <code>order</code>:
+they accept the message and give your code <code>Layout</code> nil, or <code>layout</code> <code>None</code>, so that you render the <code>body</code>, and log one
+warning with the place and the reason, never the content. A bridge without a library does the same: it treats a
+<code>layout</code> it cannot read as absent.</p>
+<h3 id="the-order-of-the-blocks">The order of the blocks<a class="headerlink" href="#the-order-of-the-blocks" title="Permanent link">&para;</a></h3>
+<p>An Admin chooses the order of the blocks of a Route's message in
+<a href="../../configure/messages-and-templates/#message-layout">the message layout editor</a>, and <code>order</code> carries it. Muster sends
+<code>order</code> with every <code>layout</code>, in Muster's default order <code>fields</code>, <code>text</code>, <code>labels</code>, <code>alerts</code> when the Route has no layout
+of its own:</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="w"> </span><span class="nt">"order"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"alerts"</span><span class="p">,</span><span class="w"> </span><span class="s2">"fields"</span><span class="p">,</span><span class="w"> </span><span class="s2">"text"</span><span class="p">,</span><span class="w"> </span><span class="s2">"labels"</span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
+</code></pre></div>
+<ul>
+<li>The names are the four movable blocks, each once, in the layout's order. They sit between the title with the status
+  and the notices.</li>
+<li><strong>A block that the Route hides keeps its place in <code>order</code> and is empty in <code>layout</code></strong>: <code>fields</code> or <code>labels</code> is an empty
+  list, <code>summary</code> and <code>description</code> are empty texts, <code>alerts</code> is <code>null</code>. Skip the empty block and write the rest in
+  order.</li>
+<li>The title with the status, the notices, the people, the links and the buttons are not in <code>order</code>: they never move.</li>
+<li><strong>A bridge that renders <code>layout</code> natively follows <code>order</code></strong>; one that ignores it keeps its own order, and nothing
+  breaks. A <code>layout</code> without <code>order</code>, from an earlier version of Muster, is in the default order. A bridge that renders
+  <code>body</code> gets it in the layout's order already.</li>
+</ul>
+<p>The Go library's <code>Layout.Order</code> is a pointer to a slice of <code>bridge.LayoutBlock</code>, nil when Muster sends none, and the
+Python library's <code>layout.order</code> is a list of <code>LayoutBlock</code>, <code>None</code> when Muster sends none. <code>LayoutBlock</code> is a string
+type, so the examples below compare its values with <code>"fields"</code>, <code>"text"</code>, <code>"labels"</code> and <code>"alerts"</code>. The libraries
+drop a <code>layout</code> whose <code>order</code> does not match the protocol before your code runs, as they drop any other invalid
+<code>layout</code>.
+The library releases that carry <code>order</code> are the ones whose notes say so; an earlier release does not give your code the
+field.</p>
+<h3 id="examples">Examples<a class="headerlink" href="#examples" title="Permanent link">&para;</a></h3>
 <p>The examples below render the message for Parley, the fictional messenger of <a href="#start-with-a-library">Start with a library</a>.
 Parley reads <code>*bold*</code>, <code>~strikethrough~</code>, <code>`code`</code> and <code>&lt;@id&gt;</code> mentions, so a hashtag <code>#42</code> and the other
-characters it reads are escaped. They print the same lines for the same message:</p>
+characters it reads are escaped. They lay the movable blocks out by <code>order</code>, and print the same lines for the same
+message; for the default order they are:</p>
 <div class="highlight"><pre><span></span><code>*Acknowledged* KubernetesContainerOOMKilled
 Alert Group 1287
 Severity: warning
@@ -5149,35 +5229,17 @@ library has checked it against the protocol before it calls your code.</p>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">    </span><span class="nx">add</span><span class="p">(</span><span class="s">"*%s* %s"</span><span class="p">,</span><span class="w"> </span><span class="nx">parleyEscape</span><span class="p">(</span><span class="nx">l</span><span class="p">.</span><span class="nx">Status</span><span class="p">.</span><span class="nx">Word</span><span class="p">),</span><span class="w"> </span><span class="nx">parleyEscape</span><span class="p">(</span><span class="nx">l</span><span class="p">.</span><span class="nx">Title</span><span class="p">))</span>
 <span class="w">    </span><span class="nx">add</span><span class="p">(</span><span class="s">"Alert Group %d"</span><span class="p">,</span><span class="w"> </span><span class="nx">l</span><span class="p">.</span><span class="nx">Number</span><span class="p">)</span>
-<span class="w">    </span><span class="k">for</span><span class="w"> </span><span class="nx">_</span><span class="p">,</span><span class="w"> </span><span class="nx">f</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="k">range</span><span class="w"> </span><span class="nx">l</span><span class="p">.</span><span class="nx">Fields</span><span class="w"> </span><span class="p">{</span>
-<span class="w">        </span><span class="nx">add</span><span class="p">(</span><span class="s">"%s: %s"</span><span class="p">,</span><span class="w"> </span><span class="nx">parleyEscape</span><span class="p">(</span><span class="nx">f</span><span class="p">.</span><span class="nx">Name</span><span class="p">),</span><span class="w"> </span><span class="nx">parleyEscape</span><span class="p">(</span><span class="nx">f</span><span class="p">.</span><span class="nx">Value</span><span class="p">))</span>
-<span class="w">    </span><span class="p">}</span>
-<span class="w">    </span><span class="k">for</span><span class="w"> </span><span class="nx">_</span><span class="p">,</span><span class="w"> </span><span class="nx">text</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="k">range</span><span class="w"> </span><span class="p">[]</span><span class="kt">string</span><span class="p">{</span><span class="nx">l</span><span class="p">.</span><span class="nx">Summary</span><span class="p">,</span><span class="w"> </span><span class="nx">l</span><span class="p">.</span><span class="nx">Description</span><span class="p">}</span><span class="w"> </span><span class="p">{</span>
-<span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="nx">text</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="s">""</span><span class="w"> </span><span class="p">{</span>
-<span class="w">            </span><span class="nx">lines</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">append</span><span class="p">(</span><span class="nx">lines</span><span class="p">,</span><span class="w"> </span><span class="nx">parleyEscape</span><span class="p">(</span><span class="nx">text</span><span class="p">))</span>
+<span class="w">    </span><span class="c1">// The four movable blocks come in the layout's order. A bridge that ignores order keeps an order of its own, which</span>
+<span class="w">    </span><span class="c1">// is also what this one does for a layout from a version of Muster that sends none.</span>
+<span class="w">    </span><span class="nx">order</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="p">[]</span><span class="kt">string</span><span class="p">{</span><span class="s">"fields"</span><span class="p">,</span><span class="w"> </span><span class="s">"text"</span><span class="p">,</span><span class="w"> </span><span class="s">"labels"</span><span class="p">,</span><span class="w"> </span><span class="s">"alerts"</span><span class="p">}</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="nx">l</span><span class="p">.</span><span class="nx">Order</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="kc">nil</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="nx">order</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">order</span><span class="p">[:</span><span class="mi">0</span><span class="p">]</span>
+<span class="w">        </span><span class="k">for</span><span class="w"> </span><span class="nx">_</span><span class="p">,</span><span class="w"> </span><span class="nx">block</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="k">range</span><span class="w"> </span><span class="o">*</span><span class="nx">l</span><span class="p">.</span><span class="nx">Order</span><span class="w"> </span><span class="p">{</span>
+<span class="w">            </span><span class="nx">order</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">append</span><span class="p">(</span><span class="nx">order</span><span class="p">,</span><span class="w"> </span><span class="kt">string</span><span class="p">(</span><span class="nx">block</span><span class="p">))</span>
 <span class="w">        </span><span class="p">}</span>
 <span class="w">    </span><span class="p">}</span>
-<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="nb">len</span><span class="p">(</span><span class="nx">l</span><span class="p">.</span><span class="nx">Labels</span><span class="p">)</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mi">0</span><span class="w"> </span><span class="p">{</span>
-<span class="w">        </span><span class="nx">pairs</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nb">make</span><span class="p">([]</span><span class="kt">string</span><span class="p">,</span><span class="w"> </span><span class="nb">len</span><span class="p">(</span><span class="nx">l</span><span class="p">.</span><span class="nx">Labels</span><span class="p">))</span>
-<span class="w">        </span><span class="k">for</span><span class="w"> </span><span class="nx">i</span><span class="p">,</span><span class="w"> </span><span class="nx">label</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="k">range</span><span class="w"> </span><span class="nx">l</span><span class="p">.</span><span class="nx">Labels</span><span class="w"> </span><span class="p">{</span>
-<span class="w">            </span><span class="nx">pairs</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">parleyEscape</span><span class="p">(</span><span class="nx">label</span><span class="p">.</span><span class="nx">Key</span><span class="p">)</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="s">"="</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="nx">parleyEscape</span><span class="p">(</span><span class="nx">label</span><span class="p">.</span><span class="nx">Value</span><span class="p">)</span>
-<span class="w">        </span><span class="p">}</span>
-<span class="w">        </span><span class="nx">lines</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">append</span><span class="p">(</span><span class="nx">lines</span><span class="p">,</span><span class="w"> </span><span class="nx">strings</span><span class="p">.</span><span class="nx">Join</span><span class="p">(</span><span class="nx">pairs</span><span class="p">,</span><span class="w"> </span><span class="s">" · "</span><span class="p">))</span>
-<span class="w">    </span><span class="p">}</span>
-<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="nx">a</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nx">l</span><span class="p">.</span><span class="nx">Alerts</span><span class="p">;</span><span class="w"> </span><span class="nx">a</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="kc">nil</span><span class="w"> </span><span class="p">{</span>
-<span class="w">        </span><span class="nx">values</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nb">make</span><span class="p">([]</span><span class="kt">string</span><span class="p">,</span><span class="w"> </span><span class="nb">len</span><span class="p">(</span><span class="nx">a</span><span class="p">.</span><span class="nx">Values</span><span class="p">))</span>
-<span class="w">        </span><span class="k">for</span><span class="w"> </span><span class="nx">i</span><span class="p">,</span><span class="w"> </span><span class="nx">v</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="k">range</span><span class="w"> </span><span class="nx">a</span><span class="p">.</span><span class="nx">Values</span><span class="w"> </span><span class="p">{</span>
-<span class="w">            </span><span class="nx">values</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">parleyEscape</span><span class="p">(</span><span class="nx">v</span><span class="p">.</span><span class="nx">Value</span><span class="p">)</span>
-<span class="w">            </span><span class="k">if</span><span class="w"> </span><span class="nx">v</span><span class="p">.</span><span class="nx">Resolved</span><span class="w"> </span><span class="p">{</span>
-<span class="w">                </span><span class="nx">values</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"~"</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="nx">values</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="s">"~"</span>
-<span class="w">            </span><span class="p">}</span>
-<span class="w">        </span><span class="p">}</span>
-<span class="w">        </span><span class="nx">line</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nx">parleyEscape</span><span class="p">(</span><span class="nx">a</span><span class="p">.</span><span class="nx">Label</span><span class="p">)</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="s">": "</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="nx">strings</span><span class="p">.</span><span class="nx">Join</span><span class="p">(</span><span class="nx">values</span><span class="p">,</span><span class="w"> </span><span class="s">", "</span><span class="p">)</span>
-<span class="w">        </span><span class="c1">// The bridge counts what it does not show: Muster sends the total, not "…and K more".</span>
-<span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="nx">more</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nx">a</span><span class="p">.</span><span class="nx">Total</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="nb">len</span><span class="p">(</span><span class="nx">a</span><span class="p">.</span><span class="nx">Values</span><span class="p">);</span><span class="w"> </span><span class="nx">more</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mi">0</span><span class="w"> </span><span class="p">{</span>
-<span class="w">            </span><span class="nx">line</span><span class="w"> </span><span class="o">+=</span><span class="w"> </span><span class="nx">fmt</span><span class="p">.</span><span class="nx">Sprintf</span><span class="p">(</span><span class="s">" …and %d more"</span><span class="p">,</span><span class="w"> </span><span class="nx">more</span><span class="p">)</span>
-<span class="w">        </span><span class="p">}</span>
-<span class="w">        </span><span class="nx">lines</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">append</span><span class="p">(</span><span class="nx">lines</span><span class="p">,</span><span class="w"> </span><span class="nx">line</span><span class="p">)</span>
+<span class="w">    </span><span class="k">for</span><span class="w"> </span><span class="nx">_</span><span class="p">,</span><span class="w"> </span><span class="nx">block</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="k">range</span><span class="w"> </span><span class="nx">order</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="nx">lines</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">append</span><span class="p">(</span><span class="nx">lines</span><span class="p">,</span><span class="w"> </span><span class="nx">renderBlock</span><span class="p">(</span><span class="nx">l</span><span class="p">,</span><span class="w"> </span><span class="nx">block</span><span class="p">)...)</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">    </span><span class="k">for</span><span class="w"> </span><span class="nx">_</span><span class="p">,</span><span class="w"> </span><span class="nx">notice</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="k">range</span><span class="w"> </span><span class="nx">notices</span><span class="w"> </span><span class="p">{</span>
 <span class="w">        </span><span class="nx">lines</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">append</span><span class="p">(</span><span class="nx">lines</span><span class="p">,</span><span class="w"> </span><span class="nx">parleyEscape</span><span class="p">(</span><span class="nx">notice</span><span class="p">))</span>
@@ -5196,6 +5258,49 @@ library has checked it against the protocol before it calls your code.</p>
 <span class="w">        </span><span class="nx">add</span><span class="p">(</span><span class="s">"%s: %s"</span><span class="p">,</span><span class="w"> </span><span class="nx">parleyEscape</span><span class="p">(</span><span class="nx">link</span><span class="p">.</span><span class="nx">Label</span><span class="p">),</span><span class="w"> </span><span class="nx">link</span><span class="p">.</span><span class="nx">Url</span><span class="p">)</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="nx">strings</span><span class="p">.</span><span class="nx">Join</span><span class="p">(</span><span class="nx">lines</span><span class="p">,</span><span class="w"> </span><span class="s">"\n"</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="c1">// renderBlock writes the lines of one movable block. A block that the Route hides keeps its place in order and is empty</span>
+<span class="c1">// in the layout, so it writes no line.</span>
+<span class="kd">func</span><span class="w"> </span><span class="nx">renderBlock</span><span class="p">(</span><span class="nx">l</span><span class="w"> </span><span class="o">*</span><span class="nx">bridge</span><span class="p">.</span><span class="nx">Layout</span><span class="p">,</span><span class="w"> </span><span class="nx">block</span><span class="w"> </span><span class="kt">string</span><span class="p">)</span><span class="w"> </span><span class="p">[]</span><span class="kt">string</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="kd">var</span><span class="w"> </span><span class="nx">lines</span><span class="w"> </span><span class="p">[]</span><span class="kt">string</span>
+<span class="w">    </span><span class="k">switch</span><span class="w"> </span><span class="nx">block</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">case</span><span class="w"> </span><span class="s">"fields"</span><span class="p">:</span>
+<span class="w">        </span><span class="k">for</span><span class="w"> </span><span class="nx">_</span><span class="p">,</span><span class="w"> </span><span class="nx">f</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="k">range</span><span class="w"> </span><span class="nx">l</span><span class="p">.</span><span class="nx">Fields</span><span class="w"> </span><span class="p">{</span>
+<span class="w">            </span><span class="nx">lines</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">append</span><span class="p">(</span><span class="nx">lines</span><span class="p">,</span><span class="w"> </span><span class="nx">parleyEscape</span><span class="p">(</span><span class="nx">f</span><span class="p">.</span><span class="nx">Name</span><span class="p">)</span><span class="o">+</span><span class="s">": "</span><span class="o">+</span><span class="nx">parleyEscape</span><span class="p">(</span><span class="nx">f</span><span class="p">.</span><span class="nx">Value</span><span class="p">))</span>
+<span class="w">        </span><span class="p">}</span>
+<span class="w">    </span><span class="k">case</span><span class="w"> </span><span class="s">"text"</span><span class="p">:</span>
+<span class="w">        </span><span class="k">for</span><span class="w"> </span><span class="nx">_</span><span class="p">,</span><span class="w"> </span><span class="nx">text</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="k">range</span><span class="w"> </span><span class="p">[]</span><span class="kt">string</span><span class="p">{</span><span class="nx">l</span><span class="p">.</span><span class="nx">Summary</span><span class="p">,</span><span class="w"> </span><span class="nx">l</span><span class="p">.</span><span class="nx">Description</span><span class="p">}</span><span class="w"> </span><span class="p">{</span>
+<span class="w">            </span><span class="k">if</span><span class="w"> </span><span class="nx">text</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="s">""</span><span class="w"> </span><span class="p">{</span>
+<span class="w">                </span><span class="nx">lines</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">append</span><span class="p">(</span><span class="nx">lines</span><span class="p">,</span><span class="w"> </span><span class="nx">parleyEscape</span><span class="p">(</span><span class="nx">text</span><span class="p">))</span>
+<span class="w">            </span><span class="p">}</span>
+<span class="w">        </span><span class="p">}</span>
+<span class="w">    </span><span class="k">case</span><span class="w"> </span><span class="s">"labels"</span><span class="p">:</span>
+<span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="nb">len</span><span class="p">(</span><span class="nx">l</span><span class="p">.</span><span class="nx">Labels</span><span class="p">)</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mi">0</span><span class="w"> </span><span class="p">{</span>
+<span class="w">            </span><span class="nx">pairs</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nb">make</span><span class="p">([]</span><span class="kt">string</span><span class="p">,</span><span class="w"> </span><span class="nb">len</span><span class="p">(</span><span class="nx">l</span><span class="p">.</span><span class="nx">Labels</span><span class="p">))</span>
+<span class="w">            </span><span class="k">for</span><span class="w"> </span><span class="nx">i</span><span class="p">,</span><span class="w"> </span><span class="nx">label</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="k">range</span><span class="w"> </span><span class="nx">l</span><span class="p">.</span><span class="nx">Labels</span><span class="w"> </span><span class="p">{</span>
+<span class="w">                </span><span class="nx">pairs</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">parleyEscape</span><span class="p">(</span><span class="nx">label</span><span class="p">.</span><span class="nx">Key</span><span class="p">)</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="s">"="</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="nx">parleyEscape</span><span class="p">(</span><span class="nx">label</span><span class="p">.</span><span class="nx">Value</span><span class="p">)</span>
+<span class="w">            </span><span class="p">}</span>
+<span class="w">            </span><span class="nx">lines</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">append</span><span class="p">(</span><span class="nx">lines</span><span class="p">,</span><span class="w"> </span><span class="nx">strings</span><span class="p">.</span><span class="nx">Join</span><span class="p">(</span><span class="nx">pairs</span><span class="p">,</span><span class="w"> </span><span class="s">" · "</span><span class="p">))</span>
+<span class="w">        </span><span class="p">}</span>
+<span class="w">    </span><span class="k">case</span><span class="w"> </span><span class="s">"alerts"</span><span class="p">:</span>
+<span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="nx">a</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nx">l</span><span class="p">.</span><span class="nx">Alerts</span><span class="p">;</span><span class="w"> </span><span class="nx">a</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="kc">nil</span><span class="w"> </span><span class="p">{</span>
+<span class="w">            </span><span class="nx">values</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nb">make</span><span class="p">([]</span><span class="kt">string</span><span class="p">,</span><span class="w"> </span><span class="nb">len</span><span class="p">(</span><span class="nx">a</span><span class="p">.</span><span class="nx">Values</span><span class="p">))</span>
+<span class="w">            </span><span class="k">for</span><span class="w"> </span><span class="nx">i</span><span class="p">,</span><span class="w"> </span><span class="nx">v</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="k">range</span><span class="w"> </span><span class="nx">a</span><span class="p">.</span><span class="nx">Values</span><span class="w"> </span><span class="p">{</span>
+<span class="w">                </span><span class="nx">values</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">parleyEscape</span><span class="p">(</span><span class="nx">v</span><span class="p">.</span><span class="nx">Value</span><span class="p">)</span>
+<span class="w">                </span><span class="k">if</span><span class="w"> </span><span class="nx">v</span><span class="p">.</span><span class="nx">Resolved</span><span class="w"> </span><span class="p">{</span>
+<span class="w">                    </span><span class="nx">values</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"~"</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="nx">values</span><span class="p">[</span><span class="nx">i</span><span class="p">]</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="s">"~"</span>
+<span class="w">                </span><span class="p">}</span>
+<span class="w">            </span><span class="p">}</span>
+<span class="w">            </span><span class="nx">line</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nx">parleyEscape</span><span class="p">(</span><span class="nx">a</span><span class="p">.</span><span class="nx">Label</span><span class="p">)</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="s">": "</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="nx">strings</span><span class="p">.</span><span class="nx">Join</span><span class="p">(</span><span class="nx">values</span><span class="p">,</span><span class="w"> </span><span class="s">", "</span><span class="p">)</span>
+<span class="w">            </span><span class="c1">// The bridge counts what it does not show: Muster sends the total, not "…and K more".</span>
+<span class="w">            </span><span class="k">if</span><span class="w"> </span><span class="nx">more</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="nx">a</span><span class="p">.</span><span class="nx">Total</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="nb">len</span><span class="p">(</span><span class="nx">a</span><span class="p">.</span><span class="nx">Values</span><span class="p">);</span><span class="w"> </span><span class="nx">more</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mi">0</span><span class="w"> </span><span class="p">{</span>
+<span class="w">                </span><span class="nx">line</span><span class="w"> </span><span class="o">+=</span><span class="w"> </span><span class="nx">fmt</span><span class="p">.</span><span class="nx">Sprintf</span><span class="p">(</span><span class="s">" …and %d more"</span><span class="p">,</span><span class="w"> </span><span class="nx">more</span><span class="p">)</span>
+<span class="w">            </span><span class="p">}</span>
+<span class="w">            </span><span class="nx">lines</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">append</span><span class="p">(</span><span class="nx">lines</span><span class="p">,</span><span class="w"> </span><span class="nx">line</span><span class="p">)</span>
+<span class="w">        </span><span class="p">}</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="nx">lines</span>
 <span class="p">}</span>
 </code></pre></div>
 <p><code>PostMessage</code> and <code>EditMessage</code> choose between the two, as the sketch of <a href="#the-go-library">The Go library</a> renders the
@@ -5253,17 +5358,11 @@ library has checked it against the protocol before it calls your code.</p>
         <span class="n">lines</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="sa">f</span><span class="s2">"*</span><span class="si">{</span><span class="n">parley_escape</span><span class="p">(</span><span class="n">notices</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="mi">0</span><span class="p">))</span><span class="si">}</span><span class="s2">*"</span><span class="p">)</span>
     <span class="n">lines</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="sa">f</span><span class="s2">"*</span><span class="si">{</span><span class="n">parley_escape</span><span class="p">(</span><span class="n">layout</span><span class="o">.</span><span class="n">status</span><span class="o">.</span><span class="n">word</span><span class="p">)</span><span class="si">}</span><span class="s2">* </span><span class="si">{</span><span class="n">parley_escape</span><span class="p">(</span><span class="n">layout</span><span class="o">.</span><span class="n">title</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
     <span class="n">lines</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Alert Group </span><span class="si">{</span><span class="n">layout</span><span class="o">.</span><span class="n">number</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-    <span class="n">lines</span> <span class="o">+=</span> <span class="p">[</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">parley_escape</span><span class="p">(</span><span class="n">f</span><span class="o">.</span><span class="n">name</span><span class="p">)</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">parley_escape</span><span class="p">(</span><span class="n">f</span><span class="o">.</span><span class="n">value</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span> <span class="k">for</span> <span class="n">f</span> <span class="ow">in</span> <span class="n">layout</span><span class="o">.</span><span class="n">fields</span><span class="p">]</span>
-    <span class="n">lines</span> <span class="o">+=</span> <span class="p">[</span><span class="n">parley_escape</span><span class="p">(</span><span class="n">text</span><span class="p">)</span> <span class="k">for</span> <span class="n">text</span> <span class="ow">in</span> <span class="p">(</span><span class="n">layout</span><span class="o">.</span><span class="n">summary</span><span class="p">,</span> <span class="n">layout</span><span class="o">.</span><span class="n">description</span><span class="p">)</span> <span class="k">if</span> <span class="n">text</span><span class="p">]</span>
-    <span class="k">if</span> <span class="n">layout</span><span class="o">.</span><span class="n">labels</span><span class="p">:</span>
-        <span class="n">lines</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="s2">" · "</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">parley_escape</span><span class="p">(</span><span class="n">l</span><span class="o">.</span><span class="n">key</span><span class="p">)</span><span class="si">}</span><span class="s2">=</span><span class="si">{</span><span class="n">parley_escape</span><span class="p">(</span><span class="n">l</span><span class="o">.</span><span class="n">value</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span> <span class="k">for</span> <span class="n">l</span> <span class="ow">in</span> <span class="n">layout</span><span class="o">.</span><span class="n">labels</span><span class="p">))</span>
-    <span class="k">if</span> <span class="n">layout</span><span class="o">.</span><span class="n">alerts</span><span class="p">:</span>
-        <span class="n">values</span> <span class="o">=</span> <span class="p">[</span><span class="sa">f</span><span class="s2">"~</span><span class="si">{</span><span class="n">parley_escape</span><span class="p">(</span><span class="n">v</span><span class="o">.</span><span class="n">value</span><span class="p">)</span><span class="si">}</span><span class="s2">~"</span> <span class="k">if</span> <span class="n">v</span><span class="o">.</span><span class="n">resolved</span> <span class="k">else</span> <span class="n">parley_escape</span><span class="p">(</span><span class="n">v</span><span class="o">.</span><span class="n">value</span><span class="p">)</span> <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">layout</span><span class="o">.</span><span class="n">alerts</span><span class="o">.</span><span class="n">values</span><span class="p">]</span>
-        <span class="n">line</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">parley_escape</span><span class="p">(</span><span class="n">layout</span><span class="o">.</span><span class="n">alerts</span><span class="o">.</span><span class="n">label</span><span class="p">)</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="s1">', '</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">values</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
-        <span class="c1"># The bridge counts what it does not show: Muster sends the total, not "…and K more".</span>
-        <span class="k">if</span> <span class="p">(</span><span class="n">more</span> <span class="o">:=</span> <span class="n">layout</span><span class="o">.</span><span class="n">alerts</span><span class="o">.</span><span class="n">total</span> <span class="o">-</span> <span class="nb">len</span><span class="p">(</span><span class="n">values</span><span class="p">))</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
-            <span class="n">line</span> <span class="o">+=</span> <span class="sa">f</span><span class="s2">" …and </span><span class="si">{</span><span class="n">more</span><span class="si">}</span><span class="s2"> more"</span>
-        <span class="n">lines</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">line</span><span class="p">)</span>
+    <span class="c1"># The four movable blocks come in the layout's order. A bridge that ignores `order` keeps an order of its own, which</span>
+    <span class="c1"># is also what this one does for a layout from a version of Muster that sends none.</span>
+    <span class="n">order</span> <span class="o">=</span> <span class="p">[</span><span class="nb">str</span><span class="p">(</span><span class="n">block</span><span class="p">)</span> <span class="k">for</span> <span class="n">block</span> <span class="ow">in</span> <span class="n">layout</span><span class="o">.</span><span class="n">order</span><span class="p">]</span> <span class="k">if</span> <span class="n">layout</span><span class="o">.</span><span class="n">order</span> <span class="k">else</span> <span class="p">[</span><span class="s2">"fields"</span><span class="p">,</span> <span class="s2">"text"</span><span class="p">,</span> <span class="s2">"labels"</span><span class="p">,</span> <span class="s2">"alerts"</span><span class="p">]</span>
+    <span class="k">for</span> <span class="n">block</span> <span class="ow">in</span> <span class="n">order</span><span class="p">:</span>
+        <span class="n">lines</span> <span class="o">+=</span> <span class="n">render_block</span><span class="p">(</span><span class="n">layout</span><span class="p">,</span> <span class="n">block</span><span class="p">)</span>
     <span class="n">lines</span> <span class="o">+=</span> <span class="p">[</span><span class="n">parley_escape</span><span class="p">(</span><span class="n">notice</span><span class="p">)</span> <span class="k">for</span> <span class="n">notice</span> <span class="ow">in</span> <span class="n">notices</span><span class="p">]</span>
     <span class="k">if</span> <span class="n">layout</span><span class="o">.</span><span class="n">owner</span><span class="p">:</span>
         <span class="n">lines</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Acknowledged by </span><span class="si">{</span><span class="n">person</span><span class="p">(</span><span class="n">layout</span><span class="o">.</span><span class="n">owner</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
@@ -5271,6 +5370,30 @@ library has checked it against the protocol before it calls your code.</p>
         <span class="n">lines</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="s2">"Paged: "</span> <span class="o">+</span> <span class="s2">", "</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">person</span><span class="p">(</span><span class="n">who</span><span class="p">)</span> <span class="k">for</span> <span class="n">who</span> <span class="ow">in</span> <span class="n">layout</span><span class="o">.</span><span class="n">assignees</span><span class="p">))</span>
     <span class="n">lines</span> <span class="o">+=</span> <span class="p">[</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">parley_escape</span><span class="p">(</span><span class="n">link</span><span class="o">.</span><span class="n">label</span><span class="p">)</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">link</span><span class="o">.</span><span class="n">url</span><span class="si">}</span><span class="s2">"</span> <span class="k">for</span> <span class="n">link</span> <span class="ow">in</span> <span class="n">layout</span><span class="o">.</span><span class="n">links</span><span class="p">]</span>
     <span class="k">return</span> <span class="s2">"</span><span class="se">\n</span><span class="s2">"</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">lines</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">render_block</span><span class="p">(</span><span class="n">layout</span><span class="p">:</span> <span class="n">Layout</span><span class="p">,</span> <span class="n">block</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]:</span>
+<span class="w">    </span><span class="sd">"""Write the lines of one movable block. A block that the Route hides keeps its place in `order` and is empty in</span>
+<span class="sd">    the layout, so it writes no line."""</span>
+    <span class="k">match</span> <span class="n">block</span><span class="p">:</span>
+        <span class="k">case</span> <span class="s2">"fields"</span><span class="p">:</span>
+            <span class="k">return</span> <span class="p">[</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">parley_escape</span><span class="p">(</span><span class="n">f</span><span class="o">.</span><span class="n">name</span><span class="p">)</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">parley_escape</span><span class="p">(</span><span class="n">f</span><span class="o">.</span><span class="n">value</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span> <span class="k">for</span> <span class="n">f</span> <span class="ow">in</span> <span class="n">layout</span><span class="o">.</span><span class="n">fields</span><span class="p">]</span>
+        <span class="k">case</span> <span class="s2">"text"</span><span class="p">:</span>
+            <span class="k">return</span> <span class="p">[</span><span class="n">parley_escape</span><span class="p">(</span><span class="n">text</span><span class="p">)</span> <span class="k">for</span> <span class="n">text</span> <span class="ow">in</span> <span class="p">(</span><span class="n">layout</span><span class="o">.</span><span class="n">summary</span><span class="p">,</span> <span class="n">layout</span><span class="o">.</span><span class="n">description</span><span class="p">)</span> <span class="k">if</span> <span class="n">text</span><span class="p">]</span>
+        <span class="k">case</span> <span class="s2">"labels"</span><span class="p">:</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">layout</span><span class="o">.</span><span class="n">labels</span><span class="p">:</span>
+                <span class="k">return</span> <span class="p">[]</span>
+            <span class="k">return</span> <span class="p">[</span><span class="s2">" · "</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">parley_escape</span><span class="p">(</span><span class="n">l</span><span class="o">.</span><span class="n">key</span><span class="p">)</span><span class="si">}</span><span class="s2">=</span><span class="si">{</span><span class="n">parley_escape</span><span class="p">(</span><span class="n">l</span><span class="o">.</span><span class="n">value</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span> <span class="k">for</span> <span class="n">l</span> <span class="ow">in</span> <span class="n">layout</span><span class="o">.</span><span class="n">labels</span><span class="p">)]</span>
+        <span class="k">case</span> <span class="s2">"alerts"</span><span class="p">:</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">layout</span><span class="o">.</span><span class="n">alerts</span><span class="p">:</span>
+                <span class="k">return</span> <span class="p">[]</span>
+            <span class="n">values</span> <span class="o">=</span> <span class="p">[</span><span class="sa">f</span><span class="s2">"~</span><span class="si">{</span><span class="n">parley_escape</span><span class="p">(</span><span class="n">v</span><span class="o">.</span><span class="n">value</span><span class="p">)</span><span class="si">}</span><span class="s2">~"</span> <span class="k">if</span> <span class="n">v</span><span class="o">.</span><span class="n">resolved</span> <span class="k">else</span> <span class="n">parley_escape</span><span class="p">(</span><span class="n">v</span><span class="o">.</span><span class="n">value</span><span class="p">)</span> <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">layout</span><span class="o">.</span><span class="n">alerts</span><span class="o">.</span><span class="n">values</span><span class="p">]</span>
+            <span class="n">line</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">parley_escape</span><span class="p">(</span><span class="n">layout</span><span class="o">.</span><span class="n">alerts</span><span class="o">.</span><span class="n">label</span><span class="p">)</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="s1">', '</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">values</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
+            <span class="c1"># The bridge counts what it does not show: Muster sends the total, not "…and K more".</span>
+            <span class="k">if</span> <span class="p">(</span><span class="n">more</span> <span class="o">:=</span> <span class="n">layout</span><span class="o">.</span><span class="n">alerts</span><span class="o">.</span><span class="n">total</span> <span class="o">-</span> <span class="nb">len</span><span class="p">(</span><span class="n">values</span><span class="p">))</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
+                <span class="n">line</span> <span class="o">+=</span> <span class="sa">f</span><span class="s2">" …and </span><span class="si">{</span><span class="n">more</span><span class="si">}</span><span class="s2"> more"</span>
+            <span class="k">return</span> <span class="p">[</span><span class="n">line</span><span class="p">]</span>
+    <span class="k">return</span> <span class="p">[]</span>
 </code></pre></div>
 <div class="highlight"><pre><span></span><code>    <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">post_message</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">bot</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">message</span><span class="p">:</span> <span class="n">MessageInput</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">MessagePosted</span><span class="p">:</span>
         <span class="n">body</span> <span class="o">=</span> <span class="n">replace_mentions</span><span class="p">(</span><span class="n">message</span><span class="o">.</span><span class="n">body</span><span class="p">,</span> <span class="n">message</span><span class="o">.</span><span class="n">mentions</span><span class="p">,</span> <span class="n">mention</span><span class="p">)</span>

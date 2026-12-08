@@ -3525,9 +3525,11 @@ and with the class of the bridge's answer otherwise; a Destination that fails th
 <ul>
 <li><strong>The envelope.</strong> Every Root message carries its status with a colour and an emoji, the title <code>#N</code> and the Alert
   Group's title, the link "Open in Muster" to the Alert Group page, and its text in CommonMark as <code>body</code>: the fields,
-  the summary and the description, the key labels, the Alerts, the links, the notices and the footer. A Thread reply
-  carries its text in CommonMark. Alert data are escaped, so a label value cannot format the message, link anywhere or
-  mention anyone. A Loud message asks the bridge to notify; a Quiet one does not.</li>
+  the summary and the description, the key labels, the Alerts, the links, the notices and the footer. The fields, the
+  summary and the description, the key labels and the Alerts come in the order that the Route's <a href="../../configure/messages-and-templates/#message-layout">message
+  layout</a> gives, and a block the layout hides is not in the
+  <code>body</code>. A Thread reply carries its text in CommonMark. Alert data are escaped, so a label value cannot format the
+  message, link anywhere or mention anyone. A Loud message asks the bridge to notify; a Quiet one does not.</li>
 <li>
 <p><strong>Mentions.</strong> A Loud message starts its <code>body</code> with its Mentions, each a marker <code>[@name](muster-mention:m1)</code> whose
   <code>ref</code> names an entry of <code>mentions</code>, and each entry has a kind:</p>
@@ -3577,26 +3579,29 @@ text. A Root message of a Destination that mentions the Team payments, <code>her
 </li>
 <li>
 <p><strong>The layout.</strong> Beside <code>body</code>, a Root message and a test message carry the same content as structured data in
-  <code>layout</code>: the number alone and the title without it, the status as a key and a word, the fields as name and value,
-  the summary and the description, the key labels as key and value, the Alerts by the label that tells them apart
-  with whether each is resolved and how many there are in all, the notices, the people and the links. Its values are
-  plain text, never CommonMark, so <code>Queue *full* on #1</code> arrives as it is, and the bridge escapes it for its
-  messenger. The people are the Owner while the Alert Group is acknowledged, with the <code>ref</code> of their entry in
-  <code>mentions</code> when the message carries their Mention, and <code>null</code> in an edit and through a bridge without native
-  mentions; its <code>name</code> is their display name in Muster, which may differ from the <code>display_name</code> of their entry in
-  <code>mentions</code>. Who snoozed or resolved the Alert Group is only text in a line of <code>notices</code>, such as "Snoozed by Bob until
-  …", with no <code>ref</code>: a bridge cannot mention them from <code>layout</code>. A bridge renders either <code>body</code> or <code>layout</code>; a bridge
+  <code>layout</code>: the number alone and the title without it, the status as a key and a word, <code>order</code>, the four movable blocks
+  — <code>fields</code>, <code>text</code>, <code>labels</code> and <code>alerts</code> — in the order of the Route's message layout, the fields as name and value,
+  the summary and the description, the key labels as key and value, the Alerts by the label that tells them apart with
+  whether each is resolved and how many there are in all, the notices, the people and the links. Its values are plain
+  text, never CommonMark, so <code>Queue *full* on #1</code> arrives as it is, and the bridge escapes it for its messenger. The
+  people are the Owner while the Alert Group is acknowledged, with the <code>ref</code> of their entry in <code>mentions</code> when the
+  message carries their Mention, and <code>null</code> in an edit and through a bridge without native mentions; its <code>name</code> is their
+  display name in Muster, which may differ from the <code>display_name</code> of their entry in <code>mentions</code>. Who snoozed or resolved
+  the Alert Group is only text in a line of <code>notices</code>, such as "Snoozed by Bob until …", with no <code>ref</code>: a bridge cannot
+  mention them from <code>layout</code>. A block that the Route hides keeps its place in <code>order</code> and is empty in <code>layout</code>; a bridge
+  that renders <code>layout</code> follows <code>order</code>, skipping the empty block, and one that ignores <code>order</code> keeps its own order, as
+  <a href="../write-a-bridge/#the-order-of-the-blocks">Write a bridge</a> says. A bridge renders either <code>body</code> or <code>layout</code>; a bridge
   that ignores <code>layout</code> works as before. Storm summaries and Thread replies have no <code>layout</code>, nor has a Root message
   whose Route has its own Root message template or line template, or that the fallback template shows after a template
-  failed, since part of its content exists only in <code>body</code>: render <code>body</code> whenever <code>layout</code> is absent. A test message
-  has "🧪 Test message" as the first of its <code>notices</code>, which a bridge shows before the rest. A link's <code>url</code> is an
-  absolute <code>http</code> or <code>https</code> address as the Route gives it, and may be an IRI, with characters outside ASCII in its
-  host or path. The libraries for Go and Python, from 0.1.1, drop a <code>layout</code> that does not match the protocol and
-  render <code>body</code>, rather than refuse the message. How a bridge renders <code>layout</code> is in
-  <a href="../write-a-bridge/#render-the-structured-layout">Render the structured layout</a>; the
-  <a href="../../reference/bridge-protocol/">Bridge protocol</a> reference shows its schema, and
-  <a href="../../configure/messages-and-templates/#the-default-message">Messages and templates</a> shows what it says in each
-  messenger.</p>
+  failed, since part of its content exists only in <code>body</code>: render <code>body</code> whenever <code>layout</code> is absent. A test message has
+  "🧪 Test message" as the first of its <code>notices</code>, which a bridge shows before the rest. A link's <code>url</code> is an absolute
+  <code>http</code> or <code>https</code> address as the Route gives it, and may be an IRI, with characters outside ASCII in its host or path.
+  The libraries for Go and Python, from 0.1.1, drop a <code>layout</code> that does not match the protocol and render <code>body</code>,
+  rather than refuse the message; an <code>order</code> that does not match it makes the <code>layout</code> one that does not, in the library
+  releases that carry <code>order</code>. How a bridge renders <code>layout</code> is in <a href="../write-a-bridge/#render-the-structured-layout">Render the structured
+  layout</a>; the <a href="../../reference/bridge-protocol/">Bridge protocol</a>
+  reference shows its schema, and <a href="../../configure/messages-and-templates/#the-default-message">Messages and templates</a>
+  shows what it says in each messenger.</p>
 </li>
 <li><strong>The length.</strong> The text fits the longest text the bridge declares, read from the Connection's copy of its info: a
   long Root message drops its description first, then its Alerts, its summary and its key labels, but always keeps its
