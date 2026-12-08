@@ -7871,7 +7871,7 @@ type MessageLayout struct {
 	// Description The `description` annotation of the first Alert that has one; empty when there is none.
 	Description string `json:"description"`
 
-	// Fields Severity, Route, Teams (left out when the Alert Group has none) and Started.
+	// Fields The fields of the Route's message layout in its order (C-38.FR-2), by default Severity, Route, Teams (left out when the Alert Group has none) and Started; a label field is the label's name and its value.
 	Fields []MessageLayoutField `json:"fields"`
 
 	// Labels The key labels of "Labels in the message"; the value of a label whose values differ among the firing Alerts is "N values" in the Route's language.
@@ -7885,6 +7885,9 @@ type MessageLayout struct {
 
 	// Number The Alert Group's number alone, without `#`.
 	Number int `json:"number"`
+
+	// Order The four movable blocks in the order of the Route's message layout, each once, hidden ones included, as the Bridge protocol's `layout.order` carries them (C-38.FR-6). A hidden block keeps its place and is empty in the layout — an empty `fields` or `labels`, an empty `summary` and `description`, or a null `alerts`. The title with the status, the notices, the people, the buttons and the links are not in it, since they never move (C-38.FR-2).
+	Order *[]RouteMessageLayoutBlock `json:"order,omitempty"`
 
 	// Owner Who acknowledged the Alert Group, without a Team, while it is acknowledged, in the layout of the markup `commonmark` that bridges receive; null otherwise, while the footer names them.
 	Owner  nullable.Nullable[MessageLayoutPerson] `json:"owner"`

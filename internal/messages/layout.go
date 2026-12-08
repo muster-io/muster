@@ -14,12 +14,14 @@ import (
 // people and the links. The people are the Owner while the Alert Group is acknowledged, named without a Team (P-89),
 // whose footer is then no notice but for "Escalation chains stopped", and before an acknowledgement the Assignees with
 // the owning Team of their chain (C-32.FR-12), whose footer is no notice either; each names a person by their Muster
-// display name, and the Bridge adapter adds the reference to their Mention entry.
+// display name, and the Bridge adapter adds the reference to their Mention entry. Order is the order of the four
+// movable blocks, hidden ones included (C-38.FR-6).
 type MessageLayout struct {
 	Number      int64
 	Title       string
 	Status      string
 	StatusWord  string
+	Order       []string
 	Fields      []Label
 	Summary     string
 	Description string
@@ -61,11 +63,17 @@ func HasLayout(m Message) bool {
 // its order and only "Open in Muster" when the other links are hidden (C-38.FR-6). The footer names its people by
 // their Muster display names, also in a message whose footer an adapter chose (WithFooterIn); with an Owner, the
 // footer of the acknowledgement is the Owner, and "Escalation chains stopped" a line of the notices when it stopped
-// chains; with Assignees, the footer before an acknowledgement is the Assignees, who are never cut. The order of the
-// blocks is not part of it.
+// chains; with Assignees, the footer before an acknowledgement is the Assignees, who are never cut. Its order is the
+// order of the four movable blocks of m (BlockOrder), hidden ones included — Muster's default spelled out for a
+// message that carries none, so that a bridge always gets all four — and empty when m has no layout (HasLayout), whose
+// content a template or the Fallback renders. Only a message in CommonMark, the markup of bridges, names every block
+// of its Route's layout; in another markup it names only those it shows (orderFor).
 func LayoutOf(m Message) MessageLayout {
 	out := MessageLayout{Status: m.Colour, StatusWord: m.StatusWord, Fields: slices.Clone(m.Fields),
 		Summary: m.Summary, Description: m.Description, Notices: slices.Clone(m.Notices), Links: slices.Clone(m.Links)}
+	if HasLayout(m) {
+		out.Order = BlockOrder(m)
+	}
 	if h := m.Heading; h != nil {
 		out.Number, out.Title = h.Number, h.Title
 	}

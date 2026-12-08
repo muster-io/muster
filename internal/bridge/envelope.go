@@ -36,10 +36,11 @@ import (
 // Template output keeps its trusted Mention tokens as text that notifies nobody; a Loud message adds its `all`,
 // `channel`, `here` and `group` tokens that the bridge declares to its Mentions, as Slack and Mattermost do
 // (C-12.FR-8). A Root message and a test message of Muster's compact default content also carry `layout`
-// (C-29.FR-8): the same content as plain-text data, shortened together with the body (C-29.FR-6), with the Owner of
-// an acknowledged Alert Group, without a Team (P-89), and the Assignees of a firing one, each with the owning Team of
-// their chain (C-32.FR-12), each person with the `ref` of their entry in `mentions` only where the message carries
-// their marker — a new message to a bridge with `native_mentions` — and null otherwise.
+// (C-29.FR-8): the same content as plain-text data with the order of its movable blocks (C-38.FR-6), shortened
+// together with the body (C-29.FR-6), with the Owner of an acknowledged Alert Group, without a Team (P-89), and the
+// Assignees of a firing one, each with the owning Team of their chain (C-32.FR-12), each person with the `ref` of their
+// entry in `mentions` only where the message carries their marker — a new message to a bridge with `native_mentions`
+// — and null otherwise.
 
 // MinBodyLength is the protocol's floor of limits.max_body_length, in code points: the body limit when info has none.
 const MinBodyLength = 500
@@ -94,8 +95,10 @@ func content(m messages.Message, i Info, head []string) gen.MessageContent {
 // layoutOf is the layout of the Root message m (C-29.FR-8) whose body was laid out from short, m shortened for the
 // body's limit: the description, the Alerts, the summary, the key labels, the notices and the footer of short, so that
 // the layout and the body never disagree, and the rest of m — the status, the fields, the people and the links are
-// never cut (C-29.FR-6) — with the title cut as the envelope's is. The people have no reference; values are plain text,
-// and each link is its URL as the body links it.
+// never cut (C-29.FR-6) — with the title cut as the envelope's is. Its order is the order of the four movable blocks of
+// m, all four always (C-38.FR-6): a block that the Route's layout hides, or that shortening removed, keeps its place
+// and is empty — no fields or labels, an empty text, null Alerts — and the fields are the layout's, a label among them,
+// in its order. The people have no reference; values are plain text, and each link is its URL as the body links it.
 func layoutOf(m, short messages.Message) gen.Layout {
 	cp := m
 	cp.Description, cp.AlertsLine, cp.Summary, cp.KeyLabels = short.Description, short.AlertsLine, short.Summary,
@@ -109,6 +112,13 @@ func layoutOf(m, short messages.Message) gen.Layout {
 		Labels: make([]gen.LayoutLabel, 0, len(l.Labels)), Alerts: nullable.NewNullNullable[gen.LayoutAlerts](),
 		Notices: append([]string{}, l.Notices...), Assignees: []gen.LayoutPerson{},
 		Owner: nullable.NewNullNullable[gen.LayoutPerson](), Links: make([]gen.LayoutLink, 0, len(l.Links))}
+	if len(l.Order) > 0 {
+		order := make([]gen.LayoutBlock, 0, len(l.Order))
+		for _, b := range l.Order {
+			order = append(order, gen.LayoutBlock(b))
+		}
+		out.Order = &order
+	}
 	for _, f := range l.Fields {
 		out.Fields = append(out.Fields, gen.LayoutField{Name: f.Name, Value: f.Value})
 	}

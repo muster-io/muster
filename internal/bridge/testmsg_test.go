@@ -295,6 +295,56 @@ func TestPreview(t *testing.T) {
 	}
 }
 
+// TestTestMessageOrder covers C-38.FR-6 and C-38.FR-7 for a Bridge Destination: a test message of a Route with the
+// Alert list first and the key labels hidden carries `layout.order` alerts, fields, text, labels with `labels` empty,
+// the layout's fields but the label cluster, which no Alert has, and the mark of a test as its first notice, as the
+// step posts it and as the preview shows it; one of a Route without
+// a layout of its own carries Muster's default order; one of a Route's own template carries no layout, so no order.
+func TestTestMessageOrder(t *testing.T) {
+	e := newTesterEnv(t)
+	l := orderLayout("alerts", "fields", "text", "labels")
+	l.ShowLabels = false
+	e.src.Route.Layout = l
+	if st := e.run(t)[0]; !st.OK() {
+		t.Fatalf("step %+v", st)
+	}
+	var in gen.MessageInput
+	if err := json.Unmarshal([]byte(e.bridge.requests("post")[0].Body), &in); err != nil {
+		t.Fatal(err)
+	}
+	items, err := e.tester.Preview(t.Context(), delivery.TestInput{Destination: testDest, Source: e.src})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string]gen.MessageInput{"the test message": in, "the preview": preview(t, items)} {
+		if lay := got.Layout; !slices.Equal(orderOf(lay), []string{"alerts", "fields", "text", "labels"}) ||
+			lay.Labels == nil || len(lay.Labels) != 0 || len(lay.Fields) != 3 || lay.Fields[2].Name != "Firing / total" ||
+			len(lay.Notices) == 0 ||
+			lay.Notices[0] != "🧪 Test message" {
+			t.Errorf("%s: layout %+v", name, lay)
+		}
+	}
+	if !strings.Contains(e.bridge.requests("post")[0].Body, `"order":["alerts","fields","text","labels"]`) {
+		t.Errorf("no order in %s", e.bridge.requests("post")[0].Body)
+	}
+	e.src.Route.Layout = nil
+	e.run(t)
+	in = gen.MessageInput{}
+	if err := json.Unmarshal([]byte(e.bridge.requests("post")[1].Body), &in); err != nil {
+		t.Fatal(err)
+	}
+	if got := orderOf(in.Layout); !slices.Equal(got, []string{"fields", "text", "labels", "alerts"}) {
+		t.Errorf("Muster's default: order %v", got)
+	}
+	tpl := "{{ .AlertGroup.Title }} expires"
+	e.src.Route.RootMessage = &tpl
+	e.run(t)
+	if body := e.bridge.requests("post")[2].Body; strings.Contains(body, `"layout"`) ||
+		strings.Contains(body, `"order"`) {
+		t.Errorf("a Route's own template: %s", body)
+	}
+}
+
 // TestTestPublisher: a test message is never edited and has no Thread; a Tester without a budget or a clock takes
 // delivery.interactive_budget and the real clock.
 func TestTestPublisher(t *testing.T) {

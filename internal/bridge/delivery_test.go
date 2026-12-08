@@ -1258,6 +1258,75 @@ func TestLayoutCutWithTheBody(t *testing.T) {
 	}
 }
 
+// TestLayoutOrderCutWithTheBody covers C-38.FR-6 and C-38.FR-3 for a bridge: under a layout with the Alert list first
+// and the text last, as max_body_length shrinks, the body and the layout lose the description, the Alerts, the summary
+// and the key labels together, in the order of C-29.FR-6 whatever the layout's, while `order` keeps the four blocks in
+// the layout's order and `fields` stays whole, so that the two never disagree; a Root message published to a bridge
+// whose limit of 1000 cuts the description carries the cut layout with its order and its fields, and so does its edit.
+func TestLayoutOrderCutWithTheBody(t *testing.T) {
+	l := orderLayout("alerts", "labels", "fields", "text")
+	l.ShowDescription = true
+	src := orderSource(l)
+	src.Description = strings.Repeat("The queue jobs is full. ", 60)
+	src.Summary = "Pods are down on " + strings.Repeat("node-a ", 60)
+	m := orderRenderer().Root(src, messages.MarkupCommonMark).Message
+	want := []string{"alerts", "labels", "fields", "text"}
+	full := content(m, infoOf(t), nil).Layout
+	if !slices.Equal(orderOf(full), want) || full.Description == "" || len(full.Fields) != 4 {
+		t.Fatalf("the whole layout %+v", full)
+	}
+	states := map[string]bool{}
+	for limit := 2400; limit >= MinBodyLength; limit -= 10 {
+		c := content(m, infoOf(t, set("limits", "max_body_length", limit)), nil)
+		cut := c.Layout
+		state := ""
+		for _, p := range []struct {
+			name           string
+			inLayout, body bool
+		}{
+			{"description", cut.Description != "", strings.Contains(c.Body, "The queue jobs is full.")},
+			{"alerts", !cut.Alerts.IsNull(), strings.Contains(c.Body, "pod: p1")},
+			{"summary", cut.Summary != "", strings.Contains(c.Body, "Pods are down on")},
+			{"labels", len(cut.Labels) > 0, strings.Contains(c.Body, "namespace=shop")},
+		} {
+			if p.inLayout != p.body {
+				t.Fatalf("limit %d: the %s is in the layout %v, in the body %v: %q", limit, p.name, p.inLayout,
+					p.body, c.Body)
+			}
+			if !p.inLayout {
+				state += "-" + p.name
+			}
+		}
+		states[state] = true
+		if !slices.Equal(orderOf(cut), want) || !slices.Equal(cut.Fields, full.Fields) ||
+			utf8.RuneCountInString(c.Body) > limit {
+			t.Fatalf("limit %d: order %v, fields %+v, body %d", limit, orderOf(cut), cut.Fields,
+				utf8.RuneCountInString(c.Body))
+		}
+	}
+	for _, state := range []string{"", "-description", "-description-alerts", "-description-alerts-summary"} {
+		if !states[state] {
+			t.Errorf("no limit left the layout at %q: %v", state, states)
+		}
+	}
+	e := newAdapterEnv(t, set("limits", "max_body_length", 1000))
+	if o := e.adapter.Publish(t.Context(), call(groups.Quiet, "k"), m); o.Kind != delivery.OutcomeOK {
+		t.Fatalf("outcome %+v", o)
+	}
+	if o := e.adapter.Update(t.Context(), call(groups.Quiet, ""), "m1", m); o.Kind != delivery.OutcomeOK {
+		t.Fatalf("update %+v", o)
+	}
+	for _, s := range []seen{e.bridge.requests("post")[0], e.bridge.requests("edit")[0]} {
+		env := decode(t, s)
+		lay := layoutOfEnvelope(t, env)
+		if body := env["body"].(string); utf8.RuneCountInString(body) > 1000 || lay["description"] != "" ||
+			strings.Contains(body, "The queue jobs") || fmt.Sprint(lay["order"]) != "[alerts labels fields text]" ||
+			len(lay["fields"].([]any)) != 4 || lay["alerts"] == nil || !strings.Contains(body, "pod: p1") {
+			t.Fatalf("a cut Root message %s: layout %v, body %q", s.Method, lay, body)
+		}
+	}
+}
+
 // gatewayInfo makes the info of the stand-in bridge declare the role gateway alone.
 func gatewayInfo(m map[string]any) { m["roles"] = []string{RoleGateway} }
 

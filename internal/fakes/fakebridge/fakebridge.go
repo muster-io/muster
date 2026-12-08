@@ -41,11 +41,12 @@
 // The control endpoints under /_fake/ come from the fake-server harness (requests, faults) and add GET and PUT
 // /_fake/config: the protocol version, the capabilities, the limits, the user lookup, the link_url_template, the event
 // delivery modes, the revoked tokens, a padding that makes info larger, the channels, which the bots share, replays,
-// the push target, the people the bot cannot write to and the roles of each bot; GET /_fake/messages, the messages of
-// both bots with their edits and replies, and DELETE /_fake/messages/{id}, which deletes a message as a person would;
-// the event endpoints above; GET /_fake/events, the events of both bots with their bot; GET /_fake/answers, the answers
-// Muster made; and GET /_fake/direct-messages, the direct messages the bots sent; GET /_fake/notifications, the
-// notifications the bots sent, and POST /_fake/acknowledge {notification_id[, occurred_at][, data][, bot]}, which
+// the push target, the people the bot cannot write to, the roles of each bot and whether the bots ignore the `order`
+// of a layout; GET /_fake/messages, the messages of both bots with their edits and replies, and DELETE
+// /_fake/messages/{id}, which deletes a message as a person would; the event endpoints above; GET /_fake/events, the
+// events of both bots with their bot; GET /_fake/answers, the answers Muster made; and GET /_fake/direct-messages, the
+// direct messages the bots sent; GET /_fake/notifications, the notifications the bots sent, and POST
+// /_fake/acknowledge {notification_id[, occurred_at][, data][, bot]}, which
 // acknowledges one as its person would and queues notification_acknowledged with its action data, or the data given,
 // for its bot, or the bot given, and {event_id} queues that earlier event again under its id (notifications.go). The
 // fake answers what it is configured to, also when that breaks the protocol, so that the checks of Muster can be tried
@@ -120,7 +121,8 @@ const defaultConfig = `{
   "replays": true,
   "push": null,
   "dm_blocked": [],
-  "roles": {"muster-dev-gateway-token": ["gateway"]}
+  "roles": {"muster-dev-gateway-token": ["gateway"]},
+  "ignore_order": false
 }`
 
 // Config is the configuration of the fake, as GET and PUT /_fake/config show it. ProtocolVersion, Capabilities, Limits,
@@ -132,7 +134,9 @@ const defaultConfig = `{
 // use. With Replays, a repeated Idempotency-Key answers the first result; without, every request posts again. Push is
 // where the events of both bots are pushed to, nil for nowhere. DMBlocked are the people, by external id, to whom the
 // bots cannot send a direct message. Roles are the roles the info of each bot declares, by its token; a bot without an
-// entry declares none, which the protocol reads as messenger.
+// entry declares none, which the protocol reads as messenger. With IgnoreOrder, the bots drop the `order` of every
+// layout they receive before they check and keep the message, as a bridge that ignores `order` does; without, they
+// keep it, refusing as invalid an order that does not name the four blocks once each.
 type Config struct {
 	ProtocolVersion  string                    `json:"protocol_version"`
 	Capabilities     gen.Capabilities          `json:"capabilities"`
@@ -147,6 +151,7 @@ type Config struct {
 	Push             *PushTarget               `json:"push"`
 	DMBlocked        []string                  `json:"dm_blocked"`
 	Roles            map[string][]gen.InfoRole `json:"roles"`
+	IgnoreOrder      bool                      `json:"ignore_order"`
 }
 
 // configPatch is a PUT of /_fake/config: each field given replaces the whole value, the others are kept, except
@@ -168,12 +173,13 @@ type configPatch struct {
 	Replays          *bool                             `json:"replays"`
 	Push             nullable.Nullable[PushTarget]     `json:"push"`
 	DMBlocked        *[]string                         `json:"dm_blocked"`
+	IgnoreOrder      *bool                             `json:"ignore_order"`
 }
 
 // DefaultConfig is the configuration of a new fake: protocol version 1, every feature on, a body of up to 4000 code
 // points, edits that never expire, user lookup by login, no link_url_template, both event delivery modes, the channels
-// ChannelAlerts and ChannelAlertsProd that the bot can use and ChannelNoBot that it cannot, replays on, no push target
-// and nobody the bot cannot write to.
+// ChannelAlerts and ChannelAlertsProd that the bot can use and ChannelNoBot that it cannot, replays on, no push target,
+// nobody the bot cannot write to, and the `order` of each layout kept.
 func DefaultConfig() Config {
 	var c Config
 	if err := json.Unmarshal([]byte(defaultConfig), &c); err != nil {
@@ -430,6 +436,9 @@ func (f *Fake) putConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.Replays != nil {
 		c.Replays = *p.Replays
+	}
+	if p.IgnoreOrder != nil {
+		c.IgnoreOrder = *p.IgnoreOrder
 	}
 	if p.Roles.IsSpecified() {
 		roles := maps.Clone(c.Roles)

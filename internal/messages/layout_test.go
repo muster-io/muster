@@ -98,6 +98,57 @@ func TestLayoutOfRouteLayout(t *testing.T) {
 	}
 }
 
+// TestLayoutOfOrder is C-38.FR-6, C-38.AC-2 and C-38.AC-11 for the order of the structured content: in CommonMark it
+// is the order of the Route's layout, hidden blocks included — the fields, the text, the Alert list and the key labels
+// for the layout of C-38.AC-2, the Alert list first with the key labels hidden and empty for C-38.AC-11, every block of
+// a layout that hides them all — and Muster's default spelled out for a Route without a layout of its own, whose
+// message carries none; a template, a line template, the Fallback template and a Desired state of an earlier version
+// have no layout, so no order.
+func TestLayoutOfOrder(t *testing.T) {
+	r := newRenderer(t)
+	src := acSource()
+	if m := r.Root(src, MarkupCommonMark).Message; m.Order != nil ||
+		!slices.Equal(LayoutOf(m).Order, []string{"fields", "text", "labels", "alerts"}) {
+		t.Fatalf("Muster's default: message %v, layout %v", m.Order, LayoutOf(m).Order)
+	}
+	ac := acLayout()
+	src.Route.Layout = &ac
+	if l := LayoutOf(r.Root(src, MarkupCommonMark).Message); !slices.Equal(l.Order,
+		[]string{"fields", "text", "alerts", "labels"}) || l.Description != "" || len(l.Fields) != 4 {
+		t.Fatalf("the layout of C-38.AC-2 %+v", l)
+	}
+	ac11 := DefaultLayout(CompactAlertsListed)
+	ac11.Order, ac11.ShowLabels = []string{BlockAlerts, BlockFields, BlockText, BlockLabels}, false
+	src.Route.Layout = &ac11
+	if l := LayoutOf(r.Root(src, MarkupCommonMark).Message); !slices.Equal(l.Order,
+		[]string{"alerts", "fields", "text", "labels"}) || l.Labels != nil || l.Alerts == nil || len(l.Fields) != 4 {
+		t.Fatalf("the layout of C-38.AC-11 %+v", l)
+	}
+	hidden := LayoutSettings{Order: []string{"text", "alerts", "fields", "labels"}, AlertsListed: 5}
+	src.Route.Layout = &hidden
+	if l := LayoutOf(r.Root(src, MarkupCommonMark).Message); !slices.Equal(l.Order, hidden.Order) ||
+		l.Fields != nil || l.Summary != "" || l.Labels != nil || l.Alerts != nil {
+		t.Fatalf("every block hidden %+v", l)
+	}
+	for name, change := range map[string]func(*Source){
+		"a template":      func(s *Source) { s.Route.RootMessage = ptr("{{ .AlertGroup.Title }}") },
+		"a line template": func(s *Source) { s.Route.Line = ptr("{{ .Labels.pod }}") },
+		"the fallback":    func(s *Source) { s.Route.RootMessage = ptr("{{ fail }}") },
+	} {
+		s := acSource()
+		s.Route.Layout = &ac11
+		change(s)
+		if l := LayoutOf(r.Root(s, MarkupCommonMark).Message); l.Order != nil {
+			t.Errorf("%s has the order %v", name, l.Order)
+		}
+	}
+	earlier := r.Root(acSource(), MarkupCommonMark).Message
+	earlier.StatusWord = ""
+	if l := LayoutOf(earlier); l.Order != nil {
+		t.Errorf("a Desired state of an earlier version has the order %v", l.Order)
+	}
+}
+
 // TestLayoutAssignees is C-29.FR-8, C-32.FR-12 and C-32.AC-13 for the people of the layout: before an acknowledgement the
 // Assignees in `assignees`, each with the owning Team of their chain, and their footer no notice; after an
 // acknowledgement that stopped running chains the Owner without a Team in `owner` and "Escalation chains stopped" the

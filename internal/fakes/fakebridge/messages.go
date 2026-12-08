@@ -25,10 +25,10 @@ const MessageGone = "The message no longer exists."
 
 // Message is a message a bot posted, as GET /_fake/messages lists it: its id, the bot that posted it — 1 for Token, 2
 // for SecondToken, never the token — its channel, the envelope as Muster sent it, its `mentions` each with the `kind`
-// Muster sent, none for a person, each edit as the whole envelope Muster sent — each with the `layout` it carried,
-// which the fake keeps and renders nothing from — its Thread replies, the link the fake answered, whether it was
-// deleted, by a person or by its bot, and whether its body was longer than limits.max_body_length, which the fake
-// answers as truncated.
+// Muster sent, none for a person, each edit as the whole envelope Muster sent — each with the `layout` it carried, its
+// `order` included unless the fake ignores order, which the fake keeps and renders nothing from — its Thread replies,
+// the link the fake answered, whether it was deleted, by a person or by its bot, and whether its body was longer than
+// limits.max_body_length, which the fake answers as truncated.
 type Message struct {
 	ID        string               `json:"id"`
 	Bot       int                  `json:"bot"`
@@ -91,6 +91,7 @@ func (f *Fake) postMessage(w http.ResponseWriter, r *http.Request) {
 	var in gen.MessageInput
 	err := fakeserver.DecodeJSON(w, r, &in)
 	if err == nil {
+		in.Layout = f.received(in.Layout)
 		err = checkPost(in)
 	}
 	b := botFrom(r)
@@ -123,6 +124,7 @@ func (f *Fake) editMessage(w http.ResponseWriter, r *http.Request) {
 		invalid(w, err)
 		return
 	}
+	in.Layout = f.received(in.Layout)
 	if err := checkContent(in.Status, in.Buttons, in.Layout); err != nil {
 		invalid(w, err)
 		return
@@ -315,8 +317,8 @@ func checkMentions(list []gen.Mention, body string) error {
 	return nil
 }
 
-// checkContent checks the status and the buttons of an envelope, which the protocol requires, and the status of its
-// layout when it has one.
+// checkContent checks the status and the buttons of an envelope, which the protocol requires, and the status and the
+// order of its layout when it has one.
 func checkContent(status gen.Status, buttons []gen.Button, layout *gen.Layout) error {
 	switch {
 	case !status.Valid():
@@ -325,8 +327,45 @@ func checkContent(status gen.Status, buttons []gen.Button, layout *gen.Layout) e
 		return errors.New("buttons is required")
 	case layout != nil && !layout.Status.Key.Valid():
 		return fmt.Errorf("layout.status.key %q is not a status of a layout", layout.Status.Key)
+	case layout != nil && layout.Order != nil:
+		return checkOrder(*layout.Order)
 	}
 	return nil
+}
+
+// layoutBlocks is how many blocks the order of a layout names: fields, text, labels and alerts.
+const layoutBlocks = 4
+
+// checkOrder checks the order of a layout as the protocol defines it: the four blocks, each once.
+func checkOrder(order []gen.LayoutBlock) error {
+	seen := make(map[gen.LayoutBlock]bool, layoutBlocks)
+	for _, b := range order {
+		switch {
+		case !b.Valid():
+			return fmt.Errorf("layout.order: %q is not a block", b)
+		case seen[b]:
+			return fmt.Errorf("layout.order: %q is repeated", b)
+		}
+		seen[b] = true
+	}
+	if len(seen) != layoutBlocks {
+		return fmt.Errorf("layout.order names %d blocks instead of the four", len(seen))
+	}
+	return nil
+}
+
+// received is layout as the bots keep it: without its order when the fake ignores order, as a bridge that ignores
+// `order` does, and as it is otherwise. f.mu is not held.
+func (f *Fake) received(layout *gen.Layout) *gen.Layout {
+	f.mu.Lock()
+	ignore := f.config.IgnoreOrder
+	f.mu.Unlock()
+	if layout == nil || !ignore {
+		return layout
+	}
+	cp := *layout
+	cp.Order = nil
+	return &cp
 }
 
 // checkReply checks the members of a Thread reply that the protocol requires: thread_ref, null when there is none,

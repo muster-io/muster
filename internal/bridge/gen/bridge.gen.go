@@ -228,6 +228,30 @@ func (e InfoRole) Valid() bool {
 	}
 }
 
+// Defines values for LayoutBlock.
+const (
+	LayoutBlockAlerts LayoutBlock = "alerts"
+	LayoutBlockFields LayoutBlock = "fields"
+	LayoutBlockLabels LayoutBlock = "labels"
+	LayoutBlockText   LayoutBlock = "text"
+)
+
+// Valid indicates whether the value is a known member of the LayoutBlock enum.
+func (e LayoutBlock) Valid() bool {
+	switch e {
+	case LayoutBlockAlerts:
+		return true
+	case LayoutBlockFields:
+		return true
+	case LayoutBlockLabels:
+		return true
+	case LayoutBlockText:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LayoutStatusKey.
 const (
 	LayoutStatusKeyAcknowledged LayoutStatusKey = "acknowledged"
@@ -566,7 +590,8 @@ type InfoUserLookup string
 type InfoRole string
 
 // Layout The content of a Root message or a test message as structured data, for a bridge that renders it natively
-// instead of rendering `body`: the same content in the same order, without the buttons, which stay in `buttons`.
+// instead of rendering `body`: the same content, its movable blocks in the order `order` gives, without the
+// buttons, which stay in `buttons`.
 // Muster sends it only when this is the whole content: a Root message that a Route's own Root message template
 // or line template, or Muster's fallback template, renders has no `layout`, and the bridge renders its `body`.
 // A test message has the mark of a test as its first notice, as `body` has it first.
@@ -584,7 +609,7 @@ type Layout struct {
 	// Description The `description` annotation of the first Alert that has one; empty when there is none, or when shortening removed it.
 	Description string `json:"description"`
 
-	// Fields Severity, Route, Teams (left out when the Alert Group has none) and Started, in order.
+	// Fields The fields of the Route's message layout, in its order, each as its name and its value; by default Severity, Route, Teams (left out when the Alert Group has none) and Started. A label shown as a field has the label's name and its value, "3 values" in the Route's language when its values differ among the firing Alerts, and is left out when no Alert has it.
 	Fields []LayoutField `json:"fields"`
 
 	// Labels The key labels the Route shows in its messages, each as key and value; the value of a label whose values differ among the firing Alerts says how many there are, "3 values" in the Route's language.
@@ -598,6 +623,16 @@ type Layout struct {
 
 	// Number The Alert Group's number alone, without `#`, as a field of its own, because `#N` in text becomes a hashtag in some messengers.
 	Number int `json:"number"`
+
+	// Order The four movable blocks of the message in the order of the Route's message layout, each once: `fields`,
+	// `text` (the summary and the description), `labels` and `alerts`. A hidden block keeps its place in `order`
+	// and is empty in `layout`: an empty `fields` or `labels`, an empty `summary` and `description`, or a null
+	// `alerts`. A bridge that renders `layout` natively lays the blocks out in this order between the title with
+	// the status and the notices; a bridge that ignores `order` keeps its own order. The title with the status,
+	// the notices, the people, the buttons and the links are not in it: they never move. Muster sends `order`
+	// with every `layout`, Muster's default order `fields`, `text`, `labels`, `alerts` included; a `layout`
+	// without it, from an earlier version of Muster, is in that default order.
+	Order *[]LayoutBlock `json:"order,omitempty"`
 
 	// Owner Who acknowledged the Alert Group, without a Team, while it is acknowledged; null otherwise.
 	Owner  nullable.Nullable[LayoutPerson] `json:"owner"`
@@ -628,6 +663,9 @@ type LayoutAlerts struct {
 	// Values Its values, firing Alerts first, at most as many as Muster lists in a message.
 	Values []LayoutAlertValue `json:"values"`
 }
+
+// LayoutBlock A movable block of a Root message — the fields, the text (the summary and the description), the key labels or the Alerts.
+type LayoutBlock string
 
 // LayoutField defines model for LayoutField.
 type LayoutField struct {
@@ -728,7 +766,8 @@ type MessageContent struct {
 	Emoji string `json:"emoji"`
 
 	// Layout The content of a Root message or a test message as structured data, for a bridge that renders it natively
-	// instead of rendering `body`: the same content in the same order, without the buttons, which stay in `buttons`.
+	// instead of rendering `body`: the same content, its movable blocks in the order `order` gives, without the
+	// buttons, which stay in `buttons`.
 	// Muster sends it only when this is the whole content: a Root message that a Route's own Root message template
 	// or line template, or Muster's fallback template, renders has no `layout`, and the bridge renders its `body`.
 	// A test message has the mark of a test as its first notice, as `body` has it first.
@@ -781,7 +820,8 @@ type MessageInput struct {
 	Kind MessageKind `json:"kind"`
 
 	// Layout The content of a Root message or a test message as structured data, for a bridge that renders it natively
-	// instead of rendering `body`: the same content in the same order, without the buttons, which stay in `buttons`.
+	// instead of rendering `body`: the same content, its movable blocks in the order `order` gives, without the
+	// buttons, which stay in `buttons`.
 	// Muster sends it only when this is the whole content: a Root message that a Route's own Root message template
 	// or line template, or Muster's fallback template, renders has no `layout`, and the bridge renders its `body`.
 	// A test message has the mark of a test as its first notice, as `body` has it first.
