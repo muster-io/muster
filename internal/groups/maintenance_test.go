@@ -525,6 +525,106 @@ func TestKeptBackGoesOn(t *testing.T) {
 	}
 }
 
+// TestKeptBackReopenAndGrace is C-34.FR-10 with C-09.FR-4, FR-5 and FR-12 in the dispatcher: the Reopen window and
+// the Grace period apply to a kept-back Alert Group as to any other. Resolved by the system, it keeps its Reopen window
+// and its timer; an Alert that fires again within the window reopens the same #N with the usual Loud reopened, asks
+// the windows again, which still keep it back, and it stays kept back without another maintenance_started (C-34.FR-11
+// keeps the Thread reply back in delivery); once the timer ends the window, a new Alert of its key starts a new #N,
+// decided as any creation. Resolved by a person, it starts its Grace period; a new Alert of its key within it starts
+// a new Alert Group at once, kept back at its creation, and the Grace period's end moves the Alerts still firing into
+// that one, which stays kept back.
+func TestKeptBackReopenAndGrace(t *testing.T) {
+	h := newHarness(t)
+	h.people()
+	keep := &fakeKeep{decide: keptBy(71)}
+	h.svc.SetKeepBack(keep)
+	j1 := h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "b", "pod": "j1"})
+	h.changes(t, ingest.ChangeFired, j1)
+	g := h.groupOf(t, j1)
+	h.resolve(t, j1)
+	deadline := h.clock.Now().Add(15 * time.Minute)
+	if d, ok := h.db.timers[timerKey(g.ID, TimerReopenWindowEnd)]; g.Status != "resolved" || !g.KeptBack ||
+		!g.ReopenDeadline.Time.Equal(deadline) || !ok || !d.Equal(deadline) {
+		t.Fatalf("resolved %s, kept back %v, reopen deadline %v, timer %v", g.Status, g.KeptBack,
+			g.ReopenDeadline, h.db.timers)
+	}
+	h.clock.Advance(8 * time.Minute)
+	h.refire(t, j1)
+	e := h.last(t, g)
+	if h.groupOf(t, j1) != g || g.Status != "firing" || g.ReopenCount != 1 || g.Number != 1 || len(h.db.groups) != 1 ||
+		g.ReopenDeadline.Valid || e.Event.String != "reopened" || e.Loudness.String != "loud" ||
+		!slices.Equal(e.Mentions, []string{"reopen"}) || e.FromStatus.String != "resolved" ||
+		e.ToStatus.String != "firing" {
+		t.Fatalf("reopened %+v, entry %+v", g, e.InsertTimelineEntryParams)
+	}
+	if _, ok := h.db.timers[timerKey(g.ID, TimerReopenWindowEnd)]; ok {
+		t.Errorf("the reopen window timer outlived the reopen: %v", h.db.timers)
+	}
+	want := []string{"created", "maintenance_started", "resolved", "reopened"}
+	if !slices.Equal(h.events(g), want) || !g.KeptBack || !slices.Equal(h.db.maint().kept[g.ID], []int64{71}) ||
+		len(h.maintenanceEntries(g)) != 1 || keep.calls != 2 {
+		t.Errorf("events %v, kept back %v by %v, %v, %d decisions", h.events(g), g.KeptBack,
+			h.db.maint().kept[g.ID], h.maintenanceEntries(g), keep.calls)
+	}
+	// The timer ends the Reopen window; a new Alert of the key then starts a new #N, kept back at its creation.
+	h.resolve(t, j1)
+	h.clock.Advance(15 * time.Minute)
+	if err := h.svc.EndReopenWindow(t.Context(), nil, g.ID); err != nil || g.ReopenDeadline.Valid ||
+		g.PriorStatus.Valid || !g.KeptBack {
+		t.Fatalf("end of the reopen window: %v, deadline %v, kept back %v", err, g.ReopenDeadline, g.KeptBack)
+	}
+	j2 := h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "b", "pod": "j2"})
+	h.changes(t, ingest.ChangeFired, j2)
+	if n := h.groupOf(t, j2); n == g || n.Number != 2 || n.Status != "firing" || !n.KeptBack || g.ReopenCount != 1 ||
+		!slices.Equal(h.events(n), []string{"created", "maintenance_started"}) || keep.calls != 3 {
+		t.Errorf("after the window: #%d %s, kept back %v, events %v, %d decisions", n.Number, n.Status, n.KeptBack,
+			h.events(n), keep.calls)
+	}
+
+	// The Grace period.
+	a := h.alert(2, "warning", map[string]string{"alertname": "G", "cluster": "x", "n": "1"})
+	b := h.alert(2, "warning", map[string]string{"alertname": "G", "cluster": "x", "n": "2"})
+	h.changes(t, ingest.ChangeFired, a, b)
+	gg := h.groupOf(t, a)
+	calls := keep.calls
+	if _, err := h.do(alice, CommandResolve, gg); err != nil {
+		t.Fatal(err)
+	}
+	grace := h.clock.Now().Add(15 * time.Minute)
+	if d := h.db.timers[timerKey(gg.ID, TimerGracePeriodEnd)]; gg.Status != "resolved" || !gg.KeptBack ||
+		gg.GraceDeadline != ts(grace) || !d.Equal(grace) || gg.FiringAlertCount != 2 {
+		t.Fatalf("resolved by a person %s, kept back %v, grace %v, timer %v", gg.Status, gg.KeptBack,
+			gg.GraceDeadline, d)
+	}
+	c := h.alert(2, "warning", map[string]string{"alertname": "G", "cluster": "x", "n": "3"})
+	h.changes(t, ingest.ChangeFired, c)
+	n := h.groupOf(t, c)
+	if n == gg || n.Status != "firing" || !n.KeptBack || gg.FiringAlertCount != 2 || keep.calls != calls+1 ||
+		!slices.Equal(h.events(n), []string{"created", "maintenance_started"}) {
+		t.Fatalf("a new alert within the grace period: #%d %s, kept back %v, events %v", n.Number, n.Status,
+			n.KeptBack, h.events(n))
+	}
+	if out, err := h.svc.EndGracePeriod(t.Context(), nil, gg.ID); err != nil || out.AlertGroups != nil ||
+		!gg.GraceDeadline.Valid {
+		t.Fatalf("early: %v %+v", err, out)
+	}
+	h.clock.Advance(15 * time.Minute)
+	out, err := h.svc.EndGracePeriod(t.Context(), nil, gg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.groupOf(t, a) != n || h.groupOf(t, b) != n || n.FiringAlertCount != 3 || gg.FiringAlertCount != 0 ||
+		gg.GraceDeadline.Valid || !slices.Equal(out.AlertGroups, []int64{n.Number}) {
+		t.Errorf("tails: %+v, out %+v", n, out)
+	}
+	want = []string{"created", "maintenance_started", "alerts_added"}
+	if !slices.Equal(h.events(n), want) || !n.KeptBack || !slices.Equal(h.db.maint().kept[n.ID], []int64{71}) ||
+		len(h.maintenanceEntries(n)) != 1 || keep.calls != calls+2 {
+		t.Errorf("events %v, kept back %v by %v, %d decisions", h.events(n), n.KeptBack, h.db.maint().kept[n.ID],
+			keep.calls-calls)
+	}
+}
+
 // TestMoveAndKeepBack is C-34.FR-6, FR-8 and C-34.AC-15: moving the open Alert Groups of a Route to the Default route
 // releases one that a window of the Route kept back, with the cause moved, unless a window of the Default route keeps
 // it back, whose windows it then takes without an entry; one not kept back that a window of the Default route covers
