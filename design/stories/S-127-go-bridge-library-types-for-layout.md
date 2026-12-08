@@ -17,7 +17,7 @@ files_touched:
   - example_test.go
 acceptance:
   - "[C-29.FR-8] `api/bridge.yaml` is Muster's copy from `master` byte for byte, `make spec-check` passes, and `make generate-check` finds `models.gen.go` current with the types `Layout`, `LayoutStatus`, `LayoutField`, `LayoutLabel`, `LayoutAlerts`, `LayoutAlertValue`, `LayoutPerson` and `LayoutLink`; `MessageContent.Layout` is a pointer, nil when Muster sends none."
-  - "[C-29.FR-8] `PostMessage` and `EditMessage` of a `Messenger` receive the `layout` that Muster sent, unchanged, and a request without `layout` reaches them with it nil; a request whose `layout` does not match the specification is refused as `invalid` before the messenger is called (`server_test.go`, `spec_test.go`)."
+  - "[C-29.FR-8] `PostMessage` and `EditMessage` of a `Messenger` receive the `layout` that Muster sent, unchanged, and a request without `layout` reaches them with it nil; a request whose `layout` does not match the specification reaches them with `Layout` nil and its `body`, and the library logs one warning that says where and why, so the messenger never sees that `layout` (`server_test.go`, `spec_test.go`)."
   - "[C-29.FR-8] `Example_layout` in `example_test.go` renders a message from `layout` — the number as a field of its own, the labels as key and value, the Alerts with \"and K more\" counted from `total`, the Owner by the `ref` of a Mention — and its output is checked; README.md and `doc.go` say that a bridge renders either `body` or `layout`."
   - "[C-29.FR-8] `make ci conformance` passes, the conformance check from `ghcr.io/muster-io/muster:edge` included, and the release pull request that release-please opens names the types in its changelog."
 verify: "make ci conformance"
