@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright The Muster Authors
--- Reverts 0062_maintenance_windows.up.sql. The Maintenance windows are lost; Personal access tokens lose the
+-- Reverts 0063_maintenance_windows.up.sql. The Maintenance windows are lost; Personal access tokens lose the
 -- Permissions maintenance:read and maintenance:write. The Audit log entries about windows stay.
 
 BEGIN;

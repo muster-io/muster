@@ -115,7 +115,7 @@ func referenceMatrix(t *testing.T) map[string][]auth.Permission {
 // TestIntegrationRoleMatrix is C-03.FR-2: the allocation seeded by the migration is the matrix of reference.md —
 // 40, 18 and 12 Permissions, teams:read and teams:write of 0022, schedules:read, schedules:write and
 // schedule-overrides:write of 0025, escalation-chains:read and escalation-chains:write of 0046, and maintenance:read
-// and maintenance:write of 0062 included.
+// and maintenance:write of 0063 included.
 func TestIntegrationRoleMatrix(t *testing.T) {
 	want := referenceMatrix(t)
 	if len(want[auth.RoleAdmin]) != 40 || len(want[auth.RoleResponder]) != 18 || len(want[auth.RoleViewer]) != 12 {

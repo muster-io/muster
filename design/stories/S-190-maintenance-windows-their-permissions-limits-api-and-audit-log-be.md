@@ -9,8 +9,8 @@ covers: [C-34.FR-1, C-34.FR-2, C-34.FR-3, C-34.FR-4, C-34.FR-5, C-34.FR-21, C-34
 files_touched:
   - api/openapi.yaml
   - api/README.md
-  - internal/db/migrations/00NN_maintenance_windows.up.sql
-  - internal/db/migrations/00NN_maintenance_windows.down.sql
+  - internal/db/migrations/0063_maintenance_windows.up.sql
+  - internal/db/migrations/0063_maintenance_windows.down.sql
   - design/db/schema.md
   - internal/db/db_test.go
   - internal/db/migrate_test.go

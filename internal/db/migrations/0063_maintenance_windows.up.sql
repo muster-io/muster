@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright The Muster Authors
--- Migration 0062 adds the Maintenance windows of C-34: maintenance_windows, each covering exactly one Integration, one
+-- Migration 0063 adds the Maintenance windows of C-34: maintenance_windows, each covering exactly one Integration, one
 -- Route or one Team from its start to its end, with a reason, the setting maintenance.urgent_passes, who opened it — a
 -- User or a Service account — and, once closed early, when; and the Permissions maintenance:read, for every Role, and
 -- maintenance:write, for Admins and Responders. A window is planned, active or ended by the business clock, read from

@@ -167,10 +167,13 @@
   [4.3](#43-users-sign-in-and-sessions)),
   [`0061_pages_outside_working_hours`](../../internal/db/migrations/0061_pages_outside_working_hours.up.sql)
   (`pages.outside_working_hours`, whether a Page was made outside the Working hours of its chain, null for the Pages
-  made before it, C-40.FR-6, [4.18](#418-paging)) and
+  made before it, C-40.FR-6, [4.18](#418-paging)),
   [`0062_route_message_layout`](../../internal/db/migrations/0062_route_message_layout.up.sql)
   (`routes.message_layout`, the message layout of a Route's own, null while it follows Muster's default, C-38.FR-1,
-  FR-14, [4.8](#48-routes)), in
+  FR-14, [4.8](#48-routes)) and
+  [`0063_maintenance_windows`](../../internal/db/migrations/0063_maintenance_windows.up.sql)
+  (`maintenance_windows`, the Maintenance windows of Integrations, Routes and Teams, and the Permissions
+  `maintenance:read` and `maintenance:write`, C-34.FR-1, FR-2, [4.20](#420-maintenance-windows)), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -283,7 +286,7 @@ and the Alert Groups each Storm counts, `storm_alert_groups` (0043), and the Esc
 `team_escalation_chains` (0046), and the runs of the chains, `escalation_runs` and `escalation_run_steps` (0047), and
 the Pages with their people and the runs of the Notification rules, `pages`, `page_users` and `notification_rule_runs`
 (0049), and the Assignees of Alert Groups, `alert_group_assignees` (0050), and the Maintenance windows,
-`maintenance_windows` (0062), which makes 92 tables.
+`maintenance_windows` (0063), which makes 92 tables.
 
 | Group | Tables | Writer | Retention |
 |---|---|---|---|
@@ -2343,7 +2346,7 @@ the specification the tools are built from.
 
 ### 4.20 Maintenance windows
 
-Serves C-34 (from 0.2.x, migration 0062); [ADR-0018](../adr/0018-on-call-model-teams-schedules-and-escalation-chains.md).
+Serves C-34 (from 0.2.x, migration 0063); [ADR-0018](../adr/0018-on-call-model-teams-schedules-and-escalation-chains.md).
 Only `internal/maintenance` writes the table.
 
 - **`maintenance_windows`** — a Maintenance window of one object: `object_type` is `integration`, `route` or `team`,
@@ -2373,7 +2376,7 @@ Only `internal/maintenance` writes the table.
   not ended at a time, the pruning of the ended ones, and the read of an object's active windows under a generic plan,
   which does not know which object column is filtered.
 
-The Permissions `maintenance:read` and `maintenance:write` and their allocation are reference data of migration 0062,
+The Permissions `maintenance:read` and `maintenance:write` and their allocation are reference data of migration 0063,
 as in 0025 and 0046.
 
 ## 5. Queues and claims
@@ -2510,7 +2513,7 @@ NULL AND deleted_at IS NULL AND gateway_next_probe_at <= $business_now` whose `g
 out at `$real_now`, `FOR NO KEY UPDATE SKIP LOCKED`, setting the lease and bumping `gateway_next_probe_at` by
 `delivery.broken_probe_interval`; the outcome of its `getInfo` is recorded only while the lease is held. **OIDC re-checks**: the timer claim over
 `oidc_checks`, also with `org_id = $1`. All of these were checked to use their indexes (section 8).
-**Maintenance windows** (C-34.FR-1, migration 0062) are rows with a start and an end that nothing claims yet: their
+**Maintenance windows** (C-34.FR-1, migration 0063) are rows with a start and an end that nothing claims yet: their
 state is read from `starts_at` and `ends_at` at `$business_now` on every read, so a window starts and ends for its
 readers when the business clock passes its times, on every replica at once. The timer rows of its start and end, which
 act on its Alert Groups at those moments, are S-241's.
