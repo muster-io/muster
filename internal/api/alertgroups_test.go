@@ -45,6 +45,10 @@ type fakeAlertGroups struct {
 	presets   []string
 	callers   []groups.Caller
 	err       error
+
+	// titles are the filters of the reads per title, titleZones their time zones.
+	titles     []groups.Filter
+	titleZones []string
 }
 
 // SnoozePresets answers the ends of a Tuesday 02:00 in Berlin, the caller's time zone, or invalid_format for Mars/Base,
@@ -203,11 +207,37 @@ func (f *fakeAlertGroups) Statistics(_ context.Context, r groups.StatisticsReque
 			Detail: "x"}
 	}
 	median := int64(1200)
+	if r.GroupBy == groups.ByAll {
+		return groups.Statistics{GroupBy: r.GroupBy, From: t0.Add(-24 * time.Hour), To: t0,
+			Items: []groups.StatisticsItem{{AlertGroupCount: 5, PerDay: []groups.StatisticsDay{},
+				TimeToResolve: groups.DurationStats{Count: 1, Median: &median, P95: &median},
+				PerHour: []groups.StatisticsHour{{Hour: time.Date(2026, 10, 7, 9, 30, 0, 0, time.UTC),
+					AlertGroupCount: 5, CriticalCount: 2,
+					TimeToResolve: groups.DurationStats{Count: 1, Median: &median, P95: &median}}}}}}, f.err
+	}
 	return groups.Statistics{GroupBy: r.GroupBy, From: t0.Add(-7 * 24 * time.Hour), To: t0,
-		Items: []groups.StatisticsItem{{Subject: groups.Ref{PublicID: routeID, Name: "payments"}, AlertGroupCount: 3,
+		Items: []groups.StatisticsItem{{Subject: &groups.Ref{PublicID: routeID, Name: "payments"}, AlertGroupCount: 3,
 			TimeToResolve: groups.DurationStats{Count: 3, Median: &median, P95: &median},
 			PerDay: []groups.StatisticsDay{{Date: time.Date(2026, 10, 7, 0, 0, 0, 0, time.UTC), AlertGroupCount: 3,
-				TimeToResolve: groups.DurationStats{Count: 3, Median: &median, P95: &median}}}}}}, f.err
+				CriticalCount: 1, TimeToResolve: groups.DurationStats{Count: 3, Median: &median, P95: &median}}}}}}, f.err
+}
+
+// TitleStatistics answers two titles, the first on two Routes, or invalid_format for the time zone Mars/Olympus, or
+// the error of the fake.
+func (f *fakeAlertGroups) TitleStatistics(_ context.Context, fl groups.Filter, zone string) (groups.TitleStatistics,
+	error) {
+	f.titles, f.titleZones = append(f.titles, fl), append(f.titleZones, zone)
+	if zone == "Mars/Olympus" {
+		return groups.TitleStatistics{}, &groups.FieldError{Pointer: "/query/time_zone", Code: groups.CodeInvalid,
+			Detail: "x"}
+	}
+	m, p := int64(600), int64(1170)
+	return groups.TitleStatistics{From: t0.Add(-7 * 24 * time.Hour), To: t0, Items: []groups.TitleStatisticsItem{
+		{Title: "KubePodCrashLooping", AlertGroupCount: 3, ReopenCount: 2, NeverAcknowledgedCount: 2,
+			TimeToResolve: groups.DurationStats{Count: 2, Median: &m, P95: &p},
+			Routes:        []groups.Ref{{PublicID: routeID, Name: "payments"}, {PublicID: "RTBBBBBBBBBBBB", Name: "search"}}},
+		{Title: "NodeDown", AlertGroupCount: 2, ReopenCount: 1, Routes: []groups.Ref{}},
+	}}, f.err
 }
 
 // ActorStatistics answers Alice, the Service account terraform and the item of the Alert Groups whose first
@@ -797,6 +827,151 @@ func TestAlertGroupStatisticsAPI(t *testing.T) {
 	fg.err = errBoom
 	if a := x.as(t, groupsReader, http.MethodGet, "/api/v1/alert-group-statistics?group_by=integration", ""); a.status !=
 		http.StatusInternalServerError {
+		t.Errorf("a failure = %d", a.status)
+	}
+}
+
+// TestAlertGroupStatisticsAllAPI is getAlertGroupStatistics?group_by=all (C-40.FR-2, FR-4, FR-5, C-40.AC-6): one item
+// with subject null, per_day empty and per_hour with the critical ones for a period of a day, every filter reaching
+// the service with the caller; an item of a Route has subject, per_day with critical_count and no per_hour. A
+// Viewer's and a Responder's session and a token with only alert-groups:read read the Admin's answer, a token without
+// it gets 403 and no credentials 401.
+func TestAlertGroupStatisticsAllAPI(t *testing.T) {
+	x, fg, _ := newAlertGroupsAPI(t)
+	responder := user(7, "SREEEEEEEEEEEE", "responder", auth.RoleResponder)
+	x.users.users[7] = responder
+	x.sessions.sessions[responderCookie] = session(7, responder, auth.StateActive)
+	x.sessions.cookies[7] = responderCookie
+	path := "/api/v1/alert-group-statistics?group_by=all&route=" + routeID + "&integration=NTAAAAAAAAAAAA" +
+		"&severity=critical&urgent=true&team=mine&reopened=false&label=cluster%3D~%22s.%22&first_acknowledged_by=me" +
+		"&from=2026-10-06T12:00:00Z&to=2026-10-07T12:00:00Z&time_zone=Asia/Kolkata"
+	a := x.as(t, groupsReader, http.MethodGet, path, "")
+	want := `{"from":"2026-10-04T12:00:00Z","group_by":"all","items":[{"alert_group_count":5,"per_day":[],` +
+		`"per_hour":[{"alert_group_count":5,"critical_count":2,"hour":"2026-10-07T09:30:00Z","time_to_acknowledge":` +
+		`{"count":0,"median_seconds":null,"p95_seconds":null},"time_to_resolve":{"count":1,"median_seconds":1200,` +
+		`"p95_seconds":1200}}],"subject":null,"time_to_acknowledge":{"count":0,"median_seconds":null,` +
+		`"p95_seconds":null},"time_to_resolve":{"count":1,"median_seconds":1200,"p95_seconds":1200}}],` +
+		`"to":"2026-10-05T12:00:00Z"}`
+	if a.status != http.StatusOK || strings.TrimSpace(string(a.body)) != want {
+		t.Fatalf("all = %d %s", a.status, a.body)
+	}
+	if r := fg.stats[0]; r.GroupBy != groups.ByAll || r.TimeZone != "Asia/Kolkata" || len(r.Filter.Routes) != 1 ||
+		len(r.Filter.Integrations) != 1 || len(r.Filter.Severities) != 1 || !*r.Filter.Urgent ||
+		r.Filter.Team != groups.TeamMine || *r.Filter.Reopened || len(r.Filter.Matchers) != 1 ||
+		r.Filter.FirstAcknowledgedBy != groups.OwnerMe || r.Filter.From == nil || r.Filter.To == nil ||
+		r.Filter.Me.Kind != audit.ActorUser || r.Filter.Me.ID == 0 {
+		t.Errorf("request %+v", r)
+	}
+	a = x.as(t, groupsReader, http.MethodGet, "/api/v1/alert-group-statistics?group_by=route", "")
+	if a.status != http.StatusOK || !strings.Contains(string(a.body), `"per_day":[{"alert_group_count":3,`+
+		`"critical_count":1,"date":"2026-10-07"`) || !strings.Contains(string(a.body), `"subject":{"id":"`+routeID) ||
+		strings.Contains(string(a.body), "per_hour") {
+		t.Errorf("by route = %d %s", a.status, a.body)
+	}
+	all := "/api/v1/alert-group-statistics?group_by=all"
+	for name, a := range map[string]answer{
+		"reader":      x.as(t, groupsReader, http.MethodGet, all, ""),
+		"viewer":      x.call(t, http.MethodGet, all, "", "Cookie", viewerCookie),
+		"responder":   x.call(t, http.MethodGet, all, "", "Cookie", responderCookie),
+		"none":        x.as(t, groupsNone, http.MethodGet, all, ""),
+		"no identity": x.call(t, http.MethodGet, all, ""),
+	} {
+		want := map[string]int{"none": http.StatusForbidden, "no identity": http.StatusUnauthorized}[name]
+		if want == 0 {
+			want = http.StatusOK
+			if strings.TrimSpace(string(a.body)) != strings.TrimSpace(string(x.as(t, fullToken, http.MethodGet, all,
+				"").body)) {
+				t.Errorf("%s reads other values: %s", name, a.body)
+			}
+		}
+		if a.status != want {
+			t.Errorf("%s = %d %s", name, a.status, a.body)
+		}
+	}
+	if a := x.as(t, groupsReader, http.MethodGet, "/api/v1/alert-group-statistics?group_by=page", ""); a.status !=
+		http.StatusBadRequest {
+		t.Errorf("an unknown group_by = %d", a.status)
+	}
+}
+
+// TestAlertTitleStatisticsAPI is getAlertTitleStatistics (C-40.FR-3, FR-7, C-40.AC-5, AC-6): the titles with their
+// counts, time to resolve and Routes, every filter and the time zone reaching the service with the caller; a Viewer's
+// and a Responder's session and a token with only alert-groups:read read the Admin's answer, a token without it gets
+// 403 and no credentials 401; the refusals of the service — an unknown Team or Route, me from a Service account, a
+// time zone that is not one — are 422 at their parameter, a malformed Route id 400.
+func TestAlertTitleStatisticsAPI(t *testing.T) {
+	x, fg, _ := newAlertGroupsAPI(t)
+	responder := user(7, "SREEEEEEEEEEEE", "responder", auth.RoleResponder)
+	x.users.users[7] = responder
+	x.sessions.sessions[responderCookie] = session(7, responder, auth.StateActive)
+	x.sessions.cookies[7] = responderCookie
+	path := "/api/v1/alert-title-statistics"
+	a := x.as(t, groupsReader, http.MethodGet, path+"?route="+routeID+"&integration=NTAAAAAAAAAAAA&severity=critical"+
+		"&urgent=false&team=TM0000000000PA&reopened=true&label=cluster%3D~%22s.%22&first_acknowledged_by=SRAAAAAAAAAAA9"+
+		"&from=2026-10-01T00:00:00Z&to=2026-10-08T00:00:00Z&time_zone=Europe/Berlin", "")
+	want := `{"from":"2026-09-28T12:00:00Z","items":[{"alert_group_count":3,"never_acknowledged_count":2,` +
+		`"reopen_count":2,"routes":[{"id":"` + routeID + `","name":"payments"},{"id":"RTBBBBBBBBBBBB","name":"search"}],` +
+		`"time_to_resolve":{"count":2,"median_seconds":600,"p95_seconds":1170},"title":"KubePodCrashLooping"},` +
+		`{"alert_group_count":2,"never_acknowledged_count":0,"reopen_count":1,"routes":[],"time_to_resolve":` +
+		`{"count":0,"median_seconds":null,"p95_seconds":null},"title":"NodeDown"}],"to":"2026-10-05T12:00:00Z"}`
+	if a.status != http.StatusOK || strings.TrimSpace(string(a.body)) != want {
+		t.Fatalf("titles = %d %s", a.status, a.body)
+	}
+	if f := fg.titles[0]; len(f.Routes) != 1 || len(f.Integrations) != 1 || len(f.Severities) != 1 || *f.Urgent ||
+		f.Team != "TM0000000000PA" || !*f.Reopened || len(f.Matchers) != 1 || f.FirstAcknowledgedBy != "SRAAAAAAAAAAA9" ||
+		f.From == nil || f.To == nil || f.Me.Kind != audit.ActorUser || f.Me.ID == 0 ||
+		fg.titleZones[0] != "Europe/Berlin" {
+		t.Errorf("filter %+v, zone %v", f, fg.titleZones)
+	}
+	if a := x.as(t, groupsReader, http.MethodGet, path, ""); a.status != http.StatusOK ||
+		fg.titleZones[len(fg.titleZones)-1] != "" {
+		t.Errorf("without a time zone = %d %v", a.status, fg.titleZones)
+	}
+	for name, a := range map[string]answer{
+		"admin":       x.as(t, fullToken, http.MethodGet, path, ""),
+		"reader":      x.as(t, groupsReader, http.MethodGet, path, ""),
+		"viewer":      x.call(t, http.MethodGet, path, "", "Cookie", viewerCookie),
+		"responder":   x.call(t, http.MethodGet, path, "", "Cookie", responderCookie),
+		"none":        x.as(t, groupsNone, http.MethodGet, path, ""),
+		"no identity": x.call(t, http.MethodGet, path, ""),
+	} {
+		want := map[string]int{"none": http.StatusForbidden, "no identity": http.StatusUnauthorized}[name]
+		if want == 0 {
+			want = http.StatusOK
+			if strings.TrimSpace(string(a.body)) != strings.TrimSpace(string(x.as(t, fullToken, http.MethodGet, path,
+				"").body)) {
+				t.Errorf("%s reads other values: %s", name, a.body)
+			}
+		}
+		if a.status != want {
+			t.Errorf("%s = %d %s", name, a.status, a.body)
+		}
+	}
+	if a := x.as(t, groupsReader, http.MethodGet, path+"?time_zone=Mars/Olympus", ""); a.status !=
+		http.StatusUnprocessableEntity || problemCode(t, a) != "/query/time_zone invalid_format" {
+		t.Errorf("a bad zone = %d %s", a.status, a.body)
+	}
+	for _, p := range []string{path + "?route=bad", path + "?integration=bad", path + "?label=%3D%3D"} {
+		if a := x.as(t, groupsReader, http.MethodGet, p, ""); a.status != http.StatusBadRequest {
+			t.Errorf("%s = %d %s", p, a.status, a.body)
+		}
+	}
+	for _, c := range []struct {
+		token, query, err string
+	}{
+		{serviceToken, "?first_acknowledged_by=me", "/query/first_acknowledged_by unsupported"},
+		{groupsReader, "?team=TM0000000000X", "/query/team unknown_id"},
+		{groupsReader, "?route=RTZZZZZZZZZZZZ", "/query/route unknown_id"},
+	} {
+		parts := strings.SplitN(c.err, " ", 2)
+		fg.err = &groups.FieldError{Pointer: parts[0], Code: parts[1], Detail: "x"}
+		if a := x.as(t, c.token, http.MethodGet, path+c.query, ""); a.status != http.StatusUnprocessableEntity ||
+			problemCode(t, a) != c.err {
+			t.Errorf("%s = %d %s", c.query, a.status, a.body)
+		}
+	}
+	fg.err = errBoom
+	if a := x.as(t, groupsReader, http.MethodGet, path, ""); a.status != http.StatusInternalServerError {
 		t.Errorf("a failure = %d", a.status)
 	}
 }

@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.2.1](https://github.com/muster-io/muster/compare/v0.2.0...v0.2.1) (2026-12-01)
+
+
+### Features
+
+* **escalation:** carry the condition of each run step and the destination types of each page ([#765](https://github.com/muster-io/muster/issues/765)) ([7ef50e8](https://github.com/muster-io/muster/commit/7ef50e85311028b80b063b8829a9c8ccaf6f8457))
+* **escalation:** carry the outcome of each person a page names in the runs of a chain ([#755](https://github.com/muster-io/muster/issues/755)) ([807caff](https://github.com/muster-io/muster/commit/807caffadb945e70ee1abe905d4ea58d7323bc35))
+* **escalation:** record on each page whether it was made outside working hours ([#869](https://github.com/muster-io/muster/issues/869)) ([876a280](https://github.com/muster-io/muster/commit/876a280fbb53d23026fce116f3289abc4db5b01f))
+* **gateways:** measure how long a call waits for its first attempt ([#775](https://github.com/muster-io/muster/issues/775)) ([69ea991](https://github.com/muster-io/muster/commit/69ea991b10b2ca1bbd236f39c898e5e9f18133c9))
+* **groups:** let new alerts remove the acknowledgement of an alert group where the route says so ([#876](https://github.com/muster-io/muster/issues/876)) ([5cee972](https://github.com/muster-io/muster/commit/5cee9727d868cc954cdfeb43df5ab47439528472))
+* **groups:** record the rows a route's loud events govern as quiet when the route does not list them ([#874](https://github.com/muster-io/muster/issues/874)) ([3e8e865](https://github.com/muster-io/muster/commit/3e8e865ebd0295b08c44b5fcdd7ca43ed7a9a45b))
+* **routing:** add the loud events and the removal of an acknowledgement by new alerts to the route policy ([#862](https://github.com/muster-io/muster/issues/862)) ([2be0a85](https://github.com/muster-io/muster/commit/2be0a85898042bdfba4eea8e20c59e0a658f2c74))
+* **users:** add the theme to the profile of a person ([#863](https://github.com/muster-io/muster/issues/863)) ([e02e0ff](https://github.com/muster-io/muster/commit/e02e0ffcb1a8d52c71a4d497d117570b22a64acc))
+* **web:** add the editor of whole notification rule sequences to the profile ([#865](https://github.com/muster-io/muster/issues/865)) ([07615ea](https://github.com/muster-io/muster/commit/07615eae778396d88447b4233f202109bdf62619))
+* **web:** add the loud and quiet section to the route form ([#880](https://github.com/muster-io/muster/issues/880)) ([a95bf9c](https://github.com/muster-io/muster/commit/a95bf9cdcc47b1e578889d20e54b476d0e6c8b8b))
+* **web:** add the notification rules editor to a user's page and the organization's alert handling ([#871](https://github.com/muster-io/muster/issues/871)) ([5ae6282](https://github.com/muster-io/muster/commit/5ae6282ff392f5450a2e8aaf2a8b0eadef7a99f5))
+* **web:** add the theme switch to the profile and the user menu, applied before the first paint ([#878](https://github.com/muster-io/muster/issues/878)) ([fed4b99](https://github.com/muster-io/muster/commit/fed4b99880b62d70a67992ecae64a3bfe3a3f37c))
+* **webhooks:** carry the token of an everyone mention in events ([#758](https://github.com/muster-io/muster/issues/758)) ([82c4480](https://github.com/muster-io/muster/commit/82c4480b8bf9575f6009d493ce03e1bf902e2237))
+
+
+### Bug Fixes
+
+* **escalation:** keep the destination types of a page after its thread replies are pruned ([#795](https://github.com/muster-io/muster/issues/795)) ([582aae2](https://github.com/muster-io/muster/commit/582aae21b801e455bb97f8264e7ccc83a8367ea9))
+* **retention:** choose the batch of each prune statement once ([#756](https://github.com/muster-io/muster/issues/756)) ([560e8cd](https://github.com/muster-io/muster/commit/560e8cd96644643346f5e60eb38f8c759623c1d3))
+
+
+### Performance Improvements
+
+* **delivery:** claim past the due work of broken destinations at the front of the due range ([#870](https://github.com/muster-io/muster/issues/870)) ([651a86a](https://github.com/muster-io/muster/commit/651a86a81db82964bd1bd9979451a46cc008b611))
+* **delivery:** read the next due work of each destination through its pending index ([#866](https://github.com/muster-io/muster/issues/866)) ([97118be](https://github.com/muster-io/muster/commit/97118be7973bbf55492f4b073ff7aedf86cecaf2))
+* **delivery:** skip the claims whose skip lists leave no destination with due work ([#778](https://github.com/muster-io/muster/issues/778)) ([df97964](https://github.com/muster-io/muster/commit/df97964c12619628bc39260803307e614086b08f))
+
 ## [0.2.0](https://github.com/muster-io/muster/compare/v0.1.4...v0.2.0) (2026-11-29)
 
 

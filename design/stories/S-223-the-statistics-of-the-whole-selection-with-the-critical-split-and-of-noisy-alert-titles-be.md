@@ -17,14 +17,15 @@ files_touched:
   - internal/groups/titlestatistics_test.go
   - internal/api/alertgroups.go
   - internal/api/alertgroups_test.go
-  - internal/api/server_test.go
+  - internal/api/server.go
   - web/src/routes/statistics.tsx
   - web/src/components/statistics-table.tsx
+  - web/src/components/statistics-table.test.tsx
   - test/e2e/statistics_test.go
   - test/e2e/dashboard_statistics_test.go
 acceptance:
   - "[C-40.FR-2, C-40.FR-4, C-40.AC-1, C-40.AC-2] `getAlertGroupStatistics?group_by=all` returns one item for the whole selection — `subject` null — with the number of Alert Groups, the median and the 95th percentile of time to acknowledge and of time to resolve, and `per_day`: of 5 Alert Groups started in the last 7 days, 2 critical, 3 acknowledged after 2, 4 and 6 minutes and 4 resolved after 10, 20, 40 and 60 minutes, the item reads `alert_group_count` 5, a median time to acknowledge of 240 seconds and a median time to resolve of 1800 seconds; the count equals the sum of the counts of the items of `group_by=route`, and with one Route chosen its totals, medians and 95th percentiles equal those of that Route's item (`statistics_integration_test.go`, `test/e2e/dashboard_statistics_test.go`)."
-  - "[C-40.FR-5, C-40.AC-1] Each entry of `per_day` of every item carries `critical_count`, the Alert Groups of that day whose Severity level is critical (C-26.FR-8), beside `alert_group_count`, so that the below-critical ones are the difference; a period of one day or less, `to` − `from` ≤ 24 hours, answers `per_hour` instead, 24 entries or fewer, split in the person's time zone, and `per_day` stays for longer periods: of the 5 Alert Groups, the days show 2 critical and 3 below critical on their days (`statistics_integration_test.go`, `statistics_test.go`)."
+  - "[C-40.FR-5, C-40.AC-1] Each entry of `per_day` of every item carries `critical_count`, the Alert Groups of that day whose Severity level is critical (C-26.FR-8), beside `alert_group_count`, so that the below-critical ones are the difference; with `group_by=all` a period of one day or less — at most one calendar day in the person's time zone (25 hours on the day a clock goes back) or `to` − `from` ≤ 24 hours — answers `per_hour` instead, the hours with Alert Groups, split in the person's time zone, and `per_day` stays for longer periods and for the other `group_by`: of the 5 Alert Groups, the days show 2 critical and 3 below critical on their days (`statistics_integration_test.go`, `statistics_test.go`)."
   - "[C-40.FR-2, C-40.FR-3, C-40.AC-6] `group_by=all` takes `from`, `to`, `time_zone` and every filter of the operation — `route`, `integration`, `severity`, `urgent`, `team` with `mine`, `reopened`, `label` and `first_acknowledged_by` — combined with AND and matched as the other `group_by` values match them; a Viewer's and a Responder's token read it as an Admin's does, and one without `alert-groups:read` gets `403` (`statistics_integration_test.go`, `alertgroups_test.go`)."
   - "[C-40.FR-7, C-40.AC-5] `getAlertTitleStatistics` (`/alert-title-statistics`) lists, for the Alert Groups that started in [`from`, `to`) and match the filters of `getAlertGroupStatistics`, the titles (C-09.FR-23) with more than one Alert Group, up to `dashboard.noisy_alerts` (10), most Alert Groups first, ties by the sum of their `reopen_count`, then by title: of three `KubePodCrashLooping` — one reopened twice, two resolved without an acknowledgement — two `NodeDown` with one Reopen between them, two `DiskFull` with none and one `CertExpiring`, it answers `KubePodCrashLooping` with 3 Alert Groups, 2 Reopens, 2 never acknowledged, then `NodeDown`, then `DiskFull`, and no `CertExpiring` (`titlestatistics_test.go`, `statistics_integration_test.go`)."
   - "[C-40.FR-7] Each title item has `alert_group_count`, `reopen_count`, `never_acknowledged_count` — the Alert Groups resolved with no `first_acknowledged_at` —, `time_to_resolve` (a `DurationStats` of the resolved ones, with null times and count 0 for none) and `routes`, the Routes the Alert Groups came through, by name, each an `EntityRef`; it reads summary rows only and never the Alerts inside Alert Groups, so a title is the Alert Group's `title` as stored and two Alert Groups of one title on two Routes count together (`titlestatistics_test.go`, `statistics_integration_test.go`)."
@@ -57,9 +58,12 @@ issue: 830
 
 - **Spec** (`api/openapi.yaml`, changed first, then generated): `getAlertGroupStatistics` gains `group_by=all`, whose
   one item has `subject` null — `AlertGroupStatisticsItem.subject` becomes nullable and its description says so —
-  `StatisticsDay` gains `critical_count`, and `AlertGroupStatisticsItem` gains `per_hour`, present for a period of a day
-  or less and then in place of `per_day`: a list of entries shaped like `StatisticsDay` with an hour in place of the
-  date (a new schema `StatisticsHour`). The new operation `getAlertTitleStatistics`
+  `StatisticsDay` gains `critical_count`, and `AlertGroupStatisticsItem` gains `per_hour`, present with `group_by=all`
+  for a period of a day or less and then in place of `per_day`, which is empty: a list of entries shaped like
+  `StatisticsDay` with an hour in place of the date (a new schema `StatisticsHour`). The other `group_by` keep `per_day`
+  for every period, so that the statistics page, whose custom period can be one day, shows its days as before (C-40's
+  API surface names the hours for `group_by=all` only). `time_zone` becomes the shared parameter
+  `StatisticsTimeZone`. The new operation `getAlertTitleStatistics`
   (`GET /alert-title-statistics`, tag Alert groups, `x-permission: alert-groups:read`, `x-listener: app`) takes the
   parameters of `getAlertGroupStatistics` that choose the selection (`StatisticsRoute`, `StatisticsIntegration`,
   `AgSeverity`, `AgUrgent`, `AgTeam`, `AgReopened`, `LabelMatchers`, `AgFirstAcknowledgedBy`, `From`, `To`) and the
@@ -112,7 +116,7 @@ curl -s "${A[@]}" "$API/alert-group-statistics?group_by=all&route=$R&$F" | jq -c
 curl -s "${A[@]}" "$API/alert-group-statistics?group_by=route&route=$R&$F" | jq -c '.items[0] | [.alert_group_count, .time_to_acknowledge.p95_seconds]'   # the same two numbers
 # a period of one day: hours instead of days
 curl -s "${A[@]}" "$API/alert-group-statistics?group_by=all&from=$(jq -nr --argjson n $NOW '($n - 86400) | todate')&to=$(jq -nr --argjson n $NOW '$n | todate')" | jq -c '.items[0] | {d: (.per_day | length), h: (.per_hour | length)}'
-# {"d":0,"h":24}  (or the hours of the period)
+# {"d":0,"h":<the hours with Alert Groups>}  (sparse, as per_day lists only the days with Alert Groups)
 # C-40.AC-5: three KubePodCrashLooping (one reopened twice, two resolved without acknowledgement), two NodeDown (one Reopen), two DiskFull, one CertExpiring
 curl -s "${A[@]}" "$API/alert-title-statistics?$F" | jq -c '[.items[] | [.title, .alert_group_count, .reopen_count, .never_acknowledged_count]]'
 # [["KubePodCrashLooping",3,2,2],["NodeDown",2,1,0],["DiskFull",2,0,0]]

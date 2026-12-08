@@ -12,11 +12,12 @@ import type { GetAlertGroupStatisticsGroupBy } from './getAlertGroupStatisticsGr
 import type { LabelMatchersParameter } from './labelMatchersParameter';
 import type { StatisticsIntegrationParameter } from './statisticsIntegrationParameter';
 import type { StatisticsRouteParameter } from './statisticsRouteParameter';
+import type { StatisticsTimeZoneParameter } from './statisticsTimeZoneParameter';
 import type { ToParameter } from './toParameter';
 
 export type GetAlertGroupStatisticsParams = {
 /**
- * What one item stands for.
+ * What one item stands for; `all` is one item for the whole selection.
  */
 group_by: GetAlertGroupStatisticsGroupBy;
 /**
@@ -60,7 +61,7 @@ from?: FromParameter;
  */
 to?: ToParameter;
 /**
- * IANA time zone that splits days; defaults to the Organization's.
+ * IANA time zone that splits days, and the hours of `group_by=all`; defaults to the Organization's. A name that is not an IANA time zone is `422` `invalid_format`.
  */
-time_zone?: string;
+time_zone?: StatisticsTimeZoneParameter;
 };
