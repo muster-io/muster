@@ -53,6 +53,8 @@ type fakePages struct {
 	// types are the types of the Destinations of the Thread replies of each Page, which delivery writes, read for a Page
 	// written without its own (InsertPageParams.DestinationTypes nil), as before migration 0058.
 	types map[int64][]string
+	// unrecorded are the Pages without outside_working_hours, as a binary before migration 0061 writes them.
+	unrecorded map[int64]bool
 }
 
 // ListTimelinePages reads the Pages by Mention of the runs and steps made at or before arg.Until, in the order they were

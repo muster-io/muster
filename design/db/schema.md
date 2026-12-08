@@ -1394,6 +1394,38 @@ earlier version during the rolling update, keeps it empty, which the statistics 
 `snoozed_by` in the API) is kept on the row: set by Snooze, restored with the Snooze by a Reopen into snoozed (from the
 `prior_snoozed_by_*` columns), and cleared when the Snooze ends, so it never depends on Timeline retention.
 
+**The reads of the dashboard** (C-40.FR-10, P-96) were measured on the data of P-96 — 500,000 summary rows spread
+evenly over the 365 days before now (1,370 a day, so about 9,600 in the last 7 days and 123,000 in the last 90), 1 % of
+them still open (2,500 firing, half of those Unclaimed, and 2,500 acknowledged), two Routes and two Teams, first
+acknowledgements, Reopens, 400 titles of skewed frequency, critical and below-critical Severity levels, and 50,000
+Pages, a Mention and a call on every 20th Alert Group, 10 % of them without the record of outside Working hours
+(`go run ./test/load -scenario dashboard-data`) — by `TestDashboardPlans`
+(`internal/groups/dashboard_plans_integration_test.go`), 50 runs of each read through `groups.Service` on the
+development PostgreSQL 17.11 of `make dev-db` on a VM of 8 vCPU and 16 GB, its default settings (`shared_buffers` 128 MB,
+JIT on), the data in the page cache:
+
+| Read | Filter | 7 days, 95th percentile | 90 days, 95th percentile | Plan |
+|---|---|---|---|---|
+| `group_by=all` (`AllStatistics`) | none | 25 ms | 284 ms | Index Scan (7 days), Bitmap Index and Heap Scan (90 days) on `alert_groups_started_idx`, then the grouping sets |
+| | Team | 38 ms | 845 ms | the same, the Team's `EXISTS` an Index Only Scan of `alert_group_teams_team_idx` per row |
+| `alert-title-statistics` (`TitleStatistics`) | none | 31 ms | 408 ms | as `group_by=all`, then a sort by title |
+| | Team | 43 ms | 894 ms | as above |
+| `page-statistics` (`PageStatistics`, `FirstRecordedPage`) | none | 52 ms | 244 ms | the selection on `alert_groups_started_idx`, hash-joined to a Seq Scan of `pages` and of `page_users` (50,000 rows each, 5 to 15 ms); `FirstRecordedPage` a Seq Scan of `pages` with a top-1 sort (16 ms) |
+| | Team | 107 ms | 1,278 ms | as above |
+| `alert-group-counts`, without and with `unclaimed=true` (`CountGroups`) | none | 27 ms, 19 ms | — | no period: a BitmapOr of `alert_groups_evaluated_idx` (the 5,000 open Alert Groups) and `alert_groups_resolved_idx` (the 9,500 resolved in the list's default range) |
+| | Team | 65 ms, 25 ms | — | as above |
+
+Every read stays far within its budget — 1 second for 7 days, 3 seconds for 90 days — and every plan of a period reads
+`alert_groups` through `alert_groups_started_idx` alone, by no other index and never sequentially. No index was added: the Pages and their people
+are read by hash joins over sequential scans that take 5 to 15 ms at 50,000 rows, so neither candidate — `pages
+(org_id, alert_group_id, id)` for the counts nor `pages (org_id, created_at) WHERE outside_working_hours IS NOT NULL`
+for `outside_working_hours_since` — would change a measurable share of any read. The slowest reads are those with a
+Team over 90 days, where the `EXISTS` on `alert_group_teams` raises the estimated cost above `jit_optimize_above_cost`,
+and the JIT compilation of the plan takes 0.4 to 0.6 seconds of the time. With the same rows packed into the last 90
+days instead (`-days 90`, four times the density), the reads of 7 days stay under 250 ms and those of 90 days under 2.4
+seconds at the 95th percentile, the 90 days then read by a sequential scan of `alert_groups`, which the planner rightly
+prefers once the period covers the whole table.
+
 Indexes and the queries they serve:
 
 | Index | Query |
@@ -2238,6 +2270,16 @@ Serves C-31 (from 0.2.0, migration 0037), C-32 (migration 0046) and C-40.FR-6 (m
   null on a Page made before 0061 or by a replica without it during a rolling update, which the dashboard counts as
   inside Working hours; the earliest Page with a value is the moment from which the count holds. It has no default,
   no CHECK and no index, and nothing backfills it.
+  "Who was Paged" (`getPageStatistics`, C-40.FR-6) reads the Pages of the Alert Groups the statistics select
+  (`PageStatistics` in `internal/groups`): from the period on `alert_groups_started_idx`, joined to the Pages of those
+  Alert Groups and their people — by hash joins over both tables at the sizes of P-96, which [4.9](#49-alert-groups-alerts-inside-them-and-the-timeline)
+  measures, so no index of its own —, per person; a Page of a Team or of everyone in the chat has no `page_users` row
+  and counts for nobody, and the kinds, `coalesce(outside_working_hours, false)` and the outcome `not_delivered` of
+  the person make the columns. `outside_working_hours_since` is the earliest `created_at` of the
+  Organization's Pages with a value (`FirstRecordedPage`). Pages are deleted only with their Alert Group, so the table
+  reaches as far back as the summary rows. `FirstRecordedPage` reads `pages` sequentially on every read of the
+  dashboard, its refreshes included — 16 ms at the 50,000 Pages of P-96 —; should `pages` grow well beyond that, the
+  partial index `pages (org_id, created_at) WHERE outside_working_hours IS NOT NULL` makes it a single index probe.
 - **`page_users`** (migration 0049) — the people a Page names, primary key `(page_id, user_id)`, each with an
   `outcome`, `pending`, `delivered` once a delivered reply mentioned them, or `not_delivered` with its `reason`
   (`no_root_message`, `no_account_link`, `not_delivered`; `page_users_outcome_reason_check`); they go with their Page.

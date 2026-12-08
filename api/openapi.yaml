@@ -4759,6 +4759,55 @@ paths:
           $ref: '#/components/responses/Unprocessable'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+  /page-statistics:
+    get:
+      operationId: getPageStatistics
+      tags:
+      - Alert groups
+      summary: Read the statistics of the people Paged
+      description: 'Who was Paged (C-40.FR-6), the load of On-calls: for the Alert Groups that started in [`from`, `to`)
+        and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, one item per User whom a
+        Page of an Escalation chain named on at least one of them — the On-call of a Schedule, a chosen person, or a
+        person called through a Notification gateway, by a step or by a later action of their Notification rule —,
+        whenever the Page was made, also after `to`. A Page of a Team or of everyone in the chat names nobody and makes
+        no item; a person with a first acknowledgement and no Page is not an item either, as they are in
+        `getAlertGroupActorStatistics`. Deleted Users are not items. The Pages are kept with the summary rows of their
+        Alert Groups (`retention.alert_group_summaries`), so the period reaches as far back as the other statistics. The
+        items are complete, not paginated: by `paged_count` plus `calls_count`, most first, then by name regardless of
+        case, then by `public_id`.'
+      x-permission: alert-groups:read
+      x-listener: app
+      security:
+      - sessionCookie: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/StatisticsRoute'
+      - $ref: '#/components/parameters/StatisticsIntegration'
+      - $ref: '#/components/parameters/AgSeverity'
+      - $ref: '#/components/parameters/AgUrgent'
+      - $ref: '#/components/parameters/AgTeam'
+      - $ref: '#/components/parameters/AgReopened'
+      - $ref: '#/components/parameters/LabelMatchers'
+      - $ref: '#/components/parameters/AgFirstAcknowledgedBy'
+      - $ref: '#/components/parameters/From'
+      - $ref: '#/components/parameters/To'
+      responses:
+        '200':
+          description: The people Paged.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PageStatistics'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /alert-groups/{alert_group_id}:
     get:
       operationId: getAlertGroup
@@ -15932,6 +15981,66 @@ components:
           description: The Routes its Alert Groups came through, deleted ones included, by name.
           items:
             $ref: '#/components/schemas/EntityRef'
+    PageStatistics:
+      type: object
+      required:
+      - from
+      - to
+      - outside_working_hours_since
+      - items
+      properties:
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        outside_working_hours_since:
+          description: When the Organization's Pages began to record whether they were made outside Working hours — the
+            time of its earliest Page with that record, whatever the period and the filters —, from which
+            `outside_working_hours_count` counts; null while no Page has it. The Pages made before it, by a version
+            that did not record it, count as inside Working hours.
+          oneOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+        items:
+          type: array
+          description: Complete, not paginated; see `getPageStatistics` for who is an item and the order.
+          items:
+            $ref: '#/components/schemas/PageStatisticsItem'
+    PageStatisticsItem:
+      type: object
+      required:
+      - user
+      - paged_count
+      - calls_count
+      - outside_working_hours_count
+      - not_reached_count
+      - acknowledged_first_count
+      properties:
+        user:
+          description: The User the Pages named; always of the kind `user`, with the login.
+          $ref: '#/components/schemas/ActorRef'
+        paged_count:
+          type: integer
+          description: The Pages by Mention that named the User.
+        calls_count:
+          type: integer
+          description: The Pages by a call through a Notification gateway that named the User, one per Page however many
+            Alert Groups its call combined (C-30.FR-4).
+        outside_working_hours_count:
+          type: integer
+          description: The Pages of both kinds made outside the Working hours of their chain's owning Team, else the
+            Organization's, as recorded on each Page when it was made, so that a later change of the Working hours
+            changes no count; a Page without the record, made before `outside_working_hours_since`, counts as inside.
+        not_reached_count:
+          type: integer
+          description: The Pages of both kinds that ended without reaching the User (C-32.FR-10).
+        acknowledged_first_count:
+          type: integer
+          description: The Alert Groups of the selection whose first acknowledgement the User made (C-09.FR-27), as
+            `getAlertGroupActorStatistics` counts them.
     LifecycleEvent:
       type: string
       description: |
