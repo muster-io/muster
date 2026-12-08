@@ -214,7 +214,8 @@ jobs:
           free -m
           pg=(docker compose -f deploy/dev/docker-compose.yml exec -T postgres)
           "${pg[@]}" psql -U muster -d muster -Atc "SELECT name || ' = ' || setting FROM pg_settings WHERE name IN
-            ('fsync', 'synchronous_commit', 'wal_sync_method', 'shared_buffers', 'max_connections', 'commit_delay')"
+            ('fsync', 'synchronous_commit', 'wal_sync_method', 'shared_buffers', 'max_connections', 'commit_delay',
+            'autovacuum_naptime')"
           "${pg[@]}" sh -c 'pg_test_fsync -s 1 -f /var/lib/postgresql/data/fsync.test | sed -n 4,10p;
             rm -f /var/lib/postgresql/data/fsync.test'
           curl -fs http://127.0.0.1:8082/metrics | grep '^muster_db_pool_max_connections'
