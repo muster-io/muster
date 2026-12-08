@@ -20,9 +20,10 @@ import (
 // through its gateway; a call action of a Notification rule calls its person through the action's gateway. Each call
 // is a Page of one person, a groups.StepPage with its StepCall, which the dispatcher records as the Quiet paged, writing
 // nothing in any Thread, and then queues as a call of the queue of S-148 through gateways, where it joins the waiting
-// call of that person through that gateway (combining, gateway.combine_window), with its stop check: the run of its
-// chain still running in the same start of the chains, or ran out, for a call step; also the rule run not stopped,
-// for a call action. A call depends on no Root message and no messenger. A step whose gateway was deleted, or is no
+// call of that person through that gateway (combining, gateway.combine_window), with its stop check: the Alert Group
+// firing and kept back by no Maintenance window (C-34.FR-14), and the run of its chain still running in the same start
+// of the chains, or ran out, for a call step; also the rule run not stopped, for a call action. A call depends on no
+// Root message and no messenger. A step whose gateway was deleted, or is no
 // Notification gateway any more, is skipped with gateway_deleted; a person without a confirmed contact there is
 // skipped with no_confirmed_contact, and the step with them when none is left; a call action skips its person with
 // either reason. The chain goes on with its next step at once.

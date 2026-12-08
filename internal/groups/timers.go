@@ -55,7 +55,8 @@ func (d *dispatcher) timerPolicy(ctx context.Context, q Queries, id int64) (time
 }
 
 // timerState is what the timer sync of the dispatcher compares before and after a change: with the Severity level
-// and the start of the Escalation chains, which the sync of the chains compares (escalation.go).
+// and the start of the Escalation chains, which the sync of the chains compares (escalation.go), and whether
+// Maintenance windows keep the Alert Group back, which holds both (C-34.FR-14, FR-15).
 type timerState struct {
 	status     Status
 	published  bool
@@ -63,11 +64,12 @@ type timerState struct {
 	owner      int64
 	severity   organization.SeverityLevel
 	generation int64
+	keptBack   bool
 }
 
 func timerStateOf(g *Group) timerState {
 	b := timerState{status: g.Status, published: g.FirstPublishedAt != nil, unclaimed: g.Unclaimed,
-		severity: g.Severity, generation: g.ChainGeneration}
+		severity: g.Severity, generation: g.ChainGeneration, keptBack: g.KeptBack}
 	if g.OwnerUserID != nil {
 		b.owner = *g.OwnerUserID
 	}
@@ -75,8 +77,10 @@ func timerStateOf(g *Group) timerState {
 }
 
 // ackTimeoutRuns says whether the ack timeout of an Alert Group in the state runs (C-17.FR-1): only while it is
-// firing, once it has been published.
-func (s timerState) ackTimeoutRuns() bool { return s.status == StatusFiring && s.published }
+// firing, once it has been published, and while no Maintenance window keeps it back (C-34.FR-14, FR-15).
+func (s timerState) ackTimeoutRuns() bool {
+	return s.status == StatusFiring && s.published && !s.keptBack
+}
 
 // syncTimers keeps the Escalation chains, the ack timeout and the Reminders of g with its status after the change c
 // (ADR-0016); b is the state before the change. The chains come first: the ack timeout starts only where none runs
@@ -100,10 +104,11 @@ func (d *dispatcher) syncTimers(ctx context.Context, q Queries, g *Group, b time
 
 // syncAckTimeout keeps the ack timeout of g with its status (C-17.FR-1, FR-3): every change that makes a published
 // Alert Group firing — Reopen into firing, Unacknowledge, Unsnooze, Unresolve, a Snooze ending, a rise to Urgent,
-// auto-unacknowledge, the release of a disabled or deleted Owner — or that publishes a firing one starts it over at its
-// time, at the first Publication for the latter, unless Escalation chains run in the current start of g; every change
-// that stops it being firing — Acknowledge, Snooze, Resolve by a person or the system — stops it and ends Unclaimed. A
-// chain that starts while it runs stops it: no notice follows (C-32.FR-6).
+// auto-unacknowledge, the release of a disabled or deleted Owner, the end of the Maintenance windows that kept it back
+// — or that publishes a firing one starts it over at its time, at the first Publication for the latter, unless
+// Escalation chains run in the current start of g; every change that stops it being firing — Acknowledge, Snooze,
+// Resolve by a person or the system — stops it and ends Unclaimed (syncTimers), and so does becoming kept back, which
+// leaves Unclaimed as it is (C-34.FR-15). A chain that starts while it runs stops it: no notice follows (C-32.FR-6).
 func (d *dispatcher) syncAckTimeout(ctx context.Context, q Queries, g *Group, b timerState, chains chainSync,
 	now time.Time) error {
 	before, after := b.ackTimeoutRuns(), timerStateOf(g).ackTimeoutRuns()
@@ -122,16 +127,16 @@ func (d *dispatcher) syncAckTimeout(ctx context.Context, q Queries, g *Group, b 
 		}
 		return d.startAckTimeout(ctx, q, g, start, now)
 	case before && !after:
-		g.AckTimeoutStartedAt, g.AckTimeoutNoticesSent, g.Unclaimed = nil, 0, false
-		return stopTimer(ctx, q, d.orgID, g.ID, TimerAckTimeout)
+		return d.stopAckTimeout(ctx, q, g)
 	case after && chains.started && g.AckTimeoutStartedAt != nil:
 		return d.stopAckTimeout(ctx, q, g)
 	}
 	return nil
 }
 
-// stopAckTimeout stops the ack timeout of g that chains replace (C-32.FR-6): no notice is due any more and the timer
-// is removed; Unclaimed is the chains' to decide.
+// stopAckTimeout stops the ack timeout of g that chains replace (C-32.FR-6), that a change stopped being firing or
+// that Maintenance windows now keep back (C-34.FR-15): no notice is due any more and the timer is removed; Unclaimed is
+// left to the caller.
 func (d *dispatcher) stopAckTimeout(ctx context.Context, q Queries, g *Group) error {
 	g.AckTimeoutStartedAt, g.AckTimeoutNoticesSent = nil, 0
 	return stopTimer(ctx, q, d.orgID, g.ID, TimerAckTimeout)
@@ -279,7 +284,7 @@ type ackNotice struct {
 func (t *ackNotice) loudEvents() *loudSettings { return loudOf(t.policy.loud) }
 
 func (t *ackNotice) precondition(g *Group) error {
-	if g.Status != StatusFiring || g.AckTimeoutStartedAt == nil ||
+	if g.Status != StatusFiring || g.KeptBack || g.AckTimeoutStartedAt == nil ||
 		g.AckTimeoutNoticesSent >= timers.AckTimeoutNotices || !t.policy.ackTimeout {
 		return errNotDue
 	}
@@ -315,10 +320,10 @@ func (t *ackNotice) apply(ctx context.Context, q Queries, g *Group, c *change) e
 }
 
 // FireAckTimeout is the timer ack_timeout of an Alert Group (C-17.FR-2, FR-3, FR-7), through the dispatcher as a
-// system transition in the timer's transaction tx. An Alert Group that is no longer firing, whose ack timeout ended
-// or whose Route turned it off changes nothing, and the timer is then removed without a notice; the notices due are
-// counted on the locked row, so the timer is safe to fire twice. It returns what to run once that transaction
-// committed.
+// system transition in the timer's transaction tx. An Alert Group that is no longer firing, that Maintenance windows
+// keep back (C-34.FR-14), whose ack timeout ended or whose Route turned it off changes nothing, and the timer is then
+// removed without a notice; the notices due are counted on the locked row, so the timer is safe to fire twice. It
+// returns what to run once that transaction committed.
 func (s *Service) FireAckTimeout(ctx context.Context, tx dbgen.DBTX, groupID int64) (func(context.Context), error) {
 	q := s.queries(tx)
 	locked, err := lock(ctx, q, s.orgID, []int64{groupID})
@@ -397,8 +402,10 @@ func (s *Service) SetReminderReached(f ReminderCheck) {
 // FR-7): the answer rule first — the last Reminder counts as unanswered when it reached a Destination and the Owner
 // has not answered since — then, with auto-unacknowledge on and timers.auto_unacknowledge_after unanswered in a row,
 // firing without an Owner instead of a Reminder; otherwise the Reminders due — one reminder, or one notices_missed for
-// several overdue ones, which counts as one Reminder for the answer rule — and the timer at the next one. A timer
-// moved since it was claimed changes nothing. notice and missed are what it did, for its log line.
+// several overdue ones, which counts as one Reminder for the answer rule — and the timer at the next one. While
+// Maintenance windows keep the Alert Group back it records nothing and only moves the timer on, by the schedule
+// (C-34.FR-15). A timer moved since it was claimed changes nothing. notice and missed are what it did, for its log
+// line.
 type reminderDue struct {
 	now, deadline time.Time
 	policy        timerPolicy
@@ -432,6 +439,14 @@ func (t *reminderDue) apply(ctx context.Context, q Queries, g *Group, c *change)
 	if k == 0 {
 		return setNoticeTimer(ctx, q, t.orgID, g.ID, TimerReminder, t.deadline, sent+1, t.now)
 	}
+	if g.KeptBack {
+		// While Maintenance windows keep it back the Reminders due are not sent and the answer rule waits: none counts
+		// as unanswered, and the last one sent before is judged when the next one is sent. They keep their schedule:
+		// the next one is due as if these had been sent, and counted (C-34.FR-15, C-17.FR-5).
+		sent += k
+		g.RemindersSent, c.written = sent, true
+		return t.next(ctx, q, g, sent, k)
+	}
 	if sent > 0 {
 		unanswered, err := t.unanswered(ctx, q, g)
 		if err != nil {
@@ -461,12 +476,18 @@ func (t *reminderDue) apply(ctx context.Context, q Queries, g *Group, c *change)
 		t.missed = k
 	}
 	g.RemindersSent, g.LastReminderAt, t.notice = sent, ptr(t.now), sent
-	next := t.deadline
+	return t.next(ctx, q, g, sent, k)
+}
+
+// next sets the reminder timer of g at the Reminder after the sent ones, of which k came due in this firing: one
+// interval of its step after the deadline, or after now for several overdue ones.
+func (t *reminderDue) next(ctx context.Context, q Queries, g *Group, sent, k int64) error {
+	from := t.deadline
 	if k > 1 {
-		next = t.now
+		from = t.now
 	}
-	return setNoticeTimer(ctx, q, t.orgID, g.ID, TimerReminder, next.Add(timers.ReminderInterval(sent+1, base, limit)),
-		sent+1, t.now)
+	return setNoticeTimer(ctx, q, t.orgID, g.ID, TimerReminder,
+		from.Add(timers.ReminderInterval(sent+1, t.policy.reminderBase, t.policy.reminderCap)), sent+1, t.now)
 }
 
 // unanswered is the answer rule for the last Reminder of g (C-17.FR-5): it reached at least one Destination and the

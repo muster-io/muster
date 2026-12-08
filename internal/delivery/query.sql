@@ -2871,12 +2871,14 @@ WHERE e.org_id = @org_id AND e.id = @id AND e.state = 'pending' AND e.lease_owne
 FOR UPDATE OF e;
 
 -- GetCreatedEventDeliveredAt reads when the created event of an Alert Group was delivered to an outgoing webhook in
--- the events mode, its first Publication there (C-17.FR-1); no row while it is not delivered.
+-- the events mode, its first Publication there (C-17.FR-1); no row while it is not delivered, nor for a created event
+-- of an Alert Group created kept back by Maintenance windows, which is no Publication (C-34.FR-12): its body says so.
 -- name: GetCreatedEventDeliveredAt :one
 SELECT delivered_at::timestamptz
 FROM webhook_events
 WHERE org_id = @org_id AND destination_id = @destination_id AND alert_group_id = @alert_group_id
   AND event = 'created' AND state = 'delivered'
+  AND NOT coalesce((body -> 'alert_group' ->> 'kept_back')::boolean, false)
 ORDER BY sequence
 LIMIT 1;
 

@@ -29,8 +29,9 @@ import (
 // Alert Group from a start of its chains (alert_groups.chain_generation): its sources — the Route and the Teams that
 // named the chain, one run however many name it (P-70) —, the steps the chain had when it started, kept until it
 // stops or starts over (P-73), where it is, the passes of its repeats, and its state: running, ran_out once it passed
-// its last step, stopped by Acknowledge, Snooze or Resolve. Its step is a timers row of the kind escalation_step whose
-// subject is the run (schema.md §4.10), which any replica claims; the step runs as a system transition of the
+// its last step, stopped by Acknowledge, Snooze or Resolve, or as started_over by a start-over or by Maintenance
+// windows that start to keep its Alert Group back (C-34.FR-15). Its step is a timers row of the kind escalation_step
+// whose subject is the run (schema.md §4.10), which any replica claims; the step runs as a system transition of the
 // dispatcher (engine.go).
 //
 // Lock order of runs. Every write of a run happens in the dispatcher's transaction, after the lock of its Alert Group:

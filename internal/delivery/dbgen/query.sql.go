@@ -1727,6 +1727,7 @@ SELECT delivered_at::timestamptz
 FROM webhook_events
 WHERE org_id = $1 AND destination_id = $2 AND alert_group_id = $3
   AND event = 'created' AND state = 'delivered'
+  AND NOT coalesce((body -> 'alert_group' ->> 'kept_back')::boolean, false)
 ORDER BY sequence
 LIMIT 1
 `
@@ -1738,7 +1739,8 @@ type GetCreatedEventDeliveredAtParams struct {
 }
 
 // GetCreatedEventDeliveredAt reads when the created event of an Alert Group was delivered to an outgoing webhook in
-// the events mode, its first Publication there (C-17.FR-1); no row while it is not delivered.
+// the events mode, its first Publication there (C-17.FR-1); no row while it is not delivered, nor for a created event
+// of an Alert Group created kept back by Maintenance windows, which is no Publication (C-34.FR-12): its body says so.
 func (q *Queries) GetCreatedEventDeliveredAt(ctx context.Context, arg GetCreatedEventDeliveredAtParams) (time.Time, error) {
 	row := q.db.QueryRow(ctx, getCreatedEventDeliveredAt, arg.OrgID, arg.DestinationID, arg.AlertGroupID)
 	var delivered_at time.Time

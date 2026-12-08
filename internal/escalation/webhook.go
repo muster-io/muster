@@ -24,7 +24,8 @@ import (
 // deleted Destination), or at worst the escalation_webhook events of that one firing — several, when repeats make the
 // step again without a wait — stay pending and are never claimed; one switched to the template mode afterwards ends a
 // queued event as Not delivered when it is sent. Neither delivery nor webhooks is imported: the
-// event reaches them as every lifecycle event does, through the re-render step of the dispatcher.
+// event reaches them as every lifecycle event does, through the re-render step of the dispatcher. While Maintenance
+// windows keep the Alert Group back no step is made (FireStep), so no escalation_webhook is sent (C-34.FR-14).
 
 // webhook makes or skips a webhook step st: the skip or the webhook to record, one of them.
 func (w *walk) webhook(ctx context.Context, st runStep) (*groups.StepSkip, *groups.StepWebhook, error) {

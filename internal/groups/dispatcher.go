@@ -293,7 +293,8 @@ type Group struct {
 	AckTimeoutNoticesSent int64
 	Unclaimed             bool
 	// RemindersSent, RemindersUnanswered and LastReminderAt are the Reminders of the acknowledgement, and
-	// OwnerAnsweredAt when its Owner last answered one (C-17.FR-4, FR-5).
+	// OwnerAnsweredAt when its Owner last answered one (C-17.FR-4, FR-5); RemindersSent counts those of the schedule
+	// that came due while Maintenance windows kept it back too, which were not sent (C-34.FR-15).
 	RemindersSent       int64
 	RemindersUnanswered int64
 	LastReminderAt      *time.Time
@@ -517,7 +518,9 @@ type Rendering struct {
 	Grows         *Growth
 	Teams         []int64
 	// Unreached, when set, is called by the re-render of the creation of the Alert Group when no Destination reaches
-	// it, or only Broken ones, so that its chains start at once (C-32.FR-5).
+	// it, or only Broken ones, so that its chains start at once (C-32.FR-5), and by the re-render of the release of an
+	// open Alert Group never published, whose chains then start when it stops being kept back (C-34.FR-18); the
+	// dispatcher starts none while Maintenance windows keep it back (C-34.FR-14).
 	Unreached func()
 	// KeptBack is whether Maintenance windows keep the Alert Group back after the change (C-34.FR-6 to FR-9): the
 	// creation and the move that make it kept back render it so, and the release renders it no longer kept back with
@@ -749,9 +752,11 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 		return err
 	}
 	if d.rerender != nil {
-		unreached := false
+		// The creation, and the release of an open Alert Group never published, start its chains at once when no
+		// Destination can publish it (C-32.FR-5, C-34.FR-14, FR-18).
+		unreached, startsUnreached := false, from == "" || releasedUnpublished(g, recorded)
 		failures, _, err := d.render(ctx, q, g, actor, recorded, rendering{configuration: c.configuration,
-			unreached: func() { unreached = from == "" }}, after)
+			unreached: func() { unreached = startsUnreached }}, after)
 		if err != nil {
 			return err
 		}

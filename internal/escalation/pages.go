@@ -212,11 +212,11 @@ type RuleDispatcher interface {
 // it reads the rule run by the timer's notification_rule_run_id, takes its Alert Group through it and locks it
 // through the dispatcher (ChainStep), then lets the rule run make its actions due (notificationrules.Advance), which
 // does nothing for a rule run that no longer runs or whose timer moved, and stops one whose Alert Group is no longer
-// firing. A Mention it made is a Page of the step recorded as paged, "again" when the rule run Mentioned the person
-// before, and each call it made a Page of the step by a call, or a skip of the person when its gateway or their
-// contact there is gone (ruleCall); each inside or outside the Working hours of the owning Team the run of its chain
-// had when it started, else the Organization's, at that moment (markOutside). It returns what to run once tx
-// committed.
+// firing or is kept back by Maintenance windows. A Mention it made is a Page of the step recorded as paged, "again"
+// when the rule run Mentioned the person before, and each call it made a Page of the step by a call, or a skip of the
+// person when its gateway or their contact there is gone (ruleCall); each inside or outside the Working hours of the
+// owning Team the run of its chain had when it started, else the Organization's, at that moment (markOutside). It
+// returns what to run once tx committed.
 func (p *Pages) FireRule(ctx context.Context, d RuleDispatcher, tx groups.DBTX, id int64, deadline time.Time) (
 	func(context.Context), error) {
 	if p.rules == nil {
@@ -227,7 +227,9 @@ func (p *Pages) FireRule(ctx context.Context, d RuleDispatcher, tx groups.DBTX, 
 		return nil, err
 	}
 	return d.ChainStep(ctx, tx, groupID, func(ctx context.Context, g *groups.Group) (groups.ChainProgress, error) {
-		due, err := p.rules.Advance(ctx, tx, id, deadline, g.Status == groups.StatusFiring)
+		// A kept-back Alert Group makes no action of a rule (C-34.FR-14): the transition that kept it back stopped the
+		// rule runs with its chains, and one an earlier version left running stops now.
+		due, err := p.rules.Advance(ctx, tx, id, deadline, g.Status == groups.StatusFiring && !g.KeptBack)
 		if err != nil || due == nil {
 			return groups.ChainProgress{}, err
 		}
