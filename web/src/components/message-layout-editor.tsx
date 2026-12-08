@@ -11,8 +11,9 @@
 // the layout. Leaving with unsaved changes asks first, through the router's blocker and the browser's beforeunload. A
 // refused save (412), or a newer version read while the draft has changes, offers "Reload the Route", which drops the
 // draft. Hiding the Alert list puts a number that cannot be saved back to the last one that can; a refusal of a hidden
-// block shows above the blocks, naming the block. Without routes:write the same blocks are read-only. The place
-// beside the blocks, below them at phone width, is left for the preview.
+// block shows above the blocks, naming the block. Without routes:write the same blocks are read-only. Beside the
+// blocks, below them at phone width, "Preview on real Alert Groups" renders the draft before it is saved, with the
+// Route's template unless the draft removes it, and "Send test message" sends it (message-layout-preview-pane.tsx).
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useBlocker } from "@tanstack/react-router";
@@ -44,6 +45,7 @@ import { useCan } from "./app-shell";
 import { MessageLabelsEditor, type MessageLabelsValue, sameLabels } from "./message-labels-editor";
 import { MessageLayoutBlocks, blockName } from "./message-layout-blocks";
 import { MessageLayoutFields } from "./message-layout-fields";
+import { MessageLayoutPreviewPane } from "./message-layout-preview-pane";
 import { PREVIEW_QUERY_KEY } from "./template-preview";
 import { Alert, AlertDescription } from "./ui/alert";
 import { Button } from "./ui/button";
@@ -545,8 +547,17 @@ function LayoutForm({
             ),
           }}
         />
-        {/* The preview of the unsaved layout on the Route's Alert Groups goes here, below the blocks at phone width. */}
-        <div className="min-w-0" data-testid="message-layout-preview-slot" />
+        {/* The preview of the unsaved layout on the Route's Alert Groups, below the blocks at phone width. */}
+        <div className="min-w-0" data-testid="message-layout-preview-slot">
+          <MessageLayoutPreviewPane
+            route={base}
+            layout={layoutOf(draft)}
+            template={
+              templated && !removeTemplate ? (base.policy.templates.root_message ?? "") : ""
+            }
+            labelsUnsaved={labelsChanged}
+          />
+        </div>
       </div>
       <Dialog
         open={blocker.status === "blocked"}
