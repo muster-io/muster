@@ -10,4 +10,5 @@ export const AlertGroupStatisticsGroupBy = {
   route: 'route',
   integration: 'integration',
   team: 'team',
+  all: 'all',
 } as const;

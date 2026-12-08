@@ -7,6 +7,8 @@ import type { DurationStats } from './durationStats';
 export interface StatisticsDay {
   date: string;
   alert_group_count: number;
+  /** The Alert Groups of the day whose Severity level is critical (C-26.FR-8), those that are Urgent; the ones below critical are `alert_group_count` − `critical_count`. */
+  critical_count: number;
   /** From the start of each Alert Group to its first acknowledgement; see `AlertGroupStatisticsItem`. */
   time_to_acknowledge: DurationStats;
   time_to_resolve: DurationStats;

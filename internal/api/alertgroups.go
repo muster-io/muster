@@ -23,8 +23,8 @@ import (
 )
 
 // AlertGroups is what the API needs of internal/groups: the list with its counts, one Alert Group, its Alerts, its
-// Timeline, its Notes and its related Alert Groups, the statistics with those by people, the open count of
-// Integrations, the move of a Route's open Alert Groups to the Default route, and the ends of the Snooze presets.
+// Timeline, its Notes and its related Alert Groups, the statistics with those by people and per title, the open count
+// of Integrations, the move of a Route's open Alert Groups to the Default route, and the ends of the Snooze presets.
 type AlertGroups interface {
 	List(ctx context.Context, r groups.ListRequest) (groups.ListPage, error)
 	Counts(ctx context.Context, f groups.Filter) (groups.Counts, error)
@@ -35,6 +35,7 @@ type AlertGroups interface {
 	Related(ctx context.Context, publicID string, after *groups.ListPosition, limit int) (groups.RelatedPage, error)
 	Statistics(ctx context.Context, r groups.StatisticsRequest) (groups.Statistics, error)
 	ActorStatistics(ctx context.Context, f groups.Filter) (groups.ActorStatistics, error)
+	TitleStatistics(ctx context.Context, f groups.Filter, timeZone string) (groups.TitleStatistics, error)
 	OpenCounts(ctx context.Context, integrations []string) (map[string]int64, error)
 	MoveOpenAlertGroups(ctx context.Context, r groups.Requester, routeID string) (int, error)
 	SnoozePresets(ctx context.Context, c groups.Caller, timeZone string) (groups.PresetList, error)
@@ -274,17 +275,68 @@ func (s *Server) GetAlertGroupStatistics(ctx context.Context, req gen.GetAlertGr
 	out := gen.AlertGroupStatistics{GroupBy: gen.AlertGroupStatisticsGroupBy(st.GroupBy), From: st.From, To: st.To,
 		Items: make([]gen.AlertGroupStatisticsItem, 0, len(st.Items))}
 	for _, it := range st.Items {
-		item := gen.AlertGroupStatisticsItem{Subject: gen.EntityRef{Id: it.Subject.PublicID, Name: it.Subject.Name},
-			AlertGroupCount: int(it.AlertGroupCount), TimeToAcknowledge: durationStatsOf(it.TimeToAcknowledge),
-			TimeToResolve: durationStatsOf(it.TimeToResolve), PerDay: make([]gen.StatisticsDay, 0, len(it.PerDay))}
+		item := gen.AlertGroupStatisticsItem{AlertGroupCount: int(it.AlertGroupCount),
+			TimeToAcknowledge: durationStatsOf(it.TimeToAcknowledge), TimeToResolve: durationStatsOf(it.TimeToResolve),
+			PerDay: make([]gen.StatisticsDay, 0, len(it.PerDay))}
+		if it.Subject != nil {
+			item.Subject.Set(gen.EntityRef{Id: it.Subject.PublicID, Name: it.Subject.Name})
+		} else {
+			item.Subject.SetNull()
+		}
 		for _, d := range it.PerDay {
 			item.PerDay = append(item.PerDay, gen.StatisticsDay{Date: openapi_types.Date{Time: d.Date},
-				AlertGroupCount: int(d.AlertGroupCount), TimeToAcknowledge: durationStatsOf(d.TimeToAcknowledge),
-				TimeToResolve: durationStatsOf(d.TimeToResolve)})
+				AlertGroupCount: int(d.AlertGroupCount), CriticalCount: int(d.CriticalCount),
+				TimeToAcknowledge: durationStatsOf(d.TimeToAcknowledge), TimeToResolve: durationStatsOf(d.TimeToResolve)})
+		}
+		if it.PerHour != nil {
+			hours := make([]gen.StatisticsHour, 0, len(it.PerHour))
+			for _, h := range it.PerHour {
+				hours = append(hours, gen.StatisticsHour{Hour: h.Hour, AlertGroupCount: int(h.AlertGroupCount),
+					CriticalCount: int(h.CriticalCount), TimeToAcknowledge: durationStatsOf(h.TimeToAcknowledge),
+					TimeToResolve: durationStatsOf(h.TimeToResolve)})
+			}
+			item.PerHour = &hours
 		}
 		out.Items = append(out.Items, item)
 	}
 	return gen.GetAlertGroupStatistics200JSONResponse(out), nil
+}
+
+// GetAlertTitleStatistics is getAlertTitleStatistics: the noisy alert titles of the Alert Groups that started in the
+// period and match the filters of the statistics (C-40.FR-7).
+func (s *Server) GetAlertTitleStatistics(ctx context.Context, req gen.GetAlertTitleStatisticsRequestObject) (
+	gen.GetAlertTitleStatisticsResponseObject, error) {
+	p := req.Params
+	c, err := caller(ctx)
+	if err != nil {
+		return nil, err
+	}
+	f, err := filterOf(filterParams{route: p.Route, integration: p.Integration, severity: p.Severity,
+		urgent: p.Urgent, reopened: p.Reopened, label: p.Label, team: p.Team,
+		firstAcknowledgedBy: p.FirstAcknowledgedBy, from: p.From, to: p.To, me: c.Actor})
+	if err != nil {
+		return nil, err
+	}
+	var zone string
+	if p.TimeZone != nil {
+		zone = *p.TimeZone
+	}
+	st, err := s.alertGroups.TitleStatistics(ctx, f, zone)
+	if err != nil {
+		return nil, err
+	}
+	out := gen.AlertTitleStatistics{From: st.From, To: st.To,
+		Items: make([]gen.AlertTitleStatisticsItem, 0, len(st.Items))}
+	for _, it := range st.Items {
+		item := gen.AlertTitleStatisticsItem{Title: it.Title, AlertGroupCount: int(it.AlertGroupCount),
+			ReopenCount: int(it.ReopenCount), NeverAcknowledgedCount: int(it.NeverAcknowledgedCount),
+			TimeToResolve: durationStatsOf(it.TimeToResolve), Routes: make([]gen.EntityRef, 0, len(it.Routes))}
+		for _, r := range it.Routes {
+			item.Routes = append(item.Routes, gen.EntityRef{Id: r.PublicID, Name: r.Name})
+		}
+		out.Items = append(out.Items, item)
+	}
+	return gen.GetAlertTitleStatistics200JSONResponse(out), nil
 }
 
 // GetAlertGroupActorStatistics is getAlertGroupActorStatistics: by people, of the Alert Groups that started in the

@@ -263,6 +263,125 @@ func (q *Queries) AdvanceOpenGroupUpdate(ctx context.Context, arg AdvanceOpenGro
 	return err
 }
 
+const allStatistics = `-- name: AllStatistics :many
+SELECT s.day, s.hour, (GROUPING(s.day) = 1)::boolean AS total, count(*)::bigint AS alert_group_count,
+       count(*) FILTER (WHERE s.critical)::bigint AS critical_count, count(s.resolve)::bigint AS resolve_count,
+       coalesce(percentile_cont(0.5) WITHIN GROUP (ORDER BY s.resolve), 0)::float8 AS resolve_median,
+       coalesce(percentile_cont(0.95) WITHIN GROUP (ORDER BY s.resolve), 0)::float8 AS resolve_p95,
+       count(s.ack)::bigint AS ack_count,
+       coalesce(percentile_cont(0.5) WITHIN GROUP (ORDER BY s.ack), 0)::float8 AS ack_median,
+       coalesce(percentile_cont(0.95) WITHIN GROUP (ORDER BY s.ack), 0)::float8 AS ack_p95
+FROM (SELECT (CASE WHEN NOT $1::boolean THEN (g.created_at AT TIME ZONE $2::text)::date END)::date AS day,
+             (CASE WHEN $1::boolean
+                   THEN date_trunc('hour', g.created_at, $2::text) AT TIME ZONE 'UTC' END)::timestamp AS hour,
+             g.severity_level = 'critical' AS critical,
+             extract(epoch FROM g.resolved_at - g.created_at)::float8 AS resolve,
+             extract(epoch FROM g.first_acknowledged_at - g.created_at)::float8 AS ack
+      FROM alert_groups g
+      WHERE g.org_id = $3 AND g.created_at >= $4::timestamptz AND g.created_at < $5::timestamptz
+        AND (cardinality($6::bigint[]) = 0 OR g.route_id = ANY($6::bigint[]))
+        AND (cardinality($7::bigint[]) = 0 OR g.integration_ids && $7::bigint[])
+        AND (cardinality($8::text[]) = 0 OR g.severity_level = ANY($8::text[]))
+        AND ($9::boolean IS NULL
+             OR (g.severity_level = 'critical') = $9::boolean)
+        AND ($10::boolean IS NULL OR (g.reopen_count > 0) = $10::boolean)
+        AND (NOT $11::boolean
+             OR EXISTS (SELECT 1
+                        FROM alert_group_teams gt
+                        WHERE gt.org_id = g.org_id AND gt.alert_group_id = g.id
+                          AND gt.team_id = ANY($12::bigint[])))
+        AND ($13::jsonb IS NULL OR g.common_labels @> $13::jsonb)
+        AND ($14::bigint IS NULL
+             OR g.first_acknowledged_by_user_id = $14::bigint)
+        AND (NOT $15::boolean OR g.id = ANY($16::bigint[]))) AS s
+GROUP BY GROUPING SETS ((), (s.day, s.hour))
+ORDER BY s.day NULLS FIRST, s.hour NULLS FIRST
+`
+
+type AllStatisticsParams struct {
+	Hourly              bool
+	TimeZone            string
+	OrgID               int64
+	RangeFrom           time.Time
+	RangeTo             time.Time
+	RouteIds            []int64
+	IntegrationIds      []int64
+	Severities          []string
+	Urgent              pgtype.Bool
+	Reopened            pgtype.Bool
+	TeamSet             bool
+	TeamIds             []int64
+	Contains            []byte
+	FirstAcknowledgedBy pgtype.Int8
+	IdsSet              bool
+	Ids                 []int64
+}
+
+type AllStatisticsRow struct {
+	Day             pgtype.Date
+	Hour            pgtype.Timestamp
+	Total           bool
+	AlertGroupCount int64
+	CriticalCount   int64
+	ResolveCount    int64
+	ResolveMedian   float64
+	ResolveP95      float64
+	AckCount        int64
+	AckMedian       float64
+	AckP95          float64
+}
+
+// AllStatistics aggregates the Alert Groups of the whole selection (C-40.FR-4, FR-5): in total, and per day of start
+// in the time zone, or with @hourly per hour of start in it, hour as its start in UTC.
+func (q *Queries) AllStatistics(ctx context.Context, arg AllStatisticsParams) ([]AllStatisticsRow, error) {
+	rows, err := q.db.Query(ctx, allStatistics,
+		arg.Hourly,
+		arg.TimeZone,
+		arg.OrgID,
+		arg.RangeFrom,
+		arg.RangeTo,
+		arg.RouteIds,
+		arg.IntegrationIds,
+		arg.Severities,
+		arg.Urgent,
+		arg.Reopened,
+		arg.TeamSet,
+		arg.TeamIds,
+		arg.Contains,
+		arg.FirstAcknowledgedBy,
+		arg.IdsSet,
+		arg.Ids,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AllStatisticsRow{}
+	for rows.Next() {
+		var i AllStatisticsRow
+		if err := rows.Scan(
+			&i.Day,
+			&i.Hour,
+			&i.Total,
+			&i.AlertGroupCount,
+			&i.CriticalCount,
+			&i.ResolveCount,
+			&i.ResolveMedian,
+			&i.ResolveP95,
+			&i.AckCount,
+			&i.AckMedian,
+			&i.AckP95,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const claimOpenGroupUpdate = `-- name: ClaimOpenGroupUpdate :many
 
 WITH due AS MATERIALIZED (
@@ -1766,13 +1885,14 @@ func (q *Queries) InsertTimelineEntry(ctx context.Context, arg InsertTimelineEnt
 
 const integrationStatistics = `-- name: IntegrationStatistics :many
 SELECT s.subject_id, s.day, (GROUPING(s.day) = 1)::boolean AS total, count(*)::bigint AS alert_group_count,
-       count(s.resolve)::bigint AS resolve_count,
+       count(*) FILTER (WHERE s.critical)::bigint AS critical_count, count(s.resolve)::bigint AS resolve_count,
        coalesce(percentile_cont(0.5) WITHIN GROUP (ORDER BY s.resolve), 0)::float8 AS resolve_median,
        coalesce(percentile_cont(0.95) WITHIN GROUP (ORDER BY s.resolve), 0)::float8 AS resolve_p95,
        count(s.ack)::bigint AS ack_count,
        coalesce(percentile_cont(0.5) WITHIN GROUP (ORDER BY s.ack), 0)::float8 AS ack_median,
        coalesce(percentile_cont(0.95) WITHIN GROUP (ORDER BY s.ack), 0)::float8 AS ack_p95
 FROM (SELECT i.integration_id::bigint AS subject_id, (g.created_at AT TIME ZONE $1::text)::date AS day,
+             g.severity_level = 'critical' AS critical,
              extract(epoch FROM g.resolved_at - g.created_at)::float8 AS resolve,
              extract(epoch FROM g.first_acknowledged_at - g.created_at)::float8 AS ack
       FROM alert_groups g
@@ -1821,6 +1941,7 @@ type IntegrationStatisticsRow struct {
 	Day             pgtype.Date
 	Total           bool
 	AlertGroupCount int64
+	CriticalCount   int64
 	ResolveCount    int64
 	ResolveMedian   float64
 	ResolveP95      float64
@@ -1861,6 +1982,7 @@ func (q *Queries) IntegrationStatistics(ctx context.Context, arg IntegrationStat
 			&i.Day,
 			&i.Total,
 			&i.AlertGroupCount,
+			&i.CriticalCount,
 			&i.ResolveCount,
 			&i.ResolveMedian,
 			&i.ResolveP95,
@@ -6337,13 +6459,14 @@ func (q *Queries) RollbackGrouping(ctx context.Context) error {
 const routeStatistics = `-- name: RouteStatistics :many
 
 SELECT s.subject_id, s.day, (GROUPING(s.day) = 1)::boolean AS total, count(*)::bigint AS alert_group_count,
-       count(s.resolve)::bigint AS resolve_count,
+       count(*) FILTER (WHERE s.critical)::bigint AS critical_count, count(s.resolve)::bigint AS resolve_count,
        coalesce(percentile_cont(0.5) WITHIN GROUP (ORDER BY s.resolve), 0)::float8 AS resolve_median,
        coalesce(percentile_cont(0.95) WITHIN GROUP (ORDER BY s.resolve), 0)::float8 AS resolve_p95,
        count(s.ack)::bigint AS ack_count,
        coalesce(percentile_cont(0.5) WITHIN GROUP (ORDER BY s.ack), 0)::float8 AS ack_median,
        coalesce(percentile_cont(0.95) WITHIN GROUP (ORDER BY s.ack), 0)::float8 AS ack_p95
 FROM (SELECT g.route_id AS subject_id, (g.created_at AT TIME ZONE $1::text)::date AS day,
+             g.severity_level = 'critical' AS critical,
              extract(epoch FROM g.resolved_at - g.created_at)::float8 AS resolve,
              extract(epoch FROM g.first_acknowledged_at - g.created_at)::float8 AS ack
       FROM alert_groups g
@@ -6390,6 +6513,7 @@ type RouteStatisticsRow struct {
 	Day             pgtype.Date
 	Total           bool
 	AlertGroupCount int64
+	CriticalCount   int64
 	ResolveCount    int64
 	ResolveMedian   float64
 	ResolveP95      float64
@@ -6403,9 +6527,9 @@ type RouteStatisticsRow struct {
 // (an overlap), the Severity levels @severities, @urgent, @reopened, with @team_set the Teams @team_ids, the = Matchers
 // @contains, the User of the first acknowledgement @first_acknowledged_by, and with @ids_set only the Alert Groups @ids
 // that passed the Matchers Go applies. Every aggregation starts from the period on alert_groups_started_idx. Per
-// subject, and per subject and day of start in the time zone @time_zone: time to resolve counts the resolved ones,
-// time to acknowledge those acknowledged at least once; both are seconds, their median and 95th percentile
-// interpolated, and 0 when their count is 0.
+// subject, and per subject and day of start in the time zone @time_zone: the critical ones apart, by the rule of the
+// Urgent filter (C-26.FR-8); time to resolve counts the resolved ones, time to acknowledge those acknowledged at least
+// once; both are seconds, their median and 95th percentile interpolated, and 0 when their count is 0.
 // RouteStatistics aggregates the Alert Groups per Route.
 func (q *Queries) RouteStatistics(ctx context.Context, arg RouteStatisticsParams) ([]RouteStatisticsRow, error) {
 	rows, err := q.db.Query(ctx, routeStatistics,
@@ -6437,6 +6561,7 @@ func (q *Queries) RouteStatistics(ctx context.Context, arg RouteStatisticsParams
 			&i.Day,
 			&i.Total,
 			&i.AlertGroupCount,
+			&i.CriticalCount,
 			&i.ResolveCount,
 			&i.ResolveMedian,
 			&i.ResolveP95,
@@ -6809,13 +6934,14 @@ func (q *Queries) ShareUser(ctx context.Context, arg ShareUserParams) ([]int64, 
 
 const teamStatistics = `-- name: TeamStatistics :many
 SELECT s.subject_id, s.day, (GROUPING(s.day) = 1)::boolean AS total, count(*)::bigint AS alert_group_count,
-       count(s.resolve)::bigint AS resolve_count,
+       count(*) FILTER (WHERE s.critical)::bigint AS critical_count, count(s.resolve)::bigint AS resolve_count,
        coalesce(percentile_cont(0.5) WITHIN GROUP (ORDER BY s.resolve), 0)::float8 AS resolve_median,
        coalesce(percentile_cont(0.95) WITHIN GROUP (ORDER BY s.resolve), 0)::float8 AS resolve_p95,
        count(s.ack)::bigint AS ack_count,
        coalesce(percentile_cont(0.5) WITHIN GROUP (ORDER BY s.ack), 0)::float8 AS ack_median,
        coalesce(percentile_cont(0.95) WITHIN GROUP (ORDER BY s.ack), 0)::float8 AS ack_p95
 FROM (SELECT t.team_id AS subject_id, (g.created_at AT TIME ZONE $1::text)::date AS day,
+             g.severity_level = 'critical' AS critical,
              extract(epoch FROM g.resolved_at - g.created_at)::float8 AS resolve,
              extract(epoch FROM g.first_acknowledged_at - g.created_at)::float8 AS ack
       FROM alert_groups g
@@ -6864,6 +6990,7 @@ type TeamStatisticsRow struct {
 	Day             pgtype.Date
 	Total           bool
 	AlertGroupCount int64
+	CriticalCount   int64
 	ResolveCount    int64
 	ResolveMedian   float64
 	ResolveP95      float64
@@ -6904,12 +7031,122 @@ func (q *Queries) TeamStatistics(ctx context.Context, arg TeamStatisticsParams) 
 			&i.Day,
 			&i.Total,
 			&i.AlertGroupCount,
+			&i.CriticalCount,
 			&i.ResolveCount,
 			&i.ResolveMedian,
 			&i.ResolveP95,
 			&i.AckCount,
 			&i.AckMedian,
 			&i.AckP95,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const titleStatistics = `-- name: TitleStatistics :many
+SELECT s.title, count(*)::bigint AS alert_group_count, sum(s.reopen_count)::bigint AS reopen_count,
+       count(*) FILTER (WHERE s.resolve IS NOT NULL AND NOT s.acknowledged)::bigint AS never_acknowledged_count,
+       count(s.resolve)::bigint AS resolve_count,
+       coalesce(percentile_cont(0.5) WITHIN GROUP (ORDER BY s.resolve), 0)::float8 AS resolve_median,
+       coalesce(percentile_cont(0.95) WITHIN GROUP (ORDER BY s.resolve), 0)::float8 AS resolve_p95,
+       array_agg(DISTINCT s.route_id)::bigint[] AS route_ids
+FROM (SELECT g.title, g.reopen_count, g.route_id, g.first_acknowledged_at IS NOT NULL AS acknowledged,
+             extract(epoch FROM g.resolved_at - g.created_at)::float8 AS resolve
+      FROM alert_groups g
+      WHERE g.org_id = $1 AND g.created_at >= $2::timestamptz AND g.created_at < $3::timestamptz
+        AND (cardinality($4::bigint[]) = 0 OR g.route_id = ANY($4::bigint[]))
+        AND (cardinality($5::bigint[]) = 0 OR g.integration_ids && $5::bigint[])
+        AND (cardinality($6::text[]) = 0 OR g.severity_level = ANY($6::text[]))
+        AND ($7::boolean IS NULL
+             OR (g.severity_level = 'critical') = $7::boolean)
+        AND ($8::boolean IS NULL OR (g.reopen_count > 0) = $8::boolean)
+        AND (NOT $9::boolean
+             OR EXISTS (SELECT 1
+                        FROM alert_group_teams gt
+                        WHERE gt.org_id = g.org_id AND gt.alert_group_id = g.id
+                          AND gt.team_id = ANY($10::bigint[])))
+        AND ($11::jsonb IS NULL OR g.common_labels @> $11::jsonb)
+        AND ($12::bigint IS NULL
+             OR g.first_acknowledged_by_user_id = $12::bigint)
+        AND (NOT $13::boolean OR g.id = ANY($14::bigint[]))) AS s
+GROUP BY s.title
+HAVING count(*) > 1
+ORDER BY count(*) DESC, sum(s.reopen_count) DESC, s.title
+LIMIT $15
+`
+
+type TitleStatisticsParams struct {
+	OrgID               int64
+	RangeFrom           time.Time
+	RangeTo             time.Time
+	RouteIds            []int64
+	IntegrationIds      []int64
+	Severities          []string
+	Urgent              pgtype.Bool
+	Reopened            pgtype.Bool
+	TeamSet             bool
+	TeamIds             []int64
+	Contains            []byte
+	FirstAcknowledgedBy pgtype.Int8
+	IdsSet              bool
+	Ids                 []int64
+	Lim                 int32
+}
+
+type TitleStatisticsRow struct {
+	Title                  string
+	AlertGroupCount        int64
+	ReopenCount            int64
+	NeverAcknowledgedCount int64
+	ResolveCount           int64
+	ResolveMedian          float64
+	ResolveP95             float64
+	RouteIds               []int64
+}
+
+// TitleStatistics aggregates the Alert Groups per title (C-40.FR-7), the titles with more than one only: the sum of
+// their Reopen counts, the resolved ones never acknowledged, time to resolve as the aggregations above count it and
+// the Routes they came through; most Alert Groups first, then the most Reopens, then by title, at most @lim.
+func (q *Queries) TitleStatistics(ctx context.Context, arg TitleStatisticsParams) ([]TitleStatisticsRow, error) {
+	rows, err := q.db.Query(ctx, titleStatistics,
+		arg.OrgID,
+		arg.RangeFrom,
+		arg.RangeTo,
+		arg.RouteIds,
+		arg.IntegrationIds,
+		arg.Severities,
+		arg.Urgent,
+		arg.Reopened,
+		arg.TeamSet,
+		arg.TeamIds,
+		arg.Contains,
+		arg.FirstAcknowledgedBy,
+		arg.IdsSet,
+		arg.Ids,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []TitleStatisticsRow{}
+	for rows.Next() {
+		var i TitleStatisticsRow
+		if err := rows.Scan(
+			&i.Title,
+			&i.AlertGroupCount,
+			&i.ReopenCount,
+			&i.NeverAcknowledgedCount,
+			&i.ResolveCount,
+			&i.ResolveMedian,
+			&i.ResolveP95,
+			&i.RouteIds,
 		); err != nil {
 			return nil, err
 		}
