@@ -43,6 +43,9 @@ var (
 	business0 = time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
 	real0     = time.Date(2026, 10, 7, 9, 0, 0, 0, time.UTC)
 	errBoom   = errors.New("boom")
+	// infinity stands for next_attempt_at = 'infinity' in the fake: the due time of a delivery a Maintenance window
+	// holds, after every other.
+	infinity = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
 )
 
 // The tables of the fake database.
@@ -471,6 +474,9 @@ func (f *fakeDB) EnsureDelivery(_ context.Context, arg dbgen.EnsureDeliveryParam
 	d := &fakeDelivery{id: f.id(), dest: arg.DestinationID, group: arg.AlertGroupID.Int64, state: "pending",
 		urgent: arg.Urgent, loud: arg.PublicationLoud, next: arg.Now, threadState: "none", updated: arg.Now,
 		heldBy: arg.HeldByStormID.Int64, entries: arg.Entries, heldMaintenance: arg.HeldByMaintenance}
+	if d.heldMaintenance {
+		d.next = infinity
+	}
 	f.deliveries = append(f.deliveries, d)
 	return dbgen.EnsureDeliveryRow{ID: d.id, State: d.state, HeldByStormID: heldOf(d), Inserted: true,
 		Unpublished: true}, nil
@@ -512,12 +518,20 @@ func (f *fakeDB) SetDesired(_ context.Context, arg dbgen.SetDesiredParams) (stri
 	}
 	d.configOnly = arg.ConfigurationOnly && d.publishedAt != nil && !d.desiredRetire &&
 		(d.state == "delivered" || (d.state == "pending" && d.configOnly))
+	// A delivery left pending and held by a Maintenance window waits at infinity.
+	next := arg.Now
 	switch {
 	case d.state == "withheld" && arg.Open:
 		d.heldMaintenance = arg.KeptBack && d.publishedAt == nil
+		if d.heldMaintenance {
+			next = infinity
+		}
 	case d.state == "withheld" || d.state == "deleted_in_messenger" || d.state == "retired":
 	default:
 		d.heldMaintenance = d.heldMaintenance || (arg.KeptBack && d.publishedAt == nil)
+		if d.heldMaintenance {
+			next = infinity
+		}
 	}
 	switch {
 	case d.state == "deleted_in_messenger" || d.state == "retired":
@@ -525,7 +539,7 @@ func (f *fakeDB) SetDesired(_ context.Context, arg dbgen.SetDesiredParams) (stri
 	default:
 		d.state = "pending"
 	}
-	d.urgent, d.next, d.updated = arg.Urgent, arg.Now, arg.Now
+	d.urgent, d.next, d.updated = arg.Urgent, next, arg.Now
 	return d.state, nil
 }
 
@@ -768,7 +782,7 @@ func (f *fakeDB) GetLeasedDelivery(_ context.Context, arg dbgen.GetLeasedDeliver
 		DestinationDeleted: ds.deleted,
 		ActualButtonKeyID:  txt(d.actualKey), ThreadAnchorID: txt(d.anchorID), ActualStatus: txt(d.actualStatus),
 		PastEditWindow: d.pastEditWindow, RepublicationStartedAt: tz(d.restarted), Urgent: d.urgent,
-		ConfigurationOnly: d.configOnly}
+		ConfigurationOnly: d.configOnly, HeldByMaintenance: d.heldMaintenance}
 	if d.storm != 0 {
 		out.StormID = pgtype.Int8{Int64: d.storm, Valid: true}
 		return out, nil
@@ -780,16 +794,28 @@ func (f *fakeDB) GetLeasedDelivery(_ context.Context, arg dbgen.GetLeasedDeliver
 	return out, nil
 }
 
-func (f *fakeDB) HoldLeased(_ context.Context, arg dbgen.HoldLeasedParams) error {
+// HoldLeased reads kept_back of the Alert Group as it is when it runs, as the query does under its lock, and holds the
+// leased delivery, due at infinity, while it is kept back; otherwise it frees the delivery, due no later than Now.
+func (f *fakeDB) HoldLeased(_ context.Context, arg dbgen.HoldLeasedParams) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.call("HoldLeased"); err != nil {
-		return err
+		return false, err
 	}
-	if d := f.delivery(arg.ID); d.owner == arg.Owner {
-		d.heldMaintenance, d.owner, d.until, d.updated = true, "", time.Time{}, arg.Now
+	d := f.delivery(arg.ID)
+	if d.owner != arg.Owner {
+		return false, pgx.ErrNoRows
 	}
-	return nil
+	g := f.groups[arg.AlertGroupID]
+	kept := g != nil && g.keptBack
+	d.heldMaintenance, d.owner, d.until, d.updated = kept, "", time.Time{}, arg.Now
+	switch {
+	case kept:
+		d.next = infinity
+	case d.next.After(arg.Now):
+		d.next = arg.Now
+	}
+	return kept, nil
 }
 
 func (f *fakeDB) GetMaintenanceUntil(_ context.Context, arg dbgen.GetMaintenanceUntilParams) (time.Time, error) {
@@ -985,7 +1011,13 @@ func (f *fakeDB) RecordDelivered(_ context.Context, arg dbgen.RecordDeliveredPar
 		d.state = "pending"
 	}
 	d.desiredRetire = retire
-	d.next, d.attempts, d.errorClass, d.lastError, d.owner, d.until = arg.Now, 0, nil, nil, "", time.Time{}
+	// A Publication ends the hold of a Maintenance window: held_by_maintenance AND NOT @published.
+	if d.heldMaintenance && !arg.Published {
+		d.attempts, d.errorClass, d.lastError, d.owner, d.until = 0, nil, nil, "", time.Time{}
+	} else {
+		d.heldMaintenance = false
+		d.next, d.attempts, d.errorClass, d.lastError, d.owner, d.until = arg.Now, 0, nil, nil, "", time.Time{}
+	}
 	d.firstFailed = nil
 	return dbgen.RecordDeliveredRow{State: d.state, PublishedAt: tz(d.publishedAt)}, nil
 }
@@ -1072,6 +1104,9 @@ func (f *fakeDB) RecordDeliveryRetry(_ context.Context, arg dbgen.RecordDelivery
 	}
 	d.next, d.errorClass, d.lastError, d.owner, d.until = arg.At, strOf(arg.ErrorClass), strOf(arg.Error), "",
 		time.Time{}
+	if d.heldMaintenance {
+		d.next = infinity
+	}
 	return dbgen.RecordDeliveryRetryRow{Attempts: d.attempts, FirstFailedAt: tz(d.firstFailed)}, nil
 }
 
@@ -3614,5 +3649,100 @@ func TestWorkerHoldsKeptBackPublication(t *testing.T) {
 	e.round(t)
 	if len(e.rec.Calls()) != 0 {
 		t.Errorf("a held Publication was claimed %+v", e.rec.Calls())
+	}
+	if !wh.next.Equal(infinity) {
+		t.Errorf("the held Publication is due at %v, not at infinity", wh.next)
+	}
+}
+
+// keepBackNow renders the Alert Group of the fixtures as the dispatcher does when a Maintenance window starts to keep
+// it back until windowEnd, from a hook of the fake or the recorder, so it returns its error instead of failing.
+func (e *env) keepBackNow(ctx context.Context, g *groups.Group) error {
+	e.db.mu.Lock()
+	fg := e.db.groups[g.ID]
+	fg.keptBack, fg.maintenanceUntil = true, windowEnd
+	e.db.mu.Unlock()
+	g.KeptBack = true
+	return e.svc.Enqueue(ctx, nil, groups.Rendering{Group: g, Actor: groups.System,
+		Events: []groups.Recorded{maintenanceStarted(2)}, KeptBack: true})
+}
+
+// TestWorkerKeptBackDuringFirstPublication is C-34.FR-11 for a window that starts to keep an Alert Group back while
+// its first Publication is in flight: the rendering of maintenance_started holds the delivery, which has no Root
+// message yet, and the Publication's outcome ends the hold (RecordDelivered), so the Root message it made is edited,
+// Quietly, with the mark, and nothing is left held.
+func TestWorkerKeptBackDuringFirstPublication(t *testing.T) {
+	e := newEnv(t)
+	e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
+	g := e.group(groups.StatusFiring, "a")
+	var keepErr error
+	var heldInFlight bool
+	e.rec.Script(deliverytest.MethodPublish, deliverytest.Answer{Outcome: delivery.Outcome{Kind: delivery.OutcomeOK},
+		Then: func() {
+			keepErr = e.keepBackNow(t.Context(), g)
+			e.db.mu.Lock()
+			heldInFlight = e.db.deliveries[0].heldMaintenance
+			e.db.mu.Unlock()
+		}})
+	e.round(t)
+	e.round(t)
+	d := e.only(t)
+	if keepErr != nil || !heldInFlight {
+		t.Fatalf("the window's rendering in flight: %v, held %v", keepErr, heldInFlight)
+	}
+	calls := e.rec.Calls()
+	if len(calls) != 2 || calls[0].Method != deliverytest.MethodPublish || strings.Contains(textOf(calls[0]), markText) ||
+		calls[1].Method != deliverytest.MethodUpdate || calls[1].Loudness != groups.Quiet ||
+		!strings.Contains(textOf(calls[1]), markText) {
+		t.Errorf("calls %+v, want the Publication and then a Quiet edit with the mark", calls)
+	}
+	if d.heldMaintenance || d.publishedAt == nil || d.state != "delivered" {
+		t.Errorf("the delivery %+v", d)
+	}
+}
+
+// TestWorkerHoldReadsKeptBackAgain is C-34.FR-11 for a release that commits between the worker's read of the Alert
+// Group and its hold: HoldLeased reads kept_back again (under the Alert Group's lock in PostgreSQL), so the delivery is
+// not held but freed, and published by a later claim instead of staying held forever. A delivery that a window's
+// rendering held after the worker leased it — read as held, its Alert Group read as from before that rendering — is
+// held without a call, not published.
+func TestWorkerHoldReadsKeptBackAgain(t *testing.T) {
+	e := newEnv(t)
+	e.db.groups[groupID].keptBack = true
+	e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
+	d := e.only(t)
+	e.db.before["HoldLeased"] = func() {
+		e.db.mu.Lock()
+		e.db.groups[groupID].keptBack = false
+		e.db.mu.Unlock()
+	}
+	e.round(t)
+	if d.heldMaintenance {
+		t.Fatalf("held after the release: %+v", d)
+	}
+	e.round(t)
+	if e.rec.Count(deliverytest.MethodPublish) != 1 || d.publishedAt == nil || d.heldMaintenance {
+		t.Errorf("the released Publication: calls %+v, delivery %+v", e.rec.Calls(), d)
+	}
+
+	e = newEnv(t)
+	e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
+	d = e.only(t)
+	var keepErr error
+	e.db.before["GetLeasedDelivery"] = func() {
+		keepErr = e.keepBackNow(t.Context(), e.group(groups.StatusFiring, "a"))
+		e.db.mu.Lock()
+		e.db.groups[groupID].keptBack = false // read as before the window's rendering committed
+		e.db.mu.Unlock()
+		e.db.before["HoldLeased"] = func() {
+			e.db.mu.Lock()
+			e.db.groups[groupID].keptBack = true // read again under the lock: committed
+			e.db.mu.Unlock()
+		}
+	}
+	e.round(t)
+	if keepErr != nil || len(e.rec.Calls()) != 0 || !d.heldMaintenance || d.owner != "" || !d.next.Equal(infinity) ||
+		d.publishedAt != nil {
+		t.Errorf("a held delivery read with a stale Alert Group: %v, calls %+v, delivery %+v", keepErr, e.rec.Calls(), d)
 	}
 }

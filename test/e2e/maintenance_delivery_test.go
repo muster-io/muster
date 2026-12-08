@@ -44,7 +44,8 @@ const markOf = "In a Maintenance window until "
 //   - C-34.AC-11, FR-10: Acknowledge pressed on G3's Mattermost Root message during the window acknowledges it,
 //     answered on the interactive path, and the Root message is edited to show it, the mark kept;
 //   - C-34.AC-3, FR-11: G1, created during the window, is posted to none of the four messengers, nobody is mentioned,
-//     its deliveries read pending and held_by_maintenance;
+//     its deliveries read pending and held_by_maintenance; the Destination check and the Destination test of the
+//     Route's Mattermost Destination still reach the fake Mattermost, the test message built from G3;
 //   - C-34.AC-14, FR-12: the outgoing webhook in the events mode receives created and maintenance_started of G1 with
 //     kept_back true, and maintenance_ended with kept_back false when the window is closed, while G1 is still not
 //     published: a delivered created of a kept-back Alert Group is no Publication;
@@ -250,6 +251,27 @@ func TestMaintenanceDelivery(t *testing.T) {
 	nothing("during the window")
 	if n := h.count(t, `SELECT count(*) FROM alert_groups WHERE public_id = '`+g1+`' AND first_published_at IS NULL`); n != 1 {
 		t.Error("the delivered created event of a kept-back alert group was its Publication")
+	}
+
+	// The Destination check and the Destination test of a Destination of the Route go on during the window: the check
+	// reads the channel, and the test message, built from G3, which the window keeps back, is posted.
+	members := "/api/v4/channels/" + fakemattermost.ChannelAlerts + "/members/me"
+	checks := len(e.calls(http.MethodGet, members))
+	if check := api.json(http.MethodPost, "/api/v1/destinations/"+dests[0]+"/checks", "",
+		http.StatusOK); check["ok"] != true {
+		t.Errorf("the Destination check during the window = %v", check)
+	}
+	if got := len(e.calls(http.MethodGet, members)); got <= checks {
+		t.Errorf("the Destination check during the window read the channel %d times, %d before", got, checks)
+	}
+	res := e.destTest(dests[0], `{"kind":"alert_group","alert_group_id":"`+g3+`"}`)
+	if len(res.Steps) == 0 || res.Steps[0].Name != "message" || res.Steps[0].ErrorClass != "none" {
+		t.Errorf("the Destination test during the window %+v", res.Steps)
+	}
+	posts := e.posts()
+	if last := posts[len(posts)-1].attachment(t); !strings.HasPrefix(last.Title, "🧪 Test message") ||
+		!strings.Contains(last.Title+last.Fallback, "PaymentsLatency") {
+		t.Errorf("the test message during the window %+v", last)
 	}
 
 	// The window is closed early: maintenance_ended reaches the events mode with kept_back false; G1, still never

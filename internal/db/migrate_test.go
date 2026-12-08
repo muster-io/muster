@@ -6837,8 +6837,8 @@ func TestIntegrationAlertGroupsKeptBack(t *testing.T) {
 // TestIntegrationDeliveriesHeldByMaintenance runs 0066 over a database at 65 with a pending delivery: up keeps it with
 // held_by_maintenance false, and deliveries_due_v3_idx, which orders the pending deliveries that no Maintenance window
 // holds as deliveries_due_v2_idx did, replaces it, so that the condition of the claims of due deliveries finds a
-// held delivery no more. Down restores deliveries_due_v2_idx and drops the column and the new index, keeping the
-// delivery; up runs again.
+// held delivery no more. Down makes the held delivery, due at 'infinity', due again at its last change, restores
+// deliveries_due_v2_idx and drops the column and the new index, keeping the delivery; up runs again.
 func TestIntegrationDeliveriesHeldByMaintenance(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		e := newMigrationEnv(t, s, 65)
@@ -6891,7 +6891,7 @@ func TestIntegrationDeliveriesHeldByMaintenance(t *testing.T) {
 		if got := e.count(t, claim); got != 1 {
 			t.Errorf("the claim finds %d deliveries, want 1", got)
 		}
-		e.exec(t, `UPDATE deliveries SET held_by_maintenance = true`)
+		e.exec(t, `UPDATE deliveries SET held_by_maintenance = true, next_attempt_at = 'infinity'`)
 		if got := e.count(t, claim); got != 0 {
 			t.Errorf("the claim finds %d held deliveries", got)
 		}
@@ -6899,6 +6899,10 @@ func TestIntegrationDeliveriesHeldByMaintenance(t *testing.T) {
 		e.step(t, -1)
 		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 65 {
 			t.Fatalf("after down: version %d, dirty %v, %v", v, dirty, err)
+		}
+		// The held delivery, due at 'infinity' while held, is due again at its last change.
+		if got := e.count(t, `SELECT count(*) FROM deliveries WHERE next_attempt_at = '2026-12-01'`); got != 1 {
+			t.Errorf("after down: %d deliveries due at their last change, want 1", got)
 		}
 		if got := index(t, "deliveries_due_v2_idx", v2); got != 1 {
 			t.Errorf("deliveries_due_v2_idx after down: %d", got)

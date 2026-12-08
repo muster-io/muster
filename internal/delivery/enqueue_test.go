@@ -2666,7 +2666,8 @@ func TestEnqueueKeptBackCreation(t *testing.T) {
 		t.Fatalf("%d deliveries", len(e.db.deliveries))
 	}
 	for _, d := range e.db.deliveries {
-		if !d.heldMaintenance || d.state != "pending" || d.heldBy != 0 || d.publishedAt != nil {
+		if !d.heldMaintenance || d.state != "pending" || d.heldBy != 0 || d.publishedAt != nil ||
+			!d.next.Equal(infinity) {
 			t.Errorf("delivery to %d %+v", d.dest, d)
 		}
 	}
@@ -2759,6 +2760,35 @@ func TestEnqueueKeptBackPublished(t *testing.T) {
 	if len(calls) != 1 || calls[0].Method != deliverytest.MethodUpdate ||
 		strings.Contains(textOf(calls[0]), "Maintenance window") {
 		t.Errorf("the release %+v", calls)
+	}
+}
+
+// TestEnqueueKeptBackDropsPageReply is C-34.FR-11 and C-09.FR-22 for a Page: the reply of a paged step of an Alert
+// Group published before a window that keeps it back is created dropped, not delayed, in the Destination it targets —
+// nobody is mentioned and nothing is sent — and the worker's round settles its Page as ended, delivered nowhere.
+func TestEnqueueKeptBackDropsPageReply(t *testing.T) {
+	e, s := pageEnv(t)
+	e.addPage(pageID, dbgen.GetPageReplyRow{StepNumber: 1, Importance: "normal"}, ivanID)
+	g := e.group(groups.StatusFiring, "a")
+	g.FirstPublishedAt = at(business0)
+	e.renderKeptBack(t, g, nil, pagedEvent(2, pageID, groups.PageTarget{DestinationID: destMM,
+		Source: groups.PageSourceRoute, Linked: []int64{ivanID}}))
+	var page *fakeReply
+	for _, r := range e.db.replies {
+		if r.page == pageID {
+			page = r
+		}
+	}
+	if page == nil || page.state != "dropped" || len(e.db.replies) != 1 {
+		t.Fatalf("the page reply while kept back %+v, %d replies", page, len(e.db.replies))
+	}
+	e.rounds(t)
+	if len(e.replies()) != 0 {
+		t.Errorf("a Thread reply sent while kept back %+v", e.replies())
+	}
+	if len(s.outcomes) != 1 || s.outcomes[0].Page != pageID || !s.outcomes[0].Ended || s.outcomes[0].Delivered ||
+		len(s.outcomes[0].Reached) != 0 || e.db.pageDB.state[pageID] != "ended" {
+		t.Errorf("outcomes %+v, page %s", s.outcomes, e.db.pageDB.state[pageID])
 	}
 }
 

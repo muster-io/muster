@@ -262,7 +262,7 @@ func (f *fakeDB) RetireLeased(_ context.Context, arg dbgen.RetireLeasedParams) e
 		return err
 	}
 	if d := f.delivery(arg.ID); d.owner == arg.Owner {
-		d.desiredRetire, d.heldBy, d.updated = true, 0, arg.Now
+		d.desiredRetire, d.heldBy, d.heldMaintenance, d.updated = true, 0, false, arg.Now
 	}
 	return nil
 }

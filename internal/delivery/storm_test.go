@@ -151,7 +151,10 @@ func (f *fakeDB) ReleaseHeld(_ context.Context, arg dbgen.ReleaseHeldParams) err
 		return err
 	}
 	if d := f.delivery(arg.ID); d.heldBy != 0 {
-		d.heldBy, d.next, d.updated = 0, arg.Now, arg.Now
+		d.heldBy, d.updated = 0, arg.Now
+		if !d.heldMaintenance {
+			d.next = arg.Now
+		}
 		d.loud = pgtype.Bool{Bool: d.loud.Bool && arg.Loud, Valid: d.loud.Valid}
 		d.byConfiguration = !arg.Loud
 	}
@@ -195,7 +198,7 @@ func (f *fakeDB) GetStormRankTime(_ context.Context, arg dbgen.GetStormRankTimeP
 	}
 	var recent []*fakeGroup
 	for _, g := range f.groups {
-		if g.route == arg.RouteID && g.created.After(arg.Floor) {
+		if g.route == arg.RouteID && g.created.After(arg.Floor) && !g.keptBack {
 			recent = append(recent, g)
 		}
 	}
@@ -253,7 +256,10 @@ func (f *fakeDB) ReleaseHeldOpen(_ context.Context, arg dbgen.ReleaseHeldOpenPar
 	}
 	f.held(arg.StormID, func(d *fakeDelivery, resolved bool) {
 		if !resolved {
-			d.heldBy, d.loud, d.next, d.updated = 0, pgtype.Bool{Bool: arg.Loud, Valid: true}, arg.Now, arg.Now
+			d.heldBy, d.loud, d.updated = 0, pgtype.Bool{Bool: arg.Loud, Valid: true}, arg.Now
+			if !d.heldMaintenance {
+				d.next = arg.Now
+			}
 			d.byConfiguration = false
 		}
 	})
@@ -1237,5 +1243,23 @@ func TestStormKeptBack(t *testing.T) {
 	}
 	if d := e.deliveryOf(3000, destMM); d == nil || d.heldBy != 0 || !d.heldMaintenance {
 		t.Errorf("its delivery %+v", d)
+	}
+
+	// More Alert Groups than the threshold created kept back while the Storm runs leave its calm where the others put
+	// it: the 21st most recent of the 22 that are not kept back, created at 32 s, so calm since 92 s (GetStormRankTime).
+	for i := int64(1); i <= 25; i++ {
+		e.business.Set(business0.Add(time.Duration(59+i) * time.Second))
+		e.addKeptBack(t, 3000+i)
+	}
+	calm := business0.Add(32*time.Second + delivery.StormWindow)
+	e.calmCheck(t, st)
+	if st.ended != nil || st.calmSince == nil || !st.calmSince.Equal(calm) ||
+		!e.db.timers[st.id].Equal(calm.Add(delivery.StormCalmPeriod)) {
+		t.Fatalf("the calm with kept-back Alert Groups: storm %+v, timer %v, want calm since %v", st,
+			e.db.timers[st.id], calm)
+	}
+	e.calmCheck(t, st)
+	if st.ended == nil || !e.business.Now().Equal(calm.Add(delivery.StormCalmPeriod)) {
+		t.Errorf("the Storm did not end at %v: %+v", calm.Add(delivery.StormCalmPeriod), st)
 	}
 }

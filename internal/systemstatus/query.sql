@@ -14,9 +14,10 @@ FROM downtime_periods
 ORDER BY ended_at DESC, id DESC
 LIMIT 1;
 
--- ListDeliveryQueues lists the Destinations that are not deleted with pending deliveries that no Storm holds, Thread
--- replies due at @now or pending outgoing webhook events, and their count. It counts as CountDeliveryQueues of
--- internal/delivery counts muster_delivery_queue; a change of one changes the other.
+-- ListDeliveryQueues lists the Destinations that are not deleted with pending deliveries that neither a Storm nor a
+-- Maintenance window holds — those a window holds are due at 'infinity' — Thread replies due at @now or pending
+-- outgoing webhook events, and their count. It counts as CountDeliveryQueues of internal/delivery counts
+-- muster_delivery_queue; a change of one changes the other.
 -- name: ListDeliveryQueues :many
 SELECT ds.public_id, ds.name, q.queued
 FROM destinations ds
@@ -24,7 +25,7 @@ CROSS JOIN LATERAL (
     SELECT ((SELECT count(*)
              FROM deliveries d
              WHERE d.org_id = ds.org_id AND d.destination_id = ds.id AND d.state = 'pending'
-               AND d.held_by_storm_id IS NULL)
+               AND d.next_attempt_at < 'infinity' AND d.held_by_storm_id IS NULL AND NOT d.held_by_maintenance)
           + (SELECT count(*)
              FROM thread_replies r
              WHERE r.org_id = ds.org_id AND r.destination_id = ds.id AND r.state IN ('collecting', 'pending')

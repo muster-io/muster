@@ -854,7 +854,8 @@ func earliest(a, b time.Time) time.Time {
 // had started before this attempt. For a Root message past its bridge's edit window (C-22.FR-9), republish is a new
 // Root message for a new status, with pointer the outcome of the reply under the old one once it was sent, and
 // finalReply a final edit sent as a Thread reply; needsWindow is a delivery whose rule needs the window read first,
-// outside any transaction.
+// outside any transaction, and hold a Publication that Maintenance windows keep back, held without a call in a
+// transaction of its own (Worker.hold).
 type attempt struct {
 	row         dbgen.GetLeasedDeliveryRow
 	destination Destination
@@ -870,6 +871,7 @@ type attempt struct {
 	republish   bool
 	finalReply  bool
 	needsWindow bool
+	hold        bool
 	pointer     *Outcome
 	// leaseUntil is the end of the lease its preparation renewed (real clock), and turn its place on the line of its
 	// Connection in the round (gate).
@@ -949,11 +951,15 @@ func (w *Worker) deliver(ctx context.Context, org, id int64) {
 
 // startDelivery prepares one claimed delivery and returns the rest of its attempt, its call and the record of its
 // outcome, nil when there is nothing to call; a failure is logged and the row is attempted again once its lease runs
-// out. A delivery whose rule needs its bridge's edit window is prepared again once the window was read.
+// out. A delivery whose rule needs its bridge's edit window is prepared again once the window was read, and a
+// Publication that Maintenance windows keep back is held once the preparation committed (hold).
 func (w *Worker) startDelivery(ctx context.Context, org, id int64) func(ctx context.Context) {
 	a, ok, logs, err := w.prepare(ctx, org, id, nil)
 	if err == nil && a.needsWindow {
 		a, ok, logs, err = w.prepare(ctx, org, id, w.editWindow(ctx, a.destination))
+	}
+	if err == nil && a.hold {
+		err = w.hold(ctx, org, id, a.row.AlertGroupID)
 	}
 	if err != nil {
 		w.deliveryFailed(ctx, err)
@@ -983,10 +989,10 @@ func (w *Worker) deliveryFailed(ctx context.Context, err error) {
 // decides it (C-22.FR-6). A final edit due before its Root message was published withholds the delivery, except after
 // a started Publication of an Idempotent adapter, which may have reached the messenger: the Publication is made again
 // with its key, Quiet and without notes, carrying the final edit, so that a replay names the Root message the final
-// edit is then made to. A Publication whose Alert Group Maintenance windows keep back is held without a call
-// (HoldLeased, C-34.FR-11), until their release. A published Root message of an EditWindowed adapter follows the rules
-// of its edit window (editwindow.go), which win, read outside any transaction, says, before any token is taken:
-// without win, and unless
+// edit is then made to. A Publication whose Alert Group Maintenance windows keep back, or that one holds already, is
+// not made: nothing is written and the attempt is a hold, which hold makes after this transaction (C-34.FR-11). A
+// published Root message of an EditWindowed adapter follows the rules of its edit window (editwindow.go), which win,
+// read outside any transaction, says, before any token is taken: without win, and unless
 // the row is flagged past its window already or its republication started, nothing is written and the attempt
 // needsWindow. A started republication is made again even when the actual message shows the Desired state, as the
 // bridge may have posted a new Root message; its start is recorded before the call, as a Publication's is. ok says
@@ -1029,14 +1035,13 @@ func (w *Worker) prepare(ctx context.Context, org, id int64, win *editWindow) (a
 			}
 			return wipeSecrets(ctx, q, org, row.DestinationID, realNow)
 		}
-		if row.GroupKeptBack && unpublished(row) && !row.DesiredRetire {
+		if (row.GroupKeptBack || row.HeldByMaintenance) && unpublished(row) && !row.DesiredRetire {
 			// Maintenance windows keep its Alert Group back: no Root message is published until their release, which
 			// a delivery that no change of its Desired state held — one published afresh by a rejoin, say — waits for
-			// as a held one does (C-34.FR-11). Its Root messages elsewhere are still edited.
-			if err := q.HoldLeased(ctx, dbgen.HoldLeasedParams{OrgID: org, ID: id, Owner: w.Lease.Owner,
-				Now: now}); err != nil {
-				return fmt.Errorf("hold the delivery of the kept-back alert group: %w", err)
-			}
+			// as a held one does (C-34.FR-11). Its Root messages elsewhere are still edited. The hold of the row,
+			// read as locked, counts too: the Alert Group was read without a lock, and may be from before the
+			// window's transaction that held the row committed.
+			a = attempt{row: row, hold: true}
 			return nil
 		}
 		if !row.DesiredRetire && !republishing(row) && bytes.Equal(row.ActualHash, row.DesiredHash) {
@@ -1147,6 +1152,22 @@ func (w *Worker) prepare(ctx context.Context, org, id int64, win *editWindow) (a
 		return nil
 	})
 	return a, ok, logs, err
+}
+
+// hold holds the leased delivery id, whose Publication prepare found kept back, until the release of the Maintenance
+// windows that keep its Alert Group, group, back (HoldLeased, C-34.FR-11), in a transaction of its own: HoldLeased locks
+// the Alert Group FOR SHARE before the delivery, the dispatcher's order, which prepare's transaction, holding the
+// delivery since GetLeasedDelivery, would invert. It reads kept_back again under that lock, so a release that
+// committed since prepare read it, or commits while this waits for it, leaves the delivery free for the next claim.
+func (w *Worker) hold(ctx context.Context, org, id, group int64) error {
+	return w.Store.inTxWith(ctx, func(_ dbgen.DBTX, q queries) error {
+		_, err := q.HoldLeased(ctx, dbgen.HoldLeasedParams{OrgID: org, ID: id, AlertGroupID: group,
+			Owner: w.Lease.Owner, Now: w.Lease.Clocks.Business.Now().UTC()})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("hold the delivery of the kept-back alert group: %w", err)
+		}
+		return nil
+	})
 }
 
 // pressPending reports whether the leased delivery row is an edit of a Telegram Root message while an update of its

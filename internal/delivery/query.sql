@@ -106,16 +106,16 @@ WHERE s.org_id = @org_id AND s.id = @id;
 
 -- EnsureDelivery creates the delivery of an Alert Group and a Destination when it is missing, held by the Storm
 -- @held_by_storm_id when one stands for it, or by a Maintenance window (@held_by_maintenance) that keeps its Alert
--- Group back (C-34.FR-11), and locks it either way; inserted tells a new one, state whether it ended and
--- held_by_storm_id whether a Storm holds it, unpublished whether it has no Root message for Thread replies to wait
--- for. The @entries that reach it are appended to those it has, each Route or Team once with the condition it first
--- reached it with (C-26.FR-3).
+-- Group back (C-34.FR-11), due at 'infinity' then, as every delivery a window holds, and locks it either way; inserted
+-- tells a new one, state whether it ended and held_by_storm_id whether a Storm holds it, unpublished whether it has no
+-- Root message for Thread replies to wait for. The @entries that reach it are appended to those it has, each Route or
+-- Team once with the condition it first reached it with (C-26.FR-3).
 -- name: EnsureDelivery :one
 INSERT INTO deliveries (org_id, destination_id, alert_group_id, held_by_storm_id, held_by_maintenance, state, urgent,
                         publication_loud, entries, next_attempt_at, created_at, updated_at)
 VALUES (@org_id, @destination_id, @alert_group_id, sqlc.narg('held_by_storm_id')::bigint,
         @held_by_maintenance::boolean, 'pending', @urgent, sqlc.narg('publication_loud')::boolean, @entries::jsonb,
-        @now, @now, @now)
+        CASE WHEN @held_by_maintenance::boolean THEN 'infinity'::timestamptz ELSE @now END, @now, @now)
 ON CONFLICT (alert_group_id, destination_id) WHERE alert_group_id IS NOT NULL
 DO UPDATE SET updated_at = deliveries.updated_at,
               entries    = deliveries.entries
@@ -150,7 +150,10 @@ RETURNING id, desired_version, desired_hash, thread_batch_until, state, held_by_
 -- Publication makes it one that starts the Escalation chains. While a Maintenance window keeps the Alert Group back
 -- (@kept_back), a delivery without a Root message is held (held_by_maintenance), so that its Publication waits for the
 -- release; its Root messages are edited as usual (C-34.FR-11). Only a withheld delivery published after all takes the
--- hold afresh; nothing else here clears it.
+-- hold afresh; nothing else here clears it. A delivery left pending and held is due at 'infinity', behind every due
+-- delivery of its Destination, so that the reads of a Destination's first pending delivery stop before it; the
+-- release makes it due again. One whose first Publication is in flight is held too: its outcome, which publishes it,
+-- clears the hold (RecordDelivered), so that its edits — the mark among them — go out.
 -- name: SetDesired :one
 UPDATE deliveries
 SET desired_version     = desired_version + 1,
@@ -186,6 +189,13 @@ SET desired_version     = desired_version + 1,
     last_error_class    = CASE WHEN state = 'withheld' AND @open::boolean THEN NULL ELSE last_error_class END,
     last_error          = CASE WHEN state = 'withheld' AND @open::boolean THEN NULL ELSE last_error END,
     next_attempt_at     = CASE
+                              WHEN CASE
+                                       WHEN state = 'withheld' AND @open::boolean
+                                           THEN @kept_back::boolean AND published_at IS NULL
+                                       WHEN state IN ('withheld', 'deleted_in_messenger', 'retired') THEN false
+                                       ELSE held_by_maintenance OR (@kept_back::boolean AND published_at IS NULL)
+                                   END
+                                  THEN 'infinity'::timestamptz
                               WHEN state = 'pending' AND attempts > 0 THEN greatest(next_attempt_at, @now)
                               ELSE @now
                           END,
@@ -481,7 +491,9 @@ RETURNING d.id, d.next_attempt_at, d.last_delivered_at;
 -- webhook in the template mode the values extracted from its responses — its notes, its Destination with its health
 -- and, for Telegram, its channel and discussion group, and its Alert Group, or its Storm for a Storm summary, whose
 -- Alert Group fields are empty, with whether the Alert Group still waits for its first Publication to be marked
--- (C-17.FR-1) and whether a Maintenance window keeps it back (C-34.FR-11). A bridge's Root message also brings its
+-- (C-17.FR-1) and whether a Maintenance window keeps it back (C-34.FR-11) — read from the Alert Group without a lock,
+-- so possibly from before a change that committed while this waited for the delivery's lock — and whether one holds
+-- the delivery (held_by_maintenance), read as locked. A bridge's Root message also brings its
 -- Thread anchor, the status it shows, whether it is past its edit window and the start of a republication past it
 -- (C-22.FR-9), and every delivery its rank (urgent, configuration_only), which the memo of refused limiters records
 -- (Round). No row when the lease ran out or went to another replica.
@@ -491,7 +503,7 @@ SELECT d.id, coalesce(d.alert_group_id, 0)::bigint AS alert_group_id, d.storm_id
        d.republished_after_delete, d.actual_hash, d.message_id, d.message_url, d.publication_started_at, d.attempts,
        d.published_at, d.publications, d.response_values, d.thread_opened, d.actual_button_key_id, d.thread_anchor_id,
        d.actual_status, d.past_edit_window, d.republication_started_at, d.urgent, d.configuration_only,
-       d.published_by_configuration, ds.id AS destination_id,
+       d.published_by_configuration, d.held_by_maintenance, ds.id AS destination_id,
        ds.public_id AS destination_public_id, ds.name AS destination_name,
        ds.type AS destination_type, ds.connection_id, ds.health AS destination_health, ds.telegram_channel_chat_id,
        ds.telegram_discussion_chat_id, (ds.deleted_at IS NOT NULL)::boolean AS destination_deleted,
@@ -586,7 +598,11 @@ WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text;
 -- to the latest Desired state. @possible_duplicate records a possible duplicate that the outcome decided. The status
 -- the message shows (@actual_status) is unknown after a replay. A Publication clears the start of a republication past
 -- a bridge's edit window, which only a published Root message has: one left by the deleted Root message flow of an
--- older replica would otherwise republish the new Root message.
+-- older replica would otherwise republish the new Root message. A Publication ends the hold of a Maintenance window
+-- (held_by_maintenance, C-34.FR-11) and makes the delivery due: a window that started to keep the Alert Group back
+-- while its first Publication was in flight held the delivery, which had no Root message until this records one, and
+-- the hold would keep its edits — the mark of the window among them — from ever being claimed. Clearing it here holds
+-- whatever order the window's transaction and this record commit in; a delivery with a Root message is never held.
 -- name: RecordDelivered :one
 UPDATE deliveries d
 SET actual_version      = CASE WHEN @replayed::boolean THEN d.actual_version ELSE @version::bigint END,
@@ -622,7 +638,11 @@ SET actual_version      = CASE WHEN @replayed::boolean THEN d.actual_version ELS
                                                     OR d.desired_retire OR @replayed::boolean),
     desired_retire      = d.desired_retire OR (f.raced AND d.storm_id IS NULL AND f.left_destination),
     desired_received_at = CASE WHEN @replayed::boolean THEN d.desired_received_at END,
-    next_attempt_at     = @now::timestamptz,
+    held_by_maintenance = d.held_by_maintenance AND NOT @published::boolean,
+    next_attempt_at     = CASE
+                              WHEN d.held_by_maintenance AND NOT @published::boolean THEN d.next_attempt_at
+                              ELSE @now::timestamptz
+                          END,
     attempts            = 0,
     first_failed_at     = NULL,
     last_error_class    = NULL,
@@ -728,10 +748,11 @@ WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text;
 -- idempotency keys, a Publication that may have reached it — started before this attempt, or a request without an
 -- answer — keeps the start of its first attempt for the retry (C-22.FR-6). The start of a republication past a bridge's
 -- edit window is kept by @keep_started alone (C-22.FR-9): unlike publication_started_at, it is not kept for a published
--- row, since only the attempts of a republication set it. No row when the lease went to another replica.
+-- row, since only the attempts of a republication set it. A Publication that a Maintenance window held while it was in
+-- flight stays held, due at 'infinity', until the release (C-34.FR-11). No row when the lease went to another replica.
 -- name: RecordDeliveryRetry :one
 UPDATE deliveries
-SET next_attempt_at          = @at,
+SET next_attempt_at          = CASE WHEN held_by_maintenance THEN 'infinity'::timestamptz ELSE @at::timestamptz END,
     attempts                 = attempts + CASE WHEN @counted::boolean THEN 1 ELSE 0 END,
     first_failed_at          = CASE
                                    WHEN @counted::boolean THEN coalesce(first_failed_at, @now)
@@ -1195,9 +1216,11 @@ RETURNING id;
 -- Destinations due before all others, and 60 to 110 ms with every Destination that has replies skipped, against 0.35 s
 -- before. A first row is also read past the rows before it that are not work: the replies and events behind a head
 -- that is due later, as when the head waits out a backoff and the rows behind it are due, and the deliveries of a
--- Destination that a Storm or a Maintenance window holds, due before its first one that neither holds (C-34.FR-11).
--- Those rows cost what reading every
--- pending row cost, up to the whole backlog per call, and the 3 buffers per Destination hold only without them.
+-- Destination that a Storm holds, due before its first one that no Storm holds. Those rows cost what reading every
+-- pending row cost, up to the whole backlog per call, and the 3 buffers per Destination hold only without them. The
+-- deliveries a Maintenance window holds cost nothing (C-34.FR-11): each is due at 'infinity' while it is held
+-- (held_by_maintenance), so the range of a Destination ends before them (next_attempt_at < 'infinity'), and a window
+-- that holds thousands of Alert Groups for hours adds no read to a call; NOT held_by_maintenance decides.
 -- name: NextDeliveryWork :one
 WITH due AS (
     SELECT 'delivery' AS kind, f.at, f.lease_until, ds.id AS destination_id
@@ -1205,6 +1228,7 @@ WITH due AS (
     CROSS JOIN LATERAL (SELECT y.next_attempt_at AS at, y.lease_until
                         FROM deliveries y
                         WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
+                          AND y.next_attempt_at < 'infinity'
                           AND y.held_by_storm_id IS NULL AND NOT y.held_by_maintenance
                         ORDER BY y.next_attempt_at
                         LIMIT 1) f
@@ -1220,6 +1244,7 @@ WITH due AS (
     CROSS JOIN LATERAL (SELECT y.next_attempt_at AS at, y.lease_until
                         FROM deliveries y
                         WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
+                          AND y.next_attempt_at < 'infinity'
                           AND y.held_by_storm_id IS NULL AND NOT y.held_by_maintenance
                           AND (y.desired_retire OR y.published_at IS NULL)
                         ORDER BY y.next_attempt_at
@@ -1291,7 +1316,8 @@ FROM due;
 -- rows only. The Worker reads it only when a first row is leased and no free work is due now, as when another replica
 -- works the same queues; the queues not asked for are left out of a custom plan. A Destination's deliveries are read
 -- up to its first free one, twice: past the leased ones, which the claims hold a batch at a time, and those a Storm
--- holds. Walking the due order of the Thread replies and of the events so read every row behind their leased heads,
+-- holds, never into those a Maintenance window holds, due at 'infinity' (NextDeliveryWork). Walking the due order of
+-- the Thread replies and of the events so read every row behind their leased heads,
 -- twice, with a head probe each: 0.85 to 0.98 s and 365,000 buffers a call with the 5 head events of 120,000 leased,
 -- and 0.63 to 0.78 s and 503,000 buffers with the first replies of 20 deliveries of 5,000 each. So each of these
 -- queues looks for its first free head that is work among its first 100 rows due (reply_first, event_first), more than
@@ -1421,6 +1447,7 @@ WITH RECURSIVE reply_first AS (
     LEFT JOIN LATERAL (SELECT y.next_attempt_at AS at
                        FROM deliveries y
                        WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
+                         AND y.next_attempt_at < 'infinity'
                          AND y.held_by_storm_id IS NULL AND NOT y.held_by_maintenance
                          AND CASE WHEN ds.deleted_at IS NULL THEN true
                                   ELSE y.desired_retire OR y.published_at IS NULL END
@@ -1567,15 +1594,17 @@ WHERE ds.org_id = @org_id AND ds.id = ANY (ARRAY(SELECT due.id FROM due))
 RETURNING ds.id, ds.public_id, ds.name, ds.type, ds.connection_id;
 
 -- LeaseOldestWaiting is the probe's delivery: the oldest pending delivery of a Destination that neither a Storm nor a
--- Maintenance window holds, leased to this replica when its lease is free. No row when nothing waits; free is false when it is leased elsewhere. A
--- first Publication of an Alert Group it leases follows the recovery rule: Loud only when the Alert Group is firing at
--- that moment and its Route lists new_alert_group then, and without the late note (C-11.FR-19, C-36.FR-2 to FR-4).
+-- Maintenance window holds, leased to this replica when its lease is free; those a window holds are due at 'infinity',
+-- past the end of the range it reads (NextDeliveryWork). No row when nothing waits; free is false when it is leased
+-- elsewhere. A first Publication of an Alert Group it leases follows the recovery rule: Loud only when the Alert Group
+-- is firing at that moment and its Route lists new_alert_group then, and without the late note (C-11.FR-19, C-36.FR-2
+-- to FR-4).
 -- name: LeaseOldestWaiting :one
 WITH oldest AS (
     SELECT x.id, (x.lease_until IS NULL OR x.lease_until <= @now::timestamptz) AS free
     FROM deliveries x
     WHERE x.org_id = @org_id AND x.destination_id = @destination_id AND x.state = 'pending'
-      AND x.held_by_storm_id IS NULL AND NOT x.held_by_maintenance
+      AND x.next_attempt_at < 'infinity' AND x.held_by_storm_id IS NULL AND NOT x.held_by_maintenance
     ORDER BY x.next_attempt_at, x.id
     LIMIT 1
     FOR UPDATE OF x
@@ -1713,13 +1742,14 @@ WHERE org_id = @org_id AND deleted_at IS NULL;
 
 -- CountDeliveryQueues counts, per Destination that is not deleted, its pending deliveries that neither a Storm nor a
 -- Maintenance window holds, its Thread replies due at @now and its pending outgoing webhook events, for
--- muster_delivery_queue.
+-- muster_delivery_queue. Those a window holds are due at 'infinity', past the range it counts (NextDeliveryWork). It
+-- counts as ListDeliveryQueues of internal/systemstatus counts; a change of one changes the other.
 -- name: CountDeliveryQueues :many
 SELECT ds.public_id,
        ((SELECT count(*)
         FROM deliveries d
         WHERE d.org_id = ds.org_id AND d.destination_id = ds.id AND d.state = 'pending'
-          AND d.held_by_storm_id IS NULL AND NOT d.held_by_maintenance)::bigint
+          AND d.next_attempt_at < 'infinity' AND d.held_by_storm_id IS NULL AND NOT d.held_by_maintenance)::bigint
        + (SELECT count(*)
           FROM thread_replies r
           WHERE r.org_id = ds.org_id AND r.destination_id = ds.id AND r.state IN ('collecting', 'pending')
@@ -1908,11 +1938,13 @@ ORDER BY d.id;
 -- ReleaseHeld lets an Alert Group a Storm holds be published at once: it became Urgent. A release that a change of
 -- configuration made — a raised Minimum severity — publishes Quietly (@loud false) and marks the Publication as made by
 -- configuration, which starts no Escalation chain (published_by_configuration); one that an Alert made keeps the
--- loudness the delivery was created with.
+-- loudness the delivery was created with. One that a Maintenance window holds too stays held, due at 'infinity', until
+-- the window's release (C-34.FR-11), here and in ReleaseHeldOpen.
 -- name: ReleaseHeld :exec
 UPDATE deliveries
 SET held_by_storm_id = NULL, publication_loud = (publication_loud AND @loud::boolean),
-    published_by_configuration = NOT @loud::boolean, next_attempt_at = @now, updated_at = @now
+    published_by_configuration = NOT @loud::boolean,
+    next_attempt_at = CASE WHEN held_by_maintenance THEN next_attempt_at ELSE @now END, updated_at = @now
 WHERE org_id = @org_id AND id = @id AND held_by_storm_id IS NOT NULL;
 
 -- LockStorm reads, and locks, a Storm that has not ended, with the public_id and Storm threshold of its Route. The
@@ -1927,13 +1959,16 @@ JOIN routes r ON r.org_id = s.org_id AND r.id = s.route_id
 WHERE s.org_id = @org_id AND s.id = @id AND s.ended_at IS NULL
 FOR NO KEY UPDATE OF s;
 
--- GetStormRankTime is when the @rank-th most recent Alert Group of a Route created after @floor was created: one more
--- than the Storm threshold, so that the count of the last minute fell to the threshold one minute after it.
+-- GetStormRankTime is when the @rank-th most recent Alert Group of a Route created after @floor that no Maintenance
+-- window keeps back was created: one more than the Storm threshold, so that the count of the last minute fell to the
+-- threshold one minute after it. The Alert Groups kept back count toward no Storm (C-34.FR-12), here as in
+-- CountRecentGroups, so those created while the Storm runs do not keep it from calming.
 -- name: GetStormRankTime :one
 SELECT x.created_at
 FROM (SELECT g.created_at, row_number() OVER (ORDER BY g.created_at DESC, g.id DESC) AS n
       FROM alert_groups g
-      WHERE g.org_id = @org_id AND g.route_id = @route_id AND g.created_at > @floor::timestamptz) AS x
+      WHERE g.org_id = @org_id AND g.route_id = @route_id AND g.created_at > @floor::timestamptz
+        AND NOT g.kept_back) AS x
 WHERE x.n = @rank::bigint;
 
 -- SetStormCalmSince records since when the count of a Storm stayed at or below the threshold, null while it does not.
@@ -1956,7 +1991,7 @@ WHERE d.org_id = @org_id AND d.held_by_storm_id = @storm_id::bigint AND d.state 
 -- name: ReleaseHeldOpen :exec
 UPDATE deliveries d
 SET held_by_storm_id = NULL, publication_loud = @loud::boolean, published_by_configuration = false,
-    next_attempt_at = @now, updated_at = @now
+    next_attempt_at = CASE WHEN d.held_by_maintenance THEN d.next_attempt_at ELSE @now END, updated_at = @now
 FROM (SELECT x.id
       FROM deliveries x
       JOIN alert_groups g ON g.org_id = x.org_id AND g.id = x.alert_group_id
@@ -2127,7 +2162,8 @@ WHERE org_id = @org_id AND alert_group_id = @alert_group_id::bigint AND destinat
 -- (C-11.FR-14, C-26.FR-6): a published Root message is edited once more, and one never published there is withheld.
 -- The final edit is due at once, or, for a delivery that waits out the backoff of a counted Transient error
 -- (attempts > 0), at that time or a later wait set since (C-11.FR-8), as in RetireGroupDeliveries and
--- RetireDestinationDeliveries. It returns the deliveries it changed; one that ended meanwhile is left as it is.
+-- RetireDestinationDeliveries; one that a Maintenance window held, due at 'infinity', is due at once. It returns the
+-- deliveries it changed; one that ended meanwhile is left as it is.
 -- name: RetireDeliveries :many
 UPDATE deliveries
 SET state            = CASE WHEN published_at IS NULL AND publication_started_at IS NULL THEN 'withheld' ELSE 'pending' END,
@@ -2136,7 +2172,7 @@ SET state            = CASE WHEN published_at IS NULL AND publication_started_at
     held_by_storm_id = NULL,
     held_by_maintenance = false,
     next_attempt_at  = CASE
-                           WHEN state = 'pending' AND attempts > 0
+                           WHEN state = 'pending' AND attempts > 0 AND NOT held_by_maintenance
                                 AND NOT (published_at IS NULL AND publication_started_at IS NULL)
                                THEN greatest(next_attempt_at, @now)
                            ELSE @now
@@ -2157,7 +2193,7 @@ SET state            = CASE WHEN published_at IS NULL AND publication_started_at
     held_by_storm_id = NULL,
     held_by_maintenance = false,
     next_attempt_at  = CASE
-                           WHEN state = 'pending' AND attempts > 0
+                           WHEN state = 'pending' AND attempts > 0 AND NOT held_by_maintenance
                                 AND NOT (published_at IS NULL AND publication_started_at IS NULL)
                                THEN greatest(next_attempt_at, @now)
                            ELSE @now
@@ -2177,7 +2213,7 @@ SET state            = CASE WHEN d.published_at IS NULL AND d.publication_starte
     held_by_storm_id = NULL,
     held_by_maintenance = false,
     next_attempt_at  = CASE
-                           WHEN d.state = 'pending' AND d.attempts > 0
+                           WHEN d.state = 'pending' AND d.attempts > 0 AND NOT d.held_by_maintenance
                                 AND NOT (d.published_at IS NULL AND d.publication_started_at IS NULL)
                                THEN greatest(d.next_attempt_at, @now)
                            ELSE @now
@@ -2217,10 +2253,11 @@ SET state = 'dropped', lease_owner = NULL, lease_until = NULL
 WHERE org_id = @org_id AND destination_id = @destination_id AND state IN ('collecting', 'pending');
 
 -- RetireLeased makes a leased delivery of a deleted Destination that was never published there a final edit
--- (C-11.FR-14): withheld when its Publication never succeeded, edited to the final state when it may exist.
+-- (C-11.FR-14): withheld when its Publication never succeeded, edited to the final state when it may exist. A
+-- Maintenance window's hold ends with it, as in the other retirements, so that no final edit waits for a release.
 -- name: RetireLeased :exec
 UPDATE deliveries
-SET desired_retire = true, held_by_storm_id = NULL, updated_at = @now
+SET desired_retire = true, held_by_storm_id = NULL, held_by_maintenance = false, updated_at = @now
 WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text;
 
 -- RecordRetired records the final edit of a delivery, or a Root message found deleted at it: the row is retired,
@@ -2255,13 +2292,38 @@ UPDATE deliveries
 SET state = 'withheld', desired_retire = false, lease_owner = NULL, lease_until = NULL, updated_at = @now
 WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text;
 
--- HoldLeased holds a leased delivery without a Root message whose Alert Group a Maintenance window keeps back, so
--- that its Publication waits, pending, for the release (C-34.FR-11): a delivery that no change of its Desired state
--- held, such as one published afresh in a Destination its Route joined.
--- name: HoldLeased :exec
-UPDATE deliveries
-SET held_by_maintenance = true, lease_owner = NULL, lease_until = NULL, updated_at = @now
-WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text;
+-- HoldLeased holds a leased delivery without a Root message whose Alert Group @alert_group_id a Maintenance window
+-- keeps back, so that its Publication waits, pending and due at 'infinity', for the release (C-34.FR-11): a delivery
+-- that no change of its Desired state held, such as one published afresh in a Destination its Route joined, or one the
+-- worker read as kept back. It reads kept_back again, under a lock of the Alert Group FOR SHARE taken before the
+-- delivery's (the materialized CTE, which the update of the delivery waits for), in a transaction of its own that
+-- holds nothing before it: the dispatcher's order, the Alert Group and then its deliveries (worker.go). So a release
+-- in flight, which holds the Alert Group FOR NO KEY UPDATE until it commits, is waited for, and then read: the
+-- delivery is not held, as it would stay held forever when the release cleared the holds before this one; and a
+-- release that comes after waits for this hold to commit and clears it. Not kept back any more, the delivery is
+-- released as it is, its hold ended, due no later than @now, for the next claim to publish. held says whether it
+-- holds it; no row when the lease went to another replica.
+-- name: HoldLeased :one
+WITH g AS MATERIALIZED (
+    SELECT x.kept_back
+    FROM alert_groups x
+    WHERE x.org_id = @org_id AND x.id = @alert_group_id::bigint
+    FOR SHARE
+), k AS (
+    SELECT coalesce((SELECT g.kept_back FROM g), false) AS kept
+)
+UPDATE deliveries d
+SET held_by_maintenance = k.kept,
+    next_attempt_at     = CASE
+                              WHEN k.kept THEN 'infinity'::timestamptz
+                              ELSE least(d.next_attempt_at, @now::timestamptz)
+                          END,
+    lease_owner         = NULL,
+    lease_until         = NULL,
+    updated_at          = @now::timestamptz
+FROM k
+WHERE d.org_id = @org_id AND d.id = @id AND d.lease_owner = @owner::text
+RETURNING d.held_by_maintenance AS held;
 
 -- GetMaintenanceUntil is the end of the keeping back of an Alert Group by the Maintenance windows that keep it back,
 -- as its Root messages show it (C-34.FR-11): by object type, the earliest of the latest ends of the windows of each
@@ -2948,8 +3010,9 @@ WHERE org_id = @org_id AND id = ANY(@ids::bigint[]);
 -- ListPageRoots lists the Destinations that are not deleted where an Alert Group has its Root message, which a Page of
 -- its chains may reply under (C-32.FR-8): a delivery with a message that has not ended, or whose first Publication is
 -- on its way — the chains start with the first Publication in one Destination, often before the others — and that
--- neither a Storm nor a Maintenance window holds, with the type, the Connection and the health of its Destination, and the entries that reached the
--- delivery, which tell the sources that own it (where.go); whether an outgoing webhook has a "reply in thread"
+-- neither a Storm nor a Maintenance window holds, with the type, the Connection and the health of its Destination,
+-- and the entries that reached the delivery, which tell the sources that own it (where.go); whether an outgoing
+-- webhook has a "reply in thread"
 -- request, and what the Connection can mention (C-28.FR-2): whether the last check of a Slack Connection found
 -- usergroups:read, and from a Bridge's stored info whether it declares group mentions and native mentions — neither
 -- while no info was read —, the role messenger and which mentions of everyone, as GetMentionConnection reads them.

@@ -6,6 +6,7 @@
 package delivery_test
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -15,9 +16,13 @@ import (
 
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/db/dbtest"
+	"github.com/muster-io/muster/internal/delivery"
 	deliverydb "github.com/muster-io/muster/internal/delivery/dbgen"
+	"github.com/muster-io/muster/internal/delivery/deliverytest"
+	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/maintenance"
 	"github.com/muster-io/muster/internal/messages"
+	systemstatusdb "github.com/muster-io/muster/internal/systemstatus/dbgen"
 )
 
 // keepBack wires the Maintenance windows into the dispatcher as the runtime does (groups.SetKeepBack), so that an
@@ -78,12 +83,22 @@ func TestIntegrationKeptBackHeld(t *testing.T) {
 		if state != "pending" || !held || !strings.Contains(text, mark) {
 			t.Errorf("the delivery: %s, held %v, text %q", state, held, text)
 		}
+		// Held, it is due at 'infinity', behind every due delivery of its Destination.
+		if n := l.count(t, `SELECT count(*) FROM deliveries d JOIN alert_groups g ON g.id = d.alert_group_id
+			WHERE g.public_id = $1 AND d.next_attempt_at = 'infinity'`, gid); n != 1 {
+			t.Errorf("%d deliveries of %s due at infinity, want 1", n, gid)
+		}
 		// Three Alert Groups within a minute on a Route whose route.storm_threshold is 1, all kept back: no Storm.
 		if n := l.count(t, `SELECT count(*) FROM alert_groups WHERE route_id = $1 AND kept_back`, l.routeID); n != 3 {
 			t.Errorf("%d alert groups kept back, want 3", n)
 		}
 		if n := l.count(t, `SELECT count(*) FROM storms WHERE route_id = $1`, l.routeID); n != 0 {
 			t.Errorf("%d storms of kept-back alert groups", n)
+		}
+		// Nor do they count in the calm of a Storm (C-11.FR-6): none of them has a rank (GetStormRankTime).
+		if _, err := deliverydb.New(l.d.Pool).GetStormRankTime(ctx, deliverydb.GetStormRankTimeParams{OrgID: l.orgID,
+			RouteID: l.routeID, Floor: now.Add(-time.Hour), Rank: 1}); !errors.Is(err, pgx.ErrNoRows) {
+			t.Errorf("a kept-back alert group ranks in the calm of a storm: %v", err)
 		}
 		for range 3 {
 			l.both(t)
@@ -111,6 +126,12 @@ func TestIntegrationKeptBackHeld(t *testing.T) {
 			if r.Queued != 0 {
 				t.Errorf("queue of %s: %d", r.PublicID, r.Queued)
 			}
+		}
+		// The page of the system status counts as muster_delivery_queue does.
+		listed, err := systemstatusdb.New(l.d.Pool).ListDeliveryQueues(ctx, systemstatusdb.ListDeliveryQueuesParams{
+			OrgID: l.orgID, Now: l.business.Now()})
+		if err != nil || len(listed) != 0 {
+			t.Errorf("the system status lists queues %+v, %v", listed, err)
 		}
 		if _, err := q.LeaseOldestWaiting(ctx, deliverydb.LeaseOldestWaitingParams{OrgID: l.orgID,
 			DestinationID: l.dests[0], Owner: "x", LeaseUntil: l.real.Now().Add(time.Minute),
@@ -215,6 +236,242 @@ func TestIntegrationMaintenanceUntil(t *testing.T) {
 				'MWAAAAAAAAAAM4'))`)
 		if u := until(); !u.Equal(at(60).UTC()) {
 			t.Errorf("until %v without the Teams, want %v", u, at(60))
+		}
+	})
+}
+
+// TestIntegrationHeldWorkFoundFirst is C-34.FR-11 at scale on PostgreSQL: a window that holds 3,000 Alert Groups,
+// whose deliveries in one Destination are held and due at 'infinity', costs the reads of that Destination nothing —
+// the next due work (NextDeliveryWork, NextLeasedWork), the probe's delivery (LeaseOldestWaiting) and the queue depth
+// (CountDeliveryQueues) read none of the held rows, in a custom plan and in a generic one alike — and a delivery of
+// that Destination that no window holds, due a minute after the held ones were created, is found first and claimed.
+func TestIntegrationHeldWorkFoundFirst(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupLive(t, s)
+		l.fresh(t, 1000, 1)
+		now, dest := l.business.Now(), l.dests[0]
+		l.exec(t, `INSERT INTO alert_groups (org_id, public_id, number, route_id, group_key_labels, group_key_values,
+				group_key_sha256, title, common_labels, common_annotations, integration_ids, status, severity_level,
+				urgent, firing_alert_count, kept_back, created_at, last_changed_at)
+			SELECT $1, 'AG' || lpad(upper(to_hex(n)), 12, '0'), 300000 + n, $2, '{alertname}', '{}',
+			       sha256(convert_to('held' || n, 'UTF8')), 'held', '{}', '{}', '{}', 'firing', 'warning', false, 1,
+			       n <= 3000, $3, $3
+			FROM generate_series(1, 3001) n`, l.orgID, l.routeID, now)
+		l.exec(t, `INSERT INTO deliveries (org_id, destination_id, alert_group_id, state, held_by_maintenance,
+				next_attempt_at, created_at, updated_at)
+			SELECT g.org_id, $2, g.id, 'pending', true, 'infinity', $3, $3
+			FROM alert_groups g WHERE g.org_id = $1 AND g.title = 'held' AND g.kept_back`, l.orgID, dest, now)
+		l.exec(t, `ANALYZE alert_groups, deliveries`)
+		conn := l.d.Pool.Config().ConnString()
+		reads := func(name, alias string, f func(ctx context.Context, conn *pgx.Conn)) {
+			t.Helper()
+			for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+				if n := dbtest.RowsRead(t, conn, mode, "deliveries", alias, f); n > 2 {
+					t.Errorf("%s, %s: reads %.0f rows of deliveries, want at most 2", name, mode, n)
+				}
+			}
+		}
+		var next deliverydb.NextDeliveryWorkRow
+		nextWork := func(ctx context.Context, c *pgx.Conn) {
+			var err error
+			if next, err = deliverydb.New(c).NextDeliveryWork(ctx, deliverydb.NextDeliveryWorkParams{OrgID: l.orgID,
+				Now: l.real.Now()}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var leased deliverydb.NextLeasedWorkRow
+		leasedWork := func(ctx context.Context, c *pgx.Conn) {
+			var err error
+			if leased, err = deliverydb.New(c).NextLeasedWork(ctx, deliverydb.NextLeasedWorkParams{OrgID: l.orgID,
+				Destinations: []int64{dest}, Now: l.real.Now()}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var oldest deliverydb.LeaseOldestWaitingRow
+		var oldestErr error
+		probe := func(ctx context.Context, c *pgx.Conn) {
+			tx, err := c.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			oldest, oldestErr = deliverydb.New(tx).LeaseOldestWaiting(ctx, deliverydb.LeaseOldestWaitingParams{
+				OrgID: l.orgID, DestinationID: dest, Owner: "r1", LeaseUntil: l.real.Now().Add(time.Minute),
+				Now: l.real.Now()})
+		}
+		var queued int64
+		queues := func(ctx context.Context, c *pgx.Conn) {
+			rows, err := deliverydb.New(c).CountDeliveryQueues(ctx, deliverydb.CountDeliveryQueuesParams{
+				OrgID: l.orgID, Now: l.business.Now()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			queued = 0
+			for _, r := range rows {
+				queued += r.Queued
+			}
+		}
+
+		reads("NextDeliveryWork, held only", "y", nextWork)
+		reads("NextLeasedWork, held only", "y", leasedWork)
+		reads("LeaseOldestWaiting, held only", "x", probe)
+		reads("CountDeliveryQueues, held only", "d", queues)
+		if next.FreeAt.Year() > 1 || leased.FreeAt.Year() > 1 || !errors.Is(oldestErr, pgx.ErrNoRows) || queued != 0 {
+			t.Errorf("work among the held deliveries: next %v, behind leases %v, probe %+v %v, queued %d", next.FreeAt,
+				leased.FreeAt, oldest, oldestErr, queued)
+		}
+
+		due := now.Add(time.Minute)
+		var free int64
+		if err := l.d.Pool.QueryRow(t.Context(), `INSERT INTO deliveries (org_id, destination_id, alert_group_id,
+				state, next_attempt_at, created_at, updated_at)
+			SELECT g.org_id, $2, g.id, 'pending', $3, $4, $4
+			FROM alert_groups g WHERE g.org_id = $1 AND g.title = 'held' AND NOT g.kept_back
+			RETURNING id`, l.orgID, dest, due, now).Scan(&free); err != nil {
+			t.Fatal(err)
+		}
+		l.exec(t, `ANALYZE deliveries`)
+		reads("NextDeliveryWork", "y", nextWork)
+		reads("NextLeasedWork", "y", leasedWork)
+		reads("LeaseOldestWaiting", "x", probe)
+		reads("CountDeliveryQueues", "d", queues)
+		if !next.FreeAt.Equal(due) || !leased.FreeAt.Equal(due) || oldestErr != nil || oldest.ID != free ||
+			!oldest.Free || queued != 1 {
+			t.Errorf("the delivery no window holds: next %v, behind leases %v, probe %+v %v, queued %d, want %v and %d",
+				next.FreeAt, leased.FreeAt, oldest, oldestErr, queued, due, free)
+		}
+		claimed, err := deliverydb.New(l.d.Pool).ClaimDueDeliveries(t.Context(), deliverydb.ClaimDueDeliveriesParams{
+			OrgID: l.orgID, Owner: "r1", LeaseUntil: l.real.Now().Add(time.Minute), Due: due, Now: l.real.Now(),
+			Lim: 10})
+		if err != nil || len(claimed) != 1 || claimed[0].ID != free {
+			t.Errorf("claimed %+v, %v, want %d", claimed, err, free)
+		}
+	})
+}
+
+// TestIntegrationHoldWaitsForRelease is C-34.FR-11 for the hold the worker makes (HoldLeased) against a release on
+// PostgreSQL: the hold locks the Alert Group FOR SHARE before the delivery, so it waits for a transaction that holds the
+// Alert Group as the dispatcher does — which then updates the delivery, as the release does, without a deadlock — and
+// reads kept_back as that transaction committed it: a release leaves the delivery free and due, not held forever; a
+// change that keeps it back holds it, due at 'infinity'.
+func TestIntegrationHoldWaitsForRelease(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupLive(t, s)
+		ctx := t.Context()
+		l.fresh(t, 1000, 1)
+		l.fire(t, "holdrace", "HoldRace")
+		gid := l.group(t, "HoldRace")
+		var group, dlv int64
+		if err := l.d.Pool.QueryRow(ctx, `SELECT d.alert_group_id, d.id FROM deliveries d
+			JOIN alert_groups g ON g.id = d.alert_group_id WHERE g.public_id = $1`, gid).Scan(&group, &dlv); err != nil {
+			t.Fatal(err)
+		}
+		hold := func(t *testing.T, change string) (held, waited bool) {
+			t.Helper()
+			l.exec(t, `UPDATE alert_groups SET kept_back = true WHERE id = $1`, group)
+			l.exec(t, `UPDATE deliveries SET lease_owner = 'r1', lease_until = $2, held_by_maintenance = false,
+				next_attempt_at = $3 WHERE id = $1`, dlv, l.real.Now().Add(time.Minute), l.business.Now())
+			tx, err := l.d.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+			var pid int32
+			if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+				t.Fatal(err)
+			}
+			// The dispatcher's order: the Alert Group, FOR NO KEY UPDATE, then its deliveries.
+			if _, err := tx.Exec(ctx, `SELECT id FROM alert_groups WHERE id = $1 FOR NO KEY UPDATE`, group); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(ctx, change, group); err != nil {
+				t.Fatal(err)
+			}
+			var holdErr error
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				held, holdErr = deliverydb.New(l.d.Pool).HoldLeased(ctx, deliverydb.HoldLeasedParams{OrgID: l.orgID,
+					ID: dlv, AlertGroupID: group, Owner: "r1", Now: l.business.Now()})
+			}()
+			waited = l.blockedOrDone(t, done, pid)
+			if _, err := tx.Exec(ctx, `UPDATE deliveries SET updated_at = updated_at WHERE alert_group_id = $1`,
+				group); err != nil {
+				t.Fatalf("the dispatcher's update of the delivery: %v", err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			<-done
+			if holdErr != nil {
+				t.Fatalf("the hold: %v", holdErr)
+			}
+			return held, waited
+		}
+		held, waited := hold(t, `UPDATE alert_groups SET kept_back = false WHERE id = $1`)
+		if !waited || held || l.count(t, `SELECT count(*) FROM deliveries WHERE id = $1 AND NOT held_by_maintenance
+			AND lease_owner IS NULL AND next_attempt_at <= $2`, dlv, l.business.Now()) != 1 {
+			t.Errorf("a hold against a release: waited %v, held %v", waited, held)
+		}
+		held, waited = hold(t, `UPDATE alert_groups SET last_changed_at = last_changed_at WHERE id = $1`)
+		if !waited || !held || l.count(t, `SELECT count(*) FROM deliveries WHERE id = $1 AND held_by_maintenance
+			AND lease_owner IS NULL AND next_attempt_at = 'infinity'`, dlv) != 1 {
+			t.Errorf("a hold against a change that keeps it back: waited %v, held %v", waited, held)
+		}
+		l.noDeadlock(t)
+	})
+}
+
+// TestIntegrationKeptBackDuringFirstPublication is C-34.FR-11 on PostgreSQL for a window that starts to keep an Alert
+// Group back while the worker's first Publication of it is in flight: the dispatcher's rendering of
+// maintenance_started holds the delivery, which has no Root message yet, and the Publication's outcome ends the hold
+// (RecordDelivered), so the next round edits the Root message, Quietly, with the mark, and nothing stays held.
+func TestIntegrationKeptBackDuringFirstPublication(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupLive(t, s)
+		ctx := t.Context()
+		l.fresh(t, 1000, 1)
+		g := l.fireMany(t, "InFlight", 1)[0]
+		end := l.business.Now().Add(30 * time.Minute)
+		win := l.window(t, "MWAAAAAAAAAAF1", "route", l.routeID, l.business.Now().Add(-time.Minute), end)
+		var keepErr error
+		var heldInFlight int64
+		l.rec.Script(deliverytest.MethodPublish, deliverytest.Answer{Outcome: delivery.Outcome{Kind: delivery.OutcomeOK},
+			Then: func() {
+				keepErr = pgxTx(t, l, func(tx groups.DBTX) error {
+					if _, err := tx.Exec(ctx, `UPDATE alert_groups SET kept_back = true WHERE id = $1`, g.ID); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(ctx, `INSERT INTO alert_group_maintenance_windows (org_id, alert_group_id,
+						maintenance_window_id) VALUES ($1, $2, $3)`, l.orgID, g.ID, win); err != nil {
+						return err
+					}
+					kept := *g
+					kept.KeptBack = true
+					return l.svc.Enqueue(ctx, tx, groups.Rendering{Group: &kept, Actor: groups.System,
+						Events: []groups.Recorded{{Seq: 2, Event: groups.EventMaintenanceStarted, Loudness: groups.Quiet,
+							Window: win}}, KeptBack: true})
+				})
+				if keepErr == nil {
+					keepErr = l.d.Pool.QueryRow(ctx, `SELECT count(*) FROM deliveries WHERE alert_group_id = $1
+						AND held_by_maintenance AND next_attempt_at = 'infinity'`, g.ID).Scan(&heldInFlight)
+				}
+			}})
+		l.round(t, l.a)
+		l.round(t, l.a)
+		if keepErr != nil || heldInFlight != 1 {
+			t.Fatalf("the window's rendering in flight: %v, %d held", keepErr, heldInFlight)
+		}
+		calls := l.rec.Calls()
+		mark := "In a Maintenance window until " + messages.FullTime(end, "")
+		if len(calls) != 2 || calls[0].Method != deliverytest.MethodPublish ||
+			calls[1].Method != deliverytest.MethodUpdate || calls[1].Loudness != groups.Quiet ||
+			!strings.Contains(calls[1].Message.Text(), mark) {
+			t.Errorf("calls %+v, want the Publication and then a Quiet edit with %q", calls, mark)
+		}
+		if n := l.count(t, `SELECT count(*) FROM deliveries WHERE alert_group_id = $1 AND state = 'delivered'
+			AND NOT held_by_maintenance AND published_at IS NOT NULL`, g.ID); n != 1 {
+			t.Errorf("the delivery after the edit is not delivered and free: %d\n%s", n, l.log)
 		}
 	})
 }
