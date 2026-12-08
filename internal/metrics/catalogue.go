@@ -395,7 +395,7 @@ var DeliveryLatency = newHistogram(Definition{
 		"webhook, to the API call that delivered it, by Destination; changes made by Commands or timers are not " +
 		"observed. The service-level indicator of NFR-2.",
 	Labels:     []Label{entity("destination")},
-	Buckets:    []float64{0.25, 0.5, 1, 2, 3, 5, 10, 30, 60, 300, 900},
+	Buckets:    []float64{0.25, 0.5, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 60, 300, 900},
 	Capability: "C-11",
 })
 

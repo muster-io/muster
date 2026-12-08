@@ -180,7 +180,7 @@ histogram · labels: `destination` · C-11 · exported by every replica
 
 Time from the receipt of the Snapshot behind a change of a Root message, or behind an event of an outgoing webhook, to the API call that delivered it, by Destination; changes made by Commands or timers are not observed. The service-level indicator of NFR-2.
 
-Buckets (`le`): 0.25, 0.5, 1, 2, 3, 5, 10, 30, 60, 300, 900.
+Buckets (`le`): 0.25, 0.5, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 60, 300, 900.
 
 - `destination` (entity): the public_id of the destination
 
