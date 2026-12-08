@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -133,15 +134,23 @@ func TestMaintenanceRelease(t *testing.T) {
 		}
 		return out
 	}
-	released := func() map[string]string {
-		out := map[string]string{}
-		for line := range strings.Lines(string(call(t, http.MethodGet, r.Internal+"/metrics", "").body)) {
-			if !strings.HasPrefix(line, "muster_maintenance_released_total{") || !strings.Contains(line, `"`+rt+`"`) {
-				continue
+	// released is muster_maintenance_released_total of the Route by outcome, summed over the replicas: a release is
+	// counted by the replica that ran it, which with two replicas may be either.
+	released := func() map[string]float64 {
+		out := map[string]float64{}
+		for _, x := range h.Replicas {
+			for line := range strings.Lines(string(call(t, http.MethodGet, x.Internal+"/metrics", "").body)) {
+				if !strings.HasPrefix(line, "muster_maintenance_released_total{") || !strings.Contains(line, `"`+rt+`"`) {
+					continue
+				}
+				_, rest, _ := strings.Cut(line, `outcome="`)
+				o, _, _ := strings.Cut(rest, `"`)
+				v, err := strconv.ParseFloat(strings.TrimSpace(line[strings.LastIndex(line, " "):]), 64)
+				if err != nil {
+					t.Fatalf("muster_maintenance_released_total: %q: %v", line, err)
+				}
+				out[o] += v
 			}
-			_, rest, _ := strings.Cut(line, `outcome="`)
-			o, _, _ := strings.Cut(rest, `"`)
-			out[o] = strings.TrimSpace(line[strings.LastIndex(line, " "):])
 		}
 		return out
 	}
@@ -297,7 +306,7 @@ func TestMaintenanceRelease(t *testing.T) {
 	}
 	eventually(t, "muster_maintenance_released_total", func() bool {
 		got := released()
-		return got["published"] == "5" && got["updated"] == "1" && got["resolved"] == "1"
+		return got["published"] == 5 && got["updated"] == 1 && got["resolved"] == 1
 	})
 	if w := api.json(http.MethodGet, windows+"/"+w1, "", http.StatusOK); w["state"] != "ended" {
 		t.Errorf("the first window %v", w["state"])
