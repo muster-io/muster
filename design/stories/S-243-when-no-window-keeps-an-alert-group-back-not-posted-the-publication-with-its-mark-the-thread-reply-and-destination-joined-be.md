@@ -130,8 +130,9 @@ issue: 850
   "Published after a Maintenance window that ended at {time}" as a `notice.*` key rendered like the existing notes
   (`render.go`, tested in `render_test.go` and `default_test.go`), and the Thread reply "The Maintenance window ended:
   still firing, {N} alerts" as a `reply.*` key built in `replies.go`, with {N} the Alerts firing when it is sent and the
-  cause read with its entry (`GetReplyEntry` of `internal/messages/query.sql`); for a release whose cause is not a window's end
-  (`urgent`, `team_joined`, `moved`, `attached`, `detached`), the mark "Published after a Maintenance window" and the
+  cause read with its entry (`GetReplyEntry` of `internal/messages/query.sql`); for a release whose cause is not a
+  window's end (`urgent`, `team_joined`, `moved`, `attached`, `detached`), the mark "Published after a Maintenance
+  window" and the
   reply "No longer kept back by a Maintenance window: still firing, {N} alerts" (C-34.FR-18, FR-19; Open question 3),
   each its own key; the time is in the Destination's or the Organization's time zone as other times of a Root message.
   The mark is part of the `layout` a bridge receives (`layout.go` lays out the notices of the message of each call,
