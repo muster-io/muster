@@ -4039,6 +4039,33 @@ func (e TemplateKind) Valid() bool {
 	}
 }
 
+// Defines values for TemplatePreviewCutBlocks.
+const (
+	TemplatePreviewCutBlocksAlerts      TemplatePreviewCutBlocks = "alerts"
+	TemplatePreviewCutBlocksBody        TemplatePreviewCutBlocks = "body"
+	TemplatePreviewCutBlocksDescription TemplatePreviewCutBlocks = "description"
+	TemplatePreviewCutBlocksLabels      TemplatePreviewCutBlocks = "labels"
+	TemplatePreviewCutBlocksSummary     TemplatePreviewCutBlocks = "summary"
+)
+
+// Valid indicates whether the value is a known member of the TemplatePreviewCutBlocks enum.
+func (e TemplatePreviewCutBlocks) Valid() bool {
+	switch e {
+	case TemplatePreviewCutBlocksAlerts:
+		return true
+	case TemplatePreviewCutBlocksBody:
+		return true
+	case TemplatePreviewCutBlocksDescription:
+		return true
+	case TemplatePreviewCutBlocksLabels:
+		return true
+	case TemplatePreviewCutBlocksSummary:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TemplatePreviewRequestFormat.
 const (
 	TemplatePreviewRequestFormatCommonmark  TemplatePreviewRequestFormat = "commonmark"
@@ -10859,10 +10886,52 @@ type TemplateErrorStateFallback string
 // TemplateKind defines model for TemplateKind.
 type TemplateKind string
 
+// TemplatePreviewCut What shortening removed from the Root message to fit its limit (C-29.FR-6, C-38.FR-3), in its fixed order whatever the layout — the description, the Alert list, the summary, the key labels — and a template's body losing lines last.
+type TemplatePreviewCut struct {
+	// Alerts The number of Alerts that the Alert list named and that went with it, 0 when it was kept.
+	Alerts int `json:"alerts"`
+
+	// Blocks The blocks shortening removed, in the order it removed them; empty when nothing was cut.
+	Blocks []TemplatePreviewCutBlocks `json:"blocks"`
+
+	// Description The description was cut.
+	Description bool `json:"description"`
+
+	// Labels The key labels were cut.
+	Labels bool `json:"labels"`
+
+	// Summary The summary was cut.
+	Summary bool `json:"summary"`
+}
+
+// TemplatePreviewCutBlocks defines model for TemplatePreviewCut.Blocks.
+type TemplatePreviewCutBlocks string
+
+// TemplatePreviewPayload The payload that the messenger of the requested `format` would receive for the Root message, built by the functions that build what delivery sends (C-38.FR-12), as an edit of the Root message carries it, Quiet and without Mentions: for `markdown` the Mattermost attachment, for `mrkdwn` the Slack blocks, for `html` the Telegram HTML with its inline keyboard, and for `commonmark` the buttons of the bridge envelope, whose `layout` is the result's. Only the fields of the requested `format` are present. Nothing is sent. A preview's buttons are never pressed: their signed action ids are the placeholder `preview:` with their command and, for a Snooze button, its argument, and they carry neither a callback address nor a callback secret.
+type TemplatePreviewPayload struct {
+	// BridgeButtons The `buttons` of the bridge envelope (C-22.FR-5) — none for a bridge whose cached `info` declares no `buttons`, at most its `buttons.max_per_message` — and, without a Bridge Destination or its cached `info`, every button of the set.
+	BridgeButtons *[]map[string]interface{} `json:"bridge_buttons,omitempty"`
+
+	// MattermostAttachment The one attachment of the Mattermost post (C-13.FR-3, C-29.FR-4), with its title, colour, short `fields`, text, footer and actions.
+	MattermostAttachment *map[string]interface{} `json:"mattermost_attachment,omitempty"`
+
+	// SlackBlocks The blocks of the Slack message as Slack counts them against its limit of 50 (F-076) — its top-level `blocks`, then those of its attachment in the colour of its status (C-24.FR-4, C-29.FR-4).
+	SlackBlocks *[]map[string]interface{} `json:"slack_blocks,omitempty"`
+
+	// TelegramHtml The text of the Telegram message in Telegram HTML (C-14.FR-13, C-29.FR-4).
+	TelegramHtml *string `json:"telegram_html,omitempty"`
+
+	// TelegramKeyboard The rows of the inline keyboard of the Telegram message (C-14.FR-15), each a list of buttons.
+	TelegramKeyboard *[][]map[string]interface{} `json:"telegram_keyboard,omitempty"`
+}
+
 // TemplatePreviewRequest defines model for TemplatePreviewRequest.
 type TemplatePreviewRequest struct {
-	// AlertGroupId A `public_id` in the format of `PublicId`, or null.
+	// AlertGroupId An Alert Group of the Organization as the sample, of any Route (C-38.FR-11). With a `route_id` it renders as if that Route had taken it — its status, Alerts, Owner or Assignees, notices and links, in the Route's language, layout, Snooze durations and "Labels in the message" (C-38.FR-10). A resolved Alert Group whose details are removed, past `retention.alert_details`, is refused with `422` `unknown_id` at `/alert_group_id`.
 	AlertGroupId nullable.Nullable[NullablePublicId] `json:"alert_group_id,omitempty"`
+
+	// DestinationId For `root_message`, the Destination whose button set the message carries (C-28.FR-8) — any Destination of the Organization, whether or not it delivers for the Route — and, for a Bridge Destination, whose Connection's `limits.max_body_length` (C-22.FR-7) is the `messenger_limit` of `commonmark`; null takes the Organization's button set. A Destination the Organization does not have is refused with `422` `unknown_id` at `/destination_id`.
+	DestinationId nullable.Nullable[NullablePublicId] `json:"destination_id,omitempty"`
 
 	// Format The markup the output is laid out in and alert data are escaped for — `markdown` as in Mattermost (the default), `html` as in Telegram, `commonmark` as in a bridge's envelope body, `mrkdwn` as in Slack. Ignored for `link_rule` and `webhook_request`, which have no markup.
 	Format nullable.Nullable[TemplatePreviewRequestFormat] `json:"format,omitempty"`
@@ -10871,8 +10940,11 @@ type TemplatePreviewRequest struct {
 	// Language UI or template language; null follows the default.
 	Language nullable.Nullable[NullableLanguage] `json:"language,omitempty"`
 
-	// LengthLimit Messenger length limit to apply, for example 4096.
+	// LengthLimit Messenger length limit to apply, for example 4096. For `root_message` without one, the adapter of `format` shortens the message to its `messenger_limit` as it does to send it.
 	LengthLimit nullable.Nullable[int] `json:"length_limit,omitempty"`
+
+	// MessageLayout For `root_message`, the unsaved message layout to render with in place of the Route's own (C-38.FR-10); null or absent renders with the Route's effective layout. It is checked as a save of the Route checks it, with `422` at its pointers under `/message_layout` (C-38.FR-4). Ignored for other kinds.
+	MessageLayout nullable.Nullable[RouteMessageLayout] `json:"message_layout,omitempty"`
 
 	// RouteId A `public_id` in the format of `PublicId`, or null.
 	RouteId nullable.Nullable[NullablePublicId] `json:"route_id,omitempty"`
@@ -10889,28 +10961,36 @@ type TemplatePreviewRequestFormat string
 
 // TemplatePreviewResult defines model for TemplatePreviewResult.
 type TemplatePreviewResult struct {
-	Errors []ProblemError `json:"errors"`
+	// Cut For `root_message`, what the adapter of `format` cut to fit `messenger_limit`, which `payload` lacks — or, with a `length_limit`, what shortening cut to fit that; null when the template failed and for other kinds.
+	Cut    nullable.Nullable[TemplatePreviewCut] `json:"cut,omitempty"`
+	Errors []ProblemError                        `json:"errors"`
 
 	// Format The markup of `output`; null for kinds without markup.
 	Format nullable.Nullable[TemplatePreviewResultFormat] `json:"format,omitempty"`
 
-	// Layout For `root_message`, the content of the rendered message as structured data; null when the template failed, and when a template of the Route renders the content, which the structured data cannot carry, as a bridge then receives no `layout`. The preview renders without the Route's line template, so for a Route with a line template it shows the compact layout, although a bridge receives none.
+	// Layout For `root_message`, the content of the rendered message as structured data, as a bridge receives it, its `order` that of the bridge's CommonMark — the four blocks of the layout, hidden ones included — whatever the `format`, and shortened only as the bridge of the Bridge Destination `destination_id` shortens its body to the `limits.max_body_length` of its cached `info` — not at all without one, and never to `length_limit`; null when the template failed, and when a template of the Route renders the content, which the structured data cannot carry, as a bridge then receives no `layout`. The preview renders without the Route's line template, so for a Route with a line template it shows the compact layout, although a bridge receives none.
 	Layout nullable.Nullable[MessageLayout] `json:"layout,omitempty"`
 
-	// Length For `root_message`, the length of `output` as its messenger counts it — UTF-16 code units for `html`, characters otherwise.
+	// Length For `root_message`, the length the adapter of `format` compares with `messenger_limit`, as it measures it — the message without its fields in Mattermost, the text under the fields in Slack, the text in UTF-16 code units in Telegram, the body without its heading and buttons for a bridge; with a `length_limit`, the length of `output` as its messenger counts it, UTF-16 code units for `html` and characters otherwise.
 	Length *int `json:"length,omitempty"`
 
-	// MessengerLimit For `root_message`, the length limit the adapter of `format` declares — 16,383 for Mattermost, 4,096 for Telegram, 3,000 for a Slack section — and null for `commonmark`, whose limit each bridge declares.
+	// MessengerLimit For `root_message`, the length limit the adapter of `format` declares — 16,383 for Mattermost (F-057), 4,096 for Telegram, 3,000 for a Slack section (F-076) — and for `commonmark` the `limits.max_body_length` of the Connection of the Bridge Destination `destination_id`, from its cached `info`, or null without one, as each bridge declares its own.
 	MessengerLimit nullable.Nullable[int] `json:"messenger_limit,omitempty"`
 
-	// Output Rendered text; null when the template failed.
-	Output nullable.Nullable[string]                      `json:"output,omitempty"`
-	Sample nullable.Nullable[TemplatePreviewResultSample] `json:"sample,omitempty"`
+	// Output Rendered text; null when the template failed. For `root_message`, laid out without what shortening cut (`cut`).
+	Output nullable.Nullable[string] `json:"output,omitempty"`
+
+	// Payload For `root_message`, the payload the messenger of `format` would receive; null when the template failed and for other kinds.
+	Payload nullable.Nullable[TemplatePreviewPayload]      `json:"payload,omitempty"`
+	Sample  nullable.Nullable[TemplatePreviewResultSample] `json:"sample,omitempty"`
+
+	// SlackBlockCount For `root_message` in `mrkdwn`, the number of blocks of the Slack message, against Slack's limit of 50 (F-076); null otherwise.
+	SlackBlockCount nullable.Nullable[int] `json:"slack_block_count,omitempty"`
 
 	// Source The source of the rendered template — the request's `template`, or for an empty one the built-in template of the kind in the preview's language, for an editor to start from; null for `link_rule` and `webhook_request`, which have no built-in template.
 	Source nullable.Nullable[string] `json:"source,omitempty"`
 
-	// Truncated The output was shortened to the length limit.
+	// Truncated The output was shortened to the length limit or, for `root_message` without one, to `messenger_limit`, as the adapter of `format` shortens it.
 	Truncated *bool `json:"truncated,omitempty"`
 	Valid     bool  `json:"valid"`
 }
@@ -17236,7 +17316,7 @@ type ClientInterface interface {
 
 	// PreviewTemplateWithBody Render a template against a sample
 	//
-	// Parses and renders a template in the sandbox against a recent Stored Snapshot, an Alert Group or a built-in example. Template errors are returned in `errors` with their position, not as a Problem, so an editor can show them next to the preview.
+	// Parses and renders a template in the sandbox against a recent Stored Snapshot, an Alert Group or a built-in example. Template errors are returned in `errors` with their position, not as a Problem, so an editor can show them next to the preview. A Root message also renders with an unsaved message layout and the button set of a Destination, and returns the payload of its messenger, the number of Slack blocks and what shortening cut (C-38.FR-10 to FR-12). Nothing is sent and nothing is written.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -17245,7 +17325,7 @@ type ClientInterface interface {
 
 	// PreviewTemplate Render a template against a sample
 	//
-	// Parses and renders a template in the sandbox against a recent Stored Snapshot, an Alert Group or a built-in example. Template errors are returned in `errors` with their position, not as a Problem, so an editor can show them next to the preview.
+	// Parses and renders a template in the sandbox against a recent Stored Snapshot, an Alert Group or a built-in example. Template errors are returned in `errors` with their position, not as a Problem, so an editor can show them next to the preview. A Root message also renders with an unsaved message layout and the button set of a Destination, and returns the payload of its messenger, the number of Slack blocks and what shortening cut (C-38.FR-10 to FR-12). Nothing is sent and nothing is written.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -21916,7 +21996,7 @@ func (c *Client) RemoveTeamUser(ctx context.Context, teamId TeamId, userId UserI
 
 // PreviewTemplateWithBody Render a template against a sample
 //
-// Parses and renders a template in the sandbox against a recent Stored Snapshot, an Alert Group or a built-in example. Template errors are returned in `errors` with their position, not as a Problem, so an editor can show them next to the preview.
+// Parses and renders a template in the sandbox against a recent Stored Snapshot, an Alert Group or a built-in example. Template errors are returned in `errors` with their position, not as a Problem, so an editor can show them next to the preview. A Root message also renders with an unsaved message layout and the button set of a Destination, and returns the payload of its messenger, the number of Slack blocks and what shortening cut (C-38.FR-10 to FR-12). Nothing is sent and nothing is written.
 //
 // Takes any type of body and a specified content type.
 //
@@ -21935,7 +22015,7 @@ func (c *Client) PreviewTemplateWithBody(ctx context.Context, contentType string
 
 // PreviewTemplate Render a template against a sample
 //
-// Parses and renders a template in the sandbox against a recent Stored Snapshot, an Alert Group or a built-in example. Template errors are returned in `errors` with their position, not as a Problem, so an editor can show them next to the preview.
+// Parses and renders a template in the sandbox against a recent Stored Snapshot, an Alert Group or a built-in example. Template errors are returned in `errors` with their position, not as a Problem, so an editor can show them next to the preview. A Root message also renders with an unsaved message layout and the button set of a Destination, and returns the payload of its messenger, the number of Slack blocks and what shortening cut (C-38.FR-10 to FR-12). Nothing is sent and nothing is written.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -35169,7 +35249,7 @@ type ClientWithResponsesInterface interface {
 
 	// PreviewTemplateWithBodyWithResponse Render a template against a sample
 	//
-	// Parses and renders a template in the sandbox against a recent Stored Snapshot, an Alert Group or a built-in example. Template errors are returned in `errors` with their position, not as a Problem, so an editor can show them next to the preview.
+	// Parses and renders a template in the sandbox against a recent Stored Snapshot, an Alert Group or a built-in example. Template errors are returned in `errors` with their position, not as a Problem, so an editor can show them next to the preview. A Root message also renders with an unsaved message layout and the button set of a Destination, and returns the payload of its messenger, the number of Slack blocks and what shortening cut (C-38.FR-10 to FR-12). Nothing is sent and nothing is written.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -35178,7 +35258,7 @@ type ClientWithResponsesInterface interface {
 
 	// PreviewTemplateWithResponse Render a template against a sample
 	//
-	// Parses and renders a template in the sandbox against a recent Stored Snapshot, an Alert Group or a built-in example. Template errors are returned in `errors` with their position, not as a Problem, so an editor can show them next to the preview.
+	// Parses and renders a template in the sandbox against a recent Stored Snapshot, an Alert Group or a built-in example. Template errors are returned in `errors` with their position, not as a Problem, so an editor can show them next to the preview. A Root message also renders with an unsaved message layout and the button set of a Destination, and returns the payload of its messenger, the number of Slack blocks and what shortening cut (C-38.FR-10 to FR-12). Nothing is sent and nothing is written.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -51061,6 +51141,8 @@ type PreviewTemplateResponse struct {
 	ApplicationproblemJSON403 *Forbidden
 	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
 	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Unprocessable
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
 	ApplicationproblemJSON429 *TooManyRequests
 	// Headers429 the parsed response headers for an HTTP 429 response
@@ -51090,6 +51172,11 @@ func (r PreviewTemplateResponse) GetApplicationproblemJSON403() *Forbidden {
 // GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
 func (r PreviewTemplateResponse) GetApplicationproblemJSON404() *NotFound {
 	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r PreviewTemplateResponse) GetApplicationproblemJSON422() *Unprocessable {
+	return r.ApplicationproblemJSON422
 }
 
 // GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
@@ -56406,7 +56493,7 @@ func (c *ClientWithResponses) RemoveTeamUserWithResponse(ctx context.Context, te
 
 // PreviewTemplateWithBodyWithResponse Render a template against a sample
 //
-// Parses and renders a template in the sandbox against a recent Stored Snapshot, an Alert Group or a built-in example. Template errors are returned in `errors` with their position, not as a Problem, so an editor can show them next to the preview.
+// Parses and renders a template in the sandbox against a recent Stored Snapshot, an Alert Group or a built-in example. Template errors are returned in `errors` with their position, not as a Problem, so an editor can show them next to the preview. A Root message also renders with an unsaved message layout and the button set of a Destination, and returns the payload of its messenger, the number of Slack blocks and what shortening cut (C-38.FR-10 to FR-12). Nothing is sent and nothing is written.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -56421,7 +56508,7 @@ func (c *ClientWithResponses) PreviewTemplateWithBodyWithResponse(ctx context.Co
 
 // PreviewTemplateWithResponse Render a template against a sample
 //
-// Parses and renders a template in the sandbox against a recent Stored Snapshot, an Alert Group or a built-in example. Template errors are returned in `errors` with their position, not as a Problem, so an editor can show them next to the preview.
+// Parses and renders a template in the sandbox against a recent Stored Snapshot, an Alert Group or a built-in example. Template errors are returned in `errors` with their position, not as a Problem, so an editor can show them next to the preview. A Root message also renders with an unsaved message layout and the button set of a Destination, and returns the payload of its messenger, the number of Slack blocks and what shortening cut (C-38.FR-10 to FR-12). Nothing is sent and nothing is written.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -71103,6 +71190,13 @@ func ParsePreviewTemplateResponse(rsp *http.Response) (*PreviewTemplateResponse,
 			return nil, err
 		}
 		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Unprocessable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
 		var dest TooManyRequests

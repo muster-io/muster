@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright The Muster Authors
+
+package mattermost
+
+import (
+	"encoding/json"
+	"strings"
+
+	"github.com/muster-io/muster/internal/messages"
+)
+
+// PreviewAttachment is the attachment of the Root message m as an edit of its post carries it, Quiet and without
+// Mentions, laid out by rootPost as delivery lays it out (C-38.FR-12): its title, colour, short `fields`, text within
+// LengthLimit, the footer of Muster of version with its icon at publicURL, and its actions. Its people are named by
+// their Muster display names, as no Connection is read, and its actions call no callback and carry no callback
+// secret. Nothing is sent.
+func PreviewAttachment(m messages.Message, version, publicURL string) (json.RawMessage, error) {
+	return json.Marshal(rootPost(m, previewLook(version, publicURL), nil).Props.Attachments[0])
+}
+
+// PreviewFit is how rootPost fits the Root message m to LengthLimit for an edit, as PreviewAttachment lays it out: the
+// blocks it cut, which the attachment lacks, and the length it compared with the limit — the message without its
+// fields, which are the attachment's own (C-38.FR-12).
+func PreviewFit(m messages.Message) messages.Fit {
+	_, fit := rootPostFit(m, previewLook("", ""), nil)
+	fit.Length = messages.Length(fit.Short, messages.MarkupMarkdown)
+	return fit
+}
+
+// previewLook is the look of a preview: Markdown, the footer of Muster of version with its icon at publicURL, no
+// identity space, callback or secret.
+func previewLook(version, publicURL string) look {
+	return look{markup: messages.MarkupMarkdown, footer: "Muster v" + strings.TrimPrefix(version, "v"),
+		icon: strings.TrimSuffix(publicURL, "/") + markPath, limit: LengthLimit}
+}

@@ -176,3 +176,55 @@ func TestShortenLastResorts(t *testing.T) {
 		t.Errorf("cutEnd %q %q", cutEnd("abc", 10), cutEnd("abcdef", 2))
 	}
 }
+
+// TestAlertsCut is C-38.FR-12 and C-38.AC-8 for the cut report: a Root message of twelve Alerts whose Alert list names
+// five, over its limit with the description shown, loses the description first and keeps its Alerts; with the
+// description hidden it loses the Alert list first, and the five Alerts it named are reported; a line template's lines
+// are counted the same way.
+func TestAlertsCut(t *testing.T) {
+	r := newRenderer(t)
+	src := source("firing", 12)
+	l := acLayout()
+	l.ShowDescription = true
+	src.Route.Layout = &l
+	shown := r.Root(src, MarkupHTML).Message
+	_, cut := ShortenCut(shown, Length(shown, MarkupHTML)-1, MarkupHTML)
+	if !slices.Equal(cut, []string{CutDescription}) || AlertsCut(shown, cut) != 0 {
+		t.Errorf("description shown: cut %v, %d Alerts", cut, AlertsCut(shown, cut))
+	}
+	l.ShowDescription = false
+	hidden := r.Root(src, MarkupHTML).Message
+	_, cut = ShortenCut(hidden, Length(hidden, MarkupHTML)-1, MarkupHTML)
+	if !slices.Equal(cut, []string{CutAlerts}) || AlertsCut(hidden, cut) != 5 || hidden.AlertsLine.Total != 12 {
+		t.Errorf("description hidden: cut %v, %d Alerts", cut, AlertsCut(hidden, cut))
+	}
+	lines := Message{AlertsLine: &AlertsLine{Lines: []AlertLine{{Text: "a"}, {Text: "b"}}, Total: 2}}
+	if AlertsCut(lines, []string{CutAlerts}) != 2 || AlertsCut(Message{}, []string{CutAlerts}) != 0 {
+		t.Error("the lines of a line template")
+	}
+}
+
+// TestCuttable: the blocks a message has that shortening may cut are, in their order, what shortening reports cut when
+// it leaves none of them, without shortening it; a message without them has none. FitTo leaves the Length to whoever
+// reads it.
+func TestCuttable(t *testing.T) {
+	r := newRenderer(t)
+	src := source("firing", 12)
+	l := acLayout()
+	l.ShowDescription = true
+	src.Route.Layout = &l
+	m := r.Root(src, MarkupHTML).Message
+	body := m
+	body.Body = &Body{Text: "one\ntwo", Markup: MarkupHTML}
+	for _, msg := range []Message{m, body} {
+		if _, cut := ShortenCut(msg, 1, MarkupHTML); !slices.Equal(Cuttable(msg), cut) {
+			t.Errorf("cuttable %v, cut %v", Cuttable(msg), cut)
+		}
+	}
+	if got := Cuttable(Message{Heading: m.Heading, Notices: []string{"n"}}); got != nil {
+		t.Errorf("nothing to cut %v", got)
+	}
+	if f := FitTo(m, 100, MarkupHTML); f.Length != 0 || !f.Shortened || len(f.Cut) == 0 {
+		t.Errorf("fit %+v", f.Cut)
+	}
+}

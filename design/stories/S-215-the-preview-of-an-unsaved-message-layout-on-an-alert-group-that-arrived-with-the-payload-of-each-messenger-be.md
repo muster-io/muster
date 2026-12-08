@@ -12,6 +12,13 @@ files_touched:
   - internal/messages/preview_test.go
   - internal/messages/shorten.go
   - internal/messages/shorten_test.go
+  - internal/messages/query.sql
+  - internal/messages/render.go
+  - internal/messages/render_test.go
+  - internal/api/server.go
+  - internal/runtime/runtime.go
+  - design/prd/l2/C-29-compact-message-layout.md
+  - design/prd/l2/C-38-message-layout-editor.md
   - internal/mattermost/preview.go
   - internal/mattermost/preview_test.go
   - internal/slack/preview.go
@@ -20,8 +27,13 @@ files_touched:
   - internal/telegram/preview_test.go
   - internal/bridge/preview.go
   - internal/bridge/preview_test.go
+  - internal/mattermost/layout.go
+  - internal/slack/layout.go
+  - internal/telegram/layout.go
+  - internal/bridge/envelope.go
   - internal/api/templates.go
   - internal/api/templates_test.go
+  - internal/api/problem.go
   - test/e2e/layout_preview_test.go
 acceptance:
   - "[C-12.FR-5, C-38.FR-10, C-38.FR-12] `previewTemplate` for `root_message` takes an unsaved `message_layout` and a `destination_id` and returns, besides `output`, `length` and `messenger_limit`, the messenger payload of the requested `format` — the Mattermost attachment, the Slack blocks, the Telegram HTML with the inline keyboard, the Bridge body with its `layout` and `buttons` — the number of Slack blocks, and the blocks that shortening cut; the buttons are those of the chosen Destination's set or, without one, of the Organization's set; nothing is sent and no Desired state or `open_group_updates` row changes (`preview_test.go`, `templates_test.go`, `test/e2e/layout_preview_test.go`)."
@@ -147,6 +159,45 @@ the place of the first of the three blocks) and the Bridge Destination whose fak
 - The preview of an Alert Group of another Route is "as if this Route had taken it": its Alerts, status and links are
   the Alert Group's, its layout, language and button set are the request's.
 - The `cut` object tells the editor "Shortened: the description and 4 Alerts are cut" (C-38 UI) without a second render.
+- **Corrections made while implementing** (the contract above is kept, these refine it):
+  - `internal/messages` cannot import the adapters, which import it, so `Preview` returns the Root message as delivery
+    hands it to the adapter of the markup (`PreviewResult.Message`), and the handler in `internal/api/templates.go`
+    calls the adapter's exported builder (`mattermost.PreviewAttachment`, `slack.PreviewBlocks`,
+    `telegram.PreviewMessage`, `bridge.PreviewButtons`). Each is the function delivery runs, so the payload still cannot
+    drift from what is sent.
+  - The Mattermost attachment's footer icon needs Muster's public address, so `api.Config` gains `PublicURL`, which
+    `internal/runtime/runtime.go` passes (`internal/api/server.go`, `internal/runtime/runtime.go`).
+  - "The Route's effective layout" and "renders as if this Route had taken it" need the request Route's own layout,
+    which the preview's queries did not read: `GetPreviewRoute` and `GetRenderSettings` read `message_layout`, and
+    `GetGroupIDByPublicID` reads `resolved_at` with `retention.alert_details` for the `422` past retention
+    (`internal/messages/query.sql`, the queries interface in `render.go` and its fake in `render_test.go`). The
+    Destination test's sample keeps its reading of such an Alert Group.
+  - A preview's buttons are never pressed, and the adapters leave out a button without an action id, so each carries
+    the placeholder `preview:<command>` (and `:<argument>` for a Snooze button) instead of a signed action id, with no
+    callback address or secret; the spec says so.
+  - `cut` also lists `blocks`, the blocks cut in the order shortening cut them, which "reports the description cut
+    first" of C-38.AC-8 needs; `alerts` counts the Alerts the Alert list named when it went.
+  - Without a `length_limit`, `cut`, `output` and `length` come from the adapter of the `format`, as it fits the
+    message to send it, so that what the preview reports cut is what the payload lacks (C-38.FR-12): each adapter
+    exports a `PreviewFit` (`bridge.PreviewFitter` for the cached info of a Bridge Destination), which runs the
+    function its delivery runs — `rootPost`, `compact`, `fit` and `fitted`, which now report how they fitted the
+    message through `messages.FitTo` (`internal/mattermost/layout.go`, `internal/slack/layout.go`,
+    `internal/telegram/layout.go`, `internal/bridge/envelope.go`; what they send is unchanged) — and the handler hands
+    it to `Preview` as `PreviewRequest.Fit`. `length` is what the adapter compares with its limit: the message without
+    its fields in Mattermost, the text under the fields in Slack, UTF-16 code units in Telegram, the body for a
+    bridge. A `length_limit` given still shortens generically to it.
+  - The `layout` is shortened only as the bridge of the Bridge Destination shortens its body (`PreviewRequest.BridgeFit`),
+    not at all without one, and never by the `length_limit` or the limit of another `format`.
+  - The `unknown_id` code of the handler is the api package's own (`internal/api/problem.go`).
+  - An `alert_group_id` that does not exist stays `404`, as S-129 answers it; only one past retention is `422`.
+- **PRD wording proposed for the maintainer to decide.** C-38.FR-2 said the notices have no switch "since C-29.FR-6
+  never cuts them", C-38.FR-3 that shortening never cuts "what FR-2 always shows", and C-29.FR-6 that it always keeps
+  the title, the people and the link to Muster and did not list the notices; `shorten.go` keeps the notices, the
+  people, the title and the links, and only when these cannot fit even alone drops the notices from their end and then
+  cuts the title and the footer. The three texts now say so: C-29.FR-6 keeps the notices with the rest, "Only when these
+  cannot fit even alone do the notices go from their end, and then the title and the footer get cut"; C-38.FR-2 says
+  C-29.FR-6 cuts the notices and the people "only as its last resort, when they cannot fit even alone"; C-38.FR-3 says
+  shortening cuts "never the fields, nor what FR-2 always shows except as C-29.FR-6's last resort".
 
 ## Coverage
 

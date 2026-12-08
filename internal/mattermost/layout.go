@@ -85,6 +85,12 @@ type look struct {
 // counted, is shortened first (C-12.FR-11). The attachment's fallback, which push and desktop notifications show and
 // the channel does not (F-115), is the summary line, without Mentions.
 func rootPost(m messages.Message, l look, mentions []string) post {
+	p, _ := rootPostFit(m, l, mentions)
+	return p
+}
+
+// rootPostFit is rootPost and how it fitted m to the limit, its Short m without its fields as shortened (C-38.FR-12).
+func rootPostFit(m messages.Message, l look, mentions []string) (post, messages.Fit) {
 	m = l.withFooter(m)
 	limit := l.limit
 	if line := strings.Join(mentions, " "); line != "" {
@@ -94,7 +100,8 @@ func rootPost(m messages.Message, l look, mentions []string) post {
 	// layout as long as a label value may be cut nothing of the text.
 	fields := m.Fields
 	m.Fields = nil
-	m, _ = messages.Shorten(m, max(limit, 1), l.markup)
+	fit := messages.FitTo(m, max(limit, 1), l.markup)
+	m = fit.Short
 	m.Fields = fields
 	att := attachment{Fallback: cutEnd(fallback(m), l.limit), Color: messages.StatusColour(m.Colour),
 		Text: text(m, l, mentions), Actions: actions(m.Buttons, l)}
@@ -110,7 +117,7 @@ func rootPost(m messages.Message, l look, mentions []string) post {
 		att.Fields = append(att.Fields, field{Title: templates.StripTokens(f.Name),
 			Value: esc(templates.StripTokens(f.Value)), Short: true})
 	}
-	return post{Props: &props{Attachments: []attachment{att}}}
+	return post{Props: &props{Attachments: []attachment{att}}}, fit
 }
 
 // fallback is the plain summary line of m: the status emoji, #N and the title of a Root message, or the first line of

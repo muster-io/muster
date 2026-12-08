@@ -6,12 +6,13 @@ import * as zod from 'zod';
 
 
 /**
- * Parses and renders a template in the sandbox against a recent Stored Snapshot, an Alert Group or a built-in example. Template errors are returned in `errors` with their position, not as a Problem, so an editor can show them next to the preview.
+ * Parses and renders a template in the sandbox against a recent Stored Snapshot, an Alert Group or a built-in example. Template errors are returned in `errors` with their position, not as a Problem, so an editor can show them next to the preview. A Root message also renders with an unsaved message layout and the button set of a Destination, and returns the payload of its messenger, the number of Slack blocks and what shortening cut (C-38.FR-10 to FR-12). Nothing is sent and nothing is written.
  * @summary Render a template against a sample
  */
 export const previewTemplateBodyRouteIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const previewTemplateBodyAlertGroupIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 
+export const previewTemplateBodyDestinationIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 
 
 export const PreviewTemplateBody = zod.object({
@@ -20,13 +21,29 @@ export const PreviewTemplateBody = zod.object({
   "format": zod.union([zod.literal('markdown'),zod.literal('html'),zod.literal('commonmark'),zod.literal('mrkdwn'),zod.literal(null)]).nullish().describe('The markup the output is laid out in and alert data are escaped for — `markdown` as in Mattermost (the default), `html` as in Telegram, `commonmark` as in a bridge\'s envelope body, `mrkdwn` as in Slack. Ignored for `link_rule` and `webhook_request`, which have no markup.'),
   "route_id": zod.string().regex(previewTemplateBodyRouteIdRegExp).nullish().describe('A `public_id` in the format of `PublicId`, or null.'),
   "stored_snapshot_id": zod.string().nullish().describe('A recent Stored Snapshot as the sample. Without a sample the most recent ones the Route took are used (`template.dry_run_sample`), or a built-in example.'),
-  "alert_group_id": zod.string().regex(previewTemplateBodyAlertGroupIdRegExp).nullish().describe('A `public_id` in the format of `PublicId`, or null.'),
+  "alert_group_id": zod.string().regex(previewTemplateBodyAlertGroupIdRegExp).nullish().describe('An Alert Group of the Organization as the sample, of any Route (C-38.FR-11). With a `route_id` it renders as if that Route had taken it — its status, Alerts, Owner or Assignees, notices and links, in the Route\'s language, layout, Snooze durations and "Labels in the message" (C-38.FR-10). A resolved Alert Group whose details are removed, past `retention.alert_details`, is refused with `422` `unknown_id` at `/alert_group_id`.'),
   "language": zod.union([zod.literal('en'),zod.literal('ru'),zod.literal(null)]).nullish().describe('UI or template language; null follows the default.'),
-  "length_limit": zod.int().min(1).nullish().describe('Messenger length limit to apply, for example 4096.')
+  "length_limit": zod.int().min(1).nullish().describe('Messenger length limit to apply, for example 4096. For `root_message` without one, the adapter of `format` shortens the message to its `messenger_limit` as it does to send it.'),
+  "message_layout": zod.union([zod.object({
+  "order": zod.array(zod.enum(['fields', 'text', 'labels', 'alerts']).describe('A movable block of a message layout (C-38.FR-2) — the fields, the text (the summary and the description), the key labels and the Alert list.')).describe('The four movable blocks in the layout\'s order, hidden ones included, so that showing a block again puts it back; Muster\'s default is `fields`, `text`, `labels`, `alerts`. A block given twice is refused with `422` `duplicate` at `/message_layout/order/{i}`, and an order without all four with `422` `invalid_format` at `/message_layout/order`.'),
+  "fields": zod.array(zod.object({
+  "field": zod.enum(['severity', 'route', 'teams', 'started', 'firing_total', 'label']).describe('A field of the catalogue of a message layout (C-38.FR-2): Severity, Route, Teams (left out when the Alert Group has none), Started, "Firing / total" (`firing_total`, the firing Alerts and all Alerts of the Alert Group) and a label by its name (`label`).'),
+  "label": zod.string().optional().describe('For the field `label` only, and required there: the name of the label shown as its value, as "N values" when the firing Alerts differ, left out when no Alert has it, and then left out of the key labels. An empty name, or one with a space, a control character, a backtick or any of `{}!=~,\\"\'` — a name that Alertmanager\'s matchers do not take without quotes — is refused with `422` `invalid_format` at `/message_layout/fields/{i}/label`, as is a label given on another field; an empty `label` on another field is no label, and a read leaves it out.')
+}).describe('A field of the Fields block of a message layout (C-38.FR-2).')).describe('The fields of the Fields block in their order (Muster\'s default `severity`, `route`, `teams`, `started`), at most `message.layout_fields` (10, the `fields` Slack takes in one `section`), more refused with `422` `too_long` at `/message_layout/fields`. Each field appears once, a label field once per label; a field given twice is refused with `422` `duplicate` at `/message_layout/fields/{i}`.'),
+  "show_summary": zod.boolean().describe('Whether the Text block shows the Alert Group\'s `summary`.'),
+  "show_description": zod.boolean().describe('Whether the Text block shows the `description` annotation of the first Alert that has one.'),
+  "show_labels": zod.boolean().describe('Whether the Key labels block shows; the labels it lists stay the Route\'s "Labels in the message" (`own_message_labels`, `message_labels`), of which the layout holds no copy.'),
+  "show_alerts": zod.boolean().describe('Whether the Alert list block shows.'),
+  "alerts_listed": zod.int().describe('The values the Alert list names before "…and K more" (`route.message_layout_alerts_listed`), from 1 to 20, otherwise refused with `422` `out_of_range` at `/message_layout/alerts_listed`; Muster\'s default lists `message.compact_alerts_listed` (5).'),
+  "show_links": zod.boolean().describe('Whether the other links show after "Open in Muster" (C-12.FR-9) — Runbook, Dashboard, Source and the Link rules; "Open in Muster" always shows.')
+}).describe('The message layout of a Route (`route.message_layout`, C-38.FR-2): the order of the four movable blocks between the title and the notices of a Root message, the fields of the Fields block, and whether the summary, the description, the key labels, the Alert list and the other links show. The title with the status, the notices, the people and the footer, the buttons and "Open in Muster" always show. Only the names of the blocks and of the fields of the catalogue are enums, which request validation refuses with `400` `invalid_format`; the label name of a field, the number of fields and the bounds of `alerts_listed` are checked by the domain with `422` at their pointers, so this schema has no `pattern`, `maxItems`, `minimum` or `maximum` for them (C-38.FR-4).'),zod.null()]).optional().describe('For `root_message`, the unsaved message layout to render with in place of the Route\'s own (C-38.FR-10); null or absent renders with the Route\'s effective layout. It is checked as a save of the Route checks it, with `422` at its pointers under `/message_layout` (C-38.FR-4). Ignored for other kinds.'),
+  "destination_id": zod.string().regex(previewTemplateBodyDestinationIdRegExp).nullish().describe('For `root_message`, the Destination whose button set the message carries (C-28.FR-8) — any Destination of the Organization, whether or not it delivers for the Route — and, for a Bridge Destination, whose Connection\'s `limits.max_body_length` (C-22.FR-7) is the `messenger_limit` of `commonmark`; null takes the Organization\'s button set. A Destination the Organization does not have is refused with `422` `unknown_id` at `/destination_id`.')
 })
 
 export const previewTemplateResponseLayoutOneOrderMin = 4;
 export const previewTemplateResponseLayoutOneOrderMax = 4;
+
+export const previewTemplateResponseCutOneAlertsMin = 0;
 
 
 
@@ -34,8 +51,8 @@ export const previewTemplateResponseLayoutOneOrderMax = 4;
 
 export const PreviewTemplateResponse = zod.object({
   "valid": zod.boolean(),
-  "output": zod.string().nullish().describe('Rendered text; null when the template failed.'),
-  "truncated": zod.boolean().optional().describe('The output was shortened to the length limit.'),
+  "output": zod.string().nullish().describe('Rendered text; null when the template failed. For `root_message`, laid out without what shortening cut (`cut`).'),
+  "truncated": zod.boolean().optional().describe('The output was shortened to the length limit or, for `root_message` without one, to `messenger_limit`, as the adapter of `format` shortens it.'),
   "format": zod.union([zod.literal('markdown'),zod.literal('html'),zod.literal('commonmark'),zod.literal('mrkdwn'),zod.literal(null)]).nullish().describe('The markup of `output`; null for kinds without markup.'),
   "source": zod.string().nullish().describe('The source of the rendered template — the request\'s `template`, or for an empty one the built-in template of the kind in the preview\'s language, for an editor to start from; null for `link_rule` and `webhook_request`, which have no built-in template.'),
   "sample": zod.union([zod.literal('stored_snapshot'),zod.literal('alert_group'),zod.literal('example'),zod.literal(null)]).nullish(),
@@ -84,9 +101,24 @@ export const PreviewTemplateResponse = zod.object({
   "label": zod.string(),
   "url": zod.string()
 })).describe('The links, "Open in Muster" first.')
-}).describe('The content of a Root message as structured, plain-text data (C-29.FR-1, FR-8), the same that the Bridge protocol carries next to `body`. Its values are never escaped for any markup.'),zod.null()]).optional().describe('For `root_message`, the content of the rendered message as structured data; null when the template failed, and when a template of the Route renders the content, which the structured data cannot carry, as a bridge then receives no `layout`. The preview renders without the Route\'s line template, so for a Route with a line template it shows the compact layout, although a bridge receives none.'),
-  "length": zod.int().optional().describe('For `root_message`, the length of `output` as its messenger counts it — UTF-16 code units for `html`, characters otherwise.'),
-  "messenger_limit": zod.int().nullish().describe('For `root_message`, the length limit the adapter of `format` declares — 16,383 for Mattermost, 4,096 for Telegram, 3,000 for a Slack section — and null for `commonmark`, whose limit each bridge declares.'),
+}).describe('The content of a Root message as structured, plain-text data (C-29.FR-1, FR-8), the same that the Bridge protocol carries next to `body`. Its values are never escaped for any markup.'),zod.null()]).optional().describe('For `root_message`, the content of the rendered message as structured data, as a bridge receives it, its `order` that of the bridge\'s CommonMark — the four blocks of the layout, hidden ones included — whatever the `format`, and shortened only as the bridge of the Bridge Destination `destination_id` shortens its body to the `limits.max_body_length` of its cached `info` — not at all without one, and never to `length_limit`; null when the template failed, and when a template of the Route renders the content, which the structured data cannot carry, as a bridge then receives no `layout`. The preview renders without the Route\'s line template, so for a Route with a line template it shows the compact layout, although a bridge receives none.'),
+  "length": zod.int().optional().describe('For `root_message`, the length the adapter of `format` compares with `messenger_limit`, as it measures it — the message without its fields in Mattermost, the text under the fields in Slack, the text in UTF-16 code units in Telegram, the body without its heading and buttons for a bridge; with a `length_limit`, the length of `output` as its messenger counts it, UTF-16 code units for `html` and characters otherwise.'),
+  "messenger_limit": zod.int().nullish().describe('For `root_message`, the length limit the adapter of `format` declares — 16,383 for Mattermost (F-057), 4,096 for Telegram, 3,000 for a Slack section (F-076) — and for `commonmark` the `limits.max_body_length` of the Connection of the Bridge Destination `destination_id`, from its cached `info`, or null without one, as each bridge declares its own.'),
+  "payload": zod.union([zod.object({
+  "mattermost_attachment": zod.record(zod.string(), zod.unknown()).optional().describe('The one attachment of the Mattermost post (C-13.FR-3, C-29.FR-4), with its title, colour, short `fields`, text, footer and actions.'),
+  "slack_blocks": zod.array(zod.record(zod.string(), zod.unknown())).optional().describe('The blocks of the Slack message as Slack counts them against its limit of 50 (F-076) — its top-level `blocks`, then those of its attachment in the colour of its status (C-24.FR-4, C-29.FR-4).'),
+  "telegram_html": zod.string().optional().describe('The text of the Telegram message in Telegram HTML (C-14.FR-13, C-29.FR-4).'),
+  "telegram_keyboard": zod.array(zod.array(zod.record(zod.string(), zod.unknown()))).optional().describe('The rows of the inline keyboard of the Telegram message (C-14.FR-15), each a list of buttons.'),
+  "bridge_buttons": zod.array(zod.record(zod.string(), zod.unknown())).optional().describe('The `buttons` of the bridge envelope (C-22.FR-5) — none for a bridge whose cached `info` declares no `buttons`, at most its `buttons.max_per_message` — and, without a Bridge Destination or its cached `info`, every button of the set.')
+}).describe('The payload that the messenger of the requested `format` would receive for the Root message, built by the functions that build what delivery sends (C-38.FR-12), as an edit of the Root message carries it, Quiet and without Mentions: for `markdown` the Mattermost attachment, for `mrkdwn` the Slack blocks, for `html` the Telegram HTML with its inline keyboard, and for `commonmark` the buttons of the bridge envelope, whose `layout` is the result\'s. Only the fields of the requested `format` are present. Nothing is sent. A preview\'s buttons are never pressed: their signed action ids are the placeholder `preview:` with their command and, for a Snooze button, its argument, and they carry neither a callback address nor a callback secret.'),zod.null()]).optional().describe('For `root_message`, the payload the messenger of `format` would receive; null when the template failed and for other kinds.'),
+  "slack_block_count": zod.int().nullish().describe('For `root_message` in `mrkdwn`, the number of blocks of the Slack message, against Slack\'s limit of 50 (F-076); null otherwise.'),
+  "cut": zod.union([zod.object({
+  "blocks": zod.array(zod.enum(['description', 'alerts', 'summary', 'labels', 'body'])).describe('The blocks shortening removed, in the order it removed them; empty when nothing was cut.'),
+  "description": zod.boolean().describe('The description was cut.'),
+  "summary": zod.boolean().describe('The summary was cut.'),
+  "labels": zod.boolean().describe('The key labels were cut.'),
+  "alerts": zod.int().min(previewTemplateResponseCutOneAlertsMin).describe('The number of Alerts that the Alert list named and that went with it, 0 when it was kept.')
+}).describe('What shortening removed from the Root message to fit its limit (C-29.FR-6, C-38.FR-3), in its fixed order whatever the layout — the description, the Alert list, the summary, the key labels — and a template\'s body losing lines last.'),zod.null()]).optional().describe('For `root_message`, what the adapter of `format` cut to fit `messenger_limit`, which `payload` lacks — or, with a `length_limit`, what shortening cut to fit that; null when the template failed and for other kinds.'),
   "errors": zod.array(zod.object({
   "pointer": zod.string().describe('RFC 6901 JSON Pointer to the offending field in the request body, or `` for the whole body. Query and path parameters use `/query/<name>` and `/path/<name>`.'),
   "code": zod.string().describe('Stable code such as `required`, `invalid_format`, `unknown_id`, `too_long`, `too_short`, `out_of_range`, `invalid_regex`, `template_syntax`, `unknown_function`, `duplicate`, `unsupported`.'),

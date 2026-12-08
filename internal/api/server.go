@@ -238,6 +238,8 @@ type Config struct {
 	Log            *logging.Logger
 	// Real is the real clock, for the request durations.
 	Real clock.Clock
+	// PublicURL is MUSTER_PUBLIC_URL, where the preview of a Mattermost attachment finds Muster's icon (C-38.FR-12).
+	PublicURL string
 }
 
 // Server is the API handler.
@@ -281,6 +283,7 @@ type Server struct {
 	trustedProxies    []netip.Prefix
 	log               *logging.Logger
 	real              clock.Clock
+	publicURL         string
 
 	router     routers.Router
 	operations map[*openapi3.Operation]*operation
@@ -390,7 +393,8 @@ func New(cfg Config) (*Server, error) {
 		accountLinks: cfg.AccountLinks, gatewayContacts: cfg.GatewayContacts, notificationRules: cfg.NotificationRules, systemStatus: cfg.SystemStatus, requestLog: cfg.RequestLog, teams: cfg.Teams,
 		schedules: cfg.Schedules, icalFeeds: cfg.IcalFeeds, escalationChains: cfg.EscalationChains,
 		chainRuns: cfg.ChainRuns, trustedProxies: cfg.TrustedProxies, log: cfg.Log, real: cfg.Real,
-		router: router, operations: readOperations(doc), ifMatchRequired: ifMatchRequired(doc),
+		publicURL: cfg.PublicURL,
+		router:    router, operations: readOperations(doc), ifMatchRequired: ifMatchRequired(doc),
 	}
 	mux := http.NewServeMux()
 	strict := gen.NewStrictHandlerWithOptions(s, []gen.StrictMiddlewareFunc{notImplemented, withOIDCState},

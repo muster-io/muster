@@ -4,6 +4,7 @@
  */
 import type { NullableLanguage } from './nullableLanguage';
 import type { NullablePublicId } from './nullablePublicId';
+import type { RouteMessageLayout } from './routeMessageLayout';
 import type { TemplateKind } from './templateKind';
 import type { TemplatePreviewRequestFormat } from './templatePreviewRequestFormat';
 
@@ -22,12 +23,17 @@ export interface TemplatePreviewRequest {
      * @nullable
      */
   stored_snapshot_id?: string | null;
+  /** An Alert Group of the Organization as the sample, of any Route (C-38.FR-11). With a `route_id` it renders as if that Route had taken it — its status, Alerts, Owner or Assignees, notices and links, in the Route's language, layout, Snooze durations and "Labels in the message" (C-38.FR-10). A resolved Alert Group whose details are removed, past `retention.alert_details`, is refused with `422` `unknown_id` at `/alert_group_id`. */
   alert_group_id?: NullablePublicId | null;
   language?: NullableLanguage | null;
   /**
-     * Messenger length limit to apply, for example 4096.
+     * Messenger length limit to apply, for example 4096. For `root_message` without one, the adapter of `format` shortens the message to its `messenger_limit` as it does to send it.
      * @minimum 1
      * @nullable
      */
   length_limit?: number | null;
+  /** For `root_message`, the unsaved message layout to render with in place of the Route's own (C-38.FR-10); null or absent renders with the Route's effective layout. It is checked as a save of the Route checks it, with `422` at its pointers under `/message_layout` (C-38.FR-4). Ignored for other kinds. */
+  message_layout?: RouteMessageLayout | null;
+  /** For `root_message`, the Destination whose button set the message carries (C-28.FR-8) — any Destination of the Organization, whether or not it delivers for the Route — and, for a Bridge Destination, whose Connection's `limits.max_body_length` (C-22.FR-7) is the `messenger_limit` of `commonmark`; null takes the Organization's button set. A Destination the Organization does not have is refused with `422` `unknown_id` at `/destination_id`. */
+  destination_id?: NullablePublicId | null;
 }

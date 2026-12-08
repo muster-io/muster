@@ -557,6 +557,13 @@ func bodyBlocks(m messages.Message, l look) []block {
 // without its title and the status word, so that the full list of Alerts of the Fallback template links to the Alert
 // Group page; its line does not count.
 func compact(cp messages.Message) messages.Message {
+	out, _ := compactFit(cp)
+	return out
+}
+
+// compactFit is compact and how it fitted cp, its Short the message shortened (C-38.FR-12); when the notices, footer
+// and links leave no room, every block went.
+func compactFit(cp messages.Message) (messages.Message, messages.Fit) {
 	cp.Fields, cp.StatusWord = nil, ""
 	tail := messages.Message{Language: cp.Language, Links: cp.Links, Notices: cp.Notices, Footer: cp.Footer,
 		FooterMention: cp.FooterMention}
@@ -571,15 +578,16 @@ func compact(cp messages.Message) messages.Message {
 		extra = messages.Length(messages.Message{Heading: cp.Heading, Colour: cp.Colour}, messages.MarkupMrkdwn) + 1
 	}
 	for budget := sectionBound.limit - sectionBound.size(messages.Layout(tail, messages.MarkupMrkdwn)) - 1; budget > 0; {
-		short, _ := messages.Shorten(cp, budget+extra, messages.MarkupMrkdwn)
-		out := with(short)
+		fit := messages.FitTo(cp, budget+extra, messages.MarkupMrkdwn)
+		out := with(fit.Short)
 		n := sectionBound.size(messages.Layout(out, messages.MarkupMrkdwn))
 		if n <= sectionBound.limit {
-			return out
+			return out, fit
 		}
 		budget = min(budget*sectionBound.limit/n, budget-1)
 	}
-	return with(messages.Message{Language: cp.Language})
+	short := messages.Message{Language: cp.Language}
+	return with(short), messages.Fit{Short: short, Cut: messages.Cuttable(cp), Shortened: true}
 }
 
 // laidOut is m as its body lays it out for the Destination: without buttons, with the footer of its identity space,

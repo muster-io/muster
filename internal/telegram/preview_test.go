@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright The Muster Authors
+
+package telegram
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/muster-io/muster/internal/delivery"
+	"github.com/muster-io/muster/internal/messages"
+)
+
+// TestPreviewMessage is C-38.FR-12 for Telegram: the preview's HTML and inline keyboard are those of an edit of the
+// Root message, laid out by the adapter's message — Quiet, without Mentions — with alert data escaped for Telegram
+// HTML, the fields as lines "{name}: {value}" and the buttons in their rows; a message too long for Telegram is
+// shortened as delivery shortens it, and one without buttons has no rows.
+func TestPreviewMessage(t *testing.T) {
+	m := root(messages.ColourFiring)
+	html, raw, err := PreviewMessage(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := new(Adapter).message(delivery.Call{}, writer{}, m, "")
+	wantRaw, err := json.Marshal(want.ReplyMarkup.InlineKeyboard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if html != want.Text || string(raw) != string(wantRaw) {
+		t.Errorf("preview\n%s\n%s\nwant\n%s\n%s", html, raw, want.Text, wantRaw)
+	}
+	var rows [][]inlineButton
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(html, "Route: &lt;Infra&gt;") || !strings.Contains(html, "&lt;prod&gt;") ||
+		strings.Contains(html, "<Infra>") || len(rows) != 3 || rows[0][0].Text != "Ack" ||
+		rows[0][0].CallbackData != "a-acknowledge0" {
+		t.Errorf("html\n%s\nrows %+v", html, rows)
+	}
+	long := m
+	long.Summary = strings.Repeat("s", 2*LengthLimit)
+	if html, _, err := PreviewMessage(long); err != nil || length(html) > LengthLimit || strings.Contains(html, "sss") {
+		t.Errorf("long = %d, %v", length(html), err)
+	}
+	bare := m
+	bare.Buttons = []messages.Button{}
+	if _, raw, err := PreviewMessage(bare); err != nil || string(raw) != "[]" {
+		t.Errorf("without buttons = %s, %v", raw, err)
+	}
+}
+
+// TestPreviewFit is C-38.FR-12 for Telegram at the boundary: the fit counts UTF-16 code units, as Telegram does, so a
+// description of emoji that keeps the message within 4,096 characters but takes it past 4,096 code units goes, from
+// the fit and from the text, though the whole message counted in characters would have kept it; ten code units fewer
+// than the limit and it stays in both. The fit's length is that of the text, in code units.
+func TestPreviewFit(t *testing.T) {
+	m := root(messages.ColourFiring)
+	m.Description = ""
+	base := PreviewFit(m).Length
+	for _, tc := range []struct {
+		units int
+		cut   []string
+	}{{LengthLimit - base - 10, nil}, {LengthLimit - base + 10, []string{messages.CutDescription}}} {
+		fits := m
+		fits.Description = strings.Repeat("🔥", tc.units/2)
+		f := PreviewFit(fits)
+		html, _, err := PreviewMessage(fits)
+		kept := strings.Contains(html, "🔥🔥🔥")
+		if err != nil || !slices.Equal(f.Cut, tc.cut) || f.Length != length(html) || f.Length > LengthLimit ||
+			f.Shortened != (tc.cut != nil) || kept != (tc.cut == nil) {
+			t.Errorf("%d units: cut %v, length %d of %d, description in the text %v", tc.units, f.Cut, f.Length,
+				length(html), kept)
+		}
+		if whole := messages.FitTo(fits, LengthLimit, messages.MarkupHTML); tc.cut != nil && len(whole.Cut) != 0 {
+			t.Errorf("the whole message counted in characters is over too, cut %v: no boundary", whole.Cut)
+		}
+	}
+}

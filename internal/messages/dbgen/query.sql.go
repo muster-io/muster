@@ -52,9 +52,10 @@ func (q *Queries) ClearTemplateError(ctx context.Context, arg ClearTemplateError
 }
 
 const getGroupIDByPublicID = `-- name: GetGroupIDByPublicID :one
-SELECT id
-FROM alert_groups
-WHERE org_id = $1 AND public_id = $2
+SELECT g.id, g.resolved_at, o.retention_alert_details_days
+FROM alert_groups g
+JOIN organizations o ON o.id = g.org_id
+WHERE g.org_id = $1 AND g.public_id = $2
 `
 
 type GetGroupIDByPublicIDParams struct {
@@ -62,16 +63,23 @@ type GetGroupIDByPublicIDParams struct {
 	PublicID string
 }
 
-// GetGroupIDByPublicID reads the internal id of an Alert Group by its public_id, for a preview.
-func (q *Queries) GetGroupIDByPublicID(ctx context.Context, arg GetGroupIDByPublicIDParams) (int64, error) {
+type GetGroupIDByPublicIDRow struct {
+	ID                        int64
+	ResolvedAt                pgtype.Timestamptz
+	RetentionAlertDetailsDays int64
+}
+
+// GetGroupIDByPublicID reads the internal id of an Alert Group by its public_id, for a preview, with when it was
+// resolved and retention.alert_details, after which the preview offers it no more (C-38.FR-11).
+func (q *Queries) GetGroupIDByPublicID(ctx context.Context, arg GetGroupIDByPublicIDParams) (GetGroupIDByPublicIDRow, error) {
 	row := q.db.QueryRow(ctx, getGroupIDByPublicID, arg.OrgID, arg.PublicID)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
+	var i GetGroupIDByPublicIDRow
+	err := row.Scan(&i.ID, &i.ResolvedAt, &i.RetentionAlertDetailsDays)
+	return i, err
 }
 
 const getPreviewRoute = `-- name: GetPreviewRoute :one
-SELECT id, public_id, name, language, snooze_durations_seconds, group_key, message_labels
+SELECT id, public_id, name, language, snooze_durations_seconds, group_key, message_labels, message_layout
 FROM routes
 WHERE org_id = $1 AND public_id = $2 AND deleted_at IS NULL
 `
@@ -89,10 +97,11 @@ type GetPreviewRouteRow struct {
 	SnoozeDurationsSeconds []int64
 	GroupKey               []string
 	MessageLabels          []string
+	MessageLayout          []byte
 }
 
-// GetPreviewRoute reads a Route that is not deleted by public_id, for a preview, with its Group key and own "Labels in
-// the message".
+// GetPreviewRoute reads a Route that is not deleted by public_id, for a preview, with its Group key, own "Labels in
+// the message" and own message layout.
 func (q *Queries) GetPreviewRoute(ctx context.Context, arg GetPreviewRouteParams) (GetPreviewRouteRow, error) {
 	row := q.db.QueryRow(ctx, getPreviewRoute, arg.OrgID, arg.PublicID)
 	var i GetPreviewRouteRow
@@ -104,6 +113,7 @@ func (q *Queries) GetPreviewRoute(ctx context.Context, arg GetPreviewRouteParams
 		&i.SnoozeDurationsSeconds,
 		&i.GroupKey,
 		&i.MessageLabels,
+		&i.MessageLayout,
 	)
 	return i, err
 }
@@ -268,7 +278,7 @@ func (q *Queries) GetRenderGroup(ctx context.Context, arg GetRenderGroupParams) 
 
 const getRenderSettings = `-- name: GetRenderSettings :one
 SELECT o.time_zone, o.workday_start, o.week_start, o.severity_label, o.team_label, o.instance_labels, r.name,
-       r.language, r.snooze_durations_seconds, r.group_key, r.message_labels
+       r.language, r.snooze_durations_seconds, r.group_key, r.message_labels, r.message_layout
 FROM organizations o
 JOIN routes r ON r.org_id = $1 AND r.is_default AND r.deleted_at IS NULL
 WHERE o.id = $1
@@ -286,11 +296,12 @@ type GetRenderSettingsRow struct {
 	SnoozeDurationsSeconds []int64
 	GroupKey               []string
 	MessageLabels          []string
+	MessageLayout          []byte
 }
 
 // GetRenderSettings reads the Organization's time zone, start of the working day, first day of the week, severity and
-// Team labels and Instance labels, and the Default route's language, Snooze durations, Group key and own "Labels in the
-// message", for a preview without a Route.
+// Team labels and Instance labels, and the Default route's language, Snooze durations, Group key, own "Labels in the
+// message" and own message layout, for a preview without a Route.
 func (q *Queries) GetRenderSettings(ctx context.Context, orgID int64) (GetRenderSettingsRow, error) {
 	row := q.db.QueryRow(ctx, getRenderSettings, orgID)
 	var i GetRenderSettingsRow
@@ -306,6 +317,7 @@ func (q *Queries) GetRenderSettings(ctx context.Context, orgID int64) (GetRender
 		&i.SnoozeDurationsSeconds,
 		&i.GroupKey,
 		&i.MessageLabels,
+		&i.MessageLayout,
 	)
 	return i, err
 }
