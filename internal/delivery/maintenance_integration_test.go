@@ -15,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/muster-io/muster/internal/audit"
+	"github.com/muster-io/muster/internal/clock"
+	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/delivery"
 	deliverydb "github.com/muster-io/muster/internal/delivery/dbgen"
@@ -23,6 +25,7 @@ import (
 	"github.com/muster-io/muster/internal/maintenance"
 	"github.com/muster-io/muster/internal/messages"
 	systemstatusdb "github.com/muster-io/muster/internal/systemstatus/dbgen"
+	"github.com/muster-io/muster/internal/timers"
 )
 
 // keepBack wires the Maintenance windows into the dispatcher as the runtime does (groups.SetKeepBack), so that an
@@ -419,6 +422,102 @@ func TestIntegrationHoldWaitsForRelease(t *testing.T) {
 			t.Errorf("a hold against a change that keeps it back: waited %v, held %v", waited, held)
 		}
 		l.noDeadlock(t)
+	})
+}
+
+// TestIntegrationMarkFollowsTheWindows is C-34.FR-11 on PostgreSQL, through the timers of the windows, the batches of
+// their work rows and the delivery worker: the Root message of a published Alert Group that a window of its Route
+// keeps back shows "In a Maintenance window until {time}" with the window's end; the end extended, a window of its
+// Integration that starts later and ends later still, and that window closed early each edit the Root message once,
+// Quietly, to the end the mark names then — the extended end, the later end, the extended end again — and nothing else
+// is sent: no Publication and no Thread reply, and the Timeline keeps its one maintenance_started.
+func TestIntegrationMarkFollowsTheWindows(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupLive(t, s)
+		ctx := t.Context()
+		l.fresh(t, 1000, 1)
+		win := maintenance.New(maintenance.Config{OrgID: l.orgID, Store: maintenance.NewStore(l.d.Pool),
+			Audit: audit.NewWriter(l.logger, l.business), Business: l.business})
+		l.groups.SetKeepBack(win)
+		clocks := clock.Clocks{Business: l.business, Real: l.real}
+		updates := &groups.UpdateWorker{Service: l.groups, Log: l.logger, Windows: maintenance.NewEffects(win, l.logger),
+			Lease: db.Lease{Owner: "u1", Duration: groups.UpdateLease, Clocks: clocks}}
+		moments := &timers.Worker{Store: timers.NewStore(l.d.Pool), Log: l.logger,
+			Lease:         db.Lease{Owner: "t2", Duration: timers.Lease, Clocks: clocks},
+			Organizations: func(context.Context) ([]int64, error) { return []int64{l.orgID}, nil },
+			Handlers: map[string]timers.Handler{maintenance.TimerStart: win.FireStart,
+				maintenance.TimerEnd: win.FireEnd}}
+		by := maintenance.Requester{Actor: l.alice.Actor, Transport: audit.TransportAPI}
+		var route, integration string
+		if err := l.d.Pool.QueryRow(ctx, `SELECT (SELECT public_id FROM routes WHERE id = $1),
+			(SELECT public_id FROM integrations WHERE id = $2)`, l.routeID, l.intID).Scan(&route,
+			&integration); err != nil {
+			t.Fatal(err)
+		}
+		g := l.fireMany(t, "Marked", 1)[0]
+		l.round(t, l.a)
+		if calls := l.rec.Calls(); len(calls) != 1 || calls[0].Method != deliverytest.MethodPublish {
+			t.Fatalf("the publication: %+v", calls)
+		}
+		// step runs what the moments of the windows leave — their timers, the batches of their work rows — and a round
+		// of delivery, and checks that it edited the Root message once, Quietly, with the mark of end.
+		step := func(t *testing.T, name string, end time.Time) {
+			t.Helper()
+			before := len(l.rec.Calls())
+			if _, err := moments.Round(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := updates.Round(ctx); err != nil {
+				t.Fatal(err)
+			}
+			l.round(t, l.a)
+			calls := l.rec.Calls()[before:]
+			mark := "In a Maintenance window until " + messages.FullTime(end, "")
+			if len(calls) != 1 || calls[0].Method != deliverytest.MethodUpdate || calls[0].Loudness != groups.Quiet ||
+				!strings.Contains(calls[0].Message.Text(), mark) {
+				t.Errorf("%s: calls %s, want one Quiet edit with %q:\n%+v", name, methods(calls), mark, calls)
+			}
+		}
+		routeWindow := maintenance.ObjectInput{Type: maintenance.ObjectRoute, ID: route}
+		now := l.business.Now()
+		w1, err := win.Create(ctx, by, maintenance.Input{Object: routeWindow, Start: now, End: now.Add(30 * time.Minute)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		step(t, "the start", w1.End)
+
+		l.business.Advance(time.Minute)
+		extended := w1.End.Add(time.Hour)
+		if _, err := win.Update(ctx, by, w1.PublicID, nil, maintenance.Input{Object: routeWindow, Start: w1.Start,
+			End: extended}); err != nil {
+			t.Fatal(err)
+		}
+		step(t, "the end extended", extended)
+
+		l.business.Advance(time.Minute)
+		w2, err := win.Create(ctx, by, maintenance.Input{Object: maintenance.ObjectInput{
+			Type: maintenance.ObjectIntegration, ID: integration}, Start: l.business.Now(), End: extended.Add(time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		step(t, "a later window of its integration", w2.End)
+
+		l.business.Advance(time.Minute)
+		if _, err := win.End(ctx, by, w2.PublicID); err != nil {
+			t.Fatal(err)
+		}
+		step(t, "that window closed early", extended)
+
+		if n := l.count(t, `SELECT count(*) FROM alert_groups WHERE id = $1 AND kept_back`, g.ID); n != 1 {
+			t.Errorf("the alert group is no longer kept back")
+		}
+		if n := l.count(t, `SELECT count(*) FROM timeline_entries WHERE alert_group_id = $1
+			AND system_event IN ('maintenance_started', 'maintenance_ended')`, g.ID); n != 1 {
+			t.Errorf("%d maintenance entries, want the one maintenance_started", n)
+		}
+		if n := l.count(t, `SELECT count(*) FROM thread_replies WHERE alert_group_id = $1`, g.ID); n != 0 {
+			t.Errorf("%d thread replies", n)
+		}
 	})
 }
 
