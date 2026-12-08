@@ -45,6 +45,7 @@ files_touched:
   - internal/webhooks/body_test.go
   - docs/outgoing-webhooks/events.md
   - test/e2e/maintenance_delivery_test.go
+  - design/stories/S-243-when-no-window-keeps-an-alert-group-back-not-posted-the-publication-with-its-mark-the-thread-reply-and-destination-joined-be.md
 acceptance:
   - "[C-34.FR-11, C-34.AC-3, C-26.FR-5, C-09.FR-22] While an Alert Group is kept back no Root message is published and no Thread reply is sent — new Alerts, Reopens, the end of a Snooze, a rise to Urgent, ack timeout notices, Reminders, Pages and the replies of a resolution by the system — so the fake Mattermost, Telegram, Slack and bridge servers receive nothing for it and nobody is mentioned; a reply due while kept back is dropped, not delayed; `destination_joined` waits for the end of the window; the Destination test, Destination checks and the direct messages of Account links go on (`enqueue_test.go`, `worker_test.go`, `membership_test.go`, `test/e2e/maintenance_delivery_test.go`)."
   - "[C-34.FR-11] The creation of a kept-back Alert Group records its deliveries `pending` with `held_by_maintenance`, which the queue index of due deliveries skips, so that only the release of S-243 lets them go (`enqueue_test.go`, `maintenance_integration_test.go`)."
