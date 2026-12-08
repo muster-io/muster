@@ -1396,7 +1396,7 @@ Columns by concern:
 | Grace period | `grace_deadline`, `firing_again_after_id` ("firing again after a manual resolve of #N"; `ON DELETE SET NULL` since migration 0003, so that summary retention can delete the earlier Alert Group) |
 | Counters | `firing_alert_count`, `resolved_alert_count`, `reopen_count`, `event_seq` |
 | Timers | `first_published_at` (filled by migration 0007 for Alert Groups published before it was set: the earliest `deliveries.published_at` or delivered `webhook_events.delivered_at`; their ack timeout starts at their next transition into firing), `ack_timeout_started_at`, `ack_timeout_notices_sent`, `unclaimed`, `reminders_sent`, `reminders_unanswered`, `last_reminder_at`, `owner_answered_at`, `chain_generation` (migration 0047: the current start of its Escalation chains, raised by each start and start-over, 0 before the first; [4.18](#418-paging)) |
-| Maintenance | `kept_back` (migration 0064: Maintenance windows keep it back, C-34.FR-6 to FR-9; the windows are the rows of `alert_group_maintenance_windows`; false for every Alert Group before it) |
+| Maintenance | `kept_back` (migration 0065: Maintenance windows keep it back, C-34.FR-6 to FR-9; the windows are the rows of `alert_group_maintenance_windows`; false for every Alert Group before it) |
 | Time | `created_at` (start), `last_changed_at` |
 
 Invariants, enforced by `CHECK`:
@@ -1521,7 +1521,7 @@ and the Transport (`ui`, `api`, `mattermost`, `telegram`, `bridge`, `slack`, `ga
 recorded; the Transport CHECK is widened as the one of `audit_log` is ([4.13](#413-audit-log)). `CHECK` constraints encode the
 lifecycle event tables: every event has its Timeline kind (`x-event-kinds` of the API specification), a lifecycle
 event always carries loudness and a sequence number, an entry without an event is a `system` entry,
-`moved_to_default_route`, `unknown_team_value`, `destination_joined`, and from 0064 `maintenance_started` and
+`moved_to_default_route`, `unknown_team_value`, `destination_joined`, and from 0065 `maintenance_started` and
 `maintenance_ended`, are both, and `mentions` only uses the nine symbolic names, `paged` among them from 0034.
 Migration 0024 replaced the `CHECK`s of the events, event kinds, system events and the system rule of `0001` by `_v2`
 ones with `team_joined` (kind `alerts`) and `unknown_team_value` (kind `system`, with the same `system_event`), added
@@ -1551,7 +1551,7 @@ the Team of such a step is `team_id` (S-118), and the people of a Page of people
 CHECK or a foreign key: the Timeline keeps what the Page was. Migration 0050 added `assignees`, the Assignees after an
 `assignees_changed` as a JSON array of `{user_id, team_id, run_id, since}` by internal ids, `[]` once Acknowledge,
 Snooze or Resolve cleared them, null on every other entry; without a foreign key, as the people, Teams and runs may be
-deleted since. Migration 0064 replaced the `CHECK`s of the events and event kinds by `_v5` ones
+deleted since. Migration 0065 replaced the `CHECK`s of the events and event kinds by `_v5` ones
 (`timeline_entries_event_v5_check`, `timeline_entries_event_kind_v5_check`) and those of the system entries by `_v4`
 ones (`timeline_entries_system_event_v4_check`, `timeline_entries_system_v4_check`) with `maintenance_started` and
 `maintenance_ended` of C-34.FR-13, both of the kind `system` with the `system_event` of the same name, in the same
@@ -1560,7 +1560,7 @@ the cause of a `maintenance_ended` (`window_ended`, `window_closed`, `window_cha
 `team_joined`, `integration_joined`, `moved`, as the API's `MaintenanceEndedCause` lists them); neither has a CHECK or
 a foreign key: the Timeline outlives the window, and later causes need no migration.
 
-**`alert_group_maintenance_windows`** (migration 0064) holds the Maintenance windows that keep an Alert Group back
+**`alert_group_maintenance_windows`** (migration 0065) holds the Maintenance windows that keep an Alert Group back
 (C-34.FR-6 to FR-9, FR-21): `org_id`, `alert_group_id` (cascade) and `maintenance_window_id` (`ON DELETE CASCADE`, so
 that neither retention ever fails on a row left behind), primary key both; a row exists exactly while the window keeps
 the Alert Group back, with `alert_groups.kept_back` set, and only the dispatcher writes them, on the locked Alert
@@ -1569,7 +1569,7 @@ window's end, close, change or deletion may release it, which deletes its rows. 
 on `(maintenance_window_id, alert_group_id)` serves a window's `kept_back_count`, the walk of its release row
 ([section 5](#5-queues-and-claims)) and the cascade. `alert_groups_kept_back_idx` on `alert_groups (org_id, route_id,
 id) WHERE kept_back AND status <> 'resolved'` holds the open Alert Groups kept back, by Route, for the filter
-`kept_back` of the list; migration 0064 builds it in a transaction of its own under a `lock_timeout` of 5 seconds and
+`kept_back` of the list; migration 0065 builds it in a transaction of its own under a `lock_timeout` of 5 seconds and
 a `statement_timeout` of 5 minutes, as 0053 to 0055 do. Whether windows keep an Alert Group back is decided by
 `internal/maintenance` (`KeepBack.Decide`) in the dispatcher's transaction: with no window of the Organization active
 at the business clock, one probe of `maintenance_windows_ends_at_idx` answers; otherwise it reads the windows that
@@ -1814,7 +1814,7 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
   every lifecycle event; migration 0024 replaced the one of `0001` by `webhook_events_event_v2_check` with
   `team_joined` and `unknown_team_value`, migration 0032 replaced it by `webhook_events_event_v3_check` with
   `destination_joined`, migration 0034 by `webhook_events_event_v4_check` with the five events of the kind
-  `escalation`, and migration 0064 by `webhook_events_event_v5_check` with `maintenance_started` and
+  `escalation`, and migration 0065 by `webhook_events_event_v5_check` with `maintenance_started` and
   `maintenance_ended`, each in the three transactions of the Timeline's.
 - **`delivery_events`** (partitioned by month on `occurred_at`) — what happened while delivering: Publication, possible
   duplicate, Not delivered with its error class and error, delivered late, deleted in the messenger, republished, Thread

@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright The Muster Authors
--- Reverts 0064_alert_groups_kept_back.up.sql. Which Alert Groups were kept back, and by which windows, is lost: every
+-- Reverts 0065_alert_groups_kept_back.up.sql. Which Alert Groups were kept back, and by which windows, is lost: every
 -- Alert Group is delivered as before. The Timeline entries and the outgoing webhook events of maintenance_started and
 -- maintenance_ended, which no earlier version knows, are deleted, as 0034's down deletes those of the kind escalation.
 -- The CHECKs of 0034 and 0032 are restored NOT VALID under their names first, so that no such row is written after the

@@ -8,8 +8,8 @@ depends_on: [S-190, S-111, S-118, S-121, S-169]
 covers: [C-34.FR-6, C-34.FR-7, C-34.FR-8, C-34.FR-9, C-34.FR-10, C-34.FR-13, C-34.FR-21, C-34.FR-22, C-34.AC-3, C-34.AC-7, C-34.AC-8, C-34.AC-11, C-34.AC-12, C-34.AC-15, C-34.AC-17, C-34.AC-18, C-09.FR-1, C-09.FR-22]
 files_touched:
   - api/openapi.yaml
-  - internal/db/migrations/00NN_alert_groups_kept_back.up.sql
-  - internal/db/migrations/00NN_alert_groups_kept_back.down.sql
+  - internal/db/migrations/0065_alert_groups_kept_back.up.sql
+  - internal/db/migrations/0065_alert_groups_kept_back.down.sql
   - design/db/schema.md
   - internal/db/migrate_test.go
   - internal/maintenance/keepback.go

@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright The Muster Authors
--- Migration 0064 adds the state "kept back" of an Alert Group (C-34.FR-6 to FR-9, FR-13, FR-21): alert_groups.kept_back,
+-- Migration 0065 adds the state "kept back" of an Alert Group (C-34.FR-6 to FR-9, FR-13, FR-21): alert_groups.kept_back,
 -- false for every existing Alert Group; alert_group_maintenance_windows, the Maintenance windows that keep each one
 -- back, so that its read and the cause of its release name them, cascading from the Alert Group and from the window, so
 -- that neither retention ever fails on a row left behind; and alert_groups_kept_back_idx, the open Alert Groups kept
@@ -17,7 +17,7 @@
 -- holds the lock of alert_groups while it reads the table, under a lock_timeout of 5 seconds and a statement_timeout of
 -- 5 minutes, as 0053 to 0055 do, so that on a busy alert_groups the migration fails fast instead of holding the
 -- Snapshots behind its lock. The third transaction validates the new CHECKs under a lock that lets writes through, and
--- the fourth drops the CHECKs they replace, as 0034 and 0063 do.
+-- the fourth drops the CHECKs they replace, as 0034 and 0064 do.
 
 BEGIN;
 
