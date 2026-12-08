@@ -1959,3 +1959,84 @@ export async function teamIdOf(admin: Api, slug: string): Promise<string> {
   expect(id, `the Team ${slug}`).toBeDefined();
   return id ?? "";
 }
+
+/** The browser's clock set to the business clock of `muster dev`, as both agree outside development mode. */
+export async function alignBrowserClock(page: Page): Promise<void> {
+  await page.clock.setSystemTime(Date.now() + (await devClockOffset()) * 1000);
+}
+
+/**
+ * Fires one Alert through the fake Alertmanager in a group of its own whose receiver sends to the Integration, and
+ * waits until Muster processed it: an Alert Group of its labels.
+ */
+export async function fireAlert(
+  integrationId: string,
+  receiver: string,
+  group: string,
+  labels: Record<string, string>,
+): Promise<void> {
+  await fam("PUT", `/groups/${group}`, {
+    receiver,
+    route: "{}",
+    labels: { alertname: labels.alertname ?? group },
+  });
+  await fam("PUT", `/groups/${group}/alerts/one`, {
+    labels,
+    annotations: { summary: `${labels.alertname ?? group} is firing` },
+  });
+  await notify(integrationId, group, { reason: "first notification" });
+}
+
+/** A Maintenance window as the specs read it through the API. */
+export interface WindowRead {
+  id: string;
+  state: string;
+  start: string;
+  end: string;
+  object: { type: string; id: string; name: string };
+  kept_back_count: number;
+}
+
+/** The Maintenance windows of an object in a state, as the API lists them. */
+export async function windowsOf(
+  admin: Api,
+  objectId: string,
+  state: string,
+): Promise<WindowRead[]> {
+  const page = await admin.call<{ items: WindowRead[] }>(
+    "GET",
+    `/api/v1/maintenance-windows?object_id=${objectId}&state=${state}&limit=100`,
+  );
+  return page.items;
+}
+
+/**
+ * A time of a Maintenance window as its banner and section show it in Berlin, the time zone of the browser and of the
+ * profiles of the specs: "14:30" on the day of now, "Sat, Dec 12, 02:00" on another day.
+ */
+export function windowTimeText(iso: string, now: Date, language: "en" | "ru" = "en"): string {
+  const zone = "Europe/Berlin";
+  const day = (d: Date) =>
+    new Intl.DateTimeFormat("en-CA", {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      timeZone: zone,
+    }).format(d);
+  const at = new Date(iso);
+  const time = { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: zone } as const;
+  return new Intl.DateTimeFormat(
+    language,
+    day(at) === day(now) ? time : { weekday: "short", day: "numeric", month: "short", ...time },
+  ).format(at);
+}
+
+/** Ends the active Maintenance windows of an object and deletes its planned ones, whatever an earlier run left. */
+export async function clearWindows(admin: Api, objectId: string): Promise<void> {
+  for (const w of await windowsOf(admin, objectId, "active")) {
+    await admin.call("POST", `/api/v1/maintenance-windows/${w.id}/end`);
+  }
+  for (const w of await windowsOf(admin, objectId, "planned")) {
+    await admin.call("DELETE", `/api/v1/maintenance-windows/${w.id}`);
+  }
+}

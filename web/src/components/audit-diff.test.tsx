@@ -2,13 +2,17 @@
 // Copyright The Muster Authors
 
 // The names of the changed fields in the Audit log: every field that the server records for a resource type has one in
-// English and Russian, and a field without one shows its JSON pointer. A changed Secret shows only that it changed.
+// English and Russian, and a field without one shows its JSON pointer. A changed Secret shows only that it changed. The
+// entries of Maintenance windows show their start, end and early close in the time zone of the profile (C-34.FR-4).
 
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, test } from "vitest";
 import { render } from "vitest-browser-react";
 
+import type { AuditDiffEntry } from "../api/gen/model";
 import i18n from "../i18n";
+import { PETR, seedSession } from "../test/fixtures/schedules";
 import { AuditDiff, fieldLabel } from "./audit-diff";
 
 /** Every resource type with a diff and the pointers the server writes for it. */
@@ -124,6 +128,15 @@ const AUDITED: Record<string, readonly string[]> = {
     "/limiter/limit",
     "/limiter/per_seconds",
     "/deleted_at",
+  ],
+  maintenance_window: [
+    "/object/type",
+    "/object/id",
+    "/start",
+    "/end",
+    "/reason",
+    "/urgent_passes",
+    "/closed_at",
   ],
 };
 
@@ -437,4 +450,78 @@ describe("AuditDiff", () => {
     );
     expect(rows).toEqual(lines);
   });
+
+  test.each([
+    {
+      language: "en",
+      created: [
+        "Object type:—→changed toTeam",
+        "Object:—→changed toTM0000000000PA",
+        "Start:—→changed toDec 9, 2026, 11:00",
+        "End:—→changed toDec 9, 2026, 11:30",
+        "Reason:—→changed todeploy",
+        "Let Urgent Alert Groups through:—→changed tono",
+      ],
+      closed: [
+        "End:Dec 9, 2026, 11:30→changed toDec 9, 2026, 11:10",
+        "Closed early at:—→changed toDec 9, 2026, 11:10",
+      ],
+    },
+    {
+      language: "ru",
+      created: [
+        "Тип объекта:—→изменено наКоманда",
+        "Объект:—→изменено наTM0000000000PA",
+        "Начало:—→изменено на9 дек. 2026 г., 11:00",
+        "Конец:—→изменено на9 дек. 2026 г., 11:30",
+        "Причина:—→изменено наdeploy",
+        "Пропускать срочные группы алертов:—→изменено нанет",
+      ],
+      closed: [
+        "Конец:9 дек. 2026 г., 11:30→изменено на9 дек. 2026 г., 11:10",
+        "Закрыто досрочно:—→изменено на9 дек. 2026 г., 11:10",
+      ],
+    },
+  ])(
+    "shows the entries maintenance_window.* with their diff, times in the profile's zone, in $language",
+    async ({ language, created, closed }) => {
+      await i18n.changeLanguage(language);
+      const queryClient = new QueryClient();
+      seedSession(queryClient, PETR, "admin", ["audit-log:read"]);
+      const shown = async (diff: AuditDiffEntry[]) => {
+        const screen = await render(
+          <I18nextProvider i18n={i18n}>
+            <QueryClientProvider client={queryClient}>
+              <AuditDiff resourceType="maintenance_window" diff={diff} />
+            </QueryClientProvider>
+          </I18nextProvider>,
+        );
+        await expect.element(screen.getByTestId("audit-diff")).toBeVisible();
+        const rows = Array.from(
+          screen.getByTestId("audit-diff").element().children,
+          (row) => row.textContent ?? "",
+        );
+        await screen.unmount();
+        return rows;
+      };
+      // maintenance_window.created: every field from nothing.
+      expect(
+        await shown([
+          { pointer: "/object/type", after: "team" },
+          { pointer: "/object/id", after: "TM0000000000PA" },
+          { pointer: "/start", after: "2026-12-09T10:00:00Z" },
+          { pointer: "/end", after: "2026-12-09T10:30:00Z" },
+          { pointer: "/reason", after: "deploy" },
+          { pointer: "/urgent_passes", after: false },
+        ]),
+      ).toEqual(created);
+      // maintenance_window.updated by End now: the end and the early close.
+      expect(
+        await shown([
+          { pointer: "/end", before: "2026-12-09T10:30:00Z", after: "2026-12-09T10:10:00Z" },
+          { pointer: "/closed_at", before: null, after: "2026-12-09T10:10:00Z" },
+        ]),
+      ).toEqual(closed);
+    },
+  );
 });

@@ -31,6 +31,7 @@ files_touched:
   - web/e2e/support.ts
   - web/e2e/maintenance-windows.spec.ts
   - web/e2e/phone-width.spec.ts
+  - web/e2e/navigation.spec.ts
 acceptance:
   - "[C-34.FR-20, C-34.AC-16] In a real browser the Team page has a section \"Maintenance windows\" with \"Start maintenance\", which opens a window from now until a preset of `maintenance.presets` (30 minutes, 1 hour, 2 hours, 4 hours) or a time entered, \"Plan a window\", \"Reason\", \"Let Urgent Alert Groups through\", and the active and planned windows with \"End now\", \"Change\" and, for planned ones, \"Delete\"; starting a window from a preset shows the banner \"In a Maintenance window until {time}: {N} Alert Groups kept back.\", and \"End now\" removes it; the Route and Integration pages have the same section (`maintenance-windows-section.test.tsx`, `maintenance-window-form.test.tsx`, `maintenance-window-banner.test.tsx`, `maintenance-windows.spec.ts`)."
   - "[C-34.FR-20] The Team section says \"Keeps back an Alert Group only while every Team of its Alerts is in a Maintenance window: Alert Groups shared with Teams outside a window are still delivered.\"; the Integration page shows the banner \"In a Maintenance window until {time}: {N} Alert Groups kept back.\" with the count of the Alert Groups kept back, and while a window is planned lists it as planned; a Responder who is not in the Team closes the active window from the Team page with \"End now\", which the Audit log records (C-34.AC-1) (`maintenance-windows-section.test.tsx`, `maintenance-windows.spec.ts`)."
@@ -112,12 +113,13 @@ Playwright against `make dev` (as `web/e2e/support.ts` sets it up), in English a
    Maintenance window until {time}: 0 Alert Groups kept back." and one active window in the list with "End now" and
    "Change".
 3. Send a webhook for a payments Alert Group (the fake Alertmanager's `PUTA` and `NOTIFY`). Expect the banner to read "…: 1
-   Alert Groups kept back." live, without a reload.
+   Alert Group kept back." live, without a reload: the count takes the English singular for one, as every count of the
+   SPA does.
 4. Sign in as a Responder who is not in the Team "payments" and open its page. Expect the active window with "End now";
    press it. Expect the banner to disappear and the window to move to "Ended" on the page "Maintenance windows"; the Audit
    log (step 9) names the Responder.
 5. Open the Integration "am-prod", press "Start maintenance" with "1 hour" and an Alert Group of it kept back through
-   the fake Alertmanager. Expect the banner "In a Maintenance window until {time}: 1 Alert Groups kept back." on the
+   the fake Alertmanager. Expect the banner "In a Maintenance window until {time}: 1 Alert Group kept back." on the
    Integration page, and end the window. Then press "Plan a window", enter a start next Saturday 02:00 and an end
    04:00. Expect the window listed as planned with "Delete"; press "Delete" and expect it gone.
 6. Enter an end before the start. Expect the refusal at the end field.

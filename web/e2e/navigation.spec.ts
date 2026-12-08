@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-// The main navigation against `muster dev`: Verification steps 1-6 of the compact navigation story. An Admin sees nine
-// entries that fit 1280 px wide in English and Russian; "Access" groups Users, Service accounts and OIDC, the Audit log
-// sits under Organization and Profile opens from the user menu; the old addresses keep working; a Responder and a
-// Viewer see eight entries and are refused the admin pages.
+// The main navigation against `muster dev`: Verification steps 1-6 of the compact navigation story. An Admin sees ten
+// entries, "Maintenance windows" after "Destinations" among them, that fit 1280 px wide in English and Russian;
+// "Access" groups Users, Service accounts and OIDC, the Audit log sits under Organization and Profile opens from the user
+// menu; the old addresses keep working; a Responder and a Viewer see nine entries and are refused the admin pages.
 
 import { expect, test, type Page } from "@playwright/test";
 
@@ -30,9 +30,10 @@ const WITHOUT_ACCESS = [
   "Routes",
   "Connections",
   "Destinations",
+  "Maintenance windows",
   "Organization",
 ];
-const WITH_ACCESS = [...WITHOUT_ACCESS.slice(0, 7), "Access", "Organization"];
+const WITH_ACCESS = [...WITHOUT_ACCESS.slice(0, 8), "Access", "Organization"];
 
 function main(page: Page, name = "Main") {
   return page.getByRole("navigation", { name });
@@ -88,11 +89,11 @@ test("the logo leads to the Home page, which signing in lands on and the navigat
   expect(csp).toEqual([]);
 });
 
-test("an Admin's main navigation has nine entries that fit 1280 px wide", async ({ page }) => {
+test("an Admin's main navigation has ten entries that fit 1280 px wide", async ({ page }) => {
   const csp = watchCsp(page);
   await signInAdmin(page);
 
-  // 1. Nine entries, in order, that fit; Profile opens from the user menu.
+  // 1. Ten entries, in order, that fit; Profile opens from the user menu.
   await expect(main(page).getByRole("link")).toHaveText(WITH_ACCESS);
   await expectFits(page, "Main");
   await shot(page, "navigation-admin-1280");
@@ -159,7 +160,7 @@ test("the main navigation fits in Russian, and both sub-navigations at 360 px", 
   await signInAdmin(page);
   await page.goto("/profile");
   try {
-    // 5. Russian: the nine entries fit; Access and Organization in Russian; no sideways scroll at 360 px.
+    // 5. Russian: the ten entries fit; Access and Organization in Russian; no sideways scroll at 360 px.
     await page.getByLabel("Language").selectOption("ru");
     await expect(main(page, "Основная").getByRole("link")).toHaveText([
       "Группы алертов",
@@ -169,6 +170,7 @@ test("the main navigation fits in Russian, and both sub-navigations at 360 px", 
       "Маршруты",
       "Подключения",
       "Места доставки",
+      "Окна обслуживания",
       "Доступ",
       "Организация",
     ]);
@@ -207,13 +209,13 @@ test("the main navigation fits in Russian, and both sub-navigations at 360 px", 
   expect(csp).toEqual([]);
 });
 
-test("a Responder and a Viewer see eight entries and no admin page", async ({ page }) => {
+test("a Responder and a Viewer see nine entries and no admin page", async ({ page }) => {
   const csp = watchCsp(page);
   for (const [login, role] of [
     ["nav-rita", "responder"],
     ["nav-vera", "viewer"],
   ] as const) {
-    // 6. Eight entries without Access; Organization with Lookup tables and Link rules; the admin pages refuse.
+    // 6. Nine entries without Access; Organization with Lookup tables and Link rules; the admin pages refuse.
     const password = `${login}-password-1`;
     await user(login, role, password);
     await signIn(page, login, password);

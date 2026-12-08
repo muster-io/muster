@@ -5,7 +5,8 @@
 // The form keeps the version it was read at and sends it as If-Match. When the Route changes elsewhere (a live hint
 // reads it again) an untouched form takes the new version and says so; a form with changes keeps them, says that the
 // Route was changed elsewhere, and its save is refused (412) with "Someone else changed this route. Reload to see the
-// changes." A read of the Route that fails while the editor shows what was read keeps the editor and says why.
+// changes." A read of the Route that fails while the editor shows what was read keeps the editor and says why. Above the
+// editor, for maintenance:read, the Route's "Maintenance windows" and the banner of an active one (C-34.FR-20).
 
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
@@ -24,6 +25,8 @@ import {
 import type { Route as RouteModel } from "../api/gen/model";
 import { RequirePermission, useCan } from "../components/app-shell";
 import { PageTitle } from "../components/docs-link";
+import { MaintenanceWindowBanner } from "../components/maintenance-window-banner";
+import { MaintenanceWindowsSection } from "../components/maintenance-windows-section";
 import { ManagedByBadge, ManagedByWarning } from "../components/managed-by";
 import { RouteDeleteDialog } from "../components/route-delete-dialog";
 import { RouteForm } from "../components/route-form";
@@ -129,6 +132,7 @@ export function RouteEditor({ routeId }: { routeId: string }) {
         {route?.is_default === true && (
           <p className="text-sm text-muted-foreground">{t("routes.list.defaultHint")}</p>
         )}
+        <MaintenanceWindowBanner maintenance={route?.maintenance} />
       </div>
       {query.isError && route !== undefined && (
         <Alert variant="destructive" data-testid="route-read-error">
@@ -142,7 +146,14 @@ export function RouteEditor({ routeId }: { routeId: string }) {
           {query.isError ? problemText(t, query.error) : t("common.loading")}
         </p>
       ) : (
-        <EditForm current={route} />
+        <>
+          <MaintenanceWindowsSection
+            object={{ type: "route", id: route.id, name: route.name }}
+            maintenance={route.maintenance}
+            className="rounded-lg border p-4"
+          />
+          <EditForm current={route} />
+        </>
       )}
     </div>
   );

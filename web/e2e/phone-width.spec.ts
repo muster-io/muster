@@ -11,7 +11,9 @@
 // one rule under the other with the preview under each, and moves actions with its buttons alone. The theme switch fits
 // on one line in the profile and the user menu. The tables of the Home page's dashboard scroll inside their own
 // regions, in English and in Russian. The message layout editor of a Route has its blocks full width and its preview
-// below them, whose payload scrolls inside its own box.
+// below them, whose payload scrolls inside its own box. The Maintenance windows of a Team, their form as a full-screen
+// sheet, the banner with the plural of its count and the page "Maintenance windows" fit 360 px, in English and in
+// Russian.
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
@@ -24,6 +26,13 @@ import {
   adminApi,
   advance,
   alertGroupOf,
+  alignBrowserClock,
+  clearWindows,
+  devClockOffset,
+  ensureTeam,
+  fireAlert,
+  windowTimeText,
+  windowsOf,
   chooseLanguage,
   createRoute,
   deleteRoute,
@@ -269,7 +278,7 @@ test("the navigations reach every entry 360 px wide", async ({ page }) => {
 
   // 8. The main navigation scrolls inside itself, the page does not; "Organization" scrolls into view and opens.
   const main = page.getByRole("navigation", { name: "Main" });
-  await expect(main.getByRole("link")).toHaveCount(9);
+  await expect(main.getByRole("link")).toHaveCount(10);
   const mainWidths = await main.evaluate((el) => ({
     scroll: el.scrollWidth,
     client: el.clientWidth,
@@ -876,6 +885,148 @@ test("the message layout editor fits 360 px with the blocks full width, in Engli
   } finally {
     await adminLanguage("en");
     await deleteRoute(id);
+  }
+  expect(csp).toEqual([]);
+});
+
+test("the Maintenance windows of a Team and the list fit 360 px, with the banner's plural, in English and in Russian", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const csp = watchCsp(page);
+  const run = Math.random().toString(36).slice(2, 7);
+  const slug = "payments-mwp";
+  const admin = await adminApi();
+  let teamId = "";
+  try {
+    teamId = await ensureTeam(admin, slug);
+    await removeIntegration(admin, "mwp-team");
+  } finally {
+    await admin.dispose();
+  }
+  const integration = await fakeIntegration("mwp-team");
+  const section = page.getByTestId("maintenance-windows-section");
+  const banner = page.getByTestId("maintenance-banner");
+  try {
+    // Verification step 8 of the Maintenance windows story: steps 1 and 2 and the list, 360 px wide.
+    await signInAdmin(page);
+    await alignBrowserClock(page);
+    await page.goto(`/teams/${teamId}`);
+    await expect(
+      section.getByRole("heading", { name: "Maintenance windows", level: 2 }),
+    ).toBeVisible();
+    await expect(page.getByTestId("maintenance-team-hint")).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await section.getByRole("button", { name: "Start maintenance", exact: true }).tap();
+    const dialog = page.getByRole("dialog", { name: "Start maintenance" });
+    await expect(dialog).toBeVisible();
+    const sheet = await dialog.boundingBox();
+    expect(sheet?.width ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(360 + SUBPIXEL);
+    await expectNoHorizontalScroll(page);
+    await shot(page, "maintenance-form-360");
+    await dialog.getByText("30 minutes", { exact: true }).tap();
+    await dialog.getByLabel("Reason").fill("deploy");
+    await dialog.getByRole("button", { name: "Start maintenance", exact: true }).tap();
+    await expect(dialog).toHaveCount(0);
+    const reader = await adminApi();
+    let end = "";
+    try {
+      await expect
+        .poll(async () => {
+          end = (await windowsOf(reader, teamId, "active"))[0]?.end ?? "";
+          return end;
+        })
+        .not.toBe("");
+    } finally {
+      await reader.dispose();
+    }
+    const now = new Date(Date.now() + (await devClockOffset()) * 1000);
+    await expect(banner).toHaveText(
+      `In a Maintenance window until ${windowTimeText(end, now)}: 0 Alert Groups kept back.`,
+    );
+    await expect(section.getByTestId("maintenance-window")).toHaveCount(1);
+    await expectNoHorizontalScroll(page);
+    await fireAlert(integration, "mwp-team", `mwp-${run}`, {
+      alertname: `MwPhone${run}`,
+      team: slug,
+      severity: "critical",
+    });
+    await expect(banner).toHaveText(
+      `In a Maintenance window until ${windowTimeText(end, now)}: 1 Alert Group kept back.`,
+    );
+    await expectNoHorizontalScroll(page);
+    await shot(page, "maintenance-team-360");
+
+    await page.goto("/maintenance-windows");
+    await expect(
+      page.getByRole("heading", { name: "Maintenance windows", level: 1 }),
+    ).toBeVisible();
+    const row = page
+      .getByRole("table", { name: "Maintenance windows" })
+      .getByRole("row")
+      .filter({ hasText: slug });
+    await expect(row.first().getByTestId("maintenance-list-state")).toHaveText("Active");
+    await expectNoHorizontalScroll(page);
+    await shot(page, "maintenance-list-360");
+
+    // In Russian: the texts and the plural of the banner.
+    await adminLanguage("ru");
+    await page.goto(`/teams/${teamId}`);
+    await expect(
+      section.getByRole("heading", { name: "Окна обслуживания", level: 2 }),
+    ).toBeVisible();
+    await expect(banner).toHaveText(
+      `В окне обслуживания до ${windowTimeText(end, now, "ru")}: удержано групп алертов — 1.`,
+    );
+    await expect(page.getByTestId("maintenance-team-hint")).toHaveText(
+      "Удерживает группу алертов, только пока в окне обслуживания все команды её алертов: группы, общие с командами вне окна, по-прежнему доставляются.",
+    );
+    for (const name of [
+      "Начать обслуживание",
+      "Запланировать окно",
+      "Закончить сейчас",
+      "Изменить",
+    ]) {
+      await expect(section.getByRole("button", { name, exact: true })).toBeVisible();
+    }
+    await expect(section.getByTestId("maintenance-window-state")).toHaveText("Идёт");
+    await expectNoHorizontalScroll(page);
+    await shot(page, "maintenance-team-ru-360");
+    await section.getByRole("button", { name: "Начать обслуживание", exact: true }).tap();
+    const russian = page.getByRole("dialog", { name: "Начать обслуживание" });
+    await expect(russian.getByRole("group", { name: "На сколько" })).toContainText(
+      "30 минут1 час2 часа4 часаДо",
+    );
+    await expect(russian.getByLabel("Причина")).toBeVisible();
+    await expect(russian.getByLabel("Пропускать срочные группы алертов")).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await russian.getByRole("button", { name: "Отмена", exact: true }).tap();
+    await expect(russian).toHaveCount(0);
+
+    await page.goto("/maintenance-windows");
+    await expect(page.getByRole("heading", { name: "Окна обслуживания", level: 1 })).toBeVisible();
+    await expect(
+      page
+        .getByRole("table", { name: "Окна обслуживания" })
+        .getByRole("row")
+        .filter({ hasText: slug })
+        .first()
+        .getByTestId("maintenance-list-state"),
+    ).toHaveText("Идёт");
+    await expectNoHorizontalScroll(page);
+    await shot(page, "maintenance-list-ru-360");
+
+    await page.goto(`/teams/${teamId}`);
+    await section.getByRole("button", { name: "Закончить сейчас", exact: true }).tap();
+    await expect(banner).toHaveCount(0);
+  } finally {
+    await adminLanguage("en");
+    const closing = await adminApi();
+    try {
+      await clearWindows(closing, teamId);
+    } finally {
+      await closing.dispose();
+    }
   }
   expect(csp).toEqual([]);
 });
