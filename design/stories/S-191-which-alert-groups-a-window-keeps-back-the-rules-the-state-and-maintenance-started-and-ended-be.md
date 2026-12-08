@@ -61,7 +61,7 @@ acceptance:
   - "[C-34.FR-21, C-09.FR-1] `getAlertGroup` reads `kept_back` and the `maintenance_windows` that keep it back; `listAlertGroups` takes `kept_back`; the window's read and the `maintenance` of `getIntegration`, `getRoute` and `getTeam` count the Alert Groups kept back in `kept_back_count` (`alertgroups_test.go`, `list_test.go`, `keepback_integration_test.go`)."
   - "[C-34.FR-22, C-34.AC-17] `muster_maintenance_kept_back_total{route}` counts the Alert Groups that became kept back at their creation or a move, by Route `public_id`, and its row joins the metrics catalogue of reference.md (`metrics_test.go`)."
   - "[NFR-2] On one host, `make load-test` with its defaults and with `LOAD_TEST_FLAGS='-scenario l2'`, against `muster dev` built from this branch and from `master`, interleaved ABBA with at least 3 runs per arm and no window active: P-44 (ingestion's 99th percentile at most 1 s) holds in every run of the branch, NFR-2 (delivery's 95th percentile at most 5 s) passes in at least as many runs as on `master`, and the Snapshots are no slower: the samples are the per-run mean `duration_ms` of `snapshot_processed` (n ≥ 3 per arm, `muster dev` restarted on a fresh database and `dev.log` truncated before each run), and the statement fails when the branch's mean exceeds 1.02 × `master`'s and a one-sided Welch's t-test gives p < 0.05; the pull request carries the table of runs."
-verify: "make ci test-integration e2e-go"
+verify: "make ci test-integration e2e-go docs-check"
 operator_attention: false
 issue: 798
 ---
@@ -160,9 +160,11 @@ issue: 798
   close, change or deletion (S-242), a rise to Urgent, a joining Team, a joining Alert of an Integration that no window
   covers (`integration_joined`), a move. Any Alert that joins a kept-back Alert Group decides it again, since an
   Internal alert of the built-in Integration may name, in its `integration` label, an Integration outside every window.
-- **Raised Minimum severity** (`internal/groups/updates.go`): the system transition `minimumSeverityChanged` that
-  re-evaluates the open Alert Groups of a Route whose Minimum severity was raised also asks `KeepBack`, so that the
-  release on a rise to Urgent through the Route's setting records `maintenance_ended` with the cause `urgent`.
+- **Raised Minimum severity** (`internal/groups/updates_test.go`): the system transition `minimumSeverityChanged` of
+  `internal/groups/updates.go`, which re-evaluates the open Alert Groups of a Route whose Minimum severity was raised,
+  is left unchanged: it runs through the dispatcher, which asks `KeepBack` after any transition that makes a kept-back
+  Alert Group Urgent, so that the release on a rise to Urgent through the Route's setting records `maintenance_ended`
+  with the cause `urgent`.
 - **Internal alerts** (C-34.FR-22): the window of an Integration covers every Internal alert that carries its
   `integration` label — the immutable id of the Integration (C-06.FR-14) — read as "the Integration of the Alert" for
   the Alert Groups of the built-in Integration, `MusterHeartbeatLost` and `MusterSnapshotTruncated` among them.
