@@ -66,6 +66,10 @@ const AUDITED: Record<string, readonly string[]> = {
     "/destination_entries",
     "/deliver_to_teams",
     "/run_team_chains",
+    "/message_labels",
+    "/own_message_labels",
+    "/message_layout",
+    "/own_message_layout",
     "/policy/reopen_window_seconds",
     "/policy/grace_period_seconds",
     "/policy/urgent_rise_removes_ack",
@@ -322,6 +326,75 @@ describe("AuditDiff", () => {
         (row) => row.textContent ?? "",
       );
       expect(rows).toEqual(lines);
+    },
+  );
+
+  test.each([
+    {
+      language: "en",
+      labels: {
+        own: "Own message layout",
+        layout: "Message layout",
+        yes: "yes",
+        no: "no",
+        to: "changed to",
+      },
+    },
+    {
+      language: "ru",
+      labels: {
+        own: "Свой макет сообщения",
+        layout: "Макет сообщения",
+        yes: "да",
+        no: "нет",
+        to: "изменено на",
+      },
+    },
+  ])(
+    "names the message layout of a Route in $language, with the layout before and after",
+    async ({ language, labels }) => {
+      await i18n.changeLanguage(language);
+      const before = {
+        order: ["fields", "text", "labels", "alerts"],
+        fields: [
+          { field: "severity" },
+          { field: "route" },
+          { field: "teams" },
+          { field: "started" },
+        ],
+        show_summary: true,
+        show_description: true,
+        show_labels: true,
+        show_alerts: true,
+        alerts_listed: 5,
+        show_links: true,
+      };
+      const after = {
+        ...before,
+        order: ["fields", "alerts", "text", "labels"],
+        fields: [...before.fields, { field: "firing_total" }, { field: "label", label: "cluster" }],
+        show_description: false,
+      };
+      const screen = await render(
+        <I18nextProvider i18n={i18n}>
+          <AuditDiff
+            resourceType="route"
+            diff={[
+              { pointer: "/own_message_layout", before: false, after: true },
+              { pointer: "/message_layout", before, after },
+            ]}
+          />
+        </I18nextProvider>,
+      );
+      await expect.element(screen.getByTestId("audit-diff")).toBeVisible();
+      const rows = Array.from(
+        screen.getByTestId("audit-diff").element().children,
+        (row) => row.textContent ?? "",
+      );
+      expect(rows).toEqual([
+        `${labels.own}:${labels.no}→${labels.to}${labels.yes}`,
+        `${labels.layout}:${JSON.stringify(before)}→${labels.to}${JSON.stringify(after)}`,
+      ]);
     },
   );
 

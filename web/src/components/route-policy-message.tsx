@@ -9,8 +9,10 @@
 // editor marks the errors of the preview or of a refused save at their line and column. The preview of the Root message
 // has the tabs Mattermost, Slack, Telegram and Bridge, which lay out its compact layout (C-29.AC-7). "Labels in the
 // message" (C-29.FR-2) sit above the templates. "Learn more" beside the section's title opens the template language.
+// A stored Route's section links to its "Message layout" editor (C-38 UI), a page of its own.
 
 import { useMutation } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import type { TFunction } from "i18next";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -349,6 +351,18 @@ export function RoutePolicyMessage({
           </p>
         )}
       </div>
+      {routeId !== undefined && (
+        <div className="flex min-w-0 flex-col gap-1" data-testid="route-message-layout">
+          <Link
+            to="/routes/$routeId/message-layout"
+            params={{ routeId }}
+            className="w-fit text-sm font-medium text-primary underline-offset-4 hover:underline focus-visible:underline"
+          >
+            {t("routes.messageLayout.title")}
+          </Link>
+          <p className="text-sm text-muted-foreground">{t("routes.messageLayout.linkHint")}</p>
+        </div>
+      )}
       <MessageLabelsEditor
         id={`${id}-labels`}
         value={labels.value}
