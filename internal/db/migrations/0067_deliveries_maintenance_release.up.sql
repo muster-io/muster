@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright The Muster Authors
--- Migration 0066 adds what the release of an Alert Group that no Maintenance window keeps back any more records on it
+-- Migration 0067 adds what the release of an Alert Group that no Maintenance window keeps back any more records on it
 -- and its deliveries (C-34.FR-17 to FR-19): deliveries.published_after_maintenance_at, the end of the window that
 -- released an Alert Group never published before, which the mark "Published after a Maintenance window that ended at
 -- {time}" of its Root message shows, '-infinity' when no window's end released it and the mark names no time, null for
@@ -18,7 +18,7 @@
 -- nothing under the lock of the tables, alert_groups first and then deliveries, the order in which the dispatcher locks
 -- their rows, under a lock_timeout of 5 seconds, so that on a busy alert_groups the migration fails fast instead of
 -- holding the Snapshots behind its lock; the second validates them under a lock that lets writes through, and the third
--- drops the CHECK the new one replaces, as 0049 and 0064 do.
+-- drops the CHECK the new one replaces, as 0049 and 0065 do.
 
 BEGIN;
 

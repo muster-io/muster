@@ -1753,7 +1753,7 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
     `delivered`, `not_delivered` (terminal until the desired state changes; requires the error), `withheld` (never to be
     published: covered by a Storm summary, resolved before publication while the Destination was Broken, or resolved
     while a Maintenance window kept the Alert Group back), `deleted_in_messenger`, `retired`; `withheld_reason`
-    (migration 0066, `deliveries_withheld_reason_check`) says why a withheld delivery was never published where the
+    (migration 0067, `deliveries_withheld_reason_check`) says why a withheld delivery was never published where the
     API names it: `resolved_in_maintenance`, set by the release of an Alert Group that resolved while kept back on its
     deliveries never published and whose Publication never started (C-34.FR-17), null for every other delivery, a
     Storm's and a Broken Destination's withheld ones included; whatever makes a delivery pending again — a change of
@@ -1792,7 +1792,7 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
     `withheld` with `withheld_reason` `resolved_in_maintenance`; one never published and open has its deliveries never
     published and whose Publication never started made its first Publication, Loud as its `maintenance_ended`,
     starting the Escalation chains (no `published_by_configuration`), held by the Route's active Storm unless it is
-    Urgent, and marked with `published_after_maintenance_at` (migration 0066): the `ends_at` of the window whose end,
+    Urgent, and marked with `published_after_maintenance_at` (migration 0067): the `ends_at` of the window whose end,
     early close or deletion released it, or `'-infinity'` when no window's end released it (a change that lets Urgent
     Alert Groups through, which leaves the window running, a rise to Urgent, a joined Team or Integration, a move), so
     that the mark names no time; a Publication in flight when the window started keeps its loudness and gets no mark,
@@ -1867,7 +1867,7 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
   and rows another transaction holds (`FOR UPDATE SKIP LOCKED`), and locks no delivery. Migration 0052 adds
   `thread_replies_page_pending_idx` `(org_id, id) WHERE page_id IS NOT NULL AND state IN ('collecting', 'pending')`
   for that drop, run every round: it reads only the Page replies still to be sent, not every Page reply ever sent nor
-  every pending reply that is not a Page. Migration 0066 adds the event `maintenance_ended`
+  every pending reply that is not a Page. Migration 0067 adds the event `maintenance_ended`
   (`thread_replies_event_v3_check` in place of `thread_replies_event_v2_check`, in the three transactions of 0049):
   the one reply of the release of a firing Alert Group, published before a Maintenance window kept it back, that
   nobody owns, in each Destination where it has a Root message (C-34.FR-19); its down migration deletes those

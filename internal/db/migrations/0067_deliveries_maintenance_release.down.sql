@@ -1,12 +1,12 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright The Muster Authors
--- Reverts 0066_deliveries_maintenance_release.up.sql. The Thread replies of maintenance_ended, which no earlier version
+-- Reverts 0067_deliveries_maintenance_release.up.sql. The Thread replies of maintenance_ended, which no earlier version
 -- knows, are deleted first, under thread_replies_event_v2_check of 0049 restored NOT VALID, so that no such reply is
--- written after the deletion, and validated in a second transaction; the CHECKs of 0066 and its columns are dropped in a
+-- written after the deletion, and validated in a second transaction; the CHECKs of 0067 and its columns are dropped in a
 -- third, with alert_groups.created_kept_back. The mark of the Root messages published after a Maintenance window and
 -- the reason of the deliveries withheld because their Alert Group resolved in one are lost: an earlier version shows
 -- them as published and withheld; so is which Alert Groups were created kept back, which then count toward a Storm of
--- their Route once released, as before 0066. Up again works.
+-- their Route once released, as before 0067. Up again works.
 
 BEGIN;
 

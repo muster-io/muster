@@ -8,8 +8,8 @@ depends_on: [S-192, S-242]
 covers: [C-34.FR-13, C-34.FR-17, C-34.FR-18, C-34.FR-19, C-34.FR-22, C-34.AC-4, C-34.AC-5, C-34.AC-9, C-34.AC-12, C-34.AC-13, C-34.AC-17, C-26.FR-5, C-11.FR-6]
 files_touched:
   - api/openapi.yaml
-  - internal/db/migrations/0066_deliveries_maintenance_release.up.sql
-  - internal/db/migrations/0066_deliveries_maintenance_release.down.sql
+  - internal/db/migrations/0067_deliveries_maintenance_release.up.sql
+  - internal/db/migrations/0067_deliveries_maintenance_release.down.sql
   - design/db/schema.md
   - docs/install/versions.md
   - internal/db/db_test.go
@@ -95,7 +95,7 @@ issue: 850
   through `getAlertGroup`) gains `withheld_reason` (a nullable enum `WithheldReason`, whose only value is
   `resolved_in_maintenance`, "Not posted: resolved during a Maintenance window" in the UI; null for every other
   delivery, a Storm's and a Broken Destination's withheld ones included).
-- **Schema** (a new migration `0066_deliveries_maintenance_release`, expand only; the number was assigned by the
+- **Schema** (a new migration `0067_deliveries_maintenance_release`, expand only; the number was assigned by the
   orchestrator at dispatch; `schema.md`): the mark's time comes from the window, so the migration adds
   `deliveries.published_after_maintenance_at timestamptz` (the end that released it, for the mark on its Root message;
   cleared by a rejoin that publishes the delivery afresh, `RejoinDelivery`) and `deliveries.withheld_reason text` with
