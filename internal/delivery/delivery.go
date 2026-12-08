@@ -620,7 +620,14 @@ type State struct {
 	MessageURL        *string
 	Error             *string
 	UpdatedAt         time.Time
+	// WithheldReason is why a withheld delivery was never published where the API names it — WithheldResolved for one
+	// whose Alert Group resolved while a Maintenance window kept it back (C-34.FR-17) — nil otherwise.
+	WithheldReason *string
 }
+
+// WithheldResolved is the withheld_reason of a delivery never published because its Alert Group resolved while a
+// Maintenance window kept it back (C-34.FR-17): "Not posted: resolved during a Maintenance window".
+const WithheldResolved = "resolved_in_maintenance"
 
 // Entry is an entry that reached a Destination of an Alert Group: the Route's, or a Team's with the Team, and its
 // Severity condition.
@@ -680,6 +687,9 @@ func (s *Service) States(ctx context.Context, publicID string) ([]State, error) 
 			MessageURL:     textOf(r.MessageUrl), UpdatedAt: r.UpdatedAt.UTC()}
 		if r.State == "not_delivered" {
 			st.Error = textOf(r.LastError)
+		}
+		if r.State == "withheld" {
+			st.WithheldReason = textOf(r.WithheldReason)
 		}
 		if r.State == "pending" && r.Health == healthBroken {
 			st.State = StateWaitingForBroken

@@ -641,3 +641,18 @@ var MaintenanceKeptBack = newCounter(Definition{
 	Labels:     []Label{entity("route")},
 	Capability: "C-34",
 })
+
+// MaintenanceReleasedOutcomes are the outcome values of muster_maintenance_released_total.
+var MaintenanceReleasedOutcomes = []string{"published", "updated", "resolved"}
+
+// MaintenanceReleased counts the Alert Groups that no Maintenance window keeps back any more, by the Route of each and
+// what their release did (C-34.FR-17 to FR-19, FR-22): published, first published then; updated, published before the
+// window; resolved, resolved while kept back and never published since.
+var MaintenanceReleased = newCounter(Definition{
+	Name: "muster_maintenance_released_total",
+	Help: "Alert Groups that no Maintenance window keeps back any more, by Route and outcome: published (first " +
+		"published at the release), updated (published before the window) or resolved (resolved while kept back).",
+	Labels: []Label{entity("route"),
+		closed("outcome", "what the release did", MaintenanceReleasedOutcomes...)},
+	Capability: "C-34",
+})

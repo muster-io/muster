@@ -517,6 +517,7 @@ Unacknowledge and Reopen do not observe it again, and an Alert Group closed with
 | `muster_escalation_chain_info` | gauge | `chain`, `name` | C-32 |
 | `muster_pages_total` | counter | `chain`, `kind` (`mention`, `call`), `outcome` (`delivered`, `not_delivered`) — one per Page once it ended; a Page by Mention is delivered once a delivered Thread reply mentioned one of its people or, for a Team or everyone in the chat, once one of its replies was delivered; a Page whose chain was deleted while it ran is not counted | C-32 |
 | `muster_maintenance_kept_back_total` | counter | `route` — Alert Groups that a Maintenance window started to keep back, at their creation, a move to another Route or the start of a window that covers them | C-34 |
+| `muster_maintenance_released_total` | counter | `route`, `outcome` (`published` — first published when no longer kept back; `updated` — published before the window; `resolved` — resolved while kept back) | C-34 |
 
 ## Chart rules
 
@@ -556,8 +557,4 @@ The metrics that the capabilities of L2 add. Each joins the [metrics catalogue](
 with the entity labels it needs in the label policy of ADR-0014, in the story that implements it; until then this table
 holds them, outside the catalogue that the code checks. The metrics of the core of L2 have joined the catalogue, the
 last `muster_pages_total` (S-155), whose `kind` `call` S-157 counts; `muster_maintenance_kept_back_total` has joined it
-with S-191.
-
-| Metric | Type | Labels | Capability |
-|---|---|---|---|
-| `muster_maintenance_released_total` | counter | `route`, `outcome` (`published` — first published when no longer kept back; `updated` — published before the window; `resolved` — resolved while kept back) | C-34 |
+with S-191 and `muster_maintenance_released_total` with S-243, so no metric waits here now.

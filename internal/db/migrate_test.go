@@ -2765,18 +2765,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (66)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (67)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":66`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":67`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":66`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":67`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2792,10 +2792,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (66)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (67)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":66`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":67`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -6918,6 +6918,109 @@ func TestIntegrationDeliveriesHeldByMaintenance(t *testing.T) {
 
 		e.step(t, 1)
 		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 66 || index(t, "deliveries_due_v3_idx", v3) != 1 {
+			t.Errorf("up again: version %d, dirty %v, %v", v, dirty, err)
+		}
+	})
+}
+
+// TestIntegrationDeliveriesMaintenanceRelease runs 0067 over a database at 66 with a delivery and a Thread reply: up
+// keeps them, with published_after_maintenance_at and withheld_reason null, replaces thread_replies_event_v2_check by
+// thread_replies_event_v3_check, validated, which takes a reply of maintenance_ended, and adds
+// deliveries_withheld_reason_check, validated, which takes resolved_in_maintenance and null and refuses any other
+// reason. Down deletes the replies of maintenance_ended, keeps the others, restores thread_replies_event_v2_check,
+// validated, and drops the columns and the CHECKs of 0066; up runs again.
+func TestIntegrationDeliveriesMaintenanceRelease(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, 66)
+		e.exec(t, `INSERT INTO routes (org_id, public_id, name, position, urgent, group_key, reopen_window_seconds,
+			grace_period_seconds, urgent_rise_removes_ack, snooze_durations_seconds, thread_batching_window_seconds,
+			storm_threshold, language, ack_timeout_enabled, ack_timeout_first_interval_seconds, reminders_enabled,
+			reminders_first_interval_seconds, reminders_cap_seconds, auto_unacknowledge, created_at, updated_at)
+			SELECT id, 'RT0000000000MR', 'r', 1, false, '{alertname}', 0, 0, true, '{}', 0, 10, 'en', false, 60,
+				false, 60, 60, false, '2026-12-01', '2026-12-01'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO destinations (org_id, public_id, type, name, webhook_mode, webhook_events_config,
+			signing_secret_ciphertext, signing_secret_key_id, signing_secret_updated_at, mentions, limiter_limit,
+			limiter_per_seconds, health, created_at, updated_at)
+			SELECT id, 'DS0000000000MR', 'webhook', 'hook', 'events', '{}', '\x00', 'k1', '2026-12-01', '{}', 1, 1,
+				'healthy', '2026-12-01', '2026-12-01'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO alert_groups (org_id, public_id, number, route_id, group_key_labels, group_key_values,
+			group_key_sha256, title, common_labels, common_annotations, integration_ids, status, severity_level, urgent,
+			created_at, last_changed_at)
+			SELECT org_id, 'AG0000000000MR', 1, id, '{alertname}', '{}', sha256('mr'), 't', '{}', '{}', '{}',
+				'firing', 'warning', false, '2026-12-01', '2026-12-01'
+			FROM routes`)
+		e.exec(t, `INSERT INTO deliveries (org_id, destination_id, alert_group_id, state, urgent, next_attempt_at,
+			created_at, updated_at)
+			SELECT g.org_id, d.id, g.id, 'pending', false, '2026-12-01', '2026-12-01', '2026-12-01'
+			FROM alert_groups g, destinations d`)
+		reply := func(event string) string {
+			return `INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event, event_seqs,
+				loudness, mentions, state, next_attempt_at, created_at)
+				SELECT org_id, id, alert_group_id, destination_id, '` + event + `', '{2}', 'loud', '{new_alert_group}',
+					'pending', '2026-12-01', '2026-12-01'
+				FROM deliveries`
+		}
+		e.exec(t, reply("reopened"))
+		refused := func(t *testing.T, sql string) bool {
+			t.Helper()
+			_, err := e.d.Pool.Exec(t.Context(), sql)
+			return err != nil && strings.Contains(err.Error(), "violates check constraint")
+		}
+		if !refused(t, reply("maintenance_ended")) {
+			t.Error("a reply of maintenance_ended is taken before 0067")
+		}
+
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 67 {
+			t.Fatalf("after up: version %d, dirty %v, %v", v, dirty, err)
+		}
+		if got := e.constraints(t, []string{"deliveries", "thread_replies"}, "deliveries_withheld") + " " +
+			e.constraints(t, []string{"deliveries", "thread_replies"}, "thread_replies_event"); got !=
+			"deliveries.deliveries_withheld_reason_check:true thread_replies.thread_replies_event_v3_check:true" {
+			t.Errorf("after up: %s", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM deliveries
+			WHERE published_after_maintenance_at IS NULL AND withheld_reason IS NULL`); got != 1 {
+			t.Errorf("the existing delivery: %d with the new columns null", got)
+		}
+		e.exec(t, reply("maintenance_ended"))
+		e.exec(t, `UPDATE deliveries SET state = 'withheld', withheld_reason = 'resolved_in_maintenance',
+			published_after_maintenance_at = '-infinity'`)
+		if !refused(t, `UPDATE deliveries SET withheld_reason = 'storm'`) {
+			t.Error("deliveries_withheld_reason_check takes another reason")
+		}
+		if !refused(t, reply("maintenance_started")) {
+			t.Error("thread_replies_event_v3_check takes maintenance_started")
+		}
+
+		e.step(t, -1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 66 {
+			t.Fatalf("after down: version %d, dirty %v, %v", v, dirty, err)
+		}
+		if got := e.count(t, `SELECT count(*) FROM thread_replies WHERE event = 'maintenance_ended'`); got != 0 {
+			t.Errorf("after down: %d replies of maintenance_ended", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM thread_replies WHERE event = 'reopened'`); got != 1 {
+			t.Errorf("after down: %d other replies, want 1", got)
+		}
+		if got := e.constraints(t, []string{"deliveries", "thread_replies"}, "thread_replies_event") +
+			e.constraints(t, []string{"deliveries", "thread_replies"}, "deliveries_withheld"); got !=
+			"thread_replies.thread_replies_event_v2_check:true" {
+			t.Errorf("after down: %s", got)
+		}
+		left := e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
+			AND table_name = 'deliveries' AND column_name IN ('published_after_maintenance_at', 'withheld_reason')`)
+		if left != 0 {
+			t.Errorf("after down: %d of the columns left", left)
+		}
+		if !refused(t, reply("maintenance_ended")) {
+			t.Error("a reply of maintenance_ended is taken after down")
+		}
+
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 67 {
 			t.Errorf("up again: version %d, dirty %v, %v", v, dirty, err)
 		}
 	})

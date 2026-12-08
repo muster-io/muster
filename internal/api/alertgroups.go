@@ -1007,6 +1007,11 @@ func (s *Server) ListAlertGroupDeliveries(ctx context.Context, req gen.ListAlert
 			Error:      nullableString(st.Error), UpdatedAt: &updated,
 			Entries: make([]gen.DeliveryEntry, 0, len(st.Entries)),
 		}
+		if st.WithheldReason != nil {
+			item.WithheldReason.Set(gen.WithheldReason(*st.WithheldReason))
+		} else {
+			item.WithheldReason.SetNull()
+		}
 		for _, e := range st.Entries {
 			entry := gen.DeliveryEntry{Kind: gen.DeliveryEntryKind(e.Kind),
 				SeverityCondition: gen.SeverityCondition(e.Condition)}

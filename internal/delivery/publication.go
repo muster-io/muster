@@ -28,6 +28,80 @@ import (
 // before the call: a retry after a started Publication records one when its answer is not replayed — the bridge did not
 // know the key — and none when it is.
 
+// The release of an Alert Group that no Maintenance window keeps back any more (C-34.FR-17 to FR-19), which delivery
+// decides from the groups.Release of the rendering of its maintenance_ended, whatever released it: a window's end,
+// early close, change or deletion in the batches of its work rows, or the Alert Group's own moment — a rise to Urgent,
+// a Team or an Integration that joined, a move. Enqueue releases its deliveries in one statement (release) and renders
+// it as any other change, with these differences:
+//
+//   - resolved while kept back, it is published nowhere new: its deliveries never published are withheld with the
+//     reason resolved_in_maintenance, "Not posted: resolved during a Maintenance window", and the Root messages it had
+//     before the window get their final update, the mark of the window gone (C-34.FR-17);
+//   - open and never published, it is published in every Destination it reaches now, the Destinations it reached
+//     meanwhile included, as its first Publication, Loud as its maintenance_ended with the Mentions of
+//     new_alert_group, Quiet in its status when acknowledged or snoozed, through the limiters, Urgent first; a Storm of
+//     the Route still active holds it unless it is Urgent, and the release never joins or starts a Storm (C-34.FR-18,
+//     C-11.FR-6); each of its Root messages carries the mark of the release (ReleasedNote), and its first Publication
+//     starts its ack timeout and its chains through MarkPublished, as any first Publication does;
+//   - open and published before, its Root messages are brought to date with the mark of the window removed, one Thread
+//     reply of maintenance_ended, Loud when it is firing and nobody owns it, is sent in each Destination where it has a
+//     Root message, and each Destination it reached meanwhile publishes it as its destination_joined, which the
+//     dispatcher records at the release (C-34.FR-19, C-26.FR-5).
+
+// release is the statement of the release of the Alert Group g by rel, in the dispatcher's transaction, after the
+// locks Enqueue takes — the Route's and the Teams' membership locks and the Route's Storm st — and before Enqueue locks
+// any delivery (ReleaseMaintenance): every hold of a window ends, a held delivery is due now, and the deliveries
+// never published are settled by rel. st holds the first Publication of an Alert Group that is not Urgent.
+func (s *Service) release(ctx context.Context, q queries, g *groups.Group, rel *groups.Release, st *storm,
+	now time.Time) error {
+	p := dbgen.ReleaseMaintenanceParams{OrgID: s.orgID, AlertGroupID: g.ID, Resolved: rel.Resolved,
+		Publish: !rel.Published, Loud: rel.Loud, PublishedAfter: markOf(rel), Now: now}
+	if st != nil && !g.Urgent {
+		p.HeldByStormID = pgtype.Int8{Int64: st.id, Valid: true}
+	}
+	if err := q.ReleaseMaintenance(ctx, p); err != nil {
+		return fmt.Errorf("release the deliveries of alert group #%d from its maintenance windows: %w", g.Number, err)
+	}
+	return nil
+}
+
+// firstRelease reports whether the rendering releases an open Alert Group never published before, whose deliveries
+// the release makes its first Publication (C-34.FR-18).
+func firstRelease(r groups.Rendering) bool {
+	return r.Released != nil && !r.Released.Resolved && !r.Released.Published
+}
+
+// releaseReplies reports whether the Thread reply of the maintenance_ended of the rendering is sent: only for an open
+// Alert Group published before the window, in the Destinations where it has a Root message (C-34.FR-19); one never
+// published has its Publication instead.
+func releaseReplies(r groups.Rendering) bool {
+	return r.Released != nil && !r.Released.Resolved && r.Released.Published
+}
+
+// markOf is published_after_maintenance_at of the deliveries of a first Publication at the release rel: the end of the
+// window that released it, or '-infinity' for the mark without a time when no window's end released it.
+func markOf(rel *groups.Release) pgtype.Timestamptz {
+	if rel.End == nil {
+		return pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true}
+	}
+	return pgtype.Timestamptz{Time: rel.End.UTC(), Valid: true}
+}
+
+// releasedMark adds to the message m of the leased delivery row the mark of its release, when its Root message was
+// first published at the release of a Maintenance window (published_after_maintenance_at, C-34.FR-18): at every call,
+// its Publication and its edits, of a Root message; an outgoing webhook renders its requests from its templates.
+func releasedMark(row dbgen.GetLeasedDeliveryRow, m Message) Message {
+	at := row.PublishedAfterMaintenanceAt
+	if !at.Valid || sendsRequests(row.DestinationType) || m.Kind != messages.KindRoot {
+		return m
+	}
+	if at.InfinityModifier != pgtype.Finite {
+		return messages.ReleasedNote(m, nil)
+	}
+	end := at.Time.UTC()
+	return messages.ReleasedNote(m, &end)
+}
+
 // settleResolved decides, when an Alert Group resolves, its first Publication in a Destination that is still pending
 // (C-11.FR-11, FR-19): withheld while the Destination is Broken; Quiet with the late note when it waited for a
 // RetryAfter or for Transient retries within the budget.

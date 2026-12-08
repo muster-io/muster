@@ -46,10 +46,12 @@ func viewOf(g *groups.Group) GroupView {
 }
 
 // maintenanceQueries are the queries of the Alert Groups that Maintenance windows keep back (C-34.FR-11): the end the
-// mark of their Root messages names, and the hold of a Publication the worker finds kept back.
+// mark of their Root messages names, the hold of a Publication the worker finds kept back, and their release
+// (C-34.FR-17 to FR-19).
 type maintenanceQueries interface {
 	GetMaintenanceUntil(ctx context.Context, arg dbgen.GetMaintenanceUntilParams) (time.Time, error)
 	HoldLeased(ctx context.Context, arg dbgen.HoldLeasedParams) (bool, error)
+	ReleaseMaintenance(ctx context.Context, arg dbgen.ReleaseMaintenanceParams) error
 }
 
 // roots renders the Root messages of g in the markups, through db (Renderer.Roots), and, while Maintenance windows

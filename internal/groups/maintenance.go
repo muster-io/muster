@@ -137,12 +137,19 @@ func (t *maintenanceStarted) apply(ctx context.Context, q Queries, g *Group, c *
 
 // maintenanceEnded is the system transition by which Maintenance windows stop keeping an Alert Group back
 // (C-34.FR-8, FR-13): it forgets the windows and records maintenance_ended with its cause, the window it names and,
-// for team_joined, the Team; the row of its status decides whether it is Loud.
+// for team_joined, the Team; the row of its status decides whether it is Loud. A window's end, early close, change or
+// deletion gives the entry the end of that window, no later than now, the business clock at the release, which the
+// mark of a Root message first published then names (windowEnd, C-34.FR-18). The release is counted in
+// muster_maintenance_released_total by the Route and its outcome once the transaction committed, through d and after,
+// which a transition made outside a batch or an Alert Group's own moment leaves nil.
 type maintenanceEnded struct {
 	orgID  int64
 	cause  MaintenanceCause
 	window *int64
 	team   *int64
+	now    time.Time
+	d      *dispatcher
+	after  *committed
 }
 
 func (*maintenanceEnded) precondition(g *Group) error {
@@ -153,12 +160,108 @@ func (*maintenanceEnded) precondition(g *Group) error {
 }
 
 func (t *maintenanceEnded) apply(ctx context.Context, q Queries, g *Group, c *change) error {
+	end, err := t.windowEnd(ctx, q)
+	if err != nil {
+		return err
+	}
 	if err := setWindows(ctx, q, t.orgID, g, nil); err != nil {
 		return err
 	}
 	g.KeptBack = false
 	c.add(entry{Event: EventMaintenanceEnded, Variant: endedVariant(g.Status), System: SystemMaintenanceEnded,
-		Cause: t.cause, Window: t.window, TeamID: t.team})
+		Cause: t.cause, Window: t.window, TeamID: t.team, WindowEnd: end})
+	if t.d == nil {
+		return nil
+	}
+	return t.d.countReleased(ctx, q, g, t.after)
+}
+
+// windowEnd is the end of the window whose end, early close, change or deletion released the Alert Group — its ends_at,
+// which an early close and the deletion of its object set to the time of the close (C-34.FR-3), and no later than the
+// release, since a change that lets Urgent Alert Groups through releases them before the window ends — or nil when
+// another cause released it, whose mark names no time (C-34.FR-18 as revised). A window no longer found ended at the
+// release.
+func (t *maintenanceEnded) windowEnd(ctx context.Context, q Queries) (*time.Time, error) {
+	if !windowEnded(t.cause) || t.window == nil {
+		return nil, nil
+	}
+	end := t.now.UTC()
+	rows, err := q.ListWindowRefs(ctx, dbgen.ListWindowRefsParams{OrgID: t.orgID, Ids: []int64{*t.window}})
+	if err != nil {
+		return nil, fmt.Errorf("read the end of the maintenance window %d: %w", *t.window, err)
+	}
+	if len(rows) > 0 && rows[0].EndsAt.Before(end) {
+		end = rows[0].EndsAt.UTC()
+	}
+	return &end, nil
+}
+
+// windowEnded reports whether the cause of a maintenance_ended is a window's end, early close, change or deletion,
+// whose mark and Thread reply say that a window ended (C-34.FR-18, FR-19 as revised); a rise to Urgent, a Team or an
+// Integration that joined and a move are not.
+func windowEnded(cause MaintenanceCause) bool {
+	switch cause {
+	case CauseWindowEnded, CauseWindowClosed, CauseWindowChanged, CauseWindowDeleted:
+		return true
+	case CauseUrgent, CauseTeamJoined, CauseIntegrationJoined, CauseMoved:
+	}
+	return false
+}
+
+// Release is what the rendering of a maintenance_ended hands delivery (C-34.FR-17 to FR-19), whatever released the
+// Alert Group — a window's moment in the batches of its work rows or the Alert Group's own moment — so that delivery
+// decides the release from it alone: Cause, the cause of its maintenance_ended; End, the end of the window that
+// released it, which the mark of a Root message first published at the release names, nil when no window's end
+// released it and the mark names no time; Resolved, whether it resolved while kept back, which publishes nothing more
+// (C-34.FR-17); Published, whether it was published before, which updates its Root messages with one Thread reply
+// (C-34.FR-19) where an Alert Group never published has its first Publication with the mark (C-34.FR-18); and Loud,
+// whether its maintenance_ended is Loud — firing and nobody owns it — as that Publication and that Thread reply are.
+type Release struct {
+	Cause     MaintenanceCause
+	End       *time.Time
+	Resolved  bool
+	Published bool
+	Loud      bool
+}
+
+// releaseOf is the Release of the change of g that recorded the lifecycle events recorded, nil when it recorded no
+// maintenance_ended.
+func releaseOf(g *Group, recorded []Recorded) *Release {
+	for _, e := range recorded {
+		if e.Event == EventMaintenanceEnded {
+			return &Release{Cause: e.Cause, End: e.End, Resolved: g.Status == StatusResolved,
+				Published: g.FirstPublishedAt != nil, Loud: e.Loudness == Loud}
+		}
+	}
+	return nil
+}
+
+// The outcomes of muster_maintenance_released_total (C-34.FR-22).
+const (
+	releasedPublished = "published"
+	releasedUpdated   = "updated"
+	releasedResolved  = "resolved"
+)
+
+// countReleased counts the release of g in muster_maintenance_released_total by its Route and its outcome once the
+// transaction committed (after): resolved while kept back, published before the window, or published for the first time
+// now.
+func (d *dispatcher) countReleased(ctx context.Context, q Queries, g *Group, after *committed) error {
+	if after == nil {
+		return nil
+	}
+	route, err := d.routeIDs(ctx, q, g.RouteID)
+	if err != nil {
+		return err
+	}
+	outcome := releasedPublished
+	switch {
+	case g.Status == StatusResolved:
+		outcome = releasedResolved
+	case g.FirstPublishedAt != nil:
+		outcome = releasedUpdated
+	}
+	after.add(func(context.Context) { metrics.MaintenanceReleased.With(route, outcome).Inc() })
 	return nil
 }
 
@@ -255,11 +358,11 @@ func (d *dispatcher) release(ctx context.Context, q Queries, g *Group, dec Decis
 	if err != nil {
 		return nil, fmt.Errorf("read the maintenance windows of alert group #%d: %w", g.Number, err)
 	}
-	t := &maintenanceEnded{orgID: d.orgID}
+	now := d.clock.Now().UTC()
+	t := &maintenanceEnded{orgID: d.orgID, now: now, d: d, after: after}
 	if len(rows) > 0 {
 		t.window = &rows[0].ID
 	}
-	now := d.clock.Now().UTC()
 	for _, r := range rows {
 		if cause, gone := windowCause(r, now); gone {
 			t.cause, t.window = cause, &r.ID
@@ -647,8 +750,9 @@ func (s *Service) releaseWindow(ctx context.Context, q Queries, w MaintenanceWin
 	if err := s.shareMemberships(ctx, q, slices.Concat(releases, kept), nil); err != nil {
 		return 0, err
 	}
+	now := s.d.clock.Now().UTC()
 	for _, g := range releases {
-		t := &maintenanceEnded{orgID: s.orgID, cause: cause, window: &w.ID}
+		t := &maintenanceEnded{orgID: s.orgID, cause: cause, window: &w.ID, now: now, d: s.d, after: after}
 		if err := s.d.dispatch(ctx, q, g, System, t, after); err != nil {
 			return 0, err
 		}

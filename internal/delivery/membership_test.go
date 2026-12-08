@@ -99,7 +99,7 @@ func (f *fakeDB) RejoinDelivery(_ context.Context, arg dbgen.RejoinDeliveryParam
 			d.attempts, d.firstFailed, d.errorClass, d.lastError = 0, nil, nil, nil
 		}
 		d.lateNote, d.desiredRetire, d.state, d.next, d.updated = false, false, "pending", arg.Now, arg.Now
-		d.configOnly = false
+		d.configOnly, d.withheldReason = false, nil
 		return 1, nil
 	}
 	return 0, nil

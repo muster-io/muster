@@ -1432,10 +1432,12 @@ func (q *Queries) EnsureBuckets(ctx context.Context, arg EnsureBucketsParams) er
 
 const ensureDelivery = `-- name: EnsureDelivery :one
 INSERT INTO deliveries (org_id, destination_id, alert_group_id, held_by_storm_id, held_by_maintenance, state, urgent,
-                        publication_loud, entries, next_attempt_at, created_at, updated_at)
+                        publication_loud, entries, next_attempt_at, published_after_maintenance_at, created_at,
+                        updated_at)
 VALUES ($1, $2, $3, $4::bigint,
         $5::boolean, 'pending', $6, $7::boolean, $8::jsonb,
-        CASE WHEN $5::boolean THEN 'infinity'::timestamptz ELSE $9 END, $9, $9)
+        CASE WHEN $5::boolean THEN 'infinity'::timestamptz ELSE $9 END,
+        $10::timestamptz, $9, $9)
 ON CONFLICT (alert_group_id, destination_id) WHERE alert_group_id IS NOT NULL
 DO UPDATE SET updated_at = deliveries.updated_at,
               entries    = deliveries.entries
@@ -1448,15 +1450,16 @@ RETURNING id, desired_version, desired_hash, thread_batch_until, state, held_by_
 `
 
 type EnsureDeliveryParams struct {
-	OrgID             int64
-	DestinationID     int64
-	AlertGroupID      pgtype.Int8
-	HeldByStormID     pgtype.Int8
-	HeldByMaintenance bool
-	Urgent            bool
-	PublicationLoud   pgtype.Bool
-	Entries           []byte
-	Now               time.Time
+	OrgID                       int64
+	DestinationID               int64
+	AlertGroupID                pgtype.Int8
+	HeldByStormID               pgtype.Int8
+	HeldByMaintenance           bool
+	Urgent                      bool
+	PublicationLoud             pgtype.Bool
+	Entries                     []byte
+	Now                         time.Time
+	PublishedAfterMaintenanceAt pgtype.Timestamptz
 }
 
 type EnsureDeliveryRow struct {
@@ -1475,7 +1478,9 @@ type EnsureDeliveryRow struct {
 // Group back (C-34.FR-11), due at 'infinity' then, as every delivery a window holds, and locks it either way; inserted
 // tells a new one, state whether it ended and held_by_storm_id whether a Storm holds it, unpublished whether it has no
 // Root message for Thread replies to wait for. The @entries that reach it are appended to those it has, each Route or
-// Team once with the condition it first reached it with (C-26.FR-3).
+// Team once with the condition it first reached it with (C-26.FR-3). A delivery the release of a Maintenance window
+// creates as part of the first Publication of an Alert Group never published before carries the mark of that
+// Publication (@published_after_maintenance_at, ReleaseMaintenance); every other one none.
 func (q *Queries) EnsureDelivery(ctx context.Context, arg EnsureDeliveryParams) (EnsureDeliveryRow, error) {
 	row := q.db.QueryRow(ctx, ensureDelivery,
 		arg.OrgID,
@@ -1487,6 +1492,7 @@ func (q *Queries) EnsureDelivery(ctx context.Context, arg EnsureDeliveryParams) 
 		arg.PublicationLoud,
 		arg.Entries,
 		arg.Now,
+		arg.PublishedAfterMaintenanceAt,
 	)
 	var i EnsureDeliveryRow
 	err := row.Scan(
@@ -1868,7 +1874,8 @@ SELECT d.id, coalesce(d.alert_group_id, 0)::bigint AS alert_group_id, d.storm_id
        d.republished_after_delete, d.actual_hash, d.message_id, d.message_url, d.publication_started_at, d.attempts,
        d.published_at, d.publications, d.response_values, d.thread_opened, d.actual_button_key_id, d.thread_anchor_id,
        d.actual_status, d.past_edit_window, d.republication_started_at, d.urgent, d.configuration_only,
-       d.published_by_configuration, d.held_by_maintenance, ds.id AS destination_id,
+       d.published_by_configuration, d.held_by_maintenance, d.published_after_maintenance_at,
+       ds.id AS destination_id,
        ds.public_id AS destination_public_id, ds.name AS destination_name,
        ds.type AS destination_type, ds.connection_id, ds.health AS destination_health, ds.telegram_channel_chat_id,
        ds.telegram_discussion_chat_id, (ds.deleted_at IS NOT NULL)::boolean AS destination_deleted,
@@ -1891,51 +1898,52 @@ type GetLeasedDeliveryParams struct {
 }
 
 type GetLeasedDeliveryRow struct {
-	ID                       int64
-	AlertGroupID             int64
-	StormID                  pgtype.Int8
-	DesiredVersion           int64
-	DesiredPayload           []byte
-	DesiredHash              []byte
-	DesiredReceivedAt        pgtype.Timestamptz
-	DesiredRetire            bool
-	PublicationLoud          pgtype.Bool
-	LateNote                 bool
-	RepublishedAfterDelete   bool
-	ActualHash               []byte
-	MessageID                pgtype.Text
-	MessageUrl               pgtype.Text
-	PublicationStartedAt     pgtype.Timestamptz
-	Attempts                 int64
-	PublishedAt              pgtype.Timestamptz
-	Publications             int64
-	ResponseValues           []byte
-	ThreadOpened             bool
-	ActualButtonKeyID        pgtype.Text
-	ThreadAnchorID           pgtype.Text
-	ActualStatus             pgtype.Text
-	PastEditWindow           bool
-	RepublicationStartedAt   pgtype.Timestamptz
-	Urgent                   bool
-	ConfigurationOnly        bool
-	PublishedByConfiguration bool
-	HeldByMaintenance        bool
-	DestinationID            int64
-	DestinationPublicID      string
-	DestinationName          string
-	DestinationType          string
-	ConnectionID             pgtype.Int8
-	DestinationHealth        string
-	TelegramChannelChatID    pgtype.Int8
-	TelegramDiscussionChatID pgtype.Int8
-	DestinationDeleted       bool
-	AlertGroupPublicID       string
-	Number                   int64
-	GroupStatus              string
-	GroupCreatedAt           time.Time
-	GroupResolvedAt          pgtype.Timestamptz
-	GroupUnpublished         bool
-	GroupKeptBack            bool
+	ID                          int64
+	AlertGroupID                int64
+	StormID                     pgtype.Int8
+	DesiredVersion              int64
+	DesiredPayload              []byte
+	DesiredHash                 []byte
+	DesiredReceivedAt           pgtype.Timestamptz
+	DesiredRetire               bool
+	PublicationLoud             pgtype.Bool
+	LateNote                    bool
+	RepublishedAfterDelete      bool
+	ActualHash                  []byte
+	MessageID                   pgtype.Text
+	MessageUrl                  pgtype.Text
+	PublicationStartedAt        pgtype.Timestamptz
+	Attempts                    int64
+	PublishedAt                 pgtype.Timestamptz
+	Publications                int64
+	ResponseValues              []byte
+	ThreadOpened                bool
+	ActualButtonKeyID           pgtype.Text
+	ThreadAnchorID              pgtype.Text
+	ActualStatus                pgtype.Text
+	PastEditWindow              bool
+	RepublicationStartedAt      pgtype.Timestamptz
+	Urgent                      bool
+	ConfigurationOnly           bool
+	PublishedByConfiguration    bool
+	HeldByMaintenance           bool
+	PublishedAfterMaintenanceAt pgtype.Timestamptz
+	DestinationID               int64
+	DestinationPublicID         string
+	DestinationName             string
+	DestinationType             string
+	ConnectionID                pgtype.Int8
+	DestinationHealth           string
+	TelegramChannelChatID       pgtype.Int8
+	TelegramDiscussionChatID    pgtype.Int8
+	DestinationDeleted          bool
+	AlertGroupPublicID          string
+	Number                      int64
+	GroupStatus                 string
+	GroupCreatedAt              time.Time
+	GroupResolvedAt             pgtype.Timestamptz
+	GroupUnpublished            bool
+	GroupKeptBack               bool
 }
 
 // GetLeasedDelivery reads, and locks, a delivery whose lease this replica still holds at the real time now: its latest
@@ -1948,7 +1956,9 @@ type GetLeasedDeliveryRow struct {
 // the delivery (held_by_maintenance), read as locked. A bridge's Root message also brings its
 // Thread anchor, the status it shows, whether it is past its edit window and the start of a republication past it
 // (C-22.FR-9), and every delivery its rank (urgent, configuration_only), which the memo of refused limiters records
-// (Round). No row when the lease ran out or went to another replica.
+// (Round). No row when the lease ran out or went to another replica. A delivery first published at the release of a
+// Maintenance window brings its mark (C-34.FR-18): published_after_maintenance_at, the end of the window it names,
+// '-infinity' for a mark without a time, read into a pgtype.Timestamptz with its infinity modifier.
 func (q *Queries) GetLeasedDelivery(ctx context.Context, arg GetLeasedDeliveryParams) (GetLeasedDeliveryRow, error) {
 	row := q.db.QueryRow(ctx, getLeasedDelivery,
 		arg.OrgID,
@@ -1987,6 +1997,7 @@ func (q *Queries) GetLeasedDelivery(ctx context.Context, arg GetLeasedDeliveryPa
 		&i.ConfigurationOnly,
 		&i.PublishedByConfiguration,
 		&i.HeldByMaintenance,
+		&i.PublishedAfterMaintenanceAt,
 		&i.DestinationID,
 		&i.DestinationPublicID,
 		&i.DestinationName,
@@ -3614,7 +3625,7 @@ func (q *Queries) ListEntryTeams(ctx context.Context, arg ListEntryTeamsParams) 
 
 const listGroupDeliveries = `-- name: ListGroupDeliveries :many
 SELECT d.state, d.thread_state, d.possible_duplicate, d.past_edit_window, d.message_url, d.last_error, d.updated_at,
-       d.entries,
+       d.entries, d.withheld_reason,
        ds.public_id AS destination_public_id, ds.name AS destination_name, ds.type AS destination_type, ds.health,
        ds.broken_since, ds.broken_reason
 FROM deliveries d
@@ -3637,6 +3648,7 @@ type ListGroupDeliveriesRow struct {
 	LastError           pgtype.Text
 	UpdatedAt           time.Time
 	Entries             []byte
+	WithheldReason      pgtype.Text
 	DestinationPublicID string
 	DestinationName     string
 	DestinationType     string
@@ -3645,8 +3657,8 @@ type ListGroupDeliveriesRow struct {
 	BrokenReason        pgtype.Text
 }
 
-// ListGroupDeliveries reads the delivery state of an Alert Group per Destination, with the entries that reached each,
-// by Destination name.
+// ListGroupDeliveries reads the delivery state of an Alert Group per Destination, with the entries that reached each
+// and the reason a withheld one was withheld for, by Destination name.
 func (q *Queries) ListGroupDeliveries(ctx context.Context, arg ListGroupDeliveriesParams) ([]ListGroupDeliveriesRow, error) {
 	rows, err := q.db.Query(ctx, listGroupDeliveries, arg.OrgID, arg.AlertGroupID)
 	if err != nil {
@@ -3665,6 +3677,7 @@ func (q *Queries) ListGroupDeliveries(ctx context.Context, arg ListGroupDeliveri
 			&i.LastError,
 			&i.UpdatedAt,
 			&i.Entries,
+			&i.WithheldReason,
 			&i.DestinationPublicID,
 			&i.DestinationName,
 			&i.DestinationType,
@@ -5442,6 +5455,7 @@ SET actual_version      = CASE WHEN $1::boolean THEN d.actual_version ELSE $2::b
                                   AND NOT $1::boolean THEN 'delivered'
                               ELSE 'pending'
                           END,
+    withheld_reason     = CASE WHEN f.ended AND NOT f.raced THEN d.withheld_reason END,
     configuration_only  = d.configuration_only AND ((f.ended AND NOT f.raced) OR d.desired_version <> $2::bigint
                                                     OR d.desired_retire OR $1::boolean),
     desired_retire      = d.desired_retire OR (f.raced AND d.storm_id IS NULL AND f.left_destination),
@@ -5529,7 +5543,9 @@ type RecordDeliveredRow struct {
 // (held_by_maintenance, C-34.FR-11) and makes the delivery due: a window that started to keep the Alert Group back
 // while its first Publication was in flight held the delivery, which had no Root message until this records one, and
 // the hold would keep its edits — the mark of the window among them — from ever being claimed. Clearing it here holds
-// whatever order the window's transaction and this record commit in; a delivery with a Root message is never held.
+// whatever order the window's transaction and this record commit in; a delivery with a Root message is never held. A
+// withheld row that comes back, its Publication having raced the withholding, loses the reason it was withheld for
+// (withheld_reason, C-34.FR-17).
 func (q *Queries) RecordDelivered(ctx context.Context, arg RecordDeliveredParams) (RecordDeliveredRow, error) {
 	row := q.db.QueryRow(ctx, recordDelivered,
 		arg.Replayed,
@@ -6216,6 +6232,7 @@ SET message_id               = CASE WHEN state IN ('retired', 'withheld') THEN N
     configuration_only       = false,
     held_by_storm_id         = CASE WHEN state IN ('retired', 'withheld') THEN $2::bigint END,
     held_by_maintenance      = held_by_maintenance AND state NOT IN ('retired', 'withheld'),
+    withheld_reason          = NULL,
     attempts                 = CASE WHEN state IN ('retired', 'withheld') THEN 0 ELSE attempts END,
     first_failed_at          = CASE WHEN state IN ('retired', 'withheld') THEN NULL ELSE first_failed_at END,
     last_error_class         = CASE WHEN state IN ('retired', 'withheld') THEN NULL ELSE last_error_class END,
@@ -6247,7 +6264,8 @@ type RejoinDeliveryParams struct {
 // whose final edit still waits keeps its Root message and its budget and is edited to the current state instead, at
 // once, or when it waits out the backoff of a counted Transient error (attempts > 0) at that time or a later wait set
 // since (C-11.FR-8). One published afresh is not held by a Maintenance window: the change of its Desired state that
-// follows holds it while its Alert Group is kept back, and the worker holds it if none does (C-34.FR-11).
+// follows holds it while its Alert Group is kept back, and the worker holds it if none does (C-34.FR-11); a withheld
+// one loses the reason it was withheld for (withheld_reason, C-34.FR-17).
 func (q *Queries) RejoinDelivery(ctx context.Context, arg RejoinDeliveryParams) (int64, error) {
 	result, err := q.db.Exec(ctx, rejoinDelivery,
 		arg.Loud,
@@ -6322,6 +6340,74 @@ func (q *Queries) ReleaseHeldOpen(ctx context.Context, arg ReleaseHeldOpenParams
 		arg.Now,
 		arg.OrgID,
 		arg.StormID,
+	)
+	return err
+}
+
+const releaseMaintenance = `-- name: ReleaseMaintenance :exec
+UPDATE deliveries d
+SET held_by_maintenance            = false,
+    next_attempt_at                = CASE WHEN d.held_by_maintenance THEN $1::timestamptz ELSE d.next_attempt_at END,
+    state                          = CASE WHEN r.withhold THEN 'withheld' ELSE d.state END,
+    withheld_reason                = CASE WHEN r.withhold THEN 'resolved_in_maintenance' ELSE d.withheld_reason END,
+    held_by_storm_id               = CASE
+                                         WHEN r.withhold THEN NULL
+                                         WHEN r.publish THEN $2::bigint
+                                         ELSE d.held_by_storm_id
+                                     END,
+    publication_loud               = CASE WHEN r.publish THEN $3::boolean ELSE d.publication_loud END,
+    published_by_configuration     = d.published_by_configuration AND NOT r.publish,
+    published_after_maintenance_at = CASE
+                                         WHEN r.publish THEN $4::timestamptz
+                                         ELSE d.published_after_maintenance_at
+                                     END,
+    updated_at                     = $1::timestamptz
+FROM (SELECT x.id,
+             ($6::boolean AND x.state IN ('pending', 'not_delivered') AND x.published_at IS NULL
+              AND x.publication_started_at IS NULL) AS withhold,
+             ($7::boolean AND NOT $6::boolean AND x.state IN ('pending', 'not_delivered')
+              AND x.published_at IS NULL) AS publish
+      FROM deliveries x
+      WHERE x.org_id = $5 AND x.alert_group_id = $8::bigint
+      ORDER BY x.destination_id
+      FOR NO KEY UPDATE OF x) AS r
+WHERE d.org_id = $5 AND d.id = r.id
+`
+
+type ReleaseMaintenanceParams struct {
+	Now            time.Time
+	HeldByStormID  pgtype.Int8
+	Loud           bool
+	PublishedAfter pgtype.Timestamptz
+	OrgID          int64
+	Resolved       bool
+	Publish        bool
+	AlertGroupID   int64
+}
+
+// ReleaseMaintenance is the release of the Alert Group @alert_group_id that no Maintenance window keeps back any more
+// (C-34.FR-17 to FR-19), one statement on every delivery of it, run by Enqueue in the dispatcher's transaction after the
+// Alert Group's lock, the membership locks and the Route's Storm, and before it locks any delivery (schema.md,
+// held_by_maintenance): it locks them in Destination order, the order of Enqueue, ends every hold of a window and makes
+// each held delivery due at @now, so that no delivery that is not held stays due at 'infinity'. A delivery never
+// published there, and whose Publication never started, of an Alert Group that resolved while kept back (@resolved) is
+// withheld with the reason resolved_in_maintenance, never to be published, and leaves any Storm (C-34.FR-17). One never
+// published of an open Alert Group never published before (@publish) is part of its first Publication: @loud as its
+// maintenance_ended, a Publication that starts the Escalation chains (not published_by_configuration), held by the
+// Route's active Storm @held_by_storm_id, null when there is none or the Alert Group is Urgent, as the Storm holds any
+// Alert Group that is not Urgent (C-11.FR-6), and marked with @published_after, the end of the window that released it
+// or '-infinity' for a mark without a time (C-34.FR-18). The deliveries of an Alert Group published before only lose
+// their hold (C-34.FR-19).
+func (q *Queries) ReleaseMaintenance(ctx context.Context, arg ReleaseMaintenanceParams) error {
+	_, err := q.db.Exec(ctx, releaseMaintenance,
+		arg.Now,
+		arg.HeldByStormID,
+		arg.Loud,
+		arg.PublishedAfter,
+		arg.OrgID,
+		arg.Resolved,
+		arg.Publish,
+		arg.AlertGroupID,
 	)
 	return err
 }
@@ -6938,6 +7024,7 @@ SET desired_version     = desired_version + 1,
                               WHEN state = 'withheld' AND NOT $6::boolean THEN state
                               ELSE 'pending'
                           END,
+    withheld_reason     = CASE WHEN state = 'withheld' AND NOT $6::boolean THEN withheld_reason END,
     publication_loud    = CASE
                               WHEN $7::boolean AND state = 'not_delivered' AND published_at IS NULL THEN false
                               WHEN (state = 'withheld' OR (late_note AND published_at IS NULL)) AND $6::boolean
@@ -7019,7 +7106,8 @@ type SetDesiredParams struct {
 // hold afresh; nothing else here clears it. A delivery left pending and held is due at 'infinity', behind every due
 // delivery of its Destination, so that the reads of a Destination's first pending delivery stop before it; the
 // release makes it due again. One whose first Publication is in flight is held too: its outcome, which publishes it,
-// clears the hold (RecordDelivered), so that its edits — the mark among them — go out.
+// clears the hold (RecordDelivered), so that its edits — the mark among them — go out. A withheld delivery published
+// after all loses the reason it was withheld for (withheld_reason, C-34.FR-17).
 func (q *Queries) SetDesired(ctx context.Context, arg SetDesiredParams) (string, error) {
 	row := q.db.QueryRow(ctx, setDesired,
 		arg.DesiredText,

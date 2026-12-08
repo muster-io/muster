@@ -37,7 +37,13 @@ const (
 	EventReminder           = "reminder"
 	EventAutoUnacknowledged = "auto_unacknowledged"
 	EventNoticesMissed      = "notices_missed"
+	EventMaintenanceEnded   = "maintenance_ended"
 )
+
+// The causes of a maintenance_ended by which a window ended — its end, its early close, its change or the deletion of
+// its object — whose Thread reply says so (C-34.FR-19 as revised); any other cause says that no window keeps the Alert
+// Group back any more.
+var windowCauses = []string{"window_ended", "window_closed", "window_changed", "window_deleted"}
 
 // ReplyInput is a Thread reply to render: its lifecycle event, the number of the first event it stands for, the
 // fingerprints of the new Alerts it lists and how many it lists at most, and the symbolic Mentions it carries. An ack
@@ -124,6 +130,18 @@ func (r *Renderer) Reply(ctx context.Context, db DBTX, groupID int64, in ReplyIn
 			return Message{}, err
 		}
 		m.Lines = []string{N(lang, "reply.noticesMissed", max(e.MissedCount, 1), nil)}
+	case EventMaintenanceEnded:
+		// The one reply of the release of an Alert Group published before a Maintenance window kept it back
+		// (C-34.FR-19): its Alerts still firing now, and whether a window ended, by the cause of the entry.
+		e, err := entry()
+		if err != nil {
+			return Message{}, err
+		}
+		key := "reply.maintenanceReleased"
+		if slices.Contains(windowCauses, e.Cause) {
+			key = "reply.maintenanceEnded"
+		}
+		m.Lines = []string{N(lang, key, src.FiringCount, nil)}
 	case EventReminder:
 		e, err := entry()
 		if err != nil {

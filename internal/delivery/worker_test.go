@@ -159,6 +159,10 @@ type (
 		configOnly bool
 		// heldMaintenance is held_by_maintenance: Maintenance windows hold its Publication (C-34.FR-11).
 		heldMaintenance bool
+		// publishedAfter is published_after_maintenance_at, the mark of a first Publication at a release, and
+		// withheldReason withheld_reason (C-34.FR-17, FR-18).
+		publishedAfter pgtype.Timestamptz
+		withheldReason *string
 	}
 	fakeReply struct {
 		id, delivery, group, dest int64
@@ -473,7 +477,8 @@ func (f *fakeDB) EnsureDelivery(_ context.Context, arg dbgen.EnsureDeliveryParam
 	}
 	d := &fakeDelivery{id: f.id(), dest: arg.DestinationID, group: arg.AlertGroupID.Int64, state: "pending",
 		urgent: arg.Urgent, loud: arg.PublicationLoud, next: arg.Now, threadState: "none", updated: arg.Now,
-		heldBy: arg.HeldByStormID.Int64, entries: arg.Entries, heldMaintenance: arg.HeldByMaintenance}
+		heldBy: arg.HeldByStormID.Int64, entries: arg.Entries, heldMaintenance: arg.HeldByMaintenance,
+		publishedAfter: arg.PublishedAfterMaintenanceAt}
 	if d.heldMaintenance {
 		d.next = infinity
 	}
@@ -539,8 +544,44 @@ func (f *fakeDB) SetDesired(_ context.Context, arg dbgen.SetDesiredParams) (stri
 	default:
 		d.state = "pending"
 	}
+	if d.state != "withheld" {
+		d.withheldReason = nil
+	}
 	d.urgent, d.next, d.updated = arg.Urgent, next, arg.Now
 	return d.state, nil
+}
+
+// ReleaseMaintenance releases every delivery of the Alert Group as the query does: the holds of windows end, a held
+// delivery is due now, a delivery never published and never started of a resolved Alert Group is withheld with the
+// reason, and one never published of an open Alert Group never published before is its first Publication, Loud as
+// the release, held by the Storm given, marked (C-34.FR-17, FR-18).
+func (f *fakeDB) ReleaseMaintenance(_ context.Context, arg dbgen.ReleaseMaintenanceParams) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("ReleaseMaintenance"); err != nil {
+		return err
+	}
+	for _, d := range f.deliveries {
+		if d.group != arg.AlertGroupID || d.storm != 0 {
+			continue
+		}
+		unpublished := (d.state == "pending" || d.state == "not_delivered") && d.publishedAt == nil
+		switch {
+		case arg.Resolved && unpublished && d.started == nil:
+			reason := delivery.WithheldResolved
+			d.state, d.withheldReason, d.heldBy = "withheld", &reason, 0
+		case arg.Publish && !arg.Resolved && unpublished:
+			d.heldBy = arg.HeldByStormID.Int64
+			d.loud = pgtype.Bool{Bool: arg.Loud, Valid: true}
+			d.byConfiguration = false
+			d.publishedAfter = arg.PublishedAfter
+		}
+		if d.heldMaintenance {
+			d.next = arg.Now
+		}
+		d.heldMaintenance, d.updated = false, arg.Now
+	}
+	return nil
 }
 
 func (f *fakeDB) GetDesiredMessage(_ context.Context, arg dbgen.GetDesiredMessageParams) (
@@ -782,7 +823,8 @@ func (f *fakeDB) GetLeasedDelivery(_ context.Context, arg dbgen.GetLeasedDeliver
 		DestinationDeleted: ds.deleted,
 		ActualButtonKeyID:  txt(d.actualKey), ThreadAnchorID: txt(d.anchorID), ActualStatus: txt(d.actualStatus),
 		PastEditWindow: d.pastEditWindow, RepublicationStartedAt: tz(d.restarted), Urgent: d.urgent,
-		ConfigurationOnly: d.configOnly, HeldByMaintenance: d.heldMaintenance}
+		ConfigurationOnly: d.configOnly, HeldByMaintenance: d.heldMaintenance,
+		PublishedAfterMaintenanceAt: d.publishedAfter}
 	if d.storm != 0 {
 		out.StormID = pgtype.Int8{Int64: d.storm, Valid: true}
 		return out, nil
@@ -1009,6 +1051,10 @@ func (f *fakeDB) RecordDelivered(_ context.Context, arg dbgen.RecordDeliveredPar
 		d.state, d.configOnly = "delivered", false
 	default:
 		d.state = "pending"
+	}
+	if !ended || raced {
+		// withheld_reason: CASE WHEN f.ended AND NOT f.raced THEN d.withheld_reason END
+		d.withheldReason = nil
 	}
 	d.desiredRetire = retire
 	// A Publication ends the hold of a Maintenance window: held_by_maintenance AND NOT @published.
@@ -1673,7 +1719,7 @@ func (f *fakeDB) ListGroupDeliveries(_ context.Context, arg dbgen.ListGroupDeliv
 		}
 		out = append(out, dbgen.ListGroupDeliveriesRow{State: d.state, ThreadState: d.threadState, Entries: entries,
 			PossibleDuplicate: d.possibleDuplicate, PastEditWindow: d.pastEditWindow, MessageUrl: txt(d.messageURL),
-			LastError: txt(d.lastError),
+			LastError: txt(d.lastError), WithheldReason: txt(d.withheldReason),
 			UpdatedAt: d.updated, DestinationPublicID: ds.publicID, DestinationName: ds.name, DestinationType: ds.typ,
 			Health: ds.health, BrokenSince: tz(ds.brokenSince), BrokenReason: txt(ds.brokenReason)})
 	}
@@ -2345,7 +2391,8 @@ func (e *env) group(status groups.Status, title string) *groups.Group {
 // enqueue renders the Alert Group with the events, as the dispatcher's re-render step does.
 func (e *env) enqueue(t *testing.T, g *groups.Group, actor groups.Actor, events ...groups.Recorded) {
 	t.Helper()
-	if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: actor, Events: events}); err != nil {
+	if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: actor, Events: events,
+		Released: releasedOf(g, events)}); err != nil {
 		t.Fatal(err)
 	}
 }

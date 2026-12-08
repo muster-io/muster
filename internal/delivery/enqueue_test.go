@@ -40,20 +40,22 @@ var person = groups.Actor{Kind: audit.ActorUser, Transport: audit.TransportUI}
 // a Thread reply in the Threads of its chain, and paged by a call through a Notification gateway, escalation_step_skipped
 // and escalation_webhook of C-32, nothing in a messenger, assignees_changed of C-32, a Root message update, and
 // alerts_added that removes the acknowledgement of C-36, a Thread reply and a Root message update, and the five of
-// C-34, maintenance_started, a Root message update, and the four of maintenance_ended, nothing of their own until the
-// release publishes what was kept back, complete the 49; a Loud row of the lifecycle event tables is always a new
-// message and an edit is always Quiet (C-11.FR-7), the Loud maintenance_ended aside, which sends nothing yet. The
-// loudness and Mentions are the event's, not delivery's: its table keeps only the messenger form.
+// C-34, maintenance_started, a Root message update, and the four of maintenance_ended — firing, the Thread reply of
+// the end of an Alert Group published before, whose release publishes one never published instead, and nothing of its
+// own otherwise, as its release updates the Root messages or publishes them Quietly (C-34.FR-17 to FR-19) — complete
+// the 49; a Loud row of the lifecycle event tables is always a new message and an edit is always Quiet (C-11.FR-7).
+// The loudness and Mentions are the event's, not delivery's: its table keeps only the messenger form.
 func TestTableMatchesLifecycleEvents(t *testing.T) {
 	if len(delivery.Table) != 49 {
 		t.Errorf("%d rows", len(delivery.Table))
 	}
-	for _, v := range []groups.Variant{groups.VariantFiring, groups.VariantAcknowledged, groups.VariantSnoozed,
-		groups.VariantResolved} {
+	for v, form := range map[groups.Variant]delivery.Form{groups.VariantFiring: delivery.FormReply,
+		groups.VariantAcknowledged: delivery.FormNothing, groups.VariantSnoozed: delivery.FormNothing,
+		groups.VariantResolved: delivery.FormNothing} {
 		if i := slices.IndexFunc(delivery.Table, func(r delivery.Row) bool {
 			return r.Event == groups.EventMaintenanceEnded && r.Variant == v
-		}); i < 0 || delivery.Table[i].Form != delivery.FormNothing {
-			t.Errorf("maintenance_ended/%s: no row that sends nothing", v)
+		}); i < 0 || delivery.Table[i].Form != form {
+			t.Errorf("maintenance_ended/%s: no row of the form %s", v, form)
 		}
 	}
 	if i := slices.IndexFunc(delivery.Table, func(r delivery.Row) bool {
@@ -82,7 +84,7 @@ func TestTableMatchesLifecycleEvents(t *testing.T) {
 			}
 			r, key := delivery.Table[i], string(g.Event)+"/"+string(v)
 			if g.Loudness == groups.Loud && r.Form != delivery.FormPublication && r.Form != delivery.FormReply &&
-				r.Form != delivery.FormReplyAndUpdate && g.Event != groups.EventMaintenanceEnded {
+				r.Form != delivery.FormReplyAndUpdate {
 				t.Errorf("%s is Loud without a new message", key)
 			}
 			if r.Form == delivery.FormUpdate && g.Loudness != groups.Quiet {
@@ -156,7 +158,12 @@ func TestLifecycleRows(t *testing.T) {
 			if row.Form == delivery.FormUpdate || row.Form == delivery.FormReplyAndUpdate {
 				title = "b"
 			}
-			e.enqueue(t, e.group(groups.StatusFiring, title), actor, ev)
+			changed := e.group(groups.StatusFiring, title)
+			if row.Event == groups.EventMaintenanceEnded {
+				// Its Thread reply is the release of an Alert Group published before the window (C-34.FR-19).
+				changed.FirstPublishedAt = at(business0)
+			}
+			e.enqueue(t, changed, actor, ev)
 			e.round(t)
 			var updates, replies []deliverytest.Call
 			for _, c := range e.rec.Calls() {
@@ -2648,6 +2655,18 @@ func (e *env) renderKeptBack(t *testing.T, g *groups.Group, teams []int64, event
 func (e *env) releaseKeptBack(g *groups.Group) {
 	fg := e.db.groups[g.ID]
 	fg.keptBack, fg.maintenanceUntil, g.KeptBack = false, time.Time{}, false
+}
+
+// releasedOf is the groups.Release that the dispatcher hands delivery with a rendering of g that records the events,
+// nil without a maintenance_ended among them (C-34.FR-17 to FR-19).
+func releasedOf(g *groups.Group, events []groups.Recorded) *groups.Release {
+	for _, e := range events {
+		if e.Event == groups.EventMaintenanceEnded {
+			return &groups.Release{Cause: e.Cause, End: e.End, Resolved: g.Status == groups.StatusResolved,
+				Published: g.FirstPublishedAt != nil, Loud: e.Loudness == groups.Loud}
+		}
+	}
+	return nil
 }
 
 // markText is the mark of the window of the fixtures, in English and UTC.

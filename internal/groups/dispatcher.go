@@ -426,9 +426,11 @@ type entry struct {
 	// Assignees are the Assignees after an assignees_changed, none once cleared (C-32.FR-12).
 	Assignees *[]assigneeRecord
 	// Window is the Maintenance window a maintenance_started or maintenance_ended names, by id, and Cause the cause of a
-	// maintenance_ended (C-34.FR-13).
-	Window *int64
-	Cause  MaintenanceCause
+	// maintenance_ended (C-34.FR-13); WindowEnd is the end of the window whose end released the Alert Group, which the
+	// rendering hands delivery for the mark of its Root messages (Release) and the Timeline does not record.
+	Window    *int64
+	Cause     MaintenanceCause
+	WindowEnd *time.Time
 }
 
 // change is what one transition does to a locked Alert Group: the entries it records and, for a status change, the
@@ -515,9 +517,11 @@ type Rendering struct {
 	Unreached func()
 	// KeptBack is whether Maintenance windows keep the Alert Group back after the change (C-34.FR-6 to FR-9): the
 	// creation and the move that make it kept back render it so, and the release renders it no longer kept back with
-	// the Cause of its maintenance_ended (C-34.FR-13), empty for every other rendering.
+	// the Cause of its maintenance_ended (C-34.FR-13), empty for every other rendering, and the Release that delivery
+	// decides it from (C-34.FR-17 to FR-19), nil for every other rendering.
 	KeptBack bool
 	Cause    MaintenanceCause
+	Released *Release
 }
 
 // Growth is what a change of a Team's Destination entries may add to the reach of the open Alert Groups that have the
@@ -565,9 +569,11 @@ type Recorded struct {
 	// Chain is the run, the chain and the step of an event of an Escalation chain, which outgoing webhooks carry.
 	Chain *ChainEntry
 	// Window is the Maintenance window a maintenance_started or maintenance_ended names, by id, 0 for none, and Cause
-	// the cause of a maintenance_ended (C-34.FR-13).
+	// the cause of a maintenance_ended (C-34.FR-13); End is the end of the window whose end released the Alert Group,
+	// nil when another cause did (Release).
 	Window int64
 	Cause  MaintenanceCause
+	End    *time.Time
 }
 
 // JoinedDestination is the Destination of a destination_joined: its internal id, public_id, name and type, and the
@@ -801,7 +807,8 @@ func (d *dispatcher) render(ctx context.Context, q Queries, g *Group, actor Acto
 	if err := d.rerender(ctx, q, Rendering{Group: g, Actor: actor, Events: recorded, ReceivedAt: received,
 		After: after.add, Fallback: func(f TemplateFailure) { failures = append(failures, f) },
 		Changed: func() { changed = true }, Configuration: how.configuration || how.grows != nil, Grows: how.grows,
-		Teams: teams, Unreached: how.unreached, KeptBack: g.KeptBack, Cause: causeOf(recorded)}); err != nil {
+		Teams: teams, Unreached: how.unreached, KeptBack: g.KeptBack, Cause: causeOf(recorded),
+		Released: releaseOf(g, recorded)}); err != nil {
 		return nil, false, err
 	}
 	return failures, changed, nil
@@ -918,7 +925,7 @@ func (d *dispatcher) record(ctx context.Context, q Queries, g *Group, actor Acto
 			}
 			rec := Recorded{Seq: g.EventSeq, Event: row.Event, Variant: row.Variant, Loudness: loudness,
 				Mentions: mentions, Fingerprints: e.Fingerprints, Reason: e.Reason, Destination: e.Destination,
-				Page: e.Page, Chain: e.Chain, Cause: e.Cause}
+				Page: e.Page, Chain: e.Chain, Cause: e.Cause, End: e.WindowEnd}
 			if e.TeamID != nil {
 				rec.Team = *e.TeamID
 			}
@@ -968,23 +975,27 @@ func (d *dispatcher) recordNote(ctx context.Context, q Queries, g *Group, actor 
 // Team or raised its Severity level (ReachEvents), of an open Alert Group already published somewhere. A change of
 // configuration, such as the evaluation of the Teams on a save or a rise that the Route's Minimum severity made, joins
 // none: its re-render publishes Quietly. Alerts that join without a Team or a rise join nothing. While Maintenance
-// windows keep it back, destination_joined waits for the end of the window (C-26.FR-5, C-34.FR-11): none is recorded.
+// windows keep it back, destination_joined waits for the end of the window (C-26.FR-5, C-34.FR-11): none is recorded;
+// the release records it then, in each Destination it reached meanwhile (C-34.FR-19).
 func joinsByAlerts(c *change, g *Group) bool {
 	if c.configuration || g.FirstPublishedAt == nil || g.Status == StatusResolved || g.KeptBack {
 		return false
 	}
 	return slices.ContainsFunc(c.entries, func(e entry) bool {
-		return slices.Contains(ReachEvents, e.Event) && e.Reason != ReasonMinimumSeverity
+		return (slices.Contains(ReachEvents, e.Event) && e.Reason != ReasonMinimumSeverity) ||
+			e.Event == EventMaintenanceEnded
 	})
 }
 
 // grows is how the change's lifecycle events grow the reach (C-26.FR-4): rise when one raised the Severity level, which
 // adds every Destination whose condition the level now meets, and the Teams that joined, which add only the
-// Destinations of their entries.
+// Destinations of their entries. The release of a Maintenance window counts as a rise: every Destination the reach has
+// without a Root message is one it reached meanwhile, by a rise or a Team that joined while destination_joined waited
+// (C-34.FR-19, C-26.FR-5).
 func (c *change) grows() (rise bool, teams []int64) {
 	for _, e := range c.entries {
 		switch {
-		case e.Event == EventSeverityRaised || e.Event == EventUrgencyRaised:
+		case e.Event == EventSeverityRaised || e.Event == EventUrgencyRaised || e.Event == EventMaintenanceEnded:
 			rise = true
 		case e.Event == EventTeamJoined && e.TeamID != nil:
 			teams = append(teams, *e.TeamID)

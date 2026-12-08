@@ -698,6 +698,21 @@ func MaintenanceNote(m Message, until time.Time) Message {
 	return m
 }
 
+// ReleasedNote adds to m the mark of a Root message first published when no Maintenance window kept its Alert Group
+// back any more (C-34.FR-18): "Published after a Maintenance window that ended at {time}", with end in m's time zone,
+// or "Published after a Maintenance window" when no window's end released it, end nil (C-34.FR-18 as revised). Like
+// the notes of a late or republished Root message it is added at call time and never changes the hash of the Desired
+// state; unlike them it is added to every call of the delivery, its Publication and its edits, so that it stays, and
+// the `layout` a bridge receives carries it among its notices (C-29.FR-8).
+func ReleasedNote(m Message, end *time.Time) Message {
+	note := T(m.Language, "notice.maintenanceReleased", nil)
+	if end != nil {
+		note = T(m.Language, "notice.maintenanceEnded", Args{"time": NoteTime(*end, m.TimeZone)})
+	}
+	m.Notices = append(append([]string{}, m.Notices...), note)
+	return m
+}
+
 // DeletedNote adds the note of a Root message published again after it was deleted in the messenger (C-11.FR-13).
 func DeletedNote(m Message, at time.Time) Message {
 	m.Notices = append(m.Notices, T(m.Language, "notice.deleted", Args{"time": NoteTime(at, m.TimeZone)}))
