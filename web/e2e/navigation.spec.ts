@@ -178,9 +178,9 @@ test("the main navigation scrolls inside itself in Russian, and both sub-navigat
     // The ten Russian entries are wider than the room the header leaves them at 1280 px: the navigation scrolls inside
     // itself, as on a phone, the page does not, and its last entry scrolls into view.
     await expectNoHorizontalScroll(page);
-    const last = entry(page, "Организация", "Основная");
-    await last.scrollIntoViewIfNeeded();
-    await expect(last).toBeInViewport();
+    const organization = entry(page, "Организация", "Основная");
+    await organization.scrollIntoViewIfNeeded();
+    await expect(organization).toBeInViewport();
     await shot(page, "navigation-admin-1280-ru");
     await entry(page, "Доступ", "Основная").click();
     await expect(page).toHaveURL(`${APP}/admin/users`);
