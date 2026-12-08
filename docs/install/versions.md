@@ -197,7 +197,8 @@ while the schema is still dirty.
 
     Migration 0067 records what the release of an Alert Group that no Maintenance window keeps back any more does to
     its deliveries: the mark "Published after a Maintenance window" of its Root messages and the reason "resolved
-    during a Maintenance window" of a delivery never posted, none after the upgrade, and lets a Thread reply say that
+    during a Maintenance window" of a delivery never posted, none after the upgrade, marks the Alert Groups created
+    while a window kept them back, which count toward no Storm even once released, and lets a Thread reply say that
     the window ended. It is expand only: a 0.2.2 replica that still runs during a rolling update neither reads nor
     writes the new columns. It runs in three transactions under a `lock_timeout` of 5 seconds: the first adds the
     columns and the new CHECKs, the second validates them, the third drops the CHECK of the Thread replies they

@@ -107,9 +107,11 @@ type (
 		severity  string
 		// createdLoudness is the loudness its created entry was recorded with, empty for none (GetCreatedLoudness).
 		createdLoudness string
-		// keptBack is alert_groups.kept_back, and maintenanceUntil the end GetMaintenanceUntil reads, zero for none.
+		// keptBack is alert_groups.kept_back, and maintenanceUntil the end GetMaintenanceUntil reads, zero for none;
+		// createdKeptBack is alert_groups.created_kept_back, set by a creation kept back and never cleared.
 		keptBack         bool
 		maintenanceUntil time.Time
+		createdKeptBack  bool
 	}
 	fakeDelivery struct {
 		id, dest, group                     int64
@@ -573,7 +575,7 @@ func (f *fakeDB) ReleaseMaintenance(_ context.Context, arg dbgen.ReleaseMaintena
 		case arg.Resolved && unpublished && d.started == nil:
 			reason := delivery.WithheldResolved
 			d.state, d.withheldReason, d.heldBy = "withheld", &reason, 0
-		case arg.Publish && !arg.Resolved && unpublished:
+		case arg.Publish && !arg.Resolved && unpublished && d.started == nil:
 			d.heldBy = arg.HeldByStormID.Int64
 			d.loud = pgtype.Bool{Bool: arg.Loud, Valid: true}
 			d.byConfiguration = false

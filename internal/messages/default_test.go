@@ -337,8 +337,9 @@ func TestMaintenanceMarkOnTheDefault(t *testing.T) {
 // a Root message first published at the release, "Published after a Maintenance window that ended at {time}" in the
 // Organization's time zone, or "Published after a Maintenance window" when no window ended, follows the notices of the
 // status in every markup and keeps the buttons; the Thread reply of the release of an Alert Group published before
-// says "The Maintenance window ended: still firing, {N} alerts" when a window's end, early close, change or deletion
-// released it and "No longer kept back by a Maintenance window: still firing, {N} alerts" otherwise, with {N} its
+// says "The Maintenance window ended: still firing, {N} alerts" when a window's end, early close or deletion released
+// it and "No longer kept back by a Maintenance window: still firing, {N} alerts" otherwise, a change that leaves the
+// window running included, with {N} its
 // Alerts firing now and Russian plurals; a failed read of its entry is returned.
 func TestMaintenanceReleaseTexts(t *testing.T) {
 	r := newRenderer(t)
@@ -374,7 +375,7 @@ func TestMaintenanceReleaseTexts(t *testing.T) {
 	}{
 		{"en", "window_ended", 1, "The Maintenance window ended: still firing, 1 alert"},
 		{"en", "window_closed", 3, "The Maintenance window ended: still firing, 3 alerts"},
-		{"en", "window_changed", 2, "The Maintenance window ended: still firing, 2 alerts"},
+		{"en", "window_changed", 2, "No longer kept back by a Maintenance window: still firing, 2 alerts"},
 		{"en", "team_joined", 2, "No longer kept back by a Maintenance window: still firing, 2 alerts"},
 		{"en", "urgent", 1, "No longer kept back by a Maintenance window: still firing, 1 alert"},
 		{"ru", "window_deleted", 1, "Окно обслуживания закончилось: ещё горит 1 алерт"},

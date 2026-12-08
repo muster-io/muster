@@ -6923,12 +6923,12 @@ func TestIntegrationDeliveriesHeldByMaintenance(t *testing.T) {
 	})
 }
 
-// TestIntegrationDeliveriesMaintenanceRelease runs 0067 over a database at 66 with a delivery and a Thread reply: up
-// keeps them, with published_after_maintenance_at and withheld_reason null, replaces thread_replies_event_v2_check by
-// thread_replies_event_v3_check, validated, which takes a reply of maintenance_ended, and adds
-// deliveries_withheld_reason_check, validated, which takes resolved_in_maintenance and null and refuses any other
-// reason. Down deletes the replies of maintenance_ended, keeps the others, restores thread_replies_event_v2_check,
-// validated, and drops the columns and the CHECKs of 0066; up runs again.
+// TestIntegrationDeliveriesMaintenanceRelease runs 0067 over a database at 66 with an Alert Group, a delivery and a
+// Thread reply: up keeps them, with published_after_maintenance_at and withheld_reason null and created_kept_back
+// false, replaces thread_replies_event_v2_check by thread_replies_event_v3_check, validated, which takes a reply of
+// maintenance_ended, and adds deliveries_withheld_reason_check, validated, which takes resolved_in_maintenance and null
+// and refuses any other reason. Down deletes the replies of maintenance_ended, keeps the others, restores
+// thread_replies_event_v2_check, validated, and drops the columns and the CHECKs of 0067; up runs again.
 func TestIntegrationDeliveriesMaintenanceRelease(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		e := newMigrationEnv(t, s, 66)
@@ -6985,6 +6985,10 @@ func TestIntegrationDeliveriesMaintenanceRelease(t *testing.T) {
 			WHERE published_after_maintenance_at IS NULL AND withheld_reason IS NULL`); got != 1 {
 			t.Errorf("the existing delivery: %d with the new columns null", got)
 		}
+		if got := e.count(t, `SELECT count(*) FROM alert_groups WHERE NOT created_kept_back`); got != 1 {
+			t.Errorf("the existing alert group: %d not created kept back", got)
+		}
+		e.exec(t, `UPDATE alert_groups SET created_kept_back = true`)
 		e.exec(t, reply("maintenance_ended"))
 		e.exec(t, `UPDATE deliveries SET state = 'withheld', withheld_reason = 'resolved_in_maintenance',
 			published_after_maintenance_at = '-infinity'`)
@@ -7011,7 +7015,8 @@ func TestIntegrationDeliveriesMaintenanceRelease(t *testing.T) {
 			t.Errorf("after down: %s", got)
 		}
 		left := e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
-			AND table_name = 'deliveries' AND column_name IN ('published_after_maintenance_at', 'withheld_reason')`)
+			AND ((table_name = 'deliveries' AND column_name IN ('published_after_maintenance_at', 'withheld_reason'))
+				OR (table_name = 'alert_groups' AND column_name = 'created_kept_back'))`)
 		if left != 0 {
 			t.Errorf("after down: %d of the columns left", left)
 		}

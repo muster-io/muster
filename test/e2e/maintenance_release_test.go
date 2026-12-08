@@ -45,7 +45,8 @@ const (
 //   - a window closed early releases G8 with the mark of its close; under a window that lets Urgent Alert Groups through,
 //     G9, never published, is published at once by its rise to critical with "Published after a Maintenance window",
 //     which names no time, and G10, published before, gets "No longer kept back by a Maintenance window: still firing,
-//     {N} alerts" (C-34.FR-18, FR-19 as revised, AC-12).
+//     {N} alerts" (C-34.FR-18, FR-19 as revised, AC-12); urgent_passes turned on in an active window releases G11,
+//     critical, with window_changed and the mark without a time, as that window goes on.
 func TestMaintenanceRelease(t *testing.T) {
 	h := Start(t, DevProcess)
 	r := h.Replicas[0]
@@ -354,5 +355,25 @@ func TestMaintenanceRelease(t *testing.T) {
 		if x.Event == "maintenance_ended" && x.Loudness != "loud" {
 			t.Errorf("maintenance_ended of G9 is %s", x.Loudness)
 		}
+	}
+
+	// urgent_passes turned on in an active window: G11, created during it as critical, is released at once with
+	// window_changed and published with "Published after a Maintenance window", which names no time, as the window
+	// goes on.
+	advance(t, r, 120)
+	w4, end4 := open(time.Hour, false)
+	g11 := c.fire("r11", "RelChanged", nil, labels("g11", "g11-a", "critical"))
+	if got := e.alertGroup(g11); got["kept_back"] != true {
+		t.Fatalf("G11 is not kept back")
+	}
+	start4 := api.json(http.MethodGet, windows+"/"+w4, "", http.StatusOK)["start"].(string)
+	api.json(http.MethodPut, windows+"/"+w4, fmt.Sprintf(`{"object":{"type":"route","id":%q},"start":%q,"end":%q,
+		"urgent_passes":true}`, rt, start4, end4.Format(time.RFC3339)), http.StatusOK, "If-Match", `"1"`)
+	eventually(t, "the publication of G11 at once, without a time", func() bool {
+		ps := c.br.posted("RelChanged")
+		return len(ps) == 1 && hasPrefix(brLayout(ps[0]), releasedNoTime) && !hasPrefix(brLayout(ps[0]), releasedEnded)
+	})
+	if w := api.json(http.MethodGet, windows+"/"+w4, "", http.StatusOK); w["state"] != "active" {
+		t.Errorf("the changed window %v", w["state"])
 	}
 }

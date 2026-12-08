@@ -288,9 +288,11 @@ func (s *Service) retireSummaries(ctx context.Context, q queries, routeID int64,
 // entry of a Destination taken off it, or every Team's entry when the option was turned off — gets the final edit when
 // no entry still names its Destination (settle); a Destination taken off the Route then has the summary of an active
 // Storm retired once nothing of the Route is kept current there. A changed condition removes nothing; a fallen level
-// gains no Destination its condition no longer meets. An Alert Group that Maintenance windows keep back gains no
-// Destination once it was published, and before that gains one held by the windows instead of a Storm, with no Storm
-// summary, for its first Publication at their release (C-34.FR-11, FR-12). Locks: after the Route's membership lock,
+// gains no Destination its condition no longer meets. An Alert Group that Maintenance windows keep back gains the
+// Destination held by the windows instead of a Storm, with no Storm summary (C-34.FR-11, FR-12): before its first
+// Publication, as part of that Publication at their release; after it, as a Quiet Publication that their release
+// publishes with no destination_joined, which a Destination with a delivery does not record (C-26.FR-5, FR-6,
+// C-34.FR-19). Locks: after the Route's membership lock,
 // the membership locks of the Teams of its open Alert Groups shared, by Team id, when the Route delivers to the Teams,
 // so that no Team save commits between the read of its entries and the deliveries; then the Route's active Storm FOR
 // SHARE (LockActiveStorm), before any delivery is written, as in the lock order of worker.go: a calm check waits until
@@ -374,11 +376,6 @@ func (s *Service) RouteDestinationsChanged(ctx context.Context, tx dbgen.DBTX, c
 		var heldBy *int64
 		if g.Held && !g.KeptBack {
 			heldBy = &st.id
-		}
-		if g.KeptBack && !g.Unpublished {
-			// Published before Maintenance windows kept it back: nothing new is published for it until they release it
-			// (C-34.FR-11); its Root messages are kept current.
-			continue
 		}
 		gained, err := s.gain(ctx, tx, q, view, n.reach(g.SeverityLevel, g.TeamIds), touched, had[g.ID], n, heldBy,
 			now)

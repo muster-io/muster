@@ -1183,6 +1183,7 @@ func TestDriver(t *testing.T) {
 		c.execs[198] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (66, false)" ||
 		c.execs[199] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (67, true)" ||
 		!strings.Contains(c.execs[200], "ADD COLUMN published_after_maintenance_at timestamptz") ||
+		!strings.Contains(c.execs[200], "ADD COLUMN created_kept_back boolean NOT NULL DEFAULT false") ||
 		!strings.Contains(c.execs[200], "thread_replies_event_v3_check") ||
 		c.execs[201] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (67, false)" {
 		t.Errorf("statements %q", c.execs)

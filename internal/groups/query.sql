@@ -174,7 +174,8 @@ VALUES (
 )
 RETURNING id;
 
--- SaveGroup writes the state of an Alert Group after a change.
+-- SaveGroup writes the state of an Alert Group after a change; @created_kept_back marks the one its creation made kept
+-- back, which nothing clears (C-34.FR-12).
 -- name: SaveGroup :exec
 UPDATE alert_groups
 SET route_id = @route_id, moved_from_route_id = sqlc.narg('moved_from_route_id'), title = @title,
@@ -203,7 +204,8 @@ SET route_id = @route_id, moved_from_route_id = sqlc.narg('moved_from_route_id')
     first_published_at = sqlc.narg('first_published_at'), ack_timeout_started_at = sqlc.narg('ack_timeout_started_at'),
     ack_timeout_notices_sent = @ack_timeout_notices_sent, unclaimed = @unclaimed, reminders_sent = @reminders_sent,
     reminders_unanswered = @reminders_unanswered, last_reminder_at = sqlc.narg('last_reminder_at'),
-    owner_answered_at = sqlc.narg('owner_answered_at'), chain_generation = @chain_generation, kept_back = @kept_back
+    owner_answered_at = sqlc.narg('owner_answered_at'), chain_generation = @chain_generation, kept_back = @kept_back,
+    created_kept_back = created_kept_back OR @created_kept_back::boolean
 WHERE org_id = @org_id AND id = @id;
 
 -- IsActiveUser reports whether a User can still own an Alert Group: a disabled or deleted Owner has no

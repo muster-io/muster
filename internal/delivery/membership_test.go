@@ -97,6 +97,7 @@ func (f *fakeDB) RejoinDelivery(_ context.Context, arg dbgen.RejoinDeliveryParam
 			d.byConfiguration, d.heldMaintenance = false, false
 			d.actualStatus, d.pastEditWindow, d.restarted = nil, false, nil
 			d.attempts, d.firstFailed, d.errorClass, d.lastError = 0, nil, nil, nil
+			d.publishedAfter = pgtype.Timestamptz{}
 		}
 		d.lateNote, d.desiredRetire, d.state, d.next, d.updated = false, false, "pending", arg.Now, arg.Now
 		d.configOnly, d.withheldReason = false, nil
@@ -1530,10 +1531,11 @@ func TestJoinRefreshesTheStoredMessage(t *testing.T) {
 }
 
 // TestRouteMembershipKeptBack is C-34.FR-11 and C-26.FR-6 for a Destination added to a Route while Maintenance windows
-// keep its Alert Groups back: one published before is not published there — nothing new is delivered for it until the
-// release — while one never published gets the delivery there held with its others, for its first Publication at the
-// release, by the windows and not by a Storm; the Root messages they have are not touched, and a Destination taken
-// off the Route still gives them their final edit.
+// keep its Alert Groups back: nothing new is delivered for them until the release — one published before gets its
+// Quiet Publication there held by the windows, which their release publishes (TestReleaseAddedByConfiguration), and
+// one never published gets the delivery there held with its others, for its first Publication at the release — by the
+// windows and not by a Storm; the Root messages they have are not touched, and a Destination taken off the Route still
+// gives them their final edit.
 func TestRouteMembershipKeptBack(t *testing.T) {
 	e := memberEnv(t)
 	e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
@@ -1551,8 +1553,9 @@ func TestRouteMembershipKeptBack(t *testing.T) {
 	e.db.routeDests[routeID] = []int64{destMM, destWH}
 	e.changed(t, routeID, []int64{destWH}, nil)
 	e.round(t)
-	if d := e.deliveryOf(groupID, destWH); d != nil {
-		t.Errorf("published before: a delivery in the added Destination %+v", d)
+	if d := e.deliveryOf(groupID, destWH); d == nil || !d.heldMaintenance || d.heldBy != 0 || d.state != "pending" ||
+		!d.loud.Valid || d.loud.Bool || d.publishedAfter.Valid {
+		t.Errorf("published before: the delivery in the added Destination %+v", d)
 	}
 	if d := e.deliveryOf(22, destWH); d == nil || !d.heldMaintenance || d.heldBy != 0 || d.state != "pending" {
 		t.Errorf("never published: the delivery in the added Destination %+v", d)
@@ -1625,5 +1628,105 @@ func TestReleaseJoined(t *testing.T) {
 			!slices.Equal(pub.Message.Notices, []string{"Published after a Maintenance window that ended at 14:30"}) {
 			t.Errorf("the first publication in %d %+v", dest, pub)
 		}
+	}
+}
+
+// destAdded is a Mattermost Destination of the reach tests that a save adds to the Route.
+const destAdded = 16
+
+// TestReleaseAddedByConfiguration is C-26.FR-5, FR-6 and C-34.FR-19 for an Alert Group published before its window: a
+// Destination that a change of configuration adds while it is kept back — a Route entry, a changed Minimum severity,
+// the evaluation of the Teams on a save — gets a Quiet Publication there held by the windows, which publishes nothing
+// while it is kept back and which the dispatcher counts as a delivery, so that it records no destination_joined there
+// at the release (ListReachEntries). The release publishes each Quietly, without Mentions, the mark of a first
+// Publication or the Thread reply of the end, which goes only where the Alert Group has a Root message, edited.
+// A Destination that a rise or a Team brought by its Alerts reaches waits for its destination_joined instead
+// (TestEnqueueKeptBackAddsNoDestination, TestReleaseJoined).
+func TestReleaseAddedByConfiguration(t *testing.T) {
+	e := reachEnv(t)
+	conn := int64(connID)
+	e.db.dests[destAdded] = &fakeDest{id: destAdded, publicID: "DSAAAAAAAAAA16", name: "added",
+		typ: delivery.TypeMattermost, connection: &conn, health: "healthy", limit: 600, per: 60}
+	e.render(t, e.leveled(groups.StatusFiring, "warning", false), groups.System, false, nil, created())
+	e.round(t)
+	g := e.leveled(groups.StatusFiring, "warning", true)
+	e.db.groups[groupID].published = true
+	e.renderKeptBack(t, g, nil, maintenanceStarted(2))
+	e.round(t)
+	e.rec.Reset()
+
+	e.db.routeDests[routeID] = []int64{destMM, destCritical, destAdded}
+	e.changed(t, routeID, []int64{destAdded}, nil)
+	g = e.leveled(groups.StatusFiring, "critical", true)
+	e.renderKeptBack(t, g, nil, groups.Recorded{Seq: 3, Event: groups.EventSeverityRaised, Loudness: groups.Quiet,
+		Reason: groups.ReasonMinimumSeverity})
+	if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System, Configuration: true,
+		Teams: []int64{teamPayments}, KeptBack: true, Events: []groups.Recorded{{Seq: 4,
+			Event: groups.EventTeamJoined, Loudness: groups.Quiet, Team: teamPayments}}}); err != nil {
+		t.Fatal(err)
+	}
+	e.round(t)
+	added := []int64{destCritical, destTeamCrit, destAdded}
+	for _, dest := range added {
+		if d := e.deliveryOf(groupID, dest); d == nil || !d.heldMaintenance || d.state != "pending" ||
+			!d.loud.Valid || d.loud.Bool || d.heldBy != 0 || d.publishedAfter.Valid {
+			t.Errorf("the delivery a change of configuration added in %d %+v", dest, d)
+		}
+	}
+	if calls := e.rec.Calls(); slices.ContainsFunc(calls, func(c deliverytest.Call) bool {
+		return c.Method != deliverytest.MethodUpdate || c.Destination.ID != destMM
+	}) {
+		t.Errorf("delivered while kept back %+v", calls)
+	}
+
+	e.rec.Reset()
+	e.releaseKeptBack(g)
+	e.render(t, g, groups.System, false, []int64{teamPayments},
+		endedEvent(5, groups.StatusFiring, groups.CauseWindowEnded))
+	for range 2 {
+		e.round(t)
+	}
+	for _, dest := range added {
+		if pub := e.published(t, dest); pub.Loudness != groups.Quiet || len(pub.Mentions) != 0 ||
+			len(pub.Message.Notices) != 0 || len(e.callsTo(dest)) != 1 {
+			t.Errorf("the release in %d %+v", dest, e.callsTo(dest))
+		}
+	}
+	if calls := e.callsTo(destMM); callMethods(calls) != "update,reply" || calls[1].Loudness != groups.Loud ||
+		!strings.Contains(textOf(calls[1]), "#7 maintenance_ended") {
+		t.Errorf("the root message it had %+v", calls)
+	}
+}
+
+// TestRejoinAfterRelease is C-34.FR-18 with C-11.FR-14: the Root message of a first Publication at a release carries
+// its mark; its Destination taken off the Route and named again publishes the Alert Group there afresh, without the
+// mark, which belonged to the Root message it retired (RejoinDelivery).
+func TestRejoinAfterRelease(t *testing.T) {
+	e := memberEnv(t)
+	e.renderKeptBack(t, e.group(groups.StatusFiring, "a"), nil, created(), maintenanceStarted(2))
+	g := e.group(groups.StatusFiring, "a")
+	e.releaseKeptBack(g)
+	e.enqueue(t, g, groups.System, endedEvent(3, groups.StatusFiring, groups.CauseWindowEnded))
+	e.round(t)
+	if pub := e.published(t, destMM); !slices.Equal(pub.Message.Notices,
+		[]string{releasedMarkText(groups.CauseWindowEnded)}) {
+		t.Fatalf("the publication at the release %+v", pub)
+	}
+	e.db.routeDests[routeID] = nil
+	e.changed(t, routeID, nil, []int64{destMM})
+	e.round(t)
+	if d := e.deliveryOf(groupID, destMM); d.state != "retired" {
+		t.Fatalf("taken off %+v", d)
+	}
+	e.rec.Reset()
+	e.db.routeDests[routeID] = []int64{destMM}
+	e.changed(t, routeID, []int64{destMM}, nil)
+	e.round(t)
+	again := e.callsTo(destMM)
+	if callMethods(again) != "publish" || len(again[0].Message.Notices) != 0 {
+		t.Errorf("named again %+v", again)
+	}
+	if d := e.deliveryOf(groupID, destMM); d.publishedAfter.Valid {
+		t.Errorf("the mark kept %+v", d)
 	}
 }

@@ -1831,12 +1831,14 @@ WHERE t.org_id = @org_id AND t.id = d.id;
 
 -- Storms (C-11.FR-6; storms, timers kind storm_calm_check, deliveries.storm_id and held_by_storm_id).
 
--- CountRecentGroups counts the Alert Groups of a Route created after @since that no Maintenance window keeps back, the
--- Storm count of the last minute: one kept back counts toward no Storm threshold (C-34.FR-12).
+-- CountRecentGroups counts the Alert Groups of a Route created after @since that no Maintenance window keeps back and
+-- none kept back when they were created, the Storm count of the last minute: one created kept back counts toward no
+-- Storm threshold (C-34.FR-12), even once a window's end released it, since a release never starts a Storm (C-11.FR-6).
 -- name: CountRecentGroups :one
 SELECT count(*)::bigint
 FROM alert_groups
-WHERE org_id = @org_id AND route_id = @route_id AND created_at > @since::timestamptz AND NOT kept_back;
+WHERE org_id = @org_id AND route_id = @route_id AND created_at > @since::timestamptz AND NOT kept_back
+  AND NOT created_kept_back;
 
 -- JoinStorm adds a new Alert Group to the active Storm of a Route, counting it Urgent when it is, and records it among
 -- the Alert Groups the Storm counts. No row when the Route has no active Storm.
@@ -1973,14 +1975,14 @@ FOR NO KEY UPDATE OF s;
 
 -- GetStormRankTime is when the @rank-th most recent Alert Group of a Route created after @floor that no Maintenance
 -- window keeps back was created: one more than the Storm threshold, so that the count of the last minute fell to the
--- threshold one minute after it. The Alert Groups kept back count toward no Storm (C-34.FR-12), here as in
--- CountRecentGroups, so those created while the Storm runs do not keep it from calming.
+-- threshold one minute after it. The Alert Groups kept back, or created so, count toward no Storm (C-34.FR-12), here
+-- as in CountRecentGroups, so those created while the Storm runs do not keep it from calming, released or not.
 -- name: GetStormRankTime :one
 SELECT x.created_at
 FROM (SELECT g.created_at, row_number() OVER (ORDER BY g.created_at DESC, g.id DESC) AS n
       FROM alert_groups g
       WHERE g.org_id = @org_id AND g.route_id = @route_id AND g.created_at > @floor::timestamptz
-        AND NOT g.kept_back) AS x
+        AND NOT g.kept_back AND NOT g.created_kept_back) AS x
 WHERE x.n = @rank::bigint;
 
 -- SetStormCalmSince records since when the count of a Storm stayed at or below the threshold, null while it does not.
@@ -2133,7 +2135,8 @@ WHERE org_id = @org_id AND id = @id;
 -- once, or when it waits out the backoff of a counted Transient error (attempts > 0) at that time or a later wait set
 -- since (C-11.FR-8). One published afresh is not held by a Maintenance window: the change of its Desired state that
 -- follows holds it while its Alert Group is kept back, and the worker holds it if none does (C-34.FR-11); a withheld
--- one loses the reason it was withheld for (withheld_reason, C-34.FR-17).
+-- one loses the reason it was withheld for (withheld_reason, C-34.FR-17), and one published afresh the mark of a
+-- first Publication at a release (published_after_maintenance_at, C-34.FR-18), which its new Root message is not.
 -- name: RejoinDelivery :execrows
 UPDATE deliveries
 SET message_id               = CASE WHEN state IN ('retired', 'withheld') THEN NULL ELSE message_id END,
@@ -2159,6 +2162,10 @@ SET message_id               = CASE WHEN state IN ('retired', 'withheld') THEN N
     held_by_storm_id         = CASE WHEN state IN ('retired', 'withheld') THEN sqlc.narg('held_by_storm_id')::bigint END,
     held_by_maintenance      = held_by_maintenance AND state NOT IN ('retired', 'withheld'),
     withheld_reason          = NULL,
+    published_after_maintenance_at = CASE
+                                         WHEN state IN ('retired', 'withheld') THEN NULL
+                                         ELSE published_after_maintenance_at
+                                     END,
     attempts                 = CASE WHEN state IN ('retired', 'withheld') THEN 0 ELSE attempts END,
     first_failed_at          = CASE WHEN state IN ('retired', 'withheld') THEN NULL ELSE first_failed_at END,
     last_error_class         = CASE WHEN state IN ('retired', 'withheld') THEN NULL ELSE last_error_class END,
@@ -2391,7 +2398,7 @@ FROM (SELECT x.id,
              (@resolved::boolean AND x.state IN ('pending', 'not_delivered') AND x.published_at IS NULL
               AND x.publication_started_at IS NULL) AS withhold,
              (@publish::boolean AND NOT @resolved::boolean AND x.state IN ('pending', 'not_delivered')
-              AND x.published_at IS NULL) AS publish
+              AND x.published_at IS NULL AND x.publication_started_at IS NULL) AS publish
       FROM deliveries x
       WHERE x.org_id = @org_id AND x.alert_group_id = @alert_group_id::bigint
       ORDER BY x.destination_id

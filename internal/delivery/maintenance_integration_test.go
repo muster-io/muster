@@ -686,7 +686,7 @@ func (l *live) releasedRow(t *testing.T, public string, dest int64) string {
 // edits, and no Storm starts nor any Storm summary is posted; their first Publication marks them published; the one
 // published before has its Root message edited without the mark of the window and gets exactly one Loud Thread reply
 // "The Maintenance window ended: still firing, 1 alert". A withheld delivery published after all, by a Reopen, loses
-// its reason (SetDesired).
+// its reason (SetDesired), and one published afresh in a Destination that joins again its mark (RejoinDelivery).
 func TestIntegrationMaintenanceRelease(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		l := setupLive(t, s)
@@ -816,6 +816,17 @@ func TestIntegrationMaintenanceRelease(t *testing.T) {
 		}
 		if got := l.releasedRow(t, gone, l.dests[0]); !strings.HasPrefix(got, "pending - ") {
 			t.Errorf("joined again: %s", got)
+		}
+		// A Root message first published at a release, retired and joined again, is published afresh without the
+		// mark, which belonged to the Root message it retired.
+		l.exec(t, `UPDATE deliveries SET state = 'retired', published_after_maintenance_at = '-infinity',
+			lease_owner = NULL, lease_until = NULL WHERE id = $1`, id)
+		if _, err := deliverydb.New(l.d.Pool).RejoinDelivery(ctx, deliverydb.RejoinDeliveryParams{OrgID: l.orgID,
+			AlertGroupID: gid, DestinationID: l.dests[0], Now: l.business.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Fields(l.releasedRow(t, gone, l.dests[0])); got[0] != "pending" || got[5] != "-" {
+			t.Errorf("joined again after its release: %v", got)
 		}
 		for _, published := range []bool{false, true} {
 			withhold()
@@ -975,6 +986,133 @@ func TestIntegrationMaintenanceReleaseJoined(t *testing.T) {
 			!strings.Contains(replies[0].Message.Text(),
 				"No longer kept back by a Maintenance window: still firing, 2 alerts") {
 			t.Errorf("the reply of the release %+v", replies)
+		}
+	})
+}
+
+// TestIntegrationMaintenanceReleaseConfiguration is C-26.FR-5, FR-6 and C-34.FR-19 on PostgreSQL: a Destination added
+// to the Route while a window keeps back an Alert Group published before it gets a Quiet Publication there held by the
+// window, which publishes nothing; at the end of the window the dispatcher records no destination_joined there, as it
+// has a delivery (ListReachEntries), and the release publishes it Quietly, without the mark of a first Publication or
+// the Thread reply of the end, which goes only to the Destination where it had a Root message.
+func TestIntegrationMaintenanceReleaseConfiguration(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupLive(t, s)
+		l.fresh(t, 1000, 1)
+		w := l.withWindows()
+		l.fire(t, "cfg", "CfgPub/a")
+		pub := l.group(t, "CfgPub")
+		l.both(t)
+		end := l.business.Now().Add(30 * time.Minute)
+		w.open(t, end, false)
+		l.both(t)
+		l.rec.Reset()
+		if _, err := l.setDestinations(t, routePublicIDOf(t, l), "DSAAAAAAAAAAA1", "DSAAAAAAAAAAA2"); err != nil {
+			t.Fatal(err)
+		}
+		if got := l.releasedRow(t, pub, l.dests[1]); got != "pending - t false f - t" {
+			t.Errorf("the destination added while kept back: %s", got)
+		}
+		l.both(t)
+		if calls := l.rec.Calls(); len(calls) != 0 {
+			t.Errorf("delivered while kept back %+v", calls)
+		}
+
+		l.business.Set(end.Add(time.Minute))
+		w.moments(t)
+		if n := l.joinedIn(t, pub, l.dests[1]); n != 0 {
+			t.Errorf("%d destination_joined in the destination a change of configuration added", n)
+		}
+		for range 3 {
+			l.both(t)
+		}
+		var added, replies int
+		for _, c := range l.rec.Calls() {
+			switch {
+			case c.Method == deliverytest.MethodPublish && c.Destination.ID == l.dests[1]:
+				if c.Loudness != groups.Quiet || len(c.Mentions) != 0 ||
+					strings.Contains(c.Message.Text(), "Maintenance window") {
+					t.Errorf("the publication at the release %+v\n%s", c, c.Message.Text())
+				}
+				added++
+			case c.Method == deliverytest.MethodReply:
+				if c.Destination.ID != l.dests[0] || c.Loudness != groups.Loud ||
+					!strings.Contains(c.Message.Text(), "The Maintenance window ended: still firing, 1 alert") {
+					t.Errorf("the reply of the end %+v", c)
+				}
+				replies++
+			case c.Method == deliverytest.MethodUpdate && c.Destination.ID == l.dests[0]:
+			default:
+				t.Errorf("an unexpected call %+v", c)
+			}
+		}
+		if added != 1 || replies != 1 {
+			t.Errorf("%d publications in the added destination and %d replies, want 1 and 1", added, replies)
+		}
+	})
+}
+
+// TestIntegrationMaintenanceReleaseInFlight is C-34.FR-18 on PostgreSQL for a first Publication that started before a
+// window kept its Alert Group back and whose outcome is still unknown: the release ends its hold and makes it due, but
+// neither marks it nor changes the loudness it started with (ReleaseMaintenance), as its Root message may already be
+// posted.
+func TestIntegrationMaintenanceReleaseInFlight(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupLive(t, s)
+		l.fresh(t, 1000, 1)
+		w := l.withWindows()
+		l.fire(t, "flight", "Flight/a")
+		g := l.group(t, "Flight")
+		l.exec(t, `UPDATE deliveries SET publication_started_at = $1`, l.real.Now())
+		l.ack(t, g)
+		end := l.business.Now().Add(30 * time.Minute)
+		w.open(t, end, false)
+		if got := l.releasedRow(t, g, l.dests[0]); got != "pending - t true f - t" {
+			t.Fatalf("held in flight: %s", got)
+		}
+		l.business.Set(end.Add(time.Minute))
+		w.moments(t)
+		if got := l.releasedRow(t, g, l.dests[0]); got != "pending - f true f - f" {
+			t.Errorf("released in flight: %s", got)
+		}
+	})
+}
+
+// TestIntegrationStormAfterRelease is C-34.FR-12 and C-11.FR-6 on PostgreSQL: on a Route whose route.storm_threshold is
+// 2, three Alert Groups created in the last minute of a window are stored as created kept back, and once its end
+// released them they still count toward no Storm (CountRecentGroups): an Alert Group created right after the end counts
+// alone, so no Storm starts and every one is published on its own.
+func TestIntegrationStormAfterRelease(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupLive(t, s)
+		l.fresh(t, 1000, 1)
+		w := l.withWindows()
+		l.exec(t, `UPDATE routes SET storm_threshold = 2 WHERE id = $1`, l.routeID)
+		end := l.business.Now().Add(10 * time.Minute)
+		w.open(t, end, false)
+		l.business.Set(end.Add(-30 * time.Second))
+		l.fire(t, "late", "LateOne/a", "LateTwo/a", "LateThree/a")
+		if n := l.count(t, `SELECT count(*) FROM alert_groups WHERE created_kept_back AND kept_back`); n != 3 {
+			t.Fatalf("%d alert groups created kept back, want 3", n)
+		}
+		l.business.Set(end.Add(time.Second))
+		w.moments(t)
+		if n := l.count(t, `SELECT count(*) FROM alert_groups WHERE created_kept_back AND NOT kept_back`); n != 3 {
+			t.Fatalf("%d alert groups released, want 3", n)
+		}
+		l.fire(t, "after", "AfterOne/a")
+		for range 3 {
+			l.both(t)
+		}
+		if n := l.count(t, `SELECT count(*) FROM storms`); n != 0 {
+			t.Errorf("a storm started after the release: %d", n)
+		}
+		if n := l.count(t, `SELECT count(*) FROM alert_groups WHERE created_kept_back AND public_id = $1`,
+			l.group(t, "AfterOne")); n != 0 {
+			t.Errorf("the alert group after the end stored as created kept back")
+		}
+		if pubs := only(l.rec.Calls(), deliverytest.MethodPublish); len(pubs) != 4 {
+			t.Errorf("%d publications, want 4: %+v", len(pubs), pubs)
 		}
 	})
 }

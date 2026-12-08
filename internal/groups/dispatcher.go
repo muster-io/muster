@@ -308,6 +308,10 @@ type Group struct {
 	// noTeams says that the Alert Group has no Team without reading them: this transaction created it, and no Team
 	// joined it since (joinTeams). An Alert Group read from the database has it unset.
 	noTeams bool
+	// createdKeptBack says that this transaction created the Alert Group kept back (keepBackAfter), which SaveGroup
+	// records in alert_groups.created_kept_back and never clears, so that it counts toward no Storm of its Route, even
+	// once released (C-34.FR-12, C-11.FR-6). An Alert Group read from the database has it unset.
+	createdKeptBack bool
 }
 
 // groupOf reads a locked row.
@@ -371,7 +375,7 @@ func (g *Group) saveParams(orgID int64) dbgen.SaveGroupParams {
 		AckTimeoutStartedAt: timestamptz(g.AckTimeoutStartedAt), AckTimeoutNoticesSent: g.AckTimeoutNoticesSent,
 		Unclaimed: g.Unclaimed, RemindersSent: g.RemindersSent, RemindersUnanswered: g.RemindersUnanswered,
 		LastReminderAt: timestamptz(g.LastReminderAt), OwnerAnsweredAt: timestamptz(g.OwnerAnsweredAt),
-		ChainGeneration: g.ChainGeneration, KeptBack: g.KeptBack,
+		ChainGeneration: g.ChainGeneration, KeptBack: g.KeptBack, CreatedKeptBack: g.createdKeptBack,
 	}
 	if g.Prior != nil {
 		p.PriorStatus = pgtype.Text{String: string(g.Prior.Status), Valid: true}

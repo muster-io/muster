@@ -137,9 +137,9 @@ func (t *maintenanceStarted) apply(ctx context.Context, q Queries, g *Group, c *
 
 // maintenanceEnded is the system transition by which Maintenance windows stop keeping an Alert Group back
 // (C-34.FR-8, FR-13): it forgets the windows and records maintenance_ended with its cause, the window it names and,
-// for team_joined, the Team; the row of its status decides whether it is Loud. A window's end, early close, change or
-// deletion gives the entry the end of that window, no later than now, the business clock at the release, which the
-// mark of a Root message first published then names (windowEnd, C-34.FR-18). The release is counted in
+// for team_joined, the Team; the row of its status decides whether it is Loud. A window's end, early close or deletion
+// gives the entry the end of that window, which the mark of a Root message first published then names (windowEnd,
+// C-34.FR-18). The release is counted in
 // muster_maintenance_released_total by the Route and its outcome once the transaction committed, through d and after,
 // which a transition made outside a batch or an Alert Group's own moment leaves nil.
 type maintenanceEnded struct {
@@ -176,11 +176,10 @@ func (t *maintenanceEnded) apply(ctx context.Context, q Queries, g *Group, c *ch
 	return t.d.countReleased(ctx, q, g, t.after)
 }
 
-// windowEnd is the end of the window whose end, early close, change or deletion released the Alert Group — its ends_at,
-// which an early close and the deletion of its object set to the time of the close (C-34.FR-3), and no later than the
-// release, since a change that lets Urgent Alert Groups through releases them before the window ends — or nil when
-// another cause released it, whose mark names no time (C-34.FR-18 as revised). A window no longer found ended at the
-// release.
+// windowEnd is the end of the window whose end, early close or deletion released the Alert Group — its ends_at, which
+// an early close and the deletion of its object set to the time of the close (C-34.FR-3), and which a batch that runs
+// late still names — or nil when another cause released it, whose mark names no time (C-34.FR-18 as revised). A window
+// no longer found ended at the release.
 func (t *maintenanceEnded) windowEnd(ctx context.Context, q Queries) (*time.Time, error) {
 	if !windowEnded(t.cause) || t.window == nil {
 		return nil, nil
@@ -190,20 +189,21 @@ func (t *maintenanceEnded) windowEnd(ctx context.Context, q Queries) (*time.Time
 	if err != nil {
 		return nil, fmt.Errorf("read the end of the maintenance window %d: %w", *t.window, err)
 	}
-	if len(rows) > 0 && rows[0].EndsAt.Before(end) {
+	if len(rows) > 0 {
 		end = rows[0].EndsAt.UTC()
 	}
 	return &end, nil
 }
 
-// windowEnded reports whether the cause of a maintenance_ended is a window's end, early close, change or deletion,
-// whose mark and Thread reply say that a window ended (C-34.FR-18, FR-19 as revised); a rise to Urgent, a Team or an
-// Integration that joined and a move are not.
+// windowEnded reports whether the cause of a maintenance_ended is a window's end, early close or deletion, whose mark
+// and Thread reply say that a window ended (C-34.FR-18, FR-19 as revised); a change that lets Urgent Alert Groups
+// through leaves its window running, and a rise to Urgent, a Team or an Integration that joined and a move end no
+// window.
 func windowEnded(cause MaintenanceCause) bool {
 	switch cause {
-	case CauseWindowEnded, CauseWindowClosed, CauseWindowChanged, CauseWindowDeleted:
+	case CauseWindowEnded, CauseWindowClosed, CauseWindowDeleted:
 		return true
-	case CauseUrgent, CauseTeamJoined, CauseIntegrationJoined, CauseMoved:
+	case CauseWindowChanged, CauseUrgent, CauseTeamJoined, CauseIntegrationJoined, CauseMoved:
 	}
 	return false
 }
@@ -303,10 +303,11 @@ func firstWindow(windows []int64) *int64 {
 
 // keepBackAfter decides, after the transition that made the change c of g, whether Maintenance windows keep g back,
 // when the change can alter it (C-34.FR-8): a creation (from is empty) and a move to another Route may make it kept
-// back, which records maintenance_started in c; for an Alert Group kept back, any Alert that joined, a Team that
-// joined or a rise to Urgent may release it, and so may a move, which it returns as the transition to run once the
-// change is recorded. One still kept back takes the windows that keep it back now, without an entry. kept is what the
-// decision reads as it was before the transition; after collects what runs once the transaction committed.
+// back, which records maintenance_started in c, and a creation kept back marks it created so (createdKeptBack), so
+// that it counts toward no Storm even once released (C-34.FR-12); for an Alert Group kept back, any Alert that joined,
+// a Team that joined or a rise to Urgent may release it, and so may a move, which it returns as the transition to run
+// once the change is recorded. One still kept back takes the windows that keep it back now, without an entry. kept is
+// what the decision reads as it was before the transition; after collects what runs once the transaction committed.
 func (d *dispatcher) keepBackAfter(ctx context.Context, q Queries, g *Group, from Status, kept keepBackState,
 	c *change, after *committed) (transition, error) {
 	if d.keepBack == nil {
@@ -329,6 +330,7 @@ func (d *dispatcher) keepBackAfter(ctx context.Context, q Queries, g *Group, fro
 			named: firstWindow(dec.Windows)}).apply(ctx, q, g, c); err != nil {
 			return nil, err
 		}
+		g.createdKeptBack = created
 		return nil, d.countKeptBack(ctx, q, g, after)
 	case dec.KeptBack:
 		return nil, setWindows(ctx, q, d.orgID, g, dec.Windows)

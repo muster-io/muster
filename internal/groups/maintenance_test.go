@@ -32,6 +32,8 @@ type fakeMaintenance struct {
 	// named are the Integrations, by public_id, that an Internal alert of each Alert Group names by its integration
 	// label.
 	named map[int64]string
+	// created are the Alert Groups saved as created kept back (alert_groups.created_kept_back), by id.
+	created []int64
 }
 
 func (f *fakeDB) maint() *fakeMaintenance {
@@ -309,6 +311,10 @@ func TestKeptBackAtCreation(t *testing.T) {
 	if !g.KeptBack || !slices.Equal(h.db.maint().kept[g.ID], []int64{71, 72}) || keep.calls != 1 {
 		t.Errorf("kept back %v by %v, %d decisions", g.KeptBack, h.db.maint().kept[g.ID], keep.calls)
 	}
+	// It is stored as created kept back, which keeps it out of every Storm count once released (C-34.FR-12).
+	if !slices.Equal(h.db.maint().created, []int64{g.ID}) {
+		t.Errorf("created kept back %v, want %d", h.db.maint().created, g.ID)
+	}
 	if !slices.Equal(h.events(g), []string{"created", "maintenance_started"}) {
 		t.Errorf("events %v", h.events(g))
 	}
@@ -343,8 +349,9 @@ func TestKeptBackAtCreation(t *testing.T) {
 	b := h.alert(2, "warning", map[string]string{"alertname": "B", "cluster": "x"})
 	h.changes(t, ingest.ChangeFired, b)
 	gb := h.groupOf(t, b)
-	if gb.KeptBack || !slices.Equal(h.events(gb), []string{"created"}) || keptBackCount() != before {
-		t.Errorf("not kept back: %v %v", gb.KeptBack, h.events(gb))
+	if gb.KeptBack || !slices.Equal(h.events(gb), []string{"created"}) || keptBackCount() != before ||
+		slices.Contains(h.db.maint().created, gb.ID) {
+		t.Errorf("not kept back: %v %v, created kept back %v", gb.KeptBack, h.events(gb), h.db.maint().created)
 	}
 	if v, err := h.svc.Get(t.Context(), gb.PublicID); err != nil || v.KeptBack || v.MaintenanceWindows == nil ||
 		len(v.MaintenanceWindows) != 0 {
@@ -775,6 +782,10 @@ func TestMoveAndKeepBack(t *testing.T) {
 			if (counted == 1) != (c.before == nil) {
 				t.Errorf("counted %d on the Default route", counted)
 			}
+			// Only a creation marks an Alert Group created kept back, never the move that keeps it back.
+			if slices.Contains(h.db.maint().created, g.ID) != (c.before != nil) {
+				t.Errorf("created kept back %v", h.db.maint().created)
+			}
 		})
 	}
 }
@@ -1203,8 +1214,9 @@ func releasedCount(outcome string) uint64 {
 }
 
 // TestReleaseRendering is C-34.FR-17 to FR-19, FR-22, C-34.AC-13, C-34.AC-17 and C-26.FR-5 in the dispatcher, as the
-// batch of a window's release row runs it: the rendering of each release hands delivery a Release with the cause, the
-// end of the window — its ends_at, no later than the release — whether the Alert Group resolved, whether it was
+// batch of a window's release row runs it, after the window's end: the rendering of each release hands delivery a
+// Release with the cause, the end of the window — its ends_at, which a change that leaves the window running does not
+// name — whether the Alert Group resolved, whether it was
 // published before and whether its maintenance_ended is Loud; each release is counted in
 // muster_maintenance_released_total by the Route and its outcome — resolved, updated for one published before,
 // published for one never published — once the batch committed. One published before and firing records, in the same
@@ -1277,7 +1289,7 @@ func TestReleaseRendering(t *testing.T) {
 		}
 	}
 
-	// A window closed later than the release, which only a change can do, names the release in its mark.
+	// A change that lets Urgent Alert Groups through leaves its window running: its release names no window's end.
 	w2 := newWindowUpdates(t)
 	w2.window(72, WindowOfRoute, 2, "RTDBAAAAAAAAAA")
 	w2.db.maint().refs[72] = dbgen.ListWindowRefsRow{ID: 72, PublicID: "MW000000000072", EndsAt: t0.Add(time.Hour)}
@@ -1293,7 +1305,7 @@ func TestReleaseRendering(t *testing.T) {
 			changed = r.Released
 		}
 	}
-	if changed == nil || changed.End == nil || !changed.End.Equal(w2.clock.Now()) || changed.Cause != CauseWindowChanged {
+	if changed == nil || changed.End != nil || changed.Cause != CauseWindowChanged {
 		t.Errorf("the release of a changed window %+v", changed)
 	}
 }
@@ -1325,7 +1337,8 @@ func TestReleaseWithoutWindowEnd(t *testing.T) {
 	if rel == nil || rel.Cause != CauseUrgent || rel.End != nil || rel.Published || rel.Resolved || !rel.Loud {
 		t.Errorf("the release by a rise to urgent %+v", rel)
 	}
-	if windowEnded(CauseUrgent) || windowEnded(CauseMoved) || !windowEnded(CauseWindowDeleted) {
+	if windowEnded(CauseUrgent) || windowEnded(CauseMoved) || windowEnded(CauseWindowChanged) ||
+		!windowEnded(CauseWindowDeleted) {
 		t.Error("the causes of a window's end")
 	}
 

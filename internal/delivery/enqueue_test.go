@@ -2645,6 +2645,10 @@ func (e *env) renderKeptBack(t *testing.T, g *groups.Group, teams []int64, event
 	t.Helper()
 	fg := e.db.groups[g.ID]
 	fg.keptBack, fg.maintenanceUntil, g.KeptBack = true, windowEnd, true
+	// The dispatcher marks a creation kept back (created_kept_back), which nothing clears.
+	fg.createdKeptBack = fg.createdKeptBack || slices.ContainsFunc(events, func(e groups.Recorded) bool {
+		return e.Event == groups.EventCreated
+	})
 	if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System, Events: events,
 		Teams: teams, KeptBack: true}); err != nil {
 		t.Fatal(err)
@@ -2657,10 +2661,10 @@ func (e *env) releaseKeptBack(g *groups.Group) {
 	fg.keptBack, fg.maintenanceUntil, g.KeptBack = false, time.Time{}, false
 }
 
-// windowCauses are the causes of maintenance_ended by which a window's end, early close, change or deletion released
-// the Alert Group, whose mark names the end of the window (C-34.FR-18 as revised).
+// windowCauses are the causes of maintenance_ended by which a window's end, early close or deletion released the
+// Alert Group, whose mark names the end of the window (C-34.FR-18 as revised); a change leaves its window running.
 var windowCauses = []groups.MaintenanceCause{groups.CauseWindowEnded, groups.CauseWindowClosed,
-	groups.CauseWindowChanged, groups.CauseWindowDeleted}
+	groups.CauseWindowDeleted}
 
 // endedEvent is the maintenance_ended of a release by the cause, as the dispatcher records it: Loud with
 // new_alert_group while the Alert Group fires and nobody owns it, Quiet otherwise, naming the window of the fixtures and
@@ -2739,6 +2743,27 @@ func TestEnqueueReleaseCauses(t *testing.T) {
 				t.Errorf("the edit after the release %+v", calls)
 			}
 		})
+	}
+}
+
+// TestEnqueueReleaseInFlight is C-34.FR-18 for a first Publication that started before a window kept its Alert Group
+// back and whose outcome is still unknown: the release ends its hold but does not make it a Publication of the release
+// — no mark, and the loudness it started with — since its Root message may already be posted (ReleaseMaintenance).
+func TestEnqueueReleaseInFlight(t *testing.T) {
+	e := newEnv(t)
+	e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
+	d := e.only(t)
+	d.started = at(e.business.Now())
+	g := e.group(groups.StatusAcknowledged, "a")
+	e.renderKeptBack(t, g, nil, groups.Recorded{Seq: 2, Event: groups.EventAcknowledged, Loudness: groups.Quiet},
+		maintenanceStarted(3))
+	if !d.heldMaintenance {
+		t.Fatalf("the publication in flight is not held %+v", d)
+	}
+	e.releaseKeptBack(g)
+	e.enqueue(t, g, groups.System, endedEvent(4, groups.StatusAcknowledged, groups.CauseWindowEnded))
+	if d.heldMaintenance || d.publishedAfter.Valid || !d.loud.Valid || !d.loud.Bool {
+		t.Errorf("the publication in flight at the release %+v", d)
 	}
 }
 

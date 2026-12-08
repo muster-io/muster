@@ -676,11 +676,15 @@ func unpublishedGroup(g *groups.Group) bool {
 
 // heldBack reports whether the rendering r of an Alert Group that Maintenance windows keep back leaves out the
 // Destination of the target t (C-34.FR-11): after its first Publication, nothing new is published for it — a
-// Destination where it has no delivery kept current, or one that ended, waits for the end of the window, as its
-// destination_joined does (C-26.FR-5) — while its Root messages are still edited. Before its first Publication every
-// Destination it reaches is part of that Publication, which the windows hold until their release (held_by_maintenance).
+// Destination that a rise or a Team that joined reaches where it has no delivery kept current, or one that ended,
+// waits for the end of the window, as its destination_joined does (C-26.FR-5, C-34.FR-19) — while its Root messages
+// are still edited. Before its first Publication every Destination it reaches is part of that Publication, which the
+// windows hold until their release (held_by_maintenance). A Destination that a change of configuration adds — a saved
+// Team, a changed Minimum severity — gets its Quiet Publication held by the windows instead (configurationOnly), so
+// that the release publishes it Quietly, with no destination_joined, which a Destination with a delivery does not
+// record (C-26.FR-5, FR-6).
 func heldBack(r groups.Rendering, created bool, t target) bool {
-	if !r.KeptBack || created || unpublishedGroup(r.Group) {
+	if !r.KeptBack || created || unpublishedGroup(r.Group) || configurationOnly(r) {
 		return false
 	}
 	return t.had == nil || !t.had.Delivered || ended(t.had.State)
@@ -869,7 +873,8 @@ type enqueueing struct {
 // Destination is Broken, while a Storm holds the delivery, while Maintenance windows keep the Alert Group back, or once
 // the delivery ended, they are created dropped (C-11.FR-6, FR-13, FR-19, C-34.FR-11): a reply due while it is kept
 // back is dropped, not delayed, and its Timeline has the story. A delivery the rendering creates outside the creation
-// of the Alert Group has none: its Publication shows the current state. An Urgent Alert Group that a Storm holds is
+// of the Alert Group has none, nor has one without a Root message the Thread reply of a release: its Publication
+// shows the current state. An Urgent Alert Group that a Storm holds is
 // released at once. While it is kept back, a delivery without a Root message is held (held_by_maintenance), created so
 // or by the change of its Desired state, and the rendering that starts to keep it back drops the replies of the
 // delivery still to be sent, after the delivery's lock (worker.go).
@@ -900,6 +905,13 @@ func (s *Service) enqueue(ctx context.Context, q queries, r groups.Rendering, d 
 	}
 	if row.Inserted && !how.created {
 		how.replies = nil
+	}
+	if r.Released != nil && row.Unpublished {
+		// The Thread reply of the end goes only where the Alert Group has a Root message, such as not one a change of
+		// configuration added while it was kept back: its Publication shows the current state (C-34.FR-19).
+		how.replies = slices.DeleteFunc(how.replies, func(rp reply) bool {
+			return rp.event.Event == groups.EventMaintenanceEnded
+		})
 	}
 	if finalEditsOnly(r) && row.State != statePending {
 		// The final edit went out, or the delivery ended, since the rendering listed the Destinations.
