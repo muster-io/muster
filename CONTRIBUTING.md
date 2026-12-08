@@ -50,7 +50,7 @@ The Makefile is the only entry point:
 | `make helm-check` | lints the chart, renders it with default and all-options values, validates both with kubeconform, and checks its alert rules and dashboard against reference.md and the metric catalogue |
 | `make rules-test` | renders the chart's alert rules and runs their unit tests in `deploy/helm/muster/tests/rules/` with promtool |
 | `make compose-check` | checks the compose example with `docker compose config` |
-| `make dev-db` | starts the development PostgreSQL on `127.0.0.1:55432` with Docker Compose |
+| `make dev-db` | starts the development PostgreSQL on `127.0.0.1:55432` with Docker Compose, with `autovacuum_naptime` at 5 s, so that the load test's new database is analyzed while its tables grow, as a long-running one already is |
 | `make dev` | starts the development PostgreSQL, builds the binary and runs `muster dev` |
 | `make e2e` | builds the binary and runs the end-to-end suites on `muster dev`, Go and then Playwright; `E2E_REPLICAS=2` runs the Go suite with two replicas |
 | `make e2e-go`, `make e2e-web` | runs one of the two suites: the Go suite, or the Playwright specs of the SPA; `TEST_SHARD=i/n` runs shard i of n of the Go suite and `E2E_WEB_SHARD=i/n` shard i of n of the Playwright specs, as CI does |
