@@ -11,6 +11,7 @@ import {
   GATEWAY_NAME,
   TEAM_SPEC_PASSWORD,
   adminApi,
+  chooseLanguage,
   disableIdpUser,
   ensureGateway,
   ensureLocalUser,
@@ -296,7 +297,7 @@ test("the contact for calls and SMS: unavailable without a Notification gateway,
     await expectNoHorizontalScroll(page);
     await shot(page, "profile-contact-confirmed-ru-360");
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.getByLabel("Язык").selectOption("en");
+    await chooseLanguage(page, "en");
   } finally {
     await ensureGateway(admin);
     await admin.dispose();
@@ -417,7 +418,7 @@ test("Personal notification rules: the rules in words, the switch unavailable wi
     await page.setViewportSize({ width: 1280, height: 800 });
     await ru.getByRole("radio", { name: "Как в организации" }).click();
     await expect(ru.getByRole("radio", { name: "Как в организации" })).toBeChecked();
-    await page.getByLabel("Язык").selectOption("en");
+    await chooseLanguage(page, "en");
 
     // An Admin sets three Mentions through the API: the rule in words, no switch, and Reset brings the switch back.
     await admin.setUserNotificationRules(userId, {

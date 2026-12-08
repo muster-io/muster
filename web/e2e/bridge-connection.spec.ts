@@ -20,6 +20,7 @@ import {
   GATEWAY_NAME,
   adminApi,
   alertGroupOf,
+  chooseLanguage,
   confirmContact,
   createBridgeConnection,
   ensureGateway,
@@ -390,7 +391,7 @@ test("a Connection that declares only the role gateway while it still has a Dest
     );
     await shot(page, "gateway-only-warning");
     await page.goto("/profile");
-    await page.getByLabel("Language").selectOption("ru");
+    await chooseLanguage(page, "ru");
     await page.goto(`/connections/${connection}`);
     await expect(page.getByTestId("gateway-only-warning")).toHaveText(
       "Мост теперь объявляет только роль gateway: его место доставки (1) больше не получает сообщений. Удалите его или измените мост.",
@@ -398,7 +399,7 @@ test("a Connection that declares only the role gateway while it still has a Dest
   } finally {
     // The Admin reads English again, whatever the page showed.
     await page.goto("/profile");
-    await page.getByLabel(/^(Language|Язык)$/).selectOption("en");
+    await chooseLanguage(page, "en");
     await fbr("PUT", "/config", { token: BRIDGE_SECOND_TOKEN, roles: null });
     const cleaner = await adminApi();
     try {

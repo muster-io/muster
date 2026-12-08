@@ -841,6 +841,17 @@ export async function openProfile(page: Page, name = "Profile"): Promise<void> {
   await page.getByRole("menuitem", { name, exact: true }).click();
 }
 
+/**
+ * Chooses a language on the open Profile and waits until it is saved, when the Profile says "Saved." in that language.
+ * A page left or closed before then may cancel the save, and the user keeps the language they had.
+ */
+export async function chooseLanguage(page: Page, language: "en" | "ru"): Promise<void> {
+  await page.getByLabel(/^(Language|Язык)$/).selectOption(language);
+  await expect(page.getByTestId("preferences-status")).toHaveText(
+    language === "ru" ? "Сохранено." : "Saved.",
+  );
+}
+
 /** Saves a screenshot for the pull request next to the other test output. */
 export async function shot(page: Page, name: string): Promise<void> {
   const dir = process.env.MUSTER_E2E_SCREENSHOTS;
