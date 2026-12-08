@@ -2752,17 +2752,21 @@ windows changed — a window started or stopped among them, or a `window_changed
 rendered again without a lifecycle event and hinted, so that the time on its Root messages follows (C-34.FR-11);
 nothing of it is saved. `cause` is null on every row but a release row, which has `window_ended` (its end),
 `window_closed` (its early close), `window_changed` (the end of an active window moved, or `urgent_passes` turned on
-in it) or `window_deleted` (the deletion of its object), as `open_group_updates_cause_check` requires;
+in it) or `window_deleted` (the deletion of its object), as `open_group_updates_cause_check` requires; a
+`window_changed` row releases only the Urgent Alert Groups that every window keeping them back lets through, and leaves
+one that another window stopped keeping back, with its windows, to the release row of that window, which names it.
 `affected_count`, 0 when inserted, counts the Alert Groups its batches changed. The `requested_at` of a
-`window_changed` row is the window's `updated_at` at the change it covers: a batch that finds the window changed since
-— a later change found the row waiting and inserted none — walks again from the first Alert Group and stores the new
-`updated_at`, so that no Alert Group keeps the end of the earlier change. Every insert is `ON CONFLICT DO NOTHING`
-against the unique partial index
-`open_group_updates_maintenance_window_key` on `(maintenance_window_id, kind, coalesce(cause, ''))`, so a moment
-inserted twice while its row waits leaves one row, and a release row of another cause is a row of its own; once a
-row's last batch has deleted it, the same moment can insert it again. `maintenance_window_id` cascades from the window
-(`ON DELETE CASCADE`); the retention of ended windows deletes a window only once none of its rows waits, so that a
-queued release is never dropped with it.
+`window_changed` row is the window's `updated_at` at the change it covers, not the time of the request that inserted
+the row: a batch that finds the window changed since — a later change found the row waiting and inserted none — walks
+again from the first Alert Group and stores the new `updated_at` in `requested_at`, so that no Alert Group keeps the
+end of the earlier change. Such a restart moves the row behind the rows requested in between in the claim order
+(`ORDER BY requested_at, id`), which matters only when a batch fails or the lease is lost and the row is claimed
+again, since a replica runs the batches of the row it claimed until the row is done. Every insert is
+`ON CONFLICT DO NOTHING` against the unique partial index `open_group_updates_maintenance_window_key` on
+`(maintenance_window_id, kind, coalesce(cause, ''))`, so a moment inserted twice while its row waits leaves one row,
+and a release row of another cause is a row of its own; once a row's last batch has deleted it, the same moment can
+insert it again. `maintenance_window_id` cascades from the window (`ON DELETE CASCADE`); the retention of ended
+windows deletes a window only once none of its rows waits, so that a queued release is never dropped with it.
 
 Every walk also takes the resolved Alert Groups of its scope whose final edit still waits, those with a `pending`
 delivery — in its Destination for `destination_buttons` and `destination_connection`, in a Destination that follows

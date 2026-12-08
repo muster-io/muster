@@ -1344,6 +1344,56 @@ func TestWindowChangedAfterItEnded(t *testing.T) {
 	}
 }
 
+// TestWindowChangedLeavesAnotherEnd is C-34.FR-13 and FR-16 in the worker: an Alert Group kept back by two Team
+// windows, one of which ended — its release queued, its release row not yet at the Alert Group — is not released by a
+// release row window_changed of the other, although the decision, which counts the ended window as no longer active,
+// no longer keeps it back: it stays kept back by both windows, without an entry, a rendering or a hint. The release row
+// of the ended window then releases it with its own cause, naming it. An Urgent Alert Group that every window keeping it
+// back lets through is still released by the row window_changed, naming the changed window.
+func TestWindowChangedLeavesAnotherEnd(t *testing.T) {
+	w := newWindowUpdates(t)
+	w.window(71, WindowOfTeam, 5, "TMAAAAAAAAAAAA")
+	w.window(72, WindowOfTeam, 6, "TMBBBBBBBBBBBB")
+	w.released(71)
+	w.keptBack(w.acked, 71, 72)
+	w.keptBack(w.firing, 72)
+	w.firing.Urgent = true
+	w.keep.decide = func(g *Group) Decision {
+		if g.Urgent {
+			return Decision{UrgentPass: true}
+		}
+		return Decision{UncoveredTeams: []int64{5}}
+	}
+	w.renderings, w.db.hints = nil, nil
+	w.row(KindMaintenanceWindowRelease, 72, CauseWindowChanged)
+	w.round(t, w.worker)
+	if !w.acked.KeptBack || len(w.maintenanceEntries(w.acked)) != 0 ||
+		!slices.Equal(w.db.maint().kept[w.acked.ID], []int64{71, 72}) || len(w.renderingsOf(w.acked)) != 0 ||
+		w.hintsOf(live.HintAlertGroup, w.acked) != 0 {
+		t.Errorf("the one the ended window kept back: kept back %v by %v, %v, %d renderings, %d hints",
+			w.acked.KeptBack, w.db.maint().kept[w.acked.ID], w.maintenanceEntries(w.acked),
+			len(w.renderingsOf(w.acked)), w.hintsOf(live.HintAlertGroup, w.acked))
+	}
+	urgent := "maintenance_ended/system/maintenance_ended/loud/new_alert_group/72/window_changed//system/system"
+	if got := w.maintenanceEntries(w.firing); w.firing.KeptBack || !slices.Equal(got, []string{urgent}) {
+		t.Errorf("the urgent one: kept back %v, %v", w.firing.KeptBack, got)
+	}
+	if len(w.db.updates) != 0 || w.db.calls["WindowKeepsBack"] != 0 || len(w.fx.ended) != 0 {
+		t.Errorf("rows %d, calls %v, ended %v", len(w.db.updates), w.db.calls, w.fx.ended)
+	}
+
+	w.row(KindMaintenanceWindowRelease, 71, CauseWindowEnded)
+	w.round(t, w.worker)
+	if got := w.maintenanceEntries(w.acked); w.acked.KeptBack || !slices.Equal(got, []string{ended(false,
+		CauseWindowEnded)}) || len(w.db.maint().kept[w.acked.ID]) != 0 {
+		t.Errorf("released by the end: kept back %v by %v, %v", w.acked.KeptBack, w.db.maint().kept[w.acked.ID], got)
+	}
+	if len(w.db.updates) != 0 || w.db.calls["WindowKeepsBack"] != 1 ||
+		!slices.Equal(w.fx.ended, []string{"MW000000000071/window_ended/1"}) {
+		t.Errorf("rows %d, calls %v, ended %v", len(w.db.updates), w.db.calls, w.fx.ended)
+	}
+}
+
 // TestWindowReleaseWalksAgain is C-34.FR-16 in the worker: when the last batch of the release row of a released
 // window finds an Alert Group that still lists the window — kept back by it by a creation or a move while the walk ran
 // — it moves the cursor back to the first Alert Group and walks again, so that the row is deleted only once none

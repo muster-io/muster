@@ -658,8 +658,10 @@ func (s *Service) Create(ctx context.Context, r Requester, in Input) (Window, er
 // nothing and keeps the version. A change of the span moves the timers in the same transaction, both of a planned
 // window and the end of an active one. An active window whose urgent_passes is turned on, a change that can only
 // release, or whose end moves, which the Root messages of the Alert Groups it keeps back show, queues a release row
-// with the cause window_changed under its lock (C-34.FR-9, FR-11, FR-16); its batches release nothing for a moved end,
-// which stays later than now, and render those Alert Groups again (internal/groups).
+// with the cause window_changed under its lock (C-34.FR-9, FR-11, FR-16). Its batches release only the Urgent Alert
+// Groups that every window keeping them back lets through, none for a moved end, which stays later than now; they leave
+// an Alert Group that another window stopped keeping back to the release row of that window, and render the others
+// again (internal/groups).
 func (s *Service) Update(ctx context.Context, r Requester, publicID string, version *int64, in Input) (Window,
 	error) {
 	if err := checkReason(in.Reason); err != nil {

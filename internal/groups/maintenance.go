@@ -603,9 +603,12 @@ func (s *Service) startWindow(ctx context.Context, q Queries, w MaintenanceWindo
 // releaseWindow decides again, at the end, early close, change or deletion of the window w, the Alert Groups ids that
 // it keeps back (C-34.FR-8, FR-9, FR-13, FR-16): one that other windows still keep back stays so with the windows left;
 // the others record maintenance_ended with cause naming w, as a system transition, Loud when firing and nobody owns
-// it. One that stays kept back is rendered again with its live-update hint (rerenderKept) when its windows changed or
-// the row is window_changed, whose change of w's end the time on its Root messages follows. A row of the window left on
-// an Alert Group that is no longer kept back is removed, so that the walk ends. It returns how many stopped being kept
+// it. A change of w, which stays active, releases only an Urgent Alert Group that every window keeping it back lets
+// through: one that the decision no longer keeps back for want of another window that stopped is left as it is, with
+// its windows, for the release row of that window, so that its maintenance_ended names that window and its cause. One
+// that stays kept back is rendered again with its live-update hint (rerenderKept) when its windows changed or the row
+// is window_changed, whose change of w's end the time on its Root messages follows. A row of the window left on an
+// Alert Group that is no longer kept back is removed, so that the walk ends. It returns how many stopped being kept
 // back.
 func (s *Service) releaseWindow(ctx context.Context, q Queries, w MaintenanceWindow, cause MaintenanceCause,
 	ids []int64, after *committed) (int, error) {
@@ -627,6 +630,9 @@ func (s *Service) releaseWindow(ctx context.Context, q Queries, w MaintenanceWin
 	var releases, kept []*Group
 	for _, d := range all {
 		if !d.dec.KeptBack {
+			if cause == CauseWindowChanged && !d.dec.UrgentPass {
+				continue
+			}
 			releases = append(releases, d.g)
 			continue
 		}

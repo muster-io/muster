@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/muster-io/muster/internal/devmode"
 )
 
 // TestMaintenanceWindowEffects is S-242 against `muster dev`, with E2E_REPLICAS=2 on two replicas: the start, the end,
@@ -28,7 +30,8 @@ import (
 //   - C-34.AC-4: a window closed after the Alerts of its Alert Group resolved releases it Quietly with window_closed.
 //   - C-34.AC-12: a new window keeps back an Urgent Alert Group; urgent_passes turned on releases it at once with
 //     window_changed, which logs nothing, while one that is not Urgent stays; urgent_passes turned off again and an
-//     extended end take back nothing, and the one still kept back names the window with its new end, without an entry.
+//     extended end take back nothing, and the one still kept back names the window with its new end, without an entry,
+//     once the release row window_changed of the end rendered it again with the alert-group hint on the live stream.
 //   - C-34.FR-6, FR-7: the windows of an Integration and of a Team keep back at their start the open Alert Groups with
 //     an Alert of it and with the Team among their Teams; deleting the Team closes its window, which releases its Alert
 //     Group with window_deleted.
@@ -200,8 +203,17 @@ func TestMaintenanceWindowEffects(t *testing.T) {
 	}
 	end, _ := time.Parse(time.RFC3339, opened["end"].(string))
 	extended := end.Add(time.Hour).Format(time.RFC3339)
+	watcher := newAgent(t, r.App)
+	if a := watcher.signIn(devmode.AdminEmail, devmode.AdminPassword); a.status != http.StatusCreated {
+		t.Fatalf("sign in = %d %s", a.status, a.body)
+	}
+	sse := openStream(t, watcher)
+	eventually(t, "the live-updates stream", func() bool { return sse.first() != "" })
 	change(false, extended, 2)
-	eventually(t, "the release row window_changed of the extended end", func() bool { return done(wu) })
+	eventually(t, "the release row window_changed of the extended end and the hint of the one kept back", func() bool {
+		return done(wu) && slices.Contains(sse.hints(), `{"type":"alert-group","id":"`+gw+`"}`)
+	})
+	sse.cancel()
 	ws := e.alertGroup(gw)["maintenance_windows"].([]any)
 	if got := system(gu); len(got) != 2 || len(keptBy(gu)) != 0 || len(system(gw)) != 1 || len(ws) != 1 ||
 		ws[0].(map[string]any)["end"] != extended || len(logged("maintenance_window_ended", wu)) != 0 {
