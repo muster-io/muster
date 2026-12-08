@@ -2197,9 +2197,11 @@ func TestConversationsOpen(t *testing.T) {
 	slackError(t, chat(t, f, "conversations.open", botB, map[string]any{"users": fakeslack.UserAlice}), "missing_scope")
 }
 
-// TestDirectMessages covers F-096: chat.postMessage to a person's user id posts into the bot's direct chat with them,
-// which the answer names, and GET /_fake/dms lists them by person and app; a bot is cannot_dm_bot, a deleted account
-// user_not_found, an id that is no person channel_not_found; the content is checked as in a channel.
+// TestDirectMessages covers F-096: chat.postMessage to a person's user id, or to the D… of the bot's direct chat with
+// them, posts into that direct chat, which the answer names, and GET /_fake/dms lists them by person and app, in the
+// order they were sent; a bot is cannot_dm_bot, a deleted account user_not_found, an id that is no person
+// channel_not_found, and so is the D… of a bot or of no person; the content is checked as in a channel, after the
+// token's scopes.
 func TestDirectMessages(t *testing.T) {
 	f := start(t)
 	a := post(t, f, map[string]any{"channel": fakeslack.UserAlice, "text": "code 1", "unfurl_links": false})
@@ -2233,33 +2235,61 @@ func TestDirectMessages(t *testing.T) {
 	if got := do(t, req); got.status != http.StatusBadRequest {
 		t.Errorf("GET /_fake/dms without a user = %d", got.status)
 	}
+	dm := fakeslack.DMChannel(fakeslack.UserAlice)
+	a = post(t, f, map[string]any{"channel": dm, "text": "code 2"})
+	if ok(t, a) == "" || a.body["channel"] != dm || a.body["message"].(map[string]any)["text"] != "code 2" {
+		t.Fatalf("a direct message to the D… = %s", a.raw)
+	}
+	if dms := f.DirectMessages(fakeslack.AppB, fakeslack.UserAlice); len(dms) != 2 || dms[0].Text != "code 1" ||
+		dms[1].Text != "code 2" || dms[1].Channel != dm || dms[1].User != botUserB {
+		t.Errorf("app b's direct messages after the D… %+v", dms)
+	}
 	for user, code := range map[string]string{fakeslack.UserHelper: "cannot_dm_bot", botUserB: "cannot_dm_bot",
-		fakeslack.UserBobOld: "user_not_found", "U0NOBODY": "channel_not_found", "W0NOBODY": "channel_not_found"} {
+		fakeslack.UserBobOld: "user_not_found", "U0NOBODY": "channel_not_found", "W0NOBODY": "channel_not_found",
+		"D0NOBODY": "channel_not_found", fakeslack.DMChannel(fakeslack.UserHelper): "channel_not_found",
+		fakeslack.DMChannel(botUserB): "channel_not_found", fakeslack.DMChannel(fakeslack.UserBobOld): "user_not_found"} {
 		slackError(t, post(t, f, map[string]any{"channel": user, "text": "x"}), code)
 	}
-	slackError(t, post(t, f, map[string]any{"channel": fakeslack.UserBob}), "no_text")
-	slackError(t, post(t, f, map[string]any{"channel": fakeslack.UserBob, "text": "x", "blocks": "nope"}),
-		"invalid_blocks")
-	slackError(t, chat(t, f, "chat.postMessage", fakeslack.SecondAppToken, map[string]any{
-		"channel": fakeslack.UserBob, "text": "x"}), "not_allowed_token_type")
+	for _, to := range []string{fakeslack.UserBob, fakeslack.DMChannel(fakeslack.UserBob)} {
+		slackError(t, post(t, f, map[string]any{"channel": to}), "no_text")
+		slackError(t, post(t, f, map[string]any{"channel": to, "text": "x", "blocks": "nope"}), "invalid_blocks")
+		slackError(t, chat(t, f, "chat.postMessage", fakeslack.SecondAppToken, map[string]any{
+			"channel": to, "text": "x"}), "not_allowed_token_type")
+	}
 	if dms := f.DirectMessages(fakeslack.AppB, fakeslack.UserBob); len(dms) != 0 {
 		t.Errorf("a refused direct message was kept: %+v", dms)
 	}
+	putConfig(t, f, `{"scopes":{"b":"im:write"}}`)
+	slackError(t, post(t, f, map[string]any{"channel": fakeslack.DMChannel(fakeslack.UserBobOld), "text": "x"}),
+		"missing_scope")
 }
 
-// TestMessagesTabOff covers messages_tab_off in /_fake/config: a direct message of an app whose Messages tab is off is
-// messages_tab_disabled and kept nowhere, while the other app and a channel of the same app still post; the bot and
-// deleted refusals come first; an unknown app is refused, changing nothing; null leaves the list as it is.
+// TestMessagesTabOff covers messages_tab_off in /_fake/config (F-152): a direct message of an app whose Messages tab is
+// off, to the person's user id or to the D… of the direct chat, is messages_tab_disabled and kept nowhere, while
+// conversations.open still answers ok with the same D…, and the other app and a channel of the same app still post;
+// the bot and deleted refusals come before the tab, and the tab before the content; an unknown app is refused, changing
+// nothing; null leaves the list as it is; with the tab on again, both ids post.
 func TestMessagesTabOff(t *testing.T) {
 	f := start(t)
 	if a := putConfig(t, f, `{"messages_tab_off":["b"]}`); a.status != http.StatusOK ||
 		!strings.Contains(a.raw, `"messages_tab_off":["b"]`) {
 		t.Fatalf("set = %d %s", a.status, a.raw)
 	}
-	slackError(t, post(t, f, map[string]any{"channel": fakeslack.UserAlice, "text": "code 1"}),
-		"messages_tab_disabled")
+	dm := fakeslack.DMChannel(fakeslack.UserAlice)
+	for _, to := range []string{fakeslack.UserAlice, dm} {
+		slackError(t, post(t, f, map[string]any{"channel": to, "text": "code 1"}), "messages_tab_disabled")
+	}
+	slackError(t, post(t, f, map[string]any{"channel": dm}), "messages_tab_disabled")
+	a := chat(t, f, "conversations.open", botB, map[string]any{"users": fakeslack.UserAlice})
+	if ch, _ := a.body["channel"].(map[string]any); a.body["ok"] != true || ch["id"] != dm {
+		t.Errorf("conversations.open with the tab off = %s", a.raw)
+	}
 	slackError(t, post(t, f, map[string]any{"channel": fakeslack.UserHelper, "text": "x"}), "cannot_dm_bot")
 	slackError(t, post(t, f, map[string]any{"channel": fakeslack.UserBobOld, "text": "x"}), "user_not_found")
+	slackError(t, post(t, f, map[string]any{"channel": fakeslack.DMChannel(fakeslack.UserHelper), "text": "x"}),
+		"channel_not_found")
+	slackError(t, post(t, f, map[string]any{"channel": fakeslack.DMChannel(fakeslack.UserBobOld), "text": "x"}),
+		"user_not_found")
 	if dms := f.DirectMessages("", fakeslack.UserAlice); len(dms) != 0 {
 		t.Errorf("a refused direct message was kept: %+v", dms)
 	}
@@ -2280,6 +2310,10 @@ func TestMessagesTabOff(t *testing.T) {
 	}
 	putConfig(t, f, `{"messages_tab_off":[]}`)
 	ok(t, post(t, f, map[string]any{"channel": fakeslack.UserAlice, "text": "code 2"}))
+	ok(t, post(t, f, map[string]any{"channel": dm, "text": "code 3"}))
+	if dms := f.DirectMessages(fakeslack.AppB, fakeslack.UserAlice); len(dms) != 2 || dms[1].Text != "code 3" {
+		t.Errorf("app b's direct messages with the tab on %+v", dms)
+	}
 }
 
 // TestUsergroups covers usergroups.list of S-139 (F-125): without usergroups:read it is missing_scope with the scope
