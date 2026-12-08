@@ -610,6 +610,8 @@ func (l *live) withWindows() *liveWindows {
 	svc := maintenance.New(maintenance.Config{OrgID: l.orgID, Store: maintenance.NewStore(l.d.Pool),
 		Audit: audit.NewWriter(l.logger, l.business), Business: l.business})
 	l.groups.SetKeepBack(svc)
+	// As the runtime wires them: the first Publication marks the Alert Group published (C-17.FR-1).
+	l.a.Published, l.b.Published = l.groups.MarkPublished, l.groups.MarkPublished
 	return &liveWindows{l: l, svc: svc, fx: maintenance.NewEffects(svc, l.logger),
 		by: maintenance.Requester{Actor: l.alice.Actor, Transport: audit.TransportAPI}}
 }
@@ -716,7 +718,7 @@ func TestIntegrationMaintenanceRelease(t *testing.T) {
 
 		l.business.Set(end.Add(time.Minute))
 		w.moments(t)
-		if got := l.releasedRow(t, gone, l.dests[0]); got != "withheld resolved_in_maintenance false true false - false" {
+		if got := l.releasedRow(t, gone, l.dests[0]); got != "withheld resolved_in_maintenance f true f - f" {
 			t.Errorf("the alert group resolved meanwhile: %s", got)
 		}
 		states, err := l.svc.States(ctx, gone)
@@ -726,7 +728,7 @@ func TestIntegrationMaintenanceRelease(t *testing.T) {
 		}
 		mark := end.UTC().Format("15:04")
 		for _, g := range firing {
-			if got := l.releasedRow(t, g, l.dests[0]); got != "pending - false true false "+mark+" false" {
+			if got := l.releasedRow(t, g, l.dests[0]); got != "pending - f true f "+mark+" f" {
 				t.Errorf("the release of %s: %s", g, got)
 			}
 			if got := l.entryOf(t, g, "maintenance_ended"); got != "loud/new_alert_group" {
@@ -800,6 +802,34 @@ func TestIntegrationMaintenanceRelease(t *testing.T) {
 		if got := l.releasedRow(t, gone, l.dests[0]); !strings.HasPrefix(got, "pending - ") {
 			t.Errorf("published after all: %s", got)
 		}
+		// So does one that its Destination joins again (RejoinDelivery), and one whose Publication raced its
+		// withholding (RecordDelivered); one that stays withheld keeps it.
+		withhold := func() {
+			l.exec(t, `UPDATE deliveries SET state = 'withheld', withheld_reason = 'resolved_in_maintenance',
+				lease_owner = 'r1', lease_until = $2 WHERE id = $1`, id, l.real.Now().Add(time.Minute))
+		}
+		withhold()
+		gid := l.groupID(t, gone)
+		if _, err := deliverydb.New(l.d.Pool).RejoinDelivery(ctx, deliverydb.RejoinDeliveryParams{OrgID: l.orgID,
+			AlertGroupID: gid, DestinationID: l.dests[0], Now: l.business.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if got := l.releasedRow(t, gone, l.dests[0]); !strings.HasPrefix(got, "pending - ") {
+			t.Errorf("joined again: %s", got)
+		}
+		for _, published := range []bool{false, true} {
+			withhold()
+			if _, err := deliverydb.New(l.d.Pool).RecordDelivered(ctx, deliverydb.RecordDeliveredParams{
+				OrgID: l.orgID, ID: id, Owner: "r1", Version: 1, Hash: []byte{1}, Published: published,
+				Now: l.business.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			got := strings.Fields(l.releasedRow(t, gone, l.dests[0]))
+			if kept := got[0] == "withheld" && got[1] == delivery.WithheldResolved; kept == published ||
+				(published && got[1] != "-") {
+				t.Errorf("a call recorded on a withheld delivery, published %v: %v", published, got)
+			}
+		}
 	})
 }
 
@@ -829,10 +859,10 @@ func TestIntegrationMaintenanceReleaseStorm(t *testing.T) {
 		}
 		w.moments(t)
 		mark := closed.End.UTC().Format("15:04")
-		if got := l.releasedRow(t, calm, l.dests[0]); got != "pending - false true true "+mark+" false" {
+		if got := l.releasedRow(t, calm, l.dests[0]); got != "pending - f true t "+mark+" f" {
 			t.Errorf("the alert group that is not urgent: %s", got)
 		}
-		if got := l.releasedRow(t, urgent, l.dests[0]); got != "pending - false true false "+mark+" false" {
+		if got := l.releasedRow(t, urgent, l.dests[0]); got != "pending - f true f "+mark+" f" {
 			t.Errorf("the urgent alert group: %s", got)
 		}
 		if n := l.count(t, `SELECT count(*) FROM deliveries WHERE storm_id = $1 AND destination_id = $2`, storm,
@@ -911,7 +941,7 @@ func TestIntegrationMaintenanceReleaseJoined(t *testing.T) {
 			t.Errorf("%d destination_joined of %s, never published", n, never)
 		}
 		for _, dest := range l.dests {
-			if got := l.releasedRow(t, never, dest); got != "pending - false true false -infinity false" {
+			if got := l.releasedRow(t, never, dest); got != "pending - f true f -infinity f" {
 				t.Errorf("the first publication of %s in %d: %s", never, dest, got)
 			}
 		}

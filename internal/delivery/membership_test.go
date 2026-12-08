@@ -1572,3 +1572,58 @@ func TestRouteMembershipKeptBack(t *testing.T) {
 		t.Errorf("never published, taken off: %+v", d)
 	}
 }
+
+// TestReleaseJoined is C-34.FR-18, FR-19, C-34.AC-13 and C-26.FR-5 at the release: a rise to critical while kept back
+// reaches the critical Destination. For an Alert Group published before, the release renders the destination_joined
+// that the dispatcher recorded then: it is published there as that event says, Loud while firing, Quiet when
+// acknowledged, without the mark of a first Publication, and its Root message elsewhere is edited. For one never
+// published, the delivery the rise created there, held, is part of its first Publication with the other, both Loud
+// and marked, with no destination_joined of its own.
+func TestReleaseJoined(t *testing.T) {
+	rise := groups.Recorded{Seq: 3, Event: groups.EventSeverityRaised, Loudness: groups.Quiet}
+	for _, status := range []groups.Status{groups.StatusFiring, groups.StatusAcknowledged} {
+		t.Run("published before, "+string(status), func(t *testing.T) {
+			e := reachEnv(t)
+			e.render(t, e.leveled(groups.StatusFiring, "warning", false), groups.System, false, nil, created())
+			e.round(t)
+			g := e.leveled(status, "critical", true)
+			e.renderKeptBack(t, g, nil, maintenanceStarted(2), rise)
+			e.round(t)
+			e.rec.Reset()
+			e.releaseKeptBack(g)
+			e.render(t, g, groups.System, false, nil, endedEvent(4, status, groups.CauseWindowEnded),
+				joinedEvent(5, destCritical, status))
+			e.round(t)
+			want := groups.Quiet
+			if status == groups.StatusFiring {
+				want = groups.Loud
+			}
+			pub := e.published(t, destCritical)
+			if pub.Loudness != want || len(pub.Message.Notices) != 0 {
+				t.Errorf("destination_joined at the release %+v", pub)
+			}
+			if d := e.deliveryOf(groupID, destCritical); d.publishedAfter.Valid {
+				t.Errorf("a joined destination marked as a first publication %+v", d)
+			}
+			if calls := e.callsTo(destMM); len(calls) == 0 || calls[0].Method != deliverytest.MethodUpdate {
+				t.Errorf("the root message it had %+v", calls)
+			}
+		})
+	}
+
+	e := reachEnv(t)
+	e.renderKeptBack(t, e.leveled(groups.StatusFiring, "warning", false), nil, created(), maintenanceStarted(2))
+	e.renderKeptBack(t, e.leveled(groups.StatusFiring, "critical", false), nil, rise)
+	e.round(t)
+	g := e.leveled(groups.StatusFiring, "critical", false)
+	e.releaseKeptBack(g)
+	e.render(t, g, groups.System, false, nil, endedEvent(4, groups.StatusFiring, groups.CauseWindowEnded))
+	e.round(t)
+	for _, dest := range []int64{destMM, destCritical} {
+		pub := e.published(t, dest)
+		if pub.Loudness != groups.Loud ||
+			!slices.Equal(pub.Message.Notices, []string{"Published after a Maintenance window that ended at 14:30"}) {
+			t.Errorf("the first publication in %d %+v", dest, pub)
+		}
+	}
+}

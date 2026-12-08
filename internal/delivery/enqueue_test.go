@@ -571,7 +571,7 @@ func (e *env) render(t *testing.T, g *groups.Group, actor groups.Actor, configur
 	events ...groups.Recorded) {
 	t.Helper()
 	if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: actor, Events: events,
-		Teams: teams, Configuration: configuration}); err != nil {
+		Teams: teams, Configuration: configuration, Released: releasedOf(g, events)}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -2655,6 +2655,91 @@ func (e *env) renderKeptBack(t *testing.T, g *groups.Group, teams []int64, event
 func (e *env) releaseKeptBack(g *groups.Group) {
 	fg := e.db.groups[g.ID]
 	fg.keptBack, fg.maintenanceUntil, g.KeptBack = false, time.Time{}, false
+}
+
+// windowCauses are the causes of maintenance_ended by which a window's end, early close, change or deletion released
+// the Alert Group, whose mark names the end of the window (C-34.FR-18 as revised).
+var windowCauses = []groups.MaintenanceCause{groups.CauseWindowEnded, groups.CauseWindowClosed,
+	groups.CauseWindowChanged, groups.CauseWindowDeleted}
+
+// endedEvent is the maintenance_ended of a release by the cause, as the dispatcher records it: Loud with
+// new_alert_group while the Alert Group fires and nobody owns it, Quiet otherwise, naming the window of the fixtures and
+// its end, windowEnd, when a window's end released it (C-34.FR-13, FR-18).
+func endedEvent(seq int64, status groups.Status, cause groups.MaintenanceCause) groups.Recorded {
+	r := groups.Recorded{Seq: seq, Event: groups.EventMaintenanceEnded, Variant: groups.Variant(status),
+		Loudness: groups.Quiet, Window: 1, Cause: cause}
+	if status == groups.StatusFiring {
+		r.Loudness, r.Mentions = groups.Loud, []groups.Mention{groups.MentionNewAlertGroup}
+	}
+	if slices.Contains(windowCauses, cause) {
+		end := windowEnd
+		r.End = &end
+	}
+	return r
+}
+
+// releasedMarkText is the mark of a Root message first published at a release by the cause, in English and UTC.
+func releasedMarkText(cause groups.MaintenanceCause) string {
+	if slices.Contains(windowCauses, cause) {
+		return "Published after a Maintenance window that ended at 14:30"
+	}
+	return "Published after a Maintenance window"
+}
+
+// TestEnqueueReleaseCauses is C-34.FR-17, FR-18 and C-34.AC-5 in Enqueue, whatever released the Alert Group — the end,
+// the early close, a change or the deletion of a window, a rise to Urgent, a Team or an Integration that joined, a move
+// — since delivery decides the release from the groups.Release of the rendering of maintenance_ended: the delivery an
+// Alert Group created while kept back had, held, is released by one statement after the Route's Storm and before any
+// delivery is locked, due now, Loud as the release, and marked; the worker publishes it once, Loudly with
+// new_alert_group, with the mark "Published after a Maintenance window that ended at {time}" when a window's end
+// released it and "Published after a Maintenance window" otherwise, and sends no Thread reply of the release, whose
+// Publication stands for it. The mark stays on the edits that follow.
+func TestEnqueueReleaseCauses(t *testing.T) {
+	for _, cause := range []groups.MaintenanceCause{groups.CauseWindowEnded, groups.CauseWindowClosed,
+		groups.CauseWindowChanged, groups.CauseWindowDeleted, groups.CauseUrgent, groups.CauseTeamJoined,
+		groups.CauseIntegrationJoined, groups.CauseMoved} {
+		t.Run(string(cause), func(t *testing.T) {
+			e := newEnv(t)
+			e.db.dests[destMM].limit = 600
+			e.renderKeptBack(t, e.group(groups.StatusFiring, "a"), nil, created(), maintenanceStarted(2))
+			e.round(t)
+			if len(e.rec.Calls()) != 0 {
+				t.Fatalf("published while kept back %+v", e.rec.Calls())
+			}
+			g := e.group(groups.StatusFiring, "a")
+			e.releaseKeptBack(g)
+			order := len(e.db.callOrder)
+			e.enqueue(t, g, groups.System, endedEvent(3, groups.StatusFiring, cause))
+			if got := e.db.callOrder[order:]; slices.Index(got, "ReleaseMaintenance") <
+				slices.Index(got, "LockActiveStorm") || slices.Index(got, "ReleaseMaintenance") >
+				slices.Index(got, "EnsureDelivery") {
+				t.Errorf("the release statement out of the lock order: %v", got)
+			}
+			d := e.only(t)
+			if d.heldMaintenance || !d.next.Equal(e.business.Now()) || !d.loud.Bool || d.byConfiguration ||
+				!d.publishedAfter.Valid ||
+				(d.publishedAfter.InfinityModifier == pgtype.Finite) != slices.Contains(windowCauses, cause) {
+				t.Errorf("the released delivery %+v", d)
+			}
+			e.round(t)
+			calls := e.rec.Calls()
+			if len(calls) != 1 || calls[0].Method != deliverytest.MethodPublish || calls[0].Loudness != groups.Loud ||
+				!slices.Equal(calls[0].Mentions, []groups.Mention{groups.MentionNewAlertGroup}) ||
+				!slices.Equal(calls[0].Message.Notices, []string{releasedMarkText(cause)}) ||
+				strings.Contains(textOf(calls[0]), "until") {
+				t.Fatalf("the publication at the release %+v", calls)
+			}
+			e.rec.Reset()
+			e.enqueue(t, e.group(groups.StatusAcknowledged, "a"), person,
+				groups.Recorded{Seq: 4, Event: groups.EventAcknowledged, Loudness: groups.Quiet})
+			e.round(t)
+			if calls := e.rec.Calls(); len(calls) != 1 || calls[0].Method != deliverytest.MethodUpdate ||
+				!strings.Contains(textOf(calls[0]), "Acknowledged") ||
+				!strings.Contains(textOf(calls[0]), releasedMarkText(cause)) {
+				t.Errorf("the edit after the release %+v", calls)
+			}
+		})
+	}
 }
 
 // releasedOf is the groups.Release that the dispatcher hands delivery with a rendering of g that records the events,

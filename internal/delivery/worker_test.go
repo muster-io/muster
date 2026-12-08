@@ -213,6 +213,8 @@ type fakeDB struct {
 	nextID     int64
 	fail       map[string]error
 	calls      map[string]int
+	// callOrder are the queries in the order they ran.
+	callOrder []string
 	// claims are the claims of due deliveries, in order: the query and the rank, as "ClaimDueDeliveries false true".
 	claims  []string
 	details int64
@@ -330,6 +332,7 @@ func newFakeDB() *fakeDB {
 
 func (f *fakeDB) call(name string) error {
 	f.calls[name]++
+	f.callOrder = append(f.callOrder, name)
 	if b := f.before[name]; b != nil {
 		delete(f.before, name)
 		f.mu.Unlock()

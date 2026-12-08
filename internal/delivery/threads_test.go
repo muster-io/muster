@@ -709,3 +709,58 @@ func TestBridgeReplyGone(t *testing.T) {
 		t.Errorf("gone again %+v", d)
 	}
 }
+
+// TestReleaseThreadReply is C-34.FR-19, C-34.AC-9 and C-34.AC-12 for the Thread: an Alert Group published before a
+// window, kept back while its Alerts joined, whose replies were dropped, is released while it fires and nobody owns it:
+// its Root message is edited, Quietly, without the mark of the window, and exactly one Loud Thread reply of
+// maintenance_ended, with new_alert_group, is sent — whatever released it, a window's end or a rise to Urgent — and
+// none of what was recorded meanwhile. Acknowledged at its release, it gets the edit and no reply.
+func TestReleaseThreadReply(t *testing.T) {
+	for _, cause := range []groups.MaintenanceCause{groups.CauseWindowEnded, groups.CauseUrgent} {
+		t.Run(string(cause), func(t *testing.T) {
+			e := published(t)
+			g := e.group(groups.StatusFiring, "a")
+			g.FirstPublishedAt = at(business0)
+			e.renderKeptBack(t, g, nil, maintenanceStarted(2))
+			e.renderKeptBack(t, g, nil, alertsAdded(3, groups.StatusFiring, "fp3"))
+			e.round(t)
+			e.rec.Reset()
+			e.releaseKeptBack(g)
+			e.enqueue(t, g, groups.System, endedEvent(4, groups.StatusFiring, cause))
+			e.round(t)
+			calls := e.rec.Calls()
+			if callMethods(calls) != "update,reply" || calls[0].Loudness != groups.Quiet ||
+				strings.Contains(textOf(calls[0]), "Maintenance window") {
+				t.Fatalf("the release %s %+v", callMethods(calls), calls)
+			}
+			r := calls[1]
+			if r.Loudness != groups.Loud || !slices.Equal(r.Mentions, []groups.Mention{groups.MentionNewAlertGroup}) ||
+				r.MessageID != "m1" || !strings.Contains(textOf(r), "#7 maintenance_ended") {
+				t.Errorf("the reply of the release %+v", r)
+			}
+			var pending int
+			for _, rp := range e.db.replies {
+				if rp.event == string(groups.EventMaintenanceEnded) {
+					pending++
+				}
+			}
+			if pending != 1 {
+				t.Errorf("%d replies of maintenance_ended", pending)
+			}
+		})
+	}
+
+	e := published(t)
+	ack := e.group(groups.StatusAcknowledged, "a")
+	ack.FirstPublishedAt = at(business0)
+	e.renderKeptBack(t, ack, nil, maintenanceStarted(2))
+	e.round(t)
+	e.rec.Reset()
+	e.releaseKeptBack(ack)
+	e.enqueue(t, ack, groups.System, endedEvent(3, groups.StatusAcknowledged, groups.CauseWindowEnded))
+	e.round(t)
+	if callMethods(e.rec.Calls()) != "update" || len(e.db.replies) != 0 {
+		t.Errorf("the release of the acknowledged alert group %s, %d replies", callMethods(e.rec.Calls()),
+			len(e.db.replies))
+	}
+}

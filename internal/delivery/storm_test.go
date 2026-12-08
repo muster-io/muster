@@ -22,6 +22,7 @@ import (
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/mentions"
+	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/outbound"
 )
 
@@ -1204,6 +1205,81 @@ func (e *env) addKeptBack(t *testing.T, id int64) {
 	e.db.groups[id] = &fakeGroup{id: id, publicID: fmt.Sprintf("AGAAAAAAAA%04d", id), number: id, title: "g",
 		status: "firing", route: routeID, created: e.business.Now()}
 	e.renderKeptBack(t, e.view(id, groups.StatusFiring), nil, created(), maintenanceStarted(2))
+}
+
+// releaseGroup renders the release of the kept-back Alert Group id, never published, at the end of its window, as the
+// dispatcher does: maintenance_ended, Loud while it fires (C-34.FR-18).
+func (e *env) releaseGroup(t *testing.T, id int64) {
+	t.Helper()
+	g := e.view(id, groups.StatusFiring)
+	e.releaseKeptBack(g)
+	e.enqueue(t, g, groups.System, endedEvent(5, groups.StatusFiring, groups.CauseWindowEnded))
+}
+
+// TestStormRelease is C-34.FR-18, C-34.AC-5 and C-11.FR-6 revised for L2: 25 Alert Groups created while kept back on a
+// Route whose route.storm_threshold is 20, released at once by the end of their window, never call joinStorm and start
+// no Storm: each is published on its own, Loudly with its mark, through the limiter, and no Storm summary is posted.
+// While a Storm that other Alert Groups started is active, the release of one that is not Urgent is held by that Storm
+// in its Destination, with the Storm summary there, without counting in it, and published at the Storm's end; an
+// Urgent one is published at once.
+func TestStormRelease(t *testing.T) {
+	e := stormEnv(t)
+	for i := int64(1); i <= 25; i++ {
+		e.business.Set(business0.Add(time.Duration(i) * time.Second))
+		e.addKeptBack(t, 1000+i)
+	}
+	e.business.Set(business0.Add(30 * time.Minute))
+	joins := e.db.calls["JoinStorm"] + e.db.calls["StartStorm"] + e.db.calls["CountRecentGroups"]
+	for i := int64(1); i <= 25; i++ {
+		e.releaseGroup(t, 1000+i)
+	}
+	for range 5 {
+		e.round(t)
+	}
+	if n := e.db.calls["JoinStorm"] + e.db.calls["StartStorm"] + e.db.calls["CountRecentGroups"]; n != joins ||
+		len(e.db.storms) != 0 {
+		t.Fatalf("the release counted toward a Storm: %d calls, storms %+v", n-joins, e.db.storms)
+	}
+	pubs := 0
+	for _, c := range e.rec.Calls() {
+		if c.Method != deliverytest.MethodPublish || c.Message.Kind != messages.KindRoot || c.Loudness != groups.Loud ||
+			!slices.Equal(c.Message.Notices, []string{"Published after a Maintenance window that ended at 14:30"}) {
+			t.Errorf("a call at the release %+v", c)
+			continue
+		}
+		pubs++
+	}
+	if pubs != 25 {
+		t.Errorf("%d publications, want 25", pubs)
+	}
+
+	for i := int64(1); i <= 21; i++ {
+		e.business.Set(business0.Add(time.Hour + time.Duration(i)*time.Second))
+		e.addGroup(t, 2000+i, false)
+	}
+	e.round(t)
+	st := e.onlyStorm(t)
+	count := st.alertGroupCount
+	e.addKeptBack(t, 3000)
+	e.addKeptBack(t, 3001)
+	e.db.groups[3001].urgent = true
+	e.rec.Reset()
+	e.releaseGroup(t, 3000)
+	e.releaseGroup(t, 3001)
+	e.round(t)
+	if d := e.deliveryOf(3000, destMM); d == nil || d.heldBy != st.id || d.heldMaintenance || !d.loud.Bool ||
+		!d.publishedAfter.Valid {
+		t.Errorf("the release during the Storm %+v", d)
+	}
+	if d := e.deliveryOf(3001, destMM); d == nil || d.heldBy != 0 || d.publishedAt == nil {
+		t.Errorf("the urgent release during the Storm %+v", d)
+	}
+	if st.alertGroupCount != count || slices.Contains(st.members, 3000) {
+		t.Errorf("the release counted in the Storm %+v", st)
+	}
+	if pubs := e.rec.Count(deliverytest.MethodPublish); pubs != 1 {
+		t.Errorf("%d publications during the Storm, want the urgent one: %+v", pubs, e.rec.Calls())
+	}
 }
 
 // TestStormKeptBack is C-34.FR-12, AC-3 and C-11.FR-6 revised for L2: Alert Groups created while a Maintenance window

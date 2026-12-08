@@ -1197,6 +1197,152 @@ func TestWindowRelease(t *testing.T) {
 	}
 }
 
+// releasedCount is muster_maintenance_released_total of the Route db with the outcome.
+func releasedCount(outcome string) uint64 {
+	return metrics.MaintenanceReleased.With("RTDBAAAAAAAAAA", outcome).Get()
+}
+
+// TestReleaseRendering is C-34.FR-17 to FR-19, FR-22, C-34.AC-13, C-34.AC-17 and C-26.FR-5 in the dispatcher, as the
+// batch of a window's release row runs it: the rendering of each release hands delivery a Release with the cause, the
+// end of the window — its ends_at, no later than the release — whether the Alert Group resolved, whether it was
+// published before and whether its maintenance_ended is Loud; each release is counted in
+// muster_maintenance_released_total by the Route and its outcome — resolved, updated for one published before,
+// published for one never published — once the batch committed. One published before and firing records, in the same
+// change, a Loud destination_joined with new_alert_group in each Destination its reach gained meanwhile, here by a rise
+// to critical; one never published records none, as its Destinations are part of its first Publication. Every other
+// rendering hands no Release.
+func TestReleaseRendering(t *testing.T) {
+	w := newWindowUpdates(t)
+	w.withReach()
+	w.worker.Batch = 5
+	w.window(71, WindowOfRoute, 2, "RTDBAAAAAAAAAA")
+	w.released(71)
+	end := w.clock.Now().Add(-5 * time.Minute)
+	w.db.maint().refs[71] = dbgen.ListWindowRefsRow{ID: 71, PublicID: "MW000000000071", ObjectType: "route",
+		StartsAt: end.Add(-time.Hour), EndsAt: end, ObjectPublicID: "RTDBAAAAAAAAAA", ObjectName: "db"}
+	resolved := w.firingOn(t, 2, "gone")
+	resolved.Status = "resolved"
+	w.published(w.firing, destNotice)
+	w.firing.SeverityLevel = "critical"
+	for _, g := range []*dbgen.LockGroupsRow{w.acked, w.firing, resolved} {
+		w.keptBack(g, 71)
+	}
+	w.renderings = nil
+	before := map[string]uint64{}
+	for _, o := range metrics.MaintenanceReleasedOutcomes {
+		before[o] = releasedCount(o)
+	}
+	w.row(KindMaintenanceWindowRelease, 71, CauseWindowEnded)
+	w.round(t, w.worker)
+	releases := map[int64]Release{}
+	for _, r := range w.renderings {
+		if r.Released != nil {
+			releases[r.Group.ID] = *r.Released
+		} else if causeOf(r.Events) != "" {
+			t.Errorf("a rendering of maintenance_ended without a Release: %+v", r)
+		}
+	}
+	for _, c := range []struct {
+		g    *dbgen.LockGroupsRow
+		want Release
+	}{
+		{w.acked, Release{Cause: CauseWindowEnded, End: &end}},
+		{w.firing, Release{Cause: CauseWindowEnded, End: &end, Published: true, Loud: true}},
+		{resolved, Release{Cause: CauseWindowEnded, End: &end, Resolved: true}},
+	} {
+		got, ok := releases[c.g.ID]
+		if !ok || got.Cause != c.want.Cause || got.End == nil || !got.End.Equal(end) || got.Resolved != c.want.Resolved ||
+			got.Published != c.want.Published || got.Loud != c.want.Loud {
+			t.Errorf("#%d: release %+v, want %+v", c.g.Number, got, c.want)
+		}
+	}
+	for o, want := range map[string]uint64{"published": 1, "updated": 1, "resolved": 1} {
+		if got := releasedCount(o) - before[o]; got != want {
+			t.Errorf("released %s: counted %d, want %d", o, got, want)
+		}
+	}
+	joined := w.joinedEntries(w.firing)
+	if len(joined) != 1 || joined[0].DestinationID.Int64 != destCritical || joined[0].Loudness.String != string(Loud) ||
+		!slices.Equal(joined[0].Mentions, []string{"new_alert_group"}) {
+		t.Errorf("destination_joined of the alert group published before: %v", w.events(w.firing))
+	}
+	if n := len(w.joinedEntries(w.acked)) + len(w.joinedEntries(resolved)); n != 0 {
+		t.Errorf("%d destination_joined of the alert groups never published or resolved", n)
+	}
+	for _, r := range w.renderings {
+		if r.Group.ID == w.firing.ID && r.Released != nil {
+			if j := r.Joined(); len(j) != 1 || j[destCritical].Destination == nil {
+				t.Errorf("the release renders the joined destinations %v", j)
+			}
+		}
+	}
+
+	// A window closed later than the release, which only a change can do, names the release in its mark.
+	w2 := newWindowUpdates(t)
+	w2.window(72, WindowOfRoute, 2, "RTDBAAAAAAAAAA")
+	w2.db.maint().refs[72] = dbgen.ListWindowRefsRow{ID: 72, PublicID: "MW000000000072", EndsAt: t0.Add(time.Hour)}
+	w2.keptBack(w2.firing, 72)
+	w2.firing.Urgent = true
+	w2.keep.decide = func(*Group) Decision { return Decision{UrgentPass: true} }
+	w2.renderings = nil
+	w2.row(KindMaintenanceWindowRelease, 72, CauseWindowChanged)
+	w2.round(t, w2.worker)
+	var changed *Release
+	for _, r := range w2.renderings {
+		if r.Released != nil {
+			changed = r.Released
+		}
+	}
+	if changed == nil || changed.End == nil || !changed.End.Equal(w2.clock.Now()) || changed.Cause != CauseWindowChanged {
+		t.Errorf("the release of a changed window %+v", changed)
+	}
+}
+
+// TestReleaseWithoutWindowEnd is C-34.FR-18 as revised in the dispatcher: an Alert Group that a rise to Urgent
+// releases, at its own moment, hands delivery a Release without an end, whose mark names no time, Loud while it fires
+// and nobody owns it; a window whose end cannot be read fails the release.
+func TestReleaseWithoutWindowEnd(t *testing.T) {
+	h := newHarness(t)
+	keep := &fakeKeep{decide: keptBy(7)}
+	h.svc.SetKeepBack(keep)
+	var renderings []Rendering
+	h.svc.SetRerender(func(_ context.Context, _ DBTX, r Rendering) error {
+		renderings = append(renderings, r)
+		return nil
+	})
+	a := h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "x"})
+	h.changes(t, ingest.ChangeFired, a)
+	keep.decide = func(g *Group) Decision { return Decision{UrgentPass: g.Urgent} }
+	renderings = nil
+	h.changes(t, ingest.ChangeFired, h.alert(2, "critical", map[string]string{"alertname": "A", "cluster": "x",
+		"n": "2"}))
+	var rel *Release
+	for _, r := range renderings {
+		if r.Released != nil {
+			rel = r.Released
+		}
+	}
+	if rel == nil || rel.Cause != CauseUrgent || rel.End != nil || rel.Published || rel.Resolved || !rel.Loud {
+		t.Errorf("the release by a rise to urgent %+v", rel)
+	}
+	if windowEnded(CauseUrgent) || windowEnded(CauseMoved) || !windowEnded(CauseWindowDeleted) {
+		t.Error("the causes of a window's end")
+	}
+
+	w := newWindowUpdates(t)
+	w.window(71, WindowOfRoute, 2, "RTDBAAAAAAAAAA")
+	w.released(71)
+	w.keptBack(w.firing, 71)
+	w.db.fail["ListWindowRefs"] = errBoom
+	w.row(KindMaintenanceWindowRelease, 71, CauseWindowEnded)
+	if _, err := w.worker.Round(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !w.firing.KeptBack {
+		t.Error("released although the end of its window could not be read")
+	}
+}
+
 // TestWindowChanged is C-34.FR-9, FR-13 and C-34.AC-12 in the worker: urgent_passes turned on in an active window
 // leaves a release row window_changed, which releases at once the Urgent Alert Groups that every window keeping them
 // back lets through, with maintenance_ended window_changed; one that another window that does not let them through
