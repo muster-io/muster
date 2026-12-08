@@ -2765,18 +2765,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (61)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (62)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":61`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":62`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":61`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":62`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2792,10 +2792,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (61)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (62)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":61`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":62`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -6280,6 +6280,96 @@ func TestIntegrationPagesOutsideWorkingHours(t *testing.T) {
 		}
 		if got := values(t); got != "1:null 2:null 3:null 4:null" {
 			t.Errorf("up again: the pages read %s", got)
+		}
+	})
+}
+
+// TestIntegrationRouteMessageLayout runs 0062 over a database at 61 with the Default route and a Route with "Labels in
+// the message" of its own. Up adds routes.message_layout, a nullable jsonb without a default, with no CHECK, and every
+// existing Route reads null, so that it follows Muster's default (C-38.FR-1), its labels untouched; a layout of its own
+// is stored as given; down drops the column and keeps the Routes; up again gives every Route null again.
+func TestIntegrationRouteMessageLayout(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, 61)
+		for _, r := range []struct {
+			id, name, labels string
+			isDefault        bool
+			position         int
+		}{
+			{"RT0000000000DF", "Default", "NULL", true, 0},
+			{"RT0000000000NF", "infra", "'{cluster,namespace}'", false, 1},
+		} {
+			e.exec(t, fmt.Sprintf(`INSERT INTO routes (org_id, public_id, name, position, is_default, urgent, group_key,
+				reopen_window_seconds, grace_period_seconds, urgent_rise_removes_ack, snooze_durations_seconds,
+				thread_batching_window_seconds, storm_threshold, language, ack_timeout_enabled,
+				ack_timeout_first_interval_seconds, reminders_enabled, reminders_first_interval_seconds,
+				reminders_cap_seconds, auto_unacknowledge, message_labels, created_at, updated_at)
+				SELECT id, '%s', '%s', %d, %t, false, '{alertname}', 900, 900, true, '{3600}', 60, 20, 'en', true, 900,
+					true, 14400, 86400, false, %s, '2026-12-01', '2026-12-01'
+				FROM organizations`, r.id, r.name, r.position, r.isDefault, r.labels))
+		}
+		column := func(t *testing.T) int {
+			t.Helper()
+			return e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
+				AND table_name = 'routes' AND column_name = 'message_layout' AND data_type = 'jsonb'
+				AND is_nullable = 'YES' AND column_default IS NULL`)
+		}
+		others := func(t *testing.T) int {
+			t.Helper()
+			return e.count(t, `SELECT (SELECT count(*) FROM information_schema.columns
+				WHERE table_schema = current_schema() AND column_name = 'message_layout')
+				+ (SELECT count(*) FROM pg_constraint WHERE pg_get_constraintdef(oid) LIKE '%message_layout%')
+				+ (SELECT count(*) FROM pg_indexes WHERE indexdef LIKE '%message_layout%')`)
+		}
+		read := func(t *testing.T) string {
+			t.Helper()
+			var out string
+			if err := e.d.Pool.QueryRow(t.Context(), `SELECT string_agg(name || ':' ||
+				coalesce(message_layout->>'alerts_listed', 'null') || ':' ||
+				coalesce(array_to_string(message_labels, ','), 'computed'), ' ' ORDER BY id) FROM routes`).Scan(
+				&out); err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		routes := []string{"routes"}
+		before := e.constraints(t, routes, "")
+		if got := others(t); got != 0 {
+			t.Fatalf("before 0062: %d columns, constraints or indexes name message_layout", got)
+		}
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 62 {
+			t.Fatalf("after up: version %d, dirty %v, %v", v, dirty, err)
+		}
+		if got, all := column(t), others(t); got != 1 || all != 1 {
+			t.Errorf("after up: %d columns message_layout, %d columns, constraints or indexes name it", got, all)
+		}
+		if got := read(t); got != "Default:null:computed infra:null:cluster,namespace" {
+			t.Errorf("after up: the Routes read %s", got)
+		}
+		if got := e.constraints(t, routes, ""); got != before {
+			t.Errorf("after up: the constraints of routes %s, before %s", got, before)
+		}
+		e.exec(t, `UPDATE routes SET message_layout = '{"order":["fields","text","alerts","labels"],
+			"fields":[{"field":"severity"},{"field":"label","label":"cluster"}],"show_summary":true,
+			"show_description":false,"show_labels":true,"show_alerts":true,"alerts_listed":3,"show_links":true}'
+			WHERE name = 'infra'`)
+		if got := read(t); got != "Default:null:computed infra:3:cluster,namespace" {
+			t.Errorf("written after up: the Routes read %s", got)
+		}
+		e.step(t, -1)
+		if got := others(t); got != 0 {
+			t.Errorf("after down: %d columns, constraints or indexes name message_layout", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM routes`); got != 2 {
+			t.Errorf("after down: %d Routes", got)
+		}
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 62 || column(t) != 1 {
+			t.Errorf("up again: version %d, dirty %v, %v, %d columns", v, dirty, err, column(t))
+		}
+		if got := read(t); got != "Default:null:computed infra:null:cluster,namespace" {
+			t.Errorf("up again: the Routes read %s", got)
 		}
 	})
 }

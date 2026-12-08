@@ -432,6 +432,7 @@ func routeOf(rt routing.Route) gen.Route {
 		DeliverToTeams:     rt.DeliverToTeams, RunTeamChains: rt.RunTeamChains,
 		StormActive: rt.Storm != nil, OpenAlertGroupCount: int(rt.OpenAlertGroupCount), CreatedAt: rt.CreatedAt.UTC(),
 		Etag: &tag, OwnMessageLabels: rt.OwnMessageLabels, MessageLabels: rt.MessageLabels,
+		OwnMessageLayout: rt.OwnMessageLayout, MessageLayout: routeMessageLayoutOf(rt.MessageLayout),
 		ManagedBy: managedByOf(rt.ManagedBy),
 	}
 	if out.MessageLabels == nil {
@@ -510,6 +511,10 @@ func routeInputOf(in gen.RouteInput) routing.Input {
 	if in.MessageLabels != nil {
 		out.MessageLabels = append([]string{}, *in.MessageLabels...)
 	}
+	out.OwnMessageLayout = in.OwnMessageLayout
+	if in.MessageLayout != nil {
+		out.MessageLayout = new(routeMessageLayoutIn(*in.MessageLayout))
+	}
 	if in.MinimumSeverity != nil {
 		out.MinimumSeverity = new(string(*in.MinimumSeverity))
 	}
@@ -569,6 +574,41 @@ func routingPolicyOf(p gen.RoutePolicy) routing.Policy {
 	}
 	if p.NewAlertsRemoveAck != nil {
 		out.NewAlertsRemoveAck = *p.NewAlertsRemoveAck
+	}
+	return out
+}
+
+// routeMessageLayoutOf is the API form of a Route's effective message layout (C-38.FR-15).
+func routeMessageLayoutOf(l routing.MessageLayout) gen.RouteMessageLayout {
+	out := gen.RouteMessageLayout{Order: make([]gen.RouteMessageLayoutBlock, len(l.Order)),
+		Fields: make([]gen.RouteMessageLayoutField, len(l.Fields)), ShowSummary: l.ShowSummary,
+		ShowDescription: l.ShowDescription, ShowLabels: l.ShowLabels, ShowAlerts: l.ShowAlerts,
+		AlertsListed: l.AlertsListed, ShowLinks: l.ShowLinks}
+	for i, b := range l.Order {
+		out.Order[i] = gen.RouteMessageLayoutBlock(b)
+	}
+	for i, f := range l.Fields {
+		out.Fields[i] = gen.RouteMessageLayoutField{Field: gen.RouteMessageLayoutFieldName(f.Field)}
+		if f.Label != "" {
+			out.Fields[i].Label = new(f.Label)
+		}
+	}
+	return out
+}
+
+// routeMessageLayoutIn is the message layout a request writes, checked by routing (C-38.FR-4).
+func routeMessageLayoutIn(l gen.RouteMessageLayout) routing.MessageLayout {
+	out := routing.MessageLayout{Order: make([]string, len(l.Order)), Fields: make([]routing.LayoutField, len(l.Fields)),
+		ShowSummary: l.ShowSummary, ShowDescription: l.ShowDescription, ShowLabels: l.ShowLabels,
+		ShowAlerts: l.ShowAlerts, AlertsListed: l.AlertsListed, ShowLinks: l.ShowLinks}
+	for i, b := range l.Order {
+		out.Order[i] = string(b)
+	}
+	for i, f := range l.Fields {
+		out.Fields[i] = routing.LayoutField{Field: string(f.Field)}
+		if f.Label != nil {
+			out.Fields[i].Label = *f.Label
+		}
 	}
 	return out
 }

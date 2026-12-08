@@ -3,7 +3,8 @@
 
 -- ListRoutes lists the Routes that are not deleted in evaluation order, the Default route last, with their template
 -- error and their active Storm, and the Organization's severity and Team labels, from which a Route's "Labels in the
--- message" are computed while it has no list of its own.
+-- message" are computed while it has no list of its own. message_layout is null while the Route follows Muster's
+-- default layout.
 -- name: ListRoutes :many
 SELECT r.id, r.public_id, r.name, r.description, r.position, r.is_default, r.minimum_severity, r.group_key,
        r.reopen_window_seconds, r.grace_period_seconds, r.urgent_rise_removes_ack, r.snooze_durations_seconds,
@@ -14,7 +15,7 @@ SELECT r.id, r.public_id, r.name, r.description, r.position, r.is_default, r.min
        s.alert_group_count AS storm_alert_group_count, r.owning_team_id, t.public_id AS owning_team_public_id,
        t.name AS owning_team_name, t.slug AS owning_team_slug,
        (t.deleted_at IS NOT NULL)::boolean AS owning_team_deleted, r.message_labels, org.severity_label, org.team_label,
-       r.deliver_to_teams, r.run_team_chains, r.managed_by, r.loud_events, r.new_alerts_remove_ack
+       r.deliver_to_teams, r.run_team_chains, r.managed_by, r.loud_events, r.new_alerts_remove_ack, r.message_layout
 FROM routes r
 JOIN organizations org ON org.id = r.org_id
 LEFT JOIN storms s ON s.org_id = r.org_id AND s.route_id = r.id AND s.ended_at IS NULL
@@ -38,7 +39,7 @@ SELECT r.id, r.public_id, r.name, r.description, r.position, r.is_default, r.min
        s.started_at AS storm_since, s.alert_group_count AS storm_alert_group_count,
        r.owning_team_id, t.public_id AS owning_team_public_id, t.name AS owning_team_name, t.slug AS owning_team_slug,
        (t.deleted_at IS NOT NULL)::boolean AS owning_team_deleted, r.message_labels, org.severity_label, org.team_label,
-       r.deliver_to_teams, r.run_team_chains, r.managed_by, r.loud_events, r.new_alerts_remove_ack
+       r.deliver_to_teams, r.run_team_chains, r.managed_by, r.loud_events, r.new_alerts_remove_ack, r.message_layout
 FROM routes r
 JOIN organizations org ON org.id = r.org_id
 LEFT JOIN storms s ON s.org_id = r.org_id AND s.route_id = r.id AND s.ended_at IS NULL
@@ -85,7 +86,7 @@ INSERT INTO routes (
     template_ack_timeout_notice,
     ack_timeout_enabled, ack_timeout_first_interval_seconds, reminders_enabled, reminders_first_interval_seconds,
     reminders_cap_seconds, auto_unacknowledge, owning_team_id, message_labels, deliver_to_teams, run_team_chains,
-    managed_by, loud_events, new_alerts_remove_ack, created_at, updated_at
+    managed_by, loud_events, new_alerts_remove_ack, message_layout, created_at, updated_at
 )
 SELECT @org_id, @public_id, @name, @description,
        coalesce((SELECT CASE WHEN @first::boolean THEN min(p.position) - 1 ELSE max(p.position) + 1 END
@@ -98,7 +99,8 @@ SELECT @org_id, @public_id, @name, @description,
        @ack_timeout_enabled, @ack_timeout_first_interval_seconds, @reminders_enabled,
        @reminders_first_interval_seconds, @reminders_cap_seconds, @auto_unacknowledge,
        sqlc.narg('owning_team_id')::bigint, sqlc.narg('message_labels')::text[], @deliver_to_teams, @run_team_chains,
-       sqlc.narg('managed_by')::text, @loud_events::text[], @new_alerts_remove_ack, @now, @now
+       sqlc.narg('managed_by')::text, @loud_events::text[], @new_alerts_remove_ack,
+       sqlc.narg('message_layout')::jsonb, @now, @now
 RETURNING id;
 
 -- EnsureDefaultRoute creates the Default route of the Organization when it has none, and returns its public_id only
@@ -139,7 +141,8 @@ SET name = @name, description = @description, minimum_severity = @minimum_severi
     owning_team_id = sqlc.narg('owning_team_id')::bigint, message_labels = sqlc.narg('message_labels')::text[],
     deliver_to_teams = @deliver_to_teams, run_team_chains = @run_team_chains,
     managed_by = sqlc.narg('managed_by')::text, loud_events = @loud_events::text[],
-    new_alerts_remove_ack = @new_alerts_remove_ack, updated_at = @now, version = version + 1
+    new_alerts_remove_ack = @new_alerts_remove_ack, message_layout = sqlc.narg('message_layout')::jsonb,
+    updated_at = @now, version = version + 1
 WHERE org_id = @org_id AND id = @id;
 
 -- DeleteRouteMatchers removes the Matchers of a Route before they are written again.

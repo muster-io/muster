@@ -3341,6 +3341,60 @@ func (e RoleName) Valid() bool {
 	}
 }
 
+// Defines values for RouteMessageLayoutBlock.
+const (
+	RouteMessageLayoutBlockAlerts RouteMessageLayoutBlock = "alerts"
+	RouteMessageLayoutBlockFields RouteMessageLayoutBlock = "fields"
+	RouteMessageLayoutBlockLabels RouteMessageLayoutBlock = "labels"
+	RouteMessageLayoutBlockText   RouteMessageLayoutBlock = "text"
+)
+
+// Valid indicates whether the value is a known member of the RouteMessageLayoutBlock enum.
+func (e RouteMessageLayoutBlock) Valid() bool {
+	switch e {
+	case RouteMessageLayoutBlockAlerts:
+		return true
+	case RouteMessageLayoutBlockFields:
+		return true
+	case RouteMessageLayoutBlockLabels:
+		return true
+	case RouteMessageLayoutBlockText:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RouteMessageLayoutFieldName.
+const (
+	RouteMessageLayoutFieldNameFiringTotal RouteMessageLayoutFieldName = "firing_total"
+	RouteMessageLayoutFieldNameLabel       RouteMessageLayoutFieldName = "label"
+	RouteMessageLayoutFieldNameRoute       RouteMessageLayoutFieldName = "route"
+	RouteMessageLayoutFieldNameSeverity    RouteMessageLayoutFieldName = "severity"
+	RouteMessageLayoutFieldNameStarted     RouteMessageLayoutFieldName = "started"
+	RouteMessageLayoutFieldNameTeams       RouteMessageLayoutFieldName = "teams"
+)
+
+// Valid indicates whether the value is a known member of the RouteMessageLayoutFieldName enum.
+func (e RouteMessageLayoutFieldName) Valid() bool {
+	switch e {
+	case RouteMessageLayoutFieldNameFiringTotal:
+		return true
+	case RouteMessageLayoutFieldNameLabel:
+		return true
+	case RouteMessageLayoutFieldNameRoute:
+		return true
+	case RouteMessageLayoutFieldNameSeverity:
+		return true
+	case RouteMessageLayoutFieldNameStarted:
+		return true
+	case RouteMessageLayoutFieldNameTeams:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for RouteProfileId.
 const (
 	Informational RouteProfileId = "informational"
@@ -9189,6 +9243,9 @@ type Route struct {
 	// MessageLabels The label names of the line of key labels of the Route's Root messages, in their order, each shown as `name=value` when every firing Alert has the same value, as `name: N values` when they differ, and not at all when no Alert has it. Read only when `own_message_labels` is true, and then required unless the Route already has a list of its own, which an update that omits it keeps; an empty name is refused with `422` `invalid_format`, one given twice with `duplicate`, and the names a Group key takes are taken. A change, a change of the Group key while the list is computed, or a rename of the Route re-renders its open Root messages Quietly. A read gives the effective list: the Route's own, or while `own_message_labels` is false the list computed from the Group key without `alertname` and `organization.severity_label`, then `organization.team_label` and `namespace`. The computed list follows the Organization's settings as they are now, and a change of them does not change the Route's ETag; sent back with `own_message_labels` false, it is ignored.
 	MessageLabels []string `json:"message_labels"`
 
+	// MessageLayout The message layout of the Route's Root messages in every Destination of the Route (C-38.FR-1, FR-2). Read only when `own_message_layout` is true, and then required unless the Route already has a layout of its own, which an update that omits it keeps; refused as `RouteMessageLayout` says. A read gives the effective layout: the Route's own, or while `own_message_layout` is false Muster's default as it is now, and a change of the default does not change the Route's ETag; sent back with `own_message_layout` false, it is ignored (C-38.FR-15). A change of the stored layout, or a reset, re-renders the open Root messages of the Route Quietly (C-38.FR-14). The Audit log's diff records it whole at `/message_layout`, Muster's default as it was then on the side without a layout of its own.
+	MessageLayout RouteMessageLayout `json:"message_layout"`
+
 	// MinimumSeverity Omitted on a create, `none`; omitted on an update, kept. A change applies at once to the Route's open Alert Groups, Quietly and without removing an acknowledgement or a Snooze.
 	MinimumSeverity MinimumSeverity `json:"minimum_severity"`
 
@@ -9198,6 +9255,9 @@ type Route struct {
 
 	// OwnMessageLabels Whether the Route has a list of "Labels in the message" of its own (`route.message_labels`, C-29.FR-2). False, the default of a create, computes the list from the current Group key and the Organization's settings and ignores `message_labels`; an update that omits it keeps it.
 	OwnMessageLabels bool `json:"own_message_labels"`
+
+	// OwnMessageLayout Whether the Route has a message layout of its own (`route.message_layout`, C-38.FR-1). False, the default of a create, follows Muster's default, the layout of C-29.FR-1, which later releases may improve, and ignores `message_layout`; an update that omits it keeps it. Setting it false is "Reset to default", which keeps "Labels in the message" and their own setting as they are and keeps no earlier layout (C-38.FR-5).
+	OwnMessageLayout bool `json:"own_message_layout"`
 
 	// OwningTeam The Team that owns the Route, null when none does.
 	OwningTeam nullable.Nullable[TeamRef] `json:"owning_team"`
@@ -9252,6 +9312,9 @@ type RouteInput struct {
 	// MessageLabels The label names of the line of key labels of the Route's Root messages, in their order, each shown as `name=value` when every firing Alert has the same value, as `name: N values` when they differ, and not at all when no Alert has it. Read only when `own_message_labels` is true, and then required unless the Route already has a list of its own, which an update that omits it keeps; an empty name is refused with `422` `invalid_format`, one given twice with `duplicate`, and the names a Group key takes are taken. A change, a change of the Group key while the list is computed, or a rename of the Route re-renders its open Root messages Quietly. A read gives the effective list: the Route's own, or while `own_message_labels` is false the list computed from the Group key without `alertname` and `organization.severity_label`, then `organization.team_label` and `namespace`. The computed list follows the Organization's settings as they are now, and a change of them does not change the Route's ETag; sent back with `own_message_labels` false, it is ignored.
 	MessageLabels *[]string `json:"message_labels,omitempty"`
 
+	// MessageLayout The message layout of the Route's Root messages in every Destination of the Route (C-38.FR-1, FR-2). Read only when `own_message_layout` is true, and then required unless the Route already has a layout of its own, which an update that omits it keeps; refused as `RouteMessageLayout` says. A read gives the effective layout: the Route's own, or while `own_message_layout` is false Muster's default as it is now, and a change of the default does not change the Route's ETag; sent back with `own_message_layout` false, it is ignored (C-38.FR-15). A change of the stored layout, or a reset, re-renders the open Root messages of the Route Quietly (C-38.FR-14). The Audit log's diff records it whole at `/message_layout`, Muster's default as it was then on the side without a layout of its own.
+	MessageLayout *RouteMessageLayout `json:"message_layout,omitempty"`
+
 	// MinimumSeverity Omitted on a create, `none`; omitted on an update, kept. A change applies at once to the Route's open Alert Groups, Quietly and without removing an acknowledgement or a Snooze.
 	MinimumSeverity *MinimumSeverity `json:"minimum_severity,omitempty"`
 
@@ -9260,6 +9323,9 @@ type RouteInput struct {
 
 	// OwnMessageLabels Whether the Route has a list of "Labels in the message" of its own (`route.message_labels`, C-29.FR-2). False, the default of a create, computes the list from the current Group key and the Organization's settings and ignores `message_labels`; an update that omits it keeps it.
 	OwnMessageLabels *bool `json:"own_message_labels,omitempty"`
+
+	// OwnMessageLayout Whether the Route has a message layout of its own (`route.message_layout`, C-38.FR-1). False, the default of a create, follows Muster's default, the layout of C-29.FR-1, which later releases may improve, and ignores `message_layout`; an update that omits it keeps it. Setting it false is "Reset to default", which keeps "Labels in the message" and their own setting as they are and keeps no earlier layout (C-38.FR-5).
+	OwnMessageLayout *bool `json:"own_message_layout,omitempty"`
 
 	// OwningTeamId The Team that owns the Route (C-25.FR-2), which only organizes and filters and never adds delivery; `null` clears it, and an update that omits it keeps it. An unknown or deleted Team is refused with `422` `unknown_id`.
 	OwningTeamId nullable.Nullable[NullablePublicId] `json:"owning_team_id,omitempty"`
@@ -9292,6 +9358,48 @@ type RouteLabelSuggestionList struct {
 type RouteList struct {
 	Items []Route `json:"items"`
 }
+
+// RouteMessageLayout The message layout of a Route (`route.message_layout`, C-38.FR-2): the order of the four movable blocks between the title and the notices of a Root message, the fields of the Fields block, and whether the summary, the description, the key labels, the Alert list and the other links show. The title with the status, the notices, the people and the footer, the buttons and "Open in Muster" always show. Only the names of the blocks and of the fields of the catalogue are enums, which request validation refuses with `400` `invalid_format`; the label name of a field, the number of fields and the bounds of `alerts_listed` are checked by the domain with `422` at their pointers, so this schema has no `pattern`, `maxItems`, `minimum` or `maximum` for them (C-38.FR-4).
+type RouteMessageLayout struct {
+	// AlertsListed The values the Alert list names before "…and K more" (`route.message_layout_alerts_listed`), from 1 to 20, otherwise refused with `422` `out_of_range` at `/message_layout/alerts_listed`; Muster's default lists `message.compact_alerts_listed` (5).
+	AlertsListed int `json:"alerts_listed"`
+
+	// Fields The fields of the Fields block in their order (Muster's default `severity`, `route`, `teams`, `started`), at most `message.layout_fields` (10, the `fields` Slack takes in one `section`), more refused with `422` `too_long` at `/message_layout/fields`. Each field appears once, a label field once per label; a field given twice is refused with `422` `duplicate` at `/message_layout/fields/{i}`.
+	Fields []RouteMessageLayoutField `json:"fields"`
+
+	// Order The four movable blocks in the layout's order, hidden ones included, so that showing a block again puts it back; Muster's default is `fields`, `text`, `labels`, `alerts`. A block given twice is refused with `422` `duplicate` at `/message_layout/order/{i}`, and an order without all four with `422` `invalid_format` at `/message_layout/order`.
+	Order []RouteMessageLayoutBlock `json:"order"`
+
+	// ShowAlerts Whether the Alert list block shows.
+	ShowAlerts bool `json:"show_alerts"`
+
+	// ShowDescription Whether the Text block shows the `description` annotation of the first Alert that has one.
+	ShowDescription bool `json:"show_description"`
+
+	// ShowLabels Whether the Key labels block shows; the labels it lists stay the Route's "Labels in the message" (`own_message_labels`, `message_labels`), of which the layout holds no copy.
+	ShowLabels bool `json:"show_labels"`
+
+	// ShowLinks Whether the other links show after "Open in Muster" (C-12.FR-9) — Runbook, Dashboard, Source and the Link rules; "Open in Muster" always shows.
+	ShowLinks bool `json:"show_links"`
+
+	// ShowSummary Whether the Text block shows the Alert Group's `summary`.
+	ShowSummary bool `json:"show_summary"`
+}
+
+// RouteMessageLayoutBlock A movable block of a message layout (C-38.FR-2) — the fields, the text (the summary and the description), the key labels and the Alert list.
+type RouteMessageLayoutBlock string
+
+// RouteMessageLayoutField A field of the Fields block of a message layout (C-38.FR-2).
+type RouteMessageLayoutField struct {
+	// Field A field of the catalogue of a message layout (C-38.FR-2): Severity, Route, Teams (left out when the Alert Group has none), Started, "Firing / total" (`firing_total`, the firing Alerts and all Alerts of the Alert Group) and a label by its name (`label`).
+	Field RouteMessageLayoutFieldName `json:"field"`
+
+	// Label For the field `label` only, and required there: the name of the label shown as its value, as "N values" when the firing Alerts differ, left out when no Alert has it, and then left out of the key labels. An empty name, or one with a space, a control character, a backtick or any of `{}!=~,\"'` — a name that Alertmanager's matchers do not take without quotes — is refused with `422` `invalid_format` at `/message_layout/fields/{i}/label`, as is a label given on another field; an empty `label` on another field is no label, and a read leaves it out.
+	Label *string `json:"label,omitempty"`
+}
+
+// RouteMessageLayoutFieldName A field of the catalogue of a message layout (C-38.FR-2): Severity, Route, Teams (left out when the Alert Group has none), Started, "Firing / total" (`firing_total`, the firing Alerts and all Alerts of the Alert Group) and a label by its name (`label`).
+type RouteMessageLayoutFieldName string
 
 // RouteOrder defines model for RouteOrder.
 type RouteOrder struct {
