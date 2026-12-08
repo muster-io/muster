@@ -2,13 +2,14 @@
 // Copyright The Muster Authors
 
 // The Delivery section of the Alert Group page in a real browser: the text of every delivery state and mark (a Bridge
-// message past its bridge's edit window and "Not posted: resolved during a Maintenance window" among them), a message link that opens only http and https addresses in a new
-// tab without the opener, the error of the messenger as text, a section that follows the alert-group hint instead of
-// polling, and a Destination's name whose tooltip and accessible description are its full label with destinations:read
-// (a deleted Destination keeps its name alone). With destinations:read each row has "Requests", which opens the
-// requests of that Destination for that Alert Group in a dialog, and the row and the dialog's list, its status and
-// latency included, keep their layout at 360 px. "Not delivered" and "Waiting" end with "How to fix": the recovery of a
-// Broken Destination while it is Broken, otherwise what makes a Destination Broken (C-21.FR-11).
+// message past its bridge's edit window and "Not posted: resolved during a Maintenance window" among them), a message
+// link that opens only http and https addresses in a new tab without the opener, the error of the messenger as text, a
+// section that follows the alert-group hint instead of polling, and a Destination's name whose tooltip and accessible
+// description are its full label with destinations:read (a deleted Destination keeps its name alone). With
+// destinations:read each row has "Requests", which opens the requests of that Destination for that Alert Group in a
+// dialog, and the row and the dialog's list, its status and latency included, keep their layout at 360 px. "Not
+// delivered" and "Waiting" end with "How to fix": the recovery of a Broken Destination while it is Broken, otherwise
+// what makes a Destination Broken (C-21.FR-11).
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {

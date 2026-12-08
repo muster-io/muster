@@ -3,8 +3,8 @@
 
 // The header of the Alert Group page in a real browser: the next notice from next_notice ("Next ack timeout notice
 // at …", "Next Reminder at …", nothing without one) in the user's time zone, and the badge "Unclaimed" exactly while
-// the Alert Group is Unclaimed, the badge "Kept back" and its banner exactly while a Maintenance window keeps it back, and
-// the Teams with the rule that brought each (a deleted Team marked), in English and Russian.
+// the Alert Group is Unclaimed, the badge "Kept back" and its banner exactly while a Maintenance window keeps it back,
+// and the Teams with the rule that brought each (a deleted Team marked), in English and Russian.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {

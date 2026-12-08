@@ -6,8 +6,8 @@
 // Route "ag-k8s", and two Alerts of the Route "ag-mix" in payments and billing. The list opens on "Open" with counts,
 // a view built from filters, a range, a label column and a search is reproduced from its URL in another browser, "#N"
 // finds an Alert Group outside the range, a new Alert Group appears as "1 new" without moving the rows, a changed one
-// updates in place, and a duration shows its absolute start on hover. The badge and the filter "Kept back" mark and list
-// the Alert Groups that a Maintenance window keeps back.
+// updates in place, and a duration shows its absolute start on hover. The badge and the filter "Kept back" mark and
+// list the Alert Groups that a Maintenance window keeps back.
 
 import { expect, test, type Page } from "@playwright/test";
 
@@ -338,9 +338,9 @@ test("lists the Teams of each Alert Group and filters by Team and My Teams, whic
 });
 
 // Verification step 2 of the story of kept-back Alert Groups (C-34.FR-20): a window on the Team "payments-kbl" keeps
-// back the Alert Group of its Alert, and not the one of an Alert of no Team. The list shows the badge "Kept back" on the
-// first row alone; the filter "Kept back" lists only that row, keeps `kept_back=true` in the URL, and the address alone
-// reproduces the view in another browser.
+// back the Alert Group of its Alert, and not the one of an Alert of no Team. The list shows the badge "Kept back" on
+// the first row alone; the filter "Kept back" lists only that row, keeps `kept_back=true` in the URL, and the address
+// alone reproduces the view in another browser.
 test("the filter Kept back lists only the kept-back Alert Groups, each with its badge, and keeps kept_back=true in the URL", async ({
   page,
   browser,

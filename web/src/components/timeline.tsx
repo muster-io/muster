@@ -6,8 +6,8 @@
 // Unclaimed, Reminders and their answer of C-17 among them —, a "Loud" or, for a lifecycle event, "Quiet" mark and the
 // symbolic Mentions it asked for, and its details: fingerprints, the replaced label, Static label conflicts, the period
 // of Muster's downtime, a Note's text, a delivery error, the Maintenance window that kept the Alert Group back or
-// released it with the cause of its release (C-34.FR-13). Notes, names and errors are untrusted text and show as such. A
-// delivery entry names its Destination; the Destination's full label (D309) is the text's tooltip and accessible
+// released it with the cause of its release (C-34.FR-13). Notes, names and errors are untrusted text and show as such.
+// A delivery entry names its Destination; the Destination's full label (D309) is the text's tooltip and accessible
 // description while the Destinations list shows it.
 
 import { useInfiniteQuery } from "@tanstack/react-query";
@@ -477,7 +477,7 @@ function maintenanceEndedText(
 }
 
 /** The Maintenance window a maintenance_started or maintenance_ended names: "Team payments, 14:00 – 14:30". */
-function MaintenanceWindowDetail({ window }: { window: MaintenanceWindowRef }) {
+function MaintenanceWindowDetail({ named }: { named: MaintenanceWindowRef }) {
   const { t, i18n } = useTranslation();
   const { timeZone } = useTimeFormat();
   const now = useNow();
@@ -485,11 +485,11 @@ function MaintenanceWindowDetail({ window }: { window: MaintenanceWindowRef }) {
     <Detail term={t("timeline.details.maintenanceWindow")}>
       <span data-testid="timeline-maintenance-window">
         {t("timeline.details.maintenanceWindowValue", {
-          type: objectTypeText(t, window.object.type),
-          name: window.object.name,
+          type: objectTypeText(t, named.object.type),
+          name: named.object.name,
           span: windowSpan(
-            window.start,
-            window.end,
+            named.start,
+            named.end,
             new Date(now),
             timeZone,
             i18n.resolvedLanguage ?? "en",
@@ -618,7 +618,7 @@ function EntryDetails({ entry }: { entry: TimelineEntry }) {
     entry.maintenance_window !== null &&
     entry.maintenance_window !== undefined
   ) {
-    rows.push(<MaintenanceWindowDetail key="maintenance" window={entry.maintenance_window} />);
+    rows.push(<MaintenanceWindowDetail key="maintenance" named={entry.maintenance_window} />);
   }
   // The detail of a fallback_template_used entry is already in its text when it could be read.
   if (

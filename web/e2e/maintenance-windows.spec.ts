@@ -15,10 +15,10 @@
 // Kept-back Alert Groups, Verification steps 1, 3 and 4 of their story (2 is in alert-group-list.spec.ts, 5 in
 // phone-width.spec.ts): the Team "payments-kb" reaches the Destination "kb-alerts" through the Route "kb-route". An
 // Alert Group of the Team made during a window of it shows on its page why it is kept back, with a link to the Team
-// page, where "End now" closes the window; its page then has no banner, and its Timeline says that the window was closed
-// early. A window that the development clock ends takes the banner away without a reload; an Alert Group that becomes
-// Urgent under a window that lets Urgent Alert Groups through is released; one resolved during a window reads "Not
-// posted: resolved during a Maintenance window" once the window is closed.
+// page, where "End now" closes the window; its page then has no banner, and its Timeline says that the window was
+// closed early. A window that the development clock ends takes the banner away without a reload; an Alert Group that
+// becomes Urgent under a window that lets Urgent Alert Groups through is released; one resolved during a window reads
+// "Not posted: resolved during a Maintenance window" once the window is closed.
 
 import { type Locator, type Page, expect, test } from "@playwright/test";
 

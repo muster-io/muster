@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-// The rows of the Alert Group list (C-09.FR-13, FR-24; C-10.FR-13, FR-14, FR-16; C-13.FR-12; C-17.FR-3; C-34.FR-20). On a
-// desktop a table: status with the badge "Kept back" and the Delivery problem mark, #N, title, Severity level, Urgent,
-// Route, Integrations, Teams, firing and total Alerts, Owner, Assignees (C-32.FR-18), Snooze end, the badge "Unclaimed",
-// start, duration, last change, Reopen count, the label columns the user picked and the "…" menu of Commands. On a phone
-// compact rows — status, the badges "Unclaimed" and "Kept back", #N, title, Urgent mark, duration, Owner, Assignees and
-// the Delivery problem in words, a link to the page, with the menu beside it — so that
-// nothing scrolls sideways. While the user selects, each row has a checkbox. Titles, summaries and label values come
+// The rows of the Alert Group list (C-09.FR-13, FR-24; C-10.FR-13, FR-14, FR-16; C-13.FR-12; C-17.FR-3; C-34.FR-20).
+// On a desktop a table: status with the badge "Kept back" and the Delivery problem mark, #N, title, Severity level,
+// Urgent, Route, Integrations, Teams, firing and total Alerts, Owner, Assignees (C-32.FR-18), Snooze end, the badge
+// "Unclaimed", start, duration, last change, Reopen count, the label columns the user picked and the "…" menu of
+// Commands. On a phone compact rows — status, the badges "Unclaimed" and "Kept back", #N, title, Urgent mark, duration,
+// Owner, Assignees and the Delivery problem in words, a link to the page, with the menu beside it — so that nothing
+// scrolls sideways. While the user selects, each row has a checkbox. Titles, summaries and label values come
 // from alerts: text only.
 
 import { Link } from "@tanstack/react-router";

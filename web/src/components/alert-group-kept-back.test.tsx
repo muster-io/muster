@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-// A kept-back Alert Group in a real browser (C-34.FR-20, C-34.AC-16): the banner "Kept back by the Maintenance window of
-// {object} until {time}: nothing is delivered and no Escalation chain runs." with a link to the page of the window's
+// A kept-back Alert Group in a real browser (C-34.FR-20, C-34.AC-16): the banner "Kept back by the Maintenance window
+// of {object} until {time}: nothing is delivered and no Escalation chain runs." with a link to the page of the window's
 // object, the end in the time zone of the profile with its date when it is not today, several windows named together
 // in the plural, a name with markup shown as text, no link without the Permission to read the object, nothing while
 // the Alert Group is not kept back, and the Russian texts; when the windows stop keeping it back by their ends alone;

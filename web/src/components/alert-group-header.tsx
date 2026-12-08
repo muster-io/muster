@@ -7,9 +7,10 @@
 // "(deactivated)"; the badge "Unclaimed" (C-17.FR-3) and the next ack timeout notice or Reminder from next_notice, in
 // the user's time zone with the time left on hover (C-17.FR-9); the Teams with the rule that brought each (C-25.FR-6);
 // the Guide link beside the title (C-21.FR-11); the Assignees with their Teams, and after an acknowledgement "Acknowledged
-// by @ivan · Escalation chains stopped" (C-32.FR-18, C-09.FR-11); while Maintenance windows keep it back, the badge "Kept
-// back" and the banner that names them (C-34.FR-20). Status and urgency are words, never only a colour. The title and
-// summary come from alert labels and annotations, so they show as text only. The list shares the status, the Urgent mark and the badges "Unclaimed" and "Kept back".
+// by @ivan · Escalation chains stopped" (C-32.FR-18, C-09.FR-11); while Maintenance windows keep it back, the badge
+// "Kept back" and the banner that names them (C-34.FR-20). Status and urgency are words, never only a colour. The title
+// and summary come from alert labels and annotations, so they show as text only. The list shares the status, the
+// Urgent mark and the badges "Unclaimed" and "Kept back".
 
 import { Link } from "@tanstack/react-router";
 import type { TFunction } from "i18next";
