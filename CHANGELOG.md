@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.2.2](https://github.com/muster-io/muster/compare/v0.2.1...v0.2.2) (2026-12-08)
+
+
+### Features
+
+* **bridge:** add the order of the message blocks to the layout of the bridge protocol ([#910](https://github.com/muster-io/muster/issues/910)) ([9d1bd54](https://github.com/muster-io/muster/commit/9d1bd5416959a928d614ca1bb09bea99730dc69e))
+* **destinations:** send a test message with the route's layout or an unsaved one from any alert group ([#912](https://github.com/muster-io/muster/issues/912)) ([16c8c3b](https://github.com/muster-io/muster/commit/16c8c3b3884ca36c9f04d425be6f26f347db8b4c))
+* **groups:** add statistics of the people paged and the load-test data of the dashboard ([#902](https://github.com/muster-io/muster/issues/902)) ([41af772](https://github.com/muster-io/muster/commit/41af7722d9c78b36506e9e6cbda87b8f38fa0975))
+* **groups:** add statistics of the whole selection with the critical split and of noisy alert titles ([#882](https://github.com/muster-io/muster/issues/882)) ([931f8da](https://github.com/muster-io/muster/commit/931f8dad089ed60ee4f6891c2df8e89053f245d3))
+* **messages:** lay out root messages by the message layout of the route in every messenger ([#909](https://github.com/muster-io/muster/issues/909)) ([fe19bb4](https://github.com/muster-io/muster/commit/fe19bb47e7f1ded363c5a25e0d4f119caa1a360b))
+* **messages:** preview an unsaved message layout with the payload of each messenger ([#911](https://github.com/muster-io/muster/issues/911)) ([96c4e29](https://github.com/muster-io/muster/commit/96c4e291d5de231756fb11afc92d095bc7ee06b0))
+* **metrics:** observe the delivery latency in finer buckets around the 5 s objective ([#903](https://github.com/muster-io/muster/issues/903)) ([2d3b98f](https://github.com/muster-io/muster/commit/2d3b98f9fd83f14bea52f8a4d4e559dda067f070))
+* **routing:** add the message layout of a route with its checks and the re-render of open messages ([#884](https://github.com/muster-io/muster/issues/884)) ([54c2deb](https://github.com/muster-io/muster/commit/54c2deb50b103347a05561925e4cfe11806a909b))
+* **web:** add the dashboard section with the figures and the chart per day to the home page ([#905](https://github.com/muster-io/muster/issues/905)) ([88c86c7](https://github.com/muster-io/muster/commit/88c86c7c38d933b5f321630db113e36fae09ccab))
+* **web:** add the message layout editor of a route with its blocks and fields ([#913](https://github.com/muster-io/muster/issues/913)) ([d7915dd](https://github.com/muster-io/muster/commit/d7915dda92fbdef85a432c36000fcbdf281bb652))
+* **web:** add the tables of who was paged and of noisy alerts to the dashboard ([#907](https://github.com/muster-io/muster/issues/907)) ([aa84723](https://github.com/muster-io/muster/commit/aa84723bb0796f0043574350e386fd6d400024ee))
+* **web:** preview the message layout on real alert groups in each messenger ([#914](https://github.com/muster-io/muster/issues/914)) ([58a69ff](https://github.com/muster-io/muster/commit/58a69ffc90b2ddd73bd87a716481524bd9e94aa5))
+
 ## [0.2.1](https://github.com/muster-io/muster/compare/v0.2.0...v0.2.1) (2026-12-01)
 
 
