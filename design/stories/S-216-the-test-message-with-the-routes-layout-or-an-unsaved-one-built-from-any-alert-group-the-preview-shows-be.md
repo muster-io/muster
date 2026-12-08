@@ -11,9 +11,11 @@ files_touched:
   - internal/destinations/test.go
   - internal/destinations/test_test.go
   - internal/delivery/destinationtest.go
-  - internal/delivery/destinationtest_test.go
   - internal/messages/default.go
   - internal/messages/destinationtest_test.go
+  - internal/messages/query.sql
+  - internal/messages/preview.go
+  - internal/messages/render_test.go
   - internal/api/destinations.go
   - internal/api/destinations_test.go
   - test/e2e/layout_test_message_test.go
@@ -59,8 +61,8 @@ issue: 823
   one for an Alert Group, the built-in default for the example, the request's for an unsaved one — so a test message
   and the preview of S-215 are the same render; its buttons still name the Destination and change nothing when pressed
   (C-16.FR-4, C-28.FR-9), and it mentions nobody (C-16.FR-1, ADR-0005).
-- **Audit log**: `destination.tested` records the source and the layout's presence; the layout's content is the
-  request's and is not stored.
+- **Audit log**: `destination.tested` records the source and, for an unsaved layout, the Route and the layout as
+  given; the layout is stored nowhere else — not in the Route, not in any Desired state.
 - **Permissions**: `destinations:test`, unchanged. The preview needs `templates:preview` and the test
   `destinations:test`: an Admin has both; the editor offers the test only to who has it (S-218).
 
@@ -85,7 +87,7 @@ curl -s $FMM/posts | jq -c '[.[] | select(.props.attachments[0].title | contains
 # ["Severity","Started","Firing / total","cluster"]
 t '{"source":{"kind":"example"}}'
 curl -s $FMM/posts | jq -c '[.[] | select(.props.attachments[0].title | contains("Test message"))] | last | .props.attachments[0].fields | map(.title)'
-# ["Severity","Route","Teams","Started"]
+# ["Severity","Route","Started"]: the example has no Teams, whose field is then left out
 # C-38.AC-12: an unsaved layout and an Alert Group of another Route; the saved layout is untouched, the open Root messages are not edited
 t "{\"source\":{\"kind\":\"alert_group\",\"alert_group_id\":\"$OTHER\"},\"route_id\":\"$R\",\"message_layout\":$UNSAVED}"
 curl -s $FMM/posts | jq -c '[.[] | select(.props.attachments[0].title | contains("Test message"))] | length'     # one more than before; no @-mention in .message
@@ -115,6 +117,31 @@ an outgoing webhook Destination runs its steps as before with the layout in the 
   unsaved layout reaches the renderer by a new route.
 - An Alert Group of another Route is rendered "as if this Route had taken it" exactly as in the preview, so the
   message the Admin sees in the messenger and the one in the preview agree.
+- **Corrections made while implementing** (the contract above is kept, these refine it):
+  - The unsaved layout reaches the renderer in `Source.Route.Layout` of the `messages.Source` that `TestInput`
+    already carries: `destinations` validates it and its Route, then `messages.Renderer.TestAs` (`default.go`) puts
+    the Route and the layout on the source read by `TestSample` or `TestExample`. The testers of the four messengers
+    and of outgoing webhooks are unchanged, so `internal/delivery/destinationtest.go` only says so in its comment and
+    `internal/delivery/destinationtest_test.go` has nothing new to test; it leaves `files_touched`.
+  - "As if this Route had taken it" for a test message includes the Route's `root_message` and `line` templates: an
+    Alert Group of the Route itself renders with them, and so must one of another Route, or a test message from the
+    latter would show the built-in body under a Route with a template while the editor's preview, which sends the
+    Route's template, shows its body. `GetPreviewRoute` reads the two templates (`internal/messages/query.sql`),
+    `settings` carries them (`internal/messages/preview.go`, where a preview still replaces them with the request's
+    template, so no preview changes), and the fake of the queries returns them (`internal/messages/render_test.go`,
+    which also returns a layout saved on the Default route, for C-38.AC-9).
+  - `route_id` must name one of the Destination's Routes, `422` `unknown_id` at `/route_id` otherwise: C-38.FR-17
+    sends the layout "to a chosen Destination of the Route". Without `message_layout`, `route_id` is not read.
+  - The example with an unsaved layout gets its links computed again for the Route, as its preview computes them.
+  - The Audit log entry `destination.tested` of a test with an unsaved layout has `route_id` and `message_layout`, the
+    layout as given once checked, with empty lists rather than null ones, besides the source and the steps, as
+    acceptance #4 says; the Audit log row is the only place that stores it.
+  - With an unsaved layout the Alert Group is read as the editor's preview offers it (`messages.Renderer.TestPreviewed`):
+    one resolved past `retention.alert_details`, which the preview refuses (C-38.FR-11, C-09.FR-16), is `422`
+    `unknown_id` at `/source/alert_group_id`. Without a layout, the Destination test reads it as before.
+  - The Verification expected the example's fields as `Severity`, `Route`, `Teams`, `Started`; the example has no
+    Teams, and the field Teams is left out of a message without them (C-29.FR-1), so it reads `Severity`, `Route`,
+    `Started`.
 
 ## Coverage
 

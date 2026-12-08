@@ -4,16 +4,152 @@
 package messages
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/muster-io/muster/internal/buttons"
+	"github.com/muster-io/muster/internal/routing"
 )
+
+// labelNames are the names of labels in their order.
+func labelNames(ls []Label) []string {
+	out := make([]string, 0, len(ls))
+	for _, l := range ls {
+		out = append(out, l.Name)
+	}
+	return out
+}
+
+// TestTestMessageLayout is C-38.FR-7 and C-38.AC-9 at the renderer: a test message built from an Alert Group of the
+// Route shows the Route's own layout — Severity, Started, "Firing / total" and cluster, the Alert list before the key
+// labels, no description — in every markup, signed for the Destination; one built from the example shows Muster's
+// default — the example has no Teams, so its Teams field stays out — whatever layout the Default route saved; neither
+// mentions anybody.
+func TestTestMessageLayout(t *testing.T) {
+	stored, err := json.Marshal(routing.MessageLayout(acLayout()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeQueries{group: source("firing", 3), layout: stored, defaultLayout: stored}
+	r := withFake(t, f)
+	ctx := t.Context()
+	src, err := r.TestSample(ctx, "AGK7M3QX9P2RTA")
+	if err != nil || src.Route.Layout == nil {
+		t.Fatalf("sample %+v %v", src, err)
+	}
+	ac := []string{"Severity", "Started", "Firing / total", "cluster"}
+	for _, markup := range []Markup{MarkupMarkdown, MarkupHTML, MarkupCommonMark, MarkupMrkdwn} {
+		rd := r.TestRoot(src, markup, "DSAAAAAAAAAAA1")
+		m := rd.Message
+		if !slices.Equal(labelNames(m.Fields), ac) || m.Description != "" || rd.KeyID == "" || m.Lead != nil ||
+			len(m.FooterUsers) != 0 {
+			t.Errorf("%s: the Route's layout %+v", markup, m)
+		}
+		if markup == MarkupCommonMark && !slices.Equal(m.Order, []string{BlockFields, BlockText, BlockAlerts,
+			BlockLabels}) {
+			t.Errorf("the order of the Route's layout %v", m.Order)
+		}
+	}
+	ex, err := r.TestExample(ctx)
+	if err != nil || ex.Route.Layout != nil {
+		t.Fatalf("example %+v %v", ex, err)
+	}
+	for _, markup := range []Markup{MarkupMarkdown, MarkupHTML, MarkupCommonMark, MarkupMrkdwn} {
+		m := r.TestRoot(ex, markup, "DSAAAAAAAAAAA1").Message
+		if !slices.Equal(labelNames(m.Fields), []string{"Severity", "Route", "Started"}) ||
+			m.Description == "" || m.Lead != nil {
+			t.Errorf("%s: the example in Muster's default %+v", markup, m)
+		}
+	}
+}
+
+// TestTestAs is C-38.FR-17 and C-16.FR-1 as revised for L2 at the renderer: an Alert Group of another Route renders as
+// if the editor's Route had taken it — its number, Alerts and links stay, the Route's name, language, Snooze
+// durations, "Labels in the message" and templates and the unsaved layout take the place of its Route's, not the
+// layout that Route saved — and mentions nobody; the example gets its links again for the Route; an unknown Route is
+// ErrRouteNotFound and failing reads are errors.
+func TestTestAs(t *testing.T) {
+	other := &RouteRef{ID: 4, PublicID: "RTAAAAAAAAAAA2", Name: "payments", Language: "en",
+		SnoozeDurations: []int64{600}, MessageLabels: []string{"namespace"}}
+	f := &fakeQueries{group: source("firing", 3), other: other,
+		otherLayout: []byte(`{"order":["alerts","text","labels","fields"],"fields":[],"show_summary":false,` +
+			`"show_description":false,"show_labels":false,"show_alerts":true,"alerts_listed":2,"show_links":false}`)}
+	r := withFake(t, f)
+	fl := &fakeLinks{}
+	r.links = fl
+	ctx := t.Context()
+	unsaved := acLayout()
+	src, err := r.TestSample(ctx, "AGK7M3QX9P2RTA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	links, evaluated := len(src.Links), len(fl.inputs)
+	if err := r.TestAs(ctx, src, "RTAAAAAAAAAAA2", unsaved); err != nil {
+		t.Fatal(err)
+	}
+	rt := src.Route
+	if rt.PublicID != "RTAAAAAAAAAAA2" || rt.Name != "payments" || rt.ID != 4 || !slices.Equal(rt.SnoozeDurations,
+		[]int64{600}) || rt.Layout == nil || !routing.MessageLayout(*rt.Layout).Equal(routing.MessageLayout(unsaved)) ||
+		rt.RootMessage != nil || src.Number != 12 || len(src.Alerts) != 3 || len(src.Links) != links ||
+		len(fl.inputs) != evaluated {
+		t.Fatalf("as the route %+v", src)
+	}
+	m := r.TestRoot(src, MarkupCommonMark, "DSAAAAAAAAAAA1").Message
+	if !slices.Equal(labelNames(m.Fields), []string{"Severity", "Started", "Firing / total", "cluster"}) ||
+		!slices.Equal(m.Order, []string{BlockFields, BlockText, BlockAlerts, BlockLabels}) ||
+		!slices.Equal(m.SnoozeSeconds, []int64{600}) || m.Lead != nil || len(m.FooterUsers) != 0 ||
+		len(m.KeyLabels) != 1 || m.KeyLabels[0].Name != "namespace" {
+		t.Errorf("the test message %+v", m)
+	}
+	// The Route's language and templates.
+	other.Language, other.RootMessage = "ru", ptr("BODY {{ .AlertGroup.Title }}")
+	src, _ = r.TestSample(ctx, "AGK7M3QX9P2RTA")
+	if err := r.TestAs(ctx, src, "RTAAAAAAAAAAA2", unsaved); err != nil {
+		t.Fatal(err)
+	}
+	m = r.TestRoot(src, MarkupHTML, "").Message
+	if m.Language != "ru" || m.Body == nil || !strings.Contains(m.Body.Text, "BODY PodDown") ||
+		len(m.Fields) != 4 {
+		t.Errorf("the route's template and language %+v", m)
+	}
+	// The example, its links computed again for the Route.
+	ex, err := r.TestExample(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.TestAs(ctx, ex, "RTAAAAAAAAAAA2", unsaved); err != nil || ex.Route.Layout == nil ||
+		fl.inputs[len(fl.inputs)-1].Route != "RTAAAAAAAAAAA2" || len(ex.Links) != 3 {
+		t.Fatalf("the example %+v %v", ex, err)
+	}
+	// Refusals and failures.
+	if err := r.TestAs(ctx, src, "RTAAAAAAAAAA99", unsaved); !errors.Is(err, ErrRouteNotFound) {
+		t.Errorf("unknown %v", err)
+	}
+	if err := r.TestAs(ctx, src, "not a route", unsaved); !errors.Is(err, ErrRouteNotFound) {
+		t.Errorf("malformed %v", err)
+	}
+	fl.fail = errBoom
+	if err := r.TestAs(ctx, ex, "RTAAAAAAAAAAA2", unsaved); !errors.Is(err, errBoom) {
+		t.Errorf("links %v", err)
+	}
+	f.fail["GetPreviewRoute"] = errBoom
+	if err := r.TestAs(ctx, src, "RTAAAAAAAAAAA2", unsaved); !errors.Is(err, errBoom) {
+		t.Errorf("route %v", err)
+	}
+	f.fail["GetRenderSettings"] = errBoom
+	if err := r.TestAs(ctx, src, "RTAAAAAAAAAAA2", unsaved); !errors.Is(err, errBoom) {
+		t.Errorf("settings %v", err)
+	}
+}
 
 // TestDestinationTestSources is C-16.FR-1 and FR-4: the source of a test is an Alert Group by public_id with its Route,
 // or the built-in example of three firing Alerts with the settings of the Default route and its links; an unknown
-// Alert Group is ErrNotFound.
+// Alert Group is ErrNotFound; one past retention.alert_details is ErrDetailsRemoved as the editor's preview offers it
+// (TestPreviewed) and still a source of the Destination test without a layout.
 func TestDestinationTestSources(t *testing.T) {
 	f := &fakeQueries{group: source("firing", 2)}
 	r := withFake(t, f)
@@ -24,6 +160,23 @@ func TestDestinationTestSources(t *testing.T) {
 	if _, err := r.TestSample(t.Context(), "AG000000000000"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown %v", err)
 	}
+	// C-38.FR-17 and FR-11: as the editor's preview offers it, one resolved past retention.alert_details is refused,
+	// which the Destination test without a layout still reads.
+	if got, err := r.TestPreviewed(t.Context(), "AGK7M3QX9P2RTA"); err != nil || got.Number != 12 {
+		t.Fatalf("previewed %+v %v", got, err)
+	}
+	resolved := t0.Add(-91 * 24 * time.Hour)
+	f.resolvedAt, f.details = &resolved, 90
+	if _, err := r.TestPreviewed(t.Context(), "AGK7M3QX9P2RTA"); !errors.Is(err, ErrDetailsRemoved) {
+		t.Errorf("past retention %v", err)
+	}
+	if _, err := r.TestSample(t.Context(), "AGK7M3QX9P2RTA"); err != nil {
+		t.Errorf("the test without a layout past retention %v", err)
+	}
+	if _, err := r.TestPreviewed(t.Context(), "AG000000000000"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown previewed %v", err)
+	}
+	f.resolvedAt = nil
 	r.links = &fakeLinks{}
 	ex, err := r.TestExample(t.Context())
 	if err != nil || len(ex.Alerts) != 3 || ex.Status != ColourFiring || ex.Route.Name != "Default" ||

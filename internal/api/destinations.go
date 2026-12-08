@@ -257,9 +257,21 @@ func sourceOf(src gen.TestSource) destinations.Source {
 	return out
 }
 
+// testSourceOf is the source of a test with the unsaved message layout of the message layout editor and its Route
+// (C-38.FR-17); the domain checks both.
+func testSourceOf(b gen.DestinationTestRequest) destinations.Source {
+	out := sourceOf(b.Source)
+	if l, err := b.MessageLayout.Get(); err == nil {
+		layout := routeMessageLayoutIn(l)
+		out.Layout, out.RouteID = &layout, value(b.RouteId)
+	}
+	return out
+}
+
 // TestDestination is testDestination (C-16.FR-1 to FR-3, FR-5, FR-7) on the interactive path: each step with its
 // masked request and response, and the health after the test. A step without a limiter token in time is limited and
-// the operation still answers 200. A type without a Tester in this build answers 501.
+// the operation still answers 200. A type without a Tester in this build answers 501. The test message shows the
+// layout of its source's Route or the request's unsaved one, from an Alert Group of any Route (C-38.FR-7, FR-17).
 func (s *Server) TestDestination(ctx context.Context, req gen.TestDestinationRequestObject) (
 	gen.TestDestinationResponseObject, error) {
 	r, err := destinationRequester(ctx)
@@ -269,7 +281,7 @@ func (s *Server) TestDestination(ctx context.Context, req gen.TestDestinationReq
 	if req.Body == nil {
 		return nil, fieldProblem(http.StatusBadRequest, "", fieldRequired, "The request body is missing.")
 	}
-	res, err := s.destinations.Test(ctx, r, req.DestinationId, sourceOf(req.Body.Source))
+	res, err := s.destinations.Test(ctx, r, req.DestinationId, testSourceOf(*req.Body))
 	if errors.Is(err, destinations.ErrNoTester) {
 		return nil, errNoTester
 	}

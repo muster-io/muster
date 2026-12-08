@@ -7,7 +7,7 @@ import type { TestSourceKind } from './testSourceKind';
 export interface TestSource {
   kind: TestSourceKind;
   /**
-     * A recent Alert Group of one of the Destination's Routes; required for `alert_group`.
+     * A recent Alert Group of one of the Destination's Routes; required for `alert_group`. A test with a `message_layout` takes any Alert Group of the Organization that the preview offers, of whichever Route (C-16.FR-1 as revised for L2, C-38.FR-17); one resolved past `retention.alert_details`, whose details are removed, is then refused with `422` `unknown_id` at `/source/alert_group_id`, as the preview refuses it (C-38.FR-11).
      * @nullable
      */
   alert_group_id?: string | null;
