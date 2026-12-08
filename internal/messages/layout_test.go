@@ -488,11 +488,12 @@ func TestOnlyFooterIn(t *testing.T) {
 	}
 }
 
-// TestMaintenanceMarkUnderRouteLayout is C-34.FR-11 with C-38.FR-6: under a Route's message layout that puts the Alert
-// list first, the mark of a kept-back Alert Group stays the last of the notices, which follow every movable block in
-// the layout's order and come before the buttons — in Mattermost's Markdown, Telegram's HTML, Slack's mrkdwn and a
-// bridge's CommonMark, whose links keep their place before the notices — and the `layout` a bridge receives keeps the
-// Route's order beside the mark among its notices.
+// TestMaintenanceMarkUnderRouteLayout is C-34.FR-11 and C-34.FR-18 with C-38.FR-6: under a Route's message layout
+// that puts the Alert list first, the mark of a kept-back Alert Group and the mark of one published at the release,
+// with and without the window's end, stay the last of the notices, which follow every movable block in the layout's
+// order and come before the buttons — in Mattermost's Markdown, Telegram's HTML, Slack's mrkdwn and a bridge's
+// CommonMark, whose links keep their place before the notices — and the `layout` a bridge receives keeps the Route's
+// order beside the mark among its notices.
 func TestMaintenanceMarkUnderRouteLayout(t *testing.T) {
 	r := newRenderer(t)
 	src := acSource()
@@ -500,6 +501,7 @@ func TestMaintenanceMarkUnderRouteLayout(t *testing.T) {
 	l := DefaultLayout(CompactAlertsListed)
 	l.Order = []string{BlockAlerts, BlockFields, BlockText, BlockLabels}
 	src.Route.Layout = &l
+	end := t0.Add(time.Hour)
 	for _, c := range []struct {
 		name string
 		note func(Message) Message
@@ -507,6 +509,10 @@ func TestMaintenanceMarkUnderRouteLayout(t *testing.T) {
 	}{
 		{"in a window", func(m Message) Message { return MaintenanceNote(m, t0.Add(time.Hour)) },
 			"In a Maintenance window until 2026-10-04 15:05 UTC"},
+		{"after a window's end", func(m Message) Message { return ReleasedNote(m, &end) },
+			"Published after a Maintenance window that ended at 15:05"},
+		{"after a window", func(m Message) Message { return ReleasedNote(m, nil) },
+			"Published after a Maintenance window"},
 	} {
 		for _, mk := range []Markup{MarkupMarkdown, MarkupHTML, MarkupMrkdwn, MarkupCommonMark} {
 			m := c.note(r.Root(src, mk).Message)
