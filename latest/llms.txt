@@ -132,6 +132,6 @@ The full text, one file per section of the document map; [`llms-full.txt`](https
 - [Messengers](https://muster-io.github.io/muster/latest/llms-full-messengers.txt): 10 pages, about 70395 tokens.
 - [Outgoing webhooks](https://muster-io.github.io/muster/latest/llms-full-outgoing-webhooks.txt): 3 pages, about 14122 tokens.
 - [Sign-in](https://muster-io.github.io/muster/latest/llms-full-sign-in.txt): 5 pages, about 11445 tokens.
-- [Concepts](https://muster-io.github.io/muster/latest/llms-full-concepts.txt): 14 pages, about 70234 tokens.
+- [Concepts](https://muster-io.github.io/muster/latest/llms-full-concepts.txt): 14 pages, about 72615 tokens.
 - [Operations](https://muster-io.github.io/muster/latest/llms-full-operations.txt): 26 pages, about 32456 tokens.
 - [Reference](https://muster-io.github.io/muster/latest/llms-full-reference.txt): 8 pages, about 33491 tokens.
