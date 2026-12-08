@@ -24,22 +24,17 @@ import {
 import { useWideLayout } from "../components/alert-group-table";
 import { RequirePermission } from "../components/app-shell";
 import { PageTitle } from "../components/docs-link";
-import { StatisticsFilters } from "../components/statistics-filters";
+import { PeriodPicker, StatisticsFilters } from "../components/statistics-filters";
 import { StatisticsPeopleTable } from "../components/statistics-people-table";
 import { StatisticsTable } from "../components/statistics-table";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../components/ui/dialog";
-import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
-import { NativeSelect, NativeSelectOption } from "../components/ui/native-select";
 import { isApiError, problemText } from "../lib/api";
 import {
-  DEFAULT_PERIOD,
   DEFAULT_SORT,
   DEFAULT_VIEW,
-  PERIODS,
-  type Period,
   STATISTICS_VIEWS,
   type StatisticsSearch,
   type StatisticsView,
@@ -47,28 +42,13 @@ import {
   statisticsRequest,
   statisticsSearchSchema,
 } from "../lib/statistics-search";
-import { dayIn, useTimeFormat } from "../lib/time";
+import { useTimeFormat } from "../lib/time";
 
 export const Route = createFileRoute("/statistics")({
   validateSearch: statisticsSearchSchema,
   staticData: { shell: true },
   component: StatisticsPage,
 });
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-function periodLabel(t: TFunction, period: Period): string {
-  switch (period) {
-    case "7d":
-      return t("statistics.period.last7Days");
-    case "30d":
-      return t("statistics.period.last30Days");
-    case "90d":
-      return t("statistics.period.last90Days");
-    default:
-      return t("statistics.period.custom");
-  }
-}
 
 /** The text of a refused request: a chosen item that does not exist any more, or the general text. */
 function statisticsError(t: TFunction, err: unknown): string {
@@ -120,82 +100,6 @@ function SubjectChoice({
         ))}
       </div>
     </fieldset>
-  );
-}
-
-function PeriodPicker({
-  search,
-  timeZone,
-  onChange,
-}: {
-  search: StatisticsSearch;
-  timeZone: string;
-  onChange: (patch: Partial<StatisticsSearch>) => void;
-}) {
-  const { t } = useTranslation();
-  const id = useId();
-  const period = search.period ?? DEFAULT_PERIOD;
-  return (
-    <div className="flex min-w-0 flex-col gap-3">
-      <div className="flex min-w-0 flex-col gap-1.5">
-        <Label htmlFor={`${id}-period`}>{t("statistics.period.label")}</Label>
-        <NativeSelect
-          id={`${id}-period`}
-          className="w-full"
-          value={period}
-          onChange={(e) => {
-            const next = PERIODS.find((p) => p === e.target.value);
-            if (next === undefined) {
-              return;
-            }
-            if (next !== "custom") {
-              onChange({
-                period: next === DEFAULT_PERIOD ? undefined : next,
-                from: undefined,
-                to: undefined,
-              });
-              return;
-            }
-            // A custom period starts as the last 7 days, so that the inputs are never empty.
-            const now = Date.now();
-            onChange({
-              period: "custom",
-              from: dayIn(new Date(now - 6 * DAY_MS), timeZone),
-              to: dayIn(new Date(now), timeZone),
-            });
-          }}
-        >
-          {PERIODS.map((p) => (
-            <NativeSelectOption key={p} value={p}>
-              {periodLabel(t, p)}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
-      </div>
-      {period === "custom" && (
-        <div className="grid min-w-0 gap-3 sm:grid-cols-2">
-          {(["from", "to"] as const).map((bound) => (
-            <div key={bound} className="flex min-w-0 flex-col gap-1.5">
-              <Label htmlFor={`${id}-${bound}`}>
-                {bound === "from" ? t("statistics.period.from") : t("statistics.period.to")}
-              </Label>
-              <Input
-                id={`${id}-${bound}`}
-                type="date"
-                className="min-w-0"
-                value={search[bound] ?? ""}
-                onChange={(e) => {
-                  const value = e.target.value;
-                  if (value === "" || /^\d{4}-\d{2}-\d{2}$/.test(value)) {
-                    onChange({ [bound]: value === "" ? undefined : value });
-                  }
-                }}
-              />
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
   );
 }
 
