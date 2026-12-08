@@ -1233,13 +1233,16 @@ func validate(infos []EventInfo) error {
 }
 
 // FallbackTemplateUsed is logged when a template of a Route failed while rendering a message and the Fallback
-// template stood in for it (C-12.FR-6, ADR-0012).
+// template stood in for it (C-12.FR-6, ADR-0012), or when the Route's stored message layout no longer reads and
+// Muster's default stood in for it (C-38.FR-1).
 var FallbackTemplateUsed = newEvent("fallback_template_used", LevelWarn, "C-12",
 	"A template of a Route failed while rendering a message, so the message used the Fallback template — every label "+
 		"under Muster's heading, footer and buttons: route is the public_id of the Route, group the public_id of the "+
 		"Alert Group, template the kind of template and error what failed, with its line and column. The Route shows "+
-		"a template error and MusterTemplateError fires until the template renders again. Logged once the change "+
-		"committed.",
+		"a template error and MusterTemplateError fires until the template renders again. With template "+
+		"message_layout, the Route's stored message layout no longer reads — a layout of a later version — so the "+
+		"Root message renders in Muster's default layout, without a template error or MusterTemplateError, and error "+
+		"says why. Logged once the change committed.",
 	"route", "group", "template", "error")
 
 // TemplateRecovered is logged when a template of a Route that kept failing rendered again (C-12.FR-6).

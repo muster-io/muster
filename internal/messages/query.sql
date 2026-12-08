@@ -5,7 +5,8 @@
 -- re-render step — the samples of dry runs and previews, and the template error state of a Route.
 
 -- GetRenderGroup reads what a message of an Alert Group shows: the Alert Group, its Route with the Route's
--- templates, language, Snooze durations, template error, Group key and own "Labels in the message", the Organization's
+-- templates, language, Snooze durations, template error, Group key, own "Labels in the message" and own message layout
+-- (C-38.FR-2, null for Muster's default), the Organization's
 -- time zone, start of the working day and first day of the week, which the labels of the Snooze presets name, its
 -- severity and Team labels, from which the computed "Labels in the message" are made, and its Instance labels, and the
 -- names of its Owner, of who snoozed it and of who resolved it; with them the names of its Teams, which its Root
@@ -19,7 +20,8 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.description, g.status,
        g.resolved_by_kind, g.resolve_reason, g.snooze_until, g.snooze_no_end, g.unclaimed, g.created_at,
        r.id AS route_id, r.public_id AS route_public_id, r.name AS route_name, r.language,
        r.snooze_durations_seconds, r.template_root_message, r.template_line, r.template_error_template,
-       r.template_ack_timeout_notice, r.group_key AS route_group_key, r.message_labels, o.time_zone, o.workday_start,
+       r.template_ack_timeout_notice, r.group_key AS route_group_key, r.message_labels, r.message_layout, o.time_zone,
+       o.workday_start,
        o.week_start, o.severity_label, o.team_label, o.instance_labels,
        coalesce(ou.name, '')::text AS owner_name,
        coalesce(su.name, ss.name, '')::text AS snoozed_by_name,

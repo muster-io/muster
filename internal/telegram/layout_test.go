@@ -6,10 +6,13 @@ package telegram
 import (
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/clock"
@@ -281,6 +284,148 @@ func TestCutEndKeepsEntities(t *testing.T) {
 	got := fit(m, writer{}, strings.Repeat("m", 5000), LengthLimit)
 	if length(got) > LengthLimit || !strings.HasSuffix(got, "…\n"+`<a href="`+groupPage+`">Open in Muster</a>`) {
 		t.Fatalf("the last resort lost the link: %q", got[max(len(got)-120, 0):])
+	}
+}
+
+// TestRootMessageLayout is C-38.FR-6, C-38.AC-2 and C-38.AC-3 in Telegram: one HTML message whose fields under the
+// layout of C-38.AC-2 are four lines "{name}: {value}" in its order with "2 / 3" and "2 values", followed by the
+// summary, the Alert list above the key labels without cluster and the links, with no description; the fields moved
+// after the Alert list stand there; a layout that hides every movable block and the other links keeps the title with
+// the status, the notices and "Open in Muster"; a template's body stands at the place of the first of the text, the
+// key labels and the Alert list.
+func TestRootMessageLayout(t *testing.T) {
+	c := clock.NewManual(time.Date(2026, 10, 4, 3, 12, 0, 0, time.UTC))
+	r := messages.New(messages.Config{OrgID: 1, PublicURL: "http://localhost:8080", Business: c, Real: c,
+		Log: logging.New(io.Discard, logging.LevelInfo)})
+	alert := func(pod, cluster string, firing bool) messages.SourceAlert {
+		return messages.SourceAlert{Fingerprint: pod, Firing: firing, Labels: map[string]string{
+			"alertname": "KubernetesContainerOOMKilled", "system": "kubernetes", "namespace": "checkout",
+			"cluster": cluster, "pod": pod}}
+	}
+	layout := messages.DefaultLayout(messages.CompactAlertsListed)
+	layout.Order = []string{messages.BlockFields, messages.BlockText, messages.BlockAlerts, messages.BlockLabels}
+	layout.Fields = []routing.LayoutField{{Field: routing.FieldSeverity}, {Field: routing.FieldStarted},
+		{Field: routing.FieldFiringTotal}, {Field: routing.FieldLabel, Label: "cluster"}}
+	layout.ShowDescription = false
+	src := &messages.Source{ID: 1, PublicID: "AG0000000000A1", Number: 1287, Title: "KubernetesContainerOOMKilled",
+		Summary: "Container killed for memory", Description: "The container exceeded its limit.", Status: "firing",
+		SeverityLevel: "warning", StartedAt: c.Now(), TimeZone: "UTC", InstanceLabels: []string{"pod"},
+		TotalAlerts: 3, FiringCount: 2, ReopenCount: 1,
+		Route: messages.RouteRef{Name: "Infrastructure", Language: "en", Layout: &layout,
+			MessageLabels: []string{"system", "namespace", "cluster"}},
+		Alerts: []messages.SourceAlert{alert("api-1", "prod", true), alert("api-2", "staging", true),
+			alert("worker-1", "prod", false)}}
+	link := `<a href="http://localhost:8080/alert-groups/AG0000000000A1">`
+	heading := `<b>` + link + `#1287 KubernetesContainerOOMKilled</a></b> — 🔴 Firing`
+	text := func() string {
+		t.Helper()
+		out := r.Root(src, messages.MarkupHTML)
+		if out.Failure != nil {
+			t.Fatalf("render %+v", out.Failure)
+		}
+		return writer{}.text(out.Message, "")
+	}
+	want := strings.Join([]string{heading,
+		"Severity: warning", "Started: 2026-10-04 03:12 UTC", "Firing / total: 2 / 3", "cluster: 2 values",
+		"Container killed for memory", "pod: api-1, api-2, <s>worker-1</s>", "system=kubernetes · namespace=checkout",
+		"🔁 Reopened ×1", link + "Open in Muster</a>"}, "\n")
+	if got := text(); got != want {
+		t.Errorf("the layout of C-38.AC-2\n%s\nwant\n%s", got, want)
+	}
+	layout.Order = []string{messages.BlockText, messages.BlockAlerts, messages.BlockFields, messages.BlockLabels}
+	if got := text(); !strings.Contains(got, "\nContainer killed for memory\npod: api-1, api-2, <s>worker-1</s>\n"+
+		"Severity: warning\nStarted: 2026-10-04 03:12 UTC\nFiring / total: 2 / 3\ncluster: 2 values\n"+
+		"system=kubernetes · namespace=checkout\n") {
+		t.Errorf("the fields after the alerts\n%s", got)
+	}
+	layout = messages.LayoutSettings{Order: []string{"alerts", "labels", "text", "fields"}, AlertsListed: 5}
+	if got := text(); got != heading+"\n🔁 Reopened ×1\n"+link+"Open in Muster</a>" {
+		t.Errorf("every block hidden\n%s", got)
+	}
+	layout = messages.DefaultLayout(messages.CompactAlertsListed)
+	layout.Order = []string{messages.BlockLabels, messages.BlockFields, messages.BlockText, messages.BlockAlerts}
+	src.Route.RootMessage = new(`<b>Body</b> of {{ .AlertGroup.Title }}`)
+	if got := text(); !strings.HasPrefix(got, heading+"\n<b>Body</b> of KubernetesContainerOOMKilled\n"+
+		"Severity: warning\nRoute: Infrastructure\nStarted: 2026-10-04 03:12 UTC\n🔁 Reopened ×1\n") {
+		t.Errorf("a template's body first\n%s", got)
+	}
+}
+
+// TestLongFields is C-38.FR-2 and C-38.FR-3 within Telegram's limit: ten label fields of values as long as a label
+// value may be, which shortening never cuts, are each cut to a line of their own, so that the message keeps its
+// heading, its fields, its text and its links within 4,096 code units without falling back to text cut as a whole.
+func TestLongFields(t *testing.T) {
+	c := clock.NewManual(time.Date(2026, 10, 4, 3, 12, 0, 0, time.UTC))
+	r := messages.New(messages.Config{OrgID: 1, PublicURL: "http://localhost:8080", Business: c, Real: c,
+		Log: logging.New(io.Discard, logging.LevelInfo)})
+	src := &messages.Source{ID: 1, PublicID: "AG0000000000A1", Number: 7, Title: "LongLabels", Summary: "Long labels",
+		Status: "firing", SeverityLevel: "warning", StartedAt: c.Now(), TimeZone: "UTC",
+		Route: messages.RouteRef{Name: "Infrastructure", Language: "en"}}
+	m := r.Root(src, messages.MarkupHTML).Message
+	m.Fields = nil
+	for i := range 10 {
+		m.Fields = append(m.Fields, messages.Label{Name: fmt.Sprintf("label%d", i),
+			Value: messages.Value(strings.Repeat("<&>", 2000))})
+	}
+	got := fit(m, writer{}, "", LengthLimit)
+	lines := strings.Split(got, "\n")
+	if length(got) > LengthLimit || !strings.HasPrefix(got, `<b><a href="http://localhost:8080/alert-groups/`) ||
+		len(lines) != 13 || lines[11] != "Long labels" ||
+		lines[12] != `<a href="http://localhost:8080/alert-groups/AG0000000000A1">Open in Muster</a>` {
+		t.Fatalf("%d code units, %d lines\n%.400s", length(got), len(lines), got)
+	}
+	for i, l := range lines[1:11] {
+		name, value, _ := strings.Cut(l, ": ")
+		whole := strings.TrimSuffix(value, "…")
+		if name != fmt.Sprintf("label%d", i) || !strings.HasPrefix(value, "&lt;&amp;&gt;") || whole == value ||
+			length(value) > fieldValueLimit || length(value) < fieldValueLimit-5 ||
+			messages.EscapeHTML(html.UnescapeString(whole)) != whole {
+			t.Errorf("field %d (%d): %.80s…", i, length(value), l)
+		}
+	}
+	if long := capEscaped(strings.Repeat("ab", 100), 64); utf8.RuneCountInString(long) != 64 {
+		t.Errorf("a long name %q", long)
+	}
+	short := []messages.Label{{Name: "a", Value: "b"}}
+	if capped := capFields(short); &capped[0] != &short[0] {
+		t.Error("short fields were copied")
+	}
+}
+
+// TestLongDefaultFieldsWhole is C-38.AC-1 and C-38.FR-3 for the fields of Muster's default layout: a Route name and
+// five Team names of 200 characters each, within the budget of the fields, are written whole, exactly as before the
+// layout — the fields are returned as they are — and a value is cut only when the fields alone exceed the budget, the
+// longest first, leaving the others whole.
+func TestLongDefaultFieldsWhole(t *testing.T) {
+	c := clock.NewManual(time.Date(2026, 10, 4, 3, 12, 0, 0, time.UTC))
+	r := messages.New(messages.Config{OrgID: 1, PublicURL: "http://localhost:8080", Business: c, Real: c,
+		Log: logging.New(io.Discard, logging.LevelInfo)})
+	var teams []string
+	for i := range 5 {
+		teams = append(teams, fmt.Sprintf("team%d-%s", i, strings.Repeat("t", 194)))
+	}
+	route := strings.Repeat("r", 200)
+	src := &messages.Source{ID: 1, PublicID: "AG0000000000A1", Number: 7, Title: "Teams", Summary: "Many teams",
+		Status: "firing", SeverityLevel: "warning", StartedAt: c.Now(), TimeZone: "UTC", Teams: teams,
+		Route: messages.RouteRef{Name: route, Language: "en"}}
+	m := r.Root(src, messages.MarkupHTML).Message
+	if capped := capFields(m.Fields); &capped[0] != &m.Fields[0] {
+		t.Fatal("the default fields within the budget were copied")
+	}
+	got := fit(m, writer{}, "", LengthLimit)
+	want := strings.Join([]string{
+		`<b><a href="http://localhost:8080/alert-groups/AG0000000000A1">#7 Teams</a></b> — 🔴 Firing`,
+		"Severity: warning", "Route: " + route, "Teams: " + strings.Join(teams, ", "),
+		"Started: 2026-10-04 03:12 UTC", "Many teams",
+		`<a href="http://localhost:8080/alert-groups/AG0000000000A1">Open in Muster</a>`}, "\n")
+	if got != want {
+		t.Errorf("long default fields\n%s\nwant\n%s", got, want)
+	}
+	over := slices.Clone(m.Fields)
+	over[1].Value = strings.Repeat("r", 1500)
+	capped := capFields(over)
+	if length(capped[1].Value) != fieldValueLimit || capped[3] != over[3] || capped[0] != over[0] {
+		t.Errorf("over the budget: route %d, teams %d", length(capped[1].Value), length(capped[3].Value))
 	}
 }
 

@@ -56,10 +56,13 @@ func HasLayout(m Message) bool {
 }
 
 // LayoutOf is the MessageLayout of the Root message m, its values as neutral text, from the fields the adapters lay
-// out: a message shortened for a limit has the layout of what is left. The footer names its people by their Muster
-// display names, also in a message whose footer an adapter chose (WithFooterIn); with an Owner, the footer of the
-// acknowledgement is the Owner, and "Escalation chains stopped" a line of the notices when it stopped chains; with
-// Assignees, the footer before an acknowledgement is the Assignees, who are never cut.
+// out: a message shortened for a limit has the layout of what is left, and a block that the Route's message layout
+// hides is empty — no fields, an empty summary or description, no labels, no Alerts — with the fields of the layout in
+// its order and only "Open in Muster" when the other links are hidden (C-38.FR-6). The footer names its people by
+// their Muster display names, also in a message whose footer an adapter chose (WithFooterIn); with an Owner, the
+// footer of the acknowledgement is the Owner, and "Escalation chains stopped" a line of the notices when it stopped
+// chains; with Assignees, the footer before an acknowledgement is the Assignees, who are never cut. The order of the
+// blocks is not part of it.
 func LayoutOf(m Message) MessageLayout {
 	out := MessageLayout{Status: m.Colour, StatusWord: m.StatusWord, Fields: slices.Clone(m.Fields),
 		Summary: m.Summary, Description: m.Description, Notices: slices.Clone(m.Notices), Links: slices.Clone(m.Links)}

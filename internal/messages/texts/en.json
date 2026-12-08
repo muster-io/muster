@@ -49,6 +49,7 @@
   "duration.seconds": "{count} s",
   "fallback.notice": "The message template of this Route failed; Muster shows every label instead.",
   "fallback.alert": "Alert {number}",
+  "field.firingTotal": "Firing / total",
   "field.route": "Route",
   "field.severity": "Severity",
   "field.started": "Started",

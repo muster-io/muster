@@ -6,15 +6,21 @@ package mattermost
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/muster-io/muster/internal/buttons"
+	"github.com/muster-io/muster/internal/clock"
+	"github.com/muster-io/muster/internal/links"
+	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messages"
+	"github.com/muster-io/muster/internal/routing"
 	"github.com/muster-io/muster/internal/templates"
 )
 
@@ -543,6 +549,109 @@ func TestActionStyles(t *testing.T) {
 	}
 	if a := actions([]messages.Button{{Command: "unresolve", Label: "x"}}, testLook()); a[0].Style != "" {
 		t.Errorf("an unknown command has the style %q", a[0].Style)
+	}
+}
+
+// layoutRoot is the Root message, rendered in Markdown, of a firing KubernetesContainerOOMKilled Alert Group of three
+// Alerts of which two fire, with cluster prod and staging, a Reopen and a runbook, on a Route with layout.
+func layoutRoot(t *testing.T, layout *messages.LayoutSettings) messages.Message {
+	t.Helper()
+	c := clock.NewManual(time.Date(2026, 10, 4, 3, 12, 0, 0, time.UTC))
+	r := messages.New(messages.Config{OrgID: 1, PublicURL: "http://localhost:8080", Business: c, Real: c,
+		Log: logging.New(io.Discard, logging.LevelInfo)})
+	alert := func(pod, cluster string, firing bool) messages.SourceAlert {
+		return messages.SourceAlert{Fingerprint: pod, Firing: firing, Labels: map[string]string{
+			"alertname": "KubernetesContainerOOMKilled", "system": "kubernetes", "team": "payments",
+			"namespace": "checkout", "cluster": cluster, "pod": pod, "severity": "warning"}}
+	}
+	src := &messages.Source{ID: 1, PublicID: "AG0000000000A1", Number: 1287, Title: "KubernetesContainerOOMKilled",
+		Summary: "Container killed for memory", Description: "The container exceeded its limit.", Status: "firing",
+		SeverityLevel: "warning", StartedAt: c.Now(), TimeZone: "UTC", Teams: []string{"payments"}, ReopenCount: 1,
+		InstanceLabels: []string{"pod"}, TotalAlerts: 3, FiringCount: 2,
+		Links: []links.Link{{Kind: links.KindRunbook, URL: "https://runbooks.example.org/oom"}},
+		Route: messages.RouteRef{Name: "Infrastructure", Language: "en", Layout: layout,
+			MessageLabels: []string{"system", "team", "namespace", "cluster"}},
+		Alerts: []messages.SourceAlert{alert("api-1", "prod", true), alert("api-2", "staging", true),
+			alert("worker-1", "prod", false)}}
+	out := r.Root(src, messages.MarkupMarkdown)
+	if out.Failure != nil {
+		t.Fatalf("render %+v", out.Failure)
+	}
+	return out.Message
+}
+
+// acLayout is the layout of C-38.AC-2: the fields Severity, Started, "Firing / total" and the label cluster, the
+// description hidden and the Alert list before the key labels.
+func acLayout() *messages.LayoutSettings {
+	l := messages.DefaultLayout(messages.CompactAlertsListed)
+	l.Order = []string{messages.BlockFields, messages.BlockText, messages.BlockAlerts, messages.BlockLabels}
+	l.Fields = []routing.LayoutField{{Field: routing.FieldSeverity}, {Field: routing.FieldStarted},
+		{Field: routing.FieldFiringTotal}, {Field: routing.FieldLabel, Label: "cluster"}}
+	l.ShowDescription = false
+	return &l
+}
+
+// TestRootPostLayout is C-38.FR-6, C-38.AC-2 and C-38.AC-3 in Mattermost: under the layout of C-38.AC-2 the attachment
+// has four short `fields` in its order with "2 / 3" and "2 values", and its text the summary, the Alert list above the
+// key labels without cluster, the notices and the links, with no description; with the Fields block moved below the
+// Text block the attachment still gives the same `fields`, which Mattermost draws under the text (F-148), and the same
+// text; a layout that hides every movable block and the other links keeps the title with the status, the notices and
+// "Open in Muster" with the buttons. Muster's default lays out as C-29.AC-1.
+func TestRootPostLayout(t *testing.T) {
+	link := "http://localhost:8080/alert-groups/AG0000000000A1"
+	att := rootPost(layoutRoot(t, acLayout()), testLook(), nil).Props.Attachments[0]
+	if !slices.Equal(att.Fields, []field{{Title: "Severity", Value: "warning", Short: true},
+		{Title: "Started", Value: "2026-10-04 03:12 UTC", Short: true}, {Title: "Firing / total", Value: "2 / 3",
+			Short: true}, {Title: "cluster", Value: "2 values", Short: true}}) {
+		t.Errorf("fields %+v", att.Fields)
+	}
+	want := []string{"Container killed for memory", "pod: api-1, api-2, ~~worker-1~~",
+		"system=kubernetes · team=payments · namespace=checkout", "🔁 Reopened ×1",
+		"[Open in Muster](" + link + ") · [Runbook](https://runbooks.example.org/oom)"}
+	if !slices.Equal(strings.Split(att.Text, "\n"), want) || att.Title != "#1287 KubernetesContainerOOMKilled — Firing" {
+		t.Errorf("title %q, text\n%s", att.Title, att.Text)
+	}
+	moved := acLayout()
+	moved.Order = []string{messages.BlockText, messages.BlockFields, messages.BlockAlerts, messages.BlockLabels}
+	below := rootPost(layoutRoot(t, moved), testLook(), nil).Props.Attachments[0]
+	if !slices.Equal(below.Fields, att.Fields) || below.Text != att.Text {
+		t.Errorf("the fields below the text %+v\n%s", below.Fields, below.Text)
+	}
+	hidden := &messages.LayoutSettings{Order: []string{"alerts", "labels", "text", "fields"}, AlertsListed: 5}
+	none := rootPost(layoutRoot(t, hidden), testLook(), nil).Props.Attachments[0]
+	if none.Fields != nil || none.Text != "🔁 Reopened ×1\n[Open in Muster]("+link+")" || len(none.Actions) != 2 ||
+		len(att.Actions) != 2 || none.Title != att.Title {
+		t.Errorf("every block hidden %+v\n%s", none.Fields, none.Text)
+	}
+	def := rootPost(layoutRoot(t, nil), testLook(), nil).Props.Attachments[0]
+	if len(def.Fields) != 4 || def.Fields[1].Title != "Route" || !strings.HasPrefix(def.Text,
+		"Container killed for memory\nThe container exceeded its limit.\nsystem=kubernetes · team=payments · "+
+			"namespace=checkout · cluster: 2 values\npod: api-1, api-2, ~~worker-1~~\n") {
+		t.Errorf("the default %+v\n%s", def.Fields, def.Text)
+	}
+}
+
+// TestRootPostLongFields is C-38.FR-2 within Mattermost's limits: ten label fields of values as long as a label value
+// may be are the attachment's short `fields` whole, escaped, which F-057's limit on a post's message does not count,
+// and the attachment's text keeps its summary and links within it.
+func TestRootPostLongFields(t *testing.T) {
+	m := layoutRoot(t, nil)
+	m.Fields = nil
+	for i := range 10 {
+		m.Fields = append(m.Fields, messages.Label{Name: fmt.Sprintf("label%d", i),
+			Value: messages.Value(strings.Repeat("*", 5000))})
+	}
+	p := rootPost(m, testLook(), nil)
+	a := p.Props.Attachments[0]
+	if len(a.Fields) != 10 || utf8.RuneCountInString(a.Text) > LengthLimit || p.Message != "" ||
+		!strings.HasPrefix(a.Text, "Container killed for memory\n") || !strings.Contains(a.Text, "[Open in Muster](") {
+		t.Fatalf("%d fields, text %d\n%.200s", len(a.Fields), utf8.RuneCountInString(a.Text), a.Text)
+	}
+	for i, f := range a.Fields {
+		if f.Title != fmt.Sprintf("label%d", i) || !f.Short || !strings.HasPrefix(f.Value, `\*\*`) ||
+			!strings.HasSuffix(f.Value, "…") {
+			t.Errorf("field %d %.40s", i, f.Value)
+		}
 	}
 }
 

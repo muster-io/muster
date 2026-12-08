@@ -125,6 +125,11 @@ type Message struct {
 	// their own writes Before, the Mentions and After as that line, "Step 1: @ivan, you are needed", and leaves the
 	// line out without Mentions.
 	Lead *Lead `json:"lead,omitempty"`
+	// Order is the order of the four movable blocks of a Root message under its Route's message layout (C-38.FR-2) —
+	// BlockFields, BlockText, BlockLabels and BlockAlerts — and empty for the order of Muster's default, so that the
+	// Desired state of a Root message in that order keeps its hash. In CommonMark it names every block, hidden ones
+	// included; in any other markup only those its messenger shows in that order (orderFor). BlockOrder reads it.
+	Order []string `json:"order,omitempty"`
 }
 
 // Lead is the text before and after the Mentions of a message whose Mentions stand in its text, neutral and in the
@@ -551,7 +556,9 @@ func StatusEmoji(colour string) string {
 // heading with the status word, the fields as "{name}: {value}", the summary, the description, the body, the key
 // labels, the Alerts, then the notices, the footer and the links — neutral text escaped for the markup and without
 // Mention tokens, template output as written with its tokens shown as `@` names — in mrkdwn with its literal Mentions
-// neutralized, as a Slack message carries it — and the buttons as a last line of bracketed labels.
+// neutralized, as a Slack message carries it — and the buttons as a last line of bracketed labels. The fields, the
+// text, the key labels and the Alerts come in the order of the Route's layout (BlockOrder), a template's body at the
+// place of the first of the last three (BodyBlock, C-38.FR-8).
 // The adapters lay messages out for their messengers, a Slack message's body section with this layout in mrkdwn.
 // CommonMark has a layout of its own, which a bridge's envelope body takes.
 func Layout(m Message, markup Markup) string {
@@ -577,48 +584,37 @@ func Layout(m Message, markup Markup) string {
 	if h := m.Heading; h != nil {
 		add(HeadingLine(m, link(markup, fmt.Sprintf("#%d %s", h.Number, h.Title), h.URL)))
 	}
-	for _, f := range m.Fields {
-		add(esc(f.Name + ": " + f.Value))
-	}
-	add(esc(m.Environment))
-	for _, section := range [][]Label{m.GroupLabels, m.CommonLabels, m.CommonAnnotations} {
-		for _, l := range section {
-			add(esc(l.Name + ": " + l.Value))
+	body := BodyBlock(m)
+	for _, block := range BlockOrder(m) {
+		switch block {
+		case BlockFields:
+			for _, f := range m.Fields {
+				add(esc(f.Name + ": " + f.Value))
+			}
+		case BlockText:
+			// The environment and the label sections are the Fallback template's and of earlier versions, whose
+			// order is always Muster's default: they stand where they stood, before the summary.
+			add(esc(m.Environment))
+			for _, section := range [][]Label{m.GroupLabels, m.CommonLabels, m.CommonAnnotations} {
+				for _, l := range section {
+					add(esc(l.Name + ": " + l.Value))
+				}
+			}
+			add(esc(strings.TrimSpace(m.Summary)))
+			add(esc(strings.TrimSpace(m.Description)))
+		case BlockLabels:
+			add(esc(KeyLabelsLine(m)))
+		case BlockAlerts:
+			for _, l := range AlertsLines(m, esc, func(l AlertLine) string { return tmpl(l.Text) },
+				func(s string) string { return struck(markup, s) }, bullet(markup)) {
+				add(l)
+			}
+			for _, l := range fallbackAlerts(m, markup, esc, tmpl) {
+				add(l)
+			}
 		}
-	}
-	add(esc(strings.TrimSpace(m.Summary)))
-	add(esc(strings.TrimSpace(m.Description)))
-	if m.Body != nil {
-		add(tmpl(strings.TrimRight(m.Body.Text, "\n")))
-	}
-	add(esc(KeyLabelsLine(m)))
-	for _, l := range AlertsLines(m, esc, func(l AlertLine) string { return tmpl(l.Text) },
-		func(s string) string { return struck(markup, s) }, bullet(markup)) {
-		add(l)
-	}
-	if a := m.Alerts; a != nil {
-		for _, l := range a.Lines {
-			text := tmpl(l.Text)
-			if l.Markup == "" {
-				text = esc(l.Text)
-			}
-			if l.Resolved {
-				text = struck(markup, text)
-			}
-			add(bullet(markup) + text)
-		}
-		for _, d := range a.Distinct {
-			if len(a.Lines) > 0 {
-				break // kept for shortening only
-			}
-			line := d.Label + ": " + strings.Join(d.Values, ", ")
-			if d.More > 0 {
-				line += " " + T(m.Language, "alerts.more", Args{"count": strconv.Itoa(d.More)})
-			}
-			add(esc(line))
-		}
-		if a.FullList != nil {
-			add(link(markup, a.FullList.Text, a.FullList.URL))
+		if block == body && m.Body != nil {
+			add(tmpl(strings.TrimRight(m.Body.Text, "\n")))
 		}
 	}
 	for _, l := range m.Lines {
@@ -643,6 +639,41 @@ func Layout(m Message, markup Markup) string {
 		add(strings.Join(labels, " "))
 	}
 	return strings.Join(out, "\n")
+}
+
+// fallbackAlerts are the lines of the Alerts section of the Fallback template, and of a Desired state of an earlier
+// version, in markup: one per Alert, resolved ones struck through, or without them the distinct values of the labels
+// that differ, then the link to the full list. esc escapes neutral text and tmpl writes template output.
+func fallbackAlerts(m Message, markup Markup, esc, tmpl func(string) string) []string {
+	a := m.Alerts
+	if a == nil {
+		return nil
+	}
+	var out []string
+	for _, l := range a.Lines {
+		text := tmpl(l.Text)
+		if l.Markup == "" {
+			text = esc(l.Text)
+		}
+		if l.Resolved {
+			text = struck(markup, text)
+		}
+		out = append(out, bullet(markup)+text)
+	}
+	for _, d := range a.Distinct {
+		if len(a.Lines) > 0 {
+			break // kept for shortening only
+		}
+		line := d.Label + ": " + strings.Join(d.Values, ", ")
+		if d.More > 0 {
+			line += " " + T(m.Language, "alerts.more", Args{"count": strconv.Itoa(d.More)})
+		}
+		out = append(out, esc(line))
+	}
+	if a.FullList != nil {
+		out = append(out, link(markup, a.FullList.Text, a.FullList.URL))
+	}
+	return out
 }
 
 // tokenText is a trusted Mention token as the preview and the plain text show it: `@` and its word or group, the
@@ -752,64 +783,39 @@ func layoutCommonMark(m Message) string {
 		title := "#" + strconv.FormatInt(h.Number, 10) + " " + esc(h.Title)
 		add(HeadingLine(m, commonMarkLink(title, h.URL)))
 	}
-	fields := make([]string, len(m.Fields))
-	for i, f := range m.Fields {
-		fields[i] = esc(f.Name + ": " + f.Value)
-	}
-	add(lines("", fields))
-	add(esc(m.Environment))
-	for _, section := range [][]Label{m.GroupLabels, m.CommonLabels, m.CommonAnnotations} {
-		quoted := make([]string, len(section))
-		for i, l := range section {
-			quoted[i] = strings.TrimSpace(around("**", esc(l.Name)) + " " + esc(l.Value))
-		}
-		add(lines("> ", quoted))
-	}
-	summary := esc(strings.TrimSpace(m.Summary))
-	if m.StatusWord == "" {
-		// A Desired state stored before the compact layout, without the status word, keeps the italic summary of L1.
-		summary = around("*", summary)
-	}
-	add(summary)
-	add(esc(strings.TrimSpace(m.Description)))
-	if m.Body != nil {
-		add(templates.ReplaceTokens(strings.TrimRight(m.Body.Text, "\n"), tokenText))
-	}
-	add(esc(KeyLabelsLine(m)))
-	add(strings.Join(AlertsLines(m, esc, func(l AlertLine) string {
-		if l.Markup == "" {
-			return esc(l.Text)
-		}
-		return templates.ReplaceTokens(l.Text, tokenText)
-	}, func(s string) string { return struck(MarkupCommonMark, s) }, bullet(MarkupCommonMark)), "\n"))
-	if a := m.Alerts; a != nil {
-		items := make([]string, 0, len(a.Lines))
-		for _, l := range a.Lines {
-			text := templates.ReplaceTokens(l.Text, tokenText)
-			if l.Markup == "" {
-				text = esc(l.Text)
+	body := BodyBlock(m)
+	for _, block := range BlockOrder(m) {
+		switch block {
+		case BlockFields:
+			fields := make([]string, len(m.Fields))
+			for i, f := range m.Fields {
+				fields[i] = esc(f.Name + ": " + f.Value)
 			}
-			if l.Resolved {
-				text = struck(MarkupCommonMark, text)
-			}
-			if text != "" {
-				items = append(items, bullet(MarkupCommonMark)+text)
-			}
-		}
-		add(strings.Join(items, "\n"))
-		if len(a.Lines) == 0 {
-			distinct := make([]string, len(a.Distinct))
-			for i, d := range a.Distinct {
-				line := d.Label + ": " + strings.Join(d.Values, ", ")
-				if d.More > 0 {
-					line += " " + T(m.Language, "alerts.more", Args{"count": strconv.Itoa(d.More)})
+			add(lines("", fields))
+		case BlockText:
+			add(esc(m.Environment))
+			for _, section := range [][]Label{m.GroupLabels, m.CommonLabels, m.CommonAnnotations} {
+				quoted := make([]string, len(section))
+				for i, l := range section {
+					quoted[i] = strings.TrimSpace(around("**", esc(l.Name)) + " " + esc(l.Value))
 				}
-				distinct[i] = esc(line)
+				add(lines("> ", quoted))
 			}
-			add(lines("", distinct))
+			summary := esc(strings.TrimSpace(m.Summary))
+			if m.StatusWord == "" {
+				// A Desired state stored before the compact layout, without the status word, keeps the italic summary
+				// of L1.
+				summary = around("*", summary)
+			}
+			add(summary)
+			add(esc(strings.TrimSpace(m.Description)))
+		case BlockLabels:
+			add(esc(KeyLabelsLine(m)))
+		case BlockAlerts:
+			commonMarkAlerts(m, esc, lines, add)
 		}
-		if a.FullList != nil {
-			add(link(MarkupCommonMark, a.FullList.Text, a.FullList.URL))
+		if block == body && m.Body != nil {
+			add(templates.ReplaceTokens(strings.TrimRight(m.Body.Text, "\n"), tokenText))
 		}
 	}
 	text := make([]string, len(m.Lines))
@@ -833,6 +839,50 @@ func layoutCommonMark(m Message) string {
 	}
 	add(strings.Join(labels, " "))
 	return strings.Join(out, "\n\n")
+}
+
+// commonMarkAlerts adds the blocks of the Alerts of m in CommonMark: the Alerts line, then the Alerts of the Fallback
+// template as a bullet list with resolved ones struck through, or without them the distinct values, and the link to
+// the full list. esc escapes neutral text and lines joins the lines of a block.
+func commonMarkAlerts(m Message, esc func(string) string, lines func(string, []string) string, add func(string)) {
+	add(strings.Join(AlertsLines(m, esc, func(l AlertLine) string {
+		if l.Markup == "" {
+			return esc(l.Text)
+		}
+		return templates.ReplaceTokens(l.Text, tokenText)
+	}, func(s string) string { return struck(MarkupCommonMark, s) }, bullet(MarkupCommonMark)), "\n"))
+	a := m.Alerts
+	if a == nil {
+		return
+	}
+	items := make([]string, 0, len(a.Lines))
+	for _, l := range a.Lines {
+		text := templates.ReplaceTokens(l.Text, tokenText)
+		if l.Markup == "" {
+			text = esc(l.Text)
+		}
+		if l.Resolved {
+			text = struck(MarkupCommonMark, text)
+		}
+		if text != "" {
+			items = append(items, bullet(MarkupCommonMark)+text)
+		}
+	}
+	add(strings.Join(items, "\n"))
+	if len(a.Lines) == 0 {
+		distinct := make([]string, len(a.Distinct))
+		for i, d := range a.Distinct {
+			line := d.Label + ": " + strings.Join(d.Values, ", ")
+			if d.More > 0 {
+				line += " " + T(m.Language, "alerts.more", Args{"count": strconv.Itoa(d.More)})
+			}
+			distinct[i] = esc(line)
+		}
+		add(lines("", distinct))
+	}
+	if a.FullList != nil {
+		add(link(MarkupCommonMark, a.FullList.Text, a.FullList.URL))
+	}
 }
 
 // CommandsLine is the line that ends the body of a Root message for a bridge that forwards Thread messages and has no

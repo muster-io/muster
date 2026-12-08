@@ -8,12 +8,155 @@ package delivery_test
 import (
 	"context"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
+	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/keyring"
+	"github.com/muster-io/muster/internal/messages"
+	"github.com/muster-io/muster/internal/routing"
 )
+
+// TestIntegrationRouteMessageLayoutRerender is C-38.FR-14, C-38.AC-1 and C-38.AC-5 on PostgreSQL, with the renderer
+// and delivery of the runtime: two open Alert Groups and a resolved one of the Route db are published in two
+// Mattermost Destinations. A route_message_settings row of the Route while it has no layout of its own — the release
+// that brings the editor — edits no Root message. Three saves of a layout before the re-render runs leave one row, whose
+// run edits each of the four open Root messages once, Quietly, with no Mention and no new message, to the last layout
+// saved; the resolved Alert Group's are not edited. A save that changes the layout but no Root message in Mattermost —
+// the Fields block moved, the empty text block moved, one more value of the Alert list, which lists two Alerts — writes
+// its row and edits nothing; a reset to Muster's default edits them back.
+func TestIntegrationRouteMessageLayoutRerender(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupLive(t, s)
+		ctx := t.Context()
+		l.fresh(t, 1000, 1)
+		l.attach(t, l.dests...)
+		w := l.worker("ml")
+		updates := l.updates()
+		l.fire(t, "ml", "MlA/a", "MlA/b", "MlB/a", "MlC/a")
+		l.resolve(t, l.group(t, "MlC"))
+		l.round(t, w)
+		if n := l.count(t, `SELECT count(*) FROM deliveries WHERE state = 'delivered'`); n != 6 {
+			t.Fatalf("%d of 6 delivered\n%s", n, l.log)
+		}
+		var routeID string
+		if err := l.d.Pool.QueryRow(ctx, `SELECT public_id FROM routes WHERE id = $1`, l.routeID).Scan(
+			&routeID); err != nil {
+			t.Fatal(err)
+		}
+		rows := func(t *testing.T) int64 {
+			t.Helper()
+			return l.count(t, `SELECT count(*) FROM open_group_updates WHERE org_id = $1 AND kind = $2`, l.orgID,
+				groups.KindRouteMessageSettings)
+		}
+		run := func(t *testing.T) []deliverytest.Call {
+			t.Helper()
+			l.rec.Reset()
+			if _, err := updates.Round(ctx); err != nil {
+				t.Fatal(err)
+			}
+			l.round(t, w)
+			if n := l.count(t, `SELECT count(*) FROM open_group_updates`); n != 0 {
+				t.Fatalf("%d rows left\n%s", n, l.log)
+			}
+			return l.rec.Calls()
+		}
+		by := routing.Requester{Actor: audit.System, Transport: audit.TransportAPI}
+		save := func(t *testing.T, own bool, layout routing.MessageLayout) {
+			t.Helper()
+			r, err := l.routes.Get(ctx, routeID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			l.business.Advance(time.Second)
+			if _, err := l.routes.Update(ctx, by, routeID, nil, routing.Input{Name: r.Name, Matchers: r.Matchers,
+				GroupKey: r.GroupKey, Policy: r.Policy, OwnMessageLayout: &own, MessageLayout: &layout}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		edited := func(t *testing.T, what string, calls []deliverytest.Call, shows func(m messages.Message) bool) {
+			t.Helper()
+			if len(calls) != 4 {
+				t.Fatalf("%s: %d calls %s, want 4 edits", what, len(calls), methods(calls))
+			}
+			seen := map[string]int{}
+			for _, c := range calls {
+				seen[head(c.Message)]++
+				if c.Method != deliverytest.MethodUpdate || c.Loudness != groups.Quiet || len(c.Mentions) != 0 ||
+					len(c.Targets) != 0 || !shows(c.Message) || strings.Contains(head(c.Message), "MlC") {
+					t.Errorf("%s: %s %s, %s, mentions %v %v\n%s", what, c.Method, head(c.Message), c.Loudness,
+						c.Mentions, c.Targets, c.Message.Text())
+				}
+			}
+			for h, n := range seen {
+				if n != 2 {
+					t.Errorf("%s: %s edited %d times", what, h, n)
+				}
+			}
+		}
+
+		// The release that brings the editor: a row while the Route follows Muster's default edits nothing.
+		l.exec(t, `INSERT INTO open_group_updates (org_id, kind, route_id, requested_at) VALUES ($1, $2, $3, $4)`,
+			l.orgID, groups.KindRouteMessageSettings, l.routeID, l.business.Now())
+		if calls := run(t); len(calls) != 0 {
+			t.Fatalf("the default edited %s", methods(calls))
+		}
+
+		// Three saves before the re-render runs: one row, one edit per Root message, to the last layout.
+		first := routing.DefaultMessageLayout()
+		first.ShowLinks = false
+		second := first
+		second.Fields = []routing.LayoutField{{Field: routing.FieldFiringTotal}}
+		last := second
+		last.Order = []string{routing.BlockAlerts, routing.BlockFields, routing.BlockText, routing.BlockLabels}
+		last.Fields = []routing.LayoutField{{Field: routing.FieldFiringTotal}, {Field: routing.FieldSeverity}}
+		for _, layout := range []routing.MessageLayout{first, second, last} {
+			save(t, true, layout)
+		}
+		if n := rows(t); n != 1 {
+			t.Fatalf("three saves wrote %d rows", n)
+		}
+		// The Alert list first shows as Muster's default does here, where it is the one block with content: the
+		// Mattermost message carries no order.
+		edited(t, "the layout", run(t), func(m messages.Message) bool {
+			return m.Order == nil && len(m.Fields) == 2 && m.Fields[0].Name == "Firing / total" &&
+				m.Fields[1].Name == "Severity"
+		})
+
+		// Changes of the layout that alter no Root message in Mattermost edit none: the Fields block moved, which
+		// Mattermost draws under the text wherever it stands (F-148); the empty text block moved; one more value of
+		// the Alert list, which lists two Alerts. Each writes its row.
+		fieldsMoved := last
+		fieldsMoved.Order = []string{routing.BlockFields, routing.BlockAlerts, routing.BlockText, routing.BlockLabels}
+		textMoved := fieldsMoved
+		textMoved.Order = []string{routing.BlockFields, routing.BlockText, routing.BlockAlerts, routing.BlockLabels}
+		more := textMoved
+		more.AlertsListed++
+		for _, c := range []struct {
+			name   string
+			layout routing.MessageLayout
+		}{{"the fields moved", fieldsMoved}, {"the empty text moved", textMoved}, {"one more value", more}} {
+			save(t, true, c.layout)
+			if n := rows(t); n != 1 {
+				t.Fatalf("%s wrote %d rows", c.name, n)
+			}
+			if calls := run(t); len(calls) != 0 {
+				t.Errorf("%s edited an unchanged root message: %s", c.name, methods(calls))
+			}
+		}
+
+		// The reset to Muster's default edits them back.
+		save(t, false, routing.DefaultMessageLayout())
+		edited(t, "the reset", run(t), func(m messages.Message) bool {
+			return m.Order == nil && len(m.Fields) == 3 && m.Fields[0].Name == "Severity"
+		})
+		l.noDeadlock(t)
+	})
+}
 
 // TestIntegrationRerenderAfterRotation covers C-20.FR-7 and AC-5 on PostgreSQL: after a rotation the re-render
 // selects only the deliveries of open Alert Groups signed by another key that have a Root message to edit or still to

@@ -8,13 +8,25 @@ import (
 	"unicode/utf8"
 )
 
-// Shortening (C-29.FR-6, C-12.FR-11): a message laid out longer than the length limit an adapter declares loses, in
-// turn, its description, its Alerts line, its summary and its key labels; then, in a message of the Fallback template
-// or a Desired state of an earlier version, its Alert lines (down to the distinct values of the differing labels), its
-// common annotations, common labels and group labels, its distinct values and its environment; then its text lines,
-// the lines of a template's body and the notices, until it fits. The heading, the status, the fields, the footer with
-// its people, the buttons and the links, the one to Muster first, are never removed; only a title or a footer that
-// cannot fit even alone is cut.
+// Shortening (C-29.FR-6, C-38.FR-3, C-12.FR-11): a message laid out longer than the length limit an adapter declares
+// loses, in turn, its description, its Alerts line, its summary and its key labels — in that order whatever the order
+// of its Route's layout, a block the layout hides being empty, so that it is neither cut nor counted; then, in a
+// message of the Fallback template or a Desired state of an earlier version, its Alert lines (down to the distinct
+// values of the differing labels), its common annotations, common labels and group labels, its distinct values and its
+// environment; then its text lines and the lines of a template's body, until it fits. The heading, the status, the
+// fields, the notices, the footer with its people, the buttons and the links, the one to Muster first, are never
+// removed by these steps; only when they cannot fit even alone do the notices go from their end and the title and the
+// footer get cut.
+
+// The blocks shortening cuts in the order of C-29.FR-6, as ShortenCut reports them: the description, the Alert list,
+// the summary and the key labels, and the lines of a template's body.
+const (
+	CutDescription = "description"
+	CutAlerts      = "alerts"
+	CutSummary     = "summary"
+	CutLabels      = "labels"
+	CutBody        = "body"
+)
 
 // Length is the length of m laid out in a markup, in characters.
 func Length(m Message, markup Markup) int {
@@ -23,24 +35,49 @@ func Length(m Message, markup Markup) int {
 
 // Shorten shortens m to the limit in a markup and says whether it changed anything; a limit of 0 or less is none.
 func Shorten(m Message, limit int, markup Markup) (Message, bool) {
+	out, changed, _ := shorten(m, limit, markup)
+	return out, changed
+}
+
+// ShortenCut shortens m as Shorten does and reports the blocks it cut, in the order it cut them (C-38.FR-3, FR-12):
+// CutDescription, CutAlerts, CutSummary and CutLabels, and CutBody when a template's body lost lines; none when
+// nothing of them was cut.
+func ShortenCut(m Message, limit int, markup Markup) (Message, []string) {
+	out, _, cut := shorten(m, limit, markup)
+	return out, cut
+}
+
+// shorten shortens m to the limit in a markup, says whether it changed anything and reports the blocks it cut.
+func shorten(m Message, limit int, markup Markup) (Message, bool, []string) {
 	if limit <= 0 || Length(m, markup) <= limit {
-		return m, false
+		return m, false, nil
 	}
 	m = cloneMessage(m)
 	fits := func() bool { return Length(m, markup) <= limit }
+	var cut []string
+	// named reports a step that removed something as the block it cut.
+	named := func(block string, step func() bool) func() bool {
+		return func() bool {
+			if !step() {
+				return false
+			}
+			cut = append(cut, block)
+			return true
+		}
+	}
 	steps := []func() bool{
-		func() bool { return clearText(&m.Description) },
-		func() bool { // the Alerts line
+		named(CutDescription, func() bool { return clearText(&m.Description) }),
+		named(CutAlerts, func() bool { // the Alerts line
 			had := m.AlertsLine != nil
 			m.AlertsLine = nil
 			return had
-		},
-		func() bool { return clearText(&m.Summary) },
-		func() bool { // the key labels
+		}),
+		named(CutSummary, func() bool { return clearText(&m.Summary) }),
+		named(CutLabels, func() bool { // the key labels
 			had := len(m.KeyLabels) > 0
 			m.KeyLabels = nil
 			return had
-		},
+		}),
 		func() bool { // the Alert lines, down to the distinct values
 			if m.Alerts == nil || len(m.Alerts.Lines) == 0 {
 				return false
@@ -65,15 +102,19 @@ func Shorten(m Message, limit int, markup Markup) (Message, bool) {
 	}
 	for _, step := range steps {
 		if step() && fits() {
-			return m, true
+			return m, true, cut
 		}
 	}
-	// The text lines, the body and the notices go from their end; then the title and the footer are cut.
+	// The text lines and the body go from their end; then, as a last resort for what always shows but cannot fit even
+	// alone, the notices go from their end and the title and the footer are cut.
 	for len(m.Lines) > 0 && !fits() {
 		m.Lines = m.Lines[:len(m.Lines)-1]
 	}
 	// A body is template output in its markup: it loses whole lines, so that no tag or entity is cut, and goes
 	// entirely when one line is still too long.
+	if m.Body != nil && !fits() {
+		cut = append(cut, CutBody)
+	}
 	for m.Body != nil && !fits() {
 		lines := strings.Split(strings.TrimRight(m.Body.Text, "\n"), "\n")
 		if len(lines) <= 1 {
@@ -97,7 +138,7 @@ func Shorten(m Message, limit int, markup Markup) (Message, bool) {
 	if m.Footer != "" && !fits() {
 		m.Footer = cutEnd(m.Footer, Length(m, markup)-limit)
 	}
-	return m, true
+	return m, true, cut
 }
 
 // drop empties a label section and says whether it had anything.

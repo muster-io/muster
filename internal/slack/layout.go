@@ -30,7 +30,9 @@ import (
 // the description, a `context` with the key labels, a `section` with the Alerts and the notices, a `context` with the
 // footer, which names the people, and a `section` with the line of links that starts with "Open in Muster" — the whole
 // within 3,000 code points as sent (F-076), so that each block is, then a `context` with "Muster v<version>" and no
-// image, and the buttons with the Snooze menu (C-24.FR-5).
+// image, and the buttons with the Snooze menu (C-24.FR-5). The fields, the summary and the description, the key labels
+// and the Alerts come in the order of the Route's message layout (C-38.FR-6): the fields as the one `section` where
+// their block stands, never more than the 10 `fields` a `section` takes (F-149).
 // A Thread reply, a Reminder and a Storm summary have their Mentions and text in one `section`, a Reminder's buttons in
 // an `actions` block, and no attachment. `text` is only a notification's fallback: its title is cut to 60 code points
 // and its Mentions to 1,000 bytes, so that it stays under the 4,000 bytes an edit takes even when Slack stores every
@@ -78,6 +80,11 @@ const (
 	blockContext = "muster_context"
 	blockActions = "muster_actions"
 	blockText    = "muster_text"
+	// blockTemplate holds the body of a Route's template where the message layout puts it after another block than
+	// the text, and blockNotices the text lines and the notices where the Alert list is not the last block
+	// (C-38.FR-6, FR-8).
+	blockTemplate = "muster_template"
+	blockNotices  = "muster_notices"
 )
 
 // The limits of a section's `fields` in Block Kit: at most ten, each at most 2,000 code points, as Slack documents them;
@@ -268,9 +275,6 @@ func rootRequest(m messages.Message, l look, mentions []string) outgoing {
 	o.Text = withMentions(head(m, l, " · ", textTitleLimit), mentions)
 	o.Blocks = append(o.Blocks, section(blockSummary, topText(m, l, mentions)))
 	blocks := []block{section(blockHeading, headingText(m))}
-	if f, ok := fieldsBlock(m); ok {
-		blocks = append(blocks, f)
-	}
 	blocks = append(blocks, bodyBlocks(m, l)...)
 	blocks = append(blocks, block{Type: typeContext, BlockID: blockContext,
 		Elements: []any{plainText("Muster v" + l.version)}})
@@ -484,11 +488,14 @@ func fieldsBlock(m messages.Message) (block, bool) {
 	return b, true
 }
 
-// bodyBlocks are the blocks of a Root message under its fields (C-29.FR-4), in mrkdwn: a `section` with the summary
-// and the description — or the body of a Route's template, and the label sections of the Fallback template — a
-// `context` with the key labels, a `section` with the Alerts, the text lines and the notices, a `context` with the
-// footer and a `section` with the links. Laid out together they stay within the section limit (C-29.FR-6), shortened
-// by messages.Shorten in its order, so that each block does; a block with nothing to show is left out.
+// bodyBlocks are the blocks of a Root message under its heading (C-29.FR-4, C-38.FR-6), in mrkdwn: in the order of the
+// Route's message layout, the `section` of the fields, a `section` with the summary and the description — and the
+// label sections of the Fallback template — a `context` with the key labels and a `section` with the Alerts; the body
+// of a Route's template in the `section` of the text, or in one of its own where the layout puts it elsewhere
+// (C-38.FR-8); the text lines and the notices with the Alerts when they come last, as in Muster's default, or else in
+// a `section` of their own after the four; then a `context` with the footer and a `section` with the links. Laid out
+// together the blocks under the fields stay within the section limit (C-29.FR-6), shortened by messages.Shorten in its
+// order, so that each block does; a block with nothing to show is left out.
 func bodyBlocks(m messages.Message, l look) []block {
 	short := compact(laidOut(m, l))
 	lay := func(m messages.Message) string {
@@ -504,12 +511,39 @@ func bodyBlocks(m messages.Message, l look) []block {
 			out = append(out, section(id, text))
 		}
 	}
-	add(typeSection, blockBody, lay(messages.Message{Language: short.Language, Environment: short.Environment,
-		GroupLabels: short.GroupLabels, CommonLabels: short.CommonLabels, CommonAnnotations: short.CommonAnnotations,
-		Summary: short.Summary, Description: short.Description, Body: short.Body}))
-	add(typeContext, blockLabels, lay(messages.Message{Language: short.Language, KeyLabels: short.KeyLabels}))
-	add(typeSection, blockAlerts, lay(messages.Message{Language: short.Language, AlertsLine: short.AlertsLine,
-		Alerts: short.Alerts, Lines: short.Lines, Notices: short.Notices}))
+	order, body, alertsLast := messages.BlockOrder(m), messages.BodyBlock(m), messages.AlertsLast(m)
+	for _, b := range order {
+		switch b {
+		case messages.BlockFields:
+			if f, ok := fieldsBlock(m); ok {
+				out = append(out, f)
+			}
+		case messages.BlockText:
+			text := messages.Message{Language: short.Language, Environment: short.Environment,
+				GroupLabels: short.GroupLabels, CommonLabels: short.CommonLabels,
+				CommonAnnotations: short.CommonAnnotations, Summary: short.Summary, Description: short.Description}
+			if body == messages.BlockText {
+				text.Body = short.Body
+			}
+			add(typeSection, blockBody, lay(text))
+		case messages.BlockLabels:
+			add(typeContext, blockLabels, lay(messages.Message{Language: short.Language, KeyLabels: short.KeyLabels}))
+		case messages.BlockAlerts:
+			alerts := messages.Message{Language: short.Language, AlertsLine: short.AlertsLine, Alerts: short.Alerts}
+			if alertsLast {
+				alerts.Lines, alerts.Notices = short.Lines, short.Notices
+			}
+			add(typeSection, blockAlerts, lay(alerts))
+		}
+		if b == body && b != messages.BlockText {
+			// A template renders no summary and no description, so the section of the text is empty beside it.
+			add(typeSection, blockTemplate, lay(messages.Message{Language: short.Language, Body: short.Body}))
+		}
+	}
+	if !alertsLast {
+		add(typeSection, blockNotices, lay(messages.Message{Language: short.Language, Lines: short.Lines,
+			Notices: short.Notices}))
+	}
 	add(typeContext, blockPeople, lay(messages.Message{Language: short.Language, Footer: short.Footer,
 		FooterMention: short.FooterMention}))
 	add(typeSection, blockLinks, lay(messages.Message{Language: short.Language, Links: short.Links}))

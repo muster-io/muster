@@ -15,6 +15,7 @@ import (
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/links"
 	"github.com/muster-io/muster/internal/mentions"
+	"github.com/muster-io/muster/internal/routing"
 )
 
 // The default Root message (C-29.FR-1): the limits of its Alerts and the labels a new-Alert Thread reply leaves out.
@@ -32,14 +33,15 @@ const CompactAlertsListed = 5
 var excludedLabels = []string{"severity", "environment", "prometheus", "alertname"}
 
 // frame is what Muster always shows around the body (C-12.FR-2, C-29.FR-5): the colour of the status, the heading
-// linked to the Alert Group page with the status as a word, the fields, the links starting with "Open in Muster", the
-// notices that apply, the footer and the buttons of the status, with the id of the key that signed them.
-func (r *Renderer) frame(src *Source, lang string, sign bool) (Message, string) {
+// linked to the Alert Group page with the status as a word, the fields of the layout, the links starting with "Open in
+// Muster" — the others only when the layout shows them (C-38.FR-2) — the notices that apply, the footer and the buttons
+// of the status, with the id of the key that signed them.
+func (r *Renderer) frame(src *Source, lang string, sign bool, layout LayoutSettings) (Message, string) {
 	url := r.GroupURL(src.PublicID)
 	m := Message{Kind: KindRoot, Language: lang, TimeZone: src.TimeZone, Colour: src.Status,
 		Heading:    &Heading{Number: src.Number, Title: Value(src.Title), URL: url},
-		StatusWord: T(lang, "status."+src.Status, nil), Fields: fields(src, lang),
-		Links:   append([]Link{{Text: T(lang, "link.open", nil), URL: url}}, linksOf(src.Links, lang)...),
+		StatusWord: T(lang, "status."+src.Status, nil), Fields: fields(src, lang, layout),
+		Links:   r.messageLinks(src, lang, layout.ShowLinks),
 		Notices: notices(src, lang), Footer: footer(src, lang, named), Buttons: []Button{}}
 	token := func(i int, _ string) string { return FooterToken(i) }
 	if f := footer(src, lang, token); len(src.FooterUsers) > 0 && f != m.Footer {
@@ -72,6 +74,16 @@ func (r *Renderer) frame(src *Source, lang string, sign bool) (Message, string) 
 		m.Buttons = append(m.Buttons, btn)
 	}
 	return m, keyID
+}
+
+// messageLinks are the links of the Root message of src (C-12.FR-9): "Open in Muster", then with others the links of
+// the Alert Group, which a layout may hide (C-38.FR-2).
+func (r *Renderer) messageLinks(src *Source, lang string, others bool) []Link {
+	open := []Link{{Text: T(lang, "link.open", nil), URL: r.GroupURL(src.PublicID)}}
+	if !others {
+		return open
+	}
+	return append(open, linksOf(src.Links, lang)...)
 }
 
 // linksOf are the links of an Alert Group as a message shows them (C-12.FR-1 item 9): a Link rule's by its name, the
@@ -218,27 +230,73 @@ func reason(lang, r string) string {
 	return T(lang, "reason."+r, nil)
 }
 
-// fields are item 2 of the default Root message (C-29.FR-1): the Severity level, the Route, the Teams — left out when
-// the Alert Group has none (C-25.FR-6) — and the start, absolute in the Organization's time zone.
-func fields(src *Source, lang string) []Label {
-	out := []Label{{Name: T(lang, "field.severity", nil), Value: Value(src.SeverityLevel)},
-		{Name: T(lang, "field.route", nil), Value: Value(src.Route.Name)}}
-	if len(src.Teams) > 0 {
-		names := make([]string, len(src.Teams))
-		for i, t := range src.Teams {
-			names[i] = Value(t)
+// fields are the fields of the Root message of src in the order of the layout (C-38.FR-2): by default item 2 of
+// C-29.FR-1 — the Severity level, the Route, the Teams and the start, absolute in the Organization's time zone — and
+// "Firing / total", the firing Alerts and all Alerts of the Alert Group, and a label by its name, with the value rules
+// of a key label. Teams is left out when the Alert Group has none (C-25.FR-6), and a label when no Alert has it.
+func fields(src *Source, lang string, layout LayoutSettings) []Label {
+	var out []Label
+	for _, f := range layout.Fields {
+		switch f.Field {
+		case routing.FieldSeverity:
+			out = append(out, Label{Name: T(lang, "field.severity", nil), Value: Value(src.SeverityLevel)})
+		case routing.FieldRoute:
+			out = append(out, Label{Name: T(lang, "field.route", nil), Value: Value(src.Route.Name)})
+		case routing.FieldTeams:
+			if len(src.Teams) == 0 {
+				continue
+			}
+			names := make([]string, len(src.Teams))
+			for i, t := range src.Teams {
+				names[i] = Value(t)
+			}
+			out = append(out, Label{Name: T(lang, "field.teams", nil), Value: strings.Join(names, ", ")})
+		case routing.FieldStarted:
+			out = append(out, Label{Name: T(lang, "field.started", nil), Value: FullTime(src.StartedAt, src.TimeZone)})
+		case routing.FieldFiringTotal:
+			firing, total := firingTotal(src)
+			out = append(out, Label{Name: T(lang, "field.firingTotal", nil),
+				Value: strconv.FormatInt(firing, 10) + " / " + strconv.FormatInt(total, 10)})
+		case routing.FieldLabel:
+			if k, ok := keyLabel(src, keyAlerts(src), f.Label); ok {
+				out = append(out, Label{Name: k.Name, Value: k.ValueText(lang)})
+			}
 		}
-		out = append(out, Label{Name: T(lang, "field.teams", nil), Value: strings.Join(names, ", ")})
 	}
-	return append(out, Label{Name: T(lang, "field.started", nil), Value: FullTime(src.StartedAt, src.TimeZone)})
+	return out
 }
 
-// compactBody fills items 3 to 5 of the default Root message (C-29.FR-1): the summary and the description as plain
-// text, the key labels of the Route's "Labels in the message" and the Alerts by their distinguishing label, with the
-// Route's line template when it has one, which may fail. Values are cut and neutralized; the adapters escape them.
-func (r *Renderer) compactBody(m *Message, src *Source, markup Markup) *Failure {
-	m.Summary, m.Description = Value(src.Summary), Value(src.Description)
-	m.KeyLabels = keyLabels(src)
+// firingTotal are the firing Alerts and all Alerts of src, each Alert once (C-38.FR-2): its count of firing Alerts, or
+// those it read when that is more, as for a sample of a preview, and the total that "…and K more" counts.
+func firingTotal(src *Source) (int64, int64) {
+	alerts := distinctAlerts(src.Alerts)
+	total := int64(len(alerts)) + max(src.TotalAlerts-int64(len(src.Alerts)), 0)
+	firing := int64(0)
+	for _, a := range alerts {
+		if a.Firing {
+			firing++
+		}
+	}
+	return max(firing, src.FiringCount), total
+}
+
+// compactBody fills items 3 to 5 of the default Root message (C-29.FR-1) that the layout shows (C-38.FR-2): the
+// summary and the description as plain text, the key labels of the Route's "Labels in the message" without those the
+// layout shows as fields, and the Alerts by their distinguishing label, with the Route's line template when it has
+// one, which may fail. A hidden block stays empty. Values are cut and neutralized; the adapters escape them.
+func (r *Renderer) compactBody(m *Message, src *Source, markup Markup, layout LayoutSettings) *Failure {
+	if layout.ShowSummary {
+		m.Summary = Value(src.Summary)
+	}
+	if layout.ShowDescription {
+		m.Description = Value(src.Description)
+	}
+	if layout.ShowLabels {
+		m.KeyLabels = keyLabels(src, layout.labelFields())
+	}
+	if !layout.ShowAlerts {
+		return nil
+	}
 	line, fail := r.alertsLine(src, markup, false)
 	if fail != nil {
 		return fail
@@ -249,37 +307,55 @@ func (r *Renderer) compactBody(m *Message, src *Source, markup Markup) *Failure 
 
 // keyLabels are item 4 (C-29.FR-2): each label of the Route's "Labels in the message", in its order, as its value when
 // every firing Alert that has it has the same one, with the number of its values when they differ, and left out when
-// no Alert has it. An Alert Group without a firing Alert reads its resolved ones, and one whose Alerts were not read
-// its Group key and common labels.
-func keyLabels(src *Source) []KeyLabel {
-	alerts := slices.DeleteFunc(slices.Clone(src.Alerts), func(a SourceAlert) bool { return !a.Firing })
-	if len(alerts) == 0 {
-		alerts = src.Alerts
-	}
+// no Alert has it, or when the layout shows it as a field, one of asFields (C-38.FR-2).
+func keyLabels(src *Source, asFields []string) []KeyLabel {
+	alerts := keyAlerts(src)
 	var out []KeyLabel
 	for _, name := range src.Route.MessageLabels {
-		values := map[string]bool{}
-		for _, a := range alerts {
-			if v := a.Labels[name]; v != "" {
-				values[v] = true
-			}
+		if slices.Contains(asFields, name) {
+			continue
 		}
-		if len(alerts) == 0 {
-			if v := cmp.Or(src.KeyValues[name], src.CommonLabels[name]); v != "" {
-				values[v] = true
-			}
-		}
-		switch len(values) {
-		case 0:
-		case 1:
-			for v := range values {
-				out = append(out, KeyLabel{Name: Value(name), Value: Value(v)})
-			}
-		default:
-			out = append(out, KeyLabel{Name: Value(name), Count: len(values)})
+		if k, ok := keyLabel(src, alerts, name); ok {
+			out = append(out, k)
 		}
 	}
 	return out
+}
+
+// keyAlerts are the Alerts whose labels a key label reads: the firing ones, or of an Alert Group without a firing Alert
+// its resolved ones.
+func keyAlerts(src *Source) []SourceAlert {
+	alerts := slices.DeleteFunc(slices.Clone(src.Alerts), func(a SourceAlert) bool { return !a.Firing })
+	if len(alerts) == 0 {
+		return src.Alerts
+	}
+	return alerts
+}
+
+// keyLabel is the label name of src as a key label (C-29.FR-2) from the Alerts its value is read from: its value when
+// every one that has it has the same one, the number of its values when they differ, and false when none has it. An
+// Alert Group whose Alerts were not read reads its Group key and common labels.
+func keyLabel(src *Source, alerts []SourceAlert, name string) (KeyLabel, bool) {
+	values := map[string]bool{}
+	for _, a := range alerts {
+		if v := a.Labels[name]; v != "" {
+			values[v] = true
+		}
+	}
+	if len(alerts) == 0 {
+		if v := cmp.Or(src.KeyValues[name], src.CommonLabels[name]); v != "" {
+			values[v] = true
+		}
+	}
+	switch len(values) {
+	case 0:
+		return KeyLabel{}, false
+	case 1:
+		for v := range values {
+			return KeyLabel{Name: Value(name), Value: Value(v)}, true
+		}
+	}
+	return KeyLabel{Name: Value(name), Count: len(values)}, true
 }
 
 // distinctAlerts are the Alerts of an Alert Group once each, by fingerprint: the episodes of an Alert that resolved
@@ -328,7 +404,8 @@ func distinguishingLabel(alerts []SourceAlert, instance []string) string {
 }
 
 // alertsLine is item 5 (C-29.FR-3): when the Alert Group has more than one Alert, or always for the preview of a line
-// template, up to CompactAlertsListed Alerts — firing ones first, then by the value of the distinguishing label in
+// template, up to the values of the Route's layout — CompactAlertsListed by default, route.message_layout_alerts_listed
+// of a layout of its own (C-38.FR-2) — Alerts — firing ones first, then by the value of the distinguishing label in
 // natural order, those without it last — named by that value, or each on a line of its own by the Route's line
 // template, with the total for "…and K more". An Alert without the label is listed only by a line template; nil
 // without Alerts, and without a line template when no label tells them apart.
@@ -358,7 +435,7 @@ func (r *Renderer) alertsLine(src *Source, markup Markup, always bool) (*AlertsL
 		}
 		return naturalCompare(va, vb)
 	})
-	listed := alerts[:min(len(alerts), CompactAlertsListed)]
+	listed := alerts[:min(len(alerts), src.Route.layout().alertsListed())]
 	out := &AlertsLine{Label: Value(label), Total: total}
 	for _, a := range listed {
 		if v := a.Labels[label]; label != "" && v != "" {

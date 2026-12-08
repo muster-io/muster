@@ -29,6 +29,7 @@ import (
 	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messages/dbgen"
 	"github.com/muster-io/muster/internal/metrics"
+	"github.com/muster-io/muster/internal/routing"
 	"github.com/muster-io/muster/internal/templates"
 )
 
@@ -37,7 +38,9 @@ var errBoom = errors.New("boom")
 // fakeQueries keep one Alert Group, its Route, the Route's Stored Snapshots and its template error in memory, and
 // record the synthetic Stored Snapshots of Internal alerts.
 type fakeQueries struct {
-	group     *Source
+	group *Source
+	// layout is what routes.message_layout of the group's Route stores, nil for Muster's default.
+	layout    []byte
 	snapshots [][]byte
 	entry     dbgen.GetReplyEntryRow
 	routeErr  string
@@ -79,7 +82,7 @@ func (f *fakeQueries) GetRenderGroup(_ context.Context, arg dbgen.GetRenderGroup
 			Valid: f.routeErr != ""}, TimeZone: s.TimeZone, WorkdayStart: s.WorkdayStart, WeekStart: s.WeekStart,
 		OwnerName: s.Owner, RouteGroupKey: s.KeyLabels, MessageLabels: s.Route.MessageLabels, SeverityLabel: "severity",
 		TeamLabel: "team", InstanceLabels: s.InstanceLabels, ChainsStopped: s.ChainsStopped,
-		TeamNames: slices.Clone(s.Teams), HasAssignees: len(s.Assignees) > 0}
+		TeamNames: slices.Clone(s.Teams), HasAssignees: len(s.Assignees) > 0, MessageLayout: f.layout}
 	if s.SnoozeUntil != nil {
 		row.SnoozeUntil = pgtype.Timestamptz{Time: *s.SnoozeUntil, Valid: true}
 	}
@@ -304,6 +307,79 @@ func TestRouteTemplates(t *testing.T) {
 	}
 	if after := histogramCount(t, "root_message") + histogramCount(t, "line"); after < before+3+3 {
 		t.Errorf("render durations observed %d times", after-before)
+	}
+}
+
+// TestTemplatesUnderLayout is C-38.FR-8 and C-38.AC-6: on a Route with a root_message template, its body stands at the
+// place of the first of the text, the key labels and the Alert list in the layout's order, while the fields and their
+// order and the other links follow the layout; a line template still renders each listed Alert, as many as the
+// layout lists; the Fallback template keeps every label and ignores the layout — Muster's default fields, every link
+// and no order; HasLayout is false for the first and the last and true for the layout alone.
+func TestTemplatesUnderLayout(t *testing.T) {
+	r := newRenderer(t)
+	link := "https://muster.example.org/alert-groups/AGK7M3QX9P2RTA"
+	src := source("acknowledged", 3)
+	src.Owner = "Alice"
+	src.Links = []links.Link{{Kind: links.KindRunbook, URL: "https://runbooks.example.org/x"}}
+	src.Route.RootMessage = ptr(`Body of {{ .AlertGroup.Title }}`)
+	l := LayoutSettings{Order: []string{"alerts", "fields", "text", "labels"},
+		Fields:      []routing.LayoutField{{Field: routing.FieldStarted}, {Field: routing.FieldSeverity}},
+		ShowSummary: true, ShowDescription: true, ShowLabels: true, ShowAlerts: true, AlertsListed: 2}
+	src.Route.Layout = &l
+	out := r.Root(src, MarkupHTML)
+	want := strings.Join([]string{
+		`<a href="` + link + `">#12 PodDown</a> — 🟠 Acknowledged`,
+		"Body of PodDown",
+		"Started: 2026-10-04 14:05 UTC",
+		"Severity: critical",
+		"Acknowledged by Alice",
+		`<a href="` + link + `">Open in Muster</a>`,
+	}, "\n")
+	if got := Layout(out.Message, MarkupHTML); out.Failure != nil || !strings.HasPrefix(got, want+"\n[Unack]") ||
+		HasLayout(out.Message) || !slices.Equal(out.Message.Order, []string{"text", "fields"}) {
+		t.Errorf("the body first %v\n%s\nwant\n%s", out.Message.Order, got, want)
+	}
+	// In Markdown the fields are under the attachment's text wherever they stand: the body alone is the order of
+	// Muster's default.
+	if md := r.Root(src, MarkupMarkdown).Message; md.Order != nil || md.Body == nil {
+		t.Errorf("markdown order %v", md.Order)
+	}
+	l.Order, l.ShowLinks = []string{"fields", "labels", "text", "alerts"}, true
+	html := Layout(r.Root(src, MarkupHTML).Message, MarkupHTML)
+	if !strings.Contains(html, "\nStarted: 2026-10-04 14:05 UTC\nSeverity: critical\nBody of PodDown\n"+
+		"Acknowledged by Alice\n") || !strings.Contains(html, `">Runbook</a>`) {
+		t.Errorf("the body after the fields, with the other links\n%s", html)
+	}
+	commonMark := Layout(r.Root(src, MarkupCommonMark).Message, MarkupCommonMark)
+	if !strings.Contains(commonMark, "Started: 2026-10-04 14:05 UTC\\\nSeverity: critical\n\nBody of PodDown\n\n") {
+		t.Errorf("commonmark\n%s", commonMark)
+	}
+
+	// A line template renders each listed Alert, as many as the layout lists, at the place of the Alert list.
+	src = source("firing", 4)
+	src.Route.Line = ptr(`{{ .Labels.pod }} on {{ .Labels.cluster }}`)
+	l = acLayout()
+	l.AlertsListed = 2
+	src.Route.Layout = &l
+	out = r.Root(src, MarkupMarkdown)
+	if got := Layout(out.Message, MarkupMarkdown); out.Failure != nil || len(out.Rendered) != 1 ||
+		!strings.Contains(got, "\nPods are down\n- p1 on prod\n- p3 on prod\n…and 2 more\nnamespace=shop\n") ||
+		HasLayout(out.Message) {
+		t.Errorf("line template %+v\n%s", out.Rendered, got)
+	}
+	if src.Route.Line = nil; !HasLayout(r.Root(src, MarkupMarkdown).Message) {
+		t.Error("the layout alone has no layout")
+	}
+
+	// The Fallback template ignores the layout.
+	src.Route.RootMessage = ptr(`{{ fail }}`)
+	src.Links = []links.Link{{Kind: links.KindRunbook, URL: "https://runbooks.example.org/x"}}
+	l.ShowLinks = false
+	out = r.Root(src, MarkupMarkdown)
+	m := out.Message
+	if out.Failure == nil || m.Order != nil || len(m.Fields) != 4 || m.Fields[1].Name != "Route" || len(m.Links) != 2 ||
+		len(m.CommonLabels) == 0 || m.Alerts == nil || HasLayout(m) {
+		t.Errorf("fallback %+v", m)
 	}
 }
 

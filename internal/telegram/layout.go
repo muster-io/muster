@@ -6,6 +6,7 @@ package telegram
 import (
 	"html"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -22,6 +23,8 @@ import (
 // on one line by their distinguishing label (resolved ones struck through) or one line each by a line template, never
 // a table (F-020), the notices, the footer, which names a user with a Telegram Account link by a `tg://user` link
 // (C-12.FR-12), and the line of links that starts with "Open in Muster" — with an inline keyboard of its buttons. The
+// fields, the summary and the description, the key labels and the Alerts come in the order of the Route's message
+// layout (C-38.FR-6), a template's body at the place of the first of the last three (C-38.FR-8). The
 // Fallback template, and a Desired state of an earlier version, keep the label sections of L1 inside one
 // `<blockquote expandable>` and the Alerts one per line. Alert data are
 // escaped for HTML and their `@` neutralized; the trusted Mention tokens of template output stay text that notifies
@@ -31,6 +34,16 @@ import (
 // LengthLimit is the longest text of a message (C-14.FR-13, C-12.FR-11). Telegram counts UTF-16 code units after it
 // parsed the entities; Muster counts the UTF-16 code units of the HTML it sends, which are never fewer.
 const LengthLimit = 4096
+
+// The fields of a message within Telegram's limit, in UTF-16 code units escaped: a layout shows up to ten fields, a
+// label among them with a value of up to messages.ValueCap bytes, and shortening never cuts the fields (C-38.FR-3).
+// Only when the fields alone take more than fieldsBudget, half the limit, are their longest values cut, each to
+// fieldValueLimit, so that the heading, the text and the links keep room beside them; a name is at most fieldNameLimit.
+const (
+	fieldsBudget    = LengthLimit / 2
+	fieldNameLimit  = 64
+	fieldValueLimit = 256
+)
 
 // space is the identity space of Telegram, whose Account links the footer mentions users by (C-12.FR-12).
 const space = "telegram"
@@ -74,6 +87,7 @@ func (w writer) link(text, url string) string {
 // first in a message without one.
 func (w writer) text(m messages.Message, mentions string) string {
 	m = w.withFooter(m)
+	m.Fields = capFields(m.Fields)
 	var out []string
 	add := func(s string) {
 		if s != "" {
@@ -86,55 +100,27 @@ func (w writer) text(m messages.Message, mentions string) string {
 		add(messages.HeadingLine(m, w.tag("b", w.link(title, h.URL))))
 	}
 	add(mentions)
-	for _, f := range m.Fields {
-		add(esc(f.Name + ": " + f.Value))
-	}
-	add(esc(m.Environment))
-	var labels []string
-	for _, section := range [][]messages.Label{m.GroupLabels, m.CommonLabels, m.CommonAnnotations} {
-		for _, l := range section {
-			labels = append(labels, esc(l.Name+": "+l.Value))
-		}
-	}
-	if len(labels) > 0 {
-		quote := strings.Join(labels, "\n")
-		if !w.plain {
-			quote = "<blockquote expandable>" + quote + "</blockquote>"
-		}
-		add(quote)
-	}
-	add(esc(strings.TrimSpace(m.Summary)))
-	add(esc(strings.TrimSpace(m.Description)))
-	if m.Body != nil {
-		add(w.output(strings.TrimRight(m.Body.Text, "\n"), m.Body.Markup))
-	}
-	add(esc(messages.KeyLabelsLine(m)))
-	for _, l := range messages.AlertsLines(m, esc, func(l messages.AlertLine) string { return w.output(l.Text, l.Markup) },
-		func(s string) string { return w.tag("s", s) }, "• ") {
-		add(l)
-	}
-	if a := m.Alerts; a != nil {
-		for _, l := range a.Lines {
-			line := w.output(l.Text, l.Markup)
-			if l.Markup == "" {
-				line = esc(l.Text)
+	body := messages.BodyBlock(m)
+	for _, block := range messages.BlockOrder(m) {
+		switch block {
+		case messages.BlockFields:
+			for _, f := range m.Fields {
+				add(esc(f.Name + ": " + f.Value))
 			}
-			if l.Resolved {
-				line = w.tag("s", line)
-			}
-			add("• " + line)
-		}
-		if len(a.Lines) == 0 {
-			for _, d := range a.Distinct {
-				line := d.Label + ": " + strings.Join(d.Values, ", ")
-				if d.More > 0 {
-					line += " " + messages.T(m.Language, "alerts.more", messages.Args{"count": strconv.Itoa(d.More)})
-				}
-				add(esc(line))
+		case messages.BlockText:
+			add(esc(m.Environment))
+			add(w.labelQuote(m, esc))
+			add(esc(strings.TrimSpace(m.Summary)))
+			add(esc(strings.TrimSpace(m.Description)))
+		case messages.BlockLabels:
+			add(esc(messages.KeyLabelsLine(m)))
+		case messages.BlockAlerts:
+			for _, l := range w.alerts(m, esc) {
+				add(l)
 			}
 		}
-		if a.FullList != nil {
-			add(w.link(a.FullList.Text, a.FullList.URL))
+		if block == body && m.Body != nil {
+			add(w.output(strings.TrimRight(m.Body.Text, "\n"), m.Body.Markup))
 		}
 	}
 	for _, l := range m.Lines {
@@ -152,6 +138,112 @@ func (w writer) text(m messages.Message, mentions string) string {
 		add(strings.Join(links, " · "))
 	}
 	return strings.Join(out, "\n")
+}
+
+// capFields are the fields within fieldsBudget (C-38.FR-3): each name cut to fieldNameLimit code units escaped for
+// HTML, and only when the fields escaped together still exceed the budget, their longest values first cut to
+// fieldValueLimit, ending with "…", until they fit or none is longer. Fields within the budget, the fields of Muster's
+// default layout among them however long a Route's name or its Teams are, are returned as they are.
+func capFields(fs []messages.Label) []messages.Label {
+	size := func(s string) int { return length(messages.EscapeHTML(s)) }
+	total := 0
+	for _, f := range fs {
+		total += min(size(f.Name), fieldNameLimit) + size(": "+f.Value) + 1
+	}
+	if total <= fieldsBudget && !slices.ContainsFunc(fs, func(f messages.Label) bool {
+		return size(f.Name) > fieldNameLimit
+	}) {
+		return fs
+	}
+	out := make([]messages.Label, len(fs))
+	for i, f := range fs {
+		out[i] = messages.Label{Name: capEscaped(f.Name, fieldNameLimit), Value: f.Value}
+	}
+	longest := make([]int, len(out))
+	for i := range longest {
+		longest[i] = i
+	}
+	slices.SortStableFunc(longest, func(a, b int) int { return size(out[b].Value) - size(out[a].Value) })
+	for _, i := range longest {
+		if total <= fieldsBudget || size(out[i].Value) <= fieldValueLimit {
+			break
+		}
+		before := size(out[i].Value)
+		out[i].Value = capEscaped(out[i].Value, fieldValueLimit)
+		total -= before - size(out[i].Value)
+	}
+	return out
+}
+
+// capEscaped cuts the neutral text s at a character so that, escaped for HTML, it takes at most n code units with
+// the "…" that ends it when it was cut; an entity is never cut, since a character is escaped whole.
+func capEscaped(s string, n int) string {
+	if length(messages.EscapeHTML(s)) <= n {
+		return s
+	}
+	size := length("…")
+	for i, r := range s {
+		w := length(messages.EscapeHTML(string(r)))
+		if size+w > n {
+			return s[:i] + "…"
+		}
+		size += w
+	}
+	return s
+}
+
+// labelQuote is the label sections of L1 that the Fallback template keeps, inside one `<blockquote expandable>`; empty
+// without them.
+func (w writer) labelQuote(m messages.Message, esc func(string) string) string {
+	var labels []string
+	for _, section := range [][]messages.Label{m.GroupLabels, m.CommonLabels, m.CommonAnnotations} {
+		for _, l := range section {
+			labels = append(labels, esc(l.Name+": "+l.Value))
+		}
+	}
+	if len(labels) == 0 {
+		return ""
+	}
+	quote := strings.Join(labels, "\n")
+	if !w.plain {
+		quote = "<blockquote expandable>" + quote + "</blockquote>"
+	}
+	return quote
+}
+
+// alerts are the lines of the Alerts of m: the Alerts line by the distinguishing label or one line per Alert of a line
+// template, and the Alerts of the Fallback template one per line, or without them the distinct values, and the link to
+// the full list.
+func (w writer) alerts(m messages.Message, esc func(string) string) []string {
+	out := messages.AlertsLines(m, esc, func(l messages.AlertLine) string { return w.output(l.Text, l.Markup) },
+		func(s string) string { return w.tag("s", s) }, "• ")
+	a := m.Alerts
+	if a == nil {
+		return out
+	}
+	for _, l := range a.Lines {
+		line := w.output(l.Text, l.Markup)
+		if l.Markup == "" {
+			line = esc(l.Text)
+		}
+		if l.Resolved {
+			line = w.tag("s", line)
+		}
+		out = append(out, "• "+line)
+	}
+	if len(a.Lines) == 0 {
+		for _, d := range a.Distinct {
+			line := d.Label + ": " + strings.Join(d.Values, ", ")
+			if d.More > 0 {
+				line += " " + messages.T(m.Language, "alerts.more", messages.Args{"count": strconv.Itoa(d.More)})
+			}
+			out = append(out, esc(line))
+		}
+	}
+	if a.FullList != nil {
+		out = append(out, w.link(a.FullList.Text, a.FullList.URL))
+	}
+	return out
 }
 
 // withFooter is m with the footer of Telegram's identity space, its user with an Account link there written as their
@@ -205,6 +297,7 @@ func fit(m messages.Message, w writer, mentions string, limit int) string {
 		mentions = m.MentionLine([]string{mentions}, " ", w.esc)
 	}
 	m = w.withFooter(m)
+	m.Fields = capFields(m.Fields)
 	budget := limit - length(mentions)
 	for budget > 0 {
 		short, _ := messages.Shorten(m, budget, markup)

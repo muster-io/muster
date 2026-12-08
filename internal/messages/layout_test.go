@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/muster-io/muster/internal/links"
 	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/templates"
 )
@@ -53,6 +54,47 @@ func TestLayoutOf(t *testing.T) {
 	if l := LayoutOf(r.Root(ru, MarkupCommonMark).Message); l.StatusWord != T(LanguageRussian, "status.acknowledged", nil) ||
 		l.StatusWord == "Acknowledged" || l.StatusWord == "" || l.Owner == nil || l.Owner.Name != "Алиса" {
 		t.Fatalf("in Russian %q %+v", l.StatusWord, l.Owner)
+	}
+}
+
+// TestLayoutOfRouteLayout is C-38.FR-6 and C-38.FR-8 for the structured content: under a Route's layout the fields
+// are the layout's in its order, "Firing / total" and a label among them; a hidden block is empty — no fields, an
+// empty summary and description, no labels and no Alerts — and the links are "Open in Muster" alone when the other
+// links are hidden; HasLayout stays true for the layout and false for a template, a line template and the Fallback
+// template under it.
+func TestLayoutOfRouteLayout(t *testing.T) {
+	r := newRenderer(t)
+	src := acSource()
+	src.Links = []links.Link{{Kind: links.KindRunbook, URL: "https://runbooks.example.org/x"}}
+	ac := acLayout()
+	src.Route.Layout = &ac
+	l := LayoutOf(r.Root(src, MarkupCommonMark).Message)
+	if !slices.Equal(l.Fields, []Label{{Name: "Severity", Value: "critical"},
+		{Name: "Started", Value: "2026-10-04 14:05 UTC"}, {Name: "Firing / total", Value: "2 / 3"},
+		{Name: "cluster", Value: "2 values"}}) || l.Description != "" || l.Summary != "Pods are down" ||
+		!slices.Equal(l.Labels, []Label{{Name: "namespace", Value: "shop"}}) || l.Alerts == nil || len(l.Links) != 2 {
+		t.Fatalf("the layout of C-38.AC-2 %+v", l)
+	}
+	hidden := LayoutSettings{Order: []string{"text", "alerts", "fields", "labels"}, AlertsListed: 5}
+	src.Route.Layout = &hidden
+	m := r.Root(src, MarkupCommonMark).Message
+	l = LayoutOf(m)
+	if !HasLayout(m) || l.Fields != nil || l.Summary != "" || l.Description != "" || l.Labels != nil ||
+		l.Alerts != nil || len(l.Links) != 1 || l.Links[0].Text != "Open in Muster" || l.Number != 12 ||
+		l.StatusWord != "Firing" {
+		t.Fatalf("hidden blocks %+v", l)
+	}
+	for name, change := range map[string]func(*Source){
+		"a template":      func(s *Source) { s.Route.RootMessage = ptr("{{ .AlertGroup.Title }}") },
+		"a line template": func(s *Source) { s.Route.Line = ptr("{{ .Labels.pod }}") },
+		"the fallback":    func(s *Source) { s.Route.RootMessage = ptr("{{ fail }}") },
+	} {
+		s := acSource()
+		s.Route.Layout = &ac
+		change(s)
+		if m := r.Root(s, MarkupCommonMark).Message; HasLayout(m) {
+			t.Errorf("%s has a layout", name)
+		}
 	}
 }
 

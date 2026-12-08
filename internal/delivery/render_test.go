@@ -471,6 +471,82 @@ func TestButtonSets(t *testing.T) {
 	}
 }
 
+// layoutRenderer renders the Root messages of stubRenderer laid out by a Route's message layout: the Alert list first
+// and the one field "Firing / total", as messages.Renderer gives them.
+type layoutRenderer struct {
+	stubRenderer
+}
+
+// layoutOrder is the order of the blocks of the layout of layoutRenderer.
+var layoutOrder = []string{messages.BlockAlerts, messages.BlockFields, messages.BlockText, messages.BlockLabels}
+
+func (r layoutRenderer) Roots(ctx context.Context, db messages.DBTX, g delivery.GroupView, markups []messages.Markup) (
+	delivery.Roots, error) {
+	out, err := r.stubRenderer.Roots(ctx, db, g, markups)
+	for mk, rd := range out.Messages {
+		rd.Message.Order = slices.Clone(layoutOrder)
+		rd.Message.Fields = []messages.Label{{Name: "Firing / total", Value: "2 / 3"}}
+		out.Messages[mk] = rd
+	}
+	return out, err
+}
+
+// TestLayoutInEveryDestination is C-38.FR-1 and C-38.FR-6 on delivery: the Root message of a Route with a message
+// layout is stored and published with the layout in each Destination the Route delivers to — its own and a Team's —
+// each with its own button set, the Team's Destination its own and the Route's that of the Organization, and each
+// Loud Publication with the Mentions of its event; Thread replies keep their own form (C-38.FR-7).
+func TestLayoutInEveryDestination(t *testing.T) {
+	e := reachEnv(t)
+	e.db.dests[destTeamNotice].buttons = []byte(`[{"button": "acknowledge"}]`)
+	r := layoutRenderer{}
+	e.svc = delivery.New(delivery.Config{OrgID: orgID, Store: e.store, Business: e.business, Log: e.w.Log,
+		Renderer: r})
+	e.w.Renderer = r
+	e.db.groups[groupID].teams = []int64{teamPayments}
+	e.render(t, e.leveled(groups.StatusFiring, "warning", false), groups.System, false, []int64{teamPayments},
+		created())
+	stored := func(dest int64) messages.Message {
+		t.Helper()
+		var m messages.Message
+		if err := json.Unmarshal(e.deliveryTo(t, dest).payload, &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	for dest, buttons := range map[int64]int{destMM: 3, destTeamNotice: 1} {
+		m := stored(dest)
+		if !slices.Equal(m.Order, layoutOrder) || len(m.Fields) != 1 || m.Fields[0].Value != "2 / 3" ||
+			len(m.Buttons) != buttons {
+			t.Errorf("stored in %d: %+v", dest, m)
+		}
+	}
+	e.round(t)
+	for dest, buttons := range map[int64]int{destMM: 3, destTeamNotice: 1} {
+		c := e.published(t, dest)
+		if c.Loudness != groups.Loud || !slices.Equal(c.Mentions, []groups.Mention{groups.MentionNewAlertGroup}) ||
+			!slices.Equal(c.Message.Order, layoutOrder) || len(c.Message.Buttons) != buttons {
+			t.Errorf("published to %d: %+v", dest, c)
+		}
+	}
+	e.rec.Reset()
+	e.enqueue(t, e.leveled(groups.StatusFiring, "warning", true), groups.System, groups.Recorded{Seq: 2,
+		Event: groups.EventAlertsAdded, Variant: groups.VariantFiring, Loudness: groups.Loud,
+		Mentions: []groups.Mention{groups.MentionNewAlerts}, Fingerprints: []string{"fp2"}})
+	e.round(t)
+	replies := 0
+	for _, c := range e.rec.Calls() {
+		if c.Method == deliverytest.MethodReply {
+			replies++
+			if c.Message.Order != nil || c.Message.Fields != nil {
+				t.Errorf("a thread reply under a layout %+v", c.Message)
+			}
+		}
+	}
+	if replies != 2 {
+		t.Errorf("%d thread replies: %+v", replies, e.rec.Calls())
+	}
+}
+
 // TestQuietConfigurationRerender is ADR-0018 for the re-render without lifecycle events: a change of configuration —
 // a changed button set, changed Labels in the message, or a rise that the Route's Minimum severity made — that revives a Not delivered Publication
 // which was never published publishes it Quietly, while an Alert that revives it keeps its Loud Publication; and an
