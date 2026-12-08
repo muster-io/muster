@@ -135,12 +135,12 @@ func TestMaintenanceRelease(t *testing.T) {
 	released := func() map[string]string {
 		out := map[string]string{}
 		for line := range strings.Lines(string(call(t, http.MethodGet, r.Internal+"/metrics", "").body)) {
-			if strings.HasPrefix(line, "muster_maintenance_released_total{") && strings.Contains(line, `"`+rt+`"`) {
-				i := strings.Index(line, `outcome="`)
-				o := line[i+9:]
-				o = o[:strings.Index(o, `"`)]
-				out[o] = strings.TrimSpace(line[strings.LastIndex(line, " "):])
+			if !strings.HasPrefix(line, "muster_maintenance_released_total{") || !strings.Contains(line, `"`+rt+`"`) {
+				continue
 			}
+			_, rest, _ := strings.Cut(line, `outcome="`)
+			o, _, _ := strings.Cut(rest, `"`)
+			out[o] = strings.TrimSpace(line[strings.LastIndex(line, " "):])
 		}
 		return out
 	}
@@ -164,6 +164,8 @@ func TestMaintenanceRelease(t *testing.T) {
 	if out := e.command(g2, "resolve"); out != "done" {
 		t.Errorf("resolve G2 = %s", out)
 	}
+	// Its Alert resolves in Alertmanager too, so that no later notification of its group fires it again.
+	c.alert("r2", "r2-0", mustJSON(labels("g2", "g2-a", "warning")), `,"status":"resolved"`)
 	g4 := c.fire("r4", "RelAcked", nil, labels("g4", "g4-a", "warning"))
 	if out := e.command(g4, "acknowledge"); out != "done" {
 		t.Errorf("acknowledge G4 = %s", out)
@@ -216,7 +218,10 @@ func TestMaintenanceRelease(t *testing.T) {
 			t.Errorf("a delivery of G2: %v", d)
 		}
 	}
-	if len(c.br.posted("RelGone")) != 0 || len(e.roots(c.number(g2))) != 0 {
+	n2 := c.number(g2)
+	if slices.ContainsFunc(c.br.posted("RelGone"), func(m fakebridge.Message) bool {
+		return strings.HasPrefix(m.Envelope.Title, fmt.Sprintf("#%d ", n2))
+	}) || len(e.roots(n2)) != 0 {
 		t.Error("G2 was posted")
 	}
 
@@ -296,6 +301,8 @@ func TestMaintenanceRelease(t *testing.T) {
 	if w := api.json(http.MethodGet, windows+"/"+w1, "", http.StatusOK); w["state"] != "ended" {
 		t.Errorf("the first window %v", w["state"])
 	}
+	// Past the minute of the Storm count, so that the Alert Groups created next count only themselves.
+	advance(t, r, 120)
 
 	// A window closed early: G8 is published with the mark of the close.
 	w2, _ := open(time.Hour, false)
@@ -315,6 +322,7 @@ func TestMaintenanceRelease(t *testing.T) {
 
 	// A window that lets Urgent Alert Groups through: G10, published before it, and G9, created during it, rise to
 	// critical and are released with the cause urgent, which names no window's end.
+	advance(t, r, 120)
 	g10 := c.fire("r10", "RelUrgentBefore", nil, labels("g10", "g10-a", "warning"))
 	n10 := c.number(g10)
 	root10 := c.root(n10)
