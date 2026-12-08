@@ -273,11 +273,23 @@ func TestMaintenanceChains(t *testing.T) {
 		api.json(http.MethodPost, windows+"/"+w.ID+"/end", "", http.StatusOK)
 	}
 	waitKept(false, a0, a1)
-	advance(t, rep, 61)
-	eventually(t, "the calls of the start-over of combo", func() bool {
-		return h.count(t, `SELECT count(*) FROM gateway_calls WHERE state IN ('waiting', 'sending')`) == 0 &&
-			callsOf(a0) == 2 && callsOf(a1) == 1
+	eventually(t, "the pages of the start-over of combo", func() bool {
+		return strings.Count(e.callPagesOf(a0), ",") == 1 && strings.Count(e.callPagesOf(a1), ",") == 1
 	})
+	// The two Pages go in one call or, when the first went before the second came, in two, the second
+	// gateway.combine_window after the first: the clock moves on until the sender has nothing due.
+	busy := func() bool {
+		now := readClock(t, rep).Now.UTC().Format(time.RFC3339Nano)
+		return h.count(t, `SELECT count(*) FROM gateway_calls WHERE state = 'sending'
+			OR (state = 'waiting' AND (not_before IS NULL OR not_before <= '`+now+`'))`) > 0
+	}
+	for i := 0; i < 3 && (callsOf(a0) != 2 || callsOf(a1) != 1); i++ {
+		advance(t, rep, 61)
+		eventually(t, "the gateway sender", func() bool { return !busy() })
+	}
+	if n0, n1 := callsOf(a0), callsOf(a1); n0 != 2 || n1 != 1 {
+		t.Fatalf("the calls of the start-over of combo: %d and %d", n0, n1)
+	}
 
 	// C-34.AC-6: a Route with a chain and no Destination; its Alert Group created during a window starts no chain
 	// until the end, and then calls.
