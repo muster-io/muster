@@ -459,3 +459,44 @@ func TestOnlyFooterIn(t *testing.T) {
 		t.Errorf("a message without footers by space: %+v", got)
 	}
 }
+
+// TestMaintenanceMarkUnderRouteLayout is C-34.FR-11 with C-38.FR-6: under a Route's message layout that puts the Alert
+// list first, the mark of a kept-back Alert Group stays the last of the notices, which follow every movable block in
+// the layout's order and come before the buttons — in Mattermost's Markdown, Telegram's HTML, Slack's mrkdwn and a
+// bridge's CommonMark, whose links keep their place before the notices — and the `layout` a bridge receives keeps the
+// Route's order beside the mark among its notices.
+func TestMaintenanceMarkUnderRouteLayout(t *testing.T) {
+	r := newRenderer(t)
+	src := acSource()
+	src.Unclaimed = true
+	l := DefaultLayout(CompactAlertsListed)
+	l.Order = []string{BlockAlerts, BlockFields, BlockText, BlockLabels}
+	src.Route.Layout = &l
+	for _, c := range []struct {
+		name string
+		note func(Message) Message
+		mark string
+	}{
+		{"in a window", func(m Message) Message { return MaintenanceNote(m, t0.Add(time.Hour)) },
+			"In a Maintenance window until 2026-10-04 15:05 UTC"},
+	} {
+		for _, mk := range []Markup{MarkupMarkdown, MarkupHTML, MarkupMrkdwn, MarkupCommonMark} {
+			m := c.note(r.Root(src, mk).Message)
+			out := Layout(m, mk)
+			at := strings.Index(out, c.mark)
+			if at < 0 || m.Notices[len(m.Notices)-1] != c.mark || at > strings.Index(out, "Ack") {
+				t.Errorf("%s %s: notices %q\n%s", c.name, mk, m.Notices, out)
+				continue
+			}
+			for _, block := range []string{"pod: p1", "Severity: critical", "Pods are down", "namespace=shop"} {
+				if i := strings.LastIndex(out, block); i < 0 || i > at {
+					t.Errorf("%s %s: %q is not before the mark\n%s", c.name, mk, block, out)
+				}
+			}
+		}
+		got := LayoutOf(c.note(r.Root(src, MarkupCommonMark).Message))
+		if !slices.Equal(got.Order, l.Order) || len(got.Notices) == 0 || got.Notices[len(got.Notices)-1] != c.mark {
+			t.Errorf("%s: the bridge's layout has the order %v and the notices %q", c.name, got.Order, got.Notices)
+		}
+	}
+}
