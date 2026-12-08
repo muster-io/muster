@@ -139,6 +139,13 @@ None.
 - The Guide link and the field link of "Let Urgent Alert Groups through" are S-196's, for the reason in Contracts.
 - The approved mockups of the core show the windows on the Team and Route pages (L2 §5.2); the design follows them.
 - The PRD's "Configuration" is not a group of the navigation as it stands; see Contracts for the entry this story adds.
+- **The tenth entry and the fit at 1280 px.** With nine entries the Russian main navigation used 920 of its 930 px at
+  1280 px (DejaVu Sans on Linux); "Окна обслуживания" brings it to 1069 px, and no Russian label of a usable length fits in
+  the 10 px left. The entry stays as Contracts require: at 1280 px the navigation fits in English and, in Russian,
+  scrolls inside itself as it does on a phone, with the page still and every entry reachable. This departs from S-072's
+  acceptance that the Admin's navigation fits at 1280 px in Russian (journal D314), so `navigation.spec.ts`, which
+  measured that fit and lists the entries, is in `files_touched`; whether to keep the entry, move it, or make room in
+  the header is for the maintainer to decide in the pull request.
 
 ## Coverage
 
