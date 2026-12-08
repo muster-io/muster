@@ -5,12 +5,14 @@
 // the latest start first and page by page, each with its object linked to its page, its state, its start and end in the
 // time zone of the profile, its reason and who opened it; filtered by state and by the kind of object, the filters in
 // the URL. With maintenance:write an active window has "End now" and a planned one "Delete"; a Viewer sees the windows
-// only. The table scrolls inside its own box on a phone, so that the page never scrolls sideways. A change of a window
-// sends the live hint of its object, on which the list is read again.
+// only, and the buttons of a row are described by its object and start, so that a screen reader tells them apart. The
+// table scrolls inside its own box on a phone, so that the page never scrolls sideways. A change of a window sends the
+// live hint of its object, on which the list is read again, as it is when the server's clock reaches the next start of a
+// planned window or end of an active one it lists.
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -30,7 +32,7 @@ import { useTimeFormat } from "../lib/time";
 import { useCan } from "./app-shell";
 import { type DataColumn, DataTable, useCursorList } from "./data-table";
 import { windowProblemText } from "./maintenance-window-form";
-import { openerName } from "./maintenance-windows-section";
+import { openerName, useAtNextTransition } from "./maintenance-windows-section";
 import { useNow } from "./relative-time";
 import { Button } from "./ui/button";
 import { Label } from "./ui/label";
@@ -49,13 +51,21 @@ const LISTS_KEY = getListMaintenanceWindowsQueryKey().slice(0, 1);
 const LINK =
   "min-w-0 font-medium wrap-anywhere text-primary underline-offset-4 hover:underline focus-visible:underline";
 
+/** The ids of the texts of a row that describe its buttons: the kind of its object, its name and the start. */
+function describedBy(row: MaintenanceWindow): { type: string; name: string; start: string } {
+  const base = `maintenance-list-${row.id}`;
+  return { type: `${base}-type`, name: `${base}-name`, start: `${base}-start` };
+}
+
 /** The object of a window, with a link to its page. */
 function ObjectCell({ row }: { row: MaintenanceWindow }) {
   const { t } = useTranslation();
   const { object } = row;
+  const ids = describedBy(row);
   const link =
     object.type === "integration" ? (
       <Link
+        id={ids.name}
         to="/integrations/$integrationId"
         params={{ integrationId: object.id }}
         className={LINK}
@@ -63,17 +73,19 @@ function ObjectCell({ row }: { row: MaintenanceWindow }) {
         {object.name}
       </Link>
     ) : object.type === "route" ? (
-      <Link to="/routes/$routeId" params={{ routeId: object.id }} className={LINK}>
+      <Link id={ids.name} to="/routes/$routeId" params={{ routeId: object.id }} className={LINK}>
         {object.name}
       </Link>
     ) : (
-      <Link to="/teams/$teamId" params={{ teamId: object.id }} className={LINK}>
+      <Link id={ids.name} to="/teams/$teamId" params={{ teamId: object.id }} className={LINK}>
         {object.name}
       </Link>
     );
   return (
     <span className="flex min-w-0 flex-col" data-testid="maintenance-list-object">
-      <span className="text-xs text-muted-foreground">{objectTypeText(t, object.type)}</span>
+      <span id={ids.type} className="text-xs text-muted-foreground">
+        {objectTypeText(t, object.type)}
+      </span>
       {link}
     </span>
   );
@@ -96,19 +108,19 @@ function StateCell({ row }: { row: MaintenanceWindow }) {
   );
 }
 
-function TimeCell({ iso }: { iso: string }) {
+function TimeCell({ iso, id }: { iso: string; id?: string }) {
   const { i18n } = useTranslation();
   const { timeZone, dateTime } = useTimeFormat();
   const now = useNow();
   return (
-    <time dateTime={iso} title={dateTime(iso)} className="whitespace-nowrap">
+    <time id={id} dateTime={iso} title={dateTime(iso)} className="whitespace-nowrap">
       {windowTime(iso, new Date(now), timeZone, i18n.resolvedLanguage ?? "en")}
     </time>
   );
 }
 
 function StartCell({ row }: { row: MaintenanceWindow }) {
-  return <TimeCell iso={row.start} />;
+  return <TimeCell iso={row.start} id={describedBy(row).start} />;
 }
 
 function EndCell({ row }: { row: MaintenanceWindow }) {
@@ -140,6 +152,9 @@ function ActionsCell({ row }: { row: MaintenanceWindow }) {
     onSuccess: done,
   });
   const error = end.error ?? remove.error;
+  // The buttons name what they do; the object and the start of the row say which window they do it to.
+  const ids = describedBy(row);
+  const described = `${ids.type} ${ids.name} ${ids.start}`;
   return (
     <span className="flex flex-col items-start gap-1">
       {row.state === "active" && (
@@ -148,6 +163,7 @@ function ActionsCell({ row }: { row: MaintenanceWindow }) {
           variant="outline"
           size="sm"
           disabled={end.isPending}
+          aria-describedby={described}
           onClick={() => end.mutate()}
         >
           {t("maintenance.endNow")}
@@ -159,6 +175,7 @@ function ActionsCell({ row }: { row: MaintenanceWindow }) {
           variant="destructive"
           size="sm"
           disabled={remove.isPending}
+          aria-describedby={described}
           onClick={() => remove.mutate()}
         >
           {t("maintenance.delete")}
@@ -251,16 +268,21 @@ export function MaintenanceWindowList({
     getListMaintenanceWindowsQueryKey(filter),
     (cursor, signal) => listMaintenanceWindows({ cursor, ...filter }, { signal }),
   );
+  const reread = useCallback(
+    () => void queryClient.invalidateQueries({ queryKey: LISTS_KEY }),
+    [queryClient],
+  );
   // A window changes with the hint of its object.
   useEffect(() => {
-    const reread = () => void queryClient.invalidateQueries({ queryKey: LISTS_KEY });
     const stops = (["integration", "route", "team"] as const).map((type) => onHint(type, reread));
     return () => {
       for (const stop of stops) {
         stop();
       }
     };
-  }, [queryClient]);
+  }, [reread]);
+  // A planned window starts and an active one ends by the clock, which sends no hint.
+  useAtNextTransition(list.items, reread);
   const columns = useMemo((): DataColumn<MaintenanceWindow>[] => {
     const shown: DataColumn<MaintenanceWindow>[] = [
       {

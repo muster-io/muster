@@ -8,12 +8,13 @@
 // says that a window of a Team keeps an Alert Group back only while every Team of its Alerts is in one. The section
 // keeps the read of the object, from which the page's banner counts the Alert Groups kept back, and its windows current:
 // it reads them again on the live hint of the object, which a change of its windows sends, on the hints of Alert Groups
-// while a window is active, when the clock reaches the next start or end, and every half minute for the planned ones.
-// A row stacks on a phone, so that nothing scrolls sideways.
+// while a window is active, when the server's clock reaches the next start or end, and every half minute for the planned
+// ones. The buttons of a window are described by its state and span, so that a screen reader tells them apart. A row
+// stacks on a phone, so that nothing scrolls sideways.
 
 import { type QueryKey, useMutation, useQueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { getGetIntegrationQueryKey } from "../api/gen/endpoints/integrations/integrations";
@@ -34,7 +35,7 @@ import type {
   MaintenanceWindowObject,
   ObjectMaintenance,
 } from "../api/gen/model";
-import { problemText } from "../lib/api";
+import { problemText, serverNow } from "../lib/api";
 import { nextTransition, stateText, windowSpan } from "../lib/maintenance";
 import { onHint } from "../lib/live";
 import { useTimeFormat } from "../lib/time";
@@ -94,6 +95,27 @@ export function openerName(
 }
 
 /**
+ * Calls `reread` a second after the server's clock reaches the next start of a planned window or end of an active one
+ * among `windows`, when the server reads it in its new state; again after each read that names a later one.
+ */
+export function useAtNextTransition(
+  windows: readonly Pick<MaintenanceWindow, "state" | "start" | "end">[],
+  reread: () => void,
+): void {
+  const next = nextTransition(windows);
+  useEffect(() => {
+    if (next === undefined) {
+      return undefined;
+    }
+    const timer = setTimeout(
+      reread,
+      Math.min(LONGEST_TIMER_MS, Math.max(0, next - serverNow()) + 1000),
+    );
+    return () => clearTimeout(timer);
+  }, [next, reread]);
+}
+
+/**
  * Reads the object and its windows again whenever they may have changed. Returns the function that does it now, which
  * the buttons call after a change of their own.
  */
@@ -137,17 +159,7 @@ function useMaintenanceLive(
   }, [hasActive, key, queryClient]);
 
   // The next start of a planned window or end of an active one, read a moment after the clock reaches it.
-  const next = nextTransition([...active, ...planned]);
-  useEffect(() => {
-    if (next === undefined) {
-      return undefined;
-    }
-    const timer = setTimeout(
-      refresh,
-      Math.min(LONGEST_TIMER_MS, Math.max(0, next - Date.now()) + 1000),
-    );
-    return () => clearTimeout(timer);
-  }, [next, refresh]);
+  useAtNextTransition([...active, ...planned], refresh);
 
   // A planned window gone from the list started or was deleted: the read of the object names it once it is active.
   const plannedIds = planned.map((w) => w.id).join(",");
@@ -164,10 +176,11 @@ function useMaintenanceLive(
   return refresh;
 }
 
-function StateBadge({ window }: { window: MaintenanceWindow }) {
+function StateBadge({ window, id }: { window: MaintenanceWindow; id: string }) {
   const { t } = useTranslation();
   return (
     <span
+      id={id}
       className={cn(
         "rounded-md px-1.5 py-0.5 text-xs font-medium",
         window.state === "active"
@@ -196,6 +209,9 @@ function WindowRow({
   const { t, i18n } = useTranslation();
   const { timeZone } = useTimeFormat();
   const now = useNow();
+  const id = useId();
+  // The buttons name what they do; the state and the span of the window say which window they do it to.
+  const described = `${id}-state ${id}-span`;
   const locale = i18n.resolvedLanguage ?? "en";
   const end = useMutation({
     mutationFn: () => endMaintenanceWindow(window.id),
@@ -215,8 +231,12 @@ function WindowRow({
       data-window-id={window.id}
     >
       <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        <StateBadge window={window} />
-        <span className="text-sm font-medium wrap-anywhere" data-testid="maintenance-window-span">
+        <StateBadge window={window} id={`${id}-state`} />
+        <span
+          id={`${id}-span`}
+          className="text-sm font-medium wrap-anywhere"
+          data-testid="maintenance-window-span"
+        >
           {windowSpan(window.start, window.end, new Date(now), timeZone, locale)}
         </span>
       </span>
@@ -245,6 +265,7 @@ function WindowRow({
               variant="outline"
               size="sm"
               disabled={busy}
+              aria-describedby={described}
               onClick={() => {
                 remove.reset();
                 end.mutate();
@@ -253,7 +274,14 @@ function WindowRow({
               {t("maintenance.endNow")}
             </Button>
           )}
-          <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onChange}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            aria-describedby={described}
+            onClick={onChange}
+          >
             {t("maintenance.change")}
           </Button>
           {window.state === "planned" && (
@@ -262,6 +290,7 @@ function WindowRow({
               variant="destructive"
               size="sm"
               disabled={busy}
+              aria-describedby={described}
               onClick={() => {
                 end.reset();
                 remove.mutate();

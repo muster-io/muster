@@ -2,9 +2,10 @@
 // Copyright The Muster Authors
 
 // Maintenance windows in the SPA (C-34.FR-4, FR-20): the presets of "Start maintenance" (`maintenance.presets`), the
-// times of a window as a person reads and enters them in the time zone of their profile — the time alone on the day of
-// now, the date with it on any other day — and as the API takes them, RFC 3339 to the whole second with the offset of
-// that time zone; the span of a window, its state and its object in words, and the end the banner of an object names.
+// limits of a window (`maintenance.limits`), the times of a window as a person reads and enters them in the time zone of
+// their profile — the time alone on the day of now, the date with it on any other day — and as the API takes them, RFC
+// 3339 to the whole second with the offset of that time zone; the span of a window, its state and its object in words,
+// and the end the banner of an object names.
 
 import { TZDate } from "@date-fns/tz";
 import { formatISO } from "date-fns";
@@ -28,6 +29,21 @@ export function presetLabel(t: TFunction, seconds: number): string {
     : t("maintenance.presets.hours", { count: Math.round(seconds / (60 * 60)) });
 }
 
+/** `maintenance.limits`: a window lasts at most 7 days from its start, and a planned one starts at most 90 days ahead. */
+export const MAINTENANCE_LIMITS = { longestDays: 7, aheadDays: 90 } as const;
+
+/** A number of days as the refusals of the limits name it: "7 days", «7 дней». */
+export function daysText(t: TFunction, days: number): string {
+  return t("maintenance.days", { count: days });
+}
+
+/**
+ * How long before now "Start maintenance" sends its start, in seconds. The server opens a window now for a start at
+ * most 5 minutes before its now and plans one for a later start, so a start a minute back opens it now even when the
+ * estimate of the server's clock runs a little ahead; the window starts at the second the server opened it all the same.
+ */
+export const START_LEEWAY_SECONDS = 60;
+
 /** An instant as the API takes it: RFC 3339 to the whole second with the offset of the zone, "2026-12-12T02:00:00+01:00". */
 export function apiTime(instant: Date, zone: string): string {
   return formatISO(new TZDate(Math.floor(instant.getTime() / 1000) * 1000, zone));
@@ -47,8 +63,9 @@ export function inputInstant(value: string, zone: string): Date | null {
 export type StartChoice = { kind: "preset"; seconds: number } | { kind: "until" };
 
 /**
- * The span "Start maintenance" sends at now: from now to now plus the preset, or to the end entered in the zone;
- * undefined while that end is no date and time. The server opens a window whose start is now, or a little before it.
+ * The span "Start maintenance" sends at now, the server's now: from a little before now (START_LEEWAY_SECONDS), which
+ * the server opens at its now, to now plus the preset, or to the end entered in the zone; undefined while that end is no
+ * date and time.
  */
 export function startSpan(
   choice: StartChoice,
@@ -56,7 +73,7 @@ export function startSpan(
   now: Date,
   zone: string,
 ): { start: string; end: string } | undefined {
-  const start = apiTime(now, zone);
+  const start = apiTime(new Date(now.getTime() - START_LEEWAY_SECONDS * 1000), zone);
   if (choice.kind === "preset") {
     return { start, end: apiTime(new Date(now.getTime() + choice.seconds * 1000), zone) };
   }

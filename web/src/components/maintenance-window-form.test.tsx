@@ -2,11 +2,13 @@
 // Copyright The Muster Authors
 
 // The form of a Maintenance window in a real browser, against a stand-in API (C-34.FR-3, FR-4, FR-20, C-34.AC-16):
-// "Start maintenance" offers the presets of `maintenance.presets` and "Until" and sends now and the end as RFC 3339 with
-// the offset of the profile's time zone, "Reason" and "Let Urgent Alert Groups through"; "Plan a window" takes a start
-// and an end on the wall clock of that zone; a window refused with 422 shows the refusal at its field; "Change" of an
-// active window shows its fixed start, sends it as read with the new end and the version as If-Match, and a window
-// changed elsewhere offers to read it again — in English and in Russian.
+// "Start maintenance" offers the presets of `maintenance.presets` and "Until" and sends a minute before now and the end
+// as RFC 3339 with the offset of the profile's time zone, "Reason" and "Let Urgent Alert Groups through", now being the
+// server's, from the Date of its answers, so that a browser whose clock runs ahead or behind still opens the window now
+// with the length of its preset; "Plan a window" takes a start and an end on the wall clock of that zone; a window
+// refused with 422 shows the refusal at its field; "Change" of an active window shows its fixed start, sends it as read
+// with the new end and the version as If-Match, and a window changed elsewhere offers to read it again — in English and
+// in Russian.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nextProvider } from "react-i18next";
@@ -14,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
+import { listMaintenanceWindows } from "../api/gen/endpoints/maintenance-windows/maintenance-windows";
 import type { MaintenanceWindow } from "../api/gen/model";
 import i18n from "../i18n";
 import { SESSION_QUERY_KEY, type SessionRead } from "../lib/api";
@@ -34,11 +37,20 @@ const CREATE = "/api/v1/maintenance-windows";
 
 let api: MaintenanceApi;
 
+/**
+ * A read of the API before the form opens, as the section's read of the windows is: the SPA takes the server's clock
+ * from the Date of its answer.
+ */
+async function readFromServer(): Promise<void> {
+  await listMaintenanceWindows();
+}
+
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
   api = newMaintenanceApi(NOW);
   installMaintenanceApi(api);
+  await readFromServer();
   await i18n.changeLanguage("en");
 });
 
@@ -92,7 +104,7 @@ const form = () => page.getByTestId("maintenance-window-form");
 const radio = (name: string) => page.getByRole("radio", { name, exact: true });
 
 describe("Start maintenance", () => {
-  test("offers the presets and Until, and sends now and now plus the preset with the profile's offset", async () => {
+  test("offers the presets and Until, and sends a minute before now and now plus the preset with the profile's offset", async () => {
     const { saved } = await renderForm("start");
     await expect
       .element(form().getByRole("group", { name: "How long" }))
@@ -106,15 +118,59 @@ describe("Start maintenance", () => {
     await page.getByLabelText("Let Urgent Alert Groups through").click();
     await page.getByRole("button", { name: "Start maintenance" }).click();
     await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
+    // A minute back, which the server opens at its now.
     expect(requestsTo(api, "POST", CREATE).map((r) => r.body)).toEqual([
       {
         object: { type: "team", id: PAYMENTS.id },
-        start: "2026-12-09T11:00:00+01:00",
+        start: "2026-12-09T10:59:00+01:00",
         end: "2026-12-09T12:00:00+01:00",
         reason: "deploy",
         urgent_passes: true,
       },
     ]);
+    expect(saved.mock.calls[0]?.[0]).toMatchObject({
+      state: "active",
+      start: "2026-12-09T10:00:00Z",
+      end: "2026-12-09T11:00:00Z",
+    });
+  });
+
+  test.each([
+    ["30 seconds ahead of", 30 * 1000],
+    ["10 minutes behind", -10 * 60 * 1000],
+  ])(
+    "opens the window now with the preset's length when the browser's clock runs %s the server's",
+    async (_, skew) => {
+      vi.setSystemTime(NOW.getTime() + skew);
+      await readFromServer();
+      const { saved } = await renderForm("start");
+      await radio("1 hour").click();
+      await page.getByRole("button", { name: "Start maintenance" }).click();
+      await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
+      // The span the server's now gives, whatever the browser's clock says.
+      expect(requestsTo(api, "POST", CREATE)[0]?.body).toMatchObject({
+        start: "2026-12-09T10:59:00+01:00",
+        end: "2026-12-09T12:00:00+01:00",
+      });
+      const opened: MaintenanceWindow | undefined = saved.mock.calls[0]?.[0];
+      expect(opened).toMatchObject({
+        state: "active",
+        start: "2026-12-09T10:00:00Z",
+        end: "2026-12-09T11:00:00Z",
+      });
+      expect(Date.parse(opened?.end ?? "") - Date.parse(opened?.start ?? "")).toBe(60 * 60 * 1000);
+    },
+  );
+
+  test("Until starts with an hour from the server's now, not the browser's", async () => {
+    // 11:05 in Berlin on the server, 10:50 in the browser.
+    api.now = new Date(NOW.getTime() + 5 * 60 * 1000);
+    vi.setSystemTime(NOW.getTime() - 10 * 60 * 1000);
+    await readFromServer();
+    await renderForm("start");
+    await radio("Until").click();
+    // An hour on from 11:05, on the next quarter hour; the browser's clock would give 12:00.
+    await expect.element(page.getByLabelText("End")).toHaveValue("2026-12-09T12:15");
   });
 
   test("Until takes an end on the wall clock of the profile's time zone, not the browser's", async () => {
@@ -127,7 +183,7 @@ describe("Start maintenance", () => {
     await page.getByRole("button", { name: "Start maintenance" }).click();
     await vi.waitFor(() => expect(requestsTo(api, "POST", CREATE)).toHaveLength(1));
     expect(requestsTo(api, "POST", CREATE)[0]?.body).toMatchObject({
-      start: "2026-12-09T15:30:00+05:30",
+      start: "2026-12-09T15:29:00+05:30",
       end: "2026-12-10T08:15:00+05:30",
       reason: "",
       urgent_passes: false,
@@ -298,7 +354,7 @@ describe("in Russian", () => {
     await expect
       .element(page.getByTestId("maintenance-until-error"))
       .toHaveTextContent(
-        "Конец должен быть позже начала и позже текущего момента, но не дальше 7 дней от начала.",
+        "Конец должен быть позже начала и позже текущего момента, но не дальше чем через 7 дней после начала.",
       );
   });
 });

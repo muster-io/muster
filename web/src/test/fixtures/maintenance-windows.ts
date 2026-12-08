@@ -3,10 +3,11 @@
 
 // Maintenance windows for the web tests (C-34): complete reads of a window and of the maintenance of an object, and a
 // stand-in for the API of windows and for the read of their object. The stand-in keeps the windows of one object,
-// answers the list with its filters, the latest start first, opens a window whose start is not after its now from that
-// now and plans a later one, changes, closes and deletes windows as the server does by their state, answers the read
-// of the object with its active windows and the Alert Groups they keep back, refuses the next save as a test scripts
-// it, and records every request.
+// answers the list with its filters, the latest start first, opens a window whose start is at most 5 minutes before
+// its now from that now, plans a later one and refuses an earlier one at /start, as the server does; it changes, closes
+// and deletes windows as the server does by their state, answers the read of the object with its active windows and
+// the Alert Groups they keep back, names its now in the Date header of every answer, refuses the next save as a test
+// scripts it, and records every request.
 
 import { vi } from "vitest";
 
@@ -86,6 +87,9 @@ export function newMaintenanceApi(
   return { now, object, windows: [], keptBack: 0, requests: [] };
 }
 
+/** How long before its now a start still opens a window now (`maintenance.limits`). */
+const START_GRACE_MS = 5 * 60 * 1000;
+
 /** An instant without its fraction, as the server answers it. */
 function utc(at: number): string {
   return new Date(Math.floor(at / 1000) * 1000).toISOString().replace(".000Z", "Z");
@@ -157,6 +161,10 @@ function answer(api: MaintenanceApi, method: string, url: URL, request: Maintena
     }
     const body = request.body;
     const now = api.now.getTime();
+    // `maintenance.limits`: a start at most 5 minutes before now opens the window now; an earlier one is refused.
+    if (Date.parse(body.start) < now - START_GRACE_MS) {
+      return reply(422, problem(422, { errors: [{ pointer: "/start", code: "out_of_range" }] }));
+    }
     const start = Date.parse(body.start) <= now ? utc(now) : utc(Date.parse(body.start));
     const created = maintenanceWindow({
       id: `MW00000000000${api.windows.length + 1}`,
@@ -249,8 +257,31 @@ export function installMaintenanceApi(api: MaintenanceApi): void {
       ...(body === undefined ? {} : { body }),
     };
     api.requests.push(request);
-    return Promise.resolve(answer(api, method, url, request));
+    const res = answer(api, method, url, request);
+    // The server's clock, which an HTTP Date names to the whole second.
+    res.headers.set("Date", api.now.toUTCString());
+    return Promise.resolve(res);
   });
+}
+
+/** The accessible description aria-describedby gives an element: the texts of the elements it names, in its order. */
+export function describedText(el: Element): string {
+  return (el.getAttribute("aria-describedby") ?? "")
+    .split(/\s+/)
+    .filter((id) => id !== "")
+    .map((id) => document.getElementById(id)?.textContent?.trim() ?? "")
+    .join(" ");
+}
+
+/** The one element of several whose accessible description is the text, as a screen reader tells them apart. */
+export function describedAs(elements: readonly Element[], description: string): HTMLElement {
+  const found = elements.filter((el) => describedText(el) === description);
+  if (found.length !== 1 || !(found[0] instanceof HTMLElement)) {
+    throw new Error(
+      `expected one element described as "${description}", found ${found.length}: ${elements.map(describedText).join(" | ")}`,
+    );
+  }
+  return found[0];
 }
 
 /** The requests of a method to a path, such as POST /api/v1/maintenance-windows. */

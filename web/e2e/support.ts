@@ -1960,9 +1960,28 @@ export async function teamIdOf(admin: Api, slug: string): Promise<string> {
   return id ?? "";
 }
 
-/** The browser's clock set to the business clock of `muster dev`, as both agree outside development mode. */
+/**
+ * The browser's clock and the Date header of the API's answers set to the business clock of `muster dev`, as all three
+ * agree outside development mode: the SPA takes the server's now from that header, for "Start maintenance", and the
+ * development clock moves the business clock alone. The stream of live updates is left as it is.
+ */
 export async function alignBrowserClock(page: Page): Promise<void> {
-  await page.clock.setSystemTime(Date.now() + (await devClockOffset()) * 1000);
+  const offset = (await devClockOffset()) * 1000;
+  await page.clock.setSystemTime(Date.now() + offset);
+  await page.route(
+    (url) => url.pathname.startsWith("/api/v1/") && url.pathname !== "/api/v1/live-updates",
+    async (route) => {
+      const response = await route.fetch();
+      const headers = response.headers();
+      const date = Date.parse(headers.date ?? "");
+      await route.fulfill({
+        response,
+        headers: Number.isNaN(date)
+          ? headers
+          : { ...headers, date: new Date(date + offset).toUTCString() },
+      });
+    },
+  );
 }
 
 /**

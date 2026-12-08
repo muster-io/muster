@@ -2093,6 +2093,8 @@
     "banner_one": "In a Maintenance window until {{time}}: {{count}} Alert Group kept back.",
     "banner_other": "In a Maintenance window until {{time}}: {{count}} Alert Groups kept back.",
     "change": "Change",
+    "days_one": "{{count}} day",
+    "days_other": "{{count}} days",
     "delete": "Delete",
     "empty": "No active or planned Maintenance windows.",
     "endNow": "End now",
@@ -2100,11 +2102,11 @@
       "active": "This window is active: end it instead of deleting it.",
       "builtin": "Muster's own Integration never has a Maintenance window.",
       "ended": "This window has already ended.",
-      "endOutOfRange": "The end must be after the start and after now, at most 7 days after the start.",
+      "endOutOfRange": "The end must be after the start and after now, at most {{days}} after the start.",
       "planned": "This window has not started yet: delete it instead of ending it.",
       "stale": "Someone else changed this window. Reload to see the changes.",
       "startFixed": "The start of an active window cannot change.",
-      "startOutOfRange": "The start must not be in the past or more than 90 days ahead.",
+      "startOutOfRange": "The start must not be in the past or more than {{days}} ahead.",
       "unknownObject": "This object no longer exists."
     },
     "form": {
@@ -2116,7 +2118,7 @@
       "start": "Start",
       "started": "Start: {{time}}. The start of an active window does not change.",
       "timeZone": "Times are in your time zone, {{zone}}.",
-      "urgentHint": "An Urgent Alert Group is then delivered, and its Escalation chains run, as usual."
+      "urgentHint": "An Urgent Alert Group is then delivered, and its Escalation chains run, as usual, but only if every window that would keep it back lets Urgent Alert Groups through."
     },
     "list": {
       "actions": "Actions",

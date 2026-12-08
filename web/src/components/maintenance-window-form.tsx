@@ -5,8 +5,10 @@
 // maintenance" opens a window from now until a preset of `maintenance.presets` or a time entered ("Until"); "Plan a
 // window" takes a start and an end; "Change" takes the end of an active window, whose start is fixed, and the start and
 // the end of a planned one. Each has "Reason" and "Let Urgent Alert Groups through". The times are entered and shown in
-// the time zone of the profile and sent as RFC 3339 with its offset. A refusal of the server (422) shows at its field,
-// one the form has no field for as a whole, and a window changed elsewhere meanwhile (412) offers to read it again.
+// the time zone of the profile and sent as RFC 3339 with its offset. "Now" is the server's, from the Date of its latest
+// answer, so a browser whose clock runs ahead or behind still opens the window now with the length of its preset. A
+// refusal of the server (422) shows at its field, one the form has no field for as a whole, and a window changed
+// elsewhere meanwhile (412) offers to read it again.
 
 import { useMutation } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
@@ -22,11 +24,13 @@ import type {
   MaintenanceWindowInput,
   MaintenanceWindowObject,
 } from "../api/gen/model";
-import { fieldErrorText, isApiError, isStale, problemText } from "../lib/api";
+import { fieldErrorText, isApiError, isStale, problemText, serverNow } from "../lib/api";
 import { SHEET } from "../lib/commands";
 import {
+  MAINTENANCE_LIMITS,
   MAINTENANCE_PRESETS,
   type StartChoice,
+  daysText,
   enteredSpan,
   inputValue,
   objectTypeText,
@@ -87,10 +91,14 @@ function fieldText(t: TFunction, pointer: string, code: string): string {
   switch (code) {
     case "out_of_range":
       if (pointer === "/end") {
-        return t("maintenance.errors.endOutOfRange");
+        return t("maintenance.errors.endOutOfRange", {
+          days: daysText(t, MAINTENANCE_LIMITS.longestDays),
+        });
       }
       return pointer === "/start"
-        ? t("maintenance.errors.startOutOfRange")
+        ? t("maintenance.errors.startOutOfRange", {
+            days: daysText(t, MAINTENANCE_LIMITS.aheadDays),
+          })
         : fieldErrorText(t, code);
     case "unsupported":
       return pointer === "/start" ? t("maintenance.errors.startFixed") : fieldErrorText(t, code);
@@ -236,7 +244,7 @@ export function MaintenanceWindowForm({
   const id = useId();
   const { timeZone } = useTimeFormat();
   const [initial] = useState(() => {
-    const now = Date.now();
+    const now = serverNow();
     const plan = defaultPlan(now);
     return {
       until: inputValue(defaultUntil(now), timeZone),
@@ -287,8 +295,8 @@ export function MaintenanceWindowForm({
       data-testid="maintenance-window-form"
       onSubmit={(e) => {
         e.preventDefault();
-        // "Start maintenance" counts from the moment of the press.
-        const sent = span(new Date());
+        // "Start maintenance" counts from the moment of the press, on the server's clock.
+        const sent = span(new Date(serverNow()));
         if (sent === undefined || save.isPending) {
           return;
         }

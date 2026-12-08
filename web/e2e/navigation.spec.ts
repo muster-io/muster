@@ -176,7 +176,8 @@ test("the main navigation scrolls inside itself in Russian, and both sub-navigat
       "Организация",
     ]);
     // The ten Russian entries are wider than the room the header leaves them at 1280 px: the navigation scrolls inside
-    // itself, as on a phone, the page does not, and its last entry scrolls into view.
+    // itself, as on a phone, the page does not, and its last entry scrolls into view. This departs from the fit of
+    // D314/S-072 by the maintainer's decision of 2026-12-09 (interim until the L2 design pass, D315).
     await expectNoHorizontalScroll(page);
     const organization = entry(page, "Организация", "Основная");
     await organization.scrollIntoViewIfNeeded();

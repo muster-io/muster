@@ -23,6 +23,8 @@ files_touched:
   - web/src/components/maintenance-window-list.test.tsx
   - web/src/lib/maintenance.ts
   - web/src/lib/maintenance.test.ts
+  - web/src/lib/api.ts
+  - web/src/lib/api.test.ts
   - web/src/components/audit-diff.tsx
   - web/src/components/audit-diff.test.tsx
   - web/src/test/fixtures/maintenance-windows.ts
@@ -144,8 +146,17 @@ None.
   the 10 px left. The entry stays as Contracts require: at 1280 px the navigation fits in English and, in Russian,
   scrolls inside itself as it does on a phone, with the page still and every entry reachable. This departs from S-072's
   acceptance that the Admin's navigation fits at 1280 px in Russian (journal D314), so `navigation.spec.ts`, which
-  measured that fit and lists the entries, is in `files_touched`; whether to keep the entry, move it, or make room in
-  the header is for the maintainer to decide in the pull request.
+  measured that fit and lists the entries, is in `files_touched`.
+- **A deliberate interim deviation from D314/S-072**, by the maintainer's decision of 2026-12-09 (interim until the L2
+  design pass, D315): the entry stays, and at 1280 px the Russian main navigation scrolls inside itself, the hidden
+  entries reachable by scrolling the navigation (a trackpad, Shift with the wheel, Tab). `navigation.spec.ts` asserts
+  that the page does not scroll sideways and that the last entry scrolls into view, instead of the fit; the fit comes
+  back with the header of the L2 design pass.
+- "Start maintenance" sends its start and end from the server's clock, which the SPA takes from the Date header of the
+  API's answers, so that a browser whose clock runs ahead or behind still opens the window now with the length of its
+  preset; `lib/api.ts`, which reads that header, and `lib/api.test.ts` are in `files_touched` for it. Under `muster dev`
+  the Date header keeps the real clock while the development clock moves the business clock, so the end-to-end specs
+  set both the browser's clock and that header to the business clock (`alignBrowserClock` in `web/e2e/support.ts`).
 
 ## Coverage
 

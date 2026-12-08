@@ -4,14 +4,15 @@
 // The section "Maintenance windows" with the banner of its page in a real browser, against a stand-in API (C-34.FR-20,
 // C-34.AC-1, AC-16): the Team section with its hint, "Start maintenance" from a preset that shows the banner "In a
 // Maintenance window until {time}: 0 Alert Groups kept back." and one active window with "End now" and "Change"; the
-// banner counts an Alert Group kept back live, on a hint; "End now" removes it; a planned window has "Delete"; a
-// Responder who may not edit the Team ends the window; a Viewer sees the windows without a button; the Route and the
-// Integration have the same section without the hint — in English and in Russian.
+// banner counts an Alert Group kept back live, on a hint; "End now" removes it; a planned window has "Delete"; the
+// buttons of a window are described by its state and span; a Responder who may not edit the Team ends the window; a
+// Viewer sees the windows without a button; the Route and the Integration have the same section without the hint — in
+// English and in Russian.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { useGetIntegration } from "../api/gen/endpoints/integrations/integrations";
@@ -23,6 +24,7 @@ import { applyHint } from "../lib/live";
 import {
   type MaintenanceApi,
   PAYMENTS,
+  describedAs,
   installMaintenanceApi,
   maintenanceWindow,
   newMaintenanceApi,
@@ -139,8 +141,9 @@ describe("the Team section", () => {
     await dialog.getByLabelText("Reason").fill("deploy");
     await dialog.getByRole("button", { name: "Start maintenance" }).click();
     await expect.element(dialog).not.toBeInTheDocument();
+    // A minute back, which the server opens at its now, 11:00.
     expect(requestsTo(api, "POST", "/api/v1/maintenance-windows")[0]?.body).toMatchObject({
-      start: "2026-12-09T11:00:00+01:00",
+      start: "2026-12-09T10:59:00+01:00",
       end: "2026-12-09T11:30:00+01:00",
       reason: "deploy",
     });
@@ -205,7 +208,26 @@ describe("the Team section", () => {
       .toHaveTextContent("Lets Urgent Alert Groups through");
     await expect.element(planned.getByRole("button", { name: "End now" })).not.toBeInTheDocument();
     await expect.element(planned.getByRole("button", { name: "Change" })).toBeVisible();
-    await planned.getByRole("button", { name: "Delete" }).click();
+    // The two "Change" buttons, told apart by a screen reader through the state and the span of their window.
+    const changes = section().getByRole("button", { name: "Change" }).elements();
+    expect(changes).toHaveLength(2);
+    await expect
+      .element(describedAs(changes, "Active 10:30 – 11:30"))
+      .toHaveAccessibleDescription("Active 10:30 – 11:30");
+    const deleteButton = describedAs(
+      section().getByRole("button", { name: "Delete" }).elements(),
+      "Planned Sat, Dec 12, 02:00 – 04:00",
+    );
+    await expect.element(describedAs(changes, "Planned Sat, Dec 12, 02:00 – 04:00")).toBeVisible();
+    await expect
+      .element(
+        describedAs(
+          section().getByRole("button", { name: "End now" }).elements(),
+          "Active 10:30 – 11:30",
+        ),
+      )
+      .toHaveAccessibleName("End now");
+    await userEvent.click(deleteButton);
     await expect.element(rows()).toHaveLength(1);
     await expect.element(rows().first()).toHaveAttribute("data-state", "active");
     const [remove] = requestsTo(api, "DELETE", "/api/v1/maintenance-windows/MW0000000000PL");

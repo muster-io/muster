@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-// The times of Maintenance windows (C-34.FR-4): the presets of `maintenance.presets` in English and Russian, an instant
-// sent as RFC 3339 to the whole second with the offset of the profile's time zone, the fields of the form on the wall
-// clock of that zone, the span "Start maintenance" sends from now, a read start sent back unchanged, a time shown alone
-// today and with its date on another day, the state and the object in words, the end of the banner and the next start
-// or end the section waits for.
+// The times of Maintenance windows (C-34.FR-4): the presets of `maintenance.presets` and the days of
+// `maintenance.limits` in English and Russian, an instant sent as RFC 3339 to the whole second with the offset of the
+// profile's time zone, the fields of the form on the wall clock of that zone, the span "Start maintenance" sends from a
+// minute before now, a read start sent back unchanged, a time shown alone today and with its date on another day, the
+// state and the object in words, the end of the banner and the next start or end the section waits for.
 
 import { afterEach, describe, expect, test } from "vitest";
 
 import i18n from "../i18n";
 import { maintenanceWindow } from "../test/fixtures/maintenance-windows";
 import {
+  MAINTENANCE_LIMITS,
   MAINTENANCE_PRESETS,
+  START_LEEWAY_SECONDS,
   apiTime,
+  daysText,
   enteredSpan,
   inputInstant,
   inputValue,
@@ -53,6 +56,22 @@ describe("maintenance.presets", () => {
   });
 });
 
+describe("maintenance.limits", () => {
+  test("name 7 and 90 days, with the Russian plurals", async () => {
+    expect(MAINTENANCE_LIMITS).toEqual({ longestDays: 7, aheadDays: 90 });
+    expect(daysText(i18n.t, MAINTENANCE_LIMITS.longestDays)).toBe("7 days");
+    expect(daysText(i18n.t, 1)).toBe("1 day");
+    await i18n.changeLanguage("ru");
+    expect([1, 2, 7, 21, 90].map((d) => daysText(i18n.t, d))).toEqual([
+      "1 день",
+      "2 дня",
+      "7 дней",
+      "21 день",
+      "90 дней",
+    ]);
+  });
+});
+
 describe("apiTime", () => {
   test("is RFC 3339 to the whole second with the offset of the zone", () => {
     expect(apiTime(NOW, "Europe/Berlin")).toBe("2026-12-09T11:00:00+01:00");
@@ -76,13 +95,14 @@ describe("the fields of the form", () => {
     expect(inputInstant("", "Europe/Moscow")).toBeNull();
   });
 
-  test("Start maintenance sends now and now plus the preset, or the end entered", () => {
+  test("Start maintenance sends a minute before now and now plus the preset, or the end entered", () => {
+    expect(START_LEEWAY_SECONDS).toBe(60);
     expect(startSpan({ kind: "preset", seconds: 1800 }, "", NOW, "Europe/Berlin")).toEqual({
-      start: "2026-12-09T11:00:00+01:00",
+      start: "2026-12-09T10:59:00+01:00",
       end: "2026-12-09T11:30:00+01:00",
     });
     expect(startSpan({ kind: "until" }, "2026-12-10T08:15", NOW, "Asia/Kolkata")).toEqual({
-      start: "2026-12-09T15:30:00+05:30",
+      start: "2026-12-09T15:29:00+05:30",
       end: "2026-12-10T08:15:00+05:30",
     });
     expect(startSpan({ kind: "until" }, "2026-12-10T", NOW, "Europe/Berlin")).toBeUndefined();
