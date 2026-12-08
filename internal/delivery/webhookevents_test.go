@@ -233,7 +233,7 @@ func (f *fakeDB) GetCreatedEventDeliveredAt(_ context.Context, arg dbgen.GetCrea
 	}
 	for _, e := range f.webhookEvents {
 		if e.dest == arg.DestinationID && e.group == arg.AlertGroupID && e.event == "created" &&
-			e.state == "delivered" {
+			e.state == "delivered" && !keptBackBody(e.body) {
 			return *e.deliveredAt, nil
 		}
 	}
@@ -444,6 +444,20 @@ type stubBody struct {
 	Status   groups.Status      `json:"status"`
 	Kind     audit.ActorKind    `json:"kind"`
 	Extra    map[string]float64 `json:"extra,omitempty"`
+	// AlertGroup carries kept_back as the body of webhooks does, only for a kept-back Alert Group.
+	AlertGroup *stubAlertGroup `json:"alert_group,omitempty"`
+}
+
+// stubAlertGroup is alert_group of a stub body: whether Maintenance windows keep the Alert Group back.
+type stubAlertGroup struct {
+	KeptBack bool `json:"kept_back"`
+}
+
+// keptBackBody reports whether the stored body of an event says that its Alert Group was kept back when it was
+// recorded, as GetCreatedEventDeliveredAt reads it.
+func keptBackBody(body []byte) bool {
+	var b stubBody
+	return json.Unmarshal(body, &b) == nil && b.AlertGroup != nil && b.AlertGroup.KeptBack
 }
 
 // stubBodies renders the stub body of each event of a change; err fails reading the change, and failRender the
@@ -463,9 +477,13 @@ func (b *stubBodies) EventBodies(_ context.Context, _ groups.DBTX, in delivery.E
 		if b.failRender != nil {
 			return nil, b.failRender
 		}
-		return json.Marshal(stubBody{Version: 1, Event: string(e.Event.Event), Notify: e.Notify, Sequence: e.Event.Seq,
+		body := stubBody{Version: 1, Event: string(e.Event.Event), Notify: e.Notify, Sequence: e.Event.Seq,
 			Group: in.Group.ID, Route: in.RoutePublicID, Actor: string(in.Actor.Transport), Mentions: e.Mentions,
-			At: e.OccurredAt, Status: in.Group.Status, Kind: in.Actor.Kind})
+			At: e.OccurredAt, Status: in.Group.Status, Kind: in.Actor.Kind}
+		if in.Group.KeptBack {
+			body.AlertGroup = &stubAlertGroup{KeptBack: true}
+		}
+		return json.Marshal(body)
 	}, nil
 }
 
@@ -1703,7 +1721,9 @@ func TestWebhookEventsKeptBack(t *testing.T) {
 	if got := e.sender.sent(t); len(got) != 4 || got[3] != "maintenance_ended@21" {
 		t.Errorf("the release %v", got)
 	}
-	if len(*calls) != 1 || (*calls)[0].group != groupID {
-		t.Errorf("the first event after the release is the Publication: %+v", *calls)
+	// At its delivery, not at that of the created event of the Alert Group created kept back, which was none: its ack
+	// timeout runs from the end of the window (C-34.FR-18, C-34.AC-5).
+	if len(*calls) != 1 || (*calls)[0].group != groupID || !(*calls)[0].at.Equal(e.business.Now()) {
+		t.Errorf("the first event after the release is the Publication, at %v: %+v", e.business.Now(), *calls)
 	}
 }

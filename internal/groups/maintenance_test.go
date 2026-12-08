@@ -736,10 +736,11 @@ func TestKeptBackReopenAndGrace(t *testing.T) {
 	}
 }
 
-// TestMoveAndKeepBack is C-34.FR-6, FR-8 and C-34.AC-15: moving the open Alert Groups of a Route to the Default route
-// releases one that a window of the Route kept back, with the cause moved, unless a window of the Default route keeps
-// it back, whose windows it then takes without an entry; one not kept back that a window of the Default route covers
-// becomes kept back with maintenance_started and is counted.
+// TestMoveAndKeepBack is C-34.FR-6, FR-8, FR-15, FR-19 and C-34.AC-15: moving the open Alert Groups of a Route to the
+// Default route releases one that a window of the Route kept back, with the cause moved, and starts its chains over
+// once it was published, unless a window of the Default route keeps it back, whose windows it then takes without an
+// entry; one not kept back that a window of the Default route covers becomes kept back with maintenance_started, is
+// counted, and its chains stop as at a start-over.
 func TestMoveAndKeepBack(t *testing.T) {
 	by := Requester{Actor: audit.User(1, "SRAAAAAAAAAAAA"), Transport: audit.TransportUI}
 	for _, c := range []struct {
@@ -748,19 +749,24 @@ func TestMoveAndKeepBack(t *testing.T) {
 		after  func(*Group) Decision
 		want   []string
 		kept   []int64
+		chains []string
 	}{
-		{"released", keptBy(71), nil, []string{"maintenance_started", "maintenance_ended/moved"}, nil},
+		{"released", keptBy(71), nil, []string{"maintenance_started", "maintenance_ended/moved"}, nil,
+			[]string{"start all"}},
 		{"kept back by the Default route's window", keptBy(71), keptBy(81), []string{"maintenance_started"},
-			[]int64{81}},
-		{"kept back by the move", nil, keptBy(81), []string{"maintenance_started"}, []int64{81}},
+			[]int64{81}, nil},
+		{"kept back by the move", nil, keptBy(81), []string{"maintenance_started"}, []int64{81},
+			[]string{"start all", "stop started_over"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
+			f := h.withChains()
 			keep := &fakeKeep{decide: c.before}
 			h.svc.SetKeepBack(keep)
 			a := h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "x"})
 			h.changes(t, ingest.ChangeFired, a)
 			g := h.groupOf(t, a)
+			h.publish(t, g, t0)
 			keep.decide = c.after
 			before := metrics.MaintenanceKeptBack.With("RTDEFAAAAAAAAA").Get()
 			if n, err := h.svc.MoveOpenAlertGroups(t.Context(), by, "RTDBAAAAAAAAAA"); err != nil || n != 1 {
@@ -777,6 +783,9 @@ func TestMoveAndKeepBack(t *testing.T) {
 			if !slices.Equal(got, c.want) || g.KeptBack != (c.kept != nil) ||
 				!slices.Equal(h.db.maint().kept[g.ID], c.kept) {
 				t.Errorf("entries %v, kept back %v by %v", got, g.KeptBack, h.db.maint().kept[g.ID])
+			}
+			if got := f.since(0); !slices.Equal(got, c.chains) {
+				t.Errorf("chains %q, want %q", got, c.chains)
 			}
 			counted := metrics.MaintenanceKeptBack.With("RTDEFAAAAAAAAA").Get() - before
 			if (counted == 1) != (c.before == nil) {

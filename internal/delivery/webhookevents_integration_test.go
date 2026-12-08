@@ -6,8 +6,10 @@
 package delivery_test
 
 import (
+	"errors"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/db/dbtest"
@@ -72,6 +74,57 @@ func TestInsertWebhookEventOnPostgreSQL(t *testing.T) {
 		insert(gone, 7, "msg_gone")
 		if n := events(gone); n != 0 {
 			t.Errorf("%d events for a deleted destination", n)
+		}
+	})
+}
+
+// TestCreatedEventDeliveredAtOnPostgreSQL is GetCreatedEventDeliveredAt as PostgreSQL runs it (C-17.FR-1, C-34.FR-12,
+// FR-18): the delivered created event of an Alert Group in an events-mode Destination is its first Publication there,
+// read with when it was delivered; one whose body says that Maintenance windows kept the Alert Group back is none, so
+// that the first event delivered after the release is the Publication, at its own time; a created event not delivered
+// is none either.
+func TestCreatedEventDeliveredAtOnPostgreSQL(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupLive(t, s)
+		l.fresh(t, 1000, 1)
+		l.fire(t, "cre", "cre/a")
+		g := l.groupID(t, l.group(t, "cre"))
+		q := deliverydb.New(l.d.Pool)
+		created := func(dest int64, id, body string, delivered bool) {
+			t.Helper()
+			if err := q.InsertWebhookEvent(t.Context(), deliverydb.InsertWebhookEventParams{OrgID: l.orgID,
+				DestinationID: dest, AlertGroupID: g, Sequence: 1, WebhookID: id, Event: "created",
+				Now: l.business.Now(), Body: []byte(body)}); err != nil {
+				t.Fatal(err)
+			}
+			if delivered {
+				if _, err := l.d.Pool.Exec(t.Context(), `UPDATE webhook_events SET state = 'delivered', delivered_at = $2
+					WHERE webhook_id = $1`, id, l.business.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		read := func(dest int64) (bool, error) {
+			_, err := q.GetCreatedEventDeliveredAt(t.Context(), deliverydb.GetCreatedEventDeliveredAtParams{
+				OrgID: l.orgID, DestinationID: dest, AlertGroupID: g})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return false, nil
+			}
+			return err == nil, err
+		}
+		plain, kept, pending := l.eventsHook(t, "DSAAAAAAAAAAPL", "plain", false),
+			l.eventsHook(t, "DSAAAAAAAAAAKB", "kept", false), l.eventsHook(t, "DSAAAAAAAAAAPN", "pending", false)
+		created(plain, "msg_plain", `{"version":1,"alert_group":{"kept_back":false}}`, true)
+		created(kept, "msg_kept", `{"version":1,"alert_group":{"kept_back":true}}`, true)
+		created(pending, "msg_pending", `{"version":1,"alert_group":{"kept_back":false}}`, false)
+		for _, c := range []struct {
+			name string
+			dest int64
+			want bool
+		}{{"delivered", plain, true}, {"delivered while kept back", kept, false}, {"not delivered", pending, false}} {
+			if got, err := read(c.dest); err != nil || got != c.want {
+				t.Errorf("%s: a publication %v, %v", c.name, got, err)
+			}
 		}
 	})
 }

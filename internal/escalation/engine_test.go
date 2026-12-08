@@ -373,6 +373,46 @@ func TestFireStepStopsAStaleRun(t *testing.T) {
 	}
 }
 
+// TestFireStepKeptBack is C-34.FR-14 and FR-15 in the engine: a step due on an Alert Group that Maintenance windows keep
+// back is not made — no Page, no call, no webhook, nothing recorded — whether the transition that kept it back stopped
+// its run, which leaves its timer gone and changes nothing more, or a replica of an earlier version left the run
+// running, which is then stopped as at a start-over, logged with started_over, with the runs of its rules.
+func TestFireStepKeptBack(t *testing.T) {
+	e := newRunsEnv(t)
+	e.chain(1, "devops", false, page(schedMain), call(22), webhookStep(7))
+	e.source(1, 0, ConditionAny)
+	e.start(t, groups.ChainStart{All: true})
+	run := e.q.runs[0]
+	deadline := e.q.timers[run.id]
+	e.g.KeptBack = true
+	if err := e.runs.Stop(t.Context(), nil, e.g, groups.ChainStop{Command: groups.StopStartedOver}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.runs.FireStep(t.Context(), nil, run.id, deadline); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.q.recorded) != 0 || run.state != RunStopped || run.stop.String != groups.StopStartedOver ||
+		len(e.q.timers) != 0 {
+		t.Errorf("stopped: steps %v, run %+v", e.made(), run)
+	}
+
+	e = newRunsEnv(t)
+	e.chain(1, "devops", false, page(schedMain), call(22), webhookStep(7))
+	e.source(1, 0, ConditionAny)
+	e.start(t, groups.ChainStart{All: true})
+	run = e.q.runs[0]
+	e.g.KeptBack = true
+	e.fire(t, run.id)
+	if len(e.q.recorded) != 0 || run.state != RunStopped || run.stop.String != groups.StopStartedOver ||
+		len(e.q.timers) != 0 {
+		t.Errorf("left running: steps %v, run %+v", e.made(), run)
+	}
+	if !strings.Contains(e.log.String(), `"event":"escalation_run_stopped"`) ||
+		!strings.Contains(e.log.String(), `"command":"started_over"`) {
+		t.Errorf("log %s", e.log)
+	}
+}
+
 // TestFireStepFailures: a failure of a query or of the dispatcher fails the step, which the timer worker retries.
 func TestFireStepFailures(t *testing.T) {
 	for _, name := range []string{"GetRunGroup", "LockRun", "InsertRunStep", "SaveRun", "UpsertRunTimer",

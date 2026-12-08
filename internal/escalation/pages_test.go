@@ -257,6 +257,12 @@ func TestFireRule(t *testing.T) {
 		rules.firing[1] {
 		t.Errorf("acknowledged %+v %v", d.progress, err)
 	}
+	// A firing Alert Group that Maintenance windows keep back makes no action either (C-34.FR-14).
+	d.group.Status, d.group.KeptBack = groups.StatusFiring, true
+	if _, err := p.FireRule(t.Context(), d, nil, 70, t0); err != nil || len(d.progress[2].Pages) != 0 ||
+		rules.firing[2] {
+		t.Errorf("kept back %+v %v", d.progress, err)
+	}
 	rules.group = 0
 	if after, err := p.FireRule(t.Context(), d, nil, 70, t0); err != nil || after != nil {
 		t.Errorf("a rule run that is gone: %v", err)

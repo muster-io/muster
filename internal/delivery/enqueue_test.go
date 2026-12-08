@@ -2282,23 +2282,46 @@ func TestFooterRepairDuringStalePublication(t *testing.T) {
 	}
 }
 
-// TestEnqueueUnreached is C-32.FR-5: the creation of an Alert Group that no Destination reaches, or only Broken ones,
-// reports it unreached, so that its Escalation chains start at once; one that a healthy Destination reaches, and every
-// rendering but the creation, report nothing.
+// TestEnqueueUnreached is C-32.FR-5, C-34.FR-14 and FR-18: the creation of an Alert Group that no Destination reaches,
+// or only Broken ones, reports it unreached, so that its Escalation chains start at once, and so does the release of
+// an open Alert Group never published, whose chains then start when it stops being kept back; one that a healthy
+// Destination reaches, the release of one published before, and every other rendering report nothing.
 func TestEnqueueUnreached(t *testing.T) {
-	unreached := func(e *env, level string, events ...groups.Recorded) bool {
+	render := func(e *env, g *groups.Group, events ...groups.Recorded) bool {
 		got := false
-		if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: e.leveled(groups.StatusFiring, level, false),
-			Actor: groups.System, Events: events, Teams: []int64{teamPayments},
+		if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System, Events: events,
+			Teams: []int64{teamPayments}, Released: releasedOf(g, events),
 			Unreached: func() { got = true }}); err != nil {
 			t.Fatal(err)
 		}
 		return got
 	}
+	unreached := func(e *env, level string, events ...groups.Recorded) bool {
+		return render(e, e.leveled(groups.StatusFiring, level, false), events...)
+	}
+	release := endedEvent(5, groups.StatusFiring, groups.CauseWindowEnded)
+	if e := reachEnv(t); render(e, e.leveled(groups.StatusFiring, "warning", false), release) {
+		t.Error("a release reached by healthy destinations")
+	}
+	e := reachEnv(t)
+	for id := range e.db.dests {
+		e.breakDest(id, "503")
+	}
+	if !render(e, e.leveled(groups.StatusFiring, "warning", false), release) {
+		t.Error("the release of an alert group never published, only broken destinations: not reported")
+	}
+	if e := reachEnv(t); func() bool {
+		for id := range e.db.dests {
+			e.breakDest(id, "503")
+		}
+		return render(e, e.leveled(groups.StatusFiring, "warning", true), release)
+	}() {
+		t.Error("the release of an alert group published before reported")
+	}
 	if e := reachEnv(t); unreached(e, "warning", created()) {
 		t.Error("reached by healthy destinations")
 	}
-	e := reachEnv(t)
+	e = reachEnv(t)
 	e.breakDest(destMM, "503")
 	e.breakDest(destTeamNotice, "503")
 	if !unreached(e, "warning", created()) {

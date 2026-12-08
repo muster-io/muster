@@ -2844,6 +2844,109 @@ func TestIntegrationWindowMoments(t *testing.T) {
 	})
 }
 
+// TestIntegrationKeptBackTimers is C-34.FR-14, FR-15, FR-18, FR-19, C-34.AC-10 and C-17.FR-1, FR-5 as revised on
+// PostgreSQL, through the timers and the batches of a window's work rows: the start of a window on the Route keeps back
+// a published, firing Alert Group that is Unclaimed, whose ack timeout stops — its timer deleted and
+// ack_timeout_started_at cleared — while it stays Unclaimed, and an acknowledged one, whose Reminder due during the
+// window records nothing, counts in reminders_sent and moves its timer by the schedule, with no unanswered Reminder; at
+// the early close of the window the firing one starts its ack timeout over, one first interval later, no longer
+// Unclaimed, and the acknowledged one gets its next Reminder as scheduled, still acknowledged with auto-unacknowledge on.
+func TestIntegrationKeptBackTimers(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		w := e.withWindows(t)
+		r := e.route(t, "db", "db", "pod")
+		if _, err := e.d.Pool.Exec(ctx, `UPDATE routes SET reminders_enabled = true, auto_unacknowledge = true,
+			reminders_first_interval_seconds = 14400, reminders_cap_seconds = 86400 WHERE public_id = $1`,
+			r.PublicID); err != nil {
+			t.Fatal(err)
+		}
+		e.groups.SetReminderReached(func(context.Context, groups.DBTX, int64, int64) (bool, error) { return true, nil })
+		bob := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAA2", "bob"), "SRAAAAAAAAAAA2"),
+			Transport: audit.TransportUI, Permissions: []auth.Permission{groups.PermissionAcknowledge}}
+		e.process(t, gk, alert("firing", "2026-10-07T11:00:00Z", "alertname", "DiskFull", "team", "db", "pod", "a"),
+			alert("firing", "2026-10-07T11:00:00Z", "alertname", "DiskFull", "team", "db", "pod", "b"))
+		ga, gb := e.groupOf(t, "a"), e.groupOf(t, "b")
+		start := e.clock.Now()
+		for _, g := range []string{ga, gb} {
+			if err := e.groups.MarkPublished(ctx, e.groupID(t, g), start, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := e.groups.Acknowledge(ctx, bob, gb); err != nil {
+			t.Fatal(err)
+		}
+		tw := &timers.Worker{Store: timers.NewStore(e.d.Pool),
+			Lease: db.Lease{Owner: "a", Duration: timers.Lease, Clocks: clock.Clocks{Business: e.clock,
+				Real: clock.Real{}}},
+			Organizations: func(context.Context) ([]int64, error) { return []int64{e.orgID}, nil },
+			Log:           logging.New(&bytes.Buffer{}, logging.LevelInfo),
+			Handlers: map[string]timers.Handler{
+				groups.TimerReminder: func(ctx context.Context, tx timersdb.DBTX, _ int64, tm timers.Timer) (
+					func(context.Context), error) {
+					return e.groups.FireReminder(ctx, tx, *tm.AlertGroupID, tm.Deadline)
+				},
+				groups.TimerAckTimeout: func(ctx context.Context, tx timersdb.DBTX, _ int64, tm timers.Timer) (
+					func(context.Context), error) {
+					return e.groups.FireAckTimeout(ctx, tx, *tm.AlertGroupID)
+				}}}
+		at := func(d time.Duration) {
+			t.Helper()
+			e.clock.Set(start.Add(d))
+			if _, err := tw.Round(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, d := range []time.Duration{15 * time.Minute, 45 * time.Minute, 105 * time.Minute, 4 * time.Hour} {
+			at(d)
+		}
+		if n := e.count(t, `SELECT count(*) FROM alert_groups WHERE public_id = $1 AND unclaimed`, ga) +
+			e.count(t, `SELECT count(*) FROM timeline_entries te JOIN alert_groups g ON g.id = te.alert_group_id
+				WHERE g.public_id = $1 AND te.event = 'reminder'`, gb); n != 2 {
+			t.Fatalf("before the window: %d", n)
+		}
+		at(5 * time.Hour)
+		win := w.open(t, maintenance.ObjectRoute, r.PublicID, e.clock.Now(), start.Add(24*time.Hour), false)
+		w.fire(t)
+		w.walk(t)
+		if n := e.count(t, `SELECT count(*) FROM alert_groups WHERE public_id = $1 AND kept_back AND unclaimed
+			AND ack_timeout_started_at IS NULL AND ack_timeout_notices_sent = 0`, ga) +
+			e.count(t, `SELECT count(*) FROM timers t JOIN alert_groups g ON g.id = t.alert_group_id
+				WHERE g.public_id = $1 AND t.kind = 'ack_timeout'`, ga); n != 1 {
+			t.Errorf("kept back: the ack timeout of the firing one, %d", n)
+		}
+		at(12 * time.Hour)
+		if n := e.count(t, `SELECT count(*) FROM alert_groups g JOIN timers t ON t.alert_group_id = g.id
+			WHERE g.public_id = $1 AND g.kept_back AND g.status = 'acknowledged' AND g.reminders_sent = 2
+			  AND g.reminders_unanswered = 0 AND t.kind = 'reminder' AND t.notice_number = 3 AND t.deadline = $2`, gb,
+			start.Add(28*time.Hour)); n != 1 {
+			t.Errorf("the reminder due while kept back: %d", n)
+		}
+		if n := e.count(t, `SELECT count(*) FROM timeline_entries te JOIN alert_groups g ON g.id = te.alert_group_id
+			WHERE g.public_id = $1 AND te.event IN ('reminder', 'notices_missed', 'auto_unacknowledged')`, gb); n != 1 {
+			t.Errorf("%d reminders while kept back", n)
+		}
+		at(20 * time.Hour)
+		if _, err := w.windows.End(ctx, w.by, win.PublicID); err != nil {
+			t.Fatal(err)
+		}
+		w.walk(t)
+		if n := e.count(t, `SELECT count(*) FROM alert_groups g JOIN timers t ON t.alert_group_id = g.id
+			WHERE g.public_id = $1 AND NOT g.kept_back AND NOT g.unclaimed AND g.ack_timeout_started_at = $2
+			  AND t.kind = 'ack_timeout' AND t.notice_number = 1 AND t.deadline = $3`, ga, e.clock.Now(),
+			e.clock.Now().Add(15*time.Minute)); n != 1 {
+			t.Errorf("after the window: the ack timeout of the firing one, %d", n)
+		}
+		at(28 * time.Hour)
+		if n := e.count(t, `SELECT count(*) FROM timeline_entries te JOIN alert_groups g ON g.id = te.alert_group_id
+			WHERE g.public_id = $1 AND g.status = 'acknowledged' AND te.event = 'reminder' AND te.notice_number = 3
+			  AND te.at = $2`, gb, start.Add(28*time.Hour)); n != 1 {
+			t.Errorf("reminder 3 after the window: %d", n)
+		}
+	})
+}
+
 // TestIntegrationWindowStartByOtherWindows is C-34.FR-8 and FR-9 on PostgreSQL: only the start of a window that keeps
 // an Alert Group back makes it kept back. An Urgent Alert Group of two Integrations, which the window of its Route let
 // through, stays released once urgent_passes is turned off; a window on one of its Integrations then starts, which
