@@ -11,32 +11,35 @@ files_touched:
   - internal/db/migrations/00NN_deliveries_held_by_maintenance.up.sql
   - internal/db/migrations/00NN_deliveries_held_by_maintenance.down.sql
   - design/db/schema.md
+  - docs/install/versions.md
+  - internal/db/db_test.go
   - internal/db/migrate_test.go
+  - internal/delivery/delivery.go
   - internal/delivery/enqueue.go
   - internal/delivery/enqueue_test.go
+  - internal/delivery/refresh.go
+  - internal/delivery/rerender.go
+  - internal/delivery/rerender_test.go
   - internal/delivery/storm.go
   - internal/delivery/storm_test.go
   - internal/delivery/worker.go
   - internal/delivery/worker_test.go
   - internal/delivery/membership.go
   - internal/delivery/membership_test.go
-  - internal/delivery/pages.go
   - internal/delivery/render.go
   - internal/delivery/render_test.go
   - internal/delivery/webhookevents.go
   - internal/delivery/webhookevents_test.go
-  - internal/delivery/events.go
-  - internal/delivery/hints.go
   - internal/delivery/query.sql
   - internal/delivery/maintenance_integration_test.go
+  - internal/groups/dispatcher.go
+  - internal/groups/events_test.go
   - internal/messages/texts/en.json
   - internal/messages/texts/ru.json
   - internal/messages/render.go
   - internal/messages/render_test.go
-  - internal/messages/layout.go
   - internal/messages/layout_test.go
   - internal/messages/default_test.go
-  - internal/messages/message.go
   - internal/webhooks/body.go
   - internal/webhooks/body_test.go
   - docs/outgoing-webhooks/events.md
@@ -81,14 +84,14 @@ issue: 799
 
 ## Contracts
 
-- **Spec**: `AlertGroupWebhookBody` gains `kept_back`; `MaintenanceEndedCause` is S-191's; `withheld_reason` is S-243's.
+- **Spec**: `WebhookAlertGroup` gains `kept_back`; `MaintenanceEndedCause` is S-191's; `withheld_reason` is S-243's.
 - **Schema** (a new migration `00NN_deliveries_held_by_maintenance`, expand only; the number is assigned by the
   orchestrator at dispatch; `schema.md`): `deliveries.held_by_maintenance boolean NOT NULL DEFAULT false` (kept back by
   a window, like `held_by_storm_id` for Storms; the Alert Group's own `kept_back` decides, the column keeps the queue
-  index), and the queue index of due deliveries that skips it, in place of `deliveries_due_idx`. The index is built in a
-  transaction of its own with `SET LOCAL lock_timeout = '5s'` and `SET LOCAL statement_timeout = '5min'`, as `0053` to
-  `0055` do (finding M6), so that on a busy `deliveries` the migration fails fast instead of holding delivery behind its
-  lock. No CHECK is replaced.
+  index), and the queue index of due deliveries that skips it, `deliveries_due_v3_idx` in place of
+  `deliveries_due_v2_idx`. The index is built in a transaction of its own with `SET LOCAL lock_timeout = '5s'` and
+  `SET LOCAL statement_timeout = '5min'`, as `0053` to `0055` do (finding M6), so that on a busy `deliveries` the
+  migration fails fast instead of holding delivery behind its lock. No CHECK is replaced.
 - **Delivery** (`internal/delivery`): `enqueue.go` reads `groups.Rendering.KeptBack` (S-191) and enqueues the Root
   message update only, Quietly, with the mark, for a Destination that has a Root message, and nothing otherwise; the
   creation of a kept-back Alert Group records its deliveries `pending` and `held_by_maintenance`, as a Storm's held
