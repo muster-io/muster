@@ -274,14 +274,17 @@ func TestMaintenanceDelivery(t *testing.T) {
 		t.Errorf("the test message during the window %+v", last)
 	}
 
-	// The window is closed early: maintenance_ended reaches the events mode with kept_back false; G1, still never
-	// published, waits for the release of S-243.
+	// The window is closed early: maintenance_ended reaches the events mode with kept_back false, and G1, never
+	// published, is published at its release with the mark of the close (S-243, maintenance_release_test.go).
 	api.json(http.MethodPost, windows+"/"+w+"/end", "", http.StatusOK)
 	eventually(t, "maintenance_ended of G1 at the outgoing webhook", func() bool {
 		got := eventsOf(g1)
 		return len(got) == 3 && got[2] == "maintenance_ended/false"
 	})
-	nothing("after the window")
+	eventually(t, "the publication of G1 at the release", func() bool {
+		ps := c.br.posted("PaymentsAPIDown")
+		return len(ps) == 1 && strings.Contains(brText(ps[0]), "Published after a Maintenance window that ended at")
+	})
 
 	// Storms: more Alert Groups than route.storm_threshold created during a window of their Route.
 	storm := route("Storm", "storm", func(p map[string]any) { p["storm_threshold"] = 2 },
