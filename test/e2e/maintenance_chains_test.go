@@ -261,6 +261,23 @@ func TestMaintenanceChains(t *testing.T) {
 	if _, u := rs.chains(a0); !u {
 		t.Error("the first is no longer unclaimed while kept back")
 	}
+	// The window closes early: both start their chain over, whose calls go together once gateway.combine_window has
+	// passed, before the next window's end, so that its call is the only one then.
+	var active struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+	}
+	decode(t, api.do(http.MethodGet, windows+"?object_type=route&object_id="+rc+"&state=active", ""), &active)
+	for _, w := range active.Items {
+		api.json(http.MethodPost, windows+"/"+w.ID+"/end", "", http.StatusOK)
+	}
+	waitKept(false, a0, a1)
+	advance(t, rep, 61)
+	eventually(t, "the calls of the start-over of combo", func() bool {
+		return h.count(t, `SELECT count(*) FROM gateway_calls WHERE state IN ('waiting', 'sending')`) == 0 &&
+			callsOf(a0) == 2 && callsOf(a1) == 1
+	})
 
 	// C-34.AC-6: a Route with a chain and no Destination; its Alert Group created during a window starts no chain
 	// until the end, and then calls.
