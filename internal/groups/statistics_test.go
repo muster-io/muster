@@ -4,8 +4,10 @@
 package groups
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -34,6 +36,95 @@ func mustMatcher(t *testing.T, raw string) matchers.Matcher {
 // october is a day of October 2026.
 func october(d int) pgtype.Date {
 	return pgtype.Date{Time: time.Date(2026, time.October, d, 0, 0, 0, 0, time.UTC), Valid: true}
+}
+
+// durationAgg collects the count, the critical ones and the durations of a set of Alert Groups, as the aggregations
+// count them.
+type durationAgg struct {
+	n, critical    int64
+	acks, resolves []float64
+}
+
+func (a *durationAgg) add(g *dbgen.LockGroupsRow) {
+	a.n++
+	if urgentOf(organization.SeverityLevel(g.SeverityLevel)) {
+		a.critical++
+	}
+	if g.FirstAcknowledgedAt.Valid {
+		a.acks = append(a.acks, g.FirstAcknowledgedAt.Time.Sub(g.CreatedAt).Seconds())
+	}
+	if g.ResolvedAt.Valid {
+		a.resolves = append(a.resolves, g.ResolvedAt.Time.Sub(g.CreatedAt).Seconds())
+	}
+}
+
+// stats are the count, median and 95th percentile of sorted durations, 0 for none.
+func stats(ds []float64) (int64, float64, float64) {
+	if len(ds) == 0 {
+		return 0, 0, 0
+	}
+	slices.Sort(ds)
+	return int64(len(ds)), percentileCont(ds, 0.5), percentileCont(ds, 0.95)
+}
+
+// inStatistics says whether the Alert Group g started in the period and passed the Matchers Go applies.
+func inStatistics(g *dbgen.LockGroupsRow, from, to time.Time, idsSet bool, ids []int64) bool {
+	return !g.CreatedAt.Before(from) && g.CreatedAt.Before(to) && (!idsSet || slices.Contains(ids, g.ID))
+}
+
+// AllStatistics aggregates the Alert Groups that started in the period, of the ids of the Matchers Go applies, as
+// AllStatistics does without its other filters, which statsArgs records: in total, then per day or with Hourly per
+// hour of start in the time zone, oldest first; critical is the rule of urgency.
+func (f *fakeDB) AllStatistics(_ context.Context, arg dbgen.AllStatisticsParams) ([]dbgen.AllStatisticsRow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls[fmt.Sprintf("AllStatistics %s hourly=%t", arg.TimeZone, arg.Hourly)]++
+	f.statsArgs = dbgen.RouteStatisticsParams{TimeZone: arg.TimeZone, OrgID: arg.OrgID, RangeFrom: arg.RangeFrom,
+		RangeTo: arg.RangeTo, RouteIds: arg.RouteIds, IntegrationIds: arg.IntegrationIds, Severities: arg.Severities,
+		Urgent: arg.Urgent, Reopened: arg.Reopened, TeamSet: arg.TeamSet, TeamIds: arg.TeamIds, Contains: arg.Contains,
+		FirstAcknowledgedBy: arg.FirstAcknowledgedBy, IdsSet: arg.IdsSet, Ids: arg.Ids}
+	if err := f.call("AllStatistics"); err != nil {
+		return nil, err
+	}
+	zone, err := time.LoadLocation(arg.TimeZone)
+	if err != nil {
+		return nil, err
+	}
+	total, buckets := &durationAgg{}, map[time.Time]*durationAgg{}
+	for _, g := range f.groups {
+		if !inStatistics(g, arg.RangeFrom, arg.RangeTo, arg.IdsSet, arg.Ids) {
+			continue
+		}
+		l := g.CreatedAt.In(zone)
+		key := time.Date(l.Year(), l.Month(), l.Day(), 0, 0, 0, 0, time.UTC)
+		if arg.Hourly {
+			key = time.Date(l.Year(), l.Month(), l.Day(), l.Hour(), 0, 0, 0, zone).UTC()
+		}
+		if buckets[key] == nil {
+			buckets[key] = &durationAgg{}
+		}
+		total.add(g)
+		buckets[key].add(g)
+	}
+	row := func(a *durationAgg) dbgen.AllStatisticsRow {
+		r := dbgen.AllStatisticsRow{AlertGroupCount: a.n, CriticalCount: a.critical}
+		r.AckCount, r.AckMedian, r.AckP95 = stats(a.acks)
+		r.ResolveCount, r.ResolveMedian, r.ResolveP95 = stats(a.resolves)
+		return r
+	}
+	t := row(total)
+	t.Total = true
+	out := []dbgen.AllStatisticsRow{t}
+	for _, key := range slices.SortedFunc(maps.Keys(buckets), time.Time.Compare) {
+		r := row(buckets[key])
+		if arg.Hourly {
+			r.Hour = pgtype.Timestamp{Time: key, Valid: true}
+		} else {
+			r.Day = pgtype.Date{Time: key, Valid: true}
+		}
+		out = append(out, r)
+	}
+	return out, nil
 }
 
 // TestStatistics assembles the aggregation of C-09.FR-15 (C-09.AC-17): one item per Route that is not deleted, with
@@ -97,6 +188,144 @@ func TestStatistics(t *testing.T) {
 	if st, _ = h.svc.Statistics(t.Context(), StatisticsRequest{GroupBy: ByIntegration}); len(st.Items) != 1 {
 		t.Errorf("every integration = %+v", st)
 	}
+	// Each day carries its critical ones.
+	h.db.stats = []dbgen.RouteStatisticsRow{{SubjectID: 2, Total: true, AlertGroupCount: 3},
+		{SubjectID: 2, Day: october(7), AlertGroupCount: 3, CriticalCount: 2}}
+	st, err = h.svc.Statistics(t.Context(), StatisticsRequest{GroupBy: ByRoute, Filter: Filter{Routes: []string{
+		"RTDBAAAAAAAAAA"}}})
+	if err != nil || st.Items[0].PerDay[0].CriticalCount != 2 || st.Items[0].PerHour != nil {
+		t.Errorf("critical per day = %+v, %v", st.Items, err)
+	}
+}
+
+// TestStatisticsAll is C-40.FR-4, FR-5 and C-40.AC-1 on the dispatcher: two Alert Groups in the 7 days before, then
+// five, two of them critical (C-26.FR-8) — one by its Alert, one by the Minimum severity critical of its Route —,
+// acknowledged after 2, 4 and 6 minutes and resolved after 10, 20, 40 and 60 minutes. group_by=all is one item without
+// a subject: 5 Alert Groups, medians of 240 and 1800 seconds, one day with 2 critical; the 7 days before count 2. A
+// period of 24 hours or less goes per hour, in the time zone, a longer one per day.
+func TestStatisticsAll(t *testing.T) {
+	h := newHarness(t)
+	h.people()
+	h.db.routes[3].MinimumSeverity = "critical"
+	ctx := t.Context()
+	start := func(route int64, name, level string) (int64, *dbgen.LockGroupsRow) {
+		t.Helper()
+		a := h.alert(route, level, map[string]string{"alertname": name, "cluster": name})
+		h.changes(t, ingest.ChangeFired, a)
+		return a, h.groupOf(t, a)
+	}
+	start(2, "before-1", "critical")
+	start(2, "before-2", "warning")
+	h.clock.Advance(7 * 24 * time.Hour)
+	began := h.clock.Now()
+	a1, g1 := start(2, "one", "critical")
+	a2, g2 := start(3, "two", "warning")
+	a3, g3 := start(2, "three", "warning")
+	a4, _ := start(2, "four", "info")
+	start(2, "five", "warning")
+	if g2.SeverityLevel != "critical" {
+		t.Fatalf("the Minimum severity did not raise %q", g2.SeverityLevel)
+	}
+	for _, g := range []*dbgen.LockGroupsRow{g1, g2, g3} {
+		h.clock.Advance(2 * time.Minute)
+		if _, err := h.svc.Acknowledge(ctx, alice, g.PublicID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, a := range []int64{a1, a2, a3, a4} {
+		h.clock.Set(began.Add([]time.Duration{10, 20, 40, 60}[i] * time.Minute))
+		h.resolve(t, a)
+	}
+	from, to := began.Add(-7*24*time.Hour+time.Hour), began.Add(time.Hour)
+	all := func(from, to time.Time, zone string) StatisticsItem {
+		t.Helper()
+		st, err := h.svc.Statistics(ctx, StatisticsRequest{GroupBy: ByAll, Filter: Filter{From: &from, To: &to},
+			TimeZone: zone})
+		if err != nil || st.GroupBy != ByAll || len(st.Items) != 1 || st.Items[0].Subject != nil {
+			t.Fatalf("all = %+v, %v", st, err)
+		}
+		return st.Items[0]
+	}
+	it := all(from, to, "")
+	if it.AlertGroupCount != 5 || *it.TimeToAcknowledge.Median != 240 || *it.TimeToAcknowledge.P95 != 348 ||
+		it.TimeToAcknowledge.Count != 3 || *it.TimeToResolve.Median != 1800 || *it.TimeToResolve.P95 != 3420 ||
+		it.TimeToResolve.Count != 4 || it.PerHour != nil || len(it.PerDay) != 1 {
+		t.Fatalf("the 7 days = %+v", it)
+	}
+	if d := it.PerDay[0]; !d.Date.Equal(time.Date(2026, 10, 14, 0, 0, 0, 0, time.UTC)) || d.AlertGroupCount != 5 ||
+		d.CriticalCount != 2 || *d.TimeToResolve.Median != 1800 {
+		t.Errorf("the day = %+v", d)
+	}
+	if prev := all(from.Add(-7*24*time.Hour), from, "UTC"); prev.AlertGroupCount != 2 || prev.PerDay[0].CriticalCount != 1 ||
+		prev.TimeToAcknowledge.Median != nil {
+		t.Errorf("the 7 days before = %+v", prev)
+	}
+	if h.db.calls["AllStatistics UTC hourly=false"] != 2 {
+		t.Errorf("calls %v", h.db.calls)
+	}
+	// 24 hours exactly: per hour, in the time zone; a zone half an hour off UTC starts its hours on the half hour.
+	for zone, hour := range map[string]time.Time{"UTC": began.Truncate(time.Hour),
+		"Asia/Kolkata": began.Truncate(time.Hour).Add(-30 * time.Minute)} {
+		it := all(to.Add(-24*time.Hour), to, zone)
+		if it.AlertGroupCount != 5 || it.PerDay == nil || len(it.PerDay) != 0 || len(it.PerHour) != 1 ||
+			!it.PerHour[0].Hour.Equal(hour) || it.PerHour[0].Hour.Location() != time.UTC ||
+			it.PerHour[0].AlertGroupCount != 5 || it.PerHour[0].CriticalCount != 2 ||
+			*it.PerHour[0].TimeToAcknowledge.Median != 240 {
+			t.Errorf("%s per hour = %+v", zone, it)
+		}
+	}
+	if h.db.calls["AllStatistics Asia/Kolkata hourly=true"] != 1 {
+		t.Errorf("calls %v", h.db.calls)
+	}
+	// The calendar day Berlin's clock goes back lasts 25 hours and still goes per hour.
+	berlin, _ := time.LoadLocation("Europe/Berlin")
+	fall := time.Date(2026, 10, 25, 0, 0, 0, 0, berlin)
+	if it := all(fall, fall.AddDate(0, 0, 1), "Europe/Berlin"); it.PerHour == nil ||
+		h.db.calls["AllStatistics Europe/Berlin hourly=true"] != 1 {
+		t.Errorf("the day the clock goes back = %+v, calls %v", it, h.db.calls)
+	}
+	// A microsecond more than a day goes per day; a period without Alert Groups has none and no times.
+	if it := all(to.Add(-24*time.Hour-time.Microsecond), to, ""); it.PerHour != nil || len(it.PerDay) != 1 {
+		t.Errorf("a day and a microsecond = %+v", it)
+	}
+	if it := all(to, to.Add(time.Hour), ""); it.AlertGroupCount != 0 || it.PerHour == nil || len(it.PerHour) != 0 ||
+		it.TimeToResolve.Median != nil {
+		t.Errorf("an empty hour = %+v", it)
+	}
+}
+
+// TestStatisticsHourly is the period of a day or less of C-40.FR-5: at most one calendar day in the time zone, or at
+// most 24 hours, goes per hour — the 25 hours of the day Berlin's clock goes back, the 23 of the day it goes forward,
+// and a 24-hour window across that night — and anything longer per day.
+func TestStatisticsHourly(t *testing.T) {
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := func(m time.Month, d int) time.Time { return time.Date(2026, m, d, 0, 0, 0, 0, berlin) }
+	for _, c := range []struct {
+		name     string
+		from, to time.Time
+		loc      *time.Location
+		want     bool
+	}{
+		{"an hour", t0, t0.Add(time.Hour), berlin, true},
+		{"24 hours", t0, t0.Add(24 * time.Hour), time.UTC, true},
+		{"24 hours and a microsecond", t0, t0.Add(24*time.Hour + time.Microsecond), time.UTC, false},
+		{"24 hours and a microsecond in Berlin", t0, t0.Add(24*time.Hour + time.Microsecond), berlin, false},
+		{"a calendar day in Berlin", day(10, 20), day(10, 21), berlin, true},
+		{"25 hours on an ordinary day", day(10, 20), day(10, 20).Add(25 * time.Hour), berlin, false},
+		{"the day the clock goes back, 25 hours", day(10, 25), day(10, 26), berlin, true},
+		{"that day and a microsecond", day(10, 25), day(10, 26).Add(time.Microsecond), berlin, false},
+		{"the day the clock goes forward, 23 hours", day(3, 29), day(3, 30), berlin, true},
+		{"24 hours across the night it goes forward", day(3, 28).Add(12 * time.Hour),
+			day(3, 28).Add(36 * time.Hour), berlin, true},
+		{"7 days", t0, t0.Add(7 * 24 * time.Hour), berlin, false},
+	} {
+		if got := hourly(c.from, c.to, c.loc); got != c.want {
+			t.Errorf("%s (%s): %v", c.name, c.to.Sub(c.from), got)
+		}
+	}
 }
 
 // TestStatisticsErrors: an unknown time zone, Route, Integration, Team or User is a FieldError, as is a period that
@@ -140,9 +369,9 @@ func TestStatisticsErrors(t *testing.T) {
 		}
 	}
 	// A zone that the database does not know, as its time zone data is older than Go's.
-	for _, groupBy := range []string{ByRoute, ByIntegration, ByTeam} {
+	for _, groupBy := range []string{ByRoute, ByIntegration, ByTeam, ByAll} {
 		query := map[string]string{ByRoute: "RouteStatistics", ByIntegration: "IntegrationStatistics",
-			ByTeam: "TeamStatistics"}[groupBy]
+			ByTeam: "TeamStatistics", ByAll: "AllStatistics"}[groupBy]
 		h.db.fail[query] = &pgconn.PgError{Code: "22023", Message: `time zone "America/Ciudad_Juarez" not recognized`}
 		_, err := h.svc.Statistics(ctx, StatisticsRequest{GroupBy: groupBy, TimeZone: "America/Ciudad_Juarez"})
 		var fe *FieldError
@@ -161,7 +390,8 @@ func TestStatisticsErrors(t *testing.T) {
 		{"ListStatisticsIntegrations", ByIntegration, Filter{}}, {"TeamStatistics", ByTeam, Filter{}},
 		{"ListStatisticsTeams", ByTeam, Filter{}}, {"ListUsersByPublicID", ByRoute,
 			Filter{FirstAcknowledgedBy: "SRAAAAAAAAAAA9"}},
-		{"ListStatisticsGroupLabels", ByRoute, Filter{Matchers: matcher}}} {
+		{"ListStatisticsGroupLabels", ByRoute, Filter{Matchers: matcher}}, {"AllStatistics", ByAll, Filter{}},
+		{"GetListSettings", ByAll, Filter{}}, {"ListStatisticsGroupLabels", ByAll, Filter{Matchers: matcher}}} {
 		h.db.fail[c.query] = errBoom
 		if _, err := h.svc.Statistics(ctx, StatisticsRequest{GroupBy: c.groupBy, Filter: c.f}); !errors.Is(err,
 			errBoom) {
@@ -207,7 +437,7 @@ func TestStatisticsFilters(t *testing.T) {
 		Severities: []organization.SeverityLevel{"critical"}, Urgent: &yes, Reopened: &yes, Team: TeamMine,
 		Matchers:            []matchers.Matcher{{Name: "namespace", Op: matchers.Equal, Value: "payments"}},
 		FirstAcknowledgedBy: OwnerMe, Me: alice.Actor}
-	for _, groupBy := range []string{ByRoute, ByIntegration, ByTeam} {
+	for _, groupBy := range []string{ByRoute, ByIntegration, ByTeam, ByAll} {
 		if _, err := h.svc.Statistics(t.Context(), StatisticsRequest{GroupBy: groupBy, Filter: f}); err != nil {
 			t.Fatal(err)
 		}
@@ -231,9 +461,15 @@ func TestStatisticsFilters(t *testing.T) {
 	}
 	h.db.groups[4].CreatedAt = t0.Add(-30 * 24 * time.Hour)
 	g := Filter{Matchers: []matchers.Matcher{mustMatcher(t, `pod=~"api-.*"`)}}
-	if _, err := h.svc.Statistics(t.Context(), StatisticsRequest{GroupBy: ByRoute, Filter: g}); err != nil ||
-		!h.db.statsArgs.IdsSet || !slices.Equal(h.db.statsArgs.Ids, []int64{1, 3}) {
-		t.Errorf("rowwise = %v, params %+v", err, h.db.statsArgs)
+	for _, groupBy := range []string{ByRoute, ByAll} {
+		if _, err := h.svc.Statistics(t.Context(), StatisticsRequest{GroupBy: groupBy, Filter: g}); err != nil ||
+			!h.db.statsArgs.IdsSet || !slices.Equal(h.db.statsArgs.Ids, []int64{1, 3}) {
+			t.Errorf("%s rowwise = %v, params %+v", groupBy, err, h.db.statsArgs)
+		}
+	}
+	if st, err := h.svc.Statistics(t.Context(), StatisticsRequest{GroupBy: ByAll, Filter: g}); err != nil ||
+		st.Items[0].AlertGroupCount != 2 {
+		t.Errorf("all of the matched = %+v, %v", st, err)
 	}
 	if _, err := h.svc.ActorStatistics(t.Context(), g); err != nil || !h.db.actorArgs.IdsSet ||
 		!slices.Equal(h.db.actorArgs.Ids, []int64{1, 3}) {
@@ -370,8 +606,8 @@ func TestStatisticsFilterPredicates(t *testing.T) {
 	const end = "g.first_acknowledged_by_user_id = sqlc.narg('first_acknowledged_by')::bigint)"
 	const ids = "(NOT @ids_set::boolean OR g.id = ANY(@ids::bigint[]))"
 	var first string
-	for _, name := range []string{"RouteStatistics", "IntegrationStatistics", "TeamStatistics", "ActorStatistics",
-		"ListStatisticsGroupLabels"} {
+	for _, name := range []string{"RouteStatistics", "IntegrationStatistics", "TeamStatistics", "AllStatistics",
+		"TitleStatistics", "ActorStatistics", "PageStatistics", "ListStatisticsGroupLabels"} {
 		at := strings.Index(sql, "-- name: "+name+" ")
 		if at < 0 {
 			t.Fatalf("no query %s", name)

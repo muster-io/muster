@@ -29,6 +29,7 @@ import type {
   AlertGroupDeliveryList,
   AlertGroupList,
   AlertGroupStatistics,
+  AlertTitleStatistics,
   BadRequestResponse,
   BulkCommandRequest,
   BulkCommandResult,
@@ -39,6 +40,8 @@ import type {
   GetAlertGroupCountsParams,
   GetAlertGroupStatisticsParams,
   GetAlertGroupTimelineParams,
+  GetAlertTitleStatisticsParams,
+  GetPageStatisticsParams,
   ListAlertGroupAlertsParams,
   ListAlertGroupNotesParams,
   ListAlertGroupsParams,
@@ -48,6 +51,7 @@ import type {
   Note,
   NoteInput,
   NoteList,
+  PageStatistics,
   RelatedAlertGroupList,
   ResolveRequest,
   SnoozePresetList,
@@ -336,7 +340,7 @@ export const getGetAlertGroupStatisticsUrl = (params: GetAlertGroupStatisticsPar
 }
 
 /**
- * Number of Alert Groups, time to acknowledge and time to resolve (median and 95th percentile), as totals and per day of start, from the summary rows, one item per Route, per Integration or per Team as `group_by` says. The period selects the Alert Groups that started in [`from`, `to`), not those whose lifetime overlaps it, as the list's time range does. The filters `route`, `integration`, `severity`, `urgent`, `team`, `reopened`, `label` and `first_acknowledged_by` combine with AND, matched as `listAlertGroups` matches them, for every `group_by`; the filter of the kind of `group_by` also chooses the items (`team=mine` the caller's Teams). Without it every Route, Integration or Team that is not deleted is an item, and each deleted one with Alert Groups in the period. An Alert Group with Alerts from several Integrations counts for each, and one with several Teams for each Team; one without a Team counts for no Team.
+ * Number of Alert Groups, time to acknowledge and time to resolve (median and 95th percentile), as totals and per day of start, from the summary rows, one item per Route, per Integration or per Team as `group_by` says, or one item for the whole selection with `group_by=all`, its `subject` null. The period selects the Alert Groups that started in [`from`, `to`), not those whose lifetime overlaps it, as the list's time range does. The filters `route`, `integration`, `severity`, `urgent`, `team`, `reopened`, `label` and `first_acknowledged_by` combine with AND, matched as `listAlertGroups` matches them, for every `group_by`; the filter of the kind of `group_by` also chooses the items (`team=mine` the caller's Teams). Without it every Route, Integration or Team that is not deleted is an item, and each deleted one with Alert Groups in the period. An Alert Group with Alerts from several Integrations counts for each, and one with several Teams for each Team; one without a Team counts for no Team. An Alert Group has one Route, so the `alert_group_count` of `group_by=all` is the sum of those of `group_by=route` for the same period and filters, and with one `route` its item has the totals, medians and 95th percentiles of that Route's item. Each day counts the critical Alert Groups apart (`critical_count`); with `group_by=all` a period of one day or less, at most one calendar day in the time zone or at most 24 hours, is split by hour instead (`per_hour`).
  * @summary Read Alert Group statistics
  */
 export const getAlertGroupStatistics = async (params: GetAlertGroupStatisticsParams, options?: Parameters<typeof apiFetch>[1]): Promise<AlertGroupStatistics> => {
@@ -533,6 +537,238 @@ export function useGetAlertGroupActorStatistics<TData = Awaited<ReturnType<typeo
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getGetAlertGroupActorStatisticsQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetAlertTitleStatisticsUrl = (params?: GetAlertTitleStatisticsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    const explodeParameters = ["route","integration","severity","label"];
+
+    if (Array.isArray(value) && explodeParameters.includes(key)) {
+      value.forEach((v) => {
+        normalizedParams.append(key, v === null ? 'null' : String(v));
+      });
+      return;
+    }
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/alert-title-statistics?${stringifiedParams}` : `/api/v1/alert-title-statistics`
+}
+
+/**
+ * The noisy alerts (C-40.FR-7): the titles of the Alert Groups that started in [`from`, `to`) and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, each with the number of its Alert Groups, the sum of their Reopen counts, those resolved without any acknowledgement, time to resolve and the Routes they came through. A title is the `title` of the Alert Group as stored, whatever Route it came through; the figures come from the summary rows and never from the Alerts inside Alert Groups. A title with a single Alert Group is not listed. The items are complete up to `dashboard.noisy_alerts` titles and not paginated: by the number of Alert Groups, most first; a tie by the sum of the Reopen counts, most first, then by title. `time_zone` is taken as `getAlertGroupStatistics` takes it, so that one query string serves every read of the dashboard; the titles have no days to split, and it changes no number.
+ * @summary Read the statistics of noisy alert titles
+ */
+export const getAlertTitleStatistics = async (params?: GetAlertTitleStatisticsParams, options?: Parameters<typeof apiFetch>[1]): Promise<AlertTitleStatistics> => {
+
+  return apiFetch<AlertTitleStatistics>(getGetAlertTitleStatisticsUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetAlertTitleStatisticsQueryKey = (params?: GetAlertTitleStatisticsParams,) => {
+    return [
+    `/api/v1/alert-title-statistics`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getGetAlertTitleStatisticsQueryOptions = <TData = Awaited<ReturnType<typeof getAlertTitleStatistics>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnprocessableResponse | TooManyRequestsResponse>(params?: GetAlertTitleStatisticsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getAlertTitleStatistics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetAlertTitleStatisticsQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getAlertTitleStatistics>>> = ({ signal }) => getAlertTitleStatistics(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getAlertTitleStatistics>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetAlertTitleStatisticsQueryResult = NonNullable<Awaited<ReturnType<typeof getAlertTitleStatistics>>>
+export type GetAlertTitleStatisticsQueryError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnprocessableResponse | TooManyRequestsResponse
+
+
+export function useGetAlertTitleStatistics<TData = Awaited<ReturnType<typeof getAlertTitleStatistics>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnprocessableResponse | TooManyRequestsResponse>(
+ params: undefined |  GetAlertTitleStatisticsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getAlertTitleStatistics>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getAlertTitleStatistics>>,
+          TError,
+          Awaited<ReturnType<typeof getAlertTitleStatistics>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetAlertTitleStatistics<TData = Awaited<ReturnType<typeof getAlertTitleStatistics>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnprocessableResponse | TooManyRequestsResponse>(
+ params?: GetAlertTitleStatisticsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getAlertTitleStatistics>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getAlertTitleStatistics>>,
+          TError,
+          Awaited<ReturnType<typeof getAlertTitleStatistics>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetAlertTitleStatistics<TData = Awaited<ReturnType<typeof getAlertTitleStatistics>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnprocessableResponse | TooManyRequestsResponse>(
+ params?: GetAlertTitleStatisticsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getAlertTitleStatistics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Read the statistics of noisy alert titles
+ */
+
+export function useGetAlertTitleStatistics<TData = Awaited<ReturnType<typeof getAlertTitleStatistics>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnprocessableResponse | TooManyRequestsResponse>(
+ params?: GetAlertTitleStatisticsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getAlertTitleStatistics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetAlertTitleStatisticsQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getGetPageStatisticsUrl = (params?: GetPageStatisticsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    const explodeParameters = ["route","integration","severity","label"];
+
+    if (Array.isArray(value) && explodeParameters.includes(key)) {
+      value.forEach((v) => {
+        normalizedParams.append(key, v === null ? 'null' : String(v));
+      });
+      return;
+    }
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/page-statistics?${stringifiedParams}` : `/api/v1/page-statistics`
+}
+
+/**
+ * Who was Paged (C-40.FR-6), the load of On-calls: for the Alert Groups that started in [`from`, `to`) and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, one item per User whom a Page of an Escalation chain named on at least one of them — the On-call of a Schedule, a chosen person, or a person called through a Notification gateway, by a step or by a later action of their Notification rule —, whenever the Page was made, also after `to`. A Page of a Team or of everyone in the chat names nobody and makes no item; a person with a first acknowledgement and no Page is not an item either, as they are in `getAlertGroupActorStatistics`. Deleted Users are not items. The Pages are kept with the summary rows of their Alert Groups (`retention.alert_group_summaries`), so the period reaches as far back as the other statistics. The items are complete, not paginated: by `paged_count` plus `calls_count`, most first, then by name regardless of case, then by `public_id`.
+ * @summary Read the statistics of the people Paged
+ */
+export const getPageStatistics = async (params?: GetPageStatisticsParams, options?: Parameters<typeof apiFetch>[1]): Promise<PageStatistics> => {
+
+  return apiFetch<PageStatistics>(getGetPageStatisticsUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetPageStatisticsQueryKey = (params?: GetPageStatisticsParams,) => {
+    return [
+    `/api/v1/page-statistics`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getGetPageStatisticsQueryOptions = <TData = Awaited<ReturnType<typeof getPageStatistics>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnprocessableResponse | TooManyRequestsResponse>(params?: GetPageStatisticsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getPageStatistics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetPageStatisticsQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getPageStatistics>>> = ({ signal }) => getPageStatistics(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getPageStatistics>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetPageStatisticsQueryResult = NonNullable<Awaited<ReturnType<typeof getPageStatistics>>>
+export type GetPageStatisticsQueryError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnprocessableResponse | TooManyRequestsResponse
+
+
+export function useGetPageStatistics<TData = Awaited<ReturnType<typeof getPageStatistics>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnprocessableResponse | TooManyRequestsResponse>(
+ params: undefined |  GetPageStatisticsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getPageStatistics>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getPageStatistics>>,
+          TError,
+          Awaited<ReturnType<typeof getPageStatistics>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetPageStatistics<TData = Awaited<ReturnType<typeof getPageStatistics>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnprocessableResponse | TooManyRequestsResponse>(
+ params?: GetPageStatisticsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getPageStatistics>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getPageStatistics>>,
+          TError,
+          Awaited<ReturnType<typeof getPageStatistics>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetPageStatistics<TData = Awaited<ReturnType<typeof getPageStatistics>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnprocessableResponse | TooManyRequestsResponse>(
+ params?: GetPageStatisticsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getPageStatistics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Read the statistics of the people Paged
+ */
+
+export function useGetPageStatistics<TData = Awaited<ReturnType<typeof getPageStatistics>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnprocessableResponse | TooManyRequestsResponse>(
+ params?: GetPageStatisticsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getPageStatistics>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetPageStatisticsQueryOptions(params,options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 

@@ -112,6 +112,7 @@ func (e AlertGroupNoticeKind) Valid() bool {
 
 // Defines values for AlertGroupStatisticsGroupBy.
 const (
+	AlertGroupStatisticsGroupByAll         AlertGroupStatisticsGroupBy = "all"
 	AlertGroupStatisticsGroupByIntegration AlertGroupStatisticsGroupBy = "integration"
 	AlertGroupStatisticsGroupByRoute       AlertGroupStatisticsGroupBy = "route"
 	AlertGroupStatisticsGroupByTeam        AlertGroupStatisticsGroupBy = "team"
@@ -120,6 +121,8 @@ const (
 // Valid indicates whether the value is a known member of the AlertGroupStatisticsGroupBy enum.
 func (e AlertGroupStatisticsGroupBy) Valid() bool {
 	switch e {
+	case AlertGroupStatisticsGroupByAll:
+		return true
 	case AlertGroupStatisticsGroupByIntegration:
 		return true
 	case AlertGroupStatisticsGroupByRoute:
@@ -4738,6 +4741,7 @@ func (e AgSort) Valid() bool {
 
 // Defines values for GetAlertGroupStatisticsParamsGroupBy.
 const (
+	GetAlertGroupStatisticsParamsGroupByAll         GetAlertGroupStatisticsParamsGroupBy = "all"
 	GetAlertGroupStatisticsParamsGroupByIntegration GetAlertGroupStatisticsParamsGroupBy = "integration"
 	GetAlertGroupStatisticsParamsGroupByRoute       GetAlertGroupStatisticsParamsGroupBy = "route"
 	GetAlertGroupStatisticsParamsGroupByTeam        GetAlertGroupStatisticsParamsGroupBy = "team"
@@ -4746,6 +4750,8 @@ const (
 // Valid indicates whether the value is a known member of the GetAlertGroupStatisticsParamsGroupBy enum.
 func (e GetAlertGroupStatisticsParamsGroupBy) Valid() bool {
 	switch e {
+	case GetAlertGroupStatisticsParamsGroupByAll:
+		return true
 	case GetAlertGroupStatisticsParamsGroupByIntegration:
 		return true
 	case GetAlertGroupStatisticsParamsGroupByRoute:
@@ -5181,9 +5187,16 @@ type AlertGroupStatisticsGroupBy string
 
 // AlertGroupStatisticsItem defines model for AlertGroupStatisticsItem.
 type AlertGroupStatisticsItem struct {
-	AlertGroupCount int             `json:"alert_group_count"`
-	PerDay          []StatisticsDay `json:"per_day"`
-	Subject         EntityRef       `json:"subject"`
+	AlertGroupCount int `json:"alert_group_count"`
+
+	// PerDay The days of start in the time zone with Alert Groups, oldest first; empty when `per_hour` is given.
+	PerDay []StatisticsDay `json:"per_day"`
+
+	// PerHour With `group_by=all` for a period of one day or less, in place of `per_day`; absent otherwise. A period is one day or less when `to` is at most one calendar day after `from` in the time zone (25 hours on the day a clock goes back) or at most 24 hours after it (a window across the night a clock goes forward). The hours of start in the time zone that have Alert Groups, oldest first, so 25 at most.
+	PerHour *[]StatisticsHour `json:"per_hour,omitempty"`
+
+	// Subject The Route, Integration or Team the item stands for; null for the one item of `group_by=all`, the whole selection.
+	Subject nullable.Nullable[EntityRef] `json:"subject"`
 
 	// TimeToAcknowledge From the start of each Alert Group to its first acknowledgement. Takeover, Unacknowledge and Reopen do not change it; Alert Groups resolved without ever being acknowledged are left out, so `count` may be lower than `alert_group_count`.
 	TimeToAcknowledge DurationStats `json:"time_to_acknowledge"`
@@ -5209,6 +5222,36 @@ type AlertGroupTeam struct {
 
 // AlertState defines model for AlertState.
 type AlertState string
+
+// AlertTitleStatistics defines model for AlertTitleStatistics.
+type AlertTitleStatistics struct {
+	From time.Time `json:"from"`
+
+	// Items Complete up to `dashboard.noisy_alerts` titles, not paginated; see `getAlertTitleStatistics` for the order.
+	Items []AlertTitleStatisticsItem `json:"items"`
+	To    time.Time                  `json:"to"`
+}
+
+// AlertTitleStatisticsItem defines model for AlertTitleStatisticsItem.
+type AlertTitleStatisticsItem struct {
+	// AlertGroupCount The Alert Groups of the title; always more than one.
+	AlertGroupCount int `json:"alert_group_count"`
+
+	// NeverAcknowledgedCount Its Alert Groups that are resolved and were never acknowledged.
+	NeverAcknowledgedCount int `json:"never_acknowledged_count"`
+
+	// ReopenCount The sum of the Reopen counts of its Alert Groups.
+	ReopenCount int `json:"reopen_count"`
+
+	// Routes The Routes its Alert Groups came through, deleted ones included, by name.
+	Routes []EntityRef `json:"routes"`
+
+	// TimeToResolve From the start to the resolve of each of its resolved Alert Groups.
+	TimeToResolve DurationStats `json:"time_to_resolve"`
+
+	// Title The title of the Alert Groups (C-09.FR-23), as stored.
+	Title string `json:"title"`
+}
 
 // AlertmanagerAlert defines model for AlertmanagerAlert.
 type AlertmanagerAlert struct {
@@ -8537,6 +8580,39 @@ type PageImportance string
 // PageNotDeliveredReason Why a Page reached its person nowhere (`page_not_delivered`): the Notification gateway refused the call (`call_refused`), answered what Muster cannot classify (`call_unknown`), or kept failing until the retry budget was used (`call_budget_used`); the person had no confirmed contact at the gateway at the first attempt (`no_confirmed_contact`); the gateway was deleted, or is no Notification gateway any more, before the call was sent (`gateway_deleted`); or the call came due while the gateway was Broken, and is never sent (`gateway_broken`). A Page by Mention (C-32.FR-10): none of its chain's Destinations has the Alert Group's Root message (`no_root_message`), the person has no Account link in the Identity space of any of them (`no_account_link`), or every Thread reply that would mention them ended Not delivered, was withheld while its Destination was Broken, or was never sent because its Root message ended Not delivered (`not_delivered`). Null for the other events of the kind. Later versions add reasons; clients show an unknown one as it is.
 type PageNotDeliveredReason string
 
+// PageStatistics defines model for PageStatistics.
+type PageStatistics struct {
+	From time.Time `json:"from"`
+
+	// Items Complete, not paginated; see `getPageStatistics` for who is an item and the order.
+	Items []PageStatisticsItem `json:"items"`
+
+	// OutsideWorkingHoursSince When the Organization's Pages began to record whether they were made outside Working hours — the time of its earliest Page with that record, whatever the period and the filters —, from which `outside_working_hours_count` counts; null while no Page has it. The Pages made before it, by a version that did not record it, count as inside Working hours.
+	OutsideWorkingHoursSince nullable.Nullable[time.Time] `json:"outside_working_hours_since"`
+	To                       time.Time                    `json:"to"`
+}
+
+// PageStatisticsItem defines model for PageStatisticsItem.
+type PageStatisticsItem struct {
+	// AcknowledgedFirstCount The Alert Groups of the selection whose first acknowledgement the User made (C-09.FR-27), as `getAlertGroupActorStatistics` counts them.
+	AcknowledgedFirstCount int `json:"acknowledged_first_count"`
+
+	// CallsCount The Pages by a call through a Notification gateway that named the User, one per Page however many Alert Groups its call combined (C-30.FR-4).
+	CallsCount int `json:"calls_count"`
+
+	// NotReachedCount The Pages of both kinds that ended without reaching the User (C-32.FR-10).
+	NotReachedCount int `json:"not_reached_count"`
+
+	// OutsideWorkingHoursCount The Pages of both kinds made outside the Working hours of their chain's owning Team, else the Organization's, as recorded on each Page when it was made, so that a later change of the Working hours changes no count; a Page without the record, made before `outside_working_hours_since`, counts as inside.
+	OutsideWorkingHoursCount int `json:"outside_working_hours_count"`
+
+	// PagedCount The Pages by Mention that named the User.
+	PagedCount int `json:"paged_count"`
+
+	// User The User the Pages named; always of the kind `user`, with the login.
+	User ActorRef `json:"user"`
+}
+
 // PasswordChange defines model for PasswordChange.
 type PasswordChange struct {
 	CurrentPassword *string `json:"current_password,omitempty"`
@@ -10046,8 +10122,26 @@ type SnoozeRequestNoEnd bool
 
 // StatisticsDay defines model for StatisticsDay.
 type StatisticsDay struct {
-	AlertGroupCount int                `json:"alert_group_count"`
-	Date            openapi_types.Date `json:"date"`
+	AlertGroupCount int `json:"alert_group_count"`
+
+	// CriticalCount The Alert Groups of the day whose Severity level is critical (C-26.FR-8), those that are Urgent; the ones below critical are `alert_group_count` − `critical_count`.
+	CriticalCount int                `json:"critical_count"`
+	Date          openapi_types.Date `json:"date"`
+
+	// TimeToAcknowledge From the start of each Alert Group to its first acknowledgement; see `AlertGroupStatisticsItem`.
+	TimeToAcknowledge DurationStats `json:"time_to_acknowledge"`
+	TimeToResolve     DurationStats `json:"time_to_resolve"`
+}
+
+// StatisticsHour One hour of start, as `StatisticsDay` is one day.
+type StatisticsHour struct {
+	AlertGroupCount int `json:"alert_group_count"`
+
+	// CriticalCount The Alert Groups of the hour whose Severity level is critical (C-26.FR-8).
+	CriticalCount int `json:"critical_count"`
+
+	// Hour The start of the hour in the time zone of the request, as an instant in UTC.
+	Hour time.Time `json:"hour"`
 
 	// TimeToAcknowledge From the start of each Alert Group to its first acknowledgement; see `AlertGroupStatisticsItem`.
 	TimeToAcknowledge DurationStats `json:"time_to_acknowledge"`
@@ -11689,6 +11783,9 @@ type StatisticsIntegration = []PublicId
 // StatisticsRoute defines model for StatisticsRoute.
 type StatisticsRoute = []PublicId
 
+// StatisticsTimeZone defines model for StatisticsTimeZone.
+type StatisticsTimeZone = string
+
 // StoredSnapshotId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 type StoredSnapshotId = PublicId
 
@@ -11841,7 +11938,7 @@ type GetAlertGroupCountsParams struct {
 
 // GetAlertGroupStatisticsParams defines parameters for GetAlertGroupStatistics.
 type GetAlertGroupStatisticsParams struct {
-	// GroupBy What one item stands for.
+	// GroupBy What one item stands for; `all` is one item for the whole selection.
 	GroupBy GetAlertGroupStatisticsParamsGroupBy `form:"group_by" json:"group_by"`
 
 	// Route Only the Alert Groups of these Routes (`public_id`); in `getAlertGroupStatistics` with `group_by=route` also the items.
@@ -11874,8 +11971,8 @@ type GetAlertGroupStatisticsParams struct {
 	// To End of the time range (RFC 3339, UTC).
 	To *To `form:"to,omitempty" json:"to,omitempty"`
 
-	// TimeZone IANA time zone that splits days; defaults to the Organization's.
-	TimeZone *string `form:"time_zone,omitempty" json:"time_zone,omitempty"`
+	// TimeZone IANA time zone that splits days, and the hours of `group_by=all`; defaults to the Organization's. A name that is not an IANA time zone is `422` `invalid_format`.
+	TimeZone *StatisticsTimeZone `form:"time_zone,omitempty" json:"time_zone,omitempty"`
 }
 
 // GetAlertGroupStatisticsParamsGroupBy defines parameters for GetAlertGroupStatistics.
@@ -12003,6 +12100,42 @@ type GetAlertGroupTimelineParams struct {
 
 // GetAlertGroupTimelineParamsOrder defines parameters for GetAlertGroupTimeline.
 type GetAlertGroupTimelineParamsOrder string
+
+// GetAlertTitleStatisticsParams defines parameters for GetAlertTitleStatistics.
+type GetAlertTitleStatisticsParams struct {
+	// Route Only the Alert Groups of these Routes (`public_id`); in `getAlertGroupStatistics` with `group_by=route` also the items.
+	Route *StatisticsRoute `form:"route,omitempty" json:"route,omitempty"`
+
+	// Integration Only the Alert Groups with Alerts from these Integrations (`public_id`); in `getAlertGroupStatistics` with `group_by=integration` also the items, of those Integrations only.
+	Integration *StatisticsIntegration `form:"integration,omitempty" json:"integration,omitempty"`
+
+	// Severity Only these Severity levels.
+	Severity *AgSeverity `form:"severity,omitempty" json:"severity,omitempty"`
+
+	// Urgent Only Urgent (true) or non-Urgent (false) Alert Groups. An Alert Group is Urgent exactly when its Severity level is critical.
+	Urgent *AgUrgent `form:"urgent,omitempty" json:"urgent,omitempty"`
+
+	// Team Only Alert Groups that have this Team among their Teams (C-25.FR-6), deleted or not, by its `public_id`; or `mine` for those that have any Team of the calling User ("My Teams"; `422` `unsupported` for a Service account token). An unknown Team is `422` `unknown_id`.
+	Team *AgTeam `form:"team,omitempty" json:"team,omitempty"`
+
+	// Reopened True: Reopen count above zero.
+	Reopened *AgReopened `form:"reopened,omitempty" json:"reopened,omitempty"`
+
+	// Label Label filter: one Alertmanager-syntax Matcher per repeat of the parameter, combined with AND. Each value is a whole matcher: `label=namespace%3D%22payments%22&label=pod%3D~%22api-.*%22` means `namespace="payments"` and `pod=~"api-.*"`. There is no per-label shorthand. On Alert Groups the Matchers are matched against the common labels — the labels every Alert of the group has with the same value — so the filter also works on summary rows after the Alerts were removed; a label the Alerts do not share counts as absent. On the Alerts view of an Integration they are matched against each Alert's labels.
+	Label *LabelMatchers `form:"label,omitempty" json:"label,omitempty"`
+
+	// FirstAcknowledgedBy Only Alert Groups whose first acknowledgement this User made (C-09.FR-27), by the User's `public_id`, deleted Users included; or `me`, the calling User (`422` `unsupported` for a Service account token). Only Users acknowledge (C-04.FR-2), so an id that names no User, a Service account's included, is `422` `unknown_id`.
+	FirstAcknowledgedBy *AgFirstAcknowledgedBy `form:"first_acknowledged_by,omitempty" json:"first_acknowledged_by,omitempty"`
+
+	// From Start of the time range (RFC 3339, UTC).
+	From *From `form:"from,omitempty" json:"from,omitempty"`
+
+	// To End of the time range (RFC 3339, UTC).
+	To *To `form:"to,omitempty" json:"to,omitempty"`
+
+	// TimeZone IANA time zone that splits days, and the hours of `group_by=all`; defaults to the Organization's. A name that is not an IANA time zone is `422` `invalid_format`.
+	TimeZone *StatisticsTimeZone `form:"time_zone,omitempty" json:"time_zone,omitempty"`
+}
 
 // ListAuditLogParams defines parameters for ListAuditLog.
 type ListAuditLogParams struct {
@@ -12305,6 +12438,39 @@ type UpdateOrganizationParams struct {
 type UpdateOutboundPolicyParams struct {
 	// IfMatch ETag of the representation being replaced, as returned by the last read. A mismatch gets `412`; a missing header gets `428`.
 	IfMatch IfMatch `json:"If-Match"`
+}
+
+// GetPageStatisticsParams defines parameters for GetPageStatistics.
+type GetPageStatisticsParams struct {
+	// Route Only the Alert Groups of these Routes (`public_id`); in `getAlertGroupStatistics` with `group_by=route` also the items.
+	Route *StatisticsRoute `form:"route,omitempty" json:"route,omitempty"`
+
+	// Integration Only the Alert Groups with Alerts from these Integrations (`public_id`); in `getAlertGroupStatistics` with `group_by=integration` also the items, of those Integrations only.
+	Integration *StatisticsIntegration `form:"integration,omitempty" json:"integration,omitempty"`
+
+	// Severity Only these Severity levels.
+	Severity *AgSeverity `form:"severity,omitempty" json:"severity,omitempty"`
+
+	// Urgent Only Urgent (true) or non-Urgent (false) Alert Groups. An Alert Group is Urgent exactly when its Severity level is critical.
+	Urgent *AgUrgent `form:"urgent,omitempty" json:"urgent,omitempty"`
+
+	// Team Only Alert Groups that have this Team among their Teams (C-25.FR-6), deleted or not, by its `public_id`; or `mine` for those that have any Team of the calling User ("My Teams"; `422` `unsupported` for a Service account token). An unknown Team is `422` `unknown_id`.
+	Team *AgTeam `form:"team,omitempty" json:"team,omitempty"`
+
+	// Reopened True: Reopen count above zero.
+	Reopened *AgReopened `form:"reopened,omitempty" json:"reopened,omitempty"`
+
+	// Label Label filter: one Alertmanager-syntax Matcher per repeat of the parameter, combined with AND. Each value is a whole matcher: `label=namespace%3D%22payments%22&label=pod%3D~%22api-.*%22` means `namespace="payments"` and `pod=~"api-.*"`. There is no per-label shorthand. On Alert Groups the Matchers are matched against the common labels — the labels every Alert of the group has with the same value — so the filter also works on summary rows after the Alerts were removed; a label the Alerts do not share counts as absent. On the Alerts view of an Integration they are matched against each Alert's labels.
+	Label *LabelMatchers `form:"label,omitempty" json:"label,omitempty"`
+
+	// FirstAcknowledgedBy Only Alert Groups whose first acknowledgement this User made (C-09.FR-27), by the User's `public_id`, deleted Users included; or `me`, the calling User (`422` `unsupported` for a Service account token). Only Users acknowledge (C-04.FR-2), so an id that names no User, a Service account's included, is `422` `unknown_id`.
+	FirstAcknowledgedBy *AgFirstAcknowledgedBy `form:"first_acknowledged_by,omitempty" json:"first_acknowledged_by,omitempty"`
+
+	// From Start of the time range (RFC 3339, UTC).
+	From *From `form:"from,omitempty" json:"from,omitempty"`
+
+	// To End of the time range (RFC 3339, UTC).
+	To *To `form:"to,omitempty" json:"to,omitempty"`
 }
 
 // ListRequestLogParams defines parameters for ListRequestLog.
@@ -14968,6 +15134,9 @@ type ServerInterface interface {
 	// UnsnoozeAlertGroup Unsnooze
 	// (POST /alert-groups/{alert_group_id}/unsnooze)
 	UnsnoozeAlertGroup(w http.ResponseWriter, r *http.Request, alertGroupId AlertGroupId)
+	// GetAlertTitleStatistics Read the statistics of noisy alert titles
+	// (GET /alert-title-statistics)
+	GetAlertTitleStatistics(w http.ResponseWriter, r *http.Request, params GetAlertTitleStatisticsParams)
 	// ListAuditLog List Audit log entries
 	// (GET /audit-log)
 	ListAuditLog(w http.ResponseWriter, r *http.Request, params ListAuditLogParams)
@@ -15298,6 +15467,9 @@ type ServerInterface interface {
 	// ListSeverityValues List severity values seen
 	// (GET /organization/severity-values)
 	ListSeverityValues(w http.ResponseWriter, r *http.Request)
+	// GetPageStatistics Read the statistics of the people Paged
+	// (GET /page-statistics)
+	GetPageStatistics(w http.ResponseWriter, r *http.Request, params GetPageStatisticsParams)
 	// CompletePasswordSetup Set a password from a setup link
 	// (POST /password-setups)
 	CompletePasswordSetup(w http.ResponseWriter, r *http.Request)
@@ -16950,6 +17122,169 @@ func (siw *ServerInterfaceWrapper) UnsnoozeAlertGroup(w http.ResponseWriter, r *
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.UnsnoozeAlertGroup(w, r, alertGroupId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetAlertTitleStatistics operation middleware
+func (siw *ServerInterfaceWrapper) GetAlertTitleStatistics(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetAlertTitleStatisticsParams
+
+	// ------------- Optional query parameter "route" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "route", r.URL.Query(), &params.Route, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "route"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "route", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "integration" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "integration", r.URL.Query(), &params.Integration, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "integration"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "integration", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "severity" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "severity", r.URL.Query(), &params.Severity, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "severity"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "severity", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "urgent" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "urgent", r.URL.Query(), &params.Urgent, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "urgent"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "urgent", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "team" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "team", r.URL.Query(), &params.Team, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "team"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "team", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "reopened" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "reopened", r.URL.Query(), &params.Reopened, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "reopened"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "reopened", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "label" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "label", r.URL.Query(), &params.Label, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "label"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "label", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "first_acknowledged_by" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "first_acknowledged_by", r.URL.Query(), &params.FirstAcknowledgedBy, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "first_acknowledged_by"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "first_acknowledged_by", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "from" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "from", r.URL.Query(), &params.From, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "from"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "from", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "to" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "to", r.URL.Query(), &params.To, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "to"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "to", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "time_zone" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "time_zone", r.URL.Query(), &params.TimeZone, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "time_zone"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "time_zone", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetAlertTitleStatistics(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -20336,6 +20671,156 @@ func (siw *ServerInterfaceWrapper) ListSeverityValues(w http.ResponseWriter, r *
 	handler.ServeHTTP(w, r)
 }
 
+// GetPageStatistics operation middleware
+func (siw *ServerInterfaceWrapper) GetPageStatistics(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetPageStatisticsParams
+
+	// ------------- Optional query parameter "route" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "route", r.URL.Query(), &params.Route, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "route"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "route", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "integration" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "integration", r.URL.Query(), &params.Integration, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "integration"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "integration", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "severity" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "severity", r.URL.Query(), &params.Severity, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "severity"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "severity", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "urgent" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "urgent", r.URL.Query(), &params.Urgent, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "urgent"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "urgent", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "team" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "team", r.URL.Query(), &params.Team, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "team"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "team", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "reopened" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "reopened", r.URL.Query(), &params.Reopened, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "reopened"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "reopened", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "label" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "label", r.URL.Query(), &params.Label, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "label"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "label", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "first_acknowledged_by" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "first_acknowledged_by", r.URL.Query(), &params.FirstAcknowledgedBy, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "first_acknowledged_by"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "first_acknowledged_by", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "from" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "from", r.URL.Query(), &params.From, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "from"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "from", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "to" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "to", r.URL.Query(), &params.To, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "to"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "to", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetPageStatistics(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // CompletePasswordSetup operation middleware
 func (siw *ServerInterfaceWrapper) CompletePasswordSetup(w http.ResponseWriter, r *http.Request) {
 
@@ -23305,6 +23790,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/alert-group-counts", wrapper.GetAlertGroupCounts)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/alert-group-statistics", wrapper.GetAlertGroupStatistics)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/alert-group-actor-statistics", wrapper.GetAlertGroupActorStatistics)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/alert-title-statistics", wrapper.GetAlertTitleStatistics)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/page-statistics", wrapper.GetPageStatistics)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/alert-groups/{alert_group_id}", wrapper.GetAlertGroup)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/alert-groups/{alert_group_id}/alerts", wrapper.ListAlertGroupAlerts)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/alert-groups/{alert_group_id}/timeline", wrapper.GetAlertGroupTimeline)
@@ -25593,6 +26080,111 @@ type UnsnoozeAlertGroup429ApplicationProblemPlusJSONResponse struct {
 }
 
 func (response UnsnoozeAlertGroup429ApplicationProblemPlusJSONResponse) VisitUnsnoozeAlertGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAlertTitleStatisticsRequestObject struct {
+	Params GetAlertTitleStatisticsParams
+}
+
+type GetAlertTitleStatisticsResponseObject interface {
+	VisitGetAlertTitleStatisticsResponse(w http.ResponseWriter) error
+}
+
+type GetAlertTitleStatistics200JSONResponse AlertTitleStatistics
+
+func (response GetAlertTitleStatistics200JSONResponse) VisitGetAlertTitleStatisticsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAlertTitleStatistics400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response GetAlertTitleStatistics400ApplicationProblemPlusJSONResponse) VisitGetAlertTitleStatisticsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAlertTitleStatistics401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetAlertTitleStatistics401ApplicationProblemPlusJSONResponse) VisitGetAlertTitleStatisticsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAlertTitleStatistics403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response GetAlertTitleStatistics403ApplicationProblemPlusJSONResponse) VisitGetAlertTitleStatisticsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAlertTitleStatistics422ApplicationProblemPlusJSONResponse struct {
+	UnprocessableApplicationProblemPlusJSONResponse
+}
+
+func (response GetAlertTitleStatistics422ApplicationProblemPlusJSONResponse) VisitGetAlertTitleStatisticsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAlertTitleStatistics429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response GetAlertTitleStatistics429ApplicationProblemPlusJSONResponse) VisitGetAlertTitleStatisticsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
@@ -37215,6 +37807,111 @@ func (response ListSeverityValues429ApplicationProblemPlusJSONResponse) VisitLis
 	return err
 }
 
+type GetPageStatisticsRequestObject struct {
+	Params GetPageStatisticsParams
+}
+
+type GetPageStatisticsResponseObject interface {
+	VisitGetPageStatisticsResponse(w http.ResponseWriter) error
+}
+
+type GetPageStatistics200JSONResponse PageStatistics
+
+func (response GetPageStatistics200JSONResponse) VisitGetPageStatisticsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPageStatistics400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response GetPageStatistics400ApplicationProblemPlusJSONResponse) VisitGetPageStatisticsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPageStatistics401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetPageStatistics401ApplicationProblemPlusJSONResponse) VisitGetPageStatisticsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPageStatistics403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response GetPageStatistics403ApplicationProblemPlusJSONResponse) VisitGetPageStatisticsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPageStatistics422ApplicationProblemPlusJSONResponse struct {
+	UnprocessableApplicationProblemPlusJSONResponse
+}
+
+func (response GetPageStatistics422ApplicationProblemPlusJSONResponse) VisitGetPageStatisticsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPageStatistics429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response GetPageStatistics429ApplicationProblemPlusJSONResponse) VisitGetPageStatisticsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CompletePasswordSetupRequestObject struct {
 	Body *CompletePasswordSetupJSONRequestBody
 }
@@ -45460,6 +46157,9 @@ type StrictServerInterface interface {
 	// UnsnoozeAlertGroup Unsnooze
 	// (POST /alert-groups/{alert_group_id}/unsnooze)
 	UnsnoozeAlertGroup(ctx context.Context, request UnsnoozeAlertGroupRequestObject) (UnsnoozeAlertGroupResponseObject, error)
+	// GetAlertTitleStatistics Read the statistics of noisy alert titles
+	// (GET /alert-title-statistics)
+	GetAlertTitleStatistics(ctx context.Context, request GetAlertTitleStatisticsRequestObject) (GetAlertTitleStatisticsResponseObject, error)
 	// ListAuditLog List Audit log entries
 	// (GET /audit-log)
 	ListAuditLog(ctx context.Context, request ListAuditLogRequestObject) (ListAuditLogResponseObject, error)
@@ -45790,6 +46490,9 @@ type StrictServerInterface interface {
 	// ListSeverityValues List severity values seen
 	// (GET /organization/severity-values)
 	ListSeverityValues(ctx context.Context, request ListSeverityValuesRequestObject) (ListSeverityValuesResponseObject, error)
+	// GetPageStatistics Read the statistics of the people Paged
+	// (GET /page-statistics)
+	GetPageStatistics(ctx context.Context, request GetPageStatisticsRequestObject) (GetPageStatisticsResponseObject, error)
 	// CompletePasswordSetup Set a password from a setup link
 	// (POST /password-setups)
 	CompletePasswordSetup(ctx context.Context, request CompletePasswordSetupRequestObject) (CompletePasswordSetupResponseObject, error)
@@ -46582,6 +47285,32 @@ func (sh *strictHandler) UnsnoozeAlertGroup(w http.ResponseWriter, r *http.Reque
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(UnsnoozeAlertGroupResponseObject); ok {
 		if err := validResponse.VisitUnsnoozeAlertGroupResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetAlertTitleStatistics operation middleware
+func (sh *strictHandler) GetAlertTitleStatistics(w http.ResponseWriter, r *http.Request, params GetAlertTitleStatisticsParams) {
+	var request GetAlertTitleStatisticsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetAlertTitleStatistics(ctx, request.(GetAlertTitleStatisticsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetAlertTitleStatistics")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetAlertTitleStatisticsResponseObject); ok {
+		if err := validResponse.VisitGetAlertTitleStatisticsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -49685,6 +50414,32 @@ func (sh *strictHandler) ListSeverityValues(w http.ResponseWriter, r *http.Reque
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListSeverityValuesResponseObject); ok {
 		if err := validResponse.VisitListSeverityValuesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetPageStatistics operation middleware
+func (sh *strictHandler) GetPageStatistics(w http.ResponseWriter, r *http.Request, params GetPageStatisticsParams) {
+	var request GetPageStatisticsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetPageStatistics(ctx, request.(GetPageStatisticsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetPageStatistics")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetPageStatisticsResponseObject); ok {
+		if err := validResponse.VisitGetPageStatisticsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

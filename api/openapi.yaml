@@ -4599,13 +4599,18 @@ paths:
       summary: Read Alert Group statistics
       description: Number of Alert Groups, time to acknowledge and time to resolve (median and 95th percentile), as
         totals and per day of start, from the summary rows, one item per Route, per Integration or per Team as
-        `group_by` says. The period selects the Alert Groups that started in [`from`, `to`), not those whose lifetime
-        overlaps it, as the list's time range does. The filters `route`, `integration`, `severity`, `urgent`, `team`,
-        `reopened`, `label` and `first_acknowledged_by` combine with AND, matched as `listAlertGroups` matches them, for
-        every `group_by`; the filter of the kind of `group_by` also chooses the items (`team=mine` the caller's Teams).
-        Without it every Route, Integration or Team that is not deleted is an item, and each deleted one with Alert
-        Groups in the period. An Alert Group with Alerts from several Integrations counts for each, and one with several
-        Teams for each Team; one without a Team counts for no Team.
+        `group_by` says, or one item for the whole selection with `group_by=all`, its `subject` null. The period selects
+        the Alert Groups that started in [`from`, `to`), not those whose lifetime overlaps it, as the list's time range
+        does. The filters `route`, `integration`, `severity`, `urgent`, `team`, `reopened`, `label` and
+        `first_acknowledged_by` combine with AND, matched as `listAlertGroups` matches them, for every `group_by`; the
+        filter of the kind of `group_by` also chooses the items (`team=mine` the caller's Teams). Without it every Route,
+        Integration or Team that is not deleted is an item, and each deleted one with Alert Groups in the period. An
+        Alert Group with Alerts from several Integrations counts for each, and one with several Teams for each Team; one
+        without a Team counts for no Team. An Alert Group has one Route, so the `alert_group_count` of `group_by=all`
+        is the sum of those of `group_by=route` for the same period and filters, and with one `route` its item has the
+        totals, medians and 95th percentiles of that Route's item. Each day counts the critical Alert Groups apart
+        (`critical_count`); with `group_by=all` a period of one day or less, at most one calendar day in the time zone or
+        at most 24 hours, is split by hour instead (`per_hour`).
       x-permission: alert-groups:read
       x-listener: app
       security:
@@ -4615,13 +4620,14 @@ paths:
       - name: group_by
         in: query
         required: true
-        description: What one item stands for.
+        description: What one item stands for; `all` is one item for the whole selection.
         schema:
           type: string
           enum:
           - route
           - integration
           - team
+          - all
       - $ref: '#/components/parameters/StatisticsRoute'
       - $ref: '#/components/parameters/StatisticsIntegration'
       - $ref: '#/components/parameters/AgSeverity'
@@ -4632,11 +4638,7 @@ paths:
       - $ref: '#/components/parameters/AgFirstAcknowledgedBy'
       - $ref: '#/components/parameters/From'
       - $ref: '#/components/parameters/To'
-      - name: time_zone
-        in: query
-        description: IANA time zone that splits days; defaults to the Organization's.
-        schema:
-          type: string
+      - $ref: '#/components/parameters/StatisticsTimeZone'
       responses:
         '200':
           description: The statistics.
@@ -4698,6 +4700,104 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AlertGroupActorStatistics'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /alert-title-statistics:
+    get:
+      operationId: getAlertTitleStatistics
+      tags:
+      - Alert groups
+      summary: Read the statistics of noisy alert titles
+      description: 'The noisy alerts (C-40.FR-7): the titles of the Alert Groups that started in [`from`, `to`) and match
+        the filters, which combine with AND, matched as in `getAlertGroupStatistics`, each with the number of its Alert
+        Groups, the sum of their Reopen counts, those resolved without any acknowledgement, time to resolve and the
+        Routes they came through. A title is the `title` of the Alert Group as stored, whatever Route it came through;
+        the figures come from the summary rows and never from the Alerts inside Alert Groups. A title with a single
+        Alert Group is not listed. The items are complete up to `dashboard.noisy_alerts` titles and not paginated: by
+        the number of Alert Groups, most first; a tie by the sum of the Reopen counts, most first, then by title.
+        `time_zone` is taken as `getAlertGroupStatistics` takes it, so that one query string serves every read of the
+        dashboard; the titles have no days to split, and it changes no number.'
+      x-permission: alert-groups:read
+      x-listener: app
+      security:
+      - sessionCookie: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/StatisticsRoute'
+      - $ref: '#/components/parameters/StatisticsIntegration'
+      - $ref: '#/components/parameters/AgSeverity'
+      - $ref: '#/components/parameters/AgUrgent'
+      - $ref: '#/components/parameters/AgTeam'
+      - $ref: '#/components/parameters/AgReopened'
+      - $ref: '#/components/parameters/LabelMatchers'
+      - $ref: '#/components/parameters/AgFirstAcknowledgedBy'
+      - $ref: '#/components/parameters/From'
+      - $ref: '#/components/parameters/To'
+      - $ref: '#/components/parameters/StatisticsTimeZone'
+      responses:
+        '200':
+          description: The titles.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlertTitleStatistics'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /page-statistics:
+    get:
+      operationId: getPageStatistics
+      tags:
+      - Alert groups
+      summary: Read the statistics of the people Paged
+      description: 'Who was Paged (C-40.FR-6), the load of On-calls: for the Alert Groups that started in [`from`, `to`)
+        and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, one item per User whom a
+        Page of an Escalation chain named on at least one of them — the On-call of a Schedule, a chosen person, or a
+        person called through a Notification gateway, by a step or by a later action of their Notification rule —,
+        whenever the Page was made, also after `to`. A Page of a Team or of everyone in the chat names nobody and makes
+        no item; a person with a first acknowledgement and no Page is not an item either, as they are in
+        `getAlertGroupActorStatistics`. Deleted Users are not items. The Pages are kept with the summary rows of their
+        Alert Groups (`retention.alert_group_summaries`), so the period reaches as far back as the other statistics. The
+        items are complete, not paginated: by `paged_count` plus `calls_count`, most first, then by name regardless of
+        case, then by `public_id`.'
+      x-permission: alert-groups:read
+      x-listener: app
+      security:
+      - sessionCookie: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/StatisticsRoute'
+      - $ref: '#/components/parameters/StatisticsIntegration'
+      - $ref: '#/components/parameters/AgSeverity'
+      - $ref: '#/components/parameters/AgUrgent'
+      - $ref: '#/components/parameters/AgTeam'
+      - $ref: '#/components/parameters/AgReopened'
+      - $ref: '#/components/parameters/LabelMatchers'
+      - $ref: '#/components/parameters/AgFirstAcknowledgedBy'
+      - $ref: '#/components/parameters/From'
+      - $ref: '#/components/parameters/To'
+      responses:
+        '200':
+          description: The people Paged.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PageStatistics'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -9455,6 +9555,13 @@ components:
         type: array
         items:
           $ref: '#/components/schemas/PublicId'
+    StatisticsTimeZone:
+      name: time_zone
+      in: query
+      description: IANA time zone that splits days, and the hours of `group_by=all`; defaults to the Organization's. A
+        name that is not an IANA time zone is `422` `invalid_format`.
+      schema:
+        type: string
     AgSnoozedNoEnd:
       name: snoozed_no_end
       in: query
@@ -15679,6 +15786,7 @@ components:
       required:
       - date
       - alert_group_count
+      - critical_count
       - time_to_acknowledge
       - time_to_resolve
       properties:
@@ -15687,6 +15795,34 @@ components:
           format: date
         alert_group_count:
           type: integer
+        critical_count:
+          type: integer
+          description: The Alert Groups of the day whose Severity level is critical (C-26.FR-8), those that are Urgent;
+            the ones below critical are `alert_group_count` − `critical_count`.
+        time_to_acknowledge:
+          description: From the start of each Alert Group to its first acknowledgement; see `AlertGroupStatisticsItem`.
+          $ref: '#/components/schemas/DurationStats'
+        time_to_resolve:
+          $ref: '#/components/schemas/DurationStats'
+    StatisticsHour:
+      type: object
+      description: One hour of start, as `StatisticsDay` is one day.
+      required:
+      - hour
+      - alert_group_count
+      - critical_count
+      - time_to_acknowledge
+      - time_to_resolve
+      properties:
+        hour:
+          type: string
+          format: date-time
+          description: The start of the hour in the time zone of the request, as an instant in UTC.
+        alert_group_count:
+          type: integer
+        critical_count:
+          type: integer
+          description: The Alert Groups of the hour whose Severity level is critical (C-26.FR-8).
         time_to_acknowledge:
           description: From the start of each Alert Group to its first acknowledgement; see `AlertGroupStatisticsItem`.
           $ref: '#/components/schemas/DurationStats'
@@ -15706,6 +15842,7 @@ components:
           - route
           - integration
           - team
+          - all
         from:
           type: string
           format: date-time
@@ -15767,7 +15904,11 @@ components:
       - per_day
       properties:
         subject:
-          $ref: '#/components/schemas/EntityRef'
+          description: The Route, Integration or Team the item stands for; null for the one item of `group_by=all`, the
+            whole selection.
+          oneOf:
+          - $ref: '#/components/schemas/EntityRef'
+          - type: 'null'
         alert_group_count:
           type: integer
         time_to_acknowledge:
@@ -15779,8 +15920,127 @@ components:
           $ref: '#/components/schemas/DurationStats'
         per_day:
           type: array
+          description: The days of start in the time zone with Alert Groups, oldest first; empty when `per_hour` is
+            given.
           items:
             $ref: '#/components/schemas/StatisticsDay'
+        per_hour:
+          type: array
+          description: With `group_by=all` for a period of one day or less, in place of `per_day`; absent otherwise. A
+            period is one day or less when `to` is at most one calendar day after `from` in the time zone (25 hours on
+            the day a clock goes back) or at most 24 hours after it (a window across the night a clock goes forward).
+            The hours of start in the time zone that have Alert Groups, oldest first, so 25 at most.
+          items:
+            $ref: '#/components/schemas/StatisticsHour'
+    AlertTitleStatistics:
+      type: object
+      required:
+      - from
+      - to
+      - items
+      properties:
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        items:
+          type: array
+          description: Complete up to `dashboard.noisy_alerts` titles, not paginated; see `getAlertTitleStatistics` for
+            the order.
+          items:
+            $ref: '#/components/schemas/AlertTitleStatisticsItem'
+    AlertTitleStatisticsItem:
+      type: object
+      required:
+      - title
+      - alert_group_count
+      - reopen_count
+      - never_acknowledged_count
+      - time_to_resolve
+      - routes
+      properties:
+        title:
+          type: string
+          description: The title of the Alert Groups (C-09.FR-23), as stored.
+        alert_group_count:
+          type: integer
+          description: The Alert Groups of the title; always more than one.
+        reopen_count:
+          type: integer
+          description: The sum of the Reopen counts of its Alert Groups.
+        never_acknowledged_count:
+          type: integer
+          description: Its Alert Groups that are resolved and were never acknowledged.
+        time_to_resolve:
+          description: From the start to the resolve of each of its resolved Alert Groups.
+          $ref: '#/components/schemas/DurationStats'
+        routes:
+          type: array
+          description: The Routes its Alert Groups came through, deleted ones included, by name.
+          items:
+            $ref: '#/components/schemas/EntityRef'
+    PageStatistics:
+      type: object
+      required:
+      - from
+      - to
+      - outside_working_hours_since
+      - items
+      properties:
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        outside_working_hours_since:
+          description: When the Organization's Pages began to record whether they were made outside Working hours — the
+            time of its earliest Page with that record, whatever the period and the filters —, from which
+            `outside_working_hours_count` counts; null while no Page has it. The Pages made before it, by a version
+            that did not record it, count as inside Working hours.
+          oneOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+        items:
+          type: array
+          description: Complete, not paginated; see `getPageStatistics` for who is an item and the order.
+          items:
+            $ref: '#/components/schemas/PageStatisticsItem'
+    PageStatisticsItem:
+      type: object
+      required:
+      - user
+      - paged_count
+      - calls_count
+      - outside_working_hours_count
+      - not_reached_count
+      - acknowledged_first_count
+      properties:
+        user:
+          description: The User the Pages named; always of the kind `user`, with the login.
+          $ref: '#/components/schemas/ActorRef'
+        paged_count:
+          type: integer
+          description: The Pages by Mention that named the User.
+        calls_count:
+          type: integer
+          description: The Pages by a call through a Notification gateway that named the User, one per Page however many
+            Alert Groups its call combined (C-30.FR-4).
+        outside_working_hours_count:
+          type: integer
+          description: The Pages of both kinds made outside the Working hours of their chain's owning Team, else the
+            Organization's, as recorded on each Page when it was made, so that a later change of the Working hours
+            changes no count; a Page without the record, made before `outside_working_hours_since`, counts as inside.
+        not_reached_count:
+          type: integer
+          description: The Pages of both kinds that ended without reaching the User (C-32.FR-10).
+        acknowledged_first_count:
+          type: integer
+          description: The Alert Groups of the selection whose first acknowledgement the User made (C-09.FR-27), as
+            `getAlertGroupActorStatistics` counts them.
     LifecycleEvent:
       type: string
       description: |

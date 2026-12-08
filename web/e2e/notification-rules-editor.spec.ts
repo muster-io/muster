@@ -33,6 +33,7 @@ import {
   adminApi,
   advance,
   checkConnection,
+  chooseLanguage,
   confirmContact,
   createChain,
   dropRouting,
@@ -810,7 +811,7 @@ test("reads in Russian, with its plurals", async ({ page }) => {
     await editor.getByRole("button", { name: "Отмена" }).click();
     await expect(editor).toHaveCount(0);
   } finally {
-    await page.getByLabel(/^(Language|Язык)$/).selectOption("en");
+    await chooseLanguage(page, "en");
   }
 });
 

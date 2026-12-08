@@ -313,7 +313,7 @@ function Statistics() {
       <Loading />
     ) : (
       <StatisticsTable
-        groupBy={statistics.data.group_by}
+        groupBy={statistics.data.group_by === "all" ? by : statistics.data.group_by}
         items={statistics.data.items}
         busy={statistics.isPlaceholderData}
         empty={emptyText(t, by)}

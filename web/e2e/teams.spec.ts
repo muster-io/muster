@@ -17,6 +17,7 @@ import {
   TEAM_SPEC_PASSWORD,
   alertGroupOf,
   checkConnection,
+  chooseLanguage,
   connectionNamed,
   createChain,
   createRoute,
@@ -1138,7 +1139,7 @@ test("the Teams list shows each Team's On-call, and the Team page its On call no
     await shot(ru, "team-on-call-and-schedules-ru-360");
     expect(ruCsp).toEqual([]);
     await ru.goto("/profile");
-    await ru.getByLabel("Язык").selectOption("en");
+    await chooseLanguage(ru, "en");
     await context.close();
   } finally {
     await removeOnCall(admin, "oc-");
@@ -1259,7 +1260,7 @@ test("How to mention the Team has a field per Connection or the reason it has no
     await shot(ru, "team-how-to-mention-ru-360");
     expect(ruCsp).toEqual([]);
     await ru.goto("/profile");
-    await ru.getByLabel("Язык").selectOption("en");
+    await chooseLanguage(ru, "en");
     await context.close();
   } finally {
     await resetFakeSlack();
@@ -1366,7 +1367,7 @@ test("the Team page has Escalation chain of the Team with the chains it names an
     await shot(ru, "team-chains-ru-360");
     expect(ruCsp).toEqual([]);
     await ru.goto("/profile");
-    await ru.getByLabel(/^(Language|Язык)$/).selectOption("en");
+    await chooseLanguage(ru, "en");
     await phone.close();
   } finally {
     await removeChains(admin, "tmc-");

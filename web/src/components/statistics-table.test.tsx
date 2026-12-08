@@ -28,6 +28,7 @@ const ST: AlertGroupStatisticsItem = {
     {
       date: "2026-10-07",
       alert_group_count: 3,
+      critical_count: 0,
       time_to_acknowledge: NONE,
       time_to_resolve: { count: 3, median_seconds: 1200, p95_seconds: 1740 },
     },

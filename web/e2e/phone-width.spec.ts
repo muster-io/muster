@@ -22,6 +22,7 @@ import {
   adminApi,
   advance,
   alertGroupOf,
+  chooseLanguage,
   createRoute,
   deleteRoute,
   dropAssignees,
@@ -610,7 +611,7 @@ test("the editor of Notification rules fits 360 px and moves actions with its bu
     await editor.getByRole("button", { name: "Отмена" }).tap();
     await expect(editor).toHaveCount(0);
   } finally {
-    await page.getByLabel(/^(Language|Язык)$/).selectOption("en");
+    await chooseLanguage(page, "en");
   }
 });
 
