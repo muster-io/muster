@@ -41,7 +41,7 @@ export function MessageLayoutPage({ routeId }: { routeId: string }) {
           <ArrowLeftIcon aria-hidden="true" />
           <span className="min-w-0 wrap-anywhere">{route?.name ?? t("routes.edit.title")}</span>
         </Link>
-        <PageTitle docs="page.routes" id={PAGE_TITLE_ID}>
+        <PageTitle docs="page.message_layout" id={PAGE_TITLE_ID}>
           {route === undefined
             ? t("routes.messageLayout.title")
             : t("routes.messageLayout.pageTitle", { name: route.name })}

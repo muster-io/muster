@@ -17,7 +17,7 @@ files_touched:
   - example_test.go
 acceptance:
   - "[C-38.FR-6] `api/bridge.yaml` is Muster's copy from `master` byte for byte, `make spec-check` passes, and `make generate-check` finds `models.gen.go` current with `Layout.Order` and its element type; `Layout.Order` is nil when Muster sends none."
-  - "[C-38.FR-6] `PostMessage` and `EditMessage` of a `Messenger` receive the `order` that Muster sent, unchanged, and a request without it reaches them with it nil; a request whose `order` names a block other than `fields`, `text`, `labels` or `alerts` is refused as `invalid` before the messenger is called (`server_test.go`, `spec_test.go`)."
+  - "[C-38.FR-6] `PostMessage` and `EditMessage` of a `Messenger` receive the `order` that Muster sent, unchanged, and a request without it reaches them with it nil; a request whose `order` names a block other than `fields`, `text`, `labels` or `alerts`, or does not name each of them once, reaches them with `Layout` nil and its `body`, and the library logs one warning that says where and why, so the messenger never sees that `order` (`server_test.go`, `spec_test.go`)."
   - "[C-38.FR-6] `Example_layout` in `example_test.go` renders the blocks of a `layout` in the order of `order`, skipping an empty one, and falls back to its own order when `order` is nil; its output is checked, and README.md and `doc.go` say that a bridge that renders natively follows `order` and one that ignores it keeps its own order."
   - "[C-38.FR-6] `make ci conformance` passes, the conformance check from `ghcr.io/muster-io/muster:edge` included, and the release pull request that release-please opens names the property in its changelog."
 verify: "make ci conformance"

@@ -1517,6 +1517,7 @@
       "integrations": "Интеграции",
       "linkRules": "Правила ссылок",
       "lookupTables": "Таблицы соответствий",
+      "messageLayout": "Макет сообщения",
       "notificationGateway": "Шлюзы оповещений",
       "oidc": "Настройки входа через OIDC",
       "organization": {

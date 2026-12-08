@@ -10,7 +10,11 @@
 // preview of the built-in example; creates the Lookup table "dashboards" and the Link rule "Dashboard" that reads it.
 // The Default route is not edited. A second test makes the Team "payments", the Route "Infrastructure" and three
 // KubernetesContainerOOMKilled Alerts, and takes the four tabs of the preview of the Route's Root message against
-// their Alert Group, with the layout of each messenger. It deletes what it created.
+// their Alert Group, with the layout of each messenger. A third test opens the editor of the Route's message layout,
+// adds the fields "Firing / total" and the label namespace, moves the Alert list above the key labels, and takes the
+// editor with the preview of the three Alerts; then it takes the preview in the Telegram tab of a second Alert Group
+// of twelve Alerts with a long description, which Telegram's 4,096 characters cut ("Shortened: …"). It deletes what
+// it created.
 
 import { expect, type Locator, type Page } from "@playwright/test";
 
@@ -41,6 +45,11 @@ const INFRA_INTEGRATION = "infra-am";
 const INFRA_ROUTE = "Infrastructure";
 const INFRA_GROUP = "infra-oom";
 const OOM = "KubernetesContainerOOMKilled";
+const LONG_GROUP = "infra-oom-long";
+/** The description of the twelve Alerts of the long Alert Group: about 4,500 characters, over Telegram's limit alone. */
+const LONG_DESCRIPTION =
+  "Memory pressure on the node: the kernel kills containers that exceed their limit. ".repeat(55);
+const LONG_POD_TAIL = "-memory-limit".repeat(12);
 /** The pods of the three KubernetesContainerOOMKilled Alerts of the preview of the Root message. */
 /** The pod name that the capture would take for an id, as it is quoted in the layout's JSON and has 20 characters or more. */
 const POD_KEEP: [string, string][] = [['"checkout-worker-8e6a0"', '"checkout-worker-8e6a0"']];
@@ -62,6 +71,8 @@ const MENTIONS = Object.fromEntries(
 test.describe.configure({ mode: "serial" });
 
 let destinationId = "";
+let infraIntegrationId = "";
+let infraRouteId = "";
 
 async function cleanUp(): Promise<void> {
   const admin = await adminApi();
@@ -295,10 +306,12 @@ test("shows the Root message in Mattermost, Slack, Telegram and through a Bridge
       policy: profiles.items.find((p) => p.id === "paging")?.policy,
     });
     routeId = route.id;
+    infraRouteId = route.id;
   } finally {
     await admin.dispose();
   }
   const integrationId = await fakeIntegration(INFRA_INTEGRATION);
+  infraIntegrationId = integrationId;
   await fam("PUT", `/groups/${INFRA_GROUP}`, {
     receiver: INFRA_INTEGRATION,
     route: "{}",
@@ -348,5 +361,94 @@ test("shows the Root message in Mattermost, Slack, Telegram and through a Bridge
     locator: root,
     padding: 16,
     replace: [...POD_KEEP, ["http://localhost:8080", "https://muster.example.org"]],
+  });
+});
+
+test("edits the layout of a Route's message and previews a long Alert Group", async ({ page }) => {
+  test.setTimeout(240_000);
+  await fam("PUT", `/groups/${LONG_GROUP}`, {
+    receiver: INFRA_INTEGRATION,
+    route: "{}",
+    labels: { alertname: OOM },
+  });
+  for (let i = 1; i <= 12; i++) {
+    await fam("PUT", `/groups/${LONG_GROUP}/alerts/a${i}`, {
+      labels: {
+        severity: "warning",
+        system: "node",
+        team: "payments",
+        namespace: "checkout",
+        pod: `node-${String(i).padStart(2, "0")}${LONG_POD_TAIL}`,
+      },
+      annotations: {
+        summary: "Containers killed for memory",
+        description: LONG_DESCRIPTION,
+      },
+    });
+  }
+  await notify(infraIntegrationId, LONG_GROUP, { reason: "first notification" });
+  const admin = await adminApi();
+  try {
+    await expect
+      .poll(async () => {
+        const found = await admin.call<{ items: unknown[] }>(
+          "GET",
+          `/api/v1/integrations/${infraIntegrationId}/alerts?label=${encodeURIComponent('system="node"')}`,
+        );
+        return found.items.length;
+      })
+      .toBeGreaterThan(0);
+  } finally {
+    await admin.dispose();
+  }
+
+  await signInAdmin(page);
+  await page.goto(`/routes/${infraRouteId}`);
+  await page
+    .getByTestId("route-message-layout")
+    .getByRole("link", { name: "Message layout" })
+    .click();
+  const heading = page.getByRole("heading", {
+    name: `Message layout · Route ${INFRA_ROUTE}`,
+    level: 1,
+  });
+  await expect(heading).toBeVisible();
+  await expect(page.getByRole("link", { name: /^Guide: Message layout/ })).toHaveAttribute(
+    "href",
+    /\/configure\/messages-and-templates\/#message-layout$/,
+  );
+  const picker = page.getByTestId("layout-group-select");
+  const panel = page.getByTestId("layout-preview-panel");
+  const offered = async (alerts: string): Promise<string> => {
+    const option = picker.locator("option", { hasText: alerts });
+    await expect(option).toHaveCount(1);
+    return (await option.getAttribute("value")) ?? "";
+  };
+
+  await page.getByRole("button", { name: "+ field", exact: true }).click();
+  const fields = page.getByTestId("layout-fields-panel");
+  await fields.getByRole("button", { name: "Firing / total", exact: true }).click();
+  await fields.getByRole("button", { name: /^namespace — / }).click();
+  await page
+    .getByRole("listitem")
+    .filter({ has: page.getByRole("heading", { name: "Alert list", exact: true }) })
+    .getByRole("button", { name: "Move up", exact: true })
+    .click();
+  await picker.selectOption(await offered("3 Alerts"));
+  await expect(panel.getByTestId("layout-fields")).toContainText("Firing / total");
+  await expect(panel.getByTestId("layout-fields")).toContainText("namespace");
+  await scrollToTop(heading);
+  await capture(page, TEMPLATES, "11-message-layout-editor", {
+    waitFor: panel.getByTestId("layout-title"),
+  });
+
+  await picker.selectOption(await offered("12 Alerts"));
+  await page.getByRole("tab", { name: "Telegram", exact: true }).click();
+  await expect(page.getByTestId("layout-shortened")).toContainText("Shortened:");
+  await scrollToTop(panel);
+  await capture(page, TEMPLATES, "12-message-layout-preview-shortened", {
+    locator: panel,
+    padding: 16,
+    waitFor: page.getByTestId("layout-length"),
   });
 });
