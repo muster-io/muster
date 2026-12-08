@@ -951,10 +951,40 @@
     },
     "filters": {
       "done": "Show dashboard",
-      "firstAcknowledgedByHint": "Not applied to Open now and its links."
+      "firstAcknowledgedByHint": "Not applied to Open now and the links to the Alert Group list."
     },
     "hint": "Alert Groups that started in the period and match the filters, against the period of the same length just before it. Days are split in your time zone, {{timeZone}}.",
+    "noisy": {
+      "caption_one": "Noisy alerts: {{count}} title",
+      "caption_other": "Noisy alerts: {{count}} titles",
+      "empty": "No alert started more than one Alert Group in this period.",
+      "hint_one": "Up to {{count}} title with the most Alert Groups that started in the period, from their summary rows; a title with a single Alert Group is not listed. A title opens the Alert Group list searched by it with the dashboard's filters: the search also matches Alert Groups whose title or summary only contains it, and those whose lifetime overlaps the period.",
+      "hint_other": "Up to {{count}} titles with the most Alert Groups that started in the period, from their summary rows; a title with a single Alert Group is not listed. A title opens the Alert Group list searched by it with the dashboard's filters: the search also matches Alert Groups whose title or summary only contains it, and those whose lifetime overlaps the period.",
+      "neverAcknowledged": "Never acknowledged",
+      "reopens": "Reopens",
+      "routes": "Routes",
+      "title": "Noisy alerts"
+    },
     "openInStatistics": "Open in Statistics",
+    "paged": {
+      "calls": "Calls",
+      "captionDefault": "{{people}}, by Paged plus Calls, most first, then by name",
+      "empty": "Nobody was Paged in this period.",
+      "firstNote": "Acknowledged first: the Alert Groups whose first acknowledgement the person made. Only people who were Paged are listed here; By people on the statistics page lists everyone who acknowledged.",
+      "hint": "Pages of Escalation chains that named a person on the Alert Groups of the period, whenever they were made: Paged by a Mention, Calls through a Notification gateway, one per Page however many Alert Groups its call combined. Pages of a Team or of everyone in the chat name nobody and are not counted.",
+      "noChains": "No Escalation chain Pages anyone yet.",
+      "notes": "About the columns",
+      "notReached": "Not reached",
+      "onCallNote": "Time On-call is not shown: for a past period it would be computed from the current Rotation layers and Overrides, so it would change whenever a Schedule changes.",
+      "outsideNone": "No Page has recorded yet whether it was made outside Working hours; Pages made before Muster recorded it count as inside Working hours.",
+      "outsideNote": "Outside Working hours: by the Working hours of the chain's owning Team, else the Organization's, as they were when the Page was made.",
+      "outsideSince": "It counts from {{since}}; Pages made before then count as inside Working hours.",
+      "outsideWorkingHours": "Outside Working hours",
+      "paged": "Paged",
+      "people_one": "Who was Paged: {{count}} person",
+      "people_other": "Who was Paged: {{count}} people",
+      "title": "Who was Paged"
+    },
     "refresh": "Refresh",
     "title": "Dashboard",
     "tryAgain": "Try again"

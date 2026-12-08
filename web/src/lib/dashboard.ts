@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-// The dashboard of the Home page (C-40.FR-2, FR-4, FR-5, FR-8): what its parts ask the server for the period and the
+// The dashboard of the Home page (C-40.FR-2, FR-4 to FR-8): what its parts ask the server for the period and the
 // filters of the URL, the period of the same length just before it, the change of a figure against that period as
-// "+150 %" or "−2 min", the search of the links of "Open now" to the Alert Group list, and the days or hours of the chart
-// with those without Alert Groups filled in. The server counts a preset period with its own clock, the business clock,
-// so the previous period follows the bounds it answered with, never the browser's clock.
+// "+150 %" or "−2 min", the search of the links of "Open now" and of the noisy titles to the Alert Group list, the days or
+// hours of the chart with those without Alert Groups filled in, and the order of "Who was Paged". The server counts a
+// preset period with its own clock, the business clock, so the previous period and the time range of a title's link
+// follow the bounds it answered with, never the browser's clock.
 
 import { TZDate } from "@date-fns/tz";
 import { startOfHour } from "date-fns";
@@ -14,19 +15,31 @@ import type { TFunction } from "i18next";
 import {
   getAlertGroupCounts,
   getAlertGroupStatistics,
+  getAlertTitleStatistics,
   getGetAlertGroupCountsQueryKey,
+  getPageStatistics,
 } from "../api/gen/endpoints/alert-groups/alert-groups";
 import type {
   AlertGroupCounts,
   AlertGroupStatistics,
   AlertGroupStatisticsItem,
+  AlertTitleStatistics,
   DurationStats,
   GetAlertGroupCountsParams,
   GetAlertGroupStatisticsParams,
+  GetAlertTitleStatisticsParams,
+  GetPageStatisticsParams,
+  PageStatistics,
+  PageStatisticsItem,
   StatisticsDay,
   StatisticsHour,
 } from "../api/gen/model";
-import { type AlertGroupSearch, type AlertGroupTab, compact } from "./alert-group-search";
+import {
+  type AlertGroupSearch,
+  type AlertGroupTab,
+  compact,
+  textSearch,
+} from "./alert-group-search";
 import {
   DEFAULT_PERIOD,
   type PeriodFilterSearch,
@@ -38,6 +51,9 @@ import { dayIn, formatDuration, startOfDayIn } from "./time";
 
 /** dashboard.refresh_interval: how often the parts are read again while the page is visible. */
 export const DASHBOARD_REFRESH_MS = 5 * 60 * 1000;
+
+/** dashboard.noisy_alerts: how many titles "Noisy alerts" lists at most, as the server answers them. */
+export const NOISY_ALERTS = 10;
 
 const HOUR_MS = 60 * 60 * 1000;
 /** The minus sign of a change, as typography writes it. */
@@ -170,9 +186,9 @@ export type OpenNowKind =
   | Extract<AlertGroupTab, "firing" | "acknowledged" | "snoozed">
   | "unclaimed";
 
-/** The view of the Alert Group list a number of "Open now" opens, with the dashboard's filters and no period. */
-export function openNowSearch(search: PeriodFilterSearch, kind: OpenNowKind): AlertGroupSearch {
-  const view: AlertGroupSearch = {
+/** The filters of the links to the Alert Group list: the dashboard's, without "Acknowledged first by" (C-40.FR-2). */
+function listFilters(search: PeriodFilterSearch): AlertGroupSearch {
+  return {
     route: search.route,
     integration: search.integration,
     severity: search.severity,
@@ -181,7 +197,137 @@ export function openNowSearch(search: PeriodFilterSearch, kind: OpenNowKind): Al
     reopened: search.reopened,
     label: search.label,
   };
+}
+
+/** The view of the Alert Group list a number of "Open now" opens, with the dashboard's filters and no period. */
+export function openNowSearch(search: PeriodFilterSearch, kind: OpenNowKind): AlertGroupSearch {
+  const view = listFilters(search);
   return compact(kind === "unclaimed" ? { ...view, unclaimed: true } : { tab: kind, ...view });
+}
+
+/**
+ * The view of the Alert Group list a noisy title opens (C-40.FR-7): searched by the title, with the dashboard's filters
+ * and the time range of the period the server answered for. The list has no filter by exact title, so the search also
+ * matches the Alert Groups whose title or summary only contains it, and the range those whose lifetime overlaps it.
+ */
+export function noisyTitleSearch(
+  search: PeriodFilterSearch,
+  title: string,
+  bounds: { from: string; to: string },
+): AlertGroupSearch {
+  return textSearch(title, listFilters(search), bounds);
+}
+
+/** The read of "Who was Paged" for the period and the filters of the statistics of the whole selection. */
+export function pageStatisticsParams(
+  params: GetAlertGroupStatisticsParams,
+): GetPageStatisticsParams {
+  const { group_by: _all, time_zone: _zone, ...rest } = params;
+  return rest;
+}
+
+/** The read of "Noisy alerts" for the period and the filters of the statistics of the whole selection. */
+export function titleStatisticsParams(
+  params: GetAlertGroupStatisticsParams,
+): GetAlertTitleStatisticsParams {
+  const { group_by: _all, ...rest } = params;
+  return rest;
+}
+
+/** The query of "Who was Paged", under a key of the dashboard's own, which no hint of the live stream reads again. */
+export function pageStatisticsQuery(params: GetPageStatisticsParams) {
+  return {
+    queryKey: ["dashboard-page-statistics", params] as const,
+    queryFn: ({ signal }: { signal: AbortSignal }): Promise<PageStatistics> =>
+      getPageStatistics(params, { signal }),
+  };
+}
+
+/** The query of "Noisy alerts", under a key of the dashboard's own, which no hint of the live stream reads again. */
+export function titleStatisticsQuery(params: GetAlertTitleStatisticsParams) {
+  return {
+    queryKey: ["dashboard-title-statistics", params] as const,
+    queryFn: ({ signal }: { signal: AbortSignal }): Promise<AlertTitleStatistics> =>
+      getAlertTitleStatistics(params, { signal }),
+  };
+}
+
+/** The columns of "Who was Paged", each of which sorts. */
+export const PAGED_COLUMNS = [
+  "name",
+  "paged",
+  "calls",
+  "outside_working_hours",
+  "not_reached",
+  "acknowledged_first",
+] as const;
+export type PagedColumn = (typeof PAGED_COLUMNS)[number];
+
+/** A sorting of "Who was Paged" chosen by a header; none is the server's order, "Paged" plus "Calls", most first. */
+export interface PagedSort {
+  column: PagedColumn;
+  descending: boolean;
+}
+
+function pagedValue(item: PageStatisticsItem, column: Exclude<PagedColumn, "name">): number {
+  switch (column) {
+    case "paged":
+      return item.paged_count;
+    case "calls":
+      return item.calls_count;
+    case "outside_working_hours":
+      return item.outside_working_hours_count;
+    case "not_reached":
+      return item.not_reached_count;
+    default:
+      return item.acknowledged_first_count;
+  }
+}
+
+function byName(a: PageStatisticsItem, b: PageStatisticsItem): number {
+  const name = a.user.name.localeCompare(b.user.name, undefined, { sensitivity: "base" });
+  if (name !== 0) {
+    return name;
+  }
+  return a.user.id < b.user.id ? -1 : a.user.id > b.user.id ? 1 : 0;
+}
+
+/** The order of the server: "Paged" plus "Calls", most first, then by name regardless of case, then by public_id. */
+function byLoad(a: PageStatisticsItem, b: PageStatisticsItem): number {
+  const load = b.paged_count + b.calls_count - (a.paged_count + a.calls_count);
+  return load === 0 ? byName(a, b) : load;
+}
+
+/** The rows in the order of the sorting; ties of a column keep the order of "Paged" plus "Calls", then of the name. */
+export function sortPaged(
+  items: readonly PageStatisticsItem[],
+  sort: PagedSort | undefined,
+): PageStatisticsItem[] {
+  const ordered = items.toSorted(byLoad);
+  if (sort === undefined) {
+    return ordered;
+  }
+  const { column, descending } = sort;
+  const compare =
+    column === "name"
+      ? byName
+      : (a: PageStatisticsItem, b: PageStatisticsItem) =>
+          pagedValue(a, column) - pagedValue(b, column);
+  return ordered
+    .map((item, index) => ({ item, index }))
+    .toSorted((a, b) => {
+      const order = compare(a.item, b.item);
+      return order === 0 ? a.index - b.index : descending ? -order : order;
+    })
+    .map((x) => x.item);
+}
+
+/** The sorting a press on a header gives: the other direction on the sorted column, else names A to Z and most first. */
+export function nextPagedSort(sort: PagedSort | undefined, column: PagedColumn): PagedSort {
+  if (sort?.column === column) {
+    return { column, descending: !sort.descending };
+  }
+  return { column, descending: column !== "name" };
 }
 
 /** The change of a count in percent of the previous one; none when the previous period has no Alert Groups. */
