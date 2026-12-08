@@ -3299,6 +3299,10 @@ channel. CI runs against a fake. See <a href="../../messengers/slack/">Slack</a>
 line is <code>WARN</code> while migrations remain, <code>OK</code> once <code>muster migrate</code> or a replica's start has applied them, and <code>FAIL</code>
 while the schema is still dirty.</p>
 <dl>
+<dt>0.2.2</dt>
+<dd>Migration 0062 adds the message layout of a Route's own, <code>routes.message_layout</code>, null on every existing Route,
+which then follows Muster's default layout as before. It is expand only: a 0.2.1 replica that still runs during a
+rolling update neither reads nor writes the column, and the Root messages it renders keep the default layout.</dd>
 <dt>0.2.1</dt>
 <dd>
 <p>Migration 0058 keeps with each Page the types of the Destinations of its Thread replies, which "How it went" and

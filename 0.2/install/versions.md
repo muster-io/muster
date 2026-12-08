@@ -79,6 +79,11 @@ After a recovery from a failed migration below, run [`muster doctor`](../operati
 line is `WARN` while migrations remain, `OK` once `muster migrate` or a replica's start has applied them, and `FAIL`
 while the schema is still dirty.
 
+0.2.2
+:   Migration 0062 adds the message layout of a Route's own, `routes.message_layout`, null on every existing Route,
+    which then follows Muster's default layout as before. It is expand only: a 0.2.1 replica that still runs during a
+    rolling update neither reads nor writes the column, and the Root messages it renders keep the default layout.
+
 0.2.1
 :   Migration 0058 keeps with each Page the types of the Destinations of its Thread replies, which "How it went" and
     the Timeline name, for example in "no linked Mattermost or Telegram account". Thread replies are deleted

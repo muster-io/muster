@@ -1,7 +1,7 @@
 openapi: 3.1.2
 info:
   title: Muster API
-  version: 0.2.1 # x-release-please-version
+  version: 0.2.2 # x-release-please-version
   summary: Muster L1 API
   description: |-
     Spec-first contract of Muster L1: alert grouping and on-call after Alertmanager.
@@ -4599,13 +4599,18 @@ paths:
       summary: Read Alert Group statistics
       description: Number of Alert Groups, time to acknowledge and time to resolve (median and 95th percentile), as
         totals and per day of start, from the summary rows, one item per Route, per Integration or per Team as
-        `group_by` says. The period selects the Alert Groups that started in [`from`, `to`), not those whose lifetime
-        overlaps it, as the list's time range does. The filters `route`, `integration`, `severity`, `urgent`, `team`,
-        `reopened`, `label` and `first_acknowledged_by` combine with AND, matched as `listAlertGroups` matches them, for
-        every `group_by`; the filter of the kind of `group_by` also chooses the items (`team=mine` the caller's Teams).
-        Without it every Route, Integration or Team that is not deleted is an item, and each deleted one with Alert
-        Groups in the period. An Alert Group with Alerts from several Integrations counts for each, and one with several
-        Teams for each Team; one without a Team counts for no Team.
+        `group_by` says, or one item for the whole selection with `group_by=all`, its `subject` null. The period selects
+        the Alert Groups that started in [`from`, `to`), not those whose lifetime overlaps it, as the list's time range
+        does. The filters `route`, `integration`, `severity`, `urgent`, `team`, `reopened`, `label` and
+        `first_acknowledged_by` combine with AND, matched as `listAlertGroups` matches them, for every `group_by`; the
+        filter of the kind of `group_by` also chooses the items (`team=mine` the caller's Teams). Without it every Route,
+        Integration or Team that is not deleted is an item, and each deleted one with Alert Groups in the period. An
+        Alert Group with Alerts from several Integrations counts for each, and one with several Teams for each Team; one
+        without a Team counts for no Team. An Alert Group has one Route, so the `alert_group_count` of `group_by=all`
+        is the sum of those of `group_by=route` for the same period and filters, and with one `route` its item has the
+        totals, medians and 95th percentiles of that Route's item. Each day counts the critical Alert Groups apart
+        (`critical_count`); with `group_by=all` a period of one day or less, at most one calendar day in the time zone or
+        at most 24 hours, is split by hour instead (`per_hour`).
       x-permission: alert-groups:read
       x-listener: app
       security:
@@ -4615,13 +4620,14 @@ paths:
       - name: group_by
         in: query
         required: true
-        description: What one item stands for.
+        description: What one item stands for; `all` is one item for the whole selection.
         schema:
           type: string
           enum:
           - route
           - integration
           - team
+          - all
       - $ref: '#/components/parameters/StatisticsRoute'
       - $ref: '#/components/parameters/StatisticsIntegration'
       - $ref: '#/components/parameters/AgSeverity'
@@ -4632,11 +4638,7 @@ paths:
       - $ref: '#/components/parameters/AgFirstAcknowledgedBy'
       - $ref: '#/components/parameters/From'
       - $ref: '#/components/parameters/To'
-      - name: time_zone
-        in: query
-        description: IANA time zone that splits days; defaults to the Organization's.
-        schema:
-          type: string
+      - $ref: '#/components/parameters/StatisticsTimeZone'
       responses:
         '200':
           description: The statistics.
@@ -4698,6 +4700,104 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AlertGroupActorStatistics'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /alert-title-statistics:
+    get:
+      operationId: getAlertTitleStatistics
+      tags:
+      - Alert groups
+      summary: Read the statistics of noisy alert titles
+      description: 'The noisy alerts (C-40.FR-7): the titles of the Alert Groups that started in [`from`, `to`) and match
+        the filters, which combine with AND, matched as in `getAlertGroupStatistics`, each with the number of its Alert
+        Groups, the sum of their Reopen counts, those resolved without any acknowledgement, time to resolve and the
+        Routes they came through. A title is the `title` of the Alert Group as stored, whatever Route it came through;
+        the figures come from the summary rows and never from the Alerts inside Alert Groups. A title with a single
+        Alert Group is not listed. The items are complete up to `dashboard.noisy_alerts` titles and not paginated: by
+        the number of Alert Groups, most first; a tie by the sum of the Reopen counts, most first, then by title.
+        `time_zone` is taken as `getAlertGroupStatistics` takes it, so that one query string serves every read of the
+        dashboard; the titles have no days to split, and it changes no number.'
+      x-permission: alert-groups:read
+      x-listener: app
+      security:
+      - sessionCookie: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/StatisticsRoute'
+      - $ref: '#/components/parameters/StatisticsIntegration'
+      - $ref: '#/components/parameters/AgSeverity'
+      - $ref: '#/components/parameters/AgUrgent'
+      - $ref: '#/components/parameters/AgTeam'
+      - $ref: '#/components/parameters/AgReopened'
+      - $ref: '#/components/parameters/LabelMatchers'
+      - $ref: '#/components/parameters/AgFirstAcknowledgedBy'
+      - $ref: '#/components/parameters/From'
+      - $ref: '#/components/parameters/To'
+      - $ref: '#/components/parameters/StatisticsTimeZone'
+      responses:
+        '200':
+          description: The titles.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlertTitleStatistics'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /page-statistics:
+    get:
+      operationId: getPageStatistics
+      tags:
+      - Alert groups
+      summary: Read the statistics of the people Paged
+      description: 'Who was Paged (C-40.FR-6), the load of On-calls: for the Alert Groups that started in [`from`, `to`)
+        and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, one item per User whom a
+        Page of an Escalation chain named on at least one of them — the On-call of a Schedule, a chosen person, or a
+        person called through a Notification gateway, by a step or by a later action of their Notification rule —,
+        whenever the Page was made, also after `to`. A Page of a Team or of everyone in the chat names nobody and makes
+        no item; a person with a first acknowledgement and no Page is not an item either, as they are in
+        `getAlertGroupActorStatistics`. Deleted Users are not items. The Pages are kept with the summary rows of their
+        Alert Groups (`retention.alert_group_summaries`), so the period reaches as far back as the other statistics. The
+        items are complete, not paginated: by `paged_count` plus `calls_count`, most first, then by name regardless of
+        case, then by `public_id`.'
+      x-permission: alert-groups:read
+      x-listener: app
+      security:
+      - sessionCookie: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/StatisticsRoute'
+      - $ref: '#/components/parameters/StatisticsIntegration'
+      - $ref: '#/components/parameters/AgSeverity'
+      - $ref: '#/components/parameters/AgUrgent'
+      - $ref: '#/components/parameters/AgTeam'
+      - $ref: '#/components/parameters/AgReopened'
+      - $ref: '#/components/parameters/LabelMatchers'
+      - $ref: '#/components/parameters/AgFirstAcknowledgedBy'
+      - $ref: '#/components/parameters/From'
+      - $ref: '#/components/parameters/To'
+      responses:
+        '200':
+          description: The people Paged.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PageStatistics'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -6196,7 +6296,9 @@ paths:
         ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`.
         A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one
         test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test
-        cannot show that presses reach Muster.
+        cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's
+        default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with
+        the Alert Group its preview shows, of any Route (C-38.FR-17).
       x-permission: destinations:test
       x-listener: app
       security:
@@ -6858,7 +6960,9 @@ paths:
       summary: Render a template against a sample
       description: Parses and renders a template in the sandbox against a recent Stored Snapshot, an Alert Group or a built-in
         example. Template errors are returned in `errors` with their position, not as a Problem, so an editor can show them
-        next to the preview.
+        next to the preview. A Root message also renders with an unsaved message layout and the button set of a
+        Destination, and returns the payload of its messenger, the number of Slack blocks and what shortening cut
+        (C-38.FR-10 to FR-12). Nothing is sent and nothing is written.
       x-permission: templates:preview
       x-listener: app
       security:
@@ -6886,6 +6990,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
         '429':
           $ref: '#/components/responses/TooManyRequests'
   /me/account-links:
@@ -9455,6 +9561,13 @@ components:
         type: array
         items:
           $ref: '#/components/schemas/PublicId'
+    StatisticsTimeZone:
+      name: time_zone
+      in: query
+      description: IANA time zone that splits days, and the hours of `group_by=all`; defaults to the Organization's. A
+        name that is not an IANA time zone is `422` `invalid_format`.
+      schema:
+        type: string
     AgSnoozedNoEnd:
       name: snoozed_no_end
       in: query
@@ -14229,6 +14342,22 @@ components:
             is ignored.'
           items:
             type: string
+        own_message_layout:
+          type: boolean
+          description: Whether the Route has a message layout of its own (`route.message_layout`, C-38.FR-1). False, the
+            default of a create, follows Muster's default, the layout of C-29.FR-1, which later releases may improve, and
+            ignores `message_layout`; an update that omits it keeps it. Setting it false is "Reset to default", which keeps
+            "Labels in the message" and their own setting as they are and keeps no earlier layout (C-38.FR-5).
+        message_layout:
+          $ref: '#/components/schemas/RouteMessageLayout'
+          description: 'The message layout of the Route''s Root messages in every Destination of the Route (C-38.FR-1,
+            FR-2). Read only when `own_message_layout` is true, and then required unless the Route already has a layout
+            of its own, which an update that omits it keeps; refused as `RouteMessageLayout` says. A read gives the
+            effective layout: the Route''s own, or while `own_message_layout` is false Muster''s default as it is now,
+            and a change of the default does not change the Route''s ETag; sent back with `own_message_layout` false, it
+            is ignored (C-38.FR-15). A change of the stored layout, or a reset, re-renders the open Root messages of the
+            Route Quietly (C-38.FR-14). The Audit log''s diff records it whole at `/message_layout`, Muster''s default as
+            it was then on the side without a layout of its own.'
         policy:
           $ref: '#/components/schemas/RoutePolicy'
         managed_by:
@@ -14309,6 +14438,8 @@ components:
         - owning_team
         - own_message_labels
         - message_labels
+        - own_message_layout
+        - message_layout
         - created_at
         - etag
         properties:
@@ -14378,6 +14509,101 @@ components:
         alert_group_count:
           type: integer
           description: How many of the Route's recent Alert Groups have an Alert with the label.
+    RouteMessageLayout:
+      type: object
+      description: 'The message layout of a Route (`route.message_layout`, C-38.FR-2): the order of the four movable
+        blocks between the title and the notices of a Root message, the fields of the Fields block, and whether the
+        summary, the description, the key labels, the Alert list and the other links show. The title with the status,
+        the notices, the people and the footer, the buttons and "Open in Muster" always show. Only the names of the
+        blocks and of the fields of the catalogue are enums, which request validation refuses with `400`
+        `invalid_format`; the label name of a field, the number of fields and the bounds of `alerts_listed` are checked
+        by the domain with `422` at their pointers, so this schema has no `pattern`, `maxItems`, `minimum` or `maximum`
+        for them (C-38.FR-4).'
+      required:
+      - order
+      - fields
+      - show_summary
+      - show_description
+      - show_labels
+      - show_alerts
+      - alerts_listed
+      - show_links
+      properties:
+        order:
+          type: array
+          description: The four movable blocks in the layout's order, hidden ones included, so that showing a block
+            again puts it back; Muster's default is `fields`, `text`, `labels`, `alerts`. A block given twice is refused
+            with `422` `duplicate` at `/message_layout/order/{i}`, and an order without all four with `422`
+            `invalid_format` at `/message_layout/order`.
+          items:
+            $ref: '#/components/schemas/RouteMessageLayoutBlock'
+        fields:
+          type: array
+          description: The fields of the Fields block in their order (Muster's default `severity`, `route`, `teams`,
+            `started`), at most `message.layout_fields` (10, the `fields` Slack takes in one `section`), more refused
+            with `422` `too_long` at `/message_layout/fields`. Each field appears once, a label field once per label; a
+            field given twice is refused with `422` `duplicate` at `/message_layout/fields/{i}`.
+          items:
+            $ref: '#/components/schemas/RouteMessageLayoutField'
+        show_summary:
+          type: boolean
+          description: Whether the Text block shows the Alert Group's `summary`.
+        show_description:
+          type: boolean
+          description: Whether the Text block shows the `description` annotation of the first Alert that has one.
+        show_labels:
+          type: boolean
+          description: Whether the Key labels block shows; the labels it lists stay the Route's "Labels in the message"
+            (`own_message_labels`, `message_labels`), of which the layout holds no copy.
+        show_alerts:
+          type: boolean
+          description: Whether the Alert list block shows.
+        alerts_listed:
+          type: integer
+          description: 'The values the Alert list names before "…and K more" (`route.message_layout_alerts_listed`), from
+            1 to 20, otherwise refused with `422` `out_of_range` at `/message_layout/alerts_listed`; Muster''s default
+            lists `message.compact_alerts_listed` (5).'
+        show_links:
+          type: boolean
+          description: Whether the other links show after "Open in Muster" (C-12.FR-9) — Runbook, Dashboard, Source and
+            the Link rules; "Open in Muster" always shows.
+    RouteMessageLayoutBlock:
+      type: string
+      description: A movable block of a message layout (C-38.FR-2) — the fields, the text (the summary and the
+        description), the key labels and the Alert list.
+      enum:
+      - fields
+      - text
+      - labels
+      - alerts
+    RouteMessageLayoutField:
+      type: object
+      description: A field of the Fields block of a message layout (C-38.FR-2).
+      required:
+      - field
+      properties:
+        field:
+          $ref: '#/components/schemas/RouteMessageLayoutFieldName'
+        label:
+          type: string
+          description: 'For the field `label` only, and required there: the name of the label shown as its value, as "N
+            values" when the firing Alerts differ, left out when no Alert has it, and then left out of the key labels.
+            An empty name, or one with a space, a control character, a backtick or any of `{}!=~,\"''` — a name that
+            Alertmanager''s matchers do not take without quotes — is refused with `422` `invalid_format` at
+            `/message_layout/fields/{i}/label`, as is a label given on another field; an empty `label` on another
+            field is no label, and a read leaves it out.'
+    RouteMessageLayoutFieldName:
+      type: string
+      description: 'A field of the catalogue of a message layout (C-38.FR-2): Severity, Route, Teams (left out when the
+        Alert Group has none), Started, "Firing / total" (`firing_total`, the firing Alerts and all Alerts of the Alert
+        Group) and a label by its name (`label`).'
+      enum:
+      - severity
+      - route
+      - teams
+      - started
+      - firing_total
+      - label
     MessageLayout:
       type: object
       description: The content of a Root message as structured, plain-text data (C-29.FR-1, FR-8), the same that the
@@ -14404,9 +14630,22 @@ components:
           description: The title without the number.
         status:
           $ref: '#/components/schemas/MessageLayoutStatus'
+        order:
+          type: array
+          description: The four movable blocks in the order of the Route's message layout, each once, hidden ones
+            included, as the Bridge protocol's `layout.order` carries them (C-38.FR-6). A hidden block keeps its place
+            and is empty in the layout — an empty `fields` or `labels`, an empty `summary` and `description`, or a null
+            `alerts`. The title with the status, the notices, the people, the buttons and the links are not in it, since
+            they never move (C-38.FR-2).
+          minItems: 4
+          maxItems: 4
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/RouteMessageLayoutBlock'
         fields:
           type: array
-          description: Severity, Route, Teams (left out when the Alert Group has none) and Started.
+          description: The fields of the Route's message layout in its order (C-38.FR-2), by default Severity, Route,
+            Teams (left out when the Alert Group has none) and Started; a label field is the label's name and its value.
           items:
             $ref: '#/components/schemas/MessageLayoutField'
         summary:
@@ -15679,6 +15918,7 @@ components:
       required:
       - date
       - alert_group_count
+      - critical_count
       - time_to_acknowledge
       - time_to_resolve
       properties:
@@ -15687,6 +15927,34 @@ components:
           format: date
         alert_group_count:
           type: integer
+        critical_count:
+          type: integer
+          description: The Alert Groups of the day whose Severity level is critical (C-26.FR-8), those that are Urgent;
+            the ones below critical are `alert_group_count` − `critical_count`.
+        time_to_acknowledge:
+          description: From the start of each Alert Group to its first acknowledgement; see `AlertGroupStatisticsItem`.
+          $ref: '#/components/schemas/DurationStats'
+        time_to_resolve:
+          $ref: '#/components/schemas/DurationStats'
+    StatisticsHour:
+      type: object
+      description: One hour of start, as `StatisticsDay` is one day.
+      required:
+      - hour
+      - alert_group_count
+      - critical_count
+      - time_to_acknowledge
+      - time_to_resolve
+      properties:
+        hour:
+          type: string
+          format: date-time
+          description: The start of the hour in the time zone of the request, as an instant in UTC.
+        alert_group_count:
+          type: integer
+        critical_count:
+          type: integer
+          description: The Alert Groups of the hour whose Severity level is critical (C-26.FR-8).
         time_to_acknowledge:
           description: From the start of each Alert Group to its first acknowledgement; see `AlertGroupStatisticsItem`.
           $ref: '#/components/schemas/DurationStats'
@@ -15706,6 +15974,7 @@ components:
           - route
           - integration
           - team
+          - all
         from:
           type: string
           format: date-time
@@ -15767,7 +16036,11 @@ components:
       - per_day
       properties:
         subject:
-          $ref: '#/components/schemas/EntityRef'
+          description: The Route, Integration or Team the item stands for; null for the one item of `group_by=all`, the
+            whole selection.
+          oneOf:
+          - $ref: '#/components/schemas/EntityRef'
+          - type: 'null'
         alert_group_count:
           type: integer
         time_to_acknowledge:
@@ -15779,8 +16052,127 @@ components:
           $ref: '#/components/schemas/DurationStats'
         per_day:
           type: array
+          description: The days of start in the time zone with Alert Groups, oldest first; empty when `per_hour` is
+            given.
           items:
             $ref: '#/components/schemas/StatisticsDay'
+        per_hour:
+          type: array
+          description: With `group_by=all` for a period of one day or less, in place of `per_day`; absent otherwise. A
+            period is one day or less when `to` is at most one calendar day after `from` in the time zone (25 hours on
+            the day a clock goes back) or at most 24 hours after it (a window across the night a clock goes forward).
+            The hours of start in the time zone that have Alert Groups, oldest first, so 25 at most.
+          items:
+            $ref: '#/components/schemas/StatisticsHour'
+    AlertTitleStatistics:
+      type: object
+      required:
+      - from
+      - to
+      - items
+      properties:
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        items:
+          type: array
+          description: Complete up to `dashboard.noisy_alerts` titles, not paginated; see `getAlertTitleStatistics` for
+            the order.
+          items:
+            $ref: '#/components/schemas/AlertTitleStatisticsItem'
+    AlertTitleStatisticsItem:
+      type: object
+      required:
+      - title
+      - alert_group_count
+      - reopen_count
+      - never_acknowledged_count
+      - time_to_resolve
+      - routes
+      properties:
+        title:
+          type: string
+          description: The title of the Alert Groups (C-09.FR-23), as stored.
+        alert_group_count:
+          type: integer
+          description: The Alert Groups of the title; always more than one.
+        reopen_count:
+          type: integer
+          description: The sum of the Reopen counts of its Alert Groups.
+        never_acknowledged_count:
+          type: integer
+          description: Its Alert Groups that are resolved and were never acknowledged.
+        time_to_resolve:
+          description: From the start to the resolve of each of its resolved Alert Groups.
+          $ref: '#/components/schemas/DurationStats'
+        routes:
+          type: array
+          description: The Routes its Alert Groups came through, deleted ones included, by name.
+          items:
+            $ref: '#/components/schemas/EntityRef'
+    PageStatistics:
+      type: object
+      required:
+      - from
+      - to
+      - outside_working_hours_since
+      - items
+      properties:
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        outside_working_hours_since:
+          description: When the Organization's Pages began to record whether they were made outside Working hours — the
+            time of its earliest Page with that record, whatever the period and the filters —, from which
+            `outside_working_hours_count` counts; null while no Page has it. The Pages made before it, by a version
+            that did not record it, count as inside Working hours.
+          oneOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+        items:
+          type: array
+          description: Complete, not paginated; see `getPageStatistics` for who is an item and the order.
+          items:
+            $ref: '#/components/schemas/PageStatisticsItem'
+    PageStatisticsItem:
+      type: object
+      required:
+      - user
+      - paged_count
+      - calls_count
+      - outside_working_hours_count
+      - not_reached_count
+      - acknowledged_first_count
+      properties:
+        user:
+          description: The User the Pages named; always of the kind `user`, with the login.
+          $ref: '#/components/schemas/ActorRef'
+        paged_count:
+          type: integer
+          description: The Pages by Mention that named the User.
+        calls_count:
+          type: integer
+          description: The Pages by a call through a Notification gateway that named the User, one per Page however many
+            Alert Groups its call combined (C-30.FR-4).
+        outside_working_hours_count:
+          type: integer
+          description: The Pages of both kinds made outside the Working hours of their chain's owning Team, else the
+            Organization's, as recorded on each Page when it was made, so that a later change of the Working hours
+            changes no count; a Page without the record, made before `outside_working_hours_since`, counts as inside.
+        not_reached_count:
+          type: integer
+          description: The Pages of both kinds that ended without reaching the User (C-32.FR-10).
+        acknowledged_first_count:
+          type: integer
+          description: The Alert Groups of the selection whose first acknowledgement the User made (C-09.FR-27), as
+            `getAlertGroupActorStatistics` counts them.
     LifecycleEvent:
       type: string
       description: |
@@ -19777,7 +20169,11 @@ components:
           type:
           - string
           - 'null'
-          description: A recent Alert Group of one of the Destination's Routes; required for `alert_group`.
+          description: A recent Alert Group of one of the Destination's Routes; required for `alert_group`. A test with
+            a `message_layout` takes any Alert Group of the Organization that the preview offers, of whichever Route
+            (C-16.FR-1 as revised for L2, C-38.FR-17); one resolved past `retention.alert_details`, whose details are
+            removed, is then refused with `422` `unknown_id` at `/source/alert_group_id`, as the preview refuses it
+            (C-38.FR-11).
     DestinationTestRequest:
       type: object
       required:
@@ -19785,6 +20181,25 @@ components:
       properties:
         source:
           $ref: '#/components/schemas/TestSource'
+        message_layout:
+          description: The unsaved message layout of the Route `route_id` that the message layout editor sends a test
+            message with (C-38.FR-17); null or absent renders with the saved layout of the source — the layout of the
+            Alert Group's Route, or Muster's default for the example, whatever the Default route saved (C-38.FR-7). It is
+            checked as a save of the Route checks it, with `422` at its pointers under `/message_layout` (C-38.FR-4).
+            With it, the source may be an Alert Group of any Route, rendered as if the Route `route_id` had taken it, as
+            the preview renders it (C-38.FR-10) — its status, Alerts, Owner or Assignees, notices and links, with the
+            Route's language, templates, Snooze durations, "Labels in the message" and this layout. The test message
+            mentions nobody and changes no Desired state and no Route; the Audit log entry `destination.tested` records
+            the layout as given, with the Route, and it is stored nowhere else. An outgoing webhook ignores the layout
+            and runs its steps as before.
+          oneOf:
+          - $ref: '#/components/schemas/RouteMessageLayout'
+          - type: 'null'
+        route_id:
+          description: The Route the `message_layout` belongs to, one of the Destination's Routes; required with
+            `message_layout` (`422` `required` at `/route_id`), and a Route that is not one of the Destination's is
+            refused with `422` `unknown_id` at `/route_id`. Ignored without `message_layout`.
+          $ref: '#/components/schemas/NullablePublicId'
     RenderedRequest:
       type: object
       description: A request as it would be or was sent, with Secrets, the Signing secret and tokens masked.
@@ -20282,6 +20697,11 @@ components:
           description: A recent Stored Snapshot as the sample. Without a sample the most recent ones the Route took are used
             (`template.dry_run_sample`), or a built-in example.
         alert_group_id:
+          description: An Alert Group of the Organization as the sample, of any Route (C-38.FR-11). With a `route_id`
+            it renders as if that Route had taken it — its status, Alerts, Owner or Assignees, notices and links, in the
+            Route's language, layout, Snooze durations and "Labels in the message" (C-38.FR-10). A resolved Alert Group
+            whose details are removed, past `retention.alert_details`, is refused with `422` `unknown_id` at
+            `/alert_group_id`.
           $ref: '#/components/schemas/NullablePublicId'
         language:
           $ref: '#/components/schemas/NullableLanguage'
@@ -20290,7 +20710,99 @@ components:
           - integer
           - 'null'
           minimum: 1
-          description: Messenger length limit to apply, for example 4096.
+          description: Messenger length limit to apply, for example 4096. For `root_message` without one, the adapter
+            of `format` shortens the message to its `messenger_limit` as it does to send it.
+        message_layout:
+          description: For `root_message`, the unsaved message layout to render with in place of the Route's own
+            (C-38.FR-10); null or absent renders with the Route's effective layout. It is checked as a save of the Route
+            checks it, with `422` at its pointers under `/message_layout` (C-38.FR-4). Ignored for other kinds.
+          oneOf:
+          - $ref: '#/components/schemas/RouteMessageLayout'
+          - type: 'null'
+        destination_id:
+          description: For `root_message`, the Destination whose button set the message carries (C-28.FR-8) — any
+            Destination of the Organization, whether or not it delivers for the Route — and, for a Bridge Destination,
+            whose Connection's `limits.max_body_length` (C-22.FR-7) is the `messenger_limit` of `commonmark`; null takes
+            the Organization's button set. A Destination the Organization does not have is refused with `422`
+            `unknown_id` at `/destination_id`.
+          $ref: '#/components/schemas/NullablePublicId'
+    TemplatePreviewPayload:
+      type: object
+      description: 'The payload that the messenger of the requested `format` would receive for the Root message, built
+        by the functions that build what delivery sends (C-38.FR-12), as an edit of the Root message carries it, Quiet
+        and without Mentions: for `markdown` the Mattermost attachment, for `mrkdwn` the Slack blocks, for `html` the
+        Telegram HTML with its inline keyboard, and for `commonmark` the buttons of the bridge envelope, whose `layout`
+        is the result''s. Only the fields of the requested `format` are present. Nothing is sent. A preview''s buttons
+        are never pressed: their signed action ids are the placeholder `preview:` with their command and, for a Snooze
+        button, its argument, and they carry neither a callback address nor a callback secret.'
+      properties:
+        mattermost_attachment:
+          type: object
+          description: The one attachment of the Mattermost post (C-13.FR-3, C-29.FR-4), with its title, colour, short
+            `fields`, text, footer and actions.
+          additionalProperties: true
+        slack_blocks:
+          type: array
+          description: The blocks of the Slack message as Slack counts them against its limit of 50 (F-076) — its
+            top-level `blocks`, then those of its attachment in the colour of its status (C-24.FR-4, C-29.FR-4).
+          items:
+            type: object
+            additionalProperties: true
+        telegram_html:
+          type: string
+          description: The text of the Telegram message in Telegram HTML (C-14.FR-13, C-29.FR-4).
+        telegram_keyboard:
+          type: array
+          description: The rows of the inline keyboard of the Telegram message (C-14.FR-15), each a list of buttons.
+          items:
+            type: array
+            items:
+              type: object
+              additionalProperties: true
+        bridge_buttons:
+          type: array
+          description: The `buttons` of the bridge envelope (C-22.FR-5) — none for a bridge whose cached `info` declares
+            no `buttons`, at most its `buttons.max_per_message` — and, without a Bridge Destination or its cached
+            `info`, every button of the set.
+          items:
+            type: object
+            additionalProperties: true
+    TemplatePreviewCut:
+      type: object
+      description: What shortening removed from the Root message to fit its limit (C-29.FR-6, C-38.FR-3), in its fixed
+        order whatever the layout — the description, the Alert list, the summary, the key labels — and a template's
+        body losing lines last.
+      required:
+      - blocks
+      - description
+      - summary
+      - labels
+      - alerts
+      properties:
+        blocks:
+          type: array
+          description: The blocks shortening removed, in the order it removed them; empty when nothing was cut.
+          items:
+            type: string
+            enum:
+            - description
+            - alerts
+            - summary
+            - labels
+            - body
+        description:
+          type: boolean
+          description: The description was cut.
+        summary:
+          type: boolean
+          description: The summary was cut.
+        labels:
+          type: boolean
+          description: The key labels were cut.
+        alerts:
+          type: integer
+          minimum: 0
+          description: The number of Alerts that the Alert list named and that went with it, 0 when it was kept.
     TemplatePreviewResult:
       type: object
       required:
@@ -20303,10 +20815,12 @@ components:
           type:
           - string
           - 'null'
-          description: Rendered text; null when the template failed.
+          description: Rendered text; null when the template failed. For `root_message`, laid out without what
+            shortening cut (`cut`).
         truncated:
           type: boolean
-          description: The output was shortened to the length limit.
+          description: The output was shortened to the length limit or, for `root_message` without one, to
+            `messenger_limit`, as the adapter of `format` shortens it.
         format:
           type:
           - string
@@ -20335,23 +20849,51 @@ components:
           - example
           - null
         layout:
-          description: For `root_message`, the content of the rendered message as structured data; null when the
-            template failed, and when a template of the Route renders the content, which the structured data cannot
-            carry, as a bridge then receives no `layout`. The preview renders without the Route's line template, so for
-            a Route with a line template it shows the compact layout, although a bridge receives none.
+          description: For `root_message`, the content of the rendered message as structured data, as a bridge receives
+            it, its `order` that of the bridge's CommonMark — the four blocks of the layout, hidden ones included —
+            whatever the `format`, and shortened only as the bridge of the Bridge Destination `destination_id` shortens
+            its body to the `limits.max_body_length` of its cached `info` — not at all without one, and never to
+            `length_limit`; null when the template failed, and when a template of the Route renders the content, which
+            the structured data cannot carry, as a bridge then receives no `layout`. The preview renders without the
+            Route's line template, so for a Route with a line template it shows the compact layout, although a bridge
+            receives none.
           oneOf:
           - $ref: '#/components/schemas/MessageLayout'
           - type: 'null'
         length:
           type: integer
-          description: For `root_message`, the length of `output` as its messenger counts it — UTF-16 code units for
-            `html`, characters otherwise.
+          description: For `root_message`, the length the adapter of `format` compares with `messenger_limit`, as it
+            measures it — the message without its fields in Mattermost, the text under the fields in Slack, the text in
+            UTF-16 code units in Telegram, the body without its heading and buttons for a bridge; with a
+            `length_limit`, the length of `output` as its messenger counts it, UTF-16 code units for `html` and
+            characters otherwise.
         messenger_limit:
           type:
           - integer
           - 'null'
-          description: For `root_message`, the length limit the adapter of `format` declares — 16,383 for Mattermost,
-            4,096 for Telegram, 3,000 for a Slack section — and null for `commonmark`, whose limit each bridge declares.
+          description: For `root_message`, the length limit the adapter of `format` declares — 16,383 for Mattermost
+            (F-057), 4,096 for Telegram, 3,000 for a Slack section (F-076) — and for `commonmark` the
+            `limits.max_body_length` of the Connection of the Bridge Destination `destination_id`, from its cached
+            `info`, or null without one, as each bridge declares its own.
+        payload:
+          description: For `root_message`, the payload the messenger of `format` would receive; null when the template
+            failed and for other kinds.
+          oneOf:
+          - $ref: '#/components/schemas/TemplatePreviewPayload'
+          - type: 'null'
+        slack_block_count:
+          type:
+          - integer
+          - 'null'
+          description: For `root_message` in `mrkdwn`, the number of blocks of the Slack message, against Slack's limit
+            of 50 (F-076); null otherwise.
+        cut:
+          description: For `root_message`, what the adapter of `format` cut to fit `messenger_limit`, which `payload`
+            lacks — or, with a `length_limit`, what shortening cut to fit that; null when the template failed and for
+            other kinds.
+          oneOf:
+          - $ref: '#/components/schemas/TemplatePreviewCut'
+          - type: 'null'
         errors:
           type: array
           items:

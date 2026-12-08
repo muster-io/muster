@@ -224,14 +224,15 @@ Alerts resolve or a person resolves it.
 
 ## Statistics
 
-**Statistics** counts the Alert Groups that started in a period and shows how fast people took and closed them. It has
-four views, chosen under **Show**: **By route**, **By integration**, **By team** and **By people**. The first three
+**Statistics** counts the Alert Groups that started in a period and shows how fast they were acknowledged and resolved.
+It has four views, chosen under **Show**: **By route**, **By integration**, **By team** and **By people**. The first three
 give, for each Route, Integration or Team, the number of Alert Groups and the median and the 95th percentile of the
 time to acknowledge and of the time to resolve. **By people** shows who did the acknowledging and the resolving. Days
 are split in your time zone. Everyone who can read Alert Groups sees every view and filter; Teams limit nothing.
 
 The period counts the Alert Groups that **started** in it, not those that were open during it. Choose the **Period** —
-**Last 7 days**, **Last 30 days**, **Last 90 days** or **Custom**.
+**Last 7 days**, **Last 30 days**, **Last 90 days** or **Custom**. The Home page sums up the same numbers in its
+[dashboard](#dashboard).
 
 1. Open **Statistics**. Choose the **Period** and the view, and add filters to narrow it.
 
@@ -302,6 +303,133 @@ those first acknowledged while Muster was being updated by a rolling update. It 
 sorting, and it has no **Resolved**. It is there so that **Acknowledged first** adds up over the rows to the number of
 Alert Groups that were acknowledged, which is the **Acknowledged** column of **By route**. The row is not shown
 when it has no Alert Groups, nor when **Acknowledged first by** is set.
+
+### The dashboard on the Home page { #dashboard }
+
+The Home page shows, after [I am an Assignee](escalation-chains.md#assignees) and
+[On call now](schedules.md#on-call-now), a **Dashboard** of the last 7 days, or of the period you choose: how many
+Alert Groups started, how fast they were acknowledged and resolved, how many Pages fell on each person and which
+alerts made the most noise. It sums up the statistics page, which keeps the full tables, and replaces nothing on it. Each part has
+a short hint of what it counts.
+
+![The dashboard on the Home page for the last 7 days: 15 Alert Groups, the median and 95th percentile of the times to acknowledge and to resolve, Open now, the Alert Groups per day with 1 critical and 14 below critical, Who was Paged with alice and bob, and Noisy alerts led by KubePodCrashLooping with 3 Alert Groups](../assets/screenshots/concepts/alert-groups/10-dashboard.png){ .screenshot }
+
+**Alert Groups**
+:   The number of Alert Groups that started in the period.
+
+**Time to acknowledge**
+:   The median, with the 95th percentile beside it, of the time from the start of an Alert Group to its
+    [first acknowledgement](#who-gets-the-credit), over the Alert Groups acknowledged at least once.
+
+**Time to resolve**
+:   The median, with the 95th percentile beside it, of the time from the start to the resolve, over the resolved Alert
+    Groups.
+
+**Open now**
+:   The numbers of Firing, Acknowledged and Snoozed Alert Groups, and of
+    [Unclaimed](escalation-chains.md#unclaimed) ones, that match the filters now, whatever the period. Each number
+    opens the Alert Group list on that tab, or with the filter **Unclaimed**, and with the dashboard's filters.
+
+**Volume and times per day**
+:   A bar for each day of start, split into the critical Alert Groups — those whose Severity level is critical, the
+    [Urgent](routes-and-group-keys.md#urgent) ones, as the
+    [Severity conditions](routing-to-teams.md#severity-conditions) split them — and those below critical, with the
+    median time to acknowledge and the median time to resolve of each day. A period of one day goes by hour. The chart
+    is a table, so its numbers are also its text alternative.
+
+**Who was Paged**
+:   How many Pages of Escalation chains fell on each person ([Who was Paged](#who-was-paged)).
+
+**Noisy alerts**
+:   The titles that started the most Alert Groups ([Noisy alerts](#noisy-alerts)).
+
+**Alert Groups**, **Time to acknowledge** and **Time to resolve** show their change against the period of the same
+length just before, such as "+18 %" or "−2 min". The change is in a neutral colour that judges it neither good nor bad:
+more Alert Groups may mean better coverage as well as more trouble. When the period before had no Alert Groups, no
+change is shown. A figure without data shows "—", never 0 minutes, and a part with nothing to count says so, such as
+"No Alert Groups started in this period.".
+
+#### Who was Paged
+
+**Who was Paged** shows the load of On-calls: a row for each User whom a Page of an
+[Escalation chain](escalation-chains.md) named on an Alert Group of the selection, whenever the Page was made. The Page
+may have named them as the On-call of a Schedule, as a person the step chose or as a person called through a
+Notification gateway, by the step itself or by a later action of their [Notification rule](notification-rules.md).
+
+**Paged**
+:   The Pages by Mention that named the person.
+
+**Calls**
+:   The Pages by a call through a [Notification gateway](../messengers/notification-gateways.md) that named the person,
+    one per Page however many Alert Groups its call combined: a call about several Alert Groups is a Page on each of
+    them, and each of those Alert Groups that is in the selection counts once.
+
+**Outside Working hours**
+:   Those Pages of both kinds that were made outside the [Working hours](teams.md#working-hours) of the chain's owning
+    Team, else the Organization's.
+
+**Not reached**
+:   Those Pages of both kinds that ended without reaching the person
+    ([Undelivered Pages](escalation-chains.md#undelivered-pages)).
+
+**Acknowledged first**
+:   The Alert Groups of the selection whose [first acknowledgement](#who-gets-the-credit) the person made, as in
+    [By people](#by-people). Only people who were Paged have a row; **By people** lists everyone who acknowledged.
+
+The rows go by **Paged** plus **Calls**, most first, then by name; click a column to sort by it. A Page of a whole
+Team, or of everyone in the chat, names nobody and is not counted.
+
+Whether a Page came outside Working hours is recorded on the Page when it is made, with the Working hours of that
+moment, so a later change of the Working hours never changes past counts. Pages made before the version of Muster that
+records it count as inside Working hours; the notes under the table give the moment from which the column counts.
+Pages are kept as long as their Alert Group's summary row (`retention.alert_group_summaries`), so the table reaches as
+far back as the other parts.
+
+The table does not show time On-call from the [Schedules](schedules.md): for a past period it would be computed from
+the current Rotation layers and Overrides, so it would change whenever a Schedule changes.
+
+#### Period and filters
+
+Choose the **Period** — **Last 7 days**, the default, **Last 30 days**, **Last 90 days** or **Custom**, in whole
+days — and narrow the dashboard with **Filters**, which are those of the statistics page ([Filters](#filters)),
+**Acknowledged first by** included. The period selects the Alert Groups that started in it, and the filters match as on
+the statistics page; together they apply to every part of the dashboard, with two exceptions:
+
+- **Open now** takes the filters but no period: it counts what is open now.
+- **Open now** and the links to the Alert Group list leave out **Acknowledged first by**, which only the statistics
+  take.
+
+The figures and the chart count the Alert Groups as the statistics page counts them: with one Route chosen, they show
+what **By route** shows for it. Days and hours are split in your time zone.
+
+The period and the filters are kept in the address of the page, so a view can be shared as a link. Nothing else
+remembers them: the Home page opens on the last 7 days without filters. **Open in Statistics** opens the statistics
+page with the same period and filters. On a screen narrower than 640 pixels, such as a phone, the filters open in a
+sheet from **Filters**, the figures stack, and the chart and the tables scroll inside their own boxes.
+
+#### Noisy alerts
+
+**Noisy alerts** lists the titles with the most Alert Groups that started in the period, up to 10
+(`dashboard.noisy_alerts`, built in), ties broken by their Reopens and then by title. A title that started a single
+Alert Group is not listed. For each title it shows the number of Alert Groups; **Reopens**, the sum of their Reopen
+counts; **Never acknowledged**, those resolved without any acknowledgement; the **Median time to resolve**; and the
+**Routes** they came through. The numbers come from the summary rows of the Alert Groups, not from their Alerts.
+
+A title opens the Alert Group list searched by that title, with the dashboard's filters and a time range that covers
+the period. The list may show more Alert Groups than the count: its search also matches the Alert Groups whose title
+or summary only contains the title, and its time range takes the Alert Groups whose lifetime overlaps the period, not
+only those that started in it. The list has no filter by exact title.
+
+#### Refresh and who sees it
+
+Each part reads its numbers on its own, so a slow or failing part shows its own error with **Try again** and leaves
+the others as they are. The parts are read when the page opens, when the period or a filter changes, on **Refresh**,
+and again every 5 minutes while the page is visible (`dashboard.refresh_interval`, built in). Only **Open now** follows
+the [live updates](#live-updates), as the counts of the Alert Group list do, so that a Storm does not make Muster count
+the other parts again for every change.
+
+Everyone who can read Alert Groups (`alert-groups:read`: Admin, Responder and Viewer) sees the whole dashboard, **Who
+was Paged** included, as everyone sees **By people**. No Permission is added, and Teams limit nothing anyone sees.
 
 ## How long Alert Groups are kept
 

@@ -4,12 +4,12 @@ The full text of the documentation is split into one file per section of the nav
 
 - [Rules and scenarios for AI agents](https://muster-io.github.io/muster/0.2/llms-full-guide.txt): 23112 bytes, about 5778 tokens.
 - [Home, Quick start, First alert in a messenger](https://muster-io.github.io/muster/0.2/llms-full-home.txt): 3 pages, 29514 bytes, about 7378 tokens.
-- [Install](https://muster-io.github.io/muster/0.2/llms-full-install.txt): 3 pages, 124246 bytes, about 31061 tokens.
-- [Configure](https://muster-io.github.io/muster/0.2/llms-full-configure.txt): 3 pages, 52399 bytes, about 13099 tokens.
+- [Install](https://muster-io.github.io/muster/0.2/llms-full-install.txt): 3 pages, 124601 bytes, about 31150 tokens.
+- [Configure](https://muster-io.github.io/muster/0.2/llms-full-configure.txt): 3 pages, 63562 bytes, about 15890 tokens.
 - [Integrations](https://muster-io.github.io/muster/0.2/llms-full-integrations.txt): 3 pages, 45290 bytes, about 11322 tokens.
-- [Messengers](https://muster-io.github.io/muster/0.2/llms-full-messengers.txt): 10 pages, 280941 bytes, about 70235 tokens.
+- [Messengers](https://muster-io.github.io/muster/0.2/llms-full-messengers.txt): 10 pages, 286281 bytes, about 71570 tokens.
 - [Outgoing webhooks](https://muster-io.github.io/muster/0.2/llms-full-outgoing-webhooks.txt): 3 pages, 56326 bytes, about 14081 tokens.
 - [Sign-in](https://muster-io.github.io/muster/0.2/llms-full-sign-in.txt): 5 pages, 45592 bytes, about 11398 tokens.
-- [Concepts](https://muster-io.github.io/muster/0.2/llms-full-concepts.txt): 14 pages, 279919 bytes, about 69979 tokens.
+- [Concepts](https://muster-io.github.io/muster/0.2/llms-full-concepts.txt): 14 pages, 289386 bytes, about 72346 tokens.
 - [Operations](https://muster-io.github.io/muster/0.2/llms-full-operations.txt): 26 pages, 129412 bytes, about 32353 tokens.
-- [Reference](https://muster-io.github.io/muster/0.2/llms-full-reference.txt): 8 pages, 133768 bytes, about 33442 tokens.
+- [Reference](https://muster-io.github.io/muster/0.2/llms-full-reference.txt): 8 pages, 134120 bytes, about 33530 tokens.
