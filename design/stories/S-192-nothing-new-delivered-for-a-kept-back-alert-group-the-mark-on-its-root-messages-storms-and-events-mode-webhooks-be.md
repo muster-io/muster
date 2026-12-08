@@ -32,6 +32,7 @@ files_touched:
   - internal/delivery/webhookevents_test.go
   - internal/delivery/query.sql
   - internal/delivery/maintenance_integration_test.go
+  - internal/systemstatus/query.sql
   - internal/groups/dispatcher.go
   - internal/groups/events_test.go
   - internal/messages/texts/en.json
@@ -91,16 +92,27 @@ issue: 799
   index), and the queue index of due deliveries that skips it, `deliveries_due_v3_idx` in place of
   `deliveries_due_v2_idx`. The index is built in a transaction of its own with `SET LOCAL lock_timeout = '5s'` and
   `SET LOCAL statement_timeout = '5min'`, as `0053` to `0055` do (finding M6), so that on a busy `deliveries` the
-  migration fails fast instead of holding delivery behind its lock. No CHECK is replaced.
-- **Delivery** (`internal/delivery`): `enqueue.go` reads `groups.Rendering.KeptBack` (S-191) and enqueues the Root
-  message update only, Quietly, with the mark, for a Destination that has a Root message, and nothing otherwise; the
-  creation of a kept-back Alert Group records its deliveries `pending` and `held_by_maintenance`, as a Storm's held
-  ones, so that the end only releases them (S-243); `membership.go` and `enqueue.go`'s `withJoined` skip
-  `destination_joined` while kept back; `worker.go` and `pages.go` send no Thread reply and no Page of a kept-back
-  Alert Group — a reply due while kept back is dropped, not delayed, and the Timeline has the story — and the
-  interactive path (`interactive.go`) answers presses as usual; `storm.go` excludes a kept-back Alert Group from the
-  count and the summaries; `webhookevents.go` and `internal/webhooks/body.go` send events mode as usual with
-  `kept_back`; `render.go` passes the mark to the renderer.
+  migration fails fast instead of holding delivery behind its lock. No CHECK is replaced. A held delivery is due at
+  `'infinity'`, so that the reads of a Destination's first pending delivery and its queue depth stop before it; the
+  down migration makes it due again.
+- **Delivery** (`internal/delivery`): `enqueue.go` reads `groups.Rendering.KeptBack` (S-191): after the first
+  Publication it enqueues the Root message update only, Quietly, with the mark, for a Destination that has a Root
+  message, and adds no Destination (`heldBack`); the creation of a kept-back Alert Group, and a change of the Desired
+  state of a delivery without a Root message while it is kept back, record the delivery `pending` and
+  `held_by_maintenance`, due at `'infinity'`, as a Storm holds its own, so that only the release lets it go (S-243).
+  Every Thread reply of a kept-back Alert Group, the reply of a Page included, is created dropped in `enqueue.go` —
+  dropped, not delayed, and the Timeline has the story; the worker's round settles a Page whose reply was dropped —
+  and the rendering of `maintenance_started` drops the replies queued before and still to be sent; `ListPageRoots`
+  leaves held deliveries out of the Destinations of a Page. `membership.go` and `enqueue.go`'s `withJoined` skip
+  `destination_joined` while kept back. `worker.go` holds a leased first Publication that it finds kept back, or held,
+  without a call (`HoldLeased`, in a transaction of its own that reads `kept_back` again under a lock of the Alert
+  Group taken before the delivery's), and the record of a Publication (`RecordDelivered`) ends a hold that a window
+  made while it was in flight, so its Root message gets the mark. `storm.go` and its queries (`CountRecentGroups`,
+  `GetStormRankTime`) leave a kept-back Alert Group out of the count, the calm and the summaries;
+  `webhookevents.go` and `internal/webhooks/body.go` send events mode as usual with `kept_back`; `render.go` passes
+  the mark to the renderer. Presses on existing Root messages are answered on the interactive path as before
+  (`interactive.go` and `layout.go` need no change). The queue depth of the system status page
+  (`internal/systemstatus`) leaves held deliveries out, as `muster_delivery_queue` does.
 - **Messages** (`internal/messages/texts/en.json` and `ru.json`, the built-in texts, both languages): the mark "In a
   Maintenance window until {time}" as a `notice.*` key rendered like the existing notes (`LateNote` and its neighbours
   in `render.go`, tested in `render_test.go` and `default_test.go`), with the time in the Destination's or the
