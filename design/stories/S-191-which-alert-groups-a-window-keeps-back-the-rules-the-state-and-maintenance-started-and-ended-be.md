@@ -260,9 +260,10 @@ p < 0.05. The pull request carries the table of runs — for each, the arm, inge
    values `window_ended`, `window_closed`, `window_changed`, `window_deleted`, `urgent`, `team_joined` and `moved`
    (`MaintenanceEndedCause`) are this contract's names. Settled by the maintainer (journal D764): the names are
    accepted; C-37 adds `attached` and `detached` in S-204 (journal D768). S-192, S-195, S-196, S-242 and S-243 use them.
-   **Open again for the maintainer:** this story adds an eighth value, `integration_joined`: C-34.FR-8 lets a joining
-   Alert release an Alert Group kept back by the rule of every Integration, when its Integration is in no window, and
-   C-34.FR-13 names no cause for it; the pull request proposes it, with its row in reference.md.
+   This story adds an eighth value, `integration_joined`: C-34.FR-8 lets a joining Alert release an Alert Group kept
+   back by the rule of every Integration, when its Integration is in no window, and C-34.FR-13 names no cause for it.
+   Settled by the maintainer (journal D775): `integration_joined` is accepted as written, with its row in reference.md;
+   an Alert of an Integration that no window covers, joining a kept-back Alert Group, releases it.
 4. **Internal alerts and the Integration rule (settled).** The `integration` label of `MusterHeartbeatLost` and
    `MusterSnapshotTruncated` is the immutable id of an Integration (C-06.FR-14); the rule reads it as "the Integration
    of the Alert" for the Alert Groups of the built-in Integration. Settled by the maintainer (journal D768): the rule
