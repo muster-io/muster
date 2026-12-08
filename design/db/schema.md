@@ -1748,7 +1748,7 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
     published: covered by a Storm summary, or resolved before publication while the Destination was Broken),
     `deleted_in_messenger`, `retired`;
     `held_by_storm_id` names the Storm whose summary stands for the Alert Group; `held_by_maintenance` (migration
-    0065, default false) — a Maintenance window keeps the Alert Group back and the delivery has no Root message yet, so
+    0066, default false) — a Maintenance window keeps the Alert Group back and the delivery has no Root message yet, so
     its Publication waits, pending, for the release (C-34.FR-11): set at the creation of a kept-back Alert Group, by a
     change of the Desired state of an unpublished delivery while it is kept back, and by the worker for one it finds
     kept back, or held, when it would publish it; cleared when the delivery leaves its Destination (the final edits,
@@ -1785,11 +1785,11 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
     its Publication, when it is the Alert Group's first, starts no Escalation chain (C-32.FR-5, ADR-0018); every other
     first Publication, after a Storm, a restart or a join, starts them.
   The claim index `deliveries_due_v3_idx` `(org_id, urgent DESC, configuration_only, next_attempt_at) WHERE state =
-  'pending' AND NOT held_by_maintenance` (migration 0065, which replaced `deliveries_due_v2_idx` of 0038 without the
+  'pending' AND NOT held_by_maintenance` (migration 0066, which replaced `deliveries_due_v2_idx` of 0038 without the
   hold, itself in place of `deliveries_due_idx` without `configuration_only`) serves the four claims of due deliveries,
   one per urgency and mark, each a range read in `next_attempt_at` order, and leaves out the deliveries a Maintenance
   window holds, so that a window holding many Alert Groups costs the claims nothing; each claim repeats `NOT
-  held_by_maintenance`, a constant condition, which custom and generic plans both match. Migration 0065 builds it in a
+  held_by_maintenance`, a constant condition, which custom and generic plans both match. Migration 0066 builds it in a
   transaction of its own under a `lock_timeout` of 5 seconds and a `statement_timeout` of 5 minutes, and its down
   migration makes the held deliveries, due at `'infinity'`, due again at their last change; the per-
   Destination pending index gives queue depth and the oldest waiting delivery for the Broken probe, each read up to

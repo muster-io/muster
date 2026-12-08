@@ -8,8 +8,8 @@ depends_on: [S-191, S-242, S-121, S-140, S-169, S-155]
 covers: [C-34.FR-10, C-34.FR-11, C-34.FR-12, C-34.FR-13, C-34.FR-21, C-34.AC-3, C-34.AC-9, C-34.AC-11, C-34.AC-14, C-26.FR-5, C-09.FR-22, C-11.FR-6, C-17.FR-1]
 files_touched:
   - api/openapi.yaml
-  - internal/db/migrations/00NN_deliveries_held_by_maintenance.up.sql
-  - internal/db/migrations/00NN_deliveries_held_by_maintenance.down.sql
+  - internal/db/migrations/0066_deliveries_held_by_maintenance.up.sql
+  - internal/db/migrations/0066_deliveries_held_by_maintenance.down.sql
   - design/db/schema.md
   - docs/install/versions.md
   - internal/db/db_test.go
@@ -87,7 +87,7 @@ issue: 799
 ## Contracts
 
 - **Spec**: `WebhookAlertGroup` gains `kept_back`; `MaintenanceEndedCause` is S-191's; `withheld_reason` is S-243's.
-- **Schema** (a new migration `00NN_deliveries_held_by_maintenance`, expand only; the number is assigned by the
+- **Schema** (a new migration `0066_deliveries_held_by_maintenance`, expand only; the number is assigned by the
   orchestrator at dispatch; `schema.md`): `deliveries.held_by_maintenance boolean NOT NULL DEFAULT false` (kept back by
   a window, like `held_by_storm_id` for Storms; the Alert Group's own `kept_back` decides, the column keeps the queue
   index), and the queue index of due deliveries that skips it, `deliveries_due_v3_idx` in place of

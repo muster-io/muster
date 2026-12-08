@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright The Muster Authors
--- Migration 0065 adds deliveries.held_by_maintenance (C-34.FR-11): a delivery whose Root message is not published yet
+-- Migration 0066 adds deliveries.held_by_maintenance (C-34.FR-11): a delivery whose Root message is not published yet
 -- and whose Alert Group a Maintenance window keeps back is pending and held, as a Storm's held ones are, so that only
 -- the release publishes it; the Alert Group's own kept_back decides, the column keeps the queue. Every existing
 -- delivery starts at false. deliveries_due_v2_idx, the claim of due deliveries, is replaced by deliveries_due_v3_idx,

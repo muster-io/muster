@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright The Muster Authors
--- Reverts 0065_deliveries_held_by_maintenance.up.sql. A delivery held by a Maintenance window is due again — due at
+-- Reverts 0066_deliveries_held_by_maintenance.up.sql. A delivery held by a Maintenance window is due again — due at
 -- 'infinity' while held, it is made due at its last change, which is past — and claimed among the other pending
 -- deliveries, so an Alert Group kept back is published by an earlier version, which keeps nothing back. Up again
 -- works: every delivery starts at false.
