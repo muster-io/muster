@@ -112,7 +112,7 @@ func TestCreatedEventDeliveredAtOnPostgreSQL(t *testing.T) {
 			}
 			return err == nil, err
 		}
-		plain, kept, pending := l.eventsHook(t, "DSAAAAAAAAAAPL", "plain", false),
+		plain, kept, pending := l.eventsHook(t, "DSAAAAAAAAAAPA", "plain", false),
 			l.eventsHook(t, "DSAAAAAAAAAAKB", "kept", false), l.eventsHook(t, "DSAAAAAAAAAAPN", "pending", false)
 		created(plain, "msg_plain", `{"version":1,"alert_group":{"kept_back":false}}`, true)
 		created(kept, "msg_kept", `{"version":1,"alert_group":{"kept_back":true}}`, true)
