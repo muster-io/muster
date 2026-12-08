@@ -48,16 +48,21 @@ import (
 //     Root message, and each Destination it reached meanwhile publishes it as its destination_joined, which the
 //     dispatcher records at the release (C-34.FR-19, C-26.FR-5).
 
-// release is the statement of the release of the Alert Group g by rel, in the dispatcher's transaction, after the
-// locks Enqueue takes — the Route's and the Teams' membership locks and the Route's Storm st — and before Enqueue locks
-// any delivery (ReleaseMaintenance): every hold of a window ends, a held delivery is due now, and the deliveries
-// never published are settled by rel. st holds the first Publication of an Alert Group that is not Urgent.
-func (s *Service) release(ctx context.Context, q queries, g *groups.Group, rel *groups.Release, st *storm,
-	now time.Time) error {
+// release is the statement of the release of the Alert Group of the rendering r by r.Released, in the dispatcher's
+// transaction, after the locks Enqueue takes — the Route's and the Teams' membership locks and the Route's Storm st —
+// and before Enqueue locks any delivery (ReleaseMaintenance): every hold of a window ends, a held delivery is due now,
+// and the deliveries never published are settled by the release. st holds the first Publication of an Alert Group
+// that is not Urgent. The deliveries it makes due carry the receipt of the Snapshot behind the release, none for a
+// window's moment (r.ReceivedAt), so that the latency of delivery never counts the window (NFR-2).
+func (s *Service) release(ctx context.Context, q queries, r groups.Rendering, st *storm, now time.Time) error {
+	g, rel := r.Group, r.Released
 	p := dbgen.ReleaseMaintenanceParams{OrgID: s.orgID, AlertGroupID: g.ID, Resolved: rel.Resolved,
 		Publish: !rel.Published, Loud: rel.Loud, PublishedAfter: markOf(rel), Now: now}
 	if st != nil && !g.Urgent {
 		p.HeldByStormID = pgtype.Int8{Int64: st.id, Valid: true}
+	}
+	if r.ReceivedAt != nil {
+		p.ReceivedAt = pgtype.Timestamptz{Time: r.ReceivedAt.UTC(), Valid: true}
 	}
 	if err := q.ReleaseMaintenance(ctx, p); err != nil {
 		return fmt.Errorf("release the deliveries of alert group #%d from its maintenance windows: %w", g.Number, err)

@@ -571,11 +571,18 @@ func (f *fakeDB) ReleaseMaintenance(_ context.Context, arg dbgen.ReleaseMaintena
 			continue
 		}
 		unpublished := (d.state == "pending" || d.state == "not_delivered") && d.publishedAt == nil
+		publish := arg.Publish && !arg.Resolved && unpublished && d.started == nil
+		if d.heldMaintenance || publish {
+			d.receivedAt = nil
+			if arg.ReceivedAt.Valid {
+				d.receivedAt = at(arg.ReceivedAt.Time)
+			}
+		}
 		switch {
 		case arg.Resolved && unpublished && d.started == nil:
 			reason := delivery.WithheldResolved
 			d.state, d.withheldReason, d.heldBy = "withheld", &reason, 0
-		case arg.Publish && !arg.Resolved && unpublished && d.started == nil:
+		case publish:
 			d.heldBy = arg.HeldByStormID.Int64
 			d.loud = pgtype.Bool{Bool: arg.Loud, Valid: true}
 			d.byConfiguration = false

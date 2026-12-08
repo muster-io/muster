@@ -331,7 +331,7 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 	}
 	if r.Released != nil {
 		// The release, after every lock above and before any delivery is locked below (publication.go).
-		if err := s.release(ctx, q, g, r.Released, st, now); err != nil {
+		if err := s.release(ctx, q, r, st, now); err != nil {
 			return err
 		}
 	}

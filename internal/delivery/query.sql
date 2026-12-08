@@ -2375,11 +2375,19 @@ FROM (SELECT b.object_type, min(b.ends_at) AS ends_at
 -- Route's active Storm @held_by_storm_id, null when there is none or the Alert Group is Urgent, as the Storm holds any
 -- Alert Group that is not Urgent (C-11.FR-6), and marked with @published_after, the end of the window that released it
 -- or '-infinity' for a mark without a time (C-34.FR-18). The deliveries of an Alert Group published before only lose
--- their hold (C-34.FR-19).
+-- their hold (C-34.FR-19). A held delivery, and one the release publishes, kept the receipt of the Snapshot that last
+-- changed it while held (desired_received_at), the window's length behind its call: the release gives it the receipt
+-- of the Snapshot behind the release, @received_at, null for a window's moment, a timer or a person's change, so that
+-- muster_delivery_latency_seconds observes only a release that a Snapshot made, from that Snapshot (NFR-2).
 -- name: ReleaseMaintenance :exec
 UPDATE deliveries d
 SET held_by_maintenance            = false,
     next_attempt_at                = CASE WHEN d.held_by_maintenance THEN @now::timestamptz ELSE d.next_attempt_at END,
+    desired_received_at            = CASE
+                                         WHEN d.held_by_maintenance OR r.publish
+                                             THEN sqlc.narg('received_at')::timestamptz
+                                         ELSE d.desired_received_at
+                                     END,
     state                          = CASE WHEN r.withhold THEN 'withheld' ELSE d.state END,
     withheld_reason                = CASE WHEN r.withhold THEN 'resolved_in_maintenance' ELSE d.withheld_reason END,
     held_by_storm_id               = CASE

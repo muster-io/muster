@@ -6355,34 +6355,40 @@ const releaseMaintenance = `-- name: ReleaseMaintenance :exec
 UPDATE deliveries d
 SET held_by_maintenance            = false,
     next_attempt_at                = CASE WHEN d.held_by_maintenance THEN $1::timestamptz ELSE d.next_attempt_at END,
+    desired_received_at            = CASE
+                                         WHEN d.held_by_maintenance OR r.publish
+                                             THEN $2::timestamptz
+                                         ELSE d.desired_received_at
+                                     END,
     state                          = CASE WHEN r.withhold THEN 'withheld' ELSE d.state END,
     withheld_reason                = CASE WHEN r.withhold THEN 'resolved_in_maintenance' ELSE d.withheld_reason END,
     held_by_storm_id               = CASE
                                          WHEN r.withhold THEN NULL
-                                         WHEN r.publish THEN $2::bigint
+                                         WHEN r.publish THEN $3::bigint
                                          ELSE d.held_by_storm_id
                                      END,
-    publication_loud               = CASE WHEN r.publish THEN $3::boolean ELSE d.publication_loud END,
+    publication_loud               = CASE WHEN r.publish THEN $4::boolean ELSE d.publication_loud END,
     published_by_configuration     = d.published_by_configuration AND NOT r.publish,
     published_after_maintenance_at = CASE
-                                         WHEN r.publish THEN $4::timestamptz
+                                         WHEN r.publish THEN $5::timestamptz
                                          ELSE d.published_after_maintenance_at
                                      END,
     updated_at                     = $1::timestamptz
 FROM (SELECT x.id,
-             ($6::boolean AND x.state IN ('pending', 'not_delivered') AND x.published_at IS NULL
+             ($7::boolean AND x.state IN ('pending', 'not_delivered') AND x.published_at IS NULL
               AND x.publication_started_at IS NULL) AS withhold,
-             ($7::boolean AND NOT $6::boolean AND x.state IN ('pending', 'not_delivered')
+             ($8::boolean AND NOT $7::boolean AND x.state IN ('pending', 'not_delivered')
               AND x.published_at IS NULL AND x.publication_started_at IS NULL) AS publish
       FROM deliveries x
-      WHERE x.org_id = $5 AND x.alert_group_id = $8::bigint
+      WHERE x.org_id = $6 AND x.alert_group_id = $9::bigint
       ORDER BY x.destination_id
       FOR NO KEY UPDATE OF x) AS r
-WHERE d.org_id = $5 AND d.id = r.id
+WHERE d.org_id = $6 AND d.id = r.id
 `
 
 type ReleaseMaintenanceParams struct {
 	Now            time.Time
+	ReceivedAt     pgtype.Timestamptz
 	HeldByStormID  pgtype.Int8
 	Loud           bool
 	PublishedAfter pgtype.Timestamptz
@@ -6404,10 +6410,14 @@ type ReleaseMaintenanceParams struct {
 // Route's active Storm @held_by_storm_id, null when there is none or the Alert Group is Urgent, as the Storm holds any
 // Alert Group that is not Urgent (C-11.FR-6), and marked with @published_after, the end of the window that released it
 // or '-infinity' for a mark without a time (C-34.FR-18). The deliveries of an Alert Group published before only lose
-// their hold (C-34.FR-19).
+// their hold (C-34.FR-19). A held delivery, and one the release publishes, kept the receipt of the Snapshot that last
+// changed it while held (desired_received_at), the window's length behind its call: the release gives it the receipt
+// of the Snapshot behind the release, @received_at, null for a window's moment, a timer or a person's change, so that
+// muster_delivery_latency_seconds observes only a release that a Snapshot made, from that Snapshot (NFR-2).
 func (q *Queries) ReleaseMaintenance(ctx context.Context, arg ReleaseMaintenanceParams) error {
 	_, err := q.db.Exec(ctx, releaseMaintenance,
 		arg.Now,
+		arg.ReceivedAt,
 		arg.HeldByStormID,
 		arg.Loud,
 		arg.PublishedAfter,

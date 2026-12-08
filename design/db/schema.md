@@ -1799,7 +1799,10 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
     as its Root message may already be posted. The worker adds the mark to every call of such a delivery, its
     Publication and its edits, from the leased row, so that it costs no read of a rendering; its `'-infinity'` is read
     with its infinity modifier, never into a Go `time.Time`. A rejoin (`RejoinDelivery`) that publishes the delivery
-    afresh clears the mark, which belonged to the Root message it retired;
+    afresh clears the mark, which belonged to the Root message it retired. The same statement gives each held delivery,
+    and each it publishes, the receipt of the Snapshot behind the release as `desired_received_at` — null for a
+    window's moment, a timer or a person's change — in place of the receipt of the Snapshot that last changed it while
+    held, so that `muster_delivery_latency_seconds` never counts the window (NFR-2);
   - *retry and lease*: `attempts` and `first_failed_at` (the attempt and time budgets of `delivery.transient_budget`),
     `next_attempt_at` (`'infinity'` while a Maintenance window holds the delivery), `lease_owner`, `lease_until`,
     `last_error_class`, `last_error` (masked, untrusted);

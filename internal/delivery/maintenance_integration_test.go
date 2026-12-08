@@ -727,6 +727,12 @@ func TestIntegrationMaintenanceRelease(t *testing.T) {
 			t.Errorf("listAlertGroupDeliveries of %s: %+v, %v", gone, states, err)
 		}
 		mark := end.UTC().Format("15:04")
+		// No Snapshot made the release by the window's end: the held deliveries lose the receipt of the Snapshots that
+		// created their Alert Groups, so the latency of delivery does not count the window (NFR-2).
+		if n := l.count(t, `SELECT count(*) FROM deliveries d JOIN alert_groups g ON g.id = d.alert_group_id
+			WHERE g.public_id = ANY($1) AND d.desired_received_at IS NULL`, firing); n != 3 {
+			t.Errorf("%d of the released deliveries without the receipt of a Snapshot, want 3", n)
+		}
 		for _, g := range firing {
 			if got := l.releasedRow(t, g, l.dests[0]); got != "pending - f true f "+mark+" f" {
 				t.Errorf("the release of %s: %s", g, got)
@@ -928,10 +934,18 @@ func TestIntegrationMaintenanceReleaseJoined(t *testing.T) {
 		never := l.group(t, "JnNew")
 		l.both(t)
 		l.rec.Reset()
+		l.business.Advance(time.Minute)
 		l.fireAlerts(t, "pub", alert{name: "JnPub/a", team: "db", severity: "warning"},
 			alert{name: "JnPub/b", team: "db", severity: "critical"})
 		l.fireAlerts(t, "new", alert{name: "JnNew/a", team: "db", severity: "warning"},
 			alert{name: "JnNew/b", team: "db", severity: "critical"})
+		// The Snapshot of the rise made the release: the deliveries of the first Publication carry its receipt, not
+		// that of the Snapshot that created the Alert Group a minute before (NFR-2).
+		if n := l.count(t, `SELECT count(*) FROM deliveries d JOIN alert_groups g ON g.id = d.alert_group_id
+			WHERE g.public_id = $1 AND d.desired_received_at = (SELECT max(received_at) FROM stored_snapshots)`,
+			never); n != 2 {
+			t.Errorf("%d deliveries of %s with the receipt of the rise, want 2", n, never)
+		}
 		for _, g := range []string{pub, never} {
 			if got := l.entryOf(t, g, "maintenance_ended"); got != "loud/new_alert_group" {
 				t.Errorf("maintenance_ended of %s: %s", g, got)

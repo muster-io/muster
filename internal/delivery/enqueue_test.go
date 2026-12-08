@@ -2767,6 +2767,82 @@ func TestEnqueueReleaseInFlight(t *testing.T) {
 	}
 }
 
+// latencyOf is how many calls observed muster_delivery_latency_seconds for the Destination publicID so far, and the sum
+// of what they observed.
+func latencyOf(t *testing.T, publicID string) (count int, sum float64) {
+	t.Helper()
+	series := `{destination="` + publicID + `"} `
+	for line := range strings.Lines(scrape(t)) {
+		line = strings.TrimSpace(line)
+		if v, ok := strings.CutPrefix(line, "muster_delivery_latency_seconds_count"+series); ok {
+			if _, err := fmt.Sscan(v, &count); err != nil {
+				t.Fatalf("%s: %v", line, err)
+			}
+		}
+		if v, ok := strings.CutPrefix(line, "muster_delivery_latency_seconds_sum"+series); ok {
+			if _, err := fmt.Sscan(v, &sum); err != nil {
+				t.Fatalf("%s: %v", line, err)
+			}
+		}
+	}
+	return count, sum
+}
+
+// TestEnqueueReleaseLatency is NFR-2 at the release (muster_delivery_latency_seconds, C-34.FR-18): the delivery of an
+// Alert Group created while kept back is held with the receipt of the Snapshot that created it. A release by a
+// window's moment, which no Snapshot makes, drops that receipt, so its Publication is not observed with the window's
+// length; a release by a Snapshot, a rise to Urgent, gives it that Snapshot's receipt, from which the Publication is
+// observed.
+func TestEnqueueReleaseLatency(t *testing.T) {
+	for _, c := range []struct {
+		cause    groups.MaintenanceCause
+		received *time.Time
+	}{
+		{groups.CauseWindowEnded, nil},
+		{groups.CauseUrgent, at(business0.Add(-2 * time.Second))},
+	} {
+		t.Run(string(c.cause), func(t *testing.T) {
+			e := newEnv(t)
+			e.db.dests[destMM].limit = 600
+			createdAt := business0.Add(-time.Hour)
+			g := e.group(groups.StatusFiring, "a")
+			fg := e.db.groups[g.ID]
+			fg.keptBack, fg.maintenanceUntil, g.KeptBack = true, windowEnd, true
+			if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System,
+				Events: []groups.Recorded{created(), maintenanceStarted(2)}, KeptBack: true,
+				ReceivedAt: &createdAt}); err != nil {
+				t.Fatal(err)
+			}
+			d := e.only(t)
+			if !d.heldMaintenance || d.receivedAt == nil || !d.receivedAt.Equal(createdAt) {
+				t.Fatalf("held %+v", d)
+			}
+			e.releaseKeptBack(g)
+			events := []groups.Recorded{endedEvent(3, groups.StatusFiring, c.cause)}
+			if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System,
+				Events: events, Released: releasedOf(g, events), ReceivedAt: c.received}); err != nil {
+				t.Fatal(err)
+			}
+			if (d.receivedAt == nil) != (c.received == nil) || (c.received != nil && !d.receivedAt.Equal(*c.received)) {
+				t.Errorf("the receipt of the released delivery %v, want %v", d.receivedAt, c.received)
+			}
+			count, sum := latencyOf(t, "DSAAAAAAAAAA11")
+			e.round(t)
+			if d.publishedAt == nil {
+				t.Fatalf("not published at the release %+v", d)
+			}
+			n, s := latencyOf(t, "DSAAAAAAAAAA11")
+			switch {
+			case c.received == nil && n != count:
+				t.Errorf("a release by the window's end observed %d latencies", n-count)
+			case c.received != nil && (n != count+1 || s-sum > 10):
+				t.Errorf("a release by a Snapshot observed %d latencies of %.1fs in all, want 1 of about 2s", n-count,
+					s-sum)
+			}
+		})
+	}
+}
+
 // releasedOf is the groups.Release that the dispatcher hands delivery with a rendering of g that records the events,
 // nil without a maintenance_ended among them (C-34.FR-17 to FR-19).
 func releasedOf(g *groups.Group, events []groups.Recorded) *groups.Release {
