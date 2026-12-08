@@ -49,6 +49,21 @@ type fakeAlertGroups struct {
 	// titles are the filters of the reads per title, titleZones their time zones.
 	titles     []groups.Filter
 	titleZones []string
+	// pages are the filters of the reads of the people Paged; pagesSince is when their Pages began to record outside
+	// Working hours, none when nil.
+	pages      []groups.Filter
+	pagesSince *time.Time
+}
+
+// PageStatistics answers Petr and Ivan with the moment of the record pagesSince, or the error of the fake.
+func (f *fakeAlertGroups) PageStatistics(_ context.Context, fl groups.Filter) (groups.PageStatistics, error) {
+	f.pages = append(f.pages, fl)
+	return groups.PageStatistics{From: t0.Add(-7 * 24 * time.Hour), To: t0, OutsideWorkingHoursSince: f.pagesSince,
+		Items: []groups.PageStatisticsItem{
+			{User: groups.ActorRef{Kind: "user", PublicID: "SRAAAAAAAAAAP1", Name: "Petr", Login: "petr"}, Paged: 2,
+				Calls: 2, OutsideWorkingHours: 2, NotReached: 1, AcknowledgedFirst: 1},
+			{User: groups.ActorRef{Kind: "user", PublicID: "SRAAAAAAAAAAI1", Name: "Ivan", Login: "ivan"}, Paged: 1},
+		}}, f.err
 }
 
 // SnoozePresets answers the ends of a Tuesday 02:00 in Berlin, the caller's time zone, or invalid_format for Mars/Base,
@@ -962,6 +977,88 @@ func TestAlertTitleStatisticsAPI(t *testing.T) {
 		{serviceToken, "?first_acknowledged_by=me", "/query/first_acknowledged_by unsupported"},
 		{groupsReader, "?team=TM0000000000X", "/query/team unknown_id"},
 		{groupsReader, "?route=RTZZZZZZZZZZZZ", "/query/route unknown_id"},
+	} {
+		parts := strings.SplitN(c.err, " ", 2)
+		fg.err = &groups.FieldError{Pointer: parts[0], Code: parts[1], Detail: "x"}
+		if a := x.as(t, c.token, http.MethodGet, path+c.query, ""); a.status != http.StatusUnprocessableEntity ||
+			problemCode(t, a) != c.err {
+			t.Errorf("%s = %d %s", c.query, a.status, a.body)
+		}
+	}
+	fg.err = errBoom
+	if a := x.as(t, groupsReader, http.MethodGet, path, ""); a.status != http.StatusInternalServerError {
+		t.Errorf("a failure = %d", a.status)
+	}
+}
+
+// TestPageStatisticsAPI is getPageStatistics (C-40.FR-3, FR-6, C-40.AC-4, AC-6): the people Paged with their counts
+// and the moment from which Pages outside Working hours are recorded, null while none is; every filter reaches the
+// service with the caller; a Viewer's and a Responder's session and a token with only alert-groups:read read the
+// Admin's answer, a token without it gets 403 and no credentials 401; the refusals of the service are 422 at their
+// parameter, a malformed id 400, and a failure 500.
+func TestPageStatisticsAPI(t *testing.T) {
+	x, fg, _ := newAlertGroupsAPI(t)
+	responder := user(7, "SREEEEEEEEEEEE", "responder", auth.RoleResponder)
+	x.users.users[7] = responder
+	x.sessions.sessions[responderCookie] = session(7, responder, auth.StateActive)
+	x.sessions.cookies[7] = responderCookie
+	path := "/api/v1/page-statistics"
+	since := time.Date(2026, 9, 30, 8, 15, 0, 0, time.UTC)
+	fg.pagesSince = &since
+	a := x.as(t, groupsReader, http.MethodGet, path+"?route="+routeID+"&integration=NTAAAAAAAAAAAA&severity=critical"+
+		"&urgent=true&team=mine&reopened=false&label=cluster%3D~%22s.%22&first_acknowledged_by=me"+
+		"&from=2026-10-01T00:00:00Z&to=2026-10-08T00:00:00Z", "")
+	want := `{"from":"2026-09-28T12:00:00Z","items":[{"acknowledged_first_count":1,"calls_count":2,` +
+		`"not_reached_count":1,"outside_working_hours_count":2,"paged_count":2,"user":{"deactivated":false,` +
+		`"id":"SRAAAAAAAAAAP1","kind":"user","login":"petr","name":"Petr"}},{"acknowledged_first_count":0,` +
+		`"calls_count":0,"not_reached_count":0,"outside_working_hours_count":0,"paged_count":1,"user":` +
+		`{"deactivated":false,"id":"SRAAAAAAAAAAI1","kind":"user","login":"ivan","name":"Ivan"}}],` +
+		`"outside_working_hours_since":"2026-09-30T08:15:00Z","to":"2026-10-05T12:00:00Z"}`
+	if a.status != http.StatusOK || strings.TrimSpace(string(a.body)) != want {
+		t.Fatalf("paged = %d %s", a.status, a.body)
+	}
+	if f := fg.pages[0]; len(f.Routes) != 1 || len(f.Integrations) != 1 || len(f.Severities) != 1 || !*f.Urgent ||
+		f.Team != groups.TeamMine || *f.Reopened || len(f.Matchers) != 1 || f.FirstAcknowledgedBy != groups.OwnerMe ||
+		f.From == nil || f.To == nil || f.Me.Kind != audit.ActorUser || f.Me.ID == 0 {
+		t.Errorf("filter %+v", f)
+	}
+	fg.pagesSince = nil
+	if a := x.as(t, groupsReader, http.MethodGet, path, ""); a.status != http.StatusOK ||
+		!strings.Contains(string(a.body), `"outside_working_hours_since":null`) {
+		t.Errorf("nothing recorded = %d %s", a.status, a.body)
+	}
+	for name, a := range map[string]answer{
+		"admin":       x.as(t, fullToken, http.MethodGet, path, ""),
+		"reader":      x.as(t, groupsReader, http.MethodGet, path, ""),
+		"viewer":      x.call(t, http.MethodGet, path, "", "Cookie", viewerCookie),
+		"responder":   x.call(t, http.MethodGet, path, "", "Cookie", responderCookie),
+		"none":        x.as(t, groupsNone, http.MethodGet, path, ""),
+		"no identity": x.call(t, http.MethodGet, path, ""),
+	} {
+		want := map[string]int{"none": http.StatusForbidden, "no identity": http.StatusUnauthorized}[name]
+		if want == 0 {
+			want = http.StatusOK
+			if strings.TrimSpace(string(a.body)) != strings.TrimSpace(string(x.as(t, fullToken, http.MethodGet, path,
+				"").body)) {
+				t.Errorf("%s reads other values: %s", name, a.body)
+			}
+		}
+		if a.status != want {
+			t.Errorf("%s = %d %s", name, a.status, a.body)
+		}
+	}
+	for _, p := range []string{path + "?route=bad", path + "?integration=bad", path + "?label=%3D%3D",
+		path + "?from=yesterday"} {
+		if a := x.as(t, groupsReader, http.MethodGet, p, ""); a.status != http.StatusBadRequest {
+			t.Errorf("%s = %d %s", p, a.status, a.body)
+		}
+	}
+	for _, c := range []struct {
+		token, query, err string
+	}{
+		{serviceToken, "?first_acknowledged_by=me", "/query/first_acknowledged_by unsupported"},
+		{groupsReader, "?team=TM0000000000X", "/query/team unknown_id"},
+		{groupsReader, "?from=2026-10-08T00:00:00Z&to=2026-10-01T00:00:00Z", "/query/from out_of_range"},
 	} {
 		parts := strings.SplitN(c.err, " ", 2)
 		fg.err = &groups.FieldError{Pointer: parts[0], Code: parts[1], Detail: "x"}

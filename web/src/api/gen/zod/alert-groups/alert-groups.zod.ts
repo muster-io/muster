@@ -412,6 +412,50 @@ export const GetAlertTitleStatisticsResponse = zod.object({
 })
 
 /**
+ * Who was Paged (C-40.FR-6), the load of On-calls: for the Alert Groups that started in [`from`, `to`) and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, one item per User whom a Page of an Escalation chain named on at least one of them — the On-call of a Schedule, a chosen person, or a person called through a Notification gateway, by a step or by a later action of their Notification rule —, whenever the Page was made, also after `to`. A Page of a Team or of everyone in the chat names nobody and makes no item; a person with a first acknowledgement and no Page is not an item either, as they are in `getAlertGroupActorStatistics`. Deleted Users are not items. The Pages are kept with the summary rows of their Alert Groups (`retention.alert_group_summaries`), so the period reaches as far back as the other statistics. The items are complete, not paginated: by `paged_count` plus `calls_count`, most first, then by name regardless of case, then by `public_id`.
+ * @summary Read the statistics of the people Paged
+ */
+export const getPageStatisticsQueryRouteItemRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const getPageStatisticsQueryIntegrationItemRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+
+
+export const GetPageStatisticsQueryParams = zod.object({
+  "route": zod.array(zod.string().regex(getPageStatisticsQueryRouteItemRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.')).optional().describe('Only the Alert Groups of these Routes (`public_id`); in `getAlertGroupStatistics` with `group_by=route` also the items.'),
+  "integration": zod.array(zod.string().regex(getPageStatisticsQueryIntegrationItemRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.')).optional().describe('Only the Alert Groups with Alerts from these Integrations (`public_id`); in `getAlertGroupStatistics` with `group_by=integration` also the items, of those Integrations only.'),
+  "severity": zod.array(zod.enum(['critical', 'warning', 'info'])).optional().describe('Only these Severity levels.'),
+  "urgent": zod.boolean().optional().describe('Only Urgent (true) or non-Urgent (false) Alert Groups. An Alert Group is Urgent exactly when its Severity level is critical.'),
+  "team": zod.string().optional().describe('Only Alert Groups that have this Team among their Teams (C-25.FR-6), deleted or not, by its `public_id`; or `mine` for those that have any Team of the calling User ("My Teams"; `422` `unsupported` for a Service account token). An unknown Team is `422` `unknown_id`.'),
+  "reopened": zod.boolean().optional().describe('True: Reopen count above zero.'),
+  "label": zod.array(zod.string()).optional().describe('Label filter: one Alertmanager-syntax Matcher per repeat of the parameter, combined with AND. Each value is a whole matcher: `label=namespace%3D%22payments%22&label=pod%3D~%22api-.*%22` means `namespace="payments"` and `pod=~"api-.*"`. There is no per-label shorthand. On Alert Groups the Matchers are matched against the common labels — the labels every Alert of the group has with the same value — so the filter also works on summary rows after the Alerts were removed; a label the Alerts do not share counts as absent. On the Alerts view of an Integration they are matched against each Alert\'s labels.'),
+  "first_acknowledged_by": zod.string().optional().describe('Only Alert Groups whose first acknowledgement this User made (C-09.FR-27), by the User\'s `public_id`, deleted Users included; or `me`, the calling User (`422` `unsupported` for a Service account token). Only Users acknowledge (C-04.FR-2), so an id that names no User, a Service account\'s included, is `422` `unknown_id`.'),
+  "from": zod.iso.datetime({"offset":true}).optional().describe('Start of the time range (RFC 3339, UTC).'),
+  "to": zod.iso.datetime({"offset":true}).optional().describe('End of the time range (RFC 3339, UTC).')
+})
+
+export const getPageStatisticsResponseItemsItemUserIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+
+
+export const GetPageStatisticsResponse = zod.object({
+  "from": zod.iso.datetime({"offset":true}),
+  "to": zod.iso.datetime({"offset":true}),
+  "outside_working_hours_since": zod.union([zod.iso.datetime({"offset":true}),zod.null()]).describe('When the Organization\'s Pages began to record whether they were made outside Working hours — the time of its earliest Page with that record, whatever the period and the filters —, from which `outside_working_hours_count` counts; null while no Page has it. The Pages made before it, by a version that did not record it, count as inside Working hours.'),
+  "items": zod.array(zod.object({
+  "user": zod.object({
+  "kind": zod.enum(['user', 'service_account']),
+  "id": zod.string().regex(getPageStatisticsResponseItemsItemUserIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "name": zod.string(),
+  "login": zod.string().optional().describe('Users only.'),
+  "deactivated": zod.boolean().describe('The user or Service account was deleted; the UI shows "(deactivated)".')
+}).describe('The User the Pages named; always of the kind `user`, with the login.'),
+  "paged_count": zod.int().describe('The Pages by Mention that named the User.'),
+  "calls_count": zod.int().describe('The Pages by a call through a Notification gateway that named the User, one per Page however many Alert Groups its call combined (C-30.FR-4).'),
+  "outside_working_hours_count": zod.int().describe('The Pages of both kinds made outside the Working hours of their chain\'s owning Team, else the Organization\'s, as recorded on each Page when it was made, so that a later change of the Working hours changes no count; a Page without the record, made before `outside_working_hours_since`, counts as inside.'),
+  "not_reached_count": zod.int().describe('The Pages of both kinds that ended without reaching the User (C-32.FR-10).'),
+  "acknowledged_first_count": zod.int().describe('The Alert Groups of the selection whose first acknowledgement the User made (C-09.FR-27), as `getAlertGroupActorStatistics` counts them.')
+})).describe('Complete, not paginated; see `getPageStatistics` for who is an item and the order.')
+})
+
+/**
  * An Alert Group whose details were removed by retention opens as its summary with the notice `details_removed`; its Notes stay until the summary row is removed.
  * @summary Read an Alert Group
  */

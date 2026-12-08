@@ -316,7 +316,7 @@ var implemented = map[string]bool{
 	"GetAlertGroup": true, "ListAlertGroupAlerts": true, "GetAlertGroupTimeline": true, "MoveOpenAlertGroups": true,
 	"ListAlertGroups": true, "GetAlertGroupCounts": true, "ListRelatedAlertGroups": true,
 	"GetAlertGroupStatistics": true, "GetAlertGroupActorStatistics": true, "GetAlertTitleStatistics": true,
-	"AcknowledgeAlertGroup": true, "UnacknowledgeAlertGroup": true, "ResolveAlertGroup": true,
+	"GetPageStatistics": true, "AcknowledgeAlertGroup": true, "UnacknowledgeAlertGroup": true, "ResolveAlertGroup": true,
 	"UnresolveAlertGroup": true, "SnoozeAlertGroup": true, "UnsnoozeAlertGroup": true, "RunBulkCommand": true,
 	"AnswerReminder": true, "ListSnoozePresets": true,
 	"ListAlertGroupNotes": true, "CreateAlertGroupNote": true, "ListUserDirectory": true,

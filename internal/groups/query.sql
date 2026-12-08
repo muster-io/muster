@@ -1239,6 +1239,62 @@ SELECT a.user_id AS acknowledged_by_user_id, r.user_id AS resolved_by_user_id, r
 FROM acknowledged a
 FULL OUTER JOIN resolved r ON r.user_id = a.user_id;
 
+-- PageStatistics aggregates the Pages of the Alert Groups of the selection per User they name (C-40.FR-6), whenever
+-- they were made: the Pages by Mention, the Pages by a call — one per Page, as a call that combined several Alert
+-- Groups has a Page on each —, those of both kinds made outside Working hours, a Page without the record counting as
+-- inside, and those that did not reach the User; with the Alert Groups of the selection whose first acknowledgement
+-- the User made. A Page of a Team or of everyone in the chat has no page_users row and makes no row; a User with a
+-- first acknowledgement and no Page makes none either. At the sizes of P-96 the Pages and their people are joined by
+-- hash (design/db/schema.md, section 4.9).
+-- name: PageStatistics :many
+WITH selected AS (
+    SELECT g.id, g.first_acknowledged_by_user_id
+    FROM alert_groups g
+    WHERE g.org_id = @org_id AND g.created_at >= @range_from::timestamptz AND g.created_at < @range_to::timestamptz
+        AND (cardinality(@route_ids::bigint[]) = 0 OR g.route_id = ANY(@route_ids::bigint[]))
+        AND (cardinality(@integration_ids::bigint[]) = 0 OR g.integration_ids && @integration_ids::bigint[])
+        AND (cardinality(@severities::text[]) = 0 OR g.severity_level = ANY(@severities::text[]))
+        AND (sqlc.narg('urgent')::boolean IS NULL
+             OR (g.severity_level = 'critical') = sqlc.narg('urgent')::boolean)
+        AND (sqlc.narg('reopened')::boolean IS NULL OR (g.reopen_count > 0) = sqlc.narg('reopened')::boolean)
+        AND (NOT @team_set::boolean
+             OR EXISTS (SELECT 1
+                        FROM alert_group_teams gt
+                        WHERE gt.org_id = g.org_id AND gt.alert_group_id = g.id
+                          AND gt.team_id = ANY(@team_ids::bigint[])))
+        AND (sqlc.narg('contains')::jsonb IS NULL OR g.common_labels @> sqlc.narg('contains')::jsonb)
+        AND (sqlc.narg('first_acknowledged_by')::bigint IS NULL
+             OR g.first_acknowledged_by_user_id = sqlc.narg('first_acknowledged_by')::bigint)
+        AND (NOT @ids_set::boolean OR g.id = ANY(@ids::bigint[]))
+), paged AS (
+    SELECT pu.user_id, count(*) FILTER (WHERE p.kind = 'mention')::bigint AS paged_count,
+           count(*) FILTER (WHERE p.kind = 'call')::bigint AS calls_count,
+           count(*) FILTER (WHERE coalesce(p.outside_working_hours, false))::bigint AS outside_working_hours_count,
+           count(*) FILTER (WHERE pu.outcome = 'not_delivered')::bigint AS not_reached_count
+    FROM selected s
+    JOIN pages p ON p.org_id = @org_id AND p.alert_group_id = s.id
+    JOIN page_users pu ON pu.org_id = p.org_id AND pu.page_id = p.id
+    GROUP BY pu.user_id
+), acknowledged AS (
+    SELECT first_acknowledged_by_user_id AS user_id, count(*)::bigint AS n
+    FROM selected
+    WHERE first_acknowledged_by_user_id IS NOT NULL
+    GROUP BY first_acknowledged_by_user_id
+)
+SELECT p.user_id, p.paged_count, p.calls_count, p.outside_working_hours_count, p.not_reached_count,
+       coalesce(a.n, 0)::bigint AS acknowledged_first_count
+FROM paged p
+LEFT JOIN acknowledged a ON a.user_id = p.user_id;
+
+-- FirstRecordedPage is the time of the Organization's earliest Page that records whether it was made outside Working
+-- hours (migration 0061), from which the statistics of the people Paged count them; no row while none does.
+-- name: FirstRecordedPage :one
+SELECT created_at
+FROM pages
+WHERE org_id = @org_id AND outside_working_hours IS NOT NULL
+ORDER BY created_at
+LIMIT 1;
+
 -- ListStatisticsGroupLabels reads the common labels of the Alert Groups of the statistics' filters, with the ids of
 -- the Alert Groups that have them, for the Matchers that Go applies.
 -- name: ListStatisticsGroupLabels :many

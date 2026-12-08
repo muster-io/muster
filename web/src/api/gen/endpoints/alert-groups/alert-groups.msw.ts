@@ -23,6 +23,7 @@ import type {
   CommandResult,
   Note,
   NoteList,
+  PageStatistics,
   RelatedAlertGroupList,
   SnoozePresetList,
   TimelineEntryList
@@ -38,6 +39,7 @@ import {
   getGetAlertGroupStatisticsResponseMock,
   getGetAlertGroupTimelineResponseMock,
   getGetAlertTitleStatisticsResponseMock,
+  getGetPageStatisticsResponseMock,
   getListAlertGroupAlertsResponseMock,
   getListAlertGroupDeliveriesResponseMock,
   getListAlertGroupNotesResponseMock,
@@ -52,7 +54,7 @@ import {
   getUnsnoozeAlertGroupResponseMock
 } from './alert-groups.faker';
 
-export { getListAlertGroupsResponseMock, getGetAlertGroupCountsResponseMock, getGetAlertGroupStatisticsResponseMock, getGetAlertGroupActorStatisticsResponseMock, getGetAlertTitleStatisticsResponseMock, getGetAlertGroupResponseMock, getListAlertGroupAlertsResponseMock, getGetAlertGroupTimelineResponseMock, getListRelatedAlertGroupsResponseMock, getListAlertGroupDeliveriesResponseMock, getAcknowledgeAlertGroupResponseMock, getUnacknowledgeAlertGroupResponseMock, getResolveAlertGroupResponseMock, getUnresolveAlertGroupResponseMock, getSnoozeAlertGroupResponseMock, getUnsnoozeAlertGroupResponseMock, getListAlertGroupNotesResponseMock, getCreateAlertGroupNoteResponseMock, getAnswerReminderResponseMock, getRunBulkCommandResponseMock, getListSnoozePresetsResponseMock } from './alert-groups.faker';
+export { getListAlertGroupsResponseMock, getGetAlertGroupCountsResponseMock, getGetAlertGroupStatisticsResponseMock, getGetAlertGroupActorStatisticsResponseMock, getGetAlertTitleStatisticsResponseMock, getGetPageStatisticsResponseMock, getGetAlertGroupResponseMock, getListAlertGroupAlertsResponseMock, getGetAlertGroupTimelineResponseMock, getListRelatedAlertGroupsResponseMock, getListAlertGroupDeliveriesResponseMock, getAcknowledgeAlertGroupResponseMock, getUnacknowledgeAlertGroupResponseMock, getResolveAlertGroupResponseMock, getUnresolveAlertGroupResponseMock, getSnoozeAlertGroupResponseMock, getUnsnoozeAlertGroupResponseMock, getListAlertGroupNotesResponseMock, getCreateAlertGroupNoteResponseMock, getAnswerReminderResponseMock, getRunBulkCommandResponseMock, getListSnoozePresetsResponseMock } from './alert-groups.faker';
 
 
 export const getListAlertGroupsMockHandler = (overrideResponse?: AlertGroupList | ((info: Parameters<Parameters<typeof http.get>[1]>[0]) => Promise<AlertGroupList> | AlertGroupList), options?: RequestHandlerOptions) => {
@@ -110,6 +112,18 @@ export const getGetAlertTitleStatisticsMockHandler = (overrideResponse?: AlertTi
     return HttpResponse.json(overrideResponse !== undefined
     ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
     : getGetAlertTitleStatisticsResponseMock(),
+      { status: 200
+      })
+  }, options)
+}
+
+export const getGetPageStatisticsMockHandler = (overrideResponse?: PageStatistics | ((info: Parameters<Parameters<typeof http.get>[1]>[0]) => Promise<PageStatistics> | PageStatistics), options?: RequestHandlerOptions) => {
+  return http.get('*/page-statistics', async (info: Parameters<Parameters<typeof http.get>[1]>[0]) => {
+
+
+    return HttpResponse.json(overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getGetPageStatisticsResponseMock(),
       { status: 200
       })
   }, options)
@@ -312,6 +326,7 @@ export const getAlertGroupsMock = () => [
   getGetAlertGroupStatisticsMockHandler(),
   getGetAlertGroupActorStatisticsMockHandler(),
   getGetAlertTitleStatisticsMockHandler(),
+  getGetPageStatisticsMockHandler(),
   getGetAlertGroupMockHandler(),
   getListAlertGroupAlertsMockHandler(),
   getGetAlertGroupTimelineMockHandler(),

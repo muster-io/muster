@@ -19,13 +19,15 @@ import (
 	"github.com/muster-io/muster/internal/groups/dbgen"
 )
 
-// statisticsQueries are the queries of the statistics per Team, of the whole selection, by people and per title, and
-// of the Alert Groups whose labels Go matches.
+// statisticsQueries are the queries of the statistics per Team, of the whole selection, by people, per title and of
+// the people Paged, and of the Alert Groups whose labels Go matches.
 type statisticsQueries interface {
 	TeamStatistics(ctx context.Context, arg dbgen.TeamStatisticsParams) ([]dbgen.TeamStatisticsRow, error)
 	AllStatistics(ctx context.Context, arg dbgen.AllStatisticsParams) ([]dbgen.AllStatisticsRow, error)
 	TitleStatistics(ctx context.Context, arg dbgen.TitleStatisticsParams) ([]dbgen.TitleStatisticsRow, error)
 	ActorStatistics(ctx context.Context, arg dbgen.ActorStatisticsParams) ([]dbgen.ActorStatisticsRow, error)
+	PageStatistics(ctx context.Context, arg dbgen.PageStatisticsParams) ([]dbgen.PageStatisticsRow, error)
+	FirstRecordedPage(ctx context.Context, orgID int64) (time.Time, error)
 	ListStatisticsGroupLabels(ctx context.Context, arg dbgen.ListStatisticsGroupLabelsParams) (
 		[]dbgen.ListStatisticsGroupLabelsRow, error)
 	ListStatisticsTeams(ctx context.Context, arg dbgen.ListStatisticsTeamsParams) ([]dbgen.ListStatisticsTeamsRow,
