@@ -56,6 +56,12 @@ type Bindings interface {
 		error)
 }
 
+// RunPresses record a press on the Test message of a step-by-step test on its run (C-42.FR-5) and say whether there
+// was such a run; *destinations.TestPresses implements them.
+type RunPresses interface {
+	TestPress(ctx context.Context, p delivery.TestPress) (bool, error)
+}
+
 // Refresher edits a Root message again as it is rendered now; *delivery.Service implements it.
 type Refresher interface {
 	RefreshButtons(ctx context.Context, groupID, destinationID int64) (bool, error)
@@ -103,7 +109,10 @@ type CallbackConfig struct {
 	// TestPresses tell the Destination test waiting on any replica that the bot's own press of its test message
 	// arrived (C-16.FR-3); nil tells nobody.
 	TestPresses TestPresses
-	Log         *logging.Logger
+	// RunPresses record a person's press on the Test message of a step-by-step test on its run (C-42.FR-5); nil
+	// records none.
+	RunPresses RunPresses
+	Log        *logging.Logger
 }
 
 // How the person who pressed was answered, as mattermost_press logs it (D284): an ephemeral post in the channel, or
@@ -170,9 +179,11 @@ func NewCallback(cfg CallbackConfig) http.Handler {
 	return &pressHandler{cfg: cfg}
 }
 
-// pressRequest is the part of a MattermostActionRequest that Muster reads.
+// pressRequest is the part of a MattermostActionRequest that Muster reads (F-023): user_name names a press on the Test
+// message of a step-by-step test whose account has no Account link.
 type pressRequest struct {
 	UserID    string        `json:"user_id"`
+	UserName  string        `json:"user_name"`
 	ChannelID string        `json:"channel_id"`
 	PostID    string        `json:"post_id"`
 	Context   actionContext `json:"context"`
@@ -385,10 +396,12 @@ func (h *pressHandler) expired(ctx context.Context, p press, conn Connection, re
 }
 
 // testPress handles a press of a test message, whose verified action id names the Destination under test and changes
-// nothing (C-16.FR-3). The bot's own press during the test is answered with nothing and, with the nonce of its test,
-// tells the waiting test that presses reach Muster. A person who pressed is answered privately that it is a test
-// message, limited by that Destination, when it is a Destination of the Connection in the channel of the press;
-// otherwise the press is not verified and gets the empty answer.
+// nothing (C-16.FR-3, C-42.FR-5). The bot's own press during a test, or during the first step of a step-by-step test,
+// is answered with nothing and, with the nonce of its test, tells the waiting test that presses reach Muster; the run
+// records that press itself. A person who pressed is answered privately that it is a test message, limited by that
+// Destination, when it is a Destination of the Connection in the channel of the press, and the press is recorded on
+// the step-by-step test whose Test message the post is, if one is going on; otherwise the press is not verified and
+// gets the empty answer.
 func (h *pressHandler) testPress(ctx context.Context, p press, conn Connection, req pressRequest,
 	a buttons.Action) press {
 	p.command = a.Command
@@ -412,7 +425,13 @@ func (h *pressHandler) testPress(ctx context.Context, p press, conn Connection, 
 	}
 	requestlog.Annotate(ctx, requestlog.Links{Destination: d.ID})
 	p.outcome = outcomeTest
-	return h.answer(ctx, p, conn, d, req, "", messages.T(messages.LanguageEnglish, "press.test", nil), nil)
+	var recordErr error
+	if h.cfg.RunPresses != nil {
+		_, recordErr = h.cfg.RunPresses.TestPress(ctx, delivery.TestPress{ConnectionID: conn.ID,
+			Destination: a.PublicID, Message: req.PostID, Action: a.Command,
+			IdentitySpace: accountlinks.SpaceMattermost(conn.ID), ExternalID: req.UserID, Name: req.UserName})
+	}
+	return h.answer(ctx, p, conn, d, req, "", messages.T(messages.LanguageEnglish, "press.test", nil), recordErr)
 }
 
 // withoutSecret refuses a press whose action id a is verified but whose callback secret is missing or wrong: the

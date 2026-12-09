@@ -20989,7 +20989,9 @@ components:
             of an outgoing webhook; `reply_in_thread` — a Thread reply under it, the "reply in thread" request of an
             outgoing webhook; `pointer_reply` — the reply under a Bridge Root message posted again, which links to the
             new one; `event` — the event of an outgoing webhook in the events mode; `create` and `open_thread` — the
-            "create" and "open thread" requests of an outgoing webhook in the template mode.'
+            "create" and "open thread" requests of an outgoing webhook in the template mode; `press` — the bot''s
+            press of the first button of a Mattermost run''s Root message, after the step `created` posted it, which
+            fails no step: when it does not reach Muster, `error_code` says why and the run goes on.'
           enum:
           - message
           - update
@@ -20998,6 +21000,7 @@ components:
           - event
           - create
           - open_thread
+          - press
         request:
           $ref: '#/components/schemas/RenderedRequest'
         response_status:
@@ -21026,12 +21029,15 @@ components:
           description: What failed, in English, or, with `error_class` `none` and no `request`, why the request was
             not sent, as the Thread reply of a Telegram Destination without a discussion group, which delivery sends no
             Thread replies either. Secrets, the Signing secret and tokens are masked.
+        error_code:
+          $ref: '#/components/schemas/NullableTestStepErrorCode'
     NullableTestStepErrorCode:
       type:
       - string
       - 'null'
       description: 'What failed in a step where `error_class` does not tell it, for the `press` step of a Mattermost
-        Destination: `press_not_reached` — the bot pressed the button, but the press did not reach Muster''s callback;
+        Destination, and the `press` request of a Mattermost run''s first step: `press_not_reached` — the bot pressed
+        the button, but the press did not reach Muster''s callback;
         `error` names the host of `MUSTER_INGEST_URL` to add to `ServiceSettings.AllowedUntrustedInternalConnections` on
         the Mattermost server; `bot_unknown` — no Connection check has learned the bot yet, so it did not press; run the
         Connection check, then test again. Null otherwise.'
@@ -21194,7 +21200,8 @@ components:
         requests:
           type: array
           description: Each request of the step, in order, with Secrets, the Signing secret and tokens masked and the
-            answer truncated and masked. The step failed when one of them has an `error_class` other than `none`.
+            answer truncated and masked. The step failed when one of them other than `press` has an `error_class` other
+            than `none`.
           items:
             $ref: '#/components/schemas/TestRunRequest'
         would_mention:
@@ -21212,21 +21219,44 @@ components:
           description: When the step was made or tried, on the business clock.
     DestinationTestPress:
       type: object
-      description: A press on a Test message of the run that reached Muster (C-42.FR-5).
+      description: A press on a button of a Test message of the run that reached Muster, or a Text command in the
+        Thread of a Bridge run's Test message (C-42.FR-5). It changed nothing and was answered privately "This is a test
+        message; nothing was changed".
       required:
-      - at
       - person
-      - button
+      - user
+      - action
+      - step
+      - pressed_at
       properties:
-        at:
-          type: string
-          format: date-time
         person:
           type: string
-          description: Who pressed, as the messenger names them.
-        button:
+          description: Who pressed — the User's login when the account has an Account link, else the messenger's own
+            name of the person, such as a Mattermost username; for the press a Mattermost run makes itself, the bot's
+            username. Untrusted text; render as plain text.
+        user:
+          description: The User the account that pressed is linked to; null without an Account link.
+          oneOf:
+          - $ref: '#/components/schemas/EntityRef'
+          - type: 'null'
+        action:
           type: string
-          description: The command of the button pressed.
+          description: The Command of the button pressed, or of the Text command.
+          enum:
+          - acknowledge
+          - unacknowledge
+          - resolve
+          - snooze
+          - unsnooze
+          - still_on_it
+        step:
+          description: The step whose message was pressed — the step the Root message showed, or the step whose Thread
+            reply carries the button, the Reminder's.
+          $ref: '#/components/schemas/TestRunStepName'
+        pressed_at:
+          type: string
+          format: date-time
+          description: When the press reached Muster, on the business clock.
     DestinationTestRun:
       type: object
       required:
@@ -21257,7 +21287,10 @@ components:
           $ref: '#/components/schemas/TestRunStepName'
         presses:
           type: array
-          description: The presses on the run's Test messages that reached Muster, in order; empty in this build.
+          description: The presses on the run's Test messages that reached Muster, in order, while the run lives — by
+            anyone in the messenger, and the bot's own press of the first button of a Mattermost run's first step; the
+            proof that presses reach Muster, also for a Slack or a Bridge Destination, whose bot cannot press its own
+            button. A press whose run has ended is answered and recorded nowhere.
           items:
             $ref: '#/components/schemas/DestinationTestPress'
         created_at:

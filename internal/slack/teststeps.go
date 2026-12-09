@@ -162,6 +162,10 @@ func (t *Tester) Step(ctx context.Context, in delivery.StepInput) (delivery.Step
 		return delivery.StepOutcome{}, err
 	}
 	out.Requests, out.Sent = append(out.Requests, st), out.Sent || delivery.Left(st)
+	if st.OK() {
+		// A press on the reply's buttons names its ts (C-42.FR-5).
+		out.ReplyRef = s.answer.TS
+	}
 	return out, nil
 }
 

@@ -1328,3 +1328,66 @@ func TestPressRequestLog(t *testing.T) {
 			len(rec.records)-before)
 	}
 }
+
+// runPresses record the presses on Test messages that the callback hands them, as the runs of a step-by-step test do,
+// and fail with err.
+type runPresses struct {
+	got []delivery.TestPress
+	err error
+}
+
+func (r *runPresses) TestPress(_ context.Context, p delivery.TestPress) (bool, error) {
+	r.got = append(r.got, p)
+	return r.err == nil, r.err
+}
+
+// TestPressRunTestMessage is C-42.FR-5 and AC-3 at the callback: a person's press on the Test message of a
+// step-by-step test changes nothing — no Command runs — and is answered privately "This is a test message; nothing was
+// changed", as a press on the one-message test is; it is handed to the runs with the Destination its action id names,
+// the post, the Command, the account and its username (F-023). A press the runs could not record is answered all the
+// same and logs why; the bot's own press is not handed over, since the run records it itself; and a press that is not
+// verified is not handed over either.
+func TestPressRunTestMessage(t *testing.T) {
+	bots(t, func(t *testing.T, e *callbackEnv) {
+		alerts := fakemattermost.ChannelAlerts
+		runs := &runPresses{}
+		e.cfg.RunPresses, e.cfg.TestPresses = runs, &presses{}
+		e.conns.conn.BotUserID = fakemattermost.BotUserID
+		e.bindings.tests = map[postKey]delivery.Destination{{destA.PublicID, alerts}: destA}
+		id, kid := e.action(t, buttons.SubjectTest, destA.PublicID, buttons.CommandResolve, 0)
+		want := "This is a test message; nothing was changed"
+		answered := func(t *testing.T, text string) {
+			t.Helper()
+			if eph := e.fake.Ephemeral(); e.admin && (text != "" || len(eph) == 0 || eph[len(eph)-1].Message != want) ||
+				!e.admin && text != want {
+				t.Errorf("answer %q, ephemeral %+v", text, eph)
+			}
+		}
+		answered(t, e.press(t, http.MethodPost, connectionPublicID, e.testBody(fakemattermost.BobUserID, alerts, id,
+			kid, "")))
+		pressed := delivery.TestPress{ConnectionID: connID, Destination: destA.PublicID, Message: "post-test",
+			Action: buttons.CommandResolve, IdentitySpace: accountlinks.SpaceMattermost(connID),
+			ExternalID: fakemattermost.BobUserID, Name: "someone"}
+		if l := e.last(t); l["outcome"] != "test" || l["command"] != buttons.CommandResolve || l["error"] != nil ||
+			len(e.commands.calls) != 0 || len(runs.got) != 1 || runs.got[0] != pressed {
+			t.Errorf("a press on a run's test message: %v, commands %+v, handed %+v", l, e.commands.calls, runs.got)
+		}
+		runs.err = errors.New("the runs could not be read")
+		answered(t, e.press(t, http.MethodPost, connectionPublicID, e.testBody(fakemattermost.BobUserID, alerts, id,
+			kid, "")))
+		if l := e.last(t); l["outcome"] != "test" || !strings.Contains(fmt.Sprint(l["error"]),
+			"the runs could not be read") || len(e.commands.calls) != 0 {
+			t.Errorf("a press the runs could not record: %v", l)
+		}
+		runs.err = nil
+		e.press(t, http.MethodPost, connectionPublicID, e.testBody(fakemattermost.BotUserID, alerts, id, kid, "n1"))
+		if l := e.last(t); l["outcome"] != "test_press" || len(runs.got) != 2 {
+			t.Errorf("the bot's own press: %v, handed %+v", l, runs.got)
+		}
+		e.press(t, http.MethodPost, connectionPublicID, e.testBody(fakemattermost.BobUserID,
+			fakemattermost.ChannelAlertsProd, id, kid, ""))
+		if l := e.last(t); l["outcome"] != "not_verified" || len(runs.got) != 2 {
+			t.Errorf("a press in another channel: %v, handed %+v", l, runs.got)
+		}
+	})
+}

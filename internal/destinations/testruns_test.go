@@ -16,9 +16,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/audit"
 	auditdb "github.com/muster-io/muster/internal/audit/dbgen"
+	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/destinations/dbgen"
@@ -44,6 +46,9 @@ type fakeRuns struct {
 	absentReads int
 	// deadlines are the deadlines of the transactions that inserted or locked a run, zero for none.
 	deadlines []time.Time
+	// presses are the presses recorded, and bot the username of the bot of every Destination's Connection.
+	presses []dbgen.InsertDestinationTestPressParams
+	bot     string
 }
 
 func newFakeRuns() *fakeRuns {
@@ -60,11 +65,12 @@ func (f *fakeRuns) InTx(ctx context.Context, fn func(RunQueries) error) error {
 	for id, r := range f.rows {
 		rows[id] = *r
 	}
-	audited, held := len(f.audit), len(f.locked)
+	audited, held, pressed := len(f.audit), len(f.locked), len(f.presses)
 	err := fn(f)
 	f.locked = f.locked[:held]
 	if err != nil {
-		f.rows, f.audit = map[string]*dbgen.GetDestinationTestRunRow{}, f.audit[:audited]
+		f.rows, f.audit, f.presses = map[string]*dbgen.GetDestinationTestRunRow{}, f.audit[:audited],
+			f.presses[:pressed]
 		for id, r := range rows {
 			f.rows[id] = &r
 		}
@@ -199,6 +205,40 @@ func (f *fakeRuns) GetTestRunAbsentUsers(_ context.Context, arg dbgen.GetTestRun
 	return f.absent, nil
 }
 
+func (f *fakeRuns) GetTestRunBot(_ context.Context, arg dbgen.GetTestRunBotParams) (string, error) {
+	if err := f.fail["Bot"]; err != nil || arg.OrgID != 1 {
+		return "", cmp.Or(err, pgx.ErrNoRows)
+	}
+	return f.bot, nil
+}
+
+func (f *fakeRuns) InsertDestinationTestPress(_ context.Context, arg dbgen.InsertDestinationTestPressParams) error {
+	if err := f.fail["Press"]; err != nil {
+		return err
+	}
+	f.presses = append(f.presses, arg)
+	return nil
+}
+
+func (f *fakeRuns) ListDestinationTestPresses(_ context.Context, arg dbgen.ListDestinationTestPressesParams) (
+	[]dbgen.ListDestinationTestPressesRow, error) {
+	if err := f.fail["Presses"]; err != nil {
+		return nil, err
+	}
+	var out []dbgen.ListDestinationTestPressesRow
+	for _, p := range f.presses {
+		if p.RunID == arg.RunID && p.OrgID == arg.OrgID {
+			r := dbgen.ListDestinationTestPressesRow{Step: p.Step, Action: p.Action, Person: p.Person,
+				PressedAt: p.PressedAt}
+			if p.UserID.Valid {
+				r.UserPublicID, r.UserName = "SR0000000000A1", f.names[p.UserID.Int64]
+			}
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
 func (f *fakeRuns) InsertAuditEntry(ctx context.Context, arg auditdb.InsertAuditEntryParams) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -220,6 +260,8 @@ type fakeStepper struct {
 	states []string
 	// cancelled is whether the context of the last step was cancelled once during ran.
 	cancelled bool
+	// botPress and replyRef are the BotPress and the ReplyRef of every step, empty for none.
+	botPress, replyRef string
 }
 
 func (f *fakeStepper) Step(ctx context.Context, in delivery.StepInput) (delivery.StepOutcome, error) {
@@ -238,7 +280,8 @@ func (f *fakeStepper) Step(ctx context.Context, in delivery.StepInput) (delivery
 		classes, f.classes = f.classes[0], f.classes[1:]
 	}
 	out := delivery.StepOutcome{MessageRef: in.MessageRef, Buttons: []delivery.StepButton{{
-		Message: delivery.ButtonOnRoot, Command: "acknowledge", Label: "Ack"}}}
+		Message: delivery.ButtonOnRoot, Command: "acknowledge", Label: "Ack"}}, BotPress: f.botPress,
+		ReplyRef: f.replyRef}
 	for _, c := range classes {
 		st := delivery.TestStep{Name: delivery.RequestUpdate, ErrorClass: c}
 		out.Requests, out.Sent = append(out.Requests, st), out.Sent || (delivery.Left(st) && !f.unsent)
@@ -939,11 +982,68 @@ func TestRunOfRow(t *testing.T) {
 	if _, err := runOf(dbgen.GetDestinationTestRunRow{Source: []byte(`{}`), Results: []byte(`x`)}, "DS"); err == nil {
 		t.Error("bad results were read")
 	}
-	if got := (run{}).view(); got.Steps == nil || got.NextStep != messages.StepCreated {
+	if got := (run{}).view(); got.Steps == nil || got.Presses == nil || got.NextStep != messages.StepCreated {
 		t.Errorf("view %+v", got)
 	}
 	if err := (pgRunStore{db: nil}).InTx(t.Context(), func(RunQueries) error { return nil }); !errors.Is(err,
 		errNoTransactions) {
 		t.Errorf("no transactions %v", err)
+	}
+}
+
+// TestTestRunPresses is C-42.FR-5 at the service: the bot's own press that a step reports reaching Muster is recorded
+// on the run in the step's transaction — by the bot of the Destination's Connection, its username, else "bot", with the
+// step and the Command — logged once the step is made, and the run's read lists it with the presses recorded since, in
+// order, with the User of a linked one; a step keeps the id of its Thread reply for the presses on its buttons; a step
+// whose bot cannot be read or whose press cannot be written records nothing, and a read whose presses cannot be read
+// fails.
+func TestTestRunPresses(t *testing.T) {
+	e := newRunEnv(t)
+	e.runs.bot = "muster-bot"
+	e.stepper.botPress, e.stepper.replyRef = buttons.CommandAcknowledge, "reply-1"
+	run, err := e.tr.Create(t.Context(), saver, "DSAAAAAAAAAAA1", Source{Kind: SourceExample}, "")
+	bot := TestRunPress{Person: "muster-bot", Action: buttons.CommandAcknowledge, Step: messages.StepCreated,
+		PressedAt: t0}
+	if err != nil || len(run.Presses) != 1 || run.Presses[0] != bot {
+		t.Fatalf("run %+v %v", run.Presses, err)
+	}
+	row := e.runs.rows[run.PublicID]
+	if p := e.runs.presses[0]; p.RunID != row.ID || p.OrgID != 1 || p.UserID.Valid ||
+		!strings.Contains(string(row.Results), `"reply_ref":"reply-1"`) {
+		t.Errorf("press %+v, results %s", p, row.Results)
+	}
+	if !strings.Contains(e.log.String(), `"event":"destination_test_press","destination":"DSAAAAAAAAAAA1","run":"`+
+		run.PublicID+`","step":"created","action":"acknowledge"`) {
+		t.Errorf("log %s", e.log)
+	}
+	e.runs.presses = append(e.runs.presses, dbgen.InsertDestinationTestPressParams{OrgID: 1, RunID: row.ID,
+		Step: messages.StepCreated, Action: buttons.CommandResolve, Person: "anna", UserID: pgtype.Int8{Int64: 1,
+			Valid: true}, PressedAt: t0.Add(time.Minute)})
+	e.stepper.botPress = ""
+	e.clock.Advance(2 * time.Minute)
+	e.step(t, run.PublicID)
+	got, err := e.tr.Get(t.Context(), "DSAAAAAAAAAAA1", run.PublicID)
+	if err != nil || len(got.Presses) != 2 || got.Presses[0] != bot || got.Presses[1].Person != "anna" ||
+		got.Presses[1].User == nil || *got.Presses[1].User != (UserRef{PublicID: "SR0000000000A1", Name: "Anna",
+		Login: "anna"}) || got.Presses[1].Action != buttons.CommandResolve {
+		t.Errorf("read %+v %v", got.Presses, err)
+	}
+	e.runs.bot, e.stepper.botPress = "", buttons.CommandResolve
+	if run, err := e.tr.Create(t.Context(), saver, "DSAAAAAAAAAAA1", Source{Kind: SourceExample}, ""); err != nil ||
+		len(run.Presses) != 1 || run.Presses[0].Person != "bot" || run.Presses[0].Action != buttons.CommandResolve {
+		t.Errorf("a bot without a username %+v %v", run.Presses, err)
+	}
+	runs, presses := len(e.runs.rows), len(e.runs.presses)
+	for _, fail := range []string{"Bot", "Press"} {
+		e.runs.fail[fail] = errors.New("down")
+		if _, err := e.tr.Create(t.Context(), saver, "DSAAAAAAAAAAA1", Source{Kind: SourceExample}, ""); err == nil ||
+			len(e.runs.rows) != runs || len(e.runs.presses) != presses {
+			t.Errorf("%s failed: %v, %d runs, %d presses", fail, err, len(e.runs.rows), len(e.runs.presses))
+		}
+		delete(e.runs.fail, fail)
+	}
+	e.runs.fail["Presses"] = errors.New("down")
+	if _, err := e.tr.Get(t.Context(), "DSAAAAAAAAAAA1", run.PublicID); err == nil {
+		t.Error("a read without its presses")
 	}
 }

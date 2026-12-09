@@ -4,6 +4,7 @@
 package telegram
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strconv"
@@ -68,6 +69,12 @@ type Bindings interface {
 		delivery.Binding, error)
 }
 
+// RunPresses record a press on the Test message of a step-by-step test on its run (C-42.FR-5) and say whether there
+// was such a run; *destinations.TestPresses implements them.
+type RunPresses interface {
+	TestPress(ctx context.Context, p delivery.TestPress) (bool, error)
+}
+
 // Links map a Telegram account to its User; *accountlinks.Service implements it.
 type Links interface {
 	Lookup(ctx context.Context, identitySpace, externalID string) (accountlinks.User, error)
@@ -98,7 +105,9 @@ type Presses struct {
 	Business clock.Clock
 	// PublicURL is MUSTER_PUBLIC_URL, the base of the profile link.
 	PublicURL string
-	Log       *logging.Logger
+	// Runs record a press on the Test message of a step-by-step test on its run (C-42.FR-5); nil records none.
+	Runs RunPresses
+	Log  *logging.Logger
 }
 
 // The outcomes of a press, as telegram_press logs them, besides the outcomes of a Command that ran.
@@ -146,7 +155,8 @@ type pressed struct {
 // lock, which the delivery worker tries before an edit, rescheduling the edit while it is held. The update is
 // confirmed whatever the press led to, so that a press never runs twice; only a cancelled context leaves it
 // unconfirmed. A press of a test message, whose verified data name the Destination under test, changes nothing and is
-// answered "This is a test message; nothing was changed" (C-16.FR-3).
+// answered "This is a test message; nothing was changed" (C-16.FR-3); a press on the Test message of a step-by-step
+// test going on is also recorded on its run, found by the chat and the id of the message pressed (C-42.FR-5).
 func (p *Presses) Handle(ctx context.Context, c Conn, u Update) error {
 	q := u.CallbackQuery
 	if q == nil || q.ID == "" {
@@ -173,7 +183,7 @@ func (p *Presses) Handle(ctx context.Context, c Conn, u Update) error {
 func (p *Presses) handle(ctx context.Context, c Conn, q *CallbackQuery) pressed {
 	a, err := buttons.Verify(p.Keys, q.Data, "")
 	if len(q.Data) <= buttons.MaxLen && err == nil && a.Subject == buttons.SubjectTest {
-		r := pressed{command: a.Command, outcome: outcomeTest}
+		r := pressed{command: a.Command, outcome: outcomeTest, err: p.recordTest(ctx, c, q, a)}
 		p.answer(ctx, c, q, &r, messages.T(messages.LanguageEnglish, "press.test", nil))
 		return r
 	}
@@ -201,6 +211,21 @@ func (p *Presses) handle(ctx context.Context, c Conn, q *CallbackQuery) pressed 
 	}
 	p.answer(ctx, c, q, &r, p.run(ctx, q, a, b, &r))
 	return r
+}
+
+// recordTest records the press q on a test message, whose verified data a name the Destination, on the step-by-step
+// test whose Test message it is, if one is going on (C-42.FR-5): by the chat and the id of the message pressed, the
+// channel post or a Thread reply in the discussion group, and the account by its Telegram username, else its first
+// name, when it has no Account link. The error is what failed to record it, which the answer does not wait for.
+func (p *Presses) recordTest(ctx context.Context, c Conn, q *CallbackQuery, a buttons.Action) error {
+	if p.Runs == nil || q.Message == nil {
+		return nil
+	}
+	_, err := p.Runs.TestPress(ctx, delivery.TestPress{ConnectionID: c.ID, Destination: a.PublicID,
+		Message: strconv.FormatInt(q.Message.MessageID, 10), Chat: strconv.FormatInt(q.Message.Chat.ID, 10),
+		Action: a.Command, IdentitySpace: accountlinks.SpaceTelegram, ExternalID: strconv.FormatInt(q.From.ID, 10),
+		Name: cmp.Or(q.From.Username, q.From.FirstName)})
+	return err
 }
 
 // run maps the account that pressed to its User, runs the Command as that User and returns the answer's text.

@@ -37,8 +37,9 @@ const (
 
 // The names of the requests of a step (TestStep.name): the Root message posted by the step created — or posted again
 // past a bridge's edit window — an edit of it, and a Thread reply under it; the pointer reply under a Root message
-// that a bridge's edit window replaced; and an outgoing webhook's event of the events mode and its "create" and "open
-// thread" requests of the template mode, whose "update" and "reply in thread" are update and reply_in_thread.
+// that a bridge's edit window replaced; an outgoing webhook's event of the events mode and its "create" and "open
+// thread" requests of the template mode, whose "update" and "reply in thread" are update and reply_in_thread; and the
+// bot's press of the first button of a Mattermost run's Root message (C-42.FR-5), which fails no step.
 const (
 	RequestMessage    = "message"
 	RequestUpdate     = "update"
@@ -47,6 +48,7 @@ const (
 	RequestEvent      = "event"
 	RequestCreate     = "create"
 	RequestOpenThread = "open_thread"
+	RequestPress      = "press"
 )
 
 // StepPlan is what a step of a run sends, from the lifecycle event it stands for (the Loud and Quiet table, C-09.FR-22,
@@ -166,18 +168,27 @@ const (
 // records: false when every request was limited or refused before it left, or failed before any, such as when the
 // Destination's Connection could not be read; and State, what the Stepper keeps for the run's next step — a Bridge's
 // thread_ref and edit window, an outgoing webhook's extracted values — nil to keep the run's. The run keeps the State of
-// a step that succeeded only: a step made again starts from the State of the step before it.
+// a step that succeeded only: a step made again starts from the State of the step before it. ReplyRef is the
+// identifier of the Thread reply the step posted, as a press on its buttons names it — the Reminder's "Still on it"
+// and "Unack" — empty for none (C-42.FR-5); BotPress the Command of the button the bot pressed itself, when that press
+// reached Muster: the first button of a Mattermost run's Root message, which the run records as a press by the bot.
 type StepOutcome struct {
 	Requests   []TestStep
 	MessageRef string
+	ReplyRef   string
 	Buttons    []StepButton
 	Sent       bool
 	State      []byte
+	BotPress   string
 }
 
-// OK reports whether the step had requests and each succeeded; a step that did not is made again by the next call.
+// OK reports whether the step had requests and each succeeded, the bot's press aside: a press that did not reach
+// Muster is shown with why, and posting the Root message again would not make it reach Muster. A step that did not
+// succeed is made again by the next call.
 func (o StepOutcome) OK() bool {
-	return len(o.Requests) > 0 && !slices.ContainsFunc(o.Requests, func(st TestStep) bool { return !st.OK() })
+	return len(o.Requests) > 0 && !slices.ContainsFunc(o.Requests, func(st TestStep) bool {
+		return st.Name != RequestPress && !st.OK()
+	})
 }
 
 // Left reports whether a request that ended as st went out: neither limited nor refused by the outbound address

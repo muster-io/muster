@@ -375,7 +375,7 @@ func (s *Server) CreateDestinationTestRunStep(ctx context.Context, req gen.Creat
 	return gen.CreateDestinationTestRunStep201JSONResponse(testRunStepOf(st)), nil
 }
 
-// testRunOf is the API form of a run; it shows no presses in this build.
+// testRunOf is the API form of a run, with the presses on its Test messages that reached Muster.
 func testRunOf(r destinations.TestRun) gen.DestinationTestRun {
 	src := gen.TestSource{Kind: gen.TestSourceKind(r.Source.Kind)}
 	if r.Source.AlertGroupID != "" {
@@ -383,9 +383,18 @@ func testRunOf(r destinations.TestRun) gen.DestinationTestRun {
 	}
 	out := gen.DestinationTestRun{Id: r.PublicID, Source: src, SeverityLevel: gen.SeverityLevel(r.SeverityLevel),
 		Steps: make([]gen.DestinationTestStepResult, 0, len(r.Steps)), NextStep: gen.TestRunStepName(r.NextStep),
-		Presses: []gen.DestinationTestPress{}, CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt}
+		Presses: make([]gen.DestinationTestPress, 0, len(r.Presses)), CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt}
 	for _, st := range r.Steps {
 		out.Steps = append(out.Steps, testRunStepOf(st))
+	}
+	for _, p := range r.Presses {
+		press := gen.DestinationTestPress{Person: p.Person, Action: gen.DestinationTestPressAction(p.Action),
+			Step: gen.TestRunStepName(p.Step), PressedAt: p.PressedAt}
+		press.User.SetNull()
+		if p.User != nil {
+			press.User.Set(gen.EntityRef{Id: p.User.PublicID, Name: p.User.Name})
+		}
+		out.Presses = append(out.Presses, press)
 	}
 	return out
 }
@@ -399,7 +408,8 @@ func testRunStepOf(st destinations.TestRunStep) gen.DestinationTestStepResult {
 		s := testStepOf(r)
 		out.Requests = append(out.Requests, gen.TestRunRequest{Name: gen.TestRunRequestName(r.Name),
 			Request: s.Request, ResponseStatus: s.ResponseStatus, ResponseBody: s.ResponseBody,
-			Extracted: s.Extracted, DurationMs: s.DurationMs, ErrorClass: s.ErrorClass, Error: s.Error})
+			Extracted: s.Extracted, DurationMs: s.DurationMs, ErrorClass: s.ErrorClass, Error: s.Error,
+			ErrorCode: s.ErrorCode})
 	}
 	for _, b := range st.Buttons {
 		out.Buttons = append(out.Buttons, gen.TestMessageButton{Message: gen.TestMessageButtonMessage(b.Message),

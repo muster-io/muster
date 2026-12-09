@@ -177,6 +177,7 @@ export * from './destinationSecret';
 export * from './destinationSecretInput';
 export * from './destinationSecretList';
 export * from './destinationTestPress';
+export * from './destinationTestPressAction';
 export * from './destinationTestRequest';
 export * from './destinationTestResult';
 export * from './destinationTestRun';

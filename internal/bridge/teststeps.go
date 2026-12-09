@@ -307,7 +307,8 @@ func (s *stepRun) link(m messages.Message) string {
 }
 
 // reply posts the Thread reply m of the step with the line would under the run's Root message and its last
-// thread_ref, which the answer's replaces.
+// thread_ref, which the answer's replaces; the reply's message id is the step's ReplyRef, which a press on its buttons
+// names (C-42.FR-5).
 func (s *stepRun) reply(ctx context.Context, m messages.Message, would string) error {
 	if s.out.MessageRef == "" {
 		return errors.New("the test run has no root message to reply under")
@@ -316,7 +317,7 @@ func (s *stepRun) reply(ctx context.Context, m messages.Message, would string) e
 	st, err := s.request(ctx, delivery.RequestReply, snd, delivery.ReplyOp(snd,
 		delivery.Root{MessageID: s.out.MessageRef, ThreadAnchorID: s.state.ThreadRef}, delivery.Message{}))
 	if err == nil && st.OK() {
-		s.state.ThreadRef = snd.replied.ThreadRef
+		s.state.ThreadRef, s.out.ReplyRef = snd.replied.ThreadRef, snd.replied.MessageId
 	}
 	return err
 }

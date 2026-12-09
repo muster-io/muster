@@ -607,6 +607,17 @@ var DestinationTestRunEnded = newEvent("destination_test_run_ended", LevelInfo, 
 		"destination_test.idle_timeout. Its Test messages stay in the Destination.",
 	"destination", "run", "reason")
 
+// DestinationTestPress is logged when a press on a Test message of a step-by-step test is recorded on its run
+// (C-42.FR-5).
+var DestinationTestPress = newEvent("destination_test_press", LevelInfo, "C-42",
+	"A press on a button of a Test message of a step-by-step test, or a Text command in the Thread of a Bridge run's "+
+		"Test message, reached Muster and was recorded on its run, which getDestinationTestRun lists: destination and "+
+		"run name the Destination and the run, step the step whose message was pressed, and action the Command of the "+
+		"button or of the Text command. It changed nothing and was answered that it is a test message; the line of "+
+		"the messenger's press names the account as it does for any press. The bot's own press of a Mattermost run's "+
+		"first step is logged after that step.",
+	"destination", "run", "step", "action")
+
 // MattermostPress is logged for each request to the callback of Mattermost button presses (C-13.FR-4).
 var MattermostPress = newEvent("mattermost_press", LevelInfo, "C-13",
 	"The callback of a Mattermost Connection received a button press and answered 200 with a JSON object, never "+
@@ -807,8 +818,10 @@ var BridgeTextCommand = newEvent("bridge_text_command", LevelInfo, "C-22",
 		"messenger account that wrote it, group the public_id of the Alert Group of the message whose Thread it is "+
 		"in, command the Command; outcome done or unchanged for a Command that ran, answered \"Done: {command} #N\"; "+
 		"refused, forbidden, not_linked, disabled or unknown_duration — a Snooze duration or preset the Route does not "+
-		"offer — for a Text command that changed nothing; unknown_message for one in the Thread of a message "+
-		"Muster did not post through the Connection, which is not answered; dropped for one older than "+
+		"offer — for a Text command that changed nothing; test for one in the Thread of the Test message of a "+
+		"step-by-step test going on, which changed nothing and is answered that it is a test message; "+
+		"unknown_message for one in the Thread of any other message Muster did not post through the Connection, "+
+		"which is not answered; dropped for one older than "+
 		"bridge.event_max_age, which is not answered; failed when the Command failed. error, when present, says "+
 		"why the Command failed or why its answer was not made, masked of the token. Any other text in a Thread is "+
 		"neither answered nor logged.",

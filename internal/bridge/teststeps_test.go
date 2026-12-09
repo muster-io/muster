@@ -90,12 +90,14 @@ func TestBridgeSteps(t *testing.T) {
 	line := func(names ...string) string { return messages.WouldMentionLine(messages.LanguageEnglish, names) }
 	would := map[string]string{messages.StepCreated: line("payments-team", "olga"), messages.StepNewAlert: line("ops"),
 		messages.StepReminder: line("anna"), messages.StepTakeover: line("anna")}
+	replyRefs := map[string]string{}
 	for _, step := range messages.TestRunSteps {
 		out := e.step(t, step, would[step])
 		if got := stepClasses(out); got != want[step] || !out.OK() || !out.Sent || e.ref != "m1" ||
 			(step == messages.StepCreated && len(out.Buttons) == 0) {
 			t.Fatalf("%s: %s, ref %q, buttons %v", step, got, e.ref, out.Buttons)
 		}
+		replyRefs[step] = out.ReplyRef
 		for _, r := range out.Requests {
 			b, _ := json.Marshal(r)
 			if r.Request == nil || header(r.Request, "Authorization") != "Bearer [redacted]" || r.ResponseBody == nil ||
@@ -104,6 +106,11 @@ func TestBridgeSteps(t *testing.T) {
 				t.Errorf("%s %s: %s", step, r.Name, b)
 			}
 		}
+	}
+	// A press on a Thread reply's buttons names its message id, the step's reply ref (C-42.FR-5).
+	if r := replyRefs[messages.StepReminder]; r == "" || r == "m1" || replyRefs[messages.StepCreated] != "" ||
+		replyRefs[messages.StepSnooze] != "" {
+		t.Errorf("reply refs %v", replyRefs)
 	}
 	posts := e.bridge.requests("post")
 	if len(posts) != 1 || posts[0].Header.Get("Idempotency-Key") != stepKey(messages.StepCreated, "message") {

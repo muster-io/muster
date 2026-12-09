@@ -165,7 +165,9 @@ func (e *Events) thread(ctx context.Context, c Conn, ev Event) (handled, error) 
 
 // textCommandOf runs the Text command tc of ev in the Thread of a message of the Connection c. One older than MaxAge by
 // the real clock is dropped, unanswered. The message must be a current or older Root message of a Bridge Destination
-// of the Connection, else the Text command is ignored without an answer. The account is mapped to its User through its
+// of the Connection, else the Text command is ignored without an answer — unless it is the Test message of a
+// step-by-step test going on, where it changes nothing, is recorded on the run and answered as a press on a Test
+// message is (C-42.FR-5). The account is mapped to its User through its
 // Account link in the Connection's identity space; an account without a link and a disabled User are answered as
 // their presses are. A Snooze the Route does not offer — a duration that is not one of the Route's, a day that is not
 // the Organization's first day of the week — is answered with the Route's durations and the preset words, or, on a
@@ -181,8 +183,7 @@ func (e *Events) textCommandOf(ctx context.Context, c Conn, ev Event, tc textCom
 	}
 	b, err := e.Bindings.BridgeThreadBinding(ctx, c.ID, ev.MessageID)
 	if errors.Is(err, delivery.ErrNotBound) {
-		r.outcome = outcomeUnknownMessage
-		return r, nil
+		return e.testCommand(ctx, c, ev, r)
 	}
 	if err != nil {
 		return pressed{}, err
@@ -217,6 +218,30 @@ func (e *Events) textCommandOf(ctx context.Context, c Conn, ev Event, tc textCom
 		return pressed{}, fmt.Errorf("run the command: %w", err)
 	}
 	r.outcome, r.answer, r.err = refusal(lang, err)
+	return r, nil
+}
+
+// testCommand handles the Text command r of ev in the Thread of a message that is no Root message of an Alert Group:
+// on the Test message of a step-by-step test going on it changes nothing, is recorded on the run and is answered "This
+// is a test message; nothing was changed" in the profile language of the linked User, as a press on a Test message is
+// (C-42.FR-5); on any other message it is ignored without an answer, as before. The account is read before the run is
+// written, so that a read that fails fails the event before anything was recorded.
+func (e *Events) testCommand(ctx context.Context, c Conn, ev Event, r pressed) (pressed, error) {
+	r.outcome = outcomeUnknownMessage
+	if e.Runs == nil {
+		return r, nil
+	}
+	u, linked, err := e.lookup(ctx, c, ev)
+	if err != nil {
+		return pressed{}, err
+	}
+	recorded, err := e.recordTest(ctx, c, ev, "", r.command)
+	switch {
+	case err != nil:
+		return pressed{}, err
+	case recorded:
+		r.outcome, r.answer = outcomeTest, messages.T(language(u, linked), "press.test", nil)
+	}
 	return r, nil
 }
 
