@@ -76,20 +76,26 @@ func (r *Renderer) frame(src *Source, lang string, sign bool, layout LayoutSetti
 	return m, keyID
 }
 
-// attachedLine is the Root message of the attached Alert Group src (C-37.FR-10): its heading — number and title linked
-// to its page, its status as colour and word — then one line, "Attached to #{M} {title}" in lang, as its one notice,
-// and one link, to the main Alert Group's page, without fields, text, labels, Alerts, footer or buttons, whatever its
-// status, and without its Route's templates or layout. A bridge gets it as a layout with that notice and that link
-// (HasLayout, C-29.FR-8).
-func (r *Renderer) attachedLine(src *Source, lang string) Message {
+// attachedLine is the Root message of the attached Alert Group src in markup (C-37.FR-10), without fields, text,
+// labels, Alerts, footer or buttons, whatever its status, and without its Route's templates or layout. In a messenger
+// it is one line, "Attached to #{M} {title}" in lang, linked to the main Alert Group's page, with neither its own
+// heading nor its status nor a colour of one, so that the status it follows changes nothing there and edits nothing
+// (C-37.FR-7). In CommonMark, a bridge's, it also has what the `layout` of the Bridge protocol requires — its number,
+// title and status, as its heading, colour and word — with the line as its one notice and "Open #{M} in Muster" as its
+// one link (HasLayout, C-29.FR-8, journal D764), so a bridge's Root message follows the status.
+func (r *Renderer) attachedLine(src *Source, lang string, markup Markup) Message {
 	m := src.AttachedTo
 	number := strconv.FormatInt(m.Number, 10)
+	line := T(lang, "notice.attachedTo", Args{"number": number, "title": Value(m.Title)})
+	if markup != MarkupCommonMark {
+		return Message{Kind: KindRoot, Language: lang, TimeZone: src.TimeZone,
+			Links: []Link{{Text: line, URL: r.GroupURL(m.PublicID)}}, Buttons: []Button{}, Attached: true}
+	}
 	return Message{Kind: KindRoot, Language: lang, TimeZone: src.TimeZone, Colour: src.Status,
 		Heading:    &Heading{Number: src.Number, Title: Value(src.Title), URL: r.GroupURL(src.PublicID)},
-		StatusWord: T(lang, "status."+src.Status, nil),
-		Notices:    []string{T(lang, "notice.attachedTo", Args{"number": number, "title": Value(m.Title)})},
-		Links:      []Link{{Text: T(lang, "link.openMain", Args{"number": number}), URL: r.GroupURL(m.PublicID)}},
-		Buttons:    []Button{}, Attached: true}
+		StatusWord: T(lang, "status."+src.Status, nil), Notices: []string{line},
+		Links:   []Link{{Text: T(lang, "link.openMain", Args{"number": number}), URL: r.GroupURL(m.PublicID)}},
+		Buttons: []Button{}, Attached: true}
 }
 
 // messageLinks are the links of the Root message of src (C-12.FR-9): "Open in Muster", then with others the links of
