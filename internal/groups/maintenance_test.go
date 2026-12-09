@@ -4,6 +4,7 @@
 package groups
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1753,5 +1754,403 @@ func TestWindowBatchFailures(t *testing.T) {
 	if _, err := w.svc.updateBatch(t.Context(), w.worker.Lease, claimed, 2, nil); err == nil ||
 		!strings.Contains(err.Error(), "no handler for the kind") {
 		t.Errorf("without the effects = %v", err)
+	}
+}
+
+// attach attaches g to the main Alert Group m by Bob, and detach detaches it by Bob, through the Commands.
+func (h *harness) attach(t *testing.T, g, m *dbgen.LockGroupsRow) {
+	t.Helper()
+	if _, err := h.svc.Attach(t.Context(), bobAttacher, g.PublicID, m.PublicID); err != nil {
+		t.Fatalf("attach #%d to #%d: %v", g.Number, m.Number, err)
+	}
+}
+
+func (h *harness) detach(t *testing.T, g *dbgen.LockGroupsRow) {
+	t.Helper()
+	if _, err := h.svc.Detach(t.Context(), bobAttacher, g.PublicID); err != nil {
+		t.Fatalf("detach #%d: %v", g.Number, err)
+	}
+}
+
+// endedBy is the maintenance_ended entry naming the window with the cause, Loud with the Mentions of new_alert_group
+// or Quiet, as maintenanceEntries writes it.
+func endedBy(loud bool, window string, cause MaintenanceCause) string {
+	if loud {
+		return "maintenance_ended/system/maintenance_ended/loud/new_alert_group/" + window + "/" + string(cause) +
+			"//system/system"
+	}
+	return "maintenance_ended/system/maintenance_ended/quiet//" + window + "/" + string(cause) + "//system/system"
+}
+
+// TestAttachedKeptBackWithTheMain is C-34.FR-8 and FR-13 as revised (journal D768, D770), C-37.FR-7, FR-8 and
+// C-37.AC-13 in the worker and the Commands, with a window 71 on the Route db of the main Alert Group m (the firing one
+// of the Route db) only and a window 75 on the Route net of the Alert Group g (the one of the Route net) only:
+//   - attached to m, which 71 keeps back, g is kept back with it by 71, recording a Quiet maintenance_started without
+//     Mentions naming 71, counted by its Route; the end of 71 releases g with m in the same round, Quietly, with the
+//     cause window_ended, and starts none of its chains, while m's maintenance_ended is Loud;
+//   - kept back by 75 and attached to m, which no window keeps back, g records a Quiet maintenance_ended with the cause
+//     attached naming 75; the start of 75 again keeps nothing back while it is attached; detached while 75 is still
+//     active, it is kept back again with maintenance_started naming 75 and starts no chain until 75 ends, whose release
+//     is Loud, firing and nobody's;
+//   - kept back only through m and detached, it records maintenance_ended with the cause detached, Loud since it is
+//     firing, nobody owns it and it is no longer attached, and its chains start over once;
+//   - kept back by 75 and attached to m kept back by 71, it records no event and takes m's window.
+func TestAttachedKeptBackWithTheMain(t *testing.T) {
+	setup := func(t *testing.T) (*windowUpdates, *fakeChains, *dbgen.LockGroupsRow, *dbgen.LockGroupsRow) {
+		w := newWindowUpdates(t)
+		w.people()
+		chains := w.withChains()
+		for id, route := range map[int64]int64{71: 2, 75: 3} {
+			w.window(id, WindowOfRoute, route, "RTAAAAAAAAAAAA")
+			x := w.fx.windows[id]
+			x.Active = false
+			w.fx.windows[id] = x
+		}
+		m, g := w.firing, w.elsewhere
+		w.publish(t, m, t0)
+		w.publish(t, g, t0)
+		return w, chains, m, g
+	}
+	// starts runs the start of the window id on its Route, which keeps back the open Alert Groups of the Route while it
+	// is active, and ends its end, which keeps none back any more.
+	starts := func(t *testing.T, w *windowUpdates, id int64) {
+		t.Helper()
+		x := w.fx.windows[id]
+		x.Active = true
+		w.fx.windows[id] = x
+		w.keep.decide = func(g *Group) Decision {
+			var ws []int64
+			if g.RouteID == 2 && w.fx.windows[71].Active {
+				ws = append(ws, 71)
+			}
+			if g.RouteID == 3 && w.fx.windows[75].Active {
+				ws = append(ws, 75)
+			}
+			return Decision{KeptBack: len(ws) > 0, Windows: ws}
+		}
+		w.row(KindMaintenanceWindowKeepBack, id, "")
+		w.round(t, w.worker)
+	}
+	ends := func(t *testing.T, w *windowUpdates, id int64) {
+		t.Helper()
+		w.released(id)
+		w.row(KindMaintenanceWindowRelease, id, CauseWindowEnded)
+		w.round(t, w.worker)
+	}
+	gChains := func(f *fakeChains, g *dbgen.LockGroupsRow) []string {
+		var out []string
+		for _, c := range f.calls {
+			if c.group == g.ID {
+				out = append(out, c.op+" "+cmp.Or(c.stop.Command, map[bool]string{true: "all"}[c.start.All]))
+			}
+		}
+		return out
+	}
+
+	t.Run("with a kept-back main alert group", func(t *testing.T) {
+		w, chains, m, g := setup(t)
+		starts(t, w, 71)
+		net := metrics.MaintenanceKeptBack.With("RTNETAAAAAAAAA")
+		before := net.Get()
+		w.attach(t, g, m)
+		if got := w.maintenanceEntries(g); !g.KeptBack || !slices.Equal(got, []string{started("71")}) ||
+			!slices.Equal(w.db.maint().kept[g.ID], []int64{71}) || net.Get()-before != 1 {
+			t.Errorf("attached: kept back %v by %v, %v, counted %d", g.KeptBack, w.db.maint().kept[g.ID], got,
+				net.Get()-before)
+		}
+		if got := gChains(chains, g); !slices.Equal(got, []string{"start all", "stop started_over"}) {
+			t.Errorf("chains of g %v", got)
+		}
+		// The start of 75 on its own Route keeps nothing back while it is attached.
+		starts(t, w, 75)
+		if !slices.Equal(w.db.maint().kept[g.ID], []int64{71}) || len(w.maintenanceEntries(g)) != 1 {
+			t.Errorf("after the start of its own window: %v, %v", w.db.maint().kept[g.ID], w.maintenanceEntries(g))
+		}
+		x := w.fx.windows[75]
+		x.Active = false
+		w.fx.windows[75] = x
+		rounds := w.db.calls["LockOpenGroupUpdate"]
+		ends(t, w, 71)
+		if got := w.maintenanceEntries(g); g.KeptBack || !slices.Equal(got, []string{started("71"),
+			endedBy(false, "71", CauseWindowEnded)}) || len(w.db.maint().kept[g.ID]) != 0 {
+			t.Errorf("after the end: kept back %v by %v, %v", g.KeptBack, w.db.maint().kept[g.ID], got)
+		}
+		if got := w.maintenanceEntries(m); m.KeptBack || got[len(got)-1] != endedBy(true, "71", CauseWindowEnded) {
+			t.Errorf("the main alert group: %v", got)
+		}
+		if w.db.calls["LockOpenGroupUpdate"]-rounds != 1 {
+			t.Errorf("released in %d batches", w.db.calls["LockOpenGroupUpdate"]-rounds)
+		}
+		if got := gChains(chains, g); !slices.Equal(got, []string{"start all", "stop started_over"}) {
+			t.Errorf("chains of g after the end %v", got)
+		}
+	})
+
+	t.Run("kept back by its own window", func(t *testing.T) {
+		w, chains, m, g := setup(t)
+		starts(t, w, 75)
+		if !g.KeptBack {
+			t.Fatal("not kept back by its own window")
+		}
+		w.attach(t, g, m)
+		if got := w.maintenanceEntries(g); g.KeptBack || !slices.Equal(got, []string{started("75"),
+			endedBy(false, "75", CauseAttached)}) || len(w.db.maint().kept[g.ID]) != 0 {
+			t.Errorf("attached: kept back %v by %v, %v", g.KeptBack, w.db.maint().kept[g.ID], got)
+		}
+		e := w.last(t, g)
+		if e.ActorKind != "system" || e.Loudness.String != "quiet" || len(e.Mentions) != 0 {
+			t.Errorf("maintenance_ended %+v", e.InsertTimelineEntryParams)
+		}
+		// Detached while 75 is still active: kept back again, and no chain starts until 75 ends.
+		w.detach(t, g)
+		if got := w.maintenanceEntries(g); !g.KeptBack || got[len(got)-1] != started("75") ||
+			!slices.Equal(w.db.maint().kept[g.ID], []int64{75}) {
+			t.Errorf("detached: kept back %v by %v, %v", g.KeptBack, w.db.maint().kept[g.ID], got)
+		}
+		// Its chains stopped when 75 kept it back, and neither the Attach nor the Detach started them.
+		if got := gChains(chains, g); !slices.Equal(got, []string{"start all", "stop started_over"}) ||
+			g.ChainGeneration != 1 {
+			t.Errorf("chains of g after the detach %v, generation %d", got, g.ChainGeneration)
+		}
+		w.clock.Advance(time.Hour)
+		ends(t, w, 75)
+		if got := w.maintenanceEntries(g); g.KeptBack || got[len(got)-1] != endedBy(true, "75", CauseWindowEnded) {
+			t.Errorf("after its window: %v", got)
+		}
+		if got := gChains(chains, g); !slices.Equal(got, []string{"start all", "stop started_over", "start all"}) ||
+			g.ChainGeneration != 2 {
+			t.Errorf("chains of g after its window %v, generation %d", got, g.ChainGeneration)
+		}
+	})
+
+	t.Run("kept back only through the main alert group", func(t *testing.T) {
+		w, chains, m, g := setup(t)
+		w.attach(t, g, m)
+		starts(t, w, 71)
+		if !g.KeptBack || !slices.Equal(w.maintenanceEntries(g), []string{started("71")}) {
+			t.Fatalf("not kept back with the main alert group: %v", w.maintenanceEntries(g))
+		}
+		w.clock.Advance(time.Minute)
+		w.detach(t, g)
+		if got := w.maintenanceEntries(g); g.KeptBack || got[len(got)-1] != endedBy(true, "71", CauseDetached) ||
+			len(w.db.maint().kept[g.ID]) != 0 {
+			t.Errorf("detached: kept back %v by %v, %v", g.KeptBack, w.db.maint().kept[g.ID], got)
+		}
+		// One start-over, at the release, with one new start of its chains.
+		if got := gChains(chains, g); !slices.Equal(got, []string{"start all", "stop started_over", "start all"}) ||
+			g.ChainGeneration != 2 {
+			t.Errorf("chains of g %v, generation %d", got, g.ChainGeneration)
+		}
+		var r *Release
+		for _, x := range w.renderings {
+			if x.Group.ID == g.ID && x.Released != nil {
+				r = x.Released
+			}
+		}
+		if r == nil || r.Cause != CauseDetached || r.End != nil || !r.Loud || !r.Published {
+			t.Errorf("the release rendered %+v", r)
+		}
+		if !m.KeptBack {
+			t.Error("the main alert group released")
+		}
+	})
+
+	t.Run("detached while its own window and the main alert group's keep it back", func(t *testing.T) {
+		w, chains, m, g := setup(t)
+		starts(t, w, 71)
+		w.attach(t, g, m)
+		starts(t, w, 75)
+		entries := len(w.maintenanceEntries(g))
+		w.detach(t, g)
+		if !g.KeptBack || len(w.maintenanceEntries(g)) != entries ||
+			!slices.Equal(w.db.maint().kept[g.ID], []int64{75}) {
+			t.Errorf("detached: kept back %v by %v, %v", g.KeptBack, w.db.maint().kept[g.ID], w.maintenanceEntries(g))
+		}
+		if got := gChains(chains, g); !slices.Equal(got, []string{"start all", "stop started_over"}) {
+			t.Errorf("chains of g %v", got)
+		}
+	})
+
+	t.Run("kept back by another window than the main alert group's", func(t *testing.T) {
+		w, _, m, g := setup(t)
+		starts(t, w, 71)
+		starts(t, w, 75)
+		entries := len(w.maintenanceEntries(g))
+		w.attach(t, g, m)
+		if !g.KeptBack || len(w.maintenanceEntries(g)) != entries ||
+			!slices.Equal(w.db.maint().kept[g.ID], []int64{71}) {
+			t.Errorf("attached: kept back %v by %v, %v", g.KeptBack, w.db.maint().kept[g.ID], w.maintenanceEntries(g))
+		}
+		v, err := w.svc.Get(t.Context(), g.PublicID)
+		if err != nil || len(v.MaintenanceWindows) != 1 || v.MaintenanceWindows[0].id != 71 {
+			t.Errorf("the read names %+v: %v", v.MaintenanceWindows, err)
+		}
+	})
+}
+
+// TestKeptBackFollowsTheMain is C-34.FR-8 as revised and C-37.FR-3 and FR-7 in the batches of a window's moments and
+// at the main Alert Group's own moments: the attached Alert Groups of the main Alert Groups a batch changes are read
+// in one statement and locked after them; a window that starts to keep m back among others gives its attached Alert
+// Group the windows, rendering it again; the end of one of them leaves both kept back by the other; one that is listed
+// by the release of a window that its main Alert Group no longer keeps it back by is released with the batch, so the
+// walk ends; a release of m at its own moment — it became Urgent — releases g with the cause urgent.
+func TestKeptBackFollowsTheMain(t *testing.T) {
+	w := newWindowUpdates(t)
+	w.people()
+	w.window(71, WindowOfRoute, 2, "RTDBAAAAAAAAAA")
+	w.window(72, WindowOfRoute, 2, "RTDBAAAAAAAAAA")
+	m, g := w.firing, w.elsewhere
+	w.attach(t, g, m)
+	active := []int64{71}
+	w.keep.decide = func(x *Group) Decision {
+		if x.RouteID != 2 {
+			return Decision{}
+		}
+		return Decision{KeptBack: len(active) > 0, Windows: slices.Clone(active)}
+	}
+	w.row(KindMaintenanceWindowKeepBack, 71, "")
+	w.round(t, w.worker)
+	if !g.KeptBack || w.db.calls["ListAttachedGroupsOf"] != 1 || w.db.calls["ListAttachedGroups"] != 0 {
+		t.Fatalf("kept back %v, read the attached ones %v", g.KeptBack, w.db.calls)
+	}
+	// 72 starts: m stays kept back by both, and g takes them, rendered again without an event.
+	active = []int64{71, 72}
+	renderings := len(w.renderings)
+	w.row(KindMaintenanceWindowKeepBack, 72, "")
+	w.round(t, w.worker)
+	if !slices.Equal(w.db.maint().kept[g.ID], []int64{71, 72}) || len(w.maintenanceEntries(g)) != 1 {
+		t.Errorf("after 72: %v, %v", w.db.maint().kept[g.ID], w.maintenanceEntries(g))
+	}
+	var again bool
+	for _, r := range w.renderings[renderings:] {
+		again = again || (r.Group.ID == g.ID && r.Configuration && len(r.Events) == 0 && r.KeptBack)
+	}
+	if !again {
+		t.Error("g not rendered again for its windows")
+	}
+	// 71 ends: both stay kept back by 72.
+	active = []int64{72}
+	w.released(71)
+	w.row(KindMaintenanceWindowRelease, 71, CauseWindowEnded)
+	w.round(t, w.worker)
+	if !g.KeptBack || !m.KeptBack || !slices.Equal(w.db.maint().kept[g.ID], []int64{72}) || len(w.db.updates) != 0 {
+		t.Errorf("after 71: kept back %v by %v, rows %d", g.KeptBack, w.db.maint().kept[g.ID], len(w.db.updates))
+	}
+	// g lists 72 while m no longer keeps it back, as no path leaves it: the release of 72 releases it in its batch.
+	w.db.maint().kept[m.ID], m.KeptBack = nil, false
+	for _, x := range []*dbgen.LockGroupsRow{w.acked, w.snoozed} {
+		w.db.maint().kept[x.ID], x.KeptBack = nil, false
+	}
+	active = nil
+	w.released(72)
+	w.row(KindMaintenanceWindowRelease, 72, CauseWindowEnded)
+	w.round(t, w.worker)
+	if got := w.maintenanceEntries(g); g.KeptBack || got[len(got)-1] != endedBy(false, "72", CauseWindowEnded) ||
+		len(w.db.updates) != 0 {
+		t.Errorf("the left one: kept back %v, %v, rows %d", g.KeptBack, got, len(w.db.updates))
+	}
+	// At m's own moments: kept back by a move, released when it becomes Urgent through every window, g with it.
+	h := newHarness(t)
+	h.people()
+	keep := &fakeKeep{decide: keptBy(71)}
+	h.svc.SetKeepBack(keep)
+	m = h.firing(t, "m")
+	keep.decide = nil
+	g = h.firingOn(t, 3, "g")
+	h.attach(t, g, m)
+	if !g.KeptBack || !slices.Equal(h.maintenanceEntries(g), []string{started("71")}) {
+		t.Fatalf("attached to m kept back at its creation: %v", h.maintenanceEntries(g))
+	}
+	// An Alert that joins m while another window covers it too gives g both windows, without an event.
+	keep.decide = keptBy(71, 72)
+	h.changes(t, ingest.ChangeFired, h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "m",
+		"n": "1"}))
+	if !slices.Equal(h.db.maint().kept[g.ID], []int64{71, 72}) || len(h.maintenanceEntries(g)) != 1 {
+		t.Errorf("after m's windows changed: %v, %v", h.db.maint().kept[g.ID], h.maintenanceEntries(g))
+	}
+	keep.decide = func(*Group) Decision { return Decision{UrgentPass: true} }
+	h.changes(t, ingest.ChangeFired, h.alert(2, "critical", map[string]string{"alertname": "A", "cluster": "m",
+		"n": "2"}))
+	if got := h.maintenanceEntries(g); g.KeptBack || got[len(got)-1] != endedBy(false, "71", CauseUrgent) ||
+		h.db.calls["ListAttachedGroups"] == 0 {
+		t.Errorf("released with m at its own moment: %v, %v", got, h.db.calls)
+	}
+}
+
+// TestAttachedKeepBackFailures: a read of the windows or of the attached Alert Groups that fails fails the change that
+// needed it, so that it runs again.
+func TestAttachedKeepBackFailures(t *testing.T) {
+	for _, c := range []struct {
+		name, fail string
+		mainKept   bool
+		act        func(t *testing.T, h *harness, g, m *dbgen.LockGroupsRow) error
+	}{
+		{"the windows of a kept-back main alert group", "ListKeptBackWindows", true,
+			func(t *testing.T, h *harness, g, m *dbgen.LockGroupsRow) error {
+				_, err := h.svc.Attach(t.Context(), bobAttacher, g.PublicID, m.PublicID)
+				return err
+			}},
+		{"the windows of a release by an attach", "ListKeptBackWindows", false,
+			func(t *testing.T, h *harness, g, m *dbgen.LockGroupsRow) error {
+				g.KeptBack, h.db.maint().kept[g.ID] = true, []int64{75}
+				_, err := h.svc.Attach(t.Context(), bobAttacher, g.PublicID, m.PublicID)
+				return err
+			}},
+		{"the decision of a detach", "", true, func(t *testing.T, h *harness, g, m *dbgen.LockGroupsRow) error {
+			h.attach(t, g, m)
+			h.svc.SetKeepBack(&fakeKeep{err: errBoom})
+			_, err := h.svc.Detach(t.Context(), bobAttacher, g.PublicID)
+			return err
+		}},
+		{"the attached alert groups of a release", "ListAttachedGroups", true,
+			func(t *testing.T, h *harness, g, m *dbgen.LockGroupsRow) error {
+				h.attach(t, g, m)
+				h.svc.SetKeepBack(&fakeKeep{decide: func(*Group) Decision { return Decision{UrgentPass: true} }})
+				h.db.fail["ListAttachedGroups"] = errBoom
+				_, err := h.apply(ingest.ChangeFired, h.alert(2, "critical", map[string]string{"alertname": "A",
+					"cluster": "m", "n": "2"}))
+				return err
+			}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.people()
+			keep := &fakeKeep{}
+			if c.mainKept {
+				keep.decide = keptBy(71)
+			}
+			h.svc.SetKeepBack(keep)
+			m := h.firing(t, "m")
+			keep.decide = nil
+			g := h.firingOn(t, 3, "g")
+			if c.fail == "ListKeptBackWindows" {
+				h.db.fail[c.fail] = errBoom
+			}
+			if err := c.act(t, h, g, m); !errors.Is(err, errBoom) {
+				t.Errorf("err = %v", err)
+			}
+		})
+	}
+	// The batch fails on a read of the attached Alert Groups of its main ones, and on the lock of them.
+	for _, fail := range []string{"ListAttachedGroupsOf", "LockGroups"} {
+		t.Run("the batch: "+fail, func(t *testing.T) {
+			w := newWindowUpdates(t)
+			w.people()
+			w.window(71, WindowOfRoute, 2, "RTDBAAAAAAAAAA")
+			w.attach(t, w.elsewhere, w.firing)
+			w.keep.decide = func(x *Group) Decision { return Decision{KeptBack: x.RouteID == 2, Windows: []int64{71}} }
+			w.row(KindMaintenanceWindowKeepBack, 71, "")
+			if fail == "LockGroups" {
+				// The lock after the read of the attached Alert Groups fails.
+				w.db.before["ListAttachedGroupsOf"] = func() { w.db.fail["LockGroups"] = errBoom }
+			} else {
+				w.db.fail[fail] = errBoom
+			}
+			w.log.Reset()
+			w.round(t, w.worker)
+			if !strings.Contains(w.log.String(), `"event":"open_group_update_failed"`) || len(w.db.updates) != 1 {
+				t.Errorf("log %s, rows %d", w.log, len(w.db.updates))
+			}
+		})
 	}
 }

@@ -139,7 +139,7 @@ func (t *maintenanceStarted) apply(ctx context.Context, q Queries, g *Group, c *
 		return err
 	}
 	g.KeptBack, c.windows = true, t.windows
-	c.add(entry{Event: EventMaintenanceStarted, System: SystemMaintenanceStarted, Window: t.named})
+	c.add(entry{Event: EventMaintenanceStarted, System: SystemMaintenanceStarted, Window: t.named, BySystem: true})
 	return nil
 }
 
