@@ -399,7 +399,7 @@ func testRunStepOf(st destinations.TestRunStep) gen.DestinationTestStepResult {
 		s := testStepOf(r)
 		out.Requests = append(out.Requests, gen.TestRunRequest{Name: gen.TestRunRequestName(r.Name),
 			Request: s.Request, ResponseStatus: s.ResponseStatus, ResponseBody: s.ResponseBody,
-			DurationMs: s.DurationMs, ErrorClass: s.ErrorClass, Error: s.Error})
+			Extracted: s.Extracted, DurationMs: s.DurationMs, ErrorClass: s.ErrorClass, Error: s.Error})
 	}
 	for _, b := range st.Buttons {
 		out.Buttons = append(out.Buttons, gen.TestMessageButton{Message: gen.TestMessageButtonMessage(b.Message),

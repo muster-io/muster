@@ -23,7 +23,7 @@ export interface OutgoingWebhookEvent {
   /** The Mentions of a Loud event as data (C-15.FR-11), empty on a Quiet one; everyone in the chat appears once per `token`. On `paged` they are the people of the Page as `user` targets, or for a step "Page the whole Team" its Team as a `team` target or everyone in the chat as an `everyone` target with the step's `token`, never the Destination's Mention entries. */
   mentions: WebhookMentionTarget[];
   /**
-     * The lifecycle event number of the Alert Group, kept across retries. It grows with every lifecycle event of the Alert Group but may have gaps, and for a Destination added to the Route later it does not start at 1; receivers rely only on "greater means newer". 0 on the `test` event.
+     * The lifecycle event number of the Alert Group, kept across retries. It grows with every lifecycle event of the Alert Group but may have gaps, and for a Destination added to the Route later it does not start at 1; receivers rely only on "greater means newer". 0 on the `test` event; on an event of a step-by-step test, the number of its step, 1 to 8.
      * @minimum 0
      */
   sequence: number;
@@ -38,6 +38,6 @@ export interface OutgoingWebhookEvent {
   page?: WebhookPage;
   /** The chain, the step and the reason, only on `escalation_step_skipped` and `escalation_webhook`, whose reason is null. */
   escalation_step?: WebhookEscalationStep;
-  /** True only on the `test` event, which carries an example or recent Alert Group and belongs to no Alert Group's order. */
+  /** True only on the `test` event, which carries an example or recent Alert Group and belongs to no Alert Group's order, and on the events of a step-by-step test of the Destination (C-42.FR-2), one per step, each named as the lifecycle event its step stands for — `created`, `alerts_added`, `acknowledged`, `reminder`, `takeover`, `snoozed`, `resolved`, `unresolved` — Quiet, without Mentions, about the test's Alert Group, which belongs to no Alert Group's order either; the example people who acknowledge or take over in such a test are no Users, so its Alert Group then has no `owner`. */
   test?: boolean;
 }

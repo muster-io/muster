@@ -1213,17 +1213,21 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 			destinations.TypeWebhook: &webhooks.Tester{Adapter: p.requests, Path: interactive, Data: p.renderer,
 				DB: pool},
 		}})
-	// The step-by-step tests of Destinations go through the interactive path too; in this build Mattermost, Telegram
-	// and Slack Destinations have their steps (C-42), a Telegram step's Thread reply under the copy of its post that
-	// the update path learned into the copy buffer.
+	// The step-by-step tests of Destinations go through the interactive path too; every Destination type has its steps
+	// (C-42), a Telegram step's Thread reply under the copy of its post that the update path learned into the copy
+	// buffer.
 	p.testRuns = destinations.NewTestRuns(p.destinations, destinations.NewRunStore(pool),
 		map[string]delivery.Stepper{
 			destinations.TypeMattermost: &mattermost.Stepper{Adapter: p.mattermost, Path: interactive,
 				Renderer: p.renderer, Real: p.clocks.Real},
 			destinations.TypeTelegram: &telegram.Tester{Adapter: p.telegram, Path: interactive, Renderer: p.renderer,
 				Steps: p.renderer, Copies: p.delivery, Real: p.clocks.Real},
+			destinations.TypeBridge: &bridge.Tester{Adapter: p.bridge, Path: interactive, Renderer: p.renderer,
+				Steps: p.renderer, Real: p.clocks.Real},
 			destinations.TypeSlack: &slack.Tester{Adapter: p.slack, Path: interactive, Renderer: p.renderer,
 				Steps: p.renderer, Real: p.clocks.Real},
+			destinations.TypeWebhook: &webhooks.Tester{Adapter: p.requests, Path: interactive, Data: p.renderer,
+				DB: pool},
 		})
 	if p.opts.Development {
 		if err := conns.EnsureDemo(ctx, devmode.ConnectionDemo()); err != nil {

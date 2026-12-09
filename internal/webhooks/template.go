@@ -523,6 +523,24 @@ func masked(names []string, field string) map[string]string {
 	return out
 }
 
+// maskedWith fills every Secret with [redacted] and every extracted value with its value in values, as a step of a
+// test run shows its requests (C-42.FR-3): the values it used are its to show, the Secrets never; a value values does
+// not hold stays missing.
+func maskedWith(values map[string]string) func(names []string, field string) map[string]string {
+	return func(names []string, field string) map[string]string {
+		out := make(map[string]string, len(names))
+		for _, n := range names {
+			switch v, ok := values[n]; {
+			case field == fieldSecrets:
+				out[n] = "[redacted]"
+			case ok:
+				out[n] = v
+			}
+		}
+		return out
+	}
+}
+
 // exampleData is the built-in example of a dry run on save: an outgoing webhook belongs to no Route, so its templates
 // run against the example of C-12.FR-5 — two firing Alerts of one rule in a production cluster — as a Loud message
 // with a Mention of each kind and, for a Thread reply, new Alerts.

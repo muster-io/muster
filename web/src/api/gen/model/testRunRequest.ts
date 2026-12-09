@@ -4,13 +4,14 @@
  */
 import type { DeliveryErrorClass } from './deliveryErrorClass';
 import type { RenderedRequest } from './renderedRequest';
+import type { TestRunRequestExtracted } from './testRunRequestExtracted';
 import type { TestRunRequestName } from './testRunRequestName';
 
 /**
  * A request of a step of a step-by-step test, in the shape of `TestStep`.
  */
 export interface TestRunRequest {
-  /** `message` — the Root message posted by the step `created`; `update` — an edit of it; `reply_in_thread` — a Thread reply under it. */
+  /** `message` — the Root message posted by the step `created`, or posted again by a later step once a Bridge Root message is past its bridge's edit window; `update` — an edit of it, the "update" request of an outgoing webhook; `reply_in_thread` — a Thread reply under it, the "reply in thread" request of an outgoing webhook; `pointer_reply` — the reply under a Bridge Root message posted again, which links to the new one; `event` — the event of an outgoing webhook in the events mode; `create` and `open_thread` — the "create" and "open thread" requests of an outgoing webhook in the template mode. */
   name: TestRunRequestName;
   request?: RenderedRequest;
   /** @nullable */
@@ -20,6 +21,8 @@ export interface TestRunRequest {
      * @nullable
      */
   response_body?: string | null;
+  /** The values the extraction rules of an outgoing webhook's "create" or "open thread" request found in its answer, which the later steps of the run read as delivery's requests do; masked. */
+  extracted?: TestRunRequestExtracted;
   duration_ms: number;
   error_class: DeliveryErrorClass;
   /**
