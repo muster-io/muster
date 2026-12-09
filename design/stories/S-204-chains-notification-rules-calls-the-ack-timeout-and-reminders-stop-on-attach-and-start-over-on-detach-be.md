@@ -20,25 +20,23 @@ files_touched:
   - internal/groups/follow_test.go
   - internal/groups/snooze.go
   - internal/groups/dispatcher.go
-  - internal/groups/assignees.go
+  - internal/groups/query.sql
   - internal/groups/groups_integration_test.go
   - internal/escalation/engine.go
   - internal/escalation/engine_test.go
+  - internal/escalation/pages.go
+  - internal/escalation/pages_test.go
   - internal/escalation/runs.go
-  - internal/escalation/runs_test.go
   - internal/escalation/calls.go
   - internal/escalation/runs_integration_test.go
   - internal/notificationrules/runs.go
-  - internal/notificationrules/runs_test.go
   - internal/gateways/calls.go
-  - internal/gateways/sender.go
-  - internal/gateways/sender_test.go
+  - internal/gateways/query.sql
   - internal/gateways/calls_integration_test.go
-  - internal/timers/worker.go
   - docs/concepts/escalation-chains.md
   - test/e2e/attach_chains_test.go
 acceptance:
-  - "[C-37.FR-4, C-37.AC-2] A firing `#1288` with a running chain, attached to a firing `#1287`: its running runs stop, so no later step is recorded, a queued call through a Notification gateway is not made, the runs of Notification rules for its Pages stop, no ack timeout notice comes for it with the clock advanced by an hour, its Assignees stay as the chain left them and it stays not Unclaimed; once `#1287` is acknowledged, the Assignees of `#1288` are cleared with `assignees_changed` (`escalation_test.go`, `runs_integration_test.go`, `sender_test.go`, `calls_integration_test.go`, `test/e2e/attach_chains_test.go`)."
+  - "[C-37.FR-4, C-37.AC-2] A firing `#1288` with a running chain, attached to a firing `#1287`: its running runs stop, so no later step is recorded, a queued call through a Notification gateway is not made, the runs of Notification rules for its Pages stop, no ack timeout notice comes for it with the clock advanced by an hour, its Assignees stay as the chain left them and it stays not Unclaimed; once `#1287` is acknowledged, the Assignees of `#1288` are cleared with `assignees_changed` (`escalation_test.go`, `engine_test.go`, `pages_test.go`, `runs_integration_test.go`, `calls_integration_test.go`, `test/e2e/attach_chains_test.go`)."
   - "[C-37.FR-4] Attach also ends the Alert Group's own ack timeout, its Reminders and the end of its Snooze, and its count of unanswered Reminders: an acknowledged `#1288` with Reminders running, attached to a firing `#1287`, sends none, and nothing of its own auto-unacknowledges it; the timer rows are removed and no timer of an attached Alert Group fires with the clock advanced (`timers_test.go`, `test/e2e/attach_chains_test.go`)."
   - "[C-37.FR-5] Following never starts the attached Alert Group's own Escalation chains, ack timeout or Reminders, whatever status it takes: Unacknowledge of the main Alert Group makes the attached one firing and starts none of them, and the main Alert Group's own chains and ack timeout run for it (`follow_test.go`, `escalation_test.go`, `test/e2e/attach_chains_test.go`)."
   - "[C-37.FR-8, C-37.AC-6] Detaching `#1290` while `#1287` is acknowledged by Ivan keeps `#1290` acknowledged, and its Reminders start for Ivan from the Detach: the first Reminder comes 4 hours after it on the development clock; detaching a firing Alert Group starts its chains over at their first step, and where none applies its ack timeout starts over; detaching a snoozed one ends its Snooze at the end it kept (`attach_test.go`, `timers_test.go`, `test/e2e/attach_chains_test.go`)."
@@ -85,44 +83,71 @@ issue: 811
 
 ## Contracts
 
-- **Stopping** (`internal/groups/escalation.go`, `internal/escalation/runs.go`, `engine.go`, `calls.go`,
-  `internal/notificationrules/runs.go`, `internal/gateways/calls.go`, `sender.go`): Attach stops every running run of
-  the Alert Group in its transaction as at a start-over — the stop command is the existing `started_over`, so
-  `escalation_runs.stop_command` needs no new CHECK value — with the entry `attached` as the event that stopped them
-  (`ChainStop.EventSeq`); the runs of Notification rules that those runs started stop with them, so that the stop check
-  of C-30.FR-4 drops the waiting calls and a call the chain queued is not sent; the engine's check before each step also
-  reads that the Alert Group is attached, so a step due at the moment of the Attach is not made. Its Assignees and
-  Unclaimed stay as they are; they change when the status does (S-202, S-203).
-- **Timers** (`internal/groups/timers.go`, `snooze.go`, `internal/timers/worker.go`): the timer rows of the ack timeout,
-  the Reminders and the end of a Snooze of an attached Alert Group are removed by the Attach and not set while it is
-  attached; a timer that fires for an Alert Group found attached does nothing and is not claimed again (as a timer whose
-  subject changed, `errNotDue`); the count of unanswered Reminders and `reminders_sent` are zeroed, so that auto-
-  unacknowledge counts nothing from before.
-- **Following** (`follow.go`): the transitions it applies set `noChains` and the timer code skips an attached Alert
-  Group, so that whatever status the attached Alert Group takes it starts no chain, ack timeout or Reminder of its own;
-  the main Alert Group's own chains and ack timeout run for it as they do.
-- **Detach** (`attach.go`): a Detach, by a person or by the system, is a point at which the Alert Group becomes firing
-  again when it is firing (ADR-0004, C-17.FR-1, C-32.FR-5): `syncChains` starts the chains that apply over at their first
-  step (a new `chain_generation`), and where none applies the ack timeout starts over from `route.ack_timeout`; kept
-  acknowledged it sets `acknowledged_at` to the Detach, so that its Reminders count from it and the first comes
-  `route.reminders` first interval (4 hours) later; kept snoozed it sets the end-of-Snooze timer at the end it kept, or
-  none for a Snooze without an end. Unclaimed is evaluated as at any return to firing.
+- **The predicate** (`internal/groups/escalation.go`, `timers.go`): S-193 made "Maintenance windows keep it back" part
+  of the one predicate of the dispatcher's sync, `timerState.chainsRun` and `timerState.ackTimeoutRuns`; this story adds
+  "attached to a main Alert Group" to both (`timerState.attached`), so that every path that compares them — the sync of
+  the chains, of the ack timeout and `stopChains` — sees an Attach as a stop and a Detach as a return to firing.
+  `Group.Escalates` (firing, kept back by no window and attached to no main Alert Group) is the same predicate for the
+  packages of Paging, which see a `*groups.Group`.
+- **Stopping** (`internal/groups/escalation.go`, `internal/escalation/engine.go`, `pages.go`, `runs.go`, `calls.go`,
+  `internal/notificationrules/runs.go`, `internal/gateways/calls.go`, `query.sql`): Attach stops every running run of
+  the Alert Group in its transaction as at a start-over (`stopChains`) — the stop command is the existing
+  `started_over`, so `escalation_runs.stop_command` needs no new CHECK value — with the entry `attached` as the event
+  that stopped them (`ChainStop.EventSeq`), whatever status the Attach takes; `Runs.Stop` stops the runs of Notification
+  rules that those runs started with them (`StopForGroup`), so that the stop check of C-30.FR-4 drops the waiting calls
+  and a call the chain queued is not sent. The engine's check before each step (`FireStep`) and the action of a rule run
+  (`FireRule`, whose `Advance` is told whether the Alert Group is firing) read `Group.Escalates`, so a step or an action
+  due at the moment of the Attach is not made, and the stop check of a queued call (`ListCallGroups`) counts an attached
+  Alert Group as stopped, so that the call of a run that ran out at its last step is not made either. Its Assignees and
+  Unclaimed stay as they are; they change when the status does (S-202, S-203; `clearAssignees` clears them whenever the
+  status leaves firing, following included).
+- **Timers** (`internal/groups/timers.go`, `snooze.go`): the timer rows of the ack timeout, the Reminders and the end of
+  a Snooze of an attached Alert Group are removed by the Attach and not set while it is attached (`syncAckTimeout`
+  through the predicate, `syncReminders`, and `syncSnoozeTimer` through `snoozeTimerDeadline`, the end of a Snooze that
+  has a timer: none while attached); a timer that fires for an Alert Group found attached does nothing (`ackNotice`
+  and `endSnooze` are not due, `FireReminder` returns at once), and the timer worker deletes a fired timer whose
+  handler changed nothing, so `internal/timers` is unchanged; the count of unanswered Reminders, `reminders_sent`,
+  `last_reminder_at` and `owner_answered_at` are zeroed by the Attach, so that auto-unacknowledge counts nothing from
+  before and "Still on it" finds no Reminder waiting.
+- **Following** (`follow.go`): the transitions it applies set `noChains` and `follows`, and the predicate is false for
+  an attached Alert Group, so that whatever status the attached Alert Group takes it starts no chain, ack timeout or
+  Reminder of its own; the main Alert Group's own chains and ack timeout run for it as they do.
+- **Detach** (`attach.go`, `follow.go`): a Detach, by a person (`detachFrom`) or by the system (`detachedBySystem`), is
+  a point at which the Alert Group becomes firing again when it is firing (ADR-0004, C-17.FR-1, C-32.FR-5): `syncChains`
+  starts the chains that apply over at their first step (a new `chain_generation`), and where none applies the ack
+  timeout starts over from `route.ack_timeout`; kept acknowledged it sets `acknowledged_at` to the Detach and
+  `syncReminders` starts its Reminders for the Owner from it, the first `route.reminders` first interval (4 hours)
+  later; kept snoozed it sets the end-of-Snooze timer at the end it kept, or none for a Snooze without an end. Unclaimed
+  is evaluated as at any return to firing. Both mark the change (`change.detached`) for the decision of the keeping
+  back below. An acknowledged Alert Group that a Detach leaves kept back keeps the schedule of its Reminders from the
+  Detach, of which none due while it is kept back is sent (C-34.FR-15).
 - **Interplay with C-34** (C-34.FR-8 and FR-13, C-37.FR-7 and FR-8, as revised by journal D768): whether a Maintenance
   window keeps an attached Alert Group back is decided on its main Alert Group only. `internal/groups/maintenance.go`
   answers for an attached Alert Group from its main Alert Group — kept back exactly while it is, by its windows,
   whatever windows cover its own Route, Integrations and Teams — before it ever calls S-191's `KeepBack.Decide`, which
   is asked for the main Alert Group, by its own Alerts, never by those of its attached ones; `internal/maintenance`
-  stays unaware of attachments and this story changes none of its files. In `internal/groups/maintenance.go` and
-  `attach.go`: the transition `attach` takes the main Alert Group's state after the change and records
-  `maintenance_started` (the main Alert Group's windows) or `maintenance_ended` (cause `attached`) when the state
-  changes; an Attach of a kept-back Alert Group to a kept-back main one changes no state and records no event, but
-  replaces its `alert_group_maintenance_windows` rows with the main Alert Group's windows, so that the banner names the
-  window that keeps it back now. `MaintenanceStarted` and `MaintenanceEnded` on a main Alert Group, whether at S-191's
-  moments or in a batch of S-242, apply the same transition to its attached Alert Groups in the same transaction,
-  locked after it in the order of C-37.FR-3, with the main Alert Group's windows and cause, so that
-  `alert_group_maintenance_windows` of an attached Alert Group names its main Alert Group's windows; the transition
-  `detach` decides it again with `KeepBack.Decide`, by its own Route, Integrations and Teams, as at its creation, and
-  records `maintenance_started` or `maintenance_ended` (cause `detached`). While attached, both events are Quiet and
+  stays unaware of attachments and this story changes none of its files. In `internal/groups/maintenance.go`, as merged
+  by S-191 and S-242: `keepBackAfter` decides after the transition of an Attach (`attachTo`, which names the main Alert
+  Group in `change.keepBackWith`) from the main Alert Group's state and its windows (`ListKeptBackWindows`), recording
+  `maintenance_started` (the main Alert Group's windows, naming its first) in the change or returning the system
+  transition `maintenanceEnded` (cause `attached`) to run after it; an Attach of a kept-back Alert Group to a kept-back
+  main one changes no state and records no event, but replaces its `alert_group_maintenance_windows` rows with the main
+  Alert Group's windows, so that the banner names the window that keeps it back now. At any other moment of its own
+  (S-191's: a move, Alerts or a Team that join, a rise to Urgent) an attached Alert Group is not decided. When a main
+  Alert Group becomes kept back or is released (`maintenanceStarted`, `maintenanceEnded`), or the windows that keep it
+  back change, whether at S-191's moments (`keepBackAfter` and `release`) or in a batch of S-242 (`startWindow` and
+  `releaseWindow` of `windowBatch`), the dispatcher applies the same transition to its attached Alert Groups in the same
+  transaction (`followKeptBack`), locked after it in the order of C-37.FR-3, with the main Alert Group's windows, the
+  window its entry names and its cause, so that `alert_group_maintenance_windows` of an attached Alert Group names its
+  main Alert Group's windows. A batch decides no attached Alert Group by its own Route, Integrations or Teams — the
+  start of a window on its own Route keeps nothing back — and reads the attached Alert Groups of the main ones it
+  changes in one statement (`ListAttachedGroupsOf`, on `alert_groups_attached_to_idx`), locks them after them and takes
+  their membership locks up front with the others, so that following adds no statement per Alert Group and no lock out
+  of order; one listed by the release of a window that its main Alert Group no longer keeps it back by is released with
+  the batch, so that the walk ends. A Detach (`change.detached`) decides it again with `KeepBack.Decide`, by its own
+  Route, Integrations and Teams, as at its creation, and records `maintenance_started` or `maintenance_ended` (cause
+  `detached`). `windowEnded` counts neither cause as the end of a window, so the mark and the Thread reply of a release
+  that they caused name no end (C-34.FR-18, FR-19 as revised). While attached, both events are Quiet and
   carry no Mentions, as every event on it (C-37.FR-7, S-203); a Detach records its event on an Alert Group no longer
   attached, so its `maintenance_ended` follows C-34.FR-13 as any other. An Alert Group that is kept back after a
   Detach starts nothing until no window keeps it back, as S-193 says: the two guards are one predicate in
@@ -131,10 +156,14 @@ issue: 811
 - **One start-over on a Detach that releases**: a Detach of a firing Alert Group that nobody owns, which also ends its
   keeping back (cause `detached`), is one point of C-32.FR-5 for C-37.FR-8 and C-34.FR-19 together: `syncChains`
   starts its chains over at their first step once — one new `chain_generation` — or its ack timeout once where no
-  chain applies, at the moment of the Detach. This story owns that rule and its test; S-205 sends the messages of the
-  same Detach.
+  chain applies, at the moment of the Detach. The Detach itself leaves it kept back, so it starts nothing; its release
+  runs right after it as a system transition of its own (`keepBackAfter` returns it), which starts them. This story
+  owns that rule and its test; S-205 sends the messages of the same Detach.
 - **Spec** (`api/openapi.yaml`): `MaintenanceEndedCause` gains `attached` and `detached`. No migration:
-  `timeline_entries.cause` is `text` without a CHECK of its values (S-191).
+  `timeline_entries.cause` is `text` without a CHECK of its values (migration 0065), and `started_over` is already a
+  value of `escalation_runs.stop_command`.
+- **Query** (`internal/groups/query.sql`): `ListAttachedGroupsOf` lists the Alert Groups attached to any of a set of
+  main Alert Groups, with their main one, for the batches of a window's moments.
 - **Documentation**: `docs/concepts/escalation-chains.md` gains the row "An attached Alert Group" in the table of what
   stops the chains, pointing to the page of S-208.
 - **Settings**: `route.ack_timeout`, `route.reminders`, `route.auto_unacknowledge`.
@@ -143,7 +172,7 @@ issue: 811
 ## Steps
 
 1. Make the stopping of runs, rules and calls part of the Attach transition and the engine's step check. Check:
-   `escalation_test.go`, `runs_test.go`, `engine_test.go`, `sender_test.go`, `calls_integration_test.go`.
+   `escalation_test.go`, `engine_test.go`, `pages_test.go`, `runs_integration_test.go`, `calls_integration_test.go`.
 2. Remove and refuse the timers of an attached Alert Group. Check: `timers_test.go`.
 3. Make following start nothing. Check: `follow_test.go`.
 4. Write the three Detach cases and the system detach. Check: `attach_test.go`, `groups_integration_test.go`,
@@ -163,23 +192,23 @@ API=localhost:8080/api/v1; CLK=localhost:8082/_dev/clock   # A: Admin; I: Ivan; 
 curl -s -H "$I" -X POST $API/alert-groups/$AG1288/attach -d "{\"main_alert_group_id\":\"$AG1287\"}" > /dev/null
 curl -s -H "$A" "$API/alert-groups/$AG1288" | jq -c '{chains: [.escalation_chains[] | .state], unclaimed}'   # {"chains":["stopped"],"unclaimed":false}
 curl -s -X POST $CLK -d '{"advance_seconds": 3600}' > /dev/null; sleep 3
-curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=escalation,timers" | jq -c '[.items[].event]'   # no step, no ack_timeout after the attach
-curl -s 127.0.0.1:18097/_fake/notifications | jq 'length'                                        # the calls made before the attach only
+curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=escalation&kind=timers&order=asc" | jq -c '[.items[].event]'   # no step, no ack_timeout after the attach
+curl -s 127.0.0.1:18094/_fake/notifications | jq 'length'                                        # the calls made before the attach only (the fake bridge)
 psql "$MUSTER_DB" -c "select kind from timers where alert_group_id = (select id from alert_groups where number = 1288)"   # no ack_timeout, reminder or snooze_end row
 # the main Alert Group is acknowledged: the Assignees of #1288 are cleared
 curl -s -H "$I" -X POST $API/alert-groups/$AG1287/acknowledge > /dev/null
-curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=escalation" | jq -c '[.items[].event] | last'   # "assignees_changed"
+curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=escalation&order=asc" | jq -c '[.items[].event] | last'   # "assignees_changed"
 # Unacknowledge of the main Alert Group starts none of #1288's chains
 curl -s -H "$I" -X POST $API/alert-groups/$AG1287/unacknowledge > /dev/null; sleep 1
 curl -s -H "$A" "$API/alert-groups/$AG1288" | jq -c '{status, chains: [.escalation_chains[] | .state]}'   # {"status":"firing","chains":["stopped"]}
 # Detach while the main one is acknowledged: kept acknowledged, Reminders from the Detach
 curl -s -H "$I" -X POST $API/alert-groups/$AG1287/acknowledge > /dev/null
-curl -s -H "$I" -X POST $API/alert-groups/$AG1290/detach | jq -c '{status, owner: .owner.login}'   # {"status":"acknowledged","owner":"ivan"}
+curl -s -H "$I" -X POST $API/alert-groups/$AG1290/detach | jq -c '{status: .alert_group.status, owner: .alert_group.owner.login}'   # {"status":"acknowledged","owner":"ivan"}
 curl -s -X POST $CLK -d '{"advance_seconds": 14500}' > /dev/null; sleep 3
-curl -s -H "$A" "$API/alert-groups/$AG1290/timeline?kind=timers" | jq -c '[.items[].event]'        # ["reminder"]  (first, 4 hours after the Detach)
+curl -s -H "$A" "$API/alert-groups/$AG1290/timeline?kind=timers&order=asc" | jq -c '[.items[].event]'        # ["reminder"]  (first, 4 hours after the Detach)
 # Detach of a firing Alert Group: chains start at step 1
 curl -s -H "$I" -X POST $API/alert-groups/$AG1288/detach > /dev/null
-curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=escalation" | jq -c '[.items[] | select(.event=="paged")] | last | .step'   # 1
+curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=escalation&order=asc" | jq -c '[.items[] | select(.event=="paged")] | last | .step'   # 1
 ```
 
 `test/e2e/attach_chains_test.go` repeats these checks and adds the Notification rule run and the waiting call dropped on
@@ -193,20 +222,20 @@ minutes; `#1288` of "payments", firing, is attached to it.
 W=$(curl -s -H "$A" -X POST $API/maintenance-windows -d '{...the Route "databases", now, +30 min...}' | jq -r .id)
 curl -s -H "$I" -X POST $API/alert-groups/$AG1288/attach -d "{\"main_alert_group_id\":\"$AG1287\"}" > /dev/null
 curl -s -H "$A" $API/alert-groups/$AG1288 | jq -c '{kept_back, w: ([.maintenance_windows[].id] == ["'$W'"])}'   # {"kept_back":true,"w":true}
-curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=system" | jq -c '[.items[] | {e: .event, l: .loudness, m: .mentions}] | last'
+curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=system&order=asc" | jq -c '[.items[] | {e: .event, l: .loudness, m: .mentions}] | last'
 # {"e":"maintenance_started","l":"quiet","m":[]}
 curl -s -X POST $CLK -d '{"advance_seconds": 1860}' > /dev/null; sleep 3                     # the window ends
 curl -s -H "$A" $API/alert-groups/$AG1288 | jq -c '{kept_back, chains: [.escalation_chains[] | .state]}'   # {"kept_back":false,"chains":["stopped"]}
-curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=system" | jq -c '[.items[] | {e: .event, c: .cause, l: .loudness}] | last'
+curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=system&order=asc" | jq -c '[.items[] | {e: .event, c: .cause, l: .loudness}] | last'
 # {"e":"maintenance_ended","c":"window_ended","l":"quiet"}
 # a window on "payments" only: attached, #1288 stays released; detached, it is kept back by its own Route's window;
 # attached again to #1287, which no window keeps back, it is released with the cause attached
 curl -s -H "$A" -X POST $API/maintenance-windows -d '{...the Route "payments", now, +30 min...}' > /dev/null
 curl -s -H "$A" $API/alert-groups/$AG1288 | jq -r .kept_back                                     # false
 curl -s -H "$I" -X POST $API/alert-groups/$AG1288/detach > /dev/null
-curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=system" | jq -c '[.items[] | .event] | last'          # "maintenance_started" (its own window)
+curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=system&order=asc" | jq -c '[.items[] | .event] | last'          # "maintenance_started" (its own window)
 curl -s -H "$I" -X POST $API/alert-groups/$AG1288/attach -d "{\"main_alert_group_id\":\"$AG1287\"}" > /dev/null
-curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=system" | jq -c '[.items[] | {e: .event, c: .cause}] | last'
+curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=system&order=asc" | jq -c '[.items[] | {e: .event, c: .cause}] | last'
 # {"e":"maintenance_ended","c":"attached"}
 ```
 
