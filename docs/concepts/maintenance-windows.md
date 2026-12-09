@@ -170,7 +170,7 @@ payments until 11:45: nothing is delivered and no Escalation chain runs.". The A
 filter **Kept back**; the API reads `kept_back` and `maintenance_windows` on an Alert Group, and
 `GET /api/v1/alert-groups?kept_back=true` lists the kept-back ones.
 
-![The page of a kept-back Alert Group PaymentsAPIDown with the badge Kept back and the banner Kept back by the Maintenance window of payments until 11:45: nothing is delivered and no Escalation chain runs](../assets/screenshots/concepts/maintenance-windows/02-alert-group-banner.png){ .screenshot }
+![The page of the firing Alert Group PaymentsAPIDown of payments with the badge Kept back and the banner Kept back by the Maintenance window of payments until 11:45: nothing is delivered and no Escalation chain runs](../assets/screenshots/concepts/maintenance-windows/02-alert-group-banner.png){ .screenshot }
 
 ## Urgent Alert Groups
 

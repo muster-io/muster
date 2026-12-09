@@ -9,10 +9,10 @@
 // 09:40 in Berlin, so that the times the images show are the same in every run: the token of ci plans a window on the
 // Team payments from 09:45 to 11:45 for the deploy of payments-api 2.14, as a pipeline would, and the Admin plans one
 // for the next Saturday 02:00–04:00. The clock passes 09:45 and the window starts; the fake Alertmanager sends
-// PaymentsAPIDown of payments, whose Alert Group the window keeps back. The Admin, whose browser follows the business
-// clock, reads the Team page of payments with its banner and its section, and the page of the Alert Group with its
-// banner. The times the images show keep their distance from 09:40, and the date of the planned window shows as that
-// of the Saturday after the fixed Wednesday of the shots.
+// PaymentsAPIDown of payments, started at that business time, whose Alert Group the window keeps back. The Admin, whose
+// browser follows the business clock, reads the Team page of payments with its banner and its section, and the page of
+// the Alert Group with its banner. The times the images show keep their distance from 09:40, and the date of the
+// planned window shows as that of the Saturday after the fixed Wednesday of the shots.
 
 import { expect, request, type APIRequestContext } from "@playwright/test";
 
@@ -26,7 +26,8 @@ import {
   devClockOffset,
   ensureTeam,
   fakeIntegration,
-  fireAlert,
+  fam,
+  notify,
   signInAdmin,
 } from "../support";
 import { capture, test } from "./capture";
@@ -224,8 +225,19 @@ test("a window on the Team payments, its banner and an Alert Group it keeps back
       })
       .toEqual([deploy]);
 
-    // PaymentsAPIDown fires during the deploy; the window keeps its Alert Group back.
-    await fireAlert(integrationId, INTEGRATION, "payments-api", ALERT);
+    // PaymentsAPIDown fires during the deploy, from the business time now, and the window keeps its Alert Group back.
+    const firing = new Date(Date.now() + (await devClockOffset()) * 1000).toISOString();
+    await fam("PUT", "/groups/payments-api", {
+      receiver: INTEGRATION,
+      route: "{}",
+      labels: { alertname: ALERT.alertname },
+    });
+    await fam("PUT", "/groups/payments-api/alerts/one", {
+      labels: ALERT,
+      annotations: { summary: "The payments API answers no requests" },
+      starts_at: firing,
+    });
+    await notify(integrationId, "payments-api", { reason: "first notification" });
     const groupId = await alertGroupOf(integrationId, ALERT.alertname);
     await expect
       .poll(async () => {
