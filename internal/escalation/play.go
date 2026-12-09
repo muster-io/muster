@@ -28,18 +28,19 @@ import (
 // The play of Escalation chains (C-42.FR-8, FR-9; ADR-0018): the runs of chains computed at once from a chosen start
 // as if nobody acknowledged, with no run, step, timer, Page, rule run or call written, nothing sent, nothing logged and
 // nothing counted. It reads the chains and their steps, Schedules, Notification rules, Account links and gateway
-// contacts as they are, in one read-only transaction, which a write would fail, and decides each step by the functions
-// the running engine takes — stepSkip, pageable, repeatTo, destinationSkip, teamOf, gatewaySkip and contactSkip,
-// notificationrules.Plan over the rule a run would take, delivery's targets of a Page and groups.MentionOutcome — never
-// by a copy, so that a change of the engine changes the play. A step that Pages people shows a Page only where their
-// rules Mention someone at once, naming those, as the engine makes it; each later Mention and each call is an action of
-// a rule at its own moment. Its moments are the start plus the waits: no clock is read for them and none moves. Every
-// firing of a play is on time, so no step is held as a late firing holds it (walk.holdFor). The passes of a repeat
-// after its first are folded into one entry with their count: only the steps of the first pass are decided, and those
-// of the folded passes count toward MaxStepsPerRun as a run counts them, since a step skipped or made takes as long
-// and counts the same. A chain runs out after its last step or at MaxStepsPerRun, as a run does, and the Alert Group
-// would be Unclaimed once the last chain played ran out (C-32.FR-7). A chain that several plays name runs once with
-// all their origins as its sources (P-70).
+// contacts as they are, in one read-only transaction that sees one snapshot and that a write would fail, and decides
+// each step by the functions the running engine takes — stepSkip, pageable, repeatTo, destinationSkip, teamOf,
+// gatewaySkip and contactSkip, notificationrules.Plan over the rule a run would take, delivery's targets of a Page and
+// groups.MentionOutcome — never by a copy, so that a change of the engine changes the play. A step that Pages people
+// shows a Page only where their rules Mention someone at once, naming those, as the engine makes it; each later
+// Mention and each call is an action of a rule at its own moment. Its moments are the start plus the waits: no clock
+// is read for them and none moves. Every firing of a play is on time, so no step is held as a late firing holds it
+// (walk.holdFor). The passes of a repeat after its first are folded into one entry with their count: only the steps
+// of the first pass are decided, and those of the folded passes count toward MaxStepsPerRun as a run counts them,
+// since a step skipped or made takes as long and counts the same. A chain runs out after its last step or at
+// MaxStepsPerRun, as a run does, and the Alert Group would be Unclaimed once the last chain played ran out
+// (C-32.FR-7). A chain that several plays name runs once with all their origins as its sources (P-70), in the order
+// ListChainSources gives a run its sources.
 
 // The kinds of an entry of a play's timeline (ChainPlayEntry).
 const (
@@ -62,8 +63,9 @@ const (
 	ActionCall     = notificationrules.KindCall
 )
 
-// readOnly is the statement that makes the transaction of a play read-only, its first.
-const readOnly = "SET TRANSACTION READ ONLY"
+// readOnly is the statement that makes the transaction of a play read-only and REPEATABLE READ, its first, so that
+// every read of the play sees one snapshot.
+const readOnly = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
 
 // PlayChain is a chain to play, by public_id, with its origin: the Route or the Team, by public_id, whose naming of
 // the chain makes it run (C-32.FR-4), one of them.
@@ -193,8 +195,9 @@ func (s *Service) Player(cfg PlayerConfig) *Player {
 		rules: cfg.Rules}
 }
 
-// readOnlyOn runs f in a transaction of b made read-only before its first read, so that a write fails it, and rolled
-// back at its end (C-42.FR-9).
+// readOnlyOn runs f in a transaction of b made read-only before its first read, so that a write fails it, and
+// REPEATABLE READ, so that all its reads — the chains read by withSteps and their steps read by SnapshotSteps included
+// — see the configuration in one snapshot, as it is when the play is made (C-42.FR-9); it is rolled back at its end.
 func readOnlyOn(b db.Beginner) func(ctx context.Context, f func(tx DBTX, q playQueries) error) error {
 	return func(ctx context.Context, f func(tx DBTX, q playQueries) error) error {
 		tx, err := b.Begin(ctx)
@@ -355,6 +358,7 @@ func (p *Player) resolve(ctx context.Context, q playQueries, in PlayInput) ([]*p
 		if !c.hasRoute {
 			c.routeID = fallback
 		}
+		sortSources(c)
 		list[i], ids[i] = c.chain, c.chain.ID
 	}
 	if err := p.s.withSteps(ctx, q, list); err != nil {
@@ -373,6 +377,16 @@ func (p *Player) resolve(ctx context.Context, q playQueries, in PlayInput) ([]*p
 		}
 	}
 	return order, nil
+}
+
+// sortSources orders the sources of c as ListChainSources orders those of a run — by kind, the Route's before the
+// Teams', then by Team id —, whatever order the plays named them in, and its Teams by id, so that whom teamOf takes,
+// the first Team among the sources, is the Team the running engine takes.
+func sortSources(c *playChain) {
+	slices.SortStableFunc(c.sources, func(a, b groups.PageSource) int {
+		return cmp.Or(strings.Compare(a.Kind, b.Kind), cmp.Compare(a.TeamID, b.TeamID))
+	})
+	slices.Sort(c.teams)
 }
 
 // routeOrigin adds to c the Route routeID, by public_id, as its source, when it names the chain: the play at index i
@@ -420,13 +434,47 @@ func (p *Player) teamOrigin(ctx context.Context, q playQueries, i int, c *playCh
 	return nil
 }
 
-// playReads are the reads of one play, shared by its chains: the transaction, its queries and the Destinations named
-// so far.
+// playReads are the reads of one play, shared by its chains: the transaction, its queries, and what was read so far —
+// the Destinations named, the rule of each person by importance, and the gateway of each call with the people who have
+// a confirmed contact there —, each read once per play, since its snapshot does not change.
 type playReads struct {
 	p     *Player
 	tx    DBTX
 	q     playQueries
 	dests map[int64]PlayDestination
+	rules map[ruleKey][]notificationrules.Action
+	calls map[callKey]gateways.CallTarget
+}
+
+// ruleKey is the rule of a person for an importance.
+type ruleKey struct {
+	user       int64
+	importance string
+}
+
+// callKey is the gateway of a call, by id or public_id, with the people it calls.
+type callKey struct {
+	id       int64
+	publicID string
+	people   string
+}
+
+// rule is the rule of the person user for the importance as a run of it would take it (EffectiveAt), read once per
+// play.
+func (r *playReads) rule(ctx context.Context, user int64, importance string) ([]notificationrules.Action, error) {
+	k := ruleKey{user: user, importance: importance}
+	if a, ok := r.rules[k]; ok {
+		return a, nil
+	}
+	a, err := r.p.rules.EffectiveAt(ctx, r.tx, user, importance)
+	if err != nil {
+		return nil, err
+	}
+	if r.rules == nil {
+		r.rules = map[ruleKey][]notificationrules.Action{}
+	}
+	r.rules[k] = a
+	return a, nil
 }
 
 // chainPlay is the play of one chain: its entries in the order it makes them.
@@ -686,7 +734,7 @@ func (c *chainPlay) page(ctx context.Context, st runStep, target *PlayTarget, pe
 	var mentioned []UserRef
 	mentions := false
 	for i, x := range people {
-		actions, err := c.r.p.rules.EffectiveAt(ctx, c.r.tx, x.id, st.Importance)
+		actions, err := c.r.rule(ctx, x.id, st.Importance)
 		if err != nil {
 			return err
 		}
@@ -791,16 +839,29 @@ func (c *chainPlay) call(ctx context.Context, st runStep, target *PlayTarget, pe
 	return nil
 }
 
-// callTarget reads the gateway of a call and the people with a confirmed contact there; none without Calls.
+// callTarget reads the gateway of a call and the people with a confirmed contact there, once per play for each
+// gateway and people — for each gateway and person, for the calls of a rule; none without Calls.
 func (c *chainPlay) callTarget(ctx context.Context, gatewayID int64, gateway string, people []int64) (
 	gateways.CallTarget, error) {
 	if c.r.p.calls == nil {
 		return gateways.CallTarget{}, nil
 	}
+	ids := make([]string, len(people))
+	for i, id := range people {
+		ids[i] = strconv.FormatInt(id, 10)
+	}
+	k := callKey{id: gatewayID, publicID: gateway, people: strings.Join(ids, ",")}
+	if t, ok := c.r.calls[k]; ok {
+		return t, nil
+	}
 	t, err := c.r.p.calls.Target(ctx, c.r.tx, gatewayID, gateway, people)
 	if err != nil {
 		return gateways.CallTarget{}, fmt.Errorf("read the notification gateway of a play: %w", err)
 	}
+	if c.r.calls == nil {
+		c.r.calls = map[callKey]gateways.CallTarget{}
+	}
+	c.r.calls[k] = t
 	return t, nil
 }
 
