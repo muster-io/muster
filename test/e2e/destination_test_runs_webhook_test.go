@@ -14,9 +14,9 @@ import (
 	"testing"
 )
 
-// hookRun is a test run of an outgoing webhook through the API: each of its steps after the first, made one by one,
-// each answered 201.
-func (e *mm) hookRun(t *testing.T, dest string) (testRun, []testRunStep) {
+// hookRun makes a test run of an outgoing webhook through the API and returns its eight steps: the first with the run,
+// each later one by one call, answered 201, and a ninth call 404.
+func (e *mm) hookRun(t *testing.T, dest string) []testRunStep {
 	t.Helper()
 	base := "/api/v1/destinations/" + dest + "/test-runs"
 	var run testRun
@@ -39,7 +39,7 @@ func (e *mm) hookRun(t *testing.T, dest string) (testRun, []testRunStep) {
 	if a := e.api.do(http.MethodPost, base+"/"+run.ID+"/steps", ""); a.status != http.StatusNotFound {
 		t.Errorf("a ninth step of %s = %d %s", dest, a.status, a.body)
 	}
-	return run, steps
+	return steps
 }
 
 // TestDestinationTestRunsWebhook is the Verification of S-233 for outgoing webhook Destinations against `muster dev` and
@@ -105,7 +105,7 @@ func TestDestinationTestRunsWebhook(t *testing.T) {
 	if got := e.health(auto).State; got != "broken" {
 		t.Fatalf("health %s", got)
 	}
-	_, steps := e.hookRun(t, auto)
+	steps := e.hookRun(t, auto)
 	if got := e.health(auto).State; got != "healthy" || h.count(t, `SELECT count(*) FROM delivery_events e
 		JOIN destinations d ON d.id = e.destination_id WHERE d.public_id = '`+auto+`'
 		AND e.kind = 'destination_recovered'`) != 1 {
@@ -159,7 +159,7 @@ func TestDestinationTestRunsWebhook(t *testing.T) {
 
 	// The template mode: "create", "update", "open thread" once and "reply in thread".
 	base := len(fakeRequests(t, webhookBase))
-	_, steps = e.hookRun(t, chat)
+	steps = e.hookRun(t, chat)
 	got = got[:0]
 	for _, st := range steps {
 		got = append(got, st.Name+"="+runRequests(st))
@@ -202,7 +202,7 @@ func TestDestinationTestRunsWebhook(t *testing.T) {
 
 	// The mode both: the event of each step before its template request.
 	base = len(fakeRequests(t, webhookBase))
-	_, steps = e.hookRun(t, both)
+	steps = e.hookRun(t, both)
 	if runRequests(steps[0]) != "event:none,create:none" || runRequests(steps[1]) !=
 		"event:none,update:none,reply_in_thread:none" {
 		t.Errorf("both %s / %s", runRequests(steps[0]), runRequests(steps[1]))

@@ -327,6 +327,17 @@ func TestBridgeStepFailures(t *testing.T) {
 		t.Errorf("keys of the step made again %+v", posts)
 	}
 
+	unread := newStepsEnv(t)
+	unread.bridge.answer("info", answerJSON(http.StatusInternalServerError, problemJSON,
+		`{"class":"transient","detail":"down"}`))
+	if out := unread.step(t, messages.StepCreated, ""); stepClasses(out) != "message:transient" ||
+		out.Requests[0].Request != nil || len(unread.bridge.requests("post")) != 0 {
+		t.Fatalf("an info that cannot be read %+v", out)
+	}
+	if (&stepSender{}).LengthLimit() != MinBodyLength {
+		t.Error("the length limit of a step")
+	}
+
 	kept := e.tester.Path
 	e.tester.Path = &path{err: &delivery.LimitedError{RetryAfter: time.Second}}
 	if out := e.step(t, messages.StepNewAlert, ""); stepClasses(out) != "update:limited" || out.Sent ||

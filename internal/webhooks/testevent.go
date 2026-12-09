@@ -156,7 +156,7 @@ func (t *Tester) create(ctx context.Context, in delivery.TestInput, tg target, r
 		return templateStep(StepCreate, red, RequestCreate, err), nil
 	}
 	p := prepared{method: b.method, url: b.url, header: b.header, body: b.body}
-	if len(p.body) > 0 && headerValue(p.header, "Content-Type") == "" {
+	if len(p.body) > 0 && contentType(p.header) == "" {
 		p.header = append(p.header, [2]string{"Content-Type", "application/json"})
 	}
 	p.view = view(p, red)
@@ -172,7 +172,7 @@ func (t *Tester) create(ctx context.Context, in delivery.TestInput, tg target, r
 // with.
 func shownView(b built, red redactor) *delivery.TestRequest {
 	v := view(prepared{method: b.method, url: b.url, header: b.header, body: b.body}, red)
-	if len(b.body) > 0 && headerValue(b.header, "Content-Type") == "" {
+	if len(b.body) > 0 && contentType(b.header) == "" {
 		v.Headers = append(v.Headers, [2]string{"Content-Type", "application/json"})
 	}
 	return v
@@ -261,9 +261,10 @@ func view(p prepared, red redactor) *delivery.TestRequest {
 	return v
 }
 
-func headerValue(header [][2]string, name string) string {
+// contentType is the Content-Type among the headers of a rendered request, empty without one.
+func contentType(header [][2]string) string {
 	for _, h := range header {
-		if strings.EqualFold(h[0], name) {
+		if strings.EqualFold(h[0], "Content-Type") {
 			return h[1]
 		}
 	}
@@ -408,7 +409,7 @@ func (t *Tester) previewRequest(in delivery.TestInput, r namedRequest, red redac
 		return item
 	}
 	item.Format = formatPlain
-	if ct := headerValue(b.header, "Content-Type"); len(b.body) > 0 && (ct == "" || strings.Contains(ct, "json")) {
+	if ct := contentType(b.header); len(b.body) > 0 && (ct == "" || strings.Contains(ct, "json")) {
 		item.Format = formatJSON
 		if ct == "" {
 			b.header = append(b.header, [2]string{"Content-Type", "application/json"})
