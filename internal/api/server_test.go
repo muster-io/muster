@@ -302,8 +302,8 @@ func TestXPermission(t *testing.T) {
 	for _, v := range doc.Components.Schemas["Permission"].Value.Enum {
 		enum = append(enum, v.(string))
 	}
-	if len(enum) != 40 {
-		t.Errorf("the Permission enum has %d values, want 40", len(enum))
+	if len(enum) != 41 {
+		t.Errorf("the Permission enum has %d values, want 41", len(enum))
 	}
 	special := []string{auth.PermissionNone, auth.PermissionAuthenticated, auth.PermissionIntegrationToken}
 	for path, item := range doc.Paths.Map() {
@@ -813,9 +813,9 @@ func TestDispatcherPermissionCheck(t *testing.T) {
 		}
 	}
 	slices.Sort(marked)
-	if want := []string{"acknowledgeAlertGroup", "answerReminder", "createAlertGroupNote", "resolveAlertGroup", "runBulkCommand",
-		"snoozeAlertGroup", "unacknowledgeAlertGroup", "unresolveAlertGroup", "unsnoozeAlertGroup"}; !slices.Equal(
-		marked, want) {
+	if want := []string{"acknowledgeAlertGroup", "answerReminder", "attachAlertGroup", "createAlertGroupNote",
+		"detachAlertGroup", "resolveAlertGroup", "runBulkCommand", "snoozeAlertGroup", "unacknowledgeAlertGroup",
+		"unresolveAlertGroup", "unsnoozeAlertGroup"}; !slices.Equal(marked, want) {
 		t.Errorf("marked %v, want %v", marked, want)
 	}
 }

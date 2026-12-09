@@ -13,6 +13,7 @@ import (
 
 	"github.com/muster-io/muster/internal/api/gen"
 	"github.com/muster-io/muster/internal/audit"
+	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/groups"
 )
 
@@ -85,6 +86,14 @@ func (f *fakeCommands) Unsnooze(_ context.Context, c groups.Caller, id string) (
 
 func (f *fakeCommands) AnswerReminder(_ context.Context, c groups.Caller, id string) (groups.Result, error) {
 	return f.record("still_on_it", c, id)
+}
+
+func (f *fakeCommands) Attach(_ context.Context, c groups.Caller, id, mainID string) (groups.Result, error) {
+	return f.record("attach", c, id+" to "+mainID)
+}
+
+func (f *fakeCommands) Detach(_ context.Context, c groups.Caller, id string) (groups.Result, error) {
+	return f.record("detach", c, id)
 }
 
 func (f *fakeCommands) AddNote(_ context.Context, c groups.Caller, id, body string) (groups.NoteView, error) {
@@ -161,6 +170,95 @@ func TestCommandsAPI(t *testing.T) {
 	if a := x.as(t, "mstr_pat_old", http.MethodPost, "/api/v1/alert-groups/"+groupID+"/acknowledge", ""); a.status !=
 		http.StatusUnauthorized {
 		t.Errorf("without credentials = %d", a.status)
+	}
+}
+
+// TestAttachAPI is attachAlertGroup and detachAlertGroup (C-37.FR-1, FR-2, FR-8, C-37.AC-4) on the API: each hands the
+// dispatcher the caller and the main Alert Group, a User's token or a Service account's with alert-groups:attach, and
+// answers the outcome with the Alert Group, which names its main Alert Group with its title in attached_to; a request
+// without the main Alert Group, or with one that is no public_id, is refused by the request validation; a caller
+// without the Permission gets the 403 of the dispatcher; each refusal of FR-2 and not_attached is 409 command-refused
+// with its code, main_is_attached naming the main Alert Group in related_alert_group; a main Alert Group that does
+// not exist is 404.
+func TestAttachAPI(t *testing.T) {
+	x, fc := newCommandsAPI(t)
+	ft := x.srv.tokens.(*fakeTokens)
+	ft.idents["mstr_pat_attach"] = &auth.Identity{Session: ft.idents[fullToken].Session,
+		Permissions: []auth.Permission{"alert-groups:read", "alert-groups:attach"}, Transport: audit.TransportAPI,
+		Token: &auth.Token{ID: 44, Name: "attach"}}
+	ft.idents["mstr_sat_attach"] = &auth.Identity{Permissions: []auth.Permission{"alert-groups:attach"},
+		Transport: audit.TransportAPI, Token: &auth.Token{ID: 45, PublicID: "STAAAAAAAAAAAB", Name: "robot",
+			ServiceAccount: &auth.Principal{ID: 4, PublicID: "SAAAAAAAAAAAAB", Name: "robot", Role: "responder"}}}
+	fc.view.Status, fc.view.Owner = groups.StatusFiring, nil
+	fc.view.AttachedTo = &groups.GroupRef{PublicID: "AGBBBBBBBBBBBB", Number: 1287, Title: "PostgresPrimaryDown"}
+	const main = "AGBBBBBBBBBBBB"
+	a := x.as(t, "mstr_pat_attach", http.MethodPost, "/api/v1/alert-groups/"+groupID+"/attach",
+		`{"main_alert_group_id":"`+main+`"}`)
+	var out gen.CommandResult
+	decodeInto(t, a, &out)
+	if a.status != http.StatusOK || out.Outcome != gen.CommandOutcomeDone || out.AlertGroup.Id != groupID ||
+		fc.calls[len(fc.calls)-1] != "attach "+groupID+" to "+main || out.AlertGroup.AttachedTo.MustGet().Number != 1287 ||
+		*out.AlertGroup.AttachedTo.MustGet().Title != "PostgresPrimaryDown" || out.AlertGroup.AttachedCount != 0 {
+		t.Errorf("attach = %d %s %v", a.status, a.body, fc.calls)
+	}
+	if c := fc.callers[len(fc.callers)-1]; c.Actor.TokenName != "attach" || c.Transport != audit.TransportAPI {
+		t.Errorf("caller %+v", c)
+	}
+	a = x.as(t, "mstr_sat_attach", http.MethodPost, "/api/v1/alert-groups/"+groupID+"/detach", "")
+	if c := fc.callers[len(fc.callers)-1]; a.status != http.StatusOK || c.Actor.Kind != audit.ActorServiceAccount ||
+		fc.calls[len(fc.calls)-1] != "detach "+groupID {
+		t.Errorf("detach by a service account = %d %s %+v", a.status, a.body, c)
+	}
+	for _, body := range []string{`{}`, `{"main_alert_group_id":"#1287"}`, ``} {
+		calls := len(fc.calls)
+		if a := x.as(t, "mstr_pat_attach", http.MethodPost, "/api/v1/alert-groups/"+groupID+"/attach", body); a.status/100 !=
+			4 || a.status == http.StatusNotFound || len(fc.calls) != calls {
+			t.Errorf("attach %q = %d %s", body, a.status, a.body)
+		}
+	}
+	for _, path := range []string{"/attach", "/detach"} {
+		a := x.mutate(t, viewerCookie, http.MethodPost, "/api/v1/alert-groups/"+groupID+path,
+			`{"main_alert_group_id":"`+main+`"}`)
+		if a.status != http.StatusForbidden || a.json(t)["detail"] != "This needs the Permission alert-groups:attach." {
+			t.Errorf("viewer %s = %d %s", path, a.status, a.body)
+		}
+	}
+	for _, code := range []string{groups.CodeAttachToItself, groups.CodeAlreadyResolved, groups.CodeAlreadyAttached,
+		groups.CodeHasAttachedGroups, groups.CodeMainResolved, groups.CodeMainIsAttached,
+		groups.CodeAttachLimitReached, groups.CodeNotAttached} {
+		fc.err = &groups.RefusedError{Code: code, Message: "refused"}
+		path := "/attach"
+		if code == groups.CodeNotAttached {
+			path = "/detach"
+		}
+		if code == groups.CodeMainIsAttached {
+			fc.err = &groups.RefusedError{Code: code, Message: "#1288 is attached to #1287 itself; attach to #1287 instead",
+				Related: &groups.GroupRef{PublicID: main, Number: 1287}}
+		}
+		a := x.as(t, "mstr_pat_attach", http.MethodPost, "/api/v1/alert-groups/"+groupID+path,
+			`{"main_alert_group_id":"`+main+`"}`)
+		var p gen.Problem
+		decodeInto(t, a, &p)
+		if a.status != http.StatusConflict || p.Type != problemBase+"command-refused" || *p.Code != code ||
+			(code == groups.CodeMainIsAttached) != (p.RelatedAlertGroup != nil) {
+			t.Errorf("%s = %d %s", code, a.status, a.body)
+		}
+		if code == groups.CodeMainIsAttached && (p.RelatedAlertGroup.Number != 1287 ||
+			*p.Detail != "#1288 is attached to #1287 itself; attach to #1287 instead.") {
+			t.Errorf("main_is_attached = %s", a.body)
+		}
+	}
+	fc.err = groups.ErrNotFound
+	if a := x.as(t, "mstr_pat_attach", http.MethodPost, "/api/v1/alert-groups/"+groupID+"/attach",
+		`{"main_alert_group_id":"AGZZZZZZZZZZZZ"}`); a.status != http.StatusNotFound {
+		t.Errorf("an unknown main alert group = %d", a.status)
+	}
+	fc.err = errBoom
+	for _, path := range []string{"/attach", "/detach"} {
+		if a := x.as(t, "mstr_pat_attach", http.MethodPost, "/api/v1/alert-groups/"+groupID+path,
+			`{"main_alert_group_id":"`+main+`"}`); a.status != http.StatusInternalServerError {
+			t.Errorf("%s failing = %d", path, a.status)
+		}
 	}
 }
 

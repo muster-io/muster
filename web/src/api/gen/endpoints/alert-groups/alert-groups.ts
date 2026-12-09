@@ -30,6 +30,7 @@ import type {
   AlertGroupList,
   AlertGroupStatistics,
   AlertTitleStatistics,
+  AttachRequest,
   BadRequestResponse,
   BulkCommandRequest,
   BulkCommandResult,
@@ -2089,6 +2090,169 @@ export const useAnswerReminder = <TError = UnauthorizedResponse | ForbiddenRespo
         TContext
       > => {
       return useMutation(getAnswerReminderMutationOptions(options), queryClient);
+    }
+    export const getAttachAlertGroupUrl = (alertGroupId: string,) => {
+
+
+
+
+  return `/api/v1/alert-groups/${alertGroupId}/attach`
+}
+
+/**
+ * Attaches the Alert Group to the main Alert Group `main_alert_group_id`, of any Route and Integration of the Organization (C-37.FR-1 to FR-4): it takes the main Alert Group's status with its Owner and Snooze end, even when that ends its own acknowledgement or Snooze, records `attached`, and the main Alert Group records `alert_group_attached`. Messengers never offer it. A main Alert Group that does not exist in the Organization is `404`; otherwise refused with `409` `command-refused` and the code of the first of these checks that fails, in this order: `attach_to_itself`, `already_resolved`, `already_attached`, `has_attached_alert_groups`, `main_resolved`, `main_is_attached` (`related_alert_group` names the main Alert Group to attach to instead) and `attach_limit_reached` (`alert_group.attach_max`). A Service account may attach.
+ * @summary Attach to a main Alert Group
+ */
+export const attachAlertGroup = async (alertGroupId: string,
+    attachRequest: AttachRequest, options?: Parameters<typeof apiFetch>[1]): Promise<CommandResult> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return apiFetch<CommandResult>(getAttachAlertGroupUrl(alertGroupId),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(attachRequest)
+  }
+);}
+
+
+
+
+
+export const getAttachAlertGroupMutationKey = () => ['attachAlertGroup'] as const;
+
+export const getAttachAlertGroupMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | UnprocessableResponse | TooManyRequestsResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof attachAlertGroup>>, TError,AttachAlertGroupMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof attachAlertGroup>>, TError,AttachAlertGroupMutationVariables, TContext> => {
+
+const mutationKey = getAttachAlertGroupMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof attachAlertGroup>>, AttachAlertGroupMutationVariables> = (props) => {
+          const {alertGroupId,data} = props ?? {};
+
+          return  attachAlertGroup(alertGroupId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type AttachAlertGroupMutationResult = NonNullable<Awaited<ReturnType<typeof attachAlertGroup>>>
+    export type AttachAlertGroupMutationBody = AttachRequest
+    export type AttachAlertGroupMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | UnprocessableResponse | TooManyRequestsResponse
+    export type AttachAlertGroupMutationVariables = {alertGroupId: string;data: AttachRequest}
+
+    /**
+ * @summary Attach to a main Alert Group
+ */
+export const useAttachAlertGroup = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | UnprocessableResponse | TooManyRequestsResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof attachAlertGroup>>, TError,AttachAlertGroupMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof attachAlertGroup>>,
+        TError,
+        AttachAlertGroupMutationVariables,
+        TContext
+      > => {
+      return useMutation(getAttachAlertGroupMutationOptions(options), queryClient);
+    }
+    export const getDetachAlertGroupUrl = (alertGroupId: string,) => {
+
+
+
+
+  return `/api/v1/alert-groups/${alertGroupId}/detach`
+}
+
+/**
+ * The attached Alert Group lives on its own again with the status, Owner and Snooze end it took last (C-37.FR-8), records `detached`, and its main Alert Group records `alert_group_detached`. Messengers never offer it. Refused with `409` `command-refused` and the code `not_attached` for an Alert Group that is not attached.
+ * @summary Detach from its main Alert Group
+ */
+export const detachAlertGroup = async (alertGroupId: string, options?: Parameters<typeof apiFetch>[1]): Promise<CommandResult> => {
+
+  return apiFetch<CommandResult>(getDetachAlertGroupUrl(alertGroupId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getDetachAlertGroupMutationKey = () => ['detachAlertGroup'] as const;
+
+export const getDetachAlertGroupMutationOptions = <TError = UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | TooManyRequestsResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof detachAlertGroup>>, TError,DetachAlertGroupMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof detachAlertGroup>>, TError,DetachAlertGroupMutationVariables, TContext> => {
+
+const mutationKey = getDetachAlertGroupMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof detachAlertGroup>>, DetachAlertGroupMutationVariables> = (props) => {
+          const {alertGroupId} = props ?? {};
+
+          return  detachAlertGroup(alertGroupId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DetachAlertGroupMutationResult = NonNullable<Awaited<ReturnType<typeof detachAlertGroup>>>
+
+    export type DetachAlertGroupMutationError = UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | TooManyRequestsResponse
+    export type DetachAlertGroupMutationVariables = {alertGroupId: string}
+
+    /**
+ * @summary Detach from its main Alert Group
+ */
+export const useDetachAlertGroup = <TError = UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | TooManyRequestsResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof detachAlertGroup>>, TError,DetachAlertGroupMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof detachAlertGroup>>,
+        TError,
+        DetachAlertGroupMutationVariables,
+        TContext
+      > => {
+      return useMutation(getDetachAlertGroupMutationOptions(options), queryClient);
     }
     export const getRunBulkCommandUrl = () => {
 
