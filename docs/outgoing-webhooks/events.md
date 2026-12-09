@@ -362,6 +362,10 @@ never sent.
 The event `test` is sent only by a Destination test: it carries `test: true` and `sequence` 0 and belongs to no Alert
 Group's order.
 
+The **Step-by-step test** of the Destination sends, in place of it, one event for each of its eight steps, with
+`test: true` and the number of the step, 1 to 8, as `sequence`: see [What each step
+sends](../concepts/testing-a-destination.md#what-each-step-sends).
+
 ### escalation_webhook
 
 A step "Send to an outgoing webhook" of an [Escalation chain](../concepts/escalation-chains.md#steps) names an

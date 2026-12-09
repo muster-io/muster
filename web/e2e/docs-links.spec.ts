@@ -286,6 +286,31 @@ test("Learn more in the editor of Notification rules opens their page at the sec
   await section.getByRole("button", { name: "Cancel" }).click();
 });
 
+test("the Test tab of a Destination links its step-by-step test and its Escalation chains to Testing a Destination", async ({
+  page,
+  context,
+}) => {
+  await answerSite(context);
+  const csp = watchCsp(page);
+  await signInAdmin(page);
+  await page.goto(`/destinations/${ids.destinations.slack}`);
+  await page
+    .getByTestId("destination-test-preview")
+    .getByRole("tab", { name: "Test", exact: true })
+    .click();
+  const stepTest = page.getByTestId("destination-step-test").getByTestId("docs-link");
+  await expect(stepTest).toHaveText("Learn more");
+  await expect(stepTest).toHaveAttribute(
+    "href",
+    `${DOCS}concepts/testing-a-destination/#step-by-step`,
+  );
+  await expect(stepTest).toHaveAttribute("target", "_blank");
+  const chains = page.getByTestId("destination-chain-play").getByTestId("docs-link");
+  await expect(chains).toHaveText("Learn more");
+  await expect(chains).toHaveAttribute("href", `${DOCS}concepts/testing-a-destination/#play`);
+  expect(csp).toEqual([]);
+});
+
 test("every page of Alert Groups, Integrations, Routes, Connections and Destinations links to its guide", async ({
   page,
   context,

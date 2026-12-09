@@ -130,6 +130,10 @@ A Telegram Destination is the channel only: Muster finds its discussion group.
 
     ![The result of the test message: Test passed, Message: Sent, with the request to the Bot API](../assets/screenshots/messengers/telegram/06-test-message.png){ .screenshot }
 
+    The **Step-by-step test** under it walks one Test message through the life of an Alert Group, with its Thread
+    replies in the discussion group, and every Telegram Test message is sent Quiet: see [Testing a
+    Destination](../concepts/testing-a-destination.md#step-by-step).
+
 Muster keeps sending to that channel and that group: when comments are moved to another group later, or the
 `@username` to another channel, the check fails with "The channel or its discussion group changed since the
 Destination was saved. Save the Destination again." until you save it. **Check** on the Destination page runs the same

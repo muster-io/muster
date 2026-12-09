@@ -98,6 +98,9 @@ A Mattermost Destination is one channel of one team that the bot is a member of.
 
     ![The step Button press of the test: Button presses reach Muster](../assets/screenshots/messengers/mattermost/07-button-press.png){ .screenshot }
 
+    To see every edit, Thread reply and button of an Alert Group's life in the channel, one step at a time, use the
+    **Step-by-step test** under it: see [Testing a Destination](../concepts/testing-a-destination.md#step-by-step).
+
 **Check** on the Destination page runs the Destination check at any time.
 
 ## Direct messages

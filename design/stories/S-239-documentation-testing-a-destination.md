@@ -18,6 +18,9 @@ files_touched:
   - docs/concepts/broken-destinations.md
   - docs/llms.txt.tmpl
   - web/src/lib/docs-links.json
+  - web/src/components/docs-link.tsx
+  - web/src/locales/en.json
+  - web/src/locales/ru.json
   - web/src/components/destination-test-panel.tsx
   - web/src/components/destination-test-panel.test.tsx
   - web/e2e/screenshots/destination-test.spec.ts
@@ -63,7 +66,10 @@ issue: 846
 - **Documentation links** (`web/src/lib/docs-links.json`): `page.destination_test` →
   `concepts/testing-a-destination.md#step-by-step` and `field.chain_play` → `concepts/testing-a-destination.md#play`,
   used by "Learn more" beside the two parts in `destination-test-panel.tsx` through the existing `DocsLink`, with its
-  test; `docslinkcheck` checks the entries against the built site.
+  test; `docslinkcheck` checks the entries against the built site. A `page.*` key must be named in `GUIDE_ABOUT` of
+  `docs-link.tsx` (the type `PageDocsKey` requires it), so `page.destination_test` gets the text
+  `docs.guides.destinationTest` there, in `en.json` and `ru.json`, and `field.chain_play` the text
+  `docs.fields.chainPlay`; the panel passes them as the `about` of its two "Learn more" links.
 - **Screenshots** (`web/e2e/screenshots/destination-test.spec.ts`, a new spec): a step of the run with its request and
   "Would mention:", and the timeline of the chains from a Saturday 03:00, in
   `docs/assets/screenshots/concepts/testing-a-destination/`; light theme as every documentation screenshot is

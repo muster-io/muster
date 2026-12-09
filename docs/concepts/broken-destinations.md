@@ -96,7 +96,8 @@ The Broken state ends when **any** of these succeeds:
 
 - the automatic probe;
 - **Check** on the Destination page, which runs the Destination check at once;
-- **Send test message** on the Destination page, when every step succeeds.
+- **Send test message** on the Destination page, when every step succeeds, or the first step of the **Step-by-step
+  test**: see [Testing a Destination](testing-a-destination.md).
 
 Fix the cause first. Typical fixes are a replaced bot token, adding the bot back to the channel or giving it its admin
 rights again, enabling comments on a Telegram channel, correcting the address or the proxy of the Connection or the

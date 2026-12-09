@@ -375,6 +375,10 @@ status, whose presses change nothing. It goes through the same limiters as deliv
 Destination's Routes instead of the example. `POST …/previews` with the same body returns, without posting anything,
 the envelope the test would post, as JSON in the item `message`.
 
+The **Step-by-step test** on the Destination page walks such a message through the life of an Alert Group, one step at
+a time, with every edit and Thread reply Quiet, and answers the Text commands written in the Thread of its message: see
+[Testing a Destination](../concepts/testing-a-destination.md#step-by-step).
+
 ## Broken Destinations
 
 A Bridge Destination becomes **Broken** when the bridge refuses it — it answers `forbidden`, for example because the
