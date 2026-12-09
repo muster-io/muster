@@ -1281,6 +1281,110 @@
     }
   },
   "destinationTest": {
+    "chains": {
+      "empty": "Nothing would happen: no chain was played.",
+      "entry": {
+        "byImportantRule": "by their important Notification rule",
+        "byNormalRule": "by their normal Notification rule",
+        "importantly": "importantly",
+        "inNoThread": "in no Destination's Thread",
+        "inThreads": "in the Threads of {{destinations}}",
+        "nobody": "skipped: nobody it names may be Paged",
+        "normally": "normally",
+        "repeats_one": "repeats: {{count}} more pass after the first, folded into this line",
+        "repeats_other": "repeats: {{count}} more passes after the first, folded into this line",
+        "skipped": "skipped: {{reason}}",
+        "skippedRuleCall": "skipped the call {{rule}}: {{reason}}",
+        "wouldCall": "would call {{person}} through {{gateway}}",
+        "wouldCallGone": "would call {{person}} through a gateway that is gone",
+        "wouldMention": "would mention {{person}}",
+        "wouldPage": "would Page {{whom}}",
+        "wouldSend": "would send escalation_webhook to {{destination}}"
+      },
+      "errors": {
+        "changed": "A chain changed since the chains were read: they were read again, so choose and play again.",
+        "duplicate": "A chain is chosen twice, from two Routes: an Alert Group runs it once, from one Route. Choose one of them.",
+        "tooMany": "More than 50 chains would be played: choose the chains to play."
+      },
+      "hint": "“Play” computes how the Escalation chains would run on such an Alert Group if nobody acknowledged it, and shows the timeline at once. Nothing is sent to anyone and nothing is recorded: the moments are computed, and the clock does not move. It reads the chains, Schedules, Notification rules, Account links and contacts as they are now, and the timeline is shown only on this page.",
+      "moments_one": "{{count}} moment",
+      "moments_other": "{{count}} moments",
+      "notReached": {
+        "noAccountLink": "Page not delivered: {{person}} has no linked {{messenger}} account",
+        "noRootMessage": "Page not delivered to {{person}}: no Root message in the chain's Destinations",
+        "notDelivered": "Page not delivered to {{person}}: no Thread reply would reach them",
+        "other": "Page not delivered to {{person}}: {{reason}}"
+      },
+      "offers": {
+        "all": "All chains",
+        "legend": "Chains to play",
+        "link": "Escalation chains",
+        "none": "No Escalation chain Pages in this Destination.",
+        "pagesIn": "Pages in the Threads of {{destinations}}",
+        "reading": "Reading the chains that would Page in this Destination…",
+        "route": "Route {{name}}",
+        "team": "Team {{name}}"
+      },
+      "offset": {
+        "hours": "+{{hours}} h",
+        "hoursMinutes": "+{{hours}} h {{minutes}} min",
+        "minutes": "+{{minutes}} min"
+      },
+      "person": {
+        "disabled": "{{person}} is disabled",
+        "gatewayDeleted": "the gateway that would call {{person}} is gone",
+        "noConfirmedContact": "{{person}} has no confirmed contact at {{gateway}}",
+        "noConfirmedContactHere": "{{person}} has no confirmed contact at the gateway",
+        "other": "{{person}}: {{reason}}",
+        "viewer": "{{person}} is a Viewer"
+      },
+      "play": "Play",
+      "played": "Played: {{source}} · Severity level: {{level}} · Start: {{start}}",
+      "playing": "Playing…",
+      "reasons": {
+        "destinationDeleted": "its Destination is deleted",
+        "disabled": "a person it names is disabled",
+        "gatewayDeleted": "its Notification gateway is gone",
+        "noAccountLink": "no linked account",
+        "noConfirmedContact": "nobody it calls has a confirmed contact",
+        "noMentionPossible": "no Destination of the chain can mention whom it Pages",
+        "noRootMessage": "no Root message in the chain's Destinations",
+        "notDelivered": "no Thread reply would reach them",
+        "outsideWorkingHours": "only during Working hours",
+        "scheduleGap": "a gap in the Schedule",
+        "severity": "not for this Severity level",
+        "unknown": "no reason is given",
+        "viewer": "a person it names is a Viewer",
+        "webhookEventsRequired": "its Destination no longer takes events"
+      },
+      "severityHint": "The Severity level of the Alert Group the chains would run on: the source's, or another one.",
+      "start": {
+        "chosen": "A date and time",
+        "input": "Date and time of the start",
+        "invalid": "Choose a date and time that exists in {{zone}}.",
+        "legend": "Start from",
+        "now": "Now",
+        "zone": "In your time zone, {{zone}}."
+      },
+      "step": "Step {{number}}",
+      "target": {
+        "everyone": "everyone in the chat (@{{word}})",
+        "onCall": "{{person}} (On-call of {{team}}, {{schedule}})",
+        "onCallAny": "the On-call",
+        "onCallNobody": "the On-call of {{team}}, {{schedule}}",
+        "onCallNoSchedule": "{{person}} (On-call)",
+        "team": "the Team {{team}}",
+        "teamGone": "a Team that is gone"
+      },
+      "timeline": "Timeline of the play",
+      "title": "Escalation chains",
+      "unclaimed": {
+        "chains": "the chains have run out: Unclaimed",
+        "limit": "the limit of {{limit}} steps of a run ends the chains: Unclaimed",
+        "oneChain": "the chain has run out: Unclaimed"
+      },
+      "withoutEnd": "A chain repeats without end: a run would stop it at its limit of {{limit}} steps."
+    },
     "classes": {
       "blocked": "Blocked by the outbound address policy",
       "fatal": "Refused",

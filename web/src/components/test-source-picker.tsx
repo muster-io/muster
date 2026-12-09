@@ -6,7 +6,8 @@
 // Groups by #N or text; the list covers the Alert Groups of the last 7 days (alert_group.list_range) of every status.
 // Without alert-groups:read, or without a Route, only the example is offered. When a test or a preview was refused
 // because the chosen Alert Group is no longer offered, the selector says so under it until another source is chosen.
-// The step-by-step test takes a Severity level beside the source (C-42.FR-1): the source's by default, or one chosen.
+// The step-by-step test takes a Severity level beside the source (C-42.FR-1): the source's by default, or one chosen;
+// so do the Escalation chains of the test (C-42.FR-7), with a level of their own.
 
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
@@ -59,15 +60,20 @@ export type PickedSeverity = SeverityLevel | "";
 
 const SEVERITY_LEVELS: readonly SeverityLevel[] = ["critical", "warning", "info"];
 
-/** The Severity level beside the source: the source's by default, or critical, warning or info. */
+/**
+ * The Severity level beside the source: the source's by default, or critical, warning or info; the hint says what it
+ * is the level of, the Test message's unless the caller names another.
+ */
 export function SeverityLevelPicker({
   value,
   onChange,
   disabled = false,
+  hint,
 }: {
   value: PickedSeverity;
   onChange: (level: PickedSeverity) => void;
   disabled?: boolean;
+  hint?: string;
 }) {
   const { t } = useTranslation();
   const id = useId();
@@ -94,7 +100,7 @@ export function SeverityLevelPicker({
         ))}
       </NativeSelect>
       <p id={`${id}-hint`} className="text-sm text-muted-foreground">
-        {t("destinationTest.severity.hint")}
+        {hint ?? t("destinationTest.severity.hint")}
       </p>
     </div>
   );
