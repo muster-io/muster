@@ -6,9 +6,10 @@
 // each with "+N min" from the start and its time, and its entries, each after its chain and step number: whom a step
 // would Page, normally or importantly and in the Threads of which Destinations, each action of a person's Notification
 // rule, "would call @{login} through {gateway}", the skips with their reasons, the people a Page would not reach and
-// why, "would send escalation_webhook to {Destination}" and the passes of a repeat folded into one line. The moment the
-// Alert Group would become Unclaimed stands among the moments by its time, normally at the end, and a chain that
-// repeats without end says so. The timeline is computed only: the page shows it and nothing else does.
+// why — at the end of the Page's line, in the colour of errors, as C-42 scenario 5 writes it —, "would send
+// escalation_webhook to {Destination}" and the passes of a repeat folded into one line. The moment the Alert Group would
+// become Unclaimed stands among the moments by its time, normally at the end, and a chain that repeats without end says
+// so. The timeline is computed only: the page shows it and nothing else does.
 
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
@@ -16,6 +17,7 @@ import { useTranslation } from "react-i18next";
 import type { ChainPlay, DestinationType, SeverityLevel } from "../api/gen/model";
 import {
   type TimelineLine,
+  foldedText,
   lineText,
   offsetText,
   startText,
@@ -42,6 +44,24 @@ function lineClass(line: TimelineLine): string | undefined {
     default:
       return undefined;
   }
+}
+
+/** A line of a moment, the people a Page would not reach at its end in the colour of errors. */
+function LineText({ line, type }: { line: TimelineLine; type: DestinationType }) {
+  const { t, i18n } = useTranslation();
+  const text = lineText(t, i18n.resolvedLanguage ?? "en", line, type);
+  const folded = line.kind === "entry" ? foldedText(t, line.notReached, type) : null;
+  if (folded === null || !text.endsWith(folded)) {
+    return text;
+  }
+  return (
+    <>
+      {text.slice(0, text.length - folded.length)}
+      <span className="text-destructive" data-testid="chain-play-not-delivered">
+        {folded}
+      </span>
+    </>
+  );
 }
 
 /** The heading of a moment: "+10 min · Sat 03:10". */
@@ -122,7 +142,7 @@ export function ChainPlayTimeline({ play, source, level, type }: ChainPlayTimeli
                       data-testid="chain-play-entry"
                       data-kind={line.kind === "entry" ? line.entry.kind : "nobody"}
                     >
-                      {lineText(t, language, line, type)}
+                      <LineText line={line} type={type} />
                     </li>
                   ))}
                 </ul>

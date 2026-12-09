@@ -6,11 +6,15 @@
 // wall clock of the person's time zone (C-09.FR-17) as the instant the API takes; and the timeline of a play as the page
 // writes it, in either language from the structured entries: "+10 min", each entry after its chain and step number —
 // "would Page @ivan (On-call of devops, Main) normally in the Threads of infra-critical and infra-notice", "would call
-// @ivan through Phone gateway", "skipped: only during Working hours", "Page not delivered: @petr has no linked
-// Mattermost account", "would send escalation_webhook to ops-bot", the passes of a repeat folded with their count — and
-// the moment the Alert Group would become Unclaimed, placed by its time. A step all of whose people are skipped has
-// only their skips in the answer, so the timeline says before them that the step Pages nobody. Every reason code has
-// words in English and Russian; a code that a later version adds is shown as it is.
+// @ivan through Phone gateway", "skipped: only during Working hours", "would send escalation_webhook to ops-bot", the
+// passes of a repeat folded with their count — and the moment the Alert Group would become Unclaimed, placed by its
+// time. As C-42 scenario 5 writes it, a Page is one line: the first Mention of the rule of a person it names, due at the
+// same moment, is that Page's Mention and has no line of its own, and a person it would not reach is appended to it —
+// "would Page @petr importantly in the Threads of infra-critical: Page not delivered, @petr has no linked Mattermost
+// account"; a later Mention of the rule that would not reach them has "Page not delivered: …" on a line of its own. A
+// step all of whose people are skipped has only their skips in the answer, so the timeline says before them that the
+// step Pages nobody. Every reason code has words in English and Russian; a code that a later version adds is shown as
+// it is.
 
 import type { TFunction } from "i18next";
 
@@ -242,6 +246,38 @@ export function notReachedText(t: TFunction, entry: ChainPlayEntry, type: Destin
   }
 }
 
+/** A person a Page would not reach, as its line ends: "Page not delivered, @petr has no linked Mattermost account". */
+function notReachedFoldedText(t: TFunction, entry: ChainPlayEntry, type: DestinationType): string {
+  const person = entry.person === null ? "" : personText(entry.person);
+  switch (entry.reason) {
+    case "no_account_link":
+      return t("destinationTest.chains.notReachedFolded.noAccountLink", {
+        person,
+        messenger: messengerName(t, type),
+      });
+    case "no_root_message":
+      return t("destinationTest.chains.notReachedFolded.noRootMessage", { person });
+    case "not_delivered":
+      return t("destinationTest.chains.notReachedFolded.notDelivered", { person });
+    default:
+      return t("destinationTest.chains.notReachedFolded.other", {
+        person,
+        reason: skipReasonText(t, entry.reason),
+      });
+  }
+}
+
+/** The people a Page's line says it would not reach, or null when it reaches everyone it names. */
+export function foldedText(
+  t: TFunction,
+  notReached: readonly ChainPlayEntry[],
+  type: DestinationType,
+): string | null {
+  return notReached.length === 0
+    ? null
+    : notReached.map((entry) => notReachedFoldedText(t, entry, type)).join("; ");
+}
+
 function importanceText(t: TFunction, importance: PageImportance): string {
   return importance === "important"
     ? t("destinationTest.chains.entry.importantly")
@@ -353,21 +389,35 @@ export function entryLine(
   return `${stepText(t, entry.chain.name, entry.step)} · ${entryWords(t, language, entry, type)}`;
 }
 
-/** A line of a moment: an entry of the answer, or the step that Pages nobody since every person it names is skipped. */
+/**
+ * A line of a moment: an entry of the answer, a Page with the people it would not reach, or the step that Pages nobody
+ * since every person it names is skipped.
+ */
 export type TimelineLine =
-  | { kind: "entry"; entry: ChainPlayEntry }
+  | { kind: "entry"; entry: ChainPlayEntry; notReached: ChainPlayEntry[] }
   | { kind: "nobody"; chain: string; step: number };
 
-/** The text of a line, as entryLine writes an entry. */
+/** A line of an entry of the answer. */
+type EntryLine = Extract<TimelineLine, { kind: "entry" }>;
+
+/** The text of a line, as entryLine writes an entry, a Page ending with the people it would not reach. */
 export function lineText(
   t: TFunction,
   language: string,
   line: TimelineLine,
   type: DestinationType,
 ): string {
-  return line.kind === "entry"
-    ? entryLine(t, language, line.entry, type)
-    : `${stepText(t, line.chain, line.step)} · ${t("destinationTest.chains.entry.nobody")}`;
+  if (line.kind === "nobody") {
+    return `${stepText(t, line.chain, line.step)} · ${t("destinationTest.chains.entry.nobody")}`;
+  }
+  const folded = foldedText(t, line.notReached, type);
+  if (folded === null) {
+    return entryLine(t, language, line.entry, type);
+  }
+  return `${stepText(t, line.entry.chain.name, line.entry.step)} · ${t(
+    "destinationTest.chains.entry.withNotReached",
+    { page: entryWords(t, language, line.entry, type), notReached: folded },
+  )}`;
 }
 
 /** A row of the timeline: a moment with its lines, or the moment the Alert Group would become Unclaimed. */
@@ -402,8 +452,58 @@ function stepsPagingNobody(play: ChainPlay): Set<string> {
   return new Set([...whole].filter(([, all]) => all).map(([key]) => key));
 }
 
+/** Whether a Page names the person: as the On-call or one of the people it Pages. */
+function pageNames(page: ChainPlayEntry, person: UserRef | null): boolean {
+  return person !== null && (page.target?.people ?? []).some((p) => p.id === person.id);
+}
+
+/** Whether an entry is the same step of the same chain as a Page. */
+function sameStep(page: ChainPlayEntry, entry: ChainPlayEntry): boolean {
+  return page.chain.id === entry.chain.id && page.step === entry.step;
+}
+
 /**
- * The rows of a timeline in their order: each moment with its entries, a step that Pages nobody said before the skips
+ * The entries of a moment as lines, as C-42 scenario 5 writes them. A Page names only the people whose rules Mention
+ * them at once, so the first Mention of such a person's rule at the moment of the Page, of its chain and step, is the
+ * Page's own Mention and gets no line. A person the Page would not reach, whose entry directly follows it, ends the
+ * Page's line instead of standing on a line of its own.
+ */
+function momentLines(entries: readonly ChainPlayEntry[]): EntryLine[] {
+  const pages = entries.filter((e) => e.kind === "page");
+  const mentioned = new Set<string>();
+  const kept = entries.filter((entry) => {
+    if (entry.kind !== "rule_action" || entry.action !== "mention" || entry.person === null) {
+      return true;
+    }
+    const page = pages.findIndex((p) => sameStep(p, entry) && pageNames(p, entry.person));
+    const key = `${page}:${entry.person.id}`;
+    if (page === -1 || mentioned.has(key)) {
+      return true;
+    }
+    mentioned.add(key);
+    return false;
+  });
+  const lines: EntryLine[] = [];
+  let page: EntryLine | null = null;
+  for (const entry of kept) {
+    if (
+      page !== null &&
+      entry.kind === "not_reached" &&
+      sameStep(page.entry, entry) &&
+      pageNames(page.entry, entry.person)
+    ) {
+      page.notReached.push(entry);
+      continue;
+    }
+    const line: EntryLine = { kind: "entry", entry, notReached: [] };
+    lines.push(line);
+    page = entry.kind === "page" ? line : null;
+  }
+  return lines;
+}
+
+/**
+ * The rows of a timeline in their order: each moment with its lines, a step that Pages nobody said before the skips
  * of its people, and the moment of Unclaimed after the moments at or before it, since the actions of the people's
  * rules may come after it.
  */
@@ -412,13 +512,13 @@ export function timelineRows(play: ChainPlay): TimelineRow[] {
   const said = new Set<string>();
   const rows: TimelineRow[] = play.moments.map((moment) => {
     const lines: TimelineLine[] = [];
-    for (const entry of moment.entries) {
-      const key = stepKey(entry);
+    for (const line of momentLines(moment.entries)) {
+      const key = stepKey(line.entry);
       if (nobody.has(key) && !said.has(key)) {
         said.add(key);
-        lines.push({ kind: "nobody", chain: entry.chain.name, step: entry.step });
+        lines.push({ kind: "nobody", chain: line.entry.chain.name, step: line.entry.step });
       }
-      lines.push({ kind: "entry", entry });
+      lines.push(line);
     }
     return { kind: "moment", offset: moment.offset_seconds, at: moment.at, lines };
   });

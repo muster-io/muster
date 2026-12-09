@@ -3,14 +3,16 @@
 
 // The words of the Escalation chains of the Destination test (C-42.FR-7, FR-8): an offer with its origin and the
 // Destinations of its Pages, the play of one offer, "+N min", the start chosen on the wall clock of the person's time
-// zone as the instant the API takes, every kind of entry and every reason in English and Russian, the passes of a
-// repeat folded with the Russian plural of their count, a step all of whose people are skipped, the moment of
+// zone as the instant the API takes, every kind of entry and every reason in English and Russian, a Page's line with
+// the first Mention of the rules of the people it names and those it would not reach folded in, as C-42 scenario 5
+// writes it, the passes of a repeat folded with the Russian plural of their count, a step all of whose people are
+// skipped, the moment of
 // Unclaimed placed by its time and the step limit of a chain that repeats without end, and the problems of a refused
 // play.
 
 import { afterEach, describe, expect, test } from "vitest";
 
-import { ChainPlayReason } from "../api/gen/model";
+import { ChainPlayReason, type UserRef } from "../api/gen/model";
 import i18n from "../i18n";
 import {
   GATEWAY,
@@ -62,6 +64,22 @@ function line(overrides: EntryFields, kind: EntryKind): string {
 
 function words(kind: EntryKind, overrides: EntryFields): string {
   return line(overrides, kind);
+}
+
+/** A Mention of the person's normal rule in infra-critical, at step 1 of devops unless the test says otherwise. */
+function mention(who: UserRef, fields: EntryFields = {}) {
+  return playEntry("rule_action", {
+    person: who,
+    action: "mention",
+    importance: "normal",
+    destinations: [INFRA_CRITICAL],
+    ...fields,
+  });
+}
+
+/** A person a Page of step 1 of devops would not reach, unless the test says otherwise. */
+function notReached(who: UserRef, reason: ChainPlayReason, fields: EntryFields = {}) {
+  return playEntry("not_reached", { person: who, reason, ...fields });
 }
 
 /** The lines of each row as the timeline writes them, with "+N min" first. */
@@ -127,19 +145,18 @@ describe("the start", () => {
 
 describe("the timeline", () => {
   test("writes C-42 scenario 5 from Saturday 03:00, Unclaimed at the end of the chains", async () => {
+    // As the scenario writes it: one line for each Page, whose first Mention of the rule is the Page's own, and the
+    // person it would not reach at its end; petr's later Mention, not delivered either, has lines of its own.
     expect(rowsText(scenarioPlay())).toEqual([
       [
         "+0 min",
         "devops · Step 1 · would Page @ivan (On-call of devops, Main) normally in the Threads of infra-critical and infra-notice",
-        "devops · Step 1 · would mention @ivan by their normal Notification rule in the Threads of infra-critical and infra-notice",
         "payments · Step 1 · skipped: only during Working hours",
       ],
       [
         "+10 min",
         "devops · Step 3 · would call @ivan through Phone gateway by their important Notification rule",
-        "payments · Step 3 · would Page @petr importantly in the Threads of infra-critical",
-        "payments · Step 3 · would mention @petr by their important Notification rule in the Threads of infra-critical",
-        "payments · Step 3 · Page not delivered: @petr has no linked Mattermost account",
+        "payments · Step 3 · would Page @petr importantly in the Threads of infra-critical: Page not delivered, @petr has no linked Mattermost account",
       ],
       [
         "+15 min",
@@ -153,18 +170,98 @@ describe("the timeline", () => {
       [
         "+0 мин",
         "devops · Шаг 1 · вызвал бы @ivan (дежурный команды devops, Main) обычно в тредах infra-critical и infra-notice",
-        "devops · Шаг 1 · упомянул бы @ivan по обычному правилу уведомлений в тредах infra-critical и infra-notice",
         "payments · Шаг 1 · пропущен: только в рабочее время",
       ],
       [
         "+10 мин",
         "devops · Шаг 3 · позвонил бы @ivan через Phone gateway по важному правилу уведомлений",
-        "payments · Шаг 3 · вызвал бы @petr важно в тредах infra-critical",
-        "payments · Шаг 3 · упомянул бы @petr по важному правилу уведомлений в тредах infra-critical",
-        "payments · Шаг 3 · Призыв не доставлен: у @petr нет привязки к Mattermost",
+        "payments · Шаг 3 · вызвал бы @petr важно в тредах infra-critical: Призыв не доставлен, у @petr нет привязки к Mattermost",
       ],
     ]);
     expect(unclaimedText(t, "ru", scenarioPlay())).toBe("цепочки закончились: не взята в работу");
+  });
+
+  test("folds into a Page the first Mention of each person it names and those it would not reach, and nothing else", async () => {
+    const ivan = person("ivan");
+    const petr = person("petr");
+    const olga = person("olga");
+    const play = chainPlay({
+      moments: [
+        playMoment(0, [
+          playEntry("page", {
+            importance: "normal",
+            target: playTarget({ people: [ivan, petr] }),
+            destinations: [INFRA_CRITICAL],
+          }),
+          mention(ivan),
+          mention(petr),
+          notReached(ivan, "no_root_message"),
+          notReached(petr, "no_account_link"),
+          // A second Mention of the same rule at once is a Mention of its own.
+          mention(petr),
+          // A call of a rule at once is no Mention of the Page.
+          playEntry("call", {
+            person: ivan,
+            action: "call",
+            gateway: GATEWAY,
+            importance: "normal",
+          }),
+          // A person the Page does not name, and a Mention of another step, are not the Page's.
+          mention(olga),
+          mention(ivan, { step: 2 }),
+          // Not directly after the Page: a line of its own.
+          notReached(petr, "not_delivered"),
+        ]),
+      ],
+    });
+    expect(rowsText(play)[0]).toEqual([
+      "+0 min",
+      "devops · Step 1 · would Page @ivan and @petr normally in the Threads of infra-critical: Page not delivered to @ivan, no Root message in the chain's Destinations; Page not delivered, @petr has no linked Mattermost account",
+      "devops · Step 1 · would mention @petr by their normal Notification rule in the Threads of infra-critical",
+      "devops · Step 1 · would call @ivan through Phone gateway by their normal Notification rule",
+      "devops · Step 1 · would mention @olga by their normal Notification rule in the Threads of infra-critical",
+      "devops · Step 2 · would mention @ivan by their normal Notification rule in the Threads of infra-critical",
+      "devops · Step 1 · Page not delivered to @petr: no Thread reply would reach them",
+    ]);
+    // A Page of everyone in the chat names nobody, so it takes no Mention of a rule, and a person it does not name that
+    // it would not reach stands on a line of its own, as does one of another chain right after a Page.
+    const others = chainPlay({
+      moments: [
+        playMoment(0, [
+          playEntry("page", {
+            target: playTarget({ kind: "everyone", everyone: "here" }),
+            destinations: [INFRA_CRITICAL],
+          }),
+          notReached(petr, "no_account_link"),
+          mention(ivan),
+        ]),
+        playMoment(5, [
+          playEntry("page", {
+            importance: "normal",
+            target: playTarget({ people: [ivan] }),
+            destinations: [INFRA_CRITICAL],
+          }),
+          notReached(ivan, "no_account_link", { chain: PAYMENTS_CHAIN }),
+        ]),
+      ],
+    });
+    expect(rowsText(others).slice(0, 2)).toEqual([
+      [
+        "+0 min",
+        "devops · Step 1 · would Page everyone in the chat (@here) in the Threads of infra-critical",
+        "devops · Step 1 · Page not delivered: @petr has no linked Mattermost account",
+        "devops · Step 1 · would mention @ivan by their normal Notification rule in the Threads of infra-critical",
+      ],
+      [
+        "+5 min",
+        "devops · Step 1 · would Page @ivan normally in the Threads of infra-critical",
+        "payments · Step 1 · Page not delivered: @ivan has no linked Mattermost account",
+      ],
+    ]);
+    await i18n.changeLanguage("ru");
+    expect(rowsText(play, "ru")[0]?.[1]).toBe(
+      "devops · Шаг 1 · вызвал бы @ivan и @petr обычно в тредах infra-critical: Призыв не доставлен @ivan, в местах доставки цепочки нет корневого сообщения; Призыв не доставлен, у @petr нет привязки к Mattermost",
+    );
   });
 
   test("places Unclaimed by its time, before the actions of a rule that come after it", () => {
