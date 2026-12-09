@@ -13,7 +13,6 @@ files_touched:
   - internal/groups/follow.go
   - internal/groups/follow_test.go
   - internal/groups/attach.go
-  - internal/groups/attach_test.go
   - internal/groups/commands.go
   - internal/groups/commands_test.go
   - internal/groups/dispatcher.go
@@ -86,10 +85,15 @@ issue: 810
   its code, detail and related Alert Group and is unchanged. `AlertGroup` gains the required `resolved_with` (an
   `AlertGroupRef` with its title, or null, the read of `resolved_with_id` in `internal/groups/read.go` and
   `internal/api/alertgroups.go`), which the builder of `web/src/test/fixtures/alert-groups.ts` sets to null so that the
-  TypeScript check stays green after `make generate`, as S-202's fields do. S-202 added the other fields and the five
-  events.
-- **Schema**: none new; `alert_groups.resolved_with_id` and `attached_to_id` are S-202's, and no CHECK changes. The lock
-  order of `schema.md` §4.9 says that the Alert Groups of a transaction are locked each main one before its attached ones.
+  TypeScript check stays green after `make generate`, as S-202's fields do. `TimelineStatusEntry` gains `caused_by` (an
+  `ActorRef` or null) on `status_followed`: the User or Service account whose Command on the main Alert Group it
+  follows, the person behind it and on a resolve its resolver, null for a change the system made, whose `reason` the
+  entry carries; no other entry has the field. S-202 added the other fields and the five events.
+- **Schema**: none new; `alert_groups.resolved_with_id` and `attached_to_id`, and `timeline_entries.caused_by_user_id`
+  and `caused_by_service_account_id` (the person behind a `status_followed`, without foreign keys as `actor_user_id`
+  has none) are S-202's migration 0070, the capability's one, and no CHECK changes. The lock order of `schema.md` §4.9
+  says that the Alert Groups of a transaction are locked each main one before its attached ones, and which Storms a
+  Snapshot shares up front.
 - **Following** (`internal/groups/follow.go`, ADR-0016: one command layer): after the transition of a main Alert Group
   has been applied, recorded and saved in a transaction (`dispatcher.dispatch` in `dispatcher.go`), when it changed the
   main Alert Group's status, Owner or Snooze end, the dispatcher reads the Alert Groups whose `attached_to_id` is the
@@ -97,9 +101,10 @@ issue: 810
   has been locked first, as FR-3 says, and its lock holds the set of its attached Alert Groups, since Attach and Detach
   lock it first too — and applies to each the system transition `follow`: the main Alert Group's status, Owner and Snooze
   end, through the same code as Attach's (`attach.go`), with an entry `status_followed` naming the new status, the Owner
-  after it and the Owner it lost, the main Alert Group, and the reason of the main Alert Group's change when it has one
-  (`owner_disabled`, `reminders_unanswered`, `new_alerts`, …); the actor is Muster and the Transport `system`
-  (`timeline_entries` has no person beside a system actor). The same code runs for every source of a change, as they are
+  after it and the Owner it lost, the main Alert Group, the person behind the change — the User or the Service account of
+  the Command on the main Alert Group, in `caused_by_user_id` or `caused_by_service_account_id`, the API's `caused_by` —
+  and, for a change the system made, which names nobody there, its reason (`owner_disabled`, `reminders_unanswered`,
+  `new_alerts`, …); the entry's actor is Muster and its Transport `system`. The same code runs for every source of a change, as they are
   named in `master`: the Commands `acknowledge` (a Takeover included), `unacknowledge`, `snooze` and `unsnooze`
   (`commands.go`), `endSnooze` (`snooze.go`), the auto-unacknowledge of `reminderDue` (`timers.go`),
   `snapshotChange.rise` and `snapshotChange.removeAck` (`transitions.go`, C-09.FR-9 and S-199's
@@ -112,7 +117,8 @@ issue: 810
   (`maintenance.go`) asks only after a creation, a move, a rise to Urgent, a Team or Alerts that join, and the
   `kept_back` of an attached Alert Group that follows its main one (journal D768) is S-204's.
 - **Resolve** (`follow.go`, `attach.go`): the main Alert Group resolved by a person resolves each attached one with the
-  same resolver and the reason of its status, records `status_followed`, sets `resolved_with_id`, clears
+  same resolver and the reason of its status, records `status_followed` naming that person as `caused_by`, sets
+  `resolved_with_id`, clears
   `attached_to_id`, and for each starts the Grace period of its own Route (C-09.FR-5); the main Alert Group resolved by
   the system detaches each attached one, which still has firing Alerts, with `detached` and the reason "#{M} resolved by
   itself", keeping its followed status, Owner and Snooze end, as after a Detach (C-37.FR-6, FR-8), and the main Alert
@@ -151,7 +157,12 @@ issue: 810
   change the very `Group` that grouping or a walk holds. An Attach or a Detach that commits between the statement's
   snapshot and its locks can still make two transactions take a pair in opposite orders: PostgreSQL ends one of them,
   and it runs again — Snapshot processing in its lane, the Commands up to three times (`commands.go`, as Attach and
-  Detach do), the timers and the walks of `open_group_updates` after their lease. The tests of
+  Detach do), the timers and the walks of `open_group_updates` after their lease; the release of a disabled or deleted
+  Owner (`release.go`) runs in the Admin's transaction of the disable or the delete, which such a deadlock fails with
+  `500` for the Admin to repeat, as any failure of that request. A Snapshot shares up front the Storm of the Route of
+  the main Alert Group of an attached one it changes (`grouping.go`, `lockStorms`), which records `alert_group_detached`
+  when that one resolves by its own Alerts; the attached Alert Groups that following changes are read only once their
+  main one changed, and the re-render shares their Routes' Storms then (`schema.md` §4.9). The tests of
   `walks_integration_test.go` and `groups_integration_test.go` lock a main Alert Group with attached ones of lower and
   higher ids and run an Acknowledge of it, a Detach of one and a system resolve at once.
 - **Settings**: none.
