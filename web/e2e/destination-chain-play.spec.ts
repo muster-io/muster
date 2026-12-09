@@ -13,7 +13,8 @@
 // while the fake Mattermost server and the fake gateway receive nothing and the development clock stays; a Saturday
 // without ivan in Main shows the gap; "Now" starts at the business clock's now; playing while a step-by-step run is
 // going on adds no Thread reply to its Test message. A chain offered from two Routes chosen twice is refused at the
-// form, as is a 403, and the last timeline stays. A Destination no chain Pages in says so, with the link for the Admin;
+// form, as is a 403, and the last timeline stays; another Severity level clears the problem, and a refused read of the
+// offers is shown and announced. A Destination no chain Pages in says so, with the link for the Admin;
 // a Responder has no Escalation chains. No Content Security Policy violation.
 
 import { expect, type Locator, type Page, test } from "@playwright/test";
@@ -465,17 +466,19 @@ test("All chains from a Saturday 03:00 plays scenario 5, sending nothing and lea
   await expect(section.getByTestId("chain-play-played")).toHaveText(
     `Played: Example · Severity level: critical · Start: ${startText(answer.start)} · 3 moments`,
   );
+  // As C-42 scenario 5 writes them: one line for each Page — the first Mention of the rule of a person it names is
+  // the Page's own, and a person it would not reach ends its line —; petr's later Mention has lines of its own.
   await expect(moment(section, "+0 min").getByTestId("chain-play-entry")).toHaveText([
     "devops · Step 1 · would Page @s238-ivan (On-call of devops, Main) normally in the Threads of infra-critical and infra-notice",
-    "devops · Step 1 · would mention @s238-ivan by their normal Notification rule in the Threads of infra-critical and infra-notice",
     "payments · Step 1 · skipped: only during Working hours",
   ]);
   await expect(moment(section, "+10 min").getByTestId("chain-play-entry")).toHaveText([
     "devops · Step 3 · would call @s238-ivan through Example Gateway by their important Notification rule",
-    "payments · Step 3 · would Page @s238-petr importantly in the Threads of infra-critical",
-    "payments · Step 3 · would mention @s238-petr by their important Notification rule in the Threads of infra-critical",
-    "payments · Step 3 · Page not delivered: @s238-petr has no linked Mattermost account",
+    "payments · Step 3 · would Page @s238-petr importantly in the Threads of infra-critical: Page not delivered, @s238-petr has no linked Mattermost account",
   ]);
+  await expect(moment(section, "+10 min").getByTestId("chain-play-not-delivered")).toHaveText(
+    "Page not delivered, @s238-petr has no linked Mattermost account",
+  );
   await expect(moment(section, "+15 min").getByTestId("chain-play-entry")).toHaveText([
     "payments · Step 3 · would mention @s238-petr by their important Notification rule in the Threads of infra-critical",
     "payments · Step 3 · Page not delivered: @s238-petr has no linked Mattermost account",
@@ -627,6 +630,26 @@ test("a refusal shows its problem at the form and keeps the last timeline", asyn
       "You do not have permission to do this.",
     );
     await expect(section.getByTestId("chain-play-moment")).toHaveCount(3);
+    // The problem belongs to the Severity level it was met with: another clears it, and the timeline stays.
+    await section.getByLabel("Severity level").selectOption("warning");
+    await expect(section.getByTestId("chain-play-error")).toHaveCount(0);
+    await expect(section.getByTestId("chain-play-moment")).toHaveCount(3);
+    // A refused read of the offers is shown and announced by a live region, beside the selector's own alerts.
+    await page.route(/\/chain-play-offers\?/, (route) =>
+      route.fulfill({
+        status: 500,
+        contentType: "application/problem+json",
+        body: JSON.stringify({ type: "about:blank", title: "Internal error", status: 500 }),
+      }),
+    );
+    await section.getByLabel("Severity level").selectOption("info");
+    await expect(section.getByTestId("chain-play-offers-error")).toHaveText(
+      "Something went wrong. Try again.",
+    );
+    await expect(
+      section.getByRole("status").filter({ hasText: "Something went wrong. Try again." }),
+    ).toHaveCount(1);
+    await expect(section.getByRole("button", { name: "Play", exact: true })).toBeDisabled();
     await page.unrouteAll();
   } finally {
     const cleanup = await adminApi();
@@ -683,12 +706,13 @@ test("the Escalation chains read in Russian, with the Russian plurals", async ({
     );
     await expect(moment(section, "+0 мин").getByTestId("chain-play-entry")).toHaveText([
       "devops · Шаг 1 · вызвал бы @s238-ivan (дежурный команды devops, Main) обычно в тредах infra-critical и infra-notice",
-      "devops · Шаг 1 · упомянул бы @s238-ivan по обычному правилу уведомлений в тредах infra-critical и infra-notice",
       "payments · Шаг 1 · пропущен: только в рабочее время",
     ]);
     await expect(moment(section, "+10 мин").getByTestId("chain-play-entry")).toHaveText([
       "devops · Шаг 3 · позвонил бы @s238-ivan через Example Gateway по важному правилу уведомлений",
-      "payments · Шаг 3 · вызвал бы @s238-petr важно в тредах infra-critical",
+      "payments · Шаг 3 · вызвал бы @s238-petr важно в тредах infra-critical: Призыв не доставлен, у @s238-petr нет привязки к Mattermost",
+    ]);
+    await expect(moment(section, "+15 мин").getByTestId("chain-play-entry")).toHaveText([
       "payments · Шаг 3 · упомянул бы @s238-petr по важному правилу уведомлений в тредах infra-critical",
       "payments · Шаг 3 · Призыв не доставлен: у @s238-petr нет привязки к Mattermost",
     ]);
