@@ -5,17 +5,17 @@
 
 Which story covers each functional requirement (`C-NN.FR-n`) and acceptance statement (`C-NN.AC-n`) of
 [L1](../prd/L1.md), of the core of [L2](../prd/L2.md) and of the capabilities of L2 specified after it, from C-33
-(C-34, C-36, C-37, C-38, C-39, C-40, C-41 and C-42 of the 0.2.x patch releases among them). A capability is done when
+(C-34, C-36, C-37, C-38, C-39, C-40, C-41, C-42 and C-43 of the 0.2.x patch releases among them). A capability is done when
 its stories together cover every ID of its file ([conventions](README.md#3-sizing-and-slicing)). The table of each
 story file says whether it covers an ID fully or in part; this page joins them.
 
 - **Covered by** lists the written stories that cover the ID, with `(part)` where a story covers only part of it.
 - **Status**: `complete` — the listed stories cover the ID together; `open: S-NNN` — a planned story completes it.
-  Every ID of L1, of the core of L2, of C-33, of C-34, of C-36, of C-37, of C-38, of C-39, of C-40, of C-41 and of C-42
-  is complete. The sections of L2 follow the non-functional requirements of L1, and the requirements of L1 that L2
-  revises have a section of their own at the end.
+  Every ID of L1, of the core of L2, of C-33, of C-34, of C-36, of C-37, of C-38, of C-39, of C-40, of C-41, of C-42
+  and of C-43 is complete. The sections of L2 follow the non-functional requirements of L1, and the requirements of L1
+  that L2 revises have a section of their own at the end.
   [L2 §7](../prd/L2.md#7-retired-and-moved-ids) retires and moves no ID, so every ID of the capability files of L2 that
-  have stories has a row here; C-43, which has none yet, gets its section with its stories.
+  have stories has a row here.
 - **Note** names, for an acceptance statement that cannot be checked when its capability merges, the later story that
   verifies it — the one in which its dependency appears — and why ([L1 conventions](../prd/L1.md#2-conventions)).
 
@@ -25,7 +25,7 @@ Contents: [C-01](#c-01) · [C-02](#c-02) · [C-03](#c-03) · [C-04](#c-04) · [C
 [C-22](#c-22) · [C-23](#c-23) · [C-24](#c-24) · [NFR](#non-functional-requirements) · [C-25](#c-25) · [C-26](#c-26) ·
 [C-27](#c-27) · [C-28](#c-28) · [C-29](#c-29) · [C-30](#c-30) · [C-31](#c-31) · [C-32](#c-32) · [C-33](#c-33) ·
 [C-34](#c-34) · [C-36](#c-36) · [C-37](#c-37) · [C-38](#c-38) · [C-39](#c-39) · [C-40](#c-40) · [C-41](#c-41) ·
-[C-42](#c-42) · [L1 requirements revised for L2](#l1-requirements-revised-for-l2)
+[C-42](#c-42) · [C-43](#c-43) · [L1 requirements revised for L2](#l1-requirements-revised-for-l2)
 
 ## Summary
 
@@ -72,6 +72,7 @@ Contents: [C-01](#c-01) · [C-02](#c-02) · [C-03](#c-03) · [C-04](#c-04) · [C
 | C-40 A dashboard on the Home page | L2 0.2.x | 21 | S-222, S-223, S-224, S-225, S-226, S-227 | yes | 21 of 21 |
 | C-41 An editor of whole Notification rule sequences | L2 0.2.x | 21 | S-228, S-229, S-230 | yes | 21 of 21 |
 | C-42 The step-by-step Destination test | L2 0.2.x | 22 | S-231, S-232, S-233, S-234, S-235, S-236, S-237, S-238, S-239 | yes | 22 of 22 |
+| C-43 Paging by direct messages | L2 0.2.x | 42 | S-245, S-246, S-247, S-248, S-249, S-250, S-251, S-252, S-253, S-254, S-255, S-256, S-244 | yes | 42 of 42 |
 
 ## C-01
 
@@ -1035,7 +1036,7 @@ S-150, S-154, S-172
 | C-27.FR-5 | S-131 (part), S-135 (part) | complete |  |
 | C-27.FR-6 | S-131 (part), S-135 (part) | complete |  |
 | C-27.FR-7 | S-133 (part), S-135 (part) | complete | P-80 until the test environment; P-88 decided |
-| C-27.FR-8 | S-132 (part), S-164 (part), S-135 (part), S-136 (part), S-150 (part), S-172 (part) | complete | the Destinations of the Team (S-164); whether a gateway call still reaches the person, in the API and on the pages (S-150); the Destinations of the chains that Page the Schedule (S-172) |
+| C-27.FR-8 | S-132 (part), S-164 (part), S-135 (part), S-136 (part), S-150 (part), S-172 (part), S-253 (part), S-255 (part), S-256 (part) | complete | the Destinations of the Team (S-164); whether a gateway call still reaches the person, in the API and on the pages (S-150); the Destinations of the chains that Page the Schedule (S-172); revised by C-43: an unreachable Account link and "A direct message works." in the API (S-253) and on the pages (S-255), the marker (S-256) |
 | C-27.FR-9 | S-133 (part), S-164 (part), S-136 (part) | complete |  |
 | C-27.FR-10 | S-134 (part), S-136 (part) | complete | P-82 confirmed with S-134; P-81 stays provisional |
 | C-27.FR-11 | S-131 | complete |  |
@@ -1122,7 +1123,7 @@ S-148, S-173, S-149, S-150, S-151, S-153, S-154, S-157, S-158
 | C-30.FR-8 | S-149 (part), S-150 (part) | complete | P-88, for the chart rules of C-27 and C-30, decided |
 | C-30.FR-9 | S-167 (part), S-150 (part), S-153 (part), S-154 (part), S-157 (part), S-158 (part) | complete | the profile (S-150), the rules (S-153), the steps (S-154, S-157) and the chain form (S-158) |
 | C-30.FR-10 | S-145 (part), S-167 (part), S-148 (part), S-173 (part) | complete |  |
-| C-30.FR-11 | S-151 | complete | until S-160 settles the push of Mentions, the page says that at night only a Notification gateway is reliable |
+| C-30.FR-11 | S-151, S-256 (part) | complete | until S-160 settles the push of Mentions, the page says that at night only a Notification gateway is reliable; revised by C-43: the statement on push names direct messages (S-256) |
 | C-30.AC-1 | S-145 (part), S-150 (part) | complete |  |
 | C-30.AC-2 | S-167 | complete |  |
 | C-30.AC-3 | S-148 | complete |  |
@@ -1137,12 +1138,12 @@ S-148, S-173, S-149, S-150, S-151, S-153, S-154, S-157, S-158
 
 | ID | Covered by | Status | Note |
 |---|---|---|---|
-| C-31.FR-1 | S-152 | complete | P-85 decided |
+| C-31.FR-1 | S-152, S-245 (part), S-256 (part) | complete | P-85 decided; revised by C-43: the action "Direct message", which the Organization's rules cannot hold (S-245), and the marker (S-256) |
 | C-31.FR-2 | S-152 | complete |  |
-| C-31.FR-3 | S-155 (part), S-157 (part) | complete | Mention actions with the Pages of S-155, call actions S-157 |
+| C-31.FR-3 | S-155 (part), S-157 (part), S-246 (part), S-256 (part) | complete | Mention actions with the Pages of S-155, call actions S-157; revised by C-43: direct-message actions in the run (S-246) and the marker (S-256) |
 | C-31.FR-4 | S-152 (part), S-153 (part) | complete |  |
 | C-31.FR-5 | S-152 (part), S-153 (part), S-228 (part), S-229 (part), S-230 (part) | complete | the switch (S-152, S-153); the editor of whole sequences in the profile and on a User's page (S-228, S-229) is specified in C-41, with the revision marker in S-230 |
-| C-31.FR-6 | S-161 | complete |  |
+| C-31.FR-6 | S-161, S-256 (part) | complete | revised by C-43: how a direct message reaches a person (S-256) |
 | C-31.AC-1 | S-155 | complete |  |
 | C-31.AC-2 | S-157 | complete |  |
 | C-31.AC-3 | S-152 | complete |  |
@@ -1166,17 +1167,17 @@ S-154, S-169, S-155, S-177, S-178, S-168, S-156, S-157, S-158, S-159, S-160, S-1
 | C-32.FR-7 | S-169 | complete |  |
 | C-32.FR-8 | S-155 (part), S-177 (part) | complete | Mattermost and Slack (S-155), Telegram, Bridges and outgoing webhooks (S-177) |
 | C-32.FR-9 | S-155 (part), S-177 (part) | complete | Mattermost and Slack (S-155), Telegram and Bridges (S-177) |
-| C-32.FR-10 | S-155 (part), S-157 (part) | complete |  |
-| C-32.FR-11 | S-155 (part), S-177 (part), S-157 (part), S-160 (part), S-161 (part) | complete | the push of Mentions in Thread replies checked by the spike S-160 |
-| C-32.FR-12 | S-168 (part), S-157 (part) | complete | P-89 decided with S-168: the Owner is named without a Team; Assignees by calls S-157 |
+| C-32.FR-10 | S-155 (part), S-157 (part), S-247 (part), S-256 (part) | complete | revised by C-43: `page_not_delivered` of a direct message, nothing in the Thread (S-247), the marker (S-256) |
+| C-32.FR-11 | S-155 (part), S-177 (part), S-157 (part), S-160 (part), S-161 (part), S-256 (part) | complete | the push of Mentions in Thread replies checked by the spike S-160; revised by C-43: the row of the direct message (S-256) |
+| C-32.FR-12 | S-168 (part), S-157 (part), S-247 (part), S-256 (part) | complete | P-89 decided with S-168: the Owner is named without a Team; Assignees by calls S-157; revised by C-43: by a delivered direct message (S-247), the marker (S-256) |
 | C-32.FR-13 | S-156 | complete |  |
 | C-32.FR-14 | S-169 (part), S-156 (part), S-157 (part) | complete |  |
 | C-32.FR-15 | S-169 | complete |  |
 | C-32.FR-16 | S-169 | complete | P-73 confirmed with S-169 |
-| C-32.FR-17 | S-154 (part), S-158 (part) | complete |  |
+| C-32.FR-17 | S-154 (part), S-158 (part), S-255 (part), S-256 (part) | complete | revised by C-43: the warning of a Route without a Destination names the direct message (S-255), the marker (S-256) |
 | C-32.FR-18 | S-169 (part), S-168 (part), S-178 (part), S-159 (part) | complete |  |
-| C-32.FR-19 | S-148 (part), S-154 (part), S-155 (part), S-178 (part) | complete |  |
-| C-32.FR-20 | S-161 | complete | cites the facts of S-160 |
+| C-32.FR-19 | S-148 (part), S-154 (part), S-155 (part), S-178 (part), S-246 (part), S-247 (part), S-255 (part), S-256 (part) | complete | revised by C-43: the kind `direct_message` in the reads (S-246), the metric (S-247), the pages (S-255), the marker (S-256) |
+| C-32.FR-20 | S-161, S-256 (part) | complete | cites the facts of S-160; revised by C-43: direct messages in the statement on push (S-256) |
 | C-32.AC-1 | S-155 | complete |  |
 | C-32.AC-2 | S-168 | complete |  |
 | C-32.AC-3 | S-169 | complete |  |
@@ -1434,7 +1435,7 @@ the open pull request that adds the capability file (#673), before it merged.
 | C-40.FR-3 | S-223 (part), S-224 (part), S-225 (part), S-226 (part) | complete | `alert-groups:read` on the reads (S-223, S-224); the visibility of every part to everyone who reads Alert Groups (S-225, S-226) |
 | C-40.FR-4 | S-223 (part), S-225 (part) | complete | the totals, medians and percentiles of `group_by=all` (S-223); the figures and the counts of open Alert Groups (S-225) |
 | C-40.FR-5 | S-223 (part), S-225 (part) | complete | the series with the critical split and the hours (S-223); the chart (S-225) |
-| C-40.FR-6 | S-222 (part), S-224 (part), S-226 (part) | complete | the recording on each Page (S-222); the read and the moment from which it counts (S-224); the table and its hint (S-226) |
+| C-40.FR-6 | S-222 (part), S-224 (part), S-226 (part), S-253 (part), S-255 (part), S-256 (part) | complete | the recording on each Page (S-222); the read and the moment from which it counts (S-224); the table and its hint (S-226); revised by C-43: the count of direct messages in the read (S-253) and the table (S-255), the marker (S-256) |
 | C-40.FR-7 | S-223 (part), S-226 (part) | complete | the titles (S-223); the table and the link to the list (S-226) |
 | C-40.FR-8 | S-225 (part), S-226 (part) | complete | the separate reads, errors, refresh and hints (S-225); the tables as parts (S-226) |
 | C-40.FR-9 | S-225 (part), S-226 (part) | complete | the empty states of the figures and the chart (S-225) and of the tables (S-226) |
@@ -1461,19 +1462,19 @@ API, so it has no backend story.
 | ID | Covered by | Status | Note |
 |---|---|---|---|
 | C-41.FR-1 | S-228 | complete |  |
-| C-41.FR-2 | S-228 | complete |  |
-| C-41.FR-3 | S-228 (part), S-229 (part) | complete | the profile's texts (S-228); the User page's text and the Organization's gateways (S-229) |
-| C-41.FR-4 | S-228 | complete |  |
-| C-41.FR-5 | S-228 | complete |  |
+| C-41.FR-2 | S-228, S-254 (part), S-256 (part) | complete | revised by C-43: the action "Direct message" (S-254), the marker (S-256) |
+| C-41.FR-3 | S-228 (part), S-229 (part), S-254 (part), S-256 (part) | complete | the profile's texts (S-228); the User page's text and the Organization's gateways (S-229); revised by C-43: the availability of a direct message (S-254), the marker (S-256) |
+| C-41.FR-4 | S-228, S-254 (part), S-256 (part) | complete | revised by C-43: the check names the direct message (S-254), the marker (S-256) |
+| C-41.FR-5 | S-228, S-254 (part), S-256 (part) | complete | revised by C-43: the preview line (S-254), the marker (S-256) |
 | C-41.FR-6 | S-228 | complete |  |
 | C-41.FR-7 | S-229 | complete |  |
 | C-41.FR-8 | S-228 (part), S-229 (part) | complete | no marker on a person's rules (S-228) and the Organization's warning (S-229) |
 | C-41.FR-9 | S-229 | complete |  |
 | C-41.FR-10 | S-228 (part), S-229 (part) | complete | the profile (S-228); the User page and Alert handling (S-229) |
 | C-41.FR-11 | S-230 | complete | with the revision marker on C-31.FR-5 |
-| C-41.AC-1 | S-228 | complete |  |
+| C-41.AC-1 | S-228, S-254 (part) | complete | revised by C-43: a rule with a direct message (S-254) |
 | C-41.AC-2 | S-228 | complete |  |
-| C-41.AC-3 | S-228 (part), S-229 (part) | complete | the profile's text (S-228); the User page's (S-229) |
+| C-41.AC-3 | S-228 (part), S-229 (part), S-254 (part) | complete | the profile's text (S-228); the User page's (S-229); revised by C-43: the unavailable direct message (S-254) |
 | C-41.AC-4 | S-228 | complete |  |
 | C-41.AC-5 | S-228 | complete |  |
 | C-41.AC-6 | S-229 | complete |  |
@@ -1497,7 +1498,7 @@ contracts were written against the open pull request that adds the capability fi
 | C-42.FR-5 | S-231 (part), S-234, S-237 (part) | complete | the buttons from the button set (S-231); the presses, their answers and their record (S-234); the page (S-237) |
 | C-42.FR-6 | S-231 (part), S-232 (part), S-233 (part), S-234 (part) | complete | nothing written or counted by a run, by type and by press |
 | C-42.FR-7 | S-236 (part), S-238 (part) | complete | the offers (S-236); the listing on the page (S-238) |
-| C-42.FR-8 | S-235 (part), S-236 (part), S-238 (part) | complete | the timeline of a chain (S-235), of all chains (S-236) and on the page (S-238) |
+| C-42.FR-8 | S-235 (part), S-236 (part), S-238 (part), S-246 (part), S-253 (part), S-255 (part), S-256 (part) | complete | the timeline of a chain (S-235), of all chains (S-236) and on the page (S-238); revised by C-43: a direct-message action in the play (S-246), with the link's unreachable mark (S-253), on the page (S-255), the marker (S-256) |
 | C-42.FR-9 | S-235 (part), S-236, S-238 (part) | complete | the computation without effects (S-235); no Thread reply in a Test message (S-236); the page's words (S-238) |
 | C-42.FR-10 | S-231 (part), S-235 (part), S-236 (part) | complete | the steps' Permission and Audit log (S-231); playing, not recorded (S-235, S-236) |
 | C-42.FR-11 | S-231 (part), S-232 (part), S-233 (part), S-237 (part), S-238 (part) | complete | the language of the Test message's texts by type (S-231, S-232, S-233); 360 px and Russian on the page (S-237, S-238) |
@@ -1513,13 +1514,66 @@ contracts were written against the open pull request that adds the capability fi
 | C-42.AC-9 | S-237 (part), S-238 (part) | complete |  |
 | C-42.AC-10 | S-231 (part), S-236 (part) | complete | no Mention markup (S-231); no Thread reply from playing (S-236) |
 
+## C-43
+
+[Paging by direct messages](../prd/l2/C-43-paging-by-direct-messages.md) · L2 0.2.x · stories: S-245, S-246, S-247,
+S-248, S-249, S-250, S-251, S-252, S-253, S-254, S-255, S-256, and S-244 of C-33 for the Terraform provider. They start
+after the tag of 0.2.0 and ship in 0.2.x patch releases; S-251 and S-252 are worked in the bridge libraries'
+repositories, S-244 in the Terraform provider's.
+
+| ID | Covered by | Status | Note |
+|---|---|---|---|
+| C-43.FR-1 | S-245 (part), S-246 (part), S-247 (part), S-248 (part) | complete | the action and its limits (S-245); each action that runs queues a new message, only overdue ones collapse (S-246); sent (S-247); never edits an earlier one (S-248) |
+| C-43.FR-2 | S-245 (part), S-246 (part), S-250 (part) | complete | the link named and one link used (S-245); two links at one moment (S-246); Bridge links with the Page support (S-250) |
+| C-43.FR-3 | S-245 (part), S-254 (part), S-244 (part) | complete | `direct_message_not_allowed` (S-245); the editor of the default rules (S-254); the provider's refusal at plan (S-244) |
+| C-43.FR-4 | S-245 (part), S-253 (part), S-254 (part) | complete | the reasons in the reads (S-245); an unreachable link (S-253); the editors' texts (S-254) |
+| C-43.FR-5 | S-246 (part), S-247 (part) | complete | the Page, the stop, the skips and overdue actions (S-246); the stop at an attempt (S-247) |
+| C-43.FR-6 | S-247 (part), S-249 (part), S-250 (part) | complete | Telegram (S-247), Mattermost and Slack (S-249), Bridges (S-250) |
+| C-43.FR-7 | S-247 (part), S-249 (part), S-250 (part) | complete | by messenger |
+| C-43.FR-8 | S-248 (part), S-249 (part), S-250 (part) | complete | the one edit: Telegram (S-248), Mattermost and Slack (S-249), Bridges (S-250) |
+| C-43.FR-9 | S-246 (part), S-247 (part) | complete | the table written in the dispatcher's transaction (S-246); the worker and the rank (S-247) |
+| C-43.FR-10 | S-247 | complete | P-98 decided |
+| C-43.FR-11 | S-247 (part), S-249 (part), S-250 (part) | complete | the holds of each messenger |
+| C-43.FR-12 | S-247 (part), S-249 (part), S-250 (part) | complete | never Broken, by messenger |
+| C-43.FR-13 | S-247 (part), S-249 (part), S-250 (part), S-251 (part), S-252 (part) | complete | Telegram, Mattermost and Slack, the Bridge protocol, the Go and Python libraries |
+| C-43.FR-14 | S-248 (part), S-249 (part), S-250 (part) | complete | presses by messenger |
+| C-43.FR-15 | S-248 (part), S-249 (part), S-250 (part) | complete | refusals by messenger |
+| C-43.FR-16 | S-248 (part), S-249 (part), S-250 (part) | complete | answers by messenger |
+| C-43.FR-17 | S-246 (part), S-247 (part), S-249 (part), S-250 (part), S-255 (part) | complete | the kind, `direct_connection_id` and every reason in the CHECKs (S-246); the outcomes by messenger; the words (S-255) |
+| C-43.FR-18 | S-246 (part), S-247 (part), S-255 (part) | complete | `paged` Quiet (S-246); Assignees and the metric (S-247); the pages (S-255) |
+| C-43.FR-19 | S-253 (part), S-254 (part), S-255 (part) | complete | the mark and its reads (S-253); the profile (S-254); the Schedule page (S-255) |
+| C-43.FR-20 | S-253 (part), S-255 (part) | complete | `direct_message_reaches` (S-253); the texts (S-255) |
+| C-43.FR-21 | S-246 | complete |  |
+| C-43.FR-22 | S-247 (part), S-256 (part) | complete | the content of a message (S-247); the note in the documentation (S-256); P-99 provisional |
+| C-43.FR-23 | S-245 (part), S-246 (part), S-247 (part), S-254 (part), S-244 (part) | complete | the setting and its refusals (S-245); the skips (S-246); nothing sent (S-247); the switch (S-254); the provider (S-244) |
+| C-43.FR-24 | S-246 (part), S-247 (part), S-248 (part), S-249 (part), S-250 (part) | complete | the cascade and no text (S-246); the Request log by messenger; no edit once unlinked (S-248) |
+| C-43.FR-25 | S-256 | complete |  |
+| C-43.AC-1 | S-246 (part), S-247 (part) | complete | queued and dropped (S-246); sent and counted (S-247) |
+| C-43.AC-2 | S-247 (part), S-249 (part), S-250 (part) | complete | by messenger |
+| C-43.AC-3 | S-248 (part), S-249 (part), S-250 (part) | complete | by messenger |
+| C-43.AC-4 | S-248 (part), S-249 (part), S-250 (part) | complete | by messenger |
+| C-43.AC-5 | S-247 (part), S-249 (part), S-250 (part) | complete | the faults by messenger; one `Idempotency-Key` for a bridge (S-250) |
+| C-43.AC-6 | S-253 (part), S-254 (part), S-255 (part) | complete | the API (S-253); the profile and the editor (S-254); the Schedule page (S-255) |
+| C-43.AC-7 | S-247 (part), S-249 (part), S-250 (part) | complete | by messenger |
+| C-43.AC-8 | S-247 | complete |  |
+| C-43.AC-9 | S-245 (part), S-246 (part), S-247 (part), S-254 (part) | complete | the Audit log (S-245); the skips (S-246); nothing sent (S-247); the editor (S-254) |
+| C-43.AC-10 | S-245 (part), S-250 (part), S-251 (part), S-252 (part) | complete | no action through a Bridge link without the support (S-245); the protocol and the check (S-250); the libraries |
+| C-43.AC-11 | S-246 (part), S-247 (part), S-255 (part) | complete | no direct message from a Team step (S-246); sent without a Destination (S-247); the warning (S-255) |
+| C-43.AC-12 | S-246 (part), S-247 (part), S-248 (part) | complete | rows, Pages and a deleted User (S-246); the Request log (S-247); no edit and no deletion (S-248) |
+| C-43.AC-13 | S-254 | complete |  |
+| C-43.AC-14 | S-245 (part), S-246 (part), S-254 (part) | complete | the link offered and kept (S-245); two messages, the deleted link skipped (S-246); the editor (S-254) |
+| C-43.AC-15 | S-245 (part), S-254 (part) | complete | the API (S-245); the editor (S-254) |
+| C-43.AC-16 | S-246 | complete |  |
+| C-43.AC-17 | S-253 (part), S-255 (part) | complete | the API (S-253); the Schedule page (S-255) |
+
 ## L1 requirements revised for L2
 
 The requirements of L1 that [L2 §6](../prd/L2.md#6-revisions-to-l1) revises, and those it adds to L1 files, with the
 L2 stories that carry the revision. Their rows in the L1 sections above stay as they were, for L1; a row here is
-complete when the revision is. Every L1 ID of L2 §6 has its row, and every row is complete for the capabilities that
-have stories; C-43, which has none yet, also revises C-11.FR-2 and C-11.FR-3, and its stories add themselves to those
-rows.
+complete when the revision is. Every L1 ID of L2 §6 has its row, and every row is complete. C-43 revises, beside
+C-11.FR-2 and C-11.FR-3, which §6 names already, the L1 requirements its "What changes elsewhere" lists — C-13.FR-5,
+C-14.FR-7, C-18.FR-4, C-18.FR-6, C-18.FR-10, C-20.FR-1, C-22.FR-8, C-22.FR-12, C-22.FR-21, C-23.FR-3 and C-24.FR-8
+—, whose row in §6 S-256 adds; their rows here name its stories already.
 
 | ID | Covered by | Status | Note |
 |---|---|---|---|
@@ -1569,8 +1623,8 @@ rows.
 | C-10.FR-14 | S-206 | complete | the bulk Attach, and the bulk refusal of an attached Alert Group |
 | C-10.FR-16 | S-202 | complete | `attach` and `detach` in `allowed_commands` |
 | C-10.AC-23 | S-162 (part), S-113 (part) | complete |  |
-| C-11.FR-2 | S-148 (part), S-155 (part) | complete | calls have a sender of their own (S-148); Pages are Thread replies of delivery (S-155) |
-| C-11.FR-3 | S-111 | complete |  |
+| C-11.FR-2 | S-148 (part), S-155 (part), S-247 (part), S-248 (part) | complete | calls have a sender of their own (S-148); Pages are Thread replies of delivery (S-155); the delivery worker sends the direct messages of Pages (S-247) and edits each once (S-248) |
+| C-11.FR-3 | S-111, S-247 (part), S-248 (part) | complete | the rank of direct-message sends after the Root-message work of Urgent Alert Groups (S-247), and their edits with the Thread replies (S-248) |
 | C-11.FR-6 | S-121 (part), S-140 (part), S-169 (part), S-192 (part), S-243 (part) | complete | Storms with Team Destinations (S-121); `storm_started` (S-140); the chains of an Alert Group that a summary stood for start at its own Publication (S-169); a kept-back Alert Group counts toward no Storm (S-192), and the end of a window starts none (S-243) |
 | C-11.FR-14 | S-170 | complete |  |
 | C-11.FR-20 | S-118 (part), S-121 (part), S-140 (part), S-155 (part), S-168 (part) | complete | the L2 lifecycle events of C-25 and C-26 (S-118, S-121); the Mentions of the entries (S-140); `paged` as Thread replies (S-155) and `assignees_changed` as a Root message update (S-168) |
@@ -1584,8 +1638,10 @@ rows.
 | C-12.FR-12 | S-140 (part), S-165 (part), S-168 (part) | complete | an unlinked person left out and recorded (S-140, S-165); the Assignees named like the footer's people (S-168) |
 | C-12 UI | S-129 | complete | "Labels in the message" and the preview of the layout |
 | C-13.FR-3 | S-125 | complete |  |
+| C-13.FR-5 | S-249 (part), S-256 (part) | complete | the response mapping of a direct message (S-249), the marker (S-256) |
 | C-13.FR-8 | S-140 | complete | Mattermost groups for group entries and Team mentions |
 | C-13.FR-9 | S-114 (part), S-143 (part) | complete | the button set (S-114) and the Mention entries (S-143); the Route and Team forms with Severity conditions are S-123's, under C-26.FR-1 |
+| C-14.FR-7 | S-247 (part), S-256 (part) | complete | the response mapping of a direct message and the hold of a person's chat (S-247), the marker (S-256) |
 | C-14.FR-16 | S-125 | complete |  |
 | C-15.FR-2 | S-118 (part), S-121 (part), S-148 (part), S-169 (part), S-155 (part), S-177 (part), S-168 (part), S-156 (part), S-198 (part), S-206 (part) | complete | the L2 events in events mode (S-118, S-121, S-148, S-169, S-155), the people of `paged` (S-177), the `webhook_events` CHECK extended by S-118, S-121 and S-148; the Assignees in `alert_group` (S-168); `escalation_webhook` only to its own Destination (S-156); `notify` from the loudness a Route gives the event (S-198); the five events of Attach and Detach and `attached_to` in `alert_group` (S-206); events mode not kept back, with `kept_back` in `alert_group` (S-192) |
 | C-15.FR-11 | S-140 (part), S-177 | complete | Teams and the On-call as targets (S-140); the people that `paged` names (S-177) |
@@ -1596,22 +1652,26 @@ rows.
 | C-17.FR-3 | S-169 | complete | Unclaimed once every chain ran out |
 | C-17.FR-5 | S-193 | complete | a Reminder due while kept back is not sent and does not count as unanswered |
 | C-17.FR-11 | S-169, S-198 (part) | complete | `unclaimed` when the last chain runs out (S-169); `ack_timeout` and `notices_missed` take the loudness of the Route's Loud events (S-198) |
-| C-18.FR-4 | S-155 (part), S-177 (part) | complete | a Page by Mention reaches a person only through an Account link: in Mattermost and Slack (S-155), in Telegram and through Bridges (S-177) |
-| C-18.FR-6 | S-167 (part), S-150 (part) | complete | gateway contacts set only by their person, seen and removed by Admins (S-167, S-150) |
-| C-18.FR-10 | S-145 | complete | gateway-only Connections not offered to link an account through |
-| C-20.FR-1 | S-111 (part), S-112 (part), S-113 (part), S-114 (part), S-115 (part), S-118 (part), S-119 (part), S-120 (part), S-152 (part), S-153 (part) | complete | the default Notification rules (S-152, S-153) |
+| C-18.FR-4 | S-155 (part), S-177 (part), S-245 (part), S-256 (part) | complete | a Page by Mention reaches a person only through an Account link: in Mattermost and Slack (S-155), in Telegram and through Bridges (S-177); an Account link is also where a direct message goes (S-245), the marker (S-256) |
+| C-18.FR-6 | S-167 (part), S-150 (part), S-248 (part), S-256 (part) | complete | gateway contacts set only by their person, seen and removed by Admins (S-167, S-150); unlinking stops the editing of direct messages (S-248), the marker (S-256) |
+| C-18.FR-10 | S-145, S-253 (part), S-254 (part), S-256 (part) | complete | gateway-only Connections not offered to link an account through; the profile lists an unreachable link: the read (S-253), the page (S-254), the marker (S-256) |
+| C-20.FR-1 | S-111 (part), S-112 (part), S-113 (part), S-114 (part), S-115 (part), S-118 (part), S-119 (part), S-120 (part), S-152 (part), S-153 (part), S-245 (part), S-254 (part), S-256 (part) | complete | the default Notification rules (S-152, S-153); `organization.direct_messages` in the API (S-245) and on Alert handling (S-254), the marker (S-256) |
 | C-20.FR-9 | S-115 (part), S-119 (part) | complete |  |
 | C-22.FR-2 | S-139 (part), S-145 (part) | complete | group mentions and mentions of everyone in `info` (S-139); the roles (S-145) |
 | C-22.FR-3 | S-140 (part), S-145 (part) | complete | the Mention entries of a Bridge Destination (S-140); no Destination for a gateway-only Connection (S-145) |
 | C-22.FR-4 | S-126 | complete |  |
+| C-22.FR-8 | S-250 (part), S-256 (part) | complete | the response mapping of a direct message (S-250), the marker (S-256) |
 | C-22.FR-11 | S-145 (part), S-173 (part) | complete | the event `notification_acknowledged` read (S-145) and handled once per id (S-173) |
+| C-22.FR-12 | S-250 (part), S-256 (part) | complete | a press bound to a direct message (S-250), the marker (S-256) |
 | C-22.FR-16 | S-171 (part), S-165 (part) | complete | group and everyone entries in `mentions` (S-171); the record of a linked person named by the plain name (S-165) |
-| C-22.FR-21 | S-126 (part), S-145 (part) | complete | the check accepts `layout` (S-126) and checks the role `gateway` (S-145) |
-| C-23.FR-3 | S-167 | complete | the Request log masks gateway contacts |
+| C-22.FR-21 | S-126 (part), S-145 (part), S-250 (part), S-256 (part) | complete | the check accepts `layout` (S-126) and checks the role `gateway` (S-145) and the Page support of direct messages (S-250), the marker (S-256) |
+| C-23.FR-3 | S-167, S-247 (part), S-249 (part), S-250 (part), S-256 (part) | complete | the Request log masks gateway contacts, and the person's id in direct messages: Telegram (S-247), Mattermost and Slack (S-249), Bridges (S-250), the marker (S-256) |
 | C-24.FR-1 | S-139 | complete | the optional scope `usergroups:read` |
 | C-24.FR-2 | S-139 | complete | the step `scopes` reports it and the Connection keeps it |
 | C-24.FR-4 | S-125 | complete |  |
 | C-24.FR-6 | S-171 | complete | `<!subteam^ID>`; no `<!everyone>` (F-127) |
+| C-24.FR-8 | S-249 (part), S-256 (part) | complete | the response mapping of a direct message (S-249), the marker (S-256) |
 | reference.md Loud and Quiet | S-198 (part), S-199 (part), S-203 (part), S-205 (part) | complete | the Loud events of a Route and the rows that stay Loud (S-198), the removal of an acknowledgement (S-199), every event of an attached Alert Group Quiet (S-203, S-205) |
 | reference.md Buttons and links by status | S-205 | complete | an attached Root message has none |
 | reference.md Permissions | S-190 | complete | `maintenance:read` and `maintenance:write` move into the Permissions tables |
+| reference.md L2 lifecycle events, metrics and warnings | S-246 (part), S-247 (part), S-255 (part) | complete | `paged` and `page_not_delivered` of a direct message (S-246), `muster_pages_total`'s kind `direct_message` (S-247), the Route form's warning for a chain and no Destination (S-255) |
