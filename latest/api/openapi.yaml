@@ -6658,7 +6658,7 @@ paths:
         delivery and counts in no statistic; its requests count only in `muster_client_requests_total` with the
         client `interactive`. A first step that succeeds on a Broken Destination ends the Broken state. Each step that
         sends is audited as `destination.tested`. A Destination of a type whose steps this build cannot make answers
-        `501`; in this build only Mattermost Destinations have them.'
+        `501`; in this build Mattermost, Telegram and Slack Destinations have them.'
       x-permission: destinations:test
       x-listener: app
       security:
@@ -21008,7 +21008,9 @@ components:
           type:
           - string
           - 'null'
-          description: What failed, in English. Secrets, the Signing secret and tokens are masked.
+          description: What failed, in English, or, with `error_class` `none` and no `request`, why the request was
+            not sent, as the Thread reply of a Telegram Destination without a discussion group, which delivery sends no
+            Thread replies either. Secrets, the Signing secret and tokens are masked.
     NullableTestStepErrorCode:
       type:
       - string
@@ -21094,7 +21096,13 @@ components:
         deleted; `no_team_mention` — the Team has no Team mention for the Destination''s Connection; `no_on_call` — the
         Team''s main Schedule has nobody on call now; `no_teams` — the source has no Teams for a target from the label;
         `example_person` — the Owner is one of the example people a test made up; `mention_unavailable` — the
-        Destination''s Connection cannot mention the target now, for the `unavailable_reason` its Mention entry shows.'
+        Destination''s Connection cannot mention the target now, for the `unavailable_reason` its Mention entry shows,
+        such as a Slack user group without `usergroups:read` (`usergroups_read_missing`) or a group in Telegram;
+        `not_in_discussion_group` — the last Destination check of a Telegram Destination saw the person outside the
+        discussion group of its channel, where the step''s Thread reply would mention them. The check asks only about
+        the active people of the Teams that name the Destination, other than Viewers, with a Telegram Account link: a
+        person whom a Mention entry names and who is in none of those Teams is never seen outside the group, so their
+        entry never has this reason.'
       enum:
       - no_account_link
       - deleted
@@ -21103,6 +21111,7 @@ components:
       - no_teams
       - example_person
       - mention_unavailable
+      - not_in_discussion_group
       - null
     WouldMentionEntry:
       type: object
