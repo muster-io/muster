@@ -139,7 +139,9 @@ What goes on:
 - Its status: people Acknowledge, Snooze and Resolve it from the web UI, the API and the buttons of the Root messages it
   already has, and a Snooze ends. Every change is in its Timeline.
 - The Root messages it already has are edited Quietly, so the status they show stays true, and they say "In a
-  Maintenance window until {time}", which follows a change of the window's end.
+  Maintenance window until {time}", which follows a change of the window's end. Its
+  [preview](../configure/messages-and-templates.md#preview-on-real-alert-groups) and a test message built from it say
+  the same.
 - Outgoing webhooks in the events mode receive every event, with `kept_back` in `alert_group`
   ([Maintenance windows in the events](../outgoing-webhooks/events.md#maintenance-windows)).
 - The Destination test, Destination checks and the direct messages of Account links, which are about no Alert Group.
