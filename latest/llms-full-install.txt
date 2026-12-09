@@ -686,7 +686,46 @@ while the schema is still dirty.
 
     4. Start the 0.2.3 replica again, or run `muster migrate`.
 
-    A 0.2.2 replica that starts after these migrations refuses schema 64 with `schema_too_new`, so going back to
+    Migration 0065 records which Alert Groups Maintenance windows keep back, and by which windows: none after the
+    upgrade, as every existing Alert Group reads not kept back. The Timeline gains the lifecycle events
+    `maintenance_started` and `maintenance_ended`, and outgoing webhooks in events mode may receive them. It is expand
+    only: a 0.2.2 replica that still runs during a rolling update neither reads nor writes the new column and table,
+    and delivers every Alert Group as before. It runs in four transactions, each under a `lock_timeout` of 5 seconds
+    and the first three also under a `statement_timeout` of 5 minutes: the first adds the column, the table and the new
+    CHECKs of the Timeline and of the outgoing webhook events, the second builds an index of `alert_groups` while it
+    holds the table's lock, so an installation with many Alert Groups can expect their processing to pause briefly
+    while it runs, the third validates the CHECKs and the fourth drops those they replace. A failure leaves the schema
+    recorded as dirty at version 65. To recover, with the same database role as Muster:
+
+    1. Check whether the first transaction took effect:
+
+        ```sql
+        SELECT count(*) FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = 'alert_groups' AND column_name = 'kept_back';
+        ```
+
+    2. If it returns 0, clear the failed attempt: `UPDATE schema_migrations SET version = 64, dirty = false;`.
+    3. If it returns 1, finish the other transactions and clear the mark:
+
+        ```sql
+        CREATE INDEX IF NOT EXISTS alert_groups_kept_back_idx ON alert_groups (org_id, route_id, id)
+            WHERE kept_back AND status <> 'resolved';
+        ALTER TABLE timeline_entries VALIDATE CONSTRAINT timeline_entries_event_v5_check;
+        ALTER TABLE timeline_entries VALIDATE CONSTRAINT timeline_entries_event_kind_v5_check;
+        ALTER TABLE timeline_entries VALIDATE CONSTRAINT timeline_entries_system_event_v4_check;
+        ALTER TABLE timeline_entries VALIDATE CONSTRAINT timeline_entries_system_v4_check;
+        ALTER TABLE webhook_events VALIDATE CONSTRAINT webhook_events_event_v5_check;
+        ALTER TABLE timeline_entries DROP CONSTRAINT IF EXISTS timeline_entries_event_v4_check;
+        ALTER TABLE timeline_entries DROP CONSTRAINT IF EXISTS timeline_entries_event_kind_v4_check;
+        ALTER TABLE timeline_entries DROP CONSTRAINT IF EXISTS timeline_entries_system_event_v3_check;
+        ALTER TABLE timeline_entries DROP CONSTRAINT IF EXISTS timeline_entries_system_v3_check;
+        ALTER TABLE webhook_events DROP CONSTRAINT IF EXISTS webhook_events_event_v4_check;
+        UPDATE schema_migrations SET dirty = false;
+        ```
+
+    4. Start the 0.2.3 replica again, or run `muster migrate`.
+
+    A 0.2.2 replica that starts after these migrations refuses schema 65 with `schema_too_new`, so going back to
     0.2.2 needs the database backup taken before the upgrade, as [Upgrades](https://muster-io.github.io/muster/latest/operations/upgrades.md) describes.
 
 0.2.2

@@ -3279,6 +3279,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#muster_maintenance_kept_back_total" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>muster_maintenance_kept_back_total</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#muster_notification_gateway_broken" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -4070,6 +4081,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#muster_maintenance_kept_back_total" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>muster_maintenance_kept_back_total</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#muster_notification_gateway_broken" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -4484,6 +4506,12 @@ metric is exported only by the replica that is the Leader. The capability is the
 <p>Failed sign-ins that were evaluated, by method; attempts refused by the sign-in throttle are not counted.</p>
 <ul>
 <li><code>method</code>: <code>local</code>, <code>oidc</code>, <code>totp</code> — local is a wrong login or password, oidc a refused OIDC sign-in, totp a wrong TOTP or recovery code</li>
+</ul>
+<h3 id="muster_maintenance_kept_back_total"><code>muster_maintenance_kept_back_total</code><a class="headerlink" href="#muster_maintenance_kept_back_total" title="Permanent link">&para;</a></h3>
+<p>counter · labels: <code>route</code> · C-34 · exported by every replica</p>
+<p>Alert Groups that a Maintenance window started to keep back, at their creation, a move or the start of a window, by Route.</p>
+<ul>
+<li><code>route</code> (entity): the public_id of the route</li>
 </ul>
 <h3 id="muster_notification_gateway_broken"><code>muster_notification_gateway_broken</code><a class="headerlink" href="#muster_notification_gateway_broken" title="Permanent link">&para;</a></h3>
 <p>gauge · labels: <code>connection</code> · C-30 · exported by the Leader only</p>
