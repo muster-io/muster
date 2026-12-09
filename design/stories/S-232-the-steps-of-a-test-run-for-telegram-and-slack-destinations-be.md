@@ -29,6 +29,7 @@ files_touched:
   - internal/fakes/fakeslack/fakeslack_test.go
   - test/e2e/destination_test_runs_telegram_test.go
   - test/e2e/destination_test_runs_slack_test.go
+  - design/db/schema.md
 acceptance:
   - "[C-42.FR-2, C-42.FR-3] A step-by-step test of a Telegram Destination makes the eight steps of S-231 in order — the Root message in the channel marked \"🧪 Test message\", its edits, and the Thread replies as comments in the discussion group, waiting for the copy of the post as delivery does (S-066) — each through the interactive path under `delivery.interactive_budget` with the tokens of the Destination's limiter, in the message layout of the source's Route (C-38; Muster's compact layout unless the Route has its own) and with the Destination's button set; a request that finds no limiter token in time ends `limited` and may be tried again, and a failed step stops the run (`teststeps_test.go` of `telegram`, `test/e2e/destination_test_runs_telegram_test.go`)."
   - "[C-42.FR-2, C-42.FR-3] The same for a Slack Destination: the Root message through `chat.postMessage` as blocks with its attachment and the status colour, its edits through `chat.update`, and the Thread replies with the Root message's `thread_ts`, the Snooze menu among the buttons of the statuses that show it; the requests show the bot token masked, the answer truncated and masked, the duration and the error class of Slack's error mapping, and a Slack error such as `ratelimited` or `channel_not_found` is the step's class as in delivery (`teststeps_test.go` of `slack`, `test/e2e/destination_test_runs_slack_test.go`)."
@@ -156,6 +157,13 @@ None.
   layout unless the Route has its own (the acceptance said "the compact layout", written before C-38 merged).
 - A Thread reply that Slack posts into the channel because its Root message was deleted (F-091) is shown as `unknown`
   and left there, where delivery deletes it: Muster deletes no message of a test (C-42.FR-6).
+- `not_in_discussion_group` covers only the people the Destination check asks about: the active people of the Teams
+  that name the Destination, other than Viewers, with a Telegram Account link (`telegram_absent_user_ids`,
+  [schema.md](../db/schema.md)). A person whom a Mention entry names directly and who is in none of those Teams is
+  never seen outside the discussion group, so "Would mention" names them even when a comment there would not reach
+  them; the step sends no `getChatMember` of its own (C-42.FR-4).
+- A Destination deleted after a step read it, before the step reads who is outside its discussion group, makes the
+  step answer `404`, as the next call's read of the Destination does, and the step sends nothing.
 
 ## Coverage
 

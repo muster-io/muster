@@ -1079,9 +1079,10 @@ Serves C-11.FR-18, C-12.FR-8, C-13, C-14, C-15, C-18, C-22, C-24;
   asked before its deadline or a refused request, or not answered definitively — so that only a definitive answer
   that a person is in the group ends their absence. Both are null until a check on a replica with 0044 sets them and
   for the other types; the check of a save, of "Check" and of nothing else writes them, only for a Telegram Destination
-  that is not deleted and only while its stored discussion group is the one the check read, and the Schedules read
-  them for their warnings `not_in_discussion_group`. It is not a change of the configuration: it bumps no `version`
-  and writes no Audit log entry.
+  that is not deleted and only while its stored discussion group is the one the check read; the Schedules read them
+  for their warnings `not_in_discussion_group`, and the steps of a test run (C-42) read `telegram_absent_user_ids` for
+  the reason `not_in_discussion_group` of "Would mention" (`GetTestRunAbsentUsers`). It is not a change of the
+  configuration: it bumps no `version` and writes no Audit log entry.
   A Bridge Destination stores its channel id as its messenger names it (`bridge_channel_id`, an
   opaque string of up to 512 characters) and the channel's name its Destination check (`checkChannel`) answered
   (`bridge_channel_name`). A Slack Destination stores its channel id as entered (`slack_channel_id`, `C…` or `G…`) and
