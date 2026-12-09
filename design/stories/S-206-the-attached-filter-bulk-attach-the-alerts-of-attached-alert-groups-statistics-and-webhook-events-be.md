@@ -8,17 +8,23 @@ depends_on: [S-203, S-174, S-168, S-044]
 covers: [C-37.FR-9, C-37.FR-12, C-37.FR-13, C-37.FR-14, C-37.FR-15, C-37.AC-4, C-37.AC-9, C-37.AC-10, C-37.AC-11, C-09.FR-13, C-09.FR-14, C-09.FR-15, C-10.FR-14, C-15.FR-2]
 files_touched:
   - api/openapi.yaml
+  - design/db/schema.md
   - internal/groups/bulk.go
   - internal/groups/bulk_test.go
+  - internal/groups/attach.go
   - internal/groups/list.go
   - internal/groups/list_test.go
   - internal/groups/filters.go
+  - internal/groups/counts.go
   - internal/groups/read.go
+  - internal/groups/dispatcher_test.go
   - internal/groups/statistics.go
   - internal/groups/statistics_test.go
   - internal/groups/statistics_integration_test.go
   - internal/groups/titlestatistics.go
   - internal/groups/titlestatistics_test.go
+  - internal/groups/pagestatistics.go
+  - internal/groups/pagestatistics_test.go
   - internal/groups/query.sql
   - internal/groups/groups_integration_test.go
   - internal/groups/list_integration_test.go
@@ -28,21 +34,18 @@ files_touched:
   - internal/api/commands_test.go
   - internal/webhooks/body.go
   - internal/webhooks/body_test.go
-  - internal/delivery/webhookevents.go
+  - internal/webhooks/query.sql
   - internal/delivery/webhookevents_test.go
   - internal/delivery/webhookevents_integration_test.go
   - web/src/test/fixtures/alert-groups.ts
   - test/e2e/attach_api_test.go
-  - test/e2e/alert_group_list_test.go
-  - test/e2e/statistics_test.go
-  - test/e2e/webhook_events_test.go
 acceptance:
-  - "[C-37.FR-13, C-37.AC-11] `runBulkCommand` takes `attach` with `main_alert_group_id` as its argument and the Permission `alert-groups:attach`, checked once: a bulk Attach of three Alert Groups to `#1287`, one of them resolved, attaches two and refuses one with `already_resolved`, each item through the dispatcher with its own Audit log entry and outcome; with `alert_group.attach_max` reached the next item gets `attach_limit_reached` (`bulk_test.go`, `commands_test.go`, `test/e2e/attach_api_test.go`)."
+  - "[C-37.FR-13, C-37.AC-11] `runBulkCommand` takes `attach` with `main_alert_group_id` as its argument and the Permission `alert-groups:attach`, checked once before the arguments and any Alert Group: a bulk Attach of three Alert Groups to `#1287`, one of them resolved, attaches two and refuses one with `already_resolved`, each item through the dispatcher with its own Audit log entry and outcome; with `alert_group.attach_max` reached the next item gets `attach_limit_reached`; `main_alert_group_id` missing with `attach`, given with another command or naming no Alert Group is `422` (`bulk_test.go`, `commands_test.go`, `test/e2e/attach_api_test.go`)."
   - "[C-37.FR-9, C-37.AC-4] A bulk Acknowledge that includes an attached Alert Group refuses that item with the outcome `refused` and the code `alert_group_attached` and acknowledges the others (`bulk_test.go`, `test/e2e/attach_api_test.go`)."
-  - "[C-37.FR-13] `listAlertGroups` takes `attached` (`any`, the default, `only`, `none`) and `attached_to={id}`, kept in the cursor of the list and combined with every other filter by AND; each item carries `attached_to` and `attached_count`, so a main Alert Group shows how many are attached to it, and `attached_to={id}` lists the Alert Groups of a main one with their Route, status and firing and total Alerts (`list_test.go`, `list_integration_test.go`, `alertgroups_test.go`, `test/e2e/alert_group_list_test.go`)."
-  - "[C-37.FR-12] `listAlertGroupAlerts` of a main Alert Group lists its own Alerts and then those of each attached Alert Group, each with the `alert_group` it belongs to, unless `include_attached` is false; the Severity level, Urgent flag, Teams and Destinations of the main Alert Group do not count them (`alertgroups_test.go`, `groups_integration_test.go`)."
-  - "[C-37.FR-14, C-37.AC-10] On a statistics period with `#1287` and `#1288` resolved together by hand while attached, By Route counts one Alert Group and By people credits Ivan once, and the summary keeps `resolved_with` on `#1288`; after a Detach and a later resolve of its own, `#1288` counts on its own, and one resolved by the system while attached counts as any other (`statistics_test.go`, `statistics_integration_test.go`, `test/e2e/statistics_test.go`)."
-  - "[C-37.FR-15, C-37.AC-9] A table-driven test over every row of FR-15 checks that it records exactly one Timeline entry with its `event`, kind, `loudness` and `mentions`, and that an outgoing webhook Destination in events mode receives each one to one with `alert_group.attached_to` set to the `public_id` and number of the main Alert Group, and null on every other event; a Destination that chose events by name can choose the five (`body_test.go`, `webhookevents_test.go`, `webhookevents_integration_test.go`, `test/e2e/webhook_events_test.go`)."
+  - "[C-37.FR-13] `listAlertGroups` and `getAlertGroupCounts` take `attached` (`any`, the default, `only`, `none`) and `attached_to={id}`, combined with every other filter by AND and repeated with the cursor as the other filters are; each item of `listAlertGroups` carries `attached_to`, `attached_count` and `resolved_with` as `getAlertGroup` does, and its `allowed_commands` follow from them (an attached Alert Group offers only `add_note` and `detach`, a main one no `attach`), so a main Alert Group shows how many are attached to it, and `attached_to={id}` lists the Alert Groups of a main one with their Route, status and firing and total Alerts (`list_test.go`, `list_integration_test.go`, `alertgroups_test.go`, `test/e2e/attach_api_test.go`)."
+  - "[C-37.FR-12] `listAlertGroupAlerts` of a main Alert Group lists its own Alerts and then those of each attached Alert Group in the order of their numbers, each with the `alert_group` it belongs to (null for its own), unless `include_attached` is false; the Severity level, Urgent flag, Teams and Destinations of the main Alert Group do not count them (`dispatcher_test.go`, `alertgroups_test.go`, `groups_integration_test.go`)."
+  - "[C-37.FR-14, C-37.AC-10] On a statistics period with `#1287` and `#1288` resolved together by hand while attached, By Route counts one Alert Group and By people credits Ivan once, and the list item keeps `resolved_with` on `#1288`; after a Detach and a later resolve of its own, `#1288` counts on its own, and one resolved by the system while attached counts as any other. The same holds for every other read of the statistics — By Integration, By Team, `group_by=all`, `getAlertTitleStatistics` and `getPageStatistics` (journal D773) — whose plans still start from `alert_groups_started_idx` (`statistics_integration_test.go`, `dashboard_plans_integration_test.go`, `test/e2e/attach_api_test.go`)."
+  - "[C-37.FR-15, C-37.AC-9] A table-driven test over every row of FR-15 checks that it records exactly one Timeline entry with its `event`, kind, `loudness` and `mentions`, and that an outgoing webhook Destination in events mode receives each one to one with `alert_group.attached_to`, the state of the Alert Group after the change (C-15.FR-2): the `public_id` and number of the main Alert Group on `attached` and on a `status_followed` that keeps it attached, null on `detached`, on the `status_followed` of a resolve that ends the attachment, on `alert_group_attached` and `alert_group_detached` of the main Alert Group, and on every event of an Alert Group that is not attached (`body_test.go`, `webhookevents_test.go`, `webhookevents_integration_test.go`, `test/e2e/attach_api_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
 issue: 813
@@ -69,50 +72,74 @@ issue: 813
 
 ## Contracts
 
-- **Spec** (`api/openapi.yaml`, changed first, then generated): `listAlertGroups` gains `attached` (`any`, `only`,
-  `none`) and `attached_to` (a `PublicId`); `BulkCommandRequest` gains `main_alert_group_id`, required with `attach` and
-  refused with `422` for any other command, and its `command` enum `attach`; `x-permission` of `runBulkCommand` names
-  `alert-groups:attach` for it; `listAlertGroupAlerts` gains `include_attached` (default true) and its items the
-  `alert_group` (an `AlertGroupRef`, null for an Alert of the Alert Group itself); `HintEvent` `alert-groups` already
-  covers a list change. The webhook event schema's `alert_group` gains `attached_to` (`id`, `number`, or null).
-- **Filters and list** (`internal/groups/filters.go`, `list.go`, `query.sql`; ADR-0016 flat CRUD, `org_id` in every
-  query): `attached=only` is `attached_to_id IS NOT NULL`, `none` its negation, and `attached_to` an equality on the main
-  Alert Group's id looked up by `public_id`; the count is a subquery over `(org_id, attached_to_id)` — S-202's index —
-  and the cursor of the list carries the filter as the other filters, no `OFFSET`.
-- **Bulk** (`internal/groups/bulk.go`): `BulkRequest` gains `Main`; the case `attach` runs `Service.Attach` per item in the
-  order of the request with its own transaction, Audit log and Timeline entries, and a refusal of one never stops the
-  others (C-10.FR-14); outcomes `done`, `refused` (with the code of C-37.FR-2) and `failed`; the Permission is checked
-  once before the arguments and any Alert Group; `alert_group.bulk_max` applies. Items that name an attached Alert Group
-  in Acknowledge, Resolve, Snooze or Unsnooze get `refused` with `alert_group_attached` from S-203's precondition; bulk
-  Unacknowledge and Detach have no bulk form, as before.
-- **Alerts view** (`internal/groups/read.go`): own Alerts first, then those of each attached Alert Group in the order of
-  their numbers, each item naming its Alert Group; a main Alert Group's own aggregates (Severity level, Urgent, Teams,
-  Destinations) read only its own Alerts and are untouched.
-- **Statistics** (`internal/groups/statistics.go`, `query.sql`): the resolved counts and durations of every view leave out
-  Alert Groups with `resolved_with_id` set; one that was detached, or resolved on its own while attached, counts as any
-  other. By people credits an acknowledgement through `first_acknowledged_at` as C-09.FR-27 says; an Alert Group resolved
-  with its main one is no longer counted, so the acknowledgement that following set on it is not credited a second
-  time, while that of a detached one is (see the Open question). The same row filter applies to
-  `alert-group-actor-statistics` and the By Team view, and to the reads that S-223 adds, `group_by=all` and
-  `getAlertTitleStatistics` (`internal/groups/titlestatistics.go`): the exclusion is C-37.FR-14's, which this story
-  adds, so whichever of S-206 and S-223 merges second applies it to the reads of the other, as S-198 does for the rows
-  of C-34; when S-223 merges first, this story changes `titlestatistics.go` and its test, otherwise S-223 does.
-- **Webhooks** (`internal/webhooks/body.go`, `internal/delivery/webhookevents.go`): the body of every event carries
-  `alert_group.attached_to`; `attached`, `alert_group_attached`, `status_followed`, `detached` and
-  `alert_group_detached` are delivered one to one in events mode, loud `notify` false, to every Destination of the
-  Alert Group's Route as the other events are; the selectable event names of a Destination include them (S-202 added the
-  CHECK).
+- **Spec** (`api/openapi.yaml`, changed first, then generated): `listAlertGroups` and `getAlertGroupCounts`, whose
+  tabs count the list's other filters (C-09.FR-13), gain `attached` (`any`, `only`, `none`) and `attached_to` (a
+  `PublicId`); the descriptions of `attached_to`, `attached_count` and `resolved_with` of `AlertGroup` no longer say
+  that the items of `listAlertGroups` carry null and 0; `BulkCommandRequest` gains `main_alert_group_id`, required with
+  `attach` and refused with `422` for any other command, and its `command` enum `attach`; `x-permission` of
+  `runBulkCommand` names `alert-groups:attach` for it; `listAlertGroupAlerts` gains `include_attached` (default true)
+  and its items the `alert_group` (an `AlertGroupRef`, null for an Alert of the Alert Group itself); `HintEvent`
+  `alert-groups` already covers a list change. The webhook event schema's `alert_group` (`WebhookAlertGroup`) gains
+  `attached_to` (an `AlertGroupRef` with `id` and `number`, or null).
+- **Filters and list** (`internal/groups/filters.go`, `list.go`, `counts.go`, `query.sql`; ADR-0016 flat CRUD,
+  `org_id` in every query): `attached=only` is `attached_to_id IS NOT NULL`, `none` its negation, and `attached_to` an
+  equality on the main Alert Group's id looked up by `public_id` (an unknown one is `422` `unknown_id` at
+  `/query/attached_to`, as the other filters by id), served by `alert_groups_attached_to_idx`; the four orders of the
+  list and `CountGroups` take both, folded away when unset (`Store.CustomPlans`). The cursor of the list is a position
+  in its order, as before: the client repeats the filters with it, as it does every other filter, and no `OFFSET`
+  is used. The items of the list carry `attached_to`, `attached_count` and `resolved_with` as `getAlertGroup` reads
+  them — the list rows carry `attached_to_id` and `resolved_with_id`, and one read per page names those Alert Groups
+  (`ListTimelineGroups`) and one counts the Alert Groups attached to the page's ones (`ListAttachedGroupsOf`, on S-202's
+  index) — so that `allowed_commands` of an item follows from them as on the page (S-202 left the list items null and
+  0, offering `attach` and the ordinary commands on attached and main Alert Groups).
+- **Bulk** (`internal/groups/bulk.go`, `attach.go`): `BulkRequest` gains `Main`; the Permission of the command is
+  checked once before the arguments and any Alert Group (`alert-groups:attach` for `attach`); `Main` is required with
+  `attach` (`422` `required` at `/main_alert_group_id`), refused with any other command (`422` `unsupported`), and
+  resolved once before the items (`422` `unknown_id` for one that names no Alert Group of the Organization); then each
+  item runs the transaction of `Service.Attach` (`pair`, run again after a deadlock) in the order of the request with
+  its own Audit log and Timeline entries, and a refusal of one never stops the others (C-10.FR-14); outcomes `done`,
+  `refused` (with the code of C-37.FR-2, and the item's number, `attach_to_itself` included) and `failed` (`not_found`);
+  `alert_group.bulk_max` applies. Items that name an attached Alert Group in Acknowledge, Resolve, Snooze or Unsnooze
+  get `refused` with `alert_group_attached` from S-203's precondition; bulk Unacknowledge and Detach have no bulk form,
+  as before.
+- **Alerts view** (`internal/groups/read.go`, `query.sql`): own Alerts first, then those of each attached Alert Group in
+  the order of their numbers, firing before resolved within each, each item naming its Alert Group; the cursor carries
+  the place of the Alert Group (0 for its own, else the attached one's number) beside the rank and id, so a cursor of
+  0.2.0 still reads the own Alerts; a main Alert Group's own aggregates (Severity level, Urgent, Teams, Destinations)
+  read only its own Alerts and are untouched.
+- **Statistics** (`internal/groups/statistics.go`, `titlestatistics.go`, `pagestatistics.go`, `query.sql`): every read
+  of the statistics leaves out Alert Groups with `resolved_with_id` set — `RouteStatistics`, `IntegrationStatistics`,
+  `TeamStatistics`, `AllStatistics` (`group_by=all`), `TitleStatistics` (`getAlertTitleStatistics`, S-223, merged
+  first), `ActorStatistics` (`getAlertGroupActorStatistics`), `PageStatistics` (`getPageStatistics`, S-224, merged
+  first: its Pages and its "Acknowledged first" too, journal D773) and `ListStatisticsGroupLabels`, the selection of the
+  Matchers Go applies; one that was detached, or resolved on its own while attached, counts as any other. By people
+  credits an acknowledgement through `first_acknowledged_at` as C-09.FR-27 says; an Alert Group resolved with its main
+  one is no longer counted, so the acknowledgement that following set on it is not credited a second time, while that
+  of a detached one is (see the Open question). The condition is a filter on each row that the period's
+  `alert_groups_started_idx` reads (C-40.FR-10): no index is added, every plan still starts from the period, and
+  `TestDashboardPlans` on the data of P-96 proves it; `schema.md` records it beside the measured plans.
+- **Webhooks** (`internal/webhooks/body.go`, `query.sql`): the body of every event carries `alert_group.attached_to`,
+  the state of the Alert Group after the change as every field of `alert_group` (C-15.FR-2): the main Alert Group on
+  `attached` and on a `status_followed` that keeps it attached; null on `detached`, on the `status_followed` of a
+  resolve that ends the attachment (which `resolved_with` on the API names), on `alert_group_attached` and
+  `alert_group_detached`, recorded on the main Alert Group, which is never attached, and on every event of an Alert
+  Group that is not attached. `attached`, `alert_group_attached`, `status_followed`, `detached` and
+  `alert_group_detached` are delivered one to one in events mode, `notify` false as every event of an attached Alert
+  Group is Quiet, to every events-mode Destination of the Alert Group's Route as the other events are
+  (`internal/delivery/webhookevents.go` already queues every lifecycle event of a rendering and needs no change);
+  `WebhookEventName` and `webhook_events_event_v6_check` (S-202) hold the five. No Destination chooses events by name:
+  an events-mode Destination receives every event (C-15.FR-2).
 - **Web fixture** (`web/src/test/fixtures/alert-groups.ts`): the list builder and the Alert item carry the new fields,
   so that the TypeScript check stays green; S-207 shows them.
 - **Settings**: `alert_group.attach_max`, `alert_group.bulk_max`.
 
 ## Steps
 
-1. Add the filters, the count and the Alerts view. Check: `list_test.go`, `list_integration_test.go`,
-   `alertgroups_test.go`, `groups_integration_test.go`.
+1. Add the filters, the attachments of the list items and the Alerts view. Check: `list_test.go`,
+   `dispatcher_test.go`, `list_integration_test.go`, `alertgroups_test.go`, `groups_integration_test.go`.
 2. Add the bulk Attach and its outcomes. Check: `bulk_test.go`, `commands_test.go`.
-3. Leave resolved-with Alert Groups out of the statistics. Check: `statistics_test.go`,
-   `statistics_integration_test.go`.
+3. Leave resolved-with Alert Groups out of every read of the statistics. Check: `statistics_integration_test.go`, and
+   `TestDashboardPlans` on the data of `go run ./test/load -scenario dashboard-data`.
 4. Add `attached_to` to the webhook bodies and the five events. Check: `body_test.go`, `webhookevents_test.go`,
    `webhookevents_integration_test.go`.
 5. Add the spec and write the e2e tests. Check: `make generate-check`; the Verification below.
@@ -122,27 +149,31 @@ issue: 813
 ```sh
 make dev > dev.log 2>&1 &
 API=localhost:8080/api/v1   # A: Admin; I: Ivan; AG1287 acknowledged by Ivan, AG1288, AG1289 (resolved), AG1290 firing
-curl -s -H "$I" -X POST $API/alert-groups/bulk-commands -d "{\"command\":\"attach\",\"main_alert_group_id\":\"$AG1287\",\"alert_group_ids\":[\"$AG1288\",\"$AG1289\",\"$AG1290\"]}" | jq -c '[.items[] | {n: .number, o: .outcome, c: .code}]'
+curl -s -H "$I" -X POST $API/alert-groups/bulk-commands -d "{\"command\":\"attach\",\"main_alert_group_id\":\"$AG1287\",\"alert_group_ids\":[\"$AG1288\",\"$AG1289\",\"$AG1290\"]}" | jq -c '[.results[] | {n: .number, o: .outcome, c: .code}]'
 # [{"n":1288,"o":"done","c":null},{"n":1289,"o":"refused","c":"already_resolved"},{"n":1290,"o":"done","c":null}]
-curl -s -H "$A" "$API/alert-groups?attached=only" | jq -c '[.items[].number]'                 # [1288,1290]
+curl -s -H "$A" "$API/alert-groups?attached=only" | jq -c '[.items[].number]'                 # [1290,1288]
 curl -s -H "$A" "$API/alert-groups?attached=none" | jq -c '[.items[].number] | index(1288)'  # null
 curl -s -H "$A" "$API/alert-groups?attached_to=$AG1287" | jq '.items | length'                # 2
-curl -s -H "$A" "$API/alert-groups?number=1287" | jq -c '.items[0].attached_count'            # 2
+curl -s -H "$A" "$API/alert-groups?number=1287" | jq -c '.items[0] | [.attached_count, .allowed_commands]'   # 2, no attach
+curl -s -H "$A" "$API/alert-groups?number=1288" | jq -c '.items[0] | [.attached_to.number, .allowed_commands]' # 1287, [add_note, detach]
+curl -s -H "$A" "$API/alert-group-counts?attached=only" | jq -c .                               # acknowledged 2
 curl -s -H "$A" "$API/alert-groups/$AG1287/alerts" | jq -c '[.items[] | .alert_group.number]' # own Alerts null first, then 1288, 1290
-curl -s -H "$I" -X POST $API/alert-groups/bulk-commands -d "{\"command\":\"acknowledge\",\"alert_group_ids\":[\"$AG1288\",\"$AG1291\"]}" | jq -c '[.items[] | {n: .number, o: .outcome, c: .code}]'
+curl -s -H "$I" -X POST $API/alert-groups/bulk-commands -d "{\"command\":\"acknowledge\",\"alert_group_ids\":[\"$AG1288\",\"$AG1291\"]}" | jq -c '[.results[] | {n: .number, o: .outcome, c: .code}]'
 # [{"n":1288,"o":"refused","c":"alert_group_attached"},{"n":1291,"o":"done","c":null}]
 # statistics: #1287 and #1288 resolved together by hand
 curl -s -H "$I" -X POST $API/alert-groups/$AG1287/resolve -d '{}' > /dev/null
-curl -s -H "$A" "$API/alert-group-statistics?group_by=route&from=...&to=..." | jq -c '[.items[] | .resolved_count] | add'   # 1 for #1287 and #1288 together
-curl -s -H "$A" "$API/alert-group-actor-statistics?from=...&to=..." | jq -c '[.items[] | select(.user.login=="ivan") | .acknowledged_first_count]'   # [1]
+curl -s -H "$A" "$API/alert-group-statistics?group_by=route&from=...&to=..." | jq -c '[.items[] | .alert_group_count] | add'   # 1 for #1287 and #1288 together
+curl -s -H "$A" "$API/alert-group-actor-statistics?from=...&to=..." | jq -c '[.items[] | select(.actor.login=="ivan") | .acknowledged_first_count]'   # [1]
+curl -s -H "$A" "$API/page-statistics?from=...&to=..." | jq -c '[.items[] | .acknowledged_first_count] | add'   # the Alert Groups resolved with their main one left out
 # the outgoing webhook receives the events: a fake webhook Destination in events mode on the Route
-curl -s 127.0.0.1:19095/_fake/requests | jq -c '[.[].body | fromjson | select(.event=="attached") | {a: .alert_group.number, to: .alert_group.attached_to.number}]'   # [{"a":1288,"to":1287}]
-curl -s 127.0.0.1:19095/_fake/requests | jq -c '[.[].body | fromjson | select(.event=="created") | .alert_group.attached_to] | unique'   # [null]
+curl -s 127.0.0.1:18093/_fake/received/live | jq -c '[.[].body | select(.event=="attached") | {a: .alert_group.number, to: .alert_group.attached_to.number}]'   # [{"a":1288,"to":1287}, …]
+curl -s 127.0.0.1:18093/_fake/received/live | jq -c '[.[].body | select(.event=="created") | .alert_group.attached_to] | unique'   # [null]
 ```
 
 `test/e2e/attach_api_test.go` repeats these checks and adds the bulk Attach over `alert_group.attach_max`, the Alert Groups
-filter with every other filter at once, and the table of FR-15's rows with the outgoing webhook; the three existing e2e
-files are extended for the list, the statistics and the events.
+filter with every other filter at once, the statistics of every view, and the table of FR-15's rows with the outgoing
+webhook; the checks live in that one file, on the setup of scenario 1, rather than in the existing e2e files of the
+list, the statistics and the events.
 
 ## Open questions
 
@@ -163,8 +194,12 @@ files are extended for the list, the statistics and the events.
 - Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. No migration:
   `attached_to_id` and `resolved_with_id` are S-202's.
 - `alert_groups.attached_to_id` is indexed by S-202 with `org_id` first, so lint 1 holds for every new query.
-- `internal/groups/titlestatistics.go` and its test are S-223's files; this story touches them only when S-223 has
-  merged first, to leave out the Alert Groups resolved with their main one there too (Contracts, Statistics).
+- `internal/groups/titlestatistics.go` and its test are S-223's files, and `pagestatistics.go` and its test S-224's;
+  both merged before this story, so it leaves out the Alert Groups resolved with their main one there too (Contracts,
+  Statistics; journal D773 for `getPageStatistics`).
+- The webhook body names no other Alert Group beside `attached_to`: a receiver learns the main Alert Group of a
+  `detached` from the `attached` before it, and the Alert Group of an `alert_group_attached` from the Timeline
+  (`getAlertGroupTimeline`). A field for it is not in the PRD; it is left for the maintainer to propose.
 
 ## Coverage
 
@@ -173,7 +208,7 @@ files are extended for the list, the statistics and the events.
 | C-37.FR-9 | partial | the bulk item; the Commands' refusal from any Transport is completed by S-203 |
 | C-37.FR-12 | partial | the API for the page's section and Alerts; the page is S-207 |
 | C-37.FR-13 | partial | the filter, the count and the bulk Attach in the API; the mark, the filter control and the bar are S-207 |
-| C-37.FR-14 | partial | the statistics; `resolved_with` on the read is S-203's, "Resolved with #{M}" on the page S-207's |
+| C-37.FR-14 | partial | every read of the statistics, those of C-40's dashboard included (journal D773), and `resolved_with` on the list items; `resolved_with` on the read is S-203's, "Resolved with #{M}" on the page S-207's |
 | C-37.FR-15 | partial | webhook events one to one with `attached_to`; the Timeline rows are S-202 and S-203, the messenger column S-205 |
 | C-37.AC-4 | partial | the bulk Acknowledge; the refusals of FR-2 and `403` are S-202's, `alert_group_attached` S-203's |
 | C-37.AC-9 | full | |
