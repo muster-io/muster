@@ -11,7 +11,7 @@ image:
   # The path of the image in the registry. A value that starts with a registry host (a first path segment with a "." or
   # ":", or localhost), such as ghcr.io/muster-io/muster, is used as it is, with neither registry applied.
   repository: muster-io/muster
-  tag: ""
+  tag: "@sha256:c09497055257e3f652761c3d3d710b258ef5e4d2d548f78d2fd7cf2a3f0c9ba9"
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []
