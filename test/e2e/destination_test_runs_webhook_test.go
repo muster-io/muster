@@ -57,7 +57,7 @@ func TestDestinationTestRunsWebhook(t *testing.T) {
 	h := Start(t, DevProcess)
 	r := h.Replicas[0]
 	e := newMM(t, h, r)
-	login := e.api.json(http.MethodGet, "/api/v1/me", "", http.StatusOK)["login"].(string)
+	login := e.api.json(http.MethodGet, "/api/v1/me", "", http.StatusOK)["user"].(map[string]any)["login"].(string)
 	olga := e.api.json(http.MethodPost, "/api/v1/users", `{"name":"Olga","login":"olga","role":"responder"}`,
 		http.StatusCreated)["user"].(map[string]any)["id"].(string)
 	entries := fmt.Sprintf(`[{"target":{"kind":"user","user_id":%q},"events":["new_alert_group"]},`+
@@ -218,6 +218,7 @@ func TestDestinationTestRunsWebhook(t *testing.T) {
 		`{"source":{"kind":"example"}}`), &run)
 	var st testRunStep
 	for range 2 {
+		st = testRunStep{}
 		decode(t, e.api.do(http.MethodPost, "/api/v1/destinations/"+failing+"/test-runs/"+run.ID+"/steps", ""), &st)
 		if st.Name != "new_alert" || runRequests(st) != "update:template_error" || st.Requests[0].Error == nil ||
 			!strings.Contains(*st.Requests[0].Error, "nope") {

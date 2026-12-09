@@ -18,6 +18,15 @@ import (
 	"github.com/muster-io/muster/internal/fakes/fakeserver"
 )
 
+// stepOf is the step a call answered, decoded afresh: decoding into an earlier step would keep the members a request
+// of the new one leaves out, such as the request of one that was not sent.
+func stepOf(t *testing.T, a answer) testRunStep {
+	t.Helper()
+	var st testRunStep
+	decode(t, a, &st)
+	return st
+}
+
 // runRequests are the names and classes of the requests of a step.
 func runRequests(st testRunStep) string {
 	var s []string
@@ -114,7 +123,7 @@ func TestDestinationTestRunsBridge(t *testing.T) {
 	var step testRunStep
 	for _, name := range []string{"new_alert", "acknowledge", "reminder", "takeover", "snooze", "resolve", "unresolve"} {
 		a := e.api.do(http.MethodPost, base+"/"+run.ID+"/steps", "")
-		decode(t, a, &step)
+		step = stepOf(t, a)
 		ok := a.status == http.StatusCreated && step.Name == name && runRequests(step) == want[name]
 		for _, rq := range step.Requests {
 			ok = ok && rq.Request != nil && header(rq.destTestStep, "Authorization") == "Bearer [redacted]" &&
@@ -192,13 +201,13 @@ func TestDestinationTestRunsBridge(t *testing.T) {
 	e.bridgeFault(fakeserver.Fault{Path: "/v1/messages/" + id, Status: http.StatusTooManyRequests,
 		RetryAfterSeconds: 1, ContentType: "application/problem+json", Body: string(body), Times: 1})
 	a = e.api.do(http.MethodPost, base+"/"+again.ID+"/steps", "")
-	decode(t, a, &step)
+	step = stepOf(t, a)
 	if step.Name != "new_alert" || runRequests(step) != "update:retry_after" ||
 		!strings.Contains(*step.Requests[0].ResponseBody, "rate_limited") {
 		t.Errorf("rate_limited = %d %s", a.status, a.body)
 	}
 	a = e.api.do(http.MethodPost, base+"/"+again.ID+"/steps", "")
-	decode(t, a, &step)
+	step = stepOf(t, a)
 	if step.Name != "new_alert" || runRequests(step) != "update:none,reply_in_thread:none" {
 		t.Errorf("tried again = %d %s", a.status, a.body)
 	}
@@ -211,13 +220,13 @@ func TestDestinationTestRunsBridge(t *testing.T) {
 	decode(t, e.api.do(http.MethodPost, base, `{"source":{"kind":"example"},"severity_level":"warning"}`), &windowed)
 	advance(t, r, 240)
 	a = e.api.do(http.MethodPost, base+"/"+windowed.ID+"/steps", "")
-	decode(t, a, &step)
+	step = stepOf(t, a)
 	if runRequests(step) != "update:none,reply_in_thread:none" || step.Requests[0].Request != nil ||
 		step.Requests[0].Error == nil || !strings.Contains(*step.Requests[0].Error, "edit window") {
 		t.Errorf("the same status past the window = %d %s", a.status, a.body)
 	}
 	a = e.api.do(http.MethodPost, base+"/"+windowed.ID+"/steps", "")
-	decode(t, a, &step)
+	step = stepOf(t, a)
 	if runRequests(step) != "message:none,pointer_reply:none" {
 		t.Errorf("a new status past the window = %d %s", a.status, a.body)
 	}
