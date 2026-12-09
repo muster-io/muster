@@ -513,6 +513,10 @@ function maintenanceEndedText(
       return why(t("timeline.maintenance.causes.integrationJoined"));
     case "moved":
       return why(t("timeline.maintenance.causes.moved"));
+    case "attached":
+    case "detached":
+      // The texts of an Attach and a Detach come with the pages of Attach and Detach; until then they show as they are.
+      return why(cause);
     default:
       return why(String(cause));
   }
