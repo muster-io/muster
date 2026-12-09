@@ -8707,6 +8707,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -8748,6 +8749,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -8785,6 +8787,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -8822,6 +8825,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -8859,6 +8863,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -8896,6 +8901,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -8933,6 +8939,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -8974,6 +8981,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -9012,6 +9020,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -9051,6 +9060,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -9091,6 +9101,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                     resolved_at: '2026-10-03T09:58:03Z'
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
@@ -9129,6 +9140,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -9169,6 +9181,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                     owner:
                       id: SR2K9D1VW3MPTE
                       name: Alice Smith
@@ -9217,6 +9230,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                     owner:
                       id: SR2K9D1VW3MPTE
                       name: Alice Smith
@@ -9261,6 +9275,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -9301,6 +9316,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -9341,6 +9357,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                     snooze_until: '2026-10-03T15:00:00Z'
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
@@ -9382,6 +9399,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -9422,6 +9440,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                     owner:
                       id: SR2K9D1VW3MPTE
                       name: Alice Smith
@@ -9467,6 +9486,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -9504,6 +9524,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -9545,6 +9566,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                     owner:
                       id: SR2K9D1VW3MPTE
                       name: Alice Smith
@@ -9589,6 +9611,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                     owner:
                       id: SR2K9D1VW3MPTE
                       name: Alice Smith
@@ -9634,6 +9657,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -9675,6 +9699,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -9715,6 +9740,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
