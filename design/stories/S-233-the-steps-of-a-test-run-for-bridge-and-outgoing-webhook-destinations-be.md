@@ -97,8 +97,9 @@ issue: 840
    reply, masking, `rate_limited`, `layout.order`).
 2. Write the webhook stepper for events and template modes. Check: `teststeps_test.go` of `webhooks` (the events with
    `test: true`, the signature, the three templated requests, the extracted id, `both`, a template error).
-3. Register the two types and add the Mention reasons. Check: `testruns_test.go`, `testmentions_test.go`.
-4. Extend the two fakes and write the e2e tests. Check: the Verification below; `make lint-arch`.
+3. Register the two types, keep the State of a step in the run, and name a webhook's Owner by login. Check:
+   `testruns_test.go`, `testmentions_test.go`, `TestIntegrationTestRuns`.
+4. Write the e2e tests; the two fakes already record what they read. Check: the Verification below; `make lint-arch`.
 
 ## Verification
 
