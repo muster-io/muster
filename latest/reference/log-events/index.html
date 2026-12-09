@@ -3779,6 +3779,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#maintenance_window_ended" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>maintenance_window_ended</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#maintenance_window_started" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>maintenance_window_started</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#mattermost_press" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -5566,6 +5588,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#maintenance_window_ended" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>maintenance_window_ended</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#maintenance_window_started" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>maintenance_window_started</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#mattermost_press" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6540,6 +6584,12 @@ the event.</p>
 <h3 id="maintenance_release_unexplained"><code>maintenance_release_unexplained</code><a class="headerlink" href="#maintenance_release_unexplained" title="Permanent link">&para;</a></h3>
 <p>WARN · fields: <code>group</code>, <code>windows</code>, <code>cause</code> · C-34</p>
 <p>An Alert Group kept back by Maintenance windows that are all still active was released at its own moment although no Team or Alert joined it, it did not move and not every window lets Urgent Alert Groups through, which the rules say cannot happen. The release is recorded all the same, so that the change behind it, such as a Snapshot, completes, with cause, here urgent, which names no window's end, naming the first window that kept it back; group is the public_id of the Alert Group and windows how many windows kept it back. Report it with the Alert Group's Timeline and its windows.</p>
+<h3 id="maintenance_window_ended"><code>maintenance_window_ended</code><a class="headerlink" href="#maintenance_window_ended" title="Permanent link">&para;</a></h3>
+<p>INFO · fields: <code>window</code>, <code>object_type</code>, <code>object</code>, <code>cause</code>, <code>affected_count</code> · C-34</p>
+<p>A Maintenance window ended and every Alert Group it kept back was decided again, on whichever replica walked its work row: window, object_type and object name the window and its object as in maintenance_window_started, cause is window_ended at its end, window_closed at an early close or window_deleted at the deletion of its object, and affected_count how many Alert Groups it stopped keeping back; one that another window still keeps back is not counted. A change that lets Urgent Alert Groups through releases them without this line.</p>
+<h3 id="maintenance_window_started"><code>maintenance_window_started</code><a class="headerlink" href="#maintenance_window_started" title="Permanent link">&para;</a></h3>
+<p>INFO · fields: <code>window</code>, <code>object_type</code>, <code>object</code>, <code>affected_count</code> · C-34</p>
+<p>A Maintenance window started and every open Alert Group its object covers was decided, on whichever replica walked its work row: window is the public_id of the window, object_type its object's type (integration, route or team) and object that object's public_id, and affected_count how many Alert Groups it started to keep back, 0 when the window had ended or been closed before its start was walked.</p>
 <h3 id="mattermost_press"><code>mattermost_press</code><a class="headerlink" href="#mattermost_press" title="Permanent link">&para;</a></h3>
 <p>INFO · fields: <code>connection</code>, <code>group</code>, <code>command</code>, <code>outcome</code>, <code>answer</code>, <code>error</code> · C-13</p>
 <p>The callback of a Mattermost Connection received a button press and answered 200 with a JSON object, never with update: connection is the public_id of the Connection, empty when it does not exist; group the public_id of the Alert Group and command the Command, once the signed action id is verified; outcome done or unchanged for a Command that ran; refused, forbidden, not_linked, disabled or not_verified for a press that changed nothing and was answered, a not_verified one only on a post delivered to a Destination of the Connection in the channel of the press; expired for a press on a Reminder whose button was signed by a key that is no longer in the Keyring, answered that the button has expired; test for a press of a test message by a person, answered that nothing changed, and test_press for the bot's own press of it during a Destination test, answered with nothing; invalid_request for a body that is not a press, unknown_connection, or failed, answered once the press is bound to its post; answer how the person was answered: ephemeral_post for an ephemeral post in the channel, or in the Thread of the Root message for a press on a Reminder, ephemeral_text for the text in the callback's answer, shown in the Thread, when that post was not made, absent when nothing was answered; error why the press failed or why its ephemeral post was not sent, masked of secrets, never the 403 of a bot without the permission to make ephemeral posts.</p>
@@ -6562,11 +6612,11 @@ the event.</p>
 <p>WARN · fields: <code>reason</code>, <code>error</code> · C-03</p>
 <p>An OIDC sign-in ended at the sign-in page, or the linking of an OIDC identity at the profile page, with idp_error: the identity provider reported an error, could not be reached through the back channel or its proxy, or answered with an ID token that did not verify. The reason names the step, prefixed with link for a link; the error is masked and carries no token or secret.</p>
 <h3 id="open_group_update_done"><code>open_group_update_done</code><a class="headerlink" href="#open_group_update_done" title="Permanent link">&para;</a></h3>
-<p>INFO · fields: <code>kind</code>, <code>route</code>, <code>destination</code>, <code>team</code>, <code>user</code>, <code>service_account</code>, <code>alert_groups</code> · C-26</p>
-<p>A change of configuration reached the open Alert Groups of its scope: kind is the kind of the change, such as route_minimum_severity; the scope is named by route, destination, team, user or service_account, the public_id of the Route, the Destination, the Team, the User or the Service account, whichever the kind has, and by none for the Organization; alert_groups is how many open Alert Groups it changed.</p>
+<p>INFO · fields: <code>kind</code>, <code>route</code>, <code>destination</code>, <code>team</code>, <code>user</code>, <code>service_account</code>, <code>maintenance_window</code>, <code>alert_groups</code> · C-26</p>
+<p>A change of configuration reached the open Alert Groups of its scope: kind is the kind of the change, such as route_minimum_severity; the scope is named by route, destination, team, user, service_account or maintenance_window, the public_id of the Route, the Destination, the Team, the User, the Service account or the Maintenance window, whichever the kind has, and by none for the Organization; alert_groups is how many open Alert Groups it changed.</p>
 <h3 id="open_group_update_failed"><code>open_group_update_failed</code><a class="headerlink" href="#open_group_update_failed" title="Permanent link">&para;</a></h3>
-<p>WARN · fields: <code>kind</code>, <code>route</code>, <code>destination</code>, <code>team</code>, <code>user</code>, <code>service_account</code>, <code>error</code> · C-26</p>
-<p>A change of configuration could not reach the open Alert Groups of its scope: kind is the kind of the change, route, destination, team, user or service_account names its scope as in open_group_update_done, and error is what failed. Any replica runs it again from the last Alert Group it reached once its lease runs out.</p>
+<p>WARN · fields: <code>kind</code>, <code>route</code>, <code>destination</code>, <code>team</code>, <code>user</code>, <code>service_account</code>, <code>maintenance_window</code>, <code>error</code> · C-26</p>
+<p>A change of configuration could not reach the open Alert Groups of its scope: kind is the kind of the change, route, destination, team, user, service_account or maintenance_window names its scope as in open_group_update_done, and error is what failed. Any replica runs it again from the last Alert Group it reached once its lease runs out.</p>
 <h3 id="organization_created"><code>organization_created</code><a class="headerlink" href="#organization_created" title="Permanent link">&para;</a></h3>
 <p>INFO · fields: <code>organization</code> · C-02</p>
 <p>The first start created the Organization with the defaults of its settings and its outbound address policy.</p>
