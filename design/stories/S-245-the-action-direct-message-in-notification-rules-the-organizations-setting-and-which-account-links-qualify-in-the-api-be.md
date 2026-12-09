@@ -55,7 +55,7 @@ acceptance:
   - "[C-43.FR-1, C-43.FR-4] Until S-254 offers the action, the editor of C-41 keeps an action of a kind it does not know, `direct_message` included, with its fields: it shows the kind's name as the read gives it, moves and removes it, never shows it as a Mention, and sends it back with its `account_link_id` unchanged, so that saving rules from the web neither re-points the action nor gets a `422` (`notification-rule-editor.test.ts`, `notification-rule-list.test.tsx`, `notification-rule-preview.test.tsx`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 930
 ---
 
 # S-245. The action Direct message in Notification rules, the Organization's setting and which Account links qualify, in the API (BE)

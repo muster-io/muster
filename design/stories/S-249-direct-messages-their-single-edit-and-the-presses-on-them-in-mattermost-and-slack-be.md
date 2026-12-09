@@ -48,7 +48,7 @@ acceptance:
   - "[C-43.FR-24, C-23.FR-3] The Request log masks the person's Mattermost user id in `GET /api/v4/users/{user_id}` and in the body of `POST /api/v4/channels/direct`, and the Slack `U…` id and the `D…` channel of a direct message in `chat.postMessage` and `chat.update`, in requests and answers, as a gateway's contact is (`mask_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 934
 ---
 
 # S-249. Direct messages, their single edit and the presses on them in Mattermost and Slack (BE)

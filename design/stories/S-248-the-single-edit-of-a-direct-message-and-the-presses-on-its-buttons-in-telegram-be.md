@@ -47,7 +47,7 @@ acceptance:
   - "[C-43.FR-24, C-18.FR-6, C-43.AC-12] Once the Account link of a sent direct message is removed — by the person, an Admin or the User's deletion — the row keeps its ids, its `account_link_id` is null, it is never edited, and Muster deletes no message in the messenger, before or after (`directmessages_integration_test.go`, `test/e2e/direct_messages_telegram_presses_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 933
 ---
 
 # S-248. The single edit of a direct message and the presses on its buttons in Telegram (BE)

@@ -51,7 +51,7 @@ acceptance:
   - "[C-42.FR-8] Playing a chain, which shows a direct-message action since S-246 — \"would send a direct message to @{login} in {messenger}\" or why it would not —, adds to it the link's unreachable mark: an action through a link marked `bot_blocked`, `account_unavailable` or `direct_messages_not_accepted` still reads \"would send\", since Muster still tries (C-43.FR-19), with the reason the last one failed; playing writes, sends and counts nothing, as every play (`play_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 938
 ---
 
 # S-253. Unreachable Account links, the reachability warnings of Schedules, and direct messages in Who was Paged and the accelerated run (BE)
