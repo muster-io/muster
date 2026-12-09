@@ -226,10 +226,10 @@ func TestAttachTakesTheMainStatus(t *testing.T) {
 			m.Status, m.SnoozeUntil, m.SnoozedByServiceAccountID = "snoozed", ts(until), i8(robotID)
 		}, func(h *harness, g *dbgen.LockGroupsRow) { h.acknowledge(g) },
 			want{status: StatusSnoozed, snoozeUntil: &until, snoozedBy: robotID, snoozedByRobt: true, previous: owner}},
-		{"firing to one snoozed with no end", func(h *harness, m *dbgen.LockGroupsRow) {
+		{"firing to one snoozed with no end", func(_ *harness, m *dbgen.LockGroupsRow) {
 			m.Status, m.SnoozeNoEnd, m.SnoozedByUserID = "snoozed", true, i8(owner)
 		}, func(*harness, *dbgen.LockGroupsRow) {}, want{status: StatusSnoozed, noEnd: true, snoozedBy: owner}},
-		{"snoozed to one snoozed for longer", func(h *harness, m *dbgen.LockGroupsRow) {
+		{"snoozed to one snoozed for longer", func(_ *harness, m *dbgen.LockGroupsRow) {
 			m.Status, m.SnoozeUntil, m.SnoozedByUserID = "snoozed", ts(until), i8(bobID)
 		}, func(h *harness, g *dbgen.LockGroupsRow) { h.snooze(g, t0.Add(time.Hour), false) },
 			want{status: StatusSnoozed, snoozeUntil: &until, snoozedBy: bobID}},
@@ -480,6 +480,13 @@ func TestAttachPermissionAndLookups(t *testing.T) {
 	if !strings.Contains(h.log.String(), `"event":"command_executed","command":"attach","group":"`+g.PublicID+
 		`","actor":"SAAAAAAAAAAA20","transport":"api","outcome":"done"`) {
 		t.Errorf("log %s", h.log)
+	}
+	// Attach and Detach have no bulk form in this story: the bulk Attach is S-206's.
+	for _, cmd := range []Command{CommandAttach, CommandDetach} {
+		if _, err := h.svc.Bulk(t.Context(), robotAttacher, BulkRequest{Command: cmd, IDs: []string{g.PublicID}}); code(
+			err) != "/command invalid_format" {
+			t.Errorf("bulk %s = %v", cmd, err)
+		}
 	}
 }
 

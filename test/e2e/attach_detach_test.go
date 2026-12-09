@@ -295,8 +295,9 @@ func TestAttachDetach(t *testing.T) {
 			wg.Go(func() { statuses[i] = post(t, r.App, ivanToken, pair[0], pair[1]) })
 		}
 		wg.Wait()
-		if !(statuses[0] == http.StatusOK && statuses[1] == http.StatusConflict) &&
-			!(statuses[1] == http.StatusOK && statuses[0] == http.StatusConflict) {
+		one := (statuses[0] == http.StatusOK && statuses[1] == http.StatusConflict) ||
+			(statuses[1] == http.StatusOK && statuses[0] == http.StatusConflict)
+		if !one {
 			t.Fatalf("run %d: crossing attaches = %v", run, statuses)
 		}
 	}

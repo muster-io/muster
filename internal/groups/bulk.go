@@ -54,7 +54,8 @@ type BulkItem struct {
 func (s *Service) Bulk(ctx context.Context, c Caller, r BulkRequest) ([]BulkItem, error) {
 	switch r.Command {
 	case CommandAcknowledge, CommandResolve, CommandSnooze, CommandUnsnooze:
-	case CommandUnacknowledge, CommandUnresolve, CommandStillOnIt, CommandAddNote:
+	case CommandUnacknowledge, CommandUnresolve, CommandStillOnIt, CommandAddNote, CommandAttach, CommandDetach:
+		// The bulk Attach comes with S-206.
 		return nil, &FieldError{Pointer: "/command", Code: CodeInvalid, Detail: "This command has no bulk form."}
 	default:
 		return nil, &FieldError{Pointer: "/command", Code: CodeInvalid, Detail: "No such command."}
@@ -78,7 +79,8 @@ func (s *Service) Bulk(ctx context.Context, c Caller, r BulkRequest) ([]BulkItem
 		a.end = r.Snooze
 	case CommandResolve:
 		a.note = r.Note
-	case CommandAcknowledge, CommandUnacknowledge, CommandUnresolve, CommandUnsnooze, CommandStillOnIt, CommandAddNote:
+	case CommandAcknowledge, CommandUnacknowledge, CommandUnresolve, CommandUnsnooze, CommandStillOnIt, CommandAddNote,
+		CommandAttach, CommandDetach:
 	}
 	if err := a.check("/snooze", s.clock.Now()); err != nil {
 		return nil, err
