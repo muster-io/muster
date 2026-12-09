@@ -20,9 +20,9 @@ import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
-  getDestinationTestRun,
   getGetDestinationQueryKey,
   getGetDestinationTestRunQueryKey,
+  getGetDestinationTestRunQueryOptions,
   getListDestinationsQueryKey,
   useCreateDestinationTestRun,
   useCreateDestinationTestRunStep,
@@ -190,15 +190,20 @@ export function DestinationStepTest({
           readHealth();
         }
       },
-      onError: (err) => {
+      onError: (err, { runId: stepRunId }) => {
         if (isGone(err)) {
           endRun("expired");
           return;
         }
         if (isApiError(err) && err.status === 409) {
-          // Another call made a step of this run: the page reads the run again and shows its steps.
+          // Another call made a step of this run: the page reads the run again, through the cache that the reading
+          // for presses shares, and shows its steps.
           setProblem(t("destinationTest.run.inProgress"));
-          getDestinationTestRun(destination.id, runId)
+          queryClient
+            .fetchQuery({
+              ...getGetDestinationTestRunQueryOptions(destination.id, stepRunId),
+              staleTime: 0,
+            })
             .then((read) =>
               setRun((r) =>
                 r === null || r.id !== read.id
