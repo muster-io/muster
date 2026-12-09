@@ -361,6 +361,15 @@ Alert Groups that a Maintenance window started to keep back, at their creation, 
 
 - `route` (entity): the public_id of the route
 
+### `muster_maintenance_released_total`
+
+counter · labels: `route`, `outcome` · C-34 · exported by every replica
+
+Alert Groups that no Maintenance window keeps back any more, by Route and outcome: published (first published at the release), updated (published before the window) or resolved (resolved while kept back).
+
+- `route` (entity): the public_id of the route
+- `outcome`: `published`, `updated`, `resolved` — what the release did
+
 ### `muster_notification_gateway_broken`
 
 gauge · labels: `connection` · C-30 · exported by the Leader only
