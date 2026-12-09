@@ -356,7 +356,8 @@ never sent.
 :   `notify`: true while the Alert Group is firing and nobody owns it; false while it is acknowledged, snoozed or
     resolved. No Maintenance window keeps the Alert Group back any more — a window ended, was closed early, was changed
     or was deleted with its object, the Alert Group became Urgent, a Team or an Alert of another Integration joined it,
-    or it moved to another Route — and `alert_group.kept_back` is `false` from this event on.
+    or it moved to another Route — and `alert_group.kept_back` is `false` from this event on; see
+    [What happens at the end](../concepts/maintenance-windows.md#what-happens-at-the-end).
 
 The event `test` is sent only by a Destination test: it carries `test: true` and `sequence` 0 and belongs to no Alert
 Group's order.
@@ -429,9 +430,10 @@ chain goes on with its next step.
 
 ### Maintenance windows
 
-While a Maintenance window keeps an Alert Group back, nothing new is delivered for it to a messenger or to an outgoing
-webhook in the template mode, but the events mode is not held back: the Destination receives every event of the Alert
-Group as usual, `created`, `maintenance_started` and `maintenance_ended` included, each with `alert_group.kept_back`.
+While a [Maintenance window](../concepts/maintenance-windows.md) keeps an Alert Group back, nothing new is delivered
+for it to a messenger or to an outgoing webhook in the template mode, but the events mode is not held back: the
+Destination receives every event of the Alert Group as usual, `created`, `maintenance_started` and `maintenance_ended`
+included, each with `alert_group.kept_back`.
 
 - `maintenance_started` comes when a window starts to keep the Alert Group back, `notify` false; `kept_back` is
   `true` on it and on every event after it until `maintenance_ended`.

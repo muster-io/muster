@@ -1425,6 +1425,8 @@
       
         
       
+        
+      
     
     
     
@@ -1877,6 +1879,33 @@
     
   
   Escalation chains
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../maintenance-windows/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Maintenance windows
 
     
   </span>
@@ -3218,6 +3247,10 @@ brought it: the Team label or a Team matcher. They only grow, and they do not ch
 delivered, unless its Route delivers to the Teams
 (<a href="../routing-to-teams/#also-to-the-teams-from-the-label">Routing to Teams</a>). The list filters by Team, and <strong>My
 Teams</strong> shows those of the Teams you are in.</dd>
+<dt>Kept back</dt>
+<dd>Whether a <a href="../maintenance-windows/">Maintenance window</a> keeps it back: it is then ingested and grouped and its status
+changes as usual, but nothing new is delivered for it and no Escalation chain runs on it. Its page says which
+windows keep it back, and the list has the badge and the filter <strong>Kept back</strong>.</dd>
 <dt>Alerts</dt>
 <dd>One entry per fingerprint, firing first, resolved ones struck through with their reason.</dd>
 <dt>Timeline</dt>
@@ -3383,7 +3416,8 @@ only in Muster. Its page, the list, the statistics and the Timeline still work.<
 <p>The Timeline of an Alert Group shows, in order: Alerts added, resolved, replaced and continued; status changes with the
 actor and the Transport; Reopens; Notes; Takeovers; ack timeout notices, Reminders and their answers; use of the
 Fallback template; delivery events such as a Publication, a possible duplicate or a delivery that was Not delivered;
-moves to the Default route; and the periods when Muster itself was down. Each entry that records something Muster might
+moves to the Default route; when a <a href="../maintenance-windows/">Maintenance window</a> started and stopped keeping it back;
+and the periods when Muster itself was down. Each entry that records something Muster might
 tell people also shows whether it was Loud and whom it Mentioned.</p>
 <p>You can filter the Timeline by kind and read it oldest first or newest first. Notes belong to it: Responders and Admins
 can add one, up to 4,000 characters (<code>alert_group.note_max_length</code>).</p>
@@ -3399,6 +3433,8 @@ It has four views, chosen under <strong>Show</strong>: <strong>By route</strong>
 give, for each Route, Integration or Team, the number of Alert Groups and the median and the 95th percentile of the
 time to acknowledge and of the time to resolve. <strong>By people</strong> shows who did the acknowledging and the resolving. Days
 are split in your time zone. Everyone who can read Alert Groups sees every view and filter; Teams limit nothing.</p>
+<p>An Alert Group that a Maintenance window kept back counts like any other: its time to acknowledge runs from its start,
+the window included (<a href="../maintenance-windows/#statistics">Maintenance windows</a>).</p>
 <p>The period counts the Alert Groups that <strong>started</strong> in it, not those that were open during it. Choose the <strong>Period</strong> —
 <strong>Last 7 days</strong>, <strong>Last 30 days</strong>, <strong>Last 90 days</strong> or <strong>Custom</strong>. The Home page sums up the same numbers in its
 <a href="#dashboard">dashboard</a>.</p>

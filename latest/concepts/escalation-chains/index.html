@@ -17,7 +17,7 @@
         <link rel="prev" href="../notification-rules/">
       
       
-        <link rel="next" href="../mentions/">
+        <link rel="next" href="../maintenance-windows/">
       
       
         
@@ -1425,6 +1425,8 @@
       
         
       
+        
+      
     
     
     
@@ -2022,6 +2024,33 @@
   
 </nav>
       
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../maintenance-windows/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Maintenance windows
+
+    
+  </span>
+  
+  
+
+      </a>
     </li>
   
 
@@ -3653,7 +3682,7 @@ start.</p>
 <td>Every chain stops</td>
 </tr>
 <tr>
-<td>A Maintenance window: it starts to keep the Alert Group back, it stops keeping it back, or a Team joins it</td>
+<td>A <a href="../maintenance-windows/">Maintenance window</a>: it starts to keep the Alert Group back, it stops keeping it back, or a Team joins it</td>
 <td>Becoming kept back stops every chain, as at a start-over; when it stops being kept back while firing and nobody owns it, the chains that apply start over at their first step; a Team that joins, in a window or not, stops none</td>
 </tr>
 </tbody>
@@ -3672,7 +3701,8 @@ keeps it back any more while it is firing and nobody owns it, its chains start o
 same moment as the Thread reply of the end for one published before the window; one never published starts them at its
 first Publication then, or at once when no Destination can publish it. One acknowledged or snoozed during the window
 starts none. An Alert Group created during a window on a Route with a chain and no Destination does not start its
-chain at its creation: it starts it when the window ends.</p>
+chain at its creation: it starts it when the window ends. <a href="../maintenance-windows/">Maintenance windows</a> says which
+Alert Groups a window keeps back and what happens at its end.</p>
 <p>Each run keeps the steps its chain had when it started, until it stops or starts over: a change of the chain applies to
 the runs that start after it. A step that Pages or sends, limited to Working hours, is skipped outside the Working hours
 of the chain's owning Team, else the Organization's; a step whose Severity condition the Alert Group does not meet, a

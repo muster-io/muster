@@ -76,6 +76,7 @@
 - [Schedules](https://muster-io.github.io/muster/latest/concepts/schedules.md): A **Schedule** says who in a Team is On-call and when.
 - [Notification rules](https://muster-io.github.io/muster/latest/concepts/notification-rules.md): A **Notification rule** says how a Page reaches a person.
 - [Escalation chains](https://muster-io.github.io/muster/latest/concepts/escalation-chains.md): An **Escalation chain** Pages more and more people while an Alert Group stays firing.
+- [Maintenance windows](https://muster-io.github.io/muster/latest/concepts/maintenance-windows.md): A **Maintenance window** says ahead of a deploy or an upgrade that the Alerts of an Integration, a…
 - [Whom a message mentions](https://muster-io.github.io/muster/latest/concepts/mentions.md): Mention entries say who is mentioned.
 
 ### Operations
@@ -130,8 +131,8 @@ The full text, one file per section of the document map; [`llms-full.txt`](https
 - [Configure](https://muster-io.github.io/muster/latest/llms-full-configure.txt): 3 pages, about 15955 tokens.
 - [Integrations](https://muster-io.github.io/muster/latest/llms-full-integrations.txt): 3 pages, about 11363 tokens.
 - [Messengers](https://muster-io.github.io/muster/latest/llms-full-messengers.txt): 10 pages, about 71734 tokens.
-- [Outgoing webhooks](https://muster-io.github.io/muster/latest/llms-full-outgoing-webhooks.txt): 3 pages, about 14921 tokens.
+- [Outgoing webhooks](https://muster-io.github.io/muster/latest/llms-full-outgoing-webhooks.txt): 3 pages, about 14973 tokens.
 - [Sign-in](https://muster-io.github.io/muster/latest/llms-full-sign-in.txt): 5 pages, about 11445 tokens.
-- [Concepts](https://muster-io.github.io/muster/latest/llms-full-concepts.txt): 14 pages, about 73227 tokens.
+- [Concepts](https://muster-io.github.io/muster/latest/llms-full-concepts.txt): 15 pages, about 79434 tokens.
 - [Operations](https://muster-io.github.io/muster/latest/llms-full-operations.txt): 26 pages, about 32456 tokens.
 - [Reference](https://muster-io.github.io/muster/latest/llms-full-reference.txt): 8 pages, about 34284 tokens.

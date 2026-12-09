@@ -1,0 +1,3792 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Alert grouping and on-call after Alertmanager">
+      
+      
+      
+        <link rel="canonical" href="https://muster-io.github.io/muster/concepts/maintenance-windows/">
+      
+      
+      
+        <link rel="prev" href="../escalation-chains/">
+      
+      
+        <link rel="next" href="../mentions/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../brand/muster-mark-tile.svg">
+      <meta name="generator" content="zensical-0.0.73">
+    
+    
+      
+        <title>Maintenance windows - Muster</title>
+      
+    
+    
+      
+        
+      
+      <link rel="stylesheet" href="../../assets/stylesheets/modern/main.4ab2de0c.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/screenshots.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce(((e,t)=>(e<<5)-e+t.charCodeAt(0)),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer" aria-hidden="true"></label>
+    <div data-md-component="skip">
+      <a href="#__skip" class="md-skip">
+        Skip to content
+      </a>
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+      <div data-md-color-scheme="default" data-md-component="outdated" hidden>
+        
+      </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Muster" class="md-header__button md-logo" aria-label="Muster" data-md-component="logo">
+      
+  <img src="../../brand/muster-mark.svg" alt="Muster">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-menu" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16"/></svg>
+      <span class="md-visually-hidden">Navigation</span>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Muster
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Maintenance windows
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg>
+          <span class="md-visually-hidden">Search</span>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog" aria-label="Search">
+  <button type="button" class="md-search__button">
+    Search
+  </button>
+</div>
+      
+    
+    <div class="md-header__source">
+      
+        <a href="https://github.com/muster-io/muster" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.3.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2026 Fonticons, Inc.--><path fill="currentColor" d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    muster-io/muster
+  </div>
+</a>
+      
+    </div>
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Muster" class="md-nav__button md-logo" aria-label="Muster" data-md-component="logo">
+      
+  <img src="../../brand/muster-mark.svg" alt="Muster">
+
+    </a>
+    Muster
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/muster-io/muster" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.3.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2026 Fonticons, Inc.--><path fill="currentColor" d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    muster-io/muster
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Home
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../quick-start/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Quick start
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../first-alert/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  First alert in a messenger
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Install
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_4">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Install
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/helm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Install with Helm
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/database/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The database
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/versions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Requirements and tested versions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Configure
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_5">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Configure
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configure/messages-and-templates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Messages and templates
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configure/organization/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Organization settings
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configure/api-tokens/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  API tokens and automation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Integrations
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_6">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Integrations
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../integrations/alertmanager/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect Alertmanager
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../integrations/grafana/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect Grafana
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../integrations/heartbeat/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Heartbeat
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../messengers/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Messengers
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_7" id="__nav_7_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_7">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Messengers
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/mattermost/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect Mattermost
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/telegram/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect Telegram
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/telegram-restricted-networks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Telegram in restricted networks
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/slack/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect Slack
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/proxies/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Proxies
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/bridge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect a messenger through a bridge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/write-a-bridge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Write a bridge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/notification-gateways/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Notification gateways
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/account-links/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Link your messenger accounts
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Outgoing webhooks
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_8">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Outgoing webhooks
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../outgoing-webhooks/events/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Outgoing webhook: events mode
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../outgoing-webhooks/templates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Outgoing webhook: template mode
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../outgoing-webhooks/recipes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Recipes
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../sign-in/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sign-in
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_9" id="__nav_9_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_9">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Sign-in
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sign-in/oidc-keycloak/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sign-in with Keycloak
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sign-in/oidc-gitlab/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sign-in with GitLab
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sign-in/totp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  TOTP
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sign-in/closed-networks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Closed networks
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_10" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Concepts
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="true">
+            <label class="md-nav__title" for="__nav_10">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Concepts
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../alert-groups/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Alert Groups
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../routes-and-group-keys/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Routes and Group keys
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../snapshot-semantics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Snapshot semantics
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../loud-and-quiet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Loud and Quiet
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../statuses-and-commands/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Statuses and commands
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../broken-destinations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Broken Destinations
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../teams/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Teams
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../routing-to-teams/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Routing to Teams
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../how-an-alert-reaches-people/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  How an alert reaches people
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../what-critical-changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  What critical changes
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../schedules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Schedules
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../notification-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Notification rules
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../escalation-chains/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Escalation chains
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Maintenance windows
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="././" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Maintenance windows
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#what-a-window-is" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        What a window is
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#who-can-open-one" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Who can open one
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#in-the-web-ui" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        In the web UI
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#which-alert-groups-it-keeps-back" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Which Alert Groups it keeps back
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Which Alert Groups it keeps back">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-shared-alert-group" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        A shared Alert Group
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#when-it-is-decided" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        When it is decided
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-internal-alerts-of-an-integration" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        The Internal alerts of an Integration
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#while-an-alert-group-is-kept-back" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        While an Alert Group is kept back
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#urgent-alert-groups" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Urgent Alert Groups
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-happens-at-the-end" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        What happens at the end
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#statistics" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Statistics
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#from-ci" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        From CI
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#scheduled-windows" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Scheduled windows
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mentions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Whom a message mentions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Operations
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_11">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Operations
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/backup-and-restore/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Backup and restore
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/upgrades/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Upgrades
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/key-rotation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Key rotation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/high-availability/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  High availability
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/monitoring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Monitoring
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/outgoing-heartbeat/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Outgoing heartbeat
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The command line
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/request-log/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Request log
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_11_9" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../operations/runbooks/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Runbooks
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_11_9" id="__nav_11_9_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        
+          <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_11_9_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_11_9">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Runbooks
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterDown/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterDown
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterNoLeader/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterNoLeader
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterDeliveryFailing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterDeliveryFailing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterDestinationBroken/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterDestinationBroken
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterHeartbeatLost/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterHeartbeatLost
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterNotificationGatewayBroken/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterNotificationGatewayBroken
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterDeliverySlow/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterDeliverySlow
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterDeliveryQueueGrowing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterDeliveryQueueGrowing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterIngestBacklog/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterIngestBacklog
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterIngestRejected/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterIngestRejected
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterIngestSnapshotFailed/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterIngestSnapshotFailed
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterTemplateError/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterTemplateError
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterClockSkew/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterClockSkew
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterLoginFailures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterLoginFailures
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterScheduleGap/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterScheduleGap
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterSnapshotTruncated/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterSnapshotTruncated
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterOIDCSecretExpiring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterOIDCSecretExpiring
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../reference/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reference
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_12" id="__nav_12_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_12_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_12">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Reference
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/metrics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Metrics
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/log-events/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Log events
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/internal-alerts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Internal alerts
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/environment/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Environment variables
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/chart-values/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Chart values
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  API
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/bridge-protocol/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Bridge protocol
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  
+                    
+                    
+                    
+                      
+                    
+                    
+                      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+                      <div class="md-sidebar-button__wrapper">
+                        <label class="md-sidebar-button" for="__toc"></label>
+                      </div>
+                    
+                  
+                  <div class="md-sidebar__inner">
+                    
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#what-a-window-is" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        What a window is
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#who-can-open-one" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Who can open one
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#in-the-web-ui" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        In the web UI
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#which-alert-groups-it-keeps-back" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Which Alert Groups it keeps back
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Which Alert Groups it keeps back">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-shared-alert-group" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        A shared Alert Group
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#when-it-is-decided" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        When it is decided
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-internal-alerts-of-an-integration" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        The Internal alerts of an Integration
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#while-an-alert-group-is-kept-back" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        While an Alert Group is kept back
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#urgent-alert-groups" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Urgent Alert Groups
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-happens-at-the-end" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        What happens at the end
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#statistics" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Statistics
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#from-ci" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        From CI
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#scheduled-windows" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Scheduled windows
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                <a id="__skip" tabindex="-1"></a>
+                
+                  
+
+  
+  
+
+
+<h1 id="maintenance-windows">Maintenance windows<a class="headerlink" href="#maintenance-windows" title="Permanent link">&para;</a></h1>
+<p>A <strong>Maintenance window</strong> says ahead of a deploy or an upgrade that the Alerts of an Integration, a Route or a Team are
+expected. While a window keeps an Alert Group back, Muster goes on ingesting and grouping its Alerts and its status
+changes as usual, but nothing new is delivered for it and no Escalation chain Pages anyone. When the window ends, the
+Alert Groups still firing are published with a mark and their chains start over; those that resolved meanwhile are
+never posted. One Team's window never keeps back an Alert Group that another Team shares.</p>
+<p>Windows are opened in the web UI, on the page of their Integration, Route or Team, and through the API under
+<code>/api/v1/maintenance-windows</code>, listed in the <a href="../../reference/api/">API reference</a>. A pipeline opens one before a deploy
+and closes it after, as <a href="#from-ci">From CI</a> shows.</p>
+<h2 id="what-a-window-is">What a window is<a class="headerlink" href="#what-a-window-is" title="Permanent link">&para;</a></h2>
+<p>A Maintenance window has:</p>
+<ul>
+<li>its <strong>object</strong>: exactly one Integration, one Route or one Team, which never changes — another object takes a new
+  window;</li>
+<li>a <strong>start</strong> and an <strong>end</strong>. A window always has an end: it covers its object from now until a time, or over a
+  planned span, such as Saturday 02:00–04:00;</li>
+<li>a <strong>reason</strong>, free text, such as "Deploy of payments-api 2.14";</li>
+<li><strong>Let Urgent Alert Groups through</strong> (<code>maintenance.urgent_passes</code>), off by default
+  (<a href="#urgent-alert-groups">Urgent Alert Groups</a>).</li>
+</ul>
+<p>A window is <strong>planned</strong> before its start, <strong>active</strong> from its start until its end, and <strong>ended</strong> afterwards, by
+Muster's clock. A window lasts at most 7 days and starts at most 90 days ahead (<code>maintenance.limits</code>); a start up to 5
+minutes in the past opens the window now, at that second (<code>maintenance.start_grace</code>), so that a script that sends its
+own "now" is not refused for the time its request took. Several windows may cover one object, and windows may overlap.
+Windows do not repeat (<a href="#scheduled-windows">Scheduled windows</a>).</p>
+<p>What can change depends on the state:</p>
+<ul>
+<li>a planned window changes in every field but its object, or is deleted;</li>
+<li>an active window changes only its end, its reason and Let Urgent Alert Groups through, and is closed early with
+  <strong>End now</strong>, which sets its end to now. It is never deleted, so that the Alert Groups it kept back keep a window to
+  name;</li>
+<li>an ended window no longer changes.</li>
+</ul>
+<p>A refused time gets <code>422</code> at its field: an end that is not after the start or after now, or more than 7 days after the
+start, and a planned start in the past or more than 90 days ahead. The built-in "Muster" Integration takes no window
+(<code>422</code> <code>maintenance_object_builtin</code>), so that Muster's own health is never kept back. Deleting an Integration, a Route or
+a Team closes its active windows and deletes its planned ones.</p>
+<p>A change is saved with <code>If-Match</code>, like every configuration. Opening, changing, closing and deleting a window are
+recorded in the Audit log as <code>maintenance_window.created</code>, <code>maintenance_window.updated</code> and
+<code>maintenance_window.deleted</code>, with the values before and after, the actor and the Transport. The start and the end that
+the clock reaches are no one's action: they are the log events <code>maintenance_window_started</code> and
+<code>maintenance_window_ended</code> (<a href="../../reference/log-events/">Log events</a>) and lifecycle events of the Alert Groups the
+window keeps back. Ended windows are kept as long as the Audit log (<code>retention.audit_log</code>, 1 year), then deleted.</p>
+<h2 id="who-can-open-one">Who can open one<a class="headerlink" href="#who-can-open-one" title="Permanent link">&para;</a></h2>
+<p>Admins and Responders open, plan, change, close and delete windows (<code>maintenance:write</code>); everyone reads them, Viewers
+included (<code>maintenance:read</code>). Permissions stay the same for the whole Organization: a Responder may open a window on any
+Team, whether or not they are in it. A pipeline uses the token of a
+<a href="../../configure/api-tokens/#create-a-service-account">Service account</a> whose Role is Responder.</p>
+<h2 id="in-the-web-ui">In the web UI<a class="headerlink" href="#in-the-web-ui" title="Permanent link">&para;</a></h2>
+<p>The pages of an Integration, a Route and a Team have a section <strong>Maintenance windows</strong>:</p>
+<ul>
+<li><strong>Start maintenance</strong> opens a window from now, for one of the presets — <strong>30 minutes</strong>, <strong>1 hour</strong>, <strong>2 hours</strong> or
+  <strong>4 hours</strong> (<code>maintenance.presets</code>) — or <strong>Until</strong> a time you enter;</li>
+<li><strong>Plan a window</strong> takes a <strong>Start</strong> and an <strong>End</strong>;</li>
+<li>both take a <strong>Reason</strong> and <strong>Let Urgent Alert Groups through</strong>;</li>
+<li>the active and the planned windows are listed with their span, their reason and who opened them, with <strong>End now</strong> and
+  <strong>Change</strong>, and <strong>Delete</strong> for a planned one.</li>
+</ul>
+<p>Times are entered and shown in the time zone of your profile, with the date where it is not today. While a window is
+active, the page says under its title how many Alert Groups its windows keep back: "In a Maintenance window until
+11:45: 1 Alert Group kept back.". On a Team page, the section states the rule of every Team: "Keeps back an Alert Group
+only while every Team of its Alerts is in a Maintenance window: Alert Groups shared with Teams outside a window are still
+delivered."</p>
+<p><img alt="The Team page of payments: under its title the banner In a Maintenance window until 11:45: 1 Alert Group kept back, and the section Maintenance windows with its hint, the active window 09:45 – 11:45 for the deploy of payments-api, opened by the Service account ci, and a window planned for Saturday 02:00 – 04:00" class="screenshot" src="../../assets/screenshots/concepts/maintenance-windows/01-team-section.png" /></p>
+<p><strong>Maintenance windows</strong> in the main navigation lists the active, planned and ended windows of the Organization, the
+latest start first, with their object, start, end, reason and who opened them, filtered by state and by the kind of
+object. A window is opened on the page of its object, which the list links to.</p>
+<h2 id="which-alert-groups-it-keeps-back">Which Alert Groups it keeps back<a class="headerlink" href="#which-alert-groups-it-keeps-back" title="Permanent link">&para;</a></h2>
+<p>An Alert Group is <strong>kept back</strong> while at least one of these rules holds for it and
+<a href="#urgent-alert-groups">Urgent Alert Groups</a> do not let it through:</p>
+<dl>
+<dt>A window of a Route</dt>
+<dd>keeps back every open Alert Group of that Route. An Alert Group moved to the Default route is covered by the
+windows of the Default route from then on.</dd>
+<dt>A window of an Integration</dt>
+<dd>keeps an open Alert Group back only while <strong>every Integration of its Alerts</strong> is in a window, so that the
+maintenance of one Alertmanager never hides a problem that another one reports. An Alert Group with Alerts from
+<code>am-prod</code> and from an Integration outside every window is delivered.</dd>
+<dt>A window of a Team</dt>
+<dd>keeps an Alert Group back, in all its Destinations, the operations Destinations included, only while <strong>every Team
+of the Alert Group</strong> is in a window (<a href="../teams/#which-alerts-belong-to-a-team">Which Alerts belong to a Team</a>). The
+Team that owns its Route is not counted, and an Alert Group without a Team is never kept back by the window of a
+Team.</dd>
+</dl>
+<h3 id="a-shared-alert-group">A shared Alert Group<a class="headerlink" href="#a-shared-alert-group" title="Permanent link">&para;</a></h3>
+<p><code>KubePodCrashLooping</code> fires in production with Alerts of payments and of analytics in one Alert Group, while payments
+deploys under a window on the Team payments. The window does not keep that Alert Group back, because analytics is not in
+a window: it is delivered and its Escalation chains run as usual, so analytics is Paged as usual. An Alert Group whose
+Alerts all belong to payments is kept back meanwhile.</p>
+<p>If an Alert of analytics then joins such an Alert Group of payments alone, analytics becomes one of its Teams and is in
+no window, so the Alert Group stops being kept back: its Timeline names analytics as the cause. Had analytics opened a
+window of its own, its start would keep back the shared Alert Group too, since then every one of its Teams is in a
+window. A Team that joins an Alert Group whose chains run, in a window or not, never stops them.</p>
+<h3 id="when-it-is-decided">When it is decided<a class="headerlink" href="#when-it-is-decided" title="Permanent link">&para;</a></h3>
+<p>Only three moments can make an Alert Group kept back: its creation, a move to another Route, and the start of a window
+that covers it. An open Alert Group that a window covers when the window starts is kept back from then, whether or not
+it was already published. Everything else can only let it go, never keep it back: an Alert or a Team that joins it, its
+becoming Urgent, and the end, a change or the deletion of a window. So a window whose end is extended, or whose Let
+Urgent Alert Groups through is turned off again, does not take back an Alert Group it already let go.</p>
+<h3 id="the-internal-alerts-of-an-integration">The Internal alerts of an Integration<a class="headerlink" href="#the-internal-alerts-of-an-integration" title="Permanent link">&para;</a></h3>
+<p>A window of an Integration also keeps back the Internal alerts about that Integration — <code>MusterHeartbeatLost</code> and
+<code>MusterSnapshotTruncated</code> whose <code>integration</code> label names it — because an upgrade of Alertmanager is the usual reason
+for the window. An Admin plans a window on the Integration <code>am-prod</code> for Saturday 02:00–04:00, an upgrade of
+Alertmanager: from 02:00 the Integration page says how many Alert Groups are kept back, and the <code>MusterHeartbeatLost</code> of
+<code>am-prod</code> that the upgrade raises is kept back too (<a href="../../reference/internal-alerts/">Internal alerts</a>).</p>
+<p>Windows of Routes and Teams keep back Internal alerts like any other Alerts, by the choice of whoever opens them.
+Maintenance windows add no Internal alert of their own.</p>
+<h2 id="while-an-alert-group-is-kept-back">While an Alert Group is kept back<a class="headerlink" href="#while-an-alert-group-is-kept-back" title="Permanent link">&para;</a></h2>
+<p>What goes on:</p>
+<ul>
+<li>Ingestion and grouping: its Alerts join and resolve and are on its page and in the Alerts view, the Reopen window and
+  the Grace period apply, and Muster resolves it when its last Alert resolves. Its Severity level and its Teams follow
+  its Alerts.</li>
+<li>Its status: people Acknowledge, Snooze and Resolve it from the web UI, the API and the buttons of the Root messages it
+  already has, and a Snooze ends. Every change is in its Timeline.</li>
+<li>The Root messages it already has are edited Quietly, so the status they show stays true, and they say "In a
+  Maintenance window until {time}", which follows a change of the window's end. Its
+  <a href="../../configure/messages-and-templates/#preview-on-real-alert-groups">preview</a> and a test message built from it say
+  the same.</li>
+<li>Outgoing webhooks in the events mode receive every event, with <code>kept_back</code> in <code>alert_group</code>
+  (<a href="../../outgoing-webhooks/events/#maintenance-windows">Maintenance windows in the events</a>).</li>
+<li>The Destination test, Destination checks and the direct messages of Account links, which are about no Alert Group.</li>
+</ul>
+<p>What stops:</p>
+<ul>
+<li>Delivery: no Root message is published and no Thread reply is sent — no new Alerts, Reopens, end of a Snooze, rise to
+  Urgent, ack timeout notice, Reminder, Page or reply to its resolution — so nobody is mentioned. An outgoing webhook in
+  the template mode is held like a messenger. A Destination it reaches meanwhile, by a rise in Severity level or a Team
+  that joins, waits for the end.</li>
+<li>Escalation chains: none starts and no step is made — no Page, no action of a
+  <a href="../notification-rules/">Notification rule</a>, no call through a Notification gateway, no <code>escalation_webhook</code>. When a
+  window starts to keep the Alert Group back, its running chains stop, as at a start-over, and so do the runs of the
+  Notification rules they started, so a call waiting for them is not sent
+  (<a href="../escalation-chains/#when-chains-run">When chains run</a>).</li>
+<li>The ack timeout stops and sends no notice. Reminders keep their schedule, but one due while it is kept back is not sent
+  and does not count as unanswered for auto-unacknowledge. Its Assignees and Unclaimed stay as they are.</li>
+<li>Storms: an Alert Group created while kept back counts toward no Storm threshold of its Route and is in no Storm
+  summary.</li>
+</ul>
+<p>A delivered <code>created</code> event of a kept-back Alert Group is not its Publication: a Route whose only Destination is an
+outgoing webhook in the events mode starts no ack timeout and no chain for it until it is no longer kept back.</p>
+<p>The Timeline records the Quiet lifecycle event <code>maintenance_started</code>, without Mentions, naming the windows that keep it
+back, and later <code>maintenance_ended</code> with its cause (<a href="#what-happens-at-the-end">What happens at the end</a>). The Alert
+Group page says why it is kept back, with a link to the object of the window: "Kept back by the Maintenance window of
+payments until 11:45: nothing is delivered and no Escalation chain runs.". The Alert Group list has the badge and the
+filter <strong>Kept back</strong>; the API reads <code>kept_back</code> and <code>maintenance_windows</code> on an Alert Group, and
+<code>GET /api/v1/alert-groups?kept_back=true</code> lists the kept-back ones.</p>
+<p><img alt="The page of the firing Alert Group PaymentsAPIDown of payments with the badge Kept back and the banner Kept back by the Maintenance window of payments until 11:45: nothing is delivered and no Escalation chain runs" class="screenshot" src="../../assets/screenshots/concepts/maintenance-windows/02-alert-group-banner.png" /></p>
+<h2 id="urgent-alert-groups">Urgent Alert Groups<a class="headerlink" href="#urgent-alert-groups" title="Permanent link">&para;</a></h2>
+<p><strong>Let Urgent Alert Groups through</strong> (<code>maintenance.urgent_passes</code>) is a setting of each window, off by default: a new
+window keeps back <a href="../routes-and-group-keys/#urgent">Urgent</a> Alert Groups too. With it on, an Urgent Alert Group is
+delivered, and its Escalation chains run, as usual — but only when <strong>every</strong> window that would keep it back lets Urgent
+Alert Groups through. Under two overlapping windows of which only one lets them through, it stays kept back.</p>
+<ul>
+<li>An Alert Group that such windows keep back stops being kept back as soon as it becomes Urgent, whether by its Alerts
+  or by its Route's <a href="../routes-and-group-keys/#minimum-severity">Minimum severity</a>, and is delivered at once, as
+  <a href="#what-happens-at-the-end">What happens at the end</a> says.</li>
+<li>Turning the setting on in an active window lets go at once the Urgent Alert Groups that it keeps back and that no
+  other window holds; the window keeps running for the others.</li>
+<li>An Alert Group whose Severity level falls below critical again is not kept back again, and turning the setting off
+  again takes back none.</li>
+</ul>
+<p>A window on the Route "Databases" that lets Urgent Alert Groups through publishes a critical Alert Group that arrives
+during it at once, while the warnings of the Route wait for the end of the window.</p>
+<h2 id="what-happens-at-the-end">What happens at the end<a class="headerlink" href="#what-happens-at-the-end" title="Permanent link">&para;</a></h2>
+<p>When Muster's clock reaches a window's end, or a person closes it early, every Alert Group that the window kept back
+is decided again, on any replica: one that another window still keeps back stays so until that one ends. An Alert Group
+that is no longer kept back records the lifecycle event <code>maintenance_ended</code>, which names its cause:</p>
+<dl>
+<dt><code>window_ended</code></dt>
+<dd>A window that kept it back reached its end.</dd>
+<dt><code>window_closed</code></dt>
+<dd>A window that kept it back was closed early with <strong>End now</strong>.</dd>
+<dt><code>window_changed</code></dt>
+<dd>A window that kept it back now lets Urgent Alert Groups through; the window keeps running.</dd>
+<dt><code>window_deleted</code></dt>
+<dd>A window that kept it back was closed with its deleted Integration, Route or Team.</dd>
+<dt><code>urgent</code></dt>
+<dd>It became Urgent, and every window that kept it back lets Urgent Alert Groups through.</dd>
+<dt><code>team_joined</code></dt>
+<dd>A Team in no window joined it, named in the entry.</dd>
+<dt><code>integration_joined</code></dt>
+<dd>An Alert of an Integration that no window covers joined it.</dd>
+<dt><code>moved</code></dt>
+<dd>It moved to another Route.</dd>
+</dl>
+<p><code>maintenance_ended</code> is Loud, with the Mentions of the entries for <code>new_alert_group</code>, when the Alert Group is firing and
+nobody owns it, and Quiet otherwise, whatever the cause, a change of configuration included. What else happens depends on
+the Alert Group:</p>
+<dl>
+<dt>Resolved meanwhile</dt>
+<dd>It is never posted. The delivery state of each Destination where it was never published reads "Not posted: resolved
+during a Maintenance window", the Root messages it had before the window get their final update, and its Timeline
+has the whole story.</dd>
+<dt>Open and never published</dt>
+<dd>It is published in every Destination it reaches now, those it reached meanwhile included, with the mark "Published
+after a Maintenance window that ended at {time}" on its Root messages, or "Published after a Maintenance window"
+when no window ended — for every cause but <code>window_ended</code>, <code>window_closed</code> and <code>window_deleted</code>. It is published
+Loudly, with the Mentions of <code>new_alert_group</code>, when it is firing and nobody owns it, and Quietly in its status when
+it is acknowledged or snoozed, so that every Destination shows its open problems and their Owners. This is its first
+Publication: where it is firing and nobody owns it, its ack timeout and its chains start at it, as they do for any
+new Alert Group; where no Destination can publish it, its chains start when it stops being kept back.</dd>
+<dt>Open and published before the window</dt>
+<dd>Its Root messages are brought to its current state, without the mark of the window. Where it is firing and nobody
+owns it, one Loud Thread reply "The Maintenance window ended: still firing, 3 alerts" — "No longer kept back by a
+Maintenance window: still firing, 3 alerts" when no window ended, as for the mark — is sent in each of its
+Destinations, and its
+Escalation chains, or its ack timeout where no chain applies, start over at their first step, once. The lifecycle
+events recorded meanwhile are not sent one by one. Each Destination it reached meanwhile records
+<code>destination_joined</code>: Loudly, with the Mentions of <code>new_alert_group</code>, if it is firing; Quietly if it is acknowledged
+or snoozed.</dd>
+</dl>
+<p>An Alert Group acknowledged or snoozed during the window starts no chain at the end and gets its Reminders as
+scheduled. The Publications go gradually through the limiters, Urgent Alert Groups first, as after a Storm, and the end
+of a window never starts a Storm: each Alert Group is published on its own, however many are released at once. A Storm
+of the Route that is still active then holds them as it holds any Alert Group that is not Urgent.</p>
+<p>For example, payments deploys under a window until 14:30 and the deploy fails: <code>PaymentsAPIDown</code> still fires at 14:30,
+so its Alert Group is published Loudly in every Destination it reaches, marked "Published after a Maintenance window
+that ended at 14:30", and the chains of payments start at that Publication. Had the deploy succeeded and its Alerts
+resolved before the pipeline closed the window, the Alert Group would never have been posted.</p>
+<p>The metrics <code>muster_maintenance_kept_back_total{route}</code> and <code>muster_maintenance_released_total{route,outcome}</code> count
+the Alert Groups that windows kept back and released (<a href="../../reference/metrics/">Metrics</a>).</p>
+<h2 id="statistics">Statistics<a class="headerlink" href="#statistics" title="Permanent link">&para;</a></h2>
+<p>The <a href="../alert-groups/#statistics">statistics</a> count kept-back Alert Groups like any other. Their time to acknowledge runs
+from their start, the window included: an Alert Group created during a deploy and acknowledged ten minutes after the
+window ended counts the whole wait. Choose a window no longer than the work needs, and close it early when the work is
+done.</p>
+<h2 id="from-ci">From CI<a class="headerlink" href="#from-ci" title="Permanent link">&para;</a></h2>
+<p>A pipeline opens a window before a deploy and closes it after. Create a Service account <code>ci</code> with the Role Responder
+and a token for it (<a href="../../configure/api-tokens/#create-a-service-account">Create a Service account</a>), keep the token in
+the pipeline's secrets as <code>MUSTER_TOKEN</code>, and find the <code>id</code> of the Team, the Route or the Integration to cover, for
+example the Team payments by its slug:</p>
+<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-fsS<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Authorization: Bearer </span><span class="nv">$MUSTER_TOKEN</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$MUSTER</span><span class="s2">/api/v1/teams?q=payments"</span><span class="w"> </span><span class="p">|</span>
+<span class="w">  </span>jq<span class="w"> </span>-r<span class="w"> </span><span class="s1">'.items[] | select(.slug == "payments") | .id'</span>
+</code></pre></div>
+<p>The script opens a window on the Team payments from now for 30 minutes with <code>createMaintenanceWindow</code>, runs the deploy,
+and closes the window with <code>endMaintenanceWindow</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="ch">#!/bin/sh</span>
+<span class="nb">set</span><span class="w"> </span>-eu
+<span class="nv">MUSTER</span><span class="o">=</span>https://muster.example.org
+<span class="nv">TEAM</span><span class="o">=</span>TM4D7K2Q9X1VBN<span class="w">  </span><span class="c1"># the id of the Team payments</span>
+<span class="nv">VERSION</span><span class="o">=</span><span class="m">2</span>.14<span class="w">         </span><span class="c1"># what the pipeline deploys</span>
+
+<span class="c1"># Before the deploy: a window on payments from now for 30 minutes. A start a minute back still opens it now, at</span>
+<span class="c1"># Muster's clock, even if the runner's clock is a little ahead.</span>
+<span class="nv">window</span><span class="o">=</span><span class="k">$(</span>jq<span class="w"> </span>-n<span class="w"> </span>--arg<span class="w"> </span>team<span class="w"> </span><span class="s2">"</span><span class="nv">$TEAM</span><span class="s2">"</span><span class="w"> </span>--arg<span class="w"> </span>reason<span class="w"> </span><span class="s2">"Deploy of payments-api </span><span class="nv">$VERSION</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span><span class="s1">'{object: {type: "team", id: $team}, start: (now - 60 | todate), end: (now + 1800 | todate), reason: $reason}'</span><span class="w"> </span><span class="p">|</span>
+<span class="w">  </span>curl<span class="w"> </span>-fsS<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span><span class="s2">"</span><span class="nv">$MUSTER</span><span class="s2">/api/v1/maintenance-windows"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-H<span class="w"> </span><span class="s2">"Authorization: Bearer </span><span class="nv">$MUSTER_TOKEN</span><span class="s2">"</span><span class="w"> </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span>--data-binary<span class="w"> </span>@-<span class="k">)</span>
+<span class="nb">echo</span><span class="w"> </span><span class="s2">"</span><span class="nv">$window</span><span class="s2">"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-r<span class="w"> </span><span class="s1">'"\(.id) \(.state) until \(.end)"'</span>
+<span class="nv">id</span><span class="o">=</span><span class="k">$(</span><span class="nb">echo</span><span class="w"> </span><span class="s2">"</span><span class="nv">$window</span><span class="s2">"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-r<span class="w"> </span><span class="s1">'.id'</span><span class="k">)</span>
+
+./deploy.sh
+
+<span class="c1"># After the deploy: close the window now.</span>
+curl<span class="w"> </span>-fsS<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span><span class="s2">"</span><span class="nv">$MUSTER</span><span class="s2">/api/v1/maintenance-windows/</span><span class="nv">$id</span><span class="s2">/end"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-H<span class="w"> </span><span class="s2">"Authorization: Bearer </span><span class="nv">$MUSTER_TOKEN</span><span class="s2">"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-r<span class="w"> </span><span class="s1">'"\(.id) \(.state) at \(.end)"'</span>
+</code></pre></div>
+<p>The first call answers <code>201</code> with the window, whose <code>state</code> is <code>active</code>: the script prints its <code>id</code>, its state and its
+end, and keeps the <code>id</code>. The second answers <code>200</code> with the window closed: its <code>state</code> is <code>ended</code> and its <code>end</code> is now.
+<code>jq</code> writes the times in UTC; Muster takes any RFC 3339 time with an offset and answers in UTC.</p>
+<ul>
+<li><code>set -e</code> stops the script when the deploy fails, before the window is closed: the window then ends at its end, and
+  the Alert Groups still firing are published at that moment. To hear about a failed deploy at once, close the window
+  whatever the outcome, for example in a <code>trap</code> or in a step of the pipeline that always runs.</li>
+<li>A Viewer's token gets <code>403</code>. A time refused gets <code>422</code> with the field in <code>errors</code>; closing a window that has not
+  started gets <code>409</code> <code>maintenance_window_planned</code>, and one that has already ended <code>409</code> <code>maintenance_window_ended</code>.</li>
+<li>The Audit log records both calls with the Service account as the actor, and the window lists it as "Opened by ci
+  (service account)".</li>
+</ul>
+<p>The Terraform provider has no resource for Maintenance windows yet: until a release of the provider adds one, open and
+plan them through the API as above.</p>
+<h2 id="scheduled-windows">Scheduled windows<a class="headerlink" href="#scheduled-windows" title="Permanent link">&para;</a></h2>
+<p>Windows do not repeat. A recurring window, such as one for an upgrade every Saturday from 02:00 to 04:00, is planned by
+a scheduled job of the CI system that runs a few days before each one and plans that week's window, with a start in the
+future, at most 90 days ahead, and a length of at most 7 days. The same call as above plans it, with the times of the
+time zone that <code>TZ</code> names, such as <code>TZ=Europe/Berlin</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="nv">start</span><span class="o">=</span><span class="k">$(</span>date<span class="w"> </span>-d<span class="w"> </span><span class="s1">'02:00 next saturday'</span><span class="w"> </span>+%Y-%m-%dT%H:%M:%S%:z<span class="k">)</span>
+<span class="nv">end</span><span class="o">=</span><span class="k">$(</span>date<span class="w"> </span>-d<span class="w"> </span><span class="s1">'04:00 next saturday'</span><span class="w"> </span>+%Y-%m-%dT%H:%M:%S%:z<span class="k">)</span>
+jq<span class="w"> </span>-n<span class="w"> </span>--arg<span class="w"> </span>team<span class="w"> </span><span class="s2">"</span><span class="nv">$TEAM</span><span class="s2">"</span><span class="w"> </span>--arg<span class="w"> </span>start<span class="w"> </span><span class="s2">"</span><span class="nv">$start</span><span class="s2">"</span><span class="w"> </span>--arg<span class="w"> </span>end<span class="w"> </span><span class="s2">"</span><span class="nv">$end</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span><span class="s1">'{object: {type: "team", id: $team}, start: $start, end: $end, reason: "Weekly database upgrade"}'</span><span class="w"> </span><span class="p">|</span>
+<span class="w">  </span>curl<span class="w"> </span>-fsS<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span><span class="s2">"</span><span class="nv">$MUSTER</span><span class="s2">/api/v1/maintenance-windows"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-H<span class="w"> </span><span class="s2">"Authorization: Bearer </span><span class="nv">$MUSTER_TOKEN</span><span class="s2">"</span><span class="w"> </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span>--data-binary<span class="w"> </span>@-<span class="w"> </span><span class="p">|</span>
+<span class="w">  </span>jq<span class="w"> </span>-r<span class="w"> </span><span class="s1">'"\(.id) \(.state) \(.start)"'</span>
+</code></pre></div>
+<p><code>date -d</code> is GNU <code>date</code>, as on the usual Linux runners. The window is listed as planned on the page of its object and
+under <strong>Maintenance windows</strong> until its start; a window no longer needed is deleted before it starts, with <strong>Delete</strong> or
+<code>deleteMaintenanceWindow</code>.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-circle-arrow-up" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4M12 16V8"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Copyright The Muster Authors
+    </div>
+  
+  
+    Made with
+    <a href="https://zensical.org/" target="_blank" rel="noopener">
+      Zensical
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog" role="status" aria-atomic="true">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      
+      
+        
+        
+      <script id="__config" type="application/json">{"annotate":null,"base":"../..","features":["navigation.sections","navigation.indexes","navigation.top","search.suggest","search.highlight","content.code.copy"],"redirect":null,"search":"../../assets/javascripts/workers/search.c47bb847.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"provider":"mike"}}</script>
+    
+    
+  
+  
+      <script src="../../assets/javascripts/bundle.77dd0ce9.min.js"></script>
+      
+    
+
+  </body>
+</html>
