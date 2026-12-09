@@ -11,7 +11,7 @@ export interface BulkCommandItem {
   number?: number | null;
   outcome: BulkOutcome;
   /**
-     * Stable code of a result other than `done` and `unchanged`: with `refused`, a `command-refused` code such as `already_resolved` or `owner_must_be_user` (Acknowledge by a Service account); with `skipped`, `owned_by_other` for an Acknowledge skipped because another user owns the Alert Group; with `failed`, `not_found` for an id that names no Alert Group the caller may see.
+     * Stable code of a result other than `done` and `unchanged`: with `refused`, a `command-refused` code such as `already_resolved`, `owner_must_be_user` (Acknowledge by a Service account), `alert_group_attached` (an Alert Group attached to a main one) or a code of `attachAlertGroup` with `attach`; with `skipped`, `owned_by_other` for an Acknowledge skipped because another user owns the Alert Group; with `failed`, `not_found` for an id that names no Alert Group the caller may see.
      * @nullable
      */
   code?: string | null;

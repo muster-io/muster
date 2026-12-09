@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -62,6 +63,8 @@ type fakeFilter struct {
 	unclaimed     pgtype.Bool
 	keptBack      pgtype.Bool
 	assignee      pgtype.Int8
+	attached      pgtype.Bool
+	attachedTo    pgtype.Int8
 }
 
 func (f *fakeDB) matches(g *dbgen.LockGroupsRow, p fakeFilter) bool {
@@ -113,6 +116,12 @@ func (f *fakeDB) matches(g *dbgen.LockGroupsRow, p fakeFilter) bool {
 	if p.keptBack.Valid && g.KeptBack != p.keptBack.Bool {
 		return false
 	}
+	if p.attached.Valid && g.AttachedToID.Valid != p.attached.Bool {
+		return false
+	}
+	if p.attachedTo.Valid && (!g.AttachedToID.Valid || g.AttachedToID.Int64 != p.attachedTo.Int64) {
+		return false
+	}
 	if p.assignee.Valid && !slices.ContainsFunc(f.pages.assignees, func(a *fakeAssignee) bool {
 		return a.group == g.ID && a.user == p.assignee.Int64
 	}) {
@@ -152,7 +161,8 @@ func (f *fakeDB) listRow(g *dbgen.LockGroupsRow) listRow {
 		SnoozeUntil: g.SnoozeUntil, SnoozedByUserID: g.SnoozedByUserID,
 		SnoozedByServiceAccountID: g.SnoozedByServiceAccountID, NewerPublicID: newerID, NewerNumber: newerNumber,
 		RouteDeleted: r.deleted, DeliveryProblem: f.problems[g.ID], Unclaimed: g.Unclaimed,
-		ReminderPending: rowReminderPending(g), KeptBack: g.KeptBack}
+		ReminderPending: rowReminderPending(g), KeptBack: g.KeptBack, AttachedToID: g.AttachedToID,
+		ResolvedWithID: g.ResolvedWithID}
 	r2.NextNoticeKind, r2.NextNoticeAt = f.nextNotice(g.ID)
 	return r2
 }
@@ -185,7 +195,8 @@ func (f *fakeDB) list(name string, p dbgen.ListGroupsStartedDescParams, changed,
 		severities: p.Severities, urgent: p.Urgent, resolvedBy: p.ResolvedBy, reason: p.ResolveReason,
 		reopened: p.Reopened, contains: p.Contains, pattern: p.Pattern, statuses: p.Statuses, ownerSet: p.OwnerSet,
 		owner: p.OwnerID, snoozedNoEnd: p.SnoozedNoEnd, problem: p.DeliveryProblem,
-		unclaimed: p.Unclaimed, keptBack: p.KeptBack, assignee: p.Assignee}
+		unclaimed: p.Unclaimed, keptBack: p.KeptBack, assignee: p.Assignee, attached: p.Attached,
+		attachedTo: p.AttachedTo}
 	key := func(g *dbgen.LockGroupsRow) time.Time {
 		if changed {
 			return g.LastChangedAt
@@ -268,7 +279,8 @@ func (f *fakeDB) CountGroups(_ context.Context, p dbgen.CountGroupsParams) ([]db
 		severities: p.Severities, urgent: p.Urgent, resolvedBy: p.ResolvedBy, reason: p.ResolveReason,
 		reopened: p.Reopened, contains: p.Contains, pattern: p.Pattern, withoutStatus: true, ownerSet: p.OwnerSet,
 		owner: p.OwnerID, snoozedNoEnd: p.SnoozedNoEnd, problem: p.DeliveryProblem,
-		unclaimed: p.Unclaimed, keptBack: p.KeptBack, assignee: p.Assignee}
+		unclaimed: p.Unclaimed, keptBack: p.KeptBack, assignee: p.Assignee, attached: p.Attached,
+		attachedTo: p.AttachedTo}
 	counts := map[[2]string]int64{}
 	for _, g := range f.groups {
 		if !f.matches(g, ff) {
@@ -1217,6 +1229,126 @@ func TestKeptBackFilter(t *testing.T) {
 	if _, err := h.svc.List(t.Context(), ListRequest{Limit: 10}); !errors.Is(err, errBoom) {
 		t.Errorf("a failed read of the windows = %v", err)
 	}
+}
+
+// TestAttachedFilter is C-37.FR-13 and C-09.FR-13 revised for L2: attached selects the list and the counts, the
+// Alert Groups attached to a main one or the others, and attached_to those of one main Alert Group, combined with the
+// other filters by AND and paged by the list's cursor; an unknown or malformed attached_to is a FieldError. Each item
+// carries attached_to, attached_count and resolved_with as getAlertGroup does, read once for the page, so that
+// allowed_commands offers an attached Alert Group only add_note and detach and a main one no attach.
+func TestAttachedFilter(t *testing.T) {
+	h := newHarness(t)
+	at := func(m int) time.Time { return t0.Add(-time.Hour + time.Duration(m)*time.Minute) }
+	main := h.summary(1, 2, at(1), time.Time{}, "PostgresPrimaryDown", map[string]string{"team": "db"})
+	a := h.summary(2, 2, at(2), time.Time{}, "CheckoutLatencyHigh", map[string]string{"team": "pay"})
+	b := h.summary(3, 3, at(3), time.Time{}, "PaymentsErrorRate", map[string]string{"team": "pay"})
+	other := h.summary(4, 2, at(4), time.Time{}, "Spare", map[string]string{"team": "pay"})
+	c := h.summary(5, 2, at(5), time.Time{}, "Elsewhere", nil)
+	with := h.summary(6, 2, at(6), at(30), "ResolvedWith", nil)
+	a.AttachedToID, b.AttachedToID, c.AttachedToID = i8(main.ID), i8(main.ID), i8(other.ID)
+	b.Status, b.OwnerUserID = string(StatusAcknowledged), i8(bobID)
+	with.ResolvedWithID, with.ResolvedByKind = i8(main.ID), txt(ResolvedByUser)
+	yes, no := true, false
+	for _, tc := range []struct {
+		name     string
+		f        Filter
+		statuses []Status
+		want     []int64
+		counts   Counts
+	}{
+		{"only attached", Filter{Attached: &yes}, nil, []int64{5, 3, 2},
+			Counts{Firing: 2, Acknowledged: 1, All: 3}},
+		{"none attached", Filter{Attached: &no}, nil, []int64{4, 1}, Counts{Firing: 2, Resolved: 1, All: 3}},
+		{"none attached, every status", Filter{Attached: &no}, allStatuses, []int64{6, 4, 1},
+			Counts{Firing: 2, Resolved: 1, All: 3}},
+		{"attached to #1", Filter{AttachedTo: main.PublicID}, nil, []int64{3, 2},
+			Counts{Firing: 1, Acknowledged: 1, All: 2}},
+		{"attached to #1 and by Route", Filter{AttachedTo: main.PublicID, Routes: []string{"RTDBAAAAAAAAAA"}}, nil,
+			[]int64{2}, Counts{Firing: 1, All: 1}},
+		{"attached to #1 and by label", Filter{AttachedTo: main.PublicID, Matchers: []matchers.Matcher{
+			eq(matchers.Equal, "team", "pay")}, Attached: &yes}, nil, []int64{3, 2},
+			Counts{Firing: 1, Acknowledged: 1, All: 2}},
+		{"attached to #1 and none attached", Filter{AttachedTo: main.PublicID, Attached: &no}, nil, []int64{},
+			Counts{}},
+		{"attached to #4", Filter{AttachedTo: other.PublicID}, nil, []int64{5}, Counts{Firing: 1, All: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := tc.f
+			f.Statuses = tc.statuses
+			if got := numbers(h.list(t, ListRequest{Filter: f})); !slices.Equal(got, tc.want) {
+				t.Errorf("list = %v, want %v", got, tc.want)
+			}
+			if got, err := h.svc.Counts(t.Context(), tc.f); err != nil || got != tc.counts {
+				t.Errorf("counts = %+v %v, want %+v", got, err, tc.counts)
+			}
+		})
+	}
+	// The cursor pages the filter as any other.
+	first := h.list(t, ListRequest{Filter: Filter{Attached: &yes}, Limit: 2})
+	rest := h.list(t, ListRequest{Filter: Filter{Attached: &yes}, Limit: 2, After: first.Next})
+	if !slices.Equal(numbers(first), []int64{5, 3}) || !slices.Equal(numbers(rest), []int64{2}) || rest.Next != nil {
+		t.Errorf("pages %v then %v", numbers(first), numbers(rest))
+	}
+	for _, bad := range []string{"AGZZZZZZZZZZZZ", "nonsense", "RTDBAAAAAAAAAA"} {
+		_, err := h.svc.List(t.Context(), ListRequest{Filter: Filter{AttachedTo: bad}, Limit: 10})
+		if code(err) != "/query/attached_to unknown_id" {
+			t.Errorf("attached_to=%s = %v", bad, err)
+		}
+		if _, err := h.svc.Counts(t.Context(), Filter{AttachedTo: bad}); code(err) != "/query/attached_to unknown_id" {
+			t.Errorf("counts attached_to=%s = %v", bad, err)
+		}
+	}
+
+	// The items carry the attachments, read once each for the page.
+	names, counted := h.db.calls["ListTimelineGroups"], h.db.calls["ListAttachedGroupsOf"]
+	page := h.list(t, ListRequest{Filter: Filter{Statuses: allStatuses}})
+	if h.db.calls["ListTimelineGroups"] != names+1 || h.db.calls["ListAttachedGroupsOf"] != counted+1 {
+		t.Errorf("read the attachments %d and %d times for a page", h.db.calls["ListTimelineGroups"]-names,
+			h.db.calls["ListAttachedGroupsOf"]-counted)
+	}
+	ref := &GroupRef{PublicID: main.PublicID, Number: 1, Title: "PostgresPrimaryDown"}
+	for _, v := range page.Groups {
+		var to, resolvedWith *GroupRef
+		count := map[int64]int64{1: 2, 4: 1}[v.Number]
+		allowed := "[acknowledge resolve snooze add_note attach]"
+		switch v.Number {
+		case 1:
+			allowed = "[acknowledge resolve snooze add_note]"
+		case 2, 3:
+			to, allowed = ref, "[add_note detach]"
+		case 4:
+			allowed = "[acknowledge resolve snooze add_note]"
+		case 5:
+			to, allowed = &GroupRef{PublicID: other.PublicID, Number: 4, Title: "Spare"}, "[add_note detach]"
+		case 6:
+			resolvedWith, allowed = ref, "[add_note]"
+		}
+		if !reflect.DeepEqual(v.AttachedTo, to) || v.AttachedCount != count ||
+			!reflect.DeepEqual(v.ResolvedWith, resolvedWith) || fmt.Sprint(v.Allowed(bobAttacher)) != allowed {
+			t.Errorf("#%d: attached to %+v, %d attached, resolved with %+v, allowed %v", v.Number, v.AttachedTo,
+				v.AttachedCount, v.ResolvedWith, v.Allowed(bobAttacher))
+		}
+	}
+	// A main Alert Group that summary retention deleted names nothing.
+	delete(h.db.groups, main.ID)
+	for _, v := range h.list(t, ListRequest{Filter: Filter{Statuses: allStatuses}}).Groups {
+		if v.AttachedTo != nil && v.Number != 5 || v.ResolvedWith != nil {
+			t.Errorf("#%d after the deletion of #1: %+v %+v", v.Number, v.AttachedTo, v.ResolvedWith)
+		}
+	}
+	for _, q := range []string{"ListTimelineGroups", "ListAttachedGroupsOf"} {
+		h.db.fail[q] = errBoom
+		if _, err := h.svc.List(t.Context(), ListRequest{Limit: 10}); !errors.Is(err, errBoom) {
+			t.Errorf("a failed %s = %v", q, err)
+		}
+		delete(h.db.fail, q)
+	}
+	h.db.fail["GetGroupID"] = errBoom
+	if _, err := h.svc.List(t.Context(), ListRequest{Filter: Filter{AttachedTo: other.PublicID},
+		Limit: 10}); !errors.Is(err, errBoom) {
+		t.Errorf("a failed read of attached_to = %v", err)
+	}
+	delete(h.db.fail, "GetGroupID")
 }
 
 // TestRelated lists the other Alert Groups of the Route and Group key, newest first by cursor, with their duration

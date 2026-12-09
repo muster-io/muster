@@ -491,6 +491,7 @@ func (e BridgeInfoRole) Valid() bool {
 // Defines values for BulkCommandRequestCommand.
 const (
 	BulkCommandRequestCommandAcknowledge BulkCommandRequestCommand = "acknowledge"
+	BulkCommandRequestCommandAttach      BulkCommandRequestCommand = "attach"
 	BulkCommandRequestCommandResolve     BulkCommandRequestCommand = "resolve"
 	BulkCommandRequestCommandSnooze      BulkCommandRequestCommand = "snooze"
 	BulkCommandRequestCommandUnsnooze    BulkCommandRequestCommand = "unsnooze"
@@ -500,6 +501,8 @@ const (
 func (e BulkCommandRequestCommand) Valid() bool {
 	switch e {
 	case BulkCommandRequestCommandAcknowledge:
+		return true
+	case BulkCommandRequestCommandAttach:
 		return true
 	case BulkCommandRequestCommandResolve:
 		return true
@@ -4967,6 +4970,27 @@ func (e WithheldReason) Valid() bool {
 	}
 }
 
+// Defines values for AgAttached.
+const (
+	AgAttachedAny  AgAttached = "any"
+	AgAttachedNone AgAttached = "none"
+	AgAttachedOnly AgAttached = "only"
+)
+
+// Valid indicates whether the value is a known member of the AgAttached enum.
+func (e AgAttached) Valid() bool {
+	switch e {
+	case AgAttachedAny:
+		return true
+	case AgAttachedNone:
+		return true
+	case AgAttachedOnly:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgSort.
 const (
 	AgSortLastChangedAt      AgSort = "last_changed_at"
@@ -4991,6 +5015,27 @@ func (e AgSort) Valid() bool {
 	}
 }
 
+// Defines values for GetAlertGroupCountsParamsAttached.
+const (
+	GetAlertGroupCountsParamsAttachedAny  GetAlertGroupCountsParamsAttached = "any"
+	GetAlertGroupCountsParamsAttachedNone GetAlertGroupCountsParamsAttached = "none"
+	GetAlertGroupCountsParamsAttachedOnly GetAlertGroupCountsParamsAttached = "only"
+)
+
+// Valid indicates whether the value is a known member of the GetAlertGroupCountsParamsAttached enum.
+func (e GetAlertGroupCountsParamsAttached) Valid() bool {
+	switch e {
+	case GetAlertGroupCountsParamsAttachedAny:
+		return true
+	case GetAlertGroupCountsParamsAttachedNone:
+		return true
+	case GetAlertGroupCountsParamsAttachedOnly:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for GetAlertGroupStatisticsParamsGroupBy.
 const (
 	GetAlertGroupStatisticsParamsGroupByAll         GetAlertGroupStatisticsParamsGroupBy = "all"
@@ -5009,6 +5054,27 @@ func (e GetAlertGroupStatisticsParamsGroupBy) Valid() bool {
 	case GetAlertGroupStatisticsParamsGroupByRoute:
 		return true
 	case GetAlertGroupStatisticsParamsGroupByTeam:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListAlertGroupsParamsAttached.
+const (
+	ListAlertGroupsParamsAttachedAny  ListAlertGroupsParamsAttached = "any"
+	ListAlertGroupsParamsAttachedNone ListAlertGroupsParamsAttached = "none"
+	ListAlertGroupsParamsAttachedOnly ListAlertGroupsParamsAttached = "only"
+)
+
+// Valid indicates whether the value is a known member of the ListAlertGroupsParamsAttached enum.
+func (e ListAlertGroupsParamsAttached) Valid() bool {
+	switch e {
+	case ListAlertGroupsParamsAttachedAny:
+		return true
+	case ListAlertGroupsParamsAttachedNone:
+		return true
+	case ListAlertGroupsParamsAttachedOnly:
 		return true
 	default:
 		return false
@@ -5193,10 +5259,10 @@ type AlertGroup struct {
 	// Assignees The Assignees of the Alert Group (C-32.FR-12): for each chain started on it, running or run out, the people its latest step Paging people by name reached, each with the owning Team of the chain; in the order they became Assignees, by chain. Empty before the chains reach anyone and once acknowledged, snoozed or resolved. Changes arrive as the `alert-group` hint.
 	Assignees []Assignee `json:"assignees"`
 
-	// AttachedCount How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16); 0 in the items of `listAlertGroups` until a later version of 0.2.x reads it there.
+	// AttachedCount How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16).
 	AttachedCount int `json:"attached_count"`
 
-	// AttachedTo The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1); null while it lives on its own. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there. Changes arrive as the `alert-group` hint.
+	// AttachedTo The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1); null while it lives on its own. Changes arrive as the `alert-group` hint.
 	AttachedTo nullable.Nullable[AlertGroupRef] `json:"attached_to"`
 
 	// CommonAnnotations Label names and values.
@@ -5249,7 +5315,7 @@ type AlertGroup struct {
 	ResolvedAlertCount int                          `json:"resolved_alert_count"`
 	ResolvedAt         nullable.Nullable[time.Time] `json:"resolved_at,omitempty"`
 
-	// ResolvedWith The main Alert Group, with its title, whose resolve by a person resolved it while it was attached ("Resolved with #{M}", C-37.FR-6, FR-14); null otherwise, once an Unresolve lets it live on its own, and once retention deleted that Alert Group. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there.
+	// ResolvedWith The main Alert Group, with its title, whose resolve by a person resolved it while it was attached ("Resolved with #{M}", C-37.FR-6, FR-14); null otherwise, once an Unresolve lets it live on its own, and once retention deleted that Alert Group. The statistics leave such an Alert Group out (C-37.FR-14).
 	ResolvedWith nullable.Nullable[AlertGroupRef] `json:"resolved_with"`
 	Route        EntityRef                        `json:"route"`
 
@@ -5298,7 +5364,9 @@ type AlertGroupActorStatisticsItem struct {
 
 // AlertGroupAlert defines model for AlertGroupAlert.
 type AlertGroupAlert struct {
-	AlertmanagerGroups []string `json:"alertmanager_groups"`
+	// AlertGroup The attached Alert Group the Alert belongs to, with its title, in the Alerts of a main Alert Group (C-37.FR-12, `include_attached`); null for an Alert of the Alert Group itself.
+	AlertGroup         nullable.Nullable[AlertGroupRef] `json:"alert_group"`
+	AlertmanagerGroups []string                         `json:"alertmanager_groups"`
 
 	// Annotations Label names and values.
 	Annotations *Labels    `json:"annotations,omitempty"`
@@ -6172,7 +6240,7 @@ type BulkCommandItem struct {
 	// AlertGroupId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	AlertGroupId PublicId `json:"alert_group_id"`
 
-	// Code Stable code of a result other than `done` and `unchanged`: with `refused`, a `command-refused` code such as `already_resolved` or `owner_must_be_user` (Acknowledge by a Service account); with `skipped`, `owned_by_other` for an Acknowledge skipped because another user owns the Alert Group; with `failed`, `not_found` for an id that names no Alert Group the caller may see.
+	// Code Stable code of a result other than `done` and `unchanged`: with `refused`, a `command-refused` code such as `already_resolved`, `owner_must_be_user` (Acknowledge by a Service account), `alert_group_attached` (an Alert Group attached to a main one) or a code of `attachAlertGroup` with `attach`; with `skipped`, `owned_by_other` for an Acknowledge skipped because another user owns the Alert Group; with `failed`, `not_found` for an id that names no Alert Group the caller may see.
 	Code nullable.Nullable[string] `json:"code,omitempty"`
 
 	// Message For example "skipped: owned by Alice".
@@ -6181,11 +6249,14 @@ type BulkCommandItem struct {
 	Outcome BulkOutcome               `json:"outcome"`
 }
 
-// BulkCommandRequest A Command on up to `alert_group.bulk_max` Alert Groups. Arguments belong to their command: `snooze` for `snooze`, `note` for `resolve`; others are ignored.
+// BulkCommandRequest A Command on up to `alert_group.bulk_max` Alert Groups. Arguments belong to their command: `snooze` for `snooze`, `note` for `resolve`, `main_alert_group_id` for `attach`; `snooze` and `note` are ignored with the other commands.
 type BulkCommandRequest struct {
 	// AlertGroupIds At most `alert_group.bulk_max`.
 	AlertGroupIds []PublicId                `json:"alert_group_ids"`
 	Command       BulkCommandRequestCommand `json:"command"`
+
+	// MainAlertGroupId Required for `attach`: the main Alert Group to attach every Alert Group to (C-37.FR-13). Missing with `attach` is `422` `required`, given with another command `422` `unsupported`, and one that names no Alert Group of the Organization `422` `unknown_id`, each at `/main_alert_group_id`.
+	MainAlertGroupId *PublicId `json:"main_alert_group_id,omitempty"`
 
 	// Note For `resolve`; optional.
 	Note *string `json:"note,omitempty"`
@@ -11892,6 +11963,9 @@ type WebhookAlertGroup struct {
 	// Assignees The Assignees of the Alert Group (C-32.FR-12), each with the owning Team of their chain; empty once acknowledged, snoozed or resolved. The Owner is `owner`, named without a Team.
 	Assignees []WebhookAssignee `json:"assignees"`
 
+	// AttachedTo The main Alert Group it is attached to after the change, by `id` and `number` (C-37.FR-15, C-15.FR-2): set on `attached` and on a `status_followed` that keeps it attached, and on every other event recorded while it is attached; null on `detached`, on the `status_followed` of a resolve that ends the attachment, on `alert_group_attached` and `alert_group_detached`, which the main Alert Group records, and whenever it lives on its own.
+	AttachedTo nullable.Nullable[AlertGroupRef] `json:"attached_to"`
+
 	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	Id PublicId `json:"id"`
 
@@ -12189,6 +12263,12 @@ type AccountLinkId = PublicId
 // AgAssignee defines model for AgAssignee.
 type AgAssignee = string
 
+// AgAttached defines model for AgAttached.
+type AgAttached string
+
+// AgAttachedTo Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+type AgAttachedTo = PublicId
+
 // AgDeliveryProblem defines model for AgDeliveryProblem.
 type AgDeliveryProblem = bool
 
@@ -12470,6 +12550,12 @@ type GetAlertGroupCountsParams struct {
 	// KeptBack Only the Alert Groups a Maintenance window keeps back (C-34.FR-21), or, with `false`, the others.
 	KeptBack *AgKeptBack `form:"kept_back,omitempty" json:"kept_back,omitempty"`
 
+	// Attached `only`: the Alert Groups attached to a main Alert Group (C-37.FR-13); `none`: those that are not; `any`, the default: both.
+	Attached *GetAlertGroupCountsParamsAttached `form:"attached,omitempty" json:"attached,omitempty"`
+
+	// AttachedTo The Alert Groups attached to this main Alert Group (`public_id`); one that names no Alert Group of the Organization is `422` `unknown_id`.
+	AttachedTo *AgAttachedTo `form:"attached_to,omitempty" json:"attached_to,omitempty"`
+
 	// From Start of the time range (RFC 3339, UTC).
 	From *From `form:"from,omitempty" json:"from,omitempty"`
 
@@ -12479,6 +12565,9 @@ type GetAlertGroupCountsParams struct {
 	// Q Search by text in the title or `summary`, case-insensitive and matching parts of words. A `#N` typed here is the same as `number`.
 	Q *AgQuery `form:"q,omitempty" json:"q,omitempty"`
 }
+
+// GetAlertGroupCountsParamsAttached defines parameters for GetAlertGroupCounts.
+type GetAlertGroupCountsParamsAttached string
 
 // GetAlertGroupStatisticsParams defines parameters for GetAlertGroupStatistics.
 type GetAlertGroupStatisticsParams struct {
@@ -12578,6 +12667,12 @@ type ListAlertGroupsParams struct {
 	// KeptBack Only the Alert Groups a Maintenance window keeps back (C-34.FR-21), or, with `false`, the others.
 	KeptBack *AgKeptBack `form:"kept_back,omitempty" json:"kept_back,omitempty"`
 
+	// Attached `only`: the Alert Groups attached to a main Alert Group (C-37.FR-13); `none`: those that are not; `any`, the default: both.
+	Attached *ListAlertGroupsParamsAttached `form:"attached,omitempty" json:"attached,omitempty"`
+
+	// AttachedTo The Alert Groups attached to this main Alert Group (`public_id`); one that names no Alert Group of the Organization is `422` `unknown_id`.
+	AttachedTo *AgAttachedTo `form:"attached_to,omitempty" json:"attached_to,omitempty"`
+
 	// From Start of the time range (RFC 3339, UTC).
 	From *From `form:"from,omitempty" json:"from,omitempty"`
 
@@ -12597,6 +12692,9 @@ type ListAlertGroupsParams struct {
 	LabelColumns *AgLabelColumns `form:"label_columns,omitempty" json:"label_columns,omitempty"`
 }
 
+// ListAlertGroupsParamsAttached defines parameters for ListAlertGroups.
+type ListAlertGroupsParamsAttached string
+
 // ListAlertGroupsParamsSort defines parameters for ListAlertGroups.
 type ListAlertGroupsParamsSort string
 
@@ -12610,6 +12708,9 @@ type ListAlertGroupAlertsParams struct {
 
 	// State Filter by firing or resolved; firing Alerts come first.
 	State *AlertState `form:"state,omitempty" json:"state,omitempty"`
+
+	// IncludeAttached False: only the Alert Group's own Alerts. True, the default: after them, the Alerts of the Alert Groups attached to it.
+	IncludeAttached *bool `form:"include_attached,omitempty" json:"include_attached,omitempty"`
 }
 
 // ListAlertGroupNotesParams defines parameters for ListAlertGroupNotes.
@@ -16676,6 +16777,32 @@ func (siw *ServerInterfaceWrapper) GetAlertGroupCounts(w http.ResponseWriter, r 
 		return
 	}
 
+	// ------------- Optional query parameter "attached" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "attached", r.URL.Query(), &params.Attached, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "attached"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "attached", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "attached_to" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "attached_to", r.URL.Query(), &params.AttachedTo, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "attached_to"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "attached_to", Err: err})
+		}
+		return
+	}
+
 	// ------------- Optional query parameter "from" -------------
 
 	err = runtime.BindQueryParameterWithOptions("form", true, false, "from", r.URL.Query(), &params.From, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
@@ -17145,6 +17272,32 @@ func (siw *ServerInterfaceWrapper) ListAlertGroups(w http.ResponseWriter, r *htt
 		return
 	}
 
+	// ------------- Optional query parameter "attached" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "attached", r.URL.Query(), &params.Attached, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "attached"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "attached", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "attached_to" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "attached_to", r.URL.Query(), &params.AttachedTo, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "attached_to"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "attached_to", Err: err})
+		}
+		return
+	}
+
 	// ------------- Optional query parameter "from" -------------
 
 	err = runtime.BindQueryParameterWithOptions("form", true, false, "from", r.URL.Query(), &params.From, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
@@ -17353,6 +17506,19 @@ func (siw *ServerInterfaceWrapper) ListAlertGroupAlerts(w http.ResponseWriter, r
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "state"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "state", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "include_attached" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "include_attached", r.URL.Query(), &params.IncludeAttached, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "include_attached"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "include_attached", Err: err})
 		}
 		return
 	}

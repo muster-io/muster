@@ -123,6 +123,15 @@ type AlertGroup struct {
 	// KeptBack says that Maintenance windows keep the Alert Group back: nothing else is delivered for it, while the
 	// events mode receives every event (C-34.FR-12, FR-21).
 	KeptBack bool `json:"kept_back"`
+	// AttachedTo is the main Alert Group it is attached to after the change, nil while it lives on its own
+	// (C-37.FR-15, C-15.FR-2).
+	AttachedTo *GroupRef `json:"attached_to"`
+}
+
+// GroupRef names an Alert Group by public_id and #N (AlertGroupRef).
+type GroupRef struct {
+	ID     string `json:"id"`
+	Number int64  `json:"number"`
 }
 
 // Assignee is an Assignee of the Alert Group (WebhookAssignee): the User, and the owning Team of their chain, null for
@@ -156,6 +165,7 @@ type bodyQueries interface {
 	GetBodyUser(ctx context.Context, arg dbgen.GetBodyUserParams) (dbgen.GetBodyUserRow, error)
 	GetBodyServiceAccount(ctx context.Context, arg dbgen.GetBodyServiceAccountParams) (
 		dbgen.GetBodyServiceAccountRow, error)
+	GetBodyAlertGroup(ctx context.Context, arg dbgen.GetBodyAlertGroupParams) (dbgen.GetBodyAlertGroupRow, error)
 	ListBodyAlerts(ctx context.Context, arg dbgen.ListBodyAlertsParams) ([]dbgen.ListBodyAlertsRow, error)
 	ListBodyTeams(ctx context.Context, arg dbgen.ListBodyTeamsParams) ([]dbgen.ListBodyTeamsRow, error)
 	ListBodyAssignees(ctx context.Context, arg dbgen.ListBodyAssigneesParams) ([]dbgen.ListBodyAssigneesRow, error)
@@ -164,8 +174,9 @@ type bodyQueries interface {
 var _ delivery.EventBodies = (*Service)(nil)
 
 // EventBodies reads, through the transaction tx of a change, the Alert Group of in as its events carry it — its state
-// after the change, its Owner, its Route, its Teams, its Assignees and its Alerts — and the actor of the change, and
-// returns the function that renders the body of each of its events (C-15.FR-2).
+// after the change, its Owner, its Route, its Teams, its Assignees, the main Alert Group it is attached to and its
+// Alerts — and the actor of the change, and returns the function that renders the body of each of its events
+// (C-15.FR-2, C-37.FR-15).
 func (s *Service) EventBodies(ctx context.Context, tx groups.DBTX, in delivery.EventSource) (delivery.BodyFunc,
 	error) {
 	return s.eventBodies(ctx, dbgen.New(tx), in)
@@ -186,6 +197,13 @@ func (s *Service) eventBodies(ctx context.Context, q bodyQueries, in delivery.Ev
 			return nil, fmt.Errorf("read the owner of alert group #%d: %w", g.Number, err)
 		}
 		ag.Owner = &User{ID: u.PublicID, Name: u.Name, Login: u.Login}
+	}
+	if g.AttachedToID != nil {
+		m, err := q.GetBodyAlertGroup(ctx, dbgen.GetBodyAlertGroupParams{OrgID: s.orgID, ID: *g.AttachedToID})
+		if err != nil {
+			return nil, fmt.Errorf("read the main alert group of alert group #%d: %w", g.Number, err)
+		}
+		ag.AttachedTo = &GroupRef{ID: m.PublicID, Number: m.Number}
 	}
 	teams, err := q.ListBodyTeams(ctx, dbgen.ListBodyTeamsParams{OrgID: s.orgID, AlertGroupID: g.ID})
 	if err != nil {

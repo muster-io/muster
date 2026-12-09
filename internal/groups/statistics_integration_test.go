@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/audit"
+	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/groups/dbgen"
@@ -703,6 +705,158 @@ func TestIntegrationTeamStatistics(t *testing.T) {
 		}
 		if _, n := ackCount(t, e, groups.ByRoute, groups.Filter{Reopened: &yes}); n != 0 {
 			t.Errorf("reopened %d", n)
+		}
+	})
+}
+
+// TestIntegrationStatisticsAttached is C-37.FR-14, C-37.AC-10 and C-09.FR-15 revised for L2 on PostgreSQL, for every
+// read of the statistics (journal D773). Ivan acknowledges #main and attaches #with, #later and #own to it; #later is
+// detached and later resolved by Ivan on its own, #own's Alert resolves while it is attached, so the system resolves
+// it, and Ivan resolves #main, which resolves #with with it. Before that resolve every Alert Group counts; after it,
+// #with — resolved with its main one — is left out of By Route, By Integration, By Team, group_by=all, the noisy alert
+// titles, By people, whose Ivan is credited for #main, #later and #own and not for #with, and the people Paged, where
+// the Page of Petr on #with counts no more; #later and #own count as any other, with Matchers Go applies and
+// first_acknowledged_by too; the list item of #with keeps resolved_with naming #main.
+func TestIntegrationStatisticsAttached(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		se := newStatEnv(t, e)
+		ctx := t.Context()
+		e.route(t, "db", "db", "alertname", "pod")
+		e.route(t, "payments", "pay", "alertname", "pod")
+		ivanID := e.user(t, "SRAAAAAAAAAAJ1", "ivan")
+		petr := e.user(t, "SRAAAAAAAAAAP1", "petr")
+		ivan := groups.Caller{Actor: audit.User(ivanID, "SRAAAAAAAAAAJ1"), Transport: audit.TransportAPI,
+			Permissions: []auth.Permission{groups.PermissionAcknowledge, groups.PermissionResolve,
+				groups.PermissionAttach}}
+		const s1 = "2026-10-07T11:00:00Z"
+		fire := func(team, pod string) (string, *statRow) {
+			e.process(t, gk, alert("firing", s1, "alertname", "DiskFull", "team", team, "pod", pod))
+			g := e.groupOf(t, pod)
+			r := &statRow{}
+			if err := e.d.Pool.QueryRow(ctx, `SELECT id FROM alert_groups WHERE public_id = $1`, g).Scan(
+				&r.id); err != nil {
+				t.Fatal(err)
+			}
+			return g, r
+		}
+		main, mainRow := fire("db", "main")
+		with, withRow := fire("pay", "with")
+		later, _ := fire("pay", "later")
+		own, _ := fire("pay", "own")
+		for _, r := range []*statRow{mainRow, withRow} {
+			if _, err := e.d.Pool.Exec(ctx, `INSERT INTO alert_group_teams (org_id, alert_group_id, team_id, rule,
+				joined_at) VALUES ($1, $2, $3, 'label', $4)`, e.orgID, r.id, se.payments, t0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		yes := true
+		se.insertPage(t, statPage{group: mainRow, kind: "mention", at: t0, outside: &yes,
+			people: map[int64]string{ivanID: "delivered"}}, 0)
+		se.insertPage(t, statPage{group: withRow, kind: "mention", at: t0, outside: &yes,
+			people: map[int64]string{petr: "delivered"}}, 0)
+		if _, err := e.groups.Acknowledge(ctx, ivan, main); err != nil {
+			t.Fatal(err)
+		}
+		e.clock.Advance(time.Minute)
+		for _, g := range []string{with, later, own} {
+			if _, err := e.groups.Attach(ctx, ivan, g, main); err != nil {
+				t.Fatal(err)
+			}
+		}
+		from, to := t0.Add(-time.Hour), t0.Add(24*time.Hour)
+		period := groups.Filter{From: &from, To: &to}
+		count := func(groupBy string, f groups.Filter) map[string]int64 {
+			t.Helper()
+			st, err := e.groups.Statistics(ctx, groups.StatisticsRequest{GroupBy: groupBy, Filter: f,
+				TimeZone: "UTC"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := map[string]int64{}
+			for _, it := range st.Items {
+				name := "all"
+				if it.Subject != nil {
+					name = it.Subject.Name
+				}
+				if it.AlertGroupCount > 0 {
+					out[name] = it.AlertGroupCount
+				}
+			}
+			return out
+		}
+		if got := count(groups.ByRoute, period); !maps.Equal(got, map[string]int64{"db": 1, "payments": 3}) {
+			t.Errorf("while attached, by route %v", got)
+		}
+
+		e.clock.Advance(time.Minute)
+		if _, err := e.groups.Detach(ctx, ivan, later); err != nil {
+			t.Fatal(err)
+		}
+		e.process(t, gk, alert("resolved", s1, "alertname", "DiskFull", "team", "pay", "pod", "own"))
+		e.clock.Advance(time.Minute)
+		if _, err := e.groups.Resolve(ctx, ivan, later, nil); err != nil {
+			t.Fatal(err)
+		}
+		e.clock.Advance(time.Minute)
+		if _, err := e.groups.Resolve(ctx, ivan, main, nil); err != nil {
+			t.Fatal(err)
+		}
+		if n := e.count(t, `SELECT count(*) FROM alert_groups g LEFT JOIN alert_groups m ON m.id = g.resolved_with_id
+			WHERE (g.public_id = $1 AND m.public_id = $2 AND g.resolved_by_user_id = $5)
+			   OR (g.public_id = $3 AND g.resolved_with_id IS NULL AND g.resolved_by_user_id = $5)
+			   OR (g.public_id = $4 AND g.resolved_with_id IS NULL AND g.resolved_by_kind = 'system')`,
+			with, main, later, own, ivanID); n != 3 {
+			t.Fatalf("%d alert groups resolved as the test sets them up", n)
+		}
+
+		for name, c := range map[string]struct {
+			groupBy string
+			want    map[string]int64
+		}{
+			"by route":       {groups.ByRoute, map[string]int64{"db": 1, "payments": 2}},
+			"by integration": {groups.ByIntegration, map[string]int64{"lab": 3}},
+			"by team":        {groups.ByTeam, map[string]int64{"payments": 1}},
+			"all":            {groups.ByAll, map[string]int64{"all": 3}},
+		} {
+			if got := count(c.groupBy, period); !maps.Equal(got, c.want) {
+				t.Errorf("%s %v, want %v", name, got, c.want)
+			}
+		}
+		st, err := e.groups.Statistics(ctx, groups.StatisticsRequest{GroupBy: groups.ByAll, Filter: period})
+		if err != nil || st.Items[0].TimeToResolve.Count != 3 || st.Items[0].TimeToAcknowledge.Count != 3 {
+			t.Errorf("times of the whole selection %+v, %v", st.Items, err)
+		}
+		if got := people(t, e, period); len(got) != 1 || !strings.HasPrefix(got[0], "ivan/user 3 2 ") {
+			t.Errorf("by people %v", got)
+		}
+		titles, err := e.groups.TitleStatistics(ctx, period, "")
+		if err != nil || len(titles.Items) != 1 || titles.Items[0].Title != "DiskFull" ||
+			titles.Items[0].AlertGroupCount != 3 || titles.Items[0].TimeToResolve.Count != 3 {
+			t.Errorf("noisy alert titles %+v, %v", titles.Items, err)
+		}
+		if got := pagedPeople(t, e, period); !slices.Equal(got, []string{"ivan:1:0:1:0:3"}) {
+			t.Errorf("people paged %v", got)
+		}
+		rowwise := period
+		rowwise.Matchers = mustMatchers(t, `pod=~"main|with|later|own"`)
+		if got := count(groups.ByAll, rowwise); !maps.Equal(got, map[string]int64{"all": 3}) {
+			t.Errorf("with a Matcher Go applies %v", got)
+		}
+		byIvan := period
+		byIvan.FirstAcknowledgedBy = "SRAAAAAAAAAAJ1"
+		if got := count(groups.ByRoute, byIvan); !maps.Equal(got, map[string]int64{"db": 1, "payments": 2}) {
+			t.Errorf("acknowledged first by Ivan %v", got)
+		}
+		var number int64
+		if err := e.d.Pool.QueryRow(ctx, `SELECT number FROM alert_groups WHERE public_id = $1`, with).Scan(
+			&number); err != nil {
+			t.Fatal(err)
+		}
+		page, err := e.groups.List(ctx, groups.ListRequest{Filter: groups.Filter{Number: &number}, Limit: 1})
+		if err != nil || len(page.Groups) != 1 || page.Groups[0].ResolvedWith == nil ||
+			page.Groups[0].ResolvedWith.PublicID != main || page.Groups[0].AttachedTo != nil {
+			t.Errorf("the list item of #with %+v, %v", page.Groups, err)
 		}
 	})
 }

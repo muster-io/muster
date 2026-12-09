@@ -529,19 +529,31 @@ SELECT id, public_id, name, status
 FROM service_accounts
 WHERE org_id = @org_id AND id = ANY(@ids::bigint[]);
 
--- ListGroupAlerts lists the Alerts of an Alert Group, firing first, then those that ended, after a position; @rank
--- is 0 for firing and 1 for ended.
+-- ListGroupAlerts lists the Alerts of an Alert Group, firing first, then those that ended, and with @include_attached
+-- after them those of each Alert Group attached to it, in the order of their numbers, firing first within each
+-- (C-37.FR-12), after a position: seq is the place of the Alert Group, 0 for its own and the number of an attached one,
+-- @rank 0 for firing and 1 for ended. The attached Alert Groups are read from alert_groups_attached_to_idx; each row
+-- names its Alert Group.
 -- name: ListGroupAlerts :many
 SELECT m.id, (m.state <> 'firing')::boolean AS ended, m.state, m.starts_at, m.annotations, m.ended_at,
        m.resolve_reason, m.resolve_reason_text, a.id AS alert_id, a.fingerprint, a.labels, a.generator_url,
-       a.last_seen_at, i.public_id AS integration_public_id, i.name AS integration_name
-FROM alert_group_alerts m
+       a.last_seen_at, i.public_id AS integration_public_id, i.name AS integration_name,
+       (CASE WHEN g.id = @alert_group_id::bigint THEN 0 ELSE g.number END)::bigint AS seq,
+       g.public_id AS alert_group_public_id, g.number AS alert_group_number, g.title AS alert_group_title
+FROM alert_groups g
+JOIN alert_group_alerts m ON m.org_id = g.org_id AND m.alert_group_id = g.id
 JOIN alerts a ON a.org_id = m.org_id AND a.id = m.alert_id
 JOIN integrations i ON i.org_id = a.org_id AND i.id = a.integration_id
-WHERE m.org_id = @org_id AND m.alert_group_id = @alert_group_id
+WHERE g.org_id = @org_id
+  AND g.id IN (SELECT @alert_group_id::bigint
+               UNION ALL
+               SELECT x.id
+               FROM alert_groups x
+               WHERE x.org_id = @org_id AND @include_attached::boolean AND x.attached_to_id = @alert_group_id::bigint)
   AND (@all_states::boolean OR (m.state = 'firing') = @firing::boolean)
-  AND ((m.state <> 'firing')::int, m.id) > (@after_rank::int, @after_id::bigint)
-ORDER BY (m.state <> 'firing')::int, m.id
+  AND ((CASE WHEN g.id = @alert_group_id::bigint THEN 0 ELSE g.number END), (m.state <> 'firing')::int, m.id)
+      > (@after_seq::bigint, @after_rank::int, @after_id::bigint)
+ORDER BY seq, (m.state <> 'firing')::int, m.id
 LIMIT @lim;
 
 -- ListAlertGroupKeys lists the Alertmanager groupKeys that listed each Alert during its current or last firing.
@@ -654,7 +666,9 @@ WHERE org_id = @org_id AND deleted_at IS NULL;
 -- has Assignees, and the rows a replica without migration 0050 left after an acknowledgement never show. The Delivery
 -- problem
 -- (C-13.FR-12) and the next notice (C-17.FR-9) are derived as in GetGroup; @unclaimed selects the Unclaimed Alert Groups
--- or the others (C-09.FR-13).
+-- or the others (C-09.FR-13). @attached selects the Alert Groups attached to a main one, or the others, and
+-- @attached_to those attached to that main Alert Group, through alert_groups_attached_to_idx (C-37.FR-13); each row
+-- carries attached_to_id and resolved_with_id, which one read per page names (ListTimelineGroups).
 
 -- ListGroupsStartedDesc reads a batch of the Alert Group list, newest start first, after the cursor when given.
 -- name: ListGroupsStartedDesc :many
@@ -669,7 +683,8 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
-        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
+        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending,
+       g.attached_to_id, g.resolved_with_id
 FROM alert_groups g
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 LEFT JOIN LATERAL (SELECT n.public_id, n.number
@@ -720,6 +735,8 @@ WHERE g.org_id = @org_id AND g.status = ANY(@statuses::text[])
        OR dp.delivery_problem = sqlc.narg('delivery_problem')::boolean)
   AND (sqlc.narg('unclaimed')::boolean IS NULL OR g.unclaimed = sqlc.narg('unclaimed')::boolean)
   AND (sqlc.narg('kept_back')::boolean IS NULL OR g.kept_back = sqlc.narg('kept_back')::boolean)
+  AND (sqlc.narg('attached')::boolean IS NULL OR (g.attached_to_id IS NOT NULL) = sqlc.narg('attached')::boolean)
+  AND (sqlc.narg('attached_to')::bigint IS NULL OR g.attached_to_id = sqlc.narg('attached_to')::bigint)
   AND (sqlc.narg('contains')::jsonb IS NULL OR g.common_labels @> sqlc.narg('contains')::jsonb)
   AND (sqlc.narg('pattern')::text IS NULL OR g.title ILIKE sqlc.narg('pattern')::text
        OR g.summary ILIKE sqlc.narg('pattern')::text)
@@ -741,7 +758,8 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
-        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
+        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending,
+       g.attached_to_id, g.resolved_with_id
 FROM alert_groups g
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 LEFT JOIN LATERAL (SELECT n.public_id, n.number
@@ -792,6 +810,8 @@ WHERE g.org_id = @org_id AND g.status = ANY(@statuses::text[])
        OR dp.delivery_problem = sqlc.narg('delivery_problem')::boolean)
   AND (sqlc.narg('unclaimed')::boolean IS NULL OR g.unclaimed = sqlc.narg('unclaimed')::boolean)
   AND (sqlc.narg('kept_back')::boolean IS NULL OR g.kept_back = sqlc.narg('kept_back')::boolean)
+  AND (sqlc.narg('attached')::boolean IS NULL OR (g.attached_to_id IS NOT NULL) = sqlc.narg('attached')::boolean)
+  AND (sqlc.narg('attached_to')::bigint IS NULL OR g.attached_to_id = sqlc.narg('attached_to')::bigint)
   AND (sqlc.narg('contains')::jsonb IS NULL OR g.common_labels @> sqlc.narg('contains')::jsonb)
   AND (sqlc.narg('pattern')::text IS NULL OR g.title ILIKE sqlc.narg('pattern')::text
        OR g.summary ILIKE sqlc.narg('pattern')::text)
@@ -813,7 +833,8 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
-        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
+        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending,
+       g.attached_to_id, g.resolved_with_id
 FROM alert_groups g
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 LEFT JOIN LATERAL (SELECT n.public_id, n.number
@@ -864,6 +885,8 @@ WHERE g.org_id = @org_id AND g.status = ANY(@statuses::text[])
        OR dp.delivery_problem = sqlc.narg('delivery_problem')::boolean)
   AND (sqlc.narg('unclaimed')::boolean IS NULL OR g.unclaimed = sqlc.narg('unclaimed')::boolean)
   AND (sqlc.narg('kept_back')::boolean IS NULL OR g.kept_back = sqlc.narg('kept_back')::boolean)
+  AND (sqlc.narg('attached')::boolean IS NULL OR (g.attached_to_id IS NOT NULL) = sqlc.narg('attached')::boolean)
+  AND (sqlc.narg('attached_to')::bigint IS NULL OR g.attached_to_id = sqlc.narg('attached_to')::bigint)
   AND (sqlc.narg('contains')::jsonb IS NULL OR g.common_labels @> sqlc.narg('contains')::jsonb)
   AND (sqlc.narg('pattern')::text IS NULL OR g.title ILIKE sqlc.narg('pattern')::text
        OR g.summary ILIKE sqlc.narg('pattern')::text)
@@ -885,7 +908,8 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
-        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
+        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending,
+       g.attached_to_id, g.resolved_with_id
 FROM alert_groups g
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 LEFT JOIN LATERAL (SELECT n.public_id, n.number
@@ -936,6 +960,8 @@ WHERE g.org_id = @org_id AND g.status = ANY(@statuses::text[])
        OR dp.delivery_problem = sqlc.narg('delivery_problem')::boolean)
   AND (sqlc.narg('unclaimed')::boolean IS NULL OR g.unclaimed = sqlc.narg('unclaimed')::boolean)
   AND (sqlc.narg('kept_back')::boolean IS NULL OR g.kept_back = sqlc.narg('kept_back')::boolean)
+  AND (sqlc.narg('attached')::boolean IS NULL OR (g.attached_to_id IS NOT NULL) = sqlc.narg('attached')::boolean)
+  AND (sqlc.narg('attached_to')::bigint IS NULL OR g.attached_to_id = sqlc.narg('attached_to')::bigint)
   AND (sqlc.narg('contains')::jsonb IS NULL OR g.common_labels @> sqlc.narg('contains')::jsonb)
   AND (sqlc.narg('pattern')::text IS NULL OR g.title ILIKE sqlc.narg('pattern')::text
        OR g.summary ILIKE sqlc.narg('pattern')::text)
@@ -988,6 +1014,8 @@ WHERE g.org_id = @org_id
        OR dp.delivery_problem = sqlc.narg('delivery_problem')::boolean)
   AND (sqlc.narg('unclaimed')::boolean IS NULL OR g.unclaimed = sqlc.narg('unclaimed')::boolean)
   AND (sqlc.narg('kept_back')::boolean IS NULL OR g.kept_back = sqlc.narg('kept_back')::boolean)
+  AND (sqlc.narg('attached')::boolean IS NULL OR (g.attached_to_id IS NOT NULL) = sqlc.narg('attached')::boolean)
+  AND (sqlc.narg('attached_to')::bigint IS NULL OR g.attached_to_id = sqlc.narg('attached_to')::bigint)
   AND (sqlc.narg('contains')::jsonb IS NULL OR g.common_labels @> sqlc.narg('contains')::jsonb)
   AND (sqlc.narg('pattern')::text IS NULL OR g.title ILIKE sqlc.narg('pattern')::text
        OR g.summary ILIKE sqlc.narg('pattern')::text)
@@ -1048,7 +1076,10 @@ LIMIT @lim;
 -- match the filters, which the list resolves the same way: the Routes @route_ids, the Integrations @integration_ids
 -- (an overlap), the Severity levels @severities, @urgent, @reopened, with @team_set the Teams @team_ids, the = Matchers
 -- @contains, the User of the first acknowledgement @first_acknowledged_by, and with @ids_set only the Alert Groups @ids
--- that passed the Matchers Go applies. Every aggregation starts from the period on alert_groups_started_idx. Per
+-- that passed the Matchers Go applies. Every read of the statistics leaves out an Alert Group resolved by following its
+-- main Alert Group's resolve (resolved_with_id set, C-37.FR-14): its main Alert Group stands for the problem and is
+-- counted; one detached or resolved on its own counts as any other. Every aggregation starts from the period on
+-- alert_groups_started_idx, the condition on resolved_with_id a filter of the rows it reads. Per
 -- subject, and per subject and day of start in the time zone @time_zone: the critical ones apart, by the rule of the
 -- Urgent filter (C-26.FR-8); time to resolve counts the resolved ones, time to acknowledge those acknowledged at least
 -- once; both are seconds, their median and 95th percentile interpolated, and 0 when their count is 0.
@@ -1068,6 +1099,7 @@ FROM (SELECT g.route_id AS subject_id, (g.created_at AT TIME ZONE @time_zone::te
              extract(epoch FROM g.first_acknowledged_at - g.created_at)::float8 AS ack
       FROM alert_groups g
       WHERE g.org_id = @org_id AND g.created_at >= @range_from::timestamptz AND g.created_at < @range_to::timestamptz
+        AND g.resolved_with_id IS NULL
         AND (cardinality(@route_ids::bigint[]) = 0 OR g.route_id = ANY(@route_ids::bigint[]))
         AND (cardinality(@integration_ids::bigint[]) = 0 OR g.integration_ids && @integration_ids::bigint[])
         AND (cardinality(@severities::text[]) = 0 OR g.severity_level = ANY(@severities::text[]))
@@ -1103,6 +1135,7 @@ FROM (SELECT i.integration_id::bigint AS subject_id, (g.created_at AT TIME ZONE 
       FROM alert_groups g
       CROSS JOIN LATERAL unnest(g.integration_ids) AS i(integration_id)
       WHERE g.org_id = @org_id AND g.created_at >= @range_from::timestamptz AND g.created_at < @range_to::timestamptz
+        AND g.resolved_with_id IS NULL
         AND (cardinality(@route_ids::bigint[]) = 0 OR g.route_id = ANY(@route_ids::bigint[]))
         AND (cardinality(@integration_ids::bigint[]) = 0 OR g.integration_ids && @integration_ids::bigint[])
         AND (cardinality(@severities::text[]) = 0 OR g.severity_level = ANY(@severities::text[]))
@@ -1139,6 +1172,7 @@ FROM (SELECT t.team_id AS subject_id, (g.created_at AT TIME ZONE @time_zone::tex
       FROM alert_groups g
       JOIN alert_group_teams t ON t.org_id = g.org_id AND t.alert_group_id = g.id
       WHERE g.org_id = @org_id AND g.created_at >= @range_from::timestamptz AND g.created_at < @range_to::timestamptz
+        AND g.resolved_with_id IS NULL
         AND (cardinality(@route_ids::bigint[]) = 0 OR g.route_id = ANY(@route_ids::bigint[]))
         AND (cardinality(@integration_ids::bigint[]) = 0 OR g.integration_ids && @integration_ids::bigint[])
         AND (cardinality(@severities::text[]) = 0 OR g.severity_level = ANY(@severities::text[]))
@@ -1176,6 +1210,7 @@ FROM (SELECT (CASE WHEN NOT @hourly::boolean THEN (g.created_at AT TIME ZONE @ti
              extract(epoch FROM g.first_acknowledged_at - g.created_at)::float8 AS ack
       FROM alert_groups g
       WHERE g.org_id = @org_id AND g.created_at >= @range_from::timestamptz AND g.created_at < @range_to::timestamptz
+        AND g.resolved_with_id IS NULL
         AND (cardinality(@route_ids::bigint[]) = 0 OR g.route_id = ANY(@route_ids::bigint[]))
         AND (cardinality(@integration_ids::bigint[]) = 0 OR g.integration_ids && @integration_ids::bigint[])
         AND (cardinality(@severities::text[]) = 0 OR g.severity_level = ANY(@severities::text[]))
@@ -1208,6 +1243,7 @@ FROM (SELECT g.title, g.reopen_count, g.route_id, g.first_acknowledged_at IS NOT
              extract(epoch FROM g.resolved_at - g.created_at)::float8 AS resolve
       FROM alert_groups g
       WHERE g.org_id = @org_id AND g.created_at >= @range_from::timestamptz AND g.created_at < @range_to::timestamptz
+        AND g.resolved_with_id IS NULL
         AND (cardinality(@route_ids::bigint[]) = 0 OR g.route_id = ANY(@route_ids::bigint[]))
         AND (cardinality(@integration_ids::bigint[]) = 0 OR g.integration_ids && @integration_ids::bigint[])
         AND (cardinality(@severities::text[]) = 0 OR g.severity_level = ANY(@severities::text[]))
@@ -1239,6 +1275,7 @@ WITH selected AS (
            extract(epoch FROM g.first_acknowledged_at - g.created_at)::float8 AS ack
     FROM alert_groups g
     WHERE g.org_id = @org_id AND g.created_at >= @range_from::timestamptz AND g.created_at < @range_to::timestamptz
+        AND g.resolved_with_id IS NULL
         AND (cardinality(@route_ids::bigint[]) = 0 OR g.route_id = ANY(@route_ids::bigint[]))
         AND (cardinality(@integration_ids::bigint[]) = 0 OR g.integration_ids && @integration_ids::bigint[])
         AND (cardinality(@severities::text[]) = 0 OR g.severity_level = ANY(@severities::text[]))
@@ -1285,6 +1322,7 @@ WITH selected AS (
     SELECT g.id, g.first_acknowledged_by_user_id
     FROM alert_groups g
     WHERE g.org_id = @org_id AND g.created_at >= @range_from::timestamptz AND g.created_at < @range_to::timestamptz
+        AND g.resolved_with_id IS NULL
         AND (cardinality(@route_ids::bigint[]) = 0 OR g.route_id = ANY(@route_ids::bigint[]))
         AND (cardinality(@integration_ids::bigint[]) = 0 OR g.integration_ids && @integration_ids::bigint[])
         AND (cardinality(@severities::text[]) = 0 OR g.severity_level = ANY(@severities::text[]))
@@ -1335,6 +1373,7 @@ LIMIT 1;
 SELECT g.common_labels, array_agg(g.id ORDER BY g.id)::bigint[] AS ids
 FROM alert_groups g
 WHERE g.org_id = @org_id AND g.created_at >= @range_from::timestamptz AND g.created_at < @range_to::timestamptz
+        AND g.resolved_with_id IS NULL
         AND (cardinality(@route_ids::bigint[]) = 0 OR g.route_id = ANY(@route_ids::bigint[]))
         AND (cardinality(@integration_ids::bigint[]) = 0 OR g.integration_ids && @integration_ids::bigint[])
         AND (cardinality(@severities::text[]) = 0 OR g.severity_level = ANY(@severities::text[]))
@@ -2306,7 +2345,8 @@ ORDER BY id;
 -- ListAttachedGroupsOf lists the Alert Groups attached to any of the main Alert Groups @ids, by id, each with its main
 -- Alert Group, from alert_groups_attached_to_idx: a batch of a window's moments reads them once for the main Alert
 -- Groups it changes, under their locks, which every Attach and Detach of one of them takes first, so that the list
--- holds until the transaction ends (C-37.FR-3, FR-7).
+-- holds until the transaction ends (C-37.FR-3, FR-7). The list reads them without a lock for the attached_count of
+-- the Alert Groups of a page (C-37.FR-13).
 -- name: ListAttachedGroupsOf :many
 SELECT id, attached_to_id::bigint AS attached_to_id
 FROM alert_groups
@@ -2321,7 +2361,8 @@ FROM alert_groups
 WHERE org_id = @org_id AND id = @id;
 
 -- ListTimelineGroups names the other Alert Groups of the Timeline entries of Attach and Detach by id, with their
--- titles; an Alert Group summary retention deleted is missing.
+-- titles, and the main Alert Groups of a page of the list (attached_to, resolved_with); an Alert Group summary
+-- retention deleted is missing.
 -- name: ListTimelineGroups :many
 SELECT id, public_id, number, title
 FROM alert_groups

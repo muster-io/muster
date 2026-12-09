@@ -64,37 +64,50 @@ func (s *Service) pair(ctx context.Context, c Caller, cmd Command, publicID, mai
 	if err := s.permit(ctx, c, cmd, publicID, 1); err != nil {
 		return Result{}, err
 	}
-	var after committed
-	var err error
+	if _, err := s.runPair(ctx, c, cmd, publicID, mainPublicID); err != nil {
+		return Result{}, err
+	}
+	v, err := s.Get(ctx, publicID)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{Outcome: OutcomeDone, Group: v}, nil
+}
+
+// runPair runs Attach or Detach after its Permission, for pair and for each item of a bulk Attach (C-37.FR-13): the
+// transaction, run again after a deadlock, then the counter and the log line. It returns the #N of the Alert Group,
+// 0 when there is none.
+func (s *Service) runPair(ctx context.Context, c Caller, cmd Command, publicID, mainPublicID string) (int64, error) {
+	var (
+		after  committed
+		number int64
+		err    error
+	)
 	for attempt := 1; ; attempt++ {
-		after, err = s.transactPair(ctx, c, cmd, publicID, mainPublicID)
+		after, err = s.transactPair(ctx, c, cmd, publicID, mainPublicID, &number)
 		if !runsAgain(err) || attempt == pairAttempts {
 			break
 		}
 	}
 	if r, ok := errors.AsType[*RefusedError](err); ok {
 		s.refused(ctx, c, cmd, publicID, r.Code, 1)
-		return Result{}, err
+		return number, err
 	}
 	// An Alert Group that is not found, and a run that still deadlocked or found the main Alert Group changed after the
 	// last attempt, count as failed; the latter stays an error of the server, as other failures of a Command do.
 	if errors.Is(err, ErrNotFound) || runsAgain(err) {
 		metrics.Commands.With(string(cmd), string(c.Transport), "failed").Inc()
-		return Result{}, err
+		return number, err
 	}
 	if err != nil {
-		return Result{}, err
+		return number, err
 	}
 	after.run(ctx)
 	metrics.Commands.With(string(cmd), string(c.Transport), string(OutcomeDone)).Inc()
 	s.log.Log(ctx, logging.CommandExecuted, logging.F("command", string(cmd)), logging.F("group", publicID),
 		logging.F("actor", c.Actor.PublicID), logging.F("transport", string(c.Transport)),
 		logging.F("outcome", string(OutcomeDone)))
-	v, err := s.Get(ctx, publicID)
-	if err != nil {
-		return Result{}, err
-	}
-	return Result{Outcome: OutcomeDone, Group: v}, nil
+	return number, nil
 }
 
 // runsAgain reports an end of the transaction of Attach or Detach that a new run may get past: a deadlock PostgreSQL
@@ -110,9 +123,9 @@ func deadlocked(err error) bool {
 }
 
 // transactPair is the transaction of pair: it finds both Alert Groups by public_id, locks them in the order of
-// C-37.FR-3 and dispatches the change of each.
-func (s *Service) transactPair(ctx context.Context, c Caller, cmd Command, publicID, mainPublicID string) (
-	committed, error) {
+// C-37.FR-3 and dispatches the change of each; it sets number once the Alert Group is locked.
+func (s *Service) transactPair(ctx context.Context, c Caller, cmd Command, publicID, mainPublicID string,
+	number *int64) (committed, error) {
 	key, err := publicid.Parse(publicid.AlertGroup, publicID)
 	if err != nil {
 		return nil, ErrNotFound
@@ -132,13 +145,13 @@ func (s *Service) transactPair(ctx context.Context, c Caller, cmd Command, publi
 			return err
 		}
 		if cmd == CommandDetach {
-			return s.detach(ctx, q, c, id, &after)
+			return s.detach(ctx, q, c, id, &after, number)
 		}
 		mainID, err := s.idOf(ctx, q, mainKey)
 		if err != nil {
 			return err
 		}
-		return s.attach(ctx, q, c, id, mainID, &after)
+		return s.attach(ctx, q, c, id, mainID, &after, number)
 	})
 	return after, err
 }
@@ -179,20 +192,23 @@ func (s *Service) attached(ctx context.Context, q Queries, id int64) (int64, err
 
 // attach attaches the Alert Group id to the main Alert Group mainID: the main Alert Group locked first, then the Alert
 // Group, the refusals checked on both, then attached recorded on the Alert Group, with the Audit log entry, and
-// alert_group_attached on the main Alert Group, both by the caller. The limit is the Service's alert_group.attach_max
-// as it is when the Attach runs.
-func (s *Service) attach(ctx context.Context, q Queries, c Caller, id, mainID int64, after *committed) error {
-	if id == mainID {
-		return refusal(CodeAttachToItself)
-	}
+// alert_group_attached on the main Alert Group, both by the caller; number is set to the #N of the Alert Group once
+// it is locked. The limit is the Service's alert_group.attach_max as it is when the Attach runs.
+func (s *Service) attach(ctx context.Context, q Queries, c Caller, id, mainID int64, after *committed,
+	number *int64) error {
 	m, err := s.lockOne(ctx, q, mainID)
 	if err != nil {
 		return err
+	}
+	if id == mainID {
+		*number = m.Number
+		return refusal(CodeAttachToItself)
 	}
 	g, err := s.lockOne(ctx, q, id)
 	if err != nil {
 		return err
 	}
+	*number = g.Number
 	t := &attachTo{main: m, limit: s.attachMax, now: s.clock.Now().UTC()}
 	if t.attachedToGroup, err = s.attached(ctx, q, g.ID); err != nil {
 		return err
@@ -216,8 +232,8 @@ func (s *Service) attach(ctx context.Context, q Queries, c Caller, id, mainID in
 
 // detach detaches the Alert Group id from its main Alert Group: that one, read without a lock, locked first, then the
 // Alert Group, checked again; detached recorded on the Alert Group, with the Audit log entry, and alert_group_detached
-// on the main Alert Group, both by the caller.
-func (s *Service) detach(ctx context.Context, q Queries, c Caller, id int64, after *committed) error {
+// on the main Alert Group, both by the caller; number is set to the #N of the Alert Group once it is locked.
+func (s *Service) detach(ctx context.Context, q Queries, c Caller, id int64, after *committed, number *int64) error {
 	mainID, err := q.PeekAttachedTo(ctx, dbgen.PeekAttachedToParams{OrgID: s.orgID, ID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
@@ -237,6 +253,7 @@ func (s *Service) detach(ctx context.Context, q Queries, c Caller, id int64, aft
 	if err != nil {
 		return err
 	}
+	*number = g.Number
 	if g.AttachedToID != nil && (m == nil || *g.AttachedToID != m.ID) {
 		return errMainChanged
 	}

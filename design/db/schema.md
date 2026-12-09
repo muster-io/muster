@@ -1452,7 +1452,9 @@ Timeline is still whole — the `created` entry is kept, and since retention dro
 every later entry; an Alert Group whose Timeline is gone or partly gone, and one first acknowledged by a replica of an
 earlier version during the rolling update, keeps it empty, which the statistics by people count as "Unknown"
 (C-09.FR-28). The statistics need no index of their own: every query of them starts from the period on
-`alert_groups_started_idx`. Who set the current Snooze ("Snoozed by" in the Root message,
+`alert_groups_started_idx`. Every read of the statistics, those of the dashboard included, leaves out an Alert Group
+resolved with its main one (`resolved_with_id IS NOT NULL`, C-37.FR-14) by a condition on each row that index reads,
+which changes no plan (`TestIntegrationStatisticsPlans`, `TestDashboardPlans`). Who set the current Snooze ("Snoozed by" in the Root message,
 `snoozed_by` in the API) is kept on the row: set by Snooze, restored with the Snooze by a Reopen into snoozed (from the
 `prior_snoozed_by_*` columns), and cleared when the Snooze ends, so it never depends on Timeline retention.
 
@@ -1506,7 +1508,7 @@ Indexes and the queries they serve:
 | trigram GIN on `title` and on `summary` | search by text, case-insensitive, parts of words (`ILIKE '%…%'`) |
 | GIN `jsonb_path_ops` on `common_labels` | label filters, which match the common labels (a label the Alerts do not share counts as absent), so they also work after the details are removed: `=` by containment; `!=`, `=~`, `!~` are filtered row-wise after the other conditions |
 | GIN on `integration_ids` | Integration filter, statistics per Integration (an Alert Group counts for each of its Integrations) |
-| `alert_groups_attached_to_idx` `(org_id, attached_to_id) WHERE attached_to_id IS NOT NULL` | the Alert Groups attached to a main one: the limit of Attach and `attached_count` (C-37.FR-16), the filter `attached_to` of the list (S-206); partial, so it holds only the attached Alert Groups (migration 0070). The `SET NULL` of a main Alert Group's deletion looks its attached Alert Groups up by `attached_to_id` alone, without `org_id`, the index's first column: the partial index still qualifies, since that equality implies its predicate, but is read whole with `attached_to_id` as the condition of each entry, which stays cheap as it holds only the attached Alert Groups; and summary retention deletes only resolved Alert Groups, which have none attached once S-203 ends an attachment on a resolve |
+| `alert_groups_attached_to_idx` `(org_id, attached_to_id) WHERE attached_to_id IS NOT NULL` | the Alert Groups attached to a main one: the limit of Attach and `attached_count` (C-37.FR-16) of the read and of the list's items, the filter `attached_to` of the list and its counts, and the Alerts of the Alert Groups attached to a main one (C-37.FR-12, FR-13); partial, so it holds only the attached Alert Groups (migration 0070). The `SET NULL` of a main Alert Group's deletion looks its attached Alert Groups up by `attached_to_id` alone, without `org_id`, the index's first column: the partial index still qualifies, since that equality implies its predicate, but is read whole with `attached_to_id` as the condition of each entry, which stays cheap as it holds only the attached Alert Groups; and summary retention deletes only resolved Alert Groups, which have none attached once S-203 ends an attachment on a resolve |
 | `alert_groups_resolved_with_idx` `(resolved_with_id) WHERE resolved_with_id IS NOT NULL` | the `SET NULL` of `resolved_with_id` when summary retention deletes the main Alert Group, as `alert_groups_firing_again_idx` serves `firing_again_after_id` (migration 0070) |
 
 The list's time range selects Alert Groups whose lifetime overlaps it: `created_at < $to AND (resolved_at IS NULL OR

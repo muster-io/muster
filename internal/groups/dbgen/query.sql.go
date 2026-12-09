@@ -19,6 +19,7 @@ WITH selected AS (
            extract(epoch FROM g.first_acknowledged_at - g.created_at)::float8 AS ack
     FROM alert_groups g
     WHERE g.org_id = $1 AND g.created_at >= $2::timestamptz AND g.created_at < $3::timestamptz
+        AND g.resolved_with_id IS NULL
         AND (cardinality($4::bigint[]) = 0 OR g.route_id = ANY($4::bigint[]))
         AND (cardinality($5::bigint[]) = 0 OR g.integration_ids && $5::bigint[])
         AND (cardinality($6::text[]) = 0 OR g.severity_level = ANY($6::text[]))
@@ -333,6 +334,7 @@ FROM (SELECT (CASE WHEN NOT $1::boolean THEN (g.created_at AT TIME ZONE $2::text
              extract(epoch FROM g.first_acknowledged_at - g.created_at)::float8 AS ack
       FROM alert_groups g
       WHERE g.org_id = $3 AND g.created_at >= $4::timestamptz AND g.created_at < $5::timestamptz
+        AND g.resolved_with_id IS NULL
         AND (cardinality($6::bigint[]) = 0 OR g.route_id = ANY($6::bigint[]))
         AND (cardinality($7::bigint[]) = 0 OR g.integration_ids && $7::bigint[])
         AND (cardinality($8::text[]) = 0 OR g.severity_level = ANY($8::text[]))
@@ -617,9 +619,11 @@ WHERE g.org_id = $2
        OR dp.delivery_problem = $19::boolean)
   AND ($20::boolean IS NULL OR g.unclaimed = $20::boolean)
   AND ($21::boolean IS NULL OR g.kept_back = $21::boolean)
-  AND ($22::jsonb IS NULL OR g.common_labels @> $22::jsonb)
-  AND ($23::text IS NULL OR g.title ILIKE $23::text
-       OR g.summary ILIKE $23::text)
+  AND ($22::boolean IS NULL OR (g.attached_to_id IS NOT NULL) = $22::boolean)
+  AND ($23::bigint IS NULL OR g.attached_to_id = $23::bigint)
+  AND ($24::jsonb IS NULL OR g.common_labels @> $24::jsonb)
+  AND ($25::text IS NULL OR g.title ILIKE $25::text
+       OR g.summary ILIKE $25::text)
 GROUP BY g.status, (CASE WHEN $1::boolean THEN g.common_labels END)
 `
 
@@ -645,6 +649,8 @@ type CountGroupsParams struct {
 	DeliveryProblem pgtype.Bool
 	Unclaimed       pgtype.Bool
 	KeptBack        pgtype.Bool
+	Attached        pgtype.Bool
+	AttachedTo      pgtype.Int8
 	Contains        []byte
 	Pattern         pgtype.Text
 }
@@ -680,6 +686,8 @@ func (q *Queries) CountGroups(ctx context.Context, arg CountGroupsParams) ([]Cou
 		arg.DeliveryProblem,
 		arg.Unclaimed,
 		arg.KeptBack,
+		arg.Attached,
+		arg.AttachedTo,
 		arg.Contains,
 		arg.Pattern,
 	)
@@ -2066,6 +2074,7 @@ FROM (SELECT i.integration_id::bigint AS subject_id, (g.created_at AT TIME ZONE 
       FROM alert_groups g
       CROSS JOIN LATERAL unnest(g.integration_ids) AS i(integration_id)
       WHERE g.org_id = $2 AND g.created_at >= $3::timestamptz AND g.created_at < $4::timestamptz
+        AND g.resolved_with_id IS NULL
         AND (cardinality($5::bigint[]) = 0 OR g.route_id = ANY($5::bigint[]))
         AND (cardinality($6::bigint[]) = 0 OR g.integration_ids && $6::bigint[])
         AND (cardinality($7::text[]) = 0 OR g.severity_level = ANY($7::text[]))
@@ -2344,7 +2353,8 @@ type ListAttachedGroupsOfRow struct {
 // ListAttachedGroupsOf lists the Alert Groups attached to any of the main Alert Groups @ids, by id, each with its main
 // Alert Group, from alert_groups_attached_to_idx: a batch of a window's moments reads them once for the main Alert
 // Groups it changes, under their locks, which every Attach and Detach of one of them takes first, so that the list
-// holds until the transaction ends (C-37.FR-3, FR-7).
+// holds until the transaction ends (C-37.FR-3, FR-7). The list reads them without a lock for the attached_count of
+// the Alert Groups of a page (C-37.FR-13).
 func (q *Queries) ListAttachedGroupsOf(ctx context.Context, arg ListAttachedGroupsOfParams) ([]ListAttachedGroupsOfRow, error) {
 	rows, err := q.db.Query(ctx, listAttachedGroupsOf, arg.OrgID, arg.Ids)
 	if err != nil {
@@ -2811,25 +2821,36 @@ func (q *Queries) ListGroupAlertTeams(ctx context.Context, arg ListGroupAlertTea
 const listGroupAlerts = `-- name: ListGroupAlerts :many
 SELECT m.id, (m.state <> 'firing')::boolean AS ended, m.state, m.starts_at, m.annotations, m.ended_at,
        m.resolve_reason, m.resolve_reason_text, a.id AS alert_id, a.fingerprint, a.labels, a.generator_url,
-       a.last_seen_at, i.public_id AS integration_public_id, i.name AS integration_name
-FROM alert_group_alerts m
+       a.last_seen_at, i.public_id AS integration_public_id, i.name AS integration_name,
+       (CASE WHEN g.id = $1::bigint THEN 0 ELSE g.number END)::bigint AS seq,
+       g.public_id AS alert_group_public_id, g.number AS alert_group_number, g.title AS alert_group_title
+FROM alert_groups g
+JOIN alert_group_alerts m ON m.org_id = g.org_id AND m.alert_group_id = g.id
 JOIN alerts a ON a.org_id = m.org_id AND a.id = m.alert_id
 JOIN integrations i ON i.org_id = a.org_id AND i.id = a.integration_id
-WHERE m.org_id = $1 AND m.alert_group_id = $2
-  AND ($3::boolean OR (m.state = 'firing') = $4::boolean)
-  AND ((m.state <> 'firing')::int, m.id) > ($5::int, $6::bigint)
-ORDER BY (m.state <> 'firing')::int, m.id
-LIMIT $7
+WHERE g.org_id = $2
+  AND g.id IN (SELECT $1::bigint
+               UNION ALL
+               SELECT x.id
+               FROM alert_groups x
+               WHERE x.org_id = $2 AND $3::boolean AND x.attached_to_id = $1::bigint)
+  AND ($4::boolean OR (m.state = 'firing') = $5::boolean)
+  AND ((CASE WHEN g.id = $1::bigint THEN 0 ELSE g.number END), (m.state <> 'firing')::int, m.id)
+      > ($6::bigint, $7::int, $8::bigint)
+ORDER BY seq, (m.state <> 'firing')::int, m.id
+LIMIT $9
 `
 
 type ListGroupAlertsParams struct {
-	OrgID        int64
-	AlertGroupID int64
-	AllStates    bool
-	Firing       bool
-	AfterRank    int32
-	AfterID      int64
-	Lim          int32
+	AlertGroupID    int64
+	OrgID           int64
+	IncludeAttached bool
+	AllStates       bool
+	Firing          bool
+	AfterSeq        int64
+	AfterRank       int32
+	AfterID         int64
+	Lim             int32
 }
 
 type ListGroupAlertsRow struct {
@@ -2848,16 +2869,25 @@ type ListGroupAlertsRow struct {
 	LastSeenAt          time.Time
 	IntegrationPublicID string
 	IntegrationName     string
+	Seq                 int64
+	AlertGroupPublicID  string
+	AlertGroupNumber    int64
+	AlertGroupTitle     string
 }
 
-// ListGroupAlerts lists the Alerts of an Alert Group, firing first, then those that ended, after a position; @rank
-// is 0 for firing and 1 for ended.
+// ListGroupAlerts lists the Alerts of an Alert Group, firing first, then those that ended, and with @include_attached
+// after them those of each Alert Group attached to it, in the order of their numbers, firing first within each
+// (C-37.FR-12), after a position: seq is the place of the Alert Group, 0 for its own and the number of an attached one,
+// @rank 0 for firing and 1 for ended. The attached Alert Groups are read from alert_groups_attached_to_idx; each row
+// names its Alert Group.
 func (q *Queries) ListGroupAlerts(ctx context.Context, arg ListGroupAlertsParams) ([]ListGroupAlertsRow, error) {
 	rows, err := q.db.Query(ctx, listGroupAlerts,
-		arg.OrgID,
 		arg.AlertGroupID,
+		arg.OrgID,
+		arg.IncludeAttached,
 		arg.AllStates,
 		arg.Firing,
+		arg.AfterSeq,
 		arg.AfterRank,
 		arg.AfterID,
 		arg.Lim,
@@ -2885,6 +2915,10 @@ func (q *Queries) ListGroupAlerts(ctx context.Context, arg ListGroupAlertsParams
 			&i.LastSeenAt,
 			&i.IntegrationPublicID,
 			&i.IntegrationName,
+			&i.Seq,
+			&i.AlertGroupPublicID,
+			&i.AlertGroupNumber,
+			&i.AlertGroupTitle,
 		); err != nil {
 			return nil, err
 		}
@@ -3111,7 +3145,8 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
-        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
+        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending,
+       g.attached_to_id, g.resolved_with_id
 FROM alert_groups g
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 LEFT JOIN LATERAL (SELECT n.public_id, n.number
@@ -3162,13 +3197,15 @@ WHERE g.org_id = $1 AND g.status = ANY($2::text[])
        OR dp.delivery_problem = $19::boolean)
   AND ($20::boolean IS NULL OR g.unclaimed = $20::boolean)
   AND ($21::boolean IS NULL OR g.kept_back = $21::boolean)
-  AND ($22::jsonb IS NULL OR g.common_labels @> $22::jsonb)
-  AND ($23::text IS NULL OR g.title ILIKE $23::text
-       OR g.summary ILIKE $23::text)
-  AND ($24::timestamptz IS NULL
-       OR (g.last_changed_at, g.id) > ($24::timestamptz, $25::bigint))
+  AND ($22::boolean IS NULL OR (g.attached_to_id IS NOT NULL) = $22::boolean)
+  AND ($23::bigint IS NULL OR g.attached_to_id = $23::bigint)
+  AND ($24::jsonb IS NULL OR g.common_labels @> $24::jsonb)
+  AND ($25::text IS NULL OR g.title ILIKE $25::text
+       OR g.summary ILIKE $25::text)
+  AND ($26::timestamptz IS NULL
+       OR (g.last_changed_at, g.id) > ($26::timestamptz, $27::bigint))
 ORDER BY g.last_changed_at, g.id
-LIMIT $26
+LIMIT $28
 `
 
 type ListGroupsChangedAscParams struct {
@@ -3193,6 +3230,8 @@ type ListGroupsChangedAscParams struct {
 	DeliveryProblem pgtype.Bool
 	Unclaimed       pgtype.Bool
 	KeptBack        pgtype.Bool
+	Attached        pgtype.Bool
+	AttachedTo      pgtype.Int8
 	Contains        []byte
 	Pattern         pgtype.Text
 	AfterAt         pgtype.Timestamptz
@@ -3237,6 +3276,8 @@ type ListGroupsChangedAscRow struct {
 	NextNoticeKind             string
 	NextNoticeAt               time.Time
 	ReminderPending            bool
+	AttachedToID               pgtype.Int8
+	ResolvedWithID             pgtype.Int8
 }
 
 // ListGroupsChangedAsc reads a batch of the Alert Group list, earliest change first, after the cursor when given.
@@ -3263,6 +3304,8 @@ func (q *Queries) ListGroupsChangedAsc(ctx context.Context, arg ListGroupsChange
 		arg.DeliveryProblem,
 		arg.Unclaimed,
 		arg.KeptBack,
+		arg.Attached,
+		arg.AttachedTo,
 		arg.Contains,
 		arg.Pattern,
 		arg.AfterAt,
@@ -3313,6 +3356,8 @@ func (q *Queries) ListGroupsChangedAsc(ctx context.Context, arg ListGroupsChange
 			&i.NextNoticeKind,
 			&i.NextNoticeAt,
 			&i.ReminderPending,
+			&i.AttachedToID,
+			&i.ResolvedWithID,
 		); err != nil {
 			return nil, err
 		}
@@ -3336,7 +3381,8 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
-        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
+        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending,
+       g.attached_to_id, g.resolved_with_id
 FROM alert_groups g
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 LEFT JOIN LATERAL (SELECT n.public_id, n.number
@@ -3387,13 +3433,15 @@ WHERE g.org_id = $1 AND g.status = ANY($2::text[])
        OR dp.delivery_problem = $19::boolean)
   AND ($20::boolean IS NULL OR g.unclaimed = $20::boolean)
   AND ($21::boolean IS NULL OR g.kept_back = $21::boolean)
-  AND ($22::jsonb IS NULL OR g.common_labels @> $22::jsonb)
-  AND ($23::text IS NULL OR g.title ILIKE $23::text
-       OR g.summary ILIKE $23::text)
-  AND ($24::timestamptz IS NULL
-       OR (g.last_changed_at, g.id) < ($24::timestamptz, $25::bigint))
+  AND ($22::boolean IS NULL OR (g.attached_to_id IS NOT NULL) = $22::boolean)
+  AND ($23::bigint IS NULL OR g.attached_to_id = $23::bigint)
+  AND ($24::jsonb IS NULL OR g.common_labels @> $24::jsonb)
+  AND ($25::text IS NULL OR g.title ILIKE $25::text
+       OR g.summary ILIKE $25::text)
+  AND ($26::timestamptz IS NULL
+       OR (g.last_changed_at, g.id) < ($26::timestamptz, $27::bigint))
 ORDER BY g.last_changed_at DESC, g.id DESC
-LIMIT $26
+LIMIT $28
 `
 
 type ListGroupsChangedDescParams struct {
@@ -3418,6 +3466,8 @@ type ListGroupsChangedDescParams struct {
 	DeliveryProblem pgtype.Bool
 	Unclaimed       pgtype.Bool
 	KeptBack        pgtype.Bool
+	Attached        pgtype.Bool
+	AttachedTo      pgtype.Int8
 	Contains        []byte
 	Pattern         pgtype.Text
 	AfterAt         pgtype.Timestamptz
@@ -3462,6 +3512,8 @@ type ListGroupsChangedDescRow struct {
 	NextNoticeKind             string
 	NextNoticeAt               time.Time
 	ReminderPending            bool
+	AttachedToID               pgtype.Int8
+	ResolvedWithID             pgtype.Int8
 }
 
 // ListGroupsChangedDesc reads a batch of the Alert Group list, latest change first, after the cursor when given.
@@ -3488,6 +3540,8 @@ func (q *Queries) ListGroupsChangedDesc(ctx context.Context, arg ListGroupsChang
 		arg.DeliveryProblem,
 		arg.Unclaimed,
 		arg.KeptBack,
+		arg.Attached,
+		arg.AttachedTo,
 		arg.Contains,
 		arg.Pattern,
 		arg.AfterAt,
@@ -3538,6 +3592,8 @@ func (q *Queries) ListGroupsChangedDesc(ctx context.Context, arg ListGroupsChang
 			&i.NextNoticeKind,
 			&i.NextNoticeAt,
 			&i.ReminderPending,
+			&i.AttachedToID,
+			&i.ResolvedWithID,
 		); err != nil {
 			return nil, err
 		}
@@ -3621,7 +3677,8 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
-        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
+        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending,
+       g.attached_to_id, g.resolved_with_id
 FROM alert_groups g
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 LEFT JOIN LATERAL (SELECT n.public_id, n.number
@@ -3672,13 +3729,15 @@ WHERE g.org_id = $1 AND g.status = ANY($2::text[])
        OR dp.delivery_problem = $19::boolean)
   AND ($20::boolean IS NULL OR g.unclaimed = $20::boolean)
   AND ($21::boolean IS NULL OR g.kept_back = $21::boolean)
-  AND ($22::jsonb IS NULL OR g.common_labels @> $22::jsonb)
-  AND ($23::text IS NULL OR g.title ILIKE $23::text
-       OR g.summary ILIKE $23::text)
-  AND ($24::timestamptz IS NULL
-       OR (g.created_at, g.id) > ($24::timestamptz, $25::bigint))
+  AND ($22::boolean IS NULL OR (g.attached_to_id IS NOT NULL) = $22::boolean)
+  AND ($23::bigint IS NULL OR g.attached_to_id = $23::bigint)
+  AND ($24::jsonb IS NULL OR g.common_labels @> $24::jsonb)
+  AND ($25::text IS NULL OR g.title ILIKE $25::text
+       OR g.summary ILIKE $25::text)
+  AND ($26::timestamptz IS NULL
+       OR (g.created_at, g.id) > ($26::timestamptz, $27::bigint))
 ORDER BY g.created_at, g.id
-LIMIT $26
+LIMIT $28
 `
 
 type ListGroupsStartedAscParams struct {
@@ -3703,6 +3762,8 @@ type ListGroupsStartedAscParams struct {
 	DeliveryProblem pgtype.Bool
 	Unclaimed       pgtype.Bool
 	KeptBack        pgtype.Bool
+	Attached        pgtype.Bool
+	AttachedTo      pgtype.Int8
 	Contains        []byte
 	Pattern         pgtype.Text
 	AfterAt         pgtype.Timestamptz
@@ -3747,6 +3808,8 @@ type ListGroupsStartedAscRow struct {
 	NextNoticeKind             string
 	NextNoticeAt               time.Time
 	ReminderPending            bool
+	AttachedToID               pgtype.Int8
+	ResolvedWithID             pgtype.Int8
 }
 
 // ListGroupsStartedAsc reads a batch of the Alert Group list, oldest start first, after the cursor when given.
@@ -3773,6 +3836,8 @@ func (q *Queries) ListGroupsStartedAsc(ctx context.Context, arg ListGroupsStarte
 		arg.DeliveryProblem,
 		arg.Unclaimed,
 		arg.KeptBack,
+		arg.Attached,
+		arg.AttachedTo,
 		arg.Contains,
 		arg.Pattern,
 		arg.AfterAt,
@@ -3823,6 +3888,8 @@ func (q *Queries) ListGroupsStartedAsc(ctx context.Context, arg ListGroupsStarte
 			&i.NextNoticeKind,
 			&i.NextNoticeAt,
 			&i.ReminderPending,
+			&i.AttachedToID,
+			&i.ResolvedWithID,
 		); err != nil {
 			return nil, err
 		}
@@ -3847,7 +3914,8 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
-        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
+        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending,
+       g.attached_to_id, g.resolved_with_id
 FROM alert_groups g
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 LEFT JOIN LATERAL (SELECT n.public_id, n.number
@@ -3898,13 +3966,15 @@ WHERE g.org_id = $1 AND g.status = ANY($2::text[])
        OR dp.delivery_problem = $19::boolean)
   AND ($20::boolean IS NULL OR g.unclaimed = $20::boolean)
   AND ($21::boolean IS NULL OR g.kept_back = $21::boolean)
-  AND ($22::jsonb IS NULL OR g.common_labels @> $22::jsonb)
-  AND ($23::text IS NULL OR g.title ILIKE $23::text
-       OR g.summary ILIKE $23::text)
-  AND ($24::timestamptz IS NULL
-       OR (g.created_at, g.id) < ($24::timestamptz, $25::bigint))
+  AND ($22::boolean IS NULL OR (g.attached_to_id IS NOT NULL) = $22::boolean)
+  AND ($23::bigint IS NULL OR g.attached_to_id = $23::bigint)
+  AND ($24::jsonb IS NULL OR g.common_labels @> $24::jsonb)
+  AND ($25::text IS NULL OR g.title ILIKE $25::text
+       OR g.summary ILIKE $25::text)
+  AND ($26::timestamptz IS NULL
+       OR (g.created_at, g.id) < ($26::timestamptz, $27::bigint))
 ORDER BY g.created_at DESC, g.id DESC
-LIMIT $26
+LIMIT $28
 `
 
 type ListGroupsStartedDescParams struct {
@@ -3929,6 +3999,8 @@ type ListGroupsStartedDescParams struct {
 	DeliveryProblem pgtype.Bool
 	Unclaimed       pgtype.Bool
 	KeptBack        pgtype.Bool
+	Attached        pgtype.Bool
+	AttachedTo      pgtype.Int8
 	Contains        []byte
 	Pattern         pgtype.Text
 	AfterAt         pgtype.Timestamptz
@@ -3973,6 +4045,8 @@ type ListGroupsStartedDescRow struct {
 	NextNoticeKind             string
 	NextNoticeAt               time.Time
 	ReminderPending            bool
+	AttachedToID               pgtype.Int8
+	ResolvedWithID             pgtype.Int8
 }
 
 // The Alert Group list (C-09.FR-13) reads the summary rows in one of four orders. Every query runs with the plan of its
@@ -3988,7 +4062,9 @@ type ListGroupsStartedDescRow struct {
 // has Assignees, and the rows a replica without migration 0050 left after an acknowledgement never show. The Delivery
 // problem
 // (C-13.FR-12) and the next notice (C-17.FR-9) are derived as in GetGroup; @unclaimed selects the Unclaimed Alert Groups
-// or the others (C-09.FR-13).
+// or the others (C-09.FR-13). @attached selects the Alert Groups attached to a main one, or the others, and
+// @attached_to those attached to that main Alert Group, through alert_groups_attached_to_idx (C-37.FR-13); each row
+// carries attached_to_id and resolved_with_id, which one read per page names (ListTimelineGroups).
 // ListGroupsStartedDesc reads a batch of the Alert Group list, newest start first, after the cursor when given.
 func (q *Queries) ListGroupsStartedDesc(ctx context.Context, arg ListGroupsStartedDescParams) ([]ListGroupsStartedDescRow, error) {
 	rows, err := q.db.Query(ctx, listGroupsStartedDesc,
@@ -4013,6 +4089,8 @@ func (q *Queries) ListGroupsStartedDesc(ctx context.Context, arg ListGroupsStart
 		arg.DeliveryProblem,
 		arg.Unclaimed,
 		arg.KeptBack,
+		arg.Attached,
+		arg.AttachedTo,
 		arg.Contains,
 		arg.Pattern,
 		arg.AfterAt,
@@ -4063,6 +4141,8 @@ func (q *Queries) ListGroupsStartedDesc(ctx context.Context, arg ListGroupsStart
 			&i.NextNoticeKind,
 			&i.NextNoticeAt,
 			&i.ReminderPending,
+			&i.AttachedToID,
+			&i.ResolvedWithID,
 		); err != nil {
 			return nil, err
 		}
@@ -5164,6 +5244,7 @@ const listStatisticsGroupLabels = `-- name: ListStatisticsGroupLabels :many
 SELECT g.common_labels, array_agg(g.id ORDER BY g.id)::bigint[] AS ids
 FROM alert_groups g
 WHERE g.org_id = $1 AND g.created_at >= $2::timestamptz AND g.created_at < $3::timestamptz
+        AND g.resolved_with_id IS NULL
         AND (cardinality($4::bigint[]) = 0 OR g.route_id = ANY($4::bigint[]))
         AND (cardinality($5::bigint[]) = 0 OR g.integration_ids && $5::bigint[])
         AND (cardinality($6::text[]) = 0 OR g.severity_level = ANY($6::text[]))
@@ -6015,7 +6096,8 @@ type ListTimelineGroupsRow struct {
 }
 
 // ListTimelineGroups names the other Alert Groups of the Timeline entries of Attach and Detach by id, with their
-// titles; an Alert Group summary retention deleted is missing.
+// titles, and the main Alert Groups of a page of the list (attached_to, resolved_with); an Alert Group summary
+// retention deleted is missing.
 func (q *Queries) ListTimelineGroups(ctx context.Context, arg ListTimelineGroupsParams) ([]ListTimelineGroupsRow, error) {
 	rows, err := q.db.Query(ctx, listTimelineGroups, arg.OrgID, arg.Ids)
 	if err != nil {
@@ -7080,6 +7162,7 @@ WITH selected AS (
     SELECT g.id, g.first_acknowledged_by_user_id
     FROM alert_groups g
     WHERE g.org_id = $1 AND g.created_at >= $2::timestamptz AND g.created_at < $3::timestamptz
+        AND g.resolved_with_id IS NULL
         AND (cardinality($4::bigint[]) = 0 OR g.route_id = ANY($4::bigint[]))
         AND (cardinality($5::bigint[]) = 0 OR g.integration_ids && $5::bigint[])
         AND (cardinality($6::text[]) = 0 OR g.severity_level = ANY($6::text[]))
@@ -7323,6 +7406,7 @@ FROM (SELECT g.route_id AS subject_id, (g.created_at AT TIME ZONE $1::text)::dat
              extract(epoch FROM g.first_acknowledged_at - g.created_at)::float8 AS ack
       FROM alert_groups g
       WHERE g.org_id = $2 AND g.created_at >= $3::timestamptz AND g.created_at < $4::timestamptz
+        AND g.resolved_with_id IS NULL
         AND (cardinality($5::bigint[]) = 0 OR g.route_id = ANY($5::bigint[]))
         AND (cardinality($6::bigint[]) = 0 OR g.integration_ids && $6::bigint[])
         AND (cardinality($7::text[]) = 0 OR g.severity_level = ANY($7::text[]))
@@ -7378,7 +7462,10 @@ type RouteStatisticsRow struct {
 // match the filters, which the list resolves the same way: the Routes @route_ids, the Integrations @integration_ids
 // (an overlap), the Severity levels @severities, @urgent, @reopened, with @team_set the Teams @team_ids, the = Matchers
 // @contains, the User of the first acknowledgement @first_acknowledged_by, and with @ids_set only the Alert Groups @ids
-// that passed the Matchers Go applies. Every aggregation starts from the period on alert_groups_started_idx. Per
+// that passed the Matchers Go applies. Every read of the statistics leaves out an Alert Group resolved by following its
+// main Alert Group's resolve (resolved_with_id set, C-37.FR-14): its main Alert Group stands for the problem and is
+// counted; one detached or resolved on its own counts as any other. Every aggregation starts from the period on
+// alert_groups_started_idx, the condition on resolved_with_id a filter of the rows it reads. Per
 // subject, and per subject and day of start in the time zone @time_zone: the critical ones apart, by the rule of the
 // Urgent filter (C-26.FR-8); time to resolve counts the resolved ones, time to acknowledge those acknowledged at least
 // once; both are seconds, their median and 95th percentile interpolated, and 0 when their count is 0.
@@ -7810,6 +7897,7 @@ FROM (SELECT t.team_id AS subject_id, (g.created_at AT TIME ZONE $1::text)::date
       FROM alert_groups g
       JOIN alert_group_teams t ON t.org_id = g.org_id AND t.alert_group_id = g.id
       WHERE g.org_id = $2 AND g.created_at >= $3::timestamptz AND g.created_at < $4::timestamptz
+        AND g.resolved_with_id IS NULL
         AND (cardinality($5::bigint[]) = 0 OR g.route_id = ANY($5::bigint[]))
         AND (cardinality($6::bigint[]) = 0 OR g.integration_ids && $6::bigint[])
         AND (cardinality($7::text[]) = 0 OR g.severity_level = ANY($7::text[]))
@@ -7923,6 +8011,7 @@ FROM (SELECT g.title, g.reopen_count, g.route_id, g.first_acknowledged_at IS NOT
              extract(epoch FROM g.resolved_at - g.created_at)::float8 AS resolve
       FROM alert_groups g
       WHERE g.org_id = $1 AND g.created_at >= $2::timestamptz AND g.created_at < $3::timestamptz
+        AND g.resolved_with_id IS NULL
         AND (cardinality($4::bigint[]) = 0 OR g.route_id = ANY($4::bigint[]))
         AND (cardinality($5::bigint[]) = 0 OR g.integration_ids && $5::bigint[])
         AND (cardinality($6::text[]) = 0 OR g.severity_level = ANY($6::text[]))

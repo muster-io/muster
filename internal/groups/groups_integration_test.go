@@ -3648,6 +3648,88 @@ func TestIntegrationAttach(t *testing.T) {
 	})
 }
 
+// TestIntegrationAlertsOfAttached is C-37.FR-12 and C-09.FR-14 revised for L2 on PostgreSQL: the Alerts of #main, a
+// warning Alert Group of the Route db with a firing and a resolved Alert, are its own, firing first, then those of
+// #high (critical, two Alerts) and #low (one Alert) attached to it, in the order of their numbers, each naming its
+// Alert Group with its title, paged across the Alert Groups; include_attached false reads its own only; the Severity
+// level, urgency and Teams of #main stay its own; once #low is detached its Alerts are no longer listed.
+func TestIntegrationAlertsOfAttached(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		e.route(t, "db", "db", "alertname", "pod")
+		e.route(t, "payments", "pay", "alertname", "pod")
+		ivan := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAJ1", "ivan"), "SRAAAAAAAAAAJ1"),
+			Transport: audit.TransportAPI, Permissions: []auth.Permission{groups.PermissionAttach}}
+		const s1 = "2026-10-07T11:00:00Z"
+		e.process(t, gk, alert("firing", s1, "alertname", "DiskFull", "team", "db", "pod", "main", "severity",
+			"warning", "n", "1"), alert("firing", s1, "alertname", "DiskFull", "team", "db", "pod", "main",
+			"severity", "warning", "n", "2"))
+		main := e.groupOf(t, "main")
+		e.process(t, gk, alert("firing", s1, "alertname", "DiskFull", "team", "pay", "pod", "high", "severity",
+			"critical", "n", "1"), alert("firing", s1, "alertname", "DiskFull", "team", "pay", "pod", "high",
+			"severity", "critical", "n", "2"))
+		high := e.groupOf(t, "high")
+		e.process(t, gk, alert("firing", s1, "alertname", "DiskFull", "team", "pay", "pod", "low", "severity",
+			"warning", "n", "1"))
+		low := e.groupOf(t, "low")
+		e.process(t, gk, alert("resolved", s1, "alertname", "DiskFull", "team", "db", "pod", "main", "severity",
+			"warning", "n", "1"))
+		// #low is attached first, #high second: the Alerts go by number, not by the order of the Attaches.
+		for _, g := range []string{low, high} {
+			if _, err := e.groups.Attach(ctx, ivan, g, main); err != nil {
+				t.Fatal(err)
+			}
+		}
+		read := func(f groups.AlertFilter) []string {
+			t.Helper()
+			var out []string
+			for {
+				page, err := e.groups.Alerts(ctx, main, f)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, a := range page.Alerts {
+					of := "own"
+					if a.AlertGroup != nil {
+						of = a.AlertGroup.PublicID + " " + a.AlertGroup.Title
+					}
+					out = append(out, fmt.Sprintf("%s/%s %t %s", a.Labels["pod"], a.Labels["n"], a.Firing, of))
+				}
+				if page.Next == nil {
+					return out
+				}
+				f.After = page.Next
+			}
+		}
+		want := []string{"main/2 true own", "main/1 false own", "high/1 true " + high + " DiskFull",
+			"high/2 true " + high + " DiskFull", "low/1 true " + low + " DiskFull"}
+		for _, limit := range []int{1, 2, 50} {
+			if got := read(groups.AlertFilter{Limit: limit}); !slices.Equal(got, want) {
+				t.Errorf("limit %d\n got %q\nwant %q", limit, got, want)
+			}
+		}
+		if got := read(groups.AlertFilter{Limit: 50, OwnOnly: true}); !slices.Equal(got, want[:2]) {
+			t.Errorf("own only %q", got)
+		}
+		if got := read(groups.AlertFilter{Limit: 50, State: "resolved"}); !slices.Equal(got, want[1:2]) {
+			t.Errorf("resolved %q", got)
+		}
+		v, err := e.groups.Get(ctx, main)
+		if err != nil || v.Severity != organization.SeverityWarning || v.Urgent || len(v.Teams) != 0 ||
+			v.FiringCount != 1 || v.AttachedCount != 2 {
+			t.Errorf("main %s urgent %v teams %v firing %d attached %d, %v", v.Severity, v.Urgent, v.Teams,
+				v.FiringCount, v.AttachedCount, err)
+		}
+		if _, err := e.groups.Detach(ctx, ivan, low); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(groups.AlertFilter{Limit: 50}); !slices.Equal(got, want[:4]) {
+			t.Errorf("after the detach of #low %q", got)
+		}
+	})
+}
+
 // TestIntegrationFollow is S-203 on PostgreSQL. #low and #high of the Route payments, created before and after #main
 // of the Route db, are attached to it. Ivan's Acknowledge of #main is followed by both, with status_followed by the
 // system and no Audit log entry of theirs, through the CHECKs of alert_groups (C-37.FR-5, C-37.AC-3); the Acknowledge of

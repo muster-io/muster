@@ -3,6 +3,8 @@
  * Do not edit manually.
  */
 import type { AgAssigneeParameter } from './agAssigneeParameter';
+import type { AgAttachedParameter } from './agAttachedParameter';
+import type { AgAttachedToParameter } from './agAttachedToParameter';
 import type { AgDeliveryProblemParameter } from './agDeliveryProblemParameter';
 import type { AgIntegrationParameter } from './agIntegrationParameter';
 import type { AgKeptBackParameter } from './agKeptBackParameter';
@@ -102,6 +104,15 @@ unclaimed?: AgUnclaimedParameter;
  * Only the Alert Groups a Maintenance window keeps back (C-34.FR-21), or, with `false`, the others.
  */
 kept_back?: AgKeptBackParameter;
+/**
+ * `only`: the Alert Groups attached to a main Alert Group (C-37.FR-13); `none`: those that are not; `any`, the default: both.
+ */
+attached?: AgAttachedParameter;
+/**
+ * Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+ * @pattern ^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$
+ */
+attached_to?: AgAttachedToParameter;
 /**
  * Start of the time range (RFC 3339, UTC).
  */

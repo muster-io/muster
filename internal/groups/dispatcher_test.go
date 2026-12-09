@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -879,14 +880,24 @@ func (f *fakeDB) ListGroupAlerts(_ context.Context, arg dbgen.ListGroupAlertsPar
 		if ended {
 			rank = 1
 		}
-		if m.group != arg.AlertGroupID || (!arg.AllStates && arg.Firing == ended) ||
-			cmp.Or(cmp.Compare(rank, arg.AfterRank), cmp.Compare(m.id, arg.AfterID)) <= 0 {
+		g := f.groups[m.group]
+		own := m.group == arg.AlertGroupID
+		attached := arg.IncludeAttached && g != nil && g.AttachedToID.Valid && g.AttachedToID.Int64 == arg.AlertGroupID
+		seq := int64(0)
+		if !own && g != nil {
+			seq = g.Number
+		}
+		if (!own && !attached) || (!arg.AllStates && arg.Firing == ended) ||
+			cmp.Or(cmp.Compare(seq, arg.AfterSeq), cmp.Compare(rank, arg.AfterRank), cmp.Compare(m.id, arg.AfterID)) <= 0 {
 			continue
 		}
 		a := f.alerts[m.alert]
 		row := dbgen.ListGroupAlertsRow{ID: m.id, Ended: ended, State: m.state, StartsAt: m.startsAt,
 			Annotations: m.annotations, AlertID: a.ID, Fingerprint: a.Fingerprint, Labels: a.Labels,
-			LastSeenAt: t0, IntegrationPublicID: "NTAAAAAAAAAAAA", IntegrationName: "lab"}
+			LastSeenAt: t0, IntegrationPublicID: "NTAAAAAAAAAAAA", IntegrationName: "lab", Seq: seq}
+		if g != nil {
+			row.AlertGroupPublicID, row.AlertGroupNumber, row.AlertGroupTitle = g.PublicID, g.Number, g.Title
+		}
 		if m.ended != nil {
 			row.EndedAt = pgtype.Timestamptz{Time: *m.ended, Valid: true}
 		}
@@ -900,7 +911,7 @@ func (f *fakeDB) ListGroupAlerts(_ context.Context, arg dbgen.ListGroupAlertsPar
 		out = append(out, row)
 	}
 	slices.SortFunc(out, func(a, b dbgen.ListGroupAlertsRow) int {
-		return cmp.Or(compareBool(a.Ended, b.Ended), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(cmp.Compare(a.Seq, b.Seq), compareBool(a.Ended, b.Ended), cmp.Compare(a.ID, b.ID))
 	})
 	return out[:min(len(out), int(arg.Lim))], nil
 }
@@ -1679,6 +1690,70 @@ func TestAlerts(t *testing.T) {
 	}
 	if _, err := h.svc.Alerts(t.Context(), g.PublicID, AlertFilter{Limit: 10}); err == nil {
 		t.Error("bad annotations")
+	}
+}
+
+// TestAlertsOfAttached is C-37.FR-12 and C-09.FR-14 revised for L2: the Alerts of a main Alert Group are its own,
+// firing first, then those of each Alert Group attached to it in the order of their numbers, firing first within
+// each, each naming its Alert Group with its title and its own naming none, paged across the Alert Groups by a
+// position that carries the place of the Alert Group; with OwnOnly only its own; an Alert Group attached elsewhere
+// and one detached are not listed.
+func TestAlertsOfAttached(t *testing.T) {
+	h := newHarness(t)
+	fire := func(name string, n int) []int64 {
+		var ids []int64
+		for i := range n {
+			ids = append(ids, h.alert(2, "warning", map[string]string{"alertname": name, "cluster": "x",
+				"n": strconv.Itoa(i)}))
+		}
+		h.changes(t, ingest.ChangeFired, ids...)
+		return ids
+	}
+	own, first, second, elsewhere := fire("Main", 2), fire("First", 2), fire("Second", 1), fire("Elsewhere", 1)
+	h.resolve(t, own[0], first[0])
+	m, a, b, x := h.groupOf(t, own[1]), h.groupOf(t, first[1]), h.groupOf(t, second[0]), h.groupOf(t, elsewhere[0])
+	// b is attached before a, but a has the lower number: the order is by number.
+	b.AttachedToID, a.AttachedToID, x.AttachedToID = i8(m.ID), i8(m.ID), i8(b.ID)
+	read := func(f AlertFilter) []GroupAlert {
+		t.Helper()
+		var all []GroupAlert
+		for {
+			page, err := h.svc.Alerts(t.Context(), m.PublicID, f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, page.Alerts...)
+			if page.Next == nil {
+				return all
+			}
+			f.After = page.Next
+		}
+	}
+	var got []string
+	for _, al := range read(AlertFilter{Limit: 2}) {
+		of := "own"
+		if al.AlertGroup != nil {
+			of = fmt.Sprintf("#%d %s %s", al.AlertGroup.Number, al.AlertGroup.Title, al.AlertGroup.PublicID)
+		}
+		got = append(got, fmt.Sprintf("%s %s %t", al.Labels["alertname"], of, al.Firing))
+	}
+	want := []string{"Main own true", "Main own false",
+		fmt.Sprintf("First #%d %s %s true", a.Number, a.Title, a.PublicID),
+		fmt.Sprintf("First #%d %s %s false", a.Number, a.Title, a.PublicID),
+		fmt.Sprintf("Second #%d %s %s true", b.Number, b.Title, b.PublicID)}
+	if !slices.Equal(got, want) {
+		t.Errorf("alerts of the main alert group\n got %q\nwant %q", got, want)
+	}
+	if all := read(AlertFilter{Limit: 10, OwnOnly: true}); len(all) != 2 || all[0].AlertGroup != nil ||
+		all[1].AlertGroup != nil {
+		t.Errorf("own only = %+v", all)
+	}
+	if firing := read(AlertFilter{State: "firing", Limit: 10}); len(firing) != 3 {
+		t.Errorf("firing = %+v", firing)
+	}
+	b.AttachedToID = pgtype.Int8{}
+	if all := read(AlertFilter{Limit: 10}); len(all) != 4 {
+		t.Errorf("after the detach of #%d = %+v", b.Number, all)
 	}
 }
 

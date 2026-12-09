@@ -152,7 +152,7 @@ type View struct {
 	KeptBack           bool
 	MaintenanceWindows []WindowRef
 	// AttachedTo is the main Alert Group it is attached to, with its title, nil while it lives on its own, and
-	// AttachedCount how many Alert Groups are attached to it (C-37.FR-1); the list reads neither yet (S-206).
+	// AttachedCount how many Alert Groups are attached to it (C-37.FR-1, FR-13).
 	AttachedTo    *GroupRef
 	AttachedCount int64
 	// ResolvedWith is the main Alert Group whose resolve by a person resolved it, with its title, nil otherwise
@@ -393,18 +393,21 @@ func (r refs) actor(user, account pgtype.Int8) *ActorRef {
 	return nil
 }
 
-// AlertPosition is the place of an Alert in the list of an Alert Group: firing ones (rank 0) before the others.
+// AlertPosition is the place of an Alert in the list of an Alert Group: those of the Alert Group itself (Seq 0) before
+// those of each Alert Group attached to it (Seq its number), and within each, firing ones (rank 0) before the others.
 type AlertPosition struct {
+	Seq  int64
 	Rank int
 	ID   int64
 }
 
-// AlertFilter selects a page of the Alerts of an Alert Group: firing or resolved when State is set, after the
-// position After when it is set.
+// AlertFilter selects a page of the Alerts of an Alert Group: firing or resolved when State is set, only its own
+// without those of the Alert Groups attached to it when OwnOnly, after the position After when it is set.
 type AlertFilter struct {
-	State string
-	After *AlertPosition
-	Limit int
+	State   string
+	OwnOnly bool
+	After   *AlertPosition
+	Limit   int
 }
 
 // GroupAlert is an Alert inside an Alert Group (AlertGroupAlert); an Alert that left a person-resolved Alert Group
@@ -424,6 +427,9 @@ type GroupAlert struct {
 	SourceURL   *string
 	// Teams are the Teams it belongs to, decided when it last started firing (C-25.FR-5).
 	Teams []TeamMembership
+	// AlertGroup is the attached Alert Group it belongs to, with its title, in the Alerts of its main Alert Group
+	// (C-37.FR-12); nil for an Alert of the Alert Group itself.
+	AlertGroup *GroupRef
 }
 
 // AlertPage is a page of the Alerts of an Alert Group; Next is nil on the last page.
@@ -434,7 +440,9 @@ type AlertPage struct {
 
 // Alerts lists the Alerts of the Alert Group publicID (C-09.FR-14, C-06.FR-19): firing first, then resolved with
 // their reason, each with its Integration, labels, the annotations as last seen in it, the Alertmanager groups that
-// listed it and its source link; none once its details are removed (C-09.FR-16).
+// listed it and its source link; none once its details are removed (C-09.FR-16). After its own, unless OwnOnly, come
+// the Alerts of each Alert Group attached to it, in the order of their numbers and the same way, each naming its Alert
+// Group (C-37.FR-12).
 func (s *Service) Alerts(ctx context.Context, publicID string, f AlertFilter) (AlertPage, error) {
 	gid, removed, err := s.groupID(ctx, publicID)
 	if err != nil {
@@ -443,10 +451,11 @@ func (s *Service) Alerts(ctx context.Context, publicID string, f AlertFilter) (A
 	if removed {
 		return AlertPage{Alerts: []GroupAlert{}}, nil
 	}
-	p := dbgen.ListGroupAlertsParams{OrgID: s.orgID, AlertGroupID: gid, AllStates: f.State == "",
-		Firing: f.State == string(StatusFiring), AfterRank: -1, Lim: int32(f.Limit + 1)} //nolint:gosec // G115: limit is at most the page size
+	p := dbgen.ListGroupAlertsParams{OrgID: s.orgID, AlertGroupID: gid, IncludeAttached: !f.OwnOnly,
+		AllStates: f.State == "", Firing: f.State == string(StatusFiring), AfterRank: -1,
+		Lim: int32(f.Limit + 1)} //nolint:gosec // G115: limit is at most the page size
 	if f.After != nil {
-		p.AfterRank, p.AfterID = int32(f.After.Rank), f.After.ID //nolint:gosec // G115: rank is 0 or 1
+		p.AfterSeq, p.AfterRank, p.AfterID = f.After.Seq, int32(f.After.Rank), f.After.ID //nolint:gosec // G115: rank is 0 or 1
 	}
 	rows, err := s.store.ListGroupAlerts(ctx, p)
 	if err != nil {
@@ -456,7 +465,7 @@ func (s *Service) Alerts(ctx context.Context, publicID string, f AlertFilter) (A
 	if len(rows) > f.Limit {
 		rows = rows[:f.Limit]
 		last := rows[len(rows)-1]
-		out.Next = &AlertPosition{Rank: rankOf(last.Ended), ID: last.ID}
+		out.Next = &AlertPosition{Seq: last.Seq, Rank: rankOf(last.Ended), ID: last.ID}
 	}
 	ids := make([]int64, len(rows))
 	for i, r := range rows {
@@ -482,6 +491,10 @@ func (s *Service) Alerts(ctx context.Context, publicID string, f AlertFilter) (A
 			ReasonText: textOf(r.ResolveReasonText), StartsAt: r.StartsAt.UTC(), ResolvedAt: timeOf(r.EndedAt),
 			LastSeenAt: r.LastSeenAt.UTC(), GroupKeys: orEmpty(keys[r.AlertID]),
 			SourceURL: textOf(r.GeneratorUrl), Teams: orNoTeams(teams[r.AlertID])}
+		if r.Seq != 0 {
+			a.AlertGroup = &GroupRef{PublicID: r.AlertGroupPublicID, Number: r.AlertGroupNumber,
+				Title: r.AlertGroupTitle}
+		}
 		if err := json.Unmarshal(r.Labels, &a.Labels); err != nil {
 			return AlertPage{}, fmt.Errorf("read the labels of alert %s: %w", r.Fingerprint, err)
 		}

@@ -191,7 +191,8 @@ func (s *Server) RunBulkCommand(ctx context.Context, req gen.RunBulkCommandReque
 		return nil, err
 	}
 	b := req.Body
-	r := groups.BulkRequest{Command: groups.Command(b.Command), IDs: b.AlertGroupIds, Note: b.Note}
+	r := groups.BulkRequest{Command: groups.Command(b.Command), IDs: b.AlertGroupIds, Note: b.Note,
+		Main: b.MainAlertGroupId}
 	if b.Snooze != nil {
 		end := snoozeEndOf(b.Snooze)
 		r.Snooze = &end

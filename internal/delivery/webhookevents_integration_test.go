@@ -7,13 +7,18 @@ package delivery_test
 
 import (
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/db/dbtest"
+	"github.com/muster-io/muster/internal/delivery"
 	deliverydb "github.com/muster-io/muster/internal/delivery/dbgen"
+	"github.com/muster-io/muster/internal/groups"
+	"github.com/muster-io/muster/internal/webhooks"
 )
 
 // eventsHook inserts an outgoing webhook Destination in the events mode on no Route, soft-deleted when deleted, and
@@ -74,6 +79,91 @@ func TestInsertWebhookEventOnPostgreSQL(t *testing.T) {
 		insert(gone, 7, "msg_gone")
 		if n := events(gone); n != 0 {
 			t.Errorf("%d events for a deleted destination", n)
+		}
+	})
+}
+
+// TestAttachWebhookEventsOnPostgreSQL is C-37.FR-15, C-37.AC-9 and C-15.FR-2 revised for L2 on PostgreSQL, with the
+// bodies of internal/webhooks: an events-mode Destination of the Route receives each event of Attach and Detach one to
+// one, Quiet, through webhook_events_event_v6_check — attached and alert_group_attached, status_followed of an
+// Acknowledge of the main Alert Group, detached and alert_group_detached, and the status_followed of its resolve —
+// and the alert_group of each body carries attached_to as the Alert Group is after the change: the main Alert Group
+// with its number while attached, null on detached, on the resolve that ends the attachment, on the events of the main
+// Alert Group and on every event of an Alert Group that was never attached.
+func TestAttachWebhookEventsOnPostgreSQL(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupLive(t, s)
+		l.fresh(t, 1000, 1)
+		hook := l.eventsHook(t, "DSAAAAAAAAAAWA", "events-bot", false)
+		l.attach(t, hook)
+		svc := delivery.New(delivery.Config{OrgID: l.orgID, Store: delivery.NewStore(l.d.Pool, l.d.Pool),
+			Business: l.business, Real: l.real, Log: l.logger, Renderer: delivery.MessageRenderer{Renderer: l.renderer},
+			Bodies: webhooks.New(l.orgID, webhooks.Config{PublicURL: "http://localhost:8080"})})
+		l.groups.SetRerender(svc.Enqueue)
+		defer l.groups.SetRerender(l.svc.Enqueue)
+		ivan := l.alice
+		ivan.Permissions = append(slices.Clone(ivan.Permissions), groups.PermissionAttach)
+		l.fire(t, "{}:{alertname=\"Main\"}", "Main")
+		l.fire(t, "{}:{alertname=\"Kept\"}", "Kept")
+		l.fire(t, "{}:{alertname=\"Gone\"}", "Gone")
+		l.fire(t, "{}:{alertname=\"Alone\"}", "Alone")
+		main, kept, gone, alone := l.group(t, "Main"), l.group(t, "Kept"), l.group(t, "Gone"), l.group(t, "Alone")
+		ctx := t.Context()
+		for _, g := range []string{kept, gone} {
+			if _, err := l.groups.Attach(ctx, ivan, g, main); err != nil {
+				t.Fatal(err)
+			}
+		}
+		l.ack(t, main)
+		if _, err := l.groups.Detach(ctx, ivan, gone); err != nil {
+			t.Fatal(err)
+		}
+		l.resolve(t, main)
+		var mainNumber int64
+		if err := l.d.Pool.QueryRow(ctx, `SELECT number FROM alert_groups WHERE public_id = $1`, main).Scan(
+			&mainNumber); err != nil {
+			t.Fatal(err)
+		}
+		ref := fmt.Sprintf(`{"id": %q, "number": %d}`, main, mainNumber)
+		type sent struct{ event, notify, attachedTo string }
+		read := func(g string) []sent {
+			t.Helper()
+			rows, err := l.d.Pool.Query(ctx, `SELECT w.event, w.notify::text,
+				coalesce((w.body -> 'alert_group' -> 'attached_to')::text, 'missing')
+				FROM webhook_events w JOIN alert_groups g ON g.id = w.alert_group_id
+				WHERE w.destination_id = $1 AND g.public_id = $2 ORDER BY w.sequence`, hook, g)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (sent, error) {
+				var s sent
+				err := r.Scan(&s.event, &s.notify, &s.attachedTo)
+				return s, err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		for g, want := range map[string][]sent{
+			main: {{"created", "true", "null"}, {"alert_group_attached", "false", "null"},
+				{"alert_group_attached", "false", "null"}, {"acknowledged", "false", "null"},
+				{"alert_group_detached", "false", "null"}, {"resolved", "false", "null"}},
+			kept: {{"created", "true", "null"}, {"attached", "false", ref}, {"status_followed", "false", ref},
+				{"status_followed", "false", "null"}},
+			gone: {{"created", "true", "null"}, {"attached", "false", ref}, {"status_followed", "false", ref},
+				{"detached", "false", "null"}},
+			alone: {{"created", "true", "null"}},
+		} {
+			if got := read(g); !slices.Equal(got, want) {
+				t.Errorf("%s\n got %v\nwant %v", g, got, want)
+			}
+		}
+		if n := l.count(t, `SELECT count(*) FROM webhook_events w JOIN alert_groups g ON g.id = w.alert_group_id
+			WHERE w.destination_id = $1 AND g.public_id = $2 AND w.event = 'status_followed'
+			AND w.body -> 'alert_group' ->> 'status' = 'resolved'
+			AND w.body -> 'alert_group' -> 'attached_to' = 'null'::jsonb`, hook, kept); n != 1 {
+			t.Errorf("%d status_followed of the resolve with attached_to null", n)
 		}
 	})
 }

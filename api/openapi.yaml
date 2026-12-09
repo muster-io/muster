@@ -4781,6 +4781,8 @@ paths:
       - $ref: '#/components/parameters/AgDeliveryProblem'
       - $ref: '#/components/parameters/AgUnclaimed'
       - $ref: '#/components/parameters/AgKeptBack'
+      - $ref: '#/components/parameters/AgAttached'
+      - $ref: '#/components/parameters/AgAttachedTo'
       - $ref: '#/components/parameters/From'
       - $ref: '#/components/parameters/To'
       - $ref: '#/components/parameters/AgNumber'
@@ -4832,6 +4834,8 @@ paths:
       - $ref: '#/components/parameters/AgDeliveryProblem'
       - $ref: '#/components/parameters/AgUnclaimed'
       - $ref: '#/components/parameters/AgKeptBack'
+      - $ref: '#/components/parameters/AgAttached'
+      - $ref: '#/components/parameters/AgAttachedTo'
       - $ref: '#/components/parameters/From'
       - $ref: '#/components/parameters/To'
       - $ref: '#/components/parameters/AgQuery'
@@ -5105,6 +5109,9 @@ paths:
       tags:
       - Alert groups
       summary: List the Alerts of an Alert Group
+      description: 'Its own Alerts, firing first, then, for a main Alert Group, those of each Alert Group attached to it in
+        the order of their numbers, firing first within each, each naming its `alert_group` (C-37.FR-12). The Severity
+        level, Urgent flag, Teams and Destinations of the main Alert Group take only its own Alerts into account.'
       x-permission: alerts:read
       x-listener: app
       security:
@@ -5119,6 +5126,13 @@ paths:
         description: Filter by firing or resolved; firing Alerts come first.
         schema:
           $ref: '#/components/schemas/AlertState'
+      - name: include_attached
+        in: query
+        description: 'False: only the Alert Group''s own Alerts. True, the default: after them, the Alerts of the Alert
+          Groups attached to it.'
+        schema:
+          type: boolean
+          default: true
       responses:
         '200':
           description: A page of Alerts.
@@ -5794,16 +5808,22 @@ paths:
       tags:
       - Alert groups
       summary: Run a Command on several Alert Groups
-      description: 'Acknowledge, Resolve, Snooze or Unsnooze on up to `alert_group.bulk_max` Alert Groups. Each goes through
-        the dispatcher on its own, with its own Audit log and Timeline entry; a refusal never stops the others. Bulk Acknowledge
-        skips Alert Groups another user owns and never makes a Takeover. `x-permission` lists alternatives: the caller needs
-        the Permission of the chosen command (`acknowledge` needs `alert-groups:acknowledge`, `resolve` needs `alert-groups:resolve`,
-        `snooze` and `unsnooze` need `alert-groups:snooze`). A bulk Snooze with a `preset` computes its end once, so every
-        Alert Group gets the same end; the pointers of its problems start with `/snooze`.'
+      description: 'Acknowledge, Resolve, Snooze, Unsnooze or Attach on up to `alert_group.bulk_max` Alert Groups. Each goes
+        through the dispatcher on its own, with its own Audit log and Timeline entry; a refusal never stops the others. Bulk
+        Acknowledge skips Alert Groups another user owns and never makes a Takeover. An Alert Group attached to a main
+        Alert Group is refused with `alert_group_attached` by Acknowledge, Resolve, Snooze and Unsnooze (C-37.FR-9).
+        `x-permission` lists alternatives: the caller needs the Permission of the chosen command (`acknowledge` needs
+        `alert-groups:acknowledge`, `resolve` needs `alert-groups:resolve`, `snooze` and `unsnooze` need
+        `alert-groups:snooze`, `attach` needs `alert-groups:attach`), checked once before the arguments and any Alert
+        Group. A bulk Snooze with a `preset` computes its end once, so every Alert Group gets the same end; the pointers
+        of its problems start with `/snooze`. A bulk Attach attaches every Alert Group to the main Alert Group
+        `main_alert_group_id` (C-37.FR-13), each refused with the code of the first check of `attachAlertGroup` that
+        fails, `attach_limit_reached` included once the main Alert Group has `alert_group.attach_max`.'
       x-permission:
       - alert-groups:acknowledge
       - alert-groups:resolve
       - alert-groups:snooze
+      - alert-groups:attach
       x-permission-check: dispatcher
       x-listener: app
       security:
@@ -5847,6 +5867,13 @@ paths:
                   alert_group_ids:
                   - AGK7M3QX9P2RTA
                   note: Fixed by the rollback.
+              attach:
+                value:
+                  command: attach
+                  main_alert_group_id: AGP3D5W8RB1MZQ
+                  alert_group_ids:
+                  - AGK7M3QX9P2RTA
+                  - AGC71D0EH5MXQB
       responses:
         '200':
           description: One outcome per Alert Group.
@@ -9943,6 +9970,25 @@ components:
       description: Only the Alert Groups a Maintenance window keeps back (C-34.FR-21), or, with `false`, the others.
       schema:
         type: boolean
+    AgAttached:
+      name: attached
+      in: query
+      description: '`only`: the Alert Groups attached to a main Alert Group (C-37.FR-13); `none`: those that are not;
+        `any`, the default: both.'
+      schema:
+        type: string
+        enum:
+        - any
+        - only
+        - none
+        default: any
+    AgAttachedTo:
+      name: attached_to
+      in: query
+      description: The Alert Groups attached to this main Alert Group (`public_id`); one that names no Alert Group of the
+        Organization is `422` `unknown_id`.
+      schema:
+        $ref: '#/components/schemas/PublicId'
     AgNumber:
       name: number
       in: query
@@ -15899,20 +15945,17 @@ components:
             $ref: '#/components/schemas/MaintenanceWindowRef'
         attached_to:
           description: 'The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1);
-            null while it lives on its own. The items of `listAlertGroups` carry null until a later version of 0.2.x
-            reads it there. Changes arrive as the `alert-group` hint.'
+            null while it lives on its own. Changes arrive as the `alert-group` hint.'
           oneOf:
           - $ref: '#/components/schemas/AlertGroupRef'
           - type: 'null'
         attached_count:
           type: integer
-          description: How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16); 0 in the
-            items of `listAlertGroups` until a later version of 0.2.x reads it there.
+          description: How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16).
         resolved_with:
           description: 'The main Alert Group, with its title, whose resolve by a person resolved it while it was attached
             ("Resolved with #{M}", C-37.FR-6, FR-14); null otherwise, once an Unresolve lets it live on its own, and once
-            retention deleted that Alert Group. The items of `listAlertGroups` carry null until a later version of 0.2.x
-            reads it there.'
+            retention deleted that Alert Group. The statistics leave such an Alert Group out (C-37.FR-14).'
           oneOf:
           - $ref: '#/components/schemas/AlertGroupRef'
           - type: 'null'
@@ -16416,9 +16459,16 @@ components:
       - last_seen_at
       - alertmanager_groups
       - teams
+      - alert_group
       properties:
         fingerprint:
           type: string
+        alert_group:
+          description: 'The attached Alert Group the Alert belongs to, with its title, in the Alerts of a main Alert Group
+            (C-37.FR-12, `include_attached`); null for an Alert of the Alert Group itself.'
+          oneOf:
+          - $ref: '#/components/schemas/AlertGroupRef'
+          - type: 'null'
         integration:
           $ref: '#/components/schemas/EntityRef'
         labels:
@@ -17660,6 +17710,7 @@ components:
           - resolve
           - snooze
           - unsnooze
+          - attach
         alert_group_ids:
           type: array
           minItems: 1
@@ -17674,8 +17725,14 @@ components:
         snooze:
           description: Required for `snooze`.
           $ref: '#/components/schemas/SnoozeRequest'
+        main_alert_group_id:
+          description: 'Required for `attach`: the main Alert Group to attach every Alert Group to (C-37.FR-13). Missing
+            with `attach` is `422` `required`, given with another command `422` `unsupported`, and one that names no Alert
+            Group of the Organization `422` `unknown_id`, each at `/main_alert_group_id`.'
+          $ref: '#/components/schemas/PublicId'
       description: 'A Command on up to `alert_group.bulk_max` Alert Groups. Arguments belong to their command: `snooze` for
-        `snooze`, `note` for `resolve`; others are ignored.'
+        `snooze`, `note` for `resolve`, `main_alert_group_id` for `attach`; `snooze` and `note` are ignored with the other
+        commands.'
     BulkOutcome:
       type: string
       enum:
@@ -17703,7 +17760,8 @@ components:
           - string
           - 'null'
           description: 'Stable code of a result other than `done` and `unchanged`: with `refused`, a `command-refused` code such
-            as `already_resolved` or `owner_must_be_user` (Acknowledge by a Service account); with `skipped`, `owned_by_other`
+            as `already_resolved`, `owner_must_be_user` (Acknowledge by a Service account), `alert_group_attached` (an
+            Alert Group attached to a main one) or a code of `attachAlertGroup` with `attach`; with `skipped`, `owned_by_other`
             for an Acknowledge skipped because another user owns the Alert Group; with `failed`, `not_found` for an id that
             names no Alert Group the caller may see.'
         message:
@@ -22642,6 +22700,7 @@ components:
       - teams
       - assignees
       - kept_back
+      - attached_to
       properties:
         number:
           type: integer
@@ -22658,6 +22717,15 @@ components:
         owner:
           description: Present while acknowledged.
           $ref: '#/components/schemas/WebhookUser'
+        attached_to:
+          description: 'The main Alert Group it is attached to after the change, by `id` and `number` (C-37.FR-15,
+            C-15.FR-2): set on `attached` and on a `status_followed` that keeps it attached, and on every other event
+            recorded while it is attached; null on `detached`, on the `status_followed` of a resolve that ends the
+            attachment, on `alert_group_attached` and `alert_group_detached`, which the main Alert Group records, and
+            whenever it lives on its own.'
+          oneOf:
+          - $ref: '#/components/schemas/AlertGroupRef'
+          - type: 'null'
         route:
           $ref: '#/components/schemas/EntityRef'
         urgent:

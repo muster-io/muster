@@ -100,6 +100,12 @@ SELECT public_id, name, login
 FROM users
 WHERE org_id = @org_id AND id = @id;
 
+-- GetBodyAlertGroup reads the main Alert Group of an attached one as the body of an event names it (C-37.FR-15).
+-- name: GetBodyAlertGroup :one
+SELECT public_id, number
+FROM alert_groups
+WHERE org_id = @org_id AND id = @id;
+
 -- GetBodyServiceAccount reads a Service account as the body of an event names it.
 -- name: GetBodyServiceAccount :one
 SELECT public_id, name

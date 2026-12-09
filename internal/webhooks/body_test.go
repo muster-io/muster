@@ -6,6 +6,7 @@ package webhooks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	spec "github.com/muster-io/muster/api"
@@ -322,6 +324,83 @@ var bodyAssignees = map[int64][]dbgen.ListBodyAssigneesRow{21: {
 func (f *fakeDB) ListBodyAssignees(_ context.Context, arg dbgen.ListBodyAssigneesParams) (
 	[]dbgen.ListBodyAssigneesRow, error) {
 	return bodyAssignees[arg.AlertGroupID], f.fail["ListBodyAssignees"]
+}
+
+// bodyMainGroups are the main Alert Groups the attached Alert Groups of the tests name, by id: #1287.
+var bodyMainGroups = map[int64]dbgen.GetBodyAlertGroupRow{31: {PublicID: "AGAAAAAAAA1287", Number: 1287}}
+
+func (f *fakeDB) GetBodyAlertGroup(_ context.Context, arg dbgen.GetBodyAlertGroupParams) (
+	dbgen.GetBodyAlertGroupRow, error) {
+	if err := f.fail["GetBodyAlertGroup"]; err != nil {
+		return dbgen.GetBodyAlertGroupRow{}, err
+	}
+	m, ok := bodyMainGroups[arg.ID]
+	if !ok {
+		return m, pgx.ErrNoRows
+	}
+	return m, nil
+}
+
+// TestBodyAttachedTo is C-37.FR-15, C-37.AC-9 and C-15.FR-2 revised for L2: the alert_group of every event carries
+// attached_to, the state after the change — the public_id and number of the main Alert Group while the Alert Group is
+// attached (attached, a status_followed that keeps it attached, any other event meanwhile), null once it lives on its
+// own (detached, the status_followed of a resolve that ends the attachment) and on the events of a main Alert Group
+// (alert_group_attached, alert_group_detached) — valid against OutgoingWebhookEvent, which requires it; a failing read
+// of the main Alert Group fails the body.
+func TestBodyAttachedTo(t *testing.T) {
+	schema := eventSchema(t)
+	s, f := newService(t)
+	main := int64(31)
+	for _, tc := range []struct {
+		event    groups.Event
+		attached *int64
+		want     string
+	}{
+		{groups.EventAttached, &main, `"attached_to":{"id":"AGAAAAAAAA1287","number":1287}`},
+		{groups.EventStatusFollowed, &main, `"attached_to":{"id":"AGAAAAAAAA1287","number":1287}`},
+		{groups.EventAlertsAdded, &main, `"attached_to":{"id":"AGAAAAAAAA1287","number":1287}`},
+		{groups.EventStatusFollowed, nil, `"attached_to":null`},
+		{groups.EventDetached, nil, `"attached_to":null`},
+		{groups.EventAlertGroupAttached, nil, `"attached_to":null`},
+		{groups.EventAlertGroupDetached, nil, `"attached_to":null`},
+		{groups.EventCreated, nil, `"attached_to":null`},
+	} {
+		in := bodyFixture(f)
+		in.Group.AttachedToID = tc.attached
+		render, err := s.eventBodies(t.Context(), f, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := render(delivery.EventBody{Event: groups.Recorded{Seq: 9, Event: tc.event}, OccurredAt: t0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var v any
+		if err := json.Unmarshal(raw, &v); err != nil || schema.VisitJSON(v) != nil {
+			t.Fatalf("%s: %v %v\n%s", tc.event, err, schema.VisitJSON(v), raw)
+		}
+		var b Body
+		_ = json.Unmarshal(raw, &b)
+		if b.Event != string(tc.event) || b.Notify || !strings.Contains(string(raw), tc.want) {
+			t.Errorf("%s attached %v: %s", tc.event, tc.attached != nil, raw)
+		}
+	}
+	var v any
+	_ = json.Unmarshal([]byte(`{"version":1,"event":"attached","notify":false,"mentions":[],"sequence":1,
+		"occurred_at":"2026-10-04T14:05:00Z","actor":{"kind":"system","transport":"system"},"alert_group":{
+		"number":1,"id":"AGAAAAAAAAAA21","title":"t","status":"firing","route":{"id":"RTAAAAAAAAAAA1","name":"r"},
+		"urgent":false,"severity_level":"warning","started_at":"2026-10-04T14:05:00Z","url":"https://m/ag",
+		"teams":[],"assignees":[],"kept_back":false},"alerts":[]}`), &v)
+	if schema.VisitJSON(v) == nil {
+		t.Error("a body without attached_to is valid")
+	}
+	in := bodyFixture(f)
+	in.Group.AttachedToID = &main
+	f.fail["GetBodyAlertGroup"] = errors.New("boom")
+	if _, err := s.eventBodies(t.Context(), f, in); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Errorf("a failing read of the main alert group = %v", err)
+	}
+	delete(f.fail, "GetBodyAlertGroup")
 }
 
 // TestBodyAssignees is C-15.FR-2 revised for L2 and C-32.FR-12: the alert_group of every event carries assignees —

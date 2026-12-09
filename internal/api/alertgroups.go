@@ -77,9 +77,18 @@ type filterParams struct {
 	unclaimed, keptBack   *bool
 	from, to              *time.Time
 	q                     *string
+	// attached is any, only or none, and attachedTo a main Alert Group (C-37.FR-13); the statistics take neither.
+	attached   *string
+	attachedTo *string
 	// me is the caller, whom owner=me, assignee=me, team=mine and first_acknowledged_by=me name.
 	me audit.Actor
 }
+
+// The values of the filter attached that select (AgAttached); any, the default, does not filter.
+const (
+	attachedOnly = "only"
+	attachedNone = "none"
+)
 
 // filterOf is the groups.Filter of the parameters.
 func filterOf(p filterParams) (groups.Filter, error) {
@@ -128,7 +137,23 @@ func filterOf(p filterParams) (groups.Filter, error) {
 	if p.q != nil {
 		f.Query = *p.q
 	}
+	if p.attached != nil && (*p.attached == attachedOnly || *p.attached == attachedNone) {
+		only := *p.attached == attachedOnly
+		f.Attached = &only
+	}
+	if p.attachedTo != nil {
+		f.AttachedTo = *p.attachedTo
+	}
 	return f, nil
+}
+
+// attachedOf is the value of the filter attached, nil when not given.
+func attachedOf[T ~string](v *T) *string {
+	if v == nil {
+		return nil
+	}
+	s := string(*v)
+	return &s
 }
 
 // ListAlertGroups is listAlertGroups: a page of the Alert Group list with its filters, range, search and order.
@@ -143,7 +168,7 @@ func (s *Server) ListAlertGroups(ctx context.Context, req gen.ListAlertGroupsReq
 		urgent: p.Urgent, reopened: p.Reopened, resolvedBy: p.ResolvedBy, resolveReason: p.ResolveReason,
 		label: p.Label, owner: p.Owner, assignee: p.Assignee, team: p.Team, snoozedNoEnd: p.SnoozedNoEnd,
 		problem: p.DeliveryProblem, unclaimed: p.Unclaimed, keptBack: p.KeptBack, from: p.From, to: p.To, q: p.Q,
-		me: c.Actor})
+		attached: attachedOf(p.Attached), attachedTo: p.AttachedTo, me: c.Actor})
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +231,7 @@ func (s *Server) GetAlertGroupCounts(ctx context.Context, req gen.GetAlertGroupC
 		urgent: p.Urgent, reopened: p.Reopened, resolvedBy: p.ResolvedBy, resolveReason: p.ResolveReason,
 		label: p.Label, owner: p.Owner, assignee: p.Assignee, team: p.Team, snoozedNoEnd: p.SnoozedNoEnd,
 		problem: p.DeliveryProblem, unclaimed: p.Unclaimed, keptBack: p.KeptBack, from: p.From, to: p.To, q: p.Q,
-		me: me.Actor})
+		attached: attachedOf(p.Attached), attachedTo: p.AttachedTo, me: me.Actor})
 	if err != nil {
 		return nil, err
 	}
@@ -708,17 +733,20 @@ func userRefOf(a *groups.ActorRef) *gen.UserRef {
 	return &out
 }
 
-// alertGroupAlertKey is the sort key of an Alert of an Alert Group in its cursor.
+// alertGroupAlertKey is the sort key of an Alert of an Alert Group in its cursor: the place of its Alert Group, 0 for
+// the Alert Group itself and absent in a cursor of 0.2.0, then its rank and id.
 type alertGroupAlertKey struct {
+	Seq  int64 `json:"g,omitempty"`
 	Rank int   `json:"r"`
 	ID   int64 `json:"i"`
 }
 
-// ListAlertGroupAlerts is listAlertGroupAlerts: firing Alerts first, then resolved ones with their reason.
+// ListAlertGroupAlerts is listAlertGroupAlerts: firing Alerts first, then resolved ones with their reason, and after
+// them, unless include_attached is false, those of each Alert Group attached to it (C-37.FR-12).
 func (s *Server) ListAlertGroupAlerts(ctx context.Context, req gen.ListAlertGroupAlertsRequestObject) (
 	gen.ListAlertGroupAlertsResponseObject, error) {
 	p := req.Params
-	f := groups.AlertFilter{Limit: pageSize(p.Limit)}
+	f := groups.AlertFilter{Limit: pageSize(p.Limit), OwnOnly: p.IncludeAttached != nil && !*p.IncludeAttached}
 	list := alertGroupAlertsCursor
 	if p.State != nil {
 		f.State = string(*p.State)
@@ -728,7 +756,7 @@ func (s *Server) ListAlertGroupAlerts(ctx context.Context, req gen.ListAlertGrou
 	if ok, err := decodeCursor(p.Cursor, list, &key); err != nil {
 		return nil, err
 	} else if ok {
-		f.After = &groups.AlertPosition{Rank: key.Rank, ID: key.ID}
+		f.After = &groups.AlertPosition{Seq: key.Seq, Rank: key.Rank, ID: key.ID}
 	}
 	page, err := s.alertGroups.Alerts(ctx, req.AlertGroupId, f)
 	if err != nil {
@@ -741,7 +769,8 @@ func (s *Server) ListAlertGroupAlerts(ctx context.Context, req gen.ListAlertGrou
 			Integration: &gen.EntityRef{Id: a.Integration.PublicID, Name: a.Integration.Name},
 			State:       gen.AlertStateResolved, StartsAt: a.StartsAt, ResolvedAt: nullableTime(a.ResolvedAt),
 			LastSeenAt: a.LastSeenAt, AlertmanagerGroups: a.GroupKeys, SourceUrl: nullableString(a.SourceURL),
-			ResolveReasonText: nullableString(a.ReasonText), Teams: teamMembershipsOf(a.Teams)}
+			ResolveReasonText: nullableString(a.ReasonText), Teams: teamMembershipsOf(a.Teams),
+			AlertGroup: otherAlertGroupOf(a.AlertGroup)}
 		if a.Firing {
 			item.State = gen.AlertStateFiring
 		}
@@ -753,7 +782,8 @@ func (s *Server) ListAlertGroupAlerts(ctx context.Context, req gen.ListAlertGrou
 		out.Items = append(out.Items, item)
 	}
 	if page.Next != nil {
-		out.NextCursor.Set(encodeCursor(list, alertGroupAlertKey{Rank: page.Next.Rank, ID: page.Next.ID}))
+		out.NextCursor.Set(encodeCursor(list, alertGroupAlertKey{Seq: page.Next.Seq, Rank: page.Next.Rank,
+			ID: page.Next.ID}))
 	} else {
 		out.NextCursor.SetNull()
 	}

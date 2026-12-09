@@ -21,4 +21,8 @@ limit?: LimitParameter;
  * Filter by firing or resolved; firing Alerts come first.
  */
 state?: AlertState;
+/**
+ * False: only the Alert Group's own Alerts. True, the default: after them, the Alerts of the Alert Groups attached to it.
+ */
+include_attached?: boolean;
 };

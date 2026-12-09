@@ -117,7 +117,11 @@ type Statistics struct {
 type statisticsRow = dbgen.RouteStatisticsRow
 
 // selection is the Alert Groups the statistics aggregate: the filters resolved as the list resolves them, and the
-// ids that passed the Matchers Go applies, when there are any.
+// ids that passed the Matchers Go applies, when there are any. Every read of the statistics — per Route, Integration
+// or Team, of the whole selection, by people, per title and of the people Paged — leaves out, in its query, an Alert
+// Group resolved by following its main Alert Group's resolve (resolved_with_id, C-37.FR-14): the main Alert Group
+// stands for the problem and is counted, and one acknowledgement is credited once; one detached, or resolved on its
+// own while attached, counts as any other.
 type selection struct {
 	q      query
 	idsSet bool

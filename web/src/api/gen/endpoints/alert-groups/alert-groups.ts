@@ -899,6 +899,7 @@ export const getListAlertGroupAlertsUrl = (alertGroupId: string,
 }
 
 /**
+ * Its own Alerts, firing first, then, for a main Alert Group, those of each Alert Group attached to it in the order of their numbers, firing first within each, each naming its `alert_group` (C-37.FR-12). The Severity level, Urgent flag, Teams and Destinations of the main Alert Group take only its own Alerts into account.
  * @summary List the Alerts of an Alert Group
  */
 export const listAlertGroupAlerts = async (alertGroupId: string,
@@ -2263,7 +2264,7 @@ export const useDetachAlertGroup = <TError = UnauthorizedResponse | ForbiddenRes
 }
 
 /**
- * Acknowledge, Resolve, Snooze or Unsnooze on up to `alert_group.bulk_max` Alert Groups. Each goes through the dispatcher on its own, with its own Audit log and Timeline entry; a refusal never stops the others. Bulk Acknowledge skips Alert Groups another user owns and never makes a Takeover. `x-permission` lists alternatives: the caller needs the Permission of the chosen command (`acknowledge` needs `alert-groups:acknowledge`, `resolve` needs `alert-groups:resolve`, `snooze` and `unsnooze` need `alert-groups:snooze`). A bulk Snooze with a `preset` computes its end once, so every Alert Group gets the same end; the pointers of its problems start with `/snooze`.
+ * Acknowledge, Resolve, Snooze, Unsnooze or Attach on up to `alert_group.bulk_max` Alert Groups. Each goes through the dispatcher on its own, with its own Audit log and Timeline entry; a refusal never stops the others. Bulk Acknowledge skips Alert Groups another user owns and never makes a Takeover. An Alert Group attached to a main Alert Group is refused with `alert_group_attached` by Acknowledge, Resolve, Snooze and Unsnooze (C-37.FR-9). `x-permission` lists alternatives: the caller needs the Permission of the chosen command (`acknowledge` needs `alert-groups:acknowledge`, `resolve` needs `alert-groups:resolve`, `snooze` and `unsnooze` need `alert-groups:snooze`, `attach` needs `alert-groups:attach`), checked once before the arguments and any Alert Group. A bulk Snooze with a `preset` computes its end once, so every Alert Group gets the same end; the pointers of its problems start with `/snooze`. A bulk Attach attaches every Alert Group to the main Alert Group `main_alert_group_id` (C-37.FR-13), each refused with the code of the first check of `attachAlertGroup` that fails, `attach_limit_reached` included once the main Alert Group has `alert_group.attach_max`.
  * @summary Run a Command on several Alert Groups
  */
 export const runBulkCommand = async (bulkCommandRequest: BulkCommandRequest, options?: Parameters<typeof apiFetch>[1]): Promise<BulkCommandResult> => {

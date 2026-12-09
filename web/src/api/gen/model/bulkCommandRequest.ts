@@ -7,7 +7,7 @@ import type { PublicId } from './publicId';
 import type { SnoozeRequest } from './snoozeRequest';
 
 /**
- * A Command on up to `alert_group.bulk_max` Alert Groups. Arguments belong to their command: `snooze` for `snooze`, `note` for `resolve`; others are ignored.
+ * A Command on up to `alert_group.bulk_max` Alert Groups. Arguments belong to their command: `snooze` for `snooze`, `note` for `resolve`, `main_alert_group_id` for `attach`; `snooze` and `note` are ignored with the other commands.
  */
 export interface BulkCommandRequest {
   command: BulkCommandRequestCommand;
@@ -24,4 +24,6 @@ export interface BulkCommandRequest {
   note?: string;
   /** Required for `snooze`. */
   snooze?: SnoozeRequest;
+  /** Required for `attach`: the main Alert Group to attach every Alert Group to (C-37.FR-13). Missing with `attach` is `422` `required`, given with another command `422` `unsupported`, and one that names no Alert Group of the Organization `422` `unknown_id`, each at `/main_alert_group_id`. */
+  main_alert_group_id?: PublicId;
 }

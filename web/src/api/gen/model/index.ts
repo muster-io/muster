@@ -11,6 +11,8 @@ export * from './actorKind';
 export * from './actorRef';
 export * from './actorRefKind';
 export * from './agAssigneeParameter';
+export * from './agAttachedParameter';
+export * from './agAttachedToParameter';
 export * from './agDeliveryProblemParameter';
 export * from './agFirstAcknowledgedByParameter';
 export * from './agIntegrationParameter';
