@@ -188,7 +188,6 @@ export function DestinationChainPlay({
         {offersRefusal !== null && (
           <p
             className="text-sm wrap-anywhere text-destructive"
-            role="alert"
             data-testid="chain-play-offers-error"
           >
             {offersRefusal}
@@ -201,7 +200,9 @@ export function DestinationChainPlay({
         )}
         {offers.data !== undefined && items.length === 0 && !gone && (
           <div className="flex min-w-0 flex-col gap-1" data-testid="chain-play-none">
-            <p className="text-sm wrap-anywhere">{t("destinationTest.chains.offers.none")}</p>
+            <p className="text-sm wrap-anywhere" data-testid="chain-play-none-text">
+              {t("destinationTest.chains.offers.none")}
+            </p>
             {canChangeChains && (
               <Link
                 to="/escalation-chains"
