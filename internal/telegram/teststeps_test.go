@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -229,7 +230,9 @@ func TestTelegramStepLanguage(t *testing.T) {
 
 // TestTelegramStepReplies is C-42.FR-2 and FR-3 for the Thread replies: a Destination without a discussion group shows
 // them as not sent, which is no failure; a copy that does not appear within the budget makes the reply transient, not
-// sent, and the step made again sends it once the copy is there; a failing look for the copy is an error.
+// sent, and the step made again sends it once the copy is there; a copy that appears only after a wait and leaves no
+// limiter token in the rest of the budget makes the reply limited with a text that names the wait, and one found at
+// once keeps the limiter's text; a failing look for the copy is an error. The waits sleep no real time.
 func TestTelegramStepReplies(t *testing.T) {
 	e := newStepEnv(t)
 	tg := e.targets.byID[1]
@@ -246,17 +249,42 @@ func TestTelegramStepReplies(t *testing.T) {
 	}
 	tg.GroupID = faketelegram.GroupID
 	e.targets.byID[1] = tg
-	e.tester.Budget = 300 * time.Millisecond
+	// The copy never comes, and the budget ends during the second wait for it.
+	var waits []time.Duration
+	e.tester.Sleep = func(_ context.Context, d time.Duration) bool {
+		waits = append(waits, d)
+		return len(waits) < 2
+	}
 	e.copies.hide = true
+	looks := e.copies.looks
 	out = e.step(t, messages.StepReminder, "")
 	if got := classesOf(out); got != "reply_in_thread:transient" || out.Requests[0].Error != errorNoCopy ||
-		out.OK() || out.Sent || out.Requests[0].Request != nil || e.copies.looks < 2 {
-		t.Errorf("no copy %s %+v, %d looks", got, out.Requests, e.copies.looks)
+		out.OK() || out.Sent || out.Requests[0].Request != nil || e.copies.looks-looks != 2 ||
+		!slices.Equal(waits, []time.Duration{copyPoll, copyPoll}) {
+		t.Errorf("no copy %s %+v, %d looks, waits %v", got, out.Requests, e.copies.looks-looks, waits)
 	}
 	e.copies.hide = false
 	if out = e.step(t, messages.StepReminder, ""); classesOf(out) != "reply_in_thread:none" || !out.Sent {
 		t.Errorf("tried again %s", classesOf(out))
 	}
+	// The copy appears after one wait, and the rest of the budget holds no limiter token.
+	path := e.tester.Path
+	e.tester.Path = limitedPath{}
+	e.copies.hide = true
+	e.tester.Sleep = func(context.Context, time.Duration) bool {
+		e.copies.hide = false
+		return true
+	}
+	out = e.step(t, messages.StepReminder, "")
+	if classesOf(out) != "reply_in_thread:limited" || out.Requests[0].Error != errorLateCopy || out.Sent ||
+		out.Requests[0].Request == nil || e.copies.hide {
+		t.Errorf("a late copy %+v", out.Requests)
+	}
+	if out = e.step(t, messages.StepReminder, ""); classesOf(out) != "reply_in_thread:limited" ||
+		!strings.HasPrefix(out.Requests[0].Error, "no limiter token was free") {
+		t.Errorf("a copy found at once %+v", out.Requests)
+	}
+	e.tester.Path = path
 	e.copies.err = errors.New("db down")
 	src, _ := messages.TestStepSource(e.src, messages.StepReminder, messages.TestPeople{}, "warning", e.clock.Now())
 	if _, err := e.tester.Step(t.Context(), delivery.StepInput{Destination: e.dest, Step: messages.StepReminder,
@@ -266,6 +294,18 @@ func TestTelegramStepReplies(t *testing.T) {
 	if _, err := e.tester.Step(t.Context(), delivery.StepInput{Destination: e.dest, Step: messages.StepReminder,
 		Source: src, MessageRef: "x"}); err == nil {
 		t.Error("a reply under a root message that is no telegram message")
+	}
+}
+
+// TestSleepReal: the real wait for the copy ends at once, unpassed, for a context that ended, and passes for no time.
+func TestSleepReal(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if sleepReal(ctx, time.Hour) {
+		t.Error("a wait passed after its context ended")
+	}
+	if !sleepReal(t.Context(), 0) {
+		t.Error("a wait of no time did not pass")
 	}
 }
 

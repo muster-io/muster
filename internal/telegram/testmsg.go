@@ -35,7 +35,7 @@ type TestRenderer interface {
 // Tester is the Destination test, the preview and the steps of the test runs of Telegram Destinations (teststeps.go),
 // on the interactive path Path, each request within Budget (delivery.interactive_budget; zero is
 // delivery.InteractiveBudget), timed on the real clock Real. Steps renders the messages of a step of a run, and Copies
-// finds the copy of a channel post that a step's Thread reply goes under.
+// finds the copy of a channel post that a step's Thread reply goes under, looking again after each Sleep.
 type Tester struct {
 	Adapter  *Adapter
 	Path     Path
@@ -44,6 +44,9 @@ type Tester struct {
 	Copies   PostCopies
 	Budget   time.Duration
 	Real     clock.Clock
+	// Sleep waits for d unless ctx ends first, and reports whether the whole wait passed; nil sleeps on the real
+	// clock.
+	Sleep func(ctx context.Context, d time.Duration) bool
 }
 
 // testPublisher sends one prepared test message for the interactive path, as an adapter whose Publish only it calls,
