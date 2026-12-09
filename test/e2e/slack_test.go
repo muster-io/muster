@@ -23,6 +23,7 @@ import (
 	"github.com/muster-io/muster/internal/devmode"
 	"github.com/muster-io/muster/internal/fakes/fakeserver"
 	"github.com/muster-io/muster/internal/fakes/fakeslack"
+	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/slack"
 )
 
@@ -187,11 +188,19 @@ func (s *slk) messages() []slackMessage {
 }
 
 // roots are the Root messages of Alert Group #n titled title, in the order they were posted; a tombstone has no title.
+// The line of an Alert Group attached to #n names #n and its title too, as its whole `text`, "Attached to #n title"
+// in the Route's language (C-37.FR-10): that is the attached Alert Group's Root message, not #n's, and is left out.
 func (s *slk) roots(n int, title string) []slackMessage {
 	s.t.Helper()
+	var lines []string
+	for _, lang := range messages.Languages {
+		lines = append(lines, messages.EscapeMrkdwn(messages.T(lang, "notice.attachedTo",
+			messages.Args{"number": strconv.Itoa(n), "title": title})))
+	}
 	var out []slackMessage
 	for _, m := range s.messages() {
-		if strings.Contains(m.Text, fmt.Sprintf("#%d %s", n, title)) && !strings.Contains(m.Text, "Test message") {
+		if strings.Contains(m.Text, fmt.Sprintf("#%d %s", n, title)) && !strings.Contains(m.Text, "Test message") &&
+			!slices.Contains(lines, m.Text) {
 			out = append(out, m)
 		}
 	}
