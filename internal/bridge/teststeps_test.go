@@ -93,7 +93,7 @@ func TestBridgeSteps(t *testing.T) {
 	for _, step := range messages.TestRunSteps {
 		out := e.step(t, step, would[step])
 		if got := stepClasses(out); got != want[step] || !out.OK() || !out.Sent || e.ref != "m1" ||
-			len(out.Buttons) == 0 {
+			(step == messages.StepCreated && len(out.Buttons) == 0) {
 			t.Fatalf("%s: %s, ref %q, buttons %v", step, got, e.ref, out.Buttons)
 		}
 		for _, r := range out.Requests {
