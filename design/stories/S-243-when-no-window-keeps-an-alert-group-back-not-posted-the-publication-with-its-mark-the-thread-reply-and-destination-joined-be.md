@@ -15,6 +15,7 @@ files_touched:
   - internal/db/db_test.go
   - internal/db/migrate_test.go
   - design/prd/l1/reference.md
+  - design/prd/l2/C-34-maintenance-windows.md
   - internal/api/alertgroups.go
   - internal/delivery/delivery.go
   - internal/delivery/enqueue.go
