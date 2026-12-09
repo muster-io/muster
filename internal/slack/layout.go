@@ -286,9 +286,11 @@ func rootRequest(m messages.Message, l look, mentions []string) outgoing {
 	return o
 }
 
-// replyRequest is a Thread reply, a Reminder or a Storm summary: the Mentions and the text in one section, a
-// Reminder's buttons in an `actions` block, no attachment, and `text` its first line with the Mentions. A Page writes
-// its Mentions in its Lead, "Step 1: <@U…>, you are needed", which is also its `text`.
+// replyRequest is a Thread reply, a Reminder, a Storm summary or the line of an attached Alert Group, a Root message
+// without a heading: the Mentions and the text in one section, a Reminder's buttons in an `actions` block, no
+// attachment, and `text` its first line with the Mentions. A Page writes its Mentions in its Lead, "Step 1: <@U…>, you
+// are needed", which is also its `text`. The line is one link, whose URL would leave nothing of it in `text` but "…":
+// its `text` is the line itself, "Attached to #1287 PostgresPrimaryDown" (C-37.FR-10).
 func replyRequest(m messages.Message, l look, mentions []string) outgoing {
 	o := request(l)
 	line := m.MentionLine(fitMentions(mentions, bound{limit: LengthLimit / 2, size: utf8.RuneCountInString}), " ",
@@ -301,6 +303,9 @@ func replyRequest(m messages.Message, l look, mentions []string) outgoing {
 		o.Blocks = append(o.Blocks, a)
 	}
 	first, _, _ := strings.Cut(body, "\n")
+	if m.Kind == messages.KindRoot && m.Heading == nil && len(m.Links) > 0 {
+		first = messages.EscapeMrkdwn(templates.StripTokens(m.Links[0].Text))
+	}
 	o.Text = withMentions(cutText(first, bound{limit: textTitleLimit, size: utf8.RuneCountInString}), mentions)
 	if m.Lead != nil && line != "" {
 		o.Text = line

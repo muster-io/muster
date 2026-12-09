@@ -1237,6 +1237,27 @@ func TestLookOf(t *testing.T) {
 	}
 }
 
+// TestAttachedLineText is the line of an attached Alert Group in Slack (C-37.FR-10): one section, the line linked to
+// the main Alert Group's page, no attachment and no buttons, and `text` — what previews, search, screen readers and a
+// notification show — the line itself, escaped and cut to the title's limit, not "…".
+func TestAttachedLineText(t *testing.T) {
+	url := "https://muster.example.org/alert-groups/AGMAIN00000001?" + strings.Repeat("x", 80)
+	m := messages.Message{Kind: messages.KindRoot, Language: "en", Attached: true, Buttons: []messages.Button{},
+		Links: []messages.Link{{Text: "Attached to #1287 PostgresPrimaryDown", URL: url}}}
+	o := layout(m, testLook(), nil)
+	block, _ := json.Marshal(o.Blocks)
+	if o.Text != "Attached to #1287 PostgresPrimaryDown" || len(o.Attachments) != 0 || len(o.Blocks) != 1 ||
+		!strings.Contains(string(block), `/alert-groups/AGMAIN00000001?`) ||
+		!strings.Contains(string(block), `|Attached to #1287 PostgresPrimaryDown`) {
+		t.Errorf("the line %+v, blocks %s", o, block)
+	}
+	m.Links[0].Text = "Attached to #1287 *" + strings.Repeat("Long", 30)
+	if o := layout(m, testLook(), nil); utf8.RuneCountInString(o.Text) > textTitleLimit ||
+		!strings.HasPrefix(o.Text, "Attached to #1287 *"+string(rune(0x200b))) || !strings.HasSuffix(o.Text, "…") {
+		t.Errorf("a long line %q", o.Text)
+	}
+}
+
 // TestArgs names the ts of an edit and the thread_ts of a Thread reply, and blocks and attachments even when nil.
 func TestArgs(t *testing.T) {
 	a := outgoing{Channel: layoutChannel, TS: "1.000001", ThreadTS: "1.000002", Text: "x"}.args()
