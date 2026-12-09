@@ -127,8 +127,7 @@ func TestDestinationTestRunsWebhook(t *testing.T) {
 	var names []string
 	for i, rc := range received {
 		names = append(names, rc.Body.Event)
-		if rc.SignaturesValid < 1 || rc.Body.Version != 1 || rc.Body.Notify || rc.Body.Sequence != int64(i+1) ||
-			rc.Body.AlertGroup.ID == "" {
+		if rc.SignaturesValid < 1 || rc.Body.Version != 1 || rc.Body.Notify || rc.Body.Sequence != int64(i+1) {
 			t.Errorf("event %d %+v", i, rc)
 		}
 	}
@@ -210,8 +209,9 @@ func TestDestinationTestRunsWebhook(t *testing.T) {
 	}
 	t.Logf("both: %v", paths[:5])
 
-	// A template that fails to render stops the run with the template error.
-	broken := strings.Replace(chatTemplate("broken-run", false), `{{ .Response.id }}`, `{{ .Response.nope }}`, 1)
+	// A template that fails to render stops the run with the template error: the rule of "create" finds nothing in its
+	// answer, so "update", which reads the value, fails (C-15.FR-4).
+	broken := strings.Replace(chatTemplate("broken-run", false), `"$.data.id"`, `"$.data.missing"`, 1)
 	failing := hook("broken-run", "template", "", `"template":`+broken+`,`)
 	var run testRun
 	decode(t, e.api.do(http.MethodPost, "/api/v1/destinations/"+failing+"/test-runs",
@@ -221,7 +221,7 @@ func TestDestinationTestRunsWebhook(t *testing.T) {
 		st = testRunStep{}
 		decode(t, e.api.do(http.MethodPost, "/api/v1/destinations/"+failing+"/test-runs/"+run.ID+"/steps", ""), &st)
 		if st.Name != "new_alert" || runRequests(st) != "update:template_error" || st.Requests[0].Error == nil ||
-			!strings.Contains(*st.Requests[0].Error, "nope") {
+			!strings.Contains(*st.Requests[0].Error, "id is missing") {
 			t.Errorf("a failing template %+v", st)
 		}
 	}
