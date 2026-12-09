@@ -438,3 +438,50 @@ func TestMaintenanceKeptBack(t *testing.T) {
 		t.Errorf("the scrape lacks the series:\n%s", got)
 	}
 }
+
+// TestMaintenanceReleased is C-34.FR-22 and C-34.AC-17: muster_maintenance_released_total counts by Route, by its
+// public_id, and by the closed outcome published, updated or resolved, which its help names, the Alert Groups that no
+// Maintenance window keeps back any more, on every replica; its row has moved from "Metrics added in L2" of
+// reference.md into the metrics catalogue, which TestCatalogueConstructed holds to the registry, and the section names
+// no metric still to come.
+func TestMaintenanceReleased(t *testing.T) {
+	d := MaintenanceReleased.def
+	if d.Name != "muster_maintenance_released_total" || len(d.Labels) != 2 || d.Labels[0].Name != "route" ||
+		d.Labels[0].Kind != LabelEntity || d.Labels[1].Name != "outcome" || d.Labels[1].Kind != LabelClosed ||
+		!slices.Equal(d.Labels[1].Values, []string{"published", "updated", "resolved"}) || d.Capability != "C-34" ||
+		d.LeaderOnly {
+		t.Errorf("definition %+v", d)
+	}
+	for _, o := range d.Labels[1].Values {
+		if !strings.Contains(d.Help, o) {
+			t.Errorf("the help %q does not name %s", d.Help, o)
+		}
+	}
+	data, err := os.ReadFile("../../design/prd/l1/reference.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	start, end, l2 := strings.Index(text, "## Metrics catalogue"), strings.Index(text, "## Chart rules"),
+		strings.Index(text, "## Metrics added in L2")
+	if start < 0 || end < start || l2 < 0 {
+		t.Fatal("the sections of the metrics were not found")
+	}
+	catalogue, added := text[start:end], text[l2:]
+	row := "| `muster_maintenance_released_total` | counter | `route`, `outcome` (`published`"
+	if !strings.Contains(catalogue, row) {
+		t.Error("the row is not in the metrics catalogue")
+	}
+	if strings.Contains(added, "| `muster_") {
+		t.Error("a metric is still in Metrics added in L2")
+	}
+	for _, o := range d.Labels[1].Values {
+		MaintenanceReleased.With("RT0000000000RL", o).Inc()
+	}
+	got := exposition(t)
+	for _, o := range d.Labels[1].Values {
+		if !strings.Contains(got, `muster_maintenance_released_total{route="RT0000000000RL",outcome="`+o+`"} `) {
+			t.Errorf("the scrape lacks the series of %s:\n%s", o, got)
+		}
+	}
+}

@@ -183,11 +183,17 @@
   (`alert_groups.kept_back`, the Maintenance windows that keep an Alert Group back in
   `alert_group_maintenance_windows`, the index of the kept-back open Alert Groups by Route, and the lifecycle events
   `maintenance_started` and `maintenance_ended` with `timeline_entries.maintenance_window_id` and `cause`, C-34.FR-6 to
-  FR-9, FR-13, FR-21, [4.9](#49-alert-groups-alerts-inside-them-and-the-timeline)) and
+  FR-9, FR-13, FR-21, [4.9](#49-alert-groups-alerts-inside-them-and-the-timeline)),
   [`0066_deliveries_held_by_maintenance`](../../internal/db/migrations/0066_deliveries_held_by_maintenance.up.sql)
   (`deliveries.held_by_maintenance`, the Publications that a Maintenance window holds, and the claim index
   `deliveries_due_v3_idx`, which leaves them out in place of `deliveries_due_v2_idx`, C-34.FR-11,
-  [4.11](#411-delivery)), in
+  [4.11](#411-delivery)) and
+  [`0067_deliveries_maintenance_release`](../../internal/db/migrations/0067_deliveries_maintenance_release.up.sql)
+  (`deliveries.published_after_maintenance_at`, the end of the window that released an Alert Group never published
+  before, which the mark of its Root messages names, `deliveries.withheld_reason` with
+  `deliveries_withheld_reason_check`, `alert_groups.created_kept_back`, which keeps an Alert Group created kept back
+  out of every Storm count once released, and the Thread reply event `maintenance_ended` through
+  `thread_replies_event_v3_check`, C-34.FR-12, FR-17 to FR-19, [4.11](#411-delivery)), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -1400,7 +1406,7 @@ Columns by concern:
 | Grace period | `grace_deadline`, `firing_again_after_id` ("firing again after a manual resolve of #N"; `ON DELETE SET NULL` since migration 0003, so that summary retention can delete the earlier Alert Group) |
 | Counters | `firing_alert_count`, `resolved_alert_count`, `reopen_count`, `event_seq` |
 | Timers | `first_published_at` (filled by migration 0007 for Alert Groups published before it was set: the earliest `deliveries.published_at` or delivered `webhook_events.delivered_at`; their ack timeout starts at their next transition into firing), `ack_timeout_started_at`, `ack_timeout_notices_sent`, `unclaimed`, `reminders_sent`, `reminders_unanswered`, `last_reminder_at`, `owner_answered_at`, `chain_generation` (migration 0047: the current start of its Escalation chains, raised by each start and start-over, 0 before the first; [4.18](#418-paging)) |
-| Maintenance | `kept_back` (migration 0065: Maintenance windows keep it back, C-34.FR-6 to FR-9; the windows are the rows of `alert_group_maintenance_windows`; false for every Alert Group before it) |
+| Maintenance | `kept_back` (migration 0065: Maintenance windows keep it back, C-34.FR-6 to FR-9; the windows are the rows of `alert_group_maintenance_windows`; false for every Alert Group before it), `created_kept_back` (migration 0067: windows kept it back when it was created, set by the dispatcher's save of that change and never cleared, so that it counts toward no Storm of its Route, even once released, C-34.FR-12, C-11.FR-6 — the Storm count of the last minute and the calm of a Storm leave out both; false for every Alert Group before it, the default only a change of the catalog) |
 | Time | `created_at` (start), `last_changed_at` |
 
 Invariants, enforced by `CHECK`:
@@ -1745,13 +1751,22 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
   - *state*: `pending` (work to do — also "waiting" while the Destination is Broken: the API shows such a row as
     `waiting_for_broken_destination`, a value derived from `pending` and the Destination's health, never stored),
     `delivered`, `not_delivered` (terminal until the desired state changes; requires the error), `withheld` (never to be
-    published: covered by a Storm summary, or resolved before publication while the Destination was Broken),
-    `deleted_in_messenger`, `retired`;
+    published: covered by a Storm summary, resolved before publication while the Destination was Broken, or resolved
+    while a Maintenance window kept the Alert Group back), `deleted_in_messenger`, `retired`; `withheld_reason`
+    (migration 0067, `deliveries_withheld_reason_check`) says why a withheld delivery was never published where the
+    API names it: `resolved_in_maintenance`, set by the release of an Alert Group that resolved while kept back on its
+    deliveries never published and whose Publication never started (C-34.FR-17), null for every other delivery, a
+    Storm's and a Broken Destination's withheld ones included; whatever makes a delivery pending again — a change of
+    its Desired state that publishes it after all (`SetDesired`), a rejoin (`RejoinDelivery`) or the record of a
+    Publication that raced its withholding (`RecordDelivered`) — clears it;
     `held_by_storm_id` names the Storm whose summary stands for the Alert Group; `held_by_maintenance` (migration
     0066, default false) — a Maintenance window keeps the Alert Group back and the delivery has no Root message yet, so
     its Publication waits, pending, for the release (C-34.FR-11): set at the creation of a kept-back Alert Group, by a
-    change of the Desired state of an unpublished delivery while it is kept back, and by the worker for one it finds
-    kept back, or held, when it would publish it; cleared when the delivery leaves its Destination (the final edits,
+    change of the Desired state of an unpublished delivery while it is kept back — the Quiet Publication of a
+    Destination that a change of configuration adds to an Alert Group published before included, which the release
+    publishes Quietly and for which the dispatcher records no `destination_joined` (C-26.FR-5, FR-6) — and by the
+    worker for one it finds kept back, or held, when it would publish it; cleared when the delivery leaves its
+    Destination (the final edits,
     which withhold it, and a rejoin) and by the record of a Publication (`RecordDelivered`): a window that starts while
     the first Publication is in flight holds the delivery, and the Root message that Publication makes is never held,
     so its edits, the mark among them, go out. The Alert Group's own `kept_back` decides; the column keeps the queue. A
@@ -1763,15 +1778,31 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
     Destination in the per-Destination pending index, and the reads of a Destination's first pending delivery and its
     queue depth stop before it (`next_attempt_at < 'infinity'`): a window that holds thousands of Alert Groups for
     hours adds no read to a round. Whatever ends the hold makes it due again: the final edits and the record of a
-    Publication at their time, and the release (S-243) at the business clock's now; no delivery that is not held is
-    ever due at `'infinity'`. The worker's hold (`HoldLeased`) runs in a transaction of its own and reads `kept_back`
-    again under a lock of the Alert Group `FOR SHARE` taken before the delivery's, the dispatcher's order. So the
-    release keeps one rule: in the dispatcher's transaction, after the Alert Group's lock and the membership locks
-    `Enqueue` takes, one statement clears `held_by_maintenance` on every delivery of the Alert Group and makes it due at
-    the business clock's now. A worker's hold then either committed before that statement, which clears it, or waits
-    for the release and reads `kept_back` false; and a held delivery that a change of the Route's or a Team's
+    Publication at their time, and the release at the business clock's now; no delivery that is not held is ever due
+    at `'infinity'`. The worker's hold (`HoldLeased`) runs in a transaction of its own and reads `kept_back` again
+    under a lock of the Alert Group `FOR SHARE` taken before the delivery's, the dispatcher's order. So the release
+    keeps one rule: in the dispatcher's transaction, after the Alert Group's lock and the membership locks and the
+    Route's Storm `Enqueue` takes, one statement (`ReleaseMaintenance`) locks every delivery of the Alert Group in
+    Destination order, clears `held_by_maintenance` and makes each held one due at the business clock's now, before
+    `Enqueue` locks any delivery. A worker's hold then either committed before that statement, which clears it, or
+    waits for the release and reads `kept_back` false; and a held delivery that a change of the Route's or a Team's
     Destinations created from a `kept_back` read before the release committed commits before that statement, as that
-    change holds the membership lock the release waits for;
+    change holds the membership lock the release waits for. The same statement settles the release (C-34.FR-17,
+    FR-18): an Alert Group that resolved while kept back has its deliveries never published and never started
+    `withheld` with `withheld_reason` `resolved_in_maintenance`; one never published and open has its deliveries never
+    published and whose Publication never started made its first Publication, Loud as its `maintenance_ended`,
+    starting the Escalation chains (no `published_by_configuration`), held by the Route's active Storm unless it is
+    Urgent, and marked with `published_after_maintenance_at` (migration 0067): the `ends_at` of the window whose end,
+    early close or deletion released it, or `'-infinity'` when no window's end released it (a change that lets Urgent
+    Alert Groups through, which leaves the window running, a rise to Urgent, a joined Team or Integration, a move), so
+    that the mark names no time; a Publication in flight when the window started keeps its loudness and gets no mark,
+    as its Root message may already be posted. The worker adds the mark to every call of such a delivery, its
+    Publication and its edits, from the leased row, so that it costs no read of a rendering; its `'-infinity'` is read
+    with its infinity modifier, never into a Go `time.Time`. A rejoin (`RejoinDelivery`) that publishes the delivery
+    afresh clears the mark, which belonged to the Root message it retired. The same statement gives each held delivery,
+    and each it publishes, the receipt of the Snapshot behind the release as `desired_received_at` — null for a
+    window's moment, a timer or a person's change — in place of the receipt of the Snapshot that last changed it while
+    held, so that `muster_delivery_latency_seconds` never counts the window (NFR-2);
   - *retry and lease*: `attempts` and `first_failed_at` (the attempt and time budgets of `delivery.transient_budget`),
     `next_attempt_at` (`'infinity'` while a Maintenance window holds the delivery), `lease_owner`, `lease_until`,
     `last_error_class`, `last_error` (masked, untrusted);
@@ -1836,7 +1867,11 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
   and rows another transaction holds (`FOR UPDATE SKIP LOCKED`), and locks no delivery. Migration 0052 adds
   `thread_replies_page_pending_idx` `(org_id, id) WHERE page_id IS NOT NULL AND state IN ('collecting', 'pending')`
   for that drop, run every round: it reads only the Page replies still to be sent, not every Page reply ever sent nor
-  every pending reply that is not a Page.
+  every pending reply that is not a Page. Migration 0067 adds the event `maintenance_ended`
+  (`thread_replies_event_v3_check` in place of `thread_replies_event_v2_check`, in the three transactions of 0049):
+  the one reply of the release of a firing Alert Group, published before a Maintenance window kept it back, that
+  nobody owns, in each Destination where it has a Root message (C-34.FR-19); its down migration deletes those
+  replies first.
 - **`webhook_events`** — the events-mode queue of outgoing webhooks: one row per lifecycle event and Destination, with
   `sequence` (the Alert Group's `event_seq`: it grows with every lifecycle event, may have gaps on one Destination and
   does not start at 1 for a Destination added to the Route later), `webhook_id` (unique, kept across retries), `notify`,

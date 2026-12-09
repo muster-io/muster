@@ -195,7 +195,36 @@ while the schema is still dirty.
 
     4. Start the 0.2.3 replica again, or run `muster migrate`.
 
-    A 0.2.2 replica that starts after these migrations refuses schema 66 with `schema_too_new`, so going back to
+    Migration 0067 records what the release of an Alert Group that no Maintenance window keeps back any more does to
+    its deliveries: the mark "Published after a Maintenance window" of its Root messages and the reason "resolved
+    during a Maintenance window" of a delivery never posted, none after the upgrade, marks the Alert Groups created
+    while a window kept them back, which count toward no Storm even once released, and lets a Thread reply say that
+    the window ended. It is expand only: a 0.2.2 replica that still runs during a rolling update neither reads nor
+    writes the new columns. It runs in three transactions under a `lock_timeout` of 5 seconds: the first adds the
+    columns and the new CHECKs, the second validates them, the third drops the CHECK of the Thread replies they
+    replace. A failure leaves the schema recorded as dirty at version 67. To recover, with the same database role as
+    Muster:
+
+    1. Check whether the first transaction took effect:
+
+        ```sql
+        SELECT count(*) FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = 'deliveries' AND column_name = 'withheld_reason';
+        ```
+
+    2. If it returns 0, clear the failed attempt: `UPDATE schema_migrations SET version = 66, dirty = false;`.
+    3. If it returns 1, finish the second and the third transactions and clear the mark:
+
+        ```sql
+        ALTER TABLE deliveries VALIDATE CONSTRAINT deliveries_withheld_reason_check;
+        ALTER TABLE thread_replies VALIDATE CONSTRAINT thread_replies_event_v3_check;
+        ALTER TABLE thread_replies DROP CONSTRAINT IF EXISTS thread_replies_event_v2_check;
+        UPDATE schema_migrations SET dirty = false;
+        ```
+
+    4. Start the 0.2.3 replica again, or run `muster migrate`.
+
+    A 0.2.2 replica that starts after these migrations refuses schema 67 with `schema_too_new`, so going back to
     0.2.2 needs the database backup taken before the upgrade, as [Upgrades](../operations/upgrades.md) describes.
 
 0.2.2

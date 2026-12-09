@@ -1067,6 +1067,8 @@ func (w *Worker) prepare(ctx context.Context, org, id int64, win *editWindow) (a
 		if err != nil {
 			return err
 		}
+		// A Root message first published at the release of a Maintenance window keeps its mark (C-34.FR-18).
+		msg = releasedMark(row, msg)
 		rule := ruleEdit
 		if _, windowed := w.editWindowed(row.DestinationType); windowed && !unpublished(row) {
 			if win == nil && !row.PastEditWindow && !republishing(row) {

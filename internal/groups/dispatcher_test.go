@@ -477,6 +477,9 @@ func (f *fakeDB) SaveGroup(_ context.Context, a dbgen.SaveGroupParams) error {
 	g.Unclaimed, g.RemindersSent, g.RemindersUnanswered = a.Unclaimed, a.RemindersSent, a.RemindersUnanswered
 	g.LastReminderAt, g.OwnerAnsweredAt = a.LastReminderAt, a.OwnerAnsweredAt
 	g.ChainGeneration, g.KeptBack = a.ChainGeneration, a.KeptBack
+	if a.CreatedKeptBack && !slices.Contains(f.maintenance.created, a.ID) {
+		f.maintenance.created = append(f.maintenance.created, a.ID)
+	}
 	return nil
 }
 

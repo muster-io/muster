@@ -40,20 +40,22 @@ var person = groups.Actor{Kind: audit.ActorUser, Transport: audit.TransportUI}
 // a Thread reply in the Threads of its chain, and paged by a call through a Notification gateway, escalation_step_skipped
 // and escalation_webhook of C-32, nothing in a messenger, assignees_changed of C-32, a Root message update, and
 // alerts_added that removes the acknowledgement of C-36, a Thread reply and a Root message update, and the five of
-// C-34, maintenance_started, a Root message update, and the four of maintenance_ended, nothing of their own until the
-// release publishes what was kept back, complete the 49; a Loud row of the lifecycle event tables is always a new
-// message and an edit is always Quiet (C-11.FR-7), the Loud maintenance_ended aside, which sends nothing yet. The
-// loudness and Mentions are the event's, not delivery's: its table keeps only the messenger form.
+// C-34, maintenance_started, a Root message update, and the four of maintenance_ended — firing, the Thread reply of
+// the end of an Alert Group published before, whose release publishes one never published instead, and nothing of its
+// own otherwise, as its release updates the Root messages or publishes them Quietly (C-34.FR-17 to FR-19) — complete
+// the 49; a Loud row of the lifecycle event tables is always a new message and an edit is always Quiet (C-11.FR-7).
+// The loudness and Mentions are the event's, not delivery's: its table keeps only the messenger form.
 func TestTableMatchesLifecycleEvents(t *testing.T) {
 	if len(delivery.Table) != 49 {
 		t.Errorf("%d rows", len(delivery.Table))
 	}
-	for _, v := range []groups.Variant{groups.VariantFiring, groups.VariantAcknowledged, groups.VariantSnoozed,
-		groups.VariantResolved} {
+	for v, form := range map[groups.Variant]delivery.Form{groups.VariantFiring: delivery.FormReply,
+		groups.VariantAcknowledged: delivery.FormNothing, groups.VariantSnoozed: delivery.FormNothing,
+		groups.VariantResolved: delivery.FormNothing} {
 		if i := slices.IndexFunc(delivery.Table, func(r delivery.Row) bool {
 			return r.Event == groups.EventMaintenanceEnded && r.Variant == v
-		}); i < 0 || delivery.Table[i].Form != delivery.FormNothing {
-			t.Errorf("maintenance_ended/%s: no row that sends nothing", v)
+		}); i < 0 || delivery.Table[i].Form != form {
+			t.Errorf("maintenance_ended/%s: no row of the form %s", v, form)
 		}
 	}
 	if i := slices.IndexFunc(delivery.Table, func(r delivery.Row) bool {
@@ -82,7 +84,7 @@ func TestTableMatchesLifecycleEvents(t *testing.T) {
 			}
 			r, key := delivery.Table[i], string(g.Event)+"/"+string(v)
 			if g.Loudness == groups.Loud && r.Form != delivery.FormPublication && r.Form != delivery.FormReply &&
-				r.Form != delivery.FormReplyAndUpdate && g.Event != groups.EventMaintenanceEnded {
+				r.Form != delivery.FormReplyAndUpdate {
 				t.Errorf("%s is Loud without a new message", key)
 			}
 			if r.Form == delivery.FormUpdate && g.Loudness != groups.Quiet {
@@ -156,7 +158,12 @@ func TestLifecycleRows(t *testing.T) {
 			if row.Form == delivery.FormUpdate || row.Form == delivery.FormReplyAndUpdate {
 				title = "b"
 			}
-			e.enqueue(t, e.group(groups.StatusFiring, title), actor, ev)
+			changed := e.group(groups.StatusFiring, title)
+			if row.Event == groups.EventMaintenanceEnded {
+				// Its Thread reply is the release of an Alert Group published before the window (C-34.FR-19).
+				changed.FirstPublishedAt = at(business0)
+			}
+			e.enqueue(t, changed, actor, ev)
 			e.round(t)
 			var updates, replies []deliverytest.Call
 			for _, c := range e.rec.Calls() {
@@ -564,7 +571,7 @@ func (e *env) render(t *testing.T, g *groups.Group, actor groups.Actor, configur
 	events ...groups.Recorded) {
 	t.Helper()
 	if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: actor, Events: events,
-		Teams: teams, Configuration: configuration}); err != nil {
+		Teams: teams, Configuration: configuration, Released: releasedOf(g, events)}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -2638,6 +2645,10 @@ func (e *env) renderKeptBack(t *testing.T, g *groups.Group, teams []int64, event
 	t.Helper()
 	fg := e.db.groups[g.ID]
 	fg.keptBack, fg.maintenanceUntil, g.KeptBack = true, windowEnd, true
+	// The dispatcher marks a creation kept back (created_kept_back), which nothing clears.
+	fg.createdKeptBack = fg.createdKeptBack || slices.ContainsFunc(events, func(e groups.Recorded) bool {
+		return e.Event == groups.EventCreated
+	})
 	if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System, Events: events,
 		Teams: teams, KeptBack: true}); err != nil {
 		t.Fatal(err)
@@ -2648,6 +2659,200 @@ func (e *env) renderKeptBack(t *testing.T, g *groups.Group, teams []int64, event
 func (e *env) releaseKeptBack(g *groups.Group) {
 	fg := e.db.groups[g.ID]
 	fg.keptBack, fg.maintenanceUntil, g.KeptBack = false, time.Time{}, false
+}
+
+// windowCauses are the causes of maintenance_ended by which a window's end, early close or deletion released the
+// Alert Group, whose mark names the end of the window (C-34.FR-18 as revised); a change leaves its window running.
+var windowCauses = []groups.MaintenanceCause{groups.CauseWindowEnded, groups.CauseWindowClosed,
+	groups.CauseWindowDeleted}
+
+// endedEvent is the maintenance_ended of a release by the cause, as the dispatcher records it: Loud with
+// new_alert_group while the Alert Group fires and nobody owns it, Quiet otherwise, naming the window of the fixtures and
+// its end, windowEnd, when a window's end released it (C-34.FR-13, FR-18).
+func endedEvent(seq int64, status groups.Status, cause groups.MaintenanceCause) groups.Recorded {
+	r := groups.Recorded{Seq: seq, Event: groups.EventMaintenanceEnded, Variant: groups.Variant(status),
+		Loudness: groups.Quiet, Window: 1, Cause: cause}
+	if status == groups.StatusFiring {
+		r.Loudness, r.Mentions = groups.Loud, []groups.Mention{groups.MentionNewAlertGroup}
+	}
+	if slices.Contains(windowCauses, cause) {
+		end := windowEnd
+		r.End = &end
+	}
+	return r
+}
+
+// releasedMarkText is the mark of a Root message first published at a release by the cause, in English and UTC.
+func releasedMarkText(cause groups.MaintenanceCause) string {
+	if slices.Contains(windowCauses, cause) {
+		return "Published after a Maintenance window that ended at 14:30"
+	}
+	return "Published after a Maintenance window"
+}
+
+// TestEnqueueReleaseCauses is C-34.FR-17, FR-18 and C-34.AC-5 in Enqueue, whatever released the Alert Group — the end,
+// the early close, a change or the deletion of a window, a rise to Urgent, a Team or an Integration that joined, a move
+// — since delivery decides the release from the groups.Release of the rendering of maintenance_ended: the delivery an
+// Alert Group created while kept back had, held, is released by one statement after the Route's Storm and before any
+// delivery is locked, due now, Loud as the release, and marked; the worker publishes it once, Loudly with
+// new_alert_group, with the mark "Published after a Maintenance window that ended at {time}" when a window's end
+// released it and "Published after a Maintenance window" otherwise, and sends no Thread reply of the release, whose
+// Publication stands for it. The mark stays on the edits that follow.
+func TestEnqueueReleaseCauses(t *testing.T) {
+	for _, cause := range []groups.MaintenanceCause{groups.CauseWindowEnded, groups.CauseWindowClosed,
+		groups.CauseWindowChanged, groups.CauseWindowDeleted, groups.CauseUrgent, groups.CauseTeamJoined,
+		groups.CauseIntegrationJoined, groups.CauseMoved} {
+		t.Run(string(cause), func(t *testing.T) {
+			e := newEnv(t)
+			e.db.dests[destMM].limit = 600
+			e.renderKeptBack(t, e.group(groups.StatusFiring, "a"), nil, created(), maintenanceStarted(2))
+			e.round(t)
+			if len(e.rec.Calls()) != 0 {
+				t.Fatalf("published while kept back %+v", e.rec.Calls())
+			}
+			g := e.group(groups.StatusFiring, "a")
+			e.releaseKeptBack(g)
+			order := len(e.db.callOrder)
+			e.enqueue(t, g, groups.System, endedEvent(3, groups.StatusFiring, cause))
+			if got := e.db.callOrder[order:]; slices.Index(got, "ReleaseMaintenance") <
+				slices.Index(got, "LockActiveStorm") || slices.Index(got, "ReleaseMaintenance") >
+				slices.Index(got, "EnsureDelivery") {
+				t.Errorf("the release statement out of the lock order: %v", got)
+			}
+			d := e.only(t)
+			if d.heldMaintenance || !d.next.Equal(e.business.Now()) || !d.loud.Bool || d.byConfiguration ||
+				!d.publishedAfter.Valid ||
+				(d.publishedAfter.InfinityModifier == pgtype.Finite) != slices.Contains(windowCauses, cause) {
+				t.Errorf("the released delivery %+v", d)
+			}
+			e.round(t)
+			calls := e.rec.Calls()
+			if len(calls) != 1 || calls[0].Method != deliverytest.MethodPublish || calls[0].Loudness != groups.Loud ||
+				!slices.Equal(calls[0].Mentions, []groups.Mention{groups.MentionNewAlertGroup}) ||
+				!slices.Equal(calls[0].Message.Notices, []string{releasedMarkText(cause)}) ||
+				strings.Contains(textOf(calls[0]), "until") {
+				t.Fatalf("the publication at the release %+v", calls)
+			}
+			e.rec.Reset()
+			e.enqueue(t, e.group(groups.StatusAcknowledged, "a"), person,
+				groups.Recorded{Seq: 4, Event: groups.EventAcknowledged, Loudness: groups.Quiet})
+			e.round(t)
+			if calls := e.rec.Calls(); len(calls) != 1 || calls[0].Method != deliverytest.MethodUpdate ||
+				!strings.Contains(textOf(calls[0]), "Acknowledged") ||
+				!strings.Contains(textOf(calls[0]), releasedMarkText(cause)) {
+				t.Errorf("the edit after the release %+v", calls)
+			}
+		})
+	}
+}
+
+// TestEnqueueReleaseInFlight is C-34.FR-18 for a first Publication that started before a window kept its Alert Group
+// back and whose outcome is still unknown: the release ends its hold but does not make it a Publication of the release
+// — no mark, and the loudness it started with — since its Root message may already be posted (ReleaseMaintenance).
+func TestEnqueueReleaseInFlight(t *testing.T) {
+	e := newEnv(t)
+	e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
+	d := e.only(t)
+	d.started = at(e.business.Now())
+	g := e.group(groups.StatusAcknowledged, "a")
+	e.renderKeptBack(t, g, nil, groups.Recorded{Seq: 2, Event: groups.EventAcknowledged, Loudness: groups.Quiet},
+		maintenanceStarted(3))
+	if !d.heldMaintenance {
+		t.Fatalf("the publication in flight is not held %+v", d)
+	}
+	e.releaseKeptBack(g)
+	e.enqueue(t, g, groups.System, endedEvent(4, groups.StatusAcknowledged, groups.CauseWindowEnded))
+	if d.heldMaintenance || d.publishedAfter.Valid || !d.loud.Valid || !d.loud.Bool {
+		t.Errorf("the publication in flight at the release %+v", d)
+	}
+}
+
+// latencyOf is how many calls observed muster_delivery_latency_seconds for the Destination publicID so far, and the sum
+// of what they observed.
+func latencyOf(t *testing.T, publicID string) (count int, sum float64) {
+	t.Helper()
+	series := `{destination="` + publicID + `"} `
+	for line := range strings.Lines(scrape(t)) {
+		line = strings.TrimSpace(line)
+		if v, ok := strings.CutPrefix(line, "muster_delivery_latency_seconds_count"+series); ok {
+			if _, err := fmt.Sscan(v, &count); err != nil {
+				t.Fatalf("%s: %v", line, err)
+			}
+		}
+		if v, ok := strings.CutPrefix(line, "muster_delivery_latency_seconds_sum"+series); ok {
+			if _, err := fmt.Sscan(v, &sum); err != nil {
+				t.Fatalf("%s: %v", line, err)
+			}
+		}
+	}
+	return count, sum
+}
+
+// TestEnqueueReleaseLatency is NFR-2 at the release (muster_delivery_latency_seconds, C-34.FR-18): the delivery of an
+// Alert Group created while kept back is held with the receipt of the Snapshot that created it. A release by a
+// window's moment, which no Snapshot makes, drops that receipt, so its Publication is not observed with the window's
+// length; a release by a Snapshot, a rise to Urgent, gives it that Snapshot's receipt, from which the Publication is
+// observed.
+func TestEnqueueReleaseLatency(t *testing.T) {
+	for _, c := range []struct {
+		cause    groups.MaintenanceCause
+		received *time.Time
+	}{
+		{groups.CauseWindowEnded, nil},
+		{groups.CauseUrgent, at(business0.Add(-2 * time.Second))},
+	} {
+		t.Run(string(c.cause), func(t *testing.T) {
+			e := newEnv(t)
+			e.db.dests[destMM].limit = 600
+			createdAt := business0.Add(-time.Hour)
+			g := e.group(groups.StatusFiring, "a")
+			fg := e.db.groups[g.ID]
+			fg.keptBack, fg.maintenanceUntil, g.KeptBack = true, windowEnd, true
+			if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System,
+				Events: []groups.Recorded{created(), maintenanceStarted(2)}, KeptBack: true,
+				ReceivedAt: &createdAt}); err != nil {
+				t.Fatal(err)
+			}
+			d := e.only(t)
+			if !d.heldMaintenance || d.receivedAt == nil || !d.receivedAt.Equal(createdAt) {
+				t.Fatalf("held %+v", d)
+			}
+			e.releaseKeptBack(g)
+			events := []groups.Recorded{endedEvent(3, groups.StatusFiring, c.cause)}
+			if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System,
+				Events: events, Released: releasedOf(g, events), ReceivedAt: c.received}); err != nil {
+				t.Fatal(err)
+			}
+			if (d.receivedAt == nil) != (c.received == nil) || (c.received != nil && !d.receivedAt.Equal(*c.received)) {
+				t.Errorf("the receipt of the released delivery %v, want %v", d.receivedAt, c.received)
+			}
+			count, sum := latencyOf(t, "DSAAAAAAAAAA11")
+			e.round(t)
+			if d.publishedAt == nil {
+				t.Fatalf("not published at the release %+v", d)
+			}
+			n, s := latencyOf(t, "DSAAAAAAAAAA11")
+			switch {
+			case c.received == nil && n != count:
+				t.Errorf("a release by the window's end observed %d latencies", n-count)
+			case c.received != nil && (n != count+1 || s-sum > 10):
+				t.Errorf("a release by a Snapshot observed %d latencies of %.1fs in all, want 1 of about 2s", n-count,
+					s-sum)
+			}
+		})
+	}
+}
+
+// releasedOf is the groups.Release that the dispatcher hands delivery with a rendering of g that records the events,
+// nil without a maintenance_ended among them (C-34.FR-17 to FR-19).
+func releasedOf(g *groups.Group, events []groups.Recorded) *groups.Release {
+	for _, e := range events {
+		if e.Event == groups.EventMaintenanceEnded {
+			return &groups.Release{Cause: e.Cause, End: e.End, Resolved: g.Status == groups.StatusResolved,
+				Published: g.FirstPublishedAt != nil, Loud: e.Loudness == groups.Loud}
+		}
+	}
+	return nil
 }
 
 // markText is the mark of the window of the fixtures, in English and UTC.

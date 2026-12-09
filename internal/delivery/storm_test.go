@@ -22,6 +22,7 @@ import (
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/mentions"
+	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/outbound"
 )
 
@@ -44,7 +45,7 @@ func (f *fakeDB) CountRecentGroups(_ context.Context, arg dbgen.CountRecentGroup
 	}
 	var n int64
 	for _, g := range f.groups {
-		if g.route == arg.RouteID && g.created.After(arg.Since) && !g.keptBack {
+		if g.route == arg.RouteID && g.created.After(arg.Since) && !g.keptBack && !g.createdKeptBack {
 			n++
 		}
 	}
@@ -198,7 +199,7 @@ func (f *fakeDB) GetStormRankTime(_ context.Context, arg dbgen.GetStormRankTimeP
 	}
 	var recent []*fakeGroup
 	for _, g := range f.groups {
-		if g.route == arg.RouteID && g.created.After(arg.Floor) && !g.keptBack {
+		if g.route == arg.RouteID && g.created.After(arg.Floor) && !g.keptBack && !g.createdKeptBack {
 			recent = append(recent, g)
 		}
 	}
@@ -1206,6 +1207,81 @@ func (e *env) addKeptBack(t *testing.T, id int64) {
 	e.renderKeptBack(t, e.view(id, groups.StatusFiring), nil, created(), maintenanceStarted(2))
 }
 
+// releaseGroup renders the release of the kept-back Alert Group id, never published, at the end of its window, as the
+// dispatcher does: maintenance_ended, Loud while it fires (C-34.FR-18).
+func (e *env) releaseGroup(t *testing.T, id int64) {
+	t.Helper()
+	g := e.view(id, groups.StatusFiring)
+	e.releaseKeptBack(g)
+	e.enqueue(t, g, groups.System, endedEvent(5, groups.StatusFiring, groups.CauseWindowEnded))
+}
+
+// TestStormRelease is C-34.FR-18, C-34.AC-5 and C-11.FR-6 revised for L2: 25 Alert Groups created while kept back on a
+// Route whose route.storm_threshold is 20, released at once by the end of their window, never call joinStorm and start
+// no Storm: each is published on its own, Loudly with its mark, through the limiter, and no Storm summary is posted.
+// While a Storm that other Alert Groups started is active, the release of one that is not Urgent is held by that Storm
+// in its Destination, with the Storm summary there, without counting in it, and published at the Storm's end; an
+// Urgent one is published at once.
+func TestStormRelease(t *testing.T) {
+	e := stormEnv(t)
+	for i := int64(1); i <= 25; i++ {
+		e.business.Set(business0.Add(time.Duration(i) * time.Second))
+		e.addKeptBack(t, 1000+i)
+	}
+	e.business.Set(business0.Add(30 * time.Minute))
+	joins := e.db.calls["JoinStorm"] + e.db.calls["StartStorm"] + e.db.calls["CountRecentGroups"]
+	for i := int64(1); i <= 25; i++ {
+		e.releaseGroup(t, 1000+i)
+	}
+	for range 5 {
+		e.round(t)
+	}
+	if n := e.db.calls["JoinStorm"] + e.db.calls["StartStorm"] + e.db.calls["CountRecentGroups"]; n != joins ||
+		len(e.db.storms) != 0 {
+		t.Fatalf("the release counted toward a Storm: %d calls, storms %+v", n-joins, e.db.storms)
+	}
+	pubs := 0
+	for _, c := range e.rec.Calls() {
+		if c.Method != deliverytest.MethodPublish || c.Message.Kind != messages.KindRoot || c.Loudness != groups.Loud ||
+			!slices.Equal(c.Message.Notices, []string{"Published after a Maintenance window that ended at 14:30"}) {
+			t.Errorf("a call at the release %+v", c)
+			continue
+		}
+		pubs++
+	}
+	if pubs != 25 {
+		t.Errorf("%d publications, want 25", pubs)
+	}
+
+	for i := int64(1); i <= 21; i++ {
+		e.business.Set(business0.Add(time.Hour + time.Duration(i)*time.Second))
+		e.addGroup(t, 2000+i, false)
+	}
+	e.round(t)
+	st := e.onlyStorm(t)
+	count := st.alertGroupCount
+	e.addKeptBack(t, 3000)
+	e.addKeptBack(t, 3001)
+	e.db.groups[3001].urgent = true
+	e.rec.Reset()
+	e.releaseGroup(t, 3000)
+	e.releaseGroup(t, 3001)
+	e.round(t)
+	if d := e.deliveryOf(3000, destMM); d == nil || d.heldBy != st.id || d.heldMaintenance || !d.loud.Bool ||
+		!d.publishedAfter.Valid {
+		t.Errorf("the release during the Storm %+v", d)
+	}
+	if d := e.deliveryOf(3001, destMM); d == nil || d.heldBy != 0 || d.publishedAt == nil {
+		t.Errorf("the urgent release during the Storm %+v", d)
+	}
+	if st.alertGroupCount != count || slices.Contains(st.members, 3000) {
+		t.Errorf("the release counted in the Storm %+v", st)
+	}
+	if pubs := e.rec.Count(deliverytest.MethodPublish); pubs != 1 {
+		t.Errorf("%d publications during the Storm, want the urgent one: %+v", pubs, e.rec.Calls())
+	}
+}
+
 // TestStormKeptBack is C-34.FR-12, AC-3 and C-11.FR-6 revised for L2: Alert Groups created while a Maintenance window
 // keeps them back count toward no Storm threshold of their Route and are in no Storm summary. 30 of them within a
 // minute on a Route with route.storm_threshold 20 start no Storm and publish nothing, and the next Alert Group that is
@@ -1261,5 +1337,43 @@ func TestStormKeptBack(t *testing.T) {
 	e.calmCheck(t, st)
 	if st.ended == nil || !e.business.Now().Equal(calm.Add(delivery.StormCalmPeriod)) {
 		t.Errorf("the Storm did not end at %v: %+v", calm.Add(delivery.StormCalmPeriod), st)
+	}
+}
+
+// TestStormAfterRelease is C-34.FR-12 and C-11.FR-6 revised for L2 after the end of a window: 25 Alert Groups created
+// while kept back in the last minute of a window, on a Route with route.storm_threshold 20, still count toward no Storm
+// once its end released them (created_kept_back), so the next Alert Group created right after the end counts alone,
+// starts no Storm and is published, and a Storm starts with the 21st Alert Group not created kept back within the
+// minute, as without the window.
+func TestStormAfterRelease(t *testing.T) {
+	e := stormEnv(t)
+	for i := int64(1); i <= 25; i++ {
+		e.business.Set(business0.Add(time.Duration(i) * time.Second))
+		e.addKeptBack(t, 1000+i)
+	}
+	e.business.Set(business0.Add(30 * time.Second))
+	for i := int64(1); i <= 25; i++ {
+		e.releaseGroup(t, 1000+i)
+	}
+	e.round(t)
+	e.rec.Reset()
+	e.business.Set(business0.Add(31 * time.Second))
+	e.addGroup(t, 2000, false)
+	e.round(t)
+	if len(e.db.storms) != 0 || e.rec.Count(deliverytest.MethodPublish) != 1 {
+		t.Fatalf("the next Alert Group after the release: storms %+v, calls %+v", e.db.storms, e.rec.Calls())
+	}
+
+	for i := int64(1); i <= 19; i++ {
+		e.business.Set(business0.Add(time.Duration(31+i) * time.Second))
+		e.addGroup(t, 2000+i, false)
+	}
+	if len(e.db.storms) != 0 {
+		t.Fatalf("20 Alert Groups not created kept back started a Storm: %+v", e.db.storms)
+	}
+	e.business.Set(business0.Add(51 * time.Second))
+	e.addGroup(t, 2020, false)
+	if st := e.onlyStorm(t); st.alertGroupCount != 1 || !slices.Equal(st.members, []int64{2020}) {
+		t.Errorf("the Storm of the 21st %+v", st)
 	}
 }

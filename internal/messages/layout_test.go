@@ -433,6 +433,34 @@ func TestLayoutCarriesMaintenanceMark(t *testing.T) {
 	}
 }
 
+// TestLayoutCarriesReleasedMark is C-34.FR-18 with C-29.FR-8: the `layout` a bridge receives of a Root message first
+// published at the release of a Maintenance window carries its mark — "Published after a Maintenance window that ended
+// at {time}", or without a time — among its notices, before the footer's line, as the worker adds it to the message of
+// each call; the compact default keeps its layout.
+func TestLayoutCarriesReleasedMark(t *testing.T) {
+	r := newRenderer(t)
+	src := source("firing", 3)
+	src.Unclaimed = true
+	end := t0.Add(time.Hour)
+	for _, c := range []struct {
+		end  *time.Time
+		mark string
+	}{
+		{&end, "Published after a Maintenance window that ended at 15:05"},
+		{nil, "Published after a Maintenance window"},
+	} {
+		m := ReleasedNote(r.Root(src, MarkupCommonMark).Message, c.end)
+		l := LayoutOf(m)
+		if !HasLayout(m) || !slices.Contains(l.Notices, c.mark) ||
+			slices.Index(l.Notices, c.mark) != slices.Index(l.Notices, T("en", "notice.unclaimed", nil))+1 {
+			t.Errorf("the layout's notices %q", l.Notices)
+		}
+		if !strings.Contains(m.Text(), c.mark) {
+			t.Errorf("the rendered text %q", m.Text())
+		}
+	}
+}
+
 // TestOnlyFooterIn is C-12.FR-12 for the Desired state of one Destination: the footer and the user of its identity space
 // are kept, those of the other spaces dropped, so that a link there changes nothing it stores; without an entry for the
 // space only the footer that names the user by their Muster display name is left, and WithFooterIn lays both out as
@@ -460,11 +488,12 @@ func TestOnlyFooterIn(t *testing.T) {
 	}
 }
 
-// TestMaintenanceMarkUnderRouteLayout is C-34.FR-11 with C-38.FR-6: under a Route's message layout that puts the Alert
-// list first, the mark of a kept-back Alert Group stays the last of the notices, which follow every movable block in
-// the layout's order and come before the buttons — in Mattermost's Markdown, Telegram's HTML, Slack's mrkdwn and a
-// bridge's CommonMark, whose links keep their place before the notices — and the `layout` a bridge receives keeps the
-// Route's order beside the mark among its notices.
+// TestMaintenanceMarkUnderRouteLayout is C-34.FR-11 and C-34.FR-18 with C-38.FR-6: under a Route's message layout
+// that puts the Alert list first, the mark of a kept-back Alert Group and the mark of one published at the release,
+// with and without the window's end, stay the last of the notices, which follow every movable block in the layout's
+// order and come before the buttons — in Mattermost's Markdown, Telegram's HTML, Slack's mrkdwn and a bridge's
+// CommonMark, whose links keep their place before the notices — and the `layout` a bridge receives keeps the Route's
+// order beside the mark among its notices.
 func TestMaintenanceMarkUnderRouteLayout(t *testing.T) {
 	r := newRenderer(t)
 	src := acSource()
@@ -472,6 +501,7 @@ func TestMaintenanceMarkUnderRouteLayout(t *testing.T) {
 	l := DefaultLayout(CompactAlertsListed)
 	l.Order = []string{BlockAlerts, BlockFields, BlockText, BlockLabels}
 	src.Route.Layout = &l
+	end := t0.Add(time.Hour)
 	for _, c := range []struct {
 		name string
 		note func(Message) Message
@@ -479,6 +509,10 @@ func TestMaintenanceMarkUnderRouteLayout(t *testing.T) {
 	}{
 		{"in a window", func(m Message) Message { return MaintenanceNote(m, t0.Add(time.Hour)) },
 			"In a Maintenance window until 2026-10-04 15:05 UTC"},
+		{"after a window's end", func(m Message) Message { return ReleasedNote(m, &end) },
+			"Published after a Maintenance window that ended at 15:05"},
+		{"after a window", func(m Message) Message { return ReleasedNote(m, nil) },
+			"Published after a Maintenance window"},
 	} {
 		for _, mk := range []Markup{MarkupMarkdown, MarkupHTML, MarkupMrkdwn, MarkupCommonMark} {
 			m := c.note(r.Root(src, mk).Message)

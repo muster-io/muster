@@ -770,6 +770,24 @@ func TestStormAndNotes(t *testing.T) {
 		[]string{"In a Maintenance window until 2026-10-04 14:05 UTC"}) {
 		t.Errorf("en mark %q", m.Notices)
 	}
+	// The mark of C-34.FR-18 names the end of the window that released the Alert Group in the message's time zone, or
+	// no time when no window's end released it (C-34.FR-18 as revised), in English and in Russian.
+	for _, c := range []struct {
+		m    Message
+		end  *time.Time
+		want string
+	}{
+		{Message{}, &t0, "Published after a Maintenance window that ended at 14:05"},
+		{Message{}, nil, "Published after a Maintenance window"},
+		{base, &t0, "Опубликовано после окна обслуживания, закончившегося в 17:05"},
+		{base, nil, "Опубликовано после окна обслуживания"},
+	} {
+		released := ReleasedNote(c.m, c.end)
+		if got := released.Notices[len(released.Notices)-1]; got != c.want ||
+			len(released.Notices) != len(c.m.Notices)+1 || len(base.Notices) != 1 {
+			t.Errorf("released %q, want %q", released.Notices, c.want)
+		}
+	}
 	final := FinalEdit(base, "https://m/ag")
 	if final.Notices[1] != "Здесь больше не обновляется; текущее состояние — в Muster: https://m/ag" ||
 		len(final.Buttons) != 0 || len(base.Notices) != 1 || len(base.Buttons) != 1 {

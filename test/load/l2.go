@@ -152,6 +152,11 @@ func runL2(ctx context.Context, o options, fake *fakealertmanager.Fake, endpoint
 		}
 		fmt.Fprintf(stdout, "load test: maintenance: %d windows keeping back %d Alert Groups at the end of the storm "+
 			"closed, their release rows walked %.1fs after the close\n", len(m.ids), state.keptBack, released.Seconds())
+		p, err := waitReleased(ctx, pool, m.ids, o.settle)
+		if err != nil {
+			failures = append(failures, err.Error())
+		}
+		fmt.Fprintf(stdout, "load test: maintenance: %s\n", p)
 	}
 	return verdict(stdout, o, report, state, before, after, s.destination, failures...)
 }
@@ -173,7 +178,66 @@ const (
 	windowRowsLeft = `SELECT count(*) FROM open_group_updates u JOIN maintenance_windows w
                            ON w.org_id = u.org_id AND w.id = u.maintenance_window_id
 WHERE w.public_id = ANY($1)`
+	// releasedPublications reads the release of the windows $1 (C-34.FR-17 to FR-19, NFR-2): the Alert Groups whose
+	// maintenance_ended names one of them, how many of their deliveries are still pending, how many were published, and
+	// the seconds from the close of the windows — the latest end, which the close set to the business clock's now — to
+	// the latest Publication of those Alert Groups, NULL before any. It reads the Timeline once, after the run.
+	releasedPublications = `SELECT count(DISTINCT x.alert_group_id),
+       count(d.id) FILTER (WHERE d.state = 'pending'),
+       count(d.id) FILTER (WHERE d.published_at IS NOT NULL),
+       extract(epoch FROM max(d.published_at) - (SELECT max(w.ends_at) FROM maintenance_windows w
+                                                 WHERE w.public_id = ANY($1)))::float8
+FROM (SELECT DISTINCT e.alert_group_id
+      FROM timeline_entries e
+      JOIN maintenance_windows w ON w.org_id = e.org_id AND w.id = e.maintenance_window_id
+      WHERE w.public_id = ANY($1) AND e.event = 'maintenance_ended') x
+LEFT JOIN deliveries d ON d.alert_group_id = x.alert_group_id`
 )
+
+// releasedRun is what the release of the run's windows published: the Alert Groups they released, their deliveries
+// still pending and those published, the time from the close of the windows to the last Publication of a released
+// Alert Group, which has no bound (NFR-2), and how long the wait for their deliveries took.
+type releasedRun struct {
+	groups, pending, published int64
+	last                       *float64
+	waited                     time.Duration
+}
+
+func (p releasedRun) String() string {
+	last := "none published"
+	if p.last != nil {
+		last = fmt.Sprintf("the last published %.1fs after the close of the windows", *p.last)
+	}
+	return fmt.Sprintf("%d Alert Groups released, %d deliveries published, %s; %d deliveries still pending after "+
+		"%.1fs", p.groups, p.published, last, p.pending, p.waited.Seconds())
+}
+
+// waitReleased waits through the database until no delivery of an Alert Group that the windows ids released is
+// pending, at most limit, and reads the time from their close to the last Publication of a released Alert Group, with
+// no bound; it fails only when the deliveries did not settle within limit.
+func waitReleased(ctx context.Context, pool *pgxpool.Pool, ids []string, limit time.Duration) (releasedRun, error) {
+	begin := time.Now()
+	for {
+		var p releasedRun
+		if err := pool.QueryRow(ctx, releasedPublications, ids).Scan(&p.groups, &p.pending, &p.published,
+			&p.last); err != nil {
+			return p, fmt.Errorf("read the release of the Maintenance windows: %w", err)
+		}
+		p.waited = time.Since(begin)
+		if p.pending == 0 {
+			return p, nil
+		}
+		if p.waited > limit {
+			return p, fmt.Errorf("%d deliveries of the Alert Groups the Maintenance windows released still pending "+
+				"after %.1fs", p.pending, p.waited.Seconds())
+		}
+		select {
+		case <-ctx.Done():
+			return p, ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
 
 // maintenanceRun is what the run's Maintenance windows did: their public_ids, when they were opened since the storm
 // began, how long their starts took from then to the last batch of their keep_back rows, the Alert Groups they kept

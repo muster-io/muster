@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -23,6 +24,7 @@ import (
 	"github.com/muster-io/muster/internal/links"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mentions"
+	"github.com/muster-io/muster/internal/messages/dbgen"
 	"github.com/muster-io/muster/internal/routing"
 )
 
@@ -328,6 +330,73 @@ func TestMaintenanceMarkOnTheDefault(t *testing.T) {
 				t.Errorf("%s %s: notices %q, buttons %d", c.lang, mk, m.Notices, len(m.Buttons))
 			}
 		}
+	}
+}
+
+// TestMaintenanceReleaseTexts is C-34.FR-18 and FR-19 on the built-in messages, in English and in Russian: the mark of
+// a Root message first published at the release, "Published after a Maintenance window that ended at {time}" in the
+// Organization's time zone, or "Published after a Maintenance window" when no window ended, follows the notices of the
+// status in every markup and keeps the buttons; the Thread reply of the release of an Alert Group published before
+// says "The Maintenance window ended: still firing, {N} alerts" when a window's end, early close or deletion released
+// it and "No longer kept back by a Maintenance window: still firing, {N} alerts" otherwise, a change that leaves the
+// window running included, with {N} its
+// Alerts firing now and Russian plurals; a failed read of its entry is returned.
+func TestMaintenanceReleaseTexts(t *testing.T) {
+	r := newRenderer(t)
+	end := t0.Add(12 * time.Hour)
+	for _, c := range []struct {
+		lang, tz string
+		end      *time.Time
+		want     string
+	}{
+		{"en", "", &end, "Published after a Maintenance window that ended at 02:05"},
+		{"en", "", nil, "Published after a Maintenance window"},
+		{"ru", "Europe/Moscow", &end, "Опубликовано после окна обслуживания, закончившегося в 05:05"},
+		{"ru", "Europe/Moscow", nil, "Опубликовано после окна обслуживания"},
+	} {
+		src := source("firing", 2)
+		src.Route.Language, src.TimeZone, src.Unclaimed = c.lang, c.tz, true
+		for _, mk := range []Markup{MarkupMarkdown, MarkupHTML, MarkupCommonMark, MarkupMrkdwn} {
+			rd := r.Root(src, mk)
+			m := ReleasedNote(rd.Message, c.end)
+			if len(m.Notices) != 2 || m.Notices[1] != c.want || !strings.Contains(m.Text(), c.want) ||
+				len(m.Buttons) != len(rd.Message.Buttons) || len(m.Buttons) == 0 {
+				t.Errorf("%s %s: notices %q, buttons %d", c.lang, mk, m.Notices, len(m.Buttons))
+			}
+		}
+	}
+
+	f := &fakeQueries{group: source("firing", 3)}
+	fr := withFake(t, f)
+	for _, c := range []struct {
+		lang, cause string
+		firing      int64
+		want        string
+	}{
+		{"en", "window_ended", 1, "The Maintenance window ended: still firing, 1 alert"},
+		{"en", "window_closed", 3, "The Maintenance window ended: still firing, 3 alerts"},
+		{"en", "window_changed", 2, "No longer kept back by a Maintenance window: still firing, 2 alerts"},
+		{"en", "team_joined", 2, "No longer kept back by a Maintenance window: still firing, 2 alerts"},
+		{"en", "urgent", 1, "No longer kept back by a Maintenance window: still firing, 1 alert"},
+		{"ru", "window_deleted", 1, "Окно обслуживания закончилось: ещё горит 1 алерт"},
+		{"ru", "window_ended", 3, "Окно обслуживания закончилось: ещё горят 3 алерта"},
+		{"ru", "window_ended", 5, "Окно обслуживания закончилось: ещё горят 5 алертов"},
+		{"ru", "integration_joined", 21, "Окно обслуживания больше не удерживает: ещё горит 21 алерт"},
+		{"ru", "moved", 12, "Окно обслуживания больше не удерживает: ещё горят 12 алертов"},
+		{"ru", "urgent", 2, "Окно обслуживания больше не удерживает: ещё горят 2 алерта"},
+	} {
+		f.group.Route.Language, f.group.FiringCount = c.lang, c.firing
+		f.entry = dbgen.GetReplyEntryRow{Cause: c.cause}
+		m, err := fr.Reply(t.Context(), nil, 9, ReplyInput{Event: EventMaintenanceEnded, Seq: 4,
+			Mentions: []string{"new_alert_group"}})
+		if err != nil || !slices.Equal(m.Lines, []string{c.want}) || m.Kind != KindReply {
+			t.Errorf("%s %s %d: %q %v, want %q", c.lang, c.cause, c.firing, m.Lines, err, c.want)
+		}
+	}
+	f.fail = map[string]error{"GetReplyEntry": errBoom}
+	if _, err := fr.Reply(t.Context(), nil, 9, ReplyInput{Event: EventMaintenanceEnded, Seq: 4}); !errors.Is(err,
+		errBoom) {
+		t.Errorf("a failed read of the entry = %v", err)
 	}
 }
 

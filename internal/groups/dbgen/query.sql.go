@@ -7236,8 +7236,9 @@ SET route_id = $1, moved_from_route_id = $2, title = $3,
     first_published_at = $42, ack_timeout_started_at = $43,
     ack_timeout_notices_sent = $44, unclaimed = $45, reminders_sent = $46,
     reminders_unanswered = $47, last_reminder_at = $48,
-    owner_answered_at = $49, chain_generation = $50, kept_back = $51
-WHERE org_id = $52 AND id = $53
+    owner_answered_at = $49, chain_generation = $50, kept_back = $51,
+    created_kept_back = created_kept_back OR $52::boolean
+WHERE org_id = $53 AND id = $54
 `
 
 type SaveGroupParams struct {
@@ -7292,11 +7293,13 @@ type SaveGroupParams struct {
 	OwnerAnsweredAt                pgtype.Timestamptz
 	ChainGeneration                int64
 	KeptBack                       bool
+	CreatedKeptBack                bool
 	OrgID                          int64
 	ID                             int64
 }
 
-// SaveGroup writes the state of an Alert Group after a change.
+// SaveGroup writes the state of an Alert Group after a change; @created_kept_back marks the one its creation made kept
+// back, which nothing clears (C-34.FR-12).
 func (q *Queries) SaveGroup(ctx context.Context, arg SaveGroupParams) error {
 	_, err := q.db.Exec(ctx, saveGroup,
 		arg.RouteID,
@@ -7350,6 +7353,7 @@ func (q *Queries) SaveGroup(ctx context.Context, arg SaveGroupParams) error {
 		arg.OwnerAnsweredAt,
 		arg.ChainGeneration,
 		arg.KeptBack,
+		arg.CreatedKeptBack,
 		arg.OrgID,
 		arg.ID,
 	)

@@ -5,6 +5,7 @@
 import type { DeliveryEntry } from './deliveryEntry';
 import type { DeliveryState } from './deliveryState';
 import type { DestinationRef } from './destinationRef';
+import type { WithheldReason } from './withheldReason';
 
 export interface AlertGroupDelivery {
   destination: DestinationRef;
@@ -25,5 +26,7 @@ export interface AlertGroupDelivery {
      * @nullable
      */
   error?: string | null;
+  /** Why a `withheld` delivery was never posted where Muster names it; null for every other delivery, the `withheld` ones of a Storm and of a Broken Destination included. */
+  withheld_reason?: WithheldReason | null;
   updated_at?: string;
 }

@@ -239,9 +239,9 @@ the UI and the API (C-37.FR-1, C-37.FR-10).
 | Team page, Maintenance windows | always (hint) | "Keeps back an Alert Group only while every Team of its Alerts is in a Maintenance window: Alert Groups shared with Teams outside a window are still delivered." | C-34 |
 | Alert Group page | a Maintenance window keeps it back | "Kept back by the Maintenance window of {object} until {time}: nothing is delivered and no Escalation chain runs." | C-34 |
 | Root message | a Maintenance window keeps back an Alert Group published before it | "In a Maintenance window until {time}" | C-34 |
-| Root message | first published when a Maintenance window stopped keeping it back | "Published after a Maintenance window that ended at {time}" | C-34 |
+| Root message | first published when a Maintenance window's end, early close or deletion stopped keeping it back | "Published after a Maintenance window that ended at {time}" | C-34 |
 | Root message | first published when it stopped being kept back while no window ended (C-34.FR-18) | "Published after a Maintenance window" | C-34 |
-| Thread reply | a Maintenance window stopped keeping back a firing Alert Group, published before it, that nobody owns | "The Maintenance window ended: still firing, {N} alerts" | C-34 |
+| Thread reply | a Maintenance window's end, early close or deletion stopped keeping back a firing Alert Group, published before it, that nobody owns | "The Maintenance window ended: still firing, {N} alerts" | C-34 |
 | Thread reply | a firing Alert Group, published before it was kept back, that nobody owns stopped being kept back while no window ended (C-34.FR-19) | "No longer kept back by a Maintenance window: still firing, {N} alerts" | C-34 |
 | Alert Group page, delivery state | resolved while a Maintenance window kept it back, never published there | "Not posted: resolved during a Maintenance window" | C-34 |
 
@@ -517,6 +517,7 @@ Unacknowledge and Reopen do not observe it again, and an Alert Group closed with
 | `muster_escalation_chain_info` | gauge | `chain`, `name` | C-32 |
 | `muster_pages_total` | counter | `chain`, `kind` (`mention`, `call`), `outcome` (`delivered`, `not_delivered`) — one per Page once it ended; a Page by Mention is delivered once a delivered Thread reply mentioned one of its people or, for a Team or everyone in the chat, once one of its replies was delivered; a Page whose chain was deleted while it ran is not counted | C-32 |
 | `muster_maintenance_kept_back_total` | counter | `route` — Alert Groups that a Maintenance window started to keep back, at their creation, a move to another Route or the start of a window that covers them | C-34 |
+| `muster_maintenance_released_total` | counter | `route`, `outcome` (`published` — first published when no longer kept back; `updated` — published before the window; `resolved` — resolved while kept back) | C-34 |
 
 ## Chart rules
 
@@ -556,8 +557,4 @@ The metrics that the capabilities of L2 add. Each joins the [metrics catalogue](
 with the entity labels it needs in the label policy of ADR-0014, in the story that implements it; until then this table
 holds them, outside the catalogue that the code checks. The metrics of the core of L2 have joined the catalogue, the
 last `muster_pages_total` (S-155), whose `kind` `call` S-157 counts; `muster_maintenance_kept_back_total` has joined it
-with S-191.
-
-| Metric | Type | Labels | Capability |
-|---|---|---|---|
-| `muster_maintenance_released_total` | counter | `route`, `outcome` (`published` — first published when no longer kept back; `updated` — published before the window; `resolved` — resolved while kept back) | C-34 |
+with S-191 and `muster_maintenance_released_total` with S-243, so no metric waits here now.

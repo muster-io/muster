@@ -828,9 +828,16 @@ func TestLive(t *testing.T) {
 					ev.Page = &groups.Page{ID: page, Everyone: "here",
 						Targets: []groups.PageTarget{{DestinationID: l.dests[0], Source: groups.PageSourceRoute}}}
 				}
+				if row.Event == groups.EventMaintenanceEnded {
+					// maintenance_ended is recorded by the release at a window's end (C-34.FR-13).
+					end := l.business.Now().UTC()
+					ev.Cause, ev.End = groups.CauseWindowEnded, &end
+				}
+				// The dispatcher hands delivery the release of a rendering that records maintenance_ended.
 				render := func(g *groups.Group, evs ...groups.Recorded) {
 					err := pgxTx(t, l, func(tx groups.DBTX) error {
-						return l.svc.Enqueue(t.Context(), tx, groups.Rendering{Group: g, Actor: actor, Events: evs})
+						return l.svc.Enqueue(t.Context(), tx, groups.Rendering{Group: g, Actor: actor, Events: evs,
+							Released: releasedOf(g, evs)})
 					})
 					if err != nil {
 						t.Fatal(err)
@@ -846,6 +853,16 @@ func TestLive(t *testing.T) {
 					if row.Form == delivery.FormUpdate || row.Form == delivery.FormReplyAndUpdate {
 						l.exec(t, `UPDATE alert_groups SET title = 'Rows changed' WHERE id = $1`, id)
 					}
+				}
+				if row.Event == groups.EventMaintenanceEnded {
+					// Its Thread reply is the release of an Alert Group published before the window (C-34.FR-19): the
+					// dispatcher reads the time of the Publication just made as its first.
+					var first time.Time
+					if err := l.d.Pool.QueryRow(t.Context(), `SELECT min(published_at) FROM deliveries
+						WHERE org_id = $1 AND alert_group_id = $2`, l.orgID, id).Scan(&first); err != nil {
+						t.Fatalf("%s/%s: the first Publication: %v", row.Event, row.Variant, err)
+					}
+					g.FirstPublishedAt = &first
 				}
 				render(g, ev)
 				l.round(t, l.a)

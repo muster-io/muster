@@ -17538,8 +17538,8 @@ components:
     DeliveryState:
       type: string
       description: '`waiting_for_broken_destination` — derived, never stored: a `pending` delivery whose Destination is
-        Broken; `withheld` — never posted to this Destination: the Alert Group resolved while a Storm summary stood for it
-        or while the Destination was Broken; `retired` — no longer updated there after its final edit, because the
+        Broken; `withheld` — never posted to this Destination: the Alert Group resolved while a Storm summary stood for it,
+        while the Destination was Broken or while a Maintenance window kept it back (`withheld_reason`); `retired` — no longer updated there after its final edit, because the
         Destination left the Route or was deleted.'
       enum:
       - pending
@@ -17590,9 +17590,21 @@ components:
           - 'null'
           description: 'Provider error text of Not delivered. Secrets, the Signing secret and tokens are masked. Untrusted:
             render as plain text.'
+        withheld_reason:
+          description: Why a `withheld` delivery was never posted where Muster names it; null for every other delivery,
+            the `withheld` ones of a Storm and of a Broken Destination included.
+          oneOf:
+          - $ref: '#/components/schemas/WithheldReason'
+          - type: 'null'
         updated_at:
           type: string
           format: date-time
+    WithheldReason:
+      type: string
+      description: '`resolved_in_maintenance` — "Not posted: resolved during a Maintenance window": the Alert Group
+        resolved while a Maintenance window kept it back, and was never published in this Destination (C-34.FR-17).'
+      enum:
+      - resolved_in_maintenance
     AlertGroupDeliveryList:
       type: object
       required:

@@ -4,7 +4,7 @@
  */
 
 /**
- * `waiting_for_broken_destination` — derived, never stored: a `pending` delivery whose Destination is Broken; `withheld` — never posted to this Destination: the Alert Group resolved while a Storm summary stood for it or while the Destination was Broken; `retired` — no longer updated there after its final edit, because the Destination left the Route or was deleted.
+ * `waiting_for_broken_destination` — derived, never stored: a `pending` delivery whose Destination is Broken; `withheld` — never posted to this Destination: the Alert Group resolved while a Storm summary stood for it, while the Destination was Broken or while a Maintenance window kept it back (`withheld_reason`); `retired` — no longer updated there after its final edit, because the Destination left the Route or was deleted.
  */
 export type DeliveryState = typeof DeliveryState[keyof typeof DeliveryState];
 

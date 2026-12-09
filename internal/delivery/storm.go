@@ -89,7 +89,9 @@ type storm struct {
 // which later logs once the dispatcher's transaction committed — and returns the Storm, or nil when there is none. An
 // Alert Group created while Maintenance windows keep it back counts toward no Storm threshold of its Route and is in no
 // Storm summary (C-34.FR-12, C-11.FR-6): it only takes the active Storm FOR SHARE, as any other rendering does, and the
-// count of the last minute leaves out the Alert Groups kept back when it is taken (CountRecentGroups).
+// count of the last minute leaves out the Alert Groups kept back when it is taken (CountRecentGroups). Only a creation
+// joins a Storm, so the release of a Maintenance window, which is never one, joins or starts none, however many Alert
+// Groups it releases at once; an active Storm holds their first Publications unless they are Urgent (publication.go).
 func (s *Service) joinStorm(ctx context.Context, q queries, g *groups.Group, route dbgen.GetRouteDeliveryRow,
 	now time.Time, later func(func(ctx context.Context))) (*storm, error) {
 	if g.KeptBack {

@@ -4901,6 +4901,21 @@ func (e Weekday) Valid() bool {
 	}
 }
 
+// Defines values for WithheldReason.
+const (
+	ResolvedInMaintenance WithheldReason = "resolved_in_maintenance"
+)
+
+// Valid indicates whether the value is a known member of the WithheldReason enum.
+func (e WithheldReason) Valid() bool {
+	switch e {
+	case ResolvedInMaintenance:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgSort.
 const (
 	AgSortLastChangedAt      AgSort = "last_changed_at"
@@ -5305,10 +5320,13 @@ type AlertGroupDelivery struct {
 	PastEditWindow    bool `json:"past_edit_window"`
 	PossibleDuplicate bool `json:"possible_duplicate"`
 
-	// State `waiting_for_broken_destination` — derived, never stored: a `pending` delivery whose Destination is Broken; `withheld` — never posted to this Destination: the Alert Group resolved while a Storm summary stood for it or while the Destination was Broken; `retired` — no longer updated there after its final edit, because the Destination left the Route or was deleted.
+	// State `waiting_for_broken_destination` — derived, never stored: a `pending` delivery whose Destination is Broken; `withheld` — never posted to this Destination: the Alert Group resolved while a Storm summary stood for it, while the Destination was Broken or while a Maintenance window kept it back (`withheld_reason`); `retired` — no longer updated there after its final edit, because the Destination left the Route or was deleted.
 	State             DeliveryState `json:"state"`
 	ThreadNotAttached bool          `json:"thread_not_attached"`
 	UpdatedAt         *time.Time    `json:"updated_at,omitempty"`
+
+	// WithheldReason Why a `withheld` delivery was never posted where Muster names it; null for every other delivery, the `withheld` ones of a Storm and of a Broken Destination included.
+	WithheldReason nullable.Nullable[WithheldReason] `json:"withheld_reason,omitempty"`
 }
 
 // AlertGroupDeliveryList defines model for AlertGroupDeliveryList.
@@ -6353,7 +6371,7 @@ type DeliveryPreviewGroup struct {
 	Teams []TeamRef `json:"teams"`
 }
 
-// DeliveryState `waiting_for_broken_destination` — derived, never stored: a `pending` delivery whose Destination is Broken; `withheld` — never posted to this Destination: the Alert Group resolved while a Storm summary stood for it or while the Destination was Broken; `retired` — no longer updated there after its final edit, because the Destination left the Route or was deleted.
+// DeliveryState `waiting_for_broken_destination` — derived, never stored: a `pending` delivery whose Destination is Broken; `withheld` — never posted to this Destination: the Alert Group resolved while a Storm summary stood for it, while the Destination was Broken or while a Maintenance window kept it back (`withheld_reason`); `retired` — no longer updated there after its final edit, because the Destination left the Route or was deleted.
 type DeliveryState string
 
 // Destination A Destination; `type` selects the variant.
@@ -12070,6 +12088,9 @@ type WebhookUser struct {
 
 // Weekday A day of the week. As the Organization's `week_start` it is `organization.week_start` (default `monday`), the first day of the week, on which the Snooze preset `week_start` ends at the start of the working day; omit it on an update to keep it.
 type Weekday string
+
+// WithheldReason `resolved_in_maintenance` — "Not posted: resolved during a Maintenance window": the Alert Group resolved while a Maintenance window kept it back, and was never published in this Destination (C-34.FR-17).
+type WithheldReason string
 
 // WorkingHours Working hours (C-25.FR-9): days of the week, a start and an end on the 24-hour clock and an IANA time zone. The end is later than the start on the same day: Working hours never span midnight. Holidays are not part of them.
 type WorkingHours struct {

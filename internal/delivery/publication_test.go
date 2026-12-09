@@ -5,6 +5,7 @@ package delivery_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -576,5 +577,93 @@ func TestIdempotentPossibleDuplicate(t *testing.T) {
 	e.round(t)
 	if !strings.Contains(e.log.String(), `"error":"record the possible_duplicate delivery event: boom"`) {
 		t.Errorf("a failed record: log %s", e.log)
+	}
+}
+
+// TestReleaseStatus is C-34.FR-17, FR-18, C-34.AC-4 and AC-5 for the status of an Alert Group created while kept back:
+// acknowledged during the window, its release publishes it Quietly in its status, with the mark and without Mentions;
+// resolved during it, its release withholds its delivery never published with the reason resolved_in_maintenance,
+// which listAlertGroupDeliveries reads, and the worker sends nothing, then or later. A release whose statement fails
+// fails the rendering.
+func TestReleaseStatus(t *testing.T) {
+	e := newEnv(t)
+	e.db.dests[destMM].limit = 600
+	e.renderKeptBack(t, e.group(groups.StatusFiring, "a"), nil, created(), maintenanceStarted(2))
+	ack := e.group(groups.StatusAcknowledged, "a")
+	e.renderKeptBack(t, ack, nil, groups.Recorded{Seq: 3, Event: groups.EventAcknowledged, Loudness: groups.Quiet})
+	e.releaseKeptBack(ack)
+	e.enqueue(t, ack, groups.System, endedEvent(4, groups.StatusAcknowledged, groups.CauseWindowClosed))
+	e.round(t)
+	calls := e.rec.Calls()
+	if len(calls) != 1 || calls[0].Method != deliverytest.MethodPublish || calls[0].Loudness != groups.Quiet ||
+		len(calls[0].Mentions) != 0 || !strings.Contains(textOf(calls[0]), "Acknowledged") ||
+		!strings.Contains(textOf(calls[0]), "Published after a Maintenance window that ended at 14:30") {
+		t.Errorf("the release of the acknowledged alert group %+v", calls)
+	}
+
+	e = newEnv(t)
+	e.renderKeptBack(t, e.group(groups.StatusFiring, "a"), nil, created(), maintenanceStarted(2))
+	gone := e.group(groups.StatusResolved, "a")
+	e.renderKeptBack(t, gone, nil, groups.Recorded{Seq: 3, Event: groups.EventResolved, Loudness: groups.Quiet})
+	e.releaseKeptBack(gone)
+	e.enqueue(t, gone, groups.System, endedEvent(4, groups.StatusResolved, groups.CauseWindowEnded))
+	d := e.only(t)
+	if d.state != "withheld" || d.withheldReason == nil || *d.withheldReason != delivery.WithheldResolved ||
+		d.heldMaintenance || d.publishedAfter.Valid {
+		t.Errorf("the delivery of the resolved alert group %+v", d)
+	}
+	for range 2 {
+		e.round(t)
+		e.business.Advance(time.Hour)
+	}
+	if calls := e.rec.Calls(); len(calls) != 0 {
+		t.Errorf("published the resolved alert group %+v", calls)
+	}
+	states, err := e.svc.States(t.Context(), "AGAAAAAAAAAA21")
+	if err != nil || len(states) != 1 || states[0].State != "withheld" || states[0].WithheldReason == nil ||
+		*states[0].WithheldReason != delivery.WithheldResolved {
+		t.Errorf("the delivery state %+v, %v", states, err)
+	}
+
+	e = newEnv(t)
+	e.renderKeptBack(t, e.group(groups.StatusFiring, "a"), nil, created(), maintenanceStarted(2))
+	g := e.group(groups.StatusFiring, "a")
+	e.releaseKeptBack(g)
+	e.db.fail["ReleaseMaintenance"] = errBoom
+	err = e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System,
+		Events:   []groups.Recorded{endedEvent(3, groups.StatusFiring, groups.CauseWindowEnded)},
+		Released: &groups.Release{Cause: groups.CauseWindowEnded, Loud: true}})
+	if !errors.Is(err, errBoom) {
+		t.Errorf("a failed release = %v", err)
+	}
+}
+
+// TestReleasedMarkOnlyOnRootMessages is C-34.FR-18 for the worker: the mark of a first Publication at a release is
+// added at the call to a Root message, never to an outgoing webhook's request, which its templates render, and never
+// changes the stored Desired state, so it causes no edit of its own.
+func TestReleasedMarkOnlyOnRootMessages(t *testing.T) {
+	e := newEnv(t)
+	e.db.routeDests[routeID] = []int64{destMM, destWH}
+	e.renderKeptBack(t, e.group(groups.StatusFiring, "a"), nil, created(), maintenanceStarted(2))
+	g := e.group(groups.StatusFiring, "a")
+	e.releaseKeptBack(g)
+	e.enqueue(t, g, groups.System, endedEvent(3, groups.StatusFiring, groups.CauseUrgent))
+	e.round(t)
+	mm, wh := e.callsTo(destMM), e.callsTo(destWH)
+	if len(mm) != 1 || !slices.Equal(mm[0].Message.Notices, []string{"Published after a Maintenance window"}) {
+		t.Errorf("the root message %+v", mm)
+	}
+	if len(wh) != 1 || wh[0].Webhook == nil || strings.Contains(textOf(wh[0]), "Maintenance window") {
+		t.Errorf("the request of the outgoing webhook %+v", wh)
+	}
+	for _, d := range e.db.deliveries {
+		if strings.Contains(d.text, "Maintenance window") || d.state != "delivered" {
+			t.Errorf("the stored desired state of %d: %q, %s", d.dest, d.text, d.state)
+		}
+	}
+	e.rec.Reset()
+	e.round(t)
+	if len(e.rec.Calls()) != 0 {
+		t.Errorf("the mark made an edit %+v", e.rec.Calls())
 	}
 }
