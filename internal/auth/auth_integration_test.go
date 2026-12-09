@@ -113,11 +113,12 @@ func referenceMatrix(t *testing.T) map[string][]auth.Permission {
 }
 
 // TestIntegrationRoleMatrix is C-03.FR-2: the allocation seeded by the migration is the matrix of reference.md —
-// 38, 16 and 11 Permissions, teams:read and teams:write of 0022, schedules:read, schedules:write and
-// schedule-overrides:write of 0025, and escalation-chains:read and escalation-chains:write of 0046 included.
+// 40, 18 and 12 Permissions, teams:read and teams:write of 0022, schedules:read, schedules:write and
+// schedule-overrides:write of 0025, escalation-chains:read and escalation-chains:write of 0046, and maintenance:read
+// and maintenance:write of 0063 included.
 func TestIntegrationRoleMatrix(t *testing.T) {
 	want := referenceMatrix(t)
-	if len(want[auth.RoleAdmin]) != 38 || len(want[auth.RoleResponder]) != 16 || len(want[auth.RoleViewer]) != 11 {
+	if len(want[auth.RoleAdmin]) != 40 || len(want[auth.RoleResponder]) != 18 || len(want[auth.RoleViewer]) != 12 {
 		t.Fatalf("reference.md matrix: %d, %d, %d", len(want[auth.RoleAdmin]), len(want[auth.RoleResponder]),
 			len(want[auth.RoleViewer]))
 	}
@@ -169,7 +170,7 @@ func TestIntegrationSessions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if sess.User.Role != auth.RoleAdmin || len(svc.Permissions(sess)) != 38 {
+		if sess.User.Role != auth.RoleAdmin || len(svc.Permissions(sess)) != 40 {
 			t.Errorf("session %+v with %d permissions", sess.User, len(svc.Permissions(sess)))
 		}
 		token, err := svc.CSRFToken(sess)

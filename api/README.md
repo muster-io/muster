@@ -97,6 +97,7 @@ The `PublicId` schema carries the pattern, and the database pins each table's pr
 | `ER` | Run of an Escalation chain on an Alert Group (from S-169) | `escalation_runs` |
 | `GC` | Contact at a Notification gateway (from S-167) | `gateway_contacts` |
 | `KR` | Link rule | `link_rules` |
+| `MW` | Maintenance window (from S-190) | `maintenance_windows` |
 | `NE` | Note (also the id of its Timeline entry) | `notes` |
 | `NK` | Integration token | `integration_tokens` |
 | `NT` | Integration | `integrations` |

@@ -5,12 +5,15 @@
 import type { HeartbeatInfo } from './heartbeatInfo';
 import type { IntegrationBase } from './integrationBase';
 import type { IntegrationWarning } from './integrationWarning';
+import type { ObjectMaintenance } from './objectMaintenance';
 import type { PublicId } from './publicId';
 
 export type Integration = IntegrationBase & ({
   id: PublicId;
   /** True for the "Muster" Integration of Internal alerts; it cannot be edited or deleted and has no tokens. */
   builtin: boolean;
+  /** Set on `getIntegration` for a caller who holds `maintenance:read`, omitted otherwise. The built-in Integration never has a window. */
+  maintenance?: ObjectMaintenance;
   heartbeat: HeartbeatInfo;
   /** Ingestion endpoint on the ingest listener (`MUSTER_INGEST_URL` + `/api/v1/ingest`). */
   ingest_url?: string;

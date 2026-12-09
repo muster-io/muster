@@ -14,6 +14,7 @@ import (
 	"github.com/muster-io/muster/internal/heartbeat"
 	"github.com/muster-io/muster/internal/ingest"
 	"github.com/muster-io/muster/internal/integrations"
+	"github.com/muster-io/muster/internal/maintenance"
 	"github.com/muster-io/muster/internal/matchers"
 )
 
@@ -100,9 +101,13 @@ func (s *Server) GetIntegration(ctx context.Context, req gen.GetIntegrationReque
 	if err != nil {
 		return nil, err
 	}
+	body := s.integrationOf(in, count)
+	if body.Maintenance, err = s.objectMaintenance(ctx, maintenance.ObjectIntegration, in.PublicID); err != nil {
+		return nil, err
+	}
 	tag := etag(in.Version)
-	return gen.GetIntegration200JSONResponse{Body: s.integrationOf(in, count),
-		Headers: gen.GetIntegration200ResponseHeaders{ETag: &tag}}, nil
+	return gen.GetIntegration200JSONResponse{Body: body, Headers: gen.GetIntegration200ResponseHeaders{ETag: &tag}},
+		nil
 }
 
 // UpdateIntegration is updateIntegration, with If-Match.

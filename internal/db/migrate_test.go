@@ -2765,18 +2765,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (62)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (63)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":62`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":63`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":62`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":63`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2792,10 +2792,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (62)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (63)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":62`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":63`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -6370,6 +6370,134 @@ func TestIntegrationRouteMessageLayout(t *testing.T) {
 		}
 		if got := read(t); got != "Default:null:computed infra:null:cluster,namespace" {
 			t.Errorf("up again: the Routes read %s", got)
+		}
+	})
+}
+
+// TestIntegrationMaintenanceWindows runs 0063 over a database at 62 with an Integration, a Route, a Team, a User and a
+// Service account: up adds maintenance_windows and the Permissions maintenance:read, for every Role, and
+// maintenance:write, for Admins and Responders; a window names exactly the object of its type and exactly one maker,
+// ends after it starts and has an MW public_id; an object with a window is not deleted (RESTRICT). Down drops the
+// table and the Permissions with a token's grants of them, keeping its other grants; up again works.
+func TestIntegrationMaintenanceWindows(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, 62)
+		e.exec(t, `INSERT INTO integrations (org_id, public_id, name, connection_mode, static_labels,
+			duplicate_window_seconds, heartbeat_enabled, heartbeat_timeout_seconds, heartbeat_state, created_at,
+			updated_at)
+			SELECT id, 'NT0000000000MW', 'am-prod', 'webhook_only', '{}', 45, false, 300, 'not_configured',
+				'2026-11-30', '2026-11-30'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO routes (org_id, public_id, name, position, urgent, group_key, reopen_window_seconds,
+			grace_period_seconds, urgent_rise_removes_ack, snooze_durations_seconds, thread_batching_window_seconds,
+			storm_threshold, language, ack_timeout_enabled, ack_timeout_first_interval_seconds, reminders_enabled,
+			reminders_first_interval_seconds, reminders_cap_seconds, auto_unacknowledge, created_at, updated_at)
+			SELECT id, 'RT0000000000MW', 'Databases', 1, false, '{alertname}', 0, 0, true, '{}', 0, 10, 'en', true,
+				900, false, 60, 60, false, '2026-11-30', '2026-11-30'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO teams (org_id, public_id, name, slug, created_at, updated_at)
+			SELECT id, 'TM0000000000MW', 'Payments', 'payments', '2026-11-30', '2026-11-30' FROM organizations`)
+		e.exec(t, `INSERT INTO users (org_id, public_id, login, name, role, source, status, created_at, updated_at)
+			SELECT id, 'SR0000000000MW', 'petr', 'Petr', 'responder', 'local', 'active', '2026-11-30', '2026-11-30'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO service_accounts (org_id, public_id, name, role, status, created_at, updated_at)
+			SELECT id, 'SA0000000000MW', 'ci', 'responder', 'active', '2026-11-30', '2026-11-30' FROM organizations`)
+		table := func(t *testing.T) int {
+			t.Helper()
+			return e.count(t, `SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema()
+				AND table_name = 'maintenance_windows'`)
+		}
+		if got := table(t); got != 0 {
+			t.Fatalf("before 0063: %d tables maintenance_windows", got)
+		}
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 63 || table(t) != 1 {
+			t.Fatalf("after up: version %d, dirty %v, %v, %d tables", v, dirty, err, table(t))
+		}
+		refusedBy := func(t *testing.T, sql, constraint string) {
+			t.Helper()
+			_, err := e.d.Pool.Exec(t.Context(), sql)
+			var pe *pgconn.PgError
+			if !errors.As(err, &pe) || pe.ConstraintName != constraint {
+				t.Errorf("%s: refused by %v, want %s", sql, err, constraint)
+			}
+		}
+		window := func(publicID, objectType, objects, start, end, makers string) string {
+			return `INSERT INTO maintenance_windows (org_id, public_id, object_type, integration_id, route_id, team_id,
+				starts_at, ends_at, created_by_user_id, created_by_service_account_id, created_at, updated_at)
+				SELECT o.id, '` + publicID + `', '` + objectType + `', ` + objects + `, '` + start + `', '` + end + `', ` +
+				makers + `, '2026-11-30', '2026-11-30'
+				FROM organizations o, integrations i, routes r, teams t, users u, service_accounts sa`
+		}
+		const (
+			onIntegration = "i.id, NULL, NULL"
+			onRoute       = "NULL, r.id, NULL"
+			onTeam        = "NULL, NULL, t.id"
+			byUser        = "u.id, NULL"
+			bySA          = "NULL, sa.id"
+		)
+		e.exec(t, window("MW0000000000T1", "team", onTeam, "2026-11-30 14:00Z", "2026-11-30 14:30Z", bySA))
+		e.exec(t, window("MW0000000000R1", "route", onRoute, "2026-12-05 02:00Z", "2026-12-05 04:00Z", byUser))
+		e.exec(t, window("MW0000000000N1", "integration", onIntegration, "2026-12-01 00:00Z", "2026-12-01 01:00Z",
+			byUser))
+		refusedBy(t, window("XX0000000000T2", "team", onTeam, "2026-11-30 14:00Z", "2026-11-30 15:00Z", byUser),
+			"maintenance_windows_public_id_check")
+		refusedBy(t, window("MW0000000000T2", "team", onTeam, "2026-11-30 14:00Z", "2026-11-30 14:00Z", byUser),
+			"maintenance_windows_span_check")
+		refusedBy(t, window("MW0000000000T2", "team", onRoute, "2026-11-30 14:00Z", "2026-11-30 15:00Z", byUser),
+			"maintenance_windows_object_check")
+		refusedBy(t, window("MW0000000000T2", "team", "NULL, r.id, t.id", "2026-11-30 14:00Z", "2026-11-30 15:00Z",
+			byUser), "maintenance_windows_object_check")
+		refusedBy(t, window("MW0000000000T2", "team", onTeam, "2026-11-30 14:00Z", "2026-11-30 15:00Z",
+			"u.id, sa.id"), "maintenance_windows_created_by_check")
+		refusedBy(t, window("MW0000000000T2", "team", onTeam, "2026-11-30 14:00Z", "2026-11-30 15:00Z",
+			"NULL, NULL"), "maintenance_windows_created_by_check")
+		refusedBy(t, window("MW0000000000T2", "rack", "NULL, NULL, NULL", "2026-11-30 14:00Z", "2026-11-30 15:00Z",
+			byUser), "maintenance_windows_object_type_check")
+		refusedBy(t, window("MW0000000000T1", "team", onTeam, "2026-11-30 14:00Z", "2026-11-30 15:00Z", byUser),
+			"maintenance_windows_org_id_public_id_key")
+		if got := e.count(t, `SELECT count(*) FROM maintenance_windows WHERE reason = '' AND NOT urgent_passes
+			AND closed_at IS NULL AND released_at IS NULL AND version = 1`); got != 3 {
+			t.Errorf("%d windows with the defaults, want 3", got)
+		}
+		refusedBy(t, `DELETE FROM teams`, "maintenance_windows_team_id_fkey")
+		refusedBy(t, `DELETE FROM routes`, "maintenance_windows_route_id_fkey")
+		refusedBy(t, `DELETE FROM integrations`, "maintenance_windows_integration_id_fkey")
+		if got := e.count(t, `SELECT count(*) FROM pg_indexes WHERE tablename = 'maintenance_windows'
+			AND indexname IN ('maintenance_windows_integration_idx', 'maintenance_windows_route_idx',
+				'maintenance_windows_team_idx', 'maintenance_windows_ends_at_idx')`); got != 4 {
+			t.Errorf("%d indexes of the objects and the ends, want 4", got)
+		}
+		var allocation string
+		if err := e.d.Pool.QueryRow(t.Context(), `SELECT string_agg(role || ' ' || permission, ', '
+			ORDER BY role, permission) FROM role_permissions WHERE permission LIKE 'maintenance:%'`).
+			Scan(&allocation); err != nil {
+			t.Fatal(err)
+		}
+		if want := "admin maintenance:read, admin maintenance:write, responder maintenance:read, " +
+			"responder maintenance:write, viewer maintenance:read"; allocation != want {
+			t.Errorf("the allocation of the Permissions is %q, want %q", allocation, want)
+		}
+		e.exec(t, `INSERT INTO api_tokens (org_id, public_id, kind, user_id, name, token_hash, created_at)
+			SELECT o.id, 'PT0000000000MW', 'personal', u.id, 't', sha256('t'), '2026-11-30' FROM organizations o, users u`)
+		e.exec(t, `INSERT INTO api_token_permissions (api_token_id, org_id, permission)
+			SELECT id, org_id, p FROM api_tokens, unnest(ARRAY['maintenance:read', 'maintenance:write',
+				'teams:read']) AS p`)
+		e.step(t, -1)
+		if got := e.count(t, `SELECT count(*) FROM api_token_permissions WHERE permission LIKE 'maintenance:%'`); got != 0 {
+			t.Errorf("after down: a token keeps %d grants of the windows' Permissions", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM api_token_permissions WHERE permission = 'teams:read'`); got != 1 {
+			t.Errorf("after down: the token lost its other grants: %d", got)
+		}
+		if got := table(t) + e.count(t, `SELECT count(*) FROM permissions WHERE name LIKE 'maintenance:%'`) +
+			e.count(t, `SELECT count(*) FROM role_permissions WHERE permission LIKE 'maintenance:%'`); got != 0 {
+			t.Errorf("after down: %d tables, Permissions and allocations left", got)
+		}
+		e.exec(t, `DELETE FROM teams`)
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 63 || table(t) != 1 {
+			t.Errorf("up again: version %d, dirty %v, %v, %d tables", v, dirty, err, table(t))
 		}
 	})
 }

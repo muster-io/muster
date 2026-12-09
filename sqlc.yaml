@@ -230,6 +230,13 @@ sql:
         out: internal/escalation/dbgen
   - engine: postgresql
     schema: internal/db/migrations
+    queries: internal/maintenance/query.sql
+    gen:
+      go:
+        <<: *go
+        out: internal/maintenance/dbgen
+  - engine: postgresql
+    schema: internal/db/migrations
     queries: internal/webhooks/query.sql
     gen:
       go:

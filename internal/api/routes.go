@@ -12,6 +12,7 @@ import (
 	"github.com/muster-io/muster/internal/api/gen"
 	"github.com/muster-io/muster/internal/destinations"
 	"github.com/muster-io/muster/internal/groups"
+	"github.com/muster-io/muster/internal/maintenance"
 	"github.com/muster-io/muster/internal/routing"
 )
 
@@ -80,6 +81,9 @@ func (s *Server) GetRoute(ctx context.Context, req gen.GetRouteRequestObject) (g
 	}
 	body, err := s.routeView(ctx, rt)
 	if err != nil {
+		return nil, err
+	}
+	if body.Maintenance, err = s.objectMaintenance(ctx, maintenance.ObjectRoute, rt.PublicID); err != nil {
 		return nil, err
 	}
 	tag := etag(rt.Version)
