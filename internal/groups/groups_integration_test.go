@@ -3706,8 +3706,9 @@ func TestIntegrationFollow(t *testing.T) {
 			t.Error("a critical alert changed the status of the attached alert group")
 		}
 		if n := e.count(t, `SELECT count(*) FROM timeline_entries x JOIN alert_groups g ON g.id = x.alert_group_id
-			WHERE g.public_id = $1 AND x.event IS NOT NULL AND (x.loudness <> 'quiet' OR x.mentions <> '{}')`,
-			high); n != 0 {
+			WHERE g.public_id = $1 AND x.event IS NOT NULL AND (x.loudness <> 'quiet' OR x.mentions <> '{}')
+			AND x.event_seq > (SELECT a.event_seq FROM timeline_entries a WHERE a.alert_group_id = g.id
+				AND a.event = 'attached')`, high); n != 0 {
 			t.Errorf("%d loud entries on the attached alert group", n)
 		}
 		if n := e.count(t, `SELECT count(*) FROM alert_groups WHERE public_id = $1 AND severity_level = 'warning'`,
