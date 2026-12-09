@@ -5,7 +5,9 @@
 -- the main Alert Group that resolved it with itself (C-37.FR-6, FR-14), both null for every existing Alert Group and
 -- both SET NULL when the Alert Group they name is deleted, as firing_again_after_id since 0003, so that summary
 -- retention deletes either one; timeline_entries.other_alert_group_id, the other Alert Group of the lifecycle events of
--- Attach and Detach (no foreign key, as maintenance_window_id has none: the Timeline outlives the summary row); the
+-- Attach and Detach (no foreign key, as maintenance_window_id has none: the Timeline outlives the summary row), and
+-- timeline_entries.caused_by_user_id or caused_by_service_account_id, the person whose Command on the main Alert Group
+-- an attached one followed (C-37.FR-5, FR-6), without a foreign key, as actor_user_id and actor_service_account_id; the
 -- Permission alert-groups:attach for Admins and Responders; and the five lifecycle events attached, status_followed and
 -- detached of the kind status, alert_group_attached and alert_group_detached of the kind system with the system_event of
 -- the same name, through _v6 CHECKs of the Timeline's events and of the pairs of event and kind, _v5 CHECKs of its
@@ -41,6 +43,8 @@ ALTER TABLE alert_groups
 
 ALTER TABLE timeline_entries
     ADD COLUMN other_alert_group_id bigint,  -- alert_groups.id of the other Alert Group of Attach and Detach
+    ADD COLUMN caused_by_user_id bigint,             -- users.id behind a status_followed, as actor_user_id
+    ADD COLUMN caused_by_service_account_id bigint,  -- service_accounts.id behind it, as actor_service_account_id
     ADD CONSTRAINT timeline_entries_event_v6_check CHECK (event IN (
         'created', 'alerts_added', 'alert_replaced', 'alert_resolved', 'alert_continued', 'annotations_changed',
         'severity_raised', 'urgency_raised', 'reopened', 'snooze_ended', 'resolved', 'moved_to_default_route',
