@@ -696,6 +696,14 @@ func TestPlayRefusals(t *testing.T) {
 	if p := e.play(t, "warning", t0); len(p.Moments) != 0 || p.UnclaimedAt != nil {
 		t.Errorf("no play: %+v", p)
 	}
+	// Without a start, the business clock's now; the clock does not move.
+	e.clock.Set(t0.Add(time.Hour))
+	p, err := e.player.Play(t.Context(), PlayInput{Level: "warning",
+		Plays: []PlayChain{{Chain: chain, Route: routeInfra}}})
+	if err != nil || !p.Start.Equal(t0.Add(time.Hour)) || !p.Moments[0].At.Equal(p.Start) ||
+		!e.clock.Now().Equal(t0.Add(time.Hour)) {
+		t.Errorf("the default start: %+v %v", p, err)
+	}
 }
 
 // TestPlayFailures: a read that fails fails the play.
