@@ -137,7 +137,11 @@ func TestDestinationTestRuns(t *testing.T) {
 	e.route("Infrastructure", "infra", []string{dest}, func(p map[string]any) { p["language"] = "ru" })
 	base := "/api/v1/destinations/" + dest + "/test-runs"
 	warnings := func() string {
-		return fmt.Sprint(e.api.json(http.MethodGet, "/api/v1/destinations/"+dest, "", http.StatusOK)["warnings"])
+		w, ok := e.api.json(http.MethodGet, "/api/v1/destinations/"+dest, "", http.StatusOK)["mention_warnings"].([]any)
+		if !ok {
+			t.Fatal("a read of the Destination carries no mention_warnings")
+		}
+		return fmt.Sprint(w)
 	}
 	untouched := func() int64 {
 		return h.count(t, `SELECT (SELECT count(*) FROM alert_groups) + (SELECT count(*) FROM timeline_entries)
@@ -256,6 +260,7 @@ func TestDestinationTestRuns(t *testing.T) {
 			beforeCounters, afterCounters, beforeInteractive, afterInteractive, rows, untouched(), beforeWarnings,
 			warnings())
 	}
+	t.Logf("mention warnings before the run %s, after it %s", beforeWarnings, warnings())
 	tested := h.count(t, `SELECT count(*) FROM audit_log WHERE action = 'destination.tested'
 		AND details ? 'run' AND details ->> 'run' = '`+run.ID+`'`)
 	if tested != 9 {
