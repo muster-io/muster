@@ -38,6 +38,8 @@ type Destinations interface {
 	Test(ctx context.Context, r destinations.Requester, publicID string, src destinations.Source) (
 		destinations.TestResult, error)
 	Preview(ctx context.Context, publicID string, src destinations.Source) ([]delivery.PreviewItem, error)
+	PlaySource(ctx context.Context, publicID string, src destinations.Source, severity string) (
+		destinations.PlaySource, error)
 }
 
 // Webhooks is what the API needs of internal/webhooks: the Secrets and the Signing secrets of outgoing webhook
@@ -63,10 +65,10 @@ type DestinationTestRuns interface {
 	End(ctx context.Context, publicID, runID string) error
 }
 
-// DestinationChainPlays is what the API needs of the plays of Escalation chains from a Destination (C-42.FR-8 to
-// FR-10): the timeline of the chains played, computed and stored nowhere.
+// DestinationChainPlays is what the API needs of the plays of Escalation chains (C-42.FR-8 to FR-10): the timeline of
+// the chains played, computed and stored nowhere; (*escalation.Player).
 type DestinationChainPlays interface {
-	Play(ctx context.Context, publicID string, in destinations.ChainPlayRequest) (escalation.Play, error)
+	Play(ctx context.Context, in escalation.PlayInput) (escalation.Play, error)
 }
 
 // errNoTester is the 501 of a test or a preview of a Destination whose type has no Tester in this build.
@@ -383,18 +385,27 @@ func (s *Server) CreateDestinationTestRunStep(ctx context.Context, req gen.Creat
 	return gen.CreateDestinationTestRunStep201JSONResponse(testRunStepOf(st)), nil
 }
 
-// CreateDestinationChainPlay is createDestinationChainPlay (C-42.FR-8 to FR-10): the timeline of the chains of the
-// request played from the start, as they would run on an Alert Group of the source and the Severity level; nothing
-// is stored, sent or recorded in the Audit log.
+// CreateDestinationChainPlay is createDestinationChainPlay (C-42.FR-8 to FR-10): the Destination resolves the source
+// and the Severity level as a test run takes them (destinations.PlaySource), and escalation plays the chains of the
+// request from the start, the business clock's now without one, as they would run on such an Alert Group; nothing is
+// stored, sent or recorded in the Audit log.
 func (s *Server) CreateDestinationChainPlay(ctx context.Context, req gen.CreateDestinationChainPlayRequestObject) (
 	gen.CreateDestinationChainPlayResponseObject, error) {
 	if req.Body == nil {
 		return nil, fieldProblem(http.StatusBadRequest, "", fieldRequired, "The request body is missing.")
 	}
-	in := destinations.ChainPlayRequest{Source: sourceOf(req.Body.Source), Start: req.Body.Start,
-		Plays: make([]escalation.PlayChain, len(req.Body.Plays))}
+	severity := ""
 	if req.Body.SeverityLevel != nil {
-		in.Severity = string(*req.Body.SeverityLevel)
+		severity = string(*req.Body.SeverityLevel)
+	}
+	src, err := s.destinations.PlaySource(ctx, req.DestinationId, sourceOf(req.Body.Source), severity)
+	if err != nil {
+		return nil, err
+	}
+	in := escalation.PlayInput{Level: src.Level, Route: src.Route, Plays: make([]escalation.PlayChain,
+		len(req.Body.Plays))}
+	if req.Body.Start != nil {
+		in.Start = *req.Body.Start
 	}
 	for i, p := range req.Body.Plays {
 		in.Plays[i] = escalation.PlayChain{Chain: p.ChainId}
@@ -405,7 +416,7 @@ func (s *Server) CreateDestinationChainPlay(ctx context.Context, req gen.CreateD
 			in.Plays[i].Team = *p.TeamId
 		}
 	}
-	p, err := s.chainPlays.Play(ctx, req.DestinationId, in)
+	p, err := s.chainPlays.Play(ctx, in)
 	if err != nil {
 		return nil, err
 	}

@@ -71,9 +71,9 @@ type PlayChain struct {
 	Team  string
 }
 
-// PlayInput is a play: its chains, the Severity level of the Alert Group, the start, and Route, the public_id of the
-// Route of the source's Alert Group, whose Destinations a Team's chain Pages in where the Team's reach none
-// (C-32.FR-8), empty for none.
+// PlayInput is a play: its chains, the Severity level of the Alert Group, the start — the zero time for the business
+// clock's now —, and Route, the public_id of the Route of the source's Alert Group, whose Destinations a Team's chain
+// Pages in where the Team's reach none (C-32.FR-8), empty for none.
 type PlayInput struct {
 	Plays []PlayChain
 	Level string
@@ -214,6 +214,9 @@ func readOnlyOn(b db.Beginner) func(ctx context.Context, f func(tx DBTX, q playQ
 // one chain named twice from the same origin, or from two Routes, is duplicate. Nothing is written, sent or counted.
 func (p *Player) Play(ctx context.Context, in PlayInput) (Play, error) {
 	start := in.Start.UTC()
+	if in.Start.IsZero() {
+		start = p.s.clock.Now().UTC()
+	}
 	out := Play{Start: start, Moments: []PlayMoment{}}
 	var entries []timed
 	var last *time.Time

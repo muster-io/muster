@@ -7,85 +7,55 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"slices"
-	"time"
-
-	"github.com/muster-io/muster/internal/escalation"
 )
 
-// The play of Escalation chains from a Destination (C-42.FR-8 to FR-10): the request names the chains, each with the
-// Route or the Team whose naming of it makes it run, the source and the Severity level as a test run takes them, and a
-// start; the Destination chooses the source's Routes and nothing else, and escalation computes the timeline in a
-// read-only transaction. Playing writes nothing, the Audit log included, sends nothing and counts nothing.
+// The play of Escalation chains from a Destination (C-42.FR-8 to FR-10): the Destination resolves the source and the
+// Severity level as a test run takes them, and chooses the source's Routes and nothing else; escalation plays the
+// chains of the request in a read-only transaction. Playing writes nothing, the Audit log included, sends nothing and
+// counts nothing. This package does not import escalation, which imports gateways, whose tests import connections,
+// which imports this package: the API handler hands the source on to the play.
 
-// ChainPlayer plays Escalation chains: (*escalation.Player).
-type ChainPlayer interface {
-	Play(ctx context.Context, in escalation.PlayInput) (escalation.Play, error)
-}
-
-// ChainPlays are the plays of the Escalation chains of the Destinations of the Service.
-type ChainPlays struct {
-	s      *Service
-	player ChainPlayer
-}
-
-// NewChainPlays are the plays of the Destinations of s, computed by player.
-func NewChainPlays(s *Service, player ChainPlayer) *ChainPlays {
-	return &ChainPlays{s: s, player: player}
-}
-
-// ChainPlayRequest is a play as the API takes it (DestinationChainPlayRequest): the source and the Severity level as a
-// test run takes them, the level the source's when empty; the chains with their origins; and the start, nil for the
-// business clock's now.
-type ChainPlayRequest struct {
-	Source   Source
-	Severity string
-	Plays    []escalation.PlayChain
-	Start    *time.Time
+// PlaySource is what a play of Escalation chains takes from its Destination: the Severity level of the Alert Group —
+// the request's, else the source's — and Route, the public_id of the source's Route, whose Destinations a Team's chain
+// Pages in where the Team's reach none, empty for none.
+type PlaySource struct {
+	Level string
+	Route string
 }
 
 // errNoSamples is a Service without the reads of the sources of tests.
 var errNoSamples = errors.New("no samples for the play of the escalation chains")
 
-// Play plays the chains of in from a Destination publicID (C-42.FR-8): an unknown Destination is ErrNotFound; a
-// source that is not an Alert Group of one of its Routes, or a Severity level that is none, a FieldError, as for a
-// test run. The Severity level is the source's when the request has none, and a Team's chain falls back to the
-// Destinations of the source's Route: the Alert Group's, and for the example the first Route by name that names the
-// Destination, as a test run takes its Route (C-42.FR-11). The start is the business clock's now when the request has
-// none; the chains, their origins and the timeline are escalation's.
-func (c *ChainPlays) Play(ctx context.Context, publicID string, in ChainPlayRequest) (escalation.Play, error) {
-	d, err := c.s.Get(ctx, publicID)
+// PlaySource resolves the source src and the Severity level severity of a play of Escalation chains from the
+// Destination publicID (C-42.FR-8): an unknown Destination is ErrNotFound; a source that is not an Alert Group of one
+// of its Routes, or a Severity level that is none, a FieldError, as for a test run. The level is the source's when
+// severity is empty; the Route is the Alert Group's, and for the example the first Route by name that names the
+// Destination, as a test run takes its Route (C-42.FR-11). It reads only.
+func (s *Service) PlaySource(ctx context.Context, publicID string, src Source, severity string) (PlaySource,
+	error) {
+	d, err := s.Get(ctx, publicID)
 	if err != nil {
-		return escalation.Play{}, err
+		return PlaySource{}, err
 	}
-	if in.Severity != "" && !slices.Contains(severityLevels, in.Severity) {
-		return escalation.Play{}, &FieldError{Pointer: pointerSeverity, Code: CodeInvalidFormat,
+	if severity != "" && !slices.Contains(severityLevels, severity) {
+		return PlaySource{}, &FieldError{Pointer: pointerSeverity, Code: CodeInvalidFormat,
 			Detail: "The Severity level is critical, warning or info."}
 	}
-	if c.s.writer.Samples == nil {
-		return escalation.Play{}, errNoSamples
+	if s.writer.Samples == nil {
+		return PlaySource{}, errNoSamples
 	}
-	in.Source.Layout, in.Source.RouteID = nil, ""
-	src, err := c.s.input(ctx, d, in.Source)
+	src.Layout, src.RouteID = nil, ""
+	in, err := s.input(ctx, d, src)
 	if err != nil {
-		return escalation.Play{}, err
+		return PlaySource{}, err
 	}
-	route := src.Source.Route.PublicID
-	if in.Source.Kind == SourceExample {
-		route = ""
+	out := PlaySource{Level: cmp.Or(severity, in.Source.SeverityLevel, "warning"), Route: in.Source.Route.PublicID}
+	if src.Kind == SourceExample {
+		out.Route = ""
 		if len(d.Routes) > 0 {
-			route = d.Routes[0].PublicID
+			out.Route = d.Routes[0].PublicID
 		}
 	}
-	start := c.s.writer.Business.Now().UTC()
-	if in.Start != nil {
-		start = in.Start.UTC()
-	}
-	p, err := c.player.Play(ctx, escalation.PlayInput{Plays: in.Plays,
-		Level: cmp.Or(in.Severity, src.Source.SeverityLevel, "warning"), Start: start, Route: route})
-	if err != nil {
-		return escalation.Play{}, fmt.Errorf("play the escalation chains from destination %s: %w", d.PublicID, err)
-	}
-	return p, nil
+	return out, nil
 }

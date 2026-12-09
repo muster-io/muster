@@ -221,6 +221,17 @@ func (f *fakeDestinations) Test(_ context.Context, r destinations.Requester, id 
 	return res, f.testErr
 }
 
+// PlaySource answers the source of a play of a Destination of the list: the Severity level given, else warning, and
+// the Route RT…RA; it records the source.
+func (f *fakeDestinations) PlaySource(_ context.Context, id string, src destinations.Source, severity string) (
+	destinations.PlaySource, error) {
+	f.sources = append(f.sources, src)
+	if !slices.ContainsFunc(f.list, func(d destinations.Destination) bool { return d.PublicID == id }) {
+		return destinations.PlaySource{}, destinations.ErrNotFound
+	}
+	return destinations.PlaySource{Level: cmp.Or(severity, "warning"), Route: "RT0000000000RA"}, f.testErr
+}
+
 func (f *fakeDestinations) Preview(_ context.Context, id string, src destinations.Source) ([]delivery.PreviewItem,
 	error) {
 	f.sources = append(f.sources, src)
@@ -2003,17 +2014,15 @@ func TestDestinationTestRunsAPI(t *testing.T) {
 	}
 }
 
-// fakeChainPlays are the plays the API reaches: each request is recorded and answered with the timeline or err.
+// fakeChainPlays are the plays the API reaches: each play is recorded and answered with the timeline or err.
 type fakeChainPlays struct {
 	play escalation.Play
 	err  error
-	ids  []string
-	ins  []destinations.ChainPlayRequest
+	ins  []escalation.PlayInput
 }
 
-func (f *fakeChainPlays) Play(_ context.Context, id string, in destinations.ChainPlayRequest) (escalation.Play,
-	error) {
-	f.ids, f.ins = append(f.ids, id), append(f.ins, in)
+func (f *fakeChainPlays) Play(_ context.Context, in escalation.PlayInput) (escalation.Play, error) {
+	f.ins = append(f.ins, in)
 	return f.play, f.err
 }
 
@@ -2025,7 +2034,7 @@ func (f *fakeChainPlays) Play(_ context.Context, id string, in destinations.Chai
 // Responder and a Viewer get 403 and a request without authentication 401, none of them reaching the domain; playing
 // writes no Audit log entry.
 func TestDestinationChainPlaysAPI(t *testing.T) {
-	x, _, _ := newDestinationsAPI(t)
+	x, fd, _ := newDestinationsAPI(t)
 	ft := x.srv.tokens.(*fakeTokens)
 	ft.idents[destinationsTester] = &auth.Identity{Session: ft.idents[fullToken].Session,
 		Permissions: []auth.Permission{"destinations:read", "destinations:test"}, Transport: audit.TransportAPI,
@@ -2075,12 +2084,12 @@ func TestDestinationChainPlaysAPI(t *testing.T) {
 		len(p.Moments[0].Entries) != 5 {
 		t.Fatalf("play = %d %s", a.status, a.body)
 	}
-	in := fp.ins[0]
-	if fp.ids[0] != mattermostID || in.Source.Kind != "alert_group" || in.Source.AlertGroupID != groupID ||
-		in.Severity != "critical" || in.Start == nil || !in.Start.Equal(time.Date(2026, 11, 28, 2, 0, 0, 0, time.UTC)) ||
+	in, src := fp.ins[0], fd.sources[len(fd.sources)-1]
+	if src.Kind != "alert_group" || src.AlertGroupID != groupID || in.Level != "critical" ||
+		in.Route != "RT0000000000RA" || !in.Start.Equal(time.Date(2026, 11, 28, 2, 0, 0, 0, time.UTC)) ||
 		!slices.Equal(in.Plays, []escalation.PlayChain{{Chain: "EC0000000000DV", Route: "RT0000000000RA"},
 			{Chain: "EC0000000000PA", Team: "TM0000000000PA"}}) {
-		t.Errorf("reached %+v", in)
+		t.Errorf("reached %+v from %+v", in, src)
 	}
 	page := p.Moments[0].Entries[0]
 	target := page.Target.MustGet()
@@ -2109,7 +2118,7 @@ func TestDestinationChainPlaysAPI(t *testing.T) {
 	fp.play = escalation.Play{Start: t0, Moments: []escalation.PlayMoment{}}
 	a = x.as(t, destinationsTester, http.MethodPost, base, `{"source":{"kind":"example"},"plays":[{"chain_id":`+
 		`"EC0000000000DV","route_id":"RT0000000000RA"}]}`)
-	if a.status != http.StatusOK || fp.ins[1].Start != nil || fp.ins[1].Severity != "" ||
+	if a.status != http.StatusOK || !fp.ins[1].Start.IsZero() || fp.ins[1].Level != "warning" ||
 		!strings.Contains(string(a.body), `"unclaimed_at":null`) || !strings.Contains(string(a.body), `"moments":[]`) {
 		t.Errorf("defaults = %d %s %+v", a.status, a.body, fp.ins[1])
 	}
@@ -2139,11 +2148,21 @@ func TestDestinationChainPlaysAPI(t *testing.T) {
 		!strings.Contains(string(a.body), `"code":"unknown_id"`) {
 		t.Errorf("an unknown chain = %d %s", a.status, a.body)
 	}
-	fp.err = destinations.ErrNotFound
-	if a := x.as(t, destinationsTester, http.MethodPost, base, ok); a.status != http.StatusNotFound {
+	fp.err, fp.ins = nil, nil
+	if a := x.as(t, destinationsTester, http.MethodPost, "/api/v1/destinations/DSAAAAAAAAAAZZ/chain-plays",
+		ok); a.status != http.StatusNotFound {
 		t.Errorf("an unknown destination = %d %s", a.status, a.body)
 	}
-	fp.err, fp.ins = nil, nil
+	fd.testErr = &destinations.FieldError{Pointer: "/source/alert_group_id", Code: destinations.CodeUnknownID,
+		Detail: "No such Alert Group of a Route of this Destination."}
+	if a := x.as(t, destinationsTester, http.MethodPost, base, ok); a.status != http.StatusUnprocessableEntity ||
+		!strings.Contains(string(a.body), `"pointer":"/source/alert_group_id"`) {
+		t.Errorf("a source refused = %d %s", a.status, a.body)
+	}
+	fd.testErr = nil
+	if len(fp.ins) != 0 {
+		t.Errorf("a refused source reached the play: %+v", fp.ins)
+	}
 	for _, token := range []string{runsResponder, runsViewer} {
 		if a := x.as(t, token, http.MethodPost, base, ok); a.status != http.StatusForbidden {
 			t.Errorf("by %s = %d", token, a.status)

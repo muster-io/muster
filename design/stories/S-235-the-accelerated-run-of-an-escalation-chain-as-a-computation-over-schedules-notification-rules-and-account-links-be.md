@@ -109,10 +109,13 @@ issue: 842
   `PageTargets`' own choice by the sources, types that reply, what the Connection can mention, Broken and Account
   links (one function, `targetsOf`, for both); `query.sql` gains `ListPlayRoots`. `groups.MentionOutcome` is the
   outcome of a person of a new Page (`outcomeOf`), which says why a Page would not reach them.
-- **Destinations** (`internal/destinations/chainplay.go`): resolves the Destination, the source and the Severity level
-  as `Test` does and calls `escalation.Play`, which checks the chains and their origins; a Team's chain falls back to
-  the Destinations of the source's Route — the Alert Group's, or for the example the first Route by name that names
-  the Destination, as a test run takes its Route; the handler maps the timeline.
+- **Destinations** (`internal/destinations/chainplay.go`): `PlaySource` resolves the Destination, the source and the
+  Severity level as `Test` does, and the Route a Team's chain falls back to — the source's Route, the Alert Group's,
+  or for the example the first Route by name that names the Destination, as a test run takes its Route. The handler
+  then calls `(*escalation.Player).Play`, which checks the chains and their origins, and maps the timeline:
+  `destinations` cannot import `escalation`, which imports `gateways`, whose tests import `connections`, which imports
+  `destinations` (an import cycle in the tests). A play without a start starts at the business clock's now, read by
+  `escalation`.
 - **Clocks**: the moments are the chosen start plus the waits, computed on the business clock's value; no timer, run or
   row exists, and neither clock moves (C-42.FR-9). The real clock is not read for them.
 - **Terminology**: "accelerated run" is a description, never a term of the glossary and never a run of a chain: the UI
