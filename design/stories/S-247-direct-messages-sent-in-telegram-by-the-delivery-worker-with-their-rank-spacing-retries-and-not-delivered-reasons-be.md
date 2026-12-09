@@ -31,6 +31,8 @@ files_touched:
   - internal/fakes/faketelegram/chats.go
   - internal/fakes/faketelegram/faketelegram.go
   - internal/fakes/faketelegram/faketelegram_test.go
+  - internal/fakes/fakeserver/fakeserver.go
+  - internal/fakes/fakeserver/fakeserver_test.go
   - internal/requestlog/mask.go
   - internal/requestlog/mask_test.go
   - internal/logging/events.go
@@ -52,7 +54,7 @@ acceptance:
   - "[C-43.FR-18, C-32.FR-12, C-43.AC-5] A delivered direct message makes its person an Assignee of the Page's run, as a delivered Mention does, and one that ends Not delivered makes none (`pages_test.go`, `test/e2e/direct_messages_telegram_test.go`)."
   - "[C-43.FR-5, C-43.FR-23, C-43.AC-9] At its attempt a direct message whose rule or chain stopped, and that was never sent, ends `dropped` uncounted; with `organization.direct_messages` off it ends `direct_messages_disabled`, with its link gone `account_link_deleted`, with its Connection deleted `connection_deleted`, and nothing is sent; turned on again, the next Page sends (`directmessages_integration_test.go`)."
   - "[C-43.FR-24, C-23.FR-3, C-43.AC-12] The Request log records each `sendMessage` of a direct message with the person's Telegram id masked in the request and the answer, as a gateway's contact is, and the message's text as any message's; the rows hold no text (`mask_test.go`, `test/e2e/direct_messages_telegram_test.go`)."
-  - "[C-43.FR-9, C-43.AC-11] Lint 3 allows the sends and edits of `delivery.DirectMessenger` only in the delivery worker's `internal/delivery/directmessages.go`, and its fixtures prove a call elsewhere is reported; a Route that names a chain and no Destination delivers its On-call's direct message (`make lint-arch`, `test/e2e/direct_messages_telegram_test.go`)."
+  - "[C-43.FR-9, C-43.AC-11] Lint 3 allows `SendDirect` of `delivery.DirectMessenger` only in the delivery worker's `internal/delivery/directmessages.go`, and its fixtures prove a call elsewhere is reported; a Route that names a chain and no Destination delivers its On-call's direct message (`make lint-arch`, `test/e2e/direct_messages_telegram_test.go`)."
   - "[C-11.FR-3] `make load-test` on a lab VM, against `master` in interleaved runs under the e2e lock, shows the Snapshot and delivery figures of NFR-2 unchanged on the common path without direct messages."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
@@ -117,15 +119,21 @@ issue: null
   `403` "can't initiate conversation" `direct_messages_not_accepted` — while "bot was kicked" stays Fatal for the chats
   of Destinations; the scope tracker of a `429` keys on the chat, the person's private chat for a direct message, so
   two chats within `ConnectionWindow` (60 s) hold the Connection (C-14.FR-7).
-- **Fake Telegram** (`internal/fakes/faketelegram/`): the private chats of people who pressed Start, the messages sent
-  to them with their text and keyboard at `GET /_fake/private`, and `PUT /_fake/private/{user}` with `{"started":
-  false}` or `{"blocked": true}`, which answer as Telegram does (F-132); `/_fake/faults` scripts `429`, Transient and
-  Fatal answers on `sendMessage` to a private chat. AGENTS.md's paragraph on the fakes names them.
+- **Fake Telegram** (`internal/fakes/faketelegram/`): the messages to a person's private chat are listed by the
+  existing `GET /_fake/messages` (their `chat` is the person's id, with the text, `reply_markup`,
+  `disable_notification` and edits); new is the state of a person towards a bot, `PUT /_fake/people/{user}` with
+  `{"started": false}` or `{"blocked": true}`, which `sendMessage` answers as Telegram does (F-132) — `POST
+  /_fake/private` keeps its meaning, a person's message to the bot. Faults per chat: the shared `Fault`
+  (`internal/fakes/fakeserver/fakeserver.go`) gains `body_contains`, a text the request's body must contain for the
+  fault to hit, so that `/_fake/faults` scripts `429`, Transient and Fatal answers on one person's `sendMessage`
+  (`"chat_id":<id>`) without hitting every other one; every fake takes it. AGENTS.md's paragraph on the fakes names
+  them.
 - **Request log** (`internal/requestlog/mask.go`): the `chat_id` of a `sendMessage` to a person's private chat, and the
   chat and user ids of its answer, are masked as a gateway's contact is (C-23.FR-3 as revised; C-43.FR-24).
-- **Lint 3** (`internal/archlint/archlint.go`, a third `MessengerConfig` for `DirectMessenger` with `SendDirect` and
-  `EditDirect`, allowed only in `internal/delivery/directmessages.go`; fixtures in `testdata/rule3/`); AGENTS.md's
-  row of lint 3 names the direct message as a send that only the delivery worker makes.
+- **Lint 3** (`internal/archlint/archlint.go`, a third `MessengerConfig` for `DirectMessenger` with `SendDirect` only,
+  allowed only in `internal/delivery/directmessages.go` — the lint fails on a configured method the interface lacks
+  (`callrules.go`), so `EditDirect` joins the configuration with the method, in S-248; fixtures in `testdata/rule3/`);
+  AGENTS.md's row of lint 3 names the direct message as a send that only the delivery worker makes.
 - **Metrics and log events**: `muster_pages_total`'s `kind` gains `direct_message` (`PageKinds` in
   `internal/metrics/catalogue.go`, its row in `reference.md`); `direct_message_sent`, `direct_message_not_delivered`
   and `direct_message_attempt_failed` with the Connection, the Alert Group, the `public_id`, the reason or the error
@@ -141,8 +149,8 @@ issue: null
 2. Write `DirectMessenger`, the claim, the rank, the spacing, the attempt and the settle. Check:
    `directmessages_test.go`, `rounds_test.go` (the rank order), `pages_test.go`, `directmessages_integration_test.go`
    (spacing, critical first, the stop at an attempt, retries, the budget, no Broken state).
-3. Write the Telegram sender, its mapping and the fake server's private chats. Check: `directmessages_test.go` of
-   `telegram`, `faketelegram_test.go`.
+3. Write the Telegram sender, its mapping, the fake server's people and the faults by body. Check:
+   `directmessages_test.go` of `telegram`, `faketelegram_test.go`, `fakeserver_test.go`.
 4. Write the masking, the metric, the log events, lint 3 and the wiring. Check: `mask_test.go`, `make lint-arch`, the
    metric catalogue check of `make ci`.
 5. Write `test/e2e/direct_messages_telegram_test.go`. Check: the Verification below; the load test on a lab VM.
@@ -153,23 +161,25 @@ issue: null
 make dev > dev.log 2>&1 &
 API=localhost:8080/api/v1; CLK=localhost:8082/_dev/clock; FTG=127.0.0.1:18081/_fake
 # As in S-246: ivan's Telegram link and the rule Direct message, wait 3 minutes, Direct message; a new Alert Group G.
-curl -s $FTG/private | jq -r '.[-1].text'
+DM() { curl -s $FTG/messages | jq "[.[] | select(.chat == $IVAN_TG)]"; }     # ivan's private chat with the bot
+DM | jq -r '.[-1].text'
 # Page · critical
 # Step 1 of the chain devops · On-call of Infrastructure Main · important
 # PaymentsAPIDown
 # #123 http://localhost:8080/alert-groups/AG…
 # Route Payments · Team Infrastructure
-curl -s $FTG/private | jq -c '.[-1].reply_markup.inline_keyboard | map(map(.text))'   # [["Acknowledge"],["Snooze 1h","Snooze 4h",…]]
-curl -s $FTG/private | jq '.[-1] | has("disable_notification")'                         # false
+DM | jq -c '.[-1].reply_markup.inline_keyboard | map(map(.text))'   # [["Acknowledge"],["Snooze 1h","Snooze 4h",…]]
+DM | jq '.[-1].disable_notification'                                   # false
 curl -s localhost:8082/metrics | grep 'muster_pages_total{.*kind="direct_message"'       # …outcome="delivered"} 1
 curl -s "${A[@]}" $API/alert-groups/$G | jq -c '[.assignees[].user.login]'               # ["ivan"]
-curl -s -X POST $CLK -d '{"advance_seconds": 180}'; curl -s $FTG/private | jq length    # 2
+curl -s -X POST $CLK -d '{"advance_seconds": 180}'; DM | jq length                  # 2
 # blocked: the next Page ends bot_blocked
-curl -s -X PUT $FTG/private/$IVAN_TG -d '{"blocked":true}'
+curl -s -X PUT $FTG/people/$IVAN_TG -d '{"blocked":true}'
 # a new Alert Group H:
 curl -s "${A[@]}" $API/alert-groups/$H/timeline | jq -c '[.items[] | select(.event=="page_not_delivered") | .reason]'   # ["bot_blocked"]
 # spacing: ten Pages for ivan within a second (ten Alert Groups through the fake Alertmanager), unblocked
-curl -s $FTG/private | jq '[.[-10:][] | .date] | [range(1;10) as $i | .[$i] - .[$i-1]] | min'   # >= 1
+DM | jq '[.[-10:][] | .date] | [range(1;10) as $i | .[$i] - .[$i-1]] | min'          # >= 1
+# a fault on ivan's chat only: {"path":"/bot*/sendMessage","status":429,"retry_after_seconds":5,"body_contains":"\"chat_id\":'$IVAN_TG'"}
 # the Request log masks ivan's Telegram id
 R=$(curl -s "${A[@]}" "$API/request-log?connection=$TGCONN&operation=sendMessage&limit=1" | jq -r '.items[0].id')
 curl -s "${A[@]}" $API/request-log/$R | jq -r '.request_body, .response_body' | grep -c "$IVAN_TG"     # 0

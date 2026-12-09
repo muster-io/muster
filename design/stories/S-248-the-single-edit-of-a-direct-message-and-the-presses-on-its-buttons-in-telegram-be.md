@@ -4,7 +4,7 @@ title: The single edit of a direct message and the presses on its buttons in Tel
 capability: C-43
 kind: be
 layer: L2
-depends_on: [S-247, S-067, S-051, S-173]
+depends_on: [S-247, S-067, S-051, S-173, S-203]
 covers: [C-43.FR-1, C-43.FR-8, C-43.FR-14, C-43.FR-15, C-43.FR-16, C-43.FR-24, C-43.AC-3, C-43.AC-4, C-43.AC-12, C-11.FR-2, C-11.FR-3, C-18.FR-6]
 files_touched:
   - api/openapi.yaml
@@ -12,6 +12,8 @@ files_touched:
   - internal/delivery/directmessages_test.go
   - internal/delivery/directmessages_integration_test.go
   - internal/delivery/delivery.go
+  - internal/archlint/archlint.go
+  - internal/archlint/testdata/rule3/**
   - internal/delivery/worker.go
   - internal/delivery/enqueue.go
   - internal/delivery/presses.go
@@ -41,7 +43,7 @@ acceptance:
   - "[C-43.FR-1, C-43.FR-8, C-43.AC-3] A message is edited at most once: a Reopen, Unacknowledge, Unsnooze, the end of a Snooze, Unresolve, a new Owner and a Takeover edit nothing, and a Reopen that Pages again sends a new message; a message sent while its Alert Group already stopped being firing is edited right after its send; a second direct-message action never edits or deletes an earlier message (`directmessages_integration_test.go`, `test/e2e/direct_messages_telegram_presses_test.go`)."
   - "[C-43.FR-8, C-11.FR-3] Edits share the rank of Thread replies, take a token of the Connection's limiter and none of `direct_message.person_spacing`; an edit the messenger refuses — the message deleted by the person — ends `failed` with its error after the usual classification, is not retried beyond it, and the Page, still `delivered`, reads `direct_edit` `failed` in `listEscalationChainRuns` (`directmessages_integration_test.go`, `escalationruns_test.go`)."
   - "[C-43.FR-14, C-43.AC-3] Pressing Acknowledge on a direct message in the fake Telegram server runs Acknowledge through the dispatcher as the User linked to the account that pressed, with the Transport `telegram`: the press's `callback_query` in a private chat carries the signed action id of the subject `d` with the direct message's `public_id`, bound to the row by the Connection, the chat and the message id, answered with `answerCallbackQuery` at once; the Alert Group is acknowledged by that User and the message is then edited once to \"Acknowledged by {name} at {time}\"; Snooze with a duration snoozes it for that duration (`presses_test.go` of `telegram` and `delivery`, `test/e2e/direct_messages_telegram_presses_test.go`)."
-  - "[C-43.FR-15, C-43.FR-16, C-43.AC-4] A press changes nothing and is answered privately: from an account linked to another User than the one the message was sent to — \"This message was not sent to you\", logged as `telegram_press` with the outcome `not_recipient` —; from an unlinked account, the answer of C-18.FR-8 with the link to the profile; from a Viewer or a disabled User, the texts of C-18.FR-8; on an Alert Group another User owns, \"Already taken by {name}\" with no Takeover, as for the Transport `gateway`; on a resolved one, the refusal of the Command (`presses_test.go`, `commands_test.go`, `test/e2e/direct_messages_telegram_presses_test.go`)."
+  - "[C-43.FR-15, C-43.FR-16, C-43.AC-4] A press changes nothing and is answered privately: from an account linked to another User than the one the message was sent to — \"This message was not sent to you\", logged as `telegram_press` with the outcome `other_user` —; from an unlinked account, the answer of C-18.FR-8 with the link to the profile; from a Viewer or a disabled User, the texts of C-18.FR-8; on an Alert Group another User owns, \"Already taken by {name}\" with no Takeover, as for the Transport `gateway`; on a resolved one, the refusal of the Command (`presses_test.go`, `commands_test.go`, `test/e2e/direct_messages_telegram_presses_test.go`)."
   - "[C-43.FR-24, C-18.FR-6, C-43.AC-12] Once the Account link of a sent direct message is removed — by the person, an Admin or the User's deletion — the row keeps its ids, its `account_link_id` is null, it is never edited, and Muster deletes no message in the messenger, before or after (`directmessages_integration_test.go`, `test/e2e/direct_messages_telegram_presses_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
@@ -67,16 +69,23 @@ issue: null
 
 ## Contracts
 
-- **The edit's trigger** (`internal/delivery/enqueue.go`, `directmessages.go`): delivery's `Enqueue`, which the
-  dispatcher already calls with every change in its transaction, marks `edit_state = 'due'` on the Alert Group's
-  `sent` direct messages with `edit_state = 'none'` and a link when the change takes the Alert Group out of firing —
-  acknowledged, snoozed or resolved — and records the state, its actor and its time for the edit's text; any later
-  change leaves the rows alone. A send that ends after the Alert Group stopped being firing marks its row due in the
-  same transaction.
-- **The edit** (`directmessages.go`, `worker.go`, `query.sql`): the worker claims due edits in the rank of Thread
-  replies (C-43.FR-9), takes a token of the Connection's limiter, never of the spacing, and calls
-  `DirectMessenger.EditDirect` (added to `delivery.go`; lint 3 of S-247 already names it); classified as a Thread
-  reply, it ends `edited`, or `failed` with `edit_error` after a Fatal answer or the Transient budget.
+- **The edit's trigger** (`internal/delivery/enqueue.go`, `directmessages.go`), on the columns S-246's migration made:
+  delivery's `Enqueue`, which the dispatcher already calls with every change in its transaction, sets on the Alert
+  Group's `sent` direct messages with `edit_state = 'none'` and a link, through `direct_messages_group_idx`, when the
+  change takes the Alert Group out of firing — acknowledged, snoozed or resolved —: `edit_state = 'due'`,
+  `edit_status`, `edit_actor_user_id` or `edit_actor_service_account_id` (neither for a system resolve), `edit_at`,
+  `edit_until` for a Snooze, and `edit_next_attempt_at` now; any later change leaves the rows alone. A send that ends
+  after the Alert Group stopped being firing sets the same columns in its own transaction.
+- **The edit** (`directmessages.go`, `worker.go`, `query.sql`): the worker claims due edits through
+  `direct_messages_edit_due_idx` in the rank of Thread replies (C-43.FR-9), leasing the row with `lease_until` as
+  `direct_messages_lease_check` allows while `edit_state = 'due'`, takes a token of the Connection's limiter, never of
+  the spacing, and calls `DirectMessenger.EditDirect`; classified as a Thread reply, a Transient answer moves
+  `edit_next_attempt_at` and counts `edit_attempts` from `edit_first_failed_at` within `delivery.transient_backoff` and
+  `delivery.transient_budget`, and the edit ends `edited`, or `failed` with `edit_error` after a Fatal answer or the
+  budget; the end clears the lease. The edit's name and times are rendered at the edit from the actor's ids.
+- **Lint 3** (`internal/archlint/archlint.go`, a fixture in `testdata/rule3/`): `EditDirect` is added to the
+  `DirectMessenger` configuration of S-247 with the method itself — the lint fails on a configured method the
+  interface lacks —, allowed only in `internal/delivery/directmessages.go`.
 - **Text** (`internal/messages/directmessage.go`, `texts/en.json`, `ru.json`): the edited lines are those of the send
   with, under the first line, "Acknowledged by {name} at {time}", "Snoozed by {name} until {time}" or "Resolved at
   {time}", in the person's language and time zone (the person's, else `organization.time_zone`), and no buttons; the
@@ -87,7 +96,8 @@ issue: null
   `d` goes to `delivery.DirectBinding` (`internal/delivery/presses.go`): the row of that `public_id`, Connection, chat
   and message id, and its person. The pressing account's User comes from the link in the Identity space `telegram`;
   answers go through the interactive path with `answerCallbackQuery` (C-14.FR-5, F-010). `telegram_press` gains the
-  outcome `not_recipient` and names the direct message's `public_id` instead of a Destination.
+  outcome `other_user` and the attribute `direct_message`, the direct message's `public_id`, empty for a press on any
+  other message.
 - **Commands** (`internal/groups/commands.go`): `Caller` gains `NoTakeover`, which a press on a direct message sets:
   Acknowledge then refuses an Alert Group another User owns with `owned_by_other` and the Owner, as the Transport
   `gateway` does (S-173), so a press never makes a Takeover (C-43.FR-15, C-30.FR-6); Snooze follows its own
@@ -95,10 +105,11 @@ issue: null
 - **Spec and read** (`api/openapi.yaml`, `internal/api/escalationchains.go`): `EscalationRunPage` gains `direct_edit`
   — `edited`, `failed` or null — the outcome of the message's one edit, which C-43.FR-8 records with the Page; the web
   fixture of run Pages gains it.
-- **Fake Telegram** (`internal/fakes/faketelegram/`): the edits of a private message recorded in order, and `POST
-  /_fake/press` on a private message as any account; AGENTS.md's paragraph on the fakes names it.
+- **Fake Telegram** (`internal/fakes/faketelegram/`): the edits of a Direct message recorded in order in
+  `GET /_fake/messages`, and `POST /_fake/press` on a Direct message as any account (`from` a `Sender`); AGENTS.md's
+  paragraph on the fakes names it.
 - **Log events**: `direct_message_edited`, `direct_message_edit_failed` (the Connection, the Alert Group, the
-  `public_id`, the error class), and the outcome `not_recipient` of `telegram_press`.
+  `public_id`, the error class), and the outcome `other_user` and attribute `direct_message` of `telegram_press`.
 
 ## Steps
 
@@ -117,17 +128,18 @@ issue: null
 make dev > dev.log 2>&1 &
 API=localhost:8080/api/v1; FTG=127.0.0.1:18081/_fake
 # As in S-247: ivan's direct message about the Alert Group G, delivered; M its message id in ivan's private chat.
-curl -s -X POST $FTG/press -d '{"from":'$IVAN_TG',"chat":'$IVAN_TG',"message_id":'$M',"button":"Acknowledge"}' | jq -c .answer
-# {"text":"Acknowledged"…}
+IVAN='{"id":'$IVAN_TG',"is_bot":false,"first_name":"Ivan"}'; OLGA='{"id":'$OLGA_TG',"is_bot":false,"first_name":"Olga"}'
+curl -s -X POST $FTG/press -d '{"from":'"$IVAN"',"chat":'$IVAN_TG',"message_id":'$M',"button":"Acknowledge"}' | jq -c .
 curl -s "${A[@]}" $API/alert-groups/$G | jq -c '{status, owner: .owner.login}'          # {"status":"acknowledged","owner":"ivan"}
 curl -s "${A[@]}" $API/alert-groups/$G/timeline | jq -c '[.items[] | select(.event=="acknowledged") | .actor.transport]'   # ["telegram"]
-curl -s $FTG/private | jq -r '.[] | select(.message_id=='$M') | .edits[-1].text' | sed -n 2p   # Acknowledged by Ivan at 03:21
-curl -s $FTG/private | jq '.[] | select(.message_id=='$M') | (.edits | length), (.edits[-1] | has("reply_markup"))'   # 1, false
+MSG() { curl -s $FTG/messages | jq ".[] | select(.chat == $IVAN_TG and .message_id == $1)"; }
+MSG $M | jq -r '.edits[-1].text' | sed -n 2p                                            # Acknowledged by Ivan at 03:21
+MSG $M | jq '(.edits | length), (.edits[-1] | has("reply_markup"))'                     # 1, false
 # a Reopen edits nothing; the reopened Alert Group's next Page sends a new message
 # a press by olga, linked to another User, on ivan's next message N:
-curl -s -X POST $FTG/press -d '{"from":'$OLGA_TG',"chat":'$IVAN_TG',"message_id":'$N',"button":"Acknowledge"}' | jq -r .answer.text
-# This message was not sent to you
-grep '"event":"telegram_press"' dev.log | tail -1 | jq -r .outcome                       # not_recipient
+curl -s -X POST $FTG/press -d '{"from":'"$OLGA"',"chat":'$IVAN_TG',"message_id":'$N',"button":"Acknowledge"}' > /dev/null
+grep '"event":"telegram_press"' dev.log | tail -1 | jq -c '{outcome, direct_message}'   # {"outcome":"other_user","direct_message":"DM…"}
+# the answer "This message was not sent to you" is in the fake's record of answerCallbackQuery
 # another User owns the Alert Group of N: Acknowledge answers "Already taken by Olga", no Takeover
 ```
 
@@ -142,12 +154,15 @@ None.
 ## Notes
 
 - Suggested commit: `feat(telegram): edit a direct message once and act on the presses of its buttons`.
-- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. No migration.
+- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. No migration: S-246's
+  migration made the edit's columns, its index and its lease (plan review of #928).
+- S-203 is a dependency because an attached Alert Group that follows its main Alert Group out of firing edits its
+  direct messages like any other change.
 - The edit is triggered from `Enqueue` because every change of an Alert Group already reaches delivery there, in the
   dispatcher's transaction; a separate trigger would have to repeat the list of the changes that end firing.
 - `NoTakeover` is a property of where the press comes from, not of the Transport, which stays `telegram` (C-43.FR-14);
   the gateway's Acknowledge keeps deciding it by its Transport.
-- Whether Telegram still edits a private message days old is Pending (C-43 Facts); a refusal is recorded the same way.
+- Whether Telegram still edits a Direct message days old is Pending (C-43 Facts); a refusal is recorded the same way.
 
 ## Coverage
 

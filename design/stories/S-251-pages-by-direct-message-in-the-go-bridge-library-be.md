@@ -23,8 +23,8 @@ files_touched:
   - README.md
 acceptance:
   - "[C-43.FR-13] `api/bridge.yaml` is Muster's copy from `master` byte for byte, `make spec-check` passes, and `make generate-check` finds `models.gen.go` current with `pages`, the `layout`, `buttons` and `chat_id` of a direct message, `editDirectMessage`, the problem's new reasons and `direct_chat_id` of a press."
-  - "[C-43.FR-13, C-43.AC-10] `Capabilities.DirectMessages` takes `Pages`; `bridge.New` refuses `Pages` without a `DirectMessenger` that also implements the new `EditDirectMessage`, naming the reason, and `info` declares `pages` only when it is set; `SendDirectMessage` receives the `layout` and the buttons Muster sent, and the library keeps each button's action data for the press as it does for a Root message's; `editDirectMessage` reaches `EditDirectMessage` and a message the library did not send through the bot is `gone` (`bridge_test.go`, `server_test.go`, `spec_test.go`)."
-  - "[C-43.FR-13] `Bridge.Press` of a button of a direct message queues a `press` with `direct_chat_id` and the message id, delivered by polling and by push like the other events; `ErrBotBlocked` and `ErrAccountUnavailable` returned by `SendDirectMessage` become `forbidden` with the `reason` `bot_blocked` or `account_unavailable`, any other refusal `forbidden` without a reason (`events_test.go`, `problem_test.go`)."
+  - "[C-43.FR-13, C-43.AC-10] `Capabilities.DirectMessages` takes `Pages`; the edit is a separate optional interface, `DirectMessageEditor` with `EditDirectMessage`, which the library detects as it detects `Deleter`, so `DirectMessenger` is unchanged and a bridge that sends only the codes of Account links builds and starts as before; `bridge.New` refuses `Pages` without a Messenger that implements both, naming the reason, and `info` declares `pages` only when it is set; `SendDirectMessage` receives the `layout` and the buttons Muster sent, each with its action data, which the bridge reports back as `Press.Data` when a person presses, as for a Root message's buttons; `editDirectMessage` reaches `EditDirectMessage`, whose `GoneError` answers `gone` (`bridge_test.go`, `server_test.go`, `spec_test.go`)."
+  - "[C-43.FR-13] `Bridge.Press` of a button of a direct message queues a `press` with `direct_chat_id` and the message id, delivered by polling and by push like the other events; `ForbiddenError` takes an optional reason as `GoneError` does, and `ForbiddenError(detail, ReasonBotBlocked)` or `ReasonAccountUnavailable` returned by `SendDirectMessage` becomes `forbidden` with the `reason` `bot_blocked` or `account_unavailable`, any other refusal `forbidden` without a reason (`events_test.go`, `problem_test.go`)."
   - "[C-43.FR-13, C-43.AC-10] `Example_directMessagePage` renders a direct message from its `layout` with its buttons and edits it, its output checked; README.md and `doc.go` say what `pages` promises, that an edit should not notify where the messenger allows it, and how a press in a direct message is reported; `make ci conformance` passes, the conformance check from `ghcr.io/muster-io/muster:edge` with `--handle` included, and the release pull request names the feature in its changelog."
 verify: "make ci conformance"
 operator_attention: true
@@ -52,10 +52,12 @@ issue: null
 - **Specification copy** (`api/bridge.yaml`): replaced by Muster's from `master`; `models.gen.go` regenerated (never
   listed).
 - **Package** (`bridge.go`, `server.go`, `events.go`, `problem.go`, `doc.go`): `Capabilities.DirectMessages.Pages`;
-  `DirectMessenger` gains `EditDirectMessage(ctx, bot, in EditDirectMessageInput) error`, required with `Pages`;
-  `DirectMessageInput` carries `Layout` and `Buttons`; the route of `editDirectMessage`; the press of a button of a
-  direct message reported with `DirectChatId`; `ErrBotBlocked` and `ErrAccountUnavailable` mapped to the problem's
-  reasons.
+  a new optional interface `DirectMessageEditor` with `EditDirectMessage(ctx, bot, in EditDirectMessageInput) error`,
+  required with `Pages` and detected by a type assertion — adding the method to `DirectMessenger` would stop every
+  bridge that declares `direct_messages` today from starting, since `bridge.New` refuses it without a full
+  `DirectMessenger`; `DirectMessageInput` carries `Layout` and `Buttons`; the route of `editDirectMessage`; the press of a button of a
+  direct message reported with `DirectChatId`; `ForbiddenError` with the reasons `ReasonBotBlocked` and
+  `ReasonAccountUnavailable`, mapped to the problem's reasons.
 - **Tests**: `spec_test.go` validates the requests and answers against the copy; `server_test.go` and `bridge_test.go`
   the calls of the messenger; `events_test.go` the press; `problem_test.go` the reasons; `example_test.go` the example.
 
@@ -67,8 +69,8 @@ issue: null
 
 ## Verification
 
-In the repository: `make ci conformance` passes; `go doc github.com/muster-io/muster-bridge-go DirectMessenger` shows
-`EditDirectMessage`; `go test -run Example_directMessagePage -v` prints the example. Against Muster: with `make dev`
+In the repository: `make ci conformance` passes; `go doc github.com/muster-io/muster-bridge-go DirectMessageEditor`
+shows `EditDirectMessage`, and a bridge with a `DirectMessenger` alone still starts; `go test -run Example_directMessagePage -v` prints the example. Against Muster: with `make dev`
 running from Muster's `master`, a bridge built on this branch with `examples/minimal` and `Pages` set receives a Page of
 a person whose rule is "Direct message" through its link, with its `layout` and buttons, and its edit after an
 Acknowledge.

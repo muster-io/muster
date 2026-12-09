@@ -34,16 +34,25 @@ files_touched:
   - internal/api/accountlinks_test.go
   - web/src/test/fixtures/notification-rules.ts
   - web/src/components/account-links-table.test.tsx
+  - web/src/components/link-telegram-dialog.test.tsx
+  - web/src/components/link-bridge-dialog.test.tsx
+  - web/src/lib/notification-rule-editor.ts
+  - web/src/lib/notification-rule-editor.test.ts
+  - web/src/components/notification-rule-list.tsx
+  - web/src/components/notification-rule-list.test.tsx
+  - web/src/components/notification-rule-preview.tsx
+  - web/src/components/notification-rule-preview.test.tsx
   - test/e2e/direct_message_rules_test.go
 acceptance:
-  - "[C-43.FR-1, C-43.FR-2, C-31.FR-1] `NotificationRuleAction` takes the kind `direct_message` with `account_link_id`, beside `mention`, `call` and `wait`, anywhere in a rule; it counts as an action that Pages — a rule of only a direct message and a wait saves, and a rule of only waits is still `422` `required` — and rules stay within `notification_rule.limits`; `updateMyNotificationRules` and `updateUserNotificationRules` store it, and reads give it back with `account_link` (the link's id, messenger and Connection), `available` and `unavailable_reason` (`rules_test.go`, `notificationrules_test.go`, `test/e2e/direct_message_rules_test.go`)."
+  - "[C-43.FR-1, C-43.FR-2, C-31.FR-1] `NotificationRuleAction` takes the kind `direct_message` with `account_link_id`, beside `mention`, `call` and `wait`, anywhere in a rule; it counts as an action that Pages — a rule of only a direct message and a wait saves, and a rule of only waits is still `422` `required` — and rules stay within `notification_rule.limits`; `updateMyNotificationRules` and `updateUserNotificationRules` store it, and reads give it back with the stored `account_link_id`, always, `account_link` (the link's id, messenger and Connection, null once the link was deleted), `available` and `unavailable_reason`, so that a read sent back saves unchanged, as a call's `gateway_id` does (`rules_test.go`, `notificationrules_test.go`, `test/e2e/direct_message_rules_test.go`)."
   - "[C-43.FR-2, C-43.AC-14] With one qualifying Account link a direct-message action without `account_link_id` is stored naming that link; with two it is `422` `required` at its `/account_link_id`, and with the id of either it saves; a link added afterwards leaves the stored action naming the first one; two direct-message actions with no wait between them, through two links, save as two actions (`rules_test.go`, `test/e2e/direct_message_rules_test.go`)."
   - "[C-43.FR-2, C-43.FR-4, C-43.AC-10] An Account link qualifies when it is the person's own, its Connection is not deleted and is a Telegram, Mattermost or Slack Connection — a Bridge Connection qualifies only once its `info` declares the Page support, which S-250 adds, so until then every Bridge link reads `unsupported` with the reason `bridge_no_direct_messages` and a direct-message action through it is `422` `account_link_required` —; without a qualifying link, or naming a link that is not the person's or does not qualify, the action is `422` `account_link_required` at the action; one qualification function serves the validation, the rules' reads and the Account link reads (`directlinks_test.go`, `rules_test.go`)."
-  - "[C-43.FR-4] A stored direct-message action whose link was deleted, whose Connection was deleted, or whose Bridge stopped qualifying stays stored, reads `available` false with `account_link_deleted`, `connection_deleted` or `direct_messages_unsupported`, and saves again unchanged — as many direct-message actions through a link as the stored rules of the same owner have pass, as kept calls do — while a further action through it is refused (`rules_test.go`, `rules_integration_test.go`)."
+  - "[C-43.FR-4] A stored direct-message action whose link was deleted, whose Connection was deleted, or whose Bridge stopped qualifying stays stored, reads `available` false with `account_link_deleted`, `connection_deleted` or `bridge_no_direct_messages`, and saves again unchanged — as many direct-message actions through a link as the stored rules of the same owner have pass, as kept calls do — while a further action through it is refused (`rules_test.go`, `rules_integration_test.go`)."
   - "[C-43.FR-3, C-43.AC-15] `updateOrganization` with a direct-message action in `notification_rules` answers `422` `direct_message_not_allowed` at that action's pointer, such as `/notification_rules/important/1`, and stores nothing; the Organization's default rules stay a Mention, and a Mention, a wait of 5 minutes and a Mention; the states \"Call\" and \"Don't call\" and the switch gain no direct-message variant; the same action in a person's own rules saves (`organization_test.go`, `notificationrules_test.go`, `test/e2e/direct_message_rules_test.go`)."
   - "[C-43.FR-23, C-43.AC-9, C-20.FR-1] `organization.direct_messages` is a boolean of `Organization` and `OrganizationInput`, true by default and after the migration for the existing Organization; `updateOrganization` with `organization:write` changes it under `If-Match` and records `organization.updated` in the Audit log with the before/after diff of `/direct_messages`; while it is false a new direct-message action is `422` `direct_messages_disabled` at the action, stored ones read `unavailable_reason` `direct_messages_disabled` and save again, and every Account link reads `unsupported` with `direct_messages_disabled` (`organization_test.go`, `rules_test.go`, `test/e2e/direct_message_rules_test.go`)."
   - "[C-43.FR-4, C-18.FR-4] `listMyAccountLinks` and `listUserAccountLinks` give each link `direct_messages`: `state` `available`, or `unsupported` with its `reason` (`bridge_no_direct_messages`, `connection_deleted`, `direct_messages_disabled`); the state `unreachable` and its time come with S-253 (`accountlinks_test.go`, `test/e2e/direct_message_rules_test.go`)."
   - "[C-43.FR-1] Until S-246 merges, a run of a rule makes nothing for a direct-message action — no Page, no skip and no error — and the rule's other actions run as before (`rules_integration_test.go`)."
+  - "[C-43.FR-1, C-43.FR-4] Until S-254 offers the action, the editor of C-41 keeps an action of a kind it does not know, `direct_message` included, with its fields: it shows the kind's name as the read gives it, moves and removes it, never shows it as a Mention, and sends it back with its `account_link_id` unchanged, so that saving rules from the web neither re-points the action nor gets a `422` (`notification-rule-editor.test.ts`, `notification-rule-list.test.tsx`, `notification-rule-preview.test.tsx`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
 issue: null
@@ -75,10 +84,13 @@ issue: null
 ## Contracts
 
 - **Spec** (`api/openapi.yaml`, changed first, then generated):
-  - `NotificationRuleAction.kind` gains `direct_message`; `account_link_id` (`PublicId`, in requests; optional while
-    exactly one Account link qualifies) and, in reads, `account_link` — `{id, messenger, connection}` with `connection`
-    a `ConnectionRef`, null once the link was deleted. `NotificationRuleUnavailableReason` gains `account_link_deleted`,
-    `connection_deleted`, `direct_messages_disabled` and `direct_messages_unsupported`. The descriptions of
+  - `NotificationRuleAction.kind` gains `direct_message`; `account_link_id` (`PublicId`; in a request optional while
+    exactly one Account link qualifies; in a read always the stored id, as `gateway_id` is for a call, even once the
+    link was deleted) and, in reads, `account_link` — `{id, messenger, connection}` with `connection` a `ConnectionRef`,
+    null once the link was deleted. `NotificationRuleUnavailableReason` gains `account_link_deleted`,
+    `connection_deleted`, `direct_messages_disabled` and `bridge_no_direct_messages` — the same code as the link read's
+    for a Bridge without the Page support; the Page of S-246 records that case with FR-17's `no_account_link`. The
+    descriptions of
     `NotificationRuleAction` and `NotificationRuleSet` name the action, its errors and the kept actions.
   - `Organization` and `OrganizationInput` gain `direct_messages` (boolean); its description names
     `organization.direct_messages`.
@@ -101,7 +113,8 @@ issue: null
 - **Qualification** (`internal/notificationrules/directlinks.go`): `DirectLink` — an Account link with its messenger,
   Connection, whether the Connection is deleted, and, for a Bridge, whether its stored `info` declares the Page
   support — and `Qualify(link, setting)`, the one function that the validation, the rules' reads and
-  `internal/accountlinks` call (accountlinks already imports this package through `internal/organization`). Until
+  `internal/accountlinks` call (accountlinks already depends on this package transitively, through `internal/messages`,
+  `internal/routing` and `internal/organization`, so the direct import adds no cycle). Until
   S-250, a Bridge link never qualifies (`bridge_no_direct_messages`); a gateway-only Bridge Connection has no links
   (C-18.FR-10).
 - **Schema** (a new migration, expand only; the number is assigned by the orchestrator at dispatch; `schema.md` §4.2):
@@ -119,9 +132,15 @@ issue: null
 - **CONTEXT.md**: the term **Direct message** as the PRD words it ("A message that Muster's bot sends to one person in a
   private chat of a messenger — to Page them, as their Notification rules say, or to answer an Account link; never a
   Root message or a Thread reply. _Avoid_: DM, Private message, Notification (on its own)."), placed after Page.
-- **Web fixtures**: `web/src/test/fixtures/notification-rules.ts` (the Organization builder) and the Account link
-  literals of `account-links-table.test.tsx` gain the new required fields, so the TypeScript check of this pull
-  request passes; no page changes.
+- **Web fixtures**: `web/src/test/fixtures/notification-rules.ts` (the Organization builder) and the typed Account link
+  literals of `account-links-table.test.tsx`, `link-telegram-dialog.test.tsx` and `link-bridge-dialog.test.tsx` gain the
+  new required fields, so the TypeScript check of this pull request passes.
+- **Web editor, unknown kinds** (`web/src/lib/notification-rule-editor.ts`, `notification-rule-list.tsx`,
+  `notification-rule-preview.tsx`): today `kindText` shows any kind it does not know as a Mention and `actionOf` sends
+  only `{kind}`, so a rule saved from the web would lose the action's `account_link_id` — re-pointed to the only link or
+  refused with `required`. The draft keeps such an action as it was read, the list shows it by its kind and lets it be
+  moved and removed but not edited, the preview names it by its kind, and `actionOf` sends it back with its fields.
+  S-254 then offers and edits the action.
 - **Settings**: `organization.direct_messages` (P-97, decided), `notification_rule.limits`.
 
 ## Steps
@@ -131,8 +150,10 @@ issue: null
 3. Write `directlinks.go` and the validation and reads. Check: `directlinks_test.go`, `rules_test.go` (one link, two
    links, none, a deleted link kept, the setting off, the Organization's rules), `rules_integration_test.go`.
 4. Write the Organization's field and the Account link state. Check: `organization_test.go`, `accountlinks_test.go`.
-5. Write the handlers, the web fixtures and `CONTEXT.md`. Check: `notificationrules_test.go`,
-   `organization_test.go`, `accountlinks_test.go` of `internal/api`; `make ci`.
+5. Write the handlers, the web fixtures, the editor's handling of unknown kinds and `CONTEXT.md`. Check:
+   `notificationrules_test.go`, `organization_test.go`, `accountlinks_test.go` of `internal/api`;
+   `notification-rule-editor.test.ts`, `notification-rule-list.test.tsx`, `notification-rule-preview.test.tsx`;
+   `make ci`.
 6. Write `test/e2e/direct_message_rules_test.go`. Check: the Verification below.
 
 ## Verification
@@ -157,13 +178,15 @@ curl -s "${P[@]}" -H "If-Match: $E" -X PUT $API/me/notification-rules -d '{"stat
 curl -s "${P[@]}" $API/me/account-links | jq -c '.items[] | select(.messenger=="bridge") | .direct_messages'
 # {"state":"unsupported","reason":"bridge_no_direct_messages","since":null}
 # the Organization's rules refuse the action:
+# OrganizationInput requires every field, so each update sends the read back with one change (GET, modify, PUT)
 O=$(curl -s "${A[@]}" $API/organization); OE=$(jq -r .etag <<<"$O")
 curl -s "${A[@]}" -H "If-Match: $OE" -X PUT $API/organization \
-  -d "$(jq -c '{notification_rules: {normal: [{kind:"mention"}], important: [{kind:"mention"},{kind:"direct_message"}]}}' <<<"$O")" \
+  -d "$(jq -c '.notification_rules.important = [{kind:"mention"},{kind:"direct_message"}]' <<<"$O")" \
   | jq -c '{status, e: .errors[0]}'
 # {"status":422,"e":{"pointer":"/notification_rules/important/1","code":"direct_message_not_allowed",…}}
 # the setting off:
-curl -s "${A[@]}" -H "If-Match: $OE" -X PUT $API/organization -d '{"direct_messages":false}' | jq .direct_messages   # false
+curl -s "${A[@]}" -H "If-Match: $OE" -X PUT $API/organization -d "$(jq -c '.direct_messages = false' <<<"$O")" \
+  | jq .direct_messages                                                                                   # false
 curl -s "${A[@]}" "$API/audit-log?limit=1" | jq -c '.items[0] | {action, d: .changes}'   # organization.updated, /direct_messages true → false
 curl -s "${P[@]}" $API/me/notification-rules | jq -c '[.important[] | select(.kind=="direct_message") | .unavailable_reason]'
 # ["direct_messages_disabled","direct_messages_disabled"]
@@ -184,7 +207,9 @@ None.
 - Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. The migration number
   is assigned by the orchestrator at dispatch; it replaces no CHECK.
 - The interim on `edge` until S-246: the action is stored and read but a run does nothing for it; the editor of S-254
-  offers it only after S-253, so no one sets it through the UI before the capability is whole.
+  offers it only after S-253, so no one sets it through the UI before the capability is whole. A rule set through the
+  API keeps its action when its person saves the rules from the web in between, since the editor keeps a kind it does
+  not know (plan review of #928).
 - The field errors follow the call action's: `required` at the field when several choices exist and none is named,
   a code of its own at the action when none can be named (`account_link_required`, as `contact_required` is for calls).
   A link that exists but is not the person's answers the same code as a link that does not exist, so an id of another

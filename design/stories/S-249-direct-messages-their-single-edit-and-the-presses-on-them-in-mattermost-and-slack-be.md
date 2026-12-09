@@ -44,7 +44,7 @@ acceptance:
   - "[C-43.FR-11, C-43.FR-12, C-43.AC-5, C-43.AC-7] A RetryAfter of either holds the whole Connection, as their Root messages' does, and a direct message's answer never makes a Destination or the Connection Broken nor raises an Internal alert (`directmessages_test.go` of both, `test/e2e/direct_messages_*_test.go`)."
   - "[C-43.FR-8, C-43.AC-3] The one edit: Mattermost updates the post with the edited lines and no actions; Slack calls `chat.update` with the `D…` channel and the `ts`, without the actions block; a deleted message ends the edit `failed` (`directmessages_test.go` of both, `test/e2e/direct_messages_*_test.go`)."
   - "[C-43.FR-14, C-43.AC-3] A press on Acknowledge calls Mattermost's integration URL with the direct channel and the post, or arrives as Slack's `block_actions` with the `D…` channel and the message's `ts`, in Socket Mode and over HTTP against the fake server; it is bound to the direct message by the Connection, the chat and the message id, runs Acknowledge as the linked User with the Transport `mattermost` or `slack`, and the message is then edited once (`callback_test.go`, `presses_test.go` of `slack`, `test/e2e/direct_messages_*_test.go`)."
-  - "[C-43.FR-15, C-43.FR-16, C-43.AC-4] The refusals of C-43.FR-15 are answered privately: in Mattermost as C-13.FR-4 answers a press on a Root message — an ephemeral post without `root_id`, or with a bot of the role Member the answer's `ephemeral_text`, which the server shows in the thread of the pressed post —; in Slack through the press's `response_url`, in the direct chat; a press from an account linked to another User answers \"This message was not sent to you\" and is logged with the outcome `not_recipient` (`callback_test.go`, `presses_test.go` of `slack`, `test/e2e/direct_messages_*_test.go`)."
+  - "[C-43.FR-15, C-43.FR-16, C-43.AC-4] The refusals of C-43.FR-15 are answered privately: in Mattermost as C-13.FR-4 answers a press on a Root message — an ephemeral post without `root_id`, or with a bot of the role Member the answer's `ephemeral_text`, which the server shows in the thread of the pressed post —; in Slack through the press's `response_url`, in the direct chat; a press from an account linked to another User answers \"This message was not sent to you\" and is logged with the outcome `other_user` (`callback_test.go`, `presses_test.go` of `slack`, `test/e2e/direct_messages_*_test.go`)."
   - "[C-43.FR-24, C-23.FR-3] The Request log masks the person's Mattermost user id in `GET /api/v4/users/{user_id}` and in the body of `POST /api/v4/channels/direct`, and the Slack `U…` id and the `D…` channel of a direct message in `chat.postMessage` and `chat.update`, in requests and answers, as a gateway's contact is (`mask_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
@@ -89,23 +89,37 @@ issue: null
   takes for an unusable account (`account_unavailable`; Pending, F-152). A `block_actions` press with a `D…` channel and
   the subject `d` goes to `DirectBinding`; the answer is the press's `response_url` with an ephemeral text, which shows
   in the direct chat (F-151); HTTP mode is checked against the fake server only (Pending).
-- **Fake servers** (`internal/fakes/fakemattermost/`, `fakeslack/`): the people of the development data (alice, bob,
-  carol, dora and the demo Admin) with `delete_at` settable through `/_fake/config`, their direct channels with the bot,
-  the posts and edits in them at `/_fake/posts` (Mattermost) and `/_fake/messages` (Slack, by the `D…` channel), presses
-  on them through `/_fake/press`, and faults at `/_fake/faults` — the channel creation refused, `messages_tab_disabled`
-  for a person, `429` and Transient answers. AGENTS.md's paragraph on the fakes names them.
+- **Fake Mattermost** (`internal/fakes/fakemattermost/fakemattermost.go`, `posts.go`, `presses.go`): today
+  `GET /_fake/posts` leaves the posts of direct channels out and `GET /_fake/dms` lists them without `props` or edits,
+  no `GET /api/v4/users/{user_id}` exists, and `POST /api/v4/channels/direct` answers an unknown user with a generic
+  invalid body. The story adds `GET /api/v4/users/{user_id}`, with `delete_at` per person settable through
+  `PUT /_fake/config`; answers an unknown user of `channels/direct` with `400`
+  `api.channel.create_direct_channel.invalid_user.app_error` (F-145); gives each entry of `/_fake/dms` its `props`
+  (the attachment and its actions) and its edits in order; and takes `POST /_fake/press` (`post_id`, `action_id`,
+  `user_id`) on a direct post, as on a channel post.
+- **Fake Slack** (`internal/fakes/fakeslack/messages.go`, `people.go`, `presses.go`): `GET /_fake/dms` gives each direct
+  message its blocks and its edits (`chat.update`); `messages_tab_off`, per app in `PUT /_fake/config`, stays the way
+  to turn the Messages tab off; `POST /_fake/press` presses a button of a direct message with its `D…` channel, in both
+  event modes.
+- **Faults per person**: the shared `Fault`'s `body_contains` (S-247, `internal/fakes/fakeserver`) aims a `429`, a
+  Transient answer, the channel creation refused for the bot's permissions or a Slack `error` at one person's request —
+  `"U0FAKEDORA"` in the body of `chat.postMessage`, or the person's Mattermost id in the body of `channels/direct` —
+  since a fault without it matches the path alone and would hit every person. AGENTS.md's paragraph on the fakes names
+  the new endpoints.
 - **Request log** (`internal/requestlog/mask.go`): the person's Mattermost user id in the path and the body, and the
   Slack `U…` id and `D…` channel of a direct message, masked as a gateway's contact is (C-23.FR-3 as revised,
   C-43.FR-24).
-- **Log events**: `mattermost_press` and `slack_press` gain the outcome `not_recipient` and name the direct message's
-  `public_id`; the events of S-247 and S-248 serve the sends and edits.
+- **Log events**: `mattermost_press` and `slack_press` gain the outcome `other_user` and the attribute
+  `direct_message`, the direct message's `public_id`, empty for a press on any other message; the events of S-247 and
+  S-248 serve the sends and edits.
 - **Settings**: `connection.mattermost.limiter`, `connection.slack.limiter`; the budget of Slack's limiter is shared
   with every Root-message edit, and direct messages add no limiter of their own (P-98, C-43.FR-11).
 
 ## Steps
 
-1. Write the fake servers' people, direct chats, presses and faults. Check: `fakemattermost_test.go`,
-   `fakeslack_test.go`.
+1. Extend the fake servers: Mattermost's user read with `delete_at`, `invalid_user`, the `props` and edits of
+   `/_fake/dms` and presses on direct posts; Slack's blocks and edits of `/_fake/dms` and presses in a direct chat.
+   Check: `fakemattermost_test.go`, `fakeslack_test.go`.
 2. Write Mattermost's send, edit, mapping and press. Check: `directmessages_test.go`, `callback_test.go` of
    `mattermost`.
 3. Write Slack's send, edit, mapping and press. Check: `directmessages_test.go`, `classify_test.go`, `presses_test.go`
@@ -120,19 +134,22 @@ make dev > dev.log 2>&1 &
 API=localhost:8080/api/v1; FMM=127.0.0.1:18065/_fake; FSL=127.0.0.1:18097/_fake
 # Scenario 2 with alice: linked in Mattermost only; the Route's Destination is the demo Telegram channel; her
 # important rule is "Direct message" through the Mattermost link. A new Alert Group G Pages her.
-curl -s $FMM/posts | jq -c '[.[] | select(.channel_type=="D")][-1] | {lines: (.props.attachments[0].text | split("\n") | length), actions: [.props.attachments[0].actions[].name]}'
+curl -s $FMM/dms | jq -c '.[-1] | {lines: (.props.attachments[0].text | split("\n") | length), actions: [.props.attachments[0].actions[].name]}'
 # {"lines":5,"actions":["Acknowledge","Snooze 1h","Snooze 4h",…]}
-curl -s -X POST $FMM/press -d '{"user":"alice","post_id":"'$P'","action":"acknowledge"}' > /dev/null
+P=$(curl -s $FMM/dms | jq -r '.[-1].post_id')
+curl -s -X POST $FMM/press -d '{"post_id":"'$P'","action_id":"acknowledge","user_id":"'$ALICE_MM'"}' > /dev/null
 curl -s "${A[@]}" $API/alert-groups/$G | jq -r .status                                          # acknowledged
-curl -s $FMM/posts | jq -c '.[] | select(.id=="'$P'") | {edits: (.edits | length), actions: (.props.attachments[0].actions // [] | length)}'
+curl -s $FMM/dms | jq -c '.[] | select(.post_id=="'$P'") | {edits: (.edits | length), actions: (.props.attachments[0].actions // [] | length)}'
 # {"edits":1,"actions":0}
-# Scenario 4 with dora: linked in Slack, the app's Messages tab turned off
-curl -s -X POST $FSL/faults -d '{"method":"chat.postMessage","user":"U0FAKEDORA","error":"messages_tab_disabled"}'
+# Scenario 4 with dora: linked in Slack, the demo app's Messages tab turned off (messages_tab_off is per app)
+curl -s -X PUT $FSL/config -d '{"messages_tab_off":["'$DEMO_SLACK_APP'"]}'
 # a new Alert Group H Pages her:
 curl -s "${A[@]}" $API/alert-groups/$H/timeline | jq -c '[.items[] | select(.event=="page_not_delivered") | .reason]'
 # ["direct_messages_not_accepted"]
-# a deactivated Mattermost person: /_fake/config sets delete_at; the next Page ends account_unavailable, and the fake
-# server received GET /api/v4/users/… and no post
+# a deactivated Mattermost person: PUT /_fake/config sets alice's delete_at; the next Page ends account_unavailable,
+# and the fake server received GET /api/v4/users/<alice's id> and no post
+# one person's fault: {"path":"/api/chat.postMessage","status":200,"body":"{\"ok\":false,\"error\":\"user_not_found\"}",
+#   "body_contains":"U0FAKEDORA"} ends dora's next direct message account_unavailable and no one else's
 ```
 
 The two e2e tests repeat these and add a press by another User's account in each messenger, a Slack press over HTTP

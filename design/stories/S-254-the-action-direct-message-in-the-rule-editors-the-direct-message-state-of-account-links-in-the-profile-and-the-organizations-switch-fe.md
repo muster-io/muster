@@ -38,7 +38,7 @@ files_touched:
   - web/e2e/phone-width.spec.ts
 acceptance:
   - "[C-41.FR-2, C-43.AC-13] The editor of a person's rules (C-41.FR-1) and of a User's rules (C-41.FR-7) lists \"Direct message\" beside \"Mention in the Thread\", \"Call through a Notification gateway\" and \"Wait\", with \"in {messenger}\" and the Account link to choose when more than one qualifies; the action is added, moved and removed as the others are (`notification-rule-list.test.tsx`, `notification-rules-editor.spec.ts`)."
-  - "[C-43.FR-4, C-41.FR-3, C-41.AC-3, C-43.AC-9] Where the action cannot work the editor shows it unavailable with the reason: \"Link a Telegram, Mattermost or Slack account first\" without a qualifying link, \"The bridge does not declare direct messages\" for a Bridge link, \"Turned off by an Admin\" while `organization.direct_messages` is off, and for an unreachable link \"The bot is blocked in {messenger}\" or \"{messenger} does not accept direct messages from the bot\"; a stored action whose link or Connection was deleted reads \"unavailable: the account link was deleted\" or \"… the Connection was deleted\" and may be kept or removed (`notification-rule-list.test.tsx`, `notification-rules-editor.test.tsx`, `notification-rules-editor.spec.ts`)."
+  - "[C-43.FR-4, C-41.FR-3, C-41.AC-3, C-43.AC-9] Where the action cannot work the editor shows it unavailable with the reason: \"Link a Telegram, Mattermost or Slack account first\" without a qualifying link, \"The bridge does not declare direct messages\" for a Bridge link, \"Turned off by an Admin\" while `organization.direct_messages` is off, and for an unreachable link \"The bot is blocked in {messenger}\", \"{messenger} does not accept direct messages from the bot\" or \"The account is unavailable in {messenger}\", by its reason; a stored action reads, by its `unavailable_reason`, \"unavailable: the account link was deleted\" (`account_link_deleted`), \"… the Connection was deleted\" (`connection_deleted`), \"… the bridge no longer declares direct messages\" (`bridge_no_direct_messages`) or \"… turned off by an Admin\" (`direct_messages_disabled`), and may be kept or removed (`notification-rule-list.test.tsx`, `notification-rules-editor.test.tsx`, `notification-rules-editor.spec.ts`)."
   - "[C-43.AC-14] A person with two qualifying links is offered both in \"in {messenger}\"; with one, the action shows it and sends no `account_link_id`, and a link added afterwards leaves the saved action on the first; the server's `422` at `/important/{i}/account_link_id` or at the action (`account_link_required`, `direct_messages_disabled`) shows at that action (`notification-rule-editor.test.ts`, `notification-rules-editor.spec.ts`)."
   - "[C-41.FR-4, C-41.FR-5, C-41.AC-1] The check \"A rule needs a Mention or a call.\" reads \"A rule needs a Mention, a direct message or a call.\" and a rule of a direct message alone saves; the preview reads \"At once: a direct message in Telegram · After 3 min: the direct message again\", and the rules in words in the profile \"a direct message in {messenger}\" (`notification-rule-editor.test.ts`, `notification-rule-preview.test.tsx`, `notification-rules-section.test.tsx`)."
   - "[C-43.FR-3, C-43.AC-15] The editor of the Organization's default rules on Organization → Alert handling (C-41.FR-9) never offers the action, and a `422` `direct_message_not_allowed` from a request made past it shows at the action; the action in a person's own rules saves (`default-notification-rules.test.tsx`, `organization-settings.spec.ts`)."
@@ -94,12 +94,16 @@ issue: null
   «Аккаунт в {messenger} недоступен: личные сообщения до вас не доходят»; "A rule needs a Mention, a direct message or
   a call." / «В правиле нужно упоминание, личное сообщение или звонок.»; "Direct messages" / «Личные сообщения»;
   "Muster may Page people by direct message from its bot. Alert titles then appear in personal chats." / «Muster может
-  вызывать людей личным сообщением от бота. Тогда заголовки алертов появляются в личных чатах.»; the texts of a deleted
-  link and Connection.
+  вызывать людей личным сообщением от бота. Тогда заголовки алертов появляются в личных чатах.»; "The account is
+  unavailable in {messenger}" / «Аккаунт в {messenger} недоступен»; the unavailable texts of a stored action, one per
+  `unavailable_reason` — "unavailable: the account link was deleted" / «недоступно: привязка аккаунта удалена», "… the
+  Connection was deleted" / «… подключение удалено», "… the bridge no longer declares direct messages" / «… мост
+  больше не объявляет личные сообщения», "… turned off by an Admin" / «… выключено администратором».
 - **Fixtures**: `web/src/test/fixtures/notification-rules.ts` — builders of direct-message actions and of links in
   each state, shared with S-255's tests.
-- **Permissions**: the person's own rules from the web session; a User's rules and the Organization's switch with
-  `organization:write`; no new Permission.
+- **Permissions**: the person's own rules from the web session; a User's rules with `users:write`, the
+  `x-permission` of `updateUserNotificationRules`; the Organization's switch with `organization:write`; no new
+  Permission.
 
 ## Steps
 

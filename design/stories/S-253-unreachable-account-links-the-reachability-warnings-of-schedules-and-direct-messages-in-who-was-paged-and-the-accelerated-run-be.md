@@ -48,7 +48,7 @@ acceptance:
   - "[C-43.FR-19, C-27.FR-8, C-43.AC-6] `getScheduleOnCall` warns, for a segment whose On-call's rules in effect name an unreachable link in a direct-message action, with the kind `direct_unreachable`, the `messenger` of the link and its `direct_reason` — the words \"Unreachable by direct message in {messenger}: {reason}.\" are the page's —; the warning goes once the mark is cleared (`reach_test.go`, `reach_integration_test.go`, `test/e2e/direct_message_reach_test.go`)."
   - "[C-43.FR-20, C-27.FR-8, C-43.AC-17] The `unreachable` warnings of a Schedule and the `OnCallReach` of the Teams' On call now gain `direct_message_reaches`, true when the On-call's normal or important rule in effect has a direct-message action through a link that qualifies and is not unreachable while `organization.direct_messages` is on, and false otherwise, beside `gateway_reaches` (`reach_test.go`, `test/e2e/direct_message_reach_test.go`)."
   - "[C-40.FR-6] `getPageStatistics` gives each person `direct_messages_count`, the Pages by direct message that named them, beside `paged_count` and `calls_count`; `outside_working_hours_count` and `not_reached_count` count Pages of every kind; items go by the sum of the three kinds, most first, then by name (`pagestatistics_test.go`, `test/e2e/direct_message_reach_test.go`)."
-  - "[C-42.FR-8] Playing a chain names each direct-message action of a person's rule with its own waits as \"would send a direct message to @{login} in {messenger}\", or why it would not — the Organization's setting off, the link or its Connection deleted, the link no longer qualifying — and writes, sends and counts nothing, as every play (`play_test.go`)."
+  - "[C-42.FR-8] Playing a chain, which shows a direct-message action since S-246 — \"would send a direct message to @{login} in {messenger}\" or why it would not —, adds to it the link's unreachable mark: an action through a link marked `bot_blocked`, `account_unavailable` or `direct_messages_not_accepted` still reads \"would send\", since Muster still tries (C-43.FR-19), with the reason the last one failed; playing writes, sends and counts nothing, as every play (`play_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
 issue: null
@@ -94,9 +94,9 @@ issue: null
   reads them, the Organization's when the person follows them, and the qualification is S-245's `Qualify`.
 - **Statistics** (`internal/groups/pagestatistics.go`, `query.sql`; `internal/api/alertgroups.go`):
   `PageStatisticsItem.direct_messages_count`; the descriptions of the other counts say "every kind".
-- **Play** (`internal/escalation/play.go`; `internal/api/destinations.go`): `ChainPlayEntry` of S-235 gains the kind
-  `direct_message` with the `messenger` and the reason it would not be sent, computed by the same decisions as
-  `ruleDirect` of S-246, as S-235 requires of every step's decision.
+- **Play** (`internal/escalation/play.go`; `internal/api/destinations.go`): the entry of the kind `direct_message`
+  that S-246 added to `ChainPlayEntry`, with its `messenger` and the reason it would not be sent, gains
+  `direct_unreachable_reason`, the link's mark, read with the link as `ruleDirect` reads it.
 - **Web fixtures**: the builders of Schedule warnings, the dashboard's people and the play's entries gain the new
   required fields; no page changes.
 
@@ -144,7 +144,8 @@ None.
 - Suggested commit: `feat(accountlinks): mark links that direct messages cannot reach and warn about them`.
 - Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. The migration number
   is assigned by the orchestrator at dispatch; it replaces no CHECK.
-- The play of C-42.FR-8 needs S-235, so this story follows it; C-42 is ahead of C-43 in the maintainer's queue.
+- The play of C-42.FR-8 is S-235's; S-246 teaches it the kind and this story completes it with the unreachable mark
+  (plan review of #928).
 - An unreachable link stays `available` in a stored action: Muster still tries the next direct message (C-43.FR-19),
   and only the editor stops offering a new action through it (FR-4). The API accepts a new action through such a link,
   since the link qualifies; the editor's offer is the guard.
@@ -162,5 +163,5 @@ None.
 | C-43.AC-17 | partial | through the API; the page S-255 |
 | C-27.FR-8 | partial | revised for L2: the warnings of an unreachable link and "A direct message works."; the page S-255, the text S-256 |
 | C-40.FR-6 | partial | revised for L2: the count of direct messages; the table S-255, the text S-256 |
-| C-42.FR-8 | partial | revised for L2: the play names a direct message; the timeline S-255, the text S-256 |
+| C-42.FR-8 | partial | revised for L2: the unreachable mark in the play; the kind S-246, the timeline S-255, the text S-256 |
 | C-18.FR-10 | partial | revised for L2: the profile's read lists an unreachable link; the page S-254 |

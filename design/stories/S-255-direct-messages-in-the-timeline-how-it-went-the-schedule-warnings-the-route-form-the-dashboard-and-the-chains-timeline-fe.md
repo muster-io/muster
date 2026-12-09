@@ -21,6 +21,8 @@ files_touched:
   - web/src/components/route-chains.test.tsx
   - web/src/components/dashboard-paged-table.tsx
   - web/src/components/dashboard-paged-table.test.tsx
+  - web/src/lib/dashboard.ts
+  - web/src/lib/dashboard.test.ts
   - web/src/components/chain-play-timeline.tsx
   - web/src/components/chain-play-timeline.test.tsx
   - web/src/locales/en.json
@@ -38,7 +40,7 @@ acceptance:
   - "[C-43.FR-19, C-27.FR-8, C-43.AC-6] The Schedule page shows a `direct_unreachable` warning as \"Unreachable by direct message in {messenger}: {reason}.\" for its segment and person (`schedule-warnings.test.tsx`, `schedules.spec.ts`)."
   - "[C-43.FR-20, C-27.FR-8, C-43.AC-17] An `unreachable` warning of the Schedule page and of On call now with `direct_message_reaches` true adds \"A direct message works.\" beside the text about calls (`schedule-warnings.test.tsx`, `on-call-now.test.tsx`, `schedules.spec.ts`)."
   - "[C-43.FR-20, C-32.FR-17, C-43.AC-11] The Route form's warning for a Route that names a chain and no Destination, and does not deliver to the Teams, reads \"Only a Notification gateway or a direct message can reach anyone from this Escalation chain: the Route has no Destination.\", as `reference.md` now says (`route-chains.test.tsx`, `routes.spec.ts`)."
-  - "[C-40.FR-6] \"Who was Paged\" of the dashboard has the column \"Direct messages\" beside \"Paged\" and \"Calls\", its hint saying the Pages of every kind (`dashboard-paged-table.test.tsx`, `home-dashboard.spec.ts`)."
+  - "[C-40.FR-6] \"Who was Paged\" of the dashboard has the column \"Direct messages\" beside \"Paged\" and \"Calls\", sortable like them (`PAGED_COLUMNS`), and its default order is the server's of S-253 — the sum of the three kinds, most first, then by name — in `sortPaged`'s `byLoad`, its hint saying the Pages of every kind (`dashboard.test.ts`, `dashboard-paged-table.test.tsx`, `home-dashboard.spec.ts`)."
   - "[C-42.FR-8] The Escalation chains timeline of the Destination page shows a direct-message action as \"would send a direct message to @{login} in {messenger}\", or with the reason it would not (`chain-play-timeline.test.tsx`, `destination-chain-play.spec.ts`)."
   - "[C-43.FR-18] At 360 CSS pixels wide the Alert Group page shows the Pages by direct message with no horizontal scrolling, in English and in Russian; every new text exists in both, and a missing key fails `make ci` (`phone-width.spec.ts`, the missing-key check of `make ci`)."
 verify: "make ci e2e-web"
@@ -72,6 +74,9 @@ issue: null
 - **Components**: `timeline.tsx`, `escalation-chain-runs.tsx` — the line of a Page by direct message;
   `schedule-warnings.tsx`, `on-call-now.tsx` — the two warnings; `route-chains.tsx` — the new text;
   `dashboard-paged-table.tsx` — the column; `chain-play-timeline.tsx` (S-238) — the entry.
+- **Dashboard library** (`web/src/lib/dashboard.ts`): `PAGED_COLUMNS` gains the column of `direct_messages_count`, and
+  `byLoad`, which today orders by "Paged" plus "Calls", orders by the sum of the three kinds, as the server does from
+  S-253, so that the table's default order and the read's agree.
 - **Texts** (EN / RU; a missing key fails CI): "Direct message to {person} in {messenger}" / «Личное сообщение
   {person} в {messenger}»; the outcome words as the other kinds use them; the reasons — "the bot is blocked in
   {messenger}" / «бот заблокирован в {messenger}», "the account is unavailable in {messenger}" / «аккаунт в {messenger}

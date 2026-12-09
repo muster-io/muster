@@ -23,8 +23,8 @@ files_touched:
   - tests/test_problems.py
 acceptance:
   - "[C-43.FR-13] `api/bridge.yaml` is Muster's copy from `master` byte for byte, the copy check passes, and the generated models are current with `pages`, the `layout`, `buttons` and `chat_id` of a direct message, `editDirectMessage`, the problem's new reasons and `direct_chat_id` of a press."
-  - "[C-43.FR-13, C-43.AC-10] The configuration takes `pages` under `direct_messages` and refuses it unless the messenger implements `edit_direct_message` beside `send_direct_message`, naming the reason; `info` declares `pages` only when set; `send_direct_message` receives the `layout` and the buttons Muster sent, the library keeps each button's action data for the press, and `editDirectMessage` reaches `edit_direct_message`, a message the library did not send being `gone` (`tests/test_config.py`, `tests/test_app.py`, `tests/test_spec.py`)."
-  - "[C-43.FR-13] `press()` on a button of a direct message queues a `press` with `direct_chat_id` and the message id, delivered by polling and by push; `BotBlocked` and `AccountUnavailable` raised by `send_direct_message` become `forbidden` with the `reason` `bot_blocked` or `account_unavailable`, any other refusal `forbidden` without a reason (`tests/test_events.py`, `tests/test_problems.py`)."
+  - "[C-43.FR-13, C-43.AC-10] The edit is a separate runtime-checkable protocol, `DirectMessageEditor` with `edit_direct_message`, so `DirectMessenger` and the type-checker contract of every bridge that sends only the codes of Account links stay as they are; the configuration takes `pages` under `direct_messages` and refuses it unless the messenger implements both, naming the reason; `info` declares `pages` only when set; `send_direct_message` receives the `layout` and the buttons Muster sent, each with its action data, which the bridge reports back in `press()` when a person presses; `editDirectMessage` reaches `edit_direct_message`, whose `Gone` answers `gone` (`tests/test_config.py`, `tests/test_app.py`, `tests/test_spec.py`)."
+  - "[C-43.FR-13] `press()` on a button of a direct message queues a `press` with `direct_chat_id` and the message id, delivered by polling and by push; `Forbidden` takes an optional `reason`, and `Forbidden(..., reason=\"bot_blocked\")` or `reason=\"account_unavailable\"` raised by `send_direct_message` becomes `forbidden` with that `reason`, any other refusal `forbidden` without a reason (`tests/test_events.py`, `tests/test_problems.py`)."
   - "[C-43.FR-13, C-43.AC-10] README.md says what `pages` promises, that an edit should not notify where the messenger allows it, and how a press in a direct message is reported; the library's CI, the conformance check from `ghcr.io/muster-io/muster:edge` with `--handle` included, passes, and the release pull request names the feature in its changelog."
 verify: "make ci conformance"
 operator_attention: true
@@ -50,10 +50,11 @@ issue: null
   request says `Part of muster-io/muster#<issue>` and `Story: S-252`, and the issue here is closed by hand once it
   merges.
 - **Specification copy** (`api/bridge.yaml`): replaced by Muster's from `master`; the models regenerated (never listed).
-- **Package** (`src/muster_bridge/`): `config.py` — `pages`; `messenger.py` — `DirectMessenger` gains
-  `edit_direct_message(bot, message)`; `app.py` — the route of `editDirectMessage` and the `layout` and buttons passed
-  on; `events.py` — the press of a direct message with `direct_chat_id`; `problems.py` — `BotBlocked` and
-  `AccountUnavailable`; `__init__.py` exports them.
+- **Package** (`src/muster_bridge/`): `config.py` — `pages`, refused without both protocols; `messenger.py` — a new
+  `@runtime_checkable` protocol `DirectMessageEditor` with `edit_direct_message(bot, message)`, `DirectMessenger`
+  unchanged; `app.py` — the route of `editDirectMessage` and the `layout` and buttons passed
+  on; `events.py` — the press of a direct message with `direct_chat_id`; `problems.py` — the optional `reason` of
+  `Forbidden`; `__init__.py` exports `DirectMessageEditor`.
 - **Tests**: `tests/test_spec.py`, `test_config.py`, `test_app.py`, `test_events.py`, `test_problems.py`.
 
 ## Steps

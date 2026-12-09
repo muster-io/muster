@@ -1498,7 +1498,7 @@ contracts were written against the open pull request that adds the capability fi
 | C-42.FR-5 | S-231 (part), S-234, S-237 (part) | complete | the buttons from the button set (S-231); the presses, their answers and their record (S-234); the page (S-237) |
 | C-42.FR-6 | S-231 (part), S-232 (part), S-233 (part), S-234 (part) | complete | nothing written or counted by a run, by type and by press |
 | C-42.FR-7 | S-236 (part), S-238 (part) | complete | the offers (S-236); the listing on the page (S-238) |
-| C-42.FR-8 | S-235 (part), S-236 (part), S-238 (part), S-253 (part), S-255 (part), S-256 (part) | complete | the timeline of a chain (S-235), of all chains (S-236) and on the page (S-238); revised by C-43: a direct-message action in the play (S-253) and on the page (S-255), the marker (S-256) |
+| C-42.FR-8 | S-235 (part), S-236 (part), S-238 (part), S-246 (part), S-253 (part), S-255 (part), S-256 (part) | complete | the timeline of a chain (S-235), of all chains (S-236) and on the page (S-238); revised by C-43: a direct-message action in the play (S-246), with the link's unreachable mark (S-253), on the page (S-255), the marker (S-256) |
 | C-42.FR-9 | S-235 (part), S-236, S-238 (part) | complete | the computation without effects (S-235); no Thread reply in a Test message (S-236); the page's words (S-238) |
 | C-42.FR-10 | S-231 (part), S-235 (part), S-236 (part) | complete | the steps' Permission and Audit log (S-231); playing, not recorded (S-235, S-236) |
 | C-42.FR-11 | S-231 (part), S-232 (part), S-233 (part), S-237 (part), S-238 (part) | complete | the language of the Test message's texts by type (S-231, S-232, S-233); 360 px and Russian on the page (S-237, S-238) |
