@@ -6658,7 +6658,8 @@ paths:
         delivery and counts in no statistic; its requests count only in `muster_client_requests_total` with the
         client `interactive`. A first step that succeeds on a Broken Destination ends the Broken state. Each step that
         sends is audited as `destination.tested`. A Destination of a type whose steps this build cannot make answers
-        `501`; in this build Mattermost, Telegram and Slack Destinations have them.'
+        `501`; in this build every Destination type has them: Mattermost, Telegram, Slack, Bridge and outgoing webhook
+        Destinations.'
       x-permission: destinations:test
       x-listener: app
       security:
@@ -20983,12 +20984,20 @@ components:
       properties:
         name:
           type: string
-          description: '`message` — the Root message posted by the step `created`; `update` — an edit of it;
-            `reply_in_thread` — a Thread reply under it.'
+          description: '`message` — the Root message posted by the step `created`, or posted again by a later step
+            once a Bridge Root message is past its bridge''s edit window; `update` — an edit of it, the "update" request
+            of an outgoing webhook; `reply_in_thread` — a Thread reply under it, the "reply in thread" request of an
+            outgoing webhook; `pointer_reply` — the reply under a Bridge Root message posted again, which links to the
+            new one; `event` — the event of an outgoing webhook in the events mode; `create` and `open_thread` — the
+            "create" and "open thread" requests of an outgoing webhook in the template mode.'
           enum:
           - message
           - update
           - reply_in_thread
+          - pointer_reply
+          - event
+          - create
+          - open_thread
         request:
           $ref: '#/components/schemas/RenderedRequest'
         response_status:
@@ -21000,6 +21009,12 @@ components:
           - string
           - 'null'
           description: Truncated. Untrusted text; render as plain text. Secrets, the Signing secret and tokens are masked.
+        extracted:
+          type: object
+          description: The values the extraction rules of an outgoing webhook's "create" or "open thread" request found
+            in its answer, which the later steps of the run read as delivery's requests do; masked.
+          additionalProperties:
+            type: string
         duration_ms:
           type: integer
         error_class:
@@ -23118,7 +23133,8 @@ components:
           minimum: 0
           description: The lifecycle event number of the Alert Group, kept across retries. It grows with every lifecycle event
             of the Alert Group but may have gaps, and for a Destination added to the Route later it does not start at 1;
-            receivers rely only on "greater means newer". 0 on the `test` event.
+            receivers rely only on "greater means newer". 0 on the `test` event; on an event of a step-by-step test,
+            the number of its step, 1 to 8.
         occurred_at:
           type: string
           format: date-time
@@ -23145,7 +23161,11 @@ components:
         test:
           type: boolean
           description: True only on the `test` event, which carries an example or recent Alert Group and belongs to no Alert
-            Group's order.
+            Group's order, and on the events of a step-by-step test of the Destination (C-42.FR-2), one per step, each
+            named as the lifecycle event its step stands for — `created`, `alerts_added`, `acknowledged`, `reminder`,
+            `takeover`, `snoozed`, `resolved`, `unresolved` — Quiet, without Mentions, about the test's Alert Group,
+            which belongs to no Alert Group's order either; the example people who acknowledge or take over in such a
+            test are no Users, so its Alert Group then has no `owner`.
 security:
 - sessionCookie: []
 - apiToken: []
