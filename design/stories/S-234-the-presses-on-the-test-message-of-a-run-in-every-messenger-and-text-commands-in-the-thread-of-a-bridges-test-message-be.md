@@ -148,35 +148,44 @@ issue: 841
 ```sh
 make dev > dev.log 2>&1 &
 API=localhost:8080/api/v1; FMM=127.0.0.1:18065/_fake; FTG=127.0.0.1:18081/_fake; FSL=127.0.0.1:18097/_fake; FBR=127.0.0.1:18094/_fake
-# A: the Admin's header array. A run on each Destination type, the first step made (as S-231 to S-233)
-D=$(curl -s "${A[@]}" $API/destinations | jq -r '.items[] | select(.name=="infra-critical") | .id')
-RID=$(curl -s -X POST "${A[@]}" $API/destinations/$D/test-runs -d '{"source":{"kind":"example"},"severity_level":"critical"}' | jq -r .id)
-# Mattermost: the bot's press of the first button is recorded at once
-curl -s "${A[@]}" $API/destinations/$D/test-runs/$RID | jq -c '.presses[] | {p: .person, a: .action, s: .step}'
-# C-42.AC-3: Ivan presses Acknowledge on the Test message in the fake Mattermost server
-POST=$(curl -s $FMM/posts | jq -r '[.[] | select(.root_id=="")][0].id')
-curl -s -X POST $FMM/press -d "{\"post_id\":\"$POST\",\"user\":\"ivan\",\"action\":\"ack\"}" | jq -c .
+# A: the Admin's header array. muster dev seeds no Destination: create infra-critical (Example Mattermost, team-dev,
+# ch-alerts), tg-alerts (Example Telegram, @muster_alerts, then checked), slack-alerts (Example Slack, C0FAKEALERTS) and
+# bridge-alerts (Example Bridge, ch-alerts) through the API; link u-ivan, ivan's Mattermost account, to the User ivan.
+RID=$(curl -s -X POST "${A[@]}" $API/destinations/$MM/test-runs -d '{"source":{"kind":"example"},"severity_level":"critical"}' | jq -r .id)
+# Mattermost: the first step is message:none,press:none and the bot's press of the first button is recorded at once
+curl -s "${A[@]}" $API/destinations/$MM/test-runs/$RID | jq -c '.presses[] | {person, action, step}'   # muster-dev-bot, acknowledge, created
+# C-42.AC-3: ivan (linked) and alice press Acknowledge on the Test message in the fake Mattermost server
+POST=$(curl -s $FMM/posts | jq -r '[.[] | select(.root_id=="")] | last | .id')
+ACK=$(curl -s $FMM/posts | jq -r --arg p $POST '.[] | select(.id==$p) | .props.attachments[0].actions[0].id')
+curl -s -X POST $FMM/press -d "{\"post_id\":\"$POST\",\"action_id\":\"$ACK\",\"user_id\":\"u-ivan\"}" | jq -c .
 curl -s $FMM/ephemeral | jq -r '.[-1].message'        # This is a test message; nothing was changed
-curl -s "${A[@]}" $API/destinations/$D/test-runs/$RID | jq -c '[.presses[] | .person]'   # ["<the bot>","ivan"]
-psql "$MUSTER_DB" -c "select count(*) from alert_groups where title like '%test%'"        # 0
-curl -s localhost:8082/metrics | grep -c '^muster_commands_total'                        # the same series and values as before
-# Telegram, Slack and the bridge: the same press by their fakes' POST /_fake/press (the bodies of S-067, S-100 and S-075's tests)
-curl -s -X POST $FTG/press -d "$TG_PRESS" ; curl -s $FTG/answers | jq -r '.[-1].text'      # This is a test message; nothing was changed
-curl -s -X POST $FSL/press -d "$SL_PRESS" ; curl -s $FSL/ephemeral | jq -r '.[-1].text'    # the same, as an ephemeral message
-curl -s -X POST $FBR/press -d "$BR_PRESS" ; curl -s $FBR/answers | jq -r '.[-1].text'      # the same, as the answer of the press event
-# each is listed in the run's `presses` with the person and the action
+# three steps more; alice presses "Still on it" on the Reminder, the last reply under $POST
+curl -s "${A[@]}" $API/destinations/$MM/test-runs/$RID | jq -c '[.presses[] | {person, user: .user.name, action, step}]'
+# [muster-dev-bot … created, ivan (Ivan) acknowledge created, alice acknowledge created, alice still_on_it reminder]
+psql "$MUSTER_DB" -c "select count(*) from alert_groups"                                  # 0
+curl -s localhost:8082/metrics | grep '^muster_commands_total' | md5sum                   # the same as before
+# "Action integration error": with allowed_untrusted_internal_connections "" a new run's first step is
+# message:none,press:unknown with press_not_reached and the error naming AllowedUntrustedInternalConnections; next_step new_alert
+# Telegram, Slack and the bridge: the same press by their fakes' POST /_fake/press
+curl -s -X POST $FTG/press -d "{\"chat\":-1001000000001,\"message_id\":$PID,\"from\":{\"id\":5001,\"username\":\"u5001\"},\"button\":\"Ack\"}"
+curl -s $FTG/answers | jq -r '.[-1].text'             # This is a test message; nothing was changed
+curl -s -X POST $FSL/press -d "{\"app\":\"a\",\"channel\":\"C0FAKEALERTS\",\"ts\":\"$TS\",\"action\":\"ack\",\"user\":\"U0FAKEALICE\"}"
+curl -s $FSL/ephemeral | jq -r '.[-1].text'           # the same, as an ephemeral message
+curl -s -X POST $FBR/press -d "{\"message_id\":\"$MID\",\"user_id\":\"u-alice\",\"button\":\"$LABEL\"}"
+curl -s $FBR/answers | jq -r '.[-1].text'             # the same, as the answer of the press event
+# the Reminder's buttons of each, after three steps: the comment in the discussion group -1001000000002, the reply's ts,
+# the bridge reply's id; each press is listed in the run's `presses` with the person, the action and the step
 # a Text command in the Thread of the Bridge's Test message
-curl -s -X POST $FBR/thread-message -d "$BR_ACK_IN_THREAD"      # the text "ack" by ivan in the Thread of the Test message
-curl -s $FBR/answers | jq -r '.[-1].text'                       # This is a test message; nothing was changed
-# a press after the run ended or expired is answered the same
+curl -s -X POST $FBR/thread-message -d "{\"message_id\":\"$MID\",\"user_id\":\"u-bob\",\"text\":\"ack\"}"
+curl -s $FBR/answers | jq -r '.[-1].text'             # This is a test message; nothing was changed
+# a press after the run ended (its eighth step) or expired is answered the same and recorded nowhere
 curl -s -X POST localhost:8082/_dev/clock -d '{"advance_seconds": 3660}'
-curl -s -X POST $FMM/press -d "{\"post_id\":\"$POST\",\"user\":\"ivan\",\"action\":\"ack\"}" ; curl -s $FMM/ephemeral | jq -r '.[-1].message'
+curl -s -X POST $FMM/press -d "{\"post_id\":\"$XPOST\",\"action_id\":\"$XACK\",\"user_id\":\"u-alice\"}"; curl -s $FMM/ephemeral | jq -r '.[-1].message'
 make lint-arch
 ```
 
 `test/e2e/destination_test_presses_test.go` repeats these for all four messengers with the exact bodies of each fake,
-and
-for the Mattermost fake's "Action integration error" fault.
+and for the Mattermost fake's "Action integration error" fault.
 
 ## Open questions
 
