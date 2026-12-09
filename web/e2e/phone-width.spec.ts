@@ -15,7 +15,8 @@
 // sheet, the banner with the plural of its count and the page "Maintenance windows" fit 360 px, in English and in
 // Russian; so do the page of a kept-back Alert Group with its banner and badge, and the list with the filter "Kept
 // back" and the badge. The step-by-step test of a Destination puts its steps one under the other with the requests
-// and answers folded, in English and in Russian with the Russian names of the steps.
+// and answers folded, in English and in Russian with the Russian names of the steps; its Escalation chains keep their
+// controls reachable by touch and play a timeline whose moments stand one under the other, with the Russian plurals.
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
@@ -32,6 +33,7 @@ import {
   checkConnection,
   connectionNamed,
   removeNamed,
+  removeRoute,
   clearWindows,
   devClockOffset,
   ensureTeam,
@@ -1213,6 +1215,149 @@ test("the step-by-step test of a Destination fits 360 px with its steps one unde
     await adminLanguage("en");
     const cleanup = await adminApi();
     try {
+      await removeNamed(cleanup, "/api/v1/destinations", name, "?limit=500");
+    } finally {
+      await cleanup.dispose();
+    }
+  }
+  expect(csp).toEqual([]);
+});
+
+/** Deletes the Escalation chain named name, whatever an earlier run left; the Routes naming it go before. */
+async function removeChainNamed(admin: Api, name: string): Promise<void> {
+  const list = await admin.call<{ items: { id: string; name: string; etag: string }[] }>(
+    "GET",
+    "/api/v1/escalation-chains?limit=500",
+  );
+  for (const chain of list.items.filter((c) => c.name === name)) {
+    await admin.call("DELETE", `/api/v1/escalation-chains/${chain.id}`, undefined, {
+      "If-Match": chain.etag,
+    });
+  }
+}
+
+// The Escalation chains of a Destination at 360 × 740 (C-42.FR-11, C-42.AC-9): the source, the Severity level, "All
+// chains", "Start from" and "Play" reachable by touch, the timeline a list of moments one under the other with a
+// long chain name wrapped, and no horizontal scrolling, in English and in Russian with the Russian plurals. The chain
+// Pages everyone in the chat and repeats twice, so it needs no person, Schedule or Account link.
+test("the Escalation chains of a Destination fit 360 px with the timeline as a list, in English and in Russian", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const csp = watchCsp(page);
+  const name = "s238-phone";
+  const chain = "s238-phone-chain-that-pages-everyone-in-the-chat-again-and-again";
+  let id = "";
+  const admin = await adminApi();
+  try {
+    await removeRoute(admin, name);
+    await removeChainNamed(admin, chain);
+    await removeNamed(admin, "/api/v1/destinations", name, "?limit=500");
+    const created = await admin.call<{ destination: { id: string } }>(
+      "POST",
+      "/api/v1/destinations",
+      {
+        type: "mattermost",
+        name,
+        connection_id: await connectionNamed(admin, "Example Mattermost"),
+        team_id: "team-dev",
+        channel_id: "ch-alerts",
+        limiter: { limit: 200, per_seconds: 1 },
+      },
+    );
+    id = created.destination.id;
+    const steps = [
+      { kind: "page_team", everyone: "here" },
+      { kind: "wait", wait_seconds: 600 },
+      { kind: "repeat", repeat_from: 1, repeat_times: 2 },
+    ];
+    const made = await admin.call<{ id: string }>("POST", "/api/v1/escalation-chains", {
+      name: chain,
+      owning_team_id: null,
+      steps,
+    });
+    const profiles = await admin.call<{ items: { id: string; policy: unknown }[] }>(
+      "GET",
+      "/api/v1/route-profiles",
+    );
+    await admin.call("POST", "/api/v1/routes", {
+      name,
+      matchers: [{ label: "team", op: "=", value: name }],
+      group_key: ["alertname"],
+      destination_ids: [id],
+      chain_entries: [{ chain_id: made.id }],
+      policy: profiles.items.find((p) => p.id === "paging")?.policy,
+    });
+  } finally {
+    await admin.dispose();
+  }
+  const panel = page.getByTestId("destination-test-preview");
+  const section = page.getByTestId("destination-chain-play");
+  const moments = section.getByTestId("chain-play-moment");
+  try {
+    await signInAdmin(page);
+    await page.goto(`/destinations/${id}`);
+    await panel.getByRole("tab", { name: "Test" }).tap();
+    await expect(panel.getByLabel("Based on")).toBeVisible();
+    await section.getByLabel("Severity level").selectOption("critical");
+    await expect(section.getByTestId("chain-play-offer-name")).toHaveText([
+      `${chain} · Route ${name}`,
+    ]);
+    // Every control is reachable by touch.
+    const all = section.getByLabel("All chains");
+    await all.tap();
+    await expect(all).not.toBeChecked();
+    await expect(section.getByRole("button", { name: "Play", exact: true })).toBeDisabled();
+    await all.tap();
+    await expect(all).toBeChecked();
+    await section.getByRole("radio", { name: "A date and time" }).tap();
+    await section.getByLabel("Date and time of the start").fill("2026-12-12T03:00");
+    await section.getByRole("radio", { name: "Now" }).tap();
+    await section.getByRole("button", { name: "Play", exact: true }).tap();
+    await expect(moments).toHaveCount(2);
+    await expect(moments.nth(0).getByTestId("chain-play-entry")).toHaveText([
+      `${chain} · Step 1 · would Page everyone in the chat (@here) in the Threads of ${name}`,
+    ]);
+    await expect(moments.nth(1).getByTestId("chain-play-entry")).toHaveText([
+      `${chain} · Step 3 · repeats: 2 more passes after the first, folded into this line`,
+    ]);
+    await expect(section.getByTestId("chain-play-unclaimed-text")).toHaveText(
+      "the chain has run out: Unclaimed",
+    );
+    // A list: each moment under the one before, Unclaimed last.
+    await isBelow(moments.nth(0), moments.nth(1));
+    await isBelow(moments.nth(1), section.getByTestId("chain-play-unclaimed"));
+    await expectNoHorizontalScroll(page);
+    await shot(page, "s238-phone-360");
+
+    await adminLanguage("ru");
+    await page.goto(`/destinations/${id}`);
+    await panel.getByRole("tab", { name: "Тест" }).tap();
+    await expect(section.getByRole("heading", { name: "Цепочки эскалации" })).toBeVisible();
+    await expect(section.getByLabel("Все цепочки")).toBeChecked();
+    await expect(section.getByRole("group", { name: "Начиная с" })).toBeVisible();
+    await expect(section.getByRole("radio", { name: "Сейчас" })).toBeChecked();
+    await section.getByRole("button", { name: "Проиграть", exact: true }).tap();
+    await expect(moments).toHaveCount(2);
+    await expect(section.getByTestId("chain-play-played")).toContainText("· 2 момента");
+    await expect(moments.nth(0).getByTestId("chain-play-entry")).toHaveText([
+      `${chain} · Шаг 1 · вызвал бы всех в чате (@here) в тредах ${name}`,
+    ]);
+    await expect(moments.nth(1).getByTestId("chain-play-entry")).toHaveText([
+      `${chain} · Шаг 3 · повторяет: ещё 2 прохода после первого, свёрнуты в эту строку`,
+    ]);
+    await expect(section.getByTestId("chain-play-unclaimed-text")).toHaveText(
+      "цепочка закончилась: не взята в работу",
+    );
+    await isBelow(moments.nth(0), moments.nth(1));
+    await expectNoHorizontalScroll(page);
+    await shot(page, "s238-phone-ru-360");
+  } finally {
+    await adminLanguage("en");
+    const cleanup = await adminApi();
+    try {
+      await removeRoute(cleanup, name);
+      await removeChainNamed(cleanup, chain);
       await removeNamed(cleanup, "/api/v1/destinations", name, "?limit=500");
     } finally {
       await cleanup.dispose();
