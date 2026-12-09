@@ -276,7 +276,8 @@ func (t *snapshotChange) reopenRise(g *Group, before, alerts organization.Severi
 
 // rise records a rise in Severity level (C-26.FR-8, C-09.FR-9): the level of the Alerts that joined, raised to the
 // Route's Minimum severity. A rise that makes the Alert Group Urgent — critical — ends a Snooze, unless it was set
-// while Urgent, and removes the acknowledgement when the Route says so; any other rise is a Quiet severity_raised that
+// while Urgent, and removes the acknowledgement when the Route says so, unless the Alert Group is attached, whose
+// status follows its main Alert Group's (C-37.FR-7); any other rise is a Quiet severity_raised that
 // removes nothing. A rise that the Minimum severity makes rather than an Alert — one that the worker of
 // open_group_updates has not applied yet — is a configuration edit: Quiet, removing nothing, with the reason
 // ReasonMinimumSeverity, as that worker records it.
@@ -305,6 +306,9 @@ func (t *snapshotChange) rise(g *Group, before organization.SeverityLevel, c *ch
 	var previous *int64
 	removes := false
 	switch {
+	case g.AttachedToID != nil:
+		// An attached Alert Group's status follows its main Alert Group's: the rise ends no Snooze and removes no
+		// acknowledgement (C-37.FR-7).
 	case g.Status == StatusSnoozed && !g.SnoozedWhileUrgent:
 		g.SnoozeUntil, g.SnoozeNoEnd, g.SnoozedByUserID, g.SnoozedByServiceAccount = nil, false, nil, nil
 		g.Status, removes = StatusFiring, true
@@ -330,7 +334,9 @@ func (t *snapshotChange) rise(g *Group, before organization.SeverityLevel, c *ch
 // reopened and keeps its Owner, and new Alerts in a snoozed Alert Group record the snoozed row: none reaches it. The
 // chains and the ack timeout start over in the dispatcher's sync of the timers, as at any return to firing.
 func (t *snapshotChange) removeAck(g *Group, c *change) {
-	if !t.route.NewAlertsRemoveAck || g.Status != StatusAcknowledged {
+	// New Alerts in an attached Alert Group remove no acknowledgement: its status follows its main Alert Group's
+	// (C-37.FR-7).
+	if !t.route.NewAlertsRemoveAck || g.Status != StatusAcknowledged || g.AttachedToID != nil {
 		return
 	}
 	i := slices.IndexFunc(c.entries, func(e entry) bool {
@@ -488,6 +494,7 @@ func (t endGrace) apply(_ context.Context, _ Queries, g *Group, c *change) error
 // memberships still firing move.
 func (s *Service) EndGracePeriod(ctx context.Context, tx dbgen.DBTX, groupID int64) (ingest.Routed, error) {
 	e := s.newEngine(s.queries(tx), tx)
+	ctx = withHeld(ctx, e.groups)
 	// The tails are grouped as a Snapshot groups them — their Route FOR SHARE, then the counter row — and the Alert
 	// Group with the targets of its tails, found without a lock, are then locked together in id order and checked
 	// again.

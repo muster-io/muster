@@ -872,3 +872,85 @@ func TestNewAlertsAfterTheRise(t *testing.T) {
 		t.Errorf("minimum severity: %s %v, want %v", g.Status, got, want)
 	}
 }
+
+// TestAttachedOwnAlerts is C-37.FR-7 and C-37.AC-7 in the snapshot transition: an attached Alert Group still takes
+// its own Alerts and its Severity level rises with them, but none of that changes its status. A new critical Alert
+// joining an attached, acknowledged warning one records Quiet entries only, without Mentions, the Owner's included —
+// urgency_raised as the row that removes nothing — and leaves it acknowledged by its Owner; one joining an attached
+// Alert Group snoozed while not Urgent ends no Snooze; new Alerts on a Route that removes the acknowledgement for them
+// remove none; a firing one that the rise brings into a Destination records destination_joined Quietly. The main Alert
+// Group stays as it was.
+func TestAttachedOwnAlerts(t *testing.T) {
+	quiet := func(t *testing.T, h *harness, g *dbgen.LockGroupsRow, from int) {
+		t.Helper()
+		for _, e := range h.entriesOf(g)[from:] {
+			if e.Event.Valid && (e.Loudness.String != "quiet" || len(e.Mentions) != 0) {
+				t.Errorf("%s recorded %s with %v", e.Event.String, e.Loudness.String, e.Mentions)
+			}
+		}
+	}
+	t.Run("a critical alert joins an acknowledged one", func(t *testing.T) {
+		h := newHarness(t)
+		h.people()
+		p := h.pair(t)
+		ackedByBob(t, h, p)
+		from, mainEvents := len(h.entriesOf(p.g)), len(h.events(p.m))
+		h.changes(t, ingest.ChangeFired, h.alert(2, "critical", map[string]string{"alertname": "A", "cluster": "g",
+			"job": "x"}))
+		if p.g.Status != "acknowledged" || p.g.OwnerUserID != i8(bobID) || p.g.SeverityLevel != "critical" ||
+			!p.g.Urgent {
+			t.Fatalf("%s owned by %v at %s", p.g.Status, p.g.OwnerUserID, p.g.SeverityLevel)
+		}
+		e := h.only(t, p.g, EventUrgencyRaised)
+		if e.FromStatus.String != "acknowledged" || e.ToStatus.String != "acknowledged" || e.PreviousOwnerUserID.Valid {
+			t.Errorf("urgency_raised %+v", e.InsertTimelineEntryParams)
+		}
+		quiet(t, h, p.g, from)
+		if len(h.events(p.m)) != mainEvents || p.m.SeverityLevel != "warning" {
+			t.Errorf("the main alert group changed: %v", h.events(p.m)[mainEvents:])
+		}
+	})
+	t.Run("a critical alert joins a snoozed one", func(t *testing.T) {
+		h := newHarness(t)
+		h.people()
+		p := h.pair(t)
+		h.snoozeFor(t, p.m, time.Hour)
+		from := len(h.entriesOf(p.g))
+		h.changes(t, ingest.ChangeFired, h.alert(2, "critical", map[string]string{"alertname": "A", "cluster": "g",
+			"job": "x"}))
+		if p.g.Status != "snoozed" || !p.g.SnoozeUntil.Valid || p.m.Status != "snoozed" {
+			t.Errorf("attached %s until %v, main %s", p.g.Status, p.g.SnoozeUntil, p.m.Status)
+		}
+		quiet(t, h, p.g, from)
+	})
+	t.Run("new alerts on a route that removes the acknowledgement", func(t *testing.T) {
+		h := newHarness(t)
+		h.people()
+		h.db.routes[2].NewAlertsRemoveAck = true
+		p := h.pair(t)
+		ackedByBob(t, h, p)
+		from := len(h.entriesOf(p.g))
+		h.changes(t, ingest.ChangeFired, h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "g",
+			"job": "x"}))
+		e := h.only(t, p.g, EventAlertsAdded)
+		if p.g.Status != "acknowledged" || p.g.OwnerUserID != i8(bobID) || e.ToStatus.Valid || e.Reason.Valid {
+			t.Errorf("%s owned by %v, alerts_added %+v", p.g.Status, p.g.OwnerUserID, e.InsertTimelineEntryParams)
+		}
+		quiet(t, h, p.g, from)
+	})
+	t.Run("a rise brings a firing one into a destination", func(t *testing.T) {
+		h := newHarness(t)
+		h.people()
+		h.withReach()
+		p := h.pair(t)
+		h.published(p.g, destNotice)
+		from := len(h.entriesOf(p.g))
+		h.changes(t, ingest.ChangeFired, h.alert(2, "critical", map[string]string{"alertname": "A", "cluster": "g",
+			"job": "x"}))
+		joined := h.joinedEntries(p.g)
+		if len(joined) != 1 || joined[0].DestinationID != i8(destCritical) || p.g.Status != "firing" {
+			t.Fatalf("joined %v, %s", h.events(p.g), p.g.Status)
+		}
+		quiet(t, h, p.g, from)
+	})
+}

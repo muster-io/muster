@@ -5631,7 +5631,10 @@ type AlertGroup struct {
 	Resolution         *ResolvedBy                  `json:"resolution,omitempty"`
 	ResolvedAlertCount int                          `json:"resolved_alert_count"`
 	ResolvedAt         nullable.Nullable[time.Time] `json:"resolved_at,omitempty"`
-	Route              EntityRef                    `json:"route"`
+
+	// ResolvedWith The main Alert Group, with its title, whose resolve by a person resolved it while it was attached ("Resolved with #{M}", C-37.FR-6, FR-14); null otherwise, once an Unresolve lets it live on its own, and once retention deleted that Alert Group. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there.
+	ResolvedWith nullable.Nullable[AlertGroupRef] `json:"resolved_with"`
+	Route        EntityRef                        `json:"route"`
 
 	// SeverityLevel The highest Severity level of the firing Alerts, raised to the Route's Minimum severity (`minimum_severity`); each Alert keeps its own level.
 	SeverityLevel SeverityLevel `json:"severity_level"`
@@ -16477,7 +16480,7 @@ type ClientInterface interface {
 
 	// AcknowledgeAlertGroup Acknowledge
 	//
-	// From firing or snoozed: the caller becomes the Owner and a Snooze ends. By the current Owner it changes nothing (`outcome` `unchanged`). By another user it is a Takeover: ownership moves, a Loud event mentions the previous Owner. A Personal access token acts as its User and may; a Service account token cannot become an Owner and is refused with `409` `command-refused` and the code `owner_must_be_user`. Other refusals: `already_resolved`.
+	// From firing or snoozed: the caller becomes the Owner and a Snooze ends. By the current Owner it changes nothing (`outcome` `unchanged`). By another user it is a Takeover: ownership moves, a Loud event mentions the previous Owner. A Personal access token acts as its User and may; a Service account token cannot become an Owner and is refused with `409` `command-refused` and the code `owner_must_be_user`. Other refusals: `already_resolved`, and `alert_group_attached` on an attached Alert Group, which follows its main Alert Group.
 	//
 	// Corresponds with POST /alert-groups/{alert_group_id}/acknowledge (the `AcknowledgeAlertGroup` operationId).
 	AcknowledgeAlertGroup(ctx context.Context, alertGroupId AlertGroupId, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -16553,7 +16556,7 @@ type ClientInterface interface {
 
 	// ResolveAlertGroupWithBody Resolve
 	//
-	// Resolves by the user, with an optional Note recorded in the same request. Refused with the code `already_resolved`.
+	// Resolves by the user, with an optional Note recorded in the same request. Refused with the code `already_resolved`, and `alert_group_attached` on an attached Alert Group. The Alert Groups attached to it are resolved with it by the same person (`resolved_with`).
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -16562,7 +16565,7 @@ type ClientInterface interface {
 
 	// ResolveAlertGroup Resolve
 	//
-	// Resolves by the user, with an optional Note recorded in the same request. Refused with the code `already_resolved`.
+	// Resolves by the user, with an optional Note recorded in the same request. Refused with the code `already_resolved`, and `alert_group_attached` on an attached Alert Group. The Alert Groups attached to it are resolved with it by the same person (`resolved_with`).
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -16571,7 +16574,7 @@ type ClientInterface interface {
 
 	// SnoozeAlertGroupWithBody Snooze
 	//
-	// A Snooze until a future time (`until`), with no end (`no_end: true`) or until a Snooze preset (`preset`), chosen explicitly. A preset's end is computed when the Command runs and stored as an instant. Allowed from firing, acknowledged and snoozed.
+	// A Snooze until a future time (`until`), with no end (`no_end: true`) or until a Snooze preset (`preset`), chosen explicitly. A preset's end is computed when the Command runs and stored as an instant. Allowed from firing, acknowledged and snoozed; refused with the code `alert_group_attached` on an attached Alert Group.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -16580,7 +16583,7 @@ type ClientInterface interface {
 
 	// SnoozeAlertGroup Snooze
 	//
-	// A Snooze until a future time (`until`), with no end (`no_end: true`) or until a Snooze preset (`preset`), chosen explicitly. A preset's end is computed when the Command runs and stored as an instant. Allowed from firing, acknowledged and snoozed.
+	// A Snooze until a future time (`until`), with no end (`no_end: true`) or until a Snooze preset (`preset`), chosen explicitly. A preset's end is computed when the Command runs and stored as an instant. Allowed from firing, acknowledged and snoozed; refused with the code `alert_group_attached` on an attached Alert Group.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -16603,7 +16606,7 @@ type ClientInterface interface {
 
 	// UnacknowledgeAlertGroup Unacknowledge
 	//
-	// Allowed to every user with the Permission, not only the Owner. The Alert Group becomes firing without an Owner. Refused with the code `not_acknowledged`.
+	// Allowed to every user with the Permission, not only the Owner. The Alert Group becomes firing without an Owner. Refused with the code `not_acknowledged`, and `alert_group_attached` on an attached Alert Group.
 	//
 	// Corresponds with POST /alert-groups/{alert_group_id}/unacknowledge (the `UnacknowledgeAlertGroup` operationId).
 	UnacknowledgeAlertGroup(ctx context.Context, alertGroupId AlertGroupId, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -16617,7 +16620,7 @@ type ClientInterface interface {
 
 	// UnsnoozeAlertGroup Unsnooze
 	//
-	// The Alert Group becomes firing without an Owner. Refused with the code `not_snoozed`.
+	// The Alert Group becomes firing without an Owner. Refused with the code `not_snoozed`, and `alert_group_attached` on an attached Alert Group.
 	//
 	// Corresponds with POST /alert-groups/{alert_group_id}/unsnooze (the `UnsnoozeAlertGroup` operationId).
 	UnsnoozeAlertGroup(ctx context.Context, alertGroupId AlertGroupId, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -18858,7 +18861,7 @@ func (c *Client) GetAlertGroup(ctx context.Context, alertGroupId AlertGroupId, r
 
 // AcknowledgeAlertGroup Acknowledge
 //
-// From firing or snoozed: the caller becomes the Owner and a Snooze ends. By the current Owner it changes nothing (`outcome` `unchanged`). By another user it is a Takeover: ownership moves, a Loud event mentions the previous Owner. A Personal access token acts as its User and may; a Service account token cannot become an Owner and is refused with `409` `command-refused` and the code `owner_must_be_user`. Other refusals: `already_resolved`.
+// From firing or snoozed: the caller becomes the Owner and a Snooze ends. By the current Owner it changes nothing (`outcome` `unchanged`). By another user it is a Takeover: ownership moves, a Loud event mentions the previous Owner. A Personal access token acts as its User and may; a Service account token cannot become an Owner and is refused with `409` `command-refused` and the code `owner_must_be_user`. Other refusals: `already_resolved`, and `alert_group_attached` on an attached Alert Group, which follows its main Alert Group.
 //
 // Corresponds with POST /alert-groups/{alert_group_id}/acknowledge (the `AcknowledgeAlertGroup` operationId).
 func (c *Client) AcknowledgeAlertGroup(ctx context.Context, alertGroupId AlertGroupId, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -19034,7 +19037,7 @@ func (c *Client) ListRelatedAlertGroups(ctx context.Context, alertGroupId AlertG
 
 // ResolveAlertGroupWithBody Resolve
 //
-// Resolves by the user, with an optional Note recorded in the same request. Refused with the code `already_resolved`.
+// Resolves by the user, with an optional Note recorded in the same request. Refused with the code `already_resolved`, and `alert_group_attached` on an attached Alert Group. The Alert Groups attached to it are resolved with it by the same person (`resolved_with`).
 //
 // Takes any type of body and a specified content type.
 //
@@ -19053,7 +19056,7 @@ func (c *Client) ResolveAlertGroupWithBody(ctx context.Context, alertGroupId Ale
 
 // ResolveAlertGroup Resolve
 //
-// Resolves by the user, with an optional Note recorded in the same request. Refused with the code `already_resolved`.
+// Resolves by the user, with an optional Note recorded in the same request. Refused with the code `already_resolved`, and `alert_group_attached` on an attached Alert Group. The Alert Groups attached to it are resolved with it by the same person (`resolved_with`).
 //
 // Takes a body of the `application/json` content type.
 //
@@ -19072,7 +19075,7 @@ func (c *Client) ResolveAlertGroup(ctx context.Context, alertGroupId AlertGroupI
 
 // SnoozeAlertGroupWithBody Snooze
 //
-// A Snooze until a future time (`until`), with no end (`no_end: true`) or until a Snooze preset (`preset`), chosen explicitly. A preset's end is computed when the Command runs and stored as an instant. Allowed from firing, acknowledged and snoozed.
+// A Snooze until a future time (`until`), with no end (`no_end: true`) or until a Snooze preset (`preset`), chosen explicitly. A preset's end is computed when the Command runs and stored as an instant. Allowed from firing, acknowledged and snoozed; refused with the code `alert_group_attached` on an attached Alert Group.
 //
 // Takes any type of body and a specified content type.
 //
@@ -19091,7 +19094,7 @@ func (c *Client) SnoozeAlertGroupWithBody(ctx context.Context, alertGroupId Aler
 
 // SnoozeAlertGroup Snooze
 //
-// A Snooze until a future time (`until`), with no end (`no_end: true`) or until a Snooze preset (`preset`), chosen explicitly. A preset's end is computed when the Command runs and stored as an instant. Allowed from firing, acknowledged and snoozed.
+// A Snooze until a future time (`until`), with no end (`no_end: true`) or until a Snooze preset (`preset`), chosen explicitly. A preset's end is computed when the Command runs and stored as an instant. Allowed from firing, acknowledged and snoozed; refused with the code `alert_group_attached` on an attached Alert Group.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -19144,7 +19147,7 @@ func (c *Client) GetAlertGroupTimeline(ctx context.Context, alertGroupId AlertGr
 
 // UnacknowledgeAlertGroup Unacknowledge
 //
-// Allowed to every user with the Permission, not only the Owner. The Alert Group becomes firing without an Owner. Refused with the code `not_acknowledged`.
+// Allowed to every user with the Permission, not only the Owner. The Alert Group becomes firing without an Owner. Refused with the code `not_acknowledged`, and `alert_group_attached` on an attached Alert Group.
 //
 // Corresponds with POST /alert-groups/{alert_group_id}/unacknowledge (the `UnacknowledgeAlertGroup` operationId).
 func (c *Client) UnacknowledgeAlertGroup(ctx context.Context, alertGroupId AlertGroupId, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -19178,7 +19181,7 @@ func (c *Client) UnresolveAlertGroup(ctx context.Context, alertGroupId AlertGrou
 
 // UnsnoozeAlertGroup Unsnooze
 //
-// The Alert Group becomes firing without an Owner. Refused with the code `not_snoozed`.
+// The Alert Group becomes firing without an Owner. Refused with the code `not_snoozed`, and `alert_group_attached` on an attached Alert Group.
 //
 // Corresponds with POST /alert-groups/{alert_group_id}/unsnooze (the `UnsnoozeAlertGroup` operationId).
 func (c *Client) UnsnoozeAlertGroup(ctx context.Context, alertGroupId AlertGroupId, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -35390,7 +35393,7 @@ type ClientWithResponsesInterface interface {
 
 	// AcknowledgeAlertGroupWithResponse Acknowledge
 	//
-	// From firing or snoozed: the caller becomes the Owner and a Snooze ends. By the current Owner it changes nothing (`outcome` `unchanged`). By another user it is a Takeover: ownership moves, a Loud event mentions the previous Owner. A Personal access token acts as its User and may; a Service account token cannot become an Owner and is refused with `409` `command-refused` and the code `owner_must_be_user`. Other refusals: `already_resolved`.
+	// From firing or snoozed: the caller becomes the Owner and a Snooze ends. By the current Owner it changes nothing (`outcome` `unchanged`). By another user it is a Takeover: ownership moves, a Loud event mentions the previous Owner. A Personal access token acts as its User and may; a Service account token cannot become an Owner and is refused with `409` `command-refused` and the code `owner_must_be_user`. Other refusals: `already_resolved`, and `alert_group_attached` on an attached Alert Group, which follows its main Alert Group.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -35478,7 +35481,7 @@ type ClientWithResponsesInterface interface {
 
 	// ResolveAlertGroupWithBodyWithResponse Resolve
 	//
-	// Resolves by the user, with an optional Note recorded in the same request. Refused with the code `already_resolved`.
+	// Resolves by the user, with an optional Note recorded in the same request. Refused with the code `already_resolved`, and `alert_group_attached` on an attached Alert Group. The Alert Groups attached to it are resolved with it by the same person (`resolved_with`).
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -35487,7 +35490,7 @@ type ClientWithResponsesInterface interface {
 
 	// ResolveAlertGroupWithResponse Resolve
 	//
-	// Resolves by the user, with an optional Note recorded in the same request. Refused with the code `already_resolved`.
+	// Resolves by the user, with an optional Note recorded in the same request. Refused with the code `already_resolved`, and `alert_group_attached` on an attached Alert Group. The Alert Groups attached to it are resolved with it by the same person (`resolved_with`).
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -35496,7 +35499,7 @@ type ClientWithResponsesInterface interface {
 
 	// SnoozeAlertGroupWithBodyWithResponse Snooze
 	//
-	// A Snooze until a future time (`until`), with no end (`no_end: true`) or until a Snooze preset (`preset`), chosen explicitly. A preset's end is computed when the Command runs and stored as an instant. Allowed from firing, acknowledged and snoozed.
+	// A Snooze until a future time (`until`), with no end (`no_end: true`) or until a Snooze preset (`preset`), chosen explicitly. A preset's end is computed when the Command runs and stored as an instant. Allowed from firing, acknowledged and snoozed; refused with the code `alert_group_attached` on an attached Alert Group.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -35505,7 +35508,7 @@ type ClientWithResponsesInterface interface {
 
 	// SnoozeAlertGroupWithResponse Snooze
 	//
-	// A Snooze until a future time (`until`), with no end (`no_end: true`) or until a Snooze preset (`preset`), chosen explicitly. A preset's end is computed when the Command runs and stored as an instant. Allowed from firing, acknowledged and snoozed.
+	// A Snooze until a future time (`until`), with no end (`no_end: true`) or until a Snooze preset (`preset`), chosen explicitly. A preset's end is computed when the Command runs and stored as an instant. Allowed from firing, acknowledged and snoozed; refused with the code `alert_group_attached` on an attached Alert Group.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -35532,7 +35535,7 @@ type ClientWithResponsesInterface interface {
 
 	// UnacknowledgeAlertGroupWithResponse Unacknowledge
 	//
-	// Allowed to every user with the Permission, not only the Owner. The Alert Group becomes firing without an Owner. Refused with the code `not_acknowledged`.
+	// Allowed to every user with the Permission, not only the Owner. The Alert Group becomes firing without an Owner. Refused with the code `not_acknowledged`, and `alert_group_attached` on an attached Alert Group.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -35550,7 +35553,7 @@ type ClientWithResponsesInterface interface {
 
 	// UnsnoozeAlertGroupWithResponse Unsnooze
 	//
-	// The Alert Group becomes firing without an Owner. Refused with the code `not_snoozed`.
+	// The Alert Group becomes firing without an Owner. Refused with the code `not_snoozed`, and `alert_group_attached` on an attached Alert Group.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -56566,7 +56569,7 @@ func (c *ClientWithResponses) GetAlertGroupWithResponse(ctx context.Context, ale
 
 // AcknowledgeAlertGroupWithResponse Acknowledge
 //
-// From firing or snoozed: the caller becomes the Owner and a Snooze ends. By the current Owner it changes nothing (`outcome` `unchanged`). By another user it is a Takeover: ownership moves, a Loud event mentions the previous Owner. A Personal access token acts as its User and may; a Service account token cannot become an Owner and is refused with `409` `command-refused` and the code `owner_must_be_user`. Other refusals: `already_resolved`.
+// From firing or snoozed: the caller becomes the Owner and a Snooze ends. By the current Owner it changes nothing (`outcome` `unchanged`). By another user it is a Takeover: ownership moves, a Loud event mentions the previous Owner. A Personal access token acts as its User and may; a Service account token cannot become an Owner and is refused with `409` `command-refused` and the code `owner_must_be_user`. Other refusals: `already_resolved`, and `alert_group_attached` on an attached Alert Group, which follows its main Alert Group.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -56714,7 +56717,7 @@ func (c *ClientWithResponses) ListRelatedAlertGroupsWithResponse(ctx context.Con
 
 // ResolveAlertGroupWithBodyWithResponse Resolve
 //
-// Resolves by the user, with an optional Note recorded in the same request. Refused with the code `already_resolved`.
+// Resolves by the user, with an optional Note recorded in the same request. Refused with the code `already_resolved`, and `alert_group_attached` on an attached Alert Group. The Alert Groups attached to it are resolved with it by the same person (`resolved_with`).
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -56729,7 +56732,7 @@ func (c *ClientWithResponses) ResolveAlertGroupWithBodyWithResponse(ctx context.
 
 // ResolveAlertGroupWithResponse Resolve
 //
-// Resolves by the user, with an optional Note recorded in the same request. Refused with the code `already_resolved`.
+// Resolves by the user, with an optional Note recorded in the same request. Refused with the code `already_resolved`, and `alert_group_attached` on an attached Alert Group. The Alert Groups attached to it are resolved with it by the same person (`resolved_with`).
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -56744,7 +56747,7 @@ func (c *ClientWithResponses) ResolveAlertGroupWithResponse(ctx context.Context,
 
 // SnoozeAlertGroupWithBodyWithResponse Snooze
 //
-// A Snooze until a future time (`until`), with no end (`no_end: true`) or until a Snooze preset (`preset`), chosen explicitly. A preset's end is computed when the Command runs and stored as an instant. Allowed from firing, acknowledged and snoozed.
+// A Snooze until a future time (`until`), with no end (`no_end: true`) or until a Snooze preset (`preset`), chosen explicitly. A preset's end is computed when the Command runs and stored as an instant. Allowed from firing, acknowledged and snoozed; refused with the code `alert_group_attached` on an attached Alert Group.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -56759,7 +56762,7 @@ func (c *ClientWithResponses) SnoozeAlertGroupWithBodyWithResponse(ctx context.C
 
 // SnoozeAlertGroupWithResponse Snooze
 //
-// A Snooze until a future time (`until`), with no end (`no_end: true`) or until a Snooze preset (`preset`), chosen explicitly. A preset's end is computed when the Command runs and stored as an instant. Allowed from firing, acknowledged and snoozed.
+// A Snooze until a future time (`until`), with no end (`no_end: true`) or until a Snooze preset (`preset`), chosen explicitly. A preset's end is computed when the Command runs and stored as an instant. Allowed from firing, acknowledged and snoozed; refused with the code `alert_group_attached` on an attached Alert Group.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -56804,7 +56807,7 @@ func (c *ClientWithResponses) GetAlertGroupTimelineWithResponse(ctx context.Cont
 
 // UnacknowledgeAlertGroupWithResponse Unacknowledge
 //
-// Allowed to every user with the Permission, not only the Owner. The Alert Group becomes firing without an Owner. Refused with the code `not_acknowledged`.
+// Allowed to every user with the Permission, not only the Owner. The Alert Group becomes firing without an Owner. Refused with the code `not_acknowledged`, and `alert_group_attached` on an attached Alert Group.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -56834,7 +56837,7 @@ func (c *ClientWithResponses) UnresolveAlertGroupWithResponse(ctx context.Contex
 
 // UnsnoozeAlertGroupWithResponse Unsnooze
 //
-// The Alert Group becomes firing without an Owner. Refused with the code `not_snoozed`.
+// The Alert Group becomes firing without an Owner. Refused with the code `not_snoozed`, and `alert_group_attached` on an attached Alert Group.
 //
 // Returns a wrapper object for the known response body format(s).
 //

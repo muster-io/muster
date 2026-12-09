@@ -1509,3 +1509,45 @@ func TestKeptBackReminders(t *testing.T) {
 		t.Errorf("without the window: %s at %v", g.Status, e.At)
 	}
 }
+
+// TestFollowingStartsNoTimer is C-37.FR-5 for the timers: following its main Alert Group, an attached Alert Group,
+// published and on a Route with an ack timeout and Reminders, starts no ack timeout into firing, no Reminder into
+// acknowledged and no end of a Snooze into snoozed, whichever timer of the main Alert Group or Command changed it, and
+// the end of its main Alert Group's Snooze is followed, never its own; what leaving a status stops still stops: the
+// Reminder and the end of a Snooze that it had of its own before.
+func TestFollowingStartsNoTimer(t *testing.T) {
+	h := newHarness(t)
+	h.people()
+	h.paging()
+	p := h.pair(t)
+	ackedByBob(t, h, p)
+	if timers := h.ownTimers(p.g); len(timers) != 0 || p.g.Status != "acknowledged" {
+		t.Fatalf("after the acknowledge %s with %v", p.g.Status, timers)
+	}
+	// A Reminder of its own, as an Attach to an acknowledged main Alert Group left it before S-204: Unacknowledge of
+	// the main Alert Group stops it and starts no ack timeout.
+	h.db.timers[timerKey(p.g.ID, TimerReminder)] = t0.Add(4 * time.Hour)
+	h.ok(t)(h.svc.Unacknowledge(t.Context(), bob, p.m.PublicID))
+	if timers := h.ownTimers(p.g); len(timers) != 0 || p.g.Status != "firing" {
+		t.Errorf("after the unacknowledge %s with %v", p.g.Status, timers)
+	}
+	if d, _ := h.ackTimer(p.m); d == nil {
+		t.Error("the main alert group's own ack timeout did not start over")
+	}
+	h.snoozeFor(t, p.m, time.Hour)
+	if timers := h.ownTimers(p.g); len(timers) != 0 || p.g.Status != "snoozed" {
+		t.Errorf("after the snooze %s with %v", p.g.Status, timers)
+	}
+	h.runUntil(t, p.m, t0.Add(2*time.Hour))
+	if p.g.Status != "firing" || slices.Contains(h.events(p.g), string(EventSnoozeEnded)) ||
+		h.followed(p.g)[len(h.followed(p.g))-1].FromStatus.String != "snoozed" || len(h.ownTimers(p.g)) != 0 {
+		t.Errorf("after the end of the snooze %s, %v, %v", p.g.Status, h.events(p.g), h.ownTimers(p.g))
+	}
+	// A Snooze end of its own stops with the Snooze it followed.
+	h.snoozeFor(t, p.m, time.Hour)
+	h.db.timers[timerKey(p.g.ID, TimerSnoozeEnd)] = h.clock.Now().Add(time.Hour)
+	h.ok(t)(h.svc.Unsnooze(t.Context(), bob, p.m.PublicID))
+	if timers := h.ownTimers(p.g); len(timers) != 0 || p.g.Status != "firing" {
+		t.Errorf("after the unsnooze %s with %v", p.g.Status, timers)
+	}
+}

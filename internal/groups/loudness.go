@@ -138,6 +138,17 @@ func governs(e entry) bool {
 	return plain || owner
 }
 
+// loudnessFor is the loudness and Mentions that the entry e of the row r is recorded with on an Alert Group that is
+// attached, or not, and whose Route has the Loud events loud, in this order: every lifecycle event recorded on an
+// attached Alert Group is Quiet without Mentions, the Owner's included, whatever its row and the Route's Loud events
+// say, destination_joined included (C-37.FR-7, reference.md Loud and Quiet); any other is loudnessOf's.
+func loudnessFor(r Row, e entry, loud *loudSettings, attached bool) (Loudness, []Mention) {
+	if attached {
+		return Quiet, nil
+	}
+	return loudnessOf(r, e, loud)
+}
+
 // loudnessOf is the loudness and Mentions that the entry e of the row r is recorded with on a Route whose Loud events
 // are loud (C-36.FR-2, FR-3): those of Table — for a notices_missed, the Mentions of the notices it stands for — where
 // no Loud event governs the row or the Route lists the one that does; Quiet without Mentions for a governed row whose

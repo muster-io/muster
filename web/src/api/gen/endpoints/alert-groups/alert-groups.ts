@@ -1347,7 +1347,7 @@ export const getAcknowledgeAlertGroupUrl = (alertGroupId: string,) => {
 }
 
 /**
- * From firing or snoozed: the caller becomes the Owner and a Snooze ends. By the current Owner it changes nothing (`outcome` `unchanged`). By another user it is a Takeover: ownership moves, a Loud event mentions the previous Owner. A Personal access token acts as its User and may; a Service account token cannot become an Owner and is refused with `409` `command-refused` and the code `owner_must_be_user`. Other refusals: `already_resolved`.
+ * From firing or snoozed: the caller becomes the Owner and a Snooze ends. By the current Owner it changes nothing (`outcome` `unchanged`). By another user it is a Takeover: ownership moves, a Loud event mentions the previous Owner. A Personal access token acts as its User and may; a Service account token cannot become an Owner and is refused with `409` `command-refused` and the code `owner_must_be_user`. Other refusals: `already_resolved`, and `alert_group_attached` on an attached Alert Group, which follows its main Alert Group.
  * @summary Acknowledge
  */
 export const acknowledgeAlertGroup = async (alertGroupId: string, options?: Parameters<typeof apiFetch>[1]): Promise<CommandResult> => {
@@ -1421,7 +1421,7 @@ export const useAcknowledgeAlertGroup = <TError = UnauthorizedResponse | Forbidd
 }
 
 /**
- * Allowed to every user with the Permission, not only the Owner. The Alert Group becomes firing without an Owner. Refused with the code `not_acknowledged`.
+ * Allowed to every user with the Permission, not only the Owner. The Alert Group becomes firing without an Owner. Refused with the code `not_acknowledged`, and `alert_group_attached` on an attached Alert Group.
  * @summary Unacknowledge
  */
 export const unacknowledgeAlertGroup = async (alertGroupId: string, options?: Parameters<typeof apiFetch>[1]): Promise<CommandResult> => {
@@ -1495,7 +1495,7 @@ export const useUnacknowledgeAlertGroup = <TError = UnauthorizedResponse | Forbi
 }
 
 /**
- * Resolves by the user, with an optional Note recorded in the same request. Refused with the code `already_resolved`.
+ * Resolves by the user, with an optional Note recorded in the same request. Refused with the code `already_resolved`, and `alert_group_attached` on an attached Alert Group. The Alert Groups attached to it are resolved with it by the same person (`resolved_with`).
  * @summary Resolve
  */
 export const resolveAlertGroup = async (alertGroupId: string,
@@ -1658,7 +1658,7 @@ export const useUnresolveAlertGroup = <TError = UnauthorizedResponse | Forbidden
 }
 
 /**
- * A Snooze until a future time (`until`), with no end (`no_end: true`) or until a Snooze preset (`preset`), chosen explicitly. A preset's end is computed when the Command runs and stored as an instant. Allowed from firing, acknowledged and snoozed.
+ * A Snooze until a future time (`until`), with no end (`no_end: true`) or until a Snooze preset (`preset`), chosen explicitly. A preset's end is computed when the Command runs and stored as an instant. Allowed from firing, acknowledged and snoozed; refused with the code `alert_group_attached` on an attached Alert Group.
  * @summary Snooze
  */
 export const snoozeAlertGroup = async (alertGroupId: string,
@@ -1747,7 +1747,7 @@ export const useSnoozeAlertGroup = <TError = BadRequestResponse | UnauthorizedRe
 }
 
 /**
- * The Alert Group becomes firing without an Owner. Refused with the code `not_snoozed`.
+ * The Alert Group becomes firing without an Owner. Refused with the code `not_snoozed`, and `alert_group_attached` on an attached Alert Group.
  * @summary Unsnooze
  */
 export const unsnoozeAlertGroup = async (alertGroupId: string, options?: Parameters<typeof apiFetch>[1]): Promise<CommandResult> => {

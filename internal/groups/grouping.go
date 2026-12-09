@@ -116,14 +116,17 @@ func (s *Service) AlertChanges(ctx context.Context, tx ingestdb.DBTX, changes []
 	q := s.queries(tx)
 	e := s.newEngine(q, tx)
 	e.tryJoin = true
-	err := e.changes(ctx, changes)
+	// The engine's Alert Groups are the transaction's registry of lock, so that following and the endings of an
+	// attachment change the Groups it holds (C-37.FR-3); the rollback to the savepoint releases the locks taken since,
+	// and the redo starts with a registry of its own.
+	err := e.changes(withHeld(ctx, e.groups), changes)
 	if errors.Is(err, errNeedsCounter) {
 		if err := q.RollbackGrouping(ctx); err != nil {
 			return ingest.Routed{}, fmt.Errorf("roll grouping back: %w", err)
 		}
 		first := e
 		e = s.newEngine(q, tx)
-		err = e.changes(ctx, changes)
+		err = e.changes(withHeld(ctx, e.groups), changes)
 		// The restamp before the savepoint stays: the Alerts it moved are now on the Default route, which the redo
 		// finds without moving them, so the Default route is still reported as having taken Alerts.
 		if first.restamps && !e.restamps {
