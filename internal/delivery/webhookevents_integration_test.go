@@ -107,6 +107,12 @@ func TestAttachWebhookEventsOnPostgreSQL(t *testing.T) {
 		l.fire(t, "{}:{alertname=\"Kept\"}", "Kept")
 		l.fire(t, "{}:{alertname=\"Gone\"}", "Gone")
 		l.fire(t, "{}:{alertname=\"Alone\"}", "Alone")
+		if n := l.count(t, `SELECT count(*) FROM alert_groups WHERE title IN ('Main', 'Kept', 'Gone', 'Alone')`); n != 4 {
+			var failed string
+			_ = l.d.Pool.QueryRow(t.Context(), `SELECT coalesce(string_agg(processing_error, '; '), '')
+				FROM stored_snapshots WHERE state = 'failed'`).Scan(&failed)
+			t.Fatalf("%d alert groups; failed snapshots: %s; log:\n%s", n, failed, l.log)
+		}
 		main, kept, gone, alone := l.group(t, "Main"), l.group(t, "Kept"), l.group(t, "Gone"), l.group(t, "Alone")
 		ctx := t.Context()
 		for _, g := range []string{kept, gone} {

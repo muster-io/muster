@@ -765,13 +765,14 @@ func TestIntegrationAttachedList(t *testing.T) {
 			want []string
 			all  int64
 		}{
-			"only attached":                  {groups.Filter{Attached: &yes}, []string{b, a}, 2},
-			"none attached":                  {groups.Filter{Attached: &no}, []string{other, main}, 2},
-			"attached to main":               {groups.Filter{AttachedTo: main}, []string{b, a}, 2},
-			"attached to main, by Route":     {groups.Filter{AttachedTo: main, Routes: []string{pay.PublicID}}, []string{b, a}, 2},
-			"attached to main, none":         {groups.Filter{AttachedTo: main, Attached: &no}, []string{}, 0},
-			"attached to other":              {groups.Filter{AttachedTo: other}, []string{}, 0},
-			"attached to main, acknowledged": {groups.Filter{AttachedTo: main, Statuses: []groups.Status{groups.StatusAcknowledged}}, []string{}, 0},
+			"only attached":              {groups.Filter{Attached: &yes}, []string{b, a}, 2},
+			"none attached":              {groups.Filter{Attached: &no}, []string{other, main}, 2},
+			"attached to main":           {groups.Filter{AttachedTo: main}, []string{b, a}, 2},
+			"attached to main, by Route": {groups.Filter{AttachedTo: main, Routes: []string{pay.PublicID}}, []string{b, a}, 2},
+			"attached to main, none":     {groups.Filter{AttachedTo: main, Attached: &no}, []string{}, 0},
+			"attached to other":          {groups.Filter{AttachedTo: other}, []string{}, 0},
+			// The counts are per status tab and ignore the status, as the list's tabs count the other filters.
+			"attached to main, acknowledged": {groups.Filter{AttachedTo: main, Statuses: []groups.Status{groups.StatusAcknowledged}}, []string{}, 2},
 		} {
 			if got := ids(list(c.f, 50, nil)); !slices.Equal(got, c.want) {
 				t.Errorf("%s: %v, want %v", name, got, c.want)
