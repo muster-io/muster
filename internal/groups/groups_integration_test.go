@@ -3648,6 +3648,200 @@ func TestIntegrationAttach(t *testing.T) {
 	})
 }
 
+// TestIntegrationFollow is S-203 on PostgreSQL. #low and #high of the Route payments, created before and after #main
+// of the Route db, are attached to it. Ivan's Acknowledge of #main is followed by both, with status_followed by the
+// system and no Audit log entry of theirs, through the CHECKs of alert_groups (C-37.FR-5, C-37.AC-3); the Acknowledge of
+// an attached one is refused with alert_group_attached (C-37.FR-9). His resolve of #main resolves both with him as the
+// resolver, sets resolved_with and ends the attachment, with their Grace periods (C-37.FR-6, C-37.AC-5). When the
+// system resolves another main Alert Group while its attached one fires, that one is detached with the reason and
+// stays acknowledged, and the main one records alert_group_detached; an attached Alert Group whose own Alerts resolve
+// is resolved by the system and its main one records alert_group_detached. A critical Alert joining an attached,
+// acknowledged warning Alert Group records Quiet entries only and leaves it acknowledged (C-37.FR-7, C-37.AC-7).
+func TestIntegrationFollow(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		e.route(t, "db", "db", "alertname", "pod")
+		e.route(t, "payments", "pay", "alertname", "pod")
+		ivan := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAJ1", "ivan"), "SRAAAAAAAAAAJ1"),
+			Transport: audit.TransportAPI, Permissions: []auth.Permission{groups.PermissionAcknowledge,
+				groups.PermissionResolve, groups.PermissionSnooze, groups.PermissionAttach}}
+		const s1 = "2026-10-07T11:00:00Z"
+		fire := func(team, pod, severity string) string {
+			e.process(t, gk, alert("firing", s1, "alertname", "DiskFull", "team", team, "pod", pod, "severity",
+				severity))
+			return e.groupOf(t, pod)
+		}
+		low := fire("pay", "low", "warning")
+		main := fire("db", "main", "warning")
+		high := fire("pay", "high", "warning")
+		for _, g := range []string{low, high} {
+			if _, err := e.groups.Attach(ctx, ivan, g, main); err != nil {
+				t.Fatal(err)
+			}
+		}
+		audits := e.count(t, `SELECT count(*) FROM audit_log`)
+		if _, err := e.groups.Acknowledge(ctx, ivan, main); err != nil {
+			t.Fatal(err)
+		}
+		if n := e.count(t, `SELECT count(*) FROM alert_groups g JOIN timeline_entries x ON x.alert_group_id = g.id
+			JOIN alert_groups m ON m.id = x.other_alert_group_id
+			WHERE g.public_id IN ($1, $2) AND m.public_id = $3 AND g.status = 'acknowledged'
+			AND g.owner_user_id = m.owner_user_id AND g.first_acknowledged_by_user_id = m.owner_user_id
+			AND x.event = 'status_followed' AND x.actor_kind = 'system' AND x.transport = 'system'
+			AND x.loudness = 'quiet' AND x.to_status = 'acknowledged'`, low, high, main); n != 2 {
+			t.Errorf("%d attached alert groups followed the acknowledge", n)
+		}
+		if n := e.count(t, `SELECT count(*) FROM audit_log`); n != audits+1 {
+			t.Errorf("%d audit entries for one acknowledge", n-audits)
+		}
+		if _, err := e.groups.Acknowledge(ctx, ivan, low); groupsCode(err) != groups.CodeAlertGroupAttached {
+			t.Errorf("acknowledge of an attached one = %v", err)
+		}
+		// A critical Alert joins #high, attached and acknowledged.
+		e.process(t, gk, alert("firing", s1, "alertname", "DiskFull", "team", "pay", "pod", "high", "severity",
+			"critical", "job", "rise"))
+		if n := e.count(t, `SELECT count(*) FROM alert_groups WHERE public_id = $1 AND status = 'acknowledged'
+			AND severity_level = 'critical'`, high); n != 1 {
+			t.Error("a critical alert changed the status of the attached alert group")
+		}
+		if n := e.count(t, `SELECT count(*) FROM timeline_entries x JOIN alert_groups g ON g.id = x.alert_group_id
+			WHERE g.public_id = $1 AND x.event IS NOT NULL AND (x.loudness <> 'quiet' OR x.mentions <> '{}')`,
+			high); n != 0 {
+			t.Errorf("%d loud entries on the attached alert group", n)
+		}
+		if n := e.count(t, `SELECT count(*) FROM alert_groups WHERE public_id = $1 AND severity_level = 'warning'`,
+			main); n != 1 {
+			t.Error("the main alert group took the critical alert of an attached one")
+		}
+		// Ivan resolves #main.
+		if _, err := e.groups.Resolve(ctx, ivan, main, nil); err != nil {
+			t.Fatal(err)
+		}
+		if n := e.count(t, `SELECT count(*) FROM alert_groups g JOIN alert_groups m ON m.id = g.resolved_with_id
+			WHERE g.public_id IN ($1, $2) AND m.public_id = $3 AND g.status = 'resolved'
+			AND g.resolved_by_kind = 'user' AND g.resolved_by_user_id = m.resolved_by_user_id
+			AND g.attached_to_id IS NULL AND g.grace_deadline IS NOT NULL`, low, high, main); n != 2 {
+			t.Errorf("%d attached alert groups resolved with the main one", n)
+		}
+		if v, err := e.groups.Get(ctx, low); err != nil || v.ResolvedWith == nil || v.ResolvedWith.PublicID != main {
+			t.Errorf("resolved_with %+v, %v", v.ResolvedWith, err)
+		}
+
+		// The system resolves #m2 while #c2 fires: #c2 is detached; #c3's own Alert resolves: it resolves.
+		m2, c2 := fire("db", "m2", "warning"), fire("pay", "c2", "warning")
+		m3, c3 := fire("db", "m3", "warning"), fire("pay", "c3", "warning")
+		for _, p := range [][2]string{{c2, m2}, {c3, m3}} {
+			if _, err := e.groups.Attach(ctx, ivan, p[0], p[1]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := e.groups.Acknowledge(ctx, ivan, m2); err != nil {
+			t.Fatal(err)
+		}
+		e.process(t, gk, alert("resolved", s1, "alertname", "DiskFull", "team", "db", "pod", "m2", "severity",
+			"warning"), alert("resolved", s1, "alertname", "DiskFull", "team", "pay", "pod", "c3", "severity",
+			"warning"))
+		var number int64
+		if err := e.d.Pool.QueryRow(ctx, `SELECT number FROM alert_groups WHERE public_id = $1`, m2).Scan(
+			&number); err != nil {
+			t.Fatal(err)
+		}
+		if n := e.count(t, `SELECT count(*) FROM alert_groups g JOIN timeline_entries x ON x.alert_group_id = g.id
+			WHERE g.public_id = $1 AND g.status = 'acknowledged' AND g.attached_to_id IS NULL AND x.event = 'detached'
+			AND x.reason = $2 AND x.actor_kind = 'system'`, c2, fmt.Sprintf("#%d resolved by itself", number)); n != 1 {
+			t.Errorf("the system detached #%s %d times", c2, n)
+		}
+		for _, p := range [][2]string{{m2, c2}, {m3, c3}} {
+			if n := e.count(t, `SELECT count(*) FROM timeline_entries x JOIN alert_groups m ON m.id = x.alert_group_id
+				JOIN alert_groups g ON g.id = x.other_alert_group_id
+				WHERE m.public_id = $1 AND g.public_id = $2 AND x.event = 'alert_group_detached'
+				AND x.actor_kind = 'system'`, p[0], p[1]); n != 1 {
+				t.Errorf("%s recorded alert_group_detached for %s %d times", p[0], p[1], n)
+			}
+		}
+		if n := e.count(t, `SELECT count(*) FROM alert_groups WHERE public_id = $1 AND status = 'resolved'
+			AND resolved_by_kind = 'system' AND attached_to_id IS NULL`, c3); n != 1 {
+			t.Error("the attached alert group whose alerts resolved is not resolved on its own")
+		}
+		if n := e.count(t, `SELECT count(*) FROM alert_groups a JOIN alert_groups m ON m.id = a.attached_to_id
+			WHERE m.status = 'resolved' OR a.status = 'resolved'`); n != 0 {
+			t.Errorf("%d attachments outlived a resolve", n)
+		}
+	})
+}
+
+// TestIntegrationFollowConcurrently is C-37.FR-3 on PostgreSQL, run after run: an Acknowledge of a main Alert Group
+// whose attached Alert Groups have lower and higher ids, a Detach of one of them, a resolve of the main Alert Group by
+// the system together with an Alert of another attached one, and an Attach of an Alert Group with a lower id than its
+// main one while a Snapshot changes both — the pair that locks in opposite orders when the Snapshot's statement saw no
+// attachment — all at once. None fails with an error: a deadlock that PostgreSQL breaks is run again, by the Commands
+// and by Snapshot processing; a Command finds at most a refusal of a state the others reached first. At the end no
+// Alert Group is attached to a resolved one or resolved while attached, and every attached Alert Group has its main
+// Alert Group's status and Owner.
+func TestIntegrationFollowConcurrently(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		e.route(t, "db", "db", "alertname", "pod")
+		e.route(t, "payments", "pay", "alertname", "pod")
+		ivan := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAJ1", "ivan"), "SRAAAAAAAAAAJ1"),
+			Transport: audit.TransportAPI, Permissions: []auth.Permission{groups.PermissionAcknowledge,
+				groups.PermissionResolve, groups.PermissionAttach}}
+		const s1 = "2026-10-07T11:00:00Z"
+		firing := func(team, pod string) string {
+			return alert("firing", s1, "alertname", "DiskFull", "team", team, "pod", pod)
+		}
+		for run := range 8 {
+			name := func(x string) string { return fmt.Sprintf("%s%d", x, run) }
+			key := fmt.Sprintf(`{}:{run=\"%d\"}`, run)
+			e.process(t, key, firing("pay", name("low")), firing("pay", name("late")))
+			e.process(t, key, firing("db", name("main")))
+			e.process(t, key, firing("pay", name("high")), firing("pay", name("gone")))
+			low, late, main := e.groupOf(t, name("low")), e.groupOf(t, name("late")), e.groupOf(t, name("main"))
+			high, gone := e.groupOf(t, name("high")), e.groupOf(t, name("gone"))
+			for _, g := range []string{low, high, gone} {
+				if _, err := e.groups.Attach(ctx, ivan, g, main); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The Snapshot resolves #main and #gone by the system and changes the annotations of #late and #main.
+			changed := func(pod string) string {
+				return `{"status":"firing","labels":{"alertname":"DiskFull","team":"pay","pod":"` + pod +
+					`"},"annotations":{"summary":"run ` + fmt.Sprint(run) + `"},"startsAt":"` + s1 + `"}`
+			}
+			e.storeSnapshot(t, key, alert("resolved", s1, "alertname", "DiskFull", "team", "db", "pod", name("main")),
+				alert("resolved", s1, "alertname", "DiskFull", "team", "pay", "pod", name("gone")), changed(name("late")))
+			var wg sync.WaitGroup
+			errs := make([]error, 4)
+			wg.Go(func() { _, errs[0] = e.groups.Acknowledge(ctx, ivan, main) })
+			wg.Go(func() { _, errs[1] = e.groups.Detach(ctx, ivan, low) })
+			wg.Go(func() { errs[2] = e.drain(ctx) })
+			wg.Go(func() { _, errs[3] = e.groups.Attach(ctx, ivan, late, main) })
+			wg.Wait()
+			for i, err := range errs {
+				switch groupsCode(err) {
+				case "", groups.CodeAlreadyResolved, groups.CodeNotAttached, groups.CodeMainResolved:
+				default:
+					t.Fatalf("run %d: step %d failed: %v", run, i, err)
+				}
+			}
+			if n := e.count(t, `SELECT count(*) FROM alert_groups a JOIN alert_groups m ON m.id = a.attached_to_id
+				WHERE m.status = 'resolved' OR a.status = 'resolved' OR a.status <> m.status
+				OR a.owner_user_id IS DISTINCT FROM m.owner_user_id`); n != 0 {
+				t.Fatalf("run %d: %d attachments out of step", run, n)
+			}
+			if n := e.count(t, `SELECT count(*) FROM alert_groups WHERE public_id = $1 AND status = 'resolved'`,
+				main); n != 1 {
+				t.Fatalf("run %d: the main alert group is not resolved", run)
+			}
+			if n := e.count(t, `SELECT count(*) FROM stored_snapshots WHERE state = 'failed'`); n != 0 {
+				t.Fatalf("run %d: %d snapshots failed", run, n)
+			}
+		}
+	})
+}
+
 // groupsCode is the code of a refusal of the dispatcher, empty for none, and the error otherwise.
 func groupsCode(err error) string {
 	if r, ok := errors.AsType[*groups.RefusedError](err); ok {

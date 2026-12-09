@@ -7,6 +7,7 @@ package groups_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,12 +15,85 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/muster-io/muster/internal/audit"
+	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/groups/dbgen"
 )
+
+// TestIntegrationWalkLocksMainsFirst is C-37.FR-3 for the walks of the open Alert Group updates on PostgreSQL: a walk
+// of a Route lists its attached Alert Groups as any open one, and its batch locks them through LockGroups, which takes
+// the main Alert Group of each attached one in the same statement, right before it — #c attached to #m locks as x, m,
+// c, though #c has the lowest id — so that the main Alert Group is locked while the batch holds the attached one. An
+// Acknowledge of #m then waits for the batch and, once it committed, is followed by both attached Alert Groups.
+func TestIntegrationWalkLocksMainsFirst(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		r1 := e.route(t, "one", "one", "alertname").ID
+		rows := map[string]*row{}
+		for i, name := range []string{"c", "x", "m", "c2"} {
+			r := &row{number: int64(i + 1), route: r1, ints: []int64{e.intID}, severity: "warning", status: "firing",
+				created: t0, changed: t0, labels: map[string]string{"alertname": name}, title: name}
+			e.insert(t, r)
+			rows[name] = r
+		}
+		for _, c := range []string{"c", "c2"} {
+			if _, err := e.d.Pool.Exec(ctx, `UPDATE alert_groups SET attached_to_id = $1 WHERE id = $2`, rows["m"].id,
+				rows[c].id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		batch, err := dbgen.New(e.d.Pool).ListOpenGroupsOfRouteAfter(ctx, dbgen.ListOpenGroupsOfRouteAfterParams{
+			OrgID: e.orgID, RouteID: r1, Lim: 2})
+		if err != nil || !slices.Equal(batch, []int64{rows["c"].id, rows["x"].id}) {
+			t.Fatalf("the first batch %v, %v", batch, err)
+		}
+		tx, err := e.d.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		locked, err := dbgen.New(tx).LockGroups(ctx, dbgen.LockGroupsParams{OrgID: e.orgID, Ids: batch})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var order []int64
+		for _, r := range locked {
+			order = append(order, r.ID)
+		}
+		if !slices.Equal(order, []int64{rows["x"].id, rows["m"].id, rows["c"].id}) {
+			t.Fatalf("locked %v, want x, m, c", order)
+		}
+		_, err = e.d.Pool.Exec(ctx, `SELECT id FROM alert_groups WHERE id = $1 FOR NO KEY UPDATE NOWAIT`, rows["m"].id)
+		if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.Code != "55P03" {
+			t.Fatalf("the main alert group is not locked: %v", err)
+		}
+		ivan := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAJ1", "ivan"), "SRAAAAAAAAAAJ1"),
+			Transport: audit.TransportAPI, Permissions: []auth.Permission{groups.PermissionAcknowledge}}
+		done := make(chan error, 1)
+		go func() {
+			_, err := e.groups.Acknowledge(ctx, ivan, rows["m"].publicID)
+			done <- err
+		}()
+		e.waitForLock(t, "LockGroups")
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if n := e.count(t, `SELECT count(*) FROM alert_groups a JOIN alert_groups m ON m.id = a.attached_to_id
+			WHERE m.id = $1 AND a.status = 'acknowledged' AND a.owner_user_id = m.owner_user_id`,
+			rows["m"].id); n != 2 {
+			t.Errorf("%d attached alert groups followed the acknowledge", n)
+		}
+	})
+}
 
 // TestIntegrationWalksTakeQueuedFinalEdits is C-12.FR-12 and C-26.FR-9 for the lists of the open Alert Group updates
 // on PostgreSQL: besides the open Alert Groups of its scope, each walk lists the resolved ones in its scope whose final

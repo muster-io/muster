@@ -40,6 +40,7 @@ export function alertGroup(overrides: Partial<AlertGroup> = {}): AlertGroup {
     maintenance_windows: [],
     attached_to: null,
     attached_count: 0,
+    resolved_with: null,
     ...overrides,
   };
 }

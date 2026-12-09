@@ -322,4 +322,22 @@ func TestGatewayAcknowledge(t *testing.T) {
 	if got := owner(g9); got != "acknowledged petr" {
 		t.Errorf("g9 %s", got)
 	}
+
+	// A call to petr about an Alert Group that ivan then attaches to g2, which he owns: it follows g2, and petr's
+	// acknowledgement is answered as for an Alert Group someone owns, never a Takeover (C-37.FR-9, C-30.FR-6).
+	g10 := group(10)
+	advance(t, r, 61)
+	tenth := e.sentCall(r, petr.id, g10)
+	ivan.session.json(http.MethodPost, "/api/v1/alert-groups/"+g10+"/attach", `{"main_alert_group_id":"`+g2+`"}`,
+		http.StatusOK)
+	if got := e.answerTo(e.acknowledge(tenth.ID, "")); got != "Already taken by Ivan" {
+		t.Errorf("the answer for an attached alert group %q", got)
+	}
+	if got := owner(g10); got != "acknowledged ivan" {
+		t.Errorf("g10 %s", got)
+	}
+	if n := e.logged("command_refused", map[string]string{"group": g10, "transport": "gateway",
+		"code": "owned_by_other", "actor": petr.id}); n != 1 {
+		t.Errorf("%d refusals of the attached alert group logged", n)
+	}
 }

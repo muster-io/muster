@@ -24,11 +24,16 @@ func snoozeDeadline(g *Group) *time.Time {
 // syncSnoozeTimer keeps the snooze_end timer of g with its Snooze after a change (C-09.FR-12): a Snooze with an end
 // that starts or moves sets the timer at that end, and one that ends — Unsnooze, Acknowledge, Resolve, a resolution by
 // the system, a rise to Urgent, the end itself — or that no longer has an end stops it. before is the deadline
-// snoozeDeadline gave before the change.
-func (d *dispatcher) syncSnoozeTimer(ctx context.Context, q Queries, g *Group, before *time.Time, now time.Time) error {
+// snoozeDeadline gave before the change. Without starts — the Snooze an attached Alert Group follows, which ends with
+// its main Alert Group's (C-37.FR-5) — it sets none.
+func (d *dispatcher) syncSnoozeTimer(ctx context.Context, q Queries, g *Group, before *time.Time, now time.Time,
+	starts bool) error {
 	after := snoozeDeadline(g)
 	switch {
 	case after != nil && (before == nil || !before.Equal(*after)):
+		if !starts {
+			return nil
+		}
 		return setTimer(ctx, q, d.orgID, g.ID, TimerSnoozeEnd, *after, now)
 	case after == nil && before != nil:
 		return stopTimer(ctx, q, d.orgID, g.ID, TimerSnoozeEnd)

@@ -1388,8 +1388,11 @@ Serves C-09, C-10, C-17; [ADR-0004](../adr/0004-alert-group-state-machine.md),
 [ADR-0016](../adr/0016-flat-domain-packages-command-layer-and-architecture-lints.md). Written only by `groups`, through
 the dispatcher; every command and system transition locks the Alert Group row (`SELECT ... FOR NO KEY UPDATE`), which
 serializes commands on one Alert Group (C-10.FR-10). Rows are locked in one order: the Route's row and its membership
-advisory lock, `alert_groups` by id, the membership advisory locks of its Teams by id and the Route's `storms` row, then
-`deliveries`, then `thread_replies`; how the
+advisory lock, `alert_groups` by id — each main Alert Group right before the Alert Groups attached to it, those by id,
+in the one statement `LockGroups`, which locks the main Alert Group of every attached one asked for, and following
+locks a main Alert Group's attached ones after it (C-37.FR-3) — the membership advisory locks of its Teams by id and
+the Route's `storms` row, then `deliveries`, then `thread_replies`; an attachment that commits while a statement waits
+for its locks can still cross two transactions, one of which PostgreSQL ends and runs again; how the
 Alert Group locks interleave with the Route and Storm locks differs between the dispatcher and a change of a Route's
 Destinations, as `internal/delivery/worker.go` describes. PostgreSQL re-checks the foreign keys of a row that its own
 transaction updates a second time (or updates after inserting it), taking `FOR KEY SHARE` on each referenced row, which

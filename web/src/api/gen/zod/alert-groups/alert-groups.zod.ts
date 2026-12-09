@@ -52,6 +52,7 @@ export const listAlertGroupsResponseItemsItemResolutionActorIdRegExp = new RegEx
 export const listAlertGroupsResponseItemsItemMaintenanceWindowsItemIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const listAlertGroupsResponseItemsItemMaintenanceWindowsItemObjectIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const listAlertGroupsResponseItemsItemAttachedToOneIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const listAlertGroupsResponseItemsItemResolvedWithOneIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const listAlertGroupsResponseItemsItemNoticesItemRelatedAlertGroupIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const listAlertGroupsResponseItemsItemLinksItemLinkRuleIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const listAlertGroupsResponseItemsItemEscalationChainsItemRunIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -144,6 +145,11 @@ export const ListAlertGroupsResponse = zod.object({
   "title": zod.string().optional().describe('The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.')
 }),zod.null()]).describe('The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1); null while it lives on its own. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there. Changes arrive as the `alert-group` hint.'),
   "attached_count": zod.int().describe('How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16); 0 in the items of `listAlertGroups` until a later version of 0.2.x reads it there.'),
+  "resolved_with": zod.union([zod.object({
+  "id": zod.string().regex(listAlertGroupsResponseItemsItemResolvedWithOneIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "number": zod.int().describe('The `#N` of the Alert Group.'),
+  "title": zod.string().optional().describe('The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.')
+}),zod.null()]).describe('The main Alert Group, with its title, whose resolve by a person resolved it while it was attached ("Resolved with #{M}", C-37.FR-6, FR-14); null otherwise, once an Unresolve lets it live on its own, and once retention deleted that Alert Group. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there.'),
   "next_notice": zod.object({
   "kind": zod.enum(['ack_timeout', 'reminder']),
   "at": zod.iso.datetime({"offset":true})
@@ -499,6 +505,7 @@ export const getAlertGroupResponseResolutionActorIdRegExp = new RegExp('^[A-HJKM
 export const getAlertGroupResponseMaintenanceWindowsItemIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const getAlertGroupResponseMaintenanceWindowsItemObjectIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const getAlertGroupResponseAttachedToOneIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const getAlertGroupResponseResolvedWithOneIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const getAlertGroupResponseNoticesItemRelatedAlertGroupIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const getAlertGroupResponseLinksItemLinkRuleIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const getAlertGroupResponseEscalationChainsItemRunIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -590,6 +597,11 @@ export const GetAlertGroupResponse = zod.object({
   "title": zod.string().optional().describe('The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.')
 }),zod.null()]).describe('The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1); null while it lives on its own. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there. Changes arrive as the `alert-group` hint.'),
   "attached_count": zod.int().describe('How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16); 0 in the items of `listAlertGroups` until a later version of 0.2.x reads it there.'),
+  "resolved_with": zod.union([zod.object({
+  "id": zod.string().regex(getAlertGroupResponseResolvedWithOneIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "number": zod.int().describe('The `#N` of the Alert Group.'),
+  "title": zod.string().optional().describe('The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.')
+}),zod.null()]).describe('The main Alert Group, with its title, whose resolve by a person resolved it while it was attached ("Resolved with #{M}", C-37.FR-6, FR-14); null otherwise, once an Unresolve lets it live on its own, and once retention deleted that Alert Group. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there.'),
   "next_notice": zod.object({
   "kind": zod.enum(['ack_timeout', 'reminder']),
   "at": zod.iso.datetime({"offset":true})
@@ -1262,7 +1274,7 @@ export const ListAlertGroupDeliveriesResponse = zod.object({
 })
 
 /**
- * From firing or snoozed: the caller becomes the Owner and a Snooze ends. By the current Owner it changes nothing (`outcome` `unchanged`). By another user it is a Takeover: ownership moves, a Loud event mentions the previous Owner. A Personal access token acts as its User and may; a Service account token cannot become an Owner and is refused with `409` `command-refused` and the code `owner_must_be_user`. Other refusals: `already_resolved`.
+ * From firing or snoozed: the caller becomes the Owner and a Snooze ends. By the current Owner it changes nothing (`outcome` `unchanged`). By another user it is a Takeover: ownership moves, a Loud event mentions the previous Owner. A Personal access token acts as its User and may; a Service account token cannot become an Owner and is refused with `409` `command-refused` and the code `owner_must_be_user`. Other refusals: `already_resolved`, and `alert_group_attached` on an attached Alert Group, which follows its main Alert Group.
  * @summary Acknowledge
  */
 export const acknowledgeAlertGroupPathAlertGroupIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -1282,6 +1294,7 @@ export const acknowledgeAlertGroupResponseAlertGroupResolutionActorIdRegExp = ne
 export const acknowledgeAlertGroupResponseAlertGroupMaintenanceWindowsItemIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const acknowledgeAlertGroupResponseAlertGroupMaintenanceWindowsItemObjectIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const acknowledgeAlertGroupResponseAlertGroupAttachedToOneIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const acknowledgeAlertGroupResponseAlertGroupResolvedWithOneIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const acknowledgeAlertGroupResponseAlertGroupNoticesItemRelatedAlertGroupIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const acknowledgeAlertGroupResponseAlertGroupLinksItemLinkRuleIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const acknowledgeAlertGroupResponseAlertGroupEscalationChainsItemRunIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -1375,6 +1388,11 @@ export const AcknowledgeAlertGroupResponse = zod.object({
   "title": zod.string().optional().describe('The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.')
 }),zod.null()]).describe('The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1); null while it lives on its own. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there. Changes arrive as the `alert-group` hint.'),
   "attached_count": zod.int().describe('How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16); 0 in the items of `listAlertGroups` until a later version of 0.2.x reads it there.'),
+  "resolved_with": zod.union([zod.object({
+  "id": zod.string().regex(acknowledgeAlertGroupResponseAlertGroupResolvedWithOneIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "number": zod.int().describe('The `#N` of the Alert Group.'),
+  "title": zod.string().optional().describe('The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.')
+}),zod.null()]).describe('The main Alert Group, with its title, whose resolve by a person resolved it while it was attached ("Resolved with #{M}", C-37.FR-6, FR-14); null otherwise, once an Unresolve lets it live on its own, and once retention deleted that Alert Group. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there.'),
   "next_notice": zod.object({
   "kind": zod.enum(['ack_timeout', 'reminder']),
   "at": zod.iso.datetime({"offset":true})
@@ -1463,7 +1481,7 @@ export const AcknowledgeAlertGroupResponse = zod.object({
 })
 
 /**
- * Allowed to every user with the Permission, not only the Owner. The Alert Group becomes firing without an Owner. Refused with the code `not_acknowledged`.
+ * Allowed to every user with the Permission, not only the Owner. The Alert Group becomes firing without an Owner. Refused with the code `not_acknowledged`, and `alert_group_attached` on an attached Alert Group.
  * @summary Unacknowledge
  */
 export const unacknowledgeAlertGroupPathAlertGroupIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -1483,6 +1501,7 @@ export const unacknowledgeAlertGroupResponseAlertGroupResolutionActorIdRegExp = 
 export const unacknowledgeAlertGroupResponseAlertGroupMaintenanceWindowsItemIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const unacknowledgeAlertGroupResponseAlertGroupMaintenanceWindowsItemObjectIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const unacknowledgeAlertGroupResponseAlertGroupAttachedToOneIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const unacknowledgeAlertGroupResponseAlertGroupResolvedWithOneIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const unacknowledgeAlertGroupResponseAlertGroupNoticesItemRelatedAlertGroupIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const unacknowledgeAlertGroupResponseAlertGroupLinksItemLinkRuleIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const unacknowledgeAlertGroupResponseAlertGroupEscalationChainsItemRunIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -1576,6 +1595,11 @@ export const UnacknowledgeAlertGroupResponse = zod.object({
   "title": zod.string().optional().describe('The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.')
 }),zod.null()]).describe('The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1); null while it lives on its own. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there. Changes arrive as the `alert-group` hint.'),
   "attached_count": zod.int().describe('How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16); 0 in the items of `listAlertGroups` until a later version of 0.2.x reads it there.'),
+  "resolved_with": zod.union([zod.object({
+  "id": zod.string().regex(unacknowledgeAlertGroupResponseAlertGroupResolvedWithOneIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "number": zod.int().describe('The `#N` of the Alert Group.'),
+  "title": zod.string().optional().describe('The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.')
+}),zod.null()]).describe('The main Alert Group, with its title, whose resolve by a person resolved it while it was attached ("Resolved with #{M}", C-37.FR-6, FR-14); null otherwise, once an Unresolve lets it live on its own, and once retention deleted that Alert Group. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there.'),
   "next_notice": zod.object({
   "kind": zod.enum(['ack_timeout', 'reminder']),
   "at": zod.iso.datetime({"offset":true})
@@ -1664,7 +1688,7 @@ export const UnacknowledgeAlertGroupResponse = zod.object({
 })
 
 /**
- * Resolves by the user, with an optional Note recorded in the same request. Refused with the code `already_resolved`.
+ * Resolves by the user, with an optional Note recorded in the same request. Refused with the code `already_resolved`, and `alert_group_attached` on an attached Alert Group. The Alert Groups attached to it are resolved with it by the same person (`resolved_with`).
  * @summary Resolve
  */
 export const resolveAlertGroupPathAlertGroupIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -1692,6 +1716,7 @@ export const resolveAlertGroupResponseAlertGroupResolutionActorIdRegExp = new Re
 export const resolveAlertGroupResponseAlertGroupMaintenanceWindowsItemIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const resolveAlertGroupResponseAlertGroupMaintenanceWindowsItemObjectIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const resolveAlertGroupResponseAlertGroupAttachedToOneIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const resolveAlertGroupResponseAlertGroupResolvedWithOneIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const resolveAlertGroupResponseAlertGroupNoticesItemRelatedAlertGroupIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const resolveAlertGroupResponseAlertGroupLinksItemLinkRuleIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const resolveAlertGroupResponseAlertGroupEscalationChainsItemRunIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -1785,6 +1810,11 @@ export const ResolveAlertGroupResponse = zod.object({
   "title": zod.string().optional().describe('The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.')
 }),zod.null()]).describe('The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1); null while it lives on its own. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there. Changes arrive as the `alert-group` hint.'),
   "attached_count": zod.int().describe('How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16); 0 in the items of `listAlertGroups` until a later version of 0.2.x reads it there.'),
+  "resolved_with": zod.union([zod.object({
+  "id": zod.string().regex(resolveAlertGroupResponseAlertGroupResolvedWithOneIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "number": zod.int().describe('The `#N` of the Alert Group.'),
+  "title": zod.string().optional().describe('The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.')
+}),zod.null()]).describe('The main Alert Group, with its title, whose resolve by a person resolved it while it was attached ("Resolved with #{M}", C-37.FR-6, FR-14); null otherwise, once an Unresolve lets it live on its own, and once retention deleted that Alert Group. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there.'),
   "next_notice": zod.object({
   "kind": zod.enum(['ack_timeout', 'reminder']),
   "at": zod.iso.datetime({"offset":true})
@@ -1893,6 +1923,7 @@ export const unresolveAlertGroupResponseAlertGroupResolutionActorIdRegExp = new 
 export const unresolveAlertGroupResponseAlertGroupMaintenanceWindowsItemIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const unresolveAlertGroupResponseAlertGroupMaintenanceWindowsItemObjectIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const unresolveAlertGroupResponseAlertGroupAttachedToOneIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const unresolveAlertGroupResponseAlertGroupResolvedWithOneIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const unresolveAlertGroupResponseAlertGroupNoticesItemRelatedAlertGroupIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const unresolveAlertGroupResponseAlertGroupLinksItemLinkRuleIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const unresolveAlertGroupResponseAlertGroupEscalationChainsItemRunIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -1986,6 +2017,11 @@ export const UnresolveAlertGroupResponse = zod.object({
   "title": zod.string().optional().describe('The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.')
 }),zod.null()]).describe('The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1); null while it lives on its own. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there. Changes arrive as the `alert-group` hint.'),
   "attached_count": zod.int().describe('How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16); 0 in the items of `listAlertGroups` until a later version of 0.2.x reads it there.'),
+  "resolved_with": zod.union([zod.object({
+  "id": zod.string().regex(unresolveAlertGroupResponseAlertGroupResolvedWithOneIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "number": zod.int().describe('The `#N` of the Alert Group.'),
+  "title": zod.string().optional().describe('The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.')
+}),zod.null()]).describe('The main Alert Group, with its title, whose resolve by a person resolved it while it was attached ("Resolved with #{M}", C-37.FR-6, FR-14); null otherwise, once an Unresolve lets it live on its own, and once retention deleted that Alert Group. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there.'),
   "next_notice": zod.object({
   "kind": zod.enum(['ack_timeout', 'reminder']),
   "at": zod.iso.datetime({"offset":true})
@@ -2074,7 +2110,7 @@ export const UnresolveAlertGroupResponse = zod.object({
 })
 
 /**
- * A Snooze until a future time (`until`), with no end (`no_end: true`) or until a Snooze preset (`preset`), chosen explicitly. A preset's end is computed when the Command runs and stored as an instant. Allowed from firing, acknowledged and snoozed.
+ * A Snooze until a future time (`until`), with no end (`no_end: true`) or until a Snooze preset (`preset`), chosen explicitly. A preset's end is computed when the Command runs and stored as an instant. Allowed from firing, acknowledged and snoozed; refused with the code `alert_group_attached` on an attached Alert Group.
  * @summary Snooze
  */
 export const snoozeAlertGroupPathAlertGroupIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -2101,6 +2137,7 @@ export const snoozeAlertGroupResponseAlertGroupResolutionActorIdRegExp = new Reg
 export const snoozeAlertGroupResponseAlertGroupMaintenanceWindowsItemIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const snoozeAlertGroupResponseAlertGroupMaintenanceWindowsItemObjectIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const snoozeAlertGroupResponseAlertGroupAttachedToOneIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const snoozeAlertGroupResponseAlertGroupResolvedWithOneIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const snoozeAlertGroupResponseAlertGroupNoticesItemRelatedAlertGroupIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const snoozeAlertGroupResponseAlertGroupLinksItemLinkRuleIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const snoozeAlertGroupResponseAlertGroupEscalationChainsItemRunIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -2194,6 +2231,11 @@ export const SnoozeAlertGroupResponse = zod.object({
   "title": zod.string().optional().describe('The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.')
 }),zod.null()]).describe('The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1); null while it lives on its own. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there. Changes arrive as the `alert-group` hint.'),
   "attached_count": zod.int().describe('How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16); 0 in the items of `listAlertGroups` until a later version of 0.2.x reads it there.'),
+  "resolved_with": zod.union([zod.object({
+  "id": zod.string().regex(snoozeAlertGroupResponseAlertGroupResolvedWithOneIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "number": zod.int().describe('The `#N` of the Alert Group.'),
+  "title": zod.string().optional().describe('The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.')
+}),zod.null()]).describe('The main Alert Group, with its title, whose resolve by a person resolved it while it was attached ("Resolved with #{M}", C-37.FR-6, FR-14); null otherwise, once an Unresolve lets it live on its own, and once retention deleted that Alert Group. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there.'),
   "next_notice": zod.object({
   "kind": zod.enum(['ack_timeout', 'reminder']),
   "at": zod.iso.datetime({"offset":true})
@@ -2282,7 +2324,7 @@ export const SnoozeAlertGroupResponse = zod.object({
 })
 
 /**
- * The Alert Group becomes firing without an Owner. Refused with the code `not_snoozed`.
+ * The Alert Group becomes firing without an Owner. Refused with the code `not_snoozed`, and `alert_group_attached` on an attached Alert Group.
  * @summary Unsnooze
  */
 export const unsnoozeAlertGroupPathAlertGroupIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -2302,6 +2344,7 @@ export const unsnoozeAlertGroupResponseAlertGroupResolutionActorIdRegExp = new R
 export const unsnoozeAlertGroupResponseAlertGroupMaintenanceWindowsItemIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const unsnoozeAlertGroupResponseAlertGroupMaintenanceWindowsItemObjectIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const unsnoozeAlertGroupResponseAlertGroupAttachedToOneIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const unsnoozeAlertGroupResponseAlertGroupResolvedWithOneIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const unsnoozeAlertGroupResponseAlertGroupNoticesItemRelatedAlertGroupIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const unsnoozeAlertGroupResponseAlertGroupLinksItemLinkRuleIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const unsnoozeAlertGroupResponseAlertGroupEscalationChainsItemRunIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -2395,6 +2438,11 @@ export const UnsnoozeAlertGroupResponse = zod.object({
   "title": zod.string().optional().describe('The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.')
 }),zod.null()]).describe('The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1); null while it lives on its own. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there. Changes arrive as the `alert-group` hint.'),
   "attached_count": zod.int().describe('How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16); 0 in the items of `listAlertGroups` until a later version of 0.2.x reads it there.'),
+  "resolved_with": zod.union([zod.object({
+  "id": zod.string().regex(unsnoozeAlertGroupResponseAlertGroupResolvedWithOneIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "number": zod.int().describe('The `#N` of the Alert Group.'),
+  "title": zod.string().optional().describe('The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.')
+}),zod.null()]).describe('The main Alert Group, with its title, whose resolve by a person resolved it while it was attached ("Resolved with #{M}", C-37.FR-6, FR-14); null otherwise, once an Unresolve lets it live on its own, and once retention deleted that Alert Group. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there.'),
   "next_notice": zod.object({
   "kind": zod.enum(['ack_timeout', 'reminder']),
   "at": zod.iso.datetime({"offset":true})
@@ -2582,6 +2630,7 @@ export const answerReminderResponseAlertGroupResolutionActorIdRegExp = new RegEx
 export const answerReminderResponseAlertGroupMaintenanceWindowsItemIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const answerReminderResponseAlertGroupMaintenanceWindowsItemObjectIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const answerReminderResponseAlertGroupAttachedToOneIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const answerReminderResponseAlertGroupResolvedWithOneIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const answerReminderResponseAlertGroupNoticesItemRelatedAlertGroupIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const answerReminderResponseAlertGroupLinksItemLinkRuleIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const answerReminderResponseAlertGroupEscalationChainsItemRunIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -2675,6 +2724,11 @@ export const AnswerReminderResponse = zod.object({
   "title": zod.string().optional().describe('The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.')
 }),zod.null()]).describe('The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1); null while it lives on its own. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there. Changes arrive as the `alert-group` hint.'),
   "attached_count": zod.int().describe('How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16); 0 in the items of `listAlertGroups` until a later version of 0.2.x reads it there.'),
+  "resolved_with": zod.union([zod.object({
+  "id": zod.string().regex(answerReminderResponseAlertGroupResolvedWithOneIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "number": zod.int().describe('The `#N` of the Alert Group.'),
+  "title": zod.string().optional().describe('The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.')
+}),zod.null()]).describe('The main Alert Group, with its title, whose resolve by a person resolved it while it was attached ("Resolved with #{M}", C-37.FR-6, FR-14); null otherwise, once an Unresolve lets it live on its own, and once retention deleted that Alert Group. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there.'),
   "next_notice": zod.object({
   "kind": zod.enum(['ack_timeout', 'reminder']),
   "at": zod.iso.datetime({"offset":true})
@@ -2790,6 +2844,7 @@ export const attachAlertGroupResponseAlertGroupResolutionActorIdRegExp = new Reg
 export const attachAlertGroupResponseAlertGroupMaintenanceWindowsItemIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const attachAlertGroupResponseAlertGroupMaintenanceWindowsItemObjectIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const attachAlertGroupResponseAlertGroupAttachedToOneIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const attachAlertGroupResponseAlertGroupResolvedWithOneIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const attachAlertGroupResponseAlertGroupNoticesItemRelatedAlertGroupIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const attachAlertGroupResponseAlertGroupLinksItemLinkRuleIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const attachAlertGroupResponseAlertGroupEscalationChainsItemRunIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -2883,6 +2938,11 @@ export const AttachAlertGroupResponse = zod.object({
   "title": zod.string().optional().describe('The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.')
 }),zod.null()]).describe('The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1); null while it lives on its own. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there. Changes arrive as the `alert-group` hint.'),
   "attached_count": zod.int().describe('How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16); 0 in the items of `listAlertGroups` until a later version of 0.2.x reads it there.'),
+  "resolved_with": zod.union([zod.object({
+  "id": zod.string().regex(attachAlertGroupResponseAlertGroupResolvedWithOneIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "number": zod.int().describe('The `#N` of the Alert Group.'),
+  "title": zod.string().optional().describe('The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.')
+}),zod.null()]).describe('The main Alert Group, with its title, whose resolve by a person resolved it while it was attached ("Resolved with #{M}", C-37.FR-6, FR-14); null otherwise, once an Unresolve lets it live on its own, and once retention deleted that Alert Group. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there.'),
   "next_notice": zod.object({
   "kind": zod.enum(['ack_timeout', 'reminder']),
   "at": zod.iso.datetime({"offset":true})
@@ -2991,6 +3051,7 @@ export const detachAlertGroupResponseAlertGroupResolutionActorIdRegExp = new Reg
 export const detachAlertGroupResponseAlertGroupMaintenanceWindowsItemIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const detachAlertGroupResponseAlertGroupMaintenanceWindowsItemObjectIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const detachAlertGroupResponseAlertGroupAttachedToOneIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const detachAlertGroupResponseAlertGroupResolvedWithOneIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const detachAlertGroupResponseAlertGroupNoticesItemRelatedAlertGroupIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const detachAlertGroupResponseAlertGroupLinksItemLinkRuleIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const detachAlertGroupResponseAlertGroupEscalationChainsItemRunIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -3084,6 +3145,11 @@ export const DetachAlertGroupResponse = zod.object({
   "title": zod.string().optional().describe('The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.')
 }),zod.null()]).describe('The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1); null while it lives on its own. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there. Changes arrive as the `alert-group` hint.'),
   "attached_count": zod.int().describe('How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16); 0 in the items of `listAlertGroups` until a later version of 0.2.x reads it there.'),
+  "resolved_with": zod.union([zod.object({
+  "id": zod.string().regex(detachAlertGroupResponseAlertGroupResolvedWithOneIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "number": zod.int().describe('The `#N` of the Alert Group.'),
+  "title": zod.string().optional().describe('The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.')
+}),zod.null()]).describe('The main Alert Group, with its title, whose resolve by a person resolved it while it was attached ("Resolved with #{M}", C-37.FR-6, FR-14); null otherwise, once an Unresolve lets it live on its own, and once retention deleted that Alert Group. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there.'),
   "next_notice": zod.object({
   "kind": zod.enum(['ack_timeout', 'reminder']),
   "at": zod.iso.datetime({"offset":true})

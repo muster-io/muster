@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/audit"
@@ -1311,5 +1312,87 @@ func TestSnoozePresets(t *testing.T) {
 	h.db.fail["GetListSettings"] = errBoom
 	if _, err := h.svc.SnoozePresets(t.Context(), alice, ""); !errors.Is(err, errBoom) {
 		t.Errorf("failing = %v", err)
+	}
+}
+
+// TestAttachedRefusals is C-37.FR-9 and C-37.AC-4 in the dispatcher: Acknowledge, Unacknowledge, Resolve, Snooze and
+// Unsnooze of an attached Alert Group, whatever its status, are refused with alert_group_attached naming the main Alert
+// Group as related_alert_group and in the message, before any other precondition — a Service account's Acknowledge
+// included — and change nothing, logging command_refused; Add Note passes; the Acknowledge of a call through a
+// Notification gateway is refused as for an Alert Group someone owns, with owned_by_other and the Owner it follows.
+func TestAttachedRefusals(t *testing.T) {
+	h := newHarness(t)
+	h.people()
+	p := h.pair(t)
+	for _, status := range []string{"firing", "acknowledged", "snoozed"} {
+		switch status {
+		case "acknowledged":
+			ackedByBob(t, h, p)
+		case "snoozed":
+			h.snoozeFor(t, p.m, time.Hour)
+		}
+		for _, cmd := range []Command{CommandAcknowledge, CommandUnacknowledge, CommandResolve, CommandSnooze,
+			CommandUnsnooze} {
+			entries, audits, before := len(h.entriesOf(p.g)), len(h.db.audit), *p.g
+			_, err := h.do(bob, cmd, p.g)
+			r, ok := errors.AsType[*RefusedError](err)
+			if !ok || r.Code != CodeAlertGroupAttached || r.Related == nil || r.Related.Number != p.m.Number ||
+				r.Related.PublicID != p.m.PublicID || r.Detail() != "#2 follows #1; act on #1, or detach it first." {
+				t.Errorf("%s of an attached %s one = %v", cmd, status, err)
+			}
+			if len(h.entriesOf(p.g)) != entries || len(h.db.audit) != audits || p.g.Status != before.Status ||
+				p.g.OwnerUserID != before.OwnerUserID {
+				t.Errorf("a refused %s changed the attached alert group", cmd)
+			}
+		}
+	}
+	if _, err := h.svc.Acknowledge(t.Context(), robot, p.g.PublicID); code(err) != CodeAlertGroupAttached {
+		t.Errorf("a service account's acknowledge = %v", err)
+	}
+	if !strings.Contains(h.log.String(), `"event":"command_refused","command":"resolve","group":"`+p.g.PublicID+
+		`","actor":"SRAAAAAAAAAAB0","transport":"ui","code":"alert_group_attached"`) {
+		t.Errorf("log %s", h.log)
+	}
+	if _, err := h.svc.AddNote(t.Context(), bob, p.g.PublicID, "same cause as #1"); err != nil {
+		t.Errorf("add note = %v", err)
+	}
+	gw := bob
+	gw.Transport, gw.Gateway = audit.TransportGateway, 77
+	_, err := h.svc.Acknowledge(t.Context(), gw, p.g.PublicID)
+	if r, ok := errors.AsType[*RefusedError](err); !ok || r.Code != CodeOwnedByOther || r.OwnerName != "" {
+		t.Errorf("a gateway's acknowledge of a snoozed attached one = %v", err)
+	}
+	h.ok(t)(h.svc.Acknowledge(t.Context(), alice, p.m.PublicID))
+	_, err = h.svc.Acknowledge(t.Context(), gw, p.g.PublicID)
+	if r, ok := errors.AsType[*RefusedError](err); !ok || r.Code != CodeOwnedByOther || r.OwnerName != "Alice" {
+		t.Errorf("a gateway's acknowledge of an acknowledged attached one = %v", err)
+	}
+	h.db.fail["GetGroupRef"] = errBoom
+	if _, err := h.svc.Resolve(t.Context(), bob, p.g.PublicID, nil); !errors.Is(err, errBoom) {
+		t.Errorf("a main alert group that cannot be named = %v", err)
+	}
+}
+
+// TestCommandRunsAgainAfterADeadlock: a Command whose transaction PostgreSQL ended to break a deadlock runs again,
+// which then acknowledges, and one that deadlocks on every run is returned after commandAttempts runs (C-37.FR-3).
+func TestCommandRunsAgainAfterADeadlock(t *testing.T) {
+	h := newHarness(t)
+	h.people()
+	g := h.firing(t, "x")
+	deadlock := &pgconn.PgError{Code: deadlockDetected}
+	h.db.before["GetGroupID"] = func() {
+		h.db.fail["LockGroups"] = deadlock
+		h.db.before["GetGroupID"] = func() { delete(h.db.fail, "LockGroups") }
+	}
+	before := h.db.calls["GetGroupID"]
+	if _, err := h.svc.Acknowledge(t.Context(), bob, g.PublicID); err != nil || g.Status != "acknowledged" ||
+		h.db.calls["GetGroupID"] != before+2 {
+		t.Fatalf("acknowledge after a deadlock = %v, %s after %d runs", err, g.Status, h.db.calls["GetGroupID"]-before)
+	}
+	h.db.fail["LockGroups"] = deadlock
+	before = h.db.calls["GetGroupID"]
+	if _, err := h.svc.Unacknowledge(t.Context(), bob, g.PublicID); !deadlocked(err) ||
+		h.db.calls["GetGroupID"] != before+commandAttempts {
+		t.Errorf("unacknowledge deadlocking every time = %v after %d runs", err, h.db.calls["GetGroupID"]-before)
 	}
 }

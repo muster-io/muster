@@ -92,27 +92,39 @@ SELECT route_id, grace_deadline
 FROM alert_groups
 WHERE org_id = @org_id AND id = @id;
 
--- LockGroups locks Alert Groups for a change, in id order, so that two transactions never wait for each other. The lock
--- is FOR NO KEY UPDATE, as a change never deletes an Alert Group or changes its id: it excludes every other change,
--- but not the FOR KEY SHARE that a foreign-key check of a row referencing the Alert Group takes, such as a delivery
--- row its transaction updates a second time while the dispatcher waits for that row (the lock order of the delivery
--- worker, internal/delivery/worker.go).
+-- LockGroups locks Alert Groups for a change, with the main Alert Group of each attached one among them, in one order,
+-- so that two transactions never wait for each other: each main Alert Group right before the Alert Groups attached to
+-- it, those by id, and every other Alert Group by id (C-37.FR-3) — the order of a Command on a main Alert Group, which
+-- locks it and then, through following, its attached ones by id. The order is that of the statement's snapshot; an
+-- attachment committed while it waits for a lock is the caller's to check (lock). The lock is FOR NO KEY UPDATE, as a
+-- change never deletes an Alert Group or changes its id: it excludes every other change, but not the FOR KEY SHARE
+-- that a foreign-key check of a row referencing the Alert Group takes, such as a delivery row its transaction updates
+-- a second time while the dispatcher waits for that row (the lock order of the delivery worker,
+-- internal/delivery/worker.go).
 -- name: LockGroups :many
-SELECT id, public_id, number, route_id, moved_from_route_id, group_key_labels, group_key_values, group_key_sha256,
-       title, title_from_group_key, summary, description, common_labels, common_annotations, integration_ids, status,
-       severity_level, urgent, owner_user_id, acknowledged_at, snooze_until, snooze_no_end, snoozed_while_urgent,
-       snoozed_by_user_id, snoozed_by_service_account_id, firing_alert_count, resolved_alert_count, reopen_count,
-       resolved_at, resolved_by_kind, resolved_by_user_id, resolved_by_service_account_id, resolve_reason,
-       resolve_reason_text, reopen_deadline, prior_status, prior_owner_user_id, prior_snooze_until,
-       prior_snooze_no_end, prior_snoozed_while_urgent, prior_snoozed_by_user_id,
-       prior_snoozed_by_service_account_id, grace_deadline, firing_again_after_id, event_seq, created_at,
-       last_changed_at, first_acknowledged_at, first_published_at, ack_timeout_started_at, ack_timeout_notices_sent,
-       unclaimed, reminders_sent, reminders_unanswered, last_reminder_at, owner_answered_at,
-       first_acknowledged_by_user_id, chain_generation, kept_back, attached_to_id
-FROM alert_groups
-WHERE org_id = @org_id AND id = ANY(@ids::bigint[])
-ORDER BY id
-FOR NO KEY UPDATE;
+SELECT g.id, g.public_id, g.number, g.route_id, g.moved_from_route_id, g.group_key_labels, g.group_key_values,
+       g.group_key_sha256, g.title, g.title_from_group_key, g.summary, g.description, g.common_labels,
+       g.common_annotations, g.integration_ids, g.status, g.severity_level, g.urgent, g.owner_user_id,
+       g.acknowledged_at, g.snooze_until, g.snooze_no_end, g.snoozed_while_urgent, g.snoozed_by_user_id,
+       g.snoozed_by_service_account_id, g.firing_alert_count, g.resolved_alert_count, g.reopen_count, g.resolved_at,
+       g.resolved_by_kind, g.resolved_by_user_id, g.resolved_by_service_account_id, g.resolve_reason,
+       g.resolve_reason_text, g.reopen_deadline, g.prior_status, g.prior_owner_user_id, g.prior_snooze_until,
+       g.prior_snooze_no_end, g.prior_snoozed_while_urgent, g.prior_snoozed_by_user_id,
+       g.prior_snoozed_by_service_account_id, g.grace_deadline, g.firing_again_after_id, g.event_seq, g.created_at,
+       g.last_changed_at, g.first_acknowledged_at, g.first_published_at, g.ack_timeout_started_at,
+       g.ack_timeout_notices_sent, g.unclaimed, g.reminders_sent, g.reminders_unanswered, g.last_reminder_at,
+       g.owner_answered_at, g.first_acknowledged_by_user_id, g.chain_generation, g.kept_back, g.attached_to_id,
+       g.resolved_with_id
+FROM alert_groups g
+WHERE g.org_id = @org_id AND g.id = ANY(ARRAY(
+    SELECT x.id
+    FROM unnest(@ids::bigint[]) AS x(id)
+    UNION
+    SELECT a.attached_to_id
+    FROM alert_groups a
+    WHERE a.org_id = @org_id AND a.id = ANY(@ids::bigint[]) AND a.attached_to_id IS NOT NULL))
+ORDER BY coalesce(g.attached_to_id, g.id), g.attached_to_id IS NOT NULL, g.id
+FOR NO KEY UPDATE OF g;
 
 -- EnsureCounter creates the Organization's row of alert_group_counters on first use.
 -- name: EnsureCounter :exec
@@ -206,7 +218,7 @@ SET route_id = @route_id, moved_from_route_id = sqlc.narg('moved_from_route_id')
     reminders_unanswered = @reminders_unanswered, last_reminder_at = sqlc.narg('last_reminder_at'),
     owner_answered_at = sqlc.narg('owner_answered_at'), chain_generation = @chain_generation, kept_back = @kept_back,
     created_kept_back = created_kept_back OR @created_kept_back::boolean,
-    attached_to_id = sqlc.narg('attached_to_id')
+    attached_to_id = sqlc.narg('attached_to_id'), resolved_with_id = sqlc.narg('resolved_with_id')
 WHERE org_id = @org_id AND id = @id;
 
 -- IsActiveUser reports whether a User can still own an Alert Group: a disabled or deleted Owner has no
@@ -454,11 +466,14 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        coalesce(mg.title, '')::text AS attached_to_title,
        (SELECT count(*)
         FROM alert_groups a
-        WHERE a.org_id = g.org_id AND a.attached_to_id = g.id)::bigint AS attached_count
+        WHERE a.org_id = g.org_id AND a.attached_to_id = g.id)::bigint AS attached_count,
+       coalesce(wg.public_id, '')::text AS resolved_with_public_id,
+       coalesce(wg.number, 0)::bigint AS resolved_with_number, coalesce(wg.title, '')::text AS resolved_with_title
 FROM alert_groups g
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 JOIN organizations o ON o.id = g.org_id
 LEFT JOIN alert_groups mg ON mg.org_id = g.org_id AND mg.id = g.attached_to_id
+LEFT JOIN alert_groups wg ON wg.org_id = g.org_id AND wg.id = g.resolved_with_id
 LEFT JOIN LATERAL (SELECT n.public_id, n.number
                    FROM alert_groups n
                    WHERE g.resolved_by_kind = 'user' AND g.moved_from_route_id IS NULL AND n.org_id = g.org_id
@@ -2274,6 +2289,15 @@ SELECT EXISTS (
 SELECT count(*)::bigint
 FROM alert_groups
 WHERE org_id = @org_id AND attached_to_id = @id::bigint;
+
+-- ListAttachedGroups lists the Alert Groups attached to the main Alert Group @id, by id, from
+-- alert_groups_attached_to_idx: under the lock of the main Alert Group, which every Attach and Detach of one of them
+-- takes first, the list holds until the transaction ends (C-37.FR-3, FR-5).
+-- name: ListAttachedGroups :many
+SELECT id
+FROM alert_groups
+WHERE org_id = @org_id AND attached_to_id = @id::bigint
+ORDER BY id;
 
 -- PeekAttachedTo reads, without a lock, the main Alert Group an Alert Group is attached to, 0 for none: a Detach locks
 -- that main Alert Group first and then the Alert Group, and checks again (C-37.FR-3).

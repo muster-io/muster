@@ -306,8 +306,10 @@ type Group struct {
 	// KeptBack says that Maintenance windows keep the Alert Group back (C-34.FR-6 to FR-9); the windows are the rows of
 	// alert_group_maintenance_windows (maintenance.go).
 	KeptBack bool
-	// AttachedToID is the main Alert Group it is attached to, nil while it lives on its own (C-37.FR-1, attach.go).
-	AttachedToID *int64
+	// AttachedToID is the main Alert Group it is attached to, nil while it lives on its own (C-37.FR-1, attach.go);
+	// ResolvedWithID the main Alert Group whose resolve by a person resolved it, nil otherwise (C-37.FR-6, follow.go).
+	AttachedToID   *int64
+	ResolvedWithID *int64
 
 	// noTeams says that the Alert Group has no Team without reading them: this transaction created it, and no Team
 	// joined it since (joinTeams). An Alert Group read from the database has it unset.
@@ -340,6 +342,7 @@ func groupOf(r dbgen.LockGroupsRow) (*Group, error) {
 		Unclaimed:             r.Unclaimed, RemindersSent: r.RemindersSent, RemindersUnanswered: r.RemindersUnanswered,
 		LastReminderAt: timeOf(r.LastReminderAt), OwnerAnsweredAt: timeOf(r.OwnerAnsweredAt),
 		ChainGeneration: r.ChainGeneration, KeptBack: r.KeptBack, AttachedToID: int8Of(r.AttachedToID),
+		ResolvedWithID: int8Of(r.ResolvedWithID),
 	}
 	if r.PriorStatus.Valid {
 		g.Prior = &Prior{Status: Status(r.PriorStatus.String), OwnerUserID: int8Of(r.PriorOwnerUserID),
@@ -380,7 +383,7 @@ func (g *Group) saveParams(orgID int64) dbgen.SaveGroupParams {
 		Unclaimed: g.Unclaimed, RemindersSent: g.RemindersSent, RemindersUnanswered: g.RemindersUnanswered,
 		LastReminderAt: timestamptz(g.LastReminderAt), OwnerAnsweredAt: timestamptz(g.OwnerAnsweredAt),
 		ChainGeneration: g.ChainGeneration, KeptBack: g.KeptBack, CreatedKeptBack: g.createdKeptBack,
-		AttachedToID: nullInt(g.AttachedToID),
+		AttachedToID: nullInt(g.AttachedToID), ResolvedWithID: nullInt(g.ResolvedWithID),
 	}
 	if g.Prior != nil {
 		p.PriorStatus = pgtype.Text{String: string(g.Prior.Status), Valid: true}
@@ -459,8 +462,12 @@ type change struct {
 	// starts no Escalation chain (ADR-0018).
 	configuration bool
 	// noChains marks a change that starts no Escalation chain without being a change of configuration for the
-	// re-render: the first Publication that a change of configuration released (markPublished).
+	// re-render: the first Publication that a change of configuration released (markPublished), and following.
 	noChains bool
+	// follows marks the change by which an attached Alert Group takes a status of its main Alert Group (follow.go):
+	// besides its chains, it starts no ack timeout, Reminder or end of a Snooze of its own, while what leaving a status
+	// stops still stops (C-37.FR-5).
+	follows bool
 	// loud are the Loud events of the Alert Group's Route that the transition read with the rest of its policy in this
 	// transaction, nil when it read none: the dispatcher then reads them once, only when an entry needs them
 	// (loudness.go).
@@ -703,7 +710,7 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 		return err
 	}
 	from, snoozeEnd, timersBefore := g.Status, snoozeDeadline(g), timerStateOf(g)
-	kept := keepBackStateOf(g)
+	kept, followed := keepBackStateOf(g), followStateOf(g)
 	var c change
 	now := d.clock.Now().UTC()
 	if r, ok := t.(loudReader); ok {
@@ -715,6 +722,10 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 	if len(c.entries) == 0 && !c.written {
 		return nil
 	}
+	// Every event recorded on an Alert Group attached before or after the change is Quiet (C-37.FR-7); its attachment
+	// ends when it resolves by its own Alerts, which its main Alert Group then records (C-37.FR-6, endsAttachment).
+	attached := followed.attachedTo != 0 || g.AttachedToID != nil
+	ended := endsAttachment(g, followed)
 	release, err := d.keepBackAfter(ctx, q, g, from, kept, &c, after)
 	if err != nil {
 		return err
@@ -727,7 +738,7 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 			return err
 		}
 	}
-	if err := d.syncSnoozeTimer(ctx, q, g, snoozeEnd, now); err != nil {
+	if err := d.syncSnoozeTimer(ctx, q, g, snoozeEnd, now, !c.follows); err != nil {
 		return err
 	}
 	if err := d.syncTimers(ctx, q, g, timersBefore, &c, now, after); err != nil {
@@ -743,11 +754,11 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 	}
 	var recorded []Recorded
 	if len(c.entries) > 0 {
-		loud, err := d.loudness(ctx, q, g, &c)
+		loud, err := d.loudness(ctx, q, g, &c, attached)
 		if err != nil {
 			return err
 		}
-		if recorded, err = d.record(ctx, q, g, actor, now, c.entries, loud); err != nil {
+		if recorded, err = d.record(ctx, q, g, actor, now, c.entries, loud, attached); err != nil {
 			return err
 		}
 		g.LastChangedAt = now
@@ -786,6 +797,14 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 		if err := d.statusChanged(ctx, q, g, from, c.reason, actor, after); err != nil {
 			return err
 		}
+	}
+	if ended != 0 {
+		if err := d.recordDetached(ctx, q, ended, []int64{g.ID}, after); err != nil {
+			return err
+		}
+	}
+	if err := d.follow(ctx, q, g, followed, &c, after); err != nil {
+		return err
 	}
 	if release != nil {
 		// The release is a system transition of its own after the change that caused it, so that it records and renders
@@ -853,15 +872,17 @@ func (d *dispatcher) recordFallbacks(ctx context.Context, q Queries, g *Group, f
 	for i, f := range failures {
 		entries[i] = entry{System: SystemFallbackTemplateUsed, Detail: f.Detail}
 	}
-	_, err := d.record(ctx, q, g, System, now, entries, nil)
+	_, err := d.record(ctx, q, g, System, now, entries, nil, false)
 	return err
 }
 
 // loudness is the Loud events of the Route of g that decide the loudness of the entries of c (C-36.FR-4): those the
 // transition read with its policy in this transaction, as grouping and the ack timeout do, or, when it read none and
-// an entry needs them, the Route's as they are now, read once for the change; nil when no entry needs them.
-func (d *dispatcher) loudness(ctx context.Context, q Queries, g *Group, c *change) (*loudSettings, error) {
-	if c.loud != nil || !slices.ContainsFunc(c.entries, governs) {
+// an entry needs them, the Route's as they are now, read once for the change; nil when no entry needs them, as on an
+// attached Alert Group, whose every entry is Quiet (loudnessFor).
+func (d *dispatcher) loudness(ctx context.Context, q Queries, g *Group, c *change, attached bool) (*loudSettings,
+	error) {
+	if attached || c.loud != nil || !slices.ContainsFunc(c.entries, governs) {
 		return c.loud, nil
 	}
 	r, err := q.GetRoutePolicy(ctx, dbgen.GetRoutePolicyParams{OrgID: d.orgID, ID: g.RouteID})
@@ -874,9 +895,10 @@ func (d *dispatcher) loudness(ctx context.Context, q Queries, g *Group, c *chang
 
 // record writes the entries of one change to the Timeline, numbering the lifecycle events of g, and returns the
 // lifecycle events in their order; a Note is written to notes with the number of its note_added. Each lifecycle event
-// carries the loudness and Mentions its row has on a Route with the Loud events loud (loudnessOf).
+// carries the loudness and Mentions its row has on a Route with the Loud events loud, or Quiet without Mentions on an
+// attached Alert Group (loudnessFor).
 func (d *dispatcher) record(ctx context.Context, q Queries, g *Group, actor Actor, at time.Time, es []entry,
-	loud *loudSettings) ([]Recorded, error) {
+	loud *loudSettings, attached bool) ([]Recorded, error) {
 	var out []Recorded
 	for _, e := range es {
 		if e.Note != nil {
@@ -935,7 +957,7 @@ func (d *dispatcher) record(ctx context.Context, q Queries, g *Group, actor Acto
 			p.Kind = string(row.Kind)
 			p.Event = pgtype.Text{String: string(row.Event), Valid: true}
 			p.EventSeq = pgtype.Int8{Int64: g.EventSeq, Valid: true}
-			loudness, mentions := loudnessOf(row, e, loud)
+			loudness, mentions := loudnessFor(row, e, loud, attached)
 			p.Loudness = pgtype.Text{String: string(loudness), Valid: true}
 			for _, m := range mentions {
 				p.Mentions = append(p.Mentions, string(m))
@@ -1135,22 +1157,79 @@ func (d *dispatcher) statusChanged(ctx context.Context, q Queries, g *Group, fro
 	return nil
 }
 
-// lock locks the Alert Groups ids in id order and returns them by id.
+// heldKey carries, in the context of a transaction, the Alert Groups it holds locked (withHeld).
+type heldKey struct{}
+
+// withHeld marks ctx as a transaction whose locked Alert Groups are kept in held, by id: lock returns the Group it
+// holds for an Alert Group locked before, so that following, the endings of an attachment and the caller — grouping,
+// a walk — change one Group, never two copies of one row. A nil held starts an empty one.
+func withHeld(ctx context.Context, held map[int64]*Group) context.Context {
+	if held == nil {
+		held = map[int64]*Group{}
+	}
+	return context.WithValue(ctx, heldKey{}, held)
+}
+
+// heldIn is the registry of the transaction of ctx, nil outside one that withHeld marked.
+func heldIn(ctx context.Context) map[int64]*Group {
+	h, _ := ctx.Value(heldKey{}).(map[int64]*Group)
+	return h
+}
+
+// lock locks the Alert Groups ids and returns them by id: the one way Alert Groups are locked (C-37.FR-3). LockGroups
+// locks, in one statement, those not held yet with the main Alert Group of each attached one among them, each main
+// Alert Group before its attached ones, which a Command on a main Alert Group locks after it by id (following), and
+// every other Alert Group by id. An attachment that committed while the statement waited — its order came from the
+// statement's snapshot — leaves an attached Alert Group locked without its main one, which is then locked after it:
+// two transactions may then take a pair in opposite orders, and PostgreSQL ends one of them, which runs again
+// (Snapshot processing, run for the Commands, the timers' and the walks' leases). The main Alert Groups locked
+// besides are held in the transaction's registry (withHeld), not returned.
 func lock(ctx context.Context, q Queries, orgID int64, ids []int64) (map[int64]*Group, error) {
-	ids = slices.Clone(ids)
-	slices.Sort(ids)
-	ids = slices.Compact(ids)
-	rows, err := q.LockGroups(ctx, dbgen.LockGroupsParams{OrgID: orgID, Ids: ids})
+	held := heldIn(ctx)
+	out := make(map[int64]*Group, len(ids))
+	want := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if g := held[id]; g != nil {
+			out[id] = g
+			continue
+		}
+		want = append(want, id)
+	}
+	if len(want) == 0 {
+		return out, nil
+	}
+	slices.Sort(want)
+	want = slices.Compact(want)
+	rows, err := q.LockGroups(ctx, dbgen.LockGroupsParams{OrgID: orgID, Ids: want})
 	if err != nil {
 		return nil, fmt.Errorf("lock alert groups: %w", err)
 	}
-	out := make(map[int64]*Group, len(rows))
+	locked := make(map[int64]bool, len(rows))
 	for _, r := range rows {
-		g, err := groupOf(r)
-		if err != nil {
+		locked[r.ID] = true
+		g := held[r.ID]
+		if g == nil {
+			if g, err = groupOf(r); err != nil {
+				return nil, err
+			}
+			if held != nil {
+				held[g.ID] = g
+			}
+		}
+		if _, asked := slices.BinarySearch(want, g.ID); asked {
+			out[g.ID] = g
+		}
+	}
+	var mains []int64
+	for _, id := range want {
+		if g := out[id]; g != nil && g.AttachedToID != nil && !locked[*g.AttachedToID] && held[*g.AttachedToID] == nil {
+			mains = append(mains, *g.AttachedToID)
+		}
+	}
+	if len(mains) > 0 {
+		if _, err := lock(ctx, q, orgID, mains); err != nil {
 			return nil, err
 		}
-		out[g.ID] = g
 	}
 	return out, nil
 }

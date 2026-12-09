@@ -822,6 +822,25 @@ func TestAttachedToAPI(t *testing.T) {
 	}
 }
 
+// TestResolvedWithAPI is C-37.FR-6 and FR-14 on the API: an Alert Group carries resolved_with, null unless the resolve
+// of its main Alert Group by a person resolved it, and then that main Alert Group with its title, in the read and the
+// items of the list.
+func TestResolvedWithAPI(t *testing.T) {
+	x, fg, _ := newAlertGroupsAPI(t)
+	a := x.as(t, groupsReader, http.MethodGet, "/api/v1/alert-groups/"+groupID, "")
+	if a.status != http.StatusOK || !strings.Contains(string(a.body), `"resolved_with":null`) {
+		t.Errorf("on its own = %d %s", a.status, a.body)
+	}
+	fg.view.ResolvedWith = &groups.GroupRef{PublicID: "AGBBBBBBBBBBBB", Number: 1287, Title: "PostgresPrimaryDown"}
+	const with = `"resolved_with":{"id":"AGBBBBBBBBBBBB","number":1287,"title":"PostgresPrimaryDown"}`
+	for _, path := range []string{"/api/v1/alert-groups/" + groupID, "/api/v1/alert-groups"} {
+		if a := x.as(t, groupsReader, http.MethodGet, path, ""); a.status != http.StatusOK ||
+			!strings.Contains(string(a.body), with) {
+			t.Errorf("%s resolved with its main alert group = %d %s", path, a.status, a.body)
+		}
+	}
+}
+
 // TestTimelineAttachAPI is C-37.FR-15 and C-09.FR-22 on the API: attached, status_followed and detached are status
 // entries naming their main Alert Group with its title in main_alert_group, null once it is gone;
 // alert_group_attached and alert_group_detached are system entries with their event naming the attached Alert Group in

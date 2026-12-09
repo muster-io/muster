@@ -277,3 +277,38 @@ func TestSnoozeSharesWhoSnoozes(t *testing.T) {
 		delete(h.db.fail, c.lock)
 	}
 }
+
+// TestReleaseOwnerOfAttached is C-37.FR-5 for the release of a disabled or deleted Owner: the Alert Groups that Bob
+// owns through their main Alert Group are skipped, whatever their ids, and follow the release of the main Alert Group
+// with status_followed and the reason, never their own unacknowledged; releasing again changes nothing.
+func TestReleaseOwnerOfAttached(t *testing.T) {
+	h := newHarness(t)
+	h.people()
+	low := h.firing(t, "low")
+	m := h.firing(t, "main")
+	high := h.firing(t, "high")
+	for _, g := range []*dbgen.LockGroupsRow{low, high} {
+		h.ok(t)(h.svc.Attach(t.Context(), bobAttacher, g.PublicID, m.PublicID))
+	}
+	ackedByBob(t, h, pair{m: m})
+	for _, reason := range []string{ReasonOwnerDeleted, ReasonOwnerDeleted} {
+		after, err := h.svc.ReleaseOwner(t.Context(), nil, bobID, reason)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after != nil {
+			after(t.Context())
+		}
+		if m.Status != "firing" {
+			t.Fatalf("main %s", m.Status)
+		}
+		for _, g := range []*dbgen.LockGroupsRow{low, high} {
+			fs := h.followed(g)
+			if g.Status != "firing" || g.OwnerUserID.Valid || !g.AttachedToID.Valid || len(fs) != 2 ||
+				fs[1].Reason.String != ReasonOwnerDeleted || fs[1].PreviousOwnerUserID != i8(bobID) ||
+				slices.Contains(h.events(g), string(EventUnacknowledged)) {
+				t.Errorf("#%d %s owned by %v, %v", g.Number, g.Status, g.OwnerUserID, h.events(g))
+			}
+		}
+	}
+}

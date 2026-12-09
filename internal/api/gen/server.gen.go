@@ -5242,7 +5242,10 @@ type AlertGroup struct {
 	Resolution         *ResolvedBy                  `json:"resolution,omitempty"`
 	ResolvedAlertCount int                          `json:"resolved_alert_count"`
 	ResolvedAt         nullable.Nullable[time.Time] `json:"resolved_at,omitempty"`
-	Route              EntityRef                    `json:"route"`
+
+	// ResolvedWith The main Alert Group, with its title, whose resolve by a person resolved it while it was attached ("Resolved with #{M}", C-37.FR-6, FR-14); null otherwise, once an Unresolve lets it live on its own, and once retention deleted that Alert Group. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there.
+	ResolvedWith nullable.Nullable[AlertGroupRef] `json:"resolved_with"`
+	Route        EntityRef                        `json:"route"`
 
 	// SeverityLevel The highest Severity level of the firing Alerts, raised to the Route's Minimum severity (`minimum_severity`); each Alert keeps its own level.
 	SeverityLevel SeverityLevel `json:"severity_level"`

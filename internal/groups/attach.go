@@ -26,6 +26,7 @@ const AttachMax = 100
 type attachQueries interface {
 	CountAttachedGroups(ctx context.Context, arg dbgen.CountAttachedGroupsParams) (int64, error)
 	PeekAttachedTo(ctx context.Context, arg dbgen.PeekAttachedToParams) (int64, error)
+	ListAttachedGroups(ctx context.Context, arg dbgen.ListAttachedGroupsParams) ([]int64, error)
 }
 
 // The SQLSTATE of a transaction PostgreSQL ended to break a deadlock, and how often Attach or Detach runs before such an
@@ -99,9 +100,11 @@ func (s *Service) pair(ctx context.Context, c Caller, cmd Command, publicID, mai
 // runsAgain reports an end of the transaction of Attach or Detach that a new run may get past: a deadlock PostgreSQL
 // broke, or a main Alert Group that changed under a Detach.
 func runsAgain(err error) bool {
-	if errors.Is(err, errMainChanged) {
-		return true
-	}
+	return errors.Is(err, errMainChanged) || deadlocked(err)
+}
+
+// deadlocked reports a transaction PostgreSQL ended to break a deadlock, which a Command runs again (C-37.FR-3, lock).
+func deadlocked(err error) bool {
 	pe, ok := errors.AsType[*pgconn.PgError](err)
 	return ok && pe.Code == deadlockDetected
 }
@@ -123,6 +126,7 @@ func (s *Service) transactPair(ctx context.Context, c Caller, cmd Command, publi
 	var after committed
 	err = s.store.InTx(ctx, func(q Queries) error {
 		after = nil
+		ctx := withHeld(ctx, nil)
 		id, err := s.idOf(ctx, q, key)
 		if err != nil {
 			return err
@@ -207,7 +211,7 @@ func (s *Service) attach(ctx context.Context, q Queries, c Caller, id, mainID in
 		return err
 	}
 	return s.d.dispatch(ctx, q, m, c.actor(), pairEntry{event: EventAlertGroupAttached,
-		system: SystemAlertGroupAttached, other: g.ID}, after)
+		system: SystemAlertGroupAttached, others: []int64{g.ID}}, after)
 }
 
 // detach detaches the Alert Group id from its main Alert Group: that one, read without a lock, locked first, then the
@@ -240,7 +244,7 @@ func (s *Service) detach(ctx context.Context, q Queries, c Caller, id int64, aft
 		return err
 	}
 	return s.d.dispatch(ctx, q, m, c.actor(), pairEntry{event: EventAlertGroupDetached,
-		system: SystemAlertGroupDetached, other: g.ID}, after)
+		system: SystemAlertGroupDetached, others: []int64{g.ID}}, after)
 }
 
 // attachTo is Attach of the locked Alert Group to the locked main Alert Group main: its refusals in the order of
@@ -289,17 +293,32 @@ func (t *attachTo) precondition(g *Group) error {
 // (C-09.FR-27, journal D764). The dispatcher clears its Assignees and ends Unclaimed when it stops being firing.
 func (t *attachTo) apply(_ context.Context, _ Queries, g *Group, c *change) error {
 	m := t.main
-	from, previous := g.Status, g.OwnerUserID
+	from := g.Status
+	lost := takeStatus(g, m, t.now)
+	c.add(entry{Event: EventAttached, From: from, To: g.Status, OwnerUserID: g.OwnerUserID, PreviousOwner: lost,
+		SnoozeUntil: g.SnoozeUntil, Other: &m.ID})
+	g.AttachedToID = ptr(m.ID)
+	c.action, c.details = ActionAttached, mainDetails(m)
+	return nil
+}
+
+// takeStatus makes the Alert Group g take the status of its main Alert Group m, which is not resolved, with its Owner
+// and Snooze end, at now, through the fields Acknowledge, a Takeover and Snooze set, even when that ends its own
+// acknowledgement or Snooze: Attach (C-37.FR-4) and following (C-37.FR-5). An acknowledged status taken sets its first
+// acknowledgement, when it has none, to the main Alert Group's Owner (C-09.FR-27, journal D764), and a new Owner or a
+// new acknowledgement sets acknowledged_at to now. It returns the Owner g lost, if any.
+func takeStatus(g, m *Group, now time.Time) *int64 {
+	previous := g.OwnerUserID
 	switch m.Status {
 	case StatusAcknowledged:
 		owner := *m.OwnerUserID
 		if g.Status != StatusAcknowledged || *g.OwnerUserID != owner {
-			g.AcknowledgedAt = ptr(t.now)
+			g.AcknowledgedAt = ptr(now)
 		}
 		clearSnooze(g)
 		g.Status, g.OwnerUserID = StatusAcknowledged, ptr(owner)
 		if g.FirstAcknowledgedAt == nil {
-			g.FirstAcknowledgedAt, g.FirstAcknowledgedBy = ptr(t.now), ptr(owner)
+			g.FirstAcknowledgedAt, g.FirstAcknowledgedBy = ptr(now), ptr(owner)
 		}
 	case StatusSnoozed:
 		if g.Status != StatusSnoozed {
@@ -314,15 +333,9 @@ func (t *attachTo) apply(_ context.Context, _ Queries, g *Group, c *change) erro
 			g.Status, g.OwnerUserID, g.AcknowledgedAt = StatusFiring, nil, nil
 		}
 	}
-	// The entry names the Owner the Alert Group lost to the main Alert Group's status, if any.
-	var lost *int64
 	if previous != nil && (g.OwnerUserID == nil || *g.OwnerUserID != *previous) {
-		lost = previous
+		return previous
 	}
-	c.add(entry{Event: EventAttached, From: from, To: g.Status, OwnerUserID: g.OwnerUserID, PreviousOwner: lost,
-		SnoozeUntil: g.SnoozeUntil, Other: &m.ID})
-	g.AttachedToID = ptr(m.ID)
-	c.action, c.details = ActionAttached, mainDetails(m)
 	return nil
 }
 
@@ -347,18 +360,21 @@ func (t detachFrom) apply(_ context.Context, _ Queries, g *Group, c *change) err
 	return nil
 }
 
-// pairEntry records on the main Alert Group the event of an Alert Group attached to it or detached from it, other,
-// without changing it otherwise and without an Audit log entry of its own: the Command's is on the Alert Group.
+// pairEntry records on the main Alert Group the event of each Alert Group attached to it or detached from it, others,
+// in their order, without changing it otherwise and without an Audit log entry of its own: a Command's is on the Alert
+// Group, and the system records none.
 type pairEntry struct {
 	event  Event
 	system SystemEvent
-	other  int64
+	others []int64
 }
 
 func (pairEntry) precondition(*Group) error { return nil }
 
 func (t pairEntry) apply(_ context.Context, _ Queries, _ *Group, c *change) error {
-	c.add(entry{Event: t.event, System: t.system, Other: ptr(t.other)})
+	for _, other := range t.others {
+		c.add(entry{Event: t.event, System: t.system, Other: ptr(other)})
+	}
 	return nil
 }
 

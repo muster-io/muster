@@ -155,6 +155,9 @@ type View struct {
 	// AttachedCount how many Alert Groups are attached to it (C-37.FR-1); the list reads neither yet (S-206).
 	AttachedTo    *GroupRef
 	AttachedCount int64
+	// ResolvedWith is the main Alert Group whose resolve by a person resolved it, with its title, nil otherwise
+	// (C-37.FR-6, FR-14).
+	ResolvedWith *GroupRef
 	// ownerID is the Owner's id, stillFiring the Alerts still firing in it, routeDeleted whether its Route was
 	// deleted and reminderPending whether a Reminder waits for the Owner's answer, which allowed_commands needs.
 	ownerID         int64
@@ -256,6 +259,10 @@ func (s *Service) Get(ctx context.Context, publicID string) (View, error) {
 		MaintenanceWindows: []WindowRef{}, AttachedCount: r.AttachedCount}
 	if r.AttachedToPublicID != "" {
 		v.AttachedTo = &GroupRef{PublicID: r.AttachedToPublicID, Number: r.AttachedToNumber, Title: r.AttachedToTitle}
+	}
+	if r.ResolvedWithPublicID != "" {
+		v.ResolvedWith = &GroupRef{PublicID: r.ResolvedWithPublicID, Number: r.ResolvedWithNumber,
+			Title: r.ResolvedWithTitle}
 	}
 	for _, f := range []struct {
 		raw  []byte

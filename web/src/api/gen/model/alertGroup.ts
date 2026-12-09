@@ -63,6 +63,8 @@ export interface AlertGroup {
   attached_to: AlertGroupRef | null;
   /** How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16); 0 in the items of `listAlertGroups` until a later version of 0.2.x reads it there. */
   attached_count: number;
+  /** The main Alert Group, with its title, whose resolve by a person resolved it while it was attached ("Resolved with #{M}", C-37.FR-6, FR-14); null otherwise, once an Unresolve lets it live on its own, and once retention deleted that Alert Group. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there. */
+  resolved_with: AlertGroupRef | null;
   /** The next scheduled ack timeout notice or Reminder. */
   next_notice?: NextNotice;
   /** Any Destination is Not delivered, waiting for a Broken Destination, deleted in the messenger or has a Thread not attached. */

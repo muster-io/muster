@@ -90,6 +90,8 @@ type fakeDB struct {
 	fail     map[string]error
 	calls    map[string]int
 	locked   [][]int64
+	// lockOrder are the Alert Groups each LockGroups locked, in the order it locked them.
+	lockOrder [][]int64
 	// storms are the locks of active Storms, in their order.
 	storms []stormLock
 	// before runs before a query of that name, for changes that race the transaction.
@@ -342,12 +344,38 @@ func (f *fakeDB) LockGroups(_ context.Context, arg dbgen.LockGroupsParams) ([]db
 		return nil, err
 	}
 	f.locked = append(f.locked, slices.Clone(arg.Ids))
-	var out []dbgen.LockGroupsRow
+	// As the query: the Alert Groups asked for with the main Alert Group of each attached one, each main one right
+	// before its attached ones, any other by id.
+	ids := slices.Clone(arg.Ids)
 	for _, id := range arg.Ids {
-		if g := f.groups[id]; g != nil {
+		if g := f.groups[id]; g != nil && g.AttachedToID.Valid {
+			ids = append(ids, g.AttachedToID.Int64)
+		}
+	}
+	var out []dbgen.LockGroupsRow
+	for _, id := range ids {
+		if g := f.groups[id]; g != nil && !slices.ContainsFunc(out, func(r dbgen.LockGroupsRow) bool {
+			return r.ID == id
+		}) {
 			out = append(out, *g)
 		}
 	}
+	family := func(r dbgen.LockGroupsRow) (int64, int) {
+		if r.AttachedToID.Valid {
+			return r.AttachedToID.Int64, 1
+		}
+		return r.ID, 0
+	}
+	slices.SortFunc(out, func(a, b dbgen.LockGroupsRow) int {
+		am, aa := family(a)
+		bm, ba := family(b)
+		return cmp.Or(cmp.Compare(am, bm), cmp.Compare(aa, ba), cmp.Compare(a.ID, b.ID))
+	})
+	order := make([]int64, len(out))
+	for i, r := range out {
+		order[i] = r.ID
+	}
+	f.lockOrder = append(f.lockOrder, order)
 	return out, nil
 }
 
@@ -477,6 +505,7 @@ func (f *fakeDB) SaveGroup(_ context.Context, a dbgen.SaveGroupParams) error {
 	g.Unclaimed, g.RemindersSent, g.RemindersUnanswered = a.Unclaimed, a.RemindersSent, a.RemindersUnanswered
 	g.LastReminderAt, g.OwnerAnsweredAt = a.LastReminderAt, a.OwnerAnsweredAt
 	g.ChainGeneration, g.KeptBack, g.AttachedToID = a.ChainGeneration, a.KeptBack, a.AttachedToID
+	g.ResolvedWithID = a.ResolvedWithID
 	if a.AttachedToID.Valid && a.AttachedToID.Int64 == a.ID {
 		return errors.New(`new row for relation "alert_groups" violates check constraint "alert_groups_attached_to_check"`)
 	}
@@ -752,6 +781,9 @@ func (f *fakeDB) GetGroup(_ context.Context, arg dbgen.GetGroupParams) (dbgen.Ge
 		out.AttachedToPublicID, out.AttachedToNumber, out.AttachedToTitle = m.PublicID, m.Number, m.Title
 	}
 	out.AttachedCount = f.attachedTo(g.ID)
+	if w := f.groups[g.ResolvedWithID.Int64]; g.ResolvedWithID.Valid && w != nil {
+		out.ResolvedWithPublicID, out.ResolvedWithNumber, out.ResolvedWithTitle = w.PublicID, w.Number, w.Title
+	}
 	if g.FiringAgainAfterID.Valid {
 		out.FiringAgainAfterNumber = f.groups[g.FiringAgainAfterID.Int64].Number
 	}
@@ -1205,7 +1237,7 @@ func TestGroupRoundTrip(t *testing.T) {
 		ReopenDeadline: ts(t0.Add(time.Minute)), PriorStatus: txt("snoozed"), PriorSnoozeUntil: ts(t0),
 		PriorSnoozeNoEnd: pgtype.Bool{Bool: false, Valid: true}, PriorSnoozedWhileUrgent: pgtype.Bool{Bool: true,
 			Valid: true}, PriorSnoozedByServiceAccountID: i8(8), GraceDeadline: ts(t0), EventSeq: 9, LastChangedAt: t0,
-		FirstAcknowledgedAt: ts(t0), FirstAcknowledgedByUserID: i8(7), AttachedToID: i8(6)}
+		FirstAcknowledgedAt: ts(t0), FirstAcknowledgedByUserID: i8(7), AttachedToID: i8(6), ResolvedWithID: i8(5)}
 	g, err := groupOf(r)
 	if err != nil {
 		t.Fatal(err)
@@ -1215,7 +1247,7 @@ func TestGroupRoundTrip(t *testing.T) {
 		p.PriorSnoozedByServiceAccountID != i8(8) || !p.PriorSnoozedWhileUrgent.Bool || p.EventSeq != 9 ||
 		p.ResolveReason != txt("gone") || string(p.CommonLabels) != `{"a":"1"}` || p.Summary != txt("s") ||
 		!p.GraceDeadline.Valid || p.ReopenCount != 3 || p.FirstAcknowledgedByUserID != i8(7) ||
-		p.FirstAcknowledgedAt != ts(t0) || p.AttachedToID != i8(6) {
+		p.FirstAcknowledgedAt != ts(t0) || p.AttachedToID != i8(6) || p.ResolvedWithID != i8(5) {
 		t.Errorf("params %+v", p)
 	}
 	if string(jsonOf(nil)) != `{}` {
@@ -1858,5 +1890,85 @@ func TestExportGauges(t *testing.T) {
 		if err := h.svc.ExportGauges(t.Context()); !errors.Is(err, errBoom) {
 			t.Errorf("%s failing = %v", q, err)
 		}
+	}
+}
+
+// TestLockTakesTheMainFirst is C-37.FR-3 in the one lock function: the Alert Groups asked for are locked in one
+// statement with the main Alert Group of each attached one, each main one right before its attached ones and every
+// other by id, so that #4 attached to #9 locks as 9, 4 and #6 alone before them; only the Alert Groups asked for are
+// returned, while the transaction's registry holds the main one too and gives back the same Group without locking it
+// again. Without a registry each lock reads the rows again.
+func TestLockTakesTheMainFirst(t *testing.T) {
+	h := newHarness(t)
+	rows := map[int64]*dbgen.LockGroupsRow{}
+	for _, id := range []int64{4, 6, 9} {
+		rows[id] = &dbgen.LockGroupsRow{ID: id, Number: id, Status: "firing", RouteID: 2,
+			GroupKeyValues: []byte(`{}`), CommonLabels: []byte(`{}`), CommonAnnotations: []byte(`{}`)}
+		h.db.groups[id] = rows[id]
+	}
+	rows[4].AttachedToID = i8(9)
+	ctx := withHeld(t.Context(), nil)
+	locked, err := lock(ctx, h.db, orgID, []int64{6, 4, 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(locked) != 2 || locked[4] == nil || locked[6] == nil || !slices.Equal(h.db.locked[0], []int64{4, 6}) ||
+		!slices.Equal(h.db.lockOrder[0], []int64{6, 9, 4}) {
+		t.Fatalf("locked %v in %v, returned %v", h.db.locked, h.db.lockOrder, locked)
+	}
+	held := heldIn(ctx)
+	if held[9] == nil || held[4] != locked[4] {
+		t.Errorf("the registry holds %v", held)
+	}
+	again, err := lock(ctx, h.db, orgID, []int64{9, 4})
+	if err != nil || again[4] != locked[4] || again[9] != held[9] || len(h.db.locked) != 1 {
+		t.Errorf("locked again %v, %v, %d statements", again, err, len(h.db.locked))
+	}
+	fresh, err := lock(t.Context(), h.db, orgID, []int64{4})
+	if err != nil || fresh[4] == locked[4] || len(fresh) != 1 || len(h.db.locked) != 2 {
+		t.Errorf("without a registry %v, %v", fresh, err)
+	}
+	h.db.fail["LockGroups"] = errBoom
+	if _, err := lock(withHeld(t.Context(), nil), h.db, orgID, []int64{6}); !errors.Is(err, errBoom) {
+		t.Errorf("failing = %v", err)
+	}
+}
+
+// staleLocks is the database of a statement of LockGroups whose snapshot predates an Attach that committed while it
+// waited: the attached Alert Group it returns names a main Alert Group the statement did not lock.
+type staleLocks struct {
+	*fakeDB
+	stale bool
+}
+
+func (s *staleLocks) LockGroups(ctx context.Context, arg dbgen.LockGroupsParams) ([]dbgen.LockGroupsRow, error) {
+	rows, err := s.fakeDB.LockGroups(ctx, arg)
+	if s.stale || err != nil {
+		return rows, err
+	}
+	s.stale = true
+	return slices.DeleteFunc(rows, func(r dbgen.LockGroupsRow) bool { return !slices.Contains(arg.Ids, r.ID) }), nil
+}
+
+// TestLockAMainAttachedMeanwhile: an attached Alert Group whose main Alert Group the statement did not lock, as when an
+// Attach committed while it waited, has its main one locked after it, held in the registry, so that following and
+// the endings of the attachment find it locked; a failure of that second lock is the lock's.
+func TestLockAMainAttachedMeanwhile(t *testing.T) {
+	h := newHarness(t)
+	for _, id := range []int64{4, 9} {
+		h.db.groups[id] = &dbgen.LockGroupsRow{ID: id, Number: id, Status: "firing", RouteID: 2,
+			GroupKeyValues: []byte(`{}`), CommonLabels: []byte(`{}`), CommonAnnotations: []byte(`{}`)}
+	}
+	h.db.groups[4].AttachedToID = i8(9)
+	q := &staleLocks{fakeDB: h.db}
+	ctx := withHeld(t.Context(), nil)
+	locked, err := lock(ctx, q, orgID, []int64{4})
+	if err != nil || len(locked) != 1 || heldIn(ctx)[9] == nil || !slices.Equal(h.db.locked[1], []int64{9}) {
+		t.Fatalf("locked %v, %v, statements %v", locked, err, h.db.locked)
+	}
+	q = &staleLocks{fakeDB: h.db}
+	h.db.before["LockGroups"] = func() { h.db.before["LockGroups"] = func() { h.db.fail["LockGroups"] = errBoom } }
+	if _, err := lock(withHeld(t.Context(), nil), q, orgID, []int64{4}); !errors.Is(err, errBoom) {
+		t.Errorf("a main alert group that cannot be locked = %v", err)
 	}
 }

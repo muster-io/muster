@@ -114,7 +114,26 @@ const (
 	CodeMainIsAttached     = "main_is_attached"
 	CodeAttachLimitReached = "attach_limit_reached"
 	CodeNotAttached        = "not_attached"
+	// CodeAlertGroupAttached refuses the Commands that an attached Alert Group takes from its main Alert Group
+	// (C-37.FR-9, refusedWhileAttached).
+	CodeAlertGroupAttached = "alert_group_attached"
 )
+
+// refusedWhileAttached reports the Commands an attached Alert Group refuses, since the next change of its main Alert
+// Group would overwrite the status they set (C-37.FR-9): Add Note, "Still on it" and Detach stay allowed.
+func (c Command) refusedWhileAttached() bool {
+	switch c {
+	case CommandAcknowledge, CommandUnacknowledge, CommandResolve, CommandSnooze, CommandUnsnooze:
+		return true
+	default:
+		return false
+	}
+}
+
+// commandAttempts is how often a Command runs before a deadlock PostgreSQL broke is returned: the locks of a main
+// Alert Group and its attached ones can cross with a transaction that saw an attachment change (lock), and the
+// Command then runs again, as Attach and Detach do (pairAttempts).
+const commandAttempts = 3
 
 // The field codes of the requests of Commands.
 const (
@@ -406,8 +425,18 @@ func (s *Service) run(ctx context.Context, c Caller, cmd Command, publicID strin
 			return "", 0, err
 		}
 	}
-	var number int64
-	outcome, after, err := s.transact(ctx, c, cmd, publicID, a, &number)
+	var (
+		number  int64
+		outcome Outcome
+		after   committed
+		err     error
+	)
+	for attempt := 1; ; attempt++ {
+		outcome, after, err = s.transact(ctx, c, cmd, publicID, a, &number)
+		if !deadlocked(err) || attempt == commandAttempts {
+			break
+		}
+	}
 	count := func(o string) { metrics.Commands.With(string(cmd), string(c.Transport), o).Inc() }
 	if r, ok := errors.AsType[*RefusedError](err); ok {
 		s.refused(ctx, c, cmd, publicID, r.Code, 1)
@@ -452,6 +481,7 @@ func (s *Service) transact(ctx context.Context, c Caller, cmd Command, publicID 
 	outcome := OutcomeDone
 	err = s.store.InTx(ctx, func(q Queries) error {
 		after, outcome = nil, OutcomeDone
+		ctx := withHeld(ctx, nil)
 		row, err := q.GetGroupID(ctx, dbgen.GetGroupIDParams{OrgID: s.orgID, PublicID: id})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
@@ -484,6 +514,9 @@ func (s *Service) transact(ctx context.Context, c Caller, cmd Command, publicID 
 			return ErrNotFound
 		}
 		*number = g.Number
+		if g.AttachedToID != nil && cmd.refusedWhileAttached() {
+			return s.attachedRefusal(ctx, q, c, g)
+		}
 		t, err := s.transition(ctx, q, c, cmd, g, a, routeDeleted)
 		if err != nil {
 			return err
@@ -574,6 +607,27 @@ func (s *Service) transition(ctx context.Context, q Queries, c Caller, cmd Comma
 		// They change two Alert Groups and run through pair (attach.go).
 	}
 	return nil, fmt.Errorf("unknown command %q", cmd)
+}
+
+// attachedRefusal refuses a Command that the Alert Group g, attached to a main Alert Group, takes from it
+// (C-37.FR-9): alert_group_attached, naming the main Alert Group as related_alert_group and in its message, before any
+// other precondition, from any Transport. The Acknowledge of a call through a Notification gateway is refused as one
+// for an Alert Group someone owns, with owned_by_other and the Owner it follows, if any (C-30.FR-6), which the gateway
+// answers as it does.
+func (s *Service) attachedRefusal(ctx context.Context, q Queries, c Caller, g *Group) error {
+	if c.Transport == audit.TransportGateway {
+		r := refusal(CodeOwnedByOther)
+		if g.OwnerUserID != nil {
+			r.owner = *g.OwnerUserID
+		}
+		return r
+	}
+	m, err := q.GetGroupRef(ctx, dbgen.GetGroupRefParams{OrgID: s.orgID, ID: *g.AttachedToID})
+	if err != nil {
+		return fmt.Errorf("read the main alert group of #%d: %w", g.Number, err)
+	}
+	return &RefusedError{Code: CodeAlertGroupAttached, Related: &GroupRef{PublicID: m.PublicID, Number: m.Number},
+		Message: fmt.Sprintf("#%d follows #%d; act on #%d, or detach it first", g.Number, m.Number, m.Number)}
 }
 
 // lockActive locks the row of the User who acknowledges, FOR SHARE, before the Alert Group, as the release of a
@@ -810,6 +864,8 @@ func (t unresolve) precondition(g *Group) error {
 func (t unresolve) apply(ctx context.Context, q Queries, g *Group, c *change) error {
 	g.Status = StatusFiring
 	g.ResolvedAt, g.ResolvedByKind, g.ResolvedByUserID, g.ResolvedByServiceAccount = nil, nil, nil, nil
+	// One resolved with its main Alert Group lives on its own once unresolved, and never attaches again (C-37.FR-6).
+	g.ResolvedWithID = nil
 	if g.GraceDeadline != nil {
 		g.GraceDeadline = nil
 		if err := stopTimer(ctx, q, t.orgID, g.ID, TimerGracePeriodEnd); err != nil {

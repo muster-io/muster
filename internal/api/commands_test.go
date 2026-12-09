@@ -248,6 +248,23 @@ func TestAttachAPI(t *testing.T) {
 			t.Errorf("main_is_attached = %s", a.body)
 		}
 	}
+	// The Commands that an attached Alert Group takes from its main one are refused with alert_group_attached, naming
+	// the main Alert Group (C-37.FR-9, C-37.AC-4).
+	fc.err = &groups.RefusedError{Code: groups.CodeAlertGroupAttached,
+		Message: "#1288 follows #1287; act on #1287, or detach it first",
+		Related: &groups.GroupRef{PublicID: main, Number: 1287}}
+	for _, c := range []struct{ path, body string }{{"/acknowledge", ``}, {"/unacknowledge", ``}, {"/resolve", `{}`},
+		{"/snooze", `{"no_end":true}`}, {"/unsnooze", ``}} {
+		a := x.as(t, "mstr_pat_attach", http.MethodPost, "/api/v1/alert-groups/"+groupID+c.path, c.body)
+		var p gen.Problem
+		decodeInto(t, a, &p)
+		if a.status != http.StatusConflict || p.Type != problemBase+"command-refused" || p.Code == nil ||
+			*p.Code != groups.CodeAlertGroupAttached || p.RelatedAlertGroup == nil ||
+			p.RelatedAlertGroup.Number != 1287 || p.RelatedAlertGroup.Id != main ||
+			*p.Detail != "#1288 follows #1287; act on #1287, or detach it first." {
+			t.Errorf("%s of an attached alert group = %d %s", c.path, a.status, a.body)
+		}
+	}
 	fc.err = groups.ErrNotFound
 	if a := x.as(t, "mstr_pat_attach", http.MethodPost, "/api/v1/alert-groups/"+groupID+"/attach",
 		`{"main_alert_group_id":"AGZZZZZZZZZZZZ"}`); a.status != http.StatusNotFound {
