@@ -193,34 +193,45 @@ issue: 812
 ```sh
 make dev > dev.log 2>&1 &
 API=localhost:8080/api/v1   # A: Admin; I: Ivan; the Routes "databases" and "payments" deliver to the fake Mattermost, Telegram and Slack and the fake bridge; AG1287, AG1288, AG1290 as in S-202
+# Ivan is linked to the fake accounts u-bob (Mattermost, the bridge), 5001 (Telegram) and U0FAKEBOB (Slack)
 curl -s -H "$I" -X POST $API/alert-groups/$AG1288/attach -d "{\"main_alert_group_id\":\"$AG1287\"}" > /dev/null; sleep 2
-# the fakes record each body as JSON text; a Mattermost Root message is the attachment of its post
-curl -s 127.0.0.1:18065/_fake/requests | jq -c '[.[] | select(.method == "PUT" and (.path | test("^/api/v4/posts/[^/]+$")))] | last | .body | fromjson | .props.attachments[0] | {title, text, actions: (.actions // [] | length)}'
-# {"title":"#1288 CheckoutLatencyHigh — Acknowledged","text":"Attached to #1287 PostgresPrimaryDown\n[Open #1287 in Muster](…)","actions":0}
-curl -s 127.0.0.1:18065/_fake/requests | jq -r '[.[] | select(.method == "POST" and .path == "/api/v4/posts") | .body | fromjson | select(.root_id != "")] | last | .message'
-# "Attached to #1287 by @ivan; it follows the status of #1287."
-curl -s 127.0.0.1:18081/_fake/requests | jq -r '[.[] | select(.path | endswith("/editMessageText")) | .body | fromjson] | last | .text'
-curl -s 127.0.0.1:18094/_fake/messages | jq -c '[.[] | select(.envelope.layout.number == 1288)] | last | ((.edits | last | .layout) // .envelope.layout) | {n: .notices, links: (.links | length), f: (.fields | length)}'
-# {"n":["Attached to #1287 PostgresPrimaryDown"],"links":1,"f":0}
-# the main Alert Group shows its attached ones, without a Thread reply: the last edit of its attachment's text
-# has "Attached: #1288"
-# press Ack on the main Root message through POST 127.0.0.1:18065/_fake/press (as test/e2e/mattermost_test.go does):
-# its answer is {"ephemeral_text":"Acknowledged #1287 and 1 attached Alert Group",…}
-# Detach: the Root message is back with its buttons, and a Quiet reply names Ivan
-curl -s -H "$I" -X POST $API/alert-groups/$AG1288/detach > /dev/null; sleep 2
-curl -s 127.0.0.1:18065/_fake/requests | jq -r '[.[] | select(.method == "POST" and .path == "/api/v4/posts") | .body | fromjson | select(.root_id != "")] | last | .message'   # "Detached from #1287 by @ivan"
+# Mattermost: a Root message is the attachment of its post; its Thread the posts whose root_id is its id
+mmRoot() { curl -s 127.0.0.1:18065/_fake/posts | jq -c --arg n "#$1 " '[.[] | select(.root_id == "" and .channel_id == "ch-alerts" and .delete_at == 0) | select((.props.attachments[0].title // "") | startswith($n))] | last'; }
+mmRoot 1288 | jq -c '.props.attachments[0] | {title, text, actions: [(.actions // [])[] | .name]}'
+# {"title":"#1288 CheckoutLatencyHigh — Firing","text":"Attached to #1287 PostgresPrimaryDown\n[Open #1287 in Muster](…/alert-groups/AG…)","actions":[]}
+curl -s 127.0.0.1:18065/_fake/posts | jq -c --arg id "$(mmRoot 1288 | jq -r .id)" '[.[] | select(.root_id == $id) | .message]'
+# ["Attached to #1287 by @ivan; it follows the status of #1287."]   (the `@` neutralized: the reply mentions nobody)
+curl -s "127.0.0.1:18081/_fake/messages?chat=-1001000000001" | jq -c '[.[] | select(.text | contains(">#1288 "))] | last | {text, keyboard: [(.reply_markup.inline_keyboard // [])[][] | .text]}'
+# the line and the link, "keyboard":[]; the reply in the discussion group (chat=-1001000000002) has disable_notification
+curl -s "127.0.0.1:18097/_fake/messages?app=a&channel=C0FAKEALERTS" | jq -c '[.[] | select(.text | contains("#1288 "))] | last | [(.attachments // [])[].blocks[]? | .type]'
+# no "actions" block; its replies carry the Attached reply
+curl -s 127.0.0.1:18094/_fake/messages | jq -c '[.[] | select(.envelope.layout.number == 1288)] | last | ((.edits | last) // .envelope) | {buttons: [.buttons[]?.label], notices: .layout.notices, links: (.layout.links | length), fields: (.layout.fields | length)}'
+# {"buttons":[],"notices":["Attached to #1287 PostgresPrimaryDown"],"links":1,"fields":0}
+mmRoot 1287 | jq -r '.props.attachments[0].text' | grep '^Attached: #1288$'   # and nothing in the Thread of #1287
+# press Ack on the main Root message as u-bob: the private answer
+curl -s -X POST 127.0.0.1:18065/_fake/press -d "{\"post_id\":\"$(mmRoot 1287 | jq -r .id)\",\"action_id\":\"ack\",\"user_id\":\"u-bob\"}" | jq -c .answer
+# {"ephemeral_text":"Acknowledged #1287 and 1 attached Alert Group",…}; Telegram's Unack, Slack's Ack and the bridge's
+# press and Text command `unack` are answered the same way (/_fake/answers, /_fake/ephemeral)
+# Detach of #1290 attached to #1287 acknowledged by Ivan: the Root message is back with its buttons, and a Quiet reply
+curl -s -H "$I" -X POST $API/alert-groups/$AG1290/detach > /dev/null; sleep 2
+mmRoot 1290 | jq -c '.props.attachments[0] | {title, actions: [.actions[].name]}'   # "— Acknowledged", Unack, Resolve, Snooze …
+curl -s 127.0.0.1:18065/_fake/posts | jq -c --arg id "$(mmRoot 1290 | jq -r .id)" '[.[] | select(.root_id == $id) | .message] | last'   # "Detached from #1287 by @ivan"
 # resolving the main Alert Group by hand: the attached Root message reads "Resolved with #1287"
-# a new Destination reached while attached gets the line, Quietly; a Reminder due for an attached Alert Group is never sent
-# the Russian run: set the Route's language to ru and repeat: «Присоединена к #1287 …», «Подтверждены #1287 и 1 присоединённая группа алертов»
+# a new critical Destination reached while attached gets the line, Quietly; a Reminder queued for an attached Alert
+# Group is dropped, never sent; with a Maintenance window on databases the line waits for its end
+# the Russian run: Routes in ru: «Присоединена к #1287 …», «Подтверждены: #1287 и 1 присоединённая группа алертов»
 ```
 
-`test/e2e/attach_messages_test.go` repeats these checks in Mattermost, Telegram and Slack, adds the Bridge past its edit
-window, the line with more than five attached Alert Groups, a Reminder that was queued before an Attach, a main Alert
-Group acknowledged by a Text command of a bridge, and the absence of a Text command `attach` in each messenger that
-has Text commands. With a Maintenance window on the Route of `#1287` only (C-37.AC-13), it attaches `#1288`, adds a
-Destination that `#1288` reaches meanwhile and checks that no line is posted there and no Thread reply "The
-Maintenance window ended" is sent for `#1288` when the window ends, while its line is published Quietly in that
-Destination then.
+`test/e2e/attach_messages_test.go` repeats these checks in Mattermost, Telegram and Slack, with the presses of the three
+messengers, the Detach, the resolve, a critical Destination reached while attached, the line with more than five
+attached Alert Groups and the Russian run. With a Maintenance window on the Route of `#1287` only (C-37.AC-13), it
+attaches `#1288`, which a rise to critical makes reach a critical Destination meanwhile, and checks that no line is
+posted there and no Thread reply "The Maintenance window ended" is sent for `#1288` when the window ends, while its line
+is published Quietly in that Destination then. `TestBridgeAttachedLine` in `test/e2e/bridge_layout_test.go` adds the
+bridge: the `layout` of the line, a press and a Text command on the main Alert Group, `attach` in a Thread, which is no
+Text command, and the Bridge Root message republished past its edit window by the Detach. A Reminder queued before an
+Attach and dropped by the worker is `TestRepliesOfAnAttachedAlertGroup` and `TestIntegrationAttachedLine`, which the
+live check repeats with a queued Reminder row.
 
 ## Open questions
 
