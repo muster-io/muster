@@ -290,6 +290,8 @@ test("lists Ivan's press that reached Muster, and a Slack Destination says its b
   page,
 }) => {
   const csp = watchCsp(page);
+  // The page clock runs with the real one, and jumps ahead so that the page reads the run for presses at once.
+  await page.clock.install();
   await signInAdmin(page);
   const section = await openStepTest(page, ids.mm);
   await start(page, section);
@@ -297,6 +299,8 @@ test("lists Ivan's press that reached Muster, and a Slack Destination says its b
   const root = await lastRoot();
   const ack = root.props.attachments?.[0]?.actions?.[0]?.id ?? "";
   await fmm("POST", "/press", { post_id: root.id, action_id: ack, user_id: "u-ivan" });
+  // The next reading of the run, every 3 s (PRESS_POLL_MS).
+  await page.clock.fastForward(3_000);
   const ivan = section.getByTestId("test-run-press-text").filter({ hasText: "@ivan" });
   await expect(ivan).toHaveText("A press reached Muster: @ivan, Acknowledge");
   // The bot's own press of the first button reached Muster too.
