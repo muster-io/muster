@@ -130,6 +130,7 @@ nav:
       - concepts/schedules.md
       - concepts/notification-rules.md
       - concepts/escalation-chains.md
+      - concepts/maintenance-windows.md
       - concepts/mentions.md
   - Operations:
       - operations/backup-and-restore.md

@@ -6,8 +6,10 @@
 // Group key and the message template of a new Route and beside the event mode and the tokens of a new Slack Connection;
 // "How to fix" beside a Slack token the check refuses, a Telegram channel whose comments the fake turned off, a
 // Destination the fake Mattermost server's faults made Broken — on its page, on its Route and in the Delivery section
-// of its Alert Group —, a Snapshot the fake Alertmanager truncated and an Integration without a Heartbeat. A check
-// that passes and an empty state have none; the links read «Подробнее» and «Как исправить» in Russian; the Route
+// of its Alert Group —, a Snapshot the fake Alertmanager truncated and an Integration without a Heartbeat. "Guide"
+// beside the title of the page "Maintenance windows" opens the page on them, and "Learn more" beside "Let Urgent Alert
+// Groups through" in the form of a window, on a Team, a Route and an Integration, its section on Urgent Alert Groups. A
+// check that passes and an empty state have none; the links read «Подробнее» and «Как исправить» in Russian; the Route
 // editor, the Slack create form and the failed Telegram check keep no horizontal scrollbar at 360 px. A link is
 // compared by the origin, the path and the anchor of its address.
 
@@ -877,6 +879,50 @@ test("an Escalation chain page links to Escalation chains and its steps", async 
   }
 });
 
+test("the page Maintenance windows and Let Urgent Alert Groups through link to Maintenance windows", async ({
+  page,
+}) => {
+  const csp = watchCsp(page);
+  const admin = await adminApi();
+  const slug = "dlf-mw-team";
+  try {
+    const teamId = await ensureTeam(admin, slug);
+    await signInAdmin(page);
+    await page.goto("/maintenance-windows");
+    await expectTarget(
+      docsLink(page.getByTestId("page-title"), "Guide", "Maintenance windows"),
+      "concepts/maintenance-windows/",
+    );
+    // The form of a window is the same on the pages of a Team, a Route and an Integration, opened from now or planned.
+    for (const [path, mode] of [
+      [`/teams/${teamId}`, "Start maintenance"],
+      [`/routes/${ids.route}`, "Plan a window"],
+      [`/integrations/${ids.integration}`, "Start maintenance"],
+    ] as const) {
+      await page.goto(path);
+      await page
+        .getByTestId("maintenance-windows-section")
+        .getByRole("button", { name: mode, exact: true })
+        .click();
+      const dialog = page.getByRole("dialog", { name: mode });
+      await expect(
+        dialog.getByText("Let Urgent Alert Groups through", { exact: true }),
+      ).toBeVisible();
+      await expectTarget(
+        docsLink(dialog, "Learn more", "Urgent Alert Groups in Maintenance windows"),
+        "concepts/maintenance-windows/",
+        "#urgent-alert-groups",
+      );
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(dialog).toHaveCount(0);
+    }
+    expect(csp).toEqual([]);
+  } finally {
+    await removeTeamsBySlug(admin, [slug]);
+    await admin.dispose();
+  }
+});
+
 test("the links read «Подробнее» and «Как исправить» in Russian", async ({ browser }) => {
   const context = await browser.newContext();
   try {
@@ -927,6 +973,14 @@ async function russian(page: Page): Promise<void> {
     exact: true,
   });
   await expectTarget(support, "concepts/mentions/", "#what-each-messenger-supports");
+
+  await page.goto("/maintenance-windows");
+  const windows = page.getByTestId("page-title").getByRole("link", {
+    name: "Руководство: Окна обслуживания (откроется в новой вкладке)",
+    exact: true,
+  });
+  await expect(windows).toHaveText("Руководство");
+  await expectTarget(windows, "concepts/maintenance-windows/");
 }
 
 /** Runs the steps in a new context at 360 px wide, signed in as the Admin. */

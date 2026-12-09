@@ -4,11 +4,12 @@
 // The form of a Maintenance window (C-34.FR-3, FR-4, FR-20) in a dialog, a full-screen sheet on a phone. "Start
 // maintenance" opens a window from now until a preset of `maintenance.presets` or a time entered ("Until"); "Plan a
 // window" takes a start and an end; "Change" takes the end of an active window, whose start is fixed, and the start and
-// the end of a planned one. Each has "Reason" and "Let Urgent Alert Groups through". The times are entered and shown in
-// the time zone of the profile and sent as RFC 3339 with its offset. "Now" is the server's, from the Date of its latest
-// answer, so a browser whose clock runs ahead or behind still opens the window now with the length of its preset. A
-// refusal of the server (422) shows at its field, one the form has no field for as a whole, and a window changed
-// elsewhere meanwhile (412) offers to read it again.
+// the end of a planned one. Each has "Reason" and "Let Urgent Alert Groups through", whose "Learn more" opens the
+// section on Urgent Alert Groups of the page on Maintenance windows. The times are entered and shown in the time zone
+// of the profile and sent as RFC 3339 with its offset. "Now" is the server's, from the Date of its latest answer, so a
+// browser whose clock runs ahead or behind still opens the window now with the length of its preset. A refusal of the
+// server (422) shows at its field, one the form has no field for as a whole, and a window changed elsewhere meanwhile
+// (412) offers to read it again.
 
 import { useMutation } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
@@ -39,6 +40,7 @@ import {
   windowTime,
 } from "../lib/maintenance";
 import { useTimeFormat } from "../lib/time";
+import { DocsLink } from "./docs-link";
 import { useNow } from "./relative-time";
 import { Alert, AlertDescription } from "./ui/alert";
 import { Button } from "./ui/button";
@@ -434,9 +436,16 @@ export function MaintenanceWindowForm({
           }}
         />
         <div className="flex min-w-0 flex-col gap-0.5">
-          <Label htmlFor={`${id}-urgent`} className="leading-snug">
-            {t("maintenance.urgentPasses")}
-          </Label>
+          <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <Label htmlFor={`${id}-urgent`} className="leading-snug">
+              {t("maintenance.urgentPasses")}
+            </Label>
+            <DocsLink
+              to="field.maintenance_urgent"
+              kind="learn_more"
+              about={t("docs.fields.maintenanceUrgent")}
+            />
+          </span>
           <p id={`${id}-urgent-hint`} className="text-xs text-muted-foreground">
             {t("maintenance.form.urgentHint")}
           </p>
