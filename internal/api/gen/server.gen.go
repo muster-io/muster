@@ -11574,6 +11574,9 @@ type TimelineStatusEntry struct {
 	Actor TimelineActor `json:"actor"`
 	At    time.Time     `json:"at"`
 
+	// CausedBy The User or Service account whose Command on the main Alert Group a `status_followed` follows, the person behind it, and on a resolve its resolver (C-37.FR-5, FR-6): the entry's `actor` is the system. Null for a change the system made, whose reason `reason` gives, and for the other entries.
+	CausedBy nullable.Nullable[ActorRef] `json:"caused_by,omitempty"`
+
 	// Event Lifecycle event names, exactly as in the lifecycle event tables (every row is one Timeline entry with the row's kind, loudness and Mentions).
 	// The Timeline kind of each event is given in `x-event-kinds`.
 	Event LifecycleEvent `json:"event"`

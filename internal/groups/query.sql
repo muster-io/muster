@@ -304,7 +304,8 @@ INSERT INTO timeline_entries (
     owner_user_id, previous_owner_user_id, snooze_until, fingerprints, replaced_label, label_conflicts, period_from,
     period_to, detail, notice_number, missed_count, team_id, team_rule, team_matcher, team_value, destination_id,
     paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, page_everyone,
-    page_importance, assignees, maintenance_window_id, cause, other_alert_group_id
+    page_importance, assignees, maintenance_window_id, cause, other_alert_group_id, caused_by_user_id,
+    caused_by_service_account_id
 )
 VALUES (
     @org_id, @public_id, @alert_group_id, @at, @kind, sqlc.narg('event'), sqlc.narg('event_seq'),
@@ -318,7 +319,8 @@ VALUES (
     sqlc.narg('destination_id'), sqlc.narg('paged_user_ids')::bigint[], sqlc.narg('gateway_connection_id'),
     sqlc.narg('escalation_run_id'), sqlc.narg('escalation_chain_id'), sqlc.narg('step_number'),
     sqlc.narg('page_everyone'), sqlc.narg('page_importance'), sqlc.narg('assignees')::jsonb,
-    sqlc.narg('maintenance_window_id')::bigint, sqlc.narg('cause')::text, sqlc.narg('other_alert_group_id')::bigint
+    sqlc.narg('maintenance_window_id')::bigint, sqlc.narg('cause')::text, sqlc.narg('other_alert_group_id')::bigint,
+    sqlc.narg('caused_by_user_id')::bigint, sqlc.narg('caused_by_service_account_id')::bigint
 );
 
 -- InsertNote records a Note with the event_seq of its note_added lifecycle event (C-10.FR-8).
@@ -561,7 +563,8 @@ SELECT id, public_id, at, kind, event, event_seq, system_event, loudness, mentio
        previous_owner_user_id, snooze_until, fingerprints, replaced_label, label_conflicts, notice_number,
        missed_count, period_from, period_to, detail, team_id, team_rule, team_matcher, team_value, destination_id,
        paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, assignees,
-       page_everyone, page_importance, maintenance_window_id, cause, other_alert_group_id
+       page_everyone, page_importance, maintenance_window_id, cause, other_alert_group_id, caused_by_user_id,
+       caused_by_service_account_id
 FROM timeline_entries
 WHERE org_id = @org_id AND alert_group_id = @alert_group_id
   AND (cardinality(@kinds::text[]) = 0 OR kind = ANY(@kinds::text[]))
@@ -577,7 +580,8 @@ SELECT id, public_id, at, kind, event, event_seq, system_event, loudness, mentio
        previous_owner_user_id, snooze_until, fingerprints, replaced_label, label_conflicts, notice_number,
        missed_count, period_from, period_to, detail, team_id, team_rule, team_matcher, team_value, destination_id,
        paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, assignees,
-       page_everyone, page_importance, maintenance_window_id, cause, other_alert_group_id
+       page_everyone, page_importance, maintenance_window_id, cause, other_alert_group_id, caused_by_user_id,
+       caused_by_service_account_id
 FROM timeline_entries
 WHERE org_id = @org_id AND alert_group_id = @alert_group_id
   AND (cardinality(@kinds::text[]) = 0 OR kind = ANY(@kinds::text[]))

@@ -865,6 +865,30 @@ func TestTimelineAttachAPI(t *testing.T) {
 		return string(raw)
 	}
 	const named = `{"id":"AGBBBBBBBBBBBB","number":1287,"title":"PostgresPrimaryDown"}`
+	// status_followed names the person behind it in caused_by, null for a change the system made; no other entry has
+	// the field (C-37.FR-5, FR-6).
+	followed := func(cause *groups.ActorRef) string {
+		t.Helper()
+		v, err := timelineEntryOf(groups.TimelineEntry{PublicID: "TEAAAAAAAAAAT2", At: t0, Kind: groups.KindStatus,
+			Event: "status_followed", Actor: groups.TimelineActor{Kind: "system", Transport: "system"},
+			Loudness: groups.Quiet, Mentions: []string{}, From: groups.StatusFiring, To: groups.StatusResolved,
+			Other: main, CausedBy: cause})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(v)
+		return string(raw)
+	}
+	if got := followed(ivan); !strings.Contains(got,
+		`"caused_by":{"deactivated":false,"id":"SRAAAAAAAAAAJ1","kind":"user","login":"ivan","name":"Ivan"}`) {
+		t.Errorf("status_followed caused by ivan: %s", got)
+	}
+	if got := followed(nil); !strings.Contains(got, `"caused_by":null`) {
+		t.Errorf("status_followed by the system: %s", got)
+	}
+	if got := entry(groups.KindStatus, "attached", main); strings.Contains(got, "caused_by") {
+		t.Errorf("attached carries caused_by: %s", got)
+	}
 	for _, event := range []string{"attached", "status_followed", "detached"} {
 		got := entry(groups.KindStatus, event, main)
 		for _, want := range []string{`"kind":"status"`, `"event":"` + event + `"`, `"loudness":"quiet"`,

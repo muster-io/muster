@@ -17033,6 +17033,13 @@ components:
             oneOf:
             - $ref: '#/components/schemas/AlertGroupRef'
             - type: 'null'
+          caused_by:
+            description: 'The User or Service account whose Command on the main Alert Group a `status_followed`
+              follows, the person behind it, and on a resolve its resolver (C-37.FR-5, FR-6): the entry''s `actor` is
+              the system. Null for a change the system made, whose reason `reason` gives, and for the other entries.'
+            oneOf:
+            - $ref: '#/components/schemas/ActorRef'
+            - type: 'null'
     TimelineAlertsEntry:
       allOf:
       - $ref: '#/components/schemas/TimelineEntryBase'

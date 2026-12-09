@@ -854,6 +854,12 @@ func timelineEntryOf(e groups.TimelineEntry) (gen.TimelineEntry, error) {
 			v.MainAlertGroup = otherAlertGroupOf(e.Other)
 		default:
 		}
+		if groups.Event(e.Event) == groups.EventStatusFollowed {
+			v.CausedBy.SetNull()
+			if e.CausedBy != nil {
+				v.CausedBy.Set(actorRefOf(*e.CausedBy))
+			}
+		}
 		err = out.FromTimelineStatusEntry(v)
 	case groups.KindAlerts:
 		v := gen.TimelineAlertsEntry{Id: e.PublicID, At: e.At, Kind: gen.TimelineAlertsEntryKindAlerts, Actor: actor,

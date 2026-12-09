@@ -446,6 +446,10 @@ type entry struct {
 	// Other is the other Alert Group of an event of Attach and Detach, by id: the main Alert Group of attached,
 	// status_followed and detached, the attached one of alert_group_attached and alert_group_detached (C-37.FR-15).
 	Other *int64
+	// CausedBy is the User or the Service account whose Command on the main Alert Group a status_followed follows, the
+	// person behind it and the resolver of a resolve, as its actor is Muster (C-37.FR-5, FR-6); empty for a change the
+	// system made, whose reason the entry carries.
+	CausedBy audit.Actor
 }
 
 // change is what one transition does to a locked Alert Group: the entries it records and, for a status change, the
@@ -803,7 +807,7 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 			return err
 		}
 	}
-	if err := d.follow(ctx, q, g, followed, &c, after); err != nil {
+	if err := d.follow(ctx, q, g, followed, &c, actor, after); err != nil {
 		return err
 	}
 	if release != nil {
@@ -935,6 +939,13 @@ func (d *dispatcher) record(ctx context.Context, q Queries, g *Group, actor Acto
 		p.Assignees = assigneesJSON(e.Assignees)
 		p.MaintenanceWindowID, p.Cause = nullInt(e.Window), nonEmpty(string(e.Cause))
 		p.OtherAlertGroupID = nullInt(e.Other)
+		switch e.CausedBy.Kind {
+		case audit.ActorUser:
+			p.CausedByUserID = pgtype.Int8{Int64: e.CausedBy.ID, Valid: true}
+		case audit.ActorServiceAccount:
+			p.CausedByServiceAccountID = pgtype.Int8{Int64: e.CausedBy.ID, Valid: true}
+		case audit.ActorSystem, audit.ActorBootstrap, audit.ActorCLI:
+		}
 		// The gateway of a Command through the Transport gateway names its status entry, such as acknowledged, never
 		// the other entries the same Command records.
 		if actor.Gateway != 0 && e.Page == nil && e.Event != "" && rowOf(e.Event, e.Variant).Kind == KindStatus {

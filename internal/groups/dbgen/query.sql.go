@@ -1925,7 +1925,8 @@ INSERT INTO timeline_entries (
     owner_user_id, previous_owner_user_id, snooze_until, fingerprints, replaced_label, label_conflicts, period_from,
     period_to, detail, notice_number, missed_count, team_id, team_rule, team_matcher, team_value, destination_id,
     paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, page_everyone,
-    page_importance, assignees, maintenance_window_id, cause, other_alert_group_id
+    page_importance, assignees, maintenance_window_id, cause, other_alert_group_id, caused_by_user_id,
+    caused_by_service_account_id
 )
 VALUES (
     $1, $2, $3, $4, $5, $6, $7,
@@ -1939,57 +1940,60 @@ VALUES (
     $35, $36::bigint[], $37,
     $38, $39, $40,
     $41, $42, $43::jsonb,
-    $44::bigint, $45::text, $46::bigint
+    $44::bigint, $45::text, $46::bigint,
+    $47::bigint, $48::bigint
 )
 `
 
 type InsertTimelineEntryParams struct {
-	OrgID                 int64
-	PublicID              string
-	AlertGroupID          int64
-	At                    time.Time
-	Kind                  string
-	Event                 pgtype.Text
-	EventSeq              pgtype.Int8
-	SystemEvent           pgtype.Text
-	Loudness              pgtype.Text
-	Mentions              []string
-	ActorKind             string
-	ActorUserID           pgtype.Int8
-	ActorServiceAccountID pgtype.Int8
-	ApiTokenID            pgtype.Int8
-	TokenName             pgtype.Text
-	Transport             string
-	Reason                pgtype.Text
-	FromStatus            pgtype.Text
-	ToStatus              pgtype.Text
-	OwnerUserID           pgtype.Int8
-	PreviousOwnerUserID   pgtype.Int8
-	SnoozeUntil           pgtype.Timestamptz
-	Fingerprints          []string
-	ReplacedLabel         pgtype.Text
-	LabelConflicts        []string
-	PeriodFrom            pgtype.Timestamptz
-	PeriodTo              pgtype.Timestamptz
-	Detail                pgtype.Text
-	NoticeNumber          pgtype.Int8
-	MissedCount           pgtype.Int8
-	TeamID                pgtype.Int8
-	TeamRule              pgtype.Text
-	TeamMatcher           pgtype.Text
-	TeamValue             pgtype.Text
-	DestinationID         pgtype.Int8
-	PagedUserIds          []int64
-	GatewayConnectionID   pgtype.Int8
-	EscalationRunID       pgtype.Int8
-	EscalationChainID     pgtype.Int8
-	StepNumber            pgtype.Int4
-	PageEveryone          pgtype.Text
-	PageImportance        pgtype.Text
-	Assignees             []byte
-	MaintenanceWindowID   pgtype.Int8
-	Cause                 pgtype.Text
-	OtherAlertGroupID     pgtype.Int8
+	OrgID                    int64
+	PublicID                 string
+	AlertGroupID             int64
+	At                       time.Time
+	Kind                     string
+	Event                    pgtype.Text
+	EventSeq                 pgtype.Int8
+	SystemEvent              pgtype.Text
+	Loudness                 pgtype.Text
+	Mentions                 []string
+	ActorKind                string
+	ActorUserID              pgtype.Int8
+	ActorServiceAccountID    pgtype.Int8
+	ApiTokenID               pgtype.Int8
+	TokenName                pgtype.Text
+	Transport                string
+	Reason                   pgtype.Text
+	FromStatus               pgtype.Text
+	ToStatus                 pgtype.Text
+	OwnerUserID              pgtype.Int8
+	PreviousOwnerUserID      pgtype.Int8
+	SnoozeUntil              pgtype.Timestamptz
+	Fingerprints             []string
+	ReplacedLabel            pgtype.Text
+	LabelConflicts           []string
+	PeriodFrom               pgtype.Timestamptz
+	PeriodTo                 pgtype.Timestamptz
+	Detail                   pgtype.Text
+	NoticeNumber             pgtype.Int8
+	MissedCount              pgtype.Int8
+	TeamID                   pgtype.Int8
+	TeamRule                 pgtype.Text
+	TeamMatcher              pgtype.Text
+	TeamValue                pgtype.Text
+	DestinationID            pgtype.Int8
+	PagedUserIds             []int64
+	GatewayConnectionID      pgtype.Int8
+	EscalationRunID          pgtype.Int8
+	EscalationChainID        pgtype.Int8
+	StepNumber               pgtype.Int4
+	PageEveryone             pgtype.Text
+	PageImportance           pgtype.Text
+	Assignees                []byte
+	MaintenanceWindowID      pgtype.Int8
+	Cause                    pgtype.Text
+	OtherAlertGroupID        pgtype.Int8
+	CausedByUserID           pgtype.Int8
+	CausedByServiceAccountID pgtype.Int8
 }
 
 // InsertTimelineEntry records one Timeline entry: a lifecycle event or a system entry.
@@ -2041,6 +2045,8 @@ func (q *Queries) InsertTimelineEntry(ctx context.Context, arg InsertTimelineEnt
 		arg.MaintenanceWindowID,
 		arg.Cause,
 		arg.OtherAlertGroupID,
+		arg.CausedByUserID,
+		arg.CausedByServiceAccountID,
 	)
 	return err
 }
@@ -5406,7 +5412,8 @@ SELECT id, public_id, at, kind, event, event_seq, system_event, loudness, mentio
        previous_owner_user_id, snooze_until, fingerprints, replaced_label, label_conflicts, notice_number,
        missed_count, period_from, period_to, detail, team_id, team_rule, team_matcher, team_value, destination_id,
        paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, assignees,
-       page_everyone, page_importance, maintenance_window_id, cause, other_alert_group_id
+       page_everyone, page_importance, maintenance_window_id, cause, other_alert_group_id, caused_by_user_id,
+       caused_by_service_account_id
 FROM timeline_entries
 WHERE org_id = $1 AND alert_group_id = $2
   AND (cardinality($3::text[]) = 0 OR kind = ANY($3::text[]))
@@ -5427,50 +5434,52 @@ type ListTimelineAscParams struct {
 }
 
 type ListTimelineAscRow struct {
-	ID                    int64
-	PublicID              string
-	At                    time.Time
-	Kind                  string
-	Event                 pgtype.Text
-	EventSeq              pgtype.Int8
-	SystemEvent           pgtype.Text
-	Loudness              pgtype.Text
-	Mentions              []string
-	ActorKind             string
-	ActorUserID           pgtype.Int8
-	ActorServiceAccountID pgtype.Int8
-	TokenName             pgtype.Text
-	Transport             string
-	Reason                pgtype.Text
-	FromStatus            pgtype.Text
-	ToStatus              pgtype.Text
-	OwnerUserID           pgtype.Int8
-	PreviousOwnerUserID   pgtype.Int8
-	SnoozeUntil           pgtype.Timestamptz
-	Fingerprints          []string
-	ReplacedLabel         pgtype.Text
-	LabelConflicts        []string
-	NoticeNumber          pgtype.Int8
-	MissedCount           pgtype.Int8
-	PeriodFrom            pgtype.Timestamptz
-	PeriodTo              pgtype.Timestamptz
-	Detail                pgtype.Text
-	TeamID                pgtype.Int8
-	TeamRule              pgtype.Text
-	TeamMatcher           pgtype.Text
-	TeamValue             pgtype.Text
-	DestinationID         pgtype.Int8
-	PagedUserIds          []int64
-	GatewayConnectionID   pgtype.Int8
-	EscalationRunID       pgtype.Int8
-	EscalationChainID     pgtype.Int8
-	StepNumber            pgtype.Int4
-	Assignees             []byte
-	PageEveryone          pgtype.Text
-	PageImportance        pgtype.Text
-	MaintenanceWindowID   pgtype.Int8
-	Cause                 pgtype.Text
-	OtherAlertGroupID     pgtype.Int8
+	ID                       int64
+	PublicID                 string
+	At                       time.Time
+	Kind                     string
+	Event                    pgtype.Text
+	EventSeq                 pgtype.Int8
+	SystemEvent              pgtype.Text
+	Loudness                 pgtype.Text
+	Mentions                 []string
+	ActorKind                string
+	ActorUserID              pgtype.Int8
+	ActorServiceAccountID    pgtype.Int8
+	TokenName                pgtype.Text
+	Transport                string
+	Reason                   pgtype.Text
+	FromStatus               pgtype.Text
+	ToStatus                 pgtype.Text
+	OwnerUserID              pgtype.Int8
+	PreviousOwnerUserID      pgtype.Int8
+	SnoozeUntil              pgtype.Timestamptz
+	Fingerprints             []string
+	ReplacedLabel            pgtype.Text
+	LabelConflicts           []string
+	NoticeNumber             pgtype.Int8
+	MissedCount              pgtype.Int8
+	PeriodFrom               pgtype.Timestamptz
+	PeriodTo                 pgtype.Timestamptz
+	Detail                   pgtype.Text
+	TeamID                   pgtype.Int8
+	TeamRule                 pgtype.Text
+	TeamMatcher              pgtype.Text
+	TeamValue                pgtype.Text
+	DestinationID            pgtype.Int8
+	PagedUserIds             []int64
+	GatewayConnectionID      pgtype.Int8
+	EscalationRunID          pgtype.Int8
+	EscalationChainID        pgtype.Int8
+	StepNumber               pgtype.Int4
+	Assignees                []byte
+	PageEveryone             pgtype.Text
+	PageImportance           pgtype.Text
+	MaintenanceWindowID      pgtype.Int8
+	Cause                    pgtype.Text
+	OtherAlertGroupID        pgtype.Int8
+	CausedByUserID           pgtype.Int8
+	CausedByServiceAccountID pgtype.Int8
 }
 
 // ListTimelineAsc reads the Timeline entries of an Alert Group, oldest first, after a position.
@@ -5536,6 +5545,8 @@ func (q *Queries) ListTimelineAsc(ctx context.Context, arg ListTimelineAscParams
 			&i.MaintenanceWindowID,
 			&i.Cause,
 			&i.OtherAlertGroupID,
+			&i.CausedByUserID,
+			&i.CausedByServiceAccountID,
 		); err != nil {
 			return nil, err
 		}
@@ -5707,7 +5718,8 @@ SELECT id, public_id, at, kind, event, event_seq, system_event, loudness, mentio
        previous_owner_user_id, snooze_until, fingerprints, replaced_label, label_conflicts, notice_number,
        missed_count, period_from, period_to, detail, team_id, team_rule, team_matcher, team_value, destination_id,
        paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, assignees,
-       page_everyone, page_importance, maintenance_window_id, cause, other_alert_group_id
+       page_everyone, page_importance, maintenance_window_id, cause, other_alert_group_id, caused_by_user_id,
+       caused_by_service_account_id
 FROM timeline_entries
 WHERE org_id = $1 AND alert_group_id = $2
   AND (cardinality($3::text[]) = 0 OR kind = ANY($3::text[]))
@@ -5728,50 +5740,52 @@ type ListTimelineDescParams struct {
 }
 
 type ListTimelineDescRow struct {
-	ID                    int64
-	PublicID              string
-	At                    time.Time
-	Kind                  string
-	Event                 pgtype.Text
-	EventSeq              pgtype.Int8
-	SystemEvent           pgtype.Text
-	Loudness              pgtype.Text
-	Mentions              []string
-	ActorKind             string
-	ActorUserID           pgtype.Int8
-	ActorServiceAccountID pgtype.Int8
-	TokenName             pgtype.Text
-	Transport             string
-	Reason                pgtype.Text
-	FromStatus            pgtype.Text
-	ToStatus              pgtype.Text
-	OwnerUserID           pgtype.Int8
-	PreviousOwnerUserID   pgtype.Int8
-	SnoozeUntil           pgtype.Timestamptz
-	Fingerprints          []string
-	ReplacedLabel         pgtype.Text
-	LabelConflicts        []string
-	NoticeNumber          pgtype.Int8
-	MissedCount           pgtype.Int8
-	PeriodFrom            pgtype.Timestamptz
-	PeriodTo              pgtype.Timestamptz
-	Detail                pgtype.Text
-	TeamID                pgtype.Int8
-	TeamRule              pgtype.Text
-	TeamMatcher           pgtype.Text
-	TeamValue             pgtype.Text
-	DestinationID         pgtype.Int8
-	PagedUserIds          []int64
-	GatewayConnectionID   pgtype.Int8
-	EscalationRunID       pgtype.Int8
-	EscalationChainID     pgtype.Int8
-	StepNumber            pgtype.Int4
-	Assignees             []byte
-	PageEveryone          pgtype.Text
-	PageImportance        pgtype.Text
-	MaintenanceWindowID   pgtype.Int8
-	Cause                 pgtype.Text
-	OtherAlertGroupID     pgtype.Int8
+	ID                       int64
+	PublicID                 string
+	At                       time.Time
+	Kind                     string
+	Event                    pgtype.Text
+	EventSeq                 pgtype.Int8
+	SystemEvent              pgtype.Text
+	Loudness                 pgtype.Text
+	Mentions                 []string
+	ActorKind                string
+	ActorUserID              pgtype.Int8
+	ActorServiceAccountID    pgtype.Int8
+	TokenName                pgtype.Text
+	Transport                string
+	Reason                   pgtype.Text
+	FromStatus               pgtype.Text
+	ToStatus                 pgtype.Text
+	OwnerUserID              pgtype.Int8
+	PreviousOwnerUserID      pgtype.Int8
+	SnoozeUntil              pgtype.Timestamptz
+	Fingerprints             []string
+	ReplacedLabel            pgtype.Text
+	LabelConflicts           []string
+	NoticeNumber             pgtype.Int8
+	MissedCount              pgtype.Int8
+	PeriodFrom               pgtype.Timestamptz
+	PeriodTo                 pgtype.Timestamptz
+	Detail                   pgtype.Text
+	TeamID                   pgtype.Int8
+	TeamRule                 pgtype.Text
+	TeamMatcher              pgtype.Text
+	TeamValue                pgtype.Text
+	DestinationID            pgtype.Int8
+	PagedUserIds             []int64
+	GatewayConnectionID      pgtype.Int8
+	EscalationRunID          pgtype.Int8
+	EscalationChainID        pgtype.Int8
+	StepNumber               pgtype.Int4
+	Assignees                []byte
+	PageEveryone             pgtype.Text
+	PageImportance           pgtype.Text
+	MaintenanceWindowID      pgtype.Int8
+	Cause                    pgtype.Text
+	OtherAlertGroupID        pgtype.Int8
+	CausedByUserID           pgtype.Int8
+	CausedByServiceAccountID pgtype.Int8
 }
 
 // The Timeline merges three sources by (at, source, id): its entries (source 0), Notes (1) and delivery events (2).
@@ -5839,6 +5853,8 @@ func (q *Queries) ListTimelineDesc(ctx context.Context, arg ListTimelineDescPara
 			&i.MaintenanceWindowID,
 			&i.Cause,
 			&i.OtherAlertGroupID,
+			&i.CausedByUserID,
+			&i.CausedByServiceAccountID,
 		); err != nil {
 			return nil, err
 		}
