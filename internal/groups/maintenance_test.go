@@ -6,6 +6,7 @@ package groups
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/groups/dbgen"
 	"github.com/muster-io/muster/internal/ingest"
+	"github.com/muster-io/muster/internal/live"
 	"github.com/muster-io/muster/internal/metrics"
 )
 
@@ -27,43 +29,145 @@ type fakeMaintenance struct {
 	kept   map[int64][]int64
 	states map[int64]dbgen.ListKeptBackWindowsRow
 	refs   map[int64]dbgen.ListWindowRefsRow
+	// named are the Integrations, by public_id, that an Internal alert of each Alert Group names by its integration
+	// label.
+	named map[int64]string
 }
 
 func (f *fakeDB) maint() *fakeMaintenance {
 	if f.maintenance.kept == nil {
 		f.maintenance = fakeMaintenance{kept: map[int64][]int64{}, states: map[int64]dbgen.ListKeptBackWindowsRow{},
-			refs: map[int64]dbgen.ListWindowRefsRow{}}
+			refs: map[int64]dbgen.ListWindowRefsRow{}, named: map[int64]string{}}
 	}
 	return &f.maintenance
 }
 
-func (f *fakeDB) DeleteGroupMaintenanceWindows(_ context.Context, arg dbgen.DeleteGroupMaintenanceWindowsParams) error {
+// covered lists, by id after afterID, at most lim open Alert Groups for which cover holds.
+func (f *fakeDB) covered(name string, org, afterID int64, lim int32, cover func(g *dbgen.LockGroupsRow) bool) (
+	[]int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call(name); err != nil {
+		return nil, err
+	}
+	var out []int64
+	for _, g := range f.sortedGroups() {
+		if org == orgID && g.Status != "resolved" && g.ID > afterID && cover(g) {
+			out = append(out, g.ID)
+		}
+	}
+	return out[:min(len(out), int(lim))], nil
+}
+
+func (f *fakeDB) ListCoveredRouteGroupsAfter(_ context.Context, arg dbgen.ListCoveredRouteGroupsAfterParams) (
+	[]int64, error) {
+	return f.covered("ListCoveredRouteGroupsAfter", arg.OrgID, arg.AfterID, arg.Lim, func(g *dbgen.LockGroupsRow) bool {
+		return g.RouteID == arg.RouteID
+	})
+}
+
+func (f *fakeDB) ListCoveredIntegrationGroupsAfter(_ context.Context,
+	arg dbgen.ListCoveredIntegrationGroupsAfterParams) ([]int64, error) {
+	return f.covered("ListCoveredIntegrationGroupsAfter", arg.OrgID, arg.AfterID, arg.Lim,
+		func(g *dbgen.LockGroupsRow) bool {
+			return slices.Contains(g.IntegrationIds, arg.IntegrationID) ||
+				f.maint().named[g.ID] == arg.IntegrationPublicID
+		})
+}
+
+func (f *fakeDB) ListCoveredTeamGroupsAfter(_ context.Context, arg dbgen.ListCoveredTeamGroupsAfterParams) ([]int64,
+	error) {
+	return f.covered("ListCoveredTeamGroupsAfter", arg.OrgID, arg.AfterID, arg.Lim, func(g *dbgen.LockGroupsRow) bool {
+		return slices.ContainsFunc(f.teamsOf().groups[g.ID], func(t fakeGroupTeam) bool { return t.team == arg.TeamID })
+	})
+}
+
+func (f *fakeDB) ListKeptBackGroupsAfter(_ context.Context, arg dbgen.ListKeptBackGroupsAfterParams) ([]int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("ListKeptBackGroupsAfter"); err != nil {
+		return nil, err
+	}
+	var out []int64
+	for g, windows := range f.maint().kept {
+		if arg.OrgID == orgID && g > arg.AfterID && slices.Contains(windows, arg.MaintenanceWindowID) {
+			out = append(out, g)
+		}
+	}
+	slices.Sort(out)
+	return out[:min(len(out), int(arg.Lim))], nil
+}
+
+func (f *fakeDB) WindowKeepsBack(_ context.Context, arg dbgen.WindowKeepsBackParams) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("WindowKeepsBack"); err != nil {
+		return false, err
+	}
+	for _, windows := range f.maint().kept {
+		if arg.OrgID == orgID && slices.Contains(windows, arg.MaintenanceWindowID) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// fakeWindows are the effects of the Maintenance windows of the fake: the windows by id as the batches read them, and
+// the lines the starts and ends logged, as public_id/affected and public_id/cause/affected.
+type fakeWindows struct {
+	windows map[int64]MaintenanceWindow
+	err     error
+	reads   int
+	started []string
+	ended   []string
+}
+
+func (f *fakeWindows) Window(_ context.Context, _ DBTX, id int64) (MaintenanceWindow, bool, error) {
+	f.reads++
+	w, ok := f.windows[id]
+	return w, ok, f.err
+}
+
+func (f *fakeWindows) Started(_ context.Context, w MaintenanceWindow, affected int64) {
+	f.started = append(f.started, fmt.Sprintf("%s/%d", w.PublicID, affected))
+}
+
+func (f *fakeWindows) Ended(_ context.Context, w MaintenanceWindow, cause MaintenanceCause, affected int64) {
+	f.ended = append(f.ended, fmt.Sprintf("%s/%s/%d", w.PublicID, cause, affected))
+}
+
+func (f *fakeDB) DeleteGroupMaintenanceWindows(_ context.Context, arg dbgen.DeleteGroupMaintenanceWindowsParams) (
+	int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.call("DeleteGroupMaintenanceWindows"); err != nil {
-		return err
+		return 0, err
 	}
 	m := f.maint()
+	before := len(m.kept[arg.AlertGroupID])
 	m.kept[arg.AlertGroupID] = slices.DeleteFunc(m.kept[arg.AlertGroupID], func(id int64) bool {
 		return !slices.Contains(arg.Keep, id)
 	})
-	return nil
+	return int64(before - len(m.kept[arg.AlertGroupID])), nil
 }
 
-func (f *fakeDB) AddGroupMaintenanceWindows(_ context.Context, arg dbgen.AddGroupMaintenanceWindowsParams) error {
+func (f *fakeDB) AddGroupMaintenanceWindows(_ context.Context, arg dbgen.AddGroupMaintenanceWindowsParams) (int64,
+	error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.call("AddGroupMaintenanceWindows"); err != nil {
-		return err
+		return 0, err
 	}
 	m := f.maint()
+	var added int64
 	for _, id := range arg.WindowIds {
 		if !slices.Contains(m.kept[arg.AlertGroupID], id) {
 			m.kept[arg.AlertGroupID] = append(m.kept[arg.AlertGroupID], id)
+			added++
 		}
 	}
 	slices.Sort(m.kept[arg.AlertGroupID])
-	return nil
+	return added, nil
 }
 
 func (f *fakeDB) ListKeptBackWindows(_ context.Context, arg dbgen.ListKeptBackWindowsParams) (
@@ -757,5 +861,729 @@ func TestKeepBackFailures(t *testing.T) {
 	h.db.fail["ListWindowRefs"] = errBoom
 	if _, err := h.svc.Timeline(t.Context(), g.PublicID, TimelineFilter{Limit: 10}); !errors.Is(err, errBoom) {
 		t.Errorf("timeline = %v", err)
+	}
+}
+
+// windowUpdates is the harness of the rows of a Maintenance window's moments: the Alert Groups of newUpdates — of the
+// Route db (2), acknowledged, snoozed and firing, and one of the Route net (3) — a worker with the effects of the
+// windows, the decision of the windows, and the renderings of the re-render step.
+type windowUpdates struct {
+	*updates
+	fx         *fakeWindows
+	keep       *fakeKeep
+	renderings []Rendering
+}
+
+func newWindowUpdates(t *testing.T) *windowUpdates {
+	t.Helper()
+	w := &windowUpdates{updates: newUpdates(t), fx: &fakeWindows{windows: map[int64]MaintenanceWindow{}},
+		keep: &fakeKeep{}}
+	w.svc.SetKeepBack(w.keep)
+	w.svc.SetRerender(func(_ context.Context, _ DBTX, r Rendering) error {
+		w.renderings = append(w.renderings, r)
+		return nil
+	})
+	w.worker.Windows = w.fx
+	w.db.hints = nil
+	return w
+}
+
+// window adds the window id on the object of objectType, objectID, to the effects: active, its release not queued,
+// changed last now.
+func (w *windowUpdates) window(id int64, objectType string, objectID int64, objectPublicID string) {
+	w.fx.windows[id] = MaintenanceWindow{ID: id, PublicID: windowPublicID(id), ObjectType: objectType,
+		ObjectID: objectID, ObjectPublicID: objectPublicID, Active: true, ChangedAt: w.clock.Now()}
+}
+
+// released makes the window id end, its release queued.
+func (w *windowUpdates) released(id int64) {
+	m := w.fx.windows[id]
+	m.Active, m.Released = false, true
+	w.fx.windows[id] = m
+}
+
+// row inserts the work row of a moment of the window, as maintenance does.
+func (w *windowUpdates) row(kind string, window int64, cause MaintenanceCause) {
+	w.db.updates = append(w.db.updates, &fakeUpdate{id: w.db.id(), kind: kind, windowID: window, cause: string(cause),
+		requested: w.clock.Now()})
+}
+
+// keptBack makes g kept back by the windows, as an earlier decision left it.
+func (w *windowUpdates) keptBack(g *dbgen.LockGroupsRow, windows ...int64) {
+	g.KeptBack = true
+	w.db.maint().kept[g.ID] = windows
+}
+
+// started is the maintenance_started entry of an Alert Group naming the window, and ended the maintenance_ended entry
+// naming the window 71 with the cause, as maintenanceEntries writes them.
+func started(window string) string {
+	return "maintenance_started/system/maintenance_started/quiet//" + window + "///system/system"
+}
+
+func ended(loud bool, cause MaintenanceCause) string {
+	if loud {
+		return "maintenance_ended/system/maintenance_ended/loud/new_alert_group/71/" + string(cause) + "//system/system"
+	}
+	return "maintenance_ended/system/maintenance_ended/quiet//71/" + string(cause) + "//system/system"
+}
+
+// TestWindowStart is C-34.FR-8, FR-13, FR-16, FR-22, C-34.AC-9 and C-34.AC-17 in the worker: the keep_back row of a
+// window on the Route db walks its open Alert Groups by id, two a batch here, each batch deciding them all before it
+// takes any membership lock; each that the windows now keep back records the Quiet maintenance_started naming the
+// window, as a system transition by Muster, is rendered kept back and counted by its Route; the snoozed one, which
+// another window already kept back, gains the window without an entry; the Alert Group of another Route is not walked.
+// The first batch adds to affected_count and moves the cursor, the last deletes the row, and the start is logged once
+// after it committed with the count of the row. A second run of the start records nothing more and logs a count of 0.
+func TestWindowStart(t *testing.T) {
+	w := newWindowUpdates(t)
+	w.worker.Batch = 2
+	w.window(72, WindowOfRoute, 2, "RTDBAAAAAAAAAA")
+	w.keptBack(w.snoozed, 71)
+	var seen []int
+	w.keep.decide = func(g *Group) Decision {
+		seen = append(seen, len(w.db.reach.locks))
+		return Decision{KeptBack: g.RouteID == 2, Windows: []int64{71, 72}}
+	}
+	before := keptBackCount()
+	w.row(KindMaintenanceWindowKeepBack, 72, "")
+	w.db.before["AdvanceWindowUpdate"] = func() {
+		if len(w.fx.started) != 0 {
+			t.Error("logged before the last batch")
+		}
+	}
+	if next := w.round(t, w.worker); next != UpdateMaxWait || len(w.db.updates) != 0 {
+		t.Fatalf("next %v, rows %d", next, len(w.db.updates))
+	}
+	for name, g := range map[string]*dbgen.LockGroupsRow{"acknowledged": w.acked, "firing": w.firing} {
+		if got := w.maintenanceEntries(g); !g.KeptBack || !slices.Equal(got, []string{started("72")}) ||
+			!slices.Equal(w.db.maint().kept[g.ID], []int64{71, 72}) {
+			t.Errorf("%s: kept back %v by %v, %v", name, g.KeptBack, w.db.maint().kept[g.ID], got)
+		}
+	}
+	if len(w.maintenanceEntries(w.snoozed)) != 0 || !w.snoozed.KeptBack ||
+		!slices.Equal(w.db.maint().kept[w.snoozed.ID], []int64{71, 72}) {
+		t.Errorf("the snoozed one: %v by %v", w.maintenanceEntries(w.snoozed), w.db.maint().kept[w.snoozed.ID])
+	}
+	if w.elsewhere.KeptBack || w.keep.calls != 3 || !slices.Equal(seen, []int{0, 0, 1}) {
+		t.Errorf("another route's kept back %v; %d decisions with membership locks %v", w.elsewhere.KeptBack,
+			w.keep.calls, seen)
+	}
+	if n := keptBackCount() - before; n != 2 {
+		t.Errorf("counted %d", n)
+	}
+	if w.db.calls["AdvanceWindowUpdate"] != 1 || w.db.calls["ListCoveredRouteGroupsAfter"] != 2 ||
+		!slices.Equal(w.fx.started, []string{"MW000000000072/2"}) || len(w.fx.ended) != 0 || w.fx.reads != 2 {
+		t.Errorf("calls %v, started %v, ended %v, %d reads", w.db.calls, w.fx.started, w.fx.ended, w.fx.reads)
+	}
+	if len(w.renderings) != 3 || !w.renderings[0].KeptBack || len(w.renderings[0].Events) != 1 ||
+		w.renderings[0].Events[0].Event != EventMaintenanceStarted || w.renderings[0].Events[0].Window != 72 ||
+		w.renderings[0].Events[0].Loudness != Quiet || w.renderings[0].Actor.Kind != audit.ActorSystem {
+		t.Errorf("renderings %+v", w.renderings)
+	}
+	// The snoozed one, whose windows changed while it stayed kept back, is rendered again without an event, so that the
+	// time on its Root messages follows, and hinted.
+	if r := w.renderings[1]; r.Group.ID != w.snoozed.ID || !r.KeptBack || !r.Configuration || len(r.Events) != 0 ||
+		w.hintsOf(live.HintAlertGroup, w.snoozed) != 1 {
+		t.Errorf("the snoozed one rendered %+v, %d hints", r, w.hintsOf(live.HintAlertGroup, w.snoozed))
+	}
+	if !strings.Contains(w.log.String(), `"event":"open_group_update_done","kind":"maintenance_window_keep_back",`+
+		`"maintenance_window":"MW000000000072","alert_groups":2`) {
+		t.Errorf("log %s", w.log)
+	}
+
+	// The start runs again: every Alert Group is already as decided, and nothing is rendered again.
+	entries, hints := len(w.db.entries), len(w.db.hints)
+	w.row(KindMaintenanceWindowKeepBack, 72, "")
+	w.round(t, w.worker)
+	if len(w.db.entries) != entries || keptBackCount()-before != 2 || len(w.renderings) != 3 ||
+		len(w.db.hints) != hints || !slices.Equal(w.fx.started, []string{"MW000000000072/2", "MW000000000072/0"}) {
+		t.Errorf("a second run: %d entries, %d renderings, %d hints, started %v", len(w.db.entries)-entries,
+			len(w.renderings), len(w.db.hints)-hints, w.fx.started)
+	}
+
+	// Only the start of a window that covers it makes an Alert Group kept back: the firing one, which the rules would
+	// keep back only by the window 71 of its Route, passed while Urgent, since another Team or Integration of it is in
+	// no window, stays as it is, unnamed, uncounted and without the window; the acknowledged one, which the starting
+	// window keeps back among others, starts.
+	for _, c := range []struct {
+		name, objectType string
+		setup            func(w *windowUpdates)
+	}{
+		{"a Team", WindowOfTeam, func(w *windowUpdates) {
+			w.db.teamsOf().groups[w.acked.ID] = []fakeGroupTeam{{fakeAlertTeam: fakeAlertTeam{team: 5}}}
+			w.db.teamsOf().groups[w.firing.ID] = []fakeGroupTeam{{fakeAlertTeam: fakeAlertTeam{team: 5}},
+				{fakeAlertTeam: fakeAlertTeam{team: search}}}
+		}},
+		{"an Integration", WindowOfIntegration, func(w *windowUpdates) {
+			w.snoozed.IntegrationIds, w.elsewhere.IntegrationIds = []int64{6}, []int64{6}
+			w.acked.IntegrationIds, w.firing.IntegrationIds = []int64{5}, []int64{5, 9}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWindowUpdates(t)
+			w.window(71, WindowOfRoute, 2, "RTDBAAAAAAAAAA")
+			w.window(80, c.objectType, 5, "NTAAAAAAAAAAAA")
+			c.setup(w)
+			w.keep.decide = func(g *Group) Decision {
+				if g.ID == w.acked.ID {
+					return Decision{KeptBack: true, Windows: []int64{71, 80}}
+				}
+				return Decision{KeptBack: true, Windows: []int64{71}}
+			}
+			before := keptBackCount()
+			w.row(KindMaintenanceWindowKeepBack, 80, "")
+			w.round(t, w.worker)
+			if got := w.maintenanceEntries(w.firing); w.firing.KeptBack || len(got) != 0 ||
+				len(w.db.maint().kept[w.firing.ID]) != 0 {
+				t.Errorf("the firing one: kept back %v by %v, %v", w.firing.KeptBack, w.db.maint().kept[w.firing.ID],
+					got)
+			}
+			if got := w.maintenanceEntries(w.acked); !w.acked.KeptBack || !slices.Equal(got, []string{started("80")}) ||
+				!slices.Equal(w.db.maint().kept[w.acked.ID], []int64{71, 80}) {
+				t.Errorf("the acknowledged one: kept back %v by %v, %v", w.acked.KeptBack,
+					w.db.maint().kept[w.acked.ID], got)
+			}
+			if n := keptBackCount() - before; n != 1 || w.keep.calls != 2 || len(w.renderings) != 1 ||
+				!slices.Equal(w.fx.started, []string{"MW000000000080/1"}) {
+				t.Errorf("counted %d, %d decisions, %d renderings, started %v", n, w.keep.calls, len(w.renderings),
+					w.fx.started)
+			}
+		})
+	}
+}
+
+// TestWindowStartObjects is C-34.FR-6, FR-7, FR-8 and FR-22 in the worker: the keep_back row of a window on an
+// Integration walks the open Alert Groups with an Alert of it, those whose Internal alert names it by its integration
+// label included, and of a window on a Team those with the Team among their Teams; a resolved one is never walked.
+func TestWindowStartObjects(t *testing.T) {
+	for _, c := range []struct {
+		name, objectType string
+		setup            func(w *windowUpdates)
+		want             []func(w *windowUpdates) *dbgen.LockGroupsRow
+	}{
+		{"an Integration", WindowOfIntegration, func(w *windowUpdates) {
+			w.acked.IntegrationIds, w.snoozed.IntegrationIds, w.elsewhere.IntegrationIds = []int64{6}, []int64{6},
+				[]int64{9}
+			w.db.maint().named[w.elsewhere.ID] = "NTAAAAAAAAAAAA"
+			w.db.maint().named[w.snoozed.ID] = "NTBBBBBBBBBBBB"
+		}, []func(w *windowUpdates) *dbgen.LockGroupsRow{
+			func(w *windowUpdates) *dbgen.LockGroupsRow { return w.firing },
+			func(w *windowUpdates) *dbgen.LockGroupsRow { return w.elsewhere },
+		}},
+		{"a Team", WindowOfTeam, func(w *windowUpdates) {
+			w.db.teamsOf().groups[w.acked.ID] = []fakeGroupTeam{{fakeAlertTeam: fakeAlertTeam{team: 5}}}
+			w.db.teamsOf().groups[w.firing.ID] = []fakeGroupTeam{{fakeAlertTeam: fakeAlertTeam{team: search}},
+				{fakeAlertTeam: fakeAlertTeam{team: 5}}}
+		}, []func(w *windowUpdates) *dbgen.LockGroupsRow{
+			func(w *windowUpdates) *dbgen.LockGroupsRow { return w.acked },
+			func(w *windowUpdates) *dbgen.LockGroupsRow { return w.firing },
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWindowUpdates(t)
+			w.window(80, c.objectType, 5, "NTAAAAAAAAAAAA")
+			c.setup(w)
+			resolved := w.firingOn(t, 2, "gone")
+			resolved.Status, resolved.IntegrationIds = "resolved", []int64{5}
+			w.db.teamsOf().groups[resolved.ID] = []fakeGroupTeam{{fakeAlertTeam: fakeAlertTeam{team: 5}}}
+			w.keep.decide, w.keep.calls = keptBy(80), 0
+			w.row(KindMaintenanceWindowKeepBack, 80, "")
+			w.round(t, w.worker)
+			var want, got []int64
+			for _, g := range c.want {
+				want = append(want, g(w).ID)
+			}
+			for _, g := range []*dbgen.LockGroupsRow{w.acked, w.snoozed, w.firing, w.elsewhere, resolved} {
+				if g.KeptBack {
+					got = append(got, g.ID)
+				}
+			}
+			if !slices.Equal(got, want) || w.keep.calls != len(want) ||
+				!slices.Equal(w.fx.started, []string{fmt.Sprintf("MW000000000080/%d", len(want))}) {
+				t.Errorf("kept back %v, want %v; %d decisions, started %v", got, want, w.keep.calls, w.fx.started)
+			}
+		})
+	}
+}
+
+// TestWindowStartNotActive is C-34.FR-16 in the worker: a keep_back row whose window keeps nothing back any more —
+// closed or ended before the row was claimed, or its release queued — is deleted without deciding or changing an Alert
+// Group, and the start is logged with a count of 0; a row whose window is gone is deleted without a line.
+func TestWindowStartNotActive(t *testing.T) {
+	w := newWindowUpdates(t)
+	w.window(72, WindowOfRoute, 2, "RTDBAAAAAAAAAA")
+	w.released(72)
+	w.keep.decide = keptBy(72)
+	w.row(KindMaintenanceWindowKeepBack, 72, "")
+	w.row(KindMaintenanceWindowRelease, 73, CauseWindowEnded)
+	w.round(t, w.worker)
+	if len(w.db.updates) != 0 || w.keep.calls != 0 || w.db.calls["ListCoveredRouteGroupsAfter"] != 0 ||
+		len(w.db.entries) != w.initialEntries() || !slices.Equal(w.fx.started, []string{"MW000000000072/0"}) ||
+		len(w.fx.ended) != 0 {
+		t.Errorf("rows %d, %d decisions, calls %v, started %v, ended %v", len(w.db.updates), w.keep.calls,
+			w.db.calls, w.fx.started, w.fx.ended)
+	}
+}
+
+// initialEntries are the Timeline entries newUpdates recorded.
+func (w *windowUpdates) initialEntries() int {
+	n := 0
+	for _, e := range w.db.entries {
+		if ev := Event(e.Event.String); ev != EventMaintenanceStarted && ev != EventMaintenanceEnded {
+			n++
+		}
+	}
+	return n
+}
+
+// TestWindowRelease is C-34.FR-8, FR-13, FR-16, C-34.AC-4 and C-34.AC-9 in the worker: the release row of a window
+// whose end, early close or object's deletion queued its release walks the Alert Groups it keeps back, decided again
+// before any membership lock: the snoozed one, which another window still keeps back, stays so with that window alone,
+// without an entry; the others record maintenance_ended with the row's cause naming the window, Loud with the Mentions
+// of a new Alert Group for the firing one nobody owns and Quiet for the acknowledged one and the one whose Alerts
+// resolved; the last batch finds no Alert Group listing the window, deletes the row and logs the end once, with the
+// count.
+func TestWindowRelease(t *testing.T) {
+	for _, cause := range []MaintenanceCause{CauseWindowEnded, CauseWindowClosed, CauseWindowDeleted} {
+		t.Run(string(cause), func(t *testing.T) {
+			w := newWindowUpdates(t)
+			w.worker.Batch = 3
+			w.window(71, WindowOfTeam, 5, "TMAAAAAAAAAAAA")
+			w.released(71)
+			resolved := w.firingOn(t, 2, "gone")
+			resolved.Status = "resolved"
+			w.keptBack(w.acked, 71)
+			w.keptBack(w.snoozed, 71, 72)
+			w.keptBack(w.firing, 71)
+			w.keptBack(resolved, 71)
+			var seen []int
+			w.keep.decide = func(g *Group) Decision {
+				seen = append(seen, len(w.db.reach.locks))
+				if g.ID == w.snoozed.ID {
+					return Decision{KeptBack: true, Windows: []int64{72}}
+				}
+				return Decision{}
+			}
+			w.row(KindMaintenanceWindowRelease, 71, cause)
+			w.round(t, w.worker)
+			for _, c := range []struct {
+				g    *dbgen.LockGroupsRow
+				want []string
+			}{
+				{w.acked, []string{ended(false, cause)}},
+				{w.firing, []string{ended(true, cause)}},
+				{resolved, []string{ended(false, cause)}},
+				{w.snoozed, nil},
+			} {
+				if got := w.maintenanceEntries(c.g); !slices.Equal(got, c.want) || c.g.KeptBack != (c.want == nil) {
+					t.Errorf("#%d: %v, kept back %v; want %v", c.g.Number, got, c.g.KeptBack, c.want)
+				}
+			}
+			if !slices.Equal(w.db.maint().kept[w.snoozed.ID], []int64{72}) || len(w.db.maint().kept[w.acked.ID]) != 0 {
+				t.Errorf("windows %v", w.db.maint().kept)
+			}
+			// The snoozed one, kept back by the window left, is rendered again without an event and hinted.
+			if got := w.renderingsOf(w.snoozed); len(got) != 1 || !got[0].Configuration || len(got[0].Events) != 0 ||
+				!got[0].KeptBack || w.hintsOf(live.HintAlertGroup, w.snoozed) != 1 {
+				t.Errorf("the snoozed one rendered %+v, %d hints", got, w.hintsOf(live.HintAlertGroup, w.snoozed))
+			}
+			if !slices.Equal(seen, []int{0, 0, 0, 1}) || len(w.db.updates) != 0 ||
+				w.db.calls["WindowKeepsBack"] != 1 || len(w.fx.started) != 0 ||
+				!slices.Equal(w.fx.ended, []string{"MW000000000071/" + string(cause) + "/3"}) {
+				t.Errorf("membership locks %v, rows %d, calls %v, started %v, ended %v", seen, len(w.db.updates),
+					w.db.calls, w.fx.started, w.fx.ended)
+			}
+		})
+	}
+}
+
+// TestWindowChanged is C-34.FR-9, FR-13 and C-34.AC-12 in the worker: urgent_passes turned on in an active window
+// leaves a release row window_changed, which releases at once the Urgent Alert Groups that every window keeping them
+// back lets through, with maintenance_ended window_changed; one that another window that does not let them through
+// still keeps back stays so, and so does one that is not Urgent. The window is not released, so the last batch asks no
+// more, and the row logs nothing.
+func TestWindowChanged(t *testing.T) {
+	w := newWindowUpdates(t)
+	w.window(71, WindowOfRoute, 2, "RTDBAAAAAAAAAA")
+	w.keptBack(w.firing, 71)
+	w.keptBack(w.acked, 71, 72)
+	w.keptBack(w.snoozed, 71)
+	w.firing.Urgent, w.acked.Urgent = true, true
+	w.keep.decide = func(g *Group) Decision {
+		switch {
+		case g.ID == w.acked.ID:
+			return Decision{KeptBack: true, Windows: []int64{71, 72}}
+		case g.Urgent:
+			return Decision{UrgentPass: true}
+		}
+		return Decision{KeptBack: true, Windows: []int64{71}}
+	}
+	w.row(KindMaintenanceWindowRelease, 71, CauseWindowChanged)
+	w.round(t, w.worker)
+	if got := w.maintenanceEntries(w.firing); !slices.Equal(got, []string{ended(true, CauseWindowChanged)}) {
+		t.Errorf("the urgent one: %v", got)
+	}
+	if !w.acked.KeptBack || !w.snoozed.KeptBack || len(w.maintenanceEntries(w.acked)) != 0 ||
+		len(w.maintenanceEntries(w.snoozed)) != 0 || !slices.Equal(w.db.maint().kept[w.acked.ID], []int64{71, 72}) {
+		t.Errorf("the others: %v %v", w.acked.KeptBack, w.snoozed.KeptBack)
+	}
+	for _, g := range []*dbgen.LockGroupsRow{w.acked, w.snoozed} {
+		if got := w.renderingsOf(g); len(got) != 1 || !got[0].Configuration || len(got[0].Events) != 0 {
+			t.Errorf("#%d rendered %+v", g.Number, got)
+		}
+	}
+	if w.db.calls["WindowKeepsBack"] != 0 || len(w.fx.ended) != 0 || len(w.db.updates) != 0 {
+		t.Errorf("calls %v, ended %v", w.db.calls, w.fx.ended)
+	}
+}
+
+// renderingsOf are the renderings of the Alert Group g, in their order.
+func (w *windowUpdates) renderingsOf(g *dbgen.LockGroupsRow) []Rendering {
+	var out []Rendering
+	for _, r := range w.renderings {
+		if r.Group.ID == g.ID {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// TestWindowEndMoved is C-34.FR-11, FR-8 and FR-16 in the worker: the end of an active window, extended or brought
+// forward without ending it, leaves a release row window_changed whose batches walk every Alert Group the window keeps
+// back, two a batch here, and render each again once, without a lifecycle event and as a change of configuration, so
+// that delivery edits only, Quietly, the time on its Root messages, with the live-update hint of each — the resolved one
+// it still lists included —; nothing is released, recorded or saved, nothing is Loud, the window's end is not logged
+// and the row is deleted. A change of the window while the row walked, which found the row waiting and inserted none,
+// makes the next batch walk again from the first Alert Group for that change.
+func TestWindowEndMoved(t *testing.T) {
+	setup := func(t *testing.T) (*windowUpdates, []*dbgen.LockGroupsRow) {
+		w := newWindowUpdates(t)
+		w.worker.Batch = 2
+		w.window(71, WindowOfTeam, 5, "TMAAAAAAAAAAAA")
+		resolved := w.firingOn(t, 2, "gone")
+		resolved.Status = "resolved"
+		w.keptBack(w.acked, 71)
+		w.keptBack(w.snoozed, 71, 72)
+		w.keptBack(w.firing, 71)
+		w.keptBack(resolved, 71)
+		w.keep.decide = func(g *Group) Decision {
+			return Decision{KeptBack: true, Windows: slices.Clone(w.db.maint().kept[g.ID])}
+		}
+		w.renderings, w.db.hints = nil, nil
+		w.db.calls = map[string]int{}
+		return w, []*dbgen.LockGroupsRow{w.acked, w.snoozed, w.firing, resolved}
+	}
+	t.Run("walked once", func(t *testing.T) {
+		w, kept := setup(t)
+		entries := len(w.db.entries)
+		w.row(KindMaintenanceWindowRelease, 71, CauseWindowChanged)
+		w.round(t, w.worker)
+		for _, g := range kept {
+			got := w.renderingsOf(g)
+			if len(got) != 1 || !got[0].Configuration || !got[0].KeptBack || len(got[0].Events) != 0 ||
+				got[0].Cause != "" || got[0].Actor.Kind != audit.ActorSystem || !g.KeptBack ||
+				w.hintsOf(live.HintAlertGroup, g) != 1 {
+				t.Errorf("#%d: kept back %v, rendered %+v, %d hints", g.Number, g.KeptBack, got,
+					w.hintsOf(live.HintAlertGroup, g))
+			}
+		}
+		if len(w.renderings) != 4 || len(w.db.entries) != entries || w.db.calls["SaveGroup"] != 0 ||
+			w.hintsOf(live.HintAlertGroups, nil) != 0 || w.db.calls["AdvanceWindowUpdate"] != 2 ||
+			w.db.calls["WindowKeepsBack"] != 0 || len(w.fx.ended) != 0 || len(w.db.updates) != 0 {
+			t.Errorf("%d renderings, %d entries, calls %v, ended %v, rows %d", len(w.renderings),
+				len(w.db.entries)-entries, w.db.calls, w.fx.ended, len(w.db.updates))
+		}
+	})
+	t.Run("changed again while it walked", func(t *testing.T) {
+		w, kept := setup(t)
+		w.row(KindMaintenanceWindowRelease, 71, CauseWindowChanged)
+		w.db.before["AdvanceWindowUpdate"] = func() {
+			m := w.fx.windows[71]
+			m.ChangedAt = m.ChangedAt.Add(time.Minute)
+			w.fx.windows[71] = m
+		}
+		w.round(t, w.worker)
+		for i, g := range kept {
+			want := 1
+			if i < 2 {
+				want = 2
+			}
+			if got := len(w.renderingsOf(g)); got != want || w.hintsOf(live.HintAlertGroup, g) != want {
+				t.Errorf("#%d rendered %d times, %d hints; want %d", g.Number, got, w.hintsOf(live.HintAlertGroup, g),
+					want)
+			}
+		}
+		if w.db.calls["AdvanceWindowUpdate"] != 3 || len(w.db.updates) != 0 {
+			t.Errorf("calls %v, rows %d", w.db.calls, len(w.db.updates))
+		}
+	})
+}
+
+// TestWindowChangedAfterItEnded is C-34.FR-13 and FR-16 in the worker: a release row window_changed whose window keeps
+// nothing back any more — closed or ended while the row waited, its release queued — is deleted without deciding,
+// releasing or rendering an Alert Group and without asking whether one still lists the window, so that the release
+// row of that end releases them with its own cause; nothing is logged.
+func TestWindowChangedAfterItEnded(t *testing.T) {
+	w := newWindowUpdates(t)
+	w.window(71, WindowOfRoute, 2, "RTDBAAAAAAAAAA")
+	w.released(71)
+	w.keptBack(w.acked, 71)
+	w.keep.decide = func(*Group) Decision { return Decision{} }
+	w.renderings = nil
+	w.row(KindMaintenanceWindowRelease, 71, CauseWindowChanged)
+	w.round(t, w.worker)
+	if !w.acked.KeptBack || len(w.maintenanceEntries(w.acked)) != 0 || w.keep.calls != 0 || len(w.renderings) != 0 ||
+		w.db.calls["WindowKeepsBack"] != 0 || len(w.db.updates) != 0 || len(w.fx.ended) != 0 {
+		t.Errorf("kept back %v, %d decisions, %d renderings, calls %v, rows %d, ended %v", w.acked.KeptBack,
+			w.keep.calls, len(w.renderings), w.db.calls, len(w.db.updates), w.fx.ended)
+	}
+	w.row(KindMaintenanceWindowRelease, 71, CauseWindowClosed)
+	w.round(t, w.worker)
+	if got := w.maintenanceEntries(w.acked); !slices.Equal(got, []string{ended(false, CauseWindowClosed)}) {
+		t.Errorf("released by the close: %v", got)
+	}
+}
+
+// TestWindowChangedLeavesAnotherEnd is C-34.FR-13 and FR-16 in the worker: an Alert Group kept back by two Team
+// windows, one of which ended — its release queued, its release row not yet at the Alert Group — is not released by a
+// release row window_changed of the other, although the decision, which counts the ended window as no longer active,
+// no longer keeps it back: it stays kept back by both windows, without an entry, a rendering or a hint. The release row
+// of the ended window then releases it with its own cause, naming it. An Urgent Alert Group that every window keeping it
+// back lets through is still released by the row window_changed, naming the changed window.
+func TestWindowChangedLeavesAnotherEnd(t *testing.T) {
+	w := newWindowUpdates(t)
+	w.window(71, WindowOfTeam, 5, "TMAAAAAAAAAAAA")
+	w.window(72, WindowOfTeam, 6, "TMBBBBBBBBBBBB")
+	w.released(71)
+	w.keptBack(w.acked, 71, 72)
+	w.keptBack(w.firing, 72)
+	w.firing.Urgent = true
+	w.keep.decide = func(g *Group) Decision {
+		if g.Urgent {
+			return Decision{UrgentPass: true}
+		}
+		return Decision{UncoveredTeams: []int64{5}}
+	}
+	w.renderings, w.db.hints = nil, nil
+	w.row(KindMaintenanceWindowRelease, 72, CauseWindowChanged)
+	w.round(t, w.worker)
+	if !w.acked.KeptBack || len(w.maintenanceEntries(w.acked)) != 0 ||
+		!slices.Equal(w.db.maint().kept[w.acked.ID], []int64{71, 72}) || len(w.renderingsOf(w.acked)) != 0 ||
+		w.hintsOf(live.HintAlertGroup, w.acked) != 0 {
+		t.Errorf("the one the ended window kept back: kept back %v by %v, %v, %d renderings, %d hints",
+			w.acked.KeptBack, w.db.maint().kept[w.acked.ID], w.maintenanceEntries(w.acked),
+			len(w.renderingsOf(w.acked)), w.hintsOf(live.HintAlertGroup, w.acked))
+	}
+	urgent := "maintenance_ended/system/maintenance_ended/loud/new_alert_group/72/window_changed//system/system"
+	if got := w.maintenanceEntries(w.firing); w.firing.KeptBack || !slices.Equal(got, []string{urgent}) {
+		t.Errorf("the urgent one: kept back %v, %v", w.firing.KeptBack, got)
+	}
+	if len(w.db.updates) != 0 || w.db.calls["WindowKeepsBack"] != 0 || len(w.fx.ended) != 0 {
+		t.Errorf("rows %d, calls %v, ended %v", len(w.db.updates), w.db.calls, w.fx.ended)
+	}
+
+	w.row(KindMaintenanceWindowRelease, 71, CauseWindowEnded)
+	w.round(t, w.worker)
+	if got := w.maintenanceEntries(w.acked); w.acked.KeptBack || !slices.Equal(got, []string{ended(false,
+		CauseWindowEnded)}) || len(w.db.maint().kept[w.acked.ID]) != 0 {
+		t.Errorf("released by the end: kept back %v by %v, %v", w.acked.KeptBack, w.db.maint().kept[w.acked.ID], got)
+	}
+	if len(w.db.updates) != 0 || w.db.calls["WindowKeepsBack"] != 1 ||
+		!slices.Equal(w.fx.ended, []string{"MW000000000071/window_ended/1"}) {
+		t.Errorf("rows %d, calls %v, ended %v", len(w.db.updates), w.db.calls, w.fx.ended)
+	}
+}
+
+// TestWindowReleaseWalksAgain is C-34.FR-16 in the worker: when the last batch of the release row of a released
+// window finds an Alert Group that still lists the window — kept back by it by a creation or a move while the walk ran
+// — it moves the cursor back to the first Alert Group and walks again, so that the row is deleted only once none
+// does, and the end is logged once with every Alert Group it released.
+func TestWindowReleaseWalksAgain(t *testing.T) {
+	w := newWindowUpdates(t)
+	w.worker.Batch = 2
+	w.window(71, WindowOfRoute, 2, "RTDBAAAAAAAAAA")
+	w.released(71)
+	w.keptBack(w.acked, 71)
+	w.keptBack(w.snoozed, 71)
+	w.db.before["WindowKeepsBack"] = func() { w.keptBack(w.elsewhere, 71) }
+	w.row(KindMaintenanceWindowRelease, 71, CauseWindowEnded)
+	w.round(t, w.worker)
+	for _, g := range []*dbgen.LockGroupsRow{w.acked, w.snoozed, w.elsewhere} {
+		if g.KeptBack || len(w.maintenanceEntries(g)) != 1 {
+			t.Errorf("#%d: kept back %v, %v", g.Number, g.KeptBack, w.maintenanceEntries(g))
+		}
+	}
+	if w.db.calls["WindowKeepsBack"] != 2 || w.db.calls["AdvanceWindowUpdate"] != 2 || len(w.db.updates) != 0 ||
+		!slices.Equal(w.fx.ended, []string{"MW000000000071/window_ended/3"}) {
+		t.Errorf("calls %v, rows %d, ended %v", w.db.calls, len(w.db.updates), w.fx.ended)
+	}
+}
+
+// TestWindowRowLeaseLost is ADR-0007 for the rows of a window's moments: a replica whose lease ran out after a batch
+// committed leaves the row to another, which goes on after that batch with the count it stored, so that the start is
+// logged once, by the replica that ran the last batch, with every Alert Group the start kept back.
+func TestWindowRowLeaseLost(t *testing.T) {
+	w := newWindowUpdates(t)
+	w.window(72, WindowOfRoute, 2, "RTDBAAAAAAAAAA")
+	w.keep.decide = keptBy(72)
+	w.row(KindMaintenanceWindowKeepBack, 72, "")
+	claimed, ok, err := w.svc.claimUpdate(t.Context(), w.worker.Lease, w.worker.kinds())
+	if err != nil || !ok || claimed.windowPID != "MW000000000072" {
+		t.Fatalf("claim = %+v, %v, %v", claimed, ok, err)
+	}
+	if out, err := w.svc.updateBatch(t.Context(), w.worker.Lease, claimed, 2, w.fx); err != nil || out.done ||
+		out.changed != 2 {
+		t.Fatalf("the first batch = %+v, %v", out, err)
+	}
+	w.real.Advance(UpdateLease)
+	b := w.workerOf("replica-b")
+	b.Windows = w.fx
+	w.round(t, b)
+	if out, err := w.svc.updateBatch(t.Context(), w.worker.Lease, claimed, 2, w.fx); err != nil || !out.lost {
+		t.Errorf("the first replica after its lease = %+v, %v", out, err)
+	}
+	if !w.acked.KeptBack || !w.snoozed.KeptBack || !w.firing.KeptBack || len(w.db.updates) != 0 ||
+		!slices.Equal(w.fx.started, []string{"MW000000000072/3"}) {
+		t.Errorf("kept back %v %v %v, rows %d, started %v", w.acked.KeptBack, w.snoozed.KeptBack, w.firing.KeptBack,
+			len(w.db.updates), w.fx.started)
+	}
+}
+
+// TestWindowKinds: a worker claims the rows of a window's moments only with the windows' effects, so that one without
+// leaves them to another replica.
+func TestWindowKinds(t *testing.T) {
+	w := newWindowUpdates(t)
+	w.window(72, WindowOfRoute, 2, "RTDBAAAAAAAAAA")
+	w.row(KindMaintenanceWindowKeepBack, 72, "")
+	without := w.workerOf("replica-b")
+	if next := w.round(t, without); next != UpdateMaxWait || len(w.db.updates) != 1 || w.fx.reads != 0 {
+		t.Errorf("without the effects: next %v, rows %d", next, len(w.db.updates))
+	}
+	w.round(t, w.worker)
+	if len(w.db.updates) != 0 || w.fx.reads != 1 {
+		t.Errorf("with the effects: rows %d, reads %d", len(w.db.updates), w.fx.reads)
+	}
+}
+
+// TestWindowStaleAndUndecided: a release row removes the window from an Alert Group that lists it although it is no
+// longer kept back, without an entry, so that the walk ends; without a decision of the windows a start keeps nothing
+// back and a release releases every Alert Group the window keeps back.
+func TestWindowStaleAndUndecided(t *testing.T) {
+	w := newWindowUpdates(t)
+	w.window(71, WindowOfRoute, 2, "RTDBAAAAAAAAAA")
+	w.released(71)
+	w.db.maint().kept[w.acked.ID] = []int64{71}
+	w.keptBack(w.firing, 71)
+	w.svc.SetKeepBack(nil)
+	w.row(KindMaintenanceWindowRelease, 71, CauseWindowEnded)
+	w.round(t, w.worker)
+	if len(w.db.maint().kept[w.acked.ID]) != 0 || len(w.maintenanceEntries(w.acked)) != 0 || w.firing.KeptBack ||
+		!slices.Equal(w.fx.ended, []string{"MW000000000071/window_ended/1"}) {
+		t.Errorf("windows %v, kept back %v, ended %v", w.db.maint().kept, w.firing.KeptBack, w.fx.ended)
+	}
+	w.window(72, WindowOfRoute, 2, "RTDBAAAAAAAAAA")
+	w.row(KindMaintenanceWindowKeepBack, 72, "")
+	w.round(t, w.worker)
+	if w.acked.KeptBack || w.firing.KeptBack || !slices.Equal(w.fx.started, []string{"MW000000000072/0"}) {
+		t.Errorf("started %v", w.fx.started)
+	}
+}
+
+// TestWindowBatchFailures: a step of a batch of a window's row that fails fails the batch, which is logged and runs
+// again once its lease runs out; a row of a window's moment without the effects or without its window fails too.
+func TestWindowBatchFailures(t *testing.T) {
+	for _, c := range []struct {
+		name, fail string
+		kind       string
+		objectType string
+		setup      func(w *windowUpdates)
+	}{
+		{"the window", "", KindMaintenanceWindowKeepBack, WindowOfRoute, func(w *windowUpdates) { w.fx.err = errBoom }},
+		{"an unknown object", "", KindMaintenanceWindowKeepBack, "cluster", nil},
+		{"the walk of a Route", "ListCoveredRouteGroupsAfter", KindMaintenanceWindowKeepBack, WindowOfRoute, nil},
+		{"the walk of a release", "ListKeptBackGroupsAfter", KindMaintenanceWindowRelease, WindowOfRoute, nil},
+		{"the lock", "LockGroups", KindMaintenanceWindowKeepBack, WindowOfRoute, nil},
+		{"the decision", "", KindMaintenanceWindowKeepBack, WindowOfRoute, func(w *windowUpdates) {
+			w.keep.err = errBoom
+		}},
+		{"the windows of one kept back", "AddGroupMaintenanceWindows", KindMaintenanceWindowKeepBack, WindowOfRoute,
+			func(w *windowUpdates) { w.keptBack(w.acked, 71) }},
+		{"the windows of one still kept back", "AddGroupMaintenanceWindows", KindMaintenanceWindowRelease,
+			WindowOfRoute, nil},
+		{"a stale listing", "DeleteGroupMaintenanceWindows", KindMaintenanceWindowRelease, WindowOfRoute,
+			func(w *windowUpdates) { w.acked.KeptBack = false }},
+		{"the membership locks of a start", "ShareRouteMembership", KindMaintenanceWindowKeepBack, WindowOfRoute, nil},
+		{"the membership locks of a release", "ShareRouteMembership", KindMaintenanceWindowRelease, WindowOfRoute,
+			func(w *windowUpdates) { w.keep.decide = nil }},
+		{"the start", "InsertTimelineEntry", KindMaintenanceWindowKeepBack, WindowOfRoute, nil},
+		{"the release", "InsertTimelineEntry", KindMaintenanceWindowRelease, WindowOfRoute,
+			func(w *windowUpdates) { w.keep.decide = nil }},
+		{"the decision of a release", "", KindMaintenanceWindowRelease, WindowOfRoute, func(w *windowUpdates) {
+			w.keep.err = errBoom
+		}},
+		{"the windows of a release", "", KindMaintenanceWindowRelease, WindowOfRoute, func(w *windowUpdates) {
+			w.keep.decide = nil
+			w.db.before["ShareRouteMembership"] = func() { w.db.fail["DeleteGroupMaintenanceWindows"] = errBoom }
+		}},
+		{"the re-render of one still kept back", "", KindMaintenanceWindowRelease, WindowOfRoute,
+			func(w *windowUpdates) {
+				w.svc.SetRerender(func(context.Context, DBTX, Rendering) error { return errBoom })
+			}},
+		{"the fallback of one still kept back", "InsertTimelineEntry", KindMaintenanceWindowRelease, WindowOfRoute,
+			func(w *windowUpdates) {
+				w.svc.SetRerender(func(_ context.Context, _ DBTX, r Rendering) error {
+					r.Fallback(TemplateFailure{Detail: "root_message"})
+					r.Changed()
+					return nil
+				})
+			}},
+		{"the hint of one still kept back", "Notify", KindMaintenanceWindowRelease, WindowOfRoute, nil},
+		{"the count", "GetRoutePolicy", KindMaintenanceWindowKeepBack, WindowOfRoute, nil},
+		{"the progress", "AdvanceWindowUpdate", KindMaintenanceWindowKeepBack, WindowOfRoute,
+			func(w *windowUpdates) { w.worker.Batch = 1 }},
+		{"the question of the last batch", "WindowKeepsBack", KindMaintenanceWindowRelease, WindowOfRoute,
+			func(w *windowUpdates) { w.released(71) }},
+		{"the deletion of the row", "DeleteOpenGroupUpdate", KindMaintenanceWindowKeepBack, WindowOfRoute, nil},
+		{"no effects", "", KindMaintenanceWindowKeepBack, WindowOfRoute, func(w *windowUpdates) {
+			w.db.updates[0].windowID = 0
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWindowUpdates(t)
+			w.window(71, c.objectType, 2, "RTDBAAAAAAAAAA")
+			w.keptBack(w.acked, 71)
+			w.keep.decide = func(g *Group) Decision {
+				if g.ID == w.acked.ID && c.kind == KindMaintenanceWindowRelease {
+					return Decision{KeptBack: true, Windows: []int64{72}}
+				}
+				return keptBy(71)(g)
+			}
+			cause := MaintenanceCause("")
+			if c.kind == KindMaintenanceWindowRelease {
+				cause = CauseWindowClosed
+			}
+			w.row(c.kind, 71, cause)
+			if c.setup != nil {
+				c.setup(w)
+			}
+			if c.fail != "" {
+				w.db.fail[c.fail] = errBoom
+			}
+			w.log.Reset()
+			w.round(t, w.worker)
+			if !strings.Contains(w.log.String(), `"event":"open_group_update_failed"`) || len(w.db.updates) != 1 ||
+				len(w.fx.started)+len(w.fx.ended) != 0 {
+				t.Errorf("log %s, rows %d, started %v, ended %v", w.log, len(w.db.updates), w.fx.started, w.fx.ended)
+			}
+		})
+	}
+	// A row of a window's moment that a worker without the effects ran fails.
+	w := newWindowUpdates(t)
+	w.window(71, WindowOfRoute, 2, "RTDBAAAAAAAAAA")
+	w.row(KindMaintenanceWindowKeepBack, 71, "")
+	claimed, _, _ := w.svc.claimUpdate(t.Context(), w.worker.Lease, w.worker.kinds())
+	if _, err := w.svc.updateBatch(t.Context(), w.worker.Lease, claimed, 2, nil); err == nil ||
+		!strings.Contains(err.Error(), "no handler for the kind") {
+		t.Errorf("without the effects = %v", err)
 	}
 }

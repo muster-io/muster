@@ -160,7 +160,7 @@ func (q *Queries) AddAlertTeams(ctx context.Context, arg AddAlertTeamsParams) er
 	return err
 }
 
-const addGroupMaintenanceWindows = `-- name: AddGroupMaintenanceWindows :exec
+const addGroupMaintenanceWindows = `-- name: AddGroupMaintenanceWindows :execrows
 INSERT INTO alert_group_maintenance_windows (org_id, alert_group_id, maintenance_window_id)
 SELECT $1, $2, w
 FROM unnest($3::bigint[]) AS w
@@ -173,10 +173,14 @@ type AddGroupMaintenanceWindowsParams struct {
 	WindowIds    []int64
 }
 
-// AddGroupMaintenanceWindows records the windows that keep an Alert Group back, those it has already kept.
-func (q *Queries) AddGroupMaintenanceWindows(ctx context.Context, arg AddGroupMaintenanceWindowsParams) error {
-	_, err := q.db.Exec(ctx, addGroupMaintenanceWindows, arg.OrgID, arg.AlertGroupID, arg.WindowIds)
-	return err
+// AddGroupMaintenanceWindows records the windows that keep an Alert Group back, those it has already kept, and returns
+// how many it added.
+func (q *Queries) AddGroupMaintenanceWindows(ctx context.Context, arg AddGroupMaintenanceWindowsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, addGroupMaintenanceWindows, arg.OrgID, arg.AlertGroupID, arg.WindowIds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const addGroupTeams = `-- name: AddGroupTeams :many
@@ -275,6 +279,37 @@ type AdvanceOpenGroupUpdateParams struct {
 func (q *Queries) AdvanceOpenGroupUpdate(ctx context.Context, arg AdvanceOpenGroupUpdateParams) error {
 	_, err := q.db.Exec(ctx, advanceOpenGroupUpdate,
 		arg.AfterAlertGroupID,
+		arg.LeaseUntil,
+		arg.OrgID,
+		arg.ID,
+	)
+	return err
+}
+
+const advanceWindowUpdate = `-- name: AdvanceWindowUpdate :exec
+UPDATE open_group_updates
+SET after_alert_group_id = $1, affected_count = $2,
+    requested_at = $3::timestamptz, lease_until = $4::timestamptz
+WHERE org_id = $5 AND id = $6
+`
+
+type AdvanceWindowUpdateParams struct {
+	AfterAlertGroupID int64
+	AffectedCount     int32
+	RequestedAt       time.Time
+	LeaseUntil        time.Time
+	OrgID             int64
+	ID                int64
+}
+
+// AdvanceWindowUpdate records the last Alert Group a batch of a Maintenance window's row reached, 0 to walk again from
+// the first, the Alert Groups its batches changed so far and the change of the window its walk covers, and renews the
+// lease.
+func (q *Queries) AdvanceWindowUpdate(ctx context.Context, arg AdvanceWindowUpdateParams) error {
+	_, err := q.db.Exec(ctx, advanceWindowUpdate,
+		arg.AfterAlertGroupID,
+		arg.AffectedCount,
+		arg.RequestedAt,
 		arg.LeaseUntil,
 		arg.OrgID,
 		arg.ID,
@@ -432,7 +467,12 @@ RETURNING u.id, u.kind, u.route_id, u.requested_at, u.after_alert_group_id,
                     WHERE p.org_id = $3 AND p.id = u.user_id), '')::text AS user_public_id,
           coalesce((SELECT a.public_id
                     FROM service_accounts a
-                    WHERE a.org_id = $3 AND a.id = u.service_account_id), '')::text AS service_account_public_id
+                    WHERE a.org_id = $3 AND a.id = u.service_account_id), '')::text AS service_account_public_id,
+          u.maintenance_window_id, u.cause,
+          coalesce((SELECT w.public_id
+                    FROM maintenance_windows w
+                    WHERE w.org_id = $3 AND w.id = u.maintenance_window_id), '')::text
+              AS maintenance_window_public_id
 `
 
 type ClaimOpenGroupUpdateParams struct {
@@ -444,29 +484,32 @@ type ClaimOpenGroupUpdateParams struct {
 }
 
 type ClaimOpenGroupUpdateRow struct {
-	ID                     int64
-	Kind                   string
-	RouteID                pgtype.Int8
-	RequestedAt            time.Time
-	AfterAlertGroupID      int64
-	RoutePublicID          string
-	DestinationID          pgtype.Int8
-	TeamID                 pgtype.Int8
-	DestinationPublicID    string
-	TeamPublicID           string
-	UserID                 pgtype.Int8
-	ServiceAccountID       pgtype.Int8
-	UserPublicID           string
-	ServiceAccountPublicID string
+	ID                        int64
+	Kind                      string
+	RouteID                   pgtype.Int8
+	RequestedAt               time.Time
+	AfterAlertGroupID         int64
+	RoutePublicID             string
+	DestinationID             pgtype.Int8
+	TeamID                    pgtype.Int8
+	DestinationPublicID       string
+	TeamPublicID              string
+	UserID                    pgtype.Int8
+	ServiceAccountID          pgtype.Int8
+	UserPublicID              string
+	ServiceAccountPublicID    string
+	MaintenanceWindowID       pgtype.Int8
+	Cause                     pgtype.Text
+	MaintenanceWindowPublicID string
 }
 
 // The queue of the changes of configuration that reach the open Alert Groups after the save (open_group_updates,
 // schema.md §5): a row is claimed by one worker with a lease on the real clock, walks the open Alert Groups of its scope
 // by id in batches, and is deleted with its last batch.
 // ClaimOpenGroupUpdate leases the earliest row of the kinds this replica handles whose lease is free or ran out, with
-// the public_id of its Route, its Destination, its Team, its User or its Service account, if any, for its log lines;
-// another claimer skips the row this one locked. A row of a kind that a later version adds waits for a replica that
-// handles it.
+// the public_id of its Route, its Destination, its Team, its User, its Service account or its Maintenance window, if
+// any, for its log lines, and the cause of a release row of a window; another claimer skips the row this one locked. A
+// row of a kind that a later version adds waits for a replica that handles it.
 func (q *Queries) ClaimOpenGroupUpdate(ctx context.Context, arg ClaimOpenGroupUpdateParams) ([]ClaimOpenGroupUpdateRow, error) {
 	rows, err := q.db.Query(ctx, claimOpenGroupUpdate,
 		arg.Owner,
@@ -497,6 +540,9 @@ func (q *Queries) ClaimOpenGroupUpdate(ctx context.Context, arg ClaimOpenGroupUp
 			&i.ServiceAccountID,
 			&i.UserPublicID,
 			&i.ServiceAccountPublicID,
+			&i.MaintenanceWindowID,
+			&i.Cause,
+			&i.MaintenanceWindowPublicID,
 		); err != nil {
 			return nil, err
 		}
@@ -857,7 +903,7 @@ func (q *Queries) DeleteGroupAssignees(ctx context.Context, arg DeleteGroupAssig
 	return result.RowsAffected(), nil
 }
 
-const deleteGroupMaintenanceWindows = `-- name: DeleteGroupMaintenanceWindows :exec
+const deleteGroupMaintenanceWindows = `-- name: DeleteGroupMaintenanceWindows :execrows
 
 DELETE FROM alert_group_maintenance_windows
 WHERE org_id = $1 AND alert_group_id = $2 AND NOT (maintenance_window_id = ANY($3::bigint[]))
@@ -872,10 +918,13 @@ type DeleteGroupMaintenanceWindowsParams struct {
 // Kept back (C-34.FR-6 to FR-9, FR-13, FR-21): alert_groups.kept_back and the Maintenance windows that keep an Alert
 // Group back, alert_group_maintenance_windows, which only the dispatcher writes, on the locked Alert Group.
 // DeleteGroupMaintenanceWindows removes the windows of an Alert Group other than @keep: those that no longer keep it
-// back, or every one at its release.
-func (q *Queries) DeleteGroupMaintenanceWindows(ctx context.Context, arg DeleteGroupMaintenanceWindowsParams) error {
-	_, err := q.db.Exec(ctx, deleteGroupMaintenanceWindows, arg.OrgID, arg.AlertGroupID, arg.Keep)
-	return err
+// back, or every one at its release. It returns how many it removed.
+func (q *Queries) DeleteGroupMaintenanceWindows(ctx context.Context, arg DeleteGroupMaintenanceWindowsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteGroupMaintenanceWindows, arg.OrgID, arg.AlertGroupID, arg.Keep)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteOpenGroupUpdate = `-- name: DeleteOpenGroupUpdate :exec
@@ -2285,6 +2334,149 @@ func (q *Queries) ListChangedAlerts(ctx context.Context, arg ListChangedAlertsPa
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCoveredIntegrationGroupsAfter = `-- name: ListCoveredIntegrationGroupsAfter :many
+SELECT g.id
+FROM alert_groups g
+WHERE g.org_id = $1 AND g.status <> 'resolved' AND g.id > $2
+  AND (g.integration_ids @> ARRAY[$3::bigint]
+       OR (g.integration_ids && ARRAY(SELECT b.id FROM integrations b WHERE b.org_id = $1 AND b.builtin)
+           AND EXISTS (SELECT 1
+                       FROM alert_group_alerts m
+                       JOIN alerts a ON a.org_id = m.org_id AND a.id = m.alert_id
+                       JOIN integrations b ON b.org_id = a.org_id AND b.id = a.integration_id
+                       WHERE m.org_id = $1 AND m.alert_group_id = g.id AND b.builtin
+                         AND a.labels ->> 'integration' = $4::text)))
+ORDER BY g.id
+LIMIT $5
+`
+
+type ListCoveredIntegrationGroupsAfterParams struct {
+	OrgID               int64
+	AfterID             int64
+	IntegrationID       int64
+	IntegrationPublicID string
+	Lim                 int32
+}
+
+// ListCoveredIntegrationGroupsAfter lists, by id after a cursor, a batch of the open Alert Groups with an Alert of the
+// Integration @integration_id: those whose Integrations it is among, and those of the built-in Integration with an
+// Internal alert whose integration label names it by its public_id (C-34.FR-22).
+func (q *Queries) ListCoveredIntegrationGroupsAfter(ctx context.Context, arg ListCoveredIntegrationGroupsAfterParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listCoveredIntegrationGroupsAfter,
+		arg.OrgID,
+		arg.AfterID,
+		arg.IntegrationID,
+		arg.IntegrationPublicID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCoveredRouteGroupsAfter = `-- name: ListCoveredRouteGroupsAfter :many
+
+SELECT g.id
+FROM alert_groups g
+WHERE g.org_id = $1 AND g.route_id = $2 AND g.status <> 'resolved' AND g.id > $3
+ORDER BY g.id
+LIMIT $4
+`
+
+type ListCoveredRouteGroupsAfterParams struct {
+	OrgID   int64
+	RouteID int64
+	AfterID int64
+	Lim     int32
+}
+
+// The walks of a Maintenance window's work rows (C-34.FR-8, FR-16, schema.md §5): a keep_back row walks the open
+// Alert Groups that the window's object covers, published or not, and a release row those that
+// alert_group_maintenance_windows lists for the window, each by id after a cursor, a batch at a time.
+// ListCoveredRouteGroupsAfter lists, by id after a cursor, a batch of the open Alert Groups of the Route @route_id,
+// those moved to it included.
+func (q *Queries) ListCoveredRouteGroupsAfter(ctx context.Context, arg ListCoveredRouteGroupsAfterParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listCoveredRouteGroupsAfter,
+		arg.OrgID,
+		arg.RouteID,
+		arg.AfterID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCoveredTeamGroupsAfter = `-- name: ListCoveredTeamGroupsAfter :many
+SELECT t.alert_group_id
+FROM alert_group_teams t
+JOIN alert_groups g ON g.org_id = t.org_id AND g.id = t.alert_group_id
+WHERE t.org_id = $1 AND t.team_id = $2 AND t.alert_group_id > $3 AND g.org_id = $1
+  AND g.status <> 'resolved'
+ORDER BY t.alert_group_id
+LIMIT $4
+`
+
+type ListCoveredTeamGroupsAfterParams struct {
+	OrgID   int64
+	TeamID  int64
+	AfterID int64
+	Lim     int32
+}
+
+// ListCoveredTeamGroupsAfter lists, by id after a cursor, a batch of the open Alert Groups with the Team @team_id among
+// their Teams, from alert_group_teams_team_idx.
+func (q *Queries) ListCoveredTeamGroupsAfter(ctx context.Context, arg ListCoveredTeamGroupsAfterParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listCoveredTeamGroupsAfter,
+		arg.OrgID,
+		arg.TeamID,
+		arg.AfterID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var alert_group_id int64
+		if err := rows.Scan(&alert_group_id); err != nil {
+			return nil, err
+		}
+		items = append(items, alert_group_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -3907,6 +4099,48 @@ func (q *Queries) ListJoinedDuringSnooze(ctx context.Context, arg ListJoinedDuri
 			return nil, err
 		}
 		items = append(items, fingerprint)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listKeptBackGroupsAfter = `-- name: ListKeptBackGroupsAfter :many
+SELECT k.alert_group_id
+FROM alert_group_maintenance_windows k
+WHERE k.org_id = $1 AND k.maintenance_window_id = $2 AND k.alert_group_id > $3
+ORDER BY k.alert_group_id
+LIMIT $4
+`
+
+type ListKeptBackGroupsAfterParams struct {
+	OrgID               int64
+	MaintenanceWindowID int64
+	AfterID             int64
+	Lim                 int32
+}
+
+// ListKeptBackGroupsAfter lists, by id after a cursor, a batch of the Alert Groups, open or resolved, that the window
+// @maintenance_window_id keeps back, from alert_group_maintenance_windows_window_idx.
+func (q *Queries) ListKeptBackGroupsAfter(ctx context.Context, arg ListKeptBackGroupsAfterParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listKeptBackGroupsAfter,
+		arg.OrgID,
+		arg.MaintenanceWindowID,
+		arg.AfterID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var alert_group_id int64
+		if err := rows.Scan(&alert_group_id); err != nil {
+			return nil, err
+		}
+		items = append(items, alert_group_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -6210,7 +6444,8 @@ func (q *Queries) LockGroups(ctx context.Context, arg LockGroupsParams) ([]LockG
 }
 
 const lockOpenGroupUpdate = `-- name: LockOpenGroupUpdate :one
-SELECT id, kind, route_id, destination_id, team_id, user_id, service_account_id, after_alert_group_id
+SELECT id, kind, route_id, destination_id, team_id, user_id, service_account_id, after_alert_group_id,
+       maintenance_window_id, cause, affected_count, requested_at
 FROM open_group_updates
 WHERE org_id = $1 AND id = $2 AND leased_by = $3::text AND lease_until > $4::timestamptz
 FOR NO KEY UPDATE
@@ -6224,18 +6459,23 @@ type LockOpenGroupUpdateParams struct {
 }
 
 type LockOpenGroupUpdateRow struct {
-	ID                int64
-	Kind              string
-	RouteID           pgtype.Int8
-	DestinationID     pgtype.Int8
-	TeamID            pgtype.Int8
-	UserID            pgtype.Int8
-	ServiceAccountID  pgtype.Int8
-	AfterAlertGroupID int64
+	ID                  int64
+	Kind                string
+	RouteID             pgtype.Int8
+	DestinationID       pgtype.Int8
+	TeamID              pgtype.Int8
+	UserID              pgtype.Int8
+	ServiceAccountID    pgtype.Int8
+	AfterAlertGroupID   int64
+	MaintenanceWindowID pgtype.Int8
+	Cause               pgtype.Text
+	AffectedCount       int32
+	RequestedAt         time.Time
 }
 
 // LockOpenGroupUpdate locks a claimed row in the transaction of a batch while its lease is still this replica's at
-// now, and reads where its run stands; no row when the lease was lost.
+// now, and reads where its run stands — with the Alert Groups the batches of a Maintenance window's row changed so far
+// and the change of the window that its walk covers (requested_at) — no row when the lease was lost.
 func (q *Queries) LockOpenGroupUpdate(ctx context.Context, arg LockOpenGroupUpdateParams) (LockOpenGroupUpdateRow, error) {
 	row := q.db.QueryRow(ctx, lockOpenGroupUpdate,
 		arg.OrgID,
@@ -6253,6 +6493,10 @@ func (q *Queries) LockOpenGroupUpdate(ctx context.Context, arg LockOpenGroupUpda
 		&i.UserID,
 		&i.ServiceAccountID,
 		&i.AfterAlertGroupID,
+		&i.MaintenanceWindowID,
+		&i.Cause,
+		&i.AffectedCount,
+		&i.RequestedAt,
 	)
 	return i, err
 }
@@ -7636,4 +7880,26 @@ func (q *Queries) UpsertTimer(ctx context.Context, arg UpsertTimerParams) error 
 		arg.Now,
 	)
 	return err
+}
+
+const windowKeepsBack = `-- name: WindowKeepsBack :one
+SELECT EXISTS (
+    SELECT 1
+    FROM alert_group_maintenance_windows k
+    WHERE k.org_id = $1 AND k.maintenance_window_id = $2
+)::boolean
+`
+
+type WindowKeepsBackParams struct {
+	OrgID               int64
+	MaintenanceWindowID int64
+}
+
+// WindowKeepsBack asks whether any Alert Group still lists the window @maintenance_window_id among the windows that
+// keep it back: the last batch of a release row of a released window deletes the row only when none does.
+func (q *Queries) WindowKeepsBack(ctx context.Context, arg WindowKeepsBackParams) (bool, error) {
+	row := q.db.QueryRow(ctx, windowKeepsBack, arg.OrgID, arg.MaintenanceWindowID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }

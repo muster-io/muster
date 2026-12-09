@@ -529,8 +529,8 @@ func (e *env) released(t *testing.T, publicID string) string {
 
 // TestIntegrationTimerRows is C-34.FR-1 and FR-3 against PostgreSQL: creating a window sets the timer rows of its start
 // and its end, the start of a window opened from now due at once; a change of a planned window moves both and of an
-// active one its end; the timer worker fires the start; closing a window early removes its timers, and deleting a
-// planned one removes them with it.
+// active one its end, with a release row window_changed (C-34.FR-11); the timer worker fires the start; closing a
+// window early removes its timers, and deleting a planned one removes them with it.
 func TestIntegrationTimerRows(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		e := setup(t, s)
@@ -567,15 +567,17 @@ func TestIntegrationTimerRows(t *testing.T) {
 			t0.Add(2*time.Hour))); err != nil {
 			t.Fatal(err)
 		}
-		if got := e.timerRows(t, o.PublicID); got != "maintenance_window_end@14:00" {
-			t.Errorf("the timers of the extended active window: %s", got)
+		if got, rows := e.timerRows(t, o.PublicID), e.workRows(t, o.PublicID); got != "maintenance_window_end@14:00" ||
+			rows != "maintenance_window_keep_back:- maintenance_window_release:window_changed" {
+			t.Errorf("the extended active window: timers %s, rows %s", got, rows)
 		}
 		e.clock.Advance(5 * time.Minute)
 		if _, err := e.svc.End(ctx, e.petr, o.PublicID); err != nil {
 			t.Fatal(err)
 		}
 		if got, rows, at := e.timerRows(t, o.PublicID), e.workRows(t, o.PublicID), e.released(t, o.PublicID); got != "" ||
-			rows != "maintenance_window_keep_back:- maintenance_window_release:window_closed" || at != "12:05" {
+			rows != "maintenance_window_keep_back:- maintenance_window_release:window_changed "+
+				"maintenance_window_release:window_closed" || at != "12:05" {
 			t.Errorf("after the close: timers %q, rows %s, released at %q", got, rows, at)
 		}
 		if err := e.svc.Delete(ctx, e.ci, p.PublicID, nil); err != nil {

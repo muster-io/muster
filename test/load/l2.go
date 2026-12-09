@@ -97,6 +97,11 @@ func runL2(ctx context.Context, o options, fake *fakealertmanager.Fake, endpoint
 	for _, t := range teams {
 		p.teams = append(p.teams, t.slug)
 	}
+	windows := make(chan maintenanceRun, 1)
+	stormBegin := time.Now()
+	if o.maintenanceTeams > 0 {
+		p.midway = func() { windows <- s.openWindows(ctx, pool, teams[:o.maintenanceTeams], stormBegin, o.settle) }
+	}
 	fmt.Fprintf(stdout, "load test: %d/s to %s for %v: %d Alerts in %d Alert Groups, %d Snapshots each; destination %s; "+
 		"%d Teams\n", o.rate, endpoint, o.duration, o.alerts, o.groups, p.passes, s.destination, len(teams))
 	stopProgress := progress(ctx, stdout, o.metricsURL, before, 5*time.Second)
@@ -111,6 +116,16 @@ func runL2(ctx context.Context, o options, fake *fakealertmanager.Fake, endpoint
 	}
 	counts, latencies, _ := strings.Cut(report.String(), "\n")
 	fmt.Fprintf(stdout, "load test: %s\nload test: webhook %s\n", counts, latencies)
+	var m maintenanceRun
+	if o.maintenanceTeams > 0 {
+		select {
+		case m = <-windows:
+		case <-ctx.Done():
+			m.err = ctx.Err()
+		}
+		fmt.Fprintf(stdout, "load test: maintenance: %s\n", m)
+		s.keptBack = func(ctx context.Context) (int, error) { return s.windowsKeptBack(ctx, m.ids) }
+	}
 
 	settleBegin := time.Now()
 	state := s.settle(ctx, o, before)
@@ -129,7 +144,142 @@ func runL2(ctx context.Context, o options, fake *fakealertmanager.Fake, endpoint
 		s.readStatistics(ctx, afterStorm)
 	}
 	failures := sc.report(ctx, stdout, sent, load, during, afterStorm)
+	if o.maintenanceTeams > 0 {
+		failures = append(failures, m.failures()...)
+		released, err := s.closeWindows(ctx, pool, m.ids, o.settle)
+		if err != nil {
+			failures = append(failures, err.Error())
+		}
+		fmt.Fprintf(stdout, "load test: maintenance: %d windows keeping back %d Alert Groups at the end of the storm "+
+			"closed, their release rows walked %.1fs after the close\n", len(m.ids), state.keptBack, released.Seconds())
+	}
 	return verdict(stdout, o, report, state, before, after, s.destination, failures...)
+}
+
+// The Maintenance windows of -maintenance-teams (C-34.FR-16, NFR-2): each opens from now for windowLength on a Team of
+// the run; their starts must reach the Alert Groups they cover within windowStartMax.
+const (
+	windowLength   = time.Hour
+	windowStartMax = time.Minute
+	// windowStartsLeft counts the starts of the windows $1 that are not yet walked: their start timers not yet fired
+	// and their keep_back rows still in open_group_updates.
+	windowStartsLeft = `SELECT (SELECT count(*) FROM timers t JOIN maintenance_windows w
+                                ON w.org_id = t.org_id AND w.id = t.maintenance_window_id
+                         WHERE w.public_id = ANY($1) AND t.kind = 'maintenance_window_start')
+     + (SELECT count(*) FROM open_group_updates u JOIN maintenance_windows w
+                             ON w.org_id = u.org_id AND w.id = u.maintenance_window_id
+        WHERE w.public_id = ANY($1) AND u.kind = 'maintenance_window_keep_back')`
+	// windowRowsLeft counts the work rows of the windows $1 still in open_group_updates.
+	windowRowsLeft = `SELECT count(*) FROM open_group_updates u JOIN maintenance_windows w
+                           ON w.org_id = u.org_id AND w.id = u.maintenance_window_id
+WHERE w.public_id = ANY($1)`
+)
+
+// maintenanceRun is what the run's Maintenance windows did: their public_ids, when they were opened since the storm
+// began, how long their starts took from then to the last batch of their keep_back rows, the Alert Groups they kept
+// back once those rows were done, and what failed.
+type maintenanceRun struct {
+	ids      []string
+	at       time.Duration
+	started  time.Duration
+	keptBack int
+	err      error
+}
+
+func (m maintenanceRun) String() string {
+	if m.err != nil {
+		return fmt.Sprintf("%d windows: %v", len(m.ids), m.err)
+	}
+	return fmt.Sprintf("%d windows opened +%.1fs into the storm, their keep_back rows walked %.1fs after their start "+
+		"(≤ %v), keeping back %d Alert Groups then", len(m.ids), m.at.Seconds(), m.started.Seconds(), windowStartMax,
+		m.keptBack)
+}
+
+// failures are why the windows fail the run: an error, or starts that took longer than windowStartMax.
+func (m maintenanceRun) failures() []string {
+	switch {
+	case m.err != nil:
+		return []string{"the Maintenance windows: " + m.err.Error()}
+	case m.started > windowStartMax:
+		return []string{fmt.Sprintf("the starts of the Maintenance windows took %.1fs, more than %v", m.started.Seconds(),
+			windowStartMax)}
+	}
+	return nil
+}
+
+// openWindows opens a Maintenance window from now on each of teams through createMaintenanceWindow, waits through the
+// database until no start of them is left to walk, at most limit, and reads the Alert Groups they keep back through
+// getMaintenanceWindow; stormBegin is when the storm began.
+func (s setup) openWindows(ctx context.Context, pool *pgxpool.Pool, teams []team, stormBegin time.Time,
+	limit time.Duration) maintenanceRun {
+	begin := time.Now()
+	m := maintenanceRun{at: begin.Sub(stormBegin)}
+	for _, t := range teams {
+		w, err := s.api.CreateMaintenanceWindowWithResponse(ctx, apiclient.MaintenanceWindowInput{
+			Object: apiclient.MaintenanceWindowObjectInput{Type: apiclient.MaintenanceObjectTypeTeam, Id: t.id},
+			Start:  begin, End: begin.Add(windowLength)}, s.session)
+		if m.err = check("open the Maintenance window of "+t.slug, w, err, w != nil && w.JSON201 != nil); m.err != nil {
+			return m
+		}
+		m.ids = append(m.ids, w.JSON201.Id)
+	}
+	if m.started, m.err = waitRows(ctx, pool, windowStartsLeft, m.ids, begin, limit); m.err != nil {
+		return m
+	}
+	m.keptBack, m.err = s.windowsKeptBack(ctx, m.ids)
+	return m
+}
+
+// windowsKeptBack reads through getMaintenanceWindow how many Alert Groups the windows ids keep back, kept_back_count;
+// the run's Alert Groups each have one Team, so no window counts one that another counts.
+func (s setup) windowsKeptBack(ctx context.Context, ids []string) (int, error) {
+	n := 0
+	for _, id := range ids {
+		w, err := s.api.GetMaintenanceWindowWithResponse(ctx, id, s.session)
+		if err = check("read the Maintenance window "+id, w, err, w != nil && w.JSON200 != nil); err != nil {
+			return 0, err
+		}
+		n += w.JSON200.KeptBackCount
+	}
+	return n, nil
+}
+
+// closeWindows closes the windows ids through endMaintenanceWindow and returns how long their release rows took from
+// the close, waited for through the database, at most limit.
+func (s setup) closeWindows(ctx context.Context, pool *pgxpool.Pool, ids []string, limit time.Duration) (
+	time.Duration, error) {
+	begin := time.Now()
+	for _, id := range ids {
+		w, err := s.api.EndMaintenanceWindowWithResponse(ctx, id, s.session)
+		if err = check("close the Maintenance window "+id, w, err, w != nil && w.StatusCode() == http.StatusOK); err != nil {
+			return 0, err
+		}
+	}
+	return waitRows(ctx, pool, windowRowsLeft, ids, begin, limit)
+}
+
+// waitRows polls query, a count over the windows ids, until it is 0, and returns how long that took since begin; it
+// fails once limit has passed since begin.
+func waitRows(ctx context.Context, pool *pgxpool.Pool, query string, ids []string, begin time.Time,
+	limit time.Duration) (time.Duration, error) {
+	for {
+		var left int64
+		if err := pool.QueryRow(ctx, query, ids).Scan(&left); err != nil {
+			return 0, fmt.Errorf("count the work rows of the Maintenance windows: %w", err)
+		}
+		took := time.Since(begin)
+		if left == 0 {
+			return took, nil
+		}
+		if took > limit {
+			return took, fmt.Errorf("%d work rows of the Maintenance windows left after %.1fs", left, took.Seconds())
+		}
+		select {
+		case <-ctx.Done():
+			return took, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 // provisionTeams creates the Teams of the run, provisionWorkers at a time, each with o.teamUsers people Paged by its

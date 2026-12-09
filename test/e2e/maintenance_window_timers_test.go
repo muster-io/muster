@@ -18,12 +18,12 @@ import (
 // TestMaintenanceWindowTimers is S-241 against `muster dev`, with E2E_REPLICAS=2 on two replicas: a planned window on
 // a Route has the timer rows of its start and its end, and as the development clock passes them the timer worker of
 // whichever replica claims each leaves one work row maintenance_window_keep_back, then one maintenance_window_release
-// with the cause window_ended, with no timer row left, which no replica claims yet (C-34.FR-1, FR-16, AC-9); an active
-// window closed early leaves window_closed and no timer row; a moved end moves its timer, and urgent_passes turned on
-// leaves window_changed; deleting a Team, a Route and an Integration closes each one's active window with
-// window_deleted and deletes its planned one, each in the Audit log (C-34.FR-3, FR-5, AC-2); the windows ended longer
-// than retention.audit_log ago are pruned once their release is done, a window whose release row waits only after it
-// is done, read with a Personal access token made before the advance (C-34.FR-3).
+// with the cause window_ended, with no timer row left, each walked and deleted by a replica (S-242) (C-34.FR-1, FR-16,
+// AC-9); an active window closed early leaves window_closed and no timer row; a moved end moves its timer, and
+// urgent_passes turned on leaves window_changed; deleting a Team, a Route and an Integration closes each one's active
+// window with window_deleted and deletes its planned one, each in the Audit log (C-34.FR-3, FR-5, AC-2); the windows
+// ended longer than retention.audit_log ago are pruned once their release is done, a window whose release row waits
+// only after it is done, read with a Personal access token made before the advance (C-34.FR-3).
 func TestMaintenanceWindowTimers(t *testing.T) {
 	h := Start(t, DevProcess)
 	r := h.Replicas[0]
@@ -62,7 +62,10 @@ func TestMaintenanceWindowTimers(t *testing.T) {
 			FROM open_group_updates u JOIN maintenance_windows w ON w.id = u.maintenance_window_id
 			WHERE w.public_id = '`+id+`'`)
 	}
-	const keepBack, release = "maintenance_window_keep_back:-", "maintenance_window_release:"
+	const release = "maintenance_window_release:"
+	// walked is whether the timers of the window are kinds and its work rows done: a replica walks and deletes them
+	// (S-242).
+	walked := func(id, kinds string) bool { return timerKinds(id) == kinds && workRows(id) == "" }
 
 	// C-34.FR-1, FR-16, AC-9: the start and the end of a planned window on a Route, once each.
 	p := open("route", defaultRoute, 10*time.Minute, 20*time.Minute)
@@ -70,23 +73,12 @@ func TestMaintenanceWindowTimers(t *testing.T) {
 		t.Fatalf("the timers of the planned window: %q", got)
 	}
 	advance(t, r, 660)
-	eventually(t, "the keep_back row of the start", func() bool { return workRows(p) == keepBack })
-	if got := timerKinds(p); got != "maintenance_window_end" {
-		t.Errorf("the timers after the start: %q", got)
-	}
+	eventually(t, "the keep_back row of the start", func() bool { return walked(p, "maintenance_window_end") })
 	advance(t, r, 700)
-	eventually(t, "the release row of the end", func() bool { return workRows(p) == keepBack+" "+release+"window_ended" })
-	if got := timerKinds(p); got != "" {
-		t.Errorf("the timers after the end: %q", got)
-	}
+	eventually(t, "the release row of the end", func() bool { return walked(p, "") })
 	if got := h.count(t, `SELECT count(*) FROM maintenance_windows WHERE public_id = '`+p+`'
 		AND released_at IS NOT NULL`); got != 1 {
 		t.Errorf("the ended window is not released")
-	}
-	// The worker of open_group_updates of each replica claims only the kinds it handles: these rows wait (S-242).
-	if got := h.count(t, `SELECT count(*) FROM open_group_updates WHERE kind LIKE 'maintenance_window_%'
-		AND leased_by IS NOT NULL`); got != 0 {
-		t.Errorf("%d work rows of the windows claimed", got)
 	}
 
 	// C-34.FR-3, FR-16: an active window on a Team closed early.
@@ -96,14 +88,14 @@ func TestMaintenanceWindowTimers(t *testing.T) {
 	if got := api.json(http.MethodPost, path+"/"+w1+"/end", "", http.StatusOK)["state"]; got != "ended" {
 		t.Errorf("the closed window is %v", got)
 	}
-	if got, rows := timerKinds(w1), workRows(w1); got != "" || !strings.HasSuffix(rows, release+"window_closed") {
-		t.Errorf("the closed window: timers %q, rows %s", got, rows)
-	}
+	eventually(t, "the release row window_closed of the closed window", func() bool { return walked(w1, "") })
 
 	// A moved end moves its timer; urgent_passes turned on in the active window leaves window_changed.
 	opened := api.json(http.MethodPost, path, window("team", tq, 0, 30*time.Minute, ""), http.StatusCreated)
 	w2 := opened["id"].(string)
-	eventually(t, "the start of the window opened from now", func() bool { return workRows(w2) == keepBack })
+	eventually(t, "the start of the window opened from now", func() bool {
+		return walked(w2, "maintenance_window_end")
+	})
 	start, _ := time.Parse(time.RFC3339, opened["start"].(string))
 	end := start.Add(40 * time.Minute)
 	changed := func(extra string) string {
@@ -117,9 +109,7 @@ func TestMaintenanceWindowTimers(t *testing.T) {
 		t.Errorf("the end timer did not move to %s: %q", end, timerKinds(w2))
 	}
 	api.json(http.MethodPut, path+"/"+w2, changed(`,"urgent_passes":true`), http.StatusOK, "If-Match", `"2"`)
-	if got := workRows(w2); got != keepBack+" "+release+"window_changed" {
-		t.Errorf("urgent_passes turned on: %s", got)
-	}
+	eventually(t, "the release row window_changed", func() bool { return walked(w2, "maintenance_window_end") })
 
 	// C-34.FR-3, FR-5, AC-2: deleting a Team, a Route and an Integration closes the active window and deletes the
 	// planned one of each, in the Audit log; the ended one stays.
@@ -130,10 +120,7 @@ func TestMaintenanceWindowTimers(t *testing.T) {
 		if got := api.json(http.MethodGet, path+"/"+active, "", http.StatusOK)["state"]; got != "ended" {
 			t.Errorf("the active window of the %s is %v", object, got)
 		}
-		if got, rows := timerKinds(active), workRows(active); got != "" ||
-			!strings.HasSuffix(rows, release+"window_deleted") {
-			t.Errorf("the active window of the %s: timers %q, rows %s", object, got, rows)
-		}
+		eventually(t, "the release row window_deleted of the "+object, func() bool { return walked(active, "") })
 		if a := api.do(http.MethodGet, path+"/"+planned, ""); a.status != http.StatusNotFound {
 			t.Errorf("the planned window of the %s = %d", object, a.status)
 		}
@@ -174,18 +161,19 @@ func TestMaintenanceWindowTimers(t *testing.T) {
 	check("integration", ia, ip)
 
 	// C-34.FR-3: past retention.audit_log the Leader prunes the ended windows whose release is done, and keeps one whose
-	// release row still waits until it is done. No replica claims these rows yet (S-242): their batches are played by
-	// deleting them, except those of the first window.
+	// release row still waits until it is done. Every row has been walked (S-242): a release row of the first window
+	// stands for one that a replica that is gone still leases.
 	if got := h.count(t, `SELECT count(*) FROM maintenance_windows`); got != 5 {
 		t.Fatalf("%d windows before the pruning, want the 5 ended ones", got)
 	}
-	h.exec(t, `DELETE FROM open_group_updates WHERE maintenance_window_id IN (SELECT id FROM maintenance_windows
-		WHERE public_id <> '`+p+`')`)
+	h.exec(t, `INSERT INTO open_group_updates (org_id, kind, maintenance_window_id, cause, requested_at, leased_by,
+		lease_until) SELECT org_id, 'maintenance_window_release', id, 'window_ended', ends_at, 'gone',
+		now() + interval '1 hour' FROM maintenance_windows WHERE public_id = '`+p+`'`)
 	advance(t, r, 367*24*3600)
 	eventually(t, "the pruning of the released windows", func() bool {
 		return h.count(t, `SELECT count(*) FROM maintenance_windows`) == 1
 	})
-	if got := workRows(p); got != keepBack+" "+release+"window_ended" {
+	if got := workRows(p); got != release+"window_ended" {
 		t.Errorf("the window whose rows wait: %q", got)
 	}
 	h.exec(t, `DELETE FROM open_group_updates WHERE maintenance_window_id IS NOT NULL`)

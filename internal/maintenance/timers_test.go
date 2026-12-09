@@ -384,6 +384,55 @@ func TestUrgentPassesTurnedOnReleases(t *testing.T) {
 	}
 }
 
+// TestActiveEndMovedQueuesChange is C-34.FR-11 and FR-16: extending the end of an active window, or bringing it forward
+// without ending it, queues one release row window_changed in the transaction of the change, at the time of the change
+// the window records as its last, and a wake of the update workers, so that the Root messages of the Alert Groups it
+// keeps back show the new end; another change while that row waits inserts nothing, since its batches read the window
+// as it is then. A change of the reason alone and a change of a planned window's span queue none.
+func TestActiveEndMovedQueuesChange(t *testing.T) {
+	s, store, c := newService(t)
+	ctx := t.Context()
+	w, err := s.Create(ctx, byCI, input(ObjectTeam, teamPayments, t0, t0.Add(time.Hour)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	planned, err := s.Create(ctx, byCI, input(ObjectTeam, teamPayments, t0.Add(2*time.Hour), t0.Add(3*time.Hour)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Advance(time.Minute)
+	set := func(id string, start, end time.Time, reason string) Window {
+		t.Helper()
+		in := input(ObjectTeam, teamPayments, start, end)
+		if reason != "" {
+			in.Reason = str(reason)
+		}
+		got, err := s.Update(ctx, byCI, id, nil, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	set(w.PublicID, w.Start, w.End, "longer")
+	set(planned.PublicID, planned.Start.Add(time.Hour), planned.End.Add(time.Hour), "")
+	if len(store.updates) != 0 {
+		t.Fatalf("rows %+v", store.updates)
+	}
+	store.notified = nil
+	extended := set(w.PublicID, w.Start, w.End.Add(time.Hour), "")
+	if len(store.updates) != 1 || store.updates[0] != (dbgen.InsertWindowUpdateParams{OrgID: orgID,
+		Kind: UpdateRelease, MaintenanceWindowID: w.ID, Cause: pgtype.Text{String: CauseChanged, Valid: true},
+		RequestedAt: c.Now()}) || store.byID(w.ID).releasedAt.Valid ||
+		!slices.Contains(store.notified, OpenGroupUpdatesChannel) {
+		t.Errorf("extended: rows %+v, woken %v", store.updates, store.notified)
+	}
+	c.Advance(time.Minute)
+	set(w.PublicID, w.Start, t0.Add(30*time.Minute), "")
+	if len(store.updates) != 1 || store.byID(w.ID).p.EndsAt.Equal(extended.End) {
+		t.Errorf("brought forward while the row waits: rows %+v", store.updates)
+	}
+}
+
 // TestCloseOnDelete is C-34.FR-3, FR-5 and AC-2: the cascade of a deleted Team, in the transaction of its deletion,
 // closes its active window — its end and closed_at now, released_at stamped under its lock, its timers removed, a
 // release row window_deleted — and deletes its planned one with its timers, each in the Audit log with a before/after

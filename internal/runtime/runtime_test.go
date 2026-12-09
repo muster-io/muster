@@ -1947,6 +1947,14 @@ func TestConfigureWorker(t *testing.T) {
 		u.Lease.Clocks.Real != realClock {
 		t.Errorf("open alert group updates = %+v", u)
 	}
+	// The worker walks the rows of the Maintenance windows' moments, reading each window in the batch's transaction
+	// through maintenance (C-34.FR-16): with no database, the read of the window fails.
+	if fx, ok := p.openUpdates.Windows.(*maintenance.Effects); !ok {
+		t.Errorf("the effects of the maintenance windows = %T", p.openUpdates.Windows)
+	} else if _, _, err := fx.Window(t.Context(), noDB{}, 9); !errors.Is(err, errNoDB) ||
+		!strings.Contains(err.Error(), "maintenance window 9") {
+		t.Errorf("the window of a batch = %v", err)
+	}
 	a, ok := p.deliverer.Adapters[delivery.TypeMattermost].(*mattermost.Adapter)
 	if !ok || a.PublicURL != "https://muster.example.org" || a.IngestURL != "https://ingest.example.org" ||
 		a.Targets != mattermost.Targets(p.connections) {

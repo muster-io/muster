@@ -1441,9 +1441,9 @@ WHERE org_id = @org_id AND id = @id;
 -- by id in batches, and is deleted with its last batch.
 
 -- ClaimOpenGroupUpdate leases the earliest row of the kinds this replica handles whose lease is free or ran out, with
--- the public_id of its Route, its Destination, its Team, its User or its Service account, if any, for its log lines;
--- another claimer skips the row this one locked. A row of a kind that a later version adds waits for a replica that
--- handles it.
+-- the public_id of its Route, its Destination, its Team, its User, its Service account or its Maintenance window, if
+-- any, for its log lines, and the cause of a release row of a window; another claimer skips the row this one locked. A
+-- row of a kind that a later version adds waits for a replica that handles it.
 -- name: ClaimOpenGroupUpdate :many
 WITH due AS MATERIALIZED (
     SELECT d.id
@@ -1474,12 +1474,19 @@ RETURNING u.id, u.kind, u.route_id, u.requested_at, u.after_alert_group_id,
                     WHERE p.org_id = @org_id AND p.id = u.user_id), '')::text AS user_public_id,
           coalesce((SELECT a.public_id
                     FROM service_accounts a
-                    WHERE a.org_id = @org_id AND a.id = u.service_account_id), '')::text AS service_account_public_id;
+                    WHERE a.org_id = @org_id AND a.id = u.service_account_id), '')::text AS service_account_public_id,
+          u.maintenance_window_id, u.cause,
+          coalesce((SELECT w.public_id
+                    FROM maintenance_windows w
+                    WHERE w.org_id = @org_id AND w.id = u.maintenance_window_id), '')::text
+              AS maintenance_window_public_id;
 
 -- LockOpenGroupUpdate locks a claimed row in the transaction of a batch while its lease is still this replica's at
--- now, and reads where its run stands; no row when the lease was lost.
+-- now, and reads where its run stands — with the Alert Groups the batches of a Maintenance window's row changed so far
+-- and the change of the window that its walk covers (requested_at) — no row when the lease was lost.
 -- name: LockOpenGroupUpdate :one
-SELECT id, kind, route_id, destination_id, team_id, user_id, service_account_id, after_alert_group_id
+SELECT id, kind, route_id, destination_id, team_id, user_id, service_account_id, after_alert_group_id,
+       maintenance_window_id, cause, affected_count, requested_at
 FROM open_group_updates
 WHERE org_id = @org_id AND id = @id AND leased_by = @owner::text AND lease_until > @now::timestamptz
 FOR NO KEY UPDATE;
@@ -1488,6 +1495,15 @@ FOR NO KEY UPDATE;
 -- name: AdvanceOpenGroupUpdate :exec
 UPDATE open_group_updates
 SET after_alert_group_id = @after_alert_group_id, lease_until = @lease_until::timestamptz
+WHERE org_id = @org_id AND id = @id;
+
+-- AdvanceWindowUpdate records the last Alert Group a batch of a Maintenance window's row reached, 0 to walk again from
+-- the first, the Alert Groups its batches changed so far and the change of the window its walk covers, and renews the
+-- lease.
+-- name: AdvanceWindowUpdate :exec
+UPDATE open_group_updates
+SET after_alert_group_id = @after_alert_group_id, affected_count = @affected_count,
+    requested_at = @requested_at::timestamptz, lease_until = @lease_until::timestamptz
 WHERE org_id = @org_id AND id = @id;
 
 -- DeleteOpenGroupUpdate removes a row with its last batch: the table holds only work still to do.
@@ -2129,13 +2145,14 @@ ORDER BY a.alert_group_id, a.escalation_run_id, a.since, a.user_id;
 -- Group back, alert_group_maintenance_windows, which only the dispatcher writes, on the locked Alert Group.
 
 -- DeleteGroupMaintenanceWindows removes the windows of an Alert Group other than @keep: those that no longer keep it
--- back, or every one at its release.
--- name: DeleteGroupMaintenanceWindows :exec
+-- back, or every one at its release. It returns how many it removed.
+-- name: DeleteGroupMaintenanceWindows :execrows
 DELETE FROM alert_group_maintenance_windows
 WHERE org_id = @org_id AND alert_group_id = @alert_group_id AND NOT (maintenance_window_id = ANY(@keep::bigint[]));
 
--- AddGroupMaintenanceWindows records the windows that keep an Alert Group back, those it has already kept.
--- name: AddGroupMaintenanceWindows :exec
+-- AddGroupMaintenanceWindows records the windows that keep an Alert Group back, those it has already kept, and returns
+-- how many it added.
+-- name: AddGroupMaintenanceWindows :execrows
 INSERT INTO alert_group_maintenance_windows (org_id, alert_group_id, maintenance_window_id)
 SELECT @org_id, @alert_group_id, w
 FROM unnest(@window_ids::bigint[]) AS w
@@ -2180,3 +2197,63 @@ LEFT JOIN integrations i ON i.org_id = w.org_id AND i.id = w.integration_id
 LEFT JOIN routes r ON r.org_id = w.org_id AND r.id = w.route_id
 LEFT JOIN teams t ON t.org_id = w.org_id AND t.id = w.team_id
 WHERE w.org_id = @org_id AND w.id = ANY(@ids::bigint[]);
+
+-- The walks of a Maintenance window's work rows (C-34.FR-8, FR-16, schema.md §5): a keep_back row walks the open
+-- Alert Groups that the window's object covers, published or not, and a release row those that
+-- alert_group_maintenance_windows lists for the window, each by id after a cursor, a batch at a time.
+
+-- ListCoveredRouteGroupsAfter lists, by id after a cursor, a batch of the open Alert Groups of the Route @route_id,
+-- those moved to it included.
+-- name: ListCoveredRouteGroupsAfter :many
+SELECT g.id
+FROM alert_groups g
+WHERE g.org_id = @org_id AND g.route_id = @route_id AND g.status <> 'resolved' AND g.id > @after_id
+ORDER BY g.id
+LIMIT @lim;
+
+-- ListCoveredIntegrationGroupsAfter lists, by id after a cursor, a batch of the open Alert Groups with an Alert of the
+-- Integration @integration_id: those whose Integrations it is among, and those of the built-in Integration with an
+-- Internal alert whose integration label names it by its public_id (C-34.FR-22).
+-- name: ListCoveredIntegrationGroupsAfter :many
+SELECT g.id
+FROM alert_groups g
+WHERE g.org_id = @org_id AND g.status <> 'resolved' AND g.id > @after_id
+  AND (g.integration_ids @> ARRAY[@integration_id::bigint]
+       OR (g.integration_ids && ARRAY(SELECT b.id FROM integrations b WHERE b.org_id = @org_id AND b.builtin)
+           AND EXISTS (SELECT 1
+                       FROM alert_group_alerts m
+                       JOIN alerts a ON a.org_id = m.org_id AND a.id = m.alert_id
+                       JOIN integrations b ON b.org_id = a.org_id AND b.id = a.integration_id
+                       WHERE m.org_id = @org_id AND m.alert_group_id = g.id AND b.builtin
+                         AND a.labels ->> 'integration' = @integration_public_id::text)))
+ORDER BY g.id
+LIMIT @lim;
+
+-- ListCoveredTeamGroupsAfter lists, by id after a cursor, a batch of the open Alert Groups with the Team @team_id among
+-- their Teams, from alert_group_teams_team_idx.
+-- name: ListCoveredTeamGroupsAfter :many
+SELECT t.alert_group_id
+FROM alert_group_teams t
+JOIN alert_groups g ON g.org_id = t.org_id AND g.id = t.alert_group_id
+WHERE t.org_id = @org_id AND t.team_id = @team_id AND t.alert_group_id > @after_id AND g.org_id = @org_id
+  AND g.status <> 'resolved'
+ORDER BY t.alert_group_id
+LIMIT @lim;
+
+-- ListKeptBackGroupsAfter lists, by id after a cursor, a batch of the Alert Groups, open or resolved, that the window
+-- @maintenance_window_id keeps back, from alert_group_maintenance_windows_window_idx.
+-- name: ListKeptBackGroupsAfter :many
+SELECT k.alert_group_id
+FROM alert_group_maintenance_windows k
+WHERE k.org_id = @org_id AND k.maintenance_window_id = @maintenance_window_id AND k.alert_group_id > @after_id
+ORDER BY k.alert_group_id
+LIMIT @lim;
+
+-- WindowKeepsBack asks whether any Alert Group still lists the window @maintenance_window_id among the windows that
+-- keep it back: the last batch of a release row of a released window deletes the row only when none does.
+-- name: WindowKeepsBack :one
+SELECT EXISTS (
+    SELECT 1
+    FROM alert_group_maintenance_windows k
+    WHERE k.org_id = @org_id AND k.maintenance_window_id = @maintenance_window_id
+)::boolean;

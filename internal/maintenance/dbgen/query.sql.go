@@ -216,6 +216,42 @@ func (q *Queries) GetWindow(ctx context.Context, arg GetWindowParams) (GetWindow
 	return i, err
 }
 
+const getWindowObject = `-- name: GetWindowObject :one
+SELECT w.public_id, w.object_type, coalesce(w.integration_id, w.route_id, w.team_id)::bigint AS object_id,
+       coalesce(i.public_id, r.public_id, t.public_id)::text AS object_public_id
+FROM maintenance_windows w
+LEFT JOIN integrations i ON i.org_id = w.org_id AND i.id = w.integration_id
+LEFT JOIN routes r ON r.org_id = w.org_id AND r.id = w.route_id
+LEFT JOIN teams t ON t.org_id = w.org_id AND t.id = w.team_id
+WHERE w.org_id = $1 AND w.id = $2
+`
+
+type GetWindowObjectParams struct {
+	OrgID int64
+	ID    int64
+}
+
+type GetWindowObjectRow struct {
+	PublicID       string
+	ObjectType     string
+	ObjectID       int64
+	ObjectPublicID string
+}
+
+// GetWindowObject reads, without a lock, the public_id of a window and its object, by type, id and public_id, which
+// never change: a batch of its work rows locks the object by it before the window (effects.go).
+func (q *Queries) GetWindowObject(ctx context.Context, arg GetWindowObjectParams) (GetWindowObjectRow, error) {
+	row := q.db.QueryRow(ctx, getWindowObject, arg.OrgID, arg.ID)
+	var i GetWindowObjectRow
+	err := row.Scan(
+		&i.PublicID,
+		&i.ObjectType,
+		&i.ObjectID,
+		&i.ObjectPublicID,
+	)
+	return i, err
+}
+
 const insertWindow = `-- name: InsertWindow :exec
 INSERT INTO maintenance_windows (
     org_id, public_id, object_type, integration_id, route_id, team_id, starts_at, ends_at, reason, urgent_passes,
@@ -800,7 +836,9 @@ type LockRouteRow struct {
 	Name     string
 }
 
-// LockRoute reads a Route that is not deleted FOR SHARE before a window of it is created, as LockIntegration.
+// LockRoute reads a Route that is not deleted FOR SHARE before a window of it is created, as LockIntegration, and
+// before a batch of a window's work row locks the window (effects.go), so that the Route's deletion, which locks it
+// FOR NO KEY UPDATE before its windows, waits for the batch or the batch for it.
 func (q *Queries) LockRoute(ctx context.Context, arg LockRouteParams) (LockRouteRow, error) {
 	row := q.db.QueryRow(ctx, lockRoute, arg.OrgID, arg.PublicID)
 	var i LockRouteRow
@@ -862,7 +900,8 @@ type LockTeamRow struct {
 	Name     string
 }
 
-// LockTeam reads a Team that is not deleted FOR SHARE before a window of it is created, as LockIntegration.
+// LockTeam reads a Team that is not deleted FOR SHARE before a window of it is created, and before a batch of a
+// window's work row locks the window, as LockRoute.
 func (q *Queries) LockTeam(ctx context.Context, arg LockTeamParams) (LockTeamRow, error) {
 	row := q.db.QueryRow(ctx, lockTeam, arg.OrgID, arg.PublicID)
 	var i LockTeamRow
@@ -1132,7 +1171,7 @@ func (q *Queries) ShareTeams(ctx context.Context, arg ShareTeamsParams) ([]int64
 
 const shareWindows = `-- name: ShareWindows :many
 SELECT id, object_type, coalesce(integration_id, route_id, team_id)::bigint AS object_id, urgent_passes, starts_at,
-       ends_at, closed_at, released_at
+       ends_at, closed_at, released_at, updated_at
 FROM maintenance_windows
 WHERE org_id = $1 AND id = ANY($2::bigint[])
 ORDER BY id
@@ -1153,11 +1192,13 @@ type ShareWindowsRow struct {
 	EndsAt       time.Time
 	ClosedAt     pgtype.Timestamptz
 	ReleasedAt   pgtype.Timestamptz
+	UpdatedAt    time.Time
 }
 
 // ShareWindows reads the windows @ids FOR SHARE, in id order, with what decides whether each is active: a window whose
 // end, early close or object's deletion stamped released_at while this transaction waited keeps nothing back, and a
 // creation or a move that locked it first is listed in alert_group_maintenance_windows before its release row exists.
+// Its updated_at tells a release row window_changed whether the window changed again while the row walked.
 func (q *Queries) ShareWindows(ctx context.Context, arg ShareWindowsParams) ([]ShareWindowsRow, error) {
 	rows, err := q.db.Query(ctx, shareWindows, arg.OrgID, arg.Ids)
 	if err != nil {
@@ -1176,6 +1217,7 @@ func (q *Queries) ShareWindows(ctx context.Context, arg ShareWindowsParams) ([]S
 			&i.EndsAt,
 			&i.ClosedAt,
 			&i.ReleasedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
