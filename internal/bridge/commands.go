@@ -149,8 +149,8 @@ func parseTextCommand(text string) (textCommand, bool) {
 
 // thread handles a thread_message event (C-22.FR-14): a text that is no Text command is neither answered nor logged;
 // a Text command returns the bridge_text_command line and the answer, which Handle makes once the claim committed. Its
-// error — a read of the binding or of the Account link that failed, or a Command that ended with ctx — fails the
-// event, so that it comes again.
+// error — a read of the binding, of the Account link or of the step-by-step tests that failed, or a Command that ended
+// with ctx — fails the event, so that it comes again.
 func (e *Events) thread(ctx context.Context, c Conn, ev Event) (handled, error) {
 	tc, ok := parseTextCommand(ev.Text)
 	if !ok {
@@ -224,24 +224,24 @@ func (e *Events) textCommandOf(ctx context.Context, c Conn, ev Event, tc textCom
 // testCommand handles the Text command r of ev in the Thread of a message that is no Root message of an Alert Group:
 // on the Test message of a step-by-step test going on it changes nothing, is recorded on the run and is answered "This
 // is a test message; nothing was changed" in the profile language of the linked User, as a press on a Test message is
-// (C-42.FR-5); on any other message it is ignored without an answer, as before. The account is read before the run is
-// written, so that a read that fails fails the event before anything was recorded.
+// (C-42.FR-5); on any other message it is ignored without an answer and the account is never looked up, as before. A
+// run that cannot be read fails the event before anything was recorded, so that it comes again; once the Text command
+// is recorded, an account that cannot be looked up is answered in English and logged with the line, so that the event
+// is not handled, and recorded, twice.
 func (e *Events) testCommand(ctx context.Context, c Conn, ev Event, r pressed) (pressed, error) {
 	r.outcome = outcomeUnknownMessage
-	if e.Runs == nil {
-		return r, nil
-	}
-	u, linked, err := e.lookup(ctx, c, ev)
-	if err != nil {
-		return pressed{}, err
-	}
 	recorded, err := e.recordTest(ctx, c, ev, "", r.command)
 	switch {
 	case err != nil:
 		return pressed{}, err
-	case recorded:
-		r.outcome, r.answer = outcomeTest, messages.T(language(u, linked), "press.test", nil)
+	case !recorded:
+		return r, nil
 	}
+	u, linked, err := e.lookup(ctx, c, ev)
+	if err != nil {
+		u, linked, r.err = accountlinks.User{}, false, err
+	}
+	r.outcome, r.answer = outcomeTest, messages.T(language(u, linked), "press.test", nil)
 	return r, nil
 }
 

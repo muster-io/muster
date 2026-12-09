@@ -470,7 +470,7 @@ func TestTextCommandUnknownMessage(t *testing.T) {
 // and is answered "This is a test message; nothing was changed", in the profile language of the linked User, logged
 // with the outcome test; one in the Thread of any other unknown message is not answered, as before; a Text command in
 // the Thread of a real Root message is handled as before. A run that cannot be read fails the event, so that it comes
-// again; the account is read before anything is recorded.
+// again, before the account is looked up.
 func TestTextCommandOnARunTestMessage(t *testing.T) {
 	e := newPressEnv(t)
 	runs := &runPresses{message: "t-1"}
@@ -506,11 +506,62 @@ func TestTextCommandOnARunTestMessage(t *testing.T) {
 		e.store.recorded(e.conn.ID, "ev-6") || len(e.texts(t)) != 4 {
 		t.Errorf("a run that cannot be read: %v", err)
 	}
-	runs.err, e.links.err = nil, errors.New("the database went away")
-	handed := len(runs.handed())
-	if err := e.events.Handle(t.Context(), e.conn, e.said(t, "ev-7", "t-1", "u-bob", "ack")); err == nil ||
-		len(runs.handed()) != handed {
-		t.Errorf("an account that cannot be read: %v, handed %+v", err, runs.handed()[handed:])
+	if spaces := e.lookups(); len(spaces) != 4 {
+		t.Errorf("looked up %v: the three Text commands on the run's Test message and the one on m1", spaces)
+	}
+}
+
+// lookups are the identity spaces the Account links were looked up in, in order.
+func (e *pressEnv) lookups() []string {
+	e.links.mu.Lock()
+	defer e.links.mu.Unlock()
+	return slices.Clone(e.links.spaces)
+}
+
+// TestTextCommandOnAnotherMessageWithRuns covers C-42.FR-5 and C-22.FR-14: while step-by-step tests go on, a Text
+// command in the Thread of a message that is neither a Root message nor a run's Test message — an unknown one, or a
+// Reminder — is handed to the runs, which do not know it, and is then ignored as before: not answered, logged with the
+// outcome unknown_message, and the account never looked up, so that its Account link's last use is left as it is.
+func TestTextCommandOnAnotherMessageWithRuns(t *testing.T) {
+	e := newPressEnv(t)
+	runs := &runPresses{message: "t-1"}
+	e.events.Runs = runs
+	e.handle(t, e.said(t, "ev-1", "m9", "u-bob", "ack"))
+	e.handle(t, e.said(t, "ev-2", "r1", "u-ivan", "still on it"))
+	if got := runs.handed(); len(got) != 2 || got[0].Message != "m9" || got[1].Message != "r1" {
+		t.Errorf("handed %+v", got)
+	}
+	if len(e.answers(t)) != 0 || len(e.commands.ran()) != 0 || len(e.lookups()) != 0 {
+		t.Errorf("answers %+v, commands %+v, looked up %v", e.answers(t), e.commands.ran(), e.lookups())
+	}
+	got := e.log.String()
+	if !strings.Contains(got, textLine("", "acknowledge", "unknown_message", "u-bob")+"}") ||
+		!strings.Contains(got, textLine("", "still_on_it", "unknown_message", "u-ivan")+"}") {
+		t.Errorf("logged %s", got)
+	}
+}
+
+// TestTextCommandOnARunTestMessageUnreadAccount covers C-42.FR-5: once a Text command on a run's Test message is
+// recorded, an account whose Account link cannot be read is answered in English all the same and its event is
+// handled, logged with the error, so that it does not come again to be recorded a second time.
+func TestTextCommandOnARunTestMessageUnreadAccount(t *testing.T) {
+	e := newPressEnv(t)
+	runs := &runPresses{message: "t-1"}
+	e.events.Runs = runs
+	e.links.err = errors.New("the database went away")
+	e.handle(t, e.said(t, "ev-1", "t-1", "u-ivan", "ack"))
+	if got := runs.handed(); len(got) != 1 || got[0].Message != "t-1" || !e.store.recorded(e.conn.ID, "ev-1") {
+		t.Errorf("handed %+v", got)
+	}
+	if texts := e.texts(t); !slices.Equal(texts, []string{"This is a test message; nothing was changed"}) {
+		t.Errorf("answers %q", texts)
+	}
+	if got := e.log.String(); !strings.Contains(got, textLine("", "acknowledge", "test", "u-ivan")+
+		`,"error":"the database went away"}`) {
+		t.Errorf("logged %s", got)
+	}
+	if len(e.commands.ran()) != 0 {
+		t.Errorf("commands %+v", e.commands.ran())
 	}
 }
 
