@@ -7,6 +7,7 @@ layer: L2
 depends_on: [S-194, S-243, S-159]
 covers: [C-34.FR-20, C-34.FR-13, C-34.FR-17, C-34.AC-16]
 files_touched:
+  - design/prd/l1/reference.md
   - web/src/components/alert-group-kept-back.tsx
   - web/src/components/alert-group-kept-back.test.tsx
   - web/src/components/alert-group-header.tsx

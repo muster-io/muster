@@ -238,6 +238,7 @@ the UI and the API (C-37.FR-1, C-37.FR-10).
 | Integration, Route and Team page | a Maintenance window of it is active | "In a Maintenance window until {time}: {N} Alert Groups kept back." | C-34 |
 | Team page, Maintenance windows | always (hint) | "Keeps back an Alert Group only while every Team of its Alerts is in a Maintenance window: Alert Groups shared with Teams outside a window are still delivered." | C-34 |
 | Alert Group page | a Maintenance window keeps it back | "Kept back by the Maintenance window of {object} until {time}: nothing is delivered and no Escalation chain runs." | C-34 |
+| Alert Group page | several Maintenance windows keep it back | "Kept back by the Maintenance windows of {objects} until {time}: nothing is delivered and no Escalation chain runs." | C-34 |
 | Root message | a Maintenance window keeps back an Alert Group published before it | "In a Maintenance window until {time}" | C-34 |
 | Root message | first published when a Maintenance window's end, early close or deletion stopped keeping it back | "Published after a Maintenance window that ended at {time}" | C-34 |
 | Root message | first published when it stopped being kept back while no window ended (C-34.FR-18) | "Published after a Maintenance window" | C-34 |
