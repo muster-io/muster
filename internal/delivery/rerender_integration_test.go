@@ -7,6 +7,7 @@ package delivery_test
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -308,4 +309,152 @@ func TestIntegrationRerenderAfterRotation(t *testing.T) {
 		}
 		l.noDeadlock(t)
 	})
+}
+
+// TestIntegrationAttachedLine is C-37.FR-10, FR-11, C-37.AC-1, AC-5, AC-6 and AC-8 on PostgreSQL, with the renderer and
+// delivery of the runtime: attaching the Alert Group Att to Main edits its Root message, Quietly, to its line — its
+// heading, "Attached to #M Main" and the link to Main's page, no buttons — with the Quiet Thread reply "Attached to #M
+// by @alice; it follows the status of #M.", and Main's Root message to its line "Attached: #A", with no reply in its
+// Thread. An Acknowledge of Main counts Att among those that followed it and only edits Att's line; a Reminder queued for
+// Att before is dropped when the worker finds it attached. The Detach edits Att's Root message back to its acknowledged
+// layout with its buttons and replies "Detached from #M by @alice", and Main's loses its line; attached again, Main's
+// resolve by a person resolves Att, whose Root message shows "Resolved with #M", and Main's shows no line.
+func TestIntegrationAttachedLine(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupLive(t, s)
+		ctx := t.Context()
+		l.fresh(t, 1000, 1)
+		w := l.worker("att")
+		l.fire(t, "main", "Main/a")
+		l.fire(t, "att", "Att/a")
+		l.round(t, w)
+		main, att := l.group(t, "Main"), l.group(t, "Att")
+		number := func(id string) int64 {
+			t.Helper()
+			return l.count(t, `SELECT number FROM alert_groups WHERE public_id = $1`, id)
+		}
+		m, a := strconv.FormatInt(number(main), 10), strconv.FormatInt(number(att), 10)
+		caller := l.alice
+		caller.Permissions = append(caller.Permissions, groups.PermissionAttach, groups.PermissionSnooze)
+		calls := func(t *testing.T) (attCalls, mainCalls []deliverytest.Call) {
+			t.Helper()
+			l.round(t, w)
+			for _, c := range l.rec.Calls() {
+				if c.Message.Kind == messages.KindReply || c.Message.Heading == nil {
+					// A reply's Alert Group is the Root message's it goes under.
+					if c.MessageID == l.messageOf(t, att) {
+						attCalls = append(attCalls, c)
+					} else {
+						mainCalls = append(mainCalls, c)
+					}
+					continue
+				}
+				if c.Message.Heading.Number == number(att) {
+					attCalls = append(attCalls, c)
+				} else {
+					mainCalls = append(mainCalls, c)
+				}
+			}
+			for _, c := range l.rec.Calls() {
+				if c.Loudness != groups.Quiet || len(c.Mentions) != 0 {
+					t.Errorf("a loud call %s %s %v", c.Method, c.Loudness, c.Mentions)
+				}
+			}
+			l.rec.Reset()
+			return attCalls, mainCalls
+		}
+		zw := string(rune(0x200b))
+
+		l.rec.Reset()
+		if _, err := l.groups.Attach(ctx, caller, att, main); err != nil {
+			t.Fatal(err)
+		}
+		ac, mc := calls(t)
+		if methods(ac) != "update,reply" || methods(mc) != "update" {
+			t.Fatalf("the attach: %s on att, %s on main", methods(ac), methods(mc))
+		}
+		line := ac[0].Message
+		if !line.Attached || len(line.Buttons) != 0 || line.StatusWord != "Firing" ||
+			strings.Join(line.Notices, "|") != "Attached to #"+m+" Main" || len(line.Links) != 1 ||
+			line.Links[0].Text != "Open #"+m+" in Muster" ||
+			line.Links[0].URL != "http://localhost:8080/alert-groups/"+main || len(line.Fields) != 0 {
+			t.Errorf("the line %+v", line)
+		}
+		if got := ac[1].Message.Lines; len(got) != 1 ||
+			got[0] != "Attached to #"+m+" by @"+zw+"alice; it follows the status of #"+m+"." {
+			t.Errorf("the attached reply %q", got)
+		}
+		if !slices.Contains(mc[0].Message.Notices, "Attached: #"+a) || len(mc[0].Message.Buttons) == 0 {
+			t.Errorf("the main root message %+v", mc[0].Message.Notices)
+		}
+
+		// A Reminder queued for Att before it was found attached is dropped by the worker.
+		l.exec(t, `INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event,
+			event_seqs, loudness, state, next_attempt_at, created_at)
+			SELECT d.org_id, d.id, d.alert_group_id, d.destination_id, 'reminder', '{90}', 'loud', 'pending', $2, $2
+			FROM deliveries d JOIN alert_groups g ON g.id = d.alert_group_id
+			WHERE g.public_id = $1`, att, l.business.Now())
+		res, err := l.groups.Acknowledge(ctx, caller, main)
+		if err != nil || res.Attached != 1 || res.Takeover {
+			t.Fatalf("acknowledge %+v, %v", res, err)
+		}
+		ac, mc = calls(t)
+		// The replies of a delivery are claimed one per round.
+		ac2, _ := calls(t)
+		ac = append(ac, ac2...)
+		if methods(ac) != "update" || !ac[0].Message.Attached || ac[0].Message.StatusWord != "Acknowledged" ||
+			methods(mc) != "update" {
+			t.Errorf("following: %s on att, %s on main", methods(ac), methods(mc))
+		}
+		if n := l.count(t, `SELECT count(*) FROM thread_replies r JOIN alert_groups g ON g.id = r.alert_group_id
+			WHERE g.public_id = $1 AND r.event = 'reminder' AND r.state = 'dropped'`, att); n != 1 {
+			t.Errorf("%d reminders dropped", n)
+		}
+
+		if _, err := l.groups.Detach(ctx, caller, att); err != nil {
+			t.Fatal(err)
+		}
+		ac, mc = calls(t)
+		if methods(ac) != "update,reply" || ac[0].Message.Attached || len(ac[0].Message.Buttons) == 0 ||
+			ac[0].Message.StatusWord != "Acknowledged" ||
+			strings.Join(ac[1].Message.Lines, "|") != "Detached from #"+m+" by @"+zw+"alice" {
+			t.Errorf("the detach: %s %+v", methods(ac), ac)
+		}
+		if methods(mc) != "update" || slices.ContainsFunc(mc[0].Message.Notices, func(n string) bool {
+			return strings.HasPrefix(n, "Attached")
+		}) {
+			t.Errorf("the main root message after the detach: %s %+v", methods(mc), mc)
+		}
+
+		if _, err := l.groups.Attach(ctx, caller, att, main); err != nil {
+			t.Fatal(err)
+		}
+		calls(t)
+		res, err = l.groups.Resolve(ctx, caller, main, nil)
+		if err != nil || res.Attached != 1 {
+			t.Fatalf("resolve %+v, %v", res, err)
+		}
+		ac, mc = calls(t)
+		if methods(ac) != "update" || ac[0].Message.Attached || ac[0].Message.StatusWord != "Resolved" ||
+			!slices.Contains(ac[0].Message.Notices, "Resolved with #"+m) {
+			t.Errorf("resolved with the main: %s %+v", methods(ac), ac)
+		}
+		if methods(mc) != "update" || slices.ContainsFunc(mc[0].Message.Notices, func(n string) bool {
+			return strings.HasPrefix(n, "Attached")
+		}) {
+			t.Errorf("the resolved main root message: %s %+v", methods(mc), mc)
+		}
+	})
+}
+
+// messageOf is the message id of the Root message of the Alert Group publicID in the first Destination.
+func (l *live) messageOf(t *testing.T, publicID string) string {
+	t.Helper()
+	var id string
+	if err := l.d.Pool.QueryRow(t.Context(), `SELECT d.message_id FROM deliveries d
+		JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
+		WHERE g.public_id = $1 ORDER BY d.destination_id LIMIT 1`, publicID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
