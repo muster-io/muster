@@ -639,6 +639,19 @@ After a recovery from a failed migration below, run [`muster doctor`](https://mu
 line is `WARN` while migrations remain, `OK` once `muster migrate` or a replica's start has applied them, and `FAIL`
 while the schema is still dirty.
 
+0.2.3
+:   Migration 0063 adds the Maintenance windows of Integrations, Routes and Teams, none after the upgrade, and the
+    Permissions `maintenance:read`, which every Role gets, and `maintenance:write`, which Admins and Responders get.
+    Roles get them at once; a Personal access token keeps the Permissions it was issued with, so issue a new one to
+    reach the windows. It is expand only: a 0.2.2 replica that still runs during a rolling update neither reads nor
+    writes the table. It runs in one transaction under a `lock_timeout` of 5 seconds and a `statement_timeout` of 5
+    minutes; a failure leaves nothing of it, but the schema recorded as dirty at version 63. To recover, with the same
+    database role as Muster, run `UPDATE schema_migrations SET version = 62, dirty = false;` and start the replica
+    again, or run `muster migrate`.
+
+    A 0.2.2 replica that starts after this migration refuses schema 63 with `schema_too_new`, so going back to 0.2.2
+    needs the database backup taken before the upgrade, as [Upgrades](https://muster-io.github.io/muster/latest/operations/upgrades.md) describes.
+
 0.2.2
 :   Migration 0062 adds the message layout of a Route's own, `routes.message_layout`, null on every existing Route,
     which then follows Muster's default layout as before. It is expand only: a 0.2.1 replica that still runs during a

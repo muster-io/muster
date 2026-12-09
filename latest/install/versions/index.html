@@ -3299,6 +3299,19 @@ channel. CI runs against a fake. See <a href="../../messengers/slack/">Slack</a>
 line is <code>WARN</code> while migrations remain, <code>OK</code> once <code>muster migrate</code> or a replica's start has applied them, and <code>FAIL</code>
 while the schema is still dirty.</p>
 <dl>
+<dt>0.2.3</dt>
+<dd>
+<p>Migration 0063 adds the Maintenance windows of Integrations, Routes and Teams, none after the upgrade, and the
+Permissions <code>maintenance:read</code>, which every Role gets, and <code>maintenance:write</code>, which Admins and Responders get.
+Roles get them at once; a Personal access token keeps the Permissions it was issued with, so issue a new one to
+reach the windows. It is expand only: a 0.2.2 replica that still runs during a rolling update neither reads nor
+writes the table. It runs in one transaction under a <code>lock_timeout</code> of 5 seconds and a <code>statement_timeout</code> of 5
+minutes; a failure leaves nothing of it, but the schema recorded as dirty at version 63. To recover, with the same
+database role as Muster, run <code>UPDATE schema_migrations SET version = 62, dirty = false;</code> and start the replica
+again, or run <code>muster migrate</code>.</p>
+<p>A 0.2.2 replica that starts after this migration refuses schema 63 with <code>schema_too_new</code>, so going back to 0.2.2
+needs the database backup taken before the upgrade, as <a href="../../operations/upgrades/">Upgrades</a> describes.</p>
+</dd>
 <dt>0.2.2</dt>
 <dd>Migration 0062 adds the message layout of a Route's own, <code>routes.message_layout</code>, null on every existing Route,
 which then follows Muster's default layout as before. It is expand only: a 0.2.1 replica that still runs during a
