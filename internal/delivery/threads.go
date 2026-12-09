@@ -151,6 +151,16 @@ func (w *Worker) prepareReply(ctx context.Context, org, id int64) (replyAttempt,
 		if err != nil {
 			return fmt.Errorf("read the thread reply: %w", err)
 		}
+		if row.Attached && !attachReply(groups.Event(row.Event)) {
+			// Its Alert Group was attached since the reply was queued — a Reminder, an ack timeout notice, an earlier
+			// Page, a batch of new Alerts: its Root messages show only its line, and its Thread takes no reply but those
+			// of Attach and Detach (C-37.FR-7, FR-10). A Page's is settled by the round, as any dropped one.
+			if err := q.DropLeasedReply(ctx, dbgen.DropLeasedReplyParams{OrgID: org, ID: id,
+				Owner: w.Lease.Owner}); err != nil {
+				return fmt.Errorf("drop the thread reply of the attached alert group: %w", err)
+			}
+			return nil
+		}
 		now := w.Lease.Clocks.Business.Now().UTC()
 		d := Destination{ID: row.DestinationID, PublicID: row.DestinationPublicID, Name: row.DestinationName,
 			Type: row.DestinationType, Connection: int8Of(row.ConnectionID)}

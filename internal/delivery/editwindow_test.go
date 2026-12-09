@@ -398,6 +398,57 @@ func TestNullActualStatusRepublishes(t *testing.T) {
 	}
 }
 
+// TestAttachedLinePastWindow is C-37.FR-10 with C-22.FR-9: past the edit window, an Attach that leaves the status as it
+// was publishes the line as a new Root message, Quietly, with the pointer reply under the old one, the status it shows
+// recorded as unknown; every later change of the line past its window publishes again, and so does the Detach back to
+// the same status, whose Root message shows the status once more; a Root message of that status past its window then
+// takes no call for a change that keeps it.
+func TestAttachedLinePastWindow(t *testing.T) {
+	e, d, _ := publishedWindowed(t)
+	e.business.Set(business0.Add(11 * time.Minute))
+	e.rec.Script(deliverytest.MethodPublish, publishedAs("m2", "t-2"))
+	e.enqueue(t, e.group(groups.StatusFiring, "Attached to #1 main"), groups.System, groups.Recorded{Seq: 2,
+		Event: groups.EventAttached, Loudness: groups.Quiet})
+	e.round(t)
+	calls := e.rec.Calls()
+	if callMethods(calls) != "publish,reply,reply" || calls[0].Loudness != groups.Quiet ||
+		!calls[0].Message.Attached || len(calls[0].Message.Buttons) != 0 || calls[1].Root.MessageID != "m1" {
+		t.Fatalf("the attach past the window: %s %+v", callMethods(calls), calls)
+	}
+	if d.actualStatus != nil || *d.messageID != "m2" || d.pastEditWindow {
+		t.Errorf("the line %+v", d)
+	}
+	// Its line changes past its own window: published again.
+	e.rec.Reset()
+	e.business.Set(business0.Add(22 * time.Minute))
+	e.rec.Script(deliverytest.MethodPublish, publishedAs("m3", "t-3"))
+	e.enqueue(t, e.group(groups.StatusAcknowledged, "Attached to #1 main"), groups.System, groups.Recorded{Seq: 3,
+		Event: groups.EventStatusFollowed, Loudness: groups.Quiet})
+	e.round(t)
+	if calls := e.rec.Calls(); callMethods(calls) != "publish,reply" || !calls[0].Message.Attached {
+		t.Fatalf("the line changed past its window: %s", callMethods(calls))
+	}
+	// The Detach back to the status the line showed: published again, with the status known once more.
+	e.rec.Reset()
+	e.business.Set(business0.Add(33 * time.Minute))
+	e.rec.Script(deliverytest.MethodPublish, publishedAs("m4", "t-4"))
+	e.enqueue(t, e.group(groups.StatusAcknowledged, "a"), groups.System, groups.Recorded{Seq: 4,
+		Event: groups.EventDetached, Loudness: groups.Quiet})
+	e.round(t)
+	calls = e.rec.Calls()
+	if callMethods(calls) != "publish,reply,reply" || calls[0].Message.Attached || len(calls[0].Message.Buttons) != 3 ||
+		d.actualStatus == nil || *d.actualStatus != "acknowledged" || *d.messageID != "m4" {
+		t.Fatalf("the detach past the window: %s, %+v", callMethods(calls), d)
+	}
+	e.rec.Reset()
+	e.business.Set(business0.Add(44 * time.Minute))
+	e.retitled(t, groups.StatusAcknowledged, "b", 5)
+	e.round(t)
+	if len(e.rec.Calls()) != 0 || !d.pastEditWindow {
+		t.Errorf("a change that keeps the status %s, %+v", callMethods(e.rec.Calls()), d)
+	}
+}
+
 // TestEditWindowClosedOutcome is C-22.FR-8, FR-9 and AC-9 through the recorder: an edit refused as edit_window_closed
 // inside the declared window is not the deleted Root message flow: the Root message is marked past its window and the
 // delivery is due at once, with no error and no attempt; the edit's Desired state, with the status the message shows,

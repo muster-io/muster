@@ -452,6 +452,7 @@ type queries interface {
 	RenewReplyLease(ctx context.Context, arg dbgen.RenewReplyLeaseParams) error
 	RenewHeldReplyLease(ctx context.Context, arg dbgen.RenewHeldReplyLeaseParams) (int64, error)
 	RescheduleReply(ctx context.Context, arg dbgen.RescheduleReplyParams) error
+	DropLeasedReply(ctx context.Context, arg dbgen.DropLeasedReplyParams) error
 	RecordReplySent(ctx context.Context, arg dbgen.RecordReplySentParams) (int64, error)
 	RecordReplyRetry(ctx context.Context, arg dbgen.RecordReplyRetryParams) (dbgen.RecordReplyRetryRow, error)
 	NextDeliveryWork(ctx context.Context, arg dbgen.NextDeliveryWorkParams) (dbgen.NextDeliveryWorkRow, error)

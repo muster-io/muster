@@ -69,11 +69,11 @@ const (
 	ruleFinalReply
 )
 
-// ruleOf is the rule of the leased delivery row, published, whose Desired state shows the status desired, at now
-// under the window win: a republication again while one started, whatever the status and the window; an edit within
-// the window; past it — flagged so, or as old as the window says — the final edit as a Thread reply, no call for a
-// Storm summary or for a status the message shows already, and a republication otherwise, also when the status the
-// message shows is unknown.
+// ruleOf is the rule of the leased delivery row, published, whose Desired state shows the status desired (shownStatus),
+// at now under the window win: a republication again while one started, whatever the status and the window; an edit
+// within the window; past it — flagged so, or as old as the window says — the final edit as a Thread reply, no call for
+// a Storm summary or for a status the message shows already, and a republication otherwise, also when the status the
+// message shows, or the status desired, is unknown.
 func ruleOf(row dbgen.GetLeasedDeliveryRow, desired string, win editWindow, now time.Time) editRule {
 	past := row.PastEditWindow || (win.ok && pastWindow(row.PublishedAt.Time, now, win.max))
 	switch {
@@ -83,10 +83,21 @@ func ruleOf(row dbgen.GetLeasedDeliveryRow, desired string, win editWindow, now 
 		return ruleEdit
 	case row.DesiredRetire:
 		return ruleFinalReply
-	case row.StormID.Valid, row.ActualStatus.Valid && row.ActualStatus.String == desired:
+	case row.StormID.Valid, desired != "" && row.ActualStatus.Valid && row.ActualStatus.String == desired:
 		return ruleNoCall
 	}
 	return ruleRepublish
+}
+
+// shownStatus is the status a Root message m shows, as deliveries.actual_status records it and ruleOf compares it: its
+// colour, or none — unknown — for the line of an attached Alert Group (C-37.FR-10), so that past the edit window an
+// Attach, a Detach and every change of the line publish a new Root message as a change of status does, whether the
+// status changed or not (C-22.FR-9).
+func shownStatus(m Message) string {
+	if m.Attached {
+		return ""
+	}
+	return m.Colour
 }
 
 // republishing reports whether a republication of the leased delivery row started and may have reached the bridge:
@@ -135,7 +146,7 @@ func (w *Worker) republished(ctx context.Context, q queries, org int64, a attemp
 	key := buttonKeyOf(a.message)
 	n, err := q.RecordRepublished(ctx, dbgen.RecordRepublishedParams{OrgID: org, ID: a.row.ID, Owner: w.Lease.Owner,
 		MessageID: out.MessageID, MessageUrl: nonEmpty(out.MessageURL), ThreadRef: nonEmpty(out.ThreadRef),
-		Version: a.row.DesiredVersion, Hash: a.row.DesiredHash, ActualStatus: nonEmpty(a.message.Colour),
+		Version: a.row.DesiredVersion, Hash: a.row.DesiredHash, ActualStatus: nonEmpty(shownStatus(a.message)),
 		ButtonKeyID: nonEmpty(key), Replayed: out.Replayed, PossibleDuplicate: duplicate, Now: now})
 	if err != nil {
 		return false, fmt.Errorf("record the republication past the edit window: %w", err)

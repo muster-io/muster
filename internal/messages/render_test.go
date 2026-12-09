@@ -102,7 +102,12 @@ func (f *fakeQueries) GetRenderGroup(_ context.Context, arg dbgen.GetRenderGroup
 			Valid: f.routeErr != ""}, TimeZone: s.TimeZone, WorkdayStart: s.WorkdayStart, WeekStart: s.WeekStart,
 		OwnerName: s.Owner, RouteGroupKey: s.KeyLabels, MessageLabels: s.Route.MessageLabels, SeverityLabel: "severity",
 		TeamLabel: "team", InstanceLabels: s.InstanceLabels, ChainsStopped: s.ChainsStopped,
-		TeamNames: slices.Clone(s.Teams), HasAssignees: len(s.Assignees) > 0, MessageLayout: f.layout}
+		TeamNames: slices.Clone(s.Teams), HasAssignees: len(s.Assignees) > 0, MessageLayout: f.layout,
+		AttachedNumbers: slices.Clone(s.AttachedNumbers), AttachedCount: s.AttachedCount,
+		ResolvedWithNumber: s.ResolvedWith}
+	if a := s.AttachedTo; a != nil {
+		row.AttachedToPublicID, row.AttachedToNumber, row.AttachedToTitle = a.PublicID, a.Number, a.Title
+	}
 	if s.SnoozeUntil != nil {
 		row.SnoozeUntil = pgtype.Timestamptz{Time: *s.SnoozeUntil, Valid: true}
 	}
@@ -1308,6 +1313,211 @@ func (failingKeys) Sign(keyring.Purpose, []byte) ([]byte, string, error) {
 }
 
 // TestDone: the answer to a press whose Command ran names the Command in the language, "Still on it" included.
+// TestAttachedLine is C-37.FR-10 and C-37.AC-1: the Root message of an attached Alert Group, read as delivery reads it,
+// is its heading with its status, the line "Attached to #1287 PostgresPrimaryDown" as its one notice and "Open #1287 in
+// Muster" as its one link, to the main Alert Group's page, in the language of its Route and in every markup, without
+// fields, text, labels, Alerts, footer or buttons and without its Route's templates, which neither run nor are settled;
+// it is marked Attached, and a bridge's layout carries the line as its one notice and the link as its one link.
+func TestAttachedLine(t *testing.T) {
+	f := &fakeQueries{group: source("acknowledged", 3)}
+	f.group.Number, f.group.Title, f.group.Owner = 1288, "CheckoutLatencyHigh", "Ivan"
+	f.group.AttachedTo = &MainRef{PublicID: "AGMAIN00000001", Number: 1287, Title: "PostgresPrimaryDown"}
+	f.group.Route.RootMessage = ptr("{{ .AlertGroup.Title }} by its template")
+	f.group.Route.Layout = &LayoutSettings{ShowSummary: true}
+	r := withFake(t, f)
+	for _, c := range []struct{ lang, word, line, link string }{
+		{"en", "Acknowledged", "Attached to #1287 PostgresPrimaryDown", "Open #1287 in Muster"},
+		{"ru", "Подтверждена", "Присоединена к #1287 PostgresPrimaryDown", "Открыть #1287 в Muster"},
+	} {
+		f.group.Route.Language = c.lang
+		src, err := r.Load(t.Context(), nil, 9)
+		if err != nil || src.AttachedTo == nil || src.AttachedTo.Number != 1287 {
+			t.Fatalf("load %+v %v", src, err)
+		}
+		for _, mk := range []Markup{MarkupMarkdown, MarkupHTML, MarkupCommonMark, MarkupMrkdwn, MarkupPlain} {
+			rd := r.Root(src, mk)
+			m := rd.Message
+			if !m.Attached || m.Kind != KindRoot || m.Heading == nil || m.Heading.Number != 1288 ||
+				m.Heading.Title != "CheckoutLatencyHigh" ||
+				m.Heading.URL != "https://muster.example.org/alert-groups/AGK7M3QX9P2RTA" ||
+				m.StatusWord != c.word || m.Colour != ColourAcknowledged || !slices.Equal(m.Notices, []string{c.line}) ||
+				!slices.Equal(m.Links, []Link{{Text: c.link,
+					URL: "https://muster.example.org/alert-groups/AGMAIN00000001"}}) || len(m.Buttons) != 0 ||
+				m.Buttons == nil || len(m.Fields) != 0 || m.Summary != "" || m.Body != nil || m.AlertsLine != nil ||
+				m.Footer != "" || m.Owner != "" || len(m.SnoozeSeconds) != 0 || rd.Failure != nil ||
+				len(rd.Rendered) != 0 || rd.KeyID != "" {
+				t.Errorf("%s %s: %+v", c.lang, mk, rd)
+			}
+			l := LayoutOf(m)
+			if !HasLayout(m) || l.Number != 1288 || !slices.Equal(l.Notices, []string{c.line}) || len(l.Links) != 1 ||
+				len(l.Fields) != 0 || len(l.Labels) != 0 || l.Alerts != nil || l.Owner != nil || len(l.Assignees) != 0 ||
+				l.Summary != "" || l.StatusWord != c.word {
+				t.Errorf("%s %s: layout %+v", c.lang, mk, l)
+			}
+		}
+	}
+	f.group.Route.Language = "en"
+	src, _ := r.Load(t.Context(), nil, 9)
+	if got := Layout(r.Root(src, MarkupMarkdown).Message, MarkupMarkdown); got != "[#1288 CheckoutLatencyHigh]"+
+		"(https://muster.example.org/alert-groups/AGK7M3QX9P2RTA) — 🟠 Acknowledged\nAttached to #1287 "+
+		"PostgresPrimaryDown\n[Open #1287 in Muster](https://muster.example.org/alert-groups/AGMAIN00000001)" {
+		t.Errorf("markdown %q", got)
+	}
+	plain := r.Root(src, MarkupPlain).Message
+	if b, _ := json.Marshal(plain); !strings.Contains(string(b), `"attached":true`) {
+		t.Errorf("the desired state %s", b)
+	}
+	f.group.AttachedTo = nil
+	src, _ = r.Load(t.Context(), nil, 9)
+	if m := r.Root(src, MarkupPlain).Message; m.Attached || m.Body == nil {
+		t.Errorf("living on its own: %+v", m)
+	} else if b, _ := json.Marshal(m); strings.Contains(string(b), `"attached"`) {
+		t.Errorf("the desired state of an alert group on its own %s", b)
+	}
+}
+
+// TestMainAndResolvedWith is C-37.FR-11 and C-37.FR-6 in the Root message: an open main Alert Group has the notice
+// "Attached: #1288, #1290", at most five numbers and then "+{K} more" with the Russian plural, without links, beside its
+// own layout and buttons; a resolved one has none; one that its main Alert Group's resolve resolved has "Resolved with
+// #1287" in the Root message of its resolved status.
+func TestMainAndResolvedWith(t *testing.T) {
+	r := newRenderer(t)
+	notices := func(s *Source) []string {
+		t.Helper()
+		return r.Root(s, MarkupMarkdown).Message.Notices
+	}
+	main := func(status, lang string, numbers []int64, count int64) *Source {
+		s := source(status, 3)
+		s.Route.Language, s.AttachedNumbers, s.AttachedCount = lang, numbers, count
+		return s
+	}
+	for _, c := range []struct {
+		lang    string
+		numbers []int64
+		count   int64
+		want    string
+	}{
+		{"en", []int64{1288, 1290}, 2, "Attached: #1288, #1290"},
+		{"en", []int64{1288}, 1, "Attached: #1288"},
+		{"en", []int64{2, 3, 4, 5, 6}, 7, "Attached: #2, #3, #4, #5, #6 +2 more"},
+		{"en", []int64{2, 3, 4, 5, 6}, 6, "Attached: #2, #3, #4, #5, #6 +1 more"},
+		{"ru", []int64{1288, 1290}, 2, "Присоединённые: #1288, #1290"},
+		{"ru", []int64{2, 3, 4, 5, 6}, 6, "Присоединённые: #2, #3, #4, #5, #6 и ещё 1 группа"},
+		{"ru", []int64{2, 3, 4, 5, 6}, 8, "Присоединённые: #2, #3, #4, #5, #6 и ещё 3 группы"},
+		{"ru", []int64{2, 3, 4, 5, 6}, 10, "Присоединённые: #2, #3, #4, #5, #6 и ещё 5 групп"},
+		{"ru", []int64{2, 3, 4, 5, 6, 7}, 7, "Присоединённые: #2, #3, #4, #5, #6 и ещё 2 группы"},
+	} {
+		s := main("firing", c.lang, c.numbers, c.count)
+		m := r.Root(s, MarkupMarkdown).Message
+		if got := m.Notices; len(got) == 0 || got[len(got)-1] != c.want || m.Attached || len(m.Buttons) == 0 {
+			t.Errorf("%s %v of %d: %q", c.lang, c.numbers, c.count, got)
+		}
+	}
+	if got := notices(main("acknowledged", "en", []int64{1288}, 1)); !slices.Contains(got, "Attached: #1288") {
+		t.Errorf("acknowledged %q", got)
+	}
+	if got := notices(main("resolved", "en", []int64{1288}, 1)); slices.ContainsFunc(got, func(n string) bool {
+		return strings.HasPrefix(n, "Attached")
+	}) {
+		t.Errorf("resolved %q", got)
+	}
+	if got := notices(main("firing", "en", nil, 0)); slices.ContainsFunc(got, func(n string) bool {
+		return strings.HasPrefix(n, "Attached")
+	}) {
+		t.Errorf("none attached %q", got)
+	}
+	for lang, want := range map[string]string{"en": "Resolved with #1287", "ru": "Закрыта вместе с #1287"} {
+		s := source("resolved", 3)
+		s.Route.Language, s.ResolvedWith, s.ResolvedByKind, s.ResolvedBy = lang, 1287, "user", "Ivan"
+		m := r.Root(s, MarkupMarkdown).Message
+		if len(m.Notices) == 0 || m.Notices[0] != want || m.Attached || m.StatusWord == "" {
+			t.Errorf("%s resolved with %q", lang, m.Notices)
+		}
+	}
+	if got := notices(source("resolved", 3)); slices.ContainsFunc(got, func(n string) bool {
+		return strings.HasPrefix(n, "Resolved with")
+	}) {
+		t.Errorf("resolved on its own %q", got)
+	}
+}
+
+// TestAttachReplies is the Thread replies of Attach and Detach (C-37.FR-10) in both languages: by a User's login, by a
+// Service account's name, the Detach of the system when the main Alert Group resolved by itself, and a main Alert Group
+// gone from the summary rows.
+func TestAttachReplies(t *testing.T) {
+	f := &fakeQueries{group: source("acknowledged", 3)}
+	r := withFake(t, f)
+	reply := func(lang, event string, e dbgen.GetReplyEntryRow) string {
+		t.Helper()
+		f.group.Route.Language, f.entry = lang, e
+		m, err := r.Reply(t.Context(), nil, 9, ReplyInput{Event: event, Seq: 4})
+		if err != nil || m.Kind != KindReply || len(m.Buttons) != 0 || m.Buttons == nil {
+			t.Fatalf("%s: %+v %v", event, m, err)
+		}
+		return strings.Join(m.Lines, "\n")
+	}
+	ivan := dbgen.GetReplyEntryRow{OtherNumber: 1287, ActorKind: "user", ActorLogin: "ivan"}
+	robot := dbgen.GetReplyEntryRow{OtherNumber: 1287, ActorKind: "service_account", ActorLogin: "deploy bot"}
+	system := dbgen.GetReplyEntryRow{OtherNumber: 1287, ActorKind: "system", Reason: "#1287 resolved by itself"}
+	zw := string(rune(0x200b)) // the zero-width space that neutralizes an `@`
+	for _, c := range []struct {
+		lang, event string
+		e           dbgen.GetReplyEntryRow
+		want        string
+	}{
+		// The login is text, its `@` neutralized as every value is: the reply mentions nobody (C-37.FR-7).
+		{"en", EventAttached, ivan, "Attached to #1287 by @" + zw + "ivan; it follows the status of #1287."},
+		{"ru", EventAttached, ivan, "Присоединена к #1287 (@" + zw + "ivan); теперь она следует за статусом #1287."},
+		{"en", EventAttached, robot, "Attached to #1287 by deploy bot; it follows the status of #1287."},
+		{"en", EventDetached, ivan, "Detached from #1287 by @" + zw + "ivan"},
+		{"ru", EventDetached, ivan, "Отсоединена от #1287 (@" + zw + "ivan)"},
+		{"en", EventDetached, system, "Detached from #1287: #1287 resolved by itself"},
+		{"ru", EventDetached, system, "Отсоединена от #1287: #1287 закрылась сама"},
+		{"en", EventAttached, dbgen.GetReplyEntryRow{}, "Attached to a main Alert Group; it follows its status."},
+		{"en", EventDetached, dbgen.GetReplyEntryRow{}, "Detached from its main Alert Group"},
+		{"ru", EventDetached, dbgen.GetReplyEntryRow{}, "Отсоединена от основной группы алертов"},
+	} {
+		if got := reply(c.lang, c.event, c.e); got != c.want {
+			t.Errorf("%s %s %+v = %q", c.lang, c.event, c.e, got)
+		}
+	}
+	f.fail = map[string]error{"GetReplyEntry": errBoom}
+	if _, err := r.Reply(t.Context(), nil, 9, ReplyInput{Event: EventDetached}); !errors.Is(err, errBoom) {
+		t.Errorf("a failed read = %v", err)
+	}
+}
+
+// TestDoneFor is the private answer to a press whose Command attached Alert Groups followed (C-37.FR-11, journal
+// D764), with the Russian plural, the Takeover's own word, and Done without attached Alert Groups.
+func TestDoneFor(t *testing.T) {
+	for _, c := range []struct {
+		lang, command string
+		takeover      bool
+		attached      int
+		want          string
+	}{
+		{"en", buttons.CommandAcknowledge, false, 1, "Acknowledged #1287 and 1 attached Alert Group"},
+		{"en", buttons.CommandAcknowledge, false, 2, "Acknowledged #1287 and 2 attached Alert Groups"},
+		{"en", buttons.CommandAcknowledge, true, 1, "Took over #1287 and 1 attached Alert Group"},
+		{"en", buttons.CommandResolve, true, 3, "Resolved #1287 and 3 attached Alert Groups"},
+		{"en", buttons.CommandUnacknowledge, false, 1, "Unacknowledged #1287 and 1 attached Alert Group"},
+		{"en", buttons.CommandSnooze, false, 1, "Snoozed #1287 and 1 attached Alert Group"},
+		{"en", buttons.CommandUnsnooze, false, 1, "Unsnoozed #1287 and 1 attached Alert Group"},
+		{"ru", buttons.CommandAcknowledge, false, 1, "Подтверждены: #1287 и 1 присоединённая группа алертов"},
+		{"ru", buttons.CommandAcknowledge, false, 3, "Подтверждены: #1287 и 3 присоединённые группы алертов"},
+		{"ru", buttons.CommandAcknowledge, false, 5, "Подтверждены: #1287 и 5 присоединённых групп алертов"},
+		{"ru", buttons.CommandAcknowledge, false, 21, "Подтверждены: #1287 и 21 присоединённая группа алертов"},
+		{"ru", buttons.CommandAcknowledge, true, 2, "Перехвачены: #1287 и 2 присоединённые группы алертов"},
+		{"ru", buttons.CommandSnooze, false, 11, "Отложены: #1287 и 11 присоединённых групп алертов"},
+		{"en", buttons.CommandAcknowledge, false, 0, "Done: Acknowledge"},
+		{"ru", buttons.CommandStillOnIt, false, 0, "Готово: Ещё работаю"},
+	} {
+		if got := DoneFor(c.lang, c.command, c.takeover, 1287, c.attached); got != c.want {
+			t.Errorf("%s %s takeover %v with %d = %q", c.lang, c.command, c.takeover, c.attached, got)
+		}
+	}
+}
+
 func TestDone(t *testing.T) {
 	for _, c := range []struct{ lang, command, want string }{
 		{"en", buttons.CommandStillOnIt, "Done: Still on it"},

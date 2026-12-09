@@ -474,6 +474,55 @@ func (f *fakeDB) ReminderReached(_ context.Context, arg dbgen.ReminderReachedPar
 	return sent || delivered, nil
 }
 
+// TestRepliesOfAnAttachedAlertGroup is C-37.FR-7, FR-10 and C-37.AC-7 in the worker: a Reminder, an ack timeout notice
+// and new Alerts batched before an Attach, still to be sent when it commits, are dropped when the worker finds the
+// Alert Group attached and never sent, while the reply of the Attach is; once it is detached, its replies are sent
+// again. A failed drop is the reply's failure, attempted again.
+func TestRepliesOfAnAttachedAlertGroup(t *testing.T) {
+	e := published(t)
+	tokens := e.db.calls["TakeTokens"]
+	ack := e.group(groups.StatusAcknowledged, "a")
+	e.enqueue(t, ack, groups.System, reminder(2))
+	e.enqueue(t, ack, groups.System, groups.Recorded{Seq: 3, Event: groups.EventAckTimeout, Loudness: groups.Loud,
+		Mentions: []groups.Mention{groups.MentionAckTimeout}})
+	e.renderAttach(t, e.group(groups.StatusAcknowledged, "Attached to #1 main"), true, false, false,
+		attachEvent(4, groups.EventAttached))
+	// The replies of a delivery are claimed one after another, one per round.
+	for range 3 {
+		e.round(t)
+	}
+	if r := e.replies(); len(r) != 1 || textOf(r[0]) != "#7 attached" {
+		t.Fatalf("replies of the attached alert group %+v, %s", r, callMethods(e.rec.Calls()))
+	}
+	for _, r := range e.db.replies[:2] {
+		if r.state != "dropped" || r.owner != "" {
+			t.Errorf("%s %s by %q", r.event, r.state, r.owner)
+		}
+	}
+	// The dropped replies took no token: the edit of the Root message and the reply of the Attach did.
+	if e.db.calls["DropLeasedReply"] != 2 || e.db.calls["TakeTokens"]-tokens != 2 {
+		t.Errorf("dropped %d, tokens taken %d", e.db.calls["DropLeasedReply"], e.db.calls["TakeTokens"]-tokens)
+	}
+	e.rec.Reset()
+	e.renderAttach(t, e.group(groups.StatusAcknowledged, "a"), true, false, false, attachEvent(5, groups.EventDetached))
+	e.enqueue(t, ack, groups.System, reminder(6))
+	e.round(t)
+	e.round(t)
+	if r := e.replies(); len(r) != 2 || textOf(r[0]) != "#7 detached" ||
+		!strings.HasPrefix(textOf(r[1]), "#7 reminder") {
+		t.Errorf("replies after the detach %+v", r)
+	}
+	e.rec.Reset()
+	e.db.groups[groupID].attached = true
+	e.enqueue(t, ack, groups.System, reminder(7))
+	e.db.fail["DropLeasedReply"] = errBoom
+	e.round(t)
+	last := e.db.replies[len(e.db.replies)-1]
+	if len(e.replies()) != 0 || last.state != "pending" || !strings.Contains(e.log.String(), "boom") {
+		t.Errorf("a failed drop: %+v, %s", last, callMethods(e.rec.Calls()))
+	}
+}
+
 // reminder is the reminder lifecycle event seq of the Owner.
 func reminder(seq int64) groups.Recorded {
 	return groups.Recorded{Seq: seq, Event: groups.EventReminder, Loudness: groups.Loud,

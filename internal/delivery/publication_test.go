@@ -638,6 +638,67 @@ func TestReleaseStatus(t *testing.T) {
 	}
 }
 
+// TestReleaseOfAnAttachedAlertGroup is C-37.FR-7 and C-37.AC-13 at the release: an attached Alert Group kept back with
+// its main Alert Group and never published is published, when its main Alert Group stops being kept back, as its line,
+// Quietly — its maintenance_ended is Quiet as every event of an attached Alert Group — while the line of one published
+// before is brought to date without the mark of the window and without the Thread reply "The Maintenance window
+// ended".
+func TestReleaseOfAnAttachedAlertGroup(t *testing.T) {
+	ended := func(seq int64) groups.Recorded {
+		r := endedEvent(seq, groups.StatusFiring, groups.CauseWindowEnded)
+		r.Loudness, r.Mentions = groups.Quiet, nil
+		return r
+	}
+	release := func(t *testing.T, e *env, g *groups.Group, ev groups.Recorded) {
+		t.Helper()
+		e.releaseKeptBack(g)
+		if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System,
+			Events: []groups.Recorded{ev}, Attached: true,
+			Released: releasedOf(g, []groups.Recorded{ev})}); err != nil {
+			t.Fatal(err)
+		}
+		e.round(t)
+	}
+	t.Run("never published", func(t *testing.T) {
+		e := newEnv(t)
+		e.renderKeptBack(t, e.group(groups.StatusFiring, "Attached to #1 main"), nil, created(),
+			maintenanceStarted(2))
+		e.db.groups[groupID].attached = true
+		e.round(t)
+		if len(e.rec.Calls()) != 0 {
+			t.Fatalf("published while kept back %+v", e.rec.Calls())
+		}
+		release(t, e, e.group(groups.StatusFiring, "Attached to #1 main"), ended(3))
+		calls := e.rec.Calls()
+		if len(calls) != 1 || calls[0].Method != deliverytest.MethodPublish || calls[0].Loudness != groups.Quiet ||
+			len(calls[0].Mentions) != 0 || !calls[0].Message.Attached || len(calls[0].Message.Buttons) != 0 {
+			t.Errorf("the line at the release %+v", calls)
+		}
+	})
+	t.Run("published before", func(t *testing.T) {
+		e := published(t)
+		g := e.group(groups.StatusFiring, "Attached to #1 main")
+		g.FirstPublishedAt = at(business0)
+		e.renderAttach(t, g, true, true, false, attachEvent(2, groups.EventAttached), maintenanceStarted(3))
+		e.round(t)
+		if calls := e.rec.Calls(); callMethods(calls) != "update" || !strings.Contains(textOf(calls[0]), markText) {
+			t.Fatalf("the line kept back %s %+v", callMethods(calls), calls)
+		}
+		e.rec.Reset()
+		release(t, e, g, ended(4))
+		calls := e.rec.Calls()
+		if callMethods(calls) != "update" || calls[0].Loudness != groups.Quiet ||
+			strings.Contains(textOf(calls[0]), "Maintenance window") || !calls[0].Message.Attached {
+			t.Errorf("the line at the release %s %+v", callMethods(calls), calls)
+		}
+		for _, r := range e.db.replies {
+			if r.state != "dropped" {
+				t.Errorf("a reply %s %s", r.event, r.state)
+			}
+		}
+	})
+}
+
 // TestReleasedMarkOnlyOnRootMessages is C-34.FR-18 for the worker: the mark of a first Publication at a release is
 // added at the call to a Root message, never to an outgoing webhook's request, which its templates render, and never
 // changes the stored Desired state, so it causes no edit of its own.

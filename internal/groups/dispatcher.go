@@ -561,6 +561,13 @@ type Rendering struct {
 	KeptBack bool
 	Cause    MaintenanceCause
 	Released *Release
+	// Attached is whether the Alert Group was attached to a main Alert Group before or after the change: every event
+	// recorded on it is then Quiet (C-37.FR-7), and its Root messages show only its line, so delivery sends the Thread
+	// replies of attached and detached alone (C-37.FR-10). Releases is whether the release of the Alert Group, its
+	// maintenance_ended, follows the change in its transaction, as after an Attach or a Detach that ends its keeping
+	// back (C-37.FR-7, FR-8): what the change sends is not kept back then.
+	Attached bool
+	Releases bool
 }
 
 // Growth is what a change of a Team's Destination entries may add to the reach of the open Alert Groups that have the
@@ -794,7 +801,7 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 	if d.rerender != nil {
 		// A Detach can leave an unpublished Alert Group acknowledged or snoozed. It needs the same check of
 		// its Destinations when it becomes firing again as at creation or release (C-32.FR-5, C-37.FR-8).
-		how := rendering{configuration: c.configuration}
+		how := rendering{configuration: c.configuration, attached: attached, releases: release != nil}
 		unreached := false
 		if g.Escalates() && g.FirstPublishedAt == nil && g.ChainGeneration == 0 && !c.noChains && !c.configuration &&
 			(from != StatusFiring || c.detached || releasedUnpublished(g, recorded)) {
@@ -849,11 +856,14 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 }
 
 // rendering is how a change of configuration renders: whether it is one (Rendering.Configuration) and what it may add
-// to the reach (Rendering.Grows).
+// to the reach (Rendering.Grows); for a change the dispatcher made, whether the Alert Group was attached before or
+// after it (Rendering.Attached) and whether its release follows it (Rendering.Releases).
 type rendering struct {
 	configuration bool
 	grows         *Growth
 	unreached     func()
+	attached      bool
+	releases      bool
 }
 
 // render runs the re-render step on g, changed by actor with the lifecycle events recorded, in the transaction of q,
@@ -877,7 +887,8 @@ func (d *dispatcher) render(ctx context.Context, q Queries, g *Group, actor Acto
 		After: after.add, Fallback: func(f TemplateFailure) { failures = append(failures, f) },
 		Changed: func() { changed = true }, Configuration: how.configuration || how.grows != nil, Grows: how.grows,
 		Teams: teams, Unreached: how.unreached, KeptBack: g.KeptBack, Cause: causeOf(recorded),
-		Released: releaseOf(g, recorded)}); err != nil {
+		Released: releaseOf(g, recorded), Attached: how.attached || g.AttachedToID != nil,
+		Releases: how.releases}); err != nil {
 		return nil, false, err
 	}
 	return failures, changed, nil
