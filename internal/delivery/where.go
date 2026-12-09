@@ -132,17 +132,26 @@ func (s *Service) PageTargets(ctx context.Context, tx groups.DBTX, g *groups.Gro
 }
 
 // PlayTargets is PageTargets for an Alert Group that does not exist, the play of a chain (C-42.FR-8): of the Severity
-// level level on the Route routeID — none for 0 — and, for a Team's chain, the Teams teams, as a Route that delivers
-// to them. The Destinations that the entries of the Route and of those Teams reach at that level (routing.Reach, as
-// for an Alert Group that arrives), each owned by the entries that reach it, count as having its Root message where
-// they have Root messages at all (hasRoot), so an outgoing webhook in the events mode has none; the rest is
-// PageTargets': the Destinations chosen by the sources of r, those that reply with Pages, what their Connections can
-// mention, whether they are Broken, and whom their replies reach. Reads only, through tx, such as a read-only
-// transaction.
+// level level on the Route routeID — none for 0 — and, for a Team's chain, the Teams teams, whose Destinations count
+// only where the Route delivers to the Teams ("Also to the Teams from the label", read as PageTargets reads it, so
+// that a Team's chain on a Route that does not falls back to the Route's Destinations), and always without a Route.
+// The Destinations that the entries of the Route and of those Teams reach at that level (routing.Reach, as for an
+// Alert Group that arrives), each owned by the entries that reach it, count as having its Root message where they
+// have Root messages at all (hasRoot), so an outgoing webhook in the events mode has none; the rest is PageTargets':
+// the Destinations chosen by the sources of r, those that reply with Pages, what their Connections can mention,
+// whether they are Broken, and whom their replies reach. Reads only, through tx, such as a read-only transaction.
 func (s *Service) PlayTargets(ctx context.Context, tx groups.DBTX, routeID int64, teams []int64, level string,
 	r groups.PageRequest) ([]groups.PageTarget, error) {
 	q := s.store.queries(tx)
-	n, err := s.namingOf(ctx, q, routeID, len(teams) > 0, teams)
+	toTeams := len(teams) > 0
+	if toTeams && routeID != 0 {
+		route, err := q.GetRouteDelivery(ctx, dbgen.GetRouteDeliveryParams{OrgID: s.orgID, ID: routeID})
+		if err != nil {
+			return nil, fmt.Errorf("read the route of the play: %w", err)
+		}
+		toTeams = route.DeliverToTeams
+	}
+	n, err := s.namingOf(ctx, q, routeID, toTeams, teams)
 	if err != nil {
 		return nil, fmt.Errorf("read the destinations of the play: %w", err)
 	}

@@ -1251,8 +1251,9 @@ func TestPageTargets(t *testing.T) {
 // TestPlayTargets is where the Pages of a played chain would go, with no Alert Group (C-42.FR-8, C-32.FR-8): the
 // Destinations that the Route's and the Team's entries reach at the level count as having the Root message — an
 // outgoing webhook in the events mode does not, one in the template mode without "reply in thread" takes no Page —,
-// a Team's chain Pages in the Team's and, where none reaches, in the Route's, a Broken Destination withholds its reply,
-// each target names whom it reaches, and a page_team step only where the Connection can mention the Team.
+// a Team's chain Pages in the Team's and, where none reaches or the Route does not deliver to the Teams, in the
+// Route's, a Broken Destination withholds its reply, each target names whom it reaches, and a page_team step only where
+// the Connection can mention the Team.
 func TestPlayTargets(t *testing.T) {
 	e, _ := pageEnv(t)
 	slackConn := int64(6)
@@ -1269,6 +1270,9 @@ func TestPlayTargets(t *testing.T) {
 	e.db.teamDests = map[int64][]routing.Entry{3: {{DestinationID: 13}}, 5: {{DestinationID: 18,
 		Condition: routing.ConditionCritical}}}
 	e.db.pageDB.links = append(e.db.pageDB.links, dbgen.ListPageLinksRow{UserID: petrID, IdentitySpace: "slack:6"})
+	rt := e.db.routes[routeID]
+	rt.toTeams = true
+	e.db.routes[routeID] = rt
 	people := []int64{ivanID, petrID}
 	route := []groups.PageSource{{Kind: groups.PageSourceRoute}}
 	targets := func(routeID int64, teams []int64, level string, r groups.PageRequest) []string {
@@ -1321,7 +1325,8 @@ func TestPlayTargets(t *testing.T) {
 		}
 	}
 	errBoom := errors.New("boom")
-	for _, name := range []string{"ListRouteDestinations", "ListTeamDestinations", "ListPlayRoots", "ListPageLinks"} {
+	for _, name := range []string{"GetRouteDelivery", "ListRouteDestinations", "ListTeamDestinations",
+		"ListPlayRoots", "ListPageLinks"} {
 		e.db.fail[name] = errBoom
 		if _, err := e.svc.PlayTargets(t.Context(), nil, routeID, []int64{3}, "warning",
 			groups.PageRequest{Sources: route, People: people}); !errors.Is(err, errBoom) {
@@ -1331,6 +1336,24 @@ func TestPlayTargets(t *testing.T) {
 	}
 	if e.db.calls["ListPageRoots"] != 0 {
 		t.Error("a play read the deliveries of an Alert Group")
+	}
+	// On a Route without "Also to the Teams from the label" a Team's chain Pages in the Route's Destinations, as
+	// PageTargets reads the Route of an Alert Group; without a Route the Team's still count. The Route's own chain does
+	// not read the Route.
+	rt.toTeams = false
+	e.db.routes[routeID] = rt
+	if got := targets(routeID, []int64{3}, "warning", groups.PageRequest{Sources: team(3), People: people}); !slices.Equal(
+		got, []string{"11/team/mattermost/41"}) {
+		t.Errorf("a Team's chain on a Route that does not deliver to the Teams: %v", got)
+	}
+	if got := targets(0, []int64{5}, "critical", groups.PageRequest{Sources: team(5), People: people}); !slices.Equal(
+		got, []string{"18/team/mattermost"}) {
+		t.Errorf("a Team's chain without a Route: %v", got)
+	}
+	reads := e.db.calls["GetRouteDelivery"]
+	if got := targets(routeID, nil, "warning", groups.PageRequest{Sources: route, People: people}); !slices.Equal(got,
+		[]string{"11/route/mattermost/41"}) || e.db.calls["GetRouteDelivery"] != reads {
+		t.Errorf("the Route's chain: %v, %d reads of the Route", got, e.db.calls["GetRouteDelivery"]-reads)
 	}
 }
 
