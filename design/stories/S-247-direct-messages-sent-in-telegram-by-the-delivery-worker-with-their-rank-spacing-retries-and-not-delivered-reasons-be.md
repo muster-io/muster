@@ -1,0 +1,231 @@
+---
+id: S-247
+title: Direct messages sent in Telegram by the delivery worker, with their rank, spacing, retries and Not delivered reasons (BE)
+capability: C-43
+kind: be
+layer: L2
+depends_on: [S-246, S-034, S-035, S-042, S-067, S-088, S-167, S-168]
+covers: [C-43.FR-1, C-43.FR-5, C-43.FR-6, C-43.FR-7, C-43.FR-9, C-43.FR-10, C-43.FR-11, C-43.FR-12, C-43.FR-13, C-43.FR-17, C-43.FR-18, C-43.FR-22, C-43.FR-23, C-43.FR-24, C-43.AC-1, C-43.AC-2, C-43.AC-5, C-43.AC-7, C-43.AC-8, C-43.AC-9, C-43.AC-11, C-43.AC-12, C-11.FR-2, C-11.FR-3, C-14.FR-7, C-23.FR-3, C-32.FR-10, C-32.FR-12, C-32.FR-19]
+files_touched:
+  - internal/delivery/directmessages.go
+  - internal/delivery/directmessages_test.go
+  - internal/delivery/directmessages_integration_test.go
+  - internal/delivery/delivery.go
+  - internal/delivery/worker.go
+  - internal/delivery/rounds_test.go
+  - internal/delivery/query.sql
+  - internal/messages/directmessage.go
+  - internal/messages/directmessage_test.go
+  - internal/messages/texts/en.json
+  - internal/messages/texts/ru.json
+  - internal/buttons/buttons.go
+  - internal/buttons/buttons_test.go
+  - internal/telegram/directmessages.go
+  - internal/telegram/directmessages_test.go
+  - internal/telegram/client.go
+  - internal/telegram/classify.go
+  - internal/telegram/adapter.go
+  - internal/groups/pages.go
+  - internal/groups/pages_test.go
+  - internal/groups/query.sql
+  - internal/fakes/faketelegram/chats.go
+  - internal/fakes/faketelegram/faketelegram.go
+  - internal/fakes/faketelegram/faketelegram_test.go
+  - internal/requestlog/mask.go
+  - internal/requestlog/mask_test.go
+  - internal/logging/events.go
+  - internal/metrics/catalogue.go
+  - internal/runtime/runtime.go
+  - internal/archlint/archlint.go
+  - internal/archlint/testdata/rule3/**
+  - AGENTS.md
+  - design/db/schema.md
+  - design/prd/l1/reference.md
+  - test/e2e/direct_messages_telegram_test.go
+acceptance:
+  - "[C-43.FR-1, C-43.FR-9, C-43.FR-13, C-11.FR-2, C-32.FR-19, C-43.AC-1] The delivery worker of any replica claims a `waiting` direct message with a lease on the real clock, takes one token of its Connection's limiter and none of a Destination's, and sends it in the delivery client class: through a Telegram Connection with `sendMessage` to the private chat whose id is the Account link's Telegram user id, with the inline keyboard and without `disable_notification`; the row becomes `sent` with the chat and message ids, the Page and its person `delivered`, and `muster_pages_total{kind=\"direct_message\",outcome=\"delivered\"}` counts it; with the rule of S-246, the fake Telegram server receives one message at once, one after the development clock moves by 3 minutes and none after an Acknowledge in between, and the dropped one is counted nowhere (`directmessages_test.go`, `directmessages_integration_test.go`, `test/e2e/direct_messages_telegram_test.go`)."
+  - "[C-43.FR-6, C-43.FR-7, C-43.FR-22, C-43.AC-2] The message is plain text in the person's profile language, else English, in this order: \"Page · {Severity level}\"; \"Step {n} of the chain {chain} · On-call of {Team} {Schedule} · important\", or \"· important, again\" for a rule's later action, without the On-call part for a step of people; the title cut to 200 characters (`direct_message.title`); \"#{number}\" and the link to the Alert Group page; \"Route {Route} · Team {Team}\", without the Team where the Alert Group has none — and nothing else: a fixture with labels, Alerts, annotations, a description and an Instance label shows none of them; the keyboard has Acknowledge and one Snooze button per Snooze duration of the Alert Group's Route, never Resolve, Takeover, Unacknowledge or a Note; every text exists in English and Russian (`directmessage_test.go`, `directmessages_test.go` of `telegram`)."
+  - "[C-43.FR-9, C-43.FR-10, C-11.FR-3, C-43.AC-8] Direct-message sends are a rank of their own, after the Root-message work of Urgent Alert Groups and before their configuration edits, critical Alert Groups first within it; a person's direct messages through one Connection go at most one per `direct_message.person_spacing` (1 s) and are never dropped for waiting: of ten Pages queued for one person within one second, the fake Telegram server receives ten messages, at least one second apart, the critical Alert Groups' first; a Page held by the spacing is still dropped by an Acknowledge (`rounds_test.go`, `directmessages_integration_test.go`, `test/e2e/direct_messages_telegram_test.go`)."
+  - "[C-43.FR-12, C-43.FR-13, C-43.FR-17, C-43.FR-18, C-32.FR-10, C-43.AC-5] Telegram's answers end a direct message Not delivered with its reason, recorded once per Page as `page_not_delivered` with the person, never per retry: `403` \"bot was blocked by the user\" `bot_blocked`; `403` \"user is deactivated\" and `400` \"chat not found\" `account_unavailable`; `403` \"bot can't initiate conversation with a user\" `direct_messages_not_accepted`; other Fatal answers `direct_refused`, unknown ones `direct_unknown`; Transient answers are retried within `delivery.transient_backoff` until `delivery.transient_budget`, then `direct_budget_used`; `muster_pages_total{outcome=\"not_delivered\"}` counts each (`classify` tests in `directmessages_test.go` of `telegram`, `directmessages_integration_test.go`, `test/e2e/direct_messages_telegram_test.go`)."
+  - "[C-43.FR-11, C-14.FR-7, C-43.AC-5] A `429` with `retry_after` holds the person's private chat — that person's direct messages through the Connection — and the whole Connection only once two chats got one within 60 seconds, as for the chats of Destinations; held rows are due again at the hold's end and nothing is dropped (`directmessages_test.go` of `telegram`, `directmessages_integration_test.go`)."
+  - "[C-43.FR-12, C-43.AC-7] A Broken Destination of the same Connection withholds no direct message; no answer to a direct message, a Connection-wide Fatal one such as a revoked token included, makes a Destination, a Connection or a Notification gateway Broken or raises an Internal alert: each direct message through such a Connection ends `direct_refused` (`directmessages_integration_test.go`, `test/e2e/direct_messages_telegram_test.go`)."
+  - "[C-43.FR-18, C-32.FR-12, C-43.AC-5] A delivered direct message makes its person an Assignee of the Page's run, as a delivered Mention does, and one that ends Not delivered makes none (`pages_test.go`, `test/e2e/direct_messages_telegram_test.go`)."
+  - "[C-43.FR-5, C-43.FR-23, C-43.AC-9] At its attempt a direct message whose rule or chain stopped, and that was never sent, ends `dropped` uncounted; with `organization.direct_messages` off it ends `direct_messages_disabled`, with its link gone `account_link_deleted`, with its Connection deleted `connection_deleted`, and nothing is sent; turned on again, the next Page sends (`directmessages_integration_test.go`)."
+  - "[C-43.FR-24, C-23.FR-3, C-43.AC-12] The Request log records each `sendMessage` of a direct message with the person's Telegram id masked in the request and the answer, as a gateway's contact is, and the message's text as any message's; the rows hold no text (`mask_test.go`, `test/e2e/direct_messages_telegram_test.go`)."
+  - "[C-43.FR-9, C-43.AC-11] Lint 3 allows the sends and edits of `delivery.DirectMessenger` only in the delivery worker's `internal/delivery/directmessages.go`, and its fixtures prove a call elsewhere is reported; a Route that names a chain and no Destination delivers its On-call's direct message (`make lint-arch`, `test/e2e/direct_messages_telegram_test.go`)."
+  - "[C-11.FR-3] `make load-test` on a lab VM, against `master` in interleaved runs under the e2e lock, shows the Snapshot and delivery figures of NFR-2 unchanged on the common path without direct messages."
+verify: "make ci test-integration e2e-go"
+operator_attention: false
+issue: null
+---
+
+# S-247. Direct messages sent in Telegram by the delivery worker, with their rank, spacing, retries and Not delivered reasons (BE)
+
+## Scope
+
+**IN**
+
+- The delivery worker's sending of `direct_messages`: the claim, the lease, the token of the Connection's limiter, the
+  rank, critical first, the spacing per person and Connection, retries, the stop at an attempt, and the Page's
+  outcome with its Assignee and metric (C-43.FR-9 to FR-12, FR-17, FR-18).
+- The text and the buttons of a direct message, built at the send from the person's language and the Alert Group,
+  never stored (C-43.FR-6, FR-7, FR-22).
+- Telegram, the first messenger, end to end: the send, the answers and their reasons, the holds of a `429`, the fake
+  server's private chats and the masking in the Request log (C-43.FR-13, C-14.FR-7).
+- Lint 3 and its AGENTS.md row: direct messages are sent only by the delivery worker.
+
+**OUT**
+
+- The single edit and the presses on the buttons: S-248 (Telegram), S-249, S-250. Until S-248 merges a press on a
+  direct message's button is answered as a button that is no longer valid; the Notes name it.
+- Mattermost and Slack: S-249. Bridges: S-250. The unreachable mark of a link after these reasons: S-253.
+
+## Contracts
+
+- **Worker** (`internal/delivery/directmessages.go`, `worker.go`, `query.sql`): `ClaimDueDirectMessages` claims due
+  rows `FOR UPDATE SKIP LOCKED` with a lease of the real clock, critical first, then by `next_attempt_at` and id, in a
+  rank after rank 1 (the Root-message work of Urgent Alert Groups) and before rank 2 (their configuration edits),
+  which the comment of `Round` describes as the ranks are. A row is due no earlier than the last send to the same
+  person through the same Connection plus `direct_message.person_spacing`; one claimed earlier is put back to that
+  time without an attempt. Each attempt first applies the stop check of S-246 to a row never sent (`dropped`), then
+  the Organization's setting, the link and the Connection (`direct_messages_disabled`, `account_link_deleted`,
+  `connection_deleted`, `no_account_link`), then takes a token of the Connection's limiter only (`subject{connection}`
+  of `limiter.go`), and sends. Classification follows the Thread replies' (C-11.FR-8): Transient retried within
+  `delivery.transient_backoff` and `delivery.transient_budget` (`direct_budget_used`), Fatal to the reasons of FR-12
+  and FR-17. A direct message has no Destination, is never part of a Broken front and is never probed; nothing it
+  answers records a Broken state.
+- **Adapter interface** (`internal/delivery/delivery.go`): `DirectMessenger`, an optional interface of an `Adapter`
+  as `Idempotent` is, with `SendDirect(ctx, c Call, m DirectMessage) DirectOutcome` (`EditDirect` comes with S-248);
+  `DirectMessage` holds the account's id in the messenger, the language, the lines and the buttons; `DirectOutcome`
+  the chat and message ids or the `Outcome` with a reason. The person's account id is personal data: no log line and no
+  error carries it.
+- **Settle** (`internal/groups/pages.go`, `query.sql`): `SettleDirectMessage`, through the dispatcher as a system
+  transition in delivery's transaction, as `SettleCall` is: delivered — the person `delivered`, an Assignee of the
+  Page's run (`reachAssignees`, C-32.FR-12), the Page `delivered`; Not delivered — `page_not_delivered` with the
+  person and the reason, once per Page; `dropped` — no reason, nothing recorded; `countPages` counts the first two with
+  the kind `direct_message`.
+- **Message** (`internal/messages/directmessage.go`, `texts/en.json`, `ru.json`): the lines of C-43.FR-6 from the
+  Page, the run's chain, the Schedule and its Team, the Alert Group's Severity level, title, number, link, Route and
+  Team, in the person's language (`users.language`, else English), the title cut by `direct_message.title`; the
+  buttons Acknowledge and Snooze with the Route's Snooze durations — no Snooze preset, as C-43.FR-7 names only the
+  durations —, signed by `internal/buttons` with the new subject `SubjectDirect` (`d`) and the direct message's
+  `public_id`; where a Connection cannot take presses, the plain-text variant with the link and the built-in line that
+  says to act in the web UI.
+- **Telegram** (`internal/telegram/directmessages.go`, `client.go`, `classify.go`, `adapter.go`): `sendMessage` to the
+  person's private chat with `reply_markup` and without `disable_notification`; the answers of C-43.FR-13 and "What
+  changes elsewhere" — `403` blocked `bot_blocked`, `403` deactivated and `400` "chat not found" `account_unavailable`,
+  `403` "can't initiate conversation" `direct_messages_not_accepted` — while "bot was kicked" stays Fatal for the chats
+  of Destinations; the scope tracker of a `429` keys on the chat, the person's private chat for a direct message, so
+  two chats within `ConnectionWindow` (60 s) hold the Connection (C-14.FR-7).
+- **Fake Telegram** (`internal/fakes/faketelegram/`): the private chats of people who pressed Start, the messages sent
+  to them with their text and keyboard at `GET /_fake/private`, and `PUT /_fake/private/{user}` with `{"started":
+  false}` or `{"blocked": true}`, which answer as Telegram does (F-132); `/_fake/faults` scripts `429`, Transient and
+  Fatal answers on `sendMessage` to a private chat. AGENTS.md's paragraph on the fakes names them.
+- **Request log** (`internal/requestlog/mask.go`): the `chat_id` of a `sendMessage` to a person's private chat, and the
+  chat and user ids of its answer, are masked as a gateway's contact is (C-23.FR-3 as revised; C-43.FR-24).
+- **Lint 3** (`internal/archlint/archlint.go`, a third `MessengerConfig` for `DirectMessenger` with `SendDirect` and
+  `EditDirect`, allowed only in `internal/delivery/directmessages.go`; fixtures in `testdata/rule3/`); AGENTS.md's
+  row of lint 3 names the direct message as a send that only the delivery worker makes.
+- **Metrics and log events**: `muster_pages_total`'s `kind` gains `direct_message` (`PageKinds` in
+  `internal/metrics/catalogue.go`, its row in `reference.md`); `direct_message_sent`, `direct_message_not_delivered`
+  and `direct_message_attempt_failed` with the Connection, the Alert Group, the `public_id`, the reason or the error
+  class, never the person's account id.
+- **schema.md** §5: the claim of `direct_messages`, its lease, its rank and the spacing.
+- **Settings**: `direct_message.person_spacing` (P-98, decided), `direct_message.title` (P-99),
+  `connection.telegram.limiter`, `delivery.transient_backoff`, `delivery.transient_budget`.
+
+## Steps
+
+1. Write the message and its texts, and the button subject. Check: `directmessage_test.go` (the lines, the languages,
+   no label, the cut title), `buttons_test.go` (the subject within 64 bytes).
+2. Write `DirectMessenger`, the claim, the rank, the spacing, the attempt and the settle. Check:
+   `directmessages_test.go`, `rounds_test.go` (the rank order), `pages_test.go`, `directmessages_integration_test.go`
+   (spacing, critical first, the stop at an attempt, retries, the budget, no Broken state).
+3. Write the Telegram sender, its mapping and the fake server's private chats. Check: `directmessages_test.go` of
+   `telegram`, `faketelegram_test.go`.
+4. Write the masking, the metric, the log events, lint 3 and the wiring. Check: `mask_test.go`, `make lint-arch`, the
+   metric catalogue check of `make ci`.
+5. Write `test/e2e/direct_messages_telegram_test.go`. Check: the Verification below; the load test on a lab VM.
+
+## Verification
+
+```sh
+make dev > dev.log 2>&1 &
+API=localhost:8080/api/v1; CLK=localhost:8082/_dev/clock; FTG=127.0.0.1:18081/_fake
+# As in S-246: ivan's Telegram link and the rule Direct message, wait 3 minutes, Direct message; a new Alert Group G.
+curl -s $FTG/private | jq -r '.[-1].text'
+# Page · critical
+# Step 1 of the chain devops · On-call of Infrastructure Main · important
+# PaymentsAPIDown
+# #123 http://localhost:8080/alert-groups/AG…
+# Route Payments · Team Infrastructure
+curl -s $FTG/private | jq -c '.[-1].reply_markup.inline_keyboard | map(map(.text))'   # [["Acknowledge"],["Snooze 1h","Snooze 4h",…]]
+curl -s $FTG/private | jq '.[-1] | has("disable_notification")'                         # false
+curl -s localhost:8082/metrics | grep 'muster_pages_total{.*kind="direct_message"'       # …outcome="delivered"} 1
+curl -s "${A[@]}" $API/alert-groups/$G | jq -c '[.assignees[].user.login]'               # ["ivan"]
+curl -s -X POST $CLK -d '{"advance_seconds": 180}'; curl -s $FTG/private | jq length    # 2
+# blocked: the next Page ends bot_blocked
+curl -s -X PUT $FTG/private/$IVAN_TG -d '{"blocked":true}'
+# a new Alert Group H:
+curl -s "${A[@]}" $API/alert-groups/$H/timeline | jq -c '[.items[] | select(.event=="page_not_delivered") | .reason]'   # ["bot_blocked"]
+# spacing: ten Pages for ivan within a second (ten Alert Groups through the fake Alertmanager), unblocked
+curl -s $FTG/private | jq '[.[-10:][] | .date] | [range(1;10) as $i | .[$i] - .[$i-1]] | min'   # >= 1
+# the Request log masks ivan's Telegram id
+R=$(curl -s "${A[@]}" "$API/request-log?connection=$TGCONN&operation=sendMessage&limit=1" | jq -r '.items[0].id')
+curl -s "${A[@]}" $API/request-log/$R | jq -r '.request_body, .response_body' | grep -c "$IVAN_TG"     # 0
+```
+
+`test/e2e/direct_messages_telegram_test.go` repeats these and adds each fault of AC-5 through `/_fake/faults`, a `429`
+on two chats within a minute holding the Connection, a Broken Destination of the same Connection while a direct
+message is delivered, the setting turned off while a row waits, and the Acknowledge while a Page waits for the
+spacing. The pull request attaches the load-test result against `master`.
+
+## Open questions
+
+None.
+
+## Notes
+
+- Suggested commit: `feat(delivery): send pages by direct message in telegram from the delivery worker`.
+- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. No migration: the
+  table of S-246 has every column this story uses.
+- Hot path (lead rules): the rank and the claim are in `Round`, so the pull request attaches `make load-test` against
+  `master` on a lab VM (NFR-2), on the common path without direct messages.
+- The interim on `edge` until S-248: the buttons are sent and signed, and a press on them, whose subject the press
+  path does not know yet, is answered as a press it cannot bind and changes nothing; the message is not edited.
+- A time in a later line (S-248) is in the person's time zone, else the Organization's (`organization.time_zone`), as
+  the language is the person's, else English.
+
+## Coverage
+
+| ID | Covered | Note |
+|---|---|---|
+| C-43.FR-1 | partial | one message per action that runs, in Telegram; the edit of an earlier one never happens, S-248 |
+| C-43.FR-5 | partial | the stop at an attempt; the rest is S-246 |
+| C-43.FR-6 | partial | the text, in Telegram; Mattermost and Slack S-249, Bridges S-250 |
+| C-43.FR-7 | partial | Telegram's keyboard; S-249, S-250 for the others |
+| C-43.FR-9 | partial | the worker's claim, lease, token, classification and rank; the table is S-246 |
+| C-43.FR-10 | full | |
+| C-43.FR-11 | partial | Telegram's holds; Mattermost and Slack S-249, Bridges S-250 |
+| C-43.FR-12 | partial | never Broken, Telegram's answers; S-249, S-250 |
+| C-43.FR-13 | partial | Telegram; S-249, S-250 |
+| C-43.FR-17 | partial | the outcomes and Telegram's reasons; S-249, S-250 |
+| C-43.FR-18 | partial | Assignees, `page_not_delivered`, the metric's kind |
+| C-43.FR-22 | partial | the content of a message; the documentation S-256 |
+| C-43.FR-23 | partial | queued messages not sent while the setting is off |
+| C-43.FR-24 | partial | the Request log for Telegram; S-249, S-250 |
+| C-43.AC-1 | partial | sent and counted; the queue is S-246 |
+| C-43.AC-2 | partial | Telegram; S-249, S-250 |
+| C-43.AC-5 | partial | Telegram's faults; S-249, and S-250 with the `Idempotency-Key` |
+| C-43.AC-7 | partial | Telegram; S-249, S-250 send through the same worker |
+| C-43.AC-8 | full | |
+| C-43.AC-9 | partial | nothing sent while off, the next Page sends once on |
+| C-43.AC-11 | partial | the direct message of a Route without a Destination is sent; the warning S-255 |
+| C-43.AC-12 | partial | the Request log masks the person's Telegram id |
+| C-11.FR-2 | partial | revised for L2: the delivery worker sends the direct messages of Pages; their edit S-248; the text S-256 |
+| C-11.FR-3 | partial | revised for L2: the rank of direct-message sends; the edits' rank S-248 |
+| C-14.FR-7 | partial | the reasons of a direct message and the hold of a person's chat; the text S-256 |
+| C-23.FR-3 | partial | revised for L2: the person's Telegram id masked; S-249, S-250, the text S-256 |
+| C-32.FR-10 | partial | `page_not_delivered` with the reasons of a direct message; the text S-256 |
+| C-32.FR-12 | partial | a delivered direct message makes an Assignee; the text S-256 |
+| C-32.FR-19 | partial | `muster_pages_total`'s kind `direct_message` |

@@ -5,8 +5,8 @@ capability: C-33
 kind: be
 layer: L2
 repository: muster-io/terraform-provider-muster
-depends_on: [S-183, S-187, S-197]
-covers: [C-36.FR-8, C-36.FR-10]
+depends_on: [S-183, S-187, S-197, S-245]
+covers: [C-36.FR-8, C-36.FR-10, C-43.FR-3, C-43.FR-23]
 files_touched:
   - api/openapi.yaml
   - api/MUSTER_VERSION
@@ -42,7 +42,7 @@ issue: 851
 **IN**
 
 - The re-pin of the provider's copy of the specification to the first `0.2.x` release of Muster that carries S-197
-  (and, for the Organization part, the story of C-43 that adds `organization.direct_messages` and the action
+  (and, for the Organization part, S-245, the story of C-43 that adds `organization.direct_messages` and the action
   `direct_message` to the API), and the regenerated client.
 - `policy.loud_events` and `policy.new_alerts_remove_ack` on `muster_route` and `muster_default_route`
   (`route_common.go` of S-187), always sent, so that a Route the provider creates never falls back to the values of
@@ -55,7 +55,7 @@ issue: 851
 **OUT**
 
 - Muster's side: the settings, their profiles, the migration and the API (S-197); direct messages, their setting and
-  their refusal (C-43, not yet decomposed into stories). This story changes nothing in Muster's repository.
+  their refusal (S-245 of C-43). This story changes nothing in Muster's repository.
 - A person's own Notification rules, which stay out of the provider (C-33), and with them the action `direct_message`
   of a person's rules.
 - Muster's documentation: the page on Loud and Quiet is S-201's.
@@ -63,8 +63,8 @@ issue: 851
 ## Contracts
 
 - **Specification and client** (`api/openapi.yaml`, `api/MUSTER_VERSION`): `make spec-sync VERSION=<x.y.z>` with the
-  first release of Muster that carries S-197 — and, once C-43 is decomposed, its story of `organization.direct_messages`
-  — and `make generate`. The provider reads `listRouteProfiles` (`RouteProfile` with `loud_events` and
+  first release of Muster that carries S-197 and S-245, C-43's story of `organization.direct_messages` — and
+  `make generate`. The provider reads `listRouteProfiles` (`RouteProfile` with `loud_events` and
   `new_alerts_remove_ack`), reads and writes `loud_events` (an array of `MentionEvent`) and `new_alerts_remove_ack` of
   `RoutePolicy`, and `direct_messages` of `Organization` and `OrganizationInput`.
 - **Versions** (`version.go`): the provider's minimum stays `0.2.0` (C-33.FR-4); a constant names the release that
@@ -107,7 +107,7 @@ issue: 851
    `TestRouteLoudEventsValidation`, `TestRouteLoudnessOldMuster` and the acceptance tests `TestAccRoute_loudness*`,
    `TestAccDefaultRoute_loudness`, `TestAccRoute_import`.
 4. Write the guide "Upgrading Muster", the compatibility rows and the examples. Check: `make docs-check`.
-5. Once a release of Muster carries the C-43 story, add `direct_messages` and the refusal of the action. Check:
+5. Once a release of Muster carries S-245, add `direct_messages` and the refusal of the action. Check:
    `TestOrganizationDirectMessageAction`, `TestAccOrganization_directMessage*`; `make ci testacc` on the four CLI
    versions.
 
@@ -141,12 +141,11 @@ the diagnostic of the Contracts. The pull request carries this output and the ac
 
 ## Open questions
 
-1. **The Organization part waits for C-43 (blocking that part only).** C-43 is not decomposed into stories yet, so no
-   release of Muster carries `organization.direct_messages` or the action `direct_message`, and the re-pin cannot name
-   them. The pull request that decomposes C-43 adds to this story's `depends_on` the story of C-43 that adds both to
-   the API, and `C-43.FR-3` and `C-43.FR-23` to its `covers` and to coverage.md. Until then the story is worked for its
-   Route part only if the maintainer splits it. Recommended: keep one story and wait, since the provider releases both
-   parts in one minor version.
+1. **The Organization part waits for C-43 (settled).** C-43 was not decomposed into stories when this story was
+   written, so no release of Muster carried `organization.direct_messages` or the action `direct_message`. The pull
+   request that decomposed C-43 added S-245, the story that adds both to the API, to `depends_on`, and `C-43.FR-3` and
+   `C-43.FR-23` to `covers` and to coverage.md. The story stays one and waits for a release that carries S-197 and
+   S-245, since the provider releases both parts in one minor version.
 
 ## Notes
 
@@ -154,12 +153,8 @@ the diagnostic of the Contracts. The pull request carries this output and the ac
 - The maintainer added this story to C-33 (journal D768): C-36.FR-10 makes a create without the two fields take the
   Paging profile's values, and S-187's provider creates Routes under `informational` by default, so without it every
   Route the provider creates would be as loud as L1.
-- Implementation starts after the release of Muster that carries S-197 and, for the Organization part, the story of
-  C-43 (Open question 1), whose version the re-pin names; the provider releases it as a minor version of its own `0.x`
-  (S-188).
-- The two acceptance statements of the Organization part name `C-43.FR-23` and `C-43.FR-3`, which are not yet in
-  `covers`: the decomposition of C-43 adds them there and to coverage.md, as Open question 1 says; C-43 has no section
-  in coverage.md until then.
+- Implementation starts after the release of Muster that carries S-197 and, for the Organization part, S-245 (Open
+  question 1), whose version the re-pin names; the provider releases it as a minor version of its own `0.x` (S-188).
 
 ## Coverage
 
@@ -167,3 +162,5 @@ the diagnostic of the Contracts. The pull request carries this output and the ac
 |---|---|---|
 | C-36.FR-8 | partial | the provider reads the two settings of the profiles and fills a left-out value from them; with S-197 complete |
 | C-36.FR-10 | partial | the provider sends both on every create and update, so its Routes never fall back to the Paging profile's values, and its upgrade guide names the first plan after the migration; with S-197 and S-201 complete |
+| C-43.FR-3 | partial | the provider refuses the action in the Organization's default rules at plan; Muster's refusal S-245, the editor S-254 |
+| C-43.FR-23 | partial | `direct_messages` of `muster_organization`; Muster's setting S-245, the switch S-254 |

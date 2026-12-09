@@ -13,7 +13,7 @@ the review checks the code against.
 Stories implement the [L1 capabilities](../prd/L1.md#13-capability-map) `C-01`…`C-24` and the [core of
 L2](../prd/L2.md#14-capability-map), `C-25`…`C-32`, with the statistics by people and by Team that L2 adds to
 `C-09`, and the capabilities of L2 specified after its core, from `C-33`, among them those of the 0.2.x patch
-releases: `C-34`, `C-36`, `C-37`, `C-38`, `C-39`, `C-40`, `C-41` and `C-42`. Every functional requirement (`C-NN.FR-n`)
+releases: `C-34`, `C-36`, `C-37`, `C-38`, `C-39`, `C-40`, `C-41`, `C-42` and `C-43`. Every functional requirement (`C-NN.FR-n`)
 and acceptance statement (`C-NN.AC-n`) of a capability is covered by its stories; the [coverage table](coverage.md)
 shows which story covers which ID. Terms follow [`CONTEXT.md`](../../CONTEXT.md); the reasons behind technical choices
 are in the [ADRs](../adr/README.md).
@@ -145,8 +145,9 @@ under `docs/assets/screenshots/` — are generated and checked in too, and never
   them, "L2 Statistics" (S-174 to S-176, for C-09) needs only the Teams of Alert Groups and runs in parallel. The
   capabilities specified after the core follow, the Terraform provider and then those of "L2 0.2.x", which start after
   the tag of 0.2.0 and ship in its patch releases (C-36 from S-197, then C-34 from S-190 and C-37 from S-202, in the
-  maintainer's order of journal D768, then C-38 from S-209, C-39 from S-220, C-40 from S-222, C-41 from S-228 and C-42
-  from S-231). C-43 and then C-35 are decomposed into stories after these, C-43 first since it extends C-41's editor.
+  maintainer's order of journal D768, then C-38 from S-209, C-39 from S-220, C-40 from S-222, C-41 from S-228, C-42
+  from S-231 and C-43 from S-245, which follows C-42 since it extends C-41's editor and C-42's accelerated run). C-35
+  is decomposed into stories after these.
   The architecture lints of ADR-0016 exist from the first story that contains code.
 
 ## 4. Shared contracts
@@ -284,8 +285,8 @@ deployment, `docs` documentation. A story for another repository names it after 
 | L2 Statistics | the statistics by people and by Team that L2 adds to C-09 | S-174 – S-176 | 3 |
 | **L2 core** | 8 | | **68** |
 | L2 Terraform provider | C-33 | S-179 – S-189 | 11 |
-| L2 0.2.x | C-34, C-36, C-37, C-38, C-39, C-40, C-41, C-42, S-240 and S-244 of C-33 | S-190 – S-244 | 55 |
-| **L2** | 17 | | **134** |
+| L2 0.2.x | C-34, C-36, C-37, C-38, C-39, C-40, C-41, C-42, C-43, S-240 and S-244 of C-33 | S-190 – S-256 | 67 |
+| **L2** | 18 | | **146** |
 
 ### Foundation
 
@@ -809,10 +810,22 @@ Registries resolve.
 | [S-238](S-238-the-escalation-chains-timeline-of-the-destination-page-with-the-chains-offered-the-start-and-play-fe.md) | C-42 | The Escalation chains timeline of the Destination page with the chains offered, the start and "Play" (FE) | fe | S-236, S-235, S-237, S-158, S-135 |
 | [S-239](S-239-documentation-testing-a-destination.md) | C-42 | Documentation: testing a Destination — the Test message, the step-by-step test and the accelerated run of the chains | docs | S-237, S-238, S-234, S-233, S-232 |
 | [S-240](S-240-terraform-provider-maintenance-windows-and-the-message-layout-of-routes.md) | C-33 | muster_maintenance_window and the Route's message_layout in the Terraform provider (BE) — in `muster-io/terraform-provider-muster` | be | S-187, S-190, S-210 |
-| [S-244](S-244-terraform-provider-loud-and-quiet-settings-of-routes-and-direct-messages-of-the-organization.md) | C-33 | The Loud and Quiet settings of Routes, and direct messages in the Organization's settings and default rules, in the Terraform provider (BE) — in `muster-io/terraform-provider-muster` | be | S-183, S-187, S-197 |
+| [S-245](S-245-the-action-direct-message-in-notification-rules-the-organizations-setting-and-which-account-links-qualify-in-the-api-be.md) | C-43 | The action Direct message in Notification rules, the Organization's setting and which Account links qualify, in the API (BE) | be | S-152, S-055, S-051, S-076, S-102, S-145, S-180 |
+| [S-246](S-246-pages-by-direct-message-from-notification-rules-the-page-kind-the-queue-skipped-actions-the-stop-and-overdue-actions-be.md) | C-43 | Pages by direct message from Notification rules: the Page kind, the queue, skipped actions, the stop and overdue actions (BE) | be | S-245, S-155, S-157, S-168, S-169, S-178, S-193, S-222 |
+| [S-247](S-247-direct-messages-sent-in-telegram-by-the-delivery-worker-with-their-rank-spacing-retries-and-not-delivered-reasons-be.md) | C-43 | Direct messages sent in Telegram by the delivery worker, with their rank, spacing, retries and Not delivered reasons (BE) | be | S-246, S-034, S-035, S-042, S-067, S-088, S-167, S-168 |
+| [S-248](S-248-the-single-edit-of-a-direct-message-and-the-presses-on-its-buttons-in-telegram-be.md) | C-43 | The single edit of a direct message and the presses on its buttons in Telegram (BE) | be | S-247, S-067, S-051, S-173 |
+| [S-249](S-249-direct-messages-their-single-edit-and-the-presses-on-them-in-mattermost-and-slack-be.md) | C-43 | Direct messages, their single edit and the presses on them in Mattermost and Slack (BE) | be | S-248, S-061, S-099, S-100, S-101, S-102 |
+| [S-250](S-250-pages-by-direct-message-through-bridges-the-bridge-protocol-the-bridge-adapter-muster-bridge-check-and-the-fake-bridge-be.md) | C-43 | Pages by direct message through Bridges: the Bridge protocol, the Bridge adapter, muster bridge check and the fake bridge (BE) | be | S-248, S-074, S-075, S-076, S-078, S-126, S-212 |
+| [S-251](S-251-pages-by-direct-message-in-the-go-bridge-library-be.md) | C-43 | Pages by direct message in the Go bridge library (BE) — in `muster-io/muster-bridge-go` | be | S-250, S-146, S-213 |
+| [S-252](S-252-pages-by-direct-message-in-the-python-bridge-library-be.md) | C-43 | Pages by direct message in the Python bridge library (BE) — in `muster-io/muster-bridge-python` | be | S-250, S-147, S-214 |
+| [S-253](S-253-unreachable-account-links-the-reachability-warnings-of-schedules-and-direct-messages-in-who-was-paged-and-the-accelerated-run-be.md) | C-43 | Unreachable Account links, the reachability warnings of Schedules, and direct messages in Who was Paged and the accelerated run (BE) | be | S-247, S-248, S-249, S-250, S-164, S-172, S-224, S-235 |
+| [S-254](S-254-the-action-direct-message-in-the-rule-editors-the-direct-message-state-of-account-links-in-the-profile-and-the-organizations-switch-fe.md) | C-43 | The action Direct message in the rule editors, the direct-message state of Account links in the profile and the Organization's switch (FE) | fe | S-245, S-253, S-228, S-229, S-052, S-056 |
+| [S-255](S-255-direct-messages-in-the-timeline-how-it-went-the-schedule-warnings-the-route-form-the-dashboard-and-the-chains-timeline-fe.md) | C-43 | Direct messages in the Timeline, How it went, the Schedule warnings, the Route form, the dashboard and the chains timeline (FE) | fe | S-246, S-247, S-248, S-253, S-254, S-159, S-158, S-135, S-136, S-226, S-238 |
+| [S-256](S-256-documentation-paging-by-direct-messages.md) | C-43 | Documentation: Paging by direct messages | docs | S-249, S-250, S-251, S-252, S-254, S-255, S-161, S-230 |
+| [S-244](S-244-terraform-provider-loud-and-quiet-settings-of-routes-and-direct-messages-of-the-organization.md) | C-33 | The Loud and Quiet settings of Routes, and direct messages in the Organization's settings and default rules, in the Terraform provider (BE) — in `muster-io/terraform-provider-muster` | be | S-183, S-187, S-197, S-245 |
 
 The stories of "L2 0.2.x" specify the items of [L2 §1.5](../prd/L2.md#15-specified-later-in-l2) that the maintainer
-settled after the core: C-34, C-36, C-37, C-38, C-39, C-40, C-41 and C-42, written in four batches. All of them start
+settled after the core: C-34, C-36, C-37, C-38, C-39, C-40, C-41, C-42 and C-43, written in five batches. All of them start
 after the tag of 0.2.0, which `depends_on` cannot name, and ship in its patch releases; their `depends_on` name the
 stories of 0.2.0 whose code they build on. The contracts of C-40 to C-42 were written against the open pull request
 that adds their capability files (#673), before it merged, and cite those files at their final paths. Each capability is cut at the contract boundaries of its behaviour, so that no story passes
@@ -920,10 +933,32 @@ Quiet settings take the Paging profile's values, and the provider's Routes are `
 the provider sends both, from its profile, on every create and update, and its guide "Upgrading Muster" explains the
 first plan after the migration of C-36.FR-10; the same story adds `direct_messages` of C-43.FR-23 to
 `muster_organization` and refuses the action `direct_message` in the Organization's default rules (C-43.FR-3). It is
-worked in `muster-io/terraform-provider-muster` once a release of Muster carries S-197 and the story of C-43 that adds
-direct messages to the API, which the decomposition of C-43 names (its Open question 1).
+worked in `muster-io/terraform-provider-muster` once a release of Muster carries S-197 and S-245, the story of C-43
+that adds direct messages to the API; the decomposition of C-43 added S-245 to its `depends_on`, so it follows C-43's
+stories in the table.
 
-Migrations are twelve, and a thirteenth if the measurements of S-224 call for indexes; each takes the number the
+S-245 to S-256 specify C-43, Paging by direct messages, written in a fifth batch after the spike of its facts (#745,
+journal D765) and decomposed after C-42 because it extends both C-41's editor and C-42's accelerated run. It is cut as
+the other capabilities are, by what each part sends and to whom, so that each story is checkable live when it merges.
+S-245 is the configuration — the action of a Notification rule with the Account link it names, the refusal in the
+Organization's default rules, `organization.direct_messages` and which links qualify — and changes no run; S-246 runs
+it: the Page of the kind `direct_message`, the table `direct_messages` written in the dispatcher's transaction, the
+skips, the stop that drops what is still waiting and the overdue actions, every reason of C-43.FR-17 entering the
+CHECKs at once so that no later story re-versions them. Sending follows by messenger, Telegram first as Mattermost was
+for C-42: S-247 is the delivery worker's part — the claim, the rank after the Root-message work of Urgent Alert Groups,
+the spacing per person, retries, the Page's outcome, Assignees, the metric, lint 3 — with Telegram end to end, and is
+the story that attaches the load test of NFR-2; S-248 adds the single edit and the presses in Telegram, which the
+other messengers reuse; S-249 is Mattermost and Slack, S-250 the Bridge protocol's part with the adapter, `muster
+bridge check` and the fake bridge, and S-251 and S-252 the Page support in the Go and the Python bridge library, worked
+in their own repositories as S-213 and S-214 are. S-253 records the unreachable Account links and gives the reads that
+other capabilities revise — the warnings of Schedules, "Who was Paged" of C-40 and the accelerated run of C-42, which
+it follows through S-235. The frontend is two stories after the backend they show: S-254 the editors, the profile's
+links and the Organization's switch, S-255 the Timeline, "How it went", the warnings, the Route form, the dashboard and
+the chains' timeline, which follows S-238. S-256 documents the capability, adds its documentation links, and makes the
+revisions of the other capabilities' texts that C-43's "What changes elsewhere" leaves to the stories, as S-230 did
+for C-41.
+
+Migrations are fifteen, and a sixteenth if the measurements of S-224 call for indexes; each takes the number the
 orchestrator assigns at dispatch, with each replaced CHECK re-versioned in the order the stories merge: C-34's five —
 S-190's table, S-241's timer and work rows, which replace the kind and subject CHECKs of `timers` and the kind CHECK of
 `open_group_updates`, S-191's state, which replaces the event CHECKs of `timeline_entries` and `webhook_events`,
@@ -931,11 +966,14 @@ S-192's held deliveries and S-243's columns of the release, which replace the ev
 S-197's, with no CHECK to re-version; S-202's, which replaces the event CHECKs of `timeline_entries`, `webhook_events`
 and `thread_replies` as C-34's do; S-210's `routes.message_layout`, which reuses the kind `route_message_settings` of
 `open_group_updates` and so replaces no CHECK; S-220's `users.theme`; S-222's nullable `pages.outside_working_hours`;
-and C-42's two, `destination_test_runs` in S-231 and `destination_test_presses` in S-234. The migrations that build an
-index on a large table — S-191's and S-202's on `alert_groups`, S-192's on `deliveries` — build it in a transaction of
-its own with `SET LOCAL lock_timeout = '5s'` and `SET LOCAL statement_timeout = '5min'`, as `0053` to `0055` do, so
-that a busy table fails the migration fast instead of queueing Snapshots or delivery behind its lock. Each story adds
-its spec parts, settings and log events in its own pull request, as every story does.
+C-42's two, `destination_test_runs` in S-231 and `destination_test_presses` in S-234; and C-43's three, S-245's
+`organizations.direct_messages`, S-246's `direct_messages` with `pages.direct_connection_id`, which replaces the kind
+CHECK of `pages` and the reason CHECKs of `pages` and `page_users`, and S-253's two columns of `account_links`. The
+migrations that build an index on a large table — S-191's and S-202's on `alert_groups`, S-192's on `deliveries` —
+build it in a transaction of its own with `SET LOCAL lock_timeout = '5s'` and `SET LOCAL statement_timeout = '5min'`,
+as `0053` to `0055` do, and S-246 adds its CHECKs of `pages` and `page_users` `NOT VALID` and validates them in a second
+transaction, as `0051` does, so that a busy table fails the migration fast instead of queueing Snapshots or delivery
+behind its lock. Each story adds its spec parts, settings and log events in its own pull request, as every story does.
 
 The backend stories of a stage follow the dependencies between capabilities in the
 [capability map](../prd/L1.md#13-capability-map): snapshot processing before routing, routing before the Alert Group
