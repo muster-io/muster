@@ -566,8 +566,8 @@ func TestAttachEventsQuiet(t *testing.T) {
 // attached Alert Group, is Quiet without Mentions — the rows about the Owner and the Loud rows of every Route
 // included — whatever the Route's Loud events, which are not read; on an Alert Group that is not attached each row
 // keeps what loudnessOf gives it. Through the dispatcher, a Takeover of the main Alert Group, Loud on it with the
-// previous Owner, is followed Quietly, and a Reminder that the attached Alert Group's own timer still sends before S-204
-// stops it is Quiet without the Owner's Mention, without reading the Route's Loud events.
+// previous Owner, is followed Quietly, and a Reminder timer of the attached Alert Group's own that comes due records
+// nothing, as no Reminder of an attached Alert Group is sent (C-37.FR-4, FR-10).
 func TestAttachedIsQuiet(t *testing.T) {
 	for _, r := range Table {
 		e := entry{Event: r.Event, Variant: r.Variant, From: StatusAcknowledged, Mentions: r.Mentions}
@@ -596,14 +596,11 @@ func TestAttachedIsQuiet(t *testing.T) {
 	if e := fs[len(fs)-1]; e.Loudness.String != "quiet" || len(e.Mentions) != 0 || e.PreviousOwnerUserID != i8(owner) {
 		t.Errorf("the followed takeover %+v", e.InsertTimelineEntryParams)
 	}
-	// The attached Alert Group's own Reminder, set before it was attached, comes due.
+	// A Reminder timer of the attached Alert Group's own comes due: nothing is recorded.
 	h.db.timers[timerKey(p.g.ID, TimerReminder)] = t0.Add(4 * time.Hour)
 	h.clock.Set(t0.Add(4 * time.Hour))
-	reads := h.db.calls["GetRoutePolicy"]
 	h.fire(t, p.g, TimerReminder)
-	if e := h.only(t, p.g, EventReminder); e.Loudness.String != "quiet" || len(e.Mentions) != 0 ||
-		h.db.calls["GetRoutePolicy"] != reads {
-		t.Errorf("the reminder of the attached alert group %s %v, %d reads", e.Loudness.String, e.Mentions,
-			h.db.calls["GetRoutePolicy"]-reads)
+	if slices.Contains(h.events(p.g), string(EventReminder)) || p.g.RemindersSent != 0 {
+		t.Errorf("the reminder of the attached alert group: %v, %d sent", h.events(p.g), p.g.RemindersSent)
 	}
 }

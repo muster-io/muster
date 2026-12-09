@@ -4,6 +4,7 @@
 package groups
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -29,6 +30,23 @@ func (f *fakeDB) ListAttachedGroups(_ context.Context, arg dbgen.ListAttachedGro
 		}
 	}
 	slices.Sort(out)
+	return out, nil
+}
+
+func (f *fakeDB) ListAttachedGroupsOf(_ context.Context, arg dbgen.ListAttachedGroupsOfParams) (
+	[]dbgen.ListAttachedGroupsOfRow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("ListAttachedGroupsOf"); err != nil || arg.OrgID != orgID {
+		return nil, err
+	}
+	var out []dbgen.ListAttachedGroupsOfRow
+	for _, g := range f.groups {
+		if g.AttachedToID.Valid && slices.Contains(arg.Ids, g.AttachedToID.Int64) {
+			out = append(out, dbgen.ListAttachedGroupsOfRow{ID: g.ID, AttachedToID: g.AttachedToID.Int64})
+		}
+	}
+	slices.SortFunc(out, func(a, b dbgen.ListAttachedGroupsOfRow) int { return cmp.Compare(a.ID, b.ID) })
 	return out, nil
 }
 

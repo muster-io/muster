@@ -101,7 +101,7 @@ func (d *dispatcher) follow(ctx context.Context, q Queries, m *Group, before fol
 			t = resolvedWith{main: m, reason: reason, cause: cause, now: now, grace: seconds(r.GracePeriodSeconds),
 				orgID: d.orgID}
 		default:
-			t = detachedBySystem{main: m}
+			t = detachedBySystem{main: m, now: now}
 		}
 		err := d.dispatch(ctx, q, g, System, t, after)
 		if errors.Is(err, errNotDue) {
@@ -238,15 +238,17 @@ func (t resolvedWith) apply(ctx context.Context, q Queries, g *Group, c *change)
 // detachedBySystem is the Detach by the system of an Alert Group attached to main, which the system resolved
 // (C-37.FR-6): it still has firing Alerts, since one whose Alerts are gone resolved already, and lives on its own as
 // after a Detach, with the status, Owner and Snooze end it followed last (C-37.FR-8), recording detached with the
-// reason "#{M} resolved by itself"; main records alert_group_detached for it (follow).
+// reason "#{M} resolved by itself"; main records alert_group_detached for it (follow). Firing, its chain starts at
+// step 1, or its ack timeout where no chain applies, as after any Detach (livesOnItsOwn).
 type detachedBySystem struct {
 	main *Group
+	now  time.Time
 }
 
 func (t detachedBySystem) precondition(g *Group) error { return followsMain(g, t.main) }
 
 func (t detachedBySystem) apply(_ context.Context, _ Queries, g *Group, c *change) error {
-	g.AttachedToID = nil
+	livesOnItsOwn(g, t.now, c)
 	c.add(entry{Event: EventDetached, From: g.Status, To: g.Status, OwnerUserID: g.OwnerUserID,
 		SnoozeUntil: g.SnoozeUntil, Reason: ReasonMainResolved(t.main.Number), Other: ptr(t.main.ID)})
 	return nil

@@ -472,6 +472,16 @@ type change struct {
 	// besides its chains, it starts no ack timeout, Reminder or end of a Snooze of its own, while what leaving a status
 	// stops still stops (C-37.FR-5).
 	follows bool
+	// keepBackWith is the main Alert Group of an Attach, whose keeping back the Alert Group takes (keepBackAfter,
+	// C-37.FR-7); detached marks a Detach, by a person or the system, which decides it again by its own windows
+	// (C-37.FR-8, C-34.FR-8).
+	keepBackWith *Group
+	detached     bool
+	// windows are the Maintenance windows that keep the Alert Group back after a change that set them, by id, and
+	// windowsChanged whether the change set others than it had while it stays kept back: what its attached Alert Groups
+	// take with it (followKeptBack).
+	windows        []int64
+	windowsChanged bool
 	// loud are the Loud events of the Alert Group's Route that the transition read with the rest of its policy in this
 	// transaction, nil when it read none: the dispatcher then reads them once, only when an entry needs them
 	// (loudness.go).
@@ -686,7 +696,9 @@ func (d *dispatcher) receivedAt(ctx context.Context, q Queries) (*time.Time, err
 // them, and any change by its Owner answers a Reminder (timers.go). After a transition that can change whether
 // Maintenance windows keep it back — its creation, a move, Alerts or a Team that join it, a rise to Urgent — it asks
 // KeepBack, records maintenance_started in the same change or runs maintenance_ended as a system transition of its own
-// right after it (maintenance.go).
+// right after it (maintenance.go); an Attach takes the main Alert Group's keeping back, a Detach decides it again, and
+// a change of a main Alert Group's keeping back reaches its attached Alert Groups in the same transaction
+// (followKeptBack).
 type dispatcher struct {
 	orgID int64
 	clock clock.Clock
@@ -713,7 +725,7 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 	if err := t.precondition(g); err != nil {
 		return err
 	}
-	from, snoozeEnd, timersBefore := g.Status, snoozeDeadline(g), timerStateOf(g)
+	from, snoozeEnd, timersBefore := g.Status, snoozeTimerDeadline(g), timerStateOf(g)
 	kept, followed := keepBackStateOf(g), followStateOf(g)
 	var c change
 	now := d.clock.Now().UTC()
@@ -808,6 +820,9 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 		}
 	}
 	if err := d.follow(ctx, q, g, followed, &c, actor, after); err != nil {
+		return err
+	}
+	if err := d.followKeptBack(ctx, q, g, from, kept, followed, &c, after); err != nil {
 		return err
 	}
 	if release != nil {

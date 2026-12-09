@@ -30,7 +30,9 @@ import (
 // a release at an Alert Group's own moment names one of them when a window that kept it back is no longer active.
 type MaintenanceCause string
 
-// The causes of maintenance_ended, in the order a release names the first that applies.
+// The causes of maintenance_ended, in the order a release names the first that applies; then the causes of an Attach
+// to a main Alert Group that no window keeps back and of a Detach that decides an Alert Group no longer kept back by
+// its own windows (C-34.FR-13 as revised, C-37.FR-7, FR-8).
 const (
 	CauseWindowEnded       MaintenanceCause = "window_ended"
 	CauseWindowClosed      MaintenanceCause = "window_closed"
@@ -40,6 +42,8 @@ const (
 	CauseTeamJoined        MaintenanceCause = "team_joined"
 	CauseIntegrationJoined MaintenanceCause = "integration_joined"
 	CauseMoved             MaintenanceCause = "moved"
+	CauseAttached          MaintenanceCause = "attached"
+	CauseDetached          MaintenanceCause = "detached"
 )
 
 // Decision is what KeepBack decides for an Alert Group at the business clock: whether the rules of C-34.FR-6 to FR-9
@@ -81,16 +85,20 @@ type maintenanceQueries interface {
 	ListCoveredTeamGroupsAfter(ctx context.Context, arg dbgen.ListCoveredTeamGroupsAfterParams) ([]int64, error)
 	ListKeptBackGroupsAfter(ctx context.Context, arg dbgen.ListKeptBackGroupsAfterParams) ([]int64, error)
 	WindowKeepsBack(ctx context.Context, arg dbgen.WindowKeepsBackParams) (bool, error)
+	ListAttachedGroupsOf(ctx context.Context, arg dbgen.ListAttachedGroupsOfParams) (
+		[]dbgen.ListAttachedGroupsOfRow, error)
 }
 
-// keepBackState is what of an Alert Group the decision reads, as it was before a transition.
+// keepBackState is what of an Alert Group the decision reads, as it was before a transition, with whether windows kept
+// it back, which its attached Alert Groups follow (followKeptBack).
 type keepBackState struct {
-	route  int64
-	urgent bool
+	route    int64
+	urgent   bool
+	keptBack bool
 }
 
 func keepBackStateOf(g *Group) keepBackState {
-	return keepBackState{route: g.RouteID, urgent: g.Urgent}
+	return keepBackState{route: g.RouteID, urgent: g.Urgent, keptBack: g.KeptBack}
 }
 
 // alertsJoined is whether the change brought Alerts into the Alert Group: added, a Replacement or a Reopen. Any of
@@ -130,7 +138,7 @@ func (t *maintenanceStarted) apply(ctx context.Context, q Queries, g *Group, c *
 	if err := setWindows(ctx, q, t.orgID, g, t.windows); err != nil {
 		return err
 	}
-	g.KeptBack = true
+	g.KeptBack, c.windows = true, t.windows
 	c.add(entry{Event: EventMaintenanceStarted, System: SystemMaintenanceStarted, Window: t.named})
 	return nil
 }
@@ -197,13 +205,14 @@ func (t *maintenanceEnded) windowEnd(ctx context.Context, q Queries) (*time.Time
 
 // windowEnded reports whether the cause of a maintenance_ended is a window's end, early close or deletion, whose mark
 // and Thread reply say that a window ended (C-34.FR-18, FR-19 as revised); a change that lets Urgent Alert Groups
-// through leaves its window running, and a rise to Urgent, a Team or an Integration that joined and a move end no
-// window.
+// through leaves its window running, and a rise to Urgent, a Team or an Integration that joined, a move, an Attach and
+// a Detach end no window.
 func windowEnded(cause MaintenanceCause) bool {
 	switch cause {
 	case CauseWindowEnded, CauseWindowClosed, CauseWindowDeleted:
 		return true
-	case CauseWindowChanged, CauseUrgent, CauseTeamJoined, CauseIntegrationJoined, CauseMoved:
+	case CauseWindowChanged, CauseUrgent, CauseTeamJoined, CauseIntegrationJoined, CauseMoved, CauseAttached,
+		CauseDetached:
 	}
 	return false
 }
@@ -316,9 +325,20 @@ func firstWindow(windows []int64) *int64 {
 // a Team that joined or a rise to Urgent may release it, and so may a move, which it returns as the transition to run
 // once the change is recorded. One still kept back takes the windows that keep it back now, without an entry. kept is
 // what the decision reads as it was before the transition; after collects what runs once the transaction committed.
+// An attached Alert Group is decided on its main Alert Group only (C-34.FR-8 as revised, journal D768): an Attach gives
+// it the main Alert Group's keeping back (keepBackWithMain), a Detach decides it again by its own windows
+// (keepBackDetached), and no other moment of its own decides it; its main Alert Group's changes reach it through
+// followKeptBack.
 func (d *dispatcher) keepBackAfter(ctx context.Context, q Queries, g *Group, from Status, kept keepBackState,
 	c *change, after *committed) (transition, error) {
-	if d.keepBack == nil {
+	switch {
+	case d.keepBack == nil:
+		return nil, nil
+	case c.keepBackWith != nil:
+		return d.keepBackWithMain(ctx, q, g, c.keepBackWith, c, after)
+	case c.detached:
+		return d.keepBackDetached(ctx, q, g, c, after)
+	case g.AttachedToID != nil:
 		return nil, nil
 	}
 	created, moved := from == "", g.RouteID != kept.route
@@ -341,12 +361,248 @@ func (d *dispatcher) keepBackAfter(ctx context.Context, q Queries, g *Group, fro
 		g.createdKeptBack = created
 		return nil, d.countKeptBack(ctx, q, g, after)
 	case dec.KeptBack:
-		return nil, setWindows(ctx, q, d.orgID, g, dec.Windows)
+		return nil, keepWindows(ctx, q, d.orgID, g, dec.Windows, c)
 	case g.KeptBack:
 		return d.release(ctx, q, g, dec, ownMoment{rose: rose, moved: moved, joined: joined, entries: c.entries},
 			after)
 	}
 	return nil, nil
+}
+
+// keepWindows makes windows the windows that keep g back while it stays kept back, and records them in c when they
+// changed, so that its attached Alert Groups take them (followKeptBack).
+func keepWindows(ctx context.Context, q Queries, orgID int64, g *Group, windows []int64, c *change) error {
+	changed, err := changeWindows(ctx, q, orgID, g, windows)
+	if changed {
+		c.windows, c.windowsChanged = windows, true
+	}
+	return err
+}
+
+// keepBackWithMain gives g, which the change c attaches to the main Alert Group m, m's keeping back (C-37.FR-7 and
+// C-34.FR-8 as revised, journal D768): attached to a kept-back main Alert Group, it is kept back by m's windows,
+// recording a Quiet maintenance_started naming m's first window in c — its chains stop as at an Attach (stopChains) —
+// or, kept back already by its own, takes m's windows without an event; attached to one that no window keeps back, it
+// is released, which it returns as the system transition maintenanceEnded with the cause attached, run once the
+// Attach is recorded. Whatever windows cover its own Route, Integrations and Teams, it is not asked.
+func (d *dispatcher) keepBackWithMain(ctx context.Context, q Queries, g, m *Group, c *change, after *committed) (
+	transition, error) {
+	if !m.KeptBack {
+		if !g.KeptBack {
+			return nil, nil
+		}
+		return d.releasedBy(ctx, q, g, CauseAttached, after)
+	}
+	windows, err := d.windowsOf(ctx, q, m)
+	if err != nil {
+		return nil, err
+	}
+	if g.KeptBack {
+		return nil, setWindows(ctx, q, d.orgID, g, windows)
+	}
+	if err := (&maintenanceStarted{orgID: d.orgID, windows: windows,
+		named: firstWindow(windows)}).apply(ctx, q, g, c); err != nil {
+		return nil, err
+	}
+	return nil, d.countKeptBack(ctx, q, g, after)
+}
+
+// keepBackDetached decides again, after the Detach c of g, whether Maintenance windows keep it back, by its own Route,
+// Integrations and Teams as at its creation (C-37.FR-8, C-34.FR-8 as revised, journal D770): kept back by a window
+// that its main Alert Group did not keep it back by, it records maintenance_started in c; kept back still, it takes its
+// own windows without an event; no longer kept back, it is released with the cause detached, which it returns as the
+// system transition to run once the Detach is recorded — on an Alert Group no longer attached, so the release follows
+// C-34.FR-13 as any other, and starts its chains over once (C-34.FR-19).
+func (d *dispatcher) keepBackDetached(ctx context.Context, q Queries, g *Group, c *change, after *committed) (
+	transition, error) {
+	dec, err := d.keepBack.Decide(ctx, q.DB(), g)
+	if err != nil {
+		return nil, fmt.Errorf("decide whether maintenance windows keep alert group #%d back: %w", g.Number, err)
+	}
+	switch {
+	case dec.KeptBack && !g.KeptBack:
+		if err := (&maintenanceStarted{orgID: d.orgID, windows: dec.Windows,
+			named: firstWindow(dec.Windows)}).apply(ctx, q, g, c); err != nil {
+			return nil, err
+		}
+		return nil, d.countKeptBack(ctx, q, g, after)
+	case dec.KeptBack:
+		return nil, setWindows(ctx, q, d.orgID, g, dec.Windows)
+	case g.KeptBack:
+		return d.releasedBy(ctx, q, g, CauseDetached, after)
+	}
+	return nil, nil
+}
+
+// releasedBy is the release of g with the cause of an Attach or a Detach, naming the first window that kept it back.
+func (d *dispatcher) releasedBy(ctx context.Context, q Queries, g *Group, cause MaintenanceCause, after *committed) (
+	transition, error) {
+	windows, err := d.windowsOf(ctx, q, g)
+	if err != nil {
+		return nil, err
+	}
+	return &maintenanceEnded{orgID: d.orgID, cause: cause, window: firstWindow(windows), now: d.clock.Now().UTC(),
+		d: d, after: after}, nil
+}
+
+// windowsOf are the windows that keep g back, by id.
+func (d *dispatcher) windowsOf(ctx context.Context, q Queries, g *Group) ([]int64, error) {
+	rows, err := q.ListKeptBackWindows(ctx, dbgen.ListKeptBackWindowsParams{OrgID: d.orgID, AlertGroupID: g.ID})
+	if err != nil {
+		return nil, fmt.Errorf("read the maintenance windows of alert group #%d: %w", g.Number, err)
+	}
+	ids := make([]int64, len(rows))
+	for i, r := range rows {
+		ids[i] = r.ID
+	}
+	return ids, nil
+}
+
+// attachedKey carries, in the transaction of a batch of a window's moment, the Alert Groups attached to each main Alert
+// Group the batch changes, read once for the batch (attachedOfBatch).
+type attachedKey struct{}
+
+// attachedOf are the Alert Groups attached to m, by id: those the batch of ctx read for it, or else read now, under m's
+// lock, which every Attach and Detach of one of them takes first (C-37.FR-3).
+func (d *dispatcher) attachedOf(ctx context.Context, q Queries, m *Group) ([]int64, error) {
+	if of, ok := ctx.Value(attachedKey{}).(map[int64][]int64); ok {
+		if ids, ok := of[m.ID]; ok {
+			return ids, nil
+		}
+	}
+	ids, err := q.ListAttachedGroups(ctx, dbgen.ListAttachedGroupsParams{OrgID: d.orgID, ID: m.ID})
+	if err != nil {
+		return nil, fmt.Errorf("list the alert groups attached to alert group #%d: %w", m.Number, err)
+	}
+	return ids, nil
+}
+
+// followKeptBack gives the Alert Groups attached to m the change c made to m's keeping back, in its transaction, each
+// locked after m by id (C-34.FR-8, FR-13 as revised, C-37.FR-3, FR-7, journal D768): when m became kept back each
+// records a Quiet maintenance_started naming m's window, kept back by m's windows; when m was released each records
+// maintenance_ended with m's cause and window, Quiet as every event of an attached Alert Group, and starts none of its
+// chains, since it is attached; when the windows that keep m back changed while it stays kept back, each takes them
+// without an event and is rendered again (followWindows). This runs at S-191's moments — a move that keeps m back, a
+// release of its own — and in the batches of a window's moments, which read the attached Alert Groups of their main
+// ones at once (attachedOfBatch); m's creation, a change of an attached Alert Group and one that leaves m's keeping
+// back as it was read nothing. from and kept are m's status and keeping back before the change, before whether it was
+// attached.
+func (d *dispatcher) followKeptBack(ctx context.Context, q Queries, m *Group, from Status, kept keepBackState,
+	before followState, c *change, after *committed) error {
+	if from == "" || before.attachedTo != 0 || m.AttachedToID != nil ||
+		(kept.keptBack == m.KeptBack && !c.windowsChanged) {
+		return nil
+	}
+	ids, err := d.attachedOf(ctx, q, m)
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	if kept.keptBack && m.KeptBack {
+		changed, err := d.followWindows(ctx, q, m, ids, c.windows)
+		if err != nil {
+			return err
+		}
+		return d.rerenderKept(ctx, q, changed, after)
+	}
+	locked, err := lock(ctx, q, d.orgID, ids)
+	if err != nil {
+		return err
+	}
+	var named *int64
+	var cause MaintenanceCause
+	for _, e := range c.entries {
+		if e.Event == EventMaintenanceStarted || e.Event == EventMaintenanceEnded {
+			named, cause = e.Window, e.Cause
+		}
+	}
+	for _, id := range slices.Sorted(slices.Values(ids)) {
+		g := locked[id]
+		switch {
+		case g == nil || g.AttachedToID == nil || *g.AttachedToID != m.ID:
+		case m.KeptBack && !g.KeptBack:
+			t := &maintenanceStarted{orgID: d.orgID, windows: c.windows, named: named}
+			if err := d.dispatch(ctx, q, g, System, t, after); err != nil {
+				return err
+			}
+			if err := d.countKeptBack(ctx, q, g, after); err != nil {
+				return err
+			}
+		case m.KeptBack:
+			if err := setWindows(ctx, q, d.orgID, g, c.windows); err != nil {
+				return err
+			}
+		case g.KeptBack:
+			t := &maintenanceEnded{orgID: d.orgID, cause: cause, window: named, now: d.clock.Now().UTC(), d: d,
+				after: after}
+			if err := d.dispatch(ctx, q, g, System, t, after); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// followWindows makes windows the windows that keep back the Alert Groups ids attached to m, which m's keep it back by
+// (C-37.FR-7), and returns those whose windows changed, locked after m, for the re-render of the time on their Root
+// messages (rerenderKept).
+func (d *dispatcher) followWindows(ctx context.Context, q Queries, m *Group, ids, windows []int64) ([]*Group, error) {
+	locked, err := lock(ctx, q, d.orgID, ids)
+	if err != nil {
+		return nil, err
+	}
+	var changed []*Group
+	for _, id := range slices.Sorted(slices.Values(ids)) {
+		g := locked[id]
+		if g == nil || g.AttachedToID == nil || *g.AttachedToID != m.ID || !g.KeptBack {
+			continue
+		}
+		moved, err := changeWindows(ctx, q, d.orgID, g, windows)
+		if err != nil {
+			return nil, err
+		}
+		if moved {
+			changed = append(changed, g)
+		}
+	}
+	return changed, nil
+}
+
+// attachedOfBatch reads, in one statement, the Alert Groups attached to the main Alert Groups mains that a batch of a
+// window's moment changes, locks them after them by id (C-37.FR-3) and returns them with ctx, which carries them for
+// following (attachedOf), so that following them reads nothing per Alert Group and the batch can take their membership
+// locks up front with the others.
+func (s *Service) attachedOfBatch(ctx context.Context, q Queries, mains []*Group) (context.Context, []*Group, error) {
+	of := make(map[int64][]int64, len(mains))
+	ids := make([]int64, len(mains))
+	for i, m := range mains {
+		of[m.ID], ids[i] = nil, m.ID
+	}
+	ctx = context.WithValue(ctx, attachedKey{}, of)
+	if len(ids) == 0 {
+		return ctx, nil, nil
+	}
+	rows, err := q.ListAttachedGroupsOf(ctx, dbgen.ListAttachedGroupsOfParams{OrgID: s.orgID, Ids: ids})
+	if err != nil {
+		return ctx, nil, fmt.Errorf("list the alert groups attached to the alert groups of the batch: %w", err)
+	}
+	if len(rows) == 0 {
+		return ctx, nil, nil
+	}
+	attached := make([]int64, len(rows))
+	for i, r := range rows {
+		of[r.AttachedToID], attached[i] = append(of[r.AttachedToID], r.ID), r.ID
+	}
+	locked, err := lock(ctx, q, s.orgID, attached)
+	if err != nil {
+		return ctx, nil, err
+	}
+	out := make([]*Group, 0, len(locked))
+	for _, id := range attached {
+		if g := locked[id]; g != nil {
+			out = append(out, g)
+		}
+	}
+	return ctx, out, nil
 }
 
 // ownMoment is what an Alert Group's own moment changed, which the cause of its release reads.
@@ -534,6 +790,9 @@ func (s *Service) windowBatch(ctx context.Context, q Queries, fx WindowEffects, 
 	if fx == nil || !row.MaintenanceWindowID.Valid {
 		return out, fmt.Errorf("no handler for the kind %q", row.Kind)
 	}
+	// The registry of the batch's locks: the main Alert Group of an attached one that the batch locks is held with it,
+	// and following changes the Groups the batch holds.
+	ctx = withHeld(ctx, nil)
 	w, found, err := fx.Window(ctx, q.DB(), row.MaintenanceWindowID.Int64)
 	if err != nil {
 		return out, err
@@ -671,17 +930,22 @@ func (s *Service) decideAll(ctx context.Context, q Queries, ids []int64, keep fu
 // (after); one that other windows already keep back takes the windows that keep it back now, without an entry, and
 // when they changed is rendered again with its live-update hint (rerenderKept). One that the rules would keep back only
 // by other windows, those it passed while Urgent, say, since the rule of w does not hold for it, is left as it is:
-// only the start of a window that covers it makes it kept back. It returns how many became kept back.
+// only the start of a window that covers it makes it kept back. An attached Alert Group is not decided: the start of a
+// window on its own Route, Integrations or Teams keeps nothing back, and it follows its main Alert Group, which the
+// batch reads with the Alert Groups attached to it (attachedOfBatch, followKeptBack, C-34.FR-8 as revised). It returns
+// how many became kept back.
 func (s *Service) startWindow(ctx context.Context, q Queries, w MaintenanceWindow, ids []int64, after *committed) (
 	int, error) {
-	all, err := s.decideAll(ctx, q, ids, func(g *Group) bool { return g.Status != StatusResolved })
+	all, err := s.decideAll(ctx, q, ids, func(g *Group) bool {
+		return g.Status != StatusResolved && g.AttachedToID == nil
+	})
 	if err != nil {
 		return 0, err
 	}
 	var (
 		starts []decided
 		open   []*Group
-		kept   []*Group
+		kept   []decided
 	)
 	for _, d := range all {
 		switch {
@@ -692,13 +956,14 @@ func (s *Service) startWindow(ctx context.Context, q Queries, w MaintenanceWindo
 				return 0, err
 			}
 			if moved {
-				kept = append(kept, d.g)
+				kept = append(kept, d)
 			}
 		case slices.Contains(d.dec.Windows, w.ID):
 			starts, open = append(starts, d), append(open, d.g)
 		}
 	}
-	if err := s.shareMemberships(ctx, q, slices.Concat(open, kept), nil); err != nil {
+	ctx, rerendered, err := s.followBatch(ctx, q, open, kept)
+	if err != nil {
 		return 0, err
 	}
 	for _, d := range starts {
@@ -710,7 +975,43 @@ func (s *Service) startWindow(ctx context.Context, q Queries, w MaintenanceWindo
 			return 0, err
 		}
 	}
-	return len(starts), s.rerenderKept(ctx, q, kept, after)
+	return len(starts), s.d.rerenderKept(ctx, q, rerendered, after)
+}
+
+// followBatch prepares the following of the main Alert Groups of a batch (C-37.FR-3, FR-7): those that the batch
+// changes, changed, and those that stay kept back by other windows than before, kept, whose attached Alert Groups take
+// their windows now (followWindows). It reads and locks their attached Alert Groups once (attachedOfBatch), takes the
+// membership locks of all of them, shared, up front, the Routes' then the Teams' in id order, and returns ctx for the
+// changes, which carries the attached Alert Groups for following, with the Alert Groups to render again for their
+// windows (rerenderKept): the kept ones and their attached ones whose windows changed.
+func (s *Service) followBatch(ctx context.Context, q Queries, changed []*Group, kept []decided) (context.Context,
+	[]*Group, error) {
+	mains := slices.Clone(changed)
+	rerendered := make([]*Group, 0, len(kept))
+	for _, d := range kept {
+		mains, rerendered = append(mains, d.g), append(rerendered, d.g)
+	}
+	ctx, attached, err := s.attachedOfBatch(ctx, q, mains)
+	if err != nil {
+		return ctx, nil, err
+	}
+	if len(attached) > 0 {
+		for _, d := range kept {
+			ids, err := s.d.attachedOf(ctx, q, d.g)
+			if err != nil {
+				return ctx, nil, err
+			}
+			if len(ids) == 0 {
+				continue
+			}
+			moved, err := s.d.followWindows(ctx, q, d.g, ids, d.dec.Windows)
+			if err != nil {
+				return ctx, nil, err
+			}
+			rerendered = append(rerendered, moved...)
+		}
+	}
+	return ctx, rerendered, s.shareMemberships(ctx, q, slices.Concat(mains, attached), nil)
 }
 
 // releaseWindow decides again, at the end, early close, change or deletion of the window w, the Alert Groups ids that
@@ -721,16 +1022,21 @@ func (s *Service) startWindow(ctx context.Context, q Queries, w MaintenanceWindo
 // its windows, for the release row of that window, so that its maintenance_ended names that window and its cause. One
 // that stays kept back is rendered again with its live-update hint (rerenderKept) when its windows changed or the row
 // is window_changed, whose change of w's end the time on its Root messages follows. A row of the window left on an
-// Alert Group that is no longer kept back is removed, so that the walk ends. It returns how many stopped being kept
-// back.
+// Alert Group that is no longer kept back is removed, so that the walk ends. An attached Alert Group is not decided: it
+// follows its main Alert Group, released with it in its transaction (followKeptBack), and one listed here takes its
+// main Alert Group's windows now, so that it lists w only while its main Alert Group does and the walk ends; one whose
+// main Alert Group no longer keeps it back is released with the batch. It returns how many stopped being kept back.
 func (s *Service) releaseWindow(ctx context.Context, q Queries, w MaintenanceWindow, cause MaintenanceCause,
 	ids []int64, after *committed) (int, error) {
-	var stale []*Group
+	var stale, attached []*Group
 	all, err := s.decideAll(ctx, q, ids, func(g *Group) bool {
-		if !g.KeptBack {
+		switch {
+		case !g.KeptBack:
 			stale = append(stale, g)
+		case g.AttachedToID != nil:
+			attached = append(attached, g)
 		}
-		return g.KeptBack
+		return g.KeptBack && g.AttachedToID == nil
 	})
 	if err != nil {
 		return 0, err
@@ -740,7 +1046,8 @@ func (s *Service) releaseWindow(ctx context.Context, q Queries, w MaintenanceWin
 			return 0, err
 		}
 	}
-	var releases, kept []*Group
+	var releases []*Group
+	var kept []decided
 	for _, d := range all {
 		if !d.dec.KeptBack {
 			if cause == CauseWindowChanged && !d.dec.UrgentPass {
@@ -754,20 +1061,48 @@ func (s *Service) releaseWindow(ctx context.Context, q Queries, w MaintenanceWin
 			return 0, err
 		}
 		if moved || cause == CauseWindowChanged {
-			kept = append(kept, d.g)
+			kept = append(kept, d)
 		}
 	}
-	if err := s.shareMemberships(ctx, q, slices.Concat(releases, kept), nil); err != nil {
+	orphans, err := s.attachedListed(ctx, q, attached)
+	if err != nil {
+		return 0, err
+	}
+	ctx, rerendered, err := s.followBatch(ctx, q, slices.Concat(releases, orphans), kept)
+	if err != nil {
 		return 0, err
 	}
 	now := s.d.clock.Now().UTC()
-	for _, g := range releases {
+	for _, g := range slices.Concat(releases, orphans) {
 		t := &maintenanceEnded{orgID: s.orgID, cause: cause, window: &w.ID, now: now, d: s.d, after: after}
 		if err := s.d.dispatch(ctx, q, g, System, t, after); err != nil {
 			return 0, err
 		}
 	}
-	return len(releases), s.rerenderKept(ctx, q, kept, after)
+	return len(releases) + len(orphans), s.d.rerenderKept(ctx, q, rerendered, after)
+}
+
+// attachedListed makes each kept-back attached Alert Group that the release of a window lists take the windows of its
+// main Alert Group, which the batch's lock holds (C-37.FR-7): one whose main Alert Group still keeps it back lists the
+// window only while its main Alert Group does, and is released with it. It returns those whose main Alert Group no
+// longer keeps them back, which the batch releases.
+func (s *Service) attachedListed(ctx context.Context, q Queries, attached []*Group) ([]*Group, error) {
+	var orphans []*Group
+	for _, g := range attached {
+		m := heldIn(ctx)[*g.AttachedToID]
+		if m == nil || !m.KeptBack {
+			orphans = append(orphans, g)
+			continue
+		}
+		windows, err := s.d.windowsOf(ctx, q, m)
+		if err != nil {
+			return nil, err
+		}
+		if err := setWindows(ctx, q, s.orgID, g, windows); err != nil {
+			return nil, err
+		}
+	}
+	return orphans, nil
 }
 
 // rerenderKept runs the re-render step, without a lifecycle event and as a change of configuration, on the Alert
@@ -777,22 +1112,22 @@ func (s *Service) releaseWindow(ctx context.Context, q Queries, w MaintenanceWin
 // for any change of a kept-back Alert Group, and leaves the others, whose hashes are unchanged. Nothing of the Alert
 // Groups changes, so nothing is saved and nothing is recorded in their Timelines but a Route template that failed for a
 // Root message it changed (recordFallbacks); each gets its live-update hint, whose page names its windows and their
-// ends.
-func (s *Service) rerenderKept(ctx context.Context, q Queries, kept []*Group, after *committed) error {
-	now := s.d.clock.Now().UTC()
+// ends. The attached Alert Groups that take their main Alert Group's windows are rendered so too (followWindows).
+func (d *dispatcher) rerenderKept(ctx context.Context, q Queries, kept []*Group, after *committed) error {
+	now := d.clock.Now().UTC()
 	for _, g := range kept {
-		if s.d.rerender != nil {
-			failures, changed, err := s.d.render(ctx, q, g, System, nil, rendering{configuration: true}, after)
+		if d.rerender != nil {
+			failures, changed, err := d.render(ctx, q, g, System, nil, rendering{configuration: true}, after)
 			if err != nil {
 				return fmt.Errorf("re-render alert group #%d: %w", g.Number, err)
 			}
 			if changed {
-				if err := s.d.recordFallbacks(ctx, q, g, failures, now); err != nil {
+				if err := d.recordFallbacks(ctx, q, g, failures, now); err != nil {
 					return err
 				}
 			}
 		}
-		if err := s.d.hint(ctx, q, g, g.Status); err != nil {
+		if err := d.hint(ctx, q, g, g.Status); err != nil {
 			return err
 		}
 	}

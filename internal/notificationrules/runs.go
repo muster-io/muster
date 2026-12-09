@@ -232,7 +232,8 @@ func (r *Runs) Start(ctx context.Context, tx DBTX, s Start) (Started, error) {
 
 // StopForGroup stops the rule runs of the Alert Group groupID that still run, and deletes their timers, in the
 // dispatcher's transaction tx (C-31.FR-3): its chains stopped — acknowledged, snoozed, resolved, kept back by
-// Maintenance windows (C-34.FR-15) — or started over, those that ran out included, whose rules may still repeat. The
+// Maintenance windows (C-34.FR-15), attached to a main Alert Group (C-37.FR-4) — or started over, those that ran out
+// included, whose rules may still repeat. The
 // stop check of a call action of a stopped rule run drops its waiting call (C-30.FR-4).
 func (r *Runs) StopForGroup(ctx context.Context, tx DBTX, groupID int64, at time.Time) error {
 	q := r.queries(tx)
@@ -290,12 +291,13 @@ type Due struct {
 }
 
 // Advance makes the actions of the rule run id that came due at the deadline its timer was claimed with, in the
-// transaction tx after the dispatcher locked its Alert Group (C-31.FR-3); firing is whether the Alert Group is firing
-// and no Maintenance window keeps it back (C-34.FR-14). It locks the rule run and does nothing when it no longer runs
-// or its timer was moved or removed since it was claimed, so that a second replica firing the same action changes
-// nothing: the change that keeps an Alert Group back stops its rule runs with its chains (StopForGroup, C-34.FR-15). A
-// rule run whose Alert Group is no longer firing, or is kept back, or whose chain's run stopped, as a replica of an
-// earlier version may leave it, is stopped then. Otherwise it
+// transaction tx after the dispatcher locked its Alert Group (C-31.FR-3); firing is whether the Alert Group is firing,
+// no Maintenance window keeps it back (C-34.FR-14) and it is attached to no main Alert Group (C-37.FR-4). It locks the
+// rule run and does nothing when it no longer runs or its timer was moved or removed since it was claimed, so that a
+// second replica firing the same action changes nothing: the change that keeps an Alert Group back or attaches it
+// stops its rule runs with its chains (StopForGroup, C-34.FR-15). A rule run whose Alert Group is no longer firing, or
+// is kept back or attached, or whose chain's run stopped, as a replica of an earlier version may leave it, is stopped
+// then. Otherwise it
 // makes the actions due — the overdue Mentions after an outage as one — sets the timer at the next wait, or ends the
 // rule run after its last action, and returns the Mention and the calls to Page, each call overdue by then included,
 // nil when it made none.

@@ -56,7 +56,8 @@ func (d *dispatcher) timerPolicy(ctx context.Context, q Queries, id int64) (time
 
 // timerState is what the timer sync of the dispatcher compares before and after a change: with the Severity level
 // and the start of the Escalation chains, which the sync of the chains compares (escalation.go), and whether
-// Maintenance windows keep the Alert Group back, which holds both (C-34.FR-14, FR-15).
+// Maintenance windows keep the Alert Group back or it is attached to a main Alert Group, either of which holds both
+// (C-34.FR-14, FR-15, C-37.FR-4).
 type timerState struct {
 	status     Status
 	published  bool
@@ -65,11 +66,12 @@ type timerState struct {
 	severity   organization.SeverityLevel
 	generation int64
 	keptBack   bool
+	attached   bool
 }
 
 func timerStateOf(g *Group) timerState {
 	b := timerState{status: g.Status, published: g.FirstPublishedAt != nil, unclaimed: g.Unclaimed,
-		severity: g.Severity, generation: g.ChainGeneration, keptBack: g.KeptBack}
+		severity: g.Severity, generation: g.ChainGeneration, keptBack: g.KeptBack, attached: g.AttachedToID != nil}
 	if g.OwnerUserID != nil {
 		b.owner = *g.OwnerUserID
 	}
@@ -77,9 +79,11 @@ func timerStateOf(g *Group) timerState {
 }
 
 // ackTimeoutRuns says whether the ack timeout of an Alert Group in the state runs (C-17.FR-1): only while it is
-// firing, once it has been published, and while no Maintenance window keeps it back (C-34.FR-14, FR-15).
+// firing, once it has been published, while no Maintenance window keeps it back (C-34.FR-14, FR-15) and while it is
+// attached to no main Alert Group, whose own ack timeout runs for it (C-37.FR-4, FR-5). An Attach stops it, and a
+// Detach of a firing Alert Group starts it over where no chain applies (C-37.FR-8).
 func (s timerState) ackTimeoutRuns() bool {
-	return s.status == StatusFiring && s.published && !s.keptBack
+	return s.status == StatusFiring && s.published && !s.keptBack && !s.attached
 }
 
 // syncTimers keeps the Escalation chains, the ack timeout and the Reminders of g with its status after the change c
@@ -167,11 +171,25 @@ func (d *dispatcher) startAckTimeout(ctx context.Context, q Queries, g *Group, s
 // its step after the Reopen; every change that ends the acknowledgement — Unacknowledge, Snooze, Resolve, a rise to
 // Urgent, auto-unacknowledge, the release of a disabled or deleted Owner — stops them, its counters kept for a Reopen.
 // Without starts — an attached Alert Group that follows its main Alert Group's acknowledgement (C-37.FR-5) — it starts
-// none, and stops them all the same.
+// none, and stops them all the same. An Attach stops them and zeroes their counters, so that auto-unacknowledge counts
+// nothing from before it and no Reminder waits for an answer; an attached Alert Group has none, whatever status it
+// follows (C-37.FR-4); a Detach that leaves it acknowledged starts them for the Owner from the Detach (C-37.FR-8).
 func (d *dispatcher) syncReminders(ctx context.Context, q Queries, g *Group, b timerState, now time.Time,
 	starts bool) error {
 	acknowledged, was := g.Status == StatusAcknowledged, b.status == StatusAcknowledged
 	switch {
+	case g.AttachedToID != nil:
+		if b.attached {
+			return nil
+		}
+		g.RemindersSent, g.RemindersUnanswered, g.LastReminderAt, g.OwnerAnsweredAt = 0, 0, nil, nil
+		if !was {
+			return nil
+		}
+		return stopTimer(ctx, q, d.orgID, g.ID, TimerReminder)
+	case acknowledged && b.attached:
+		g.RemindersSent, g.RemindersUnanswered, g.LastReminderAt, g.OwnerAnsweredAt = 0, 0, nil, nil
+		return d.scheduleReminder(ctx, q, g, now, 1)
 	case acknowledged && !starts:
 		return nil
 	case acknowledged && b.status == StatusResolved:
@@ -292,7 +310,7 @@ type ackNotice struct {
 func (t *ackNotice) loudEvents() *loudSettings { return loudOf(t.policy.loud) }
 
 func (t *ackNotice) precondition(g *Group) error {
-	if g.Status != StatusFiring || g.KeptBack || g.AckTimeoutStartedAt == nil ||
+	if g.Status != StatusFiring || g.KeptBack || g.AttachedToID != nil || g.AckTimeoutStartedAt == nil ||
 		g.AckTimeoutNoticesSent >= timers.AckTimeoutNotices || !t.policy.ackTimeout {
 		return errNotDue
 	}
@@ -329,7 +347,8 @@ func (t *ackNotice) apply(ctx context.Context, q Queries, g *Group, c *change) e
 
 // FireAckTimeout is the timer ack_timeout of an Alert Group (C-17.FR-2, FR-3, FR-7), through the dispatcher as a
 // system transition in the timer's transaction tx. An Alert Group that is no longer firing, that Maintenance windows
-// keep back (C-34.FR-14), whose ack timeout ended or whose Route turned it off changes nothing, and the timer is then
+// keep back (C-34.FR-14), that is attached to a main Alert Group (C-37.FR-4), whose ack timeout ended or whose Route
+// turned it off changes nothing, and the timer is then
 // removed without a notice; the notices due are counted on the locked row, so the timer is safe to fire twice. It
 // returns what to run once that transaction committed.
 func (s *Service) FireAckTimeout(ctx context.Context, tx dbgen.DBTX, groupID int64) (func(context.Context), error) {
@@ -523,7 +542,9 @@ func (t *reminderDue) unanswered(ctx context.Context, q Queries, g *Group) (bool
 // FireReminder is the timer reminder of an Alert Group, claimed with its deadline (C-17.FR-4, FR-5, FR-7), through the
 // dispatcher as a system transition in the timer's transaction tx. One that comes due on an Alert Group that is no
 // longer acknowledged, or whose Route turned the Reminders off, changes nothing and logs reminder_skipped, and the
-// timer is then removed. It returns what to run once that transaction committed.
+// timer is then removed; one that comes due on an Alert Group attached to a main Alert Group, which an Attach left
+// behind on a replica of an earlier version, changes nothing either (C-37.FR-4). It returns what to run once that
+// transaction committed.
 func (s *Service) FireReminder(ctx context.Context, tx dbgen.DBTX, groupID int64, deadline time.Time) (
 	func(context.Context), error) {
 	q := s.queries(tx)
@@ -532,7 +553,7 @@ func (s *Service) FireReminder(ctx context.Context, tx dbgen.DBTX, groupID int64
 		return nil, err
 	}
 	g := locked[groupID]
-	if g == nil {
+	if g == nil || g.AttachedToID != nil {
 		return nil, nil
 	}
 	policy, err := s.d.timerPolicy(ctx, q, g.RouteID)

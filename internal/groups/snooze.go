@@ -21,14 +21,24 @@ func snoozeDeadline(g *Group) *time.Time {
 	return &end
 }
 
+// snoozeTimerDeadline is when the snooze_end timer of g fires: the end of its Snooze (snoozeDeadline), none while it
+// is attached to a main Alert Group, whose Snooze it follows and whose end ends it (C-37.FR-4, FR-5).
+func snoozeTimerDeadline(g *Group) *time.Time {
+	if g.AttachedToID != nil {
+		return nil
+	}
+	return snoozeDeadline(g)
+}
+
 // syncSnoozeTimer keeps the snooze_end timer of g with its Snooze after a change (C-09.FR-12): a Snooze with an end
 // that starts or moves sets the timer at that end, and one that ends — Unsnooze, Acknowledge, Resolve, a resolution by
 // the system, a rise to Urgent, the end itself — or that no longer has an end stops it. before is the deadline
-// snoozeDeadline gave before the change. Without starts — the Snooze an attached Alert Group follows, which ends with
-// its main Alert Group's (C-37.FR-5) — it sets none.
+// snoozeTimerDeadline gave before the change: an Attach stops the timer of the Snooze it had, and a Detach that keeps
+// it snoozed sets the timer at the end it kept, none for a Snooze without an end (C-37.FR-4, FR-8). Without starts —
+// the Snooze an attached Alert Group follows, which ends with its main Alert Group's (C-37.FR-5) — it sets none.
 func (d *dispatcher) syncSnoozeTimer(ctx context.Context, q Queries, g *Group, before *time.Time, now time.Time,
 	starts bool) error {
-	after := snoozeDeadline(g)
+	after := snoozeTimerDeadline(g)
 	switch {
 	case after != nil && (before == nil || !before.Equal(*after)):
 		if !starts {
@@ -43,14 +53,14 @@ func (d *dispatcher) syncSnoozeTimer(ctx context.Context, q Queries, g *Group, b
 
 // endSnooze is the end of a Snooze at its end (C-09.FR-8, C-10.FR-6): the Alert Group is firing without an Owner,
 // with a Loud snooze_ended that lists the Alerts that joined it during the Snooze. A Snooze that ended or moved since
-// the timer was set is not due.
+// the timer was set is not due, nor is the Snooze of an attached Alert Group, which its main Alert Group's ends.
 type endSnooze struct {
 	now   time.Time
 	orgID int64
 }
 
 func (t endSnooze) precondition(g *Group) error {
-	if end := snoozeDeadline(g); end == nil || end.After(t.now) {
+	if end := snoozeTimerDeadline(g); end == nil || end.After(t.now) {
 		return errNotDue
 	}
 	return nil

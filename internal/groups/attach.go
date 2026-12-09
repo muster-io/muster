@@ -240,7 +240,7 @@ func (s *Service) detach(ctx context.Context, q Queries, c Caller, id int64, aft
 	if g.AttachedToID != nil && (m == nil || *g.AttachedToID != m.ID) {
 		return errMainChanged
 	}
-	if err := s.d.dispatch(ctx, q, g, c.actor(), detachFrom{main: m}, after); err != nil {
+	if err := s.d.dispatch(ctx, q, g, c.actor(), detachFrom{main: m, now: s.clock.Now().UTC()}, after); err != nil {
 		return err
 	}
 	return s.d.dispatch(ctx, q, m, c.actor(), pairEntry{event: EventAlertGroupDetached,
@@ -290,7 +290,9 @@ func (t *attachTo) precondition(g *Group) error {
 // apply makes the Alert Group take the main Alert Group's status with its Owner and Snooze end, through the fields
 // Acknowledge, a Takeover and Snooze set, even when that ends its own acknowledgement or Snooze (C-37.FR-4); an
 // acknowledged status taken sets its first acknowledgement, when it has none, to the main Alert Group's Owner
-// (C-09.FR-27, journal D764). The dispatcher clears its Assignees and ends Unclaimed when it stops being firing.
+// (C-09.FR-27, journal D764). The dispatcher clears its Assignees and ends Unclaimed when it stops being firing; it
+// stops its chains, ack timeout, Reminders and end of its Snooze, since it is attached now (timerState.attached), and
+// gives it the main Alert Group's keeping back (keepBackWith, C-37.FR-7).
 func (t *attachTo) apply(_ context.Context, _ Queries, g *Group, c *change) error {
 	m := t.main
 	from := g.Status
@@ -298,7 +300,7 @@ func (t *attachTo) apply(_ context.Context, _ Queries, g *Group, c *change) erro
 	c.add(entry{Event: EventAttached, From: from, To: g.Status, OwnerUserID: g.OwnerUserID, PreviousOwner: lost,
 		SnoozeUntil: g.SnoozeUntil, Other: &m.ID})
 	g.AttachedToID = ptr(m.ID)
-	c.action, c.details = ActionAttached, mainDetails(m)
+	c.action, c.details, c.keepBackWith = ActionAttached, mainDetails(m), m
 	return nil
 }
 
@@ -339,10 +341,11 @@ func takeStatus(g, m *Group, now time.Time) *int64 {
 	return nil
 }
 
-// detachFrom is Detach of the locked Alert Group from the locked main Alert Group main: refused with not_attached when
-// it is not attached; otherwise it keeps its status, Owner and Snooze end (C-37.FR-8).
+// detachFrom is Detach of the locked Alert Group from the locked main Alert Group main, at now: refused with
+// not_attached when it is not attached; otherwise it keeps its status, Owner and Snooze end (C-37.FR-8).
 type detachFrom struct {
 	main *Group
+	now  time.Time
 }
 
 func (detachFrom) precondition(g *Group) error {
@@ -353,11 +356,24 @@ func (detachFrom) precondition(g *Group) error {
 }
 
 func (t detachFrom) apply(_ context.Context, _ Queries, g *Group, c *change) error {
-	g.AttachedToID = nil
+	livesOnItsOwn(g, t.now, c)
 	c.add(entry{Event: EventDetached, From: g.Status, To: g.Status, OwnerUserID: g.OwnerUserID,
 		SnoozeUntil: g.SnoozeUntil, Other: &t.main.ID})
 	c.action, c.details = ActionDetached, mainDetails(t.main)
 	return nil
+}
+
+// livesOnItsOwn ends the attachment of g at now, by a person's Detach or the system's (C-37.FR-8): it keeps the status,
+// Owner and Snooze end it followed last, and the dispatcher starts what that status runs as at any point where it
+// becomes so — its chains over at their first step, or its ack timeout, when firing; its Reminders for the Owner from
+// the Detach, which acknowledged_at names, when acknowledged; the end of its Snooze when snoozed — and decides again
+// whether Maintenance windows keep it back, by its own windows (change.detached, C-34.FR-8).
+func livesOnItsOwn(g *Group, now time.Time, c *change) {
+	g.AttachedToID = nil
+	if g.Status == StatusAcknowledged {
+		g.AcknowledgedAt = ptr(now)
+	}
+	c.detached = true
 }
 
 // pairEntry records on the main Alert Group the event of each Alert Group attached to it or detached from it, others,

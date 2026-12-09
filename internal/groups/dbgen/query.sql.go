@@ -2324,6 +2324,47 @@ func (q *Queries) ListAttachedGroups(ctx context.Context, arg ListAttachedGroups
 	return items, nil
 }
 
+const listAttachedGroupsOf = `-- name: ListAttachedGroupsOf :many
+SELECT id, attached_to_id::bigint AS attached_to_id
+FROM alert_groups
+WHERE org_id = $1 AND attached_to_id = ANY($2::bigint[])
+ORDER BY id
+`
+
+type ListAttachedGroupsOfParams struct {
+	OrgID int64
+	Ids   []int64
+}
+
+type ListAttachedGroupsOfRow struct {
+	ID           int64
+	AttachedToID int64
+}
+
+// ListAttachedGroupsOf lists the Alert Groups attached to any of the main Alert Groups @ids, by id, each with its main
+// Alert Group, from alert_groups_attached_to_idx: a batch of a window's moments reads them once for the main Alert
+// Groups it changes, under their locks, which every Attach and Detach of one of them takes first, so that the list
+// holds until the transaction ends (C-37.FR-3, FR-7).
+func (q *Queries) ListAttachedGroupsOf(ctx context.Context, arg ListAttachedGroupsOfParams) ([]ListAttachedGroupsOfRow, error) {
+	rows, err := q.db.Query(ctx, listAttachedGroupsOf, arg.OrgID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAttachedGroupsOfRow{}
+	for rows.Next() {
+		var i ListAttachedGroupsOfRow
+		if err := rows.Scan(&i.ID, &i.AttachedToID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCallPages = `-- name: ListCallPages :many
 SELECT id, alert_group_id
 FROM pages
