@@ -40,11 +40,13 @@ var _ delivery.Stepper = (*Tester)(nil)
 // copyPoll is how often a step that replies looks for the copy of its post while it waits for it.
 const copyPoll = 100 * time.Millisecond
 
-// The texts of a Thread reply a step did not send: the copy of the post did not appear in time, and the Destination
-// has no discussion group.
+// The texts of a Thread reply a step did not send: the copy of the post did not appear in time, it appeared only after
+// a wait and the rest of the budget held no limiter token, and the Destination has no discussion group.
 const (
 	errorNoCopy = "The automatic copy of the post did not appear in the discussion group within the interactive " +
 		"budget, so the Thread reply was not sent; try the step again."
+	errorLateCopy = "The Thread reply waited for the automatic copy of the post in the discussion group, and the " +
+		"interactive budget ran out before a limiter token was free to send it, so it was not sent; try the step again."
 	notSentNoGroup = "Not sent: the Destination has no discussion group, so delivery sends it no Thread replies either."
 )
 
@@ -176,13 +178,14 @@ func (t *Tester) Step(ctx context.Context, in delivery.StepInput) (delivery.Step
 }
 
 // reply sends the Thread reply m of a step with the line would under the copy of the channel post, within one budget
-// that the wait for the copy shares: a copy that does not appear in it fails the reply as Transient with nothing sent.
+// that the wait for the copy shares: a copy that does not appear in it fails the reply as Transient with nothing sent,
+// and a reply limited after it waited for the copy says that the wait took part of the budget.
 func (t *Tester) reply(ctx context.Context, d delivery.Destination, tg Target, m messages.Message, would string,
 	post int64) (delivery.TestStep, error) {
 	ctx, cancel := context.WithTimeout(ctx, t.budget())
 	defer cancel()
 	start := t.real().Now()
-	copyID, found, err := t.waitCopy(ctx, tg, post)
+	copyID, found, waited, err := t.waitCopy(ctx, tg, post)
 	switch {
 	case err != nil:
 		return delivery.TestStep{}, err
@@ -192,9 +195,13 @@ func (t *Tester) reply(ctx context.Context, d delivery.Destination, tg Target, m
 	}
 	s := &stepSender{adapter: t.Adapter, target: tg, out: replyMessage(tg, m, writer{}, mentioned(would, writer{}),
 		copyID), plain: replyMessage(tg, m, writer{plain: true}, mentioned(would, writer{plain: true}), copyID)}
-	return t.send(ctx, d, tg, delivery.RequestReply, "sendMessage", s, start,
+	st, err := t.send(ctx, d, tg, delivery.RequestReply, "sendMessage", s, start,
 		delivery.ReplyOp(s, delivery.Root{MessageID: strconv.FormatInt(post, 10),
 			ThreadAnchorID: strconv.FormatInt(copyID, 10)}, delivery.Message{}))
+	if err == nil && waited && st.ErrorClass == delivery.ClassLimited {
+		st.Error = errorLateCopy
+	}
+	return st, err
 }
 
 // request makes op of s on the interactive path within the budget, as send does.
@@ -228,27 +235,42 @@ func (t *Tester) send(ctx context.Context, d delivery.Destination, tg Target, na
 }
 
 // waitCopy waits, until ctx ends, for the automatic copy of the post in the discussion group of tg, as a Thread reply
-// of delivery waits for it; false when it did not appear in time.
-func (t *Tester) waitCopy(ctx context.Context, tg Target, post int64) (int64, bool, error) {
+// of delivery waits for it, looking again copyPoll after each look: the copy's id, whether it appeared in time, and
+// whether the wait slept before it ended.
+func (t *Tester) waitCopy(ctx context.Context, tg Target, post int64) (int64, bool, bool, error) {
 	key := delivery.Copy{ConnectionID: tg.ConnectionID, ChannelChatID: tg.ChannelID, PostID: post,
 		DiscussionChatID: tg.GroupID}
-	tick := time.NewTicker(copyPoll)
-	defer tick.Stop()
+	sleep := t.Sleep
+	if sleep == nil {
+		sleep = sleepReal
+	}
+	waited := false
 	for {
 		id, found, err := t.Copies.PostCopy(ctx, key)
 		switch {
 		case ctx.Err() != nil:
-			return 0, false, nil
+			return 0, false, waited, nil //nolint:nilerr // the budget ended: the copy did not appear in time, no error
 		case err != nil:
-			return 0, false, err
+			return 0, false, waited, err
 		case found:
-			return id, true, nil
+			return id, true, waited, nil
 		}
-		select {
-		case <-ctx.Done():
-			return 0, false, nil
-		case <-tick.C:
+		waited = true
+		if !sleep(ctx, copyPoll) {
+			return 0, false, waited, nil
 		}
+	}
+}
+
+// sleepReal waits for d on the real clock unless ctx ends first, and reports whether the whole wait passed.
+func sleepReal(ctx context.Context, d time.Duration) bool {
+	tm := time.NewTimer(d)
+	defer tm.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-tm.C:
+		return true
 	}
 }
 
