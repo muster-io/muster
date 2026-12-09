@@ -87,8 +87,13 @@ issue: 842
 - **Package `escalation`** (flat; `org_id` in every query): `play.go` has `(*Player).Play(ctx, PlayInput) (Play,
   error)` — the chain and its steps as they are, as a run takes them (`SnapshotSteps`), the owning Team's Working hours
   else the Organization's, the people and Schedules as they are now —, run in a transaction of the main pool made
-  read-only by its first statement (`SET TRANSACTION READ ONLY`, so a write fails it) and rolled back, with no clock
-  read: the moments are the start plus the waits. The decisions are extracted as functions of plain values that both
+  read-only and REPEATABLE READ by its first statement (`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY`,
+  so a write fails it and every read, the chain read by `withSteps` and its steps read by `SnapshotSteps` included,
+  sees one snapshot) and rolled back, with no clock read: the moments are the start plus the waits. The sources of a
+  chain that several plays name are ordered as `ListChainSources` orders those of a run — the Route's, then the
+  Teams' by id —, whatever order the plays name them in, so that `teamOf` takes the Team the engine takes. The rule
+  of each person for an importance and the gateway of each call are read once per play, since the snapshot does not
+  change. The decisions are extracted as functions of plain values that both
   the running engine and `Play` call: `stepSkip` (Severity condition, Working hours, a gap of the Schedule — was
   `walk.skipReason`), `pageable` (the people of a step — was in `walk.people`), `repeatTo` (repeat counting) in
   `engine.go`; `destinationSkip` in `webhook.go`; `teamOf` (whom a step "Page the whole Team" Pages) in `pages.go`;
@@ -127,8 +132,8 @@ issue: 842
 1. Extract the decisions of a step from `engine.go`, `pages.go`, `calls.go` and `webhook.go` into shared functions.
    Check: `engine_test.go` unchanged and green; `make lint-arch`.
 2. Write `EffectiveAt` and `Plan` (`OnCallAtIn` exists), `PlayTargets` and `MentionOutcome`. Check: `runs_test.go`
-   (`TestPlan`, `TestEffectiveAt`), `pages_test.go` of delivery (`TestPlayTargets`) and of groups
-   (`TestMentionOutcome`).
+   (`TestPlan`, `TestEffectiveAt`), `pages_test.go` of delivery (`TestPlayTargets`,
+   `TestPlayTargetsAsPageTargets`) and of groups (`TestMentionOutcome`).
 3. Write `play.go`. Check: `play_test.go` (the three-step chain of AC-6, skips, not reached, a Page only with the
    Mentions due at once, repeats folded, the 4,020 limit, Unclaimed, the same decisions as the engine with its Pages,
    rule runs and gateways wired), `play_integration_test.go` (read-only, no rows, no timers, the same clock).
@@ -232,8 +237,13 @@ Monday to Friday 09:00 to 18:00, Europe/Berlin) naming `payments-critical` and t
   Mentions anyone then — a rule that begins with a wait, or of only calls; a later Mention is a Page of its own when
   the rule run's timer fires (`FireRule`). The play shows the `page` entry only then, naming those people, and every
   Mention and call as an action of the rule at its own moment (`TestPlayPageOnlyWithMentionsAtOnce`,
-  `TestPlayDecidesAsTheEngine`, which runs the engine with its Pages, rule runs, gateways and targets wired, every
-  timer on time, against the play of the same chains, a repeat, a step for the Team and calls included).
+  `TestPlayDecidesAsTheEngine`, which runs the engine with its Pages, the real rule runs of `notificationrules.Runs`
+  over an in-memory database of the rules, gateways and targets wired, every timer on time, against the play of the
+  same chains reading the same rules, entry by entry: a repeat, repeats nested, the step limit, a step for the Team
+  that two Teams name, and calls included; where Pages go is compared by delivery's
+  `TestPlayTargetsAsPageTargets`, `PlayTargets` against `PageTargets` on an Alert Group whose deliveries are those
+  `routing.Reach` makes). The play's sources were first kept in the order of the request, which made a step for the
+  Team of a chain that two Teams name Page the first Team named rather than the engine's; changed in review.
 - When every person a step names is skipped — each a Viewer or disabled, or none with a confirmed contact at a call
   step's gateway — the play shows the skip of each person, not an entry of the step: the engine records the step
   skipped with the first person's reason, or `no_confirmed_contact`, and `escalation_step_skipped` of each person, and
