@@ -453,7 +453,7 @@ func (r *Renderer) root(src *Source, markup Markup, sign bool) Rendered {
 	lang := language(src.Route.Language)
 	if src.AttachedTo != nil {
 		// The line is Muster's, not the Route's: no template runs for it.
-		return Rendered{Message: r.attachedLine(src, lang)}
+		return Rendered{Message: r.attachedLine(src, lang, markup)}
 	}
 	start := r.real.Now()
 	defer func() { observe(TemplateRootMessage, r.real.Now().Sub(start)) }()

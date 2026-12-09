@@ -131,9 +131,10 @@ type Message struct {
 	// included; in any other markup only those its messenger shows in that order (orderFor). BlockOrder reads it.
 	Order []string `json:"order,omitempty"`
 	// Attached marks the Root message of an attached Alert Group, its line that names its main Alert Group
-	// (C-37.FR-10): its heading, the line as its one notice and the link to the main Alert Group, without buttons.
-	// Delivery counts the status such a message shows as unknown, so that past a bridge's edit window every change to,
-	// of or from the line publishes a new Root message (C-22.FR-9). Unset for any other message, whose hash it keeps.
+	// (C-37.FR-10): one line linked to the main Alert Group, without buttons, and in CommonMark also the heading and
+	// status a bridge's layout requires. Delivery counts the status such a message shows as unknown, so that past a
+	// bridge's edit window every change to, of or from the line publishes a new Root message (C-22.FR-9). Unset for
+	// any other message, whose hash it keeps.
 	Attached bool `json:"attached,omitempty"`
 }
 

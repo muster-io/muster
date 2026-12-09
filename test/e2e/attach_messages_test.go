@@ -155,14 +155,14 @@ func (e *attachMessages) settled() {
 		UNION ALL SELECT 'webhook event ' || w.event FROM webhook_events w WHERE w.state = 'pending') s`))
 }
 
-// mmRoot waits until the live Mattermost Root message of #n in channel has an attachment whose title or text
-// contains want, and returns the post.
-func (e *attachMessages) mmRoot(n int, channel, want string) mmPost {
+// mmRoot waits until the live Mattermost Root message of #n in the channel alerts has an attachment whose title or
+// text contains want, and returns the post.
+func (e *attachMessages) mmRoot(n int, want string) mmPost {
 	e.t.Helper()
 	var got mmPost
-	eventually(e.t, fmt.Sprintf("the root message of #%d in %s with %q", n, channel, want), func() bool {
+	eventually(e.t, fmt.Sprintf("the root message of #%d with %q", n, want), func() bool {
 		for _, p := range e.roots(n) {
-			if p.ChannelID == channel && p.DeleteAt == 0 && len(p.Attachments) == 1 &&
+			if p.ChannelID == fakemattermost.ChannelAlerts && p.DeleteAt == 0 && len(p.Attachments) == 1 &&
 				(strings.Contains(p.Attachments[0].Text, want) || strings.Contains(p.Attachments[0].Title, want)) {
 				got = p
 			}
@@ -170,6 +170,56 @@ func (e *attachMessages) mmRoot(n int, channel, want string) mmPost {
 		return got.ID != ""
 	})
 	return got
+}
+
+// mmPost waits until the Mattermost post id has an attachment whose text is want, and returns it.
+func (e *attachMessages) mmPost(id, want string) mmAttachment {
+	e.t.Helper()
+	var got mmAttachment
+	eventually(e.t, fmt.Sprintf("the post %s with %q", id, want), func() bool {
+		p := e.post(id)
+		if len(p.Attachments) != 1 {
+			return false
+		}
+		got = p.Attachments[0]
+		return got.Text == want
+	})
+	return got
+}
+
+// mmLine waits until a live Root message in the Mattermost channel is the line want, the line of an attached Alert
+// Group, which has no title, and returns the post.
+func (e *attachMessages) mmLine(channel, want string) mmPost {
+	e.t.Helper()
+	var got mmPost
+	eventually(e.t, fmt.Sprintf("the line %q in %s", want, channel), func() bool {
+		for _, p := range e.posts() {
+			if p.RootID == "" && p.ChannelID == channel && p.DeleteAt == 0 && len(p.Attachments) == 1 &&
+				p.Attachments[0].Text == want {
+				got = p
+			}
+		}
+		return got.ID != ""
+	})
+	return got
+}
+
+// linked is the line of an attached Alert Group as Mattermost shows it: its text linked to the page of main.
+func linked(text, main string) string {
+	return "[" + text + "](" + devmode.PublicURL + "/alert-groups/" + main + ")"
+}
+
+// slText is the text of the sections of the Slack message ts, outside any attachment, and whether it has an attachment.
+func (e *attachMessages) slText(ts string) (string, bool) {
+	e.t.Helper()
+	m := e.sl.message(ts)
+	var out []string
+	for _, b := range m.Top {
+		if b.Type == "section" && b.Text != nil {
+			out = append(out, b.Text.Text)
+		}
+	}
+	return strings.Join(out, "\n"), len(m.Attachments) > 0
 }
 
 // mmReplies are the messages of the Thread of the post root in Mattermost.
@@ -244,13 +294,13 @@ func (e *attachMessages) mmAnswer(res fakemattermost.PressResult) string {
 // and the development clock, on the setup of scenario 1 of C-37: PostgresPrimaryDown #M fires on the Route databases,
 // CheckoutLatencyHigh #A on payments.
 //
-//   - Attach (C-37.FR-10, AC-1): the Root message of #A becomes its line, Quietly and without buttons — "Attached to #M
-//     PostgresPrimaryDown" and "Open #M in Muster" under its heading in Mattermost, in the channel post of Telegram and
-//     the message of Slack — with the Quiet reply "Attached to #M by @ivan; it follows the status of #M." in its
-//     Threads; the Root messages of #M show "Attached: #A", and nothing is written in its Thread (C-37.FR-11).
+//   - Attach (C-37.FR-10, AC-1): the Root message of #A becomes one line, Quietly, without heading, status or buttons —
+//     "Attached to #M PostgresPrimaryDown" linked to #M's page in Mattermost, in the channel post of Telegram and the
+//     message of Slack — with the Quiet reply "Attached to #M by @ivan; it follows the status of #M." in its Threads;
+//     the Root messages of #M show "Attached: #A", and nothing is written in its Thread (C-37.FR-11).
 //   - Presses on #M (C-37.FR-11, AC-8): bob's Ack in Mattermost acknowledges #A too, answered "Acknowledged #M and 1
-//     attached Alert Group"; his Unack in Telegram and his Ack in Slack answer the same way; #A's line changes with no
-//     reply in its Thread.
+//     attached Alert Group"; his Unack in Telegram and his Ack in Slack answer the same way; #A's line, which shows no
+//     status, is not edited and gets no reply in its Thread (C-37.FR-7).
 //   - Detach (C-37.FR-10, AC-6): with #M acknowledged by bob, #A's Root message is back with Unack, Resolve and Snooze and
 //     the reply "Detached from #M by @ivan"; #M loses its line.
 //   - Resolve (C-37.FR-10, AC-5): attached again, Ivan resolves #M by hand: #A shows "Resolved with #M" in the Root
@@ -296,22 +346,19 @@ func TestAttachMessages(t *testing.T) {
 	ga := e.fire("a1", "CheckoutLatencyHigh", "pay", true)
 	nm, na := e.number(gm), e.number(ga)
 	line := fmt.Sprintf("Attached to #%d PostgresPrimaryDown", nm)
-	open := fmt.Sprintf("Open #%d in Muster", nm)
 	mainRoot := e.rootIn(nm, fakemattermost.ChannelAlerts)
 	attRoot := e.rootIn(na, fakemattermost.ChannelAlerts)
 	tgAtt, tgMain := e.rootPost(ga), e.rootPost(gm)
-	e.sl.root(na, "CheckoutLatencyHigh")
+	slAtt := e.sl.root(na, "CheckoutLatencyHigh")
 	slMain := e.sl.root(nm, "PostgresPrimaryDown")
 
 	t.Run("attach", func(t *testing.T) {
 		e := e.on(t)
 		sounding := e.sounding()
 		e.attach(ga, gm)
-		p := e.mmRoot(na, fakemattermost.ChannelAlerts, line)
-		a := p.attachment(t)
-		if p.ID != attRoot.ID || a.Title != fmt.Sprintf("#%d CheckoutLatencyHigh — Firing", na) ||
-			a.Text != line+"\n["+open+"]("+devmode.PublicURL+"/alert-groups/"+gm+")" || len(a.Actions) != 0 ||
-			len(a.Fields) != 0 {
+		// One line, linked to the main Alert Group, in each messenger: no heading, status or buttons.
+		a := e.mmPost(attRoot.ID, linked(line, gm))
+		if a.Title != "" || len(a.Actions) != 0 || len(a.Fields) != 0 {
 			t.Errorf("the mattermost line %+v", a)
 		}
 		reply := fmt.Sprintf("Attached to #%d by @%sivan; it follows the status of #%d.", nm, zw, nm)
@@ -319,15 +366,22 @@ func TestAttachMessages(t *testing.T) {
 			return slices.Equal(e.mmReplies(attRoot.ID), []string{reply})
 		})
 		tg := e.tgPost(tgAtt, line)
-		if got := buttons(t, tg.ReplyMarkup); len(got) != 0 || !strings.Contains(tg.Text, open) {
+		if got := buttons(t, tg.ReplyMarkup); len(got) != 0 || tg.Text != `<a href="`+devmode.PublicURL+
+			"/alert-groups/"+gm+`">`+line+"</a>" {
 			t.Errorf("the telegram line %q, keyboard %v", tg.Text, got)
 		}
 		e.tgGroupText(reply)
-		sl := e.slRoot(na, "CheckoutLatencyHigh", line)
-		if ids := e.sl.actionIDs(sl.TS); len(ids) != 0 || !strings.Contains(sl.body(t), open) {
-			t.Errorf("the slack line %q, actions %v", sl.body(t), ids)
+		var text string
+		var attachments bool
+		eventually(t, "the slack line", func() bool {
+			text, attachments = e.slText(slAtt.TS)
+			return strings.Contains(text, line)
+		})
+		if want := "<" + devmode.PublicURL + "/alert-groups/" + gm + "|" + line + ">"; text != want || attachments ||
+			len(e.sl.actionIDs(slAtt.TS)) != 0 {
+			t.Errorf("the slack line %q (attachments %v), want %q", text, attachments, want)
 		}
-		mp := e.mmRoot(nm, fakemattermost.ChannelAlerts, fmt.Sprintf("Attached: #%d", na))
+		mp := e.mmRoot(nm, fmt.Sprintf("Attached: #%d", na))
 		if len(mp.attachment(t).Actions) == 0 || len(e.mmReplies(mainRoot.ID)) != 0 {
 			t.Errorf("the main root message %+v, thread %q", mp.attachment(t), e.mmReplies(mainRoot.ID))
 		}
@@ -344,6 +398,7 @@ func TestAttachMessages(t *testing.T) {
 
 	t.Run("presses on the main alert group", func(t *testing.T) {
 		e := e.on(t)
+		edits := len(e.calls(http.MethodPut, "/api/v4/posts/"+attRoot.ID+"/patch"))
 		want := fmt.Sprintf("Acknowledged #%d and 1 attached Alert Group", nm)
 		res := e.mm.press(mainRoot.ID, "ack", fakemattermost.BobUserID)
 		if got := e.mmAnswer(res); got != want {
@@ -351,7 +406,10 @@ func TestAttachMessages(t *testing.T) {
 		}
 		eventually(t, "#A acknowledged by bob", func() bool { return e.state(ga) == "acknowledged bob" })
 		e.settle()
-		e.mmRoot(na, fakemattermost.ChannelAlerts, "— Acknowledged")
+		// The line shows no status: following the acknowledgement edits nothing of it (C-37.FR-7).
+		if got := e.calls(http.MethodPut, "/api/v4/posts/"+attRoot.ID+"/patch"); edits == 0 || len(got) != edits {
+			t.Errorf("%d edits of the line of #A after following", len(got)-edits)
+		}
 		if a := e.press(tgMain, 5001, "Unack", ""); a.Text != fmt.Sprintf(
 			"Unacknowledged #%d and 1 attached Alert Group", nm) {
 			t.Errorf("the telegram answer %+v", a)
@@ -369,12 +427,15 @@ func TestAttachMessages(t *testing.T) {
 		if got := e.mmReplies(attRoot.ID); len(got) != 1 {
 			t.Errorf("replies in the thread of #A after following %q", got)
 		}
+		if got := e.calls(http.MethodPut, "/api/v4/posts/"+attRoot.ID+"/patch"); len(got) != edits {
+			t.Errorf("%d edits of the line of #A after three statuses followed", len(got)-edits)
+		}
 	})
 
 	t.Run("detach", func(t *testing.T) {
 		e := e.on(t)
 		e.detach(ga)
-		p := e.mmRoot(na, fakemattermost.ChannelAlerts, "— Acknowledged")
+		p := e.mmRoot(na, "— Acknowledged")
 		if names := actionNames(p.attachment(t)); !slices.Contains(names, "Unack") ||
 			!slices.Contains(names, "Resolve") || !slices.ContainsFunc(names, func(n string) bool {
 			return strings.HasPrefix(n, "Snooze")
@@ -398,7 +459,7 @@ func TestAttachMessages(t *testing.T) {
 		e.attach(ga, gm)
 		e.ivan.json(http.MethodPost, "/api/v1/alert-groups/"+gm+"/resolve", `{}`, http.StatusOK)
 		e.settle()
-		p := e.mmRoot(na, fakemattermost.ChannelAlerts, fmt.Sprintf("Resolved with #%d", nm))
+		p := e.mmRoot(na, fmt.Sprintf("Resolved with #%d", nm))
 		if a := p.attachment(t); a.Title != fmt.Sprintf("#%d CheckoutLatencyHigh — Resolved", na) ||
 			strings.Contains(a.Text, line) {
 			t.Errorf("resolved with the main alert group %+v", a)
@@ -416,20 +477,23 @@ func TestAttachMessages(t *testing.T) {
 		m2 := e.fire("m2", "PostgresReplicaLag", "db2", true)
 		a2 := e.fire("a2", "CartErrors", "pay2", true)
 		n2, na2 := e.number(m2), e.number(a2)
+		root := e.rootIn(na2, fakemattermost.ChannelAlerts)
 		e.ack(e.bob, m2)
 		e.attach(a2, m2)
-		before := len(e.mmReplies(e.rootIn(na2, fakemattermost.ChannelAlerts).ID))
+		line2 := fmt.Sprintf("Attached to #%d PostgresReplicaLag", n2)
+		e.mmPost(root.ID, linked(line2, m2))
+		before := len(e.mmReplies(root.ID))
 		e.alert("a2", "b", e.labels("pay2", "a2", "critical"), "")
 		e.notify("a2", "critical alert")
 		e.settle()
-		p := e.mmRoot(na2, fakemattermost.ChannelPaymentsCritical, fmt.Sprintf("Attached to #%d", n2))
-		if a := p.attachment(t); len(a.Actions) != 0 {
+		p := e.mmLine(fakemattermost.ChannelPaymentsCritical, linked(line2, m2))
+		if a := p.attachment(t); len(a.Actions) != 0 || a.Title != "" {
 			t.Errorf("the line in the critical destination %+v", a)
 		}
-		if e.mmLoud(fakemattermost.ChannelPaymentsCritical, "CartErrors") {
+		if e.mmLoud(fakemattermost.ChannelPaymentsCritical, "Attached to") {
 			t.Error("a loud post in the critical destination")
 		}
-		if got := e.mmReplies(e.rootIn(na2, fakemattermost.ChannelAlerts).ID); len(got) != before {
+		if got := e.mmReplies(root.ID); len(got) != before {
 			t.Errorf("a reply to the critical alert of an attached alert group %q", got[before:])
 		}
 		if e.state(a2) != "acknowledged bob" {
@@ -456,7 +520,7 @@ func TestAttachMessages(t *testing.T) {
 			numbers = append(numbers, fmt.Sprintf("#%d", e.number(g)))
 		}
 		want := "Attached: " + strings.Join(numbers[:5], ", ") + " +1 more"
-		e.mmRoot(e.number(m), fakemattermost.ChannelAlerts, want)
+		e.mmRoot(e.number(m), want)
 	})
 
 	t.Run("in russian", func(t *testing.T) {
@@ -464,9 +528,10 @@ func TestAttachMessages(t *testing.T) {
 		m := e.fire("r1", "PostgresPrimaryDown", "dbru", true)
 		g := e.fire("r2", "CheckoutLatencyHigh", "payru", true)
 		n, ng := e.number(m), e.number(g)
+		root := e.rootIn(ng, fakemattermost.ChannelAlerts)
 		e.attach(g, m)
-		e.mmRoot(ng, fakemattermost.ChannelAlerts, fmt.Sprintf("Присоединена к #%d PostgresPrimaryDown", n))
-		e.mmRoot(n, fakemattermost.ChannelAlerts, fmt.Sprintf("Присоединённые: #%d", ng))
+		e.mmPost(root.ID, linked(fmt.Sprintf("Присоединена к #%d PostgresPrimaryDown", n), m))
+		e.mmRoot(n, fmt.Sprintf("Присоединённые: #%d", ng))
 		res := e.mm.press(e.rootIn(n, fakemattermost.ChannelAlerts).ID, "ack", fakemattermost.BobUserID)
 		if got := e.mmAnswer(res); got != fmt.Sprintf("Подтверждены: #%d и 1 присоединённая группа алертов", n) {
 			t.Errorf("the russian answer %q", got)
@@ -490,16 +555,26 @@ func TestAttachMessages(t *testing.T) {
 		if e.alertGroup(g)["kept_back"] != true {
 			t.Fatal("the attached alert group is not kept back with its main one")
 		}
-		p := e.mmRoot(ng, fakemattermost.ChannelAlerts, "In a Maintenance window until")
-		if !strings.Contains(p.attachment(t).Text, fmt.Sprintf("Attached to #%d PrimaryDown", n)) {
-			t.Errorf("the line while kept back %q", p.attachment(t).Text)
+		line3 := linked(fmt.Sprintf("Attached to #%d PrimaryDown", n), m)
+		// The line with the mark of the window, which delivery adds to every Root message kept back (C-34.FR-11).
+		var kept string
+		eventually(t, "the line with the mark", func() bool {
+			if p := e.post(root.ID); len(p.Attachments) == 1 {
+				kept = p.Attachments[0].Text
+			}
+			return strings.HasPrefix(kept, "In a Maintenance window until") || strings.Contains(kept,
+				"\nIn a Maintenance window until")
+		})
+		if !strings.Contains(kept, line3) {
+			t.Errorf("the line while kept back %q", kept)
 		}
 		replies := len(e.mmReplies(root.ID))
 		e.alert("k2", "b", e.labels("pay2", "k2", "critical"), "")
 		e.notify("k2", "critical alert")
 		e.settle()
-		if got := e.roots(ng); slices.ContainsFunc(got, func(p mmPost) bool {
-			return p.ChannelID == fakemattermost.ChannelPaymentsCritical
+		if slices.ContainsFunc(e.posts(), func(p mmPost) bool {
+			return p.ChannelID == fakemattermost.ChannelPaymentsCritical && len(p.Attachments) == 1 &&
+				strings.Contains(p.Attachments[0].Text, line3)
 		}) {
 			t.Fatalf("published in the critical destination while kept back")
 		}
@@ -507,11 +582,20 @@ func TestAttachMessages(t *testing.T) {
 		e.settle()
 		eventually(t, "the release", func() bool { return e.alertGroup(g)["kept_back"] == false })
 		e.settle()
-		c := e.mmRoot(ng, fakemattermost.ChannelPaymentsCritical, fmt.Sprintf("Attached to #%d PrimaryDown", n))
-		if a := c.attachment(t); len(a.Actions) != 0 {
-			t.Errorf("the line published at the release %+v", a)
-		}
-		if e.mmLoud(fakemattermost.ChannelPaymentsCritical, "CartLatency") {
+		var published string
+		eventually(t, "the line published at the release", func() bool {
+			for _, p := range e.posts() {
+				if p.RootID == "" && p.ChannelID == fakemattermost.ChannelPaymentsCritical && len(p.Attachments) == 1 &&
+					strings.Contains(p.Attachments[0].Text, line3) {
+					published = p.Attachments[0].Text
+					if len(p.Attachments[0].Actions) != 0 {
+						t.Errorf("the line published at the release has buttons %+v", p.Attachments[0])
+					}
+				}
+			}
+			return published != ""
+		})
+		if e.mmLoud(fakemattermost.ChannelPaymentsCritical, "Attached to") {
 			t.Error("a loud publication at the release")
 		}
 		if got := e.mmReplies(root.ID); len(got) != replies || slices.ContainsFunc(got, func(s string) bool {
@@ -519,9 +603,7 @@ func TestAttachMessages(t *testing.T) {
 		}) {
 			t.Errorf("replies of the attached alert group at the release %q", got)
 		}
-		e.mmRoot(ng, fakemattermost.ChannelAlerts, fmt.Sprintf("Attached to #%d PrimaryDown", n))
-		if strings.Contains(e.rootIn(ng, fakemattermost.ChannelAlerts).attachment(t).Text, "Maintenance window") {
-			t.Error("the mark stays after the release")
-		}
+		e.mmPost(root.ID, line3)
+		t.Logf("published at the release: %q", published)
 	})
 }

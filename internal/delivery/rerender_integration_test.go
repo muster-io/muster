@@ -312,11 +312,11 @@ func TestIntegrationRerenderAfterRotation(t *testing.T) {
 }
 
 // TestIntegrationAttachedLine is C-37.FR-10, FR-11, C-37.AC-1, AC-5, AC-6 and AC-8 on PostgreSQL, with the renderer and
-// delivery of the runtime: attaching the Alert Group Att to Main edits its Root message, Quietly, to its line — its
-// heading, "Attached to #M Main" and the link to Main's page, no buttons — with the Quiet Thread reply "Attached to #M
-// by @alice; it follows the status of #M.", and Main's Root message to its line "Attached: #A", with no reply in its
-// Thread. An Acknowledge of Main counts Att among those that followed it and only edits Att's line; a Reminder queued for
-// Att before is dropped when the worker finds it attached. The Detach edits Att's Root message back to its acknowledged
+// delivery of the runtime: attaching the Alert Group Att to Main edits its Root message, Quietly, to its line — one
+// line, "Attached to #M Main", linked to Main's page, no buttons — with the Quiet Thread reply "Attached to #M by
+// @alice; it follows the status of #M.", and Main's Root message to its line "Attached: #A", with no reply in its
+// Thread. An Acknowledge of Main counts Att among those that followed it and edits nothing of Att's line, which shows
+// no status; a Reminder queued for Att before is dropped when the worker finds it attached. The Detach edits Att's Root message back to its acknowledged
 // layout with its buttons and replies "Detached from #M by @alice", and Main's loses its line; attached again, Main's
 // resolve by a person resolves Att, whose Root message shows "Resolved with #M", and Main's shows no line.
 func TestIntegrationAttachedLine(t *testing.T) {
@@ -374,10 +374,11 @@ func TestIntegrationAttachedLine(t *testing.T) {
 			t.Fatalf("the attach: %s on att, %s on main", methods(ac), methods(mc))
 		}
 		line := ac[0].Message
-		if !line.Attached || len(line.Buttons) != 0 || line.StatusWord != "Firing" ||
-			strings.Join(line.Notices, "|") != "Attached to #"+m+" Main" || len(line.Links) != 1 ||
-			line.Links[0].Text != "Open #"+m+" in Muster" ||
-			line.Links[0].URL != "http://localhost:8080/alert-groups/"+main || len(line.Fields) != 0 {
+		if !line.Attached || len(line.Buttons) != 0 || line.Heading != nil || line.StatusWord != "" ||
+			line.Colour != "" || len(line.Notices) != 0 || len(line.Links) != 1 ||
+			line.Links[0].Text != "Attached to #"+m+" Main" ||
+			line.Links[0].URL != "http://localhost:8080/alert-groups/"+main || len(line.Fields) != 0 ||
+			line.Text() != "Attached to #"+m+" Main http://localhost:8080/alert-groups/"+main {
 			t.Errorf("the line %+v", line)
 		}
 		if got := ac[1].Message.Lines; len(got) != 1 ||
@@ -402,9 +403,14 @@ func TestIntegrationAttachedLine(t *testing.T) {
 		// The replies of a delivery are claimed one per round.
 		ac2, _ := calls(t)
 		ac = append(ac, ac2...)
-		if methods(ac) != "update" || !ac[0].Message.Attached || ac[0].Message.StatusWord != "Acknowledged" ||
-			methods(mc) != "update" {
+		// The line shows no status: following the acknowledgement edits nothing of it, while the main Root message
+		// is edited (C-37.FR-7).
+		if methods(ac) != "" || methods(mc) != "update" {
 			t.Errorf("following: %s on att, %s on main", methods(ac), methods(mc))
+		}
+		if n := l.count(t, `SELECT count(*) FROM deliveries d JOIN alert_groups g ON g.id = d.alert_group_id
+			WHERE g.public_id = $1 AND d.desired_version = d.actual_version AND d.state = 'delivered'`, att); n != 1 {
+			t.Errorf("the delivery of the line after following: %d delivered at its version", n)
 		}
 		if n := l.count(t, `SELECT count(*) FROM thread_replies r JOIN alert_groups g ON g.id = r.alert_group_id
 			WHERE g.public_id = $1 AND r.event = 'reminder' AND r.state = 'dropped'`, att); n != 1 {

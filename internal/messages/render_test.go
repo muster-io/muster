@@ -1312,12 +1312,12 @@ func (failingKeys) Sign(keyring.Purpose, []byte) ([]byte, string, error) {
 	return nil, "", keyring.ErrNoActiveKey
 }
 
-// TestDone: the answer to a press whose Command ran names the Command in the language, "Still on it" included.
 // TestAttachedLine is C-37.FR-10 and C-37.AC-1: the Root message of an attached Alert Group, read as delivery reads it,
-// is its heading with its status, the line "Attached to #1287 PostgresPrimaryDown" as its one notice and "Open #1287 in
-// Muster" as its one link, to the main Alert Group's page, in the language of its Route and in every markup, without
-// fields, text, labels, Alerts, footer or buttons and without its Route's templates, which neither run nor are settled;
-// it is marked Attached, and a bridge's layout carries the line as its one notice and the link as its one link.
+// is in a messenger one line, "Attached to #1287 PostgresPrimaryDown" in the language of its Route, linked to the main
+// Alert Group's page, with no heading, status, colour, fields, text, labels, Alerts, footer or buttons and without its
+// Route's templates, which neither run nor are settled, so that a status it follows changes nothing of it; in
+// CommonMark, a bridge's, it keeps the number, title and status its layout requires, with the line as its one notice
+// and "Open #1287 in Muster" as its one link. It is marked Attached in every markup.
 func TestAttachedLine(t *testing.T) {
 	f := &fakeQueries{group: source("acknowledged", 3)}
 	f.group.Number, f.group.Title, f.group.Owner = 1288, "CheckoutLatencyHigh", "Ivan"
@@ -1325,6 +1325,7 @@ func TestAttachedLine(t *testing.T) {
 	f.group.Route.RootMessage = ptr("{{ .AlertGroup.Title }} by its template")
 	f.group.Route.Layout = &LayoutSettings{ShowSummary: true}
 	r := withFake(t, f)
+	const mainURL = "https://muster.example.org/alert-groups/AGMAIN00000001"
 	for _, c := range []struct{ lang, word, line, link string }{
 		{"en", "Acknowledged", "Attached to #1287 PostgresPrimaryDown", "Open #1287 in Muster"},
 		{"ru", "Подтверждена", "Присоединена к #1287 PostgresPrimaryDown", "Открыть #1287 в Muster"},
@@ -1334,34 +1335,53 @@ func TestAttachedLine(t *testing.T) {
 		if err != nil || src.AttachedTo == nil || src.AttachedTo.Number != 1287 {
 			t.Fatalf("load %+v %v", src, err)
 		}
-		for _, mk := range []Markup{MarkupMarkdown, MarkupHTML, MarkupCommonMark, MarkupMrkdwn, MarkupPlain} {
+		for _, mk := range []Markup{MarkupMarkdown, MarkupHTML, MarkupMrkdwn, MarkupPlain} {
 			rd := r.Root(src, mk)
 			m := rd.Message
-			if !m.Attached || m.Kind != KindRoot || m.Heading == nil || m.Heading.Number != 1288 ||
-				m.Heading.Title != "CheckoutLatencyHigh" ||
-				m.Heading.URL != "https://muster.example.org/alert-groups/AGK7M3QX9P2RTA" ||
-				m.StatusWord != c.word || m.Colour != ColourAcknowledged || !slices.Equal(m.Notices, []string{c.line}) ||
-				!slices.Equal(m.Links, []Link{{Text: c.link,
-					URL: "https://muster.example.org/alert-groups/AGMAIN00000001"}}) || len(m.Buttons) != 0 ||
-				m.Buttons == nil || len(m.Fields) != 0 || m.Summary != "" || m.Body != nil || m.AlertsLine != nil ||
-				m.Footer != "" || m.Owner != "" || len(m.SnoozeSeconds) != 0 || rd.Failure != nil ||
-				len(rd.Rendered) != 0 || rd.KeyID != "" {
+			if !m.Attached || m.Kind != KindRoot || m.Heading != nil || m.StatusWord != "" || m.Colour != "" ||
+				len(m.Notices) != 0 || len(m.Lines) != 0 || !slices.Equal(m.Links, []Link{{Text: c.line, URL: mainURL}}) ||
+				len(m.Buttons) != 0 || m.Buttons == nil || len(m.Fields) != 0 || m.Summary != "" || m.Body != nil ||
+				m.AlertsLine != nil || m.Footer != "" || m.Owner != "" || len(m.SnoozeSeconds) != 0 ||
+				rd.Failure != nil || len(rd.Rendered) != 0 || rd.KeyID != "" {
 				t.Errorf("%s %s: %+v", c.lang, mk, rd)
 			}
-			l := LayoutOf(m)
-			if !HasLayout(m) || l.Number != 1288 || !slices.Equal(l.Notices, []string{c.line}) || len(l.Links) != 1 ||
-				len(l.Fields) != 0 || len(l.Labels) != 0 || l.Alerts != nil || l.Owner != nil || len(l.Assignees) != 0 ||
-				l.Summary != "" || l.StatusWord != c.word {
-				t.Errorf("%s %s: layout %+v", c.lang, mk, l)
+			// The status it follows changes nothing of it, so no edit comes of it (C-37.FR-7).
+			for _, status := range []string{ColourFiring, ColourSnoozed} {
+				other := *src
+				other.Status = status
+				a, _ := json.Marshal(m)
+				b, _ := json.Marshal(r.Root(&other, mk).Message)
+				if string(a) != string(b) {
+					t.Errorf("%s %s: %s changes the line: %s, %s", c.lang, mk, status, a, b)
+				}
 			}
+		}
+		rd := r.Root(src, MarkupCommonMark)
+		m := rd.Message
+		if !m.Attached || m.Heading == nil || m.Heading.Number != 1288 || m.Heading.Title != "CheckoutLatencyHigh" ||
+			m.Heading.URL != "https://muster.example.org/alert-groups/AGK7M3QX9P2RTA" || m.StatusWord != c.word ||
+			m.Colour != ColourAcknowledged || !slices.Equal(m.Notices, []string{c.line}) ||
+			!slices.Equal(m.Links, []Link{{Text: c.link, URL: mainURL}}) || len(m.Buttons) != 0 ||
+			len(m.Fields) != 0 || m.Body != nil || m.Owner != "" || len(m.SnoozeSeconds) != 0 || rd.Failure != nil {
+			t.Errorf("%s commonmark: %+v", c.lang, rd)
+		}
+		l := LayoutOf(m)
+		if !HasLayout(m) || l.Number != 1288 || !slices.Equal(l.Notices, []string{c.line}) || len(l.Links) != 1 ||
+			len(l.Fields) != 0 || len(l.Labels) != 0 || l.Alerts != nil || l.Owner != nil || len(l.Assignees) != 0 ||
+			l.Summary != "" || l.StatusWord != c.word {
+			t.Errorf("%s: layout %+v", c.lang, l)
 		}
 	}
 	f.group.Route.Language = "en"
 	src, _ := r.Load(t.Context(), nil, 9)
-	if got := Layout(r.Root(src, MarkupMarkdown).Message, MarkupMarkdown); got != "[#1288 CheckoutLatencyHigh]"+
-		"(https://muster.example.org/alert-groups/AGK7M3QX9P2RTA) — 🟠 Acknowledged\nAttached to #1287 "+
-		"PostgresPrimaryDown\n[Open #1287 in Muster](https://muster.example.org/alert-groups/AGMAIN00000001)" {
-		t.Errorf("markdown %q", got)
+	for mk, want := range map[Markup]string{
+		MarkupMarkdown: "[Attached to #1287 PostgresPrimaryDown](" + mainURL + ")",
+		MarkupHTML:     `<a href="` + mainURL + `">Attached to #1287 PostgresPrimaryDown</a>`,
+		MarkupMrkdwn:   "<" + mainURL + "|Attached to #1287 PostgresPrimaryDown>",
+	} {
+		if got := Layout(r.Root(src, mk).Message, mk); got != want {
+			t.Errorf("%s %q", mk, got)
+		}
 	}
 	plain := r.Root(src, MarkupPlain).Message
 	if b, _ := json.Marshal(plain); !strings.Contains(string(b), `"attached":true`) {
@@ -1518,6 +1538,7 @@ func TestDoneFor(t *testing.T) {
 	}
 }
 
+// TestDone: the answer to a press whose Command ran names the Command in the language, "Still on it" included.
 func TestDone(t *testing.T) {
 	for _, c := range []struct{ lang, command, want string }{
 		{"en", buttons.CommandStillOnIt, "Done: Still on it"},
