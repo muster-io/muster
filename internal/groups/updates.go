@@ -197,14 +197,15 @@ func (s *Service) applyMinimumSeverity(ctx context.Context, q Queries, routeID i
 		return 0, err
 	}
 	// A rise joins Destinations under the membership locks of the Route and the Alert Group's Teams: taken up front,
-	// in id order, so that no dispatch takes a Team's lock below one the batch holds.
+	// in id order, with those of the Alert Groups attached to a kept-back one, which its release by the rise changes
+	// with it (shareWithAttached), so that no dispatch takes a Route's or a Team's lock below one the batch holds.
 	open := make([]*Group, 0, len(locked))
 	for _, id := range ids {
 		if g := locked[id]; g != nil && g.RouteID == routeID && g.Status != StatusResolved {
 			open = append(open, g)
 		}
 	}
-	if err := s.shareMemberships(ctx, q, open, nil); err != nil {
+	if ctx, err = s.shareWithAttached(ctx, q, open, nil); err != nil {
 		return 0, err
 	}
 	levels, err := firingLevels(ctx, q, s.orgID, ids)
@@ -268,6 +269,9 @@ type rerendering struct {
 	team  int64
 	grows *Growth
 	teams []int64
+	// attached are the Alert Groups attached to the kept-back ones of the walk, whose membership locks are taken up
+	// front with the others, as a Team that joins one may release them with it (evaluateAndRerender).
+	attached []*Group
 }
 
 // rerenderIDs is rerender, returning the Alert Groups that had a Desired state changed, by id. With a Team, it is
@@ -297,7 +301,7 @@ func (s *Service) rerenderIDs(ctx context.Context, q Queries, ids []int64, how r
 	slices.SortFunc(open, func(a, b *Group) int {
 		return cmp.Or(cmp.Compare(a.RouteID, b.RouteID), cmp.Compare(a.ID, b.ID))
 	})
-	if err := s.shareMemberships(ctx, q, open, how.teams); err != nil {
+	if err := s.shareMemberships(ctx, q, slices.Concat(open, how.attached), how.teams); err != nil {
 		return nil, err
 	}
 	now := s.d.clock.Now().UTC()
@@ -366,6 +370,32 @@ func (s *Service) shareMemberships(ctx context.Context, q Queries, open []*Group
 	return shareTeams(ctx, q, slices.Compact(slices.Sorted(slices.Values(teams))))
 }
 
+// shareWithAttached is shareMemberships for a walk that may release the kept-back Alert Groups open at their own
+// moment — a rise to Urgent, a Team that joins — whose attached Alert Groups are released with them in the same
+// transaction (followKeptBack, C-37.FR-7): the Alert Groups attached to the kept-back main ones among open are read in
+// one statement, locked after them (attachedOfBatch) and share their memberships with the others, up front. It returns
+// ctx for the changes, which carries them for following.
+func (s *Service) shareWithAttached(ctx context.Context, q Queries, open []*Group, extra []int64) (context.Context,
+	error) {
+	ctx, attached, err := s.keptBackAttached(ctx, q, open)
+	if err != nil {
+		return ctx, err
+	}
+	return ctx, s.shareMemberships(ctx, q, slices.Concat(open, attached), extra)
+}
+
+// keptBackAttached reads and locks the Alert Groups attached to the kept-back main Alert Groups among open, which the
+// walk holds locked already (attachedOfBatch), and returns them with ctx, which carries them for following.
+func (s *Service) keptBackAttached(ctx context.Context, q Queries, open []*Group) (context.Context, []*Group, error) {
+	var mains []*Group
+	for _, g := range open {
+		if g.KeptBack && g.AttachedToID == nil {
+			mains = append(mains, g)
+		}
+	}
+	return s.attachedOfBatch(ctx, q, mains)
+}
+
 // evaluateAndRerender runs the re-render step on the open Alert Groups ids (rerender), then evaluates their Teams again
 // (evaluateTeams), in the transaction of q, after a change of the Organization's settings that the Root messages show:
 // its Severity label, Team label, Instance labels, time zone, start of the working day or first day of the week
@@ -383,7 +413,13 @@ func (s *Service) evaluateAndRerender(ctx context.Context, q Queries, ids []int6
 	if err != nil {
 		return 0, err
 	}
-	changed, err := s.rerenderIDs(ctx, q, ids, rerendering{teams: ev.teams()}, after)
+	// A Team that joins a kept-back Alert Group may release it with its attached ones (followKeptBack): their locks are
+	// taken after the batch's and their memberships shared with the others' (C-37.FR-3).
+	ctx, attached, err := s.keptBackAttached(ctx, q, ev.open)
+	if err != nil {
+		return 0, err
+	}
+	changed, err := s.rerenderIDs(ctx, q, ids, rerendering{teams: ev.teams(), attached: attached}, after)
 	if err != nil {
 		return 0, err
 	}

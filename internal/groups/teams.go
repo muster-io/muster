@@ -192,8 +192,9 @@ func (t *teamsEvaluated) apply(ctx context.Context, q Queries, g *Group, c *chan
 // in id order, classifies the labels of the Alerts firing in each with the classification of the Teams as of the
 // transaction, and runs TeamsEvaluated through the dispatcher on each open one that has an Alert of a Team, in the
 // order (Route, id), as the re-render of a button set goes, after it took the membership locks of their Routes and then
-// of their Teams — those they have and those the evaluation brings — each in id order (shareMemberships), so that
-// no dispatch takes a Team's lock below one the batch holds. Of an
+// of their Teams — those they have and those the evaluation brings, and those of the Alert Groups attached to a
+// kept-back one, which a Team that joins and releases it releases with it — each in id order (shareWithAttached), so
+// that no dispatch takes a Route's or a Team's lock below one the batch holds. Of an
 // Alert Group a person resolved that is still in its Grace period it only records the Teams on its firing tails,
 // which the end of the Grace period groups again with them; the Alert Group itself does not change. Only an Alert
 // whose own status is firing is classified: one that a Snapshot fires again is left to that Snapshot's routing, which
@@ -205,7 +206,7 @@ func (s *Service) evaluateTeams(ctx context.Context, q Queries, ids []int64, aft
 	if err != nil {
 		return nil, err
 	}
-	if err := s.shareMemberships(ctx, q, ev.open, ev.teams()); err != nil {
+	if ctx, err = s.shareWithAttached(ctx, q, ev.open, ev.teams()); err != nil {
 		return nil, err
 	}
 	return s.joinTeams(ctx, q, ev, after)

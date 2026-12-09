@@ -458,15 +458,28 @@ func (d *dispatcher) windowsOf(ctx context.Context, q Queries, g *Group) ([]int6
 	return ids, nil
 }
 
-// attachedKey carries, in the transaction of a batch of a window's moment, the Alert Groups attached to each main Alert
-// Group the batch changes, read once for the batch (attachedOfBatch).
+// attachedKey carries, in the transaction of a batch of a work row, its batchAttached (attachedOfBatch).
 type attachedKey struct{}
+
+// batchAttached is what a batch of a work row knows of the attached Alert Groups: those attached to each main Alert
+// Group it may change, read once for the batch, by the main Alert Group's id, and how many of them following made kept
+// back or released, which a batch of a window's moment adds to the Alert Groups it changed (affected_count).
+type batchAttached struct {
+	of       map[int64][]int64
+	followed int
+}
+
+// batchOf is the batchAttached of the batch of ctx, nil outside one.
+func batchOf(ctx context.Context) *batchAttached {
+	b, _ := ctx.Value(attachedKey{}).(*batchAttached)
+	return b
+}
 
 // attachedOf are the Alert Groups attached to m, by id: those the batch of ctx read for it, or else read now, under m's
 // lock, which every Attach and Detach of one of them takes first (C-37.FR-3).
 func (d *dispatcher) attachedOf(ctx context.Context, q Queries, m *Group) ([]int64, error) {
-	if of, ok := ctx.Value(attachedKey{}).(map[int64][]int64); ok {
-		if ids, ok := of[m.ID]; ok {
+	if b := batchOf(ctx); b != nil {
+		if ids, ok := b.of[m.ID]; ok {
 			return ids, nil
 		}
 	}
@@ -486,27 +499,27 @@ func (d *dispatcher) attachedOf(ctx context.Context, q Queries, m *Group) ([]int
 // release of its own — and in the batches of a window's moments, which read the attached Alert Groups of their main
 // ones at once (attachedOfBatch); m's creation, a change of an attached Alert Group and one that leaves m's keeping
 // back as it was read nothing. from and kept are m's status and keeping back before the change, before whether it was
-// attached.
+// attached. It returns how many attached Alert Groups it made kept back or released.
 func (d *dispatcher) followKeptBack(ctx context.Context, q Queries, m *Group, from Status, kept keepBackState,
-	before followState, c *change, after *committed) error {
+	before followState, c *change, after *committed) (int, error) {
 	if from == "" || before.attachedTo != 0 || m.AttachedToID != nil ||
 		(kept.keptBack == m.KeptBack && !c.windowsChanged) {
-		return nil
+		return 0, nil
 	}
 	ids, err := d.attachedOf(ctx, q, m)
 	if err != nil || len(ids) == 0 {
-		return err
+		return 0, err
 	}
 	if kept.keptBack && m.KeptBack {
 		changed, err := d.followWindows(ctx, q, m, ids, c.windows)
 		if err != nil {
-			return err
+			return 0, err
 		}
-		return d.rerenderKept(ctx, q, changed, after)
+		return 0, d.rerenderKept(ctx, q, changed, after)
 	}
 	locked, err := lock(ctx, q, d.orgID, ids)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var named *int64
 	var cause MaintenanceCause
@@ -515,6 +528,7 @@ func (d *dispatcher) followKeptBack(ctx context.Context, q Queries, m *Group, fr
 			named, cause = e.Window, e.Cause
 		}
 	}
+	n := 0
 	for _, id := range slices.Sorted(slices.Values(ids)) {
 		g := locked[id]
 		switch {
@@ -522,24 +536,26 @@ func (d *dispatcher) followKeptBack(ctx context.Context, q Queries, m *Group, fr
 		case m.KeptBack && !g.KeptBack:
 			t := &maintenanceStarted{orgID: d.orgID, windows: c.windows, named: named}
 			if err := d.dispatch(ctx, q, g, System, t, after); err != nil {
-				return err
+				return n, err
 			}
 			if err := d.countKeptBack(ctx, q, g, after); err != nil {
-				return err
+				return n, err
 			}
+			n++
 		case m.KeptBack:
 			if err := setWindows(ctx, q, d.orgID, g, c.windows); err != nil {
-				return err
+				return n, err
 			}
 		case g.KeptBack:
 			t := &maintenanceEnded{orgID: d.orgID, cause: cause, window: named, now: d.clock.Now().UTC(), d: d,
 				after: after}
 			if err := d.dispatch(ctx, q, g, System, t, after); err != nil {
-				return err
+				return n, err
 			}
+			n++
 		}
 	}
-	return nil
+	return n, nil
 }
 
 // followWindows makes windows the windows that keep back the Alert Groups ids attached to m, which m's keep it back by
@@ -568,16 +584,16 @@ func (d *dispatcher) followWindows(ctx context.Context, q Queries, m *Group, ids
 }
 
 // attachedOfBatch reads, in one statement, the Alert Groups attached to the main Alert Groups mains that a batch of a
-// window's moment changes, locks them after them by id (C-37.FR-3) and returns them with ctx, which carries them for
-// following (attachedOf), so that following them reads nothing per Alert Group and the batch can take their membership
-// locks up front with the others.
+// work row may change, locks them after them by id (C-37.FR-3) and returns them with ctx, which carries them for
+// following (attachedOf) with the tally of what following changed (batchAttached), so that following them reads
+// nothing per Alert Group and the batch can take their membership locks up front with the others.
 func (s *Service) attachedOfBatch(ctx context.Context, q Queries, mains []*Group) (context.Context, []*Group, error) {
 	of := make(map[int64][]int64, len(mains))
 	ids := make([]int64, len(mains))
 	for i, m := range mains {
 		of[m.ID], ids[i] = nil, m.ID
 	}
-	ctx = context.WithValue(ctx, attachedKey{}, of)
+	ctx = context.WithValue(ctx, attachedKey{}, &batchAttached{of: of})
 	if len(ids) == 0 {
 		return ctx, nil, nil
 	}
@@ -975,7 +991,7 @@ func (s *Service) startWindow(ctx context.Context, q Queries, w MaintenanceWindo
 			return 0, err
 		}
 	}
-	return len(starts), s.d.rerenderKept(ctx, q, rerendered, after)
+	return len(starts) + batchOf(ctx).followed, s.d.rerenderKept(ctx, q, rerendered, after)
 }
 
 // followBatch prepares the following of the main Alert Groups of a batch (C-37.FR-3, FR-7): those that the batch
@@ -1079,24 +1095,29 @@ func (s *Service) releaseWindow(ctx context.Context, q Queries, w MaintenanceWin
 			return 0, err
 		}
 	}
-	return len(releases) + len(orphans), s.d.rerenderKept(ctx, q, rerendered, after)
+	return len(releases) + len(orphans) + batchOf(ctx).followed, s.d.rerenderKept(ctx, q, rerendered, after)
 }
 
 // attachedListed makes each kept-back attached Alert Group that the release of a window lists take the windows of its
 // main Alert Group, which the batch's lock holds (C-37.FR-7): one whose main Alert Group still keeps it back lists the
-// window only while its main Alert Group does, and is released with it. It returns those whose main Alert Group no
-// longer keeps them back, which the batch releases.
+// window only while its main Alert Group does, and is released with it. The windows of each main Alert Group are read
+// once for the batch. It returns those whose main Alert Group no longer keeps them back, which the batch releases.
 func (s *Service) attachedListed(ctx context.Context, q Queries, attached []*Group) ([]*Group, error) {
 	var orphans []*Group
+	windowsOf := map[int64][]int64{}
 	for _, g := range attached {
 		m := heldIn(ctx)[*g.AttachedToID]
 		if m == nil || !m.KeptBack {
 			orphans = append(orphans, g)
 			continue
 		}
-		windows, err := s.d.windowsOf(ctx, q, m)
-		if err != nil {
-			return nil, err
+		windows, ok := windowsOf[m.ID]
+		if !ok {
+			var err error
+			if windows, err = s.d.windowsOf(ctx, q, m); err != nil {
+				return nil, err
+			}
+			windowsOf[m.ID] = windows
 		}
 		if err := setWindows(ctx, q, s.orgID, g, windows); err != nil {
 			return nil, err

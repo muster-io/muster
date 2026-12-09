@@ -1881,6 +1881,10 @@ func TestAttachedKeptBackWithTheMain(t *testing.T) {
 		if w.db.calls["LockOpenGroupUpdate"]-rounds != 1 {
 			t.Errorf("released in %d batches", w.db.calls["LockOpenGroupUpdate"]-rounds)
 		}
+		// The three of the Route db and g, released with m, are counted.
+		if got := w.fx.ended; len(got) == 0 || got[len(got)-1] != windowPublicID(71)+"/window_ended/4" {
+			t.Errorf("ended %v", got)
+		}
 		if got := gChains(chains, g); !slices.Equal(got, []string{"start all", "stop started_over"}) {
 			t.Errorf("chains of g after the end %v", got)
 		}
@@ -2013,6 +2017,10 @@ func TestKeptBackFollowsTheMain(t *testing.T) {
 	if !g.KeptBack || w.db.calls["ListAttachedGroupsOf"] != 1 || w.db.calls["ListAttachedGroups"] != 0 {
 		t.Fatalf("kept back %v, read the attached ones %v", g.KeptBack, w.db.calls)
 	}
+	// The three of the Route db and g, which followed m, are counted.
+	if !slices.Equal(w.fx.started, []string{windowPublicID(71) + "/4"}) {
+		t.Errorf("started %v", w.fx.started)
+	}
 	// 72 starts: m stays kept back by both, and g takes them, rendered again without an event.
 	active = []int64{71, 72}
 	renderings := len(w.renderings)
@@ -2028,11 +2036,22 @@ func TestKeptBackFollowsTheMain(t *testing.T) {
 	if !again {
 		t.Error("g not rendered again for its windows")
 	}
-	// 71 ends: both stay kept back by 72.
+	// 71 ends: both stay kept back by 72. A second Alert Group attached to m, listed with g, takes m's windows read
+	// once for the batch.
+	g2 := w.firingOn(t, 3, "g2")
+	w.attach(t, g2, m)
+	if !slices.Equal(w.db.maint().kept[g2.ID], []int64{71, 72}) {
+		t.Fatalf("g2 attached: %v", w.db.maint().kept[g2.ID])
+	}
 	active = []int64{72}
 	w.released(71)
 	w.row(KindMaintenanceWindowRelease, 71, CauseWindowEnded)
+	reads := w.db.calls["ListKeptBackWindows"]
 	w.round(t, w.worker)
+	if n := w.db.calls["ListKeptBackWindows"] - reads; n != 1 || !slices.Equal(w.db.maint().kept[g2.ID], []int64{72}) {
+		t.Errorf("read the windows of m %d times; g2 by %v", n, w.db.maint().kept[g2.ID])
+	}
+	w.db.maint().kept[g2.ID], g2.KeptBack, g2.AttachedToID = nil, false, pgtype.Int8{}
 	if !g.KeptBack || !m.KeptBack || !slices.Equal(w.db.maint().kept[g.ID], []int64{72}) || len(w.db.updates) != 0 {
 		t.Errorf("after 71: kept back %v by %v, rows %d", g.KeptBack, w.db.maint().kept[g.ID], len(w.db.updates))
 	}
@@ -2048,6 +2067,10 @@ func TestKeptBackFollowsTheMain(t *testing.T) {
 	if got := w.maintenanceEntries(g); g.KeptBack || got[len(got)-1] != endedBy(false, "72", CauseWindowEnded) ||
 		len(w.db.updates) != 0 {
 		t.Errorf("the left one: kept back %v, %v, rows %d", g.KeptBack, got, len(w.db.updates))
+	}
+	if want := []string{windowPublicID(71) + "/window_ended/0", windowPublicID(72) + "/window_ended/1"}; !slices.Equal(
+		w.fx.ended, want) {
+		t.Errorf("ended %v, want %v", w.fx.ended, want)
 	}
 	// At m's own moments: kept back by a move, released when it becomes Urgent through every window, g with it.
 	h := newHarness(t)
@@ -2074,6 +2097,44 @@ func TestKeptBackFollowsTheMain(t *testing.T) {
 	if got := h.maintenanceEntries(g); g.KeptBack || got[len(got)-1] != endedBy(false, "71", CauseUrgent) ||
 		h.db.calls["ListAttachedGroups"] == 0 {
 		t.Errorf("released with m at its own moment: %v, %v", got, h.db.calls)
+	}
+}
+
+// TestWalkSharesTheAttachedUpFront is C-37.FR-3 and FR-7 in the walk of a raised Minimum severity: m, kept back by a
+// window, becomes Urgent and every window lets it through, so its release releases g, attached to it, of another
+// Route, in the same transaction; the walk read g with one statement and shared the membership lock of g's Route up
+// front, before it saved any change, so that no dispatch takes a membership lock below one the walk holds.
+func TestWalkSharesTheAttachedUpFront(t *testing.T) {
+	w := newWindowUpdates(t)
+	w.people()
+	w.window(71, WindowOfRoute, 2, "RTDBAAAAAAAAAA")
+	m, g := w.firing, w.elsewhere
+	w.attach(t, g, m)
+	w.keep.decide = func(x *Group) Decision { return Decision{KeptBack: x.RouteID == 2, Windows: []int64{71}} }
+	w.row(KindMaintenanceWindowKeepBack, 71, "")
+	w.round(t, w.worker)
+	if !g.KeptBack {
+		t.Fatal("g not kept back with m")
+	}
+	w.keep.decide = func(x *Group) Decision {
+		if x.Urgent {
+			return Decision{UrgentPass: true}
+		}
+		return Decision{KeptBack: true, Windows: []int64{71}}
+	}
+	locks, single, reads := len(w.db.reach.locks), w.db.calls["ListAttachedGroups"], w.db.calls["ListAttachedGroupsOf"]
+	var atSave []int64
+	w.db.before["SaveGroup"] = func() { atSave = slices.Clone(w.db.reach.locks[locks:]) }
+	w.clock.Advance(time.Minute)
+	w.request("critical")
+	w.round(t, w.worker)
+	if got := w.maintenanceEntries(g); g.KeptBack || m.KeptBack || got[len(got)-1] != endedBy(false, "71", CauseUrgent) {
+		t.Errorf("released with m: kept back %v, %v", g.KeptBack, got)
+	}
+	if !slices.Contains(atSave, 3) || w.db.calls["ListAttachedGroupsOf"]-reads != 1 ||
+		w.db.calls["ListAttachedGroups"] != single {
+		t.Errorf("route locks before the first save %v; read the attached ones %d and %d times", atSave,
+			w.db.calls["ListAttachedGroupsOf"]-reads, w.db.calls["ListAttachedGroups"]-single)
 	}
 }
 

@@ -826,8 +826,12 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 	if err := d.follow(ctx, q, g, followed, &c, actor, after); err != nil {
 		return err
 	}
-	if err := d.followKeptBack(ctx, q, g, from, kept, followed, &c, after); err != nil {
+	n, err := d.followKeptBack(ctx, q, g, from, kept, followed, &c, after)
+	if err != nil {
 		return err
+	}
+	if b := batchOf(ctx); b != nil {
+		b.followed += n
 	}
 	if release != nil {
 		// The release is a system transition of its own after the change that caused it, so that it records and renders

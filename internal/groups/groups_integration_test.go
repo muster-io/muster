@@ -3909,6 +3909,15 @@ func TestIntegrationAttachedKeptBack(t *testing.T) {
 		if n := e.count(t, `SELECT count(*) FROM open_group_updates`); n != 0 {
 			t.Errorf("%d rows left after the close", n)
 		}
+		// The three of db and pay, which followed main, are counted at the start and at the close.
+		if got := w.logged("maintenance_window_started", win.PublicID); len(got) != 1 ||
+			!strings.Contains(got[0], `"affected_count":4`) {
+			t.Errorf("logged the start %v", got)
+		}
+		if got := w.logged("maintenance_window_ended", win.PublicID); len(got) != 1 ||
+			!strings.Contains(got[0], `"cause":"window_closed","affected_count":4`) {
+			t.Errorf("logged the close %v", got)
+		}
 
 		// Detached while P is active, pay is kept back by it; attached to main, which nothing keeps back, released.
 		if _, err := e.groups.Detach(ctx, ivan, pay); err != nil {
