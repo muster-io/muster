@@ -299,10 +299,12 @@ func TestLifecycleEventTable(t *testing.T) {
 		})
 	}
 	// TestCommandEventTable and TestNoteAddedEvent cover the rows of the Commands (C-10.FR-15), TestTimerEventTable
-	// those of the timers (C-17.FR-11), TestMaintenanceEventTable those of Maintenance windows (C-34.FR-13).
+	// those of the timers (C-17.FR-11), TestMaintenanceEventTable those of Maintenance windows (C-34.FR-13), and
+	// TestAttachEventTable those of Attach and Detach (C-37.FR-15).
 	for _, e := range []Event{EventAcknowledged, EventTakeover, EventUnresolved, EventSnoozed, EventUnsnoozed,
 		EventNoteAdded, EventAckTimeout, EventUnclaimed, EventReminder, EventReminderAnswered, EventAutoUnacknowledged,
-		EventNoticesMissed, EventMaintenanceStarted, EventMaintenanceEnded} {
+		EventNoticesMissed, EventMaintenanceStarted, EventMaintenanceEnded, EventAttached, EventAlertGroupAttached,
+		EventStatusFollowed, EventDetached, EventAlertGroupDetached} {
 		produced[e] = true
 	}
 	for _, r := range Table {
@@ -1574,5 +1576,83 @@ func TestMaintenanceEventTable(t *testing.T) {
 	}
 	if n != 5 {
 		t.Errorf("%d rows of the two events", n)
+	}
+}
+
+// TestAttachEventTable is C-37.FR-15 and C-09.FR-22 revised: the five rows of Attach and Detach — attached,
+// status_followed and detached of the kind status, alert_group_attached and alert_group_detached of the kind system —
+// are Quiet without Mentions; Attach and Detach record exactly one entry of each of their four, numbered among the
+// lifecycle events of their Alert Group, the two of the kind system with the system entry of the same name, each
+// naming the other Alert Group, which the Timeline reads back with its title. status_followed is recorded by following
+// (S-203); its row is here.
+func TestAttachEventTable(t *testing.T) {
+	for _, c := range []struct {
+		event  Event
+		kind   Kind
+		system SystemEvent
+	}{
+		{EventAttached, KindStatus, ""}, {EventAlertGroupAttached, KindSystem, SystemAlertGroupAttached},
+		{EventStatusFollowed, KindStatus, ""}, {EventDetached, KindStatus, ""},
+		{EventAlertGroupDetached, KindSystem, SystemAlertGroupDetached},
+	} {
+		if r := rowOf(c.event, VariantAny); r.Kind != c.kind || r.Loudness != Quiet || r.Mentions != nil {
+			t.Errorf("row %+v", r)
+		}
+	}
+	h := newHarness(t)
+	h.people()
+	m, g := h.firing(t, "main"), h.firing(t, "g")
+	if _, err := h.svc.Attach(t.Context(), bobAttacher, g.PublicID, m.PublicID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.Detach(t.Context(), bobAttacher, g.PublicID); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		group  *dbgen.LockGroupsRow
+		other  *dbgen.LockGroupsRow
+		event  Event
+		kind   string
+		system string
+	}{
+		{g, m, EventAttached, "status", ""}, {g, m, EventDetached, "status", ""},
+		{m, g, EventAlertGroupAttached, "system", "alert_group_attached"},
+		{m, g, EventAlertGroupDetached, "system", "alert_group_detached"},
+	} {
+		e := h.only(t, c.group, c.event)
+		if e.Kind != c.kind || e.SystemEvent.String != c.system || e.Loudness.String != "quiet" ||
+			len(e.Mentions) != 0 || !e.EventSeq.Valid || e.EventSeq.Int64 > c.group.EventSeq ||
+			e.OtherAlertGroupID != i8(c.other.ID) {
+			t.Errorf("%s %+v", c.event, e.InsertTimelineEntryParams)
+		}
+	}
+	page, err := h.svc.Timeline(t.Context(), g.PublicID, TimelineFilter{Limit: 50, Ascending: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var named []string
+	for _, e := range page.Entries {
+		if e.Other != nil {
+			named = append(named, e.Event+" "+e.Other.PublicID+" "+e.Other.Title)
+		}
+	}
+	if want := []string{"attached " + m.PublicID + " " + m.Title, "detached " + m.PublicID + " " + m.Title}; !slices.Equal(
+		named, want) {
+		t.Errorf("the timeline names %v, want %v", named, want)
+	}
+	// An Alert Group summary retention deleted is named by no entry.
+	delete(h.db.groups, m.ID)
+	if page, err = h.svc.Timeline(t.Context(), g.PublicID, TimelineFilter{Limit: 50}); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range page.Entries {
+		if e.Other != nil {
+			t.Errorf("%s names %+v", e.Event, e.Other)
+		}
+	}
+	h.db.groups[m.ID] = m
+	h.db.fail["ListTimelineGroups"] = errors.New("down")
+	if _, err := h.svc.Timeline(t.Context(), g.PublicID, TimelineFilter{Limit: 50}); err == nil {
+		t.Error("a timeline whose alert groups cannot be read")
 	}
 }

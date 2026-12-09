@@ -187,13 +187,19 @@
   [`0066_deliveries_held_by_maintenance`](../../internal/db/migrations/0066_deliveries_held_by_maintenance.up.sql)
   (`deliveries.held_by_maintenance`, the Publications that a Maintenance window holds, and the claim index
   `deliveries_due_v3_idx`, which leaves them out in place of `deliveries_due_v2_idx`, C-34.FR-11,
-  [4.11](#411-delivery)) and
+  [4.11](#411-delivery)),
   [`0067_deliveries_maintenance_release`](../../internal/db/migrations/0067_deliveries_maintenance_release.up.sql)
   (`deliveries.published_after_maintenance_at`, the end of the window that released an Alert Group never published
   before, which the mark of its Root messages names, `deliveries.withheld_reason` with
   `deliveries_withheld_reason_check`, `alert_groups.created_kept_back`, which keeps an Alert Group created kept back
   out of every Storm count once released, and the Thread reply event `maintenance_ended` through
-  `thread_replies_event_v3_check`, C-34.FR-12, FR-17 to FR-19, [4.11](#411-delivery)), in
+  `thread_replies_event_v3_check`, C-34.FR-12, FR-17 to FR-19, [4.11](#411-delivery)) and
+  [`0070_alert_group_attachments`](../../internal/db/migrations/0070_alert_group_attachments.up.sql)
+  (`alert_groups.attached_to_id` and `resolved_with_id`, the main Alert Group an Alert Group is attached to and the one
+  it resolved with, their partial indexes, `timeline_entries.other_alert_group_id`, the Permission
+  `alert-groups:attach`, and the lifecycle events of Attach and Detach through the `_v6` and `_v5` CHECKs of the
+  Timeline, `webhook_events_event_v6_check` and `thread_replies_event_v4_check`, C-37.FR-1 to FR-4, FR-15, FR-16,
+  [4.9](#49-alert-groups-alerts-inside-them-and-the-timeline); provisional number, after 0067), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -1407,6 +1413,7 @@ Columns by concern:
 | Counters | `firing_alert_count`, `resolved_alert_count`, `reopen_count`, `event_seq` |
 | Timers | `first_published_at` (filled by migration 0007 for Alert Groups published before it was set: the earliest `deliveries.published_at` or delivered `webhook_events.delivered_at`; their ack timeout starts at their next transition into firing), `ack_timeout_started_at`, `ack_timeout_notices_sent`, `unclaimed`, `reminders_sent`, `reminders_unanswered`, `last_reminder_at`, `owner_answered_at`, `chain_generation` (migration 0047: the current start of its Escalation chains, raised by each start and start-over, 0 before the first; [4.18](#418-paging)) |
 | Maintenance | `kept_back` (migration 0065: Maintenance windows keep it back, C-34.FR-6 to FR-9; the windows are the rows of `alert_group_maintenance_windows`; false for every Alert Group before it), `created_kept_back` (migration 0067: windows kept it back when it was created, set by the dispatcher's save of that change and never cleared, so that it counts toward no Storm of its Route, even once released, C-34.FR-12, C-11.FR-6 — the Storm count of the last minute and the calm of a Storm leave out both; false for every Alert Group before it, the default only a change of the catalog) |
+| Attachment | `attached_to_id` (migration 0070: the main Alert Group it is attached to, C-37.FR-1 to FR-4, set by Attach and cleared by Detach, never the Alert Group itself), `resolved_with_id` (migration 0070: the main Alert Group whose resolve resolved it, C-37.FR-6, FR-14); both null for every Alert Group before it, and both `ON DELETE SET NULL`, as `firing_again_after_id`, so that summary retention deletes either Alert Group |
 | Time | `created_at` (start), `last_changed_at` |
 
 Invariants, enforced by `CHECK`:
@@ -1420,7 +1427,11 @@ Invariants, enforced by `CHECK`:
   never on an Alert Group moved to the Default route; a Grace period (`grace_deadline`) only after a person's resolve;
 - `unclaimed` only while `firing` (Unclaimed ends when the Alert Group stops being firing, C-17.FR-3);
 - who made the first acknowledgement (`first_acknowledged_by_user_id`, a User by foreign key) only with
-  `first_acknowledged_at` (`alert_groups_first_acknowledged_by_check`, migration 0045).
+  `first_acknowledged_at` (`alert_groups_first_acknowledged_by_check`, migration 0045);
+- an Alert Group is never attached to itself (`alert_groups_attached_to_check`, migration 0070). That attachment is one
+  level deep, with no cycle, and at most `alert_group.attach_max` per main Alert Group, is the dispatcher's
+  precondition (C-37.FR-2, FR-16), checked with the main Alert Group and then the Alert Group locked: the main Alert
+  Group's lock serializes every Attach to it, which counts its attached Alert Groups on `alert_groups_attached_to_idx`.
 
 `first_acknowledged_at` is set by the first acknowledgement and never changed afterwards — Takeover, Unacknowledge and
 Reopen leave it — and gives the time to acknowledge of the statistics (C-09.FR-15); an Alert Group that was never
@@ -1487,6 +1498,8 @@ Indexes and the queries they serve:
 | trigram GIN on `title` and on `summary` | search by text, case-insensitive, parts of words (`ILIKE '%…%'`) |
 | GIN `jsonb_path_ops` on `common_labels` | label filters, which match the common labels (a label the Alerts do not share counts as absent), so they also work after the details are removed: `=` by containment; `!=`, `=~`, `!~` are filtered row-wise after the other conditions |
 | GIN on `integration_ids` | Integration filter, statistics per Integration (an Alert Group counts for each of its Integrations) |
+| `alert_groups_attached_to_idx` `(org_id, attached_to_id) WHERE attached_to_id IS NOT NULL` | the Alert Groups attached to a main one: the limit of Attach and `attached_count` (C-37.FR-16), the filter `attached_to` of the list (S-206), and the `SET NULL` of a main Alert Group's deletion; partial, so it holds only the attached Alert Groups (migration 0070) |
+| `alert_groups_resolved_with_idx` `(resolved_with_id) WHERE resolved_with_id IS NOT NULL` | the `SET NULL` of `resolved_with_id` when summary retention deletes the main Alert Group, as `alert_groups_firing_again_idx` serves `firing_again_after_id` (migration 0070) |
 
 The list's time range selects Alert Groups whose lifetime overlaps it: `created_at < $to AND (resolved_at IS NULL OR
 resolved_at >= $from)`, written with the status that the resolution `CHECK` ties to `resolved_at` — `status <>
@@ -1531,8 +1544,8 @@ and the Transport (`ui`, `api`, `mattermost`, `telegram`, `bridge`, `slack`, `ga
 recorded; the Transport CHECK is widened as the one of `audit_log` is ([4.13](#413-audit-log)). `CHECK` constraints encode the
 lifecycle event tables: every event has its Timeline kind (`x-event-kinds` of the API specification), a lifecycle
 event always carries loudness and a sequence number, an entry without an event is a `system` entry,
-`moved_to_default_route`, `unknown_team_value`, `destination_joined`, and from 0065 `maintenance_started` and
-`maintenance_ended`, are both, and `mentions` only uses the nine symbolic names, `paged` among them from 0034.
+`moved_to_default_route`, `unknown_team_value`, `destination_joined`, from 0065 `maintenance_started` and
+`maintenance_ended`, and from 0070 `alert_group_attached` and `alert_group_detached`, are both, and `mentions` only uses the nine symbolic names, `paged` among them from 0034.
 Migration 0024 replaced the `CHECK`s of the events, event kinds, system events and the system rule of `0001` by `_v2`
 ones with `team_joined` (kind `alerts`) and `unknown_team_value` (kind `system`, with the same `system_event`), added
 `NOT VALID`, validated in a second transaction and the old ones dropped in a third, and added the columns of the Teams:
@@ -1568,7 +1581,15 @@ ones (`timeline_entries_system_event_v4_check`, `timeline_entries_system_v4_chec
 three transactions, and added `maintenance_window_id`, the Maintenance window an entry of the two names, and `cause`,
 the cause of a `maintenance_ended` (`window_ended`, `window_closed`, `window_changed`, `window_deleted`, `urgent`,
 `team_joined`, `integration_joined`, `moved`, as the API's `MaintenanceEndedCause` lists them); neither has a CHECK or
-a foreign key: the Timeline outlives the window, and later causes need no migration.
+a foreign key: the Timeline outlives the window, and later causes need no migration. Migration 0070 replaced them by
+`_v6` ones (`timeline_entries_event_v6_check`, `timeline_entries_event_kind_v6_check`) and `_v5` ones
+(`timeline_entries_system_event_v5_check`, `timeline_entries_system_v5_check`) with the five lifecycle events of
+Attach and Detach (C-37.FR-15) — `attached`, `status_followed` and `detached` of the kind `status`,
+`alert_group_attached` and `alert_group_detached` of the kind `system` with the `system_event` of the same name — in
+the same three transactions, and added `other_alert_group_id`, the other Alert Group of those events: the main one of
+the three of the kind `status`, the attached one of the two of the kind `system`, which the API names as
+`main_alert_group` and `attached_alert_group`, null once that Alert Group is gone; without a foreign key, as the
+Timeline outlives the summary row.
 
 **`alert_group_maintenance_windows`** (migration 0065) holds the Maintenance windows that keep an Alert Group back
 (C-34.FR-6 to FR-9, FR-21): `org_id`, `alert_group_id` (cascade) and `maintenance_window_id` (`ON DELETE CASCADE`, so
@@ -1871,7 +1892,9 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
   (`thread_replies_event_v3_check` in place of `thread_replies_event_v2_check`, in the three transactions of 0049):
   the one reply of the release of a firing Alert Group, published before a Maintenance window kept it back, that
   nobody owns, in each Destination where it has a Root message (C-34.FR-19); its down migration deletes those
-  replies first.
+  replies first. Migration 0070 adds `attached` and `detached` (`thread_replies_event_v4_check` in place of
+  `thread_replies_event_v3_check`, in the same three transactions), the two lifecycle events of Attach and Detach with
+  a Thread reply (C-37.FR-10, FR-15).
 - **`webhook_events`** — the events-mode queue of outgoing webhooks: one row per lifecycle event and Destination, with
   `sequence` (the Alert Group's `event_seq`: it grows with every lifecycle event, may have gaps on one Destination and
   does not start at 1 for a Destination added to the Route later), `webhook_id` (unique, kept across retries), `notify`,
@@ -1884,8 +1907,9 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
   every lifecycle event; migration 0024 replaced the one of `0001` by `webhook_events_event_v2_check` with
   `team_joined` and `unknown_team_value`, migration 0032 replaced it by `webhook_events_event_v3_check` with
   `destination_joined`, migration 0034 by `webhook_events_event_v4_check` with the five events of the kind
-  `escalation`, and migration 0065 by `webhook_events_event_v5_check` with `maintenance_started` and
-  `maintenance_ended`, each in the three transactions of the Timeline's.
+  `escalation`, migration 0065 by `webhook_events_event_v5_check` with `maintenance_started` and
+  `maintenance_ended`, and migration 0070 by `webhook_events_event_v6_check` with the five events of Attach and Detach,
+  each in the three transactions of the Timeline's.
 - **`delivery_events`** (partitioned by month on `occurred_at`) — what happened while delivering: Publication, possible
   duplicate, Not delivered with its error class and error, delivered late, deleted in the messenger, republished, Thread
   not attached, rejected markup, Broken and recovered, Storm summary, final edit, republished past the edit window

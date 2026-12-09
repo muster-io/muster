@@ -100,6 +100,66 @@ func TestAllowed(t *testing.T) {
 	}
 }
 
+// TestAllowedAttach is C-37.FR-1, C-37.FR-2 and C-10.FR-16 as revised: a caller with alert-groups:attach, a User or a
+// Service account, is offered attach on an open Alert Group that is not attached and has none attached to it, after
+// add_note, as CommandName orders them; an attached Alert Group offers only add_note and detach, whatever its status;
+// a main Alert Group, a resolved one and a caller without the Permission are offered neither. The read of the Alert
+// Group carries them; the list's items read the attachment from S-206.
+func TestAllowedAttach(t *testing.T) {
+	type cmds = []Command
+	attached := func(h *harness, g *dbgen.LockGroupsRow) { g.AttachedToID = i8(h.firing(t, "main").ID) }
+	cases := []struct {
+		name  string
+		setup func(h *harness, g *dbgen.LockGroupsRow)
+		c     Caller
+		want  cmds
+	}{
+		{"firing, attacher", nil, bobAttacher,
+			cmds{CommandAcknowledge, CommandResolve, CommandSnooze, CommandAddNote, CommandAttach}},
+		{"firing, service account", nil, robotAttacher,
+			cmds{CommandResolve, CommandSnooze, CommandAddNote, CommandAttach}},
+		{"firing, responder without the permission", nil, bob,
+			cmds{CommandAcknowledge, CommandResolve, CommandSnooze, CommandAddNote}},
+		{"acknowledged, attacher", func(h *harness, g *dbgen.LockGroupsRow) { h.acknowledge(g) }, bobAttacher,
+			cmds{CommandAcknowledge, CommandUnacknowledge, CommandResolve, CommandSnooze, CommandAddNote,
+				CommandAttach}},
+		{"snoozed, attacher", func(h *harness, g *dbgen.LockGroupsRow) { h.snooze(g, t0.Add(time.Hour), false) },
+			bobAttacher, cmds{CommandAcknowledge, CommandResolve, CommandSnooze, CommandUnsnooze, CommandAddNote,
+				CommandAttach}},
+		{"resolved, attacher", func(_ *harness, g *dbgen.LockGroupsRow) { resolveRow(g) }, bobAttacher,
+			cmds{CommandAddNote}},
+		{"a main alert group, attacher", func(h *harness, g *dbgen.LockGroupsRow) {
+			h.firing(t, "child").AttachedToID = i8(g.ID)
+		}, bobAttacher, cmds{CommandAcknowledge, CommandResolve, CommandSnooze, CommandAddNote}},
+		{"attached and firing, attacher", attached, bobAttacher, cmds{CommandAddNote, CommandDetach}},
+		{"attached and acknowledged, owner", func(h *harness, g *dbgen.LockGroupsRow) {
+			attached(h, g)
+			h.acknowledge(g)
+		}, Caller{Actor: alice.Actor, Transport: alice.Transport, Permissions: attacher},
+			cmds{CommandAddNote, CommandDetach}},
+		{"attached, service account", attached, robotAttacher, cmds{CommandAddNote, CommandDetach}},
+		{"attached, responder without the permission", attached, bob, cmds{CommandAddNote}},
+		{"attached, viewer", attached, carol, cmds{}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.people()
+			g := h.firing(t, "x")
+			if c.setup != nil {
+				c.setup(h, g)
+			}
+			v, err := h.svc.Get(t.Context(), g.PublicID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := v.Allowed(c.c); !slices.Equal(got, c.want) {
+				t.Errorf("allowed %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 // TestOwnerAndSnoozeInReads is C-09.FR-1: getAlertGroup and the items of listAlertGroups carry the Owner, the Snooze
 // end and who set the Snooze as the Commands set them.
 func TestOwnerAndSnoozeInReads(t *testing.T) {

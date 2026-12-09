@@ -108,7 +108,7 @@ SELECT id, public_id, number, route_id, moved_from_route_id, group_key_labels, g
        prior_snoozed_by_service_account_id, grace_deadline, firing_again_after_id, event_seq, created_at,
        last_changed_at, first_acknowledged_at, first_published_at, ack_timeout_started_at, ack_timeout_notices_sent,
        unclaimed, reminders_sent, reminders_unanswered, last_reminder_at, owner_answered_at,
-       first_acknowledged_by_user_id, chain_generation, kept_back
+       first_acknowledged_by_user_id, chain_generation, kept_back, attached_to_id
 FROM alert_groups
 WHERE org_id = @org_id AND id = ANY(@ids::bigint[])
 ORDER BY id
@@ -205,7 +205,8 @@ SET route_id = @route_id, moved_from_route_id = sqlc.narg('moved_from_route_id')
     ack_timeout_notices_sent = @ack_timeout_notices_sent, unclaimed = @unclaimed, reminders_sent = @reminders_sent,
     reminders_unanswered = @reminders_unanswered, last_reminder_at = sqlc.narg('last_reminder_at'),
     owner_answered_at = sqlc.narg('owner_answered_at'), chain_generation = @chain_generation, kept_back = @kept_back,
-    created_kept_back = created_kept_back OR @created_kept_back::boolean
+    created_kept_back = created_kept_back OR @created_kept_back::boolean,
+    attached_to_id = sqlc.narg('attached_to_id')
 WHERE org_id = @org_id AND id = @id;
 
 -- IsActiveUser reports whether a User can still own an Alert Group: a disabled or deleted Owner has no
@@ -291,7 +292,7 @@ INSERT INTO timeline_entries (
     owner_user_id, previous_owner_user_id, snooze_until, fingerprints, replaced_label, label_conflicts, period_from,
     period_to, detail, notice_number, missed_count, team_id, team_rule, team_matcher, team_value, destination_id,
     paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, page_everyone,
-    page_importance, assignees, maintenance_window_id, cause
+    page_importance, assignees, maintenance_window_id, cause, other_alert_group_id
 )
 VALUES (
     @org_id, @public_id, @alert_group_id, @at, @kind, sqlc.narg('event'), sqlc.narg('event_seq'),
@@ -305,7 +306,7 @@ VALUES (
     sqlc.narg('destination_id'), sqlc.narg('paged_user_ids')::bigint[], sqlc.narg('gateway_connection_id'),
     sqlc.narg('escalation_run_id'), sqlc.narg('escalation_chain_id'), sqlc.narg('step_number'),
     sqlc.narg('page_everyone'), sqlc.narg('page_importance'), sqlc.narg('assignees')::jsonb,
-    sqlc.narg('maintenance_window_id')::bigint, sqlc.narg('cause')::text
+    sqlc.narg('maintenance_window_id')::bigint, sqlc.narg('cause')::text, sqlc.narg('other_alert_group_id')::bigint
 );
 
 -- InsertNote records a Note with the event_seq of its note_added lifecycle event (C-10.FR-8).
@@ -448,10 +449,16 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
-        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
+        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending,
+       coalesce(mg.public_id, '')::text AS attached_to_public_id, coalesce(mg.number, 0)::bigint AS attached_to_number,
+       coalesce(mg.title, '')::text AS attached_to_title,
+       (SELECT count(*)
+        FROM alert_groups a
+        WHERE a.org_id = g.org_id AND a.attached_to_id = g.id)::bigint AS attached_count
 FROM alert_groups g
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 JOIN organizations o ON o.id = g.org_id
+LEFT JOIN alert_groups mg ON mg.org_id = g.org_id AND mg.id = g.attached_to_id
 LEFT JOIN LATERAL (SELECT n.public_id, n.number
                    FROM alert_groups n
                    WHERE g.resolved_by_kind = 'user' AND g.moved_from_route_id IS NULL AND n.org_id = g.org_id
@@ -539,7 +546,7 @@ SELECT id, public_id, at, kind, event, event_seq, system_event, loudness, mentio
        previous_owner_user_id, snooze_until, fingerprints, replaced_label, label_conflicts, notice_number,
        missed_count, period_from, period_to, detail, team_id, team_rule, team_matcher, team_value, destination_id,
        paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, assignees,
-       page_everyone, page_importance, maintenance_window_id, cause
+       page_everyone, page_importance, maintenance_window_id, cause, other_alert_group_id
 FROM timeline_entries
 WHERE org_id = @org_id AND alert_group_id = @alert_group_id
   AND (cardinality(@kinds::text[]) = 0 OR kind = ANY(@kinds::text[]))
@@ -555,7 +562,7 @@ SELECT id, public_id, at, kind, event, event_seq, system_event, loudness, mentio
        previous_owner_user_id, snooze_until, fingerprints, replaced_label, label_conflicts, notice_number,
        missed_count, period_from, period_to, detail, team_id, team_rule, team_matcher, team_value, destination_id,
        paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, assignees,
-       page_everyone, page_importance, maintenance_window_id, cause
+       page_everyone, page_importance, maintenance_window_id, cause, other_alert_group_id
 FROM timeline_entries
 WHERE org_id = @org_id AND alert_group_id = @alert_group_id
   AND (cardinality(@kinds::text[]) = 0 OR kind = ANY(@kinds::text[]))
@@ -2259,3 +2266,25 @@ SELECT EXISTS (
     FROM alert_group_maintenance_windows k
     WHERE k.org_id = @org_id AND k.maintenance_window_id = @maintenance_window_id
 )::boolean;
+
+-- CountAttachedGroups counts the Alert Groups attached to the main Alert Group @id (C-37.FR-2, FR-16), from
+-- alert_groups_attached_to_idx: under the lock of the main Alert Group, which every Attach to it takes first, the count
+-- holds until the transaction ends.
+-- name: CountAttachedGroups :one
+SELECT count(*)::bigint
+FROM alert_groups
+WHERE org_id = @org_id AND attached_to_id = @id::bigint;
+
+-- PeekAttachedTo reads, without a lock, the main Alert Group an Alert Group is attached to, 0 for none: a Detach locks
+-- that main Alert Group first and then the Alert Group, and checks again (C-37.FR-3).
+-- name: PeekAttachedTo :one
+SELECT coalesce(attached_to_id, 0)::bigint
+FROM alert_groups
+WHERE org_id = @org_id AND id = @id;
+
+-- ListTimelineGroups names the other Alert Groups of the Timeline entries of Attach and Detach by id, with their
+-- titles; an Alert Group summary retention deleted is missing.
+-- name: ListTimelineGroups :many
+SELECT id, public_id, number, title
+FROM alert_groups
+WHERE org_id = @org_id AND id = ANY(@ids::bigint[]);

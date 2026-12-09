@@ -73,13 +73,15 @@ type Service struct {
 	classify   func(Queries) teams.ClassifyQueries
 	// finalEdits gives the final edits of the open Alert Group updates team_destinations; nil gives none.
 	finalEdits FinalEdits
+	// attachMax is alert_group.attach_max, AttachMax, which each Attach reads in its transaction (C-37.FR-16).
+	attachMax int64
 }
 
 // New returns the Service of the Organization in cfg.
 func New(cfg Config) *Service {
 	s := &Service{orgID: cfg.OrgID, store: cfg.Store, audit: cfg.Audit, clock: cfg.Business, log: cfg.Log,
 		restamp: cfg.Restamp, queries: newQueries, classifier: teams.NewClassifier(cfg.OrgID),
-		classify: classifyQueries}
+		classify: classifyQueries, attachMax: AttachMax}
 	s.d = &dispatcher{orgID: cfg.OrgID, clock: cfg.Business, log: cfg.Log, audit: cfg.Audit,
 		routeIDs: s.routePublicID}
 	return s

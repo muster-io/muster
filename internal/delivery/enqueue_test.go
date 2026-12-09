@@ -42,12 +42,21 @@ var person = groups.Actor{Kind: audit.ActorUser, Transport: audit.TransportUI}
 // alerts_added that removes the acknowledgement of C-36, a Thread reply and a Root message update, and the five of
 // C-34, maintenance_started, a Root message update, and the four of maintenance_ended — firing, the Thread reply of
 // the end of an Alert Group published before, whose release publishes one never published instead, and nothing of its
-// own otherwise, as its release updates the Root messages or publishes them Quietly (C-34.FR-17 to FR-19) — complete
-// the 49; a Loud row of the lifecycle event tables is always a new message and an edit is always Quiet (C-11.FR-7).
-// The loudness and Mentions are the event's, not delivery's: its table keeps only the messenger form.
+// own otherwise, as its release updates the Root messages or publishes them Quietly (C-34.FR-17 to FR-19) — and the
+// five of Attach and Detach of C-37, nothing of their own until S-205, complete the 54; a Loud row of the lifecycle
+// event tables is always a new message and an edit is always Quiet (C-11.FR-7). The loudness and Mentions are the
+// event's, not delivery's: its table keeps only the messenger form.
 func TestTableMatchesLifecycleEvents(t *testing.T) {
-	if len(delivery.Table) != 49 {
+	if len(delivery.Table) != 54 {
 		t.Errorf("%d rows", len(delivery.Table))
+	}
+	for _, e := range []groups.Event{groups.EventAttached, groups.EventAlertGroupAttached, groups.EventStatusFollowed,
+		groups.EventDetached, groups.EventAlertGroupDetached} {
+		if i := slices.IndexFunc(delivery.Table, func(r delivery.Row) bool {
+			return r.Event == e && r.Variant == groups.VariantAny
+		}); i < 0 || delivery.Table[i].Form != delivery.FormNothing {
+			t.Errorf("%s: no row of the form nothing", e)
+		}
 	}
 	for v, form := range map[groups.Variant]delivery.Form{groups.VariantFiring: delivery.FormReply,
 		groups.VariantAcknowledged: delivery.FormNothing, groups.VariantSnoozed: delivery.FormNothing,

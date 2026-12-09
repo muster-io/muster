@@ -554,6 +554,27 @@ func (q *Queries) ClaimOpenGroupUpdate(ctx context.Context, arg ClaimOpenGroupUp
 	return items, nil
 }
 
+const countAttachedGroups = `-- name: CountAttachedGroups :one
+SELECT count(*)::bigint
+FROM alert_groups
+WHERE org_id = $1 AND attached_to_id = $2::bigint
+`
+
+type CountAttachedGroupsParams struct {
+	OrgID int64
+	ID    int64
+}
+
+// CountAttachedGroups counts the Alert Groups attached to the main Alert Group @id (C-37.FR-2, FR-16), from
+// alert_groups_attached_to_idx: under the lock of the main Alert Group, which every Attach to it takes first, the count
+// holds until the transaction ends.
+func (q *Queries) CountAttachedGroups(ctx context.Context, arg CountAttachedGroupsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countAttachedGroups, arg.OrgID, arg.ID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countGroups = `-- name: CountGroups :many
 SELECT g.status, (CASE WHEN $1::boolean THEN g.common_labels END)::jsonb AS common_labels,
        count(*)::bigint AS count
@@ -1119,10 +1140,16 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
-        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
+        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending,
+       coalesce(mg.public_id, '')::text AS attached_to_public_id, coalesce(mg.number, 0)::bigint AS attached_to_number,
+       coalesce(mg.title, '')::text AS attached_to_title,
+       (SELECT count(*)
+        FROM alert_groups a
+        WHERE a.org_id = g.org_id AND a.attached_to_id = g.id)::bigint AS attached_count
 FROM alert_groups g
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 JOIN organizations o ON o.id = g.org_id
+LEFT JOIN alert_groups mg ON mg.org_id = g.org_id AND mg.id = g.attached_to_id
 LEFT JOIN LATERAL (SELECT n.public_id, n.number
                    FROM alert_groups n
                    WHERE g.resolved_by_kind = 'user' AND g.moved_from_route_id IS NULL AND n.org_id = g.org_id
@@ -1192,6 +1219,10 @@ type GetGroupRow struct {
 	NextNoticeKind             string
 	NextNoticeAt               time.Time
 	ReminderPending            bool
+	AttachedToPublicID         string
+	AttachedToNumber           int64
+	AttachedToTitle            string
+	AttachedCount              int64
 }
 
 // GetGroup reads an Alert Group by public_id with its Route, the #N of the Alert Group it fires again after, the
@@ -1249,6 +1280,10 @@ func (q *Queries) GetGroup(ctx context.Context, arg GetGroupParams) (GetGroupRow
 		&i.NextNoticeKind,
 		&i.NextNoticeAt,
 		&i.ReminderPending,
+		&i.AttachedToPublicID,
+		&i.AttachedToNumber,
+		&i.AttachedToTitle,
+		&i.AttachedCount,
 	)
 	return i, err
 }
@@ -1881,7 +1916,7 @@ INSERT INTO timeline_entries (
     owner_user_id, previous_owner_user_id, snooze_until, fingerprints, replaced_label, label_conflicts, period_from,
     period_to, detail, notice_number, missed_count, team_id, team_rule, team_matcher, team_value, destination_id,
     paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, page_everyone,
-    page_importance, assignees, maintenance_window_id, cause
+    page_importance, assignees, maintenance_window_id, cause, other_alert_group_id
 )
 VALUES (
     $1, $2, $3, $4, $5, $6, $7,
@@ -1895,7 +1930,7 @@ VALUES (
     $35, $36::bigint[], $37,
     $38, $39, $40,
     $41, $42, $43::jsonb,
-    $44::bigint, $45::text
+    $44::bigint, $45::text, $46::bigint
 )
 `
 
@@ -1945,6 +1980,7 @@ type InsertTimelineEntryParams struct {
 	Assignees             []byte
 	MaintenanceWindowID   pgtype.Int8
 	Cause                 pgtype.Text
+	OtherAlertGroupID     pgtype.Int8
 }
 
 // InsertTimelineEntry records one Timeline entry: a lifecycle event or a system entry.
@@ -1995,6 +2031,7 @@ func (q *Queries) InsertTimelineEntry(ctx context.Context, arg InsertTimelineEnt
 		arg.Assignees,
 		arg.MaintenanceWindowID,
 		arg.Cause,
+		arg.OtherAlertGroupID,
 	)
 	return err
 }
@@ -5325,7 +5362,7 @@ SELECT id, public_id, at, kind, event, event_seq, system_event, loudness, mentio
        previous_owner_user_id, snooze_until, fingerprints, replaced_label, label_conflicts, notice_number,
        missed_count, period_from, period_to, detail, team_id, team_rule, team_matcher, team_value, destination_id,
        paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, assignees,
-       page_everyone, page_importance, maintenance_window_id, cause
+       page_everyone, page_importance, maintenance_window_id, cause, other_alert_group_id
 FROM timeline_entries
 WHERE org_id = $1 AND alert_group_id = $2
   AND (cardinality($3::text[]) = 0 OR kind = ANY($3::text[]))
@@ -5389,6 +5426,7 @@ type ListTimelineAscRow struct {
 	PageImportance        pgtype.Text
 	MaintenanceWindowID   pgtype.Int8
 	Cause                 pgtype.Text
+	OtherAlertGroupID     pgtype.Int8
 }
 
 // ListTimelineAsc reads the Timeline entries of an Alert Group, oldest first, after a position.
@@ -5453,6 +5491,7 @@ func (q *Queries) ListTimelineAsc(ctx context.Context, arg ListTimelineAscParams
 			&i.PageImportance,
 			&i.MaintenanceWindowID,
 			&i.Cause,
+			&i.OtherAlertGroupID,
 		); err != nil {
 			return nil, err
 		}
@@ -5624,7 +5663,7 @@ SELECT id, public_id, at, kind, event, event_seq, system_event, loudness, mentio
        previous_owner_user_id, snooze_until, fingerprints, replaced_label, label_conflicts, notice_number,
        missed_count, period_from, period_to, detail, team_id, team_rule, team_matcher, team_value, destination_id,
        paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, assignees,
-       page_everyone, page_importance, maintenance_window_id, cause
+       page_everyone, page_importance, maintenance_window_id, cause, other_alert_group_id
 FROM timeline_entries
 WHERE org_id = $1 AND alert_group_id = $2
   AND (cardinality($3::text[]) = 0 OR kind = ANY($3::text[]))
@@ -5688,6 +5727,7 @@ type ListTimelineDescRow struct {
 	PageImportance        pgtype.Text
 	MaintenanceWindowID   pgtype.Int8
 	Cause                 pgtype.Text
+	OtherAlertGroupID     pgtype.Int8
 }
 
 // The Timeline merges three sources by (at, source, id): its entries (source 0), Notes (1) and delivery events (2).
@@ -5754,6 +5794,7 @@ func (q *Queries) ListTimelineDesc(ctx context.Context, arg ListTimelineDescPara
 			&i.PageImportance,
 			&i.MaintenanceWindowID,
 			&i.Cause,
+			&i.OtherAlertGroupID,
 		); err != nil {
 			return nil, err
 		}
@@ -5844,6 +5885,51 @@ func (q *Queries) ListTimelineGateways(ctx context.Context, arg ListTimelineGate
 	for rows.Next() {
 		var i ListTimelineGatewaysRow
 		if err := rows.Scan(&i.ID, &i.PublicID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTimelineGroups = `-- name: ListTimelineGroups :many
+SELECT id, public_id, number, title
+FROM alert_groups
+WHERE org_id = $1 AND id = ANY($2::bigint[])
+`
+
+type ListTimelineGroupsParams struct {
+	OrgID int64
+	Ids   []int64
+}
+
+type ListTimelineGroupsRow struct {
+	ID       int64
+	PublicID string
+	Number   int64
+	Title    string
+}
+
+// ListTimelineGroups names the other Alert Groups of the Timeline entries of Attach and Detach by id, with their
+// titles; an Alert Group summary retention deleted is missing.
+func (q *Queries) ListTimelineGroups(ctx context.Context, arg ListTimelineGroupsParams) ([]ListTimelineGroupsRow, error) {
+	rows, err := q.db.Query(ctx, listTimelineGroups, arg.OrgID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListTimelineGroupsRow{}
+	for rows.Next() {
+		var i ListTimelineGroupsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PublicID,
+			&i.Number,
+			&i.Title,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -6284,7 +6370,7 @@ SELECT id, public_id, number, route_id, moved_from_route_id, group_key_labels, g
        prior_snoozed_by_service_account_id, grace_deadline, firing_again_after_id, event_seq, created_at,
        last_changed_at, first_acknowledged_at, first_published_at, ack_timeout_started_at, ack_timeout_notices_sent,
        unclaimed, reminders_sent, reminders_unanswered, last_reminder_at, owner_answered_at,
-       first_acknowledged_by_user_id, chain_generation, kept_back
+       first_acknowledged_by_user_id, chain_generation, kept_back, attached_to_id
 FROM alert_groups
 WHERE org_id = $1 AND id = ANY($2::bigint[])
 ORDER BY id
@@ -6356,6 +6442,7 @@ type LockGroupsRow struct {
 	FirstAcknowledgedByUserID      pgtype.Int8
 	ChainGeneration                int64
 	KeptBack                       bool
+	AttachedToID                   pgtype.Int8
 }
 
 // LockGroups locks Alert Groups for a change, in id order, so that two transactions never wait for each other. The lock
@@ -6432,6 +6519,7 @@ func (q *Queries) LockGroups(ctx context.Context, arg LockGroupsParams) ([]LockG
 			&i.FirstAcknowledgedByUserID,
 			&i.ChainGeneration,
 			&i.KeptBack,
+			&i.AttachedToID,
 		); err != nil {
 			return nil, err
 		}
@@ -6988,6 +7076,26 @@ func (q *Queries) PageStatistics(ctx context.Context, arg PageStatisticsParams) 
 	return items, nil
 }
 
+const peekAttachedTo = `-- name: PeekAttachedTo :one
+SELECT coalesce(attached_to_id, 0)::bigint
+FROM alert_groups
+WHERE org_id = $1 AND id = $2
+`
+
+type PeekAttachedToParams struct {
+	OrgID int64
+	ID    int64
+}
+
+// PeekAttachedTo reads, without a lock, the main Alert Group an Alert Group is attached to, 0 for none: a Detach locks
+// that main Alert Group first and then the Alert Group, and checks again (C-37.FR-3).
+func (q *Queries) PeekAttachedTo(ctx context.Context, arg PeekAttachedToParams) (int64, error) {
+	row := q.db.QueryRow(ctx, peekAttachedTo, arg.OrgID, arg.ID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const peekGroup = `-- name: PeekGroup :one
 SELECT route_id, grace_deadline
 FROM alert_groups
@@ -7237,8 +7345,9 @@ SET route_id = $1, moved_from_route_id = $2, title = $3,
     ack_timeout_notices_sent = $44, unclaimed = $45, reminders_sent = $46,
     reminders_unanswered = $47, last_reminder_at = $48,
     owner_answered_at = $49, chain_generation = $50, kept_back = $51,
-    created_kept_back = created_kept_back OR $52::boolean
-WHERE org_id = $53 AND id = $54
+    created_kept_back = created_kept_back OR $52::boolean,
+    attached_to_id = $53
+WHERE org_id = $54 AND id = $55
 `
 
 type SaveGroupParams struct {
@@ -7294,6 +7403,7 @@ type SaveGroupParams struct {
 	ChainGeneration                int64
 	KeptBack                       bool
 	CreatedKeptBack                bool
+	AttachedToID                   pgtype.Int8
 	OrgID                          int64
 	ID                             int64
 }
@@ -7354,6 +7464,7 @@ func (q *Queries) SaveGroup(ctx context.Context, arg SaveGroupParams) error {
 		arg.ChainGeneration,
 		arg.KeptBack,
 		arg.CreatedKeptBack,
+		arg.AttachedToID,
 		arg.OrgID,
 		arg.ID,
 	)
