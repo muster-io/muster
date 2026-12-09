@@ -45,7 +45,7 @@ acceptance:
   - "[C-43.FR-18] At 360 CSS pixels wide the Alert Group page shows the Pages by direct message with no horizontal scrolling, in English and in Russian; every new text exists in both, and a missing key fails `make ci` (`phone-width.spec.ts`, the missing-key check of `make ci`)."
 verify: "make ci e2e-web"
 operator_attention: false
-issue: null
+issue: 940
 ---
 
 # S-255. Direct messages in the Timeline, How it went, the Schedule warnings, the Route form, the dashboard and the chains timeline (FE)

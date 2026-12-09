@@ -47,7 +47,7 @@ acceptance:
   - "[C-43.AC-13] In a real browser 360 CSS pixels wide, in English and in Russian, the person adds the action in the editor, sees it in the preview and in words in the profile, and sees a blocked link's warning; an Admin turns the Organization's setting off and the editor shows the action unavailable; no horizontal scrolling; every new text has its Russian, plurals included, and a missing key fails `make ci` (`phone-width.spec.ts`, `notification-rules-editor.spec.ts`, the missing-key check of `make ci`)."
 verify: "make ci e2e-web"
 operator_attention: false
-issue: null
+issue: 939
 ---
 
 # S-254. The action Direct message in the rule editors, the direct-message state of Account links in the profile and the Organization's switch (FE)

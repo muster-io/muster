@@ -58,7 +58,7 @@ acceptance:
   - "[C-11.FR-3] `make load-test` on a lab VM, against `master` in interleaved runs under the e2e lock, shows the Snapshot and delivery figures of NFR-2 unchanged on the common path without direct messages."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 932
 ---
 
 # S-247. Direct messages sent in Telegram by the delivery worker, with their rank, spacing, retries and Not delivered reasons (BE)

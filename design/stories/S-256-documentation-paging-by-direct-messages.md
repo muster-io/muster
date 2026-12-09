@@ -50,7 +50,7 @@ acceptance:
   - "[C-31.FR-1, C-31.FR-3, C-31.FR-6, C-32.FR-10, C-32.FR-12, C-32.FR-17, C-32.FR-19, C-27.FR-8, C-40.FR-6, C-41.FR-2, C-41.FR-3, C-41.FR-4, C-41.FR-5, C-42.FR-8, C-13.FR-5, C-14.FR-7, C-18.FR-4, C-18.FR-6, C-18.FR-10, C-20.FR-1, C-22.FR-8, C-22.FR-12, C-22.FR-21, C-23.FR-3, C-24.FR-8] Every requirement that C-43's \"What changes elsewhere\" gives to the stories gets a dated marker `_Revised for L2 (YYYY-MM-DD):_` — the date of this story's merge — saying what C-43 changes and naming its requirement, keeping the sentence it revises readable; L2.md §3 names the additive bridge capability in NFR-12 and the messages to people's private chats in NFR-7, and §6 gains the row of the L1 requirements C-43 revises (`make docs-check`)."
 verify: "make ci docs-check"
 operator_attention: false
-issue: null
+issue: 941
 ---
 
 # S-256. Documentation: Paging by direct messages

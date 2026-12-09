@@ -59,7 +59,7 @@ acceptance:
   - "[C-42.FR-8] Playing a chain (S-235) shows a direct-message action of a person's rule with its own waits as \"would send a direct message to @{login} in {messenger}\", or as skipped with the reasons this story decides — the Organization's setting off, the link or its Connection deleted, the link no longer qualifying — through the same decision as `ruleDirect`, never as a Mention and never failing the play; the link's unreachable mark joins it with S-253 (`play_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 931
 ---
 
 # S-246. Pages by direct message from Notification rules: the Page kind, the queue, skipped actions, the stop and overdue actions (BE)

@@ -28,7 +28,7 @@ acceptance:
   - "[C-43.FR-13, C-43.AC-10] `Example_directMessagePage` renders a direct message from its `layout` with its buttons and edits it, its output checked; README.md and `doc.go` say what `pages` promises, that an edit should not notify where the messenger allows it, and how a press in a direct message is reported; `make ci conformance` passes, the conformance check from `ghcr.io/muster-io/muster:edge` with `--handle` included, and the release pull request names the feature in its changelog."
 verify: "make ci conformance"
 operator_attention: true
-issue: null
+issue: 936
 ---
 
 # S-251. Pages by direct message in the Go bridge library (BE)

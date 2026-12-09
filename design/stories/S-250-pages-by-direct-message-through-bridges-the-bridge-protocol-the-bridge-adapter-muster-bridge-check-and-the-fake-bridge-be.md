@@ -46,7 +46,7 @@ acceptance:
   - "[C-43.FR-24, C-23.FR-3] The Request log masks the person's `user_external_id` and the direct chat of `sendDirectMessage` and `editDirectMessage` in requests and answers, as a gateway's contact is (`mask_test.go`)."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 935
 ---
 
 # S-250. Pages by direct message through Bridges: the Bridge protocol, the Bridge adapter, muster bridge check and the fake bridge (BE)

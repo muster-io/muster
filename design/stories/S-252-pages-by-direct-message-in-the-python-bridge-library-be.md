@@ -28,7 +28,7 @@ acceptance:
   - "[C-43.FR-13, C-43.AC-10] README.md says what `pages` promises, that an edit should not notify where the messenger allows it, and how a press in a direct message is reported; the library's CI, the conformance check from `ghcr.io/muster-io/muster:edge` with `--handle` included, passes, and the release pull request names the feature in its changelog."
 verify: "make ci conformance"
 operator_attention: true
-issue: null
+issue: 937
 ---
 
 # S-252. Pages by direct message in the Python bridge library (BE)
