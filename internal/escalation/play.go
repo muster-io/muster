@@ -239,8 +239,9 @@ func (s *Service) Player(cfg PlayerConfig) *Player {
 }
 
 // readOnlyOn runs f in a transaction of b made read-only before its first read, so that a write fails it, and
-// REPEATABLE READ, so that all its reads — the chains read by withSteps and their steps read by SnapshotSteps included
-// — see the configuration in one snapshot, as it is when the play is made (C-42.FR-9); it is rolled back at its end.
+// REPEATABLE READ, so that all its reads — the chains read by withSteps and their steps read by SnapshotSteps, and the
+// offers of a play of every offer and the chains resolved after them, included — see the configuration in one
+// snapshot, as it is when the play is made (C-42.FR-9); it is rolled back at its end.
 func readOnlyOn(b db.Beginner) func(ctx context.Context, f func(tx DBTX, q playQueries) error) error {
 	return func(ctx context.Context, f func(tx DBTX, q playQueries) error) error {
 		tx, err := b.Begin(ctx)
@@ -325,8 +326,9 @@ func (p *Player) Offers(ctx context.Context, in OffersInput) ([]PlayOffer, error
 
 // offers are the chains that the Routes naming the Destination name and, where the Route in.Route — any Route without
 // one — delivers to the Teams and runs their chains, those that the Teams naming it name (ListPlayOffers), each whose
-// Severity condition the level meets and that Pages by Mention in the Destination (pagedIn), each from its origin, in
-// the order of ListPlayOffers. A chain that no longer exists or is no longer named when it is resolved is not offered.
+// Severity condition the level meets and that Pages by Mention in the Destination by a step whose own condition the
+// level meets (pagedIn), each from its origin, in the order of ListPlayOffers. A chain that no longer exists or is no
+// longer named when it is resolved is not offered.
 func (r *playReads) offers(ctx context.Context, in OffersInput) ([]PlayOffer, error) {
 	out := []PlayOffer{}
 	dest := canonical(publicid.Destination, in.Destination)
@@ -369,8 +371,9 @@ func (r *playReads) offers(ctx context.Context, in OffersInput) ([]PlayOffer, er
 // pagedIn are the Destinations whose Threads the Pages by Mention of the chain c would be made in at the level, by
 // name, as its play makes them: for a step that Pages the On-call or chosen people the targets of a Page, and for a
 // step for the Team or everyone in the chat the targets of whom teamOf says it Pages, which only a Destination whose
-// Connection can mention it takes; none for a chain whose steps only call through a gateway, send to an outgoing
-// webhook, wait or repeat. Each kind of Page is asked once.
+// Connection can mention it takes; none for a step whose own Severity condition the level does not meet, which the
+// play skips as the engine does (stepSkip), and none for a chain whose steps only call through a gateway, send to an
+// outgoing webhook, wait or repeat. Each kind of Page is asked once.
 func (r *playReads) pagedIn(ctx context.Context, c *playChain, level string) ([]PlayDestination, error) {
 	cp := &chainPlay{r: r, c: c, level: level}
 	owner := int64(0)
@@ -380,6 +383,9 @@ func (r *playReads) pagedIn(ctx context.Context, c *playChain, level string) ([]
 	var asked []groups.PageRequest
 	var targets []groups.PageTarget
 	for _, st := range c.steps {
+		if !routing.SeverityCondition(st.Condition).Meets(level) {
+			continue
+		}
 		var req groups.PageRequest
 		switch st.Kind {
 		case KindPageOnCall, KindPagePeople:

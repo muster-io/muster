@@ -18,9 +18,9 @@ files_touched:
   - internal/api/server.go
   - test/e2e/destination_chain_play_test.go
 acceptance:
-  - "[C-42.FR-7] `listDestinationChainPlayOffers` (`GET /destinations/{id}/chain-play-offers`, with `source_kind`, `source_alert_group_id` and `severity_level`, the source and Severity level as the test takes them) lists the chains that would run on such an Alert Group and Page in this Destination: those that the Routes naming this Destination name and, where the source's Route delivers to the Teams and runs their chains (C-26.FR-2), those that the Teams naming this Destination name, each whose Severity condition that Severity level meets (C-32.FR-2, FR-4, FR-8); each offer names the chain, its origin — the Route or the Team — and the Destinations its Pages would reach; with Routes \"Infrastructure\" naming `devops` and payments naming `payments` it offers both, for `warning` and for `critical` as the conditions say, and offers no chain that Pages only through a gateway, or only in other Destinations (`play_test.go` `TestPlayOffers`, `play_integration_test.go` `TestIntegrationPlayOffers`, `test/e2e/destination_chain_play_test.go` `TestDestinationChainPlayOffers`)."
+  - "[C-42.FR-7] `listDestinationChainPlayOffers` (`GET /destinations/{id}/chain-play-offers`, with `source_kind`, `source_alert_group_id` and `severity_level`, the source and Severity level as the test takes them) lists the chains that would run on such an Alert Group and Page in this Destination: those that the Routes naming this Destination name and, where the source's Route delivers to the Teams and runs their chains (C-26.FR-2), those that the Teams naming this Destination name, each whose Severity condition that Severity level meets (C-32.FR-2, FR-4, FR-8); each offer names the chain, its origin — the Route or the Team — and the Destinations its Pages would reach; with Routes \"Infrastructure\" naming `devops` and payments naming `payments` it offers both, for `warning` and for `critical` as the conditions say, and offers no chain that Pages only through a gateway, only in other Destinations, or only by steps whose own Severity condition the level does not meet (`play_test.go` `TestPlayOffers`, `play_integration_test.go` `TestIntegrationPlayOffers`, `test/e2e/destination_chain_play_test.go` `TestDestinationChainPlayOffers`)."
   - "[C-42.FR-7] The offers work whether or not a step-by-step run of the Destination is going on, with the source and Severity level of their own, and the default Severity level is the source's; the offers read the Routes, the Teams and their Destinations as they are when asked and write nothing (`play_integration_test.go` `TestIntegrationPlayOffers`, `destinations_test.go` `TestDestinationChainPlayOffersAPI`)."
-  - "[C-42.FR-8, C-42.AC-6] `createDestinationChainPlay` with `plays` left out plays all the offered chains from one start — read in the play's own transaction, a chain that two Routes name once, from the source's Route where it is one of them, and more than 50 refused with `422` `too_long` at `/plays` — and shows overlapping chains on one timeline ordered by moment, each entry named with its chain; with `plays` naming one it plays only that, with its Destinations as the offer names them; the start is the business clock's now or a chosen time, so that nights, weekends and Shifts can be checked: from the Saturday 03:00 of the Team's time zone the timeline reads \"+0 min · devops · Step 1 · would Page @ivan (On-call of devops, Main) normally in the Threads of infra-critical and infra-notice\", \"+0 min · payments · Step 1 · skipped: only during Working hours\", \"+10 min · devops · Step 3 · would call @ivan through Phone gateway\", \"+10 min · payments · Step 3 · would Page @petr importantly: Page not delivered, @petr has no linked Mattermost account\" and \"+25 min · the chains have run out: Unclaimed\" (`play_test.go` `TestPlayAll`, `TestPlayAllOneRoute`, `TestPlayAllLimit`, `test/e2e/destination_chain_play_test.go` `TestDestinationChainPlayOffers`)."
+  - "[C-42.FR-8, C-42.AC-6] `createDestinationChainPlay` with `plays` left out plays all the offered chains from one start — read in the play's own transaction, in the one snapshot of all its reads, a chain that two Routes name once, from the source's Route where it is one of them, and more than 50 refused with `422` `too_long` at `/plays` — and shows overlapping chains on one timeline ordered by moment, each entry named with its chain; with `plays` naming one it plays only that, with its Destinations as the offer names them; the start is the business clock's now or a chosen time, so that nights, weekends and Shifts can be checked: from the Saturday 03:00 of the Team's time zone the timeline reads \"+0 min · devops · Step 1 · would Page @ivan (On-call of devops, Main) normally in the Threads of infra-critical and infra-notice\", \"+0 min · payments · Step 1 · skipped: only during Working hours\", \"+10 min · devops · Step 3 · would call @ivan through Phone gateway\", \"+10 min · payments · Step 3 · would Page @petr importantly: Page not delivered, @petr has no linked Mattermost account\" and \"+25 min · the chains have run out: Unclaimed\" (`play_test.go` `TestPlayAll`, `TestPlayAllOneRoute`, `TestPlayAllLimit`, `test/e2e/destination_chain_play_test.go` `TestDestinationChainPlayOffers`)."
   - "[C-42.FR-9, C-42.AC-10] Playing all chains writes no row, sends nothing, counts in no metric and moves neither clock, as S-235 proves for one; it posts nothing in the Thread of any Test message of a step-by-step run — with a run going on, the fake Mattermost server holds the same Thread replies before and after — and its timeline is only the answer of the operation (`play_integration_test.go` `TestIntegrationPlayOffers`, `test/e2e/destination_chain_play_test.go` `TestDestinationChainPlayOffers`)."
   - "[C-42.FR-10, C-42.AC-8] The two operations need `destinations:test`: a Responder and a Viewer get `403` on each, without authentication `401`; playing the chains, one or all, adds no Audit log entry, while each step of a run that sends adds one (`destinations_test.go` `TestDestinationChainPlayOffersAPI`, `TestDestinationChainPlaysAPI`, `test/e2e/destination_chain_play_test.go` `TestDestinationChainPlayOffers`)."
 verify: "make ci test-integration e2e-go"
@@ -68,12 +68,19 @@ issue: 843
   deleted, delivers to the Teams and runs their chains (as `ListChainSources` takes the Teams' chains), those of the
   Teams that are not deleted and name it, each with its Severity condition; each candidate whose condition the level
   meets is resolved as a play resolves it (`resolve`) and offered when its Pages by Mention would be made in this
-  Destination (`pagedIn`: the targets of a Page of the On-call or of people, and for a step for the Team or everyone
-  in the chat those of whom `teamOf` says it Pages, through the play's `PlayTargets`), with every Destination of its
-  Pages; a chain whose steps only call through a gateway, send to a webhook, wait or repeat, or whose Pages go only to
-  other Destinations, is not offered. `Play` with `PlayInput.Destination` and no `Plays` plays every offer, computed in
-  its own transaction (`playsOf`, `MaxPlays` = 50). S-235's `Play` already merges several plays by offset and then by
-  chain name with the Unclaimed moment of the whole selection; nothing else of it changes. The selection is in
+  Destination (`pagedIn`, over the steps whose own Severity condition the level meets, as `stepSkip` skips the others:
+  the targets of a Page of the On-call or of people, and for a step for the Team or everyone in the chat those of whom
+  `teamOf` says it Pages, through the play's `PlayTargets`), with every Destination of its Pages; a chain whose steps
+  only call through a gateway, send to a webhook, wait or repeat, whose Pages go only to other Destinations, or whose
+  only Paging steps are for another Severity level, is not offered. `Play` with `PlayInput.Destination` and no `Plays`
+  plays every offer, computed in its own transaction (`playsOf`, `MaxPlays` = 50). The play's transaction is
+  REPEATABLE READ as well as read-only — its first statement becomes `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ,
+  READ ONLY` instead of S-235's `SET TRANSACTION READ ONLY` —, so that the offers and the chains resolved after them,
+  and every Schedule, rule and Account link a long play reads, come from one snapshot, the configuration "as it is when
+  it is played" (C-42.FR-9): at READ COMMITTED a chain deleted between the offers and their resolution would be
+  refused as `unknown_id` at a `/plays/{i}/chain_id` the request never sent. S-235's `Play` already merges several
+  plays by offset and then by chain name with the Unclaimed moment of the whole selection; nothing else of it changes.
+  The selection is in
   `escalation`, not in `destinations` as first written: it decides "Pages in this Destination" by the play's own
   targets and the engine's `teamOf`, which `destinations` cannot import (the import cycle S-235 notes), and the play of
   every offer must read the offers in the play's transaction; `destinations` keeps only S-235's `PlaySource`, which
@@ -84,9 +91,11 @@ issue: 843
 ## Steps
 
 1. Write the selection of offers (`ListPlayOffers`, `Offers`, `pagedIn`). Check: `play_test.go` `TestPlayOffers` (a
-   Route's and a Team's chain, the source's Route, the Severity condition for `warning` and `critical`, a gateway-only
-   chain, a chain of other Destinations and one for a Team no Destination can mention left out),
-   `play_integration_test.go` `TestIntegrationPlayOffers` (the query on PostgreSQL 14 and 17).
+   Route's and a Team's chain, the source's Route, the Severity condition for `warning` and `critical`, a chain whose
+   Paging steps are for `critical` only offered at `critical` and not at `warning`, a gateway-only chain, a chain of
+   other Destinations and one for a Team no Destination can mention left out), `play_integration_test.go`
+   `TestIntegrationPlayOffers` (the query on PostgreSQL 14 and 17), `TestIntegrationPlay` (the play's transaction is
+   `repeatable read` and read-only).
 2. Play every offer on one timeline (S-235's `Play` already merges several plays). Check: `play_test.go` `TestPlayAll`
    (the order, the chain names, Unclaimed after the last chain), `TestPlayAllOneRoute`, `TestPlayAllLimit`.
 3. Add the spec part and the handler; make `plays` optional. Check: `make generate-check`, `make lint`,
@@ -174,12 +183,16 @@ make lint-arch
   offer in `plays` is therefore refused in that one case; the page plays "All chains" with `plays` left out.
 - "Pages in this Destination" is decided as the play Pages: a step that Pages the On-call or people Pages where the
   chain's Pages by Mention go, and a step for the Team or everyone in the chat only where the Connection can mention
-  whom it Pages; a step's own Severity condition and Working hours are left to the play, which shows them as skips.
+  whom it Pages. A step whose own Severity condition the level does not meet makes no Page, as the engine skips it
+  (`stepSkip`), so a chain named for any level whose only Paging steps are for `critical` is not offered at `warning`,
+  where its play would be nothing but skips (first written as left to the play; changed in review, since such an offer
+  Pages nobody). Working hours depend on the start, which the offers do not take, and stay left to the play, which
+  shows them as skips.
 - The cost: a play of every offer takes at most 50 chains (`MaxPlays`, the limit of `plays`), more being refused with
   `422` `too_long` at `/plays` rather than cut, so that the timeline never silently leaves a chain out; the offers are
   as many as the Routes and Teams naming the Destination name chains, each resolved with a few short reads by `org_id`
   and one read of where its Pages go per kind of Page, in one read-only transaction and only for a holder of
-  `destinations:test`.
+  `destinations:test`; the description of `listDestinationChainPlayOffers` says so.
 
 ## Coverage
 
