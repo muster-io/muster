@@ -74,10 +74,10 @@ issue: 843
   only call through a gateway, send to a webhook, wait or repeat, whose Pages go only to other Destinations, or whose
   only Paging steps are for another Severity level, is not offered. `Play` with `PlayInput.Destination` and no `Plays`
   plays every offer, computed in its own transaction (`playsOf`, `MaxPlays` = 50). The play's transaction is
-  REPEATABLE READ as well as read-only — its first statement becomes `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ,
-  READ ONLY` instead of S-235's `SET TRANSACTION READ ONLY` —, so that the offers and the chains resolved after them,
-  and every Schedule, rule and Account link a long play reads, come from one snapshot, the configuration "as it is when
-  it is played" (C-42.FR-9): at READ COMMITTED a chain deleted between the offers and their resolution would be
+  REPEATABLE READ as well as read-only — S-235's first statement, `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ,
+  READ ONLY` (first written here, moved into S-235 in its review) —, so that the offers and the chains resolved after
+  them, and every Schedule, rule and Account link a long play reads, come from one snapshot, the configuration "as it
+  is when it is played" (C-42.FR-9): at READ COMMITTED a chain deleted between the offers and their resolution would be
   refused as `unknown_id` at a `/plays/{i}/chain_id` the request never sent. S-235's `Play` already merges several
   plays by offset and then by chain name with the Unclaimed moment of the whole selection; nothing else of it changes.
   The selection is in
