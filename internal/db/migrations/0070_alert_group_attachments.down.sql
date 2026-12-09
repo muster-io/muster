@@ -110,7 +110,9 @@ ALTER TABLE timeline_entries
     DROP CONSTRAINT timeline_entries_event_kind_v6_check,
     DROP CONSTRAINT timeline_entries_system_event_v5_check,
     DROP CONSTRAINT timeline_entries_system_v5_check,
-    DROP COLUMN other_alert_group_id;
+    DROP COLUMN other_alert_group_id,
+    DROP COLUMN caused_by_user_id,
+    DROP COLUMN caused_by_service_account_id;
 
 ALTER TABLE webhook_events DROP CONSTRAINT webhook_events_event_v6_check;
 

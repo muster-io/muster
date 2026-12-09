@@ -81,7 +81,8 @@ while the schema is still dirty.
 
 0.2.4
 :   Migration 0070 adds Attach and Detach: the main Alert Group an Alert Group is attached to and the one it resolved
-    with, none after the upgrade, the other Alert Group of their Timeline entries, and the Permission
+    with, none after the upgrade, the other Alert Group of their Timeline entries and the person whose Command an
+    attached Alert Group followed, and the Permission
     `alert-groups:attach`, which Admins and Responders get. Roles get it at once; a Personal access token keeps the
     Permissions it was issued with, so issue a new one to attach. It is expand only: a 0.2.3 replica that still runs
     during a rolling update neither reads nor writes the new columns, and every row it writes satisfies the widened

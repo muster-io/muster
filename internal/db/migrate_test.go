@@ -7032,8 +7032,9 @@ func TestIntegrationDeliveriesMaintenanceRelease(t *testing.T) {
 }
 
 // TestIntegrationAlertGroupAttachments runs 0070 over a database at 67 with three Alert Groups, a delivery, a Timeline
-// entry, an outgoing webhook event and a Thread reply: up keeps them with attached_to_id, resolved_with_id and
-// other_alert_group_id null, adds the validated foreign keys, SET NULL when the main Alert Group is deleted, and
+// entry, an outgoing webhook event and a Thread reply: up keeps them with attached_to_id, resolved_with_id,
+// other_alert_group_id, caused_by_user_id and caused_by_service_account_id null, adds the validated foreign keys, SET
+// NULL when the main Alert Group is deleted, and
 // alert_groups_attached_to_check, which refuses an Alert Group attached to itself, the two partial indexes, and the
 // Permission alert-groups:attach for Admins and Responders only; the CHECKs of the Timeline become validated _v6 and _v5
 // ones that take attached, status_followed and detached of the kind status and alert_group_attached and
@@ -7118,7 +7119,8 @@ func TestIntegrationAlertGroupAttachments(t *testing.T) {
 		}
 		if got := e.count(t, `SELECT count(*) FROM alert_groups
 			WHERE attached_to_id IS NULL AND resolved_with_id IS NULL`) + e.count(t, `SELECT count(*)
-			FROM timeline_entries WHERE other_alert_group_id IS NULL`); got != 4 {
+			FROM timeline_entries WHERE other_alert_group_id IS NULL AND caused_by_user_id IS NULL
+				AND caused_by_service_account_id IS NULL`); got != 4 {
 			t.Errorf("after up: %d alert groups and entries with the new columns null, want 4", got)
 		}
 		checks := func(t *testing.T) string {
@@ -7212,7 +7214,8 @@ func TestIntegrationAlertGroupAttachments(t *testing.T) {
 		}
 		if got := e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
 			AND (table_name, column_name) IN (('alert_groups', 'attached_to_id'), ('alert_groups', 'resolved_with_id'),
-				('timeline_entries', 'other_alert_group_id'))`) + e.count(t, `SELECT count(*) FROM pg_indexes
+				('timeline_entries', 'other_alert_group_id'), ('timeline_entries', 'caused_by_user_id'),
+				('timeline_entries', 'caused_by_service_account_id'))`) + e.count(t, `SELECT count(*) FROM pg_indexes
 			WHERE indexname IN ('alert_groups_attached_to_idx', 'alert_groups_resolved_with_idx')`); got != 0 {
 			t.Errorf("after down: %d columns and indexes of attachments left", got)
 		}

@@ -39,6 +39,7 @@ files_touched:
   - internal/api/server_test.go
   - internal/delivery/enqueue.go
   - internal/delivery/enqueue_test.go
+  - internal/delivery/live_test.go
   - internal/metrics/catalogue.go
   - internal/metrics/metrics_test.go
   - web/src/test/fixtures/alert-groups.ts
@@ -124,7 +125,11 @@ issue: 809
   foreign key, as `alert_groups_firing_again_idx` serves its own. `timeline_entries.other_alert_group_id bigint` names
   the other Alert Group of the five events — the main one of `attached`, `status_followed` and `detached`, the attached
   one of `alert_group_attached` and `alert_group_detached` — without a foreign key, as `maintenance_window_id` has
-  none: the Timeline outlives the summary row. All three columns are null for every existing row. The migration seeds
+  none: the Timeline outlives the summary row. `timeline_entries.caused_by_user_id bigint` and
+  `caused_by_service_account_id bigint` name the person whose Command on the main Alert Group a `status_followed`
+  follows (C-37.FR-5, FR-6: its actor is Muster), filled by S-203, without foreign keys as `actor_user_id` and
+  `actor_service_account_id` have none, so that the capability's one migration carries every column. All five columns
+  are null for every existing row. The migration seeds
   the Permission `alert-groups:attach` for Admin and Responder as `0063` seeds `maintenance:write`, and replaces the
   CHECKs now in master — `timeline_entries_event_v5_check` and `timeline_entries_event_kind_v5_check` by `_v6`,
   `timeline_entries_system_event_v4_check` and `timeline_entries_system_v4_check` by `_v5` (the system entries

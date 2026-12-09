@@ -196,7 +196,8 @@
   `thread_replies_event_v3_check`, C-34.FR-12, FR-17 to FR-19, [4.11](#411-delivery)) and
   [`0070_alert_group_attachments`](../../internal/db/migrations/0070_alert_group_attachments.up.sql)
   (`alert_groups.attached_to_id` and `resolved_with_id`, the main Alert Group an Alert Group is attached to and the one
-  it resolved with, their partial indexes, `timeline_entries.other_alert_group_id`, the Permission
+  it resolved with, their partial indexes, `timeline_entries.other_alert_group_id`, `caused_by_user_id` and
+  `caused_by_service_account_id`, the Permission
   `alert-groups:attach`, and the lifecycle events of Attach and Detach through the `_v6` and `_v5` CHECKs of the
   Timeline, `webhook_events_event_v6_check` and `thread_replies_event_v4_check`, C-37.FR-1 to FR-4, FR-15, FR-16,
   [4.9](#49-alert-groups-alerts-inside-them-and-the-timeline); provisional number, after 0067), in
@@ -1589,7 +1590,11 @@ Attach and Detach (C-37.FR-15) — `attached`, `status_followed` and `detached` 
 the same three transactions, and added `other_alert_group_id`, the other Alert Group of those events: the main one of
 the three of the kind `status`, the attached one of the two of the kind `system`, which the API names as
 `main_alert_group` and `attached_alert_group`, null once that Alert Group is gone; without a foreign key, as the
-Timeline outlives the summary row.
+Timeline outlives the summary row. It also added `caused_by_user_id` and `caused_by_service_account_id`, at most one of
+them set: the User or the Service account whose Command on the main Alert Group a `status_followed` follows — the
+person behind it, and on a resolve its resolver (C-37.FR-5, FR-6), as the entry's actor is Muster — null for a change
+the system made, whose reason the entry carries; without foreign keys, as `actor_user_id` and
+`actor_service_account_id`, and the API names them as `caused_by`.
 
 **`alert_group_maintenance_windows`** (migration 0065) holds the Maintenance windows that keep an Alert Group back
 (C-34.FR-6 to FR-9, FR-21): `org_id`, `alert_group_id` (cascade) and `maintenance_window_id` (`ON DELETE CASCADE`, so
