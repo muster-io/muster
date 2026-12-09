@@ -326,9 +326,10 @@ var AlertGroupTimeToResolve = newHistogram(Definition{
 	Capability: "C-09",
 })
 
-// CommandNames are the command values of muster_commands_total: the Commands of C-10 and "Still on it".
+// CommandNames are the command values of muster_commands_total: the Commands of C-10, "Still on it", and Attach and
+// Detach (C-37.FR-1).
 var CommandNames = []string{"acknowledge", "unacknowledge", "resolve", "unresolve", "snooze", "unsnooze", "add_note",
-	"still_on_it"}
+	"still_on_it", "attach", "detach"}
 
 // Commands counts the Commands run on Alert Groups, by command, Transport and outcome; a bulk command counts each
 // Alert Group.

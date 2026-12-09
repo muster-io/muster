@@ -912,6 +912,24 @@ func TestLive(t *testing.T) {
 				`muster_delivery_queue{destination="DSAAAAAAAAAAA1"}`) {
 				t.Errorf("queue %v", err)
 			}
+			// The Thread reply that the retention prunes, of a delivery of its own, whatever the subtests before left:
+			// lifecycle_rows deletes the replies before each row of delivery.Table, so whether its last row leaves
+			// one depends on the order of the table.
+			l.exec(t, `INSERT INTO deliveries (org_id, destination_id, alert_group_id, state, next_attempt_at,
+				created_at, updated_at)
+				SELECT g.org_id, (SELECT min(d.id) FROM destinations d WHERE d.org_id = g.org_id), g.id, 'delivered',
+				       $1, $1, $1
+				FROM alert_groups g
+				WHERE NOT EXISTS (SELECT 1 FROM deliveries)
+				ORDER BY g.id
+				LIMIT 1`, t0)
+			l.exec(t, `INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event,
+				event_seqs, loudness, state, next_attempt_at, created_at)
+				SELECT org_id, id, alert_group_id, destination_id, 'alerts_added', '{1}', 'quiet', 'sent', $1, $1
+				FROM deliveries
+				WHERE alert_group_id IS NOT NULL
+				ORDER BY id
+				LIMIT 1`, t0)
 			l.exec(t, `UPDATE thread_replies SET state = 'sent', created_at = $1`, t0.AddDate(0, -6, 0))
 			before := l.count(t, `SELECT count(*) FROM thread_replies`)
 			n, err := l.svc.PruneReplies(t.Context(), l.business.Now())

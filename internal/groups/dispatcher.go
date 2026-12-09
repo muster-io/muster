@@ -130,6 +130,7 @@ type Queries interface {
 	ListGroupsTeamIDs(ctx context.Context, arg dbgen.ListGroupsTeamIDsParams) ([]dbgen.ListGroupsTeamIDsRow, error)
 	ListReachEntries(ctx context.Context, arg dbgen.ListReachEntriesParams) ([]dbgen.ListReachEntriesRow, error)
 	SetChainGeneration(ctx context.Context, arg dbgen.SetChainGenerationParams) error
+	attachQueries
 	pageQueries
 	assigneeQueries
 	// Notify sends a live-update hint once the transaction commits.
@@ -305,6 +306,8 @@ type Group struct {
 	// KeptBack says that Maintenance windows keep the Alert Group back (C-34.FR-6 to FR-9); the windows are the rows of
 	// alert_group_maintenance_windows (maintenance.go).
 	KeptBack bool
+	// AttachedToID is the main Alert Group it is attached to, nil while it lives on its own (C-37.FR-1, attach.go).
+	AttachedToID *int64
 
 	// noTeams says that the Alert Group has no Team without reading them: this transaction created it, and no Team
 	// joined it since (joinTeams). An Alert Group read from the database has it unset.
@@ -336,7 +339,7 @@ func groupOf(r dbgen.LockGroupsRow) (*Group, error) {
 		AckTimeoutNoticesSent: r.AckTimeoutNoticesSent,
 		Unclaimed:             r.Unclaimed, RemindersSent: r.RemindersSent, RemindersUnanswered: r.RemindersUnanswered,
 		LastReminderAt: timeOf(r.LastReminderAt), OwnerAnsweredAt: timeOf(r.OwnerAnsweredAt),
-		ChainGeneration: r.ChainGeneration, KeptBack: r.KeptBack,
+		ChainGeneration: r.ChainGeneration, KeptBack: r.KeptBack, AttachedToID: int8Of(r.AttachedToID),
 	}
 	if r.PriorStatus.Valid {
 		g.Prior = &Prior{Status: Status(r.PriorStatus.String), OwnerUserID: int8Of(r.PriorOwnerUserID),
@@ -377,6 +380,7 @@ func (g *Group) saveParams(orgID int64) dbgen.SaveGroupParams {
 		Unclaimed: g.Unclaimed, RemindersSent: g.RemindersSent, RemindersUnanswered: g.RemindersUnanswered,
 		LastReminderAt: timestamptz(g.LastReminderAt), OwnerAnsweredAt: timestamptz(g.OwnerAnsweredAt),
 		ChainGeneration: g.ChainGeneration, KeptBack: g.KeptBack, CreatedKeptBack: g.createdKeptBack,
+		AttachedToID: nullInt(g.AttachedToID),
 	}
 	if g.Prior != nil {
 		p.PriorStatus = pgtype.Text{String: string(g.Prior.Status), Valid: true}
@@ -436,6 +440,9 @@ type entry struct {
 	Window    *int64
 	Cause     MaintenanceCause
 	WindowEnd *time.Time
+	// Other is the other Alert Group of an event of Attach and Detach, by id: the main Alert Group of attached,
+	// status_followed and detached, the attached one of alert_group_attached and alert_group_detached (C-37.FR-15).
+	Other *int64
 }
 
 // change is what one transition does to a locked Alert Group: the entries it records and, for a status change, the
@@ -905,6 +912,7 @@ func (d *dispatcher) record(ctx context.Context, q Queries, g *Group, actor Acto
 		}
 		p.Assignees = assigneesJSON(e.Assignees)
 		p.MaintenanceWindowID, p.Cause = nullInt(e.Window), nonEmpty(string(e.Cause))
+		p.OtherAlertGroupID = nullInt(e.Other)
 		// The gateway of a Command through the Transport gateway names its status entry, such as acknowledged, never
 		// the other entries the same Command records.
 		if actor.Gateway != 0 && e.Page == nil && e.Event != "" && rowOf(e.Event, e.Variant).Kind == KindStatus {

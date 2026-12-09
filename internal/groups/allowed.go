@@ -10,15 +10,23 @@ package groups
 // was not deleted, no newer open Alert Group of its Route and key takes part in grouping, and one of its Alerts still
 // fires — the API still refuses it when that changes before the command arrives. still_on_it is offered only to the
 // Owner, never to a Service account, while a Reminder waits for an answer (C-17.FR-10); add_note in every status to a
-// caller with alert-groups:note.
+// caller with alert-groups:note. Attach is offered to a caller with alert-groups:attach on an Alert Group that is open,
+// not attached and has none attached to it, Detach on an attached one; an attached Alert Group offers only add_note and
+// detach (C-37.FR-1, FR-2, C-10.FR-16 as revised).
 func (v View) Allowed(c Caller) []Command {
 	ack, resolve, snooze := c.can(PermissionAcknowledge), c.can(PermissionResolve), c.can(PermissionSnooze)
+	attach := c.can(PermissionAttach)
 	user := c.user()
 	out := []Command{}
 	add := func(ok bool, cmd Command) {
 		if ok {
 			out = append(out, cmd)
 		}
+	}
+	if v.AttachedTo != nil {
+		add(c.can(PermissionNote), CommandAddNote)
+		add(attach, CommandDetach)
+		return out
 	}
 	switch v.Status {
 	case StatusFiring:
@@ -40,6 +48,7 @@ func (v View) Allowed(c Caller) []Command {
 		add(resolve && v.unresolvable(), CommandUnresolve)
 	}
 	add(c.can(PermissionNote), CommandAddNote)
+	add(attach && v.Status != StatusResolved && v.AttachedCount == 0, CommandAttach)
 	return out
 }
 

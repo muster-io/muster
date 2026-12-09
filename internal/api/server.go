@@ -324,7 +324,7 @@ var implemented = map[string]bool{
 	"GetAlertGroupStatistics": true, "GetAlertGroupActorStatistics": true, "GetAlertTitleStatistics": true,
 	"GetPageStatistics": true, "AcknowledgeAlertGroup": true, "UnacknowledgeAlertGroup": true, "ResolveAlertGroup": true,
 	"UnresolveAlertGroup": true, "SnoozeAlertGroup": true, "UnsnoozeAlertGroup": true, "RunBulkCommand": true,
-	"AnswerReminder": true, "ListSnoozePresets": true,
+	"AnswerReminder": true, "ListSnoozePresets": true, "AttachAlertGroup": true, "DetachAlertGroup": true,
 	"ListAlertGroupNotes": true, "CreateAlertGroupNote": true, "ListUserDirectory": true,
 	"ListAlertGroupDeliveries": true, "ListDestinations": true, "GetDestination": true, "DeleteDestination": true,
 	"PreviewTemplate": true, "ListLookupTables": true, "CreateLookupTable": true, "GetLookupTable": true,

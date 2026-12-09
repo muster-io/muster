@@ -32,7 +32,9 @@ import type {
 import {
   getAcknowledgeAlertGroupResponseMock,
   getAnswerReminderResponseMock,
+  getAttachAlertGroupResponseMock,
   getCreateAlertGroupNoteResponseMock,
+  getDetachAlertGroupResponseMock,
   getGetAlertGroupActorStatisticsResponseMock,
   getGetAlertGroupCountsResponseMock,
   getGetAlertGroupResponseMock,
@@ -54,7 +56,7 @@ import {
   getUnsnoozeAlertGroupResponseMock
 } from './alert-groups.faker';
 
-export { getListAlertGroupsResponseMock, getGetAlertGroupCountsResponseMock, getGetAlertGroupStatisticsResponseMock, getGetAlertGroupActorStatisticsResponseMock, getGetAlertTitleStatisticsResponseMock, getGetPageStatisticsResponseMock, getGetAlertGroupResponseMock, getListAlertGroupAlertsResponseMock, getGetAlertGroupTimelineResponseMock, getListRelatedAlertGroupsResponseMock, getListAlertGroupDeliveriesResponseMock, getAcknowledgeAlertGroupResponseMock, getUnacknowledgeAlertGroupResponseMock, getResolveAlertGroupResponseMock, getUnresolveAlertGroupResponseMock, getSnoozeAlertGroupResponseMock, getUnsnoozeAlertGroupResponseMock, getListAlertGroupNotesResponseMock, getCreateAlertGroupNoteResponseMock, getAnswerReminderResponseMock, getRunBulkCommandResponseMock, getListSnoozePresetsResponseMock } from './alert-groups.faker';
+export { getListAlertGroupsResponseMock, getGetAlertGroupCountsResponseMock, getGetAlertGroupStatisticsResponseMock, getGetAlertGroupActorStatisticsResponseMock, getGetAlertTitleStatisticsResponseMock, getGetPageStatisticsResponseMock, getGetAlertGroupResponseMock, getListAlertGroupAlertsResponseMock, getGetAlertGroupTimelineResponseMock, getListRelatedAlertGroupsResponseMock, getListAlertGroupDeliveriesResponseMock, getAcknowledgeAlertGroupResponseMock, getUnacknowledgeAlertGroupResponseMock, getResolveAlertGroupResponseMock, getUnresolveAlertGroupResponseMock, getSnoozeAlertGroupResponseMock, getUnsnoozeAlertGroupResponseMock, getListAlertGroupNotesResponseMock, getCreateAlertGroupNoteResponseMock, getAnswerReminderResponseMock, getAttachAlertGroupResponseMock, getDetachAlertGroupResponseMock, getRunBulkCommandResponseMock, getListSnoozePresetsResponseMock } from './alert-groups.faker';
 
 
 export const getListAlertGroupsMockHandler = (overrideResponse?: AlertGroupList | ((info: Parameters<Parameters<typeof http.get>[1]>[0]) => Promise<AlertGroupList> | AlertGroupList), options?: RequestHandlerOptions) => {
@@ -297,6 +299,30 @@ export const getAnswerReminderMockHandler = (overrideResponse?: CommandResult | 
   }, options)
 }
 
+export const getAttachAlertGroupMockHandler = (overrideResponse?: CommandResult | ((info: Parameters<Parameters<typeof http.post>[1]>[0]) => Promise<CommandResult> | CommandResult), options?: RequestHandlerOptions) => {
+  return http.post('*/alert-groups/:alertGroupId/attach', async (info: Parameters<Parameters<typeof http.post>[1]>[0]) => {
+
+
+    return HttpResponse.json(overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getAttachAlertGroupResponseMock(),
+      { status: 200
+      })
+  }, options)
+}
+
+export const getDetachAlertGroupMockHandler = (overrideResponse?: CommandResult | ((info: Parameters<Parameters<typeof http.post>[1]>[0]) => Promise<CommandResult> | CommandResult), options?: RequestHandlerOptions) => {
+  return http.post('*/alert-groups/:alertGroupId/detach', async (info: Parameters<Parameters<typeof http.post>[1]>[0]) => {
+
+
+    return HttpResponse.json(overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getDetachAlertGroupResponseMock(),
+      { status: 200
+      })
+  }, options)
+}
+
 export const getRunBulkCommandMockHandler = (overrideResponse?: BulkCommandResult | ((info: Parameters<Parameters<typeof http.post>[1]>[0]) => Promise<BulkCommandResult> | BulkCommandResult), options?: RequestHandlerOptions) => {
   return http.post('*/alert-groups/bulk-commands', async (info: Parameters<Parameters<typeof http.post>[1]>[0]) => {
 
@@ -341,6 +367,8 @@ export const getAlertGroupsMock = () => [
   getListAlertGroupNotesMockHandler(),
   getCreateAlertGroupNoteMockHandler(),
   getAnswerReminderMockHandler(),
+  getAttachAlertGroupMockHandler(),
+  getDetachAlertGroupMockHandler(),
   getRunBulkCommandMockHandler(),
   getListSnoozePresetsMockHandler()
 ]

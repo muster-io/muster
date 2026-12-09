@@ -4194,6 +4194,18 @@
     "actorFromCall": "{{actor}} из звонка через {{gateway}}",
     "actorVia": "{{actor}} через {{transport}}",
     "actorWithToken": "{{actor}} через {{transport}}, токен {{token}}",
+    "attach": {
+      "alertGroupAttached": "К этой группе алертов присоединена #{{number}}",
+      "alertGroupAttachedUnknown": "К этой группе алертов присоединена другая",
+      "alertGroupDetached": "От этой группы алертов отсоединена #{{number}}",
+      "alertGroupDetachedUnknown": "От этой группы алертов отсоединена другая",
+      "attached": "Присоединена к #{{number}}",
+      "attachedUnknown": "Присоединена к основной группе алертов",
+      "detached": "Отсоединена от #{{number}}",
+      "detachedUnknown": "Отсоединена от основной группы алертов",
+      "statusFollowed": "Приняла статус #{{number}}: {{status}}",
+      "statusFollowedUnknown": "Приняла статус основной группы алертов: {{status}}"
+    },
     "deletedActor": "Удалённая учётная запись",
     "delivery": {
       "deletedInMessenger": "Удалена в мессенджере: {{destination}}",

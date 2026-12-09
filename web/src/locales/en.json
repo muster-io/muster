@@ -4020,6 +4020,18 @@
     "actorFromCall": "{{actor}} from a call through {{gateway}}",
     "actorVia": "{{actor}} via {{transport}}",
     "actorWithToken": "{{actor}} via {{transport}}, token {{token}}",
+    "attach": {
+      "alertGroupAttached": "#{{number}} was attached to this Alert Group",
+      "alertGroupAttachedUnknown": "An Alert Group was attached to this one",
+      "alertGroupDetached": "#{{number}} was detached from this Alert Group",
+      "alertGroupDetachedUnknown": "An Alert Group was detached from this one",
+      "attached": "Attached to #{{number}}",
+      "attachedUnknown": "Attached to a main Alert Group",
+      "detached": "Detached from #{{number}}",
+      "detachedUnknown": "Detached from its main Alert Group",
+      "statusFollowed": "Took the status of #{{number}}: {{status}}",
+      "statusFollowedUnknown": "Took the status of its main Alert Group: {{status}}"
+    },
     "deletedActor": "A deleted account",
     "delivery": {
       "deletedInMessenger": "Deleted in the messenger: {{destination}}",

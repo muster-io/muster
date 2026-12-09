@@ -2765,18 +2765,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (67)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (70)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":67`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":70`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":67`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":70`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2792,10 +2792,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (67)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (70)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":67`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":70`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -7026,6 +7026,210 @@ func TestIntegrationDeliveriesMaintenanceRelease(t *testing.T) {
 
 		e.step(t, 1)
 		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 67 {
+			t.Errorf("up again: version %d, dirty %v, %v", v, dirty, err)
+		}
+	})
+}
+
+// TestIntegrationAlertGroupAttachments runs 0070 over a database at 67 with three Alert Groups, a delivery, a Timeline
+// entry, an outgoing webhook event and a Thread reply: up keeps them with attached_to_id, resolved_with_id,
+// other_alert_group_id, caused_by_user_id and caused_by_service_account_id null, adds the validated foreign keys, SET
+// NULL when the main Alert Group is deleted, and
+// alert_groups_attached_to_check, which refuses an Alert Group attached to itself, the two partial indexes, and the
+// Permission alert-groups:attach for Admins and Responders only; the CHECKs of the Timeline become validated _v6 and _v5
+// ones that take attached, status_followed and detached of the kind status and alert_group_attached and
+// alert_group_detached of the kind system with the system entry of the same name only, webhook_events_event_v6_check
+// takes the five events and thread_replies_event_v4_check attached and detached only. Down deletes the entries, events
+// and replies of the five and the Permission with its grants to tokens, keeps the others, restores the CHECKs of 0065
+// and 0067, validated, and drops the rest; up runs again.
+func TestIntegrationAlertGroupAttachments(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, 67)
+		e.exec(t, `INSERT INTO routes (org_id, public_id, name, position, urgent, group_key, reopen_window_seconds,
+			grace_period_seconds, urgent_rise_removes_ack, snooze_durations_seconds, thread_batching_window_seconds,
+			storm_threshold, language, ack_timeout_enabled, ack_timeout_first_interval_seconds, reminders_enabled,
+			reminders_first_interval_seconds, reminders_cap_seconds, auto_unacknowledge, created_at, updated_at)
+			SELECT id, 'RT0000000000AT', 'r', 1, false, '{alertname}', 0, 0, true, '{}', 0, 10, 'en', false, 60,
+				false, 60, 60, false, '2026-12-09', '2026-12-09'
+			FROM organizations`)
+		for _, n := range []string{"1", "2", "3"} {
+			e.exec(t, `INSERT INTO alert_groups (org_id, public_id, number, route_id, group_key_labels,
+				group_key_values, group_key_sha256, title, common_labels, common_annotations, integration_ids, status,
+				severity_level, urgent, created_at, last_changed_at)
+				SELECT org_id, 'AG0000000000A`+n+`', `+n+`, id, '{alertname}', '{}', sha256('`+n+`'), 't', '{}', '{}',
+					'{}', 'firing', 'warning', false, '2026-12-09', '2026-12-09'
+				FROM routes`)
+		}
+		e.exec(t, `INSERT INTO users (org_id, public_id, login, name, role, source, status, created_at, updated_at)
+			SELECT id, 'SR0000000000AT', 'ivan', 'Ivan', 'responder', 'local', 'active', '2026-12-09', '2026-12-09'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO destinations (org_id, public_id, type, name, webhook_mode, webhook_events_config,
+			signing_secret_ciphertext, signing_secret_key_id, signing_secret_updated_at, mentions, limiter_limit,
+			limiter_per_seconds, health, created_at, updated_at)
+			SELECT id, 'DS0000000000AT', 'webhook', 'hook', 'events', '{}', '\x00', 'k1', '2026-12-09', '{}', 1, 1,
+				'healthy', '2026-12-09', '2026-12-09'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO deliveries (org_id, destination_id, alert_group_id, state, urgent, next_attempt_at,
+			created_at, updated_at)
+			SELECT g.org_id, d.id, g.id, 'pending', false, '2026-12-09', '2026-12-09', '2026-12-09'
+			FROM alert_groups g, destinations d WHERE g.number = 1`)
+		e.exec(t, `CREATE TABLE timeline_entries_p202612 PARTITION OF timeline_entries
+			FOR VALUES FROM ('2026-12-01 00:00:00+00') TO ('2027-01-01 00:00:00+00')`)
+		entry := func(publicID, kind, event, system string) string {
+			return `INSERT INTO timeline_entries (org_id, public_id, alert_group_id, at, kind, event, event_seq,
+				system_event, loudness, actor_kind, transport, other_alert_group_id)
+				SELECT org_id, '` + publicID + `', id, '2026-12-09 12:00:00+00', '` + kind + `', ` + event + `, 1, ` +
+				system + `, 'quiet', 'system', 'system', id FROM alert_groups WHERE number = 1`
+		}
+		e.exec(t, `INSERT INTO timeline_entries (org_id, public_id, alert_group_id, at, kind, event, event_seq,
+			loudness, actor_kind, transport)
+			SELECT org_id, 'TE0000000000A0', id, '2026-12-09 12:00:00+00', 'status', 'created', 1, 'loud', 'system',
+				'system' FROM alert_groups WHERE number = 1`)
+		webhook := func(event, id string, sequence int) string {
+			return `INSERT INTO webhook_events (org_id, destination_id, alert_group_id, sequence, webhook_id, event,
+				notify, occurred_at, body, state, next_attempt_at, created_at)
+				SELECT g.org_id, d.id, g.id, ` + strconv.Itoa(sequence) + `, '` + id + `', '` + event + `', false,
+					'2026-12-09', '{}', 'pending', '2026-12-09', '2026-12-09'
+				FROM alert_groups g, destinations d WHERE g.number = 1`
+		}
+		e.exec(t, webhook("created", "wh-1", 1))
+		reply := func(event string) string {
+			return `INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event, event_seqs,
+				loudness, mentions, state, next_attempt_at, created_at)
+				SELECT org_id, id, alert_group_id, destination_id, '` + event + `', '{2}', 'quiet', '{}', 'pending',
+					'2026-12-09', '2026-12-09'
+				FROM deliveries`
+		}
+		e.exec(t, reply("reopened"))
+		refusedBy := func(t *testing.T, sql, constraint string) {
+			t.Helper()
+			_, err := e.d.Pool.Exec(t.Context(), sql)
+			if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.ConstraintName != constraint {
+				t.Errorf("%s: refused by %v, want %s", sql, err, constraint)
+			}
+		}
+		refusedBy(t, `INSERT INTO timeline_entries (org_id, public_id, alert_group_id, at, kind, event, event_seq,
+			loudness, actor_kind, transport)
+			SELECT org_id, 'TE0000000000A9', id, '2026-12-09 12:00:00+00', 'status', 'attached', 2, 'quiet', 'system',
+				'system' FROM alert_groups WHERE number = 1`, "timeline_entries_event_kind_v5_check")
+
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 70 {
+			t.Fatalf("after up: version %d, dirty %v, %v", v, dirty, err)
+		}
+		if got := e.count(t, `SELECT count(*) FROM alert_groups
+			WHERE attached_to_id IS NULL AND resolved_with_id IS NULL`) + e.count(t, `SELECT count(*)
+			FROM timeline_entries WHERE other_alert_group_id IS NULL AND caused_by_user_id IS NULL
+				AND caused_by_service_account_id IS NULL`); got != 4 {
+			t.Errorf("after up: %d alert groups and entries with the new columns null, want 4", got)
+		}
+		checks := func(t *testing.T) string {
+			t.Helper()
+			return e.constraints(t, []string{"alert_groups"}, "alert_groups_attached_to") + " " +
+				e.constraints(t, []string{"alert_groups"}, "alert_groups_resolved_with") + " " +
+				e.constraints(t, []string{"timeline_entries"}, "timeline_entries_event") + " " +
+				e.constraints(t, []string{"timeline_entries"}, "timeline_entries_system") + " " +
+				e.constraints(t, []string{"webhook_events"}, "webhook_events_event") + " " +
+				e.constraints(t, []string{"thread_replies"}, "thread_replies_event")
+		}
+		if got := checks(t); got != "alert_groups.alert_groups_attached_to_check:true "+
+			"alert_groups.alert_groups_attached_to_id_fkey:true alert_groups.alert_groups_resolved_with_id_fkey:true "+
+			"timeline_entries.timeline_entries_event_kind_v6_check:true "+
+			"timeline_entries.timeline_entries_event_v6_check:true "+
+			"timeline_entries.timeline_entries_system_event_v5_check:true "+
+			"timeline_entries.timeline_entries_system_v5_check:true webhook_events.webhook_events_event_v6_check:true "+
+			"thread_replies.thread_replies_event_v4_check:true" {
+			t.Errorf("after up: the CHECKs %q", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM pg_indexes WHERE (indexname = 'alert_groups_attached_to_idx'
+				AND indexdef LIKE '%(org_id, attached_to_id) WHERE (attached_to_id IS NOT NULL)')
+			OR (indexname = 'alert_groups_resolved_with_idx'
+				AND indexdef LIKE '%(resolved_with_id) WHERE (resolved_with_id IS NOT NULL)')`); got != 2 {
+			t.Errorf("%d partial indexes of the attached and resolved-with alert groups, want 2", got)
+		}
+		var allocation string
+		if err := e.d.Pool.QueryRow(t.Context(), `SELECT string_agg(role || ' ' || permission, ', '
+			ORDER BY role, permission) FROM role_permissions WHERE permission = 'alert-groups:attach'`).
+			Scan(&allocation); err != nil {
+			t.Fatal(err)
+		}
+		if want := "admin alert-groups:attach, responder alert-groups:attach"; allocation != want {
+			t.Errorf("the allocation of the Permission is %q, want %q", allocation, want)
+		}
+
+		refusedBy(t, `UPDATE alert_groups SET attached_to_id = id WHERE number = 2`, "alert_groups_attached_to_check")
+		refusedBy(t, `UPDATE alert_groups SET attached_to_id = 999999 WHERE number = 2`,
+			"alert_groups_attached_to_id_fkey")
+		e.exec(t, `UPDATE alert_groups a SET attached_to_id = m.id, resolved_with_id = m.id
+			FROM alert_groups m WHERE a.number = 2 AND m.number = 3`)
+		e.exec(t, `DELETE FROM alert_groups WHERE number = 3`)
+		if got := e.count(t, `SELECT count(*) FROM alert_groups
+			WHERE number = 2 AND attached_to_id IS NULL AND resolved_with_id IS NULL`); got != 1 {
+			t.Error("the deletion of the main alert group left its id on the attached one")
+		}
+		e.exec(t, `UPDATE alert_groups a SET attached_to_id = m.id FROM alert_groups m WHERE a.number = 2 AND m.number = 1`)
+		e.exec(t, entry("TE0000000000A1", "status", "'attached'", "NULL"))
+		e.exec(t, entry("TE0000000000A2", "status", "'status_followed'", "NULL"))
+		e.exec(t, entry("TE0000000000A3", "status", "'detached'", "NULL"))
+		e.exec(t, entry("TE0000000000A4", "system", "'alert_group_attached'", "'alert_group_attached'"))
+		e.exec(t, entry("TE0000000000A5", "system", "'alert_group_detached'", "'alert_group_detached'"))
+		refusedBy(t, entry("TE0000000000A6", "system", "'attached'", "'alert_group_attached'"),
+			"timeline_entries_event_kind_v6_check")
+		refusedBy(t, entry("TE0000000000A7", "status", "'alert_group_attached'", "NULL"),
+			"timeline_entries_event_kind_v6_check")
+		refusedBy(t, entry("TE0000000000A8", "system", "'alert_group_detached'", "'alert_group_attached'"),
+			"timeline_entries_system_v5_check")
+		refusedBy(t, `INSERT INTO timeline_entries (org_id, public_id, alert_group_id, at, kind, system_event,
+			actor_kind, transport)
+			SELECT org_id, 'TE0000000000AA', id, '2026-12-09 12:00:00+00', 'system', 'alert_group_merged', 'system',
+				'system' FROM alert_groups WHERE number = 1`, "timeline_entries_system_event_v5_check")
+		for i, event := range []string{"attached", "alert_group_attached", "status_followed", "detached",
+			"alert_group_detached"} {
+			e.exec(t, webhook(event, "wh-a"+strconv.Itoa(i), i+2))
+		}
+		refusedBy(t, webhook("alert_group_merged", "wh-x", 9), "webhook_events_event_v6_check")
+		e.exec(t, reply("attached"))
+		e.exec(t, reply("detached"))
+		refusedBy(t, reply("status_followed"), "thread_replies_event_v4_check")
+		e.exec(t, `INSERT INTO api_tokens (org_id, public_id, kind, user_id, name, token_hash, created_at)
+			SELECT o.id, 'PT0000000000AT', 'personal', u.id, 't', sha256('t'), '2026-12-09' FROM organizations o, users u`)
+		e.exec(t, `INSERT INTO api_token_permissions (api_token_id, org_id, permission)
+			SELECT id, org_id, p FROM api_tokens, unnest(ARRAY['alert-groups:attach', 'alert-groups:note']) AS p`)
+
+		e.step(t, -1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 67 {
+			t.Fatalf("after down: version %d, dirty %v, %v", v, dirty, err)
+		}
+		if got := checks(t); got != "  timeline_entries.timeline_entries_event_kind_v5_check:true "+
+			"timeline_entries.timeline_entries_event_v5_check:true "+
+			"timeline_entries.timeline_entries_system_event_v4_check:true "+
+			"timeline_entries.timeline_entries_system_v4_check:true webhook_events.webhook_events_event_v5_check:true "+
+			"thread_replies.thread_replies_event_v3_check:true" {
+			t.Errorf("after down: the CHECKs %q", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM timeline_entries`) +
+			e.count(t, `SELECT count(*) FROM webhook_events`) +
+			e.count(t, `SELECT count(*) FROM thread_replies`); got != 3 {
+			t.Errorf("after down: %d entries, events and replies, want those of created and reopened", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
+			AND (table_name, column_name) IN (('alert_groups', 'attached_to_id'), ('alert_groups', 'resolved_with_id'),
+				('timeline_entries', 'other_alert_group_id'), ('timeline_entries', 'caused_by_user_id'),
+				('timeline_entries', 'caused_by_service_account_id'))`) + e.count(t, `SELECT count(*) FROM pg_indexes
+			WHERE indexname IN ('alert_groups_attached_to_idx', 'alert_groups_resolved_with_idx')`); got != 0 {
+			t.Errorf("after down: %d columns and indexes of attachments left", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM permissions WHERE name = 'alert-groups:attach'`) +
+			e.count(t, `SELECT count(*) FROM role_permissions WHERE permission = 'alert-groups:attach'`) +
+			e.count(t, `SELECT count(*) FROM api_token_permissions WHERE permission = 'alert-groups:attach'`); got != 0 {
+			t.Errorf("after down: %d rows of the Permission left", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM api_token_permissions WHERE permission = 'alert-groups:note'`); got != 1 {
+			t.Errorf("after down: the token lost its other grants: %d", got)
+		}
+
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 70 {
 			t.Errorf("up again: version %d, dirty %v, %v", v, dirty, err)
 		}
 	})

@@ -46,4 +46,9 @@ export const LifecycleEvent = {
   assignees_changed: 'assignees_changed',
   maintenance_started: 'maintenance_started',
   maintenance_ended: 'maintenance_ended',
+  attached: 'attached',
+  alert_group_attached: 'alert_group_attached',
+  status_followed: 'status_followed',
+  detached: 'detached',
+  alert_group_detached: 'alert_group_detached',
 } as const;

@@ -5699,6 +5699,91 @@ paths:
           $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+  /alert-groups/{alert_group_id}/attach:
+    post:
+      operationId: attachAlertGroup
+      tags:
+      - Alert groups
+      summary: Attach to a main Alert Group
+      description: 'Attaches the Alert Group to the main Alert Group `main_alert_group_id`, of any Route and Integration of
+        the Organization (C-37.FR-1 to FR-4): it takes the main Alert Group''s status with its Owner and Snooze end, even
+        when that ends its own acknowledgement or Snooze, records `attached`, and the main Alert Group records
+        `alert_group_attached`. Messengers never offer it. A main Alert Group that does not exist in the Organization is
+        `404`; otherwise refused with `409` `command-refused` and the code of the first of these checks that fails, in this
+        order: `attach_to_itself`, `already_resolved`, `already_attached`, `has_attached_alert_groups`, `main_resolved`,
+        `main_is_attached` (`related_alert_group` names the main Alert Group to attach to instead) and
+        `attach_limit_reached` (`alert_group.attach_max`). A Service account may attach.'
+      x-permission: alert-groups:attach
+      x-permission-check: dispatcher
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/AlertGroupId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AttachRequest'
+      responses:
+        '200':
+          description: The outcome and the Alert Group.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /alert-groups/{alert_group_id}/detach:
+    post:
+      operationId: detachAlertGroup
+      tags:
+      - Alert groups
+      summary: Detach from its main Alert Group
+      description: 'The attached Alert Group lives on its own again with the status, Owner and Snooze end it took last
+        (C-37.FR-8), records `detached`, and its main Alert Group records `alert_group_detached`. Messengers never offer
+        it. Refused with `409` `command-refused` and the code `not_attached` for an Alert Group that is not attached.'
+      x-permission: alert-groups:attach
+      x-permission-check: dispatcher
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/AlertGroupId'
+      responses:
+        '200':
+          description: The outcome and the Alert Group.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /alert-groups/bulk-commands:
     post:
       operationId: runBulkCommand
@@ -10744,7 +10829,7 @@ components:
         in: code
         codes:
         - code: already_resolved
-          description: Acknowledge, Resolve or Snooze on a resolved Alert Group.
+          description: Acknowledge, Resolve or Snooze on a resolved Alert Group, or Attach of one.
         - code: not_acknowledged
           description: Unacknowledge on an Alert Group that is not acknowledged.
         - code: not_snoozed
@@ -10766,6 +10851,21 @@ components:
           description: '"Still on it" with no Reminder waiting.'
         - code: owner_must_be_user
           description: 'Acknowledge or "Still on it" from a Service account: an Owner is always a User.'
+        - code: attach_to_itself
+          description: Attach to the Alert Group itself.
+        - code: already_attached
+          description: Attach of an Alert Group attached already; detach it first.
+        - code: has_attached_alert_groups
+          description: Attach of an Alert Group that other Alert Groups are attached to.
+        - code: main_resolved
+          description: Attach to a resolved main Alert Group.
+        - code: main_is_attached
+          description: Attach to a main Alert Group that is attached itself; `related_alert_group` names its main Alert
+            Group, to attach to instead.
+        - code: attach_limit_reached
+          description: Attach to a main Alert Group that has `alert_group.attach_max` attached Alert Groups already.
+        - code: not_attached
+          description: Detach of an Alert Group that is not attached.
       - type: rate-limited
         in: code
         codes:
@@ -10864,6 +10964,10 @@ components:
         number:
           type: integer
           description: The `#N` of the Alert Group.
+        title:
+          type: string
+          description: The title of the Alert Group, where the reference shows it, such as the main Alert Group of an
+            attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.
     Labels:
       type: object
       description: Label names and values.
@@ -10982,6 +11086,7 @@ components:
         | `integrations:read`, `routes:read`, `connections:read`, `destinations:read`, `link-rules:read`, `lookup-tables:read` (Secrets masked) | yes | yes | yes |
         | `teams:read` (Teams, the people in them and their Working hours) | yes | yes | yes |
         | `alert-groups:acknowledge` (also "Still on it"), `alert-groups:resolve`, `alert-groups:snooze`, `alert-groups:note` | yes | yes | no |
+        | `alert-groups:attach` (Attach and Detach) | yes | yes | no |
         | `integrations:write`, `routes:write`, `connections:write`, `destinations:write`, `destinations:test`, `link-rules:write`, `lookup-tables:write`, `templates:preview` | yes | no | no |
         | `teams:write` (Teams and the people in them) | yes | no | no |
         | `schedules:read` (Schedules, Rotation layers, Overrides and the On-call) | yes | yes | yes |
@@ -11004,6 +11109,7 @@ components:
       - alert-groups:resolve
       - alert-groups:snooze
       - alert-groups:note
+      - alert-groups:attach
       - alerts:read
       - integrations:read
       - integrations:write
@@ -15574,8 +15680,12 @@ components:
       - unsnooze
       - still_on_it
       - add_note
+      - attach
+      - detach
       description: The Commands a caller may run on an Alert Group now (`allowed_commands`). `still_on_it` appears while a
-        Reminder is pending and the caller is the Owner; `add_note` while the caller holds `alert-groups:note`. A Service
+        Reminder is pending and the caller is the Owner; `add_note` while the caller holds `alert-groups:note`; `attach`
+        on an open Alert Group that is not attached and has none attached to it, and `detach` on an attached one, while
+        the caller holds `alert-groups:attach`. An attached Alert Group offers only `add_note` and `detach`. A Service
         account is never offered `acknowledge` or `still_on_it`.
     ResolvedBy:
       type: object
@@ -15696,6 +15806,8 @@ components:
       - assignees
       - kept_back
       - maintenance_windows
+      - attached_to
+      - attached_count
       properties:
         id:
           $ref: '#/components/schemas/PublicId'
@@ -15776,6 +15888,17 @@ components:
           description: The Maintenance windows that keep it back, by id; empty while it is not kept back.
           items:
             $ref: '#/components/schemas/MaintenanceWindowRef'
+        attached_to:
+          description: 'The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1);
+            null while it lives on its own. The items of `listAlertGroups` carry null until a later version of 0.2.x
+            reads it there. Changes arrive as the `alert-group` hint.'
+          oneOf:
+          - $ref: '#/components/schemas/AlertGroupRef'
+          - type: 'null'
+        attached_count:
+          type: integer
+          description: How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16); 0 in the
+            items of `listAlertGroups` until a later version of 0.2.x reads it there.
         next_notice:
           description: The next scheduled ack timeout notice or Reminder.
           $ref: '#/components/schemas/NextNotice'
@@ -16685,6 +16808,11 @@ components:
       - assignees_changed
       - maintenance_started
       - maintenance_ended
+      - attached
+      - alert_group_attached
+      - status_followed
+      - detached
+      - alert_group_detached
       x-event-kinds:
         status:
         - created
@@ -16699,6 +16827,9 @@ components:
         - snoozed
         - unsnoozed
         - auto_unacknowledged
+        - attached
+        - status_followed
+        - detached
         alerts:
         - alerts_added
         - alert_replaced
@@ -16721,6 +16852,8 @@ components:
         - destination_joined
         - maintenance_started
         - maintenance_ended
+        - alert_group_attached
+        - alert_group_detached
         escalation:
         - paged
         - page_not_delivered
@@ -16876,6 +17009,12 @@ components:
               that a version without it recorded.
             oneOf:
             - $ref: '#/components/schemas/EntityRef'
+            - type: 'null'
+          main_alert_group:
+            description: The main Alert Group of `attached`, `status_followed` and `detached` (C-37.FR-15), with its
+              title; null once retention deleted it, and for the other entries.
+            oneOf:
+            - $ref: '#/components/schemas/AlertGroupRef'
             - type: 'null'
     TimelineAlertsEntry:
       allOf:
@@ -17050,6 +17189,8 @@ components:
             - destination_joined
             - maintenance_started
             - maintenance_ended
+            - alert_group_attached
+            - alert_group_detached
           event:
             description: Set for lifecycle events of kind `system`.
             $ref: '#/components/schemas/LifecycleEvent'
@@ -17096,6 +17237,13 @@ components:
               Maintenance window; null otherwise.
             oneOf:
             - $ref: '#/components/schemas/TeamRef'
+            - type: 'null'
+          attached_alert_group:
+            description: The Alert Group attached to this one of `alert_group_attached`, or detached from it of
+              `alert_group_detached` (C-37.FR-15), with its title; null once retention deleted it, and for the other
+              entries.
+            oneOf:
+            - $ref: '#/components/schemas/AlertGroupRef'
             - type: 'null'
     MaintenanceEndedCause:
       type:
@@ -17316,6 +17464,14 @@ components:
           minLength: 1
           maxLength: 4000
           description: Optional Note recorded in the same request.
+    AttachRequest:
+      type: object
+      description: The main Alert Group to attach the Alert Group to (C-37.FR-2).
+      required:
+      - main_alert_group_id
+      properties:
+        main_alert_group_id:
+          $ref: '#/components/schemas/PublicId'
     SnoozeRequest:
       type: object
       description: Exactly one of `until`, `no_end` and `preset`; none or more than one is `422` `one_of_required`, and a
@@ -22351,6 +22507,11 @@ components:
       - assignees_changed
       - maintenance_started
       - maintenance_ended
+      - attached
+      - alert_group_attached
+      - status_followed
+      - detached
+      - alert_group_detached
       - test
     WebhookMentionTarget:
       type: object

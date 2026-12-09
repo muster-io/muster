@@ -79,6 +79,56 @@ After a recovery from a failed migration below, run [`muster doctor`](../operati
 line is `WARN` while migrations remain, `OK` once `muster migrate` or a replica's start has applied them, and `FAIL`
 while the schema is still dirty.
 
+0.2.4
+:   Migration 0070 adds Attach and Detach: the main Alert Group an Alert Group is attached to and the one it resolved
+    with, none after the upgrade, the other Alert Group of their Timeline entries and the person whose Command an
+    attached Alert Group followed, and the Permission
+    `alert-groups:attach`, which Admins and Responders get. Roles get it at once; a Personal access token keeps the
+    Permissions it was issued with, so issue a new one to attach. It is expand only: a 0.2.3 replica that still runs
+    during a rolling update neither reads nor writes the new columns, and every row it writes satisfies the widened
+    CHECKs. It runs in four transactions under a `lock_timeout` of 5 seconds: the first adds the columns, the foreign
+    keys and the new CHECKs, the second builds two small partial indexes on `alert_groups` under a `statement_timeout`
+    of 5 minutes, the third validates the foreign keys and the CHECKs, the fourth drops the CHECKs they replace. A
+    failure leaves the schema recorded as dirty at version 70. To recover, with the same database role as Muster:
+
+    1. Check whether the first transaction took effect:
+
+        ```sql
+        SELECT count(*) FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = 'alert_groups' AND column_name = 'attached_to_id';
+        ```
+
+    2. If it returns 0, clear the failed attempt: `UPDATE schema_migrations SET version = 67, dirty = false;`.
+    3. If it returns 1, finish the other transactions and clear the mark:
+
+        ```sql
+        CREATE INDEX IF NOT EXISTS alert_groups_attached_to_idx
+            ON alert_groups (org_id, attached_to_id) WHERE attached_to_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS alert_groups_resolved_with_idx
+            ON alert_groups (resolved_with_id) WHERE resolved_with_id IS NOT NULL;
+        ALTER TABLE alert_groups VALIDATE CONSTRAINT alert_groups_attached_to_id_fkey;
+        ALTER TABLE alert_groups VALIDATE CONSTRAINT alert_groups_resolved_with_id_fkey;
+        ALTER TABLE alert_groups VALIDATE CONSTRAINT alert_groups_attached_to_check;
+        ALTER TABLE timeline_entries VALIDATE CONSTRAINT timeline_entries_event_v6_check;
+        ALTER TABLE timeline_entries VALIDATE CONSTRAINT timeline_entries_event_kind_v6_check;
+        ALTER TABLE timeline_entries VALIDATE CONSTRAINT timeline_entries_system_event_v5_check;
+        ALTER TABLE timeline_entries VALIDATE CONSTRAINT timeline_entries_system_v5_check;
+        ALTER TABLE webhook_events VALIDATE CONSTRAINT webhook_events_event_v6_check;
+        ALTER TABLE thread_replies VALIDATE CONSTRAINT thread_replies_event_v4_check;
+        ALTER TABLE timeline_entries DROP CONSTRAINT IF EXISTS timeline_entries_event_v5_check,
+            DROP CONSTRAINT IF EXISTS timeline_entries_event_kind_v5_check,
+            DROP CONSTRAINT IF EXISTS timeline_entries_system_event_v4_check,
+            DROP CONSTRAINT IF EXISTS timeline_entries_system_v4_check;
+        ALTER TABLE webhook_events DROP CONSTRAINT IF EXISTS webhook_events_event_v5_check;
+        ALTER TABLE thread_replies DROP CONSTRAINT IF EXISTS thread_replies_event_v3_check;
+        UPDATE schema_migrations SET dirty = false;
+        ```
+
+    4. Start the 0.2.4 replica again, or run `muster migrate`.
+
+    A 0.2.3 replica that starts after this migration refuses schema 70 with `schema_too_new`, so going back to 0.2.3
+    needs the database backup taken before the upgrade, as [Upgrades](../operations/upgrades.md) describes.
+
 0.2.3
 :   Migration 0063 adds the Maintenance windows of Integrations, Routes and Teams, none after the upgrade, and the
     Permissions `maintenance:read`, which every Role gets, and `maintenance:write`, which Admins and Responders get.

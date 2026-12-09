@@ -67,8 +67,10 @@ type Row struct {
 // back (publication.go, C-34.FR-17 to FR-19): firing, it is the Thread reply "The Maintenance window ended: still
 // firing, {N} alerts" of an Alert Group published before the window, whose Root messages are updated, and the
 // Publication of one never published, which is no row of this table; acknowledged, snoozed or resolved, its Root
-// messages are updated or it is published Quietly. Whether a Publication or a Thread reply of a row is Loud is the
-// event's (Row).
+// messages are updated or it is published Quietly. The five events of Attach and Detach (C-37.FR-15) show nothing of
+// their own until the line of an attached Alert Group and its Thread replies come (S-205); the Root messages still
+// follow the status an Attach changes, as they follow any Desired state. Whether a Publication or a Thread reply of a
+// row is Loud is the event's (Row).
 var Table = []Row{
 	{groups.EventCreated, groups.VariantAny, FormPublication},
 	{groups.EventAlertsAdded, groups.VariantFiring, FormReply},
@@ -119,6 +121,11 @@ var Table = []Row{
 	{groups.EventReminderAnswered, groups.VariantAny, FormNothing},
 	{groups.EventAutoUnacknowledged, groups.VariantAny, FormReply},
 	{groups.EventNoticesMissed, groups.VariantAny, FormReply},
+	{groups.EventAttached, groups.VariantAny, FormNothing},
+	{groups.EventAlertGroupAttached, groups.VariantAny, FormNothing},
+	{groups.EventStatusFollowed, groups.VariantAny, FormNothing},
+	{groups.EventDetached, groups.VariantAny, FormNothing},
+	{groups.EventAlertGroupDetached, groups.VariantAny, FormNothing},
 }
 
 // EventRow is a row of the Loud/Quiet table of delivery events (reference.md, Loud and Quiet): what delivery

@@ -782,6 +782,100 @@ func TestTimelineMaintenanceAPI(t *testing.T) {
 	}
 }
 
+// TestAttachedToAPI is C-37.FR-1 and C-37.FR-16 on the API: an Alert Group carries attached_to, null while it lives on
+// its own and its main Alert Group with its title while attached, and attached_count; allowed_commands lists detach for
+// an attached one and attach for one on its own, in the order of CommandName.
+func TestAttachedToAPI(t *testing.T) {
+	x, fg, _ := newAlertGroupsAPI(t)
+	ft := x.srv.tokens.(*fakeTokens)
+	ft.idents["mstr_pat_attach"] = &auth.Identity{Session: ft.idents[fullToken].Session,
+		Permissions: []auth.Permission{"alert-groups:read", "alert-groups:note", "alert-groups:attach"},
+		Transport:   audit.TransportAPI, Token: &auth.Token{ID: 44, Name: "attach"}}
+	fg.view.Status, fg.view.Resolution = groups.StatusFiring, nil
+	a := x.as(t, "mstr_pat_attach", http.MethodGet, "/api/v1/alert-groups/"+groupID, "")
+	if a.status != http.StatusOK || !strings.Contains(string(a.body), `"attached_to":null`) ||
+		!strings.Contains(string(a.body), `"attached_count":0`) ||
+		!strings.Contains(string(a.body), `"allowed_commands":["add_note","attach"]`) {
+		t.Errorf("on its own = %d %s", a.status, a.body)
+	}
+	fg.view.AttachedCount = 2
+	a = x.as(t, "mstr_pat_attach", http.MethodGet, "/api/v1/alert-groups/"+groupID, "")
+	if a.status != http.StatusOK || !strings.Contains(string(a.body), `"attached_count":2`) ||
+		!strings.Contains(string(a.body), `"allowed_commands":["add_note"]`) {
+		t.Errorf("a main alert group = %d %s", a.status, a.body)
+	}
+	fg.view.AttachedCount = 0
+	fg.view.AttachedTo = &groups.GroupRef{PublicID: "AGBBBBBBBBBBBB", Number: 1287, Title: "PostgresPrimaryDown"}
+	a = x.as(t, "mstr_pat_attach", http.MethodGet, "/api/v1/alert-groups/"+groupID, "")
+	if a.status != http.StatusOK || !strings.Contains(string(a.body),
+		`"attached_to":{"id":"AGBBBBBBBBBBBB","number":1287,"title":"PostgresPrimaryDown"}`) ||
+		!strings.Contains(string(a.body), `"attached_count":0`) ||
+		!strings.Contains(string(a.body), `"allowed_commands":["add_note","detach"]`) {
+		t.Errorf("attached = %d %s", a.status, a.body)
+	}
+	a = x.as(t, groupsReader, http.MethodGet, "/api/v1/alert-groups", "")
+	if a.status != http.StatusOK || !strings.Contains(string(a.body), `"attached_to":{"id":"AGBBBBBBBBBBBB"`) {
+		t.Errorf("list = %d %s", a.status, a.body)
+	}
+	if r := alertGroupRefOf(groups.GroupRef{PublicID: "AGBBBBBBBBBBBB", Number: 3}); r.Title != nil {
+		t.Errorf("a reference without a title %+v", r)
+	}
+}
+
+// TestTimelineAttachAPI is C-37.FR-15 and C-09.FR-22 on the API: attached, status_followed and detached are status
+// entries naming their main Alert Group with its title in main_alert_group, null once it is gone;
+// alert_group_attached and alert_group_detached are system entries with their event naming the attached Alert Group in
+// attached_alert_group; the other entries carry neither field.
+func TestTimelineAttachAPI(t *testing.T) {
+	ivan := &groups.ActorRef{Kind: "user", PublicID: "SRAAAAAAAAAAJ1", Name: "Ivan", Login: "ivan"}
+	actor := groups.TimelineActor{Kind: "user", Ref: ivan, Transport: "api"}
+	main := &groups.GroupRef{PublicID: "AGBBBBBBBBBBBB", Number: 1287, Title: "PostgresPrimaryDown"}
+	entry := func(kind groups.Kind, event string, other *groups.GroupRef) string {
+		t.Helper()
+		e := groups.TimelineEntry{PublicID: "TEAAAAAAAAAAT1", At: t0, Kind: kind, Event: event, Actor: actor,
+			Loudness: groups.Quiet, Mentions: []string{}, From: groups.StatusFiring, To: groups.StatusAcknowledged,
+			Owner: ivan, Other: other}
+		if kind == groups.KindSystem {
+			e.System = event
+		}
+		v, err := timelineEntryOf(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(v)
+		return string(raw)
+	}
+	const named = `{"id":"AGBBBBBBBBBBBB","number":1287,"title":"PostgresPrimaryDown"}`
+	for _, event := range []string{"attached", "status_followed", "detached"} {
+		got := entry(groups.KindStatus, event, main)
+		for _, want := range []string{`"kind":"status"`, `"event":"` + event + `"`, `"loudness":"quiet"`,
+			`"mentions":[]`, `"main_alert_group":` + named, `"to_status":"acknowledged"`} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s lacks %s: %s", event, want, got)
+			}
+		}
+		if gone := entry(groups.KindStatus, event, nil); !strings.Contains(gone, `"main_alert_group":null`) {
+			t.Errorf("%s of a main alert group gone: %s", event, gone)
+		}
+	}
+	for _, event := range []string{"alert_group_attached", "alert_group_detached"} {
+		got := entry(groups.KindSystem, event, main)
+		for _, want := range []string{`"kind":"system"`, `"system_event":"` + event + `"`, `"event":"` + event + `"`,
+			`"attached_alert_group":` + named} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s lacks %s: %s", event, want, got)
+			}
+		}
+		if strings.Contains(got, "main_alert_group") {
+			t.Errorf("%s names a main alert group: %s", event, got)
+		}
+	}
+	if other := entry(groups.KindStatus, "acknowledged", nil) + entry(groups.KindSystem, "destination_joined", nil); strings.Contains(
+		other, "main_alert_group") || strings.Contains(other, "attached_alert_group") {
+		t.Errorf("another entry %s", other)
+	}
+}
+
 // TestAlertGroupNotesAPI is listAlertGroupNotes and createAlertGroupNote (C-10.FR-8, C-04.AC-6, C-10.AC-18): the
 // Notes by cursor with their author, readable with alert-groups:read; a Note created through the dispatcher, which
 // checks alert-groups:note, so a reader is refused with 403; a Note longer than alert_group.note_max_length is

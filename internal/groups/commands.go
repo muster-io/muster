@@ -37,6 +37,10 @@ const (
 	CommandUnsnooze      Command = "unsnooze"
 	CommandStillOnIt     Command = "still_on_it"
 	CommandAddNote       Command = "add_note"
+	// CommandAttach and CommandDetach put an Alert Group under a main Alert Group and let it live on its own again
+	// (C-37.FR-1, attach.go).
+	CommandAttach Command = "attach"
+	CommandDetach Command = "detach"
 )
 
 // The Permissions of the Commands (reference.md, Permissions).
@@ -45,6 +49,7 @@ const (
 	PermissionResolve     auth.Permission = "alert-groups:resolve"
 	PermissionSnooze      auth.Permission = "alert-groups:snooze"
 	PermissionNote        auth.Permission = "alert-groups:note"
+	PermissionAttach      auth.Permission = "alert-groups:attach"
 )
 
 // Permission is the Permission the Command needs.
@@ -56,6 +61,8 @@ func (c Command) Permission() auth.Permission {
 		return PermissionResolve
 	case CommandAddNote:
 		return PermissionNote
+	case CommandAttach, CommandDetach:
+		return PermissionAttach
 	default:
 		return PermissionSnooze
 	}
@@ -76,6 +83,10 @@ const (
 	ActionNoteAdded      = "alert_group.note_added"
 	// ActionReminderAnswered is "Still on it" (C-17.FR-10).
 	ActionReminderAnswered = "alert_group.reminder_answered"
+	// ActionAttached and ActionDetached are Attach and Detach, on the Alert Group, naming its main Alert Group in the
+	// details (C-37.FR-1).
+	ActionAttached = "alert_group.attached"
+	ActionDetached = "alert_group.detached"
 )
 
 // The refusal codes of command-refused (C-10.FR-2), forbidden for a missing Permission, and the codes of the other
@@ -95,6 +106,14 @@ const (
 	CodeNotFound              = "not_found"
 	CodeNotOwner              = "not_owner"
 	CodeNoReminderPending     = "no_reminder_pending"
+	// The refusals of Attach, in the order of C-37.FR-2, and of Detach.
+	CodeAttachToItself     = "attach_to_itself"
+	CodeAlreadyAttached    = "already_attached"
+	CodeHasAttachedGroups  = "has_attached_alert_groups"
+	CodeMainResolved       = "main_resolved"
+	CodeMainIsAttached     = "main_is_attached"
+	CodeAttachLimitReached = "attach_limit_reached"
+	CodeNotAttached        = "not_attached"
 )
 
 // The field codes of the requests of Commands.
@@ -116,6 +135,11 @@ var messages = map[string]string{
 	CodeNotOwner:              "only the Owner answers a Reminder",
 	CodeOwnedByOther:          "owned by another user",
 	CodeNoReminderPending:     "no Reminder waits for an answer",
+	CodeAttachToItself:        "an Alert Group cannot be attached to itself",
+	CodeAlreadyAttached:       "already attached to a main Alert Group; detach it first",
+	CodeHasAttachedGroups:     "other Alert Groups are attached to it; it cannot be attached itself",
+	CodeMainResolved:          "the main Alert Group is resolved",
+	CodeNotAttached:           "not attached",
 }
 
 // Caller is who runs a Command and how: a User — through the web session, or a Personal access token, which acts as
@@ -168,10 +192,12 @@ type Result struct {
 	Group   View
 }
 
-// GroupRef names an Alert Group by public_id and #N.
+// GroupRef names an Alert Group by public_id and #N, and by its title where a reference shows it, such as the main
+// Alert Group of an attached one (C-37.FR-12); empty elsewhere.
 type GroupRef struct {
 	PublicID string
 	Number   int64
+	Title    string
 }
 
 // RefusedError is a Command whose precondition does not hold or whose caller cannot take part (409
@@ -544,6 +570,8 @@ func (s *Service) transition(ctx context.Context, q Queries, c Caller, cmd Comma
 			note = newNote(*a.note)
 		}
 		return addNote{note: note}, nil
+	case CommandAttach, CommandDetach:
+		// They change two Alert Groups and run through pair (attach.go).
 	}
 	return nil, fmt.Errorf("unknown command %q", cmd)
 }
