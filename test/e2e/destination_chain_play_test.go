@@ -319,6 +319,7 @@ func TestDestinationChainPlay(t *testing.T) {
 	// C-42.FR-10, C-42.AC-8: the Permission and the refusals.
 	_, responder := personWithToken(t, admin, r.App, "rita", "responder")
 	_, viewer := personWithToken(t, admin, r.App, "victor", "viewer")
+	beforeAudit = h.count(t, `SELECT count(*) FROM audit_log`)
 	ok := apiclient.DestinationChainPlayRequest{Source: example,
 		Plays: []apiclient.ChainPlayChoice{{ChainId: devops, RouteId: &route}}}
 	for name, c := range map[string]*patClient{"responder": &responder, "viewer": &viewer} {
