@@ -284,6 +284,41 @@ func TestWebhookStepFailures(t *testing.T) {
 	}
 }
 
+// TestWebhookStepOwner is C-15.FR-2 for a run's events: the person who runs the test is the `owner` of its Alert Group
+// while they own it, by the id, name and login of the actor; the example people are no Users, so an Alert Group they
+// own has none, nor has one whose actor could not be read, nor one without an Owner.
+func TestWebhookStepOwner(t *testing.T) {
+	id, name, login := "SRAAAAAAAAAAA5", "Anna", "anna"
+	read := Actor{Kind: "user", ID: &id, Name: &name, Login: &login}
+	ack, _ := messages.TestStepSource(newTesterEnv(t).in.Source, messages.StepAcknowledge,
+		messages.TestPeople{Runner: "Anna"}, "critical", t0)
+	taken, _ := messages.TestStepSource(ack, messages.StepTakeover, messages.TestPeople{Runner: "Anna"}, "critical", t0)
+	sa, _ := messages.TestStepSource(ack, messages.StepAcknowledge, messages.TestPeople{Runner: "ci",
+		ServiceAccount: true}, "critical", t0)
+	fired, _ := messages.TestStepSource(ack, messages.StepUnresolve, messages.TestPeople{Runner: "Anna"}, "critical", t0)
+	for _, c := range []struct {
+		src    *messages.Source
+		people messages.TestPeople
+		actor  Actor
+		want   string
+	}{
+		{ack, messages.TestPeople{Runner: "Anna"}, read, "SRAAAAAAAAAAA5/Anna/anna"},
+		{ack, messages.TestPeople{Runner: "Anna"}, Actor{Kind: "user", ID: &id}, ""},
+		{taken, messages.TestPeople{Runner: "Anna"}, read, ""},
+		{sa, messages.TestPeople{Runner: "ci", ServiceAccount: true}, read, ""},
+		{fired, messages.TestPeople{Runner: "Anna"}, read, ""},
+	} {
+		s := &webhookStep{in: delivery.StepInput{Source: c.src, People: c.people}}
+		got := ""
+		if u := s.owner(c.actor); u != nil {
+			got = u.ID + "/" + u.Name + "/" + u.Login
+		}
+		if got != c.want {
+			t.Errorf("owner %q of %q, want %q", got, c.src.Owner, c.want)
+		}
+	}
+}
+
 // TestWebhookStepsLanguage is C-42.FR-11 for an outgoing webhook: what its requests carry of the built-in texts — the
 // example people who acknowledge and take over for a Service account — is in the language of the source's Route.
 func TestWebhookStepsLanguage(t *testing.T) {

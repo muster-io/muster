@@ -84,10 +84,16 @@ func TestDestinationTestRunsWebhook(t *testing.T) {
 	auto := hook("auto-run", "events", events("auto-run"), "")
 	chat := hook("chat-run", "template", "", `"template":`+chatTemplate("chat-run", true)+`,`)
 	both := hook("both-run", "both", events("both-run"), `"template":`+chatTemplate("both-run", false)+`,`)
+	// The rule of "create" of broken-run finds nothing in its answer, so its "update", which reads the value, fails to
+	// render (C-15.FR-4).
+	failing := hook("broken-run", "template", "", `"template":`+strings.Replace(chatTemplate("broken-run", false),
+		`"$.data.id"`, `"$.data.missing"`, 1)+`,`)
+	// The end of a Broken state records destination_recovered, which is C-16.FR-7's, not the run's.
 	untouched := func() int64 {
 		return h.count(t, `SELECT (SELECT count(*) FROM alert_groups) + (SELECT count(*) FROM timeline_entries)
 			+ (SELECT count(*) FROM deliveries) + (SELECT count(*) FROM thread_replies)
-			+ (SELECT count(*) FROM webhook_events) + (SELECT count(*) FROM delivery_events)`)
+			+ (SELECT count(*) FROM webhook_events)
+			+ (SELECT count(*) FROM delivery_events WHERE kind <> 'destination_recovered')`)
 	}
 	beforeCounters, beforeInteractive := counters(t, r)
 	rows := untouched()
@@ -100,7 +106,9 @@ func TestDestinationTestRunsWebhook(t *testing.T) {
 		t.Fatalf("health %s", got)
 	}
 	_, steps := e.hookRun(t, auto)
-	if got := e.health(auto).State; got != "healthy" {
+	if got := e.health(auto).State; got != "healthy" || h.count(t, `SELECT count(*) FROM delivery_events e
+		JOIN destinations d ON d.id = e.destination_id WHERE d.public_id = '`+auto+`'
+		AND e.kind = 'destination_recovered'`) != 1 {
 		t.Errorf("health after the first step %s", got)
 	}
 	var got []string
@@ -209,10 +217,7 @@ func TestDestinationTestRunsWebhook(t *testing.T) {
 	}
 	t.Logf("both: %v", paths[:5])
 
-	// A template that fails to render stops the run with the template error: the rule of "create" finds nothing in its
-	// answer, so "update", which reads the value, fails (C-15.FR-4).
-	broken := strings.Replace(chatTemplate("broken-run", false), `"$.data.id"`, `"$.data.missing"`, 1)
-	failing := hook("broken-run", "template", "", `"template":`+broken+`,`)
+	// A template that fails to render stops the run with the template error.
 	var run testRun
 	decode(t, e.api.do(http.MethodPost, "/api/v1/destinations/"+failing+"/test-runs",
 		`{"source":{"kind":"example"}}`), &run)
