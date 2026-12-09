@@ -155,11 +155,15 @@ type TestRunStep struct {
 // OK reports whether the step succeeded.
 func (st TestRunStep) OK() bool { return delivery.StepOutcome{Requests: st.Requests}.OK() }
 
-// storedSource is the source of a run as its row keeps it.
+// storedSource is the source of a run as its row keeps it: a run renders with the layout of its source's Route, never an
+// unsaved one, so it keeps no Layout or RouteID.
 type storedSource struct {
 	Kind         string `json:"kind"`
 	AlertGroupID string `json:"alert_group_id,omitempty"`
 }
+
+// source is the Source of a run kept as s.
+func (s storedSource) source() Source { return Source{Kind: s.Kind, AlertGroupID: s.AlertGroupID} }
 
 // run is a run as its row has it.
 type run struct {
@@ -214,7 +218,7 @@ func (t *TestRuns) Create(ctx context.Context, r Requester, publicID string, src
 	if err != nil {
 		return TestRun{}, fmt.Errorf("encode the source of a test run: %w", err)
 	}
-	rn := run{publicID: publicid.New(publicid.DestinationTestRun), source: Source(stored),
+	rn := run{publicID: publicid.New(publicid.DestinationTestRun), source: stored.source(),
 		severity: cmp.Or(severity, in.Source.SeverityLevel, "warning"), destination: d.PublicID}
 	now := t.now()
 	rn.createdAt, rn.lastStepAt = now, now
@@ -428,7 +432,7 @@ func runOf(row dbgen.GetDestinationTestRunRow, destination string) (run, error) 
 	if err := json.Unmarshal(row.Source, &src); err != nil {
 		return run{}, fmt.Errorf("decode the source of test run %s: %w", row.PublicID, err)
 	}
-	rn.source = Source(src)
+	rn.source = src.source()
 	if err := json.Unmarshal(row.Results, &rn.results); err != nil {
 		return run{}, fmt.Errorf("decode the steps of test run %s: %w", row.PublicID, err)
 	}
