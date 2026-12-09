@@ -494,11 +494,11 @@ WHERE u.org_id = @org_id AND u.id = @user_id;
 
 -- GetTestRunAbsentUsers reads the Users whom the last Destination check of a Telegram Destination saw outside its
 -- discussion group (C-27.FR-8), whom a Mention in a Thread reply does not reach (F-014): none before a check, and none
--- for another type.
+-- for another type; no row once the Destination is deleted.
 -- name: GetTestRunAbsentUsers :one
 SELECT coalesce(telegram_absent_user_ids, '{}')::bigint[] AS absent_user_ids
 FROM destinations
-WHERE org_id = @org_id AND id = @id;
+WHERE org_id = @org_id AND id = @id AND deleted_at IS NULL;
 
 -- GetTestRunServiceAccount reads the name of the Service account whose token runs a test.
 -- name: GetTestRunServiceAccount :one

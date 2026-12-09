@@ -569,7 +569,7 @@ func TestTestRunLoudness(t *testing.T) {
 // Mattermost's: the people its last check saw outside the discussion group are read for each Loud step whose Mentions
 // stand in its Thread reply — New Alert, the Reminder, the Takeover — and never for created or a Quiet step, nor for a
 // Mattermost Destination; the Owner among them would be mentioned by nobody, not_in_discussion_group; a failed read
-// fails the step.
+// fails the step, and a Destination deleted since the step read it makes the step ErrNotFound with nothing sent.
 func TestTestRunDiscussionGroup(t *testing.T) {
 	e := newRunEnv(t)
 	e.tr.steppers[TypeTelegram] = e.stepper
@@ -604,6 +604,14 @@ func TestTestRunDiscussionGroup(t *testing.T) {
 	e.runs.fail["Absent"] = errBoom
 	if _, err := e.tr.Step(t.Context(), saver, "DSAAAAAAAAAAA2", run.PublicID); !errors.Is(err, errBoom) {
 		t.Errorf("a failed read: %v", err)
+	}
+	// The Destination is deleted after the step read it: the step is ErrNotFound, as the next call's read is, and sends
+	// nothing.
+	e.runs.fail["Absent"] = pgx.ErrNoRows
+	sends := len(e.stepper.ins)
+	if _, err := e.tr.Step(t.Context(), saver, "DSAAAAAAAAAAA2", run.PublicID); !errors.Is(err, ErrNotFound) ||
+		len(e.stepper.ins) != sends {
+		t.Errorf("a deleted destination: %v, %d sends", err, len(e.stepper.ins)-sends)
 	}
 }
 
