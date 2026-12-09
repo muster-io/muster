@@ -2050,6 +2050,111 @@ export function windowTimeText(iso: string, now: Date, language: "en" | "ru" = "
   ).format(at);
 }
 
+/** An Alert Group that the specs of Attach and Detach make: its id, #N and title. */
+export interface SeededGroup {
+  id: string;
+  number: number;
+  title: string;
+}
+
+/** An Alert of the specs of Attach and Detach: its alertname, Route ("db" or "pay") and Severity level. */
+export interface AttachAlert {
+  name: string;
+  route: "db" | "pay";
+  severity: "warning" | "critical";
+}
+
+/** Deletes what seedAttach made under prefix, whatever an earlier run left: the Routes, the chain and the Integration. */
+export async function dropAttach(prefix: string): Promise<void> {
+  const admin = await adminApi();
+  try {
+    await removeRoute(admin, `${prefix}-databases`);
+    await removeRoute(admin, `${prefix}-payments`);
+    await removeChains(admin, `${prefix}-payments`);
+    await removeIntegration(admin, prefix);
+  } finally {
+    await admin.dispose();
+  }
+}
+
+/**
+ * The setup of the specs of Attach and Detach (C-37), under prefix: the Integration prefix; the Route
+ * "{prefix}-databases" for the Alerts of the category "{prefix}-db"; and the Route "{prefix}-payments" for those of
+ * "{prefix}-pay", with the Escalation chain "{prefix}-payments", which waits an hour, so that it is still running when
+ * its Alert Group is attached. Fires each Alert in a group of its own and returns its Alert Group by alertname, once
+ * the chain of each one on payments runs.
+ */
+export async function seedAttach(
+  prefix: string,
+  alerts: readonly AttachAlert[],
+): Promise<Record<string, SeededGroup>> {
+  await dropAttach(prefix);
+  const integrationId = await fakeIntegration(prefix);
+  const admin = await adminApi();
+  try {
+    const chain = await createChain(admin, `${prefix}-payments`, null, [
+      { kind: "wait", wait_seconds: 3600 },
+    ]);
+    const profiles = await admin.call<{ items: { id: string; policy: unknown }[] }>(
+      "GET",
+      "/api/v1/route-profiles",
+    );
+    const policy = profiles.items.find((p) => p.id === "paging")?.policy;
+    for (const [route, category, chains] of [
+      ["databases", "db", []],
+      ["payments", "pay", [{ chain_id: chain }]],
+    ] as const) {
+      await admin.call("POST", "/api/v1/routes", {
+        name: `${prefix}-${route}`,
+        matchers: [{ label: "category", op: "=", value: `${prefix}-${category}` }],
+        group_key: ["alertname"],
+        destination_ids: [],
+        chain_entries: chains,
+        policy,
+      });
+    }
+    const groups: Record<string, SeededGroup> = {};
+    for (const a of alerts) {
+      await fireAlert(integrationId, prefix, a.name, {
+        alertname: a.name,
+        category: `${prefix}-${a.route}`,
+        severity: a.severity,
+      });
+      const id = await alertGroupOf(integrationId, a.name);
+      const read = await admin.call<{
+        number: number;
+        title: string;
+        escalation_chains: { state: string }[];
+      }>("GET", `/api/v1/alert-groups/${id}`);
+      if (a.route === "pay") {
+        await expect
+          .poll(async () => {
+            const now = await admin.call<{ escalation_chains: { state: string }[] }>(
+              "GET",
+              `/api/v1/alert-groups/${id}`,
+            );
+            return now.escalation_chains.map((c) => c.state);
+          }, `the chain of ${a.name}`)
+          .toEqual(["running"]);
+      }
+      groups[a.name] = { id, number: read.number, title: read.title };
+    }
+    return groups;
+  } finally {
+    await admin.dispose();
+  }
+}
+
+/** Attaches the Alert Group to the main one through the API, as the Admin. */
+export async function attachThroughApi(id: string, mainId: string): Promise<void> {
+  const admin = await adminApi();
+  try {
+    await admin.call("POST", `/api/v1/alert-groups/${id}/attach`, { main_alert_group_id: mainId });
+  } finally {
+    await admin.dispose();
+  }
+}
+
 /** Ends the active Maintenance windows of an object and deletes its planned ones, whatever an earlier run left. */
 export async function clearWindows(admin: Api, objectId: string): Promise<void> {
   for (const w of await windowsOf(admin, objectId, "active")) {

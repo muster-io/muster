@@ -14,13 +14,16 @@
 // below them, whose payload scrolls inside its own box. The Maintenance windows of a Team, their form as a full-screen
 // sheet, the banner with the plural of its count and the page "Maintenance windows" fit 360 px, in English and in
 // Russian; so do the page of a kept-back Alert Group with its banner and badge, and the list with the filter "Kept
-// back" and the badge.
+// back" and the badge. Attach and Detach fit 360 px, in English and in Russian: the dialog "Attach #{N} to the main
+// Alert Group" as a full-screen sheet with its warning, the notice of the attached Alert Group, the section of the main
+// one, the list with the mark, the count and the filter "Attached", and the bulk bar with "Attach to #…".
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import {
   Api,
   type AssigneeSeed,
+  type SeededGroup,
   SUBPIXEL,
   TEAM_BOB,
   TEAM_SPEC_PASSWORD,
@@ -38,6 +41,7 @@ import {
   createRoute,
   deleteRoute,
   dropAssignees,
+  dropAttach,
   ensureLocalUser,
   expectNoHorizontalScroll,
   fakeIntegration,
@@ -46,6 +50,7 @@ import {
   onCallNames,
   removeOnCall,
   seedAssignees,
+  seedAttach,
   seedOnCall,
   removeIntegration,
   removeTeamsBySlug,
@@ -1119,6 +1124,181 @@ test("a kept-back Alert Group's page and the list with the filter Kept back fit 
     } finally {
       await cleanup.dispose();
     }
+  }
+  expect(csp).toEqual([]);
+});
+
+/** The width of a box on the screen, at most the viewport's (C-09.FR-24). */
+async function fitsWidth(locator: Locator): Promise<void> {
+  const box = await locator.boundingBox();
+  expect(box).not.toBeNull();
+  expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(360 + SUBPIXEL);
+  expect(box?.x ?? -1).toBeGreaterThanOrEqual(-SUBPIXEL);
+}
+
+// Verification step 9 of the story of the Attach pages (C-37.AC-12): steps 2 to 5 at 360 px, in English with one pair of
+// Alert Groups and in Russian with another, each a critical one on payments attached to a warning one on databases.
+test("Attach and Detach fit 360 px: the dialog, the notice, the section, the list with its mark and filter and the bulk bar, in English and in Russian", async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  const csp = watchCsp(page);
+  const run = Math.random().toString(36).slice(2, 7);
+  const names = {
+    main: `PostgresPrimaryDown${run}`,
+    attached: `CheckoutLatencyHigh${run}`,
+    mainRu: `PostgresReplicaDown${run}`,
+    attachedRu: `PaymentsErrorRate${run}`,
+  };
+  const seeded = await seedAttach("atp", [
+    { name: names.main, route: "db", severity: "warning" },
+    { name: names.attached, route: "pay", severity: "critical" },
+    { name: names.mainRu, route: "db", severity: "warning" },
+    { name: names.attachedRu, route: "pay", severity: "critical" },
+  ]);
+  const of = (name: string) => {
+    const found = seeded[name];
+    expect(found, name).toBeDefined();
+    return found ?? { id: "", number: 0, title: "" };
+  };
+  const row = (name: string) => page.getByTestId("alert-group-row").filter({ hasText: name });
+
+  /** Steps 2 to 4 and the list of step 5 in the language of the profile, with the texts of that language. */
+  const walk = async (
+    main: SeededGroup,
+    attached: SeededGroup,
+    texts: {
+      attach: string;
+      title: string;
+      search: string;
+      submit: string;
+      warning: string;
+      notice: string;
+      detach: string;
+      section: string;
+      count: string;
+      filter: string;
+      only: string;
+      filters: string;
+      done: string;
+    },
+    lang: "en" | "ru",
+  ) => {
+    await page.goto(`/alert-groups/${attached.id}`);
+    await page.getByRole("button", { name: texts.attach }).tap();
+    const dialog = page.getByRole("dialog", { name: texts.title });
+    await expect(dialog).toBeVisible();
+    await fitsWidth(dialog);
+    await dialog.getByLabel(texts.search).fill(String(main.number));
+    await dialog.getByRole("radio", { name: new RegExp(`#${main.number} ${main.title}`) }).check();
+    await expect(dialog.getByTestId("attach-critical-warning")).toHaveText(texts.warning);
+    await expectNoHorizontalScroll(page);
+    await shot(page, `attach-dialog-${lang}-360`);
+    await dialog.getByRole("button", { name: texts.submit, exact: true }).tap();
+    await expect(dialog).toHaveCount(0);
+
+    const notice = page.getByTestId("notice-attached");
+    await expect(notice.getByTestId("notice-attached-text")).toHaveText(texts.notice);
+    await expect(notice.getByRole("button", { name: texts.detach })).toBeVisible();
+    await fitsWidth(notice);
+    await expectNoHorizontalScroll(page);
+    await shot(page, `attach-notice-${lang}-360`);
+
+    await page.goto(`/alert-groups/${main.id}`);
+    const section = page.getByTestId("attached-alert-groups");
+    await expect(section.getByRole("heading", { name: texts.section })).toBeVisible();
+    await expect(section.getByTestId("attached-alert-group")).toHaveCount(1);
+    await expect(page.getByTestId("alert-group-header").getByTestId("attached-count")).toHaveText(
+      texts.count,
+    );
+    await expect(
+      page.getByTestId("attached-alerts").getByRole("heading", {
+        name: `#${attached.number} ${attached.title}`,
+      }),
+    ).toBeVisible();
+    await fitsWidth(section);
+    await expectNoHorizontalScroll(page);
+    await shot(page, `attach-main-${lang}-360`);
+
+    await page.goto(`/alert-groups?attached=only&q=${run}`);
+    await expect(row(attached.title).getByTestId("attached-mark")).toHaveText(`→ #${main.number}`);
+    await expect(row(main.title)).toHaveCount(0);
+    await expectNoHorizontalScroll(page);
+    await shot(page, `attach-list-${lang}-360`);
+    await page.getByTestId("filters-button").tap();
+    const sheet = page.getByRole("dialog", { name: texts.filters });
+    await expect(sheet.getByLabel(texts.filter, { exact: true })).toHaveValue("only");
+    await expect(
+      sheet.getByLabel(texts.filter, { exact: true }).locator("option:checked"),
+    ).toHaveText(texts.only);
+    await expectNoHorizontalScroll(page);
+    await sheet.getByRole("button", { name: texts.done }).tap();
+    await expect(sheet).toHaveCount(0);
+  };
+
+  try {
+    await signInAdmin(page);
+    const main = of(names.main);
+    const attached = of(names.attached);
+    await walk(
+      main,
+      attached,
+      {
+        attach: "Attach to #…",
+        title: `Attach #${attached.number} to the main Alert Group`,
+        search: "Number or title",
+        submit: "Attach",
+        warning: `#${attached.number} is critical and #${main.number} is not: its Escalation chains for critical stop.`,
+        notice: `This Alert Group is attached to #${main.number} and follows its status.`,
+        detach: "Detach",
+        section: "Attached Alert Groups",
+        count: "1 attached",
+        filter: "Attached",
+        only: "Only attached",
+        filters: "Filters",
+        done: "Show Alert Groups",
+      },
+      "en",
+    );
+
+    // The bulk bar with "Attach to #…" fits too.
+    await page.goto(`/alert-groups?q=${run}`);
+    await page.getByTestId("select-button").tap();
+    await page
+      .getByRole("checkbox", { name: `Select #${of(names.attachedRu).number}`, exact: true })
+      .check();
+    const bar = page.getByTestId("bulk-bar");
+    await expect(bar.getByRole("button", { name: "Attach to #…" })).toBeVisible();
+    await fitsWidth(bar);
+    await expectNoHorizontalScroll(page);
+    await shot(page, "attach-bulk-bar-en-360");
+
+    await adminLanguage("ru");
+    const mainRu = of(names.mainRu);
+    const attachedRu = of(names.attachedRu);
+    await walk(
+      mainRu,
+      attachedRu,
+      {
+        attach: "Присоединить к #…",
+        title: `Присоединить #${attachedRu.number} к основной группе алертов`,
+        search: "Номер или заголовок",
+        submit: "Присоединить",
+        warning: `#${attachedRu.number} критическая, а #${mainRu.number} нет: её цепочки эскалации для критических останавливаются.`,
+        notice: `Эта группа алертов присоединена к #${mainRu.number} и следует её статусу.`,
+        detach: "Отсоединить",
+        section: "Присоединённые группы алертов",
+        count: "1 присоединённая",
+        filter: "Присоединение",
+        only: "Только присоединённые",
+        filters: "Фильтры",
+        done: "Показать группы алертов",
+      },
+      "ru",
+    );
+  } finally {
+    await adminLanguage("en");
+    await dropAttach("atp");
   }
   expect(csp).toEqual([]);
 });
