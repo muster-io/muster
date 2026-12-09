@@ -98,13 +98,17 @@ issue: 841
   Destination the signed data name, the message, the Telegram chat, the Command, the account and its name in the
   messenger; `internal/delivery/presses.go`, which the messenger packages and `destinations` both import), which finds
   the run among the runs of the Connection's Destinations that have not expired, records the press and says whether it
-  did — and nothing else; it never reaches the dispatcher. The Account link is only read (`GetTestPressUser`), so a
-  press on a Test message leaves the link's last use as it is. Telegram's `callback_data` takes 64 bytes
+  did — and nothing else; it never reaches the dispatcher. The Account link is only read (`GetTestPressUser`), so
+  recording a press leaves the link's last use as it is; the answer's language in Slack and through a Bridge is the
+  lookup a press on the one-message test already makes, and a Text command looks the account up only once it was
+  recorded on a run, never on any other message. Telegram's `callback_data` takes 64 bytes
   (`buttons.MaxLen`) and already holds the action id, the key id and the signature, so for Telegram the marker is not
   extended: `message_ref` holds a Telegram run's channel post id as S-232 stores it (not `{chat_id}:{message_id}`), and
   the handler passes the chat of the callback's message, which must be the Destination's channel
   (`telegram_channel_chat_id`) for the Root message and its discussion group (`telegram_discussion_chat_id`) for a
-  Thread reply. For the other messengers `message_ref` is the Root message's own identifier (a Mattermost post id, a
+  Thread reply; before a check learned the channel's id, when the Root message went to the channel's @username, any
+  chat but the discussion group is the channel, so that a Thread reply whose id is the channel post's is never taken
+  for the Root message. For the other messengers `message_ref` is the Root message's own identifier (a Mattermost post id, a
   Slack message timestamp, a bridge's message id). A press on a Thread reply's buttons — the Reminder's "Still on it"
   and "Unack" — names the reply, not the Root message, so each step keeps the identifier of the Thread reply it posted
   in its result, `reply_ref`, which no read shows (`delivery.StepOutcome.ReplyRef`, set by the four messengers'
@@ -210,6 +214,15 @@ None.
   message (journal D768).
 - There is no `commands` table: a Command that ran would show as a Timeline entry, an Audit log entry with the
   Transport of the messenger and a series of `muster_commands_total`, which the e2e test checks are unchanged.
+- A press or a Text command through a Bridge is recorded through the main pool, outside the claim of its event (the
+  transaction of `HandleEventOnce`, whose queries are the `connections` package's): an event whose claim fails to
+  commit after the press was recorded, or a crash in between, comes again and records the press a second time.
+  Accepted: the cost is a duplicate row in the run's presses, which writes nothing else and goes with the run;
+  recording inside the claim would hand the claim's transaction to `destinations` for this one write.
+- The bot's press of a Mattermost run's first step is made inside the transaction that creates the run: the run's row
+  and a connection of the main pool stay held while the press goes through Mattermost and its callback comes back,
+  for up to `delivery.interactive_budget` (5 s) more than the post itself. A known cost, accepted: it is one press per
+  run, on the first step only, and the callback that reports it does not touch the run's row.
 
 ## Coverage
 
