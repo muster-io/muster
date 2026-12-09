@@ -12,6 +12,7 @@ files_touched:
   - internal/groups/bulk.go
   - internal/groups/bulk_test.go
   - internal/groups/attach.go
+  - internal/groups/attach_test.go
   - internal/groups/list.go
   - internal/groups/list_test.go
   - internal/groups/filters.go
@@ -19,12 +20,7 @@ files_touched:
   - internal/groups/read.go
   - internal/groups/dispatcher_test.go
   - internal/groups/statistics.go
-  - internal/groups/statistics_test.go
   - internal/groups/statistics_integration_test.go
-  - internal/groups/titlestatistics.go
-  - internal/groups/titlestatistics_test.go
-  - internal/groups/pagestatistics.go
-  - internal/groups/pagestatistics_test.go
   - internal/groups/query.sql
   - internal/groups/groups_integration_test.go
   - internal/groups/list_integration_test.go
@@ -37,7 +33,6 @@ files_touched:
   - internal/webhooks/query.sql
   - internal/delivery/webhookevents_test.go
   - internal/delivery/webhookevents_integration_test.go
-  - web/src/test/fixtures/alert-groups.ts
   - test/e2e/attach_api_test.go
 acceptance:
   - "[C-37.FR-13, C-37.AC-11] `runBulkCommand` takes `attach` with `main_alert_group_id` as its argument and the Permission `alert-groups:attach`, checked once before the arguments and any Alert Group: a bulk Attach of three Alert Groups to `#1287`, one of them resolved, attaches two and refuses one with `already_resolved`, each item through the dispatcher with its own Audit log entry and outcome; with `alert_group.attach_max` reached the next item gets `attach_limit_reached`; `main_alert_group_id` missing with `attach`, given with another command or naming no Alert Group is `422` (`bulk_test.go`, `commands_test.go`, `test/e2e/attach_api_test.go`)."
@@ -107,7 +102,8 @@ issue: 813
   the place of the Alert Group (0 for its own, else the attached one's number) beside the rank and id, so a cursor of
   0.2.0 still reads the own Alerts; a main Alert Group's own aggregates (Severity level, Urgent, Teams, Destinations)
   read only its own Alerts and are untouched.
-- **Statistics** (`internal/groups/statistics.go`, `titlestatistics.go`, `pagestatistics.go`, `query.sql`): every read
+- **Statistics** (`internal/groups/query.sql`, and the selection's comment in `statistics.go`; `titlestatistics.go` and
+  `pagestatistics.go` select "as Statistics selects them" and need no change): every read
   of the statistics leaves out Alert Groups with `resolved_with_id` set — `RouteStatistics`, `IntegrationStatistics`,
   `TeamStatistics`, `AllStatistics` (`group_by=all`), `TitleStatistics` (`getAlertTitleStatistics`, S-223, merged
   first), `ActorStatistics` (`getAlertGroupActorStatistics`), `PageStatistics` (`getPageStatistics`, S-224, merged
@@ -129,8 +125,9 @@ issue: 813
   (`internal/delivery/webhookevents.go` already queues every lifecycle event of a rendering and needs no change);
   `WebhookEventName` and `webhook_events_event_v6_check` (S-202) hold the five. No Destination chooses events by name:
   an events-mode Destination receives every event (C-15.FR-2).
-- **Web fixture** (`web/src/test/fixtures/alert-groups.ts`): the list builder and the Alert item carry the new fields,
-  so that the TypeScript check stays green; S-207 shows them.
+- **Web**: the TypeScript check stays green without a change of `web/src/test/fixtures/alert-groups.ts`: its builder
+  of `AlertGroup` carries `attached_to`, `attached_count` and `resolved_with` since S-202, and no web test builds an
+  `AlertGroupAlert` by its type; the generated client carries the new fields, which S-207 shows.
 - **Settings**: `alert_group.attach_max`, `alert_group.bulk_max`.
 
 ## Steps
