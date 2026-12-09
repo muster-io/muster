@@ -21099,7 +21099,10 @@ components:
         Destination''s Connection cannot mention the target now, for the `unavailable_reason` its Mention entry shows,
         such as a Slack user group without `usergroups:read` (`usergroups_read_missing`) or a group in Telegram;
         `not_in_discussion_group` — the last Destination check of a Telegram Destination saw the person outside the
-        discussion group of its channel, where the step''s Thread reply would mention them.'
+        discussion group of its channel, where the step''s Thread reply would mention them. The check asks only about
+        the active people of the Teams that name the Destination, other than Viewers, with a Telegram Account link: a
+        person whom a Mention entry names and who is in none of those Teams is never seen outside the group, so their
+        entry never has this reason.'
       enum:
       - no_account_link
       - deleted
