@@ -117,9 +117,9 @@ func TestDestinationChainPlay(t *testing.T) {
 	const ivanContact = "+10000000011"
 	e.secrets = append(e.secrets, ivanContact)
 	e.confirmAt(ivan, e.gw, ivanContact, 3)
-	if x := e.putRules(ivan.session, "/api/v1/me/notification-rules", `{"state":"custom","rules":{"normal":`+
+	if x := e.putRules(ivan.session, "/api/v1/me/notification-rules", `{"state":"custom","normal":`+
 		`[{"kind":"mention"}],"important":[{"kind":"mention"},{"kind":"wait","wait_seconds":300},{"kind":"call",`+
-		`"gateway_id":"`+e.gw+`"}]}}`); x.status != http.StatusOK {
+		`"gateway_id":"`+e.gw+`"}]}`); x.status != http.StatusOK {
 		t.Fatalf("ivan's rules = %d %s", x.status, x.body)
 	}
 	conn := e.connection(200)
