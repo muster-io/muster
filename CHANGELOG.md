@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.3](https://github.com/muster-io/muster/compare/v0.2.2...v0.2.3) (2026-12-09)
+
+
+### Features
+
+* **delivery:** hold back the messages of kept-back alert groups and mark their root messages ([#922](https://github.com/muster-io/muster/issues/922)) ([c43c29d](https://github.com/muster-io/muster/commit/c43c29dc7898cc5e7e222726dd3d899e0b6522e7))
+* **delivery:** publish alert groups with a mark when no maintenance window keeps them back ([#923](https://github.com/muster-io/muster/issues/923)) ([480297c](https://github.com/muster-io/muster/commit/480297ca152b1cf8b7edc1ff3adafe80bf68def7))
+* **escalation:** stop escalation chains and timers of kept-back alert groups and start them over at the end of a window ([#924](https://github.com/muster-io/muster/issues/924)) ([0a4bbca](https://github.com/muster-io/muster/commit/0a4bbcaea5150b698e1632053ae900b6d86d337a))
+* **maintenance:** add maintenance windows with their api, permissions and audit log ([#868](https://github.com/muster-io/muster/issues/868)) ([9ff98ab](https://github.com/muster-io/muster/commit/9ff98ab96fd334889bf85705d93d29ebdb9be97a))
+* **maintenance:** keep back and release the alert groups of a window at its start and end in batches ([#921](https://github.com/muster-io/muster/issues/921)) ([67f5dd1](https://github.com/muster-io/muster/commit/67f5dd1ae5cbc27e8800ca13304d306050123db2))
+* **maintenance:** keep back the alert groups a window covers and record it on them ([#920](https://github.com/muster-io/muster/issues/920)) ([7a1b5de](https://github.com/muster-io/muster/commit/7a1b5de1ae48f7031e2cdb0e0b58f63a20c7c0f6))
+* **maintenance:** start and end maintenance windows on any replica and close them with their object ([#917](https://github.com/muster-io/muster/issues/917)) ([6b1528e](https://github.com/muster-io/muster/commit/6b1528e99d06e5145028be9ce9a60f65e74deb3b))
+* **web:** add maintenance windows to the integration, route and team pages and a list of windows ([#925](https://github.com/muster-io/muster/issues/925)) ([69b76fa](https://github.com/muster-io/muster/commit/69b76faf3eead076a8bb8a59386f21d6874261db))
+* **web:** show kept-back alert groups on their page, list and timeline ([#926](https://github.com/muster-io/muster/issues/926)) ([06d59cb](https://github.com/muster-io/muster/commit/06d59cb6a6d2e0e723a56513512fa445d832f420))
+
 ## [0.2.2](https://github.com/muster-io/muster/compare/v0.2.1...v0.2.2) (2026-12-08)
 
 
