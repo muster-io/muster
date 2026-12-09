@@ -384,6 +384,72 @@ func TestDetachKeepsTheStatus(t *testing.T) {
 	}
 }
 
+// TestDetachStartsOver is C-37.FR-8, FR-6, C-37.AC-5 and C-17.FR-1 in the dispatcher: a firing Alert Group whose chains
+// ran Unclaimed before it was attached, detached by a person or by the system after its main Alert Group resolved by
+// itself, starts its chains over at their first step in a new start of its chains and is no longer Unclaimed; where no
+// chain applies, its ack timeout starts over from the Detach instead. A Detach that also ends the keeping back that it
+// had only through its main Alert Group starts them once, at its release: one new start, one ack timeout.
+func TestDetachStartsOver(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		chains int
+		kept   bool
+		detach func(t *testing.T, h *harness, m, g *dbgen.LockGroupsRow)
+	}{
+		{"by a person", 1, false, func(t *testing.T, h *harness, _, g *dbgen.LockGroupsRow) { h.detach(t, g) }},
+		{"by a person, no chain applying", 0, false,
+			func(t *testing.T, h *harness, _, g *dbgen.LockGroupsRow) { h.detach(t, g) }},
+		{"by the system", 1, false, func(t *testing.T, h *harness, _, _ *dbgen.LockGroupsRow) { h.resolve(t, 1) }},
+		{"by the system, no chain applying", 0, false,
+			func(t *testing.T, h *harness, _, _ *dbgen.LockGroupsRow) { h.resolve(t, 1) }},
+		{"ending the keeping back", 1, true,
+			func(t *testing.T, h *harness, _, g *dbgen.LockGroupsRow) { h.detach(t, g) }},
+		{"ending the keeping back, no chain applying", 0, true,
+			func(t *testing.T, h *harness, _, g *dbgen.LockGroupsRow) { h.detach(t, g) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.people()
+			h.paging()
+			f := h.withChains()
+			f.n = c.chains
+			keep := &fakeKeep{}
+			h.svc.SetKeepBack(keep)
+			m, g := h.firing(t, "m"), h.firing(t, "x")
+			h.publish(t, m, t0)
+			h.publish(t, g, t0)
+			g.Unclaimed = c.chains > 0
+			h.attach(t, g, m)
+			if c.kept {
+				m.KeptBack, h.db.maint().kept[m.ID] = true, []int64{71}
+				g.KeptBack, h.db.maint().kept[g.ID] = true, []int64{71}
+			}
+			h.clock.Advance(time.Hour)
+			from, gen, upserts := len(f.calls), g.ChainGeneration, h.db.upserts[timerKey(g.ID, TimerAckTimeout)]
+			c.detach(t, h, m, g)
+			got, d := f.sinceOf(from, g.ID), (*time.Time)(nil)
+			if c.chains == 0 {
+				d, _ = h.ackTimer(g)
+			}
+			switch {
+			case g.AttachedToID.Valid || g.Status != "firing" || g.KeptBack:
+				t.Errorf("detached: attached %v, %s, kept back %v", g.AttachedToID, g.Status, g.KeptBack)
+			case !slices.Equal(got, []string{"start all"}) || g.ChainGeneration != gen+1 || g.Unclaimed:
+				t.Errorf("calls %q, generation %d from %d, unclaimed %v", got, g.ChainGeneration, gen, g.Unclaimed)
+			case c.chains == 0 && (d == nil || !d.Equal(t0.Add(time.Hour+15*time.Minute)) ||
+				h.db.upserts[timerKey(g.ID, TimerAckTimeout)] != upserts+1):
+				t.Errorf("ack timeout %v, set %d times", d, h.db.upserts[timerKey(g.ID, TimerAckTimeout)]-upserts)
+			case c.chains > 0 && g.AckTimeoutStartedAt.Valid:
+				t.Errorf("an ack timeout beside the chains from %v", g.AckTimeoutStartedAt)
+			}
+			if c.kept && h.maintenanceEntries(g)[len(h.maintenanceEntries(g))-1] !=
+				endedBy(true, "71", CauseDetached) {
+				t.Errorf("the release %v", h.maintenanceEntries(g))
+			}
+		})
+	}
+}
+
 // TestAttachLimit is C-37.FR-16 and C-37.AC-11: with alert_group.attach_max Alert Groups attached to a main one, the
 // next Attach is refused with attach_limit_reached; the setting is read at the moment of each Attach, so a larger value
 // lets the same Attach through afterwards and a smaller one refuses the next. Detached Alert Groups do not count.

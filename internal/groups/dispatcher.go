@@ -450,6 +450,10 @@ type entry struct {
 	// person behind it and the resolver of a resolve, as its actor is Muster (C-37.FR-5, FR-6); empty for a change the
 	// system made, whose reason the entry carries.
 	CausedBy audit.Actor
+	// BySystem records the entry with Muster as its actor through the Transport system whoever made the change: a
+	// maintenance_started that an Attach or a Detach by a person records in its change is a system transition
+	// (C-34.FR-13).
+	BySystem bool
 }
 
 // change is what one transition does to a locked Alert Group: the entries it records and, for a status change, the
@@ -927,9 +931,13 @@ func (d *dispatcher) record(ctx context.Context, q Queries, g *Group, actor Acto
 			out = append(out, Recorded{Seq: g.EventSeq, Event: EventNoteAdded, Variant: VariantAny, Loudness: Quiet})
 			continue
 		}
+		by := actor
+		if e.BySystem {
+			by = System
+		}
 		p := dbgen.InsertTimelineEntryParams{
 			OrgID: d.orgID, PublicID: publicid.New(publicid.TimelineEntry), AlertGroupID: g.ID, At: at,
-			Mentions: []string{}, ActorKind: string(actor.Kind), Transport: string(actor.Transport),
+			Mentions: []string{}, ActorKind: string(by.Kind), Transport: string(by.Transport),
 			Reason: nonEmpty(e.Reason), FromStatus: nonEmpty(string(e.From)), ToStatus: nonEmpty(string(e.To)),
 			OwnerUserID: nullInt(e.OwnerUserID), PreviousOwnerUserID: nullInt(e.PreviousOwner),
 			SnoozeUntil: timestamptz(e.SnoozeUntil), Fingerprints: e.Fingerprints,
@@ -966,16 +974,16 @@ func (d *dispatcher) record(ctx context.Context, q Queries, g *Group, actor Acto
 		if actor.Gateway != 0 && e.Page == nil && e.Event != "" && rowOf(e.Event, e.Variant).Kind == KindStatus {
 			p.GatewayConnectionID = pgtype.Int8{Int64: actor.Gateway, Valid: true}
 		}
-		switch person := actor.Person; person.Kind {
+		switch person := by.Person; person.Kind {
 		case audit.ActorUser:
 			p.ActorUserID = pgtype.Int8{Int64: person.ID, Valid: true}
 		case audit.ActorServiceAccount:
 			p.ActorServiceAccountID = pgtype.Int8{Int64: person.ID, Valid: true}
 		case audit.ActorSystem, audit.ActorBootstrap, audit.ActorCLI:
 		}
-		if actor.Person.TokenID != 0 {
-			p.ApiTokenID = pgtype.Int8{Int64: actor.Person.TokenID, Valid: true}
-			p.TokenName = nonEmpty(actor.Person.TokenName)
+		if by.Person.TokenID != 0 {
+			p.ApiTokenID = pgtype.Int8{Int64: by.Person.TokenID, Valid: true}
+			p.TokenName = nonEmpty(by.Person.TokenName)
 		}
 		if e.Event != "" {
 			row := rowOf(e.Event, e.Variant)

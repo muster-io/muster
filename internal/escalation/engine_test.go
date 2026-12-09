@@ -413,6 +413,42 @@ func TestFireStepKeptBack(t *testing.T) {
 	}
 }
 
+// TestFireStepAttached is C-37.FR-4 and C-37.AC-2 in the engine: the Attach stopped the runs of its Alert Group as at a
+// start-over, so a step due at that moment and claimed before it changes nothing; a run that a replica of an earlier
+// version left running on an attached Alert Group, still firing, is stopped as at a start-over when its step fires,
+// with no step made.
+func TestFireStepAttached(t *testing.T) {
+	e := newRunsEnv(t)
+	e.chain(1, "devops", false, page(schedMain), call(22), webhookStep(7))
+	e.source(1, 0, ConditionAny)
+	e.start(t, groups.ChainStart{All: true})
+	run := e.q.runs[0]
+	deadline := e.q.timers[run.id]
+	e.g.AttachedToID = new(int64(99))
+	if err := e.runs.Stop(t.Context(), nil, e.g, groups.ChainStop{Command: groups.StopStartedOver}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.runs.FireStep(t.Context(), nil, run.id, deadline); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.q.recorded) != 0 || run.state != RunStopped || run.stop.String != groups.StopStartedOver ||
+		len(e.q.timers) != 0 {
+		t.Errorf("stopped: steps %v, run %+v", e.made(), run)
+	}
+
+	e = newRunsEnv(t)
+	e.chain(1, "devops", false, page(schedMain), call(22), webhookStep(7))
+	e.source(1, 0, ConditionAny)
+	e.start(t, groups.ChainStart{All: true})
+	run = e.q.runs[0]
+	e.g.AttachedToID = new(int64(99))
+	e.fire(t, run.id)
+	if len(e.q.recorded) != 0 || run.state != RunStopped || run.stop.String != groups.StopStartedOver ||
+		len(e.q.timers) != 0 || e.g.Status != groups.StatusFiring {
+		t.Errorf("left running: steps %v, run %+v", e.made(), run)
+	}
+}
+
 // TestFireStepFailures: a failure of a query or of the dispatcher fails the step, which the timer worker retries.
 func TestFireStepFailures(t *testing.T) {
 	for _, name := range []string{"GetRunGroup", "LockRun", "InsertRunStep", "SaveRun", "UpsertRunTimer",

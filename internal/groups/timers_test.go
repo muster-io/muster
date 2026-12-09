@@ -1510,6 +1510,160 @@ func TestKeptBackReminders(t *testing.T) {
 	}
 }
 
+// TestAttachStopsTimers is C-37.FR-4 for the timers: an Attach removes the ack timeout of a firing Alert Group, the
+// Reminders of an acknowledged one with their counters — so that a later acknowledgement it follows starts none, no
+// Reminder is sent and nothing auto-unacknowledges it from before, and "Still on it" finds nothing to answer — and the
+// end of the Snooze of a snoozed one, whatever status it takes; with the clock advanced two days no timer of it fires.
+func TestAttachStopsTimers(t *testing.T) {
+	setup := func(t *testing.T) *harness {
+		h := newHarness(t)
+		h.people()
+		h.paging()
+		h.db.routes[2].timers.AutoUnacknowledge = true
+		var asked []int64
+		h.svc.SetReminderReached(reachedAll(&asked))
+		return h
+	}
+	t.Run("an acknowledged alert group with reminders", func(t *testing.T) {
+		h := setup(t)
+		g := h.acknowledgedBy(t, alice, "x")
+		h.runUntil(t, g, t0.Add(13*time.Hour))
+		if g.RemindersSent != 2 || g.RemindersUnanswered != 1 {
+			t.Fatalf("setup: %d sent, %d unanswered", g.RemindersSent, g.RemindersUnanswered)
+		}
+		m := h.acknowledgedBy(t, bob, "m")
+		h.attach(t, g, m)
+		if timers := h.ownTimers(g); len(timers) != 0 || g.Status != "acknowledged" || g.OwnerUserID != i8(bobID) ||
+			g.RemindersSent != 0 || g.RemindersUnanswered != 0 || g.LastReminderAt.Valid || g.OwnerAnsweredAt.Valid {
+			t.Errorf("attached: %s by %v, timers %v, %d sent, %d unanswered, last %v", g.Status, g.OwnerUserID, timers,
+				g.RemindersSent, g.RemindersUnanswered, g.LastReminderAt)
+		}
+		if _, err := h.svc.AnswerReminder(t.Context(), bob, g.PublicID); code(err) != CodeNoReminderPending {
+			t.Errorf("still on it = %v", err)
+		}
+		events := len(h.events(g))
+		h.runUntil(t, g, t0.Add(72*time.Hour))
+		if g.Status != "acknowledged" || len(h.events(g)) != events {
+			t.Errorf("two days later: %s, %v", g.Status, h.events(g)[events:])
+		}
+	})
+	t.Run("a firing alert group with an ack timeout", func(t *testing.T) {
+		h := setup(t)
+		g := h.firing(t, "x")
+		h.publish(t, g, t0)
+		if d, _ := h.ackTimer(g); d == nil {
+			t.Fatal("setup: no ack timeout")
+		}
+		m := h.firing(t, "m")
+		h.publish(t, m, t0)
+		h.attach(t, g, m)
+		if timers := h.ownTimers(g); len(timers) != 0 || g.AckTimeoutStartedAt.Valid || g.Status != "firing" {
+			t.Errorf("attached: %s, timers %v, ack timeout from %v", g.Status, timers, g.AckTimeoutStartedAt)
+		}
+		h.runUntil(t, g, t0.Add(time.Hour))
+		if slices.Contains(h.events(g), string(EventAckTimeout)) || g.Unclaimed {
+			t.Errorf("an hour later: %v, unclaimed %v", h.events(g), g.Unclaimed)
+		}
+	})
+	for _, c := range []struct {
+		name   string
+		main   func(h *harness, m *dbgen.LockGroupsRow)
+		status string
+	}{
+		{"a snoozed alert group attached to a firing one", func(*harness, *dbgen.LockGroupsRow) {}, "firing"},
+		{"a snoozed alert group attached to a snoozed one", func(h *harness, m *dbgen.LockGroupsRow) {
+			h.snoozeFor(t, m, 2*time.Hour)
+		}, "snoozed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := setup(t)
+			g := h.firing(t, "x")
+			h.publish(t, g, t0)
+			h.snoozeFor(t, g, time.Hour)
+			m := h.firing(t, "m")
+			h.publish(t, m, t0)
+			c.main(h, m)
+			h.attach(t, g, m)
+			if timers := h.ownTimers(g); len(timers) != 0 || g.Status != c.status {
+				t.Errorf("attached: %s, timers %v", g.Status, timers)
+			}
+		})
+	}
+}
+
+// TestDetachStartsTimers is C-37.FR-8 and C-37.AC-6 for the timers: detached an hour after the Attach, an Alert Group
+// kept acknowledged by Bob has acknowledged_at at the Detach and its Reminders start for Bob from it, the first 4
+// hours later; a firing one, with no chain, starts its ack timeout over from the Detach; a snoozed one has the end of
+// its Snooze at the end it kept and snooze_ended then; one snoozed without an end has none; the system's Detach after
+// the main Alert Group resolved by itself starts the Reminders of an acknowledged one from it too (C-37.FR-6).
+func TestDetachStartsTimers(t *testing.T) {
+	setup := func(t *testing.T, main func(h *harness, m *dbgen.LockGroupsRow)) (*harness, *dbgen.LockGroupsRow) {
+		h := newHarness(t)
+		h.people()
+		h.paging()
+		m, g := h.firing(t, "m"), h.firing(t, "x")
+		h.publish(t, m, t0)
+		h.publish(t, g, t0)
+		main(h, m)
+		h.attach(t, g, m)
+		h.clock.Advance(time.Hour)
+		return h, g
+	}
+	detachAt := t0.Add(time.Hour)
+	t.Run("acknowledged", func(t *testing.T) {
+		h, g := setup(t, func(h *harness, m *dbgen.LockGroupsRow) { ackedByBob(t, h, pair{m: m}) })
+		h.detach(t, g)
+		d, n := h.reminderTimer(g)
+		if g.Status != "acknowledged" || g.OwnerUserID != i8(bobID) || !g.AcknowledgedAt.Time.Equal(detachAt) ||
+			d == nil || !d.Equal(detachAt.Add(4*time.Hour)) || n != 1 || g.RemindersSent != 0 {
+			t.Fatalf("detached: %s by %v at %v, reminder %v/%d", g.Status, g.OwnerUserID, g.AcknowledgedAt, d, n)
+		}
+		h.runUntil(t, g, detachAt.Add(4*time.Hour))
+		if ns, at := h.reminders(g); !slices.Equal(ns, []int64{1}) || !slices.Equal(at, []time.Duration{5 * time.Hour}) {
+			t.Errorf("reminders %v at %v", ns, at)
+		}
+	})
+	t.Run("firing", func(t *testing.T) {
+		h, g := setup(t, func(*harness, *dbgen.LockGroupsRow) {})
+		h.detach(t, g)
+		d, n := h.ackTimer(g)
+		if g.Status != "firing" || d == nil || !d.Equal(detachAt.Add(15*time.Minute)) || n != 1 ||
+			!g.AckTimeoutStartedAt.Time.Equal(detachAt) {
+			t.Errorf("detached: %s, ack timeout %v/%d from %v", g.Status, d, n, g.AckTimeoutStartedAt)
+		}
+	})
+	t.Run("snoozed", func(t *testing.T) {
+		h, g := setup(t, func(h *harness, m *dbgen.LockGroupsRow) { h.snoozeFor(t, m, 3*time.Hour) })
+		h.detach(t, g)
+		end := t0.Add(3 * time.Hour)
+		if d, ok := h.db.timers[timerKey(g.ID, TimerSnoozeEnd)]; g.Status != "snoozed" || !ok || !d.Equal(end) {
+			t.Fatalf("detached: %s, snooze end %v", g.Status, d)
+		}
+		h.runUntil(t, g, end)
+		if g.Status != "firing" || h.events(g)[len(h.events(g))-1] != string(EventSnoozeEnded) {
+			t.Errorf("at the end it kept: %s, %v", g.Status, h.events(g))
+		}
+	})
+	t.Run("snoozed without an end", func(t *testing.T) {
+		h, g := setup(t, func(h *harness, m *dbgen.LockGroupsRow) {
+			h.ok(t)(h.svc.Snooze(t.Context(), bob, m.PublicID, SnoozeEnd{NoEnd: true}))
+		})
+		h.detach(t, g)
+		if timers := h.ownTimers(g); g.Status != "snoozed" || !g.SnoozeNoEnd || len(timers) != 0 {
+			t.Errorf("detached: %s, timers %v", g.Status, timers)
+		}
+	})
+	t.Run("acknowledged, detached by the system", func(t *testing.T) {
+		h, g := setup(t, func(h *harness, m *dbgen.LockGroupsRow) { ackedByBob(t, h, pair{m: m}) })
+		h.resolve(t, 1)
+		d, n := h.reminderTimer(g)
+		if g.AttachedToID.Valid || g.Status != "acknowledged" || !g.AcknowledgedAt.Time.Equal(detachAt) || d == nil ||
+			!d.Equal(detachAt.Add(4*time.Hour)) || n != 1 {
+			t.Errorf("detached by the system: %s at %v, reminder %v/%d", g.Status, g.AcknowledgedAt, d, n)
+		}
+	})
+}
+
 // TestFollowingStartsNoTimer is C-37.FR-5 for the timers: following its main Alert Group, an attached Alert Group,
 // published and on a Route with an ack timeout and Reminders, starts no ack timeout into firing, no Reminder into
 // acknowledged and no end of a Snooze into snoozed, whichever timer of the main Alert Group or Command changed it, and

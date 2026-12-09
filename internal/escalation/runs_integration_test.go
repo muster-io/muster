@@ -1304,6 +1304,125 @@ func (e *runsEnv) pageTypes(t *testing.T, publicID string) (runs, timeline []str
 	return runs, timeline
 }
 
+// TestIntegrationAttachedRuns is C-37.FR-4, FR-8, C-37.AC-2 and C-31.FR-3 on PostgreSQL: a chain whose step 1 Paged two
+// people, starting their rule runs, waits for step 3 when its Alert Group is attached to a firing main Alert Group of
+// another Route; the run stops as at a start-over — started_over naming its attached, logged once — with the runs of the
+// rules, and every timer of them is gone, so a step claimed before the Attach at its deadline makes nothing, and the
+// Alert Group stays firing with no ack timeout of its own. The Detach starts the chain over at its first step, once,
+// in a second start.
+func TestIntegrationAttachedRuns(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setupRuns(t, s)
+		ctx := t.Context()
+		if _, err := e.d.Pool.Exec(ctx, `INSERT INTO users (org_id, public_id, login, name, role, source, status,
+			created_at, updated_at) VALUES ($1, 'SR0000000000JV', 'ivan', 'Ivan', 'responder', 'local', 'active', $2,
+			$2)`, e.orgID, t0); err != nil {
+			t.Fatal(err)
+		}
+		logger := logging.New(e.log, logging.LevelInfo)
+		rules := notificationrules.New(notificationrules.Config{OrgID: e.orgID,
+			Store: notificationrules.NewStore(e.d.Pool), Business: e.clock}).Runs(notificationrules.RunsConfig{
+			Business: e.clock, TimersChannel: groups.TimersChannel})
+		pages := escalation.NewPages(escalation.PagesConfig{OnCalls: e.schedules, Rules: rules, Targets: everywhere{},
+			Business: e.clock})
+		chains := escalation.New(escalation.Config{OrgID: e.orgID, Store: escalation.NewStore(e.d.Pool),
+			Audit: audit.NewWriter(logger, e.clock), Business: e.clock})
+		runs := chains.Runs(escalation.RunsConfig{DB: e.d.Pool, Groups: e.groups, OnCalls: e.schedules, Pages: pages,
+			Log: logger})
+		e.groups.SetChainRuns(runs)
+		e.groups.SetPageTargets(everywhere{})
+		two, err := chains.Create(ctx, by, escalation.Input{Name: "two", Steps: []escalation.StepInput{
+			{Kind: escalation.KindPagePeople, UserIDs: &[]string{e.people["petr"], "SR0000000000JV"},
+				Importance: ptr("important")},
+			{Kind: escalation.KindWait, WaitSeconds: ptr(600)},
+			{Kind: escalation.KindPageOnCall, ScheduleID: ptr(e.main.PublicID)}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, publicID := e.group(t, 1, e.newRoute(t, "payments", false, two.PublicID).ID)
+		mainID, mainPublicID := e.group(t, 2, e.newRoute(t, "databases", false).ID)
+		for _, g := range []int64{id, mainID} {
+			if err := e.groups.MarkPublished(ctx, g, t0, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var run int64
+		if err := e.d.Pool.QueryRow(ctx, `SELECT id FROM escalation_runs WHERE alert_group_id = $1`, id).Scan(
+			&run); err != nil {
+			t.Fatal(err)
+		}
+		fireRun(t, e, runs, run)
+		if n := e.count(t, `SELECT count(*) FROM notification_rule_runs WHERE alert_group_id = $1
+			AND state = 'running'`, id); n != 2 {
+			t.Fatalf("%d rule runs", n)
+		}
+		var deadline time.Time
+		if err := e.d.Pool.QueryRow(ctx, `SELECT deadline FROM timers WHERE escalation_run_id = $1`, run).Scan(
+			&deadline); err != nil {
+			t.Fatal(err)
+		}
+		e.clock.Set(deadline)
+		ivan := e.petr(t)
+		ivan.Permissions = append(ivan.Permissions, groups.PermissionAttach)
+		if _, err := e.groups.Attach(ctx, ivan, publicID, mainPublicID); err != nil {
+			t.Fatal(err)
+		}
+		if n := e.count(t, `SELECT count(*) FROM escalation_runs r JOIN timeline_entries te
+			ON te.alert_group_id = r.alert_group_id AND te.event_seq = r.stop_event_seq
+			WHERE r.id = $1 AND r.state = 'stopped' AND r.stop_command = 'started_over' AND r.ended_at = $2
+			  AND te.event = 'attached'`, run, e.clock.Now()); n != 1 {
+			t.Errorf("the run when attached: %d", n)
+		}
+		if n := e.count(t, `SELECT count(*) FROM notification_rule_runs WHERE alert_group_id = $1
+			AND state = 'stopped'`, id); n != 2 {
+			t.Errorf("%d rule runs stopped", n)
+		}
+		if n := e.count(t, `SELECT count(*) FROM timers WHERE escalation_run_id = $1 OR alert_group_id = $2
+			OR notification_rule_run_id IN (SELECT id FROM notification_rule_runs WHERE alert_group_id = $2)`, run,
+			id); n != 0 {
+			t.Errorf("%d timers of the run, its rules and the alert group left", n)
+		}
+		// The step claimed before the Attach, at its deadline, makes nothing.
+		steps := e.count(t, `SELECT count(*) FROM timeline_entries WHERE alert_group_id = $1 AND kind = 'escalation'`,
+			id)
+		if err := pgx.BeginFunc(ctx, e.d.Pool, func(tx pgx.Tx) error {
+			_, err := runs.FireStep(ctx, tx, run, deadline)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if n := e.count(t, `SELECT count(*) FROM timeline_entries WHERE alert_group_id = $1 AND kind = 'escalation'`,
+			id); n != steps {
+			t.Errorf("a step made after the attach: %d entries more", n-steps)
+		}
+		if n := e.count(t, `SELECT count(*) FROM alert_groups WHERE id = $1 AND attached_to_id = $2
+			AND status = 'firing' AND chain_generation = 1 AND ack_timeout_started_at IS NULL`, id, mainID); n != 1 {
+			t.Errorf("the attached alert group: %d", n)
+		}
+		if got := strings.Count(e.log.String(), `"command":"started_over"`); got != 1 {
+			t.Errorf("logged the stop %d times: %s", got, e.log)
+		}
+
+		e.clock.Set(deadline.Add(time.Hour))
+		if _, err := e.groups.Detach(ctx, ivan, publicID); err != nil {
+			t.Fatal(err)
+		}
+		chainsOf, err := runs.GroupChains(ctx, []string{publicID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := chainsOf[publicID]; len(got) != 1 || got[0].State != escalation.RunRunning || got[0].Step == nil ||
+			got[0].Step.Number != 1 || !got[0].StartedAt.Equal(e.clock.Now()) {
+			t.Errorf("after the detach %+v", got)
+		}
+		if n := e.count(t, `SELECT count(*) FROM escalation_runs WHERE alert_group_id = $1 AND generation = 2
+			AND state = 'running' AND step_index = 0`, id) + e.count(t, `SELECT count(*) FROM alert_groups
+			WHERE id = $1 AND attached_to_id IS NULL AND chain_generation = 2`, id); n != 2 {
+			t.Errorf("the start-over at the detach: %d of 2", n)
+		}
+	})
+}
+
 // TestIntegrationKeptBackRuns is C-34.FR-14, FR-15, FR-19, C-34.AC-9 and C-31.FR-3 on PostgreSQL, through the timers of
 // a Maintenance window and the batches of its work rows as internal/runtime wires them: a chain whose step 1 Paged two
 // people, starting their rule runs, waits for step 3 when a window on its Route starts; the run stops as at a
