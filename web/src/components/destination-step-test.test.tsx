@@ -374,7 +374,7 @@ describe("DestinationStepTest", () => {
       .element(page.getByTestId("test-run-presses-count"))
       .toHaveTextContent("2 presses have reached Muster.");
     await expect
-      .element(page.getByTestId("test-run-presses-note"))
+      .element(page.getByTestId("test-run-presses-note").getByText(/^A press on a button/))
       .toHaveTextContent(
         "A press on a button of a Test message changes nothing: Muster answers the person that it is a test message, and the press shows under the step whose message was pressed.",
       );
