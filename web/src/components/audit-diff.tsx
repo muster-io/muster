@@ -3,11 +3,14 @@
 
 // The before/after diff of an Audit log entry (C-03.FR-14, C-03.FR-15). A Secret shows only that it changed
 // (C-03.FR-21); a value that deleting a user erased arrives as "[erased]" and is shown as such, translated (C-03.FR-13).
+// The start, the end and the early close of a Maintenance window show in the time zone of the profile (C-34.FR-4).
 
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 
 import type { AuditDiffEntry } from "../api/gen/model";
+import { objectTypeText } from "../lib/maintenance";
+import { useTimeFormat } from "../lib/time";
 
 /** The marker the API puts in place of a value that deleting a user erased. */
 export const ERASED = "[erased]";
@@ -377,6 +380,28 @@ function notificationRulesField(t: TFunction, pointer: string): string | undefin
   }
 }
 
+/** The names of the changed fields of a Maintenance window (maintenance_window.*). */
+function maintenanceWindowField(t: TFunction, pointer: string): string | undefined {
+  switch (pointer) {
+    case "/object/type":
+      return t("maintenance.audit.objectType");
+    case "/object/id":
+      return t("maintenance.audit.object");
+    case "/start":
+      return t("maintenance.form.start");
+    case "/end":
+      return t("maintenance.form.end");
+    case "/reason":
+      return t("maintenance.reason");
+    case "/urgent_passes":
+      return t("maintenance.urgentPasses");
+    case "/closed_at":
+      return t("maintenance.audit.closedAt");
+    default:
+      return undefined;
+  }
+}
+
 /** The names of the changed fields of the OIDC settings. */
 function oidcField(t: TFunction, pointer: string): string | undefined {
   switch (pointer) {
@@ -475,6 +500,9 @@ export function fieldLabel(
     case "notification_rules":
       label = notificationRulesField(t, pointer);
       break;
+    case "maintenance_window":
+      label = maintenanceWindowField(t, pointer);
+      break;
     default:
       break;
   }
@@ -496,6 +524,50 @@ function valueText(t: TFunction, value: unknown): string {
     return value ? t("audit.yes") : t("audit.no");
   }
   return JSON.stringify(value);
+}
+
+/** The fields whose values are instants, by resource type: they show in the time zone of the profile. */
+const INSTANTS: Readonly<Record<string, readonly string[]>> = {
+  maintenance_window: ["/start", "/end", "/closed_at"],
+};
+
+/** An instant of a diff in the time zone of the profile, with the value as recorded on hover. */
+function InstantValue({ value }: { value: string }) {
+  const { dateTime } = useTimeFormat();
+  return (
+    <time dateTime={value} title={value} className="font-mono text-xs">
+      {dateTime(value)}
+    </time>
+  );
+}
+
+/** A value of a field as its resource type shows it: an instant in the time zone of the profile, the kind of the object of a Maintenance window in words, anything else as recorded. */
+function FieldValue({
+  value,
+  resourceType,
+  pointer,
+}: {
+  value: unknown;
+  resourceType: string | null | undefined;
+  pointer: string;
+}) {
+  const { t } = useTranslation();
+  const type = resourceType ?? "";
+  if (
+    typeof value === "string" &&
+    !Number.isNaN(Date.parse(value)) &&
+    INSTANTS[type]?.includes(pointer)
+  ) {
+    return <InstantValue value={value} />;
+  }
+  if (
+    type === "maintenance_window" &&
+    pointer === "/object/type" &&
+    (value === "integration" || value === "route" || value === "team")
+  ) {
+    return <span className="font-mono text-xs">{objectTypeText(t, value)}</span>;
+  }
+  return <Value value={value} />;
 }
 
 function Value({ value }: { value: unknown }) {
@@ -536,10 +608,18 @@ export function AuditDiff({
               <span>{t("audit.secretChanged")}</span>
             ) : (
               <>
-                <Value value={entry.before} />
+                <FieldValue
+                  value={entry.before}
+                  resourceType={resourceType}
+                  pointer={entry.pointer}
+                />
                 <span aria-hidden="true">→</span>
                 <span className="sr-only">{t("audit.to")}</span>
-                <Value value={entry.after} />
+                <FieldValue
+                  value={entry.after}
+                  resourceType={resourceType}
+                  pointer={entry.pointer}
+                />
               </>
             )}
           </dd>

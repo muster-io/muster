@@ -3,10 +3,11 @@
 
 // A Team (C-25.FR-3, FR-4, FR-5, FR-9; C-25.AC-10): its name, slug and description, "Which Alerts belong to this Team",
 // "Destinations of the Team", "Escalation chain of the Team" (C-32.FR-2), "People", "Identity provider groups" and
-// "Working hours". Each section saves on its own. The page keeps the version of the Team it was read at (and moves it on
-// with each of its own saves), sends it as If-Match with every other field as read, and says so when a newer version
-// arrives, so a save over a newer version shows a conflict instead of overwriting it, as the OIDC settings do.
-// Without teams:write the page only shows the Team.
+// "Working hours", with "Maintenance windows" and its banner for maintenance:read (C-34.FR-20). Each section saves on
+// its own. The page keeps the version of the Team it was read at (and moves it on with each of its own saves), sends
+// it as If-Match with every other field as read, and says so when a newer version arrives, so a save over a newer
+// version shows a conflict instead of overwriting it, as the OIDC settings do. Without teams:write the page only shows
+// the Team; the Maintenance windows go by maintenance:write.
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
@@ -32,6 +33,8 @@ import {
   newEntryKey,
 } from "../components/claim-entries-editor";
 import { DocsLink, PageTitle } from "../components/docs-link";
+import { MaintenanceWindowBanner } from "../components/maintenance-window-banner";
+import { MaintenanceWindowsSection } from "../components/maintenance-windows-section";
 import { ManagedByBadge, ManagedByDeleteLine, ManagedByWarning } from "../components/managed-by";
 import { TeamOnCallNow } from "../components/on-call-now";
 import { TeamAlertRules } from "../components/team-alert-rules";
@@ -712,6 +715,10 @@ export function TeamDetails({ team, reload }: { team: Team; reload: () => void }
       </Section>
       {canSchedules && <TeamOnCallNow teamId={team.id} />}
       {canSchedules && <TeamSchedules teamId={team.id} />}
+      <MaintenanceWindowsSection
+        object={{ type: "team", id: team.id, name: team.name }}
+        maintenance={team.maintenance}
+      />
       <AlertRules session={session} canWrite={canWrite} />
       <DestinationsSection session={session} canWrite={canWrite} />
       <ChainsSection session={session} canWrite={canWrite} />
@@ -772,6 +779,7 @@ export function TeamView({ teamId }: { teamId: string }) {
           )}
         </div>
       </div>
+      <MaintenanceWindowBanner maintenance={team?.maintenance} />
       <ManagedByWarning object="team" tool={team?.managed_by} />
       {query.isError && team !== undefined && (
         <Alert variant="destructive" data-testid="team-read-error">

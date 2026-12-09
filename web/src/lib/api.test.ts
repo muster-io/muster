@@ -2,12 +2,21 @@
 // Copyright The Muster Authors
 
 // The field errors of a refusal on the fields of a form: the whole JSON pointer names the field, nested and array
-// pointers included, a pointer below a listed field falls back to it, and the rest is left to the form as a whole.
+// pointers included, a pointer below a listed field falls back to it, and the rest is left to the form as a whole. The
+// server's clock, from the Date header of its answers, whatever the browser's clock says.
 
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import i18n from "../i18n";
-import { ApiError, applyFieldErrors, fieldErrorText } from "./api";
+import {
+  ApiError,
+  apiFetch,
+  applyFieldErrors,
+  fieldErrorText,
+  noteServerDate,
+  readSession,
+  serverNow,
+} from "./api";
 
 beforeEach(async () => {
   await i18n.changeLanguage("en");
@@ -120,5 +129,54 @@ describe("applyFieldErrors", () => {
     });
     expect(fieldErrorText(i18n.t, "duplicate")).toBe("This value is listed twice.");
     expect(fieldErrorText(i18n.t, "out_of_range")).toBe("This value is out of range.");
+  });
+});
+
+/** Answers every request with a Date header of the server's clock. */
+function serverAt(at: number) {
+  vi.spyOn(window, "fetch").mockImplementation(() =>
+    Promise.resolve(
+      new Response("{}", {
+        status: 200,
+        headers: { "Content-Type": "application/json", Date: new Date(at).toUTCString() },
+      }),
+    ),
+  );
+}
+
+describe("serverNow", () => {
+  const SERVER = Date.parse("2026-12-09T10:00:00Z");
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  test("follows the Date header of the server's latest answer, whatever the browser's clock says", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    for (const skew of [30 * 1000, -10 * 60 * 1000, 0]) {
+      vi.setSystemTime(SERVER + skew);
+      serverAt(SERVER);
+      await apiFetch("/api/v1/maintenance-windows", { method: "GET" });
+      expect(serverNow()).toBe(SERVER);
+      vi.restoreAllMocks();
+    }
+    // The session's own read counts as well.
+    vi.setSystemTime(SERVER);
+    serverAt(SERVER + 90 * 1000);
+    await readSession().catch(() => undefined);
+    expect(serverNow()).toBe(SERVER + 90 * 1000);
+  });
+
+  test("keeps the offset through an answer without a Date header, and takes the middle of the round trip", () => {
+    noteServerDate(new Date(SERVER).toUTCString(), SERVER - 30_000, SERVER - 30_000);
+    noteServerDate(null, 0, 0);
+    noteServerDate("not a date", 0, 0);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(SERVER - 30_000);
+    expect(serverNow()).toBe(SERVER);
+    // Sent at -30.4 s and answered at -29.6 s on the browser's clock: the server answered at the middle.
+    noteServerDate(new Date(SERVER).toUTCString(), SERVER - 30_400, SERVER - 29_600);
+    expect(serverNow()).toBe(SERVER);
   });
 });

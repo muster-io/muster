@@ -177,7 +177,36 @@ describe("navigation", () => {
       .not.toBeInTheDocument();
   });
 
-  test("nine entries, Teams after Alert Groups, Access and Organization last, in place of the pages they group", () => {
+  test("Maintenance windows follows Destinations and needs maintenance:read", async () => {
+    const index = NAVIGATION.findIndex((e) => e.to === "/maintenance-windows");
+    expect(NAVIGATION[index - 1]?.to).toBe("/destinations");
+    expect(NAVIGATION[index]).toEqual({
+      to: "/maintenance-windows",
+      label: "maintenanceWindows",
+      permission: "maintenance:read",
+    });
+
+    const shown = await renderNavigation(["maintenance:read"], NAVIGATION);
+    await expect.element(shown.getByRole("link", { name: "Maintenance windows" })).toBeVisible();
+    await expect
+      .element(shown.getByRole("link", { name: "Maintenance windows" }))
+      .toHaveAttribute("href", "/maintenance-windows");
+    await shown.unmount();
+
+    await i18n.changeLanguage("ru");
+    const russian = await renderNavigation(["maintenance:read"], NAVIGATION);
+    await expect.element(russian.getByRole("link", { name: "Окна обслуживания" })).toBeVisible();
+    await russian.unmount();
+    await i18n.changeLanguage("en");
+
+    const without = await renderNavigation(["destinations:read"], NAVIGATION);
+    await expect.element(without.getByRole("link", { name: "Destinations" })).toBeVisible();
+    await expect
+      .element(without.getByRole("link", { name: "Maintenance windows" }))
+      .not.toBeInTheDocument();
+  });
+
+  test("ten entries, Teams after Alert Groups, Access and Organization last, in place of the pages they group", () => {
     expect(NAVIGATION.map((e) => e.to)).toEqual([
       "/alert-groups",
       "/teams",
@@ -186,10 +215,11 @@ describe("navigation", () => {
       "/routes",
       "/connections",
       "/destinations",
+      "/maintenance-windows",
       "/admin/access",
       "/admin/organization",
     ]);
-    expect(NAVIGATION).toHaveLength(9);
+    expect(NAVIGATION).toHaveLength(10);
     expect(NAVIGATION[1]).toEqual({ to: "/teams", label: "teams", permission: "teams:read" });
     const moved = [
       "/profile",
@@ -219,7 +249,7 @@ describe("navigation", () => {
     );
   });
 
-  test("an Admin sees nine entries, a Responder and a Viewer eight without Access", async () => {
+  test("an Admin sees ten entries, a Responder and a Viewer nine without Access", async () => {
     const admin: Permission[] = [
       "alert-groups:read",
       "teams:read",
@@ -228,6 +258,8 @@ describe("navigation", () => {
       "routes:read",
       "connections:read",
       "destinations:read",
+      "maintenance:read",
+      "maintenance:write",
       "users:read",
       "service-accounts:read",
       "oidc:read",
@@ -246,6 +278,8 @@ describe("navigation", () => {
       "routes:read",
       "connections:read",
       "destinations:read",
+      "maintenance:read",
+      "maintenance:write",
       "lookup-tables:read",
       "link-rules:read",
     ];
@@ -256,10 +290,11 @@ describe("navigation", () => {
       "routes:read",
       "connections:read",
       "destinations:read",
+      "maintenance:read",
       "lookup-tables:read",
       "link-rules:read",
     ];
-    const eight = [
+    const nine = [
       "Alert Groups",
       "Teams",
       "Statistics",
@@ -267,12 +302,13 @@ describe("navigation", () => {
       "Routes",
       "Connections",
       "Destinations",
+      "Maintenance windows",
       "Organization",
     ];
     for (const [permissions, expected] of [
-      [admin, [...eight.slice(0, 7), "Access", "Organization"]],
-      [responder, eight],
-      [viewer, eight],
+      [admin, [...nine.slice(0, 8), "Access", "Organization"]],
+      [responder, nine],
+      [viewer, nine],
     ] as const) {
       const shown = await renderNavigation(permissions, NAVIGATION);
       const nav = shown.getByRole("navigation", { name: "Main" });

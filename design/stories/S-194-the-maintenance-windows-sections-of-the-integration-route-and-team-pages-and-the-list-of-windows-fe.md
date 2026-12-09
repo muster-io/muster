@@ -23,6 +23,8 @@ files_touched:
   - web/src/components/maintenance-window-list.test.tsx
   - web/src/lib/maintenance.ts
   - web/src/lib/maintenance.test.ts
+  - web/src/lib/api.ts
+  - web/src/lib/api.test.ts
   - web/src/components/audit-diff.tsx
   - web/src/components/audit-diff.test.tsx
   - web/src/test/fixtures/maintenance-windows.ts
@@ -31,6 +33,7 @@ files_touched:
   - web/e2e/support.ts
   - web/e2e/maintenance-windows.spec.ts
   - web/e2e/phone-width.spec.ts
+  - web/e2e/navigation.spec.ts
 acceptance:
   - "[C-34.FR-20, C-34.AC-16] In a real browser the Team page has a section \"Maintenance windows\" with \"Start maintenance\", which opens a window from now until a preset of `maintenance.presets` (30 minutes, 1 hour, 2 hours, 4 hours) or a time entered, \"Plan a window\", \"Reason\", \"Let Urgent Alert Groups through\", and the active and planned windows with \"End now\", \"Change\" and, for planned ones, \"Delete\"; starting a window from a preset shows the banner \"In a Maintenance window until {time}: {N} Alert Groups kept back.\", and \"End now\" removes it; the Route and Integration pages have the same section (`maintenance-windows-section.test.tsx`, `maintenance-window-form.test.tsx`, `maintenance-window-banner.test.tsx`, `maintenance-windows.spec.ts`)."
   - "[C-34.FR-20] The Team section says \"Keeps back an Alert Group only while every Team of its Alerts is in a Maintenance window: Alert Groups shared with Teams outside a window are still delivered.\"; the Integration page shows the banner \"In a Maintenance window until {time}: {N} Alert Groups kept back.\" with the count of the Alert Groups kept back, and while a window is planned lists it as planned; a Responder who is not in the Team closes the active window from the Team page with \"End now\", which the Audit log records (C-34.AC-1) (`maintenance-windows-section.test.tsx`, `maintenance-windows.spec.ts`)."
@@ -112,12 +115,13 @@ Playwright against `make dev` (as `web/e2e/support.ts` sets it up), in English a
    Maintenance window until {time}: 0 Alert Groups kept back." and one active window in the list with "End now" and
    "Change".
 3. Send a webhook for a payments Alert Group (the fake Alertmanager's `PUTA` and `NOTIFY`). Expect the banner to read "…: 1
-   Alert Groups kept back." live, without a reload.
+   Alert Group kept back." live, without a reload: the count takes the English singular for one, as every count of the
+   SPA does.
 4. Sign in as a Responder who is not in the Team "payments" and open its page. Expect the active window with "End now";
    press it. Expect the banner to disappear and the window to move to "Ended" on the page "Maintenance windows"; the Audit
    log (step 9) names the Responder.
 5. Open the Integration "am-prod", press "Start maintenance" with "1 hour" and an Alert Group of it kept back through
-   the fake Alertmanager. Expect the banner "In a Maintenance window until {time}: 1 Alert Groups kept back." on the
+   the fake Alertmanager. Expect the banner "In a Maintenance window until {time}: 1 Alert Group kept back." on the
    Integration page, and end the window. Then press "Plan a window", enter a start next Saturday 02:00 and an end
    04:00. Expect the window listed as planned with "Delete"; press "Delete" and expect it gone.
 6. Enter an end before the start. Expect the refusal at the end field.
@@ -137,6 +141,22 @@ None.
 - The Guide link and the field link of "Let Urgent Alert Groups through" are S-196's, for the reason in Contracts.
 - The approved mockups of the core show the windows on the Team and Route pages (L2 §5.2); the design follows them.
 - The PRD's "Configuration" is not a group of the navigation as it stands; see Contracts for the entry this story adds.
+- **The tenth entry and the fit at 1280 px.** With nine entries the Russian main navigation used 920 of its 930 px at
+  1280 px (DejaVu Sans on Linux); "Окна обслуживания" brings it to 1069 px, and no Russian label of a usable length fits in
+  the 10 px left. The entry stays as Contracts require: at 1280 px the navigation fits in English and, in Russian,
+  scrolls inside itself as it does on a phone, with the page still and every entry reachable. This departs from S-072's
+  acceptance that the Admin's navigation fits at 1280 px in Russian (journal D314), so `navigation.spec.ts`, which
+  measured that fit and lists the entries, is in `files_touched`.
+- **A deliberate interim deviation from D314/S-072**, by the maintainer's decision of 2026-12-09 (interim until the L2
+  design pass, D315): the entry stays, and at 1280 px the Russian main navigation scrolls inside itself, the hidden
+  entries reachable by scrolling the navigation (a trackpad, Shift with the wheel, Tab). `navigation.spec.ts` asserts
+  that the page does not scroll sideways and that the last entry scrolls into view, instead of the fit; the fit comes
+  back with the header of the L2 design pass.
+- "Start maintenance" sends its start and end from the server's clock, which the SPA takes from the Date header of the
+  API's answers, so that a browser whose clock runs ahead or behind still opens the window now with the length of its
+  preset; `lib/api.ts`, which reads that header, and `lib/api.test.ts` are in `files_touched` for it. Under `muster dev`
+  the Date header keeps the real clock while the development clock moves the business clock, so the end-to-end specs
+  set both the browser's clock and that header to the business clock (`alignBrowserClock` in `web/e2e/support.ts`).
 
 ## Coverage
 

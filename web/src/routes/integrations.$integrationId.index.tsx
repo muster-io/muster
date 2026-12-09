@@ -5,8 +5,8 @@
 // beside the name and its banner; the details with the Connection mode and its precision, the Static labels with "Learn
 // more" and the duplicate window; the last Snapshot and the number received; the tokens; the warnings; the learned
 // Alertmanager routes; the Alerts view for alerts:read; the Stored Snapshots for stored-snapshots:read; Edit and Delete
-// for integrations:write. The built-in Integration "Muster" shows only what it is, its Alerts view and its Stored
-// Snapshots.
+// for integrations:write; "Maintenance windows" and the banner of an active one for maintenance:read (C-34.FR-20). The
+// built-in Integration "Muster" shows only what it is, its Alerts view and its Stored Snapshots: it never has a window.
 
 import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { ArrowLeftIcon, PencilIcon } from "lucide-react";
@@ -25,6 +25,8 @@ import { HeartbeatBadge } from "../components/heartbeat-badge";
 import { BuiltinBadge, ConnectionMode } from "../components/integration-form";
 import { IntegrationTokens } from "../components/integration-tokens";
 import { HeartbeatBanner, IntegrationWarnings } from "../components/integration-warnings";
+import { MaintenanceWindowBanner } from "../components/maintenance-window-banner";
+import { MaintenanceWindowsSection } from "../components/maintenance-windows-section";
 import { ManagedByBadge } from "../components/managed-by";
 import { type SnapshotSearch, snapshotSearchSchema } from "../components/stored-snapshot-search";
 import { StoredSnapshots } from "../components/stored-snapshots";
@@ -200,6 +202,7 @@ function IntegrationView({ integrationId }: { integrationId: string }) {
           </p>
         )}
         {integration?.builtin === false && <HeartbeatBanner warnings={integration.warnings} />}
+        <MaintenanceWindowBanner maintenance={integration?.maintenance} />
       </div>
       {integration === undefined ? (
         <p className="text-sm text-muted-foreground" role="status">
@@ -209,6 +212,11 @@ function IntegrationView({ integrationId }: { integrationId: string }) {
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           {!integration.builtin && (
             <>
+              <MaintenanceWindowsSection
+                object={{ type: "integration", id: integration.id, name: integration.name }}
+                maintenance={integration.maintenance}
+                className="rounded-xl bg-card p-4 ring-1 ring-foreground/10 lg:col-span-2"
+              />
               <Details integration={integration} />
               <div className="flex flex-col gap-6">
                 <SnapshotsSummary integration={integration} />

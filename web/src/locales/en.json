@@ -2084,6 +2084,85 @@
     "readOnly": "You can view this Lookup table but not change it.",
     "title": "Lookup tables"
   },
+  "maintenance": {
+    "audit": {
+      "closedAt": "Closed early at",
+      "object": "Object",
+      "objectType": "Object type"
+    },
+    "banner_one": "In a Maintenance window until {{time}}: {{count}} Alert Group kept back.",
+    "banner_other": "In a Maintenance window until {{time}}: {{count}} Alert Groups kept back.",
+    "change": "Change",
+    "days_one": "{{count}} day",
+    "days_other": "{{count}} days",
+    "delete": "Delete",
+    "empty": "No active or planned Maintenance windows.",
+    "endNow": "End now",
+    "errors": {
+      "active": "This window is active: end it instead of deleting it.",
+      "builtin": "Muster's own Integration never has a Maintenance window.",
+      "ended": "This window has already ended.",
+      "endOutOfRange": "The end must be after the start and after now, at most {{days}} after the start.",
+      "planned": "This window has not started yet: delete it instead of ending it.",
+      "stale": "Someone else changed this window. Reload to see the changes.",
+      "startFixed": "The start of an active window cannot change.",
+      "startOutOfRange": "The start must not be in the past or more than {{days}} ahead.",
+      "unknownObject": "This object no longer exists."
+    },
+    "form": {
+      "changeTitle": "Change the Maintenance window",
+      "description": "{{type}} {{name}}: nothing new is delivered for the Alert Groups the window keeps back, and no Escalation chain runs for them.",
+      "end": "End",
+      "howLong": "How long",
+      "incomplete": "Enter a date and a time.",
+      "start": "Start",
+      "started": "Start: {{time}}. The start of an active window does not change.",
+      "timeZone": "Times are in your time zone, {{zone}}.",
+      "urgentHint": "An Urgent Alert Group is then delivered, and its Escalation chains run, as usual, but only if every window that would keep it back lets Urgent Alert Groups through."
+    },
+    "list": {
+      "actions": "Actions",
+      "anyObject": "All objects",
+      "anyState": "All states",
+      "empty": "No Maintenance windows yet. Open one on the page of an Integration, a Route or a Team.",
+      "emptyFiltered": "No Maintenance windows match these filters.",
+      "filters": "Filters of Maintenance windows",
+      "hint": "The Maintenance windows of every Integration, Route and Team, the latest start first.",
+      "integrations": "Integrations",
+      "object": "Object",
+      "objectType": "Object type",
+      "openedBy": "Opened by",
+      "routes": "Routes",
+      "state": "State",
+      "teams": "Teams"
+    },
+    "noReason": "No reason given",
+    "object": {
+      "integration": "Integration",
+      "route": "Route",
+      "team": "Team"
+    },
+    "openedBy": "Opened by {{name}}",
+    "plan": "Plan a window",
+    "presets": {
+      "hours_one": "{{count}} hour",
+      "hours_other": "{{count}} hours",
+      "minutes_one": "{{count}} minute",
+      "minutes_other": "{{count}} minutes"
+    },
+    "reason": "Reason",
+    "start": "Start maintenance",
+    "state": {
+      "active": "Active",
+      "ended": "Ended",
+      "planned": "Planned"
+    },
+    "teamHint": "Keeps back an Alert Group only while every Team of its Alerts is in a Maintenance window: Alert Groups shared with Teams outside a window are still delivered.",
+    "title": "Maintenance windows",
+    "until": "Until",
+    "urgentMark": "Lets Urgent Alert Groups through",
+    "urgentPasses": "Let Urgent Alert Groups through"
+  },
   "managedBy": {
     "badge": "Managed by {{tool}}",
     "deleteLine": "{{tool}} creates it again on its next run.",
@@ -2247,6 +2326,7 @@
     "destinations": "Destinations",
     "integrations": "Integrations",
     "label": "Main",
+    "maintenanceWindows": "Maintenance windows",
     "organization": "Organization",
     "profile": "Profile",
     "routes": "Routes",

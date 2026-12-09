@@ -35,6 +35,7 @@ import { Route as EscalationChainsChainIdRouteImport } from './routes/escalation
 import { Route as EscalationChainsNewRouteImport } from './routes/escalation-chains.new'
 import { Route as IntegrationsIndexRouteImport } from './routes/integrations.index'
 import { Route as IntegrationsNewRouteImport } from './routes/integrations.new'
+import { Route as MaintenanceWindowsIndexRouteImport } from './routes/maintenance-windows.index'
 import { Route as RoutesIndexRouteImport } from './routes/routes.index'
 import { Route as RoutesRouteIdRouteImport } from './routes/routes.$routeId'
 import { Route as RoutesNewRouteImport } from './routes/routes.new'
@@ -198,6 +199,11 @@ const IntegrationsIndexRoute = IntegrationsIndexRouteImport.update({
 const IntegrationsNewRoute = IntegrationsNewRouteImport.update({
   id: '/integrations/new',
   path: '/integrations/new',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MaintenanceWindowsIndexRoute = MaintenanceWindowsIndexRouteImport.update({
+  id: '/maintenance-windows/',
+  path: '/maintenance-windows/',
   getParentRoute: () => rootRouteImport,
 } as any)
 const RoutesIndexRoute = RoutesIndexRouteImport.update({
@@ -420,6 +426,7 @@ export interface FileRoutesByFullPath {
   '/destinations/': typeof DestinationsIndexRoute
   '/escalation-chains/': typeof EscalationChainsIndexRoute
   '/integrations/': typeof IntegrationsIndexRoute
+  '/maintenance-windows/': typeof MaintenanceWindowsIndexRoute
   '/routes/': typeof RoutesIndexRoute
   '/schedules/': typeof SchedulesIndexRoute
   '/teams/': typeof TeamsIndexRoute
@@ -478,6 +485,7 @@ export interface FileRoutesByTo {
   '/destinations': typeof DestinationsIndexRoute
   '/escalation-chains': typeof EscalationChainsIndexRoute
   '/integrations': typeof IntegrationsIndexRoute
+  '/maintenance-windows': typeof MaintenanceWindowsIndexRoute
   '/routes': typeof RoutesIndexRoute
   '/schedules': typeof SchedulesIndexRoute
   '/teams': typeof TeamsIndexRoute
@@ -540,6 +548,7 @@ export interface FileRoutesById {
   '/destinations/': typeof DestinationsIndexRoute
   '/escalation-chains/': typeof EscalationChainsIndexRoute
   '/integrations/': typeof IntegrationsIndexRoute
+  '/maintenance-windows/': typeof MaintenanceWindowsIndexRoute
   '/routes/': typeof RoutesIndexRoute
   '/schedules/': typeof SchedulesIndexRoute
   '/teams/': typeof TeamsIndexRoute
@@ -603,6 +612,7 @@ export interface FileRouteTypes {
     | '/destinations/'
     | '/escalation-chains/'
     | '/integrations/'
+    | '/maintenance-windows/'
     | '/routes/'
     | '/schedules/'
     | '/teams/'
@@ -661,6 +671,7 @@ export interface FileRouteTypes {
     | '/destinations'
     | '/escalation-chains'
     | '/integrations'
+    | '/maintenance-windows'
     | '/routes'
     | '/schedules'
     | '/teams'
@@ -722,6 +733,7 @@ export interface FileRouteTypes {
     | '/destinations/'
     | '/escalation-chains/'
     | '/integrations/'
+    | '/maintenance-windows/'
     | '/routes/'
     | '/schedules/'
     | '/teams/'
@@ -783,6 +795,7 @@ export interface RootRouteChildren {
   DestinationsIndexRoute: typeof DestinationsIndexRoute
   EscalationChainsIndexRoute: typeof EscalationChainsIndexRoute
   IntegrationsIndexRoute: typeof IntegrationsIndexRoute
+  MaintenanceWindowsIndexRoute: typeof MaintenanceWindowsIndexRoute
   RoutesIndexRoute: typeof RoutesIndexRoute
   SchedulesIndexRoute: typeof SchedulesIndexRoute
   TeamsIndexRoute: typeof TeamsIndexRoute
@@ -974,6 +987,13 @@ declare module '@tanstack/react-router' {
       path: '/integrations/new'
       fullPath: '/integrations/new'
       preLoaderRoute: typeof IntegrationsNewRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/maintenance-windows/': {
+      id: '/maintenance-windows/'
+      path: '/maintenance-windows'
+      fullPath: '/maintenance-windows/'
+      preLoaderRoute: typeof MaintenanceWindowsIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/routes/': {
@@ -1325,6 +1345,7 @@ const rootRouteChildren: RootRouteChildren = {
   DestinationsIndexRoute: DestinationsIndexRoute,
   EscalationChainsIndexRoute: EscalationChainsIndexRoute,
   IntegrationsIndexRoute: IntegrationsIndexRoute,
+  MaintenanceWindowsIndexRoute: MaintenanceWindowsIndexRoute,
   RoutesIndexRoute: RoutesIndexRoute,
   SchedulesIndexRoute: SchedulesIndexRoute,
   TeamsIndexRoute: TeamsIndexRoute,

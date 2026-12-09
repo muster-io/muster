@@ -3,7 +3,8 @@
 
 // The glue between the generated client and the browser. Every request of the client goes through apiFetch: it sends
 // the CSRF token of the current Session on mutating requests, turns an answer that is not 2xx into an ApiError that
-// carries the Problem, and leaves the SPA for the sign-in page when the session is gone.
+// carries the Problem, and leaves the SPA for the sign-in page when the session is gone. Every answer's Date header
+// also says how far the server's clock runs from the browser's, for what the SPA sends as "now" (serverNow).
 
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
@@ -53,6 +54,36 @@ const ENDED_CODES = new Set(["session_expired", "oidc_session_ended"]);
 const MUTATING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 let csrfToken: string | undefined;
+
+/** How far the server's clock runs ahead of the browser's, in milliseconds; 0 until an answer named its Date. */
+let serverOffset = 0;
+
+/**
+ * Keeps how far the server's clock runs ahead of the browser's from the Date header of an answer to a request sent at
+ * `sent` and answered at `received`, both on the browser's clock. The header names the whole second in which the
+ * server answered, taken against the middle of the round trip: the estimate is at most a second behind the server's
+ * clock and at most half the round trip ahead of it. An answer without a Date header, or with one that is no date,
+ * leaves the offset as it was.
+ */
+export function noteServerDate(date: string | null, sent: number, received: number): void {
+  if (date === null) {
+    return;
+  }
+  const at = Date.parse(date);
+  if (Number.isNaN(at)) {
+    return;
+  }
+  serverOffset = at - (sent + received) / 2;
+}
+
+/**
+ * The server's now, in milliseconds: the browser's clock moved by the offset the latest answer of the server showed,
+ * so that a browser whose clock runs ahead or behind still sends the server's "now". Outside development mode the
+ * server's clock is the business clock; the browser's own clock until an answer named its Date.
+ */
+export function serverNow(): number {
+  return Date.now() + serverOffset;
+}
 
 /** Keeps the CSRF token of a Session read or created, for the mutating requests that follow. */
 export function rememberSession(session: Session | null): void {
@@ -232,7 +263,9 @@ async function send(
   if (MUTATING.has(method) && csrfToken !== undefined) {
     headers.set("X-CSRF-Token", csrfToken);
   }
+  const sent = Date.now();
   const res = await fetch(url, { ...options, method, headers, credentials: "same-origin" });
+  noteServerDate(res.headers.get("Date"), sent, Date.now());
   const body = await readBody(res);
   if (!res.ok) {
     const err = toApiError(res, body);
@@ -278,11 +311,13 @@ export interface SessionRead {
 }
 
 export async function readSession(signal?: AbortSignal): Promise<SessionRead> {
+  const sent = Date.now();
   const res = await fetch("/api/v1/sessions/current", {
     headers: { Accept: "application/json, application/problem+json" },
     credentials: "same-origin",
     signal,
   });
+  noteServerDate(res.headers.get("Date"), sent, Date.now());
   const body = await readBody(res);
   if (res.status === 401) {
     rememberSession(null);

@@ -84,6 +84,7 @@ export type NavLabel =
   | "routes"
   | "connections"
   | "destinations"
+  | "maintenanceWindows"
   | "access"
   | "organization";
 
@@ -113,6 +114,7 @@ export const NAVIGATION: readonly NavEntry[] = [
   { to: "/routes", label: "routes", permission: "routes:read" },
   { to: "/connections", label: "connections", permission: "connections:read" },
   { to: "/destinations", label: "destinations", permission: "destinations:read" },
+  { to: "/maintenance-windows", label: "maintenanceWindows", permission: "maintenance:read" },
   sectionEntry("/admin/access", "access", ACCESS_NAVIGATION),
   sectionEntry("/admin/organization", "organization", ORGANIZATION_NAVIGATION),
 ];
@@ -156,6 +158,8 @@ function navLabel(t: (key: string) => string, label: NavLabel): string {
       return t("nav.connections");
     case "destinations":
       return t("nav.destinations");
+    case "maintenanceWindows":
+      return t("nav.maintenanceWindows");
     case "access":
       return t("nav.access");
     default:
