@@ -151,6 +151,48 @@ func walk(actions []Action, position int, at, now time.Time) made {
 	return m
 }
 
+// Moment is what the run of a rule makes at once at At (Plan): its Mentions, a later Mention when the rule Mentioned the
+// person before (Again, as Advance says it), and the gateways of its calls, by public_id.
+type Moment struct {
+	At       time.Time
+	Mentions int
+	Again    bool
+	Calls    []string
+}
+
+// Plan is what a run of the rule actions started at start makes when nothing stops it and nothing comes due late
+// (C-31.FR-3, C-42.FR-8): each moment its actions come due, by walk, as Start makes the first moment and Advance each
+// one after a wait, with the business time of each firing its due time. It writes nothing: the play of a chain shows
+// the rule's actions with their own waits.
+func Plan(actions []Action, start time.Time) []Moment {
+	var out []Moment
+	position, at := 0, start
+	for {
+		m := walk(actions, position, at, at)
+		if m.mentions > 0 || len(m.calls) > 0 {
+			out = append(out, Moment{At: at, Mentions: m.mentions, Calls: m.calls,
+				Again: mentionedBefore(actions, position)})
+		}
+		if m.next.IsZero() {
+			return out
+		}
+		position, at = m.position, m.next
+	}
+}
+
+// EffectiveAt is the rule the User userID has now for the importance, read through db, such as a read-only
+// transaction: the actions a run of it would take (Start) — of the Organization's current rules in the state
+// organization, of the stored "Call", "Don't call" or custom rules otherwise — without starting a run (C-42.FR-8). A
+// call action stays in it whatever became of its gateway or the person's contact there; the play asks the gateway, as
+// a run does.
+func (r *Runs) EffectiveAt(ctx context.Context, db DBTX, userID int64, importance string) ([]Action, error) {
+	set, err := effectiveIn(ctx, r.queries(db), r.orgID, userID)
+	if err != nil {
+		return nil, err
+	}
+	return actionsOf(set, importance), nil
+}
+
 // againAfter is the wait from the action at i until the next Mention of the rule, 0 when none follows.
 func againAfter(actions []Action, i int) int {
 	wait := 0

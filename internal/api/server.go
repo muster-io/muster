@@ -218,11 +218,13 @@ type Config struct {
 	Destinations Destinations
 	// DestinationTestRuns are the step-by-step tests of the Destinations (C-42).
 	DestinationTestRuns DestinationTestRuns
-	Webhooks            Webhooks
-	Deliveries          Deliveries
-	Templates           Templates
-	Links               Links
-	AccountLinks        AccountLinks
+	// DestinationChainPlays are the plays of Escalation chains from the Destinations (C-42.FR-8).
+	DestinationChainPlays DestinationChainPlays
+	Webhooks              Webhooks
+	Deliveries            Deliveries
+	Templates             Templates
+	Links                 Links
+	AccountLinks          AccountLinks
 	// GatewayContacts are the contacts of people at the Notification gateways (C-30.FR-3).
 	GatewayContacts GatewayContacts
 	// NotificationRules are the Notification rules of the Users (C-31).
@@ -271,6 +273,7 @@ type Server struct {
 	connections       Connections
 	destinations      Destinations
 	testRuns          DestinationTestRuns
+	chainPlays        DestinationChainPlays
 	webhooks          Webhooks
 	deliveries        Deliveries
 	templates         Templates
@@ -340,7 +343,7 @@ var implemented = map[string]bool{
 	"DeleteDestinationSecret": true, "GetSigningSecret": true, "GenerateSigningSecret": true,
 	"RetirePreviousSigningSecret": true, "TestDestination": true, "PreviewDestination": true,
 	"CreateDestinationTestRun": true, "GetDestinationTestRun": true, "DeleteDestinationTestRun": true,
-	"CreateDestinationTestRunStep": true, "ListMyAccountLinks": true, "ListLinkableConnections": true,
+	"CreateDestinationTestRunStep": true, "CreateDestinationChainPlay": true, "ListMyAccountLinks": true, "ListLinkableConnections": true,
 	"DeleteMyAccountLink": true, "StartTelegramLink": true, "StartMattermostLink": true, "ConfirmMattermostLink": true,
 	"StartBridgeLink": true, "StartBridgeCodeLink": true, "ConfirmBridgeLink": true,
 	"StartSlackLink": true, "ConfirmSlackLink": true,
@@ -399,7 +402,8 @@ func New(cfg Config) (*Server, error) {
 		integrations: cfg.Integrations, snapshots: cfg.Snapshots, alerts: cfg.Alerts, routes: cfg.Routes,
 		alertGroups: cfg.AlertGroups, commands: cfg.Commands, directory: cfg.Directory,
 		connections: cfg.Connections, destinations: cfg.Destinations, testRuns: cfg.DestinationTestRuns,
-		webhooks: cfg.Webhooks, deliveries: cfg.Deliveries, templates: cfg.Templates, links: cfg.Links,
+		chainPlays: cfg.DestinationChainPlays,
+		webhooks:   cfg.Webhooks, deliveries: cfg.Deliveries, templates: cfg.Templates, links: cfg.Links,
 		accountLinks: cfg.AccountLinks, gatewayContacts: cfg.GatewayContacts, notificationRules: cfg.NotificationRules, systemStatus: cfg.SystemStatus, requestLog: cfg.RequestLog, teams: cfg.Teams,
 		schedules: cfg.Schedules, icalFeeds: cfg.IcalFeeds, escalationChains: cfg.EscalationChains,
 		chainRuns: cfg.ChainRuns, maintenance: cfg.MaintenanceWindows, trustedProxies: cfg.TrustedProxies,

@@ -578,6 +578,7 @@ type process struct {
 	mentions     *mentions.Service
 	destinations *destinations.Service
 	testRuns     *destinations.TestRuns
+	chainPlays   *destinations.ChainPlays
 	webhooks     *webhooks.Service
 	// requests sends the requests of outgoing webhooks in both modes, renders the Desired state of the template mode
 	// and previews request templates.
@@ -1235,6 +1236,11 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 			destinations.TypeWebhook: &webhooks.Tester{Adapter: p.requests, Path: interactive, Data: p.renderer,
 				DB: pool},
 		})
+	// Playing the Escalation chains from a Destination reads the chains, Schedules, Notification rules, Account links
+	// and gateway contacts in one read-only transaction of the main pool, by the decisions of the running engine, and
+	// writes, sends and counts nothing (C-42.FR-8, FR-9).
+	p.chainPlays = destinations.NewChainPlays(p.destinations, p.chains.Player(escalation.PlayerConfig{
+		DB: p.db.AccountLinksDB(), OnCalls: p.schedules, Calls: p.calls, Targets: p.delivery, Rules: p.ruleRuns}))
 	if p.opts.Development {
 		if err := conns.EnsureDemo(ctx, devmode.ConnectionDemo()); err != nil {
 			return nil, fmt.Errorf("the demo connection: %w", err)
@@ -1326,8 +1332,9 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 		Log:                p.log,
 		Real:               p.clocks.Real,
 		PublicURL:          p.cfg.PublicURL.String(),
-		// The step-by-step tests of the Destinations (C-42).
-		DestinationTestRuns: p.testRuns,
+		// The step-by-step tests of the Destinations and the plays of the Escalation chains from them (C-42).
+		DestinationTestRuns:   p.testRuns,
+		DestinationChainPlays: p.chainPlays,
 	})
 }
 

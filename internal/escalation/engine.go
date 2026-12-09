@@ -191,14 +191,7 @@ func (w *walk) walk(ctx context.Context) (groups.ChainProgress, error) {
 			if err := w.record(ctx, st, OutcomeMade, ""); err != nil {
 				return p, err
 			}
-			key := strconv.Itoa(st.Number)
-			if repeats[key] < st.RepeatTimes {
-				repeats[key]++
-				resetInner(w.list, repeats, st)
-				idx = st.RepeatFrom - 1
-			} else {
-				idx++
-			}
+			idx = repeatTo(w.list, repeats, st, idx)
 		case KindWebhook:
 			skip, hook, err := w.webhook(ctx, st)
 			if err != nil {
@@ -225,6 +218,19 @@ func (w *walk) walk(ctx context.Context) (groups.ChainProgress, error) {
 		}
 	}
 	return p, w.wait(ctx, idx, repeats, w.at)
+}
+
+// repeatTo is the index of the step a run goes on with after the repeat st at the index idx (C-32.FR-15): back to its
+// step K while it has gone back fewer than its times, counting the pass in repeats and clearing the passes of the
+// repeats it goes back over, else the step after it. The running engine (walk) and the play (play.go) both take it.
+func repeatTo(list []runStep, repeats map[string]int, st runStep, idx int) int {
+	key := strconv.Itoa(st.Number)
+	if repeats[key] < st.RepeatTimes {
+		repeats[key]++
+		resetInner(list, repeats, st)
+		return st.RepeatFrom - 1
+	}
+	return idx + 1
 }
 
 // resetInner clears the passes of the repeat steps that the repeat st goes back over, from its step K up to itself:
@@ -364,33 +370,57 @@ func (w *walk) ref() RunRef {
 }
 
 // skipReason is why a step that Pages or sends is skipped as a whole, empty when it is not, and the On-call of its
-// Schedule when it has one.
+// Schedule when it has one (stepSkip).
 func (w *walk) skipReason(ctx context.Context, st runStep) (string, int64, error) {
-	if !routing.SeverityCondition(st.Condition).Meets(string(w.g.Severity)) {
-		return groups.SkipSeverity, 0, nil
+	var onCall onCallAt
+	if w.r.onCalls != nil {
+		onCall = func(ctx context.Context, schedule string, t time.Time) (schedules.Segment, error) {
+			return w.r.onCalls.OnCallAtIn(ctx, w.tx, schedule, t)
+		}
+	}
+	reason, person, err := stepSkip(ctx, st, string(w.g.Severity), w.now, w.workingHours, onCall)
+	if person == nil {
+		return reason, 0, err
+	}
+	return reason, person.ID, err
+}
+
+// onCallAt finds the person On-call in the Schedule schedule, by public_id, at t: nil in a gap, ErrNotFound for a
+// Schedule that no longer exists.
+type onCallAt func(ctx context.Context, schedule string, t time.Time) (schedules.Segment, error)
+
+// stepSkip is why a step that Pages or sends is skipped as a whole at the time at, for an Alert Group of the Severity
+// level level, empty when it is not, and the On-call of its Schedule when it has one (C-32.FR-14): its Severity
+// condition not met (severity), outside the Working hours of its chain, which hours reads, when it is limited to them
+// (outside_working_hours), or a gap of its Schedule at at, which onCall finds, a Schedule deleted since included
+// (schedule_gap); without onCall no Schedule is read. The running engine (walk) and the play (play.go) both take it.
+func stepSkip(ctx context.Context, st runStep, level string, at time.Time,
+	hours func(context.Context) (teams.WorkingHours, error), onCall onCallAt) (string, *schedules.Person, error) {
+	if !routing.SeverityCondition(st.Condition).Meets(level) {
+		return groups.SkipSeverity, nil, nil
 	}
 	if st.WorkingHoursOnly {
-		wh, err := w.workingHours(ctx)
+		wh, err := hours(ctx)
 		if err != nil {
-			return "", 0, err
+			return "", nil, err
 		}
-		if !wh.Contains(w.now) {
-			return groups.SkipOutsideWorkingHours, 0, nil
+		if !wh.Contains(at) {
+			return groups.SkipOutsideWorkingHours, nil, nil
 		}
 	}
-	if st.Schedule != "" && w.r.onCalls != nil {
-		seg, err := w.r.onCalls.OnCallAtIn(ctx, w.tx, st.Schedule, w.now)
+	if st.Schedule != "" && onCall != nil {
+		seg, err := onCall(ctx, st.Schedule, at)
 		switch {
 		case errors.Is(err, schedules.ErrNotFound):
-			return groups.SkipScheduleGap, 0, nil
+			return groups.SkipScheduleGap, nil, nil
 		case err != nil:
-			return "", 0, fmt.Errorf("read the on-call of schedule %s: %w", st.Schedule, err)
+			return "", nil, fmt.Errorf("read the on-call of schedule %s: %w", st.Schedule, err)
 		case seg.User == nil:
-			return groups.SkipScheduleGap, 0, nil
+			return groups.SkipScheduleGap, nil, nil
 		}
-		return "", seg.User.ID, nil
+		return "", seg.User, nil
 	}
-	return "", 0, nil
+	return "", nil, nil
 }
 
 // workingHours are the Working hours of the run's chain, read once per firing: those of the owning Team the chain had
@@ -435,13 +465,36 @@ func (w *walk) people(ctx context.Context, st runStep) ([]int64, []groups.StepSk
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the people of step %d of run %s: %w", st.Number, w.run.PublicID, err)
 	}
+	ok, skipped := pageable(st.UserIDs, rows)
+	var skips []groups.StepSkip
+	for _, s := range skipped {
+		skip := groups.StepSkip{ChainEntry: w.entry(st), Reason: s.reason}
+		if u := s.user; u != nil {
+			// A person who is no longer there at all is skipped without being named.
+			skip.Person = &groups.PagedUser{ID: u.ID, PublicID: u.PublicID, Name: u.Name, Login: u.Login}
+		}
+		skips = append(skips, skip)
+	}
+	return ok, skips, nil
+}
+
+// personSkip is a person a step names who may not be Paged, and why; user is nil for one who no longer exists at all.
+type personSkip struct {
+	reason string
+	user   *dbgen.ListPeopleStatesRow
+}
+
+// pageable are the people ids a step names, in their order, who may still be Paged as rows read them, and a skip of
+// each who became a Viewer (viewer) or was disabled or deleted (disabled) since the step was saved (C-32.FR-14,
+// C-32.AC-15). The running engine (walk) and the play (play.go) both take it.
+func pageable(ids []int64, rows []dbgen.ListPeopleStatesRow) ([]int64, []personSkip) {
 	byID := make(map[int64]dbgen.ListPeopleStatesRow, len(rows))
 	for _, u := range rows {
 		byID[u.ID] = u
 	}
 	var ok []int64
-	var skips []groups.StepSkip
-	for _, id := range st.UserIDs {
+	var skips []personSkip
+	for _, id := range ids {
 		u, found := byID[id]
 		reason := ""
 		switch {
@@ -454,14 +507,13 @@ func (w *walk) people(ctx context.Context, st runStep) ([]int64, []groups.StepSk
 			ok = append(ok, id)
 			continue
 		}
-		skip := groups.StepSkip{ChainEntry: w.entry(st), Reason: reason}
+		skip := personSkip{reason: reason}
 		if found {
-			// A person who is no longer there at all is skipped without being named.
-			skip.Person = &groups.PagedUser{ID: id, PublicID: u.PublicID, Name: u.Name, Login: u.Login}
+			skip.user = &u
 		}
 		skips = append(skips, skip)
 	}
-	return ok, skips, nil
+	return ok, skips
 }
 
 // record writes a step the run made or skipped, for "How it went", at the time it was due: a firing that catches up

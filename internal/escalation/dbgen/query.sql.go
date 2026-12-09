@@ -157,6 +157,28 @@ func (q *Queries) GetChainID(ctx context.Context, arg GetChainIDParams) (int64, 
 	return id, err
 }
 
+const getPlayRouteID = `-- name: GetPlayRouteID :one
+
+SELECT id
+FROM routes
+WHERE org_id = $1 AND public_id = $2 AND deleted_at IS NULL
+`
+
+type GetPlayRouteIDParams struct {
+	OrgID    int64
+	PublicID string
+}
+
+// The play of Escalation chains (C-42.FR-8, play.go): reads only, in a read-only transaction.
+// GetPlayRouteID reads the id of a Route that is not deleted by public_id: the Route of the source of a play, whose
+// Destinations a Team's chain Pages in where the Team's reach none (C-32.FR-8).
+func (q *Queries) GetPlayRouteID(ctx context.Context, arg GetPlayRouteIDParams) (int64, error) {
+	row := q.db.QueryRow(ctx, getPlayRouteID, arg.OrgID, arg.PublicID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getRunGroup = `-- name: GetRunGroup :one
 SELECT alert_group_id
 FROM escalation_runs

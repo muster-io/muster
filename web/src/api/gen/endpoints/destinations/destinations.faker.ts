@@ -7,13 +7,16 @@ import {
 } from '@faker-js/faker';
 
 import {
+  ChainPlayEntryKind,
   ConnectionType,
   DeliveryErrorClass,
+  DestinationType,
   HealthState,
   MentionEvent,
   MentionNotDeliveredReason,
   MentionTargetKind,
   MentionUnavailableReason,
+  PageImportance,
   ProxyType,
   SeverityLevel,
   SnoozePreset,
@@ -22,6 +25,8 @@ import {
 } from '../../model';
 import type {
   BridgeDestination,
+  ChainPlay,
+  ChainPlayTarget,
   Destination,
   DestinationCheckResult,
   DestinationCreated,
@@ -34,11 +39,13 @@ import type {
   DestinationTestStepResult,
   EntityRef,
   MattermostDestination,
+  ScheduleRef,
   SigningSecretGenerated,
   SigningSecretStatus,
   SlackDestination,
   TeamRef,
   TelegramDestination,
+  UserRef,
   WebhookDestination,
   WouldMention
 } from '../../model';
@@ -129,6 +136,18 @@ export const getCreateDestinationTestRunStepResponseWouldMentionMock = (override
 export const getCreateDestinationTestRunStepResponseMock = (overrideResponse: Partial<Extract<DestinationTestStepResult, object>> = {}): DestinationTestStepResult => ({name: faker.helpers.arrayElement(Object.values(TestRunStepName)), requests: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => ({name: faker.helpers.arrayElement(['message','update','reply_in_thread','pointer_reply','event','create','open_thread','press'] as const), request: faker.helpers.arrayElement([{method: faker.string.alpha({length: {min: 10, max: 20}}), url: faker.string.alpha({length: {min: 10, max: 20}}), headers: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => ({name: faker.string.alpha({length: {min: 1, max: 20}}), value: faker.string.alpha({length: {min: 10, max: 20}})})), body: faker.helpers.arrayElement([faker.string.alpha({length: {min: 10, max: 20}}), null])}, undefined]), response_status: faker.helpers.arrayElement([faker.number.int(), null]), response_body: faker.helpers.arrayElement([faker.string.alpha({length: {min: 10, max: 20}}), null]), extracted: faker.helpers.arrayElement([{
         [faker.string.alphanumeric(5)]: faker.string.alpha({length: {min: 10, max: 20}})
       }, undefined]), duration_ms: faker.number.int(), error_class: faker.helpers.arrayElement(Object.values(DeliveryErrorClass)), error: faker.helpers.arrayElement([faker.string.alpha({length: {min: 10, max: 20}}), null]), error_code: faker.helpers.arrayElement([faker.helpers.arrayElement(['press_not_reached','bot_unknown'] as const), null])})), would_mention: faker.helpers.arrayElement([{...getCreateDestinationTestRunStepResponseWouldMentionMock()},null,]), buttons: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => ({message: faker.helpers.arrayElement(['root','reply'] as const), command: faker.string.alpha({length: {min: 10, max: 20}}), label: faker.string.alpha({length: {min: 10, max: 20}})})), made_at: faker.date.past().toISOString().slice(0, 19) + 'Z', ...overrideResponse})
+
+export const getCreateDestinationChainPlayResponseScheduleRefMock = (overrideResponse: Partial<ScheduleRef> = {}): ScheduleRef => ({...{id: faker.helpers.fromRegExp("^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$"), name: faker.string.alpha({length: {min: 10, max: 20}}), team: {id: faker.helpers.fromRegExp("^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$"), name: faker.string.alpha({length: {min: 10, max: 20}}), slug: faker.string.alpha({length: {min: 10, max: 20}}), deleted: faker.datatype.boolean()}}, ...overrideResponse});
+
+export const getCreateDestinationChainPlayResponseTeamRefMock = (overrideResponse: Partial<TeamRef> = {}): TeamRef => ({...{id: faker.helpers.fromRegExp("^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$"), name: faker.string.alpha({length: {min: 10, max: 20}}), slug: faker.string.alpha({length: {min: 10, max: 20}}), deleted: faker.datatype.boolean()}, ...overrideResponse});
+
+export const getCreateDestinationChainPlayResponseChainPlayTargetMock = (overrideResponse: Partial<ChainPlayTarget> = {}): ChainPlayTarget => ({...{kind: faker.helpers.arrayElement(['on_call','people','team','everyone'] as const), schedule: faker.helpers.arrayElement([{...getCreateDestinationChainPlayResponseScheduleRefMock()},null,]), people: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => ({id: faker.helpers.fromRegExp("^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$"), name: faker.string.alpha({length: {min: 10, max: 20}}), login: faker.helpers.arrayElement([faker.string.alpha({length: {min: 10, max: 20}}), undefined]), deactivated: faker.datatype.boolean()})), team: faker.helpers.arrayElement([{...getCreateDestinationChainPlayResponseTeamRefMock()},null,]), everyone: faker.helpers.arrayElement([faker.helpers.arrayElement(['channel','here','all','everyone'] as const), null])}, ...overrideResponse});
+
+export const getCreateDestinationChainPlayResponseUserRefMock = (overrideResponse: Partial<UserRef> = {}): UserRef => ({...{id: faker.helpers.fromRegExp("^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$"), name: faker.string.alpha({length: {min: 10, max: 20}}), login: faker.helpers.arrayElement([faker.string.alpha({length: {min: 10, max: 20}}), undefined]), deactivated: faker.datatype.boolean()}, ...overrideResponse});
+
+export const getCreateDestinationChainPlayResponseEntityRefMock = (overrideResponse: Partial<EntityRef> = {}): EntityRef => ({...{id: faker.helpers.fromRegExp("^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$"), name: faker.string.alpha({length: {min: 10, max: 20}})}, ...overrideResponse});
+
+export const getCreateDestinationChainPlayResponseMock = (overrideResponse: Partial<Extract<ChainPlay, object>> = {}): ChainPlay => ({start: faker.date.past().toISOString().slice(0, 19) + 'Z', moments: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => ({offset_seconds: faker.number.int(), at: faker.date.past().toISOString().slice(0, 19) + 'Z', entries: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => ({kind: faker.helpers.arrayElement(Object.values(ChainPlayEntryKind)), chain: {id: faker.helpers.fromRegExp("^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$"), name: faker.string.alpha({length: {min: 10, max: 20}})}, step: faker.number.int(), importance: faker.helpers.arrayElement([faker.helpers.arrayElement(Object.values(PageImportance)),null,]), target: faker.helpers.arrayElement([{...getCreateDestinationChainPlayResponseChainPlayTargetMock()},null,]), destinations: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => ({id: faker.helpers.fromRegExp("^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$"), name: faker.string.alpha({length: {min: 10, max: 20}}), type: faker.helpers.arrayElement(Object.values(DestinationType))})), person: faker.helpers.arrayElement([{...getCreateDestinationChainPlayResponseUserRefMock()},null,]), action: faker.helpers.arrayElement([faker.helpers.arrayElement(['mention','call'] as const), null]), gateway: faker.helpers.arrayElement([{...getCreateDestinationChainPlayResponseEntityRefMock()},null,]), reason: faker.helpers.arrayElement([faker.helpers.arrayElement(['outside_working_hours','severity','schedule_gap','viewer','disabled','destination_deleted','webhook_events_required','no_mention_possible','gateway_deleted','no_confirmed_contact','no_root_message','no_account_link','not_delivered'] as const), null]), count: faker.helpers.arrayElement([faker.number.int(), null])}))})), unclaimed_at: faker.helpers.arrayElement([faker.date.past().toISOString().slice(0, 19) + 'Z', null]), repeats_without_end: faker.datatype.boolean(), ...overrideResponse})
 
 export const getListDestinationSecretsResponseMock = (overrideResponse: Partial<Extract<DestinationSecretList, object>> = {}): DestinationSecretList => ({items: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => ({name: faker.string.alpha({length: {min: 10, max: 20}}), set: faker.datatype.boolean(), updated_at: faker.helpers.arrayElement([faker.date.past().toISOString().slice(0, 19) + 'Z', null])})), ...overrideResponse})
 

@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/muster-io/muster/internal/api/gen"
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/destinations"
+	"github.com/muster-io/muster/internal/escalation"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/telegram"
@@ -59,6 +61,12 @@ type DestinationTestRuns interface {
 	Step(ctx context.Context, r destinations.Requester, publicID, runID string) (destinations.TestRunStep, error)
 	Get(ctx context.Context, publicID, runID string) (destinations.TestRun, error)
 	End(ctx context.Context, publicID, runID string) error
+}
+
+// DestinationChainPlays is what the API needs of the plays of Escalation chains from a Destination (C-42.FR-8 to
+// FR-10): the timeline of the chains played, computed and stored nowhere.
+type DestinationChainPlays interface {
+	Play(ctx context.Context, publicID string, in destinations.ChainPlayRequest) (escalation.Play, error)
 }
 
 // errNoTester is the 501 of a test or a preview of a Destination whose type has no Tester in this build.
@@ -373,6 +381,122 @@ func (s *Server) CreateDestinationTestRunStep(ctx context.Context, req gen.Creat
 		return nil, err
 	}
 	return gen.CreateDestinationTestRunStep201JSONResponse(testRunStepOf(st)), nil
+}
+
+// CreateDestinationChainPlay is createDestinationChainPlay (C-42.FR-8 to FR-10): the timeline of the chains of the
+// request played from the start, as they would run on an Alert Group of the source and the Severity level; nothing
+// is stored, sent or recorded in the Audit log.
+func (s *Server) CreateDestinationChainPlay(ctx context.Context, req gen.CreateDestinationChainPlayRequestObject) (
+	gen.CreateDestinationChainPlayResponseObject, error) {
+	if req.Body == nil {
+		return nil, fieldProblem(http.StatusBadRequest, "", fieldRequired, "The request body is missing.")
+	}
+	in := destinations.ChainPlayRequest{Source: sourceOf(req.Body.Source), Start: req.Body.Start,
+		Plays: make([]escalation.PlayChain, len(req.Body.Plays))}
+	if req.Body.SeverityLevel != nil {
+		in.Severity = string(*req.Body.SeverityLevel)
+	}
+	for i, p := range req.Body.Plays {
+		in.Plays[i] = escalation.PlayChain{Chain: p.ChainId}
+		if p.RouteId != nil {
+			in.Plays[i].Route = *p.RouteId
+		}
+		if p.TeamId != nil {
+			in.Plays[i].Team = *p.TeamId
+		}
+	}
+	p, err := s.chainPlays.Play(ctx, req.DestinationId, in)
+	if err != nil {
+		return nil, err
+	}
+	return gen.CreateDestinationChainPlay200JSONResponse(chainPlayOf(p)), nil
+}
+
+// chainPlayOf is the API form of the timeline of a play.
+func chainPlayOf(p escalation.Play) gen.ChainPlay {
+	out := gen.ChainPlay{Start: p.Start, RepeatsWithoutEnd: p.RepeatsWithoutEnd,
+		Moments: make([]gen.ChainPlayMoment, 0, len(p.Moments))}
+	out.UnclaimedAt.SetNull()
+	if p.UnclaimedAt != nil {
+		out.UnclaimedAt.Set(*p.UnclaimedAt)
+	}
+	for _, m := range p.Moments {
+		moment := gen.ChainPlayMoment{OffsetSeconds: int(m.Offset / time.Second), At: m.At,
+			Entries: make([]gen.ChainPlayEntry, 0, len(m.Entries))}
+		for _, x := range m.Entries {
+			moment.Entries = append(moment.Entries, chainPlayEntryOf(x))
+		}
+		out.Moments = append(out.Moments, moment)
+	}
+	return out
+}
+
+// chainPlayEntryOf is the API form of an entry of a play, null for what its kind has not.
+func chainPlayEntryOf(x escalation.PlayEntry) gen.ChainPlayEntry {
+	e := gen.ChainPlayEntry{Kind: gen.ChainPlayEntryKind(x.Kind), Step: x.Step,
+		Chain:        gen.EntityRef{Id: x.Chain.PublicID, Name: x.Chain.Name},
+		Destinations: make([]gen.ChainPlayDestination, 0, len(x.Destinations))}
+	for _, d := range x.Destinations {
+		e.Destinations = append(e.Destinations, gen.ChainPlayDestination{Id: d.PublicID, Name: d.Name,
+			Type: gen.DestinationType(d.Type)})
+	}
+	e.Importance.SetNull()
+	if x.Importance != "" {
+		e.Importance.Set(gen.PageImportance(x.Importance))
+	}
+	e.Target.SetNull()
+	if x.Target != nil {
+		e.Target.Set(chainPlayTargetOf(*x.Target))
+	}
+	e.Person.SetNull()
+	if x.Person != nil {
+		e.Person.Set(playUserOf(*x.Person))
+	}
+	e.Action.SetNull()
+	if x.Action != "" {
+		e.Action.Set(gen.ChainPlayEntryAction(x.Action))
+	}
+	e.Gateway.SetNull()
+	if x.Gateway != nil {
+		e.Gateway.Set(gen.EntityRef{Id: x.Gateway.PublicID, Name: x.Gateway.Name})
+	}
+	e.Reason.SetNull()
+	if x.Reason != "" {
+		e.Reason.Set(gen.ChainPlayReason(x.Reason))
+	}
+	e.Count.SetNull()
+	if x.Kind == escalation.PlayRepeats {
+		e.Count.Set(x.Count)
+	}
+	return e
+}
+
+// chainPlayTargetOf is the API form of whom a Page of a play names.
+func chainPlayTargetOf(t escalation.PlayTarget) gen.ChainPlayTarget {
+	out := gen.ChainPlayTarget{Kind: gen.ChainPlayTargetKind(t.Kind), People: make([]gen.UserRef, 0, len(t.People))}
+	for _, u := range t.People {
+		out.People = append(out.People, playUserOf(u))
+	}
+	out.Schedule.SetNull()
+	if sc := t.Schedule; sc != nil {
+		out.Schedule.Set(gen.ScheduleRef{Id: sc.PublicID, Name: sc.Name, Team: gen.TeamRef{Id: sc.Team.PublicID,
+			Name: sc.Team.Name, Slug: sc.Team.Slug, Deleted: sc.Team.Deleted}})
+	}
+	out.Team.SetNull()
+	if tm := t.Team; tm != nil {
+		out.Team.Set(gen.TeamRef{Id: tm.PublicID, Name: tm.Name, Slug: tm.Slug, Deleted: tm.Deleted})
+	}
+	out.Everyone.SetNull()
+	if t.Everyone != "" {
+		out.Everyone.Set(gen.ChainPlayTargetEveryone(t.Everyone))
+	}
+	return out
+}
+
+// playUserOf is the API form of a person a play names; a deleted one reads deactivated.
+func playUserOf(u escalation.UserRef) gen.UserRef {
+	login := u.Login
+	return gen.UserRef{Id: u.PublicID, Name: u.Name, Login: &login, Deactivated: u.Status == "deleted"}
 }
 
 // testRunOf is the API form of a run, with the presses on its Test messages that reached Muster.

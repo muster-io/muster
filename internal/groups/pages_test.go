@@ -637,6 +637,27 @@ func TestChainTeamOfPage(t *testing.T) {
 	}
 }
 
+// TestMentionOutcome is whom a Page by Mention would reach, as the play of a chain asks it (C-32.FR-10, C-42.FR-8):
+// no target is no_root_message, no Account link in any target no_account_link, only withheld replies or the plain
+// name not_delivered, and a mention in an open reply pending.
+func TestMentionOutcome(t *testing.T) {
+	open := PageTarget{DestinationID: 1, Linked: []int64{5}}
+	for _, c := range []struct {
+		targets         []PageTarget
+		outcome, reason string
+	}{
+		{nil, PageNotDelivered, PageNoRootMessage},
+		{[]PageTarget{{DestinationID: 1, Linked: []int64{6}}}, PageNotDelivered, PageNoAccountLink},
+		{[]PageTarget{{DestinationID: 1, Linked: []int64{5}, Withheld: true}}, PageNotDelivered, PageRepliesFailed},
+		{[]PageTarget{{DestinationID: 1, Named: []int64{5}}}, PageNotDelivered, PageRepliesFailed},
+		{[]PageTarget{{DestinationID: 2, Named: []int64{5}}, open}, PagePending, ""},
+	} {
+		if outcome, reason := MentionOutcome(5, c.targets); outcome != c.outcome || reason != c.reason {
+			t.Errorf("%+v: %s %s, want %s %s", c.targets, outcome, reason, c.outcome, c.reason)
+		}
+	}
+}
+
 // TestPageColumns: a Page by Mention and a Page by a call write the rule run of a Notification rule's action, the
 // Schedule of a page_on_call step, the Team "Chain of the Team" names, the wait until the next Mention and the run step
 // whose Page it is (C-32.FR-12), each null when the step has none.

@@ -99,6 +99,28 @@ func (f *fakeDB) ListPageRoots(_ context.Context, arg dbgen.ListPageRootsParams)
 	return out, nil
 }
 
+func (f *fakeDB) ListPlayRoots(_ context.Context, arg dbgen.ListPlayRootsParams) ([]dbgen.ListPlayRootsRow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("ListPlayRoots"); err != nil {
+		return nil, err
+	}
+	var out []dbgen.ListPlayRootsRow
+	for _, id := range arg.Ids {
+		ds := f.dests[id]
+		if ds == nil || ds.deleted {
+			continue
+		}
+		c := f.pageDB.caps[ds.id]
+		out = append(out, dbgen.ListPlayRootsRow{ID: ds.id, Type: ds.typ, ConnectionID: nullInt(ds.connection),
+			Health: ds.health, WebhookReplies: ds.typ == delivery.TypeWebhook && !ds.noReplies,
+			UsergroupsRead: c.UsergroupsRead, GroupMentions: c.GroupMentions, NativeMentions: c.NativeMentions,
+			Messenger: c.Messenger || ds.typ != delivery.TypeBridge, EveryoneMentions: c.EveryoneMentions})
+	}
+	slices.SortFunc(out, func(a, b dbgen.ListPlayRootsRow) int { return int(a.ID - b.ID) })
+	return out, nil
+}
+
 func (f *fakeDB) ListPageLinks(_ context.Context, arg dbgen.ListPageLinksParams) ([]dbgen.ListPageLinksRow, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1224,6 +1246,92 @@ func TestPageTargets(t *testing.T) {
 	}
 	t.Run("the level fell", testPageTargetsAfterTheLevelFell)
 	t.Run("a shared channel", testPageTargetsInASharedChannel)
+}
+
+// TestPlayTargets is where the Pages of a played chain would go, with no Alert Group (C-42.FR-8, C-32.FR-8): the
+// Destinations that the Route's and the Team's entries reach at the level count as having the Root message — an
+// outgoing webhook in the events mode does not, one in the template mode without "reply in thread" takes no Page —,
+// a Team's chain Pages in the Team's and, where none reaches, in the Route's, a Broken Destination withholds its reply,
+// each target names whom it reaches, and a page_team step only where the Connection can mention the Team.
+func TestPlayTargets(t *testing.T) {
+	e, _ := pageEnv(t)
+	slackConn := int64(6)
+	e.db.dests[13] = &fakeDest{id: 13, publicID: "DSAAAAAAAAAA13", name: "payments-notice", typ: delivery.TypeSlack,
+		connection: &slackConn, health: "broken"}
+	e.db.dests[16] = &fakeDest{id: 16, publicID: "DSAAAAAAAAAA16", name: "events", typ: delivery.TypeWebhook,
+		health: "healthy", mode: "events"}
+	e.db.dests[17] = &fakeDest{id: 17, publicID: "DSAAAAAAAAAA17", name: "hook", typ: delivery.TypeWebhook,
+		health: "healthy", mode: "template", noReplies: true}
+	e.db.dests[18] = &fakeDest{id: 18, publicID: "DSAAAAAAAAAA18", name: "critical-only", typ: delivery.TypeMattermost,
+		connection: &slackConn, health: "healthy"}
+	e.db.routeDests[routeID] = []int64{destMM, 16, 17, 18}
+	e.db.conditions = map[int64]map[int64]string{routeID: {18: "critical"}}
+	e.db.teamDests = map[int64][]routing.Entry{3: {{DestinationID: 13}}, 5: {{DestinationID: 18,
+		Condition: routing.ConditionCritical}}}
+	e.db.pageDB.links = append(e.db.pageDB.links, dbgen.ListPageLinksRow{UserID: petrID, IdentitySpace: "slack:6"})
+	people := []int64{ivanID, petrID}
+	route := []groups.PageSource{{Kind: groups.PageSourceRoute}}
+	targets := func(routeID int64, teams []int64, level string, r groups.PageRequest) []string {
+		t.Helper()
+		got, err := e.svc.PlayTargets(t.Context(), nil, routeID, teams, level, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, x := range got {
+			s := strconv.FormatInt(x.DestinationID, 10) + "/" + x.Source + "/" + x.Type
+			for _, u := range x.Linked {
+				s += "/" + strconv.FormatInt(u, 10)
+			}
+			if x.Withheld {
+				s += "/withheld"
+			}
+			out = append(out, s)
+		}
+		return out
+	}
+	team := func(id int64) []groups.PageSource {
+		return []groups.PageSource{{Kind: groups.PageSourceTeam, TeamID: id}}
+	}
+	for _, c := range []struct {
+		name  string
+		route int64
+		teams []int64
+		level string
+		r     groups.PageRequest
+		want  []string
+	}{
+		{"the Route's chain, warning", routeID, nil, "warning", groups.PageRequest{Sources: route, People: people},
+			[]string{"11/route/mattermost/41"}},
+		{"the Route's chain, critical", routeID, nil, "critical", groups.PageRequest{Sources: route, People: people},
+			[]string{"11/route/mattermost/41", "18/route/mattermost"}},
+		{"a Team's chain", routeID, []int64{3}, "warning", groups.PageRequest{Sources: team(3), People: people},
+			[]string{"13/team/slack/42/withheld"}},
+		{"a Team none of whose entries the level meets falls back to the Route's", routeID, []int64{5}, "warning",
+			groups.PageRequest{Sources: team(5), People: people}, []string{"11/team/mattermost/41"}},
+		{"a Team without a Route", 0, []int64{5}, "critical", groups.PageRequest{Sources: team(5), People: people},
+			[]string{"18/team/mattermost"}},
+		{"nothing reached", 0, []int64{5}, "warning", groups.PageRequest{Sources: team(5), People: people}, nil},
+		{"the Team mention", routeID, nil, "warning", groups.PageRequest{Sources: route, Team: 3},
+			[]string{"11/route/mattermost"}},
+		{"a Team without a Team mention", routeID, nil, "warning", groups.PageRequest{Sources: route, Team: 4}, nil},
+	} {
+		if got := targets(c.route, c.teams, c.level, c.r); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	errBoom := errors.New("boom")
+	for _, name := range []string{"ListRouteDestinations", "ListTeamDestinations", "ListPlayRoots", "ListPageLinks"} {
+		e.db.fail[name] = errBoom
+		if _, err := e.svc.PlayTargets(t.Context(), nil, routeID, []int64{3}, "warning",
+			groups.PageRequest{Sources: route, People: people}); !errors.Is(err, errBoom) {
+			t.Errorf("%s: %v", name, err)
+		}
+		delete(e.db.fail, name)
+	}
+	if e.db.calls["ListPageRoots"] != 0 {
+		t.Error("a play read the deliveries of an Alert Group")
+	}
 }
 
 // reachedBy is deliveries.entries of a delivery that the entries es reached, as EnsureDelivery records them.

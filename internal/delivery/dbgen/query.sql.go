@@ -4209,6 +4209,74 @@ func (q *Queries) ListPendingGroups(ctx context.Context, arg ListPendingGroupsPa
 	return items, nil
 }
 
+const listPlayRoots = `-- name: ListPlayRoots :many
+SELECT d.id, d.type, d.connection_id, d.health,
+       coalesce(jsonb_typeof(d.webhook_template_config -> 'reply_in_thread') = 'object', false)::boolean AS webhook_replies,
+       coalesce(c.slack_usergroups_read, false)::boolean AS usergroups_read,
+       coalesce(c.bridge_info->'capabilities'->'group_mentions' = 'true'::jsonb, false)::boolean AS group_mentions,
+       coalesce(c.bridge_info->'capabilities'->'native_mentions' = 'true'::jsonb, false)::boolean AS native_mentions,
+       (c.bridge_info->'roles' IS NULL OR c.bridge_info->'roles' @> '["messenger"]'::jsonb)::boolean AS messenger,
+       (CASE jsonb_typeof(c.bridge_info->'capabilities'->'everyone_mentions')
+            WHEN 'array' THEN ARRAY(SELECT jsonb_array_elements_text(c.bridge_info->'capabilities'->'everyone_mentions'))
+            ELSE '{}'::text[] END)::text[] AS everyone_mentions
+FROM destinations d
+LEFT JOIN connections c ON c.org_id = d.org_id AND c.id = d.connection_id
+WHERE d.org_id = $1 AND d.id = ANY($2::bigint[]) AND d.deleted_at IS NULL
+ORDER BY d.id
+`
+
+type ListPlayRootsParams struct {
+	OrgID int64
+	Ids   []int64
+}
+
+type ListPlayRootsRow struct {
+	ID               int64
+	Type             string
+	ConnectionID     pgtype.Int8
+	Health           string
+	WebhookReplies   bool
+	UsergroupsRead   bool
+	GroupMentions    bool
+	NativeMentions   bool
+	Messenger        bool
+	EveryoneMentions []string
+}
+
+// ListPlayRoots reads the Destinations among @ids that are not deleted as ListPageRoots does, without a delivery: the
+// Destinations an Alert Group played from a chain would reach (C-42.FR-8), with the type, the Connection and the
+// health of each, whether an outgoing webhook has a "reply in thread" request, and what the Connection can mention.
+func (q *Queries) ListPlayRoots(ctx context.Context, arg ListPlayRootsParams) ([]ListPlayRootsRow, error) {
+	rows, err := q.db.Query(ctx, listPlayRoots, arg.OrgID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPlayRootsRow{}
+	for rows.Next() {
+		var i ListPlayRootsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Type,
+			&i.ConnectionID,
+			&i.Health,
+			&i.WebhookReplies,
+			&i.UsergroupsRead,
+			&i.GroupMentions,
+			&i.NativeMentions,
+			&i.Messenger,
+			&i.EveryoneMentions,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRerenderGroups = `-- name: ListRerenderGroups :many
 
 SELECT DISTINCT g.id

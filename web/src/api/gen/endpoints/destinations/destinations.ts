@@ -23,8 +23,10 @@ import type {
 
 import type {
   BadRequestResponse,
+  ChainPlay,
   ConflictResponse,
   Destination,
+  DestinationChainPlayRequest,
   DestinationCheckResult,
   DestinationCreated,
   DestinationInput,
@@ -1135,6 +1137,95 @@ export const useCreateDestinationTestRunStep = <TError = UnauthorizedResponse | 
         TContext
       > => {
       return useMutation(getCreateDestinationTestRunStepMutationOptions(options), queryClient);
+    }
+    export const getCreateDestinationChainPlayUrl = (destinationId: string,) => {
+
+
+
+
+  return `/api/v1/destinations/${destinationId}/chain-plays`
+}
+
+/**
+ * Plays the Escalation chains of `plays` from `start` — the business clock's now when it is left out, or any time before or after it, so that nights, weekends and Shifts can be checked — as they would run on an Alert Group of the source and the Severity level if nobody acknowledged, and answers the timeline at once (C-42.FR-8): each step with its number, whom it would Page — the On-call of a Schedule at that moment from its Result, chosen people, a Team or everyone in the chat —, normally or importantly, in the Threads of which Destinations of the chain, every one named and not only this one; each action of each person's Notification rule at its own moment; each person a Page would not reach and why; each skipped step and person with the reason of `escalation_step_skipped`; repeats, the passes after the first folded into one entry; a webhook step as the Destination it would send `escalation_webhook` to; and when the Alert Group would become Unclaimed. The source is taken as `testDestination` takes it, and the Severity level is the source's when it is left out; the Destination only chooses the source's Routes. Playing is only a computation: it runs in a read-only transaction, stores nothing — no run, step, timer, Page, Notification rule run or call —, sends nothing through a messenger, an outgoing webhook or a Notification gateway, records no Timeline entry, makes no Assignee, counts in no metric, moves neither the business nor the development clock, and is not recorded in the Audit log. A chain that does not exist, or that the Route or the Team given does not name, is refused with `422` `unknown_id` at its play; a start that is not a time with `400`.
+ * @summary Play Escalation chains
+ */
+export const createDestinationChainPlay = async (destinationId: string,
+    destinationChainPlayRequest: DestinationChainPlayRequest, options?: Parameters<typeof apiFetch>[1]): Promise<ChainPlay> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return apiFetch<ChainPlay>(getCreateDestinationChainPlayUrl(destinationId),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(destinationChainPlayRequest)
+  }
+);}
+
+
+
+
+
+export const getCreateDestinationChainPlayMutationKey = () => ['createDestinationChainPlay'] as const;
+
+export const getCreateDestinationChainPlayMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | UnprocessableResponse | TooManyRequestsResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createDestinationChainPlay>>, TError,CreateDestinationChainPlayMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createDestinationChainPlay>>, TError,CreateDestinationChainPlayMutationVariables, TContext> => {
+
+const mutationKey = getCreateDestinationChainPlayMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createDestinationChainPlay>>, CreateDestinationChainPlayMutationVariables> = (props) => {
+          const {destinationId,data} = props ?? {};
+
+          return  createDestinationChainPlay(destinationId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateDestinationChainPlayMutationResult = NonNullable<Awaited<ReturnType<typeof createDestinationChainPlay>>>
+    export type CreateDestinationChainPlayMutationBody = DestinationChainPlayRequest
+    export type CreateDestinationChainPlayMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | UnprocessableResponse | TooManyRequestsResponse
+    export type CreateDestinationChainPlayMutationVariables = {destinationId: string;data: DestinationChainPlayRequest}
+
+    /**
+ * @summary Play Escalation chains
+ */
+export const useCreateDestinationChainPlay = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | UnprocessableResponse | TooManyRequestsResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createDestinationChainPlay>>, TError,CreateDestinationChainPlayMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof createDestinationChainPlay>>,
+        TError,
+        CreateDestinationChainPlayMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCreateDestinationChainPlayMutationOptions(options), queryClient);
     }
     export const getListDestinationSecretsUrl = (destinationId: string,) => {
 
