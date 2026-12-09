@@ -146,8 +146,10 @@ None.
 - Suggested commit: `feat(destinations): add step-by-step test runs for bridge and outgoing webhook destinations`.
 - Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. No migration.
 - A webhook that is an outgoing endpoint of a third party receives these requests for real, marked `test: true` in
-  events mode; in template mode the templates build the requests, so what marks a test there is the content of the
-  example source ("Test message" in the summary). The documentation page of S-239 says so.
+  events mode; in template mode the templates build the requests from the Alert Group they read, so nothing Muster adds
+  marks a test there: the built-in example reads as an Alert Group "HighErrorRate" whose summary is "Error rate above
+  5%" (the Note said "Test message" in the summary, which the example does not have). The documentation page of S-239
+  says so.
 - The Bridge protocol's client stays the one place that talks to a bridge (lint 4 and ADR-0017); the stepper calls it
   and the `muster bridge check` command is unchanged.
 - The Test message of a Bridge run is of the kind `test`, which `api/bridge.yaml` gives a test message sent from the
