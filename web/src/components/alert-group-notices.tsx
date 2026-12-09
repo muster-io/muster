@@ -4,16 +4,22 @@
 // The notices of the Alert Group page (C-09.FR-5, FR-7, FR-14, FR-16): the texts of reference.md for an Unclaimed Alert
 // Group (C-17.FR-3), Alerts still firing after a manual resolve, a Replacement, details removed by retention, and an
 // Alert Group firing again after a manual resolve of another one, linked to it through a search by its number. The
-// Replacement notice ends with "How to fix", to the Instance labels that cause it.
+// Replacement notice ends with "How to fix", to the Instance labels that cause it. An attached Alert Group has the
+// notice "This Alert Group is attached to #{M} and follows its status." with the link to its main Alert Group and
+// "Detach" where allowed_commands offers it (C-37.FR-12); a Detach that is refused says why under it.
 
+import { useIsMutating } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { InfoIcon, TriangleAlertIcon } from "lucide-react";
+import { InfoIcon, Link2Icon, TriangleAlertIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
 
-import type { AlertGroupNotice } from "../api/gen/model";
+import type { AlertGroup, AlertGroupNotice } from "../api/gen/model";
+import { commandKey, useCommand } from "../lib/commands";
+import { RefusalMessage } from "./command-buttons";
 import { DocsLink } from "./docs-link";
 import { Alert, AlertDescription } from "./ui/alert";
+import { Button } from "./ui/button";
 
 function Notice({
   tone,
@@ -88,6 +94,68 @@ function NoticeText({ notice }: { notice: AlertGroupNotice }) {
       // A notice of a later version of the server, which this page has no text for.
       return null;
   }
+}
+
+const LINK = "font-medium text-primary underline-offset-4 hover:underline focus-visible:underline";
+
+/** The notice of an attached Alert Group: it follows its main Alert Group, linked, with "Detach"; nothing otherwise. */
+export function AttachedNotice({
+  group,
+}: {
+  group: Pick<AlertGroup, "id" | "attached_to" | "allowed_commands">;
+}) {
+  const { t } = useTranslation();
+  const detach = useCommand(group.id);
+  // The button waits while any Command of the Alert Group is under way, so that nothing is sent twice.
+  const busy = useIsMutating({ mutationKey: commandKey(group.id) }) > 0;
+  const main = group.attached_to;
+  if (main === null) {
+    return null;
+  }
+  const canDetach = group.allowed_commands.includes("detach");
+  return (
+    <Alert role="note" data-testid="notice-attached">
+      <Link2Icon aria-hidden="true" />
+      <AlertDescription className="flex min-w-0 flex-col items-start gap-2 text-foreground">
+        <span className="wrap-anywhere" data-testid="notice-attached-text">
+          <Trans
+            i18nKey="alertGroups.notices.attached"
+            values={{ number: main.number }}
+            components={{
+              groupLink: (
+                <Link
+                  to="/alert-groups/$alertGroupId"
+                  params={{ alertGroupId: main.id }}
+                  className={LINK}
+                />
+              ),
+            }}
+          />
+        </span>
+        {canDetach && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            aria-busy={busy}
+            onClick={() => {
+              if (!busy) {
+                detach.mutate({ command: "detach", main: main.id });
+              }
+            }}
+            data-testid="notice-detach"
+          >
+            {t("commands.buttons.detach")}
+          </Button>
+        )}
+        {detach.isError && (
+          <p className="text-destructive wrap-anywhere" role="alert" data-testid="command-refusal">
+            <RefusalMessage error={detach.error} />
+          </p>
+        )}
+      </AlertDescription>
+    </Alert>
+  );
 }
 
 export function AlertGroupNotices({

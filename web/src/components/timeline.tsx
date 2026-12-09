@@ -6,11 +6,14 @@
 // Unclaimed, Reminders and their answer of C-17 among them —, a "Loud" or, for a lifecycle event, "Quiet" mark and the
 // symbolic Mentions it asked for, and its details: fingerprints, the replaced label, Static label conflicts, the period
 // of Muster's downtime, a Note's text, a delivery error, the Maintenance window that kept the Alert Group back or
-// released it with the cause of its release (C-34.FR-13). Notes, names and errors are untrusted text and show as such.
+// released it with the cause of its release (C-34.FR-13), an Attach or a Detach among them (C-37.FR-7, FR-8). The
+// entries of Attach and Detach link the "#N" of the other Alert Group they name to its page (C-37.FR-12, FR-15).
+// Notes, names and errors are untrusted text and show as such.
 // A delivery entry names its Destination; the Destination's full label (D309) is the text's tooltip and accessible
 // description while the Destinations list shows it.
 
 import { useInfiniteQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import type { TFunction } from "i18next";
 import { BellRingIcon } from "lucide-react";
 import { type ReactNode, useId, useMemo, useState } from "react";
@@ -514,12 +517,56 @@ function maintenanceEndedText(
     case "moved":
       return why(t("timeline.maintenance.causes.moved"));
     case "attached":
+      return why(t("timeline.maintenance.causes.attached"));
     case "detached":
-      // The texts of an Attach and a Detach come with the pages of Attach and Detach; until then they show as they are.
-      return why(cause);
+      return why(t("timeline.maintenance.causes.detached"));
     default:
       return why(String(cause));
   }
+}
+
+/**
+ * The other Alert Group an entry of Attach or Detach names (C-37.FR-15): the main Alert Group of attached,
+ * status_followed and detached, the attached one of alert_group_attached and alert_group_detached; none once retention
+ * deleted it.
+ */
+export function namedAlertGroup(entry: TimelineEntry): AlertGroupRef | undefined {
+  if (
+    entry.kind === "status" &&
+    (entry.event === "attached" || entry.event === "status_followed" || entry.event === "detached")
+  ) {
+    return entry.main_alert_group ?? undefined;
+  }
+  if (
+    entry.kind === "system" &&
+    (entry.system_event === "alert_group_attached" || entry.system_event === "alert_group_detached")
+  ) {
+    return entry.attached_alert_group ?? undefined;
+  }
+  return undefined;
+}
+
+/** The text of an entry with the "#N" of the Alert Group it names as a link to its page. */
+function LinkedText({ text, named }: { text: string; named: AlertGroupRef | undefined }) {
+  const mark = named === undefined ? "" : `#${named.number}`;
+  const at = mark === "" ? -1 : text.indexOf(mark);
+  if (named === undefined || at < 0) {
+    return <>{text}</>;
+  }
+  return (
+    <>
+      {text.slice(0, at)}
+      <Link
+        to="/alert-groups/$alertGroupId"
+        params={{ alertGroupId: named.id }}
+        className="text-primary underline-offset-4 hover:underline focus-visible:underline"
+        data-testid="timeline-alert-group-link"
+      >
+        {mark}
+      </Link>
+      {text.slice(at + mark.length)}
+    </>
+  );
 }
 
 /** The Maintenance window a maintenance_started or maintenance_ended names: "Team payments, 14:00 – 14:30". */
@@ -752,7 +799,10 @@ export function TimelineItem({
         title={label}
         aria-describedby={label === undefined ? undefined : descriptionId}
       >
-        {entryText(t, entry, dateTime, i18n.language)}
+        <LinkedText
+          text={entryText(t, entry, dateTime, i18n.language)}
+          named={namedAlertGroup(entry)}
+        />
       </p>
       {label !== undefined && (
         <span id={descriptionId} hidden>

@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-// The Command buttons of an Alert Group (C-10.FR-1, FR-2, FR-4, FR-7, FR-16; C-17.FR-10): built from allowed_commands
-// only — the page never works out itself what is allowed. On the page they form a bar right under the header; in a list
-// row they sit in a "…" menu. Acknowledge reads "Take over from {Owner}" when another user owns the Alert Group and
-// needs no confirmation. "Still on it", which the Owner sees while a Reminder waits, answers it at once. Resolve,
-// Unresolve and Snooze open their dialogs. While a newer open Alert Group of the same key exists, its link takes the
-// place of Unresolve. A refusal shows its message, linked to the newer Alert Group when it names one; the buttons wait
-// while a Command is under way, so that nothing is sent twice.
+// The Command buttons of an Alert Group (C-10.FR-1, FR-2, FR-4, FR-7, FR-16; C-17.FR-10; C-37.FR-1, FR-12): built from
+// allowed_commands only — the page never works out itself what is allowed. On the page they form a bar right under the
+// header; in a list row they sit in a "…" menu. Acknowledge reads "Take over from {Owner}" when another user owns the
+// Alert Group and needs no confirmation. "Still on it", which the Owner sees while a Reminder waits, answers it at once.
+// Resolve, Unresolve, Snooze and "Attach to #…" open their dialogs. "Detach" runs at once: in the menu of a list row,
+// while on the page of an attached Alert Group, which offers no other button, it sits in the notice. While a newer
+// open Alert Group of the same key exists, its link takes the place of Unresolve. A refusal shows its message, linked to
+// the newer Alert Group when it names one; the buttons wait while a Command is under way, so that nothing is sent twice.
 
 import { useIsMutating, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -31,6 +32,7 @@ import {
   useCommand,
 } from "../lib/commands";
 import { useCan } from "./app-shell";
+import { AttachDialog } from "./attach-dialog";
 import { ResolveDialog, UnresolveDialog } from "./resolve-dialog";
 import { SnoozeDialog } from "./snooze-dialog";
 import { Alert, AlertDescription } from "./ui/alert";
@@ -70,9 +72,18 @@ export function commandLabel(
       return t("commands.buttons.unresolve");
     case "snooze":
       return t("commands.buttons.snooze");
+    case "attach":
+      return t("commands.buttons.attach");
+    case "detach":
+      return t("commands.buttons.detach");
     default:
       return t("commands.buttons.unsnooze");
   }
+}
+
+/** Whether a Command opens a dialog before it runs. */
+function opensDialog(c: ButtonCommand): c is DialogCommand {
+  return c === "resolve" || c === "unresolve" || c === "snooze" || c === "attach";
 }
 
 const LINK = "font-medium text-primary underline-offset-4 hover:underline focus-visible:underline";
@@ -130,7 +141,8 @@ function useSnoozeDurations(
   };
 }
 
-type DialogName = "resolve" | "unresolve" | "snooze" | null;
+type DialogCommand = Extract<ButtonCommand, "resolve" | "unresolve" | "snooze" | "attach">;
+type DialogName = DialogCommand | null;
 
 /**
  * The state the buttons and the menu share: the Command, its dialog and the refusal of the last attempt. A press while
@@ -159,11 +171,11 @@ function useCommands(group: AlertGroup, onSettled?: (how: Settled) => void) {
   };
   const press = (c: ButtonCommand) => {
     command.reset();
-    if (c === "resolve" || c === "unresolve" || c === "snooze") {
+    if (opensDialog(c)) {
       setDialog(c);
       return;
     }
-    run({ command: c }, false);
+    run(c === "detach" ? { command: c, main: group.attached_to?.id } : { command: c }, false);
   };
   return { dialog, setDialog, command, busy, run, press };
 }
@@ -223,6 +235,18 @@ function CommandDialog({
           onSnooze={(request) => run({ command: "snooze", snooze: request }, true)}
         />
       );
+    case "attach":
+      return (
+        <AttachDialog
+          open
+          onOpenChange={close}
+          title={t("commands.attach.title", { number })}
+          groups={[group]}
+          pending={busy}
+          error={error}
+          onAttach={(main) => run({ command: "attach", main: main.id }, true)}
+        />
+      );
     default:
       return null;
   }
@@ -253,8 +277,10 @@ export function CommandButtons({
     }
   });
   const newer = newerAlertGroup(group);
+  // Detach sits in the notice of an attached Alert Group's page, which is its one place there (C-37.FR-12).
   const commands = buttonCommands(group)
     .filter((c) => c !== "unresolve" || newer === undefined)
+    .filter((c) => c !== "detach")
     .filter((c) => only === undefined || only.includes(c));
   const { command, busy, press, dialog } = state;
   if (commands.length === 0 && newer === undefined && dialog === null && !command.isError) {
@@ -279,9 +305,7 @@ export function CommandButtons({
             }
             className="max-w-full min-w-0"
             disabled={busy}
-            aria-haspopup={
-              c === "resolve" || c === "unresolve" || c === "snooze" ? "dialog" : undefined
-            }
+            aria-haspopup={opensDialog(c) ? "dialog" : undefined}
             onClick={() => press(c)}
             data-testid={`command-${c}`}
           >

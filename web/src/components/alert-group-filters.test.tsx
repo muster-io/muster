@@ -264,6 +264,28 @@ describe("search parameters", () => {
     expect(activeFilterCount(search)).toBe(1);
     expect(alertGroupSearchSchema.parse(defaultParseSearch("?kept_back=no"))).toEqual({});
   });
+
+  test("keep the Attached filter in the URL as attached and send it to the list and the counts, all being its default", () => {
+    for (const value of ["only", "none"] as const) {
+      const search = alertGroupSearchSchema.parse(defaultParseSearch(`?attached=${value}`));
+      expect(search).toEqual({ attached: value });
+      expect(defaultStringifySearch(search)).toBe(`?attached=${value}`);
+      expect(compact(countParams(search, 0))).toEqual({ attached: value });
+      expect(compact(listParams(search, 0))).toEqual({ attached: value });
+      expect(activeFilterCount(search)).toBe(1);
+    }
+    // All is the default and leaves the URL; a value it does not know is dropped.
+    expect(alertGroupSearchSchema.parse(defaultParseSearch("?attached=any"))).toEqual({});
+    // Combined with the other filters.
+    const both = alertGroupSearchSchema.parse(
+      defaultParseSearch("?attached=only&kept_back=true&tab=all"),
+    );
+    expect(compact(listParams(both, 0))).toEqual({
+      attached: "only",
+      kept_back: true,
+      status: ["firing", "acknowledged", "snoozed", "resolved"],
+    });
+  });
 });
 
 describe("AlertGroupFilters", () => {
@@ -374,6 +396,39 @@ describe("AlertGroupFilters", () => {
     await expect.poll(() => searchOf(again.router)).toEqual({});
     await again.screen.getByRole("checkbox", { name: "Kept back" }).click();
     await again.screen.getByRole("button", { name: "Clear filters" }).click();
+    await expect.poll(() => searchOf(again.router)).toEqual({});
+  });
+
+  test("the Attached filter keeps only attached or none attached in the URL, shows it from the URL and clears it, in English and Russian", async () => {
+    const { router, screen } = await renderAt("/alert-groups");
+    const select = screen.getByLabelText("Attached", { exact: true });
+    await expect.element(select).toHaveValue("");
+    expect([...select.element().querySelectorAll("option")].map((o) => o.textContent)).toEqual([
+      "All",
+      "Only attached",
+      "None attached",
+    ]);
+    await select.selectOptions("only");
+    await expect.poll(() => searchOf(router)).toEqual({ attached: "only" });
+    expect(router.state.location.searchStr).toBe("?attached=only");
+
+    const href = router.state.location.href;
+    await screen.unmount();
+    const again = await renderAt(href);
+    const shown = again.screen.getByLabelText("Attached", { exact: true });
+    await expect.element(shown).toHaveValue("only");
+    await shown.selectOptions("none");
+    await expect.poll(() => searchOf(again.router)).toEqual({ attached: "none" });
+    await i18n.changeLanguage("ru");
+    const russian = again.screen.getByLabelText("Присоединение", { exact: true });
+    await expect.element(russian).toHaveValue("none");
+    expect([...russian.element().querySelectorAll("option")].map((o) => o.textContent)).toEqual([
+      "Все",
+      "Только присоединённые",
+      "Без присоединённых",
+    ]);
+    await i18n.changeLanguage("en");
+    await again.screen.getByLabelText("Attached", { exact: true }).selectOptions("");
     await expect.poll(() => searchOf(again.router)).toEqual({});
   });
 

@@ -4,7 +4,9 @@
 // The header of the Alert Group page in a real browser: the next notice from next_notice ("Next ack timeout notice
 // at …", "Next Reminder at …", nothing without one) in the user's time zone, and the badge "Unclaimed" exactly while
 // the Alert Group is Unclaimed, the badge "Kept back" and its banner exactly while a Maintenance window keeps it back,
-// and the Teams with the rule that brought each (a deleted Team marked), in English and Russian.
+// and the Teams with the rule that brought each (a deleted Team marked), in English and Russian. The mark "→ #{M}" of an
+// attached Alert Group and the count of a main one, on the page and on a row of the list, and "Resolved with #{M}"
+// (C-37.FR-12, FR-13, FR-14).
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -25,6 +27,8 @@ import { formatDateTime } from "../lib/time";
 import { alertGroup, alertGroupChain, assignee } from "../test/fixtures/alert-groups";
 import { teamRef } from "../test/fixtures/teams";
 import { AlertGroupHeader } from "./alert-group-header";
+import { AlertGroupTable } from "./alert-group-table";
+import type { CursorList } from "./data-table";
 
 const ZONE = "Europe/Berlin";
 const AT = "2026-10-12T14:45:00Z";
@@ -298,5 +302,125 @@ describe("AlertGroupHeader", () => {
         }),
       )
       .toHaveTextContent("Руководство");
+  });
+});
+
+/** The rows of the list as a phone shows them. */
+async function renderList(rows: AlertGroup[]) {
+  const list: CursorList<AlertGroup> = {
+    items: rows,
+    hasMore: false,
+    loadMore: () => {},
+    isLoading: false,
+    isLoadingMore: false,
+    error: null,
+  };
+  const rootRoute = createRootRoute({
+    component: () => <AlertGroupTable list={list} labelColumns={[]} empty="" wide={false} />,
+  });
+  const router = createRouter({
+    routeTree: rootRoute,
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(SESSION_QUERY_KEY, SESSION);
+  await render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </I18nextProvider>,
+  );
+}
+
+describe("AlertGroupHeader and the list of attached and main Alert Groups (C-37.FR-12, FR-13, FR-14)", () => {
+  const MAIN = { id: "AG000000001287", number: 1287, title: "PostgresPrimaryDown" };
+
+  test("marks an attached Alert Group with → #M and a main one with how many are attached, in English and Russian", async () => {
+    await renderHeader(group({ number: 1288, attached_to: MAIN }));
+    const header = page.getByTestId("alert-group-header");
+    await expect.element(header.getByTestId("attached-mark")).toHaveTextContent("→ #1287");
+    await expect
+      .element(header.getByTestId("attached-mark"))
+      .toHaveAttribute("title", "Attached to #1287");
+    expect(header.getByTestId("attached-count").elements()).toHaveLength(0);
+    await i18n.changeLanguage("ru");
+    await expect
+      .element(header.getByTestId("attached-mark"))
+      .toHaveAttribute("title", "Присоединена к #1287");
+  });
+
+  test("counts the attached Alert Groups of a main one with the Russian plurals", async () => {
+    await renderHeader(group({ ...MAIN, attached_count: 1 }));
+    const count = page.getByTestId("alert-group-header").getByTestId("attached-count");
+    await expect.element(count).toHaveTextContent("1 attached");
+    expect(page.getByTestId("attached-mark").elements()).toHaveLength(0);
+    await i18n.changeLanguage("ru");
+    await expect.element(count).toHaveTextContent("1 присоединённая");
+    expect(i18n.t("alertGroups.attach.count", { count: 3 })).toBe("3 присоединённые");
+    expect(i18n.t("alertGroups.attach.count", { count: 5 })).toBe("5 присоединённых");
+    expect(i18n.t("alertGroups.attach.count", { count: 21 })).toBe("21 присоединённая");
+  });
+
+  test("reads Resolved with #M, linked, once a person's resolve of its main Alert Group resolved it", async () => {
+    await renderHeader(
+      group({
+        number: 1288,
+        status: "resolved",
+        resolved_at: "2026-10-12T10:00:00Z",
+        resolution: {
+          by: "user",
+          actor: { kind: "user", id: IVAN.id, name: "Ivan Petrov", deactivated: false },
+        },
+        resolved_with: MAIN,
+      }),
+    );
+    const line = page.getByTestId("alert-group-resolved-with");
+    await expect.element(line).toHaveTextContent("Resolved with #1287");
+    await expect
+      .element(line.getByRole("link", { name: "#1287" }))
+      .toHaveAttribute("href", "/alert-groups/AG000000001287");
+    await expect
+      .element(page.getByTestId("alert-group-resolution"))
+      .toHaveTextContent("Resolved by Ivan Petrov");
+    await i18n.changeLanguage("ru");
+    await expect.element(line).toHaveTextContent("Закрыта вместе с #1287");
+  });
+
+  test("reads no Resolved with for an Alert Group resolved on its own", async () => {
+    await renderHeader(
+      group({
+        status: "resolved",
+        resolved_at: "2026-10-12T10:00:00Z",
+        resolution: { by: "system", reason_code: "resolved" },
+        resolved_with: null,
+      }),
+    );
+    await expect.element(page.getByTestId("alert-group-resolution")).toBeVisible();
+    expect(page.getByTestId("alert-group-resolved-with").elements()).toHaveLength(0);
+  });
+
+  test("a row of the list shows → #M for an attached Alert Group and the count for a main one, also in its name", async () => {
+    await renderList([
+      group({
+        id: "AG000000001288",
+        number: 1288,
+        title: "CheckoutLatencyHigh",
+        attached_to: MAIN,
+      }),
+      group({ ...MAIN, attached_count: 2 }),
+    ]);
+    const rows = page.getByTestId("alert-group-row");
+    await expect.poll(() => rows.elements().length).toBe(2);
+    const name = (n: number) => rows.nth(n).getByRole("link").element().getAttribute("aria-label");
+    await expect.element(rows.nth(0).getByTestId("attached-mark")).toHaveTextContent("→ #1287");
+    await expect.poll(() => name(0)).toMatch(/, attached to #1287$/);
+    await expect.element(rows.nth(1).getByTestId("attached-count")).toHaveTextContent("2 attached");
+    await expect.poll(() => name(1)).toMatch(/, 2 attached$/);
+    await i18n.changeLanguage("ru");
+    await expect.poll(() => name(0)).toMatch(/, присоединена к #1287$/);
+    await expect
+      .element(rows.nth(1).getByTestId("attached-count"))
+      .toHaveTextContent("2 присоединённые");
   });
 });

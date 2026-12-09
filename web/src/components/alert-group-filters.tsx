@@ -3,10 +3,11 @@
 
 // The filters of the Alert Group list (C-09.FR-13, C-10.FR-13, C-13.FR-12, C-17.FR-3): Route and Integration (several
 // of each), Severity level, Urgent, resolved by a person or by the system with its reason, Reopened, the Owner, the
-// Assignee (C-32.FR-18), "Unclaimed", "Snoozed with no end", "Delivery problem", "Kept back" (C-34.FR-20), the Team
-// (C-25.FR-2) and label Matchers; on a desktop also the label columns. All combine, and all live in the URL. The
-// pickers are native selects (D250); a picker that takes several values adds each chosen one as a chip that removes it
-// again. The "Unclaimed" quick filter beside the list sets the same value.
+// Assignee (C-32.FR-18), "Unclaimed", "Snoozed with no end", "Delivery problem", "Kept back" (C-34.FR-20), "Attached" —
+// all, only attached or none attached (C-37.FR-13) —, the Team (C-25.FR-2) and label Matchers; on a desktop also the
+// label columns. All combine, and all live in the URL. The pickers are native selects (D250); a picker that takes
+// several values adds each chosen one as a chip that removes it again. The "Unclaimed" quick filter beside the list sets
+// the same value.
 
 import { useQueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
@@ -369,6 +370,16 @@ export function AlertGroupFilters({
           {t("alertGroups.filters.keptBack")}
         </Label>
       </div>
+      <OnePicker
+        label={t("alertGroups.filters.attached")}
+        choices={[
+          { value: "", label: t("alertGroups.filters.attachedAll") },
+          { value: "only", label: t("alertGroups.filters.attachedOnly") },
+          { value: "none", label: t("alertGroups.filters.attachedNone") },
+        ]}
+        value={search.attached}
+        onChange={(attached) => onChange({ attached })}
+      />
       <LabelMatchersInput
         id={`${id}-matchers`}
         value={search.label ?? []}

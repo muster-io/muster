@@ -4,10 +4,18 @@
 // The Timeline in a real browser, against a stubbed API: a text for every event and system entry (the timer entries of
 // C-17 among them), the actor with the Transport, the Loud or Quiet mark and the Mentions, the details, a Note with
 // markup shown as text, Russian plurals, the kind filter and the order sent to the API. maintenance_started and
-// maintenance_ended name their Maintenance window and every cause of a release (C-34.FR-13). A delivery entry names its
-// Destination and, with destinations:read, carries the Destination's full label as its tooltip and description.
+// maintenance_ended name their Maintenance window and every cause of a release (C-34.FR-13), an Attach and a Detach
+// among them (C-37.FR-7, FR-8). The entries of Attach and Detach link the other Alert Group they name (C-37.FR-12). A
+// delivery entry names its Destination and, with destinations:read, carries the Destination's full label as its
+// tooltip and description.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  RouterProvider,
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+} from "@tanstack/react-router";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -598,6 +606,14 @@ describe("entryText", () => {
         "No longer kept back: an Alert joined from an Integration that is in no Maintenance window",
       ],
       ["moved", "No longer kept back: it moved to another Route"],
+      [
+        "attached",
+        "No longer kept back: it was attached to a main Alert Group that no Maintenance window keeps back",
+      ],
+      [
+        "detached",
+        "No longer kept back: it was detached, and no Maintenance window of its own keeps it back",
+      ],
     ];
     // Every cause of the API has its text.
     expect(english.map(([c]) => c)).toEqual(
@@ -612,9 +628,7 @@ describe("entryText", () => {
     expect(ended(null)).toBe("No longer kept back by a Maintenance window");
     // A cause of a later version of the server shows as it is.
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a value the generated type does not have yet
-    expect(ended("attached" as string as MaintenanceEndedCause)).toBe(
-      "No longer kept back: attached",
-    );
+    expect(ended("merged" as string as MaintenanceEndedCause)).toBe("No longer kept back: merged");
 
     await i18n.changeLanguage("ru");
     expect(text(started)).toBe("Удержана окном обслуживания");
@@ -642,7 +656,16 @@ describe("entryText", () => {
         "Больше не удерживается: пришёл алерт интеграции, которая не в окне обслуживания",
       ],
       ["moved", "Больше не удерживается: группа перенесена в другой маршрут"],
+      [
+        "attached",
+        "Больше не удерживается: группа присоединена к основной, которую не удерживает ни одно окно обслуживания",
+      ],
+      [
+        "detached",
+        "Больше не удерживается: группа отсоединена, и её не удерживает ни одно её окно обслуживания",
+      ],
     ];
+    expect(russian.map(([c]) => c)).toEqual(english.map(([c]) => c));
     for (const [cause, words] of russian) {
       expect(ended(cause, cause === "team_joined" ? { team } : {})).toBe(words);
     }
@@ -867,10 +890,18 @@ async function renderTimeline(permissions: Permission[] = []) {
           ended: false,
         };
   queryClient.setQueryData(SESSION_QUERY_KEY, read);
+  // A router, for the links of the entries of Attach and Detach to the Alert Group they name.
+  const rootRoute = createRootRoute({
+    component: () => <Timeline alertGroupId="AG0000000000AA" />,
+  });
+  const router = createRouter({
+    routeTree: rootRoute,
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
   return render(
     <I18nextProvider i18n={i18n}>
       <QueryClientProvider client={queryClient}>
-        <Timeline alertGroupId="AG0000000000AA" />
+        <RouterProvider router={router} />
       </QueryClientProvider>
     </I18nextProvider>,
   );
@@ -1110,6 +1141,46 @@ describe("Timeline", () => {
     const published = item("Published in ops");
     await expect.element(published).toBeVisible();
     expect(published.getByTestId("timeline-quiet").elements()).toHaveLength(0);
+  });
+
+  test("links the main Alert Group of attached, status_followed and detached, and the attached one on the main one, to their pages (C-37.FR-12)", async () => {
+    const main = { id: "AG000000001287", number: 1287, title: "PostgresPrimaryDown" };
+    const attached = { id: "AG000000001288", number: 1288, title: "CheckoutLatencyHigh" };
+    entries = [
+      status("attached", { id: "TE1", main_alert_group: main }),
+      status("status_followed", { id: "TE2", main_alert_group: main, to_status: "acknowledged" }),
+      status("detached", { id: "TE3", main_alert_group: main }),
+      status("detached", { id: "TE4", main_alert_group: null }),
+      system("alert_group_attached", {
+        id: "TS1",
+        event: "alert_group_attached",
+        attached_alert_group: attached,
+      }),
+    ];
+    await renderTimeline();
+    for (const words of [
+      "Attached to #1287",
+      "Took the status of #1287: Acknowledged",
+      "Detached from #1287",
+    ]) {
+      const entry = item(words);
+      await expect.element(entry.getByTestId("timeline-text")).toHaveTextContent(words);
+      await expect
+        .element(entry.getByRole("link", { name: "#1287" }))
+        .toHaveAttribute("href", "/alert-groups/AG000000001287");
+    }
+    // Once retention deleted the main Alert Group, the entry names it without a link.
+    const gone = item("Detached from its main Alert Group");
+    await expect.element(gone).toBeVisible();
+    expect(gone.getByRole("link").elements()).toHaveLength(0);
+    await expect
+      .element(item("#1288 was attached to this Alert Group").getByRole("link", { name: "#1288" }))
+      .toHaveAttribute("href", "/alert-groups/AG000000001288");
+
+    await i18n.changeLanguage("ru");
+    await expect
+      .element(item("Приняла статус #1287: Подтверждена").getByRole("link", { name: "#1287" }))
+      .toHaveAttribute("href", "/alert-groups/AG000000001287");
   });
 
   test("shows maintenance_started and maintenance_ended with their loudness, the window and the cause, in English and Russian", async () => {

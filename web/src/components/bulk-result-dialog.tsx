@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-// The result of a bulk command (C-10.FR-14): every Alert Group with its outcome — "#N: done", "#N: {refusal}" or
-// "#N: skipped: owned by {Owner}" — as one refusal never stops the others. A phone shows it as a full-screen sheet.
+// The result of a bulk command (C-10.FR-14, C-37.FR-9, FR-13): every Alert Group with its outcome — "#N: done",
+// "#N: {refusal}", the refusal of an attached Alert Group naming its main one, or "#N: skipped: owned by {Owner}" — as
+// one refusal never stops the others. A phone shows it as a full-screen sheet.
 
 import { useTranslation } from "react-i18next";
 
-import type { BulkCommandItem } from "../api/gen/model";
+import type { AlertGroupRef, BulkCommandItem } from "../api/gen/model";
 import { SHEET, bulkItemText } from "../lib/commands";
 import { Button } from "./ui/button";
 import {
@@ -26,6 +27,8 @@ export interface BulkResult {
   items: BulkCommandItem[];
   /** The Owners of the Alert Groups as the list showed them, for "skipped: owned by {Owner}". */
   owners: ReadonlyMap<string, string>;
+  /** The main Alert Groups of the attached ones that were refused, read again after the command. */
+  mains?: ReadonlyMap<string, AlertGroupRef>;
 }
 
 export function BulkResultDialog({
@@ -66,7 +69,12 @@ export function BulkResultDialog({
                 data-testid="bulk-result-item"
                 data-outcome={item.outcome}
               >
-                {bulkItemText(t, item, result?.owners.get(item.alert_group_id))}
+                {bulkItemText(
+                  t,
+                  item,
+                  result?.owners.get(item.alert_group_id),
+                  result?.mains?.get(item.alert_group_id),
+                )}
               </li>
             );
           })}

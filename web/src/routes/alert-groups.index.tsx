@@ -7,7 +7,8 @@
 // that newly match are announced as "N new" above the list and shown when that is pressed. After a reconnect of the
 // stream everything is read again. "Mine" filters the Alert Groups the user owns (C-10.FR-13), "Unclaimed" those nobody
 // took after every ack timeout notice (C-17.FR-3); "Select" puts checkboxes on the rows for a bulk command
-// (C-10.FR-14), the selection kept across "Load more" and dropped when the view changes.
+// (C-10.FR-14), "Attach to #…" among them for a person who may attach (C-37.FR-13), the selection kept across "Load
+// more" and dropped when the view changes.
 
 import {
   type InfiniteData,
@@ -421,7 +422,8 @@ function AlertGroups() {
   const canAck = useCan("alert-groups:acknowledge");
   const canResolve = useCan("alert-groups:resolve");
   const canSnooze = useCan("alert-groups:snooze");
-  const canBulk = canAck || canResolve || canSnooze;
+  const canAttach = useCan("alert-groups:attach");
+  const canBulk = canAck || canResolve || canSnooze || canAttach;
   const { selection, setSelected, start, stop } = useSelection(JSON.stringify(search));
   const shownIds = list.items.map((g) => g.id);
   // Only rows the user sees are sent: one that left the list (after "N new" read it again) is no longer selected.
@@ -431,6 +433,7 @@ function AlertGroups() {
   const owners = new Map(
     list.items.flatMap((g) => (g.owner === undefined ? [] : [[g.id, personName(t, g.owner)]])),
   );
+  const rows = new Map(list.items.map((g) => [g.id, g]));
   // After a bulk command each Alert Group it ran on is read again and replaced in place, as a live hint would.
   const refreshRows = (ids: readonly string[]) => {
     setSelected(new Set());
@@ -577,6 +580,7 @@ function AlertGroups() {
             <BulkActionsBar
               ids={selectedIds}
               owners={owners}
+              rows={rows}
               allShown={allShown}
               onToggleAllShown={() => setSelected(allShown ? new Set() : new Set(shownIds))}
               onClear={() => setSelected(new Set())}

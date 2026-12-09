@@ -45,6 +45,38 @@ export function alertGroup(overrides: Partial<AlertGroup> = {}): AlertGroup {
   };
 }
 
+/** The main Alert Group of the PRD's scenarios: #1287 PostgresPrimaryDown, firing on the Route "databases". */
+export const MAIN_REF = { id: "AG000000001287", number: 1287, title: "PostgresPrimaryDown" };
+
+/**
+ * An Alert Group attached to #1287 (C-37.FR-12): #1288 CheckoutLatencyHigh, critical, on the Route "payments", which
+ * offers Add Note and Detach only.
+ */
+export function attachedAlertGroup(overrides: Partial<AlertGroup> = {}): AlertGroup {
+  return alertGroup({
+    id: "AG000000001288",
+    number: 1288,
+    title: "CheckoutLatencyHigh",
+    severity_level: "critical",
+    urgent: true,
+    route: { id: "RT00000000PAYM", name: "payments" },
+    attached_to: MAIN_REF,
+    allowed_commands: ["add_note", "detach"],
+    ...overrides,
+  });
+}
+
+/** The main Alert Group #1287 with one Alert Group attached to it, offering what a firing one offers but Attach. */
+export function mainAlertGroup(overrides: Partial<AlertGroup> = {}): AlertGroup {
+  return alertGroup({
+    ...MAIN_REF,
+    route: { id: "RT00000000DATA", name: "databases" },
+    attached_count: 1,
+    allowed_commands: ["acknowledge", "resolve", "snooze", "add_note"],
+    ...overrides,
+  });
+}
+
 /** A run of an Escalation chain on an Alert Group: "devops", running at its step 1 with the next one due at 10:05. */
 export function alertGroupChain(overrides: Partial<AlertGroupChain> = {}): AlertGroupChain {
   return {

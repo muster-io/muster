@@ -1,20 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-// The bar of a selection in the Alert Group list (C-10.FR-14): how many Alert Groups are selected and "Acknowledge",
-// "Resolve" (with an optional Note), "Snooze" (the Snooze presets, "Until" or "No end"; no Route durations) and
-// "Unsnooze", each only with its Permission. More than alert_group.bulk_max selected disables them with "Select at
-// most 100 Alert Groups.". The result lists every Alert Group with its outcome; the rows read themselves again
-// afterwards. It fits 360 pixels.
+// The bar of a selection in the Alert Group list (C-10.FR-14, C-37.FR-13): how many Alert Groups are selected and
+// "Acknowledge", "Resolve" (with an optional Note), "Snooze" (the Snooze presets, "Until" or "No end"; no Route
+// durations), "Unsnooze" and "Attach to #…" (the dialog of Attach for the selected rows), each only with its
+// Permission. More than alert_group.bulk_max selected disables them with "Select at most 100 Alert Groups.". The result
+// lists every Alert Group with its outcome; the rows read themselves again afterwards. A refusal of an attached Alert
+// Group names its main Alert Group, read again with it, as a skipped one names its Owner. It fits 360 pixels.
 
 import { useMutation } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { getAlertGroup, runBulkCommand } from "../api/gen/endpoints/alert-groups/alert-groups";
-import type { BulkCommandRequest, BulkCommandRequestCommand } from "../api/gen/model";
+import type {
+  AlertGroup,
+  AlertGroupRef,
+  BulkCommandRequest,
+  BulkCommandRequestCommand,
+} from "../api/gen/model";
 import { BULK_COMMAND_KEY, BULK_MAX } from "../lib/commands";
 import { useCan } from "./app-shell";
+import { AttachDialog } from "./attach-dialog";
 import { RefusalMessage, personName } from "./command-buttons";
 import { type BulkResult, BulkResultDialog } from "./bulk-result-dialog";
 import { ResolveDialog } from "./resolve-dialog";
@@ -27,6 +34,8 @@ export interface BulkActionsBarProps {
   ids: readonly string[];
   /** The Owners of the selected Alert Groups as the list shows them, by id. */
   owners: ReadonlyMap<string, string>;
+  /** The rows of the list by id, for what an Attach of the selected ones changes. */
+  rows?: ReadonlyMap<string, AlertGroup>;
   /** Whether every shown row is selected, and the action that selects them all or none. */
   allShown: boolean;
   onToggleAllShown: () => void;
@@ -38,9 +47,16 @@ export interface BulkActionsBarProps {
 /** Whether a bulk command needs no dialog. */
 type Direct = Extract<BulkCommandRequestCommand, "acknowledge" | "unsnooze">;
 
+/** A bulk command and the name its result gives it, "Attach to #1287" for an Attach. */
+interface Run {
+  request: BulkCommandRequest;
+  label: string;
+}
+
 export function BulkActionsBar({
   ids,
   owners,
+  rows,
   allShown,
   onToggleAllShown,
   onClear,
@@ -50,9 +66,10 @@ export function BulkActionsBar({
   const canAck = useCan("alert-groups:acknowledge");
   const canResolve = useCan("alert-groups:resolve");
   const canSnooze = useCan("alert-groups:snooze");
-  const [dialog, setDialog] = useState<"resolve" | "snooze" | null>(null);
+  const canAttach = useCan("alert-groups:attach");
+  const [dialog, setDialog] = useState<"resolve" | "snooze" | "attach" | null>(null);
   const [result, setResult] = useState<BulkResult | null>(null);
-  const label = (command: BulkCommandRequestCommand) => {
+  const label = (command: Exclude<BulkCommandRequestCommand, "attach">) => {
     switch (command) {
       case "acknowledge":
         return t("commands.buttons.acknowledge");
@@ -67,25 +84,34 @@ export function BulkActionsBar({
   const inFlight = useRef(false);
   const run = useMutation({
     mutationKey: BULK_COMMAND_KEY,
-    mutationFn: async (request: BulkCommandRequest) => {
+    mutationFn: async ({ request }: Run) => {
       const answer = await runBulkCommand(request);
-      // A skipped Alert Group is named with its Owner as it is now, which may differ from the list's row.
+      // A skipped Alert Group is named with its Owner as it is now, which may differ from the list's row, and an
+      // attached one with its main Alert Group, which a bulk result does not name.
       const now = new Map(owners);
+      const mains = new Map<string, AlertGroupRef>();
       await Promise.all(
         answer.results
-          .filter((r) => r.outcome === "skipped" && r.code === "owned_by_other")
+          .filter(
+            (r) =>
+              (r.outcome === "skipped" && r.code === "owned_by_other") ||
+              (r.outcome === "refused" && r.code === "alert_group_attached"),
+          )
           .map(async (r) => {
             const group = await getAlertGroup(r.alert_group_id).catch(() => undefined);
-            if (group?.owner !== undefined) {
+            if (r.code === "owned_by_other" && group?.owner !== undefined) {
               now.set(r.alert_group_id, personName(t, group.owner));
+            }
+            if (r.code === "alert_group_attached" && group?.attached_to) {
+              mains.set(r.alert_group_id, group.attached_to);
             }
           }),
       );
-      return { answer, owners: now };
+      return { answer, owners: now, mains };
     },
-    onSuccess: ({ answer, owners: named }, request) => {
+    onSuccess: ({ answer, owners: named, mains }, { request, label: command }) => {
       setDialog(null);
-      setResult({ command: label(request.command), items: answer.results, owners: named });
+      setResult({ command, items: answer.results, owners: named, mains });
       onDone(request.alert_group_ids);
     },
     onSettled: () => {
@@ -95,18 +121,18 @@ export function BulkActionsBar({
   const count = ids.length;
   const tooMany = count > BULK_MAX;
   const disabled = count === 0 || tooMany || run.isPending;
-  const send = (request: Omit<BulkCommandRequest, "alert_group_ids">) => {
+  const send = (request: Omit<BulkCommandRequest, "alert_group_ids">, name: string) => {
     // A second press before the first shows as pending sends nothing.
     if (!disabled && !inFlight.current) {
       inFlight.current = true;
-      run.mutate({ ...request, alert_group_ids: [...ids] });
+      run.mutate({ request: { ...request, alert_group_ids: [...ids] }, label: name });
     }
   };
   const direct = (command: Direct) => {
     run.reset();
-    send({ command });
+    send({ command }, label(command));
   };
-  const open = (name: "resolve" | "snooze") => {
+  const open = (name: "resolve" | "snooze" | "attach") => {
     run.reset();
     setDialog(name);
   };
@@ -123,6 +149,10 @@ export function BulkActionsBar({
       </AlertDescription>
     </Alert>
   ) : undefined;
+  const selected = ids.flatMap((id) => {
+    const row = rows?.get(id);
+    return row === undefined ? [] : [row];
+  });
   return (
     <div
       className="sticky bottom-0 z-10 flex min-w-0 flex-col gap-2 rounded-lg border bg-background p-2 shadow-sm"
@@ -189,6 +219,17 @@ export function BulkActionsBar({
             {t("commands.buttons.unsnooze")}
           </Button>
         )}
+        {canAttach && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={disabled}
+            aria-haspopup="dialog"
+            onClick={() => open("attach")}
+          >
+            {t("commands.buttons.attach")}
+          </Button>
+        )}
       </div>
       {tooMany && (
         <p className="text-sm text-destructive" role="alert" data-testid="bulk-too-many">
@@ -202,7 +243,7 @@ export function BulkActionsBar({
         title={t("commands.bulk.resolveTitle", { count })}
         pending={run.isPending}
         error={error}
-        onResolve={(note) => send({ command: "resolve", note })}
+        onResolve={(note) => send({ command: "resolve", note }, label("resolve"))}
       />
       <SnoozeDialog
         open={dialog === "snooze"}
@@ -211,7 +252,22 @@ export function BulkActionsBar({
         bulk
         pending={run.isPending}
         error={error}
-        onSnooze={(snooze) => send({ command: "snooze", snooze })}
+        onSnooze={(snooze) => send({ command: "snooze", snooze }, label("snooze"))}
+      />
+      <AttachDialog
+        open={dialog === "attach"}
+        onOpenChange={close}
+        title={t("commands.attach.titleBulk", { count })}
+        groups={selected}
+        excluded={ids}
+        pending={run.isPending}
+        error={error}
+        onAttach={(main) =>
+          send(
+            { command: "attach", main_alert_group_id: main.id },
+            t("commands.attach.resultCommand", { number: main.number }),
+          )
+        }
       />
       <BulkResultDialog result={result} onClose={() => setResult(null)} />
     </div>

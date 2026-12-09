@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-// Commands on Alert Groups from the UI (C-10.FR-1, FR-2, FR-14, FR-16, FR-18; C-17.FR-10): which buttons an Alert
-// Group offers, taken only from its allowed_commands; the labels of the Snooze presets; the refusal messages by their
-// Problem code; running a Command and putting the CommandResult into the page and the list; the texts of bulk results;
-// and the limits the dialogs check.
+// Commands on Alert Groups from the UI (C-10.FR-1, FR-2, FR-14, FR-16, FR-18; C-17.FR-10; C-37.FR-1, FR-9): which
+// buttons an Alert Group offers, taken only from its allowed_commands; the labels of the Snooze presets; the refusal
+// messages by their Problem code; running a Command and putting the CommandResult into the page and the list, and after
+// an Attach or a Detach reading the main Alert Group again; the texts of bulk results; and the limits the dialogs check.
 
 import {
   type InfiniteData,
@@ -17,12 +17,16 @@ import type { TFunction } from "i18next";
 import {
   acknowledgeAlertGroup,
   answerReminder,
+  attachAlertGroup,
+  detachAlertGroup,
   getGetAlertGroupCountsQueryKey,
   getGetAlertGroupQueryKey,
   getGetAlertGroupQueryOptions,
   getGetAlertGroupStatisticsQueryKey,
   getGetAlertGroupTimelineQueryKey,
+  getListAlertGroupAlertsQueryKey,
   getListAlertGroupNotesQueryKey,
+  getListAlertGroupsQueryKey,
   getListRelatedAlertGroupsQueryKey,
   resolveAlertGroup,
   snoozeAlertGroup,
@@ -37,6 +41,7 @@ import type {
   BulkCommandItem,
   CommandName,
   CommandResult,
+  ListAlertGroupsParams,
   SnoozePreset,
   SnoozeRequest,
   Weekday,
@@ -47,13 +52,24 @@ import { formatDuration } from "./time";
 /** alert_group.bulk_max: the most Alert Groups of one bulk command. */
 export const BULK_MAX = 100;
 
+/** alert_group.attach_max: the most Alert Groups attached to one main Alert Group. */
+export const ATTACH_MAX = 100;
+
+/** The read of the Alert Groups attached to a main one, all of them on one page (C-37.FR-12, FR-16). */
+export function attachedParams(mainId: string): ListAlertGroupsParams {
+  return { attached_to: mainId, limit: ATTACH_MAX };
+}
+
 /** The mutation key of bulk commands, so that the list keeps its selection while one is under way. */
 export const BULK_COMMAND_KEY = ["bulk-command"] as const;
 
 /** alert_group.note_max_length: the most characters of a Note. */
 export const NOTE_MAX_LENGTH = 4000;
 
-/** The Commands that have a button, in the order they show; add_note (the Note box) has none. */
+/**
+ * The Commands that have a button, in the order they show; add_note (the Note box) has none. Attach opens its dialog;
+ * Detach of an attached Alert Group sits in the notice of its page and in the menu of its list row.
+ */
 export const BUTTON_COMMANDS = [
   "acknowledge",
   "still_on_it",
@@ -62,6 +78,8 @@ export const BUTTON_COMMANDS = [
   "unresolve",
   "snooze",
   "unsnooze",
+  "attach",
+  "detach",
 ] as const satisfies readonly CommandName[];
 export type ButtonCommand = (typeof BUTTON_COMMANDS)[number];
 
@@ -180,6 +198,26 @@ export function refusalCodeText(
       return t("commands.refusals.notOwner");
     case "no_reminder_pending":
       return t("commands.refusals.noReminderPending");
+    case "alert_group_attached":
+      return related === undefined
+        ? t("commands.refusals.attachedUnknown")
+        : t("commands.refusals.attached", { number: related.number });
+    case "attach_to_itself":
+      return t("commands.refusals.attachToItself");
+    case "already_attached":
+      return t("commands.refusals.alreadyAttached");
+    case "has_attached_alert_groups":
+      return t("commands.refusals.hasAttached");
+    case "main_resolved":
+      return t("commands.refusals.mainResolved");
+    case "main_is_attached":
+      return related === undefined
+        ? t("commands.refusals.mainIsAttachedUnknown")
+        : t("commands.refusals.mainIsAttached", { number: related.number });
+    case "attach_limit_reached":
+      return t("commands.refusals.attachLimit", { max: ATTACH_MAX });
+    case "not_attached":
+      return t("commands.refusals.notAttached");
     default:
       return undefined;
   }
@@ -207,8 +245,16 @@ export function refusalText(t: TFunction, err: unknown): string {
   return problemText(t, err);
 }
 
-/** The text of one Alert Group of a bulk result: "#N: done", "#N: {refusal}", "#N: skipped: owned by {Owner}". */
-export function bulkItemText(t: TFunction, item: BulkCommandItem, ownerName?: string): string {
+/**
+ * The text of one Alert Group of a bulk result: "#N: done", "#N: {refusal}", "#N: skipped: owned by {Owner}"; the
+ * refusal of an attached Alert Group names its main Alert Group when the caller read it (C-37.FR-9).
+ */
+export function bulkItemText(
+  t: TFunction,
+  item: BulkCommandItem,
+  ownerName?: string,
+  main?: AlertGroupRef,
+): string {
   const outcome = (() => {
     switch (item.outcome) {
       case "done":
@@ -224,7 +270,7 @@ export function bulkItemText(t: TFunction, item: BulkCommandItem, ownerName?: st
           ? t("commands.bulk.outcomes.notFound")
           : t("commands.bulk.outcomes.failed");
       default:
-        return refusalCodeText(t, item.code) ?? t("commands.bulk.outcomes.refused");
+        return refusalCodeText(t, item.code, main) ?? t("commands.bulk.outcomes.refused");
     }
   })();
   const subject =
@@ -232,11 +278,16 @@ export function bulkItemText(t: TFunction, item: BulkCommandItem, ownerName?: st
   return t("commands.bulk.item", { subject, outcome });
 }
 
-/** What a Command button sends; Resolve may carry a Note and Snooze names its end. "Still on it" answers a Reminder. */
+/**
+ * What a Command button sends; Resolve may carry a Note and Snooze names its end. "Still on it" answers a Reminder.
+ * Attach names the main Alert Group; Detach names it too when the caller knows it, so that its page is read again.
+ */
 export type CommandInput =
   | { command: "acknowledge" | "still_on_it" | "unacknowledge" | "unresolve" | "unsnooze" }
   | { command: "resolve"; note?: string }
-  | { command: "snooze"; snooze: SnoozeRequest };
+  | { command: "snooze"; snooze: SnoozeRequest }
+  | { command: "attach"; main: string }
+  | { command: "detach"; main?: string };
 
 function send(alertGroupId: string, input: CommandInput): Promise<CommandResult> {
   switch (input.command) {
@@ -252,6 +303,10 @@ function send(alertGroupId: string, input: CommandInput): Promise<CommandResult>
       return unresolveAlertGroup(alertGroupId);
     case "snooze":
       return snoozeAlertGroup(alertGroupId, input.snooze);
+    case "attach":
+      return attachAlertGroup(alertGroupId, { main_alert_group_id: input.main });
+    case "detach":
+      return detachAlertGroup(alertGroupId);
     default:
       return unsnoozeAlertGroup(alertGroupId);
   }
@@ -306,6 +361,21 @@ export function invalidateAfterCommand(queryClient: QueryClient, alertGroupId: s
   }
 }
 
+/**
+ * What an Attach or a Detach changed on the main Alert Group (C-37.FR-12): its read with the count of attached ones, its
+ * section of them, its Alerts with theirs and its Timeline; the live hint that follows reads them too.
+ */
+export function invalidateMain(queryClient: QueryClient, mainId: string): void {
+  for (const queryKey of [
+    getGetAlertGroupQueryKey(mainId),
+    getListAlertGroupsQueryKey(attachedParams(mainId)),
+    getListAlertGroupAlertsQueryKey(mainId),
+    getGetAlertGroupTimelineQueryKey(mainId),
+  ]) {
+    void queryClient.invalidateQueries({ queryKey });
+  }
+}
+
 /** The mutation key of the Commands of an Alert Group, so that its buttons wait while one is under way. */
 export function commandKey(alertGroupId: string): readonly unknown[] {
   return ["alert-group-command", alertGroupId];
@@ -321,7 +391,7 @@ export function useCommand(alertGroupId: string, onDone?: () => void) {
   return useMutation({
     mutationKey: commandKey(alertGroupId),
     mutationFn: (input: CommandInput) => send(alertGroupId, input),
-    onSuccess: (result) => {
+    onSuccess: (result, input) => {
       const key = getGetAlertGroupQueryKey(alertGroupId);
       queryClient.setQueryData<AlertGroup>(key, (shown) =>
         notOlder(result.alert_group, shown) ? result.alert_group : shown,
@@ -330,6 +400,9 @@ export function useCommand(alertGroupId: string, onDone?: () => void) {
       void queryClient.invalidateQueries({ queryKey: key });
       putListRow(queryClient, result.alert_group);
       invalidateAfterCommand(queryClient, alertGroupId);
+      if ((input.command === "attach" || input.command === "detach") && input.main !== undefined) {
+        invalidateMain(queryClient, input.main);
+      }
       onDone?.();
     },
     onError: (err) => {

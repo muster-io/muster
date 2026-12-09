@@ -8,19 +8,22 @@
 // the user's time zone with the time left on hover (C-17.FR-9); the Teams with the rule that brought each (C-25.FR-6);
 // the Guide link beside the title (C-21.FR-11); the Assignees with their Teams, and after an acknowledgement "Acknowledged
 // by @ivan · Escalation chains stopped" (C-32.FR-18, C-09.FR-11); while Maintenance windows keep it back, the badge
-// "Kept back" and the banner that names them (C-34.FR-20). Status and urgency are words, never only a colour. The title
-// and summary come from alert labels and annotations, so they show as text only. The list shares the status, the
-// Urgent mark and the badges "Unclaimed" and "Kept back".
+// "Kept back" and the banner that names them (C-34.FR-20); the mark "→ #{M}" of an attached Alert Group, how many are
+// attached to a main one, and "Resolved with #{M}", linked, once a person's resolve of its main Alert Group resolved it
+// (C-37.FR-12, FR-13, FR-14). Status and urgency are words, never only a colour. The title and summary come from alert
+// labels and annotations, so they show as text only. The list shares the status, the Urgent mark, the badges
+// "Unclaimed" and "Kept back", the mark and the count.
 
 import { Link } from "@tanstack/react-router";
 import type { TFunction } from "i18next";
 import { ArrowLeftIcon, SirenIcon, TriangleAlertIcon } from "lucide-react";
 import type { ReactNode } from "react";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 
 import type {
   ActorRef,
   AlertGroup,
+  AlertGroupRef,
   AlertGroupStatus,
   Assignee,
   EntityRef,
@@ -110,6 +113,33 @@ export function UnclaimedBadge({ className }: { className?: string }) {
     >
       <TriangleAlertIcon aria-hidden="true" className="size-3.5" />
       {t("alertGroups.unclaimed")}
+    </span>
+  );
+}
+
+/** The mark of an attached Alert Group, "→ #1287", naming its main Alert Group (C-37.FR-13). */
+export function AttachedMark({ main, className }: { main: AlertGroupRef; className?: string }) {
+  const { t } = useTranslation();
+  return (
+    <span
+      className={cn("font-mono text-sm whitespace-nowrap text-muted-foreground", className)}
+      title={t("alertGroups.attach.markTitle", { number: main.number })}
+      data-testid="attached-mark"
+    >
+      {t("alertGroups.attach.mark", { number: main.number })}
+    </span>
+  );
+}
+
+/** How many Alert Groups are attached to a main one: "2 attached" (C-37.FR-13). */
+export function AttachedCount({ count, className }: { count: number; className?: string }) {
+  const { t } = useTranslation();
+  return (
+    <span
+      className={cn("text-xs whitespace-nowrap text-muted-foreground", className)}
+      data-testid="attached-count"
+    >
+      {t("alertGroups.attach.count", { count })}
     </span>
   );
 }
@@ -289,6 +319,8 @@ export function AlertGroupHeader({ group }: { group: AlertGroup }) {
           >
             #{group.number}
           </span>
+          {group.attached_to !== null && <AttachedMark main={group.attached_to} />}
+          {group.attached_count > 0 && <AttachedCount count={group.attached_count} />}
           {group.urgent && <UrgentMark />}
           {group.reopen_count > 0 && (
             <span className="text-sm whitespace-nowrap" data-testid="reopen-count">
@@ -308,6 +340,23 @@ export function AlertGroupHeader({ group }: { group: AlertGroup }) {
         {group.status === "resolved" && group.resolution !== undefined && (
           <p className="text-sm font-medium wrap-anywhere" data-testid="alert-group-resolution">
             {resolutionText(t, group.resolution)}
+          </p>
+        )}
+        {group.status === "resolved" && group.resolved_with !== null && (
+          <p className="text-sm wrap-anywhere" data-testid="alert-group-resolved-with">
+            <Trans
+              i18nKey="alertGroups.resolution.with"
+              values={{ number: group.resolved_with.number }}
+              components={{
+                groupLink: (
+                  <Link
+                    to="/alert-groups/$alertGroupId"
+                    params={{ alertGroupId: group.resolved_with.id }}
+                    className="font-medium text-primary underline-offset-4 hover:underline focus-visible:underline"
+                  />
+                ),
+              }}
+            />
           </p>
         )}
         <Ownership group={group} />

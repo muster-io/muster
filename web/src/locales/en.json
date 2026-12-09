@@ -138,6 +138,7 @@
     "alerts": {
       "details": "Details",
       "fingerprint": "Fingerprint",
+      "ofAttached": "Alerts of #{{number}}",
       "openSource": "Open the source",
       "reason": "Reason",
       "resolvedAt": "Resolved",
@@ -147,6 +148,19 @@
       "column": "Assignees",
       "line": "Assignees: {{list}}",
       "withTeam": "{{person}} ({{team}})"
+    },
+    "attach": {
+      "count_one": "{{count}} attached",
+      "count_other": "{{count}} attached",
+      "mark": "→ #{{number}}",
+      "markTitle": "Attached to #{{number}}",
+      "rowLabel": "{{label}}, attached to #{{number}}",
+      "rowLabelMain_one": "{{label}}, {{count}} attached",
+      "rowLabelMain_other": "{{label}}, {{count}} attached"
+    },
+    "attachedSection": {
+      "detach": "Detach #{{number}}",
+      "title": "Attached Alert Groups"
     },
     "chains": {
       "chain": "Chain",
@@ -194,6 +208,10 @@
       "anyReason": "Any reason",
       "assignee": "Assignee",
       "assigneeSearch": "Find an Assignee",
+      "attached": "Attached",
+      "attachedAll": "All",
+      "attachedNone": "None attached",
+      "attachedOnly": "Only attached",
       "button": "Filters",
       "buttonActive_one": "Filters ({{count}})",
       "buttonActive_other": "Filters ({{count}})",
@@ -254,6 +272,7 @@
     },
     "noEnd": "No end",
     "notices": {
+      "attached": "This Alert Group is attached to <groupLink>#{{number}}</groupLink> and follows its status.",
       "days_one": "{{count}} day",
       "days_other": "{{count}} days",
       "detailsRemoved": "Alerts, Timeline and delivery state of this Alert Group were removed after {{period}}; only its summary and Notes are kept.",
@@ -287,7 +306,8 @@
       "byPerson": "Resolved by {{name}}",
       "bySystem": "Resolved: {{reason}}",
       "bySystemNoReason": "Resolved by Muster",
-      "byUnknown": "Resolved by a person"
+      "byUnknown": "Resolved by a person",
+      "with": "Resolved with <groupLink>#{{number}}</groupLink>"
     },
     "rowLabel": "{{title}}, #{{number}}, {{status}}, {{duration}}",
     "rowLabelDeliveryProblem": "{{label}}, delivery problem",
@@ -586,6 +606,31 @@
     "emptyClaim": "An empty claim reads the groups claim, {{claim}}."
   },
   "commands": {
+    "attach": {
+      "acknowledgedBy": "Acknowledged by {{name}}",
+      "candidates": "Main Alert Group",
+      "chainsStop_one": "Its running Escalation chain stops: {{names}}.",
+      "chainsStop_other": "Its {{count}} running Escalation chains stop: {{names}}.",
+      "chainsStopBulk_one": "Their running Escalation chain stops: {{names}}.",
+      "chainsStopBulk_other": "Their {{count}} running Escalation chains stop: {{names}}.",
+      "changes": "What changes:",
+      "critical": "#{{number}} is critical and #{{main}} is not: its Escalation chains for critical stop.",
+      "description": "An attached Alert Group follows the status of its main Alert Group until it is detached.",
+      "noCandidates": "No open Alert Group that may be a main one matches.",
+      "noChains": "#{{number}} has no running Escalation chain.",
+      "noChainsBulk": "None of them has a running Escalation chain.",
+      "resultCommand": "Attach to #{{number}}",
+      "search": "Number or title",
+      "status": "#{{number}} takes the status of #{{main}}: {{status}}.",
+      "statusBulk_one": "{{count}} Alert Group takes the status of #{{main}}: {{status}}.",
+      "statusBulk_other": "{{count}} Alert Groups take the status of #{{main}}: {{status}}.",
+      "submit": "Attach",
+      "timers": "Its ack timeout and Reminders stop until it is detached.",
+      "timersBulk": "Their ack timeouts and Reminders stop until they are detached.",
+      "title": "Attach #{{number}} to the main Alert Group",
+      "titleBulk_one": "Attach {{count}} Alert Group to the main Alert Group",
+      "titleBulk_other": "Attach {{count}} Alert Groups to the main Alert Group"
+    },
     "bulk": {
       "actions": "Commands for the selected Alert Groups",
       "clear": "Clear",
@@ -619,6 +664,8 @@
     },
     "buttons": {
       "acknowledge": "Acknowledge",
+      "attach": "Attach to #…",
+      "detach": "Detach",
       "resolve": "Resolve",
       "snooze": "Snooze",
       "snoozeDialog": "Snooze…",
@@ -634,13 +681,23 @@
     "newerExists": "A newer Alert Group exists: #{{number}}",
     "refusals": {
       "allAlertsResolved": "All alerts of this Alert Group have already resolved.",
+      "alreadyAttached": "This Alert Group is attached already; detach it first.",
       "alreadyResolved": "This Alert Group is already resolved.",
+      "attached": "This Alert Group follows #{{number}}; act on #{{number}}, or detach it first.",
+      "attachedUnknown": "This Alert Group follows its main Alert Group; act on that one, or detach it first.",
+      "attachLimit": "The main Alert Group has {{max}} attached Alert Groups already, the most it may have.",
+      "attachToItself": "An Alert Group cannot be attached to itself.",
       "forbidden": "You are not permitted to do this.",
+      "hasAttached": "Other Alert Groups are attached to this one, so it cannot be attached itself.",
+      "mainIsAttached": "That Alert Group is attached itself: attach to its main Alert Group #{{number}} instead.",
+      "mainIsAttachedUnknown": "That Alert Group is attached itself: attach to its main Alert Group instead.",
+      "mainResolved": "The main Alert Group is resolved.",
       "newerExists": "A newer open Alert Group #{{number}} exists.",
       "newerExistsLinked": "A newer open Alert Group <groupLink>#{{number}}</groupLink> exists.",
       "newerExistsUnknown": "A newer open Alert Group exists.",
       "noReminderPending": "There is no Reminder to answer.",
       "notAcknowledged": "This Alert Group is not acknowledged.",
+      "notAttached": "This Alert Group is not attached.",
       "notOwner": "Only the Owner can answer a Reminder.",
       "notResolved": "This Alert Group is not resolved.",
       "notSnoozed": "This Alert Group is not snoozed.",
@@ -4139,6 +4196,8 @@
     "loud": "Loud",
     "maintenance": {
       "causes": {
+        "attached": "it was attached to a main Alert Group that no Maintenance window keeps back",
+        "detached": "it was detached, and no Maintenance window of its own keeps it back",
         "integrationJoined": "an Alert joined from an Integration that is in no Maintenance window",
         "moved": "it moved to another Route",
         "teamJoined": "{{team}} joined, which is in no Maintenance window",
