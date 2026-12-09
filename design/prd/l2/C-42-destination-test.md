@@ -63,10 +63,12 @@ decided by the maintainer in its review (#673).
 
   Each step renders and sends what delivery sends for that lifecycle event to that Destination type — an edit of the
   Root message to its Desired state, a Thread reply, or both, as the [Loud and Quiet
-  table](../l1/reference.md#loud-and-quiet) says, with the compact layout (C-29) and the Destination's button set
-  (C-28.FR-9); to an outgoing webhook, the event in events mode, marked `test: true` like the `test` event of
-  C-16.FR-1, and the "create", "update" or "reply in thread" request of its templates in template mode. "Next:
-  {step}" makes the next step; a step is never made on its own.
+  table](../l1/reference.md#loud-and-quiet) says, with the layout of the source's Route (Muster's default for the
+  built-in example, C-38.FR-7) and the Destination's button set (C-28.FR-9); to an outgoing webhook, the event in
+  events mode, marked `test: true` like the `test` event of C-16.FR-1, and the "create", "update" or "reply in thread"
+  request of its templates in template mode. A step's Loud or Quiet decides only its "Would mention" (FR-4): every
+  Test message is sent Quiet, whatever the step, so that a test notifies nobody's devices. "Next: {step}" makes the
+  next step; a step is never made on its own.
 - **C-42.FR-3** Every step goes through the interactive path (C-11.FR-2) under `delivery.interactive_budget`, as the
   Test message of C-16 does, and its result shows each request with Secrets, the Signing secret and tokens masked, the
   answer (truncated, as untrusted text, masked), the duration and the error class (C-16.FR-2); a step that gets no

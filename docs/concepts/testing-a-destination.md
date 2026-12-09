@@ -98,8 +98,9 @@ What a step does:
 
 ## What each step sends { #what-each-step-sends }
 
-Each step renders and sends what delivery sends for that event to that type of Destination, with the compact layout and
-the Destination's button set.
+Each step renders and sends what delivery sends for that event to that type of Destination, with the message layout of
+the source's Route (Muster's default for the built-in example) and the Destination's button set. Every Test message is
+sent Quiet: whether a step is Loud decides only whom it lists after "Would mention:".
 
 Mattermost
 :   The Root message is posted with the step Created and edited by the steps after it, and Thread replies are posts
