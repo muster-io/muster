@@ -190,6 +190,10 @@ type Source struct {
 	// ChainsStopped whether its acknowledgement stopped running chains, which item 7 says after it.
 	Assignees     []SourceAssignee
 	ChainsStopped bool
+	// MaintenanceUntil is, for an Alert Group that Maintenance windows keep back, the end that the mark of its Root
+	// messages names (C-34.FR-11), which a preview and a test message of it show as delivery does (C-38.FR-10, FR-17);
+	// zero when none keeps it back, for the example and for what delivery renders, which adds the mark itself.
+	MaintenanceUntil time.Time
 	// teamNames are the names of its Teams and hasAssignees whether it has Assignees, as the read of the Alert Group
 	// found them; Load takes the Teams and reads the Assignees only then.
 	teamNames    []string

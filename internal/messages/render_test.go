@@ -52,6 +52,9 @@ type fakeQueries struct {
 	// resolvedAt is when the group was resolved, nil while it is not, and details retention.alert_details in days.
 	resolvedAt *time.Time
 	details    int64
+	// maintenanceUntil is the end that the mark of the group's Root messages names while Maintenance windows keep it
+	// back, the zero time while none does.
+	maintenanceUntil time.Time
 	// other is a second Route a preview may name, and otherLayout what its routes.message_layout stores.
 	other       *RouteRef
 	otherLayout []byte
@@ -122,7 +125,11 @@ func (f *fakeQueries) GetGroupIDByPublicID(_ context.Context, arg dbgen.GetGroup
 	if f.group == nil || arg.PublicID != f.group.PublicID {
 		return dbgen.GetGroupIDByPublicIDRow{}, pgx.ErrNoRows
 	}
-	row := dbgen.GetGroupIDByPublicIDRow{ID: f.group.ID, RetentionAlertDetailsDays: cmp.Or(f.details, 90)}
+	row := dbgen.GetGroupIDByPublicIDRow{ID: f.group.ID, RetentionAlertDetailsDays: cmp.Or(f.details, 90),
+		MaintenanceUntil: f.maintenanceUntil}
+	if row.MaintenanceUntil.IsZero() {
+		row.MaintenanceUntil = time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)
+	}
 	if f.resolvedAt != nil {
 		row.ResolvedAt = pgtype.Timestamptz{Time: *f.resolvedAt, Valid: true}
 	}

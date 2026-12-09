@@ -235,7 +235,7 @@ func (r *Renderer) Preview(ctx context.Context, req PreviewRequest) (PreviewResu
 		switch {
 		case i > 0:
 		case req.Kind == TemplateRootMessage:
-			previewRoot(&res, s, m, req, format)
+			previewRoot(&res, s, maintenanceMarked(s, m), req, format)
 		default:
 			m, res.Truncated = Shorten(m, req.LengthLimit, format)
 			res.Output = Layout(m, format)
@@ -465,9 +465,10 @@ func (r *Renderer) previewGroup(ctx context.Context, db DBTX, publicID string) (
 	return r.readGroup(ctx, db, publicID, false)
 }
 
-// readGroup reads the Alert Group publicID with its Alerts. With offered, one resolved longer than
-// retention.alert_details ago at the business clock's now is ErrDetailsRemoved, as the reads of Alert Groups hide its
-// details from then on whether or not the Leader deleted them yet (C-38.FR-11, C-09.FR-16).
+// readGroup reads the Alert Group publicID with its Alerts and, while Maintenance windows keep it back, the end their
+// mark names (Source.MaintenanceUntil). With offered, one resolved longer than retention.alert_details ago at the
+// business clock's now is ErrDetailsRemoved, as the reads of Alert Groups hide its details from then on whether or not
+// the Leader deleted them yet (C-38.FR-11, C-09.FR-16).
 func (r *Renderer) readGroup(ctx context.Context, db DBTX, publicID string, offered bool) (*Source, error) {
 	id, err := publicid.Parse(publicid.AlertGroup, publicID)
 	if err != nil {
@@ -485,7 +486,24 @@ func (r *Renderer) readGroup(ctx context.Context, db DBTX, publicID string, offe
 	if offered && g.ResolvedAt.Valid && g.ResolvedAt.Time.Before(removedBefore) {
 		return nil, ErrDetailsRemoved
 	}
-	return r.Load(ctx, db, g.ID)
+	src, err := r.Load(ctx, db, g.ID)
+	if err != nil {
+		return nil, err
+	}
+	if g.MaintenanceUntil.Year() > 1 {
+		src.MaintenanceUntil = g.MaintenanceUntil
+	}
+	return src, nil
+}
+
+// maintenanceMarked is the Root message m of src with the mark of a Root message whose Alert Group Maintenance windows
+// keep back (MaintenanceNote, C-34.FR-11), as delivery adds it to every rendering of such a Root message, so that a
+// preview and a test message of it show what its messengers show; m itself when none keeps it back.
+func maintenanceMarked(src *Source, m Message) Message {
+	if src.MaintenanceUntil.IsZero() {
+		return m
+	}
+	return MaintenanceNote(m, src.MaintenanceUntil)
 }
 
 // notBefore is the oldest receipt time of a Stored Snapshot within retention.stored_snapshots.

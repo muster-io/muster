@@ -8,6 +8,7 @@ package delivery_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -176,7 +177,9 @@ func TestIntegrationKeptBackHeld(t *testing.T) {
 // TestIntegrationMaintenanceUntil is the end the mark of C-34.FR-11 names, on PostgreSQL (GetMaintenanceUntil): of
 // the windows that keep an Alert Group back, a Route's keeps it back while one of them is active, an Integration's or a
 // Team's only while every one of its Integrations or Teams is in a window — so the latest end of each object, the
-// earliest of those per object type, and the latest of the types; the zero time when no window keeps it back.
+// earliest of those per object type, and the latest of the types; the zero time when no window keeps it back. The
+// preview and the test message of the Alert Group read the same end (messages.Source.MaintenanceUntil) and the
+// preview shows the mark with it (C-38.FR-10, FR-17).
 func TestIntegrationMaintenanceUntil(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		l := setupLive(t, s)
@@ -196,6 +199,14 @@ func TestIntegrationMaintenanceUntil(t *testing.T) {
 				AlertGroupID: group})
 			if err != nil {
 				t.Fatal(err)
+			}
+			src, err := l.renderer.TestSample(ctx, gid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kept := u.Year() > 1; kept == src.MaintenanceUntil.IsZero() ||
+				(kept && !src.MaintenanceUntil.Equal(u)) {
+				t.Errorf("the end of the preview and the test message %v, delivery's %v", src.MaintenanceUntil, u)
 			}
 			return u.UTC()
 		}
@@ -233,6 +244,16 @@ func TestIntegrationMaintenanceUntil(t *testing.T) {
 		// Integration until 30: the latest of them, 105.
 		if u := until(); !u.Equal(at(105).UTC()) {
 			t.Errorf("until %v, want %v", u, at(105))
+		}
+		res, err := l.renderer.Preview(ctx, messages.PreviewRequest{Kind: messages.TemplateRootMessage,
+			AlertGroupID: gid})
+		if err != nil || res.Message == nil {
+			t.Fatalf("preview %+v, %v", res, err)
+		}
+		mark := messages.MaintenanceNote(messages.Message{Language: res.Message.Language,
+			TimeZone: res.Message.TimeZone}, at(105)).Notices[0]
+		if !slices.Contains(res.Message.Notices, mark) || !strings.Contains(res.Output, mark) {
+			t.Errorf("the preview's mark %q: %q", mark, res.Message.Notices)
 		}
 		l.exec(t, `DELETE FROM alert_group_maintenance_windows WHERE maintenance_window_id IN
 			(SELECT id FROM maintenance_windows WHERE public_id IN ('MWAAAAAAAAAAM2', 'MWAAAAAAAAAAM3',

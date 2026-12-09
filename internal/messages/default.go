@@ -618,13 +618,14 @@ func (r *Renderer) TestAs(ctx context.Context, src *Source, publicID string, lay
 // TestRoot renders the Root message of src in markup as a Destination test sends it, without recording anything about
 // its Route's templates: with the layout of src.Route — its Route's own for an Alert Group, Muster's default for the
 // example whatever the Default route saved, the unsaved one of TestAs (C-38.FR-7, FR-17) — so that a test message and
-// a preview of the same source are the same render; with the buttons of the Destination's set, src.Buttons
-// (C-16.FR-4, C-28.FR-9); with destination, the public_id of the Destination under test, its buttons carry action ids
-// of the subject test that name that Destination, whose presses change nothing; with an empty one they are unsigned.
-// It mentions nobody: a test message carries no Mentions (C-16.FR-1, ADR-0005).
+// a preview of the same source are the same render; with the mark "In a Maintenance window until {time}" of an Alert
+// Group that Maintenance windows keep back, as its Root messages show it (C-34.FR-11); with the buttons of the
+// Destination's set, src.Buttons (C-16.FR-4, C-28.FR-9); with destination, the public_id of the Destination under
+// test, its buttons carry action ids of the subject test that name that Destination, whose presses change nothing;
+// with an empty one they are unsigned. It mentions nobody: a test message carries no Mentions (C-16.FR-1, ADR-0005).
 func (r *Renderer) TestRoot(src *Source, markup Markup, destination string) Rendered {
 	out := r.root(src, markup, false)
-	out.Message = ShownButtons(out.Message, src.Buttons, src.Route.SnoozeDurations)
+	out.Message = ShownButtons(maintenanceMarked(src, out.Message), src.Buttons, src.Route.SnoozeDurations)
 	if destination == "" || r.keys == nil {
 		return out
 	}

@@ -336,3 +336,49 @@ func TestPreviewTemplateRoute(t *testing.T) {
 		}
 	}
 }
+
+// TestPreviewMaintenanceMark is C-34.FR-11 with C-38.FR-10: the preview of an Alert Group that Maintenance windows
+// keep back shows the mark "In a Maintenance window until {time}" of its Root messages, as delivery adds it, in every
+// markup — in the output, in the Message the payload is built from and among the notices of the bridge's layout, after
+// the Alert Group's own — also when it renders as another Route would; a line template, an Alert Group no window keeps
+// back and the example show none.
+func TestPreviewMaintenanceMark(t *testing.T) {
+	f := &fakeQueries{group: source("firing", 3), maintenanceUntil: t0.Add(time.Hour)}
+	f.group.Unclaimed = true
+	f.other = &RouteRef{ID: 7, PublicID: "RTAAAAAAAAAAA7", Name: "payments", Language: "en"}
+	r := withFake(t, f)
+	ctx := t.Context()
+	const mark = "In a Maintenance window until 2026-10-04 15:05 UTC"
+	unclaimed := T("en", "notice.unclaimed", nil)
+	for _, route := range []string{"", "RTAAAAAAAAAAA7"} {
+		for _, format := range []Markup{MarkupMarkdown, MarkupHTML, MarkupMrkdwn, MarkupCommonMark} {
+			res, err := r.Preview(ctx, PreviewRequest{Kind: TemplateRootMessage, RouteID: route,
+				AlertGroupID: "AGK7M3QX9P2RTA", Format: format})
+			if err != nil || !res.Valid || res.Message == nil {
+				t.Fatalf("%s %s = %+v, %v", route, format, res, err)
+			}
+			n := res.Message.Notices
+			if !slices.Contains(n, mark) || slices.Index(n, mark) != slices.Index(n, unclaimed)+1 ||
+				!strings.Contains(res.Output, mark) {
+				t.Errorf("%s %s: notices %q\n%s", route, format, n, res.Output)
+			}
+			if res.Layout == nil || !slices.Contains(res.Layout.Notices, mark) {
+				t.Errorf("%s %s: the bridge's layout %+v", route, format, res.Layout)
+			}
+		}
+	}
+	line, err := r.Preview(ctx, PreviewRequest{Kind: TemplateLine, AlertGroupID: "AGK7M3QX9P2RTA"})
+	if err != nil || !line.Valid || strings.Contains(line.Output, "Maintenance window") {
+		t.Errorf("a line template = %q, %v", line.Output, err)
+	}
+	f.maintenanceUntil = time.Time{}
+	res, err := r.Preview(ctx, PreviewRequest{Kind: TemplateRootMessage, AlertGroupID: "AGK7M3QX9P2RTA"})
+	if err != nil || res.Message == nil || strings.Contains(res.Output, "Maintenance window") {
+		t.Errorf("not kept back = %q, %v", res.Output, err)
+	}
+	f.maintenanceUntil = t0.Add(time.Hour)
+	res, err = r.Preview(ctx, PreviewRequest{Kind: TemplateRootMessage, RouteID: "RTAAAAAAAAAAA1"})
+	if err != nil || res.Sample != SampleExample || strings.Contains(res.Output, "Maintenance window") {
+		t.Errorf("the example = %s %q, %v", res.Sample, res.Output, err)
+	}
+}

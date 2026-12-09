@@ -217,6 +217,59 @@ func TestTestRoot(t *testing.T) {
 	}
 }
 
+// TestTestRootMaintenanceMark is C-34.FR-11 with C-38.FR-17 and C-16.FR-1: the test message of an Alert Group that
+// Maintenance windows keep back carries the mark "In a Maintenance window until {time}" of its Root messages, as
+// delivery adds it, in every markup and in the Route's language, from the Destination test, from the editor's preview
+// and as another Route with an unsaved layout, with the notices of the preview of the same source; the example and an
+// Alert Group no window keeps back carry none.
+func TestTestRootMaintenanceMark(t *testing.T) {
+	other := &RouteRef{ID: 4, PublicID: "RTAAAAAAAAAAA2", Name: "payments", Language: "ru"}
+	f := &fakeQueries{group: source("firing", 3), other: other, maintenanceUntil: t0.Add(time.Hour)}
+	r := withFake(t, f)
+	ctx := t.Context()
+	const mark = "In a Maintenance window until 2026-10-04 15:05 UTC"
+	sample, err := r.TestSample(ctx, "AGK7M3QX9P2RTA")
+	if err != nil || !sample.MaintenanceUntil.Equal(t0.Add(time.Hour)) {
+		t.Fatalf("sample %+v %v", sample.MaintenanceUntil, err)
+	}
+	for _, markup := range []Markup{MarkupMarkdown, MarkupHTML, MarkupCommonMark, MarkupMrkdwn} {
+		m := r.TestRoot(sample, markup, "DSAAAAAAAAAAA1").Message
+		pre, err := r.Preview(ctx, PreviewRequest{Kind: TemplateRootMessage, AlertGroupID: "AGK7M3QX9P2RTA",
+			Format: markup})
+		if err != nil || pre.Message == nil || !slices.Contains(m.Notices, mark) ||
+			!slices.Equal(m.Notices, pre.Message.Notices) || len(m.Buttons) == 0 {
+			t.Errorf("%s: notices %q, preview %+v, %v", markup, m.Notices, pre.Message, err)
+		}
+	}
+	previewed, err := r.TestPreviewed(ctx, "AGK7M3QX9P2RTA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.TestAs(ctx, previewed, "RTAAAAAAAAAAA2", acLayout()); err != nil {
+		t.Fatal(err)
+	}
+	ru := T("ru", "notice.maintenance", Args{"time": FullTime(t0.Add(time.Hour), "UTC")})
+	if m := r.TestRoot(previewed, MarkupHTML, "").Message; m.Language != "ru" ||
+		!strings.HasPrefix(ru, "В окне обслуживания до ") || !slices.Contains(m.Notices, ru) {
+		t.Errorf("as another Route in Russian (%q): %q", ru, m.Notices)
+	}
+	ex, err := r.TestExample(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := r.TestRoot(ex, MarkupMarkdown, "").Message; slices.Contains(m.Notices, mark) || !ex.MaintenanceUntil.IsZero() {
+		t.Errorf("the example %q", m.Notices)
+	}
+	f.maintenanceUntil = time.Time{}
+	free, err := r.TestSample(ctx, "AGK7M3QX9P2RTA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := r.TestRoot(free, MarkupMarkdown, "").Message; slices.Contains(m.Notices, mark) {
+		t.Errorf("not kept back %q", m.Notices)
+	}
+}
+
 // TestTestRootButtonSet is C-16.FR-4 revised for L2 and C-28.FR-9: the test message of a Destination with its own set
 // shows exactly the buttons of the set, signed, in the order of reference.md; Unsnooze always on a snoozed one; a set
 // of every button or none at all shows them all; ShownButtons leaves a Thread reply and a Storm summary as they are,
