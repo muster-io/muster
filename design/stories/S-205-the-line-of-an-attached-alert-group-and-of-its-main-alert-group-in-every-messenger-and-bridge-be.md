@@ -52,7 +52,7 @@ files_touched:
   - test/e2e/attach_messages_test.go
   - test/e2e/bridge_layout_test.go
 acceptance:
-  - "[C-37.FR-10, C-37.AC-1] Attaching `#1288` to `#1287` edits the Root message of `#1288` in the fake Mattermost server to \"Attached to #1287 PostgresPrimaryDown\" in the Route's language, under the heading of `#1288` with its status, with a link to the page of `#1287` in Muster and without buttons, Quietly, and posts one Quiet Thread reply \"Attached to #1287 by @ivan; it follows the status of #1287.\" with no Mention; the same holds in the fake Telegram server (an edit, which notifies nobody) and the fake Slack server, and the `layout` the fake bridge receives carries the same line as its one notice and the link to `#1287` as its one link, with no fields, labels, Alerts or people (`render_test.go`, `envelope_test.go`, `test/e2e/attach_messages_test.go`, `test/e2e/bridge_layout_test.go`)."
+  - "[C-37.FR-10, C-37.AC-1] Attaching `#1288` to `#1287` edits the Root message of `#1288` in the fake Mattermost server to \"Attached to #1287 PostgresPrimaryDown\" in the Route's language, with a link to the page of `#1287` in Muster and without buttons, Quietly, and posts one Quiet Thread reply \"Attached to #1287 by @ivan; it follows the status of #1287.\" with no Mention; the same holds in the fake Telegram server (an edit, which notifies nobody) and the fake Slack server, and the `layout` the fake bridge receives carries the same line as its one notice and the link to `#1287` as its one link, with no fields, labels, Alerts or people (`render_test.go`, `envelope_test.go`, `test/e2e/attach_messages_test.go`, `test/e2e/bridge_layout_test.go`)."
   - "[C-37.FR-10, C-37.AC-6] Detaching `#1290` while `#1287` is acknowledged by Ivan edits its Root message back to the layout of its status with the buttons of that status and of its Destination's button set (Unack, Resolve and Snooze), and posts a Quiet Thread reply \"Detached from #1287 by @ivan\", or for a system detach \"Detached from #1287: #1287 resolved by itself\"; a Bridge Root message past its edit window is republished as on a change of status, also when the status stays (`render_test.go`, `enqueue_test.go`, `editwindow_test.go`, `test/e2e/attach_messages_test.go`)."
   - "[C-37.FR-10, C-37.FR-7, C-37.AC-7] Every other event recorded on an attached Alert Group changes only its line in the Root message and posts no Thread reply; a Reminder or ack timeout notice already queued for it is dropped and never sent; a Destination it reaches meanwhile receives the line Quietly, with its `destination_joined` Quiet (`enqueue_test.go`, `threads_test.go`, `test/e2e/attach_messages_test.go`)."
   - "[C-37.FR-10, C-37.AC-5] The Root message of an Alert Group that the main Alert Group's resolve resolved is edited to the layout of its resolved status with \"Resolved with #1287\", and a `status_followed` on a resolve shows no Thread reply (`render_test.go`, `test/e2e/attach_messages_test.go`)."
@@ -94,14 +94,17 @@ issue: 812
 ## Contracts
 
 - **Message** (`internal/messages/render.go`, `default.go`, `message.go`, `replies.go`, `query.sql`, `texts/en.json`,
-  `texts/ru.json`): the Root message of an attached Alert Group is a Message of the kind Root marked `Attached`, with the
-  heading of the Alert Group itself — its number and title linked to its page, its status as colour and word — one
-  notice, "Attached to #{M} {title of the main Alert Group}" in the language of its Route, and one link, "Open #{M} in
-  Muster", to the main Alert Group's page, with no fields, text, labels, Alerts, footer or buttons and no Route template
-  applied (ADR-0005 lets the Root message follow its Desired state alone); the adapters lay it out as any Root message,
-  so they need no change: in Mattermost it is the post's attachment, whose title is the heading and whose text is the
-  line and the link. The delivery's own notes still apply to it: the mark of the windows while it is kept back
-  (C-34.FR-11) and of its release (C-34.FR-18). The Root message of an open main Alert Group has, besides its layout,
+  `texts/ru.json`): the Root message of an attached Alert Group is a Message of the kind Root marked `Attached`. In
+  Mattermost, Telegram and Slack it is exactly one line, "Attached to #{M} {title of the main Alert Group}" in the
+  language of its Route, linked to the main Alert Group's page, with no heading, status, colour of a status, fields,
+  text, labels, Alerts, footer or buttons and no Route template applied (ADR-0005 lets the Root message follow its
+  Desired state alone), so that a status it follows changes nothing of it and edits nothing there (C-37.FR-7); the
+  adapters lay it out as a Root message without a heading — in Mattermost the text of the post's attachment, in Slack
+  one section — so they need no change. In CommonMark, a bridge's, it keeps what the `layout` of the Bridge protocol
+  requires — its own number, title and status, as heading, colour and word — with the line as its one notice and "Open
+  #{M} in Muster" as its one link (journal D764), so a bridge's Root message is edited on each status it follows. The
+  delivery's own notes still add their lines: the mark of the windows while it is kept back (C-34.FR-11), the mark of
+  its release (C-34.FR-18) and the final edit (C-11.FR-14). The Root message of an open main Alert Group has, besides its layout,
   the notice "Attached: #1288, #1290" with up to five numbers, then "+{K} more", without links; a resolved one has none,
   since its resolve ended every attachment in its transaction (C-37.FR-6). A resolved Alert Group whose main Alert
   Group's resolve resolved it has the notice "Resolved with #{M}". The texts of the replies — "Attached to #{M} by
@@ -154,7 +157,9 @@ issue: 812
   a Root message is republished when the status it shows changes (C-22.FR-9), compared through
   `deliveries.actual_status`, whose CHECK allows only statuses. The status a line shows counts as unknown — recorded as
   null, and never equal to a desired one — so that past the window an Attach, a Detach and every change of the line
-  republish, as a change of status does, with no migration.
+  republish, as a change of status does, with no migration. The changes of a bridge's line are bounded: each status it
+  follows, which republishes any Root message past its window anyway, and the mark of a Maintenance window coming and
+  going, two more per window that keeps it back.
 - **Buttons** (`internal/buttons`, `internal/messages/render.go`): an attached Alert Group's Root message has none,
   whatever its status was; the Root message of a main Alert Group keeps those of its status, and a press acts on the
   main Alert Group and, through S-203's following, on the attached ones. Attach and Detach have no code in
@@ -194,17 +199,21 @@ issue: 812
 make dev > dev.log 2>&1 &
 API=localhost:8080/api/v1   # A: Admin; I: Ivan; the Routes "databases" and "payments" deliver to the fake Mattermost, Telegram and Slack and the fake bridge; AG1287, AG1288, AG1290 as in S-202
 # Ivan is linked to the fake accounts u-bob (Mattermost, the bridge), 5001 (Telegram) and U0FAKEBOB (Slack)
-curl -s -H "$I" -X POST $API/alert-groups/$AG1288/attach -d "{\"main_alert_group_id\":\"$AG1287\"}" > /dev/null; sleep 2
-# Mattermost: a Root message is the attachment of its post; its Thread the posts whose root_id is its id
+# Mattermost: a Root message is the attachment of its post; its Thread the posts whose root_id is its id. The line has
+# no title, so the post of #1288 is found before the Attach and read by its id after it.
 mmRoot() { curl -s 127.0.0.1:18065/_fake/posts | jq -c --arg n "#$1 " '[.[] | select(.root_id == "" and .channel_id == "ch-alerts" and .delete_at == 0) | select((.props.attachments[0].title // "") | startswith($n))] | last'; }
-mmRoot 1288 | jq -c '.props.attachments[0] | {title, text, actions: [(.actions // [])[] | .name]}'
-# {"title":"#1288 CheckoutLatencyHigh — Firing","text":"Attached to #1287 PostgresPrimaryDown\n[Open #1287 in Muster](…/alert-groups/AG…)","actions":[]}
-curl -s 127.0.0.1:18065/_fake/posts | jq -c --arg id "$(mmRoot 1288 | jq -r .id)" '[.[] | select(.root_id == $id) | .message]'
+mmPost() { curl -s 127.0.0.1:18065/_fake/posts | jq -c --arg id "$1" '.[] | select(.id == $id)'; }
+P1288=$(mmRoot 1288 | jq -r .id)
+curl -s -H "$I" -X POST $API/alert-groups/$AG1288/attach -d "{\"main_alert_group_id\":\"$AG1287\"}" > /dev/null; sleep 2
+mmPost "$P1288" | jq -c '.props.attachments[0] | {title, text, actions: [(.actions // [])[] | .name]}'
+# {"title":"","text":"[Attached to #1287 PostgresPrimaryDown](…/alert-groups/AG…)","actions":[]}   one line, linked
+curl -s 127.0.0.1:18065/_fake/posts | jq -c --arg id "$P1288" '[.[] | select(.root_id == $id) | .message]'
 # ["Attached to #1287 by @ivan; it follows the status of #1287."]   (the `@` neutralized: the reply mentions nobody)
-curl -s "127.0.0.1:18081/_fake/messages?chat=-1001000000001" | jq -c '[.[] | select(.text | contains(">#1288 "))] | last | {text, keyboard: [(.reply_markup.inline_keyboard // [])[][] | .text]}'
-# the line and the link, "keyboard":[]; the reply in the discussion group (chat=-1001000000002) has disable_notification
-curl -s "127.0.0.1:18097/_fake/messages?app=a&channel=C0FAKEALERTS" | jq -c '[.[] | select(.text | contains("#1288 "))] | last | [(.attachments // [])[].blocks[]? | .type]'
-# no "actions" block; its replies carry the Attached reply
+# Telegram: the channel post of #1288 (by its message id) is <a href="…/alert-groups/AG…">Attached to #1287 PostgresPrimaryDown</a>
+# with no keyboard; the reply in the discussion group (chat=-1001000000002) has disable_notification
+# Slack: the message of #1288 (by its ts) is one section, "<…/alert-groups/AG…|Attached to #1287 PostgresPrimaryDown>",
+# without an attachment or an "actions" block; its replies carry the Attached reply
+# an Acknowledge of #1287 then edits nothing of these three lines: no new PUT /api/v4/posts/$P1288/patch
 curl -s 127.0.0.1:18094/_fake/messages | jq -c '[.[] | select(.envelope.layout.number == 1288)] | last | ((.edits | last) // .envelope) | {buttons: [.buttons[]?.label], notices: .layout.notices, links: (.layout.links | length), fields: (.layout.fields | length)}'
 # {"buttons":[],"notices":["Attached to #1287 PostgresPrimaryDown"],"links":1,"fields":0}
 mmRoot 1287 | jq -r '.props.attachments[0].text' | grep '^Attached: #1288$'   # and nothing in the Thread of #1287
