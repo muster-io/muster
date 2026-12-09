@@ -1248,13 +1248,12 @@ func TestPageTargets(t *testing.T) {
 	t.Run("a shared channel", testPageTargetsInASharedChannel)
 }
 
-// TestPlayTargets is where the Pages of a played chain would go, with no Alert Group (C-42.FR-8, C-32.FR-8): the
-// Destinations that the Route's and the Team's entries reach at the level count as having the Root message — an
-// outgoing webhook in the events mode does not, one in the template mode without "reply in thread" takes no Page —,
-// a Team's chain Pages in the Team's and, where none reaches or the Route does not deliver to the Teams, in the
-// Route's, a Broken Destination withholds its reply, each target names whom it reaches, and a page_team step only where
-// the Connection can mention the Team.
-func TestPlayTargets(t *testing.T) {
+// playTargetsEnv is pageEnv with the Destinations of the plays: the Route names payments-alerts (11), the events-mode
+// webhook events (16), the template-mode webhook hook (17) without "reply in thread", and critical-only (18) for
+// critical, and delivers to the Teams; the Team 3 names the Broken Slack Destination payments-notice (13), where petr
+// has an Account link, and the Team 5 names critical-only for critical.
+func playTargetsEnv(t *testing.T) *env {
+	t.Helper()
 	e, _ := pageEnv(t)
 	slackConn := int64(6)
 	e.db.dests[13] = &fakeDest{id: 13, publicID: "DSAAAAAAAAAA13", name: "payments-notice", typ: delivery.TypeSlack,
@@ -1273,6 +1272,102 @@ func TestPlayTargets(t *testing.T) {
 	rt := e.db.routes[routeID]
 	rt.toTeams = true
 	e.db.routes[routeID] = rt
+	return e
+}
+
+// targetLines are targets as destination/source/type, then each person linked, then withheld when it is.
+func targetLines(got []groups.PageTarget) []string {
+	var out []string
+	for _, x := range got {
+		s := strconv.FormatInt(x.DestinationID, 10) + "/" + x.Source + "/" + x.Type
+		for _, u := range x.Linked {
+			s += "/" + strconv.FormatInt(u, 10)
+		}
+		if x.Withheld {
+			s += "/withheld"
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// TestPlayTargetsAsPageTargets is C-42.FR-8 and FR-9: a play's Pages go where the engine's would go on an Alert Group
+// of the same Route, Teams and Severity level whose deliveries are those routing.Reach makes for it — a Root message in
+// each Destination reached that has Root messages, with the entries that reached it —: PlayTargets and PageTargets
+// give the same targets, with their sources, types, Account links and Broken ones, for the Pages of people, of the
+// Team mention and of everyone, from the Route's chain and from the Teams' chains.
+func TestPlayTargetsAsPageTargets(t *testing.T) {
+	e := playTargetsEnv(t)
+	var route []routing.Entry
+	for _, id := range e.db.routeDests[routeID] {
+		route = append(route, routing.Entry{DestinationID: id,
+			Condition: routing.SeverityCondition(cmp.Or(e.db.conditions[routeID][id], "any"))})
+	}
+	people := []int64{ivanID, petrID}
+	bySource := func(teams []int64) [][]groups.PageSource {
+		out := [][]groups.PageSource{{{Kind: groups.PageSourceRoute}}}
+		for _, id := range teams {
+			out = append(out, []groups.PageSource{{Kind: groups.PageSourceTeam, TeamID: id}},
+				[]groups.PageSource{{Kind: groups.PageSourceRoute}, {Kind: groups.PageSourceTeam, TeamID: id}})
+		}
+		return out
+	}
+	compared := 0
+	for _, c := range []struct {
+		level string
+		teams []int64
+	}{{"warning", nil}, {"critical", nil}, {"warning", []int64{3}}, {"critical", []int64{3}}, {"warning", []int64{5}},
+		{"critical", []int64{3, 5}}} {
+		var teams []routing.TeamEntries
+		for _, id := range c.teams {
+			teams = append(teams, routing.TeamEntries{TeamID: id, Entries: e.db.teamDests[id]})
+		}
+		e.db.deliveries = nil
+		for i, x := range routing.Reach(c.level, route, true, teams) {
+			d := &fakeDelivery{id: int64(300 + i), dest: x.DestinationID, group: groupID, state: "delivered",
+				entries: reachedBy(x.Entries...)}
+			if ds := e.db.dests[x.DestinationID]; ds.typ != delivery.TypeWebhook || ds.mode != "events" {
+				m := "m" + strconv.Itoa(i)
+				d.messageID = &m
+			}
+			e.db.deliveries = append(e.db.deliveries, d)
+		}
+		e.db.groups[groupID].teams = c.teams
+		for _, sources := range bySource(c.teams) {
+			for _, r := range []groups.PageRequest{{Sources: sources, People: people}, {Sources: sources, Team: 3},
+				{Sources: sources, Everyone: "here"}} {
+				page, err := e.svc.PageTargets(t.Context(), nil, e.group(groups.StatusFiring, "a"), r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				play, err := e.svc.PlayTargets(t.Context(), nil, routeID, c.teams, c.level, r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(targetLines(play), targetLines(page)) {
+					t.Errorf("%s, teams %v, %+v: the play %v, the Alert Group %v", c.level, c.teams, r,
+						targetLines(play), targetLines(page))
+				}
+				if len(page) > 0 {
+					compared++
+				}
+			}
+		}
+	}
+	if compared < 10 {
+		t.Errorf("only %d requests reach a Destination", compared)
+	}
+}
+
+// TestPlayTargets is where the Pages of a played chain would go, with no Alert Group (C-42.FR-8, C-32.FR-8): the
+// Destinations that the Route's and the Team's entries reach at the level count as having the Root message — an
+// outgoing webhook in the events mode does not, one in the template mode without "reply in thread" takes no Page —,
+// a Team's chain Pages in the Team's and, where none reaches or the Route does not deliver to the Teams, in the
+// Route's, a Broken Destination withholds its reply, each target names whom it reaches, and a page_team step only where
+// the Connection can mention the Team.
+func TestPlayTargets(t *testing.T) {
+	e := playTargetsEnv(t)
+	rt := e.db.routes[routeID]
 	people := []int64{ivanID, petrID}
 	route := []groups.PageSource{{Kind: groups.PageSourceRoute}}
 	targets := func(routeID int64, teams []int64, level string, r groups.PageRequest) []string {
@@ -1281,18 +1376,7 @@ func TestPlayTargets(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var out []string
-		for _, x := range got {
-			s := strconv.FormatInt(x.DestinationID, 10) + "/" + x.Source + "/" + x.Type
-			for _, u := range x.Linked {
-				s += "/" + strconv.FormatInt(u, 10)
-			}
-			if x.Withheld {
-				s += "/withheld"
-			}
-			out = append(out, s)
-		}
-		return out
+		return targetLines(got)
 	}
 	team := func(id int64) []groups.PageSource {
 		return []groups.PageSource{{Kind: groups.PageSourceTeam, TeamID: id}}
