@@ -29,14 +29,14 @@ import {
   useTestDestination,
 } from "../api/gen/endpoints/destinations/destinations";
 import type {
-  DeliveryErrorClass,
   Destination,
   DestinationTestResult,
   DestinationType,
   TestStep,
   TestStepName,
 } from "../api/gen/model";
-import { isApiError, problemText } from "../lib/api";
+import { problemText } from "../lib/api";
+import { classText, isSourceGone, unreachable } from "../lib/destination-test";
 import { useCan } from "./app-shell";
 import { DestinationStepTest } from "./destination-step-test";
 import { CodeText, RenderedRequest, readableBody } from "./rendered-request";
@@ -45,6 +45,10 @@ import { type PickedSource, TEST_SOURCE_QUERY, testSource } from "./test-source-
 import { Button } from "./ui/button";
 import { cn } from "./ui/utils";
 import { requestName } from "./webhook-destination-fields";
+
+// Pages outside the tests of a Destination still import these from the panel, where they were first written; the step
+// test imports them from the lib, so that it and the panel do not import each other.
+export { classText, isSourceGone, unreachable };
 
 export function stepName(t: TFunction, name: TestStepName): string {
   switch (name) {
@@ -58,35 +62,6 @@ export function stepName(t: TFunction, name: TestStepName): string {
       return requestName(t, "create");
     default:
       return unreachable(name);
-  }
-}
-
-/** Fails the type check when an enum of the API gains a value that a switch does not name. */
-export function unreachable(value: never): string {
-  return String(value);
-}
-
-/** The text of an error class; "Sent" for none. */
-export function classText(t: TFunction, errorClass: DeliveryErrorClass): string {
-  switch (errorClass) {
-    case "none":
-      return t("destinationTest.classes.none");
-    case "retry_after":
-      return t("destinationTest.classes.retryAfter");
-    case "transient":
-      return t("destinationTest.classes.transient");
-    case "fatal":
-      return t("destinationTest.classes.fatal");
-    case "template_error":
-      return t("destinationTest.classes.templateError");
-    case "blocked":
-      return t("destinationTest.classes.blocked");
-    case "limited":
-      return t("destinationTest.classes.limited");
-    case "unknown":
-      return t("destinationTest.classes.unknown");
-    default:
-      return unreachable(errorClass);
   }
 }
 
@@ -121,17 +96,6 @@ export function outcomeText(t: TFunction, step: TestStep): string {
     return t("destinationTest.endpointLimited");
   }
   return classText(t, step.error_class);
-}
-
-/** Whether a test or a preview was refused because its Alert Group is no longer offered. */
-export function isSourceGone(err: unknown): boolean {
-  return (
-    isApiError(err) &&
-    err.status === 422 &&
-    (err.errors ?? []).some(
-      (e) => e.code === "unknown_id" && e.pointer === "/source/alert_group_id",
-    )
-  );
 }
 
 function StepBlock({ step }: { step: TestStep }) {
