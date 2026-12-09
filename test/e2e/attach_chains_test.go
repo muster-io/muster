@@ -356,7 +356,7 @@ func TestAttachChains(t *testing.T) {
 
 	// C-17.FR-5: two Reminders unanswered before the Attach count for nothing after it.
 	g4 := fire("a4", "PaymentsErrorRate", "payments")
-	if out := petr.pat.json(http.MethodPost, "/api/v1/alert-groups/"+g4+"/acknowledge", "",
+	if out := petr.session.json(http.MethodPost, "/api/v1/alert-groups/"+g4+"/acknowledge", "",
 		http.StatusOK)["outcome"]; out != "done" {
 		t.Fatalf("petr's acknowledge = %v", out)
 	}
