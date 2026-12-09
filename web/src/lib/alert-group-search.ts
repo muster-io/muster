@@ -2,9 +2,10 @@
 // Copyright The Muster Authors
 
 // The view of the Alert Group list in the URL (C-09.FR-13, C-10.FR-13, C-13.FR-12, C-17.FR-3): tab, filters (the Owner, the
-// Assignee (C-32.FR-18), the Team, "Unclaimed", "Snoozed with no end", "Delivery problem" and "Kept back" (C-34.FR-20)
-// among them), time range, search, label columns and sort as typed search parameters, so that a view is shared as a
-// link. The list route validates them before its page loads, so this module stays small: it loads with the application.
+// Assignee (C-32.FR-18), the Team, "Unclaimed", "Snoozed with no end", "Delivery problem", "Kept back" (C-34.FR-20) and
+// "Attached", only attached or none attached (C-37.FR-13), among them), time range, search, label columns and sort as
+// typed search parameters, so that a view is shared as a link. The list route validates them before its page loads, so
+// this module stays small: it loads with the application.
 
 import { z } from "zod";
 
@@ -40,6 +41,9 @@ export type AlertGroupTab = (typeof ALERT_GROUP_TABS)[number];
 export const TIME_RANGES = ["1h", "24h", "7d", "30d", "custom"] as const;
 export type TimeRange = (typeof TIME_RANGES)[number];
 export const DEFAULT_TIME_RANGE: TimeRange = "7d";
+
+/** The filter "Attached" besides all, its default, which the URL leaves out: only attached, or none attached. */
+export const ATTACHED_FILTERS = ["only", "none"] as const;
 
 /** The sort when the URL names none: newest start first. */
 export const DEFAULT_SORT: AgSortParameter = "-started_at";
@@ -94,6 +98,7 @@ export const alertGroupSearchSchema = z.object({
   snoozed_no_end: z.literal(true).optional().catch(undefined),
   delivery_problem: z.literal(true).optional().catch(undefined),
   kept_back: z.literal(true).optional().catch(undefined),
+  attached: z.enum(ATTACHED_FILTERS).optional().catch(undefined),
   range: z.enum(TIME_RANGES).optional().catch(undefined),
   from: instant,
   to: instant,
@@ -120,6 +125,7 @@ export const FILTER_KEYS = [
   "snoozed_no_end",
   "delivery_problem",
   "kept_back",
+  "attached",
 ] as const satisfies readonly (keyof AlertGroupSearch)[];
 
 /** How many filters of the panel are set, for the "Filters" button of a phone. */
@@ -173,6 +179,7 @@ export function countParams(search: AlertGroupSearch, now: number): GetAlertGrou
     snoozed_no_end: search.snoozed_no_end,
     delivery_problem: search.delivery_problem,
     kept_back: search.kept_back,
+    attached: search.attached,
     ...rangeParams(search, now),
     q: q ? q : undefined,
   };

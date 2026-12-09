@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-// The rows of the Alert Group list (C-09.FR-13, FR-24; C-10.FR-13, FR-14, FR-16; C-13.FR-12; C-17.FR-3; C-34.FR-20).
-// On a desktop a table: status with the badge "Kept back" and the Delivery problem mark, #N, title, Severity level,
-// Urgent, Route, Integrations, Teams, firing and total Alerts, Owner, Assignees (C-32.FR-18), Snooze end, the badge
-// "Unclaimed", start, duration, last change, Reopen count, the label columns the user picked and the "…" menu of
-// Commands. On a phone compact rows — status, the badges "Unclaimed" and "Kept back", #N, title, Urgent mark, duration,
-// Owner, Assignees and the Delivery problem in words, a link to the page, with the menu beside it — so that nothing
-// scrolls sideways. While the user selects, each row has a checkbox. Titles, summaries and label values come
-// from alerts: text only.
+// The rows of the Alert Group list (C-09.FR-13, FR-24; C-10.FR-13, FR-14, FR-16; C-13.FR-12; C-17.FR-3; C-34.FR-20;
+// C-37.FR-13). On a desktop a table: status with the badge "Kept back" and the Delivery problem mark, #N with the mark
+// "→ #{M}" of an attached Alert Group or how many are attached to a main one, title, Severity level, Urgent, Route,
+// Integrations, Teams, firing and total Alerts, Owner, Assignees (C-32.FR-18), Snooze end, the badge "Unclaimed",
+// start, duration, last change, Reopen count, the label columns the user picked and the "…" menu of Commands. On a
+// phone compact rows — status, the badges "Unclaimed" and "Kept back", #N with the mark or the count, title, Urgent
+// mark, duration, Owner, Assignees and the Delivery problem in words, a link to the page, with the menu beside it — so
+// that nothing scrolls sideways. While the user selects, each row has a checkbox. Titles, summaries and label values
+// come from alerts: text only.
 
 import { Link } from "@tanstack/react-router";
 import type { TFunction } from "i18next";
@@ -20,6 +21,8 @@ import type { AlertGroup } from "../api/gen/model";
 import { problemText } from "../lib/api";
 import { useTimeFormat } from "../lib/time";
 import {
+  AttachedCount,
+  AttachedMark,
   EntityLink,
   StatusBadge,
   UnclaimedBadge,
@@ -144,13 +147,17 @@ function SnoozeEndCell({ row }: { row: AlertGroup }) {
 
 function NumberCell({ row }: { row: AlertGroup }) {
   return (
-    <Link
-      to="/alert-groups/$alertGroupId"
-      params={{ alertGroupId: row.id }}
-      className="font-mono whitespace-nowrap text-primary underline-offset-4 hover:underline focus-visible:underline"
-    >
-      #{row.number}
-    </Link>
+    <span className="inline-flex flex-col items-start gap-0.5">
+      <Link
+        to="/alert-groups/$alertGroupId"
+        params={{ alertGroupId: row.id }}
+        className="font-mono whitespace-nowrap text-primary underline-offset-4 hover:underline focus-visible:underline"
+      >
+        #{row.number}
+      </Link>
+      {row.attached_to !== null && <AttachedMark main={row.attached_to} className="text-xs" />}
+      {row.attached_count > 0 && <AttachedCount count={row.attached_count} />}
+    </span>
   );
 }
 
@@ -333,9 +340,15 @@ function CompactRow({ row }: { row: AlertGroup }) {
   const withKeptBack = row.kept_back
     ? t("alertGroups.keptBack.rowLabel", { label: withUnclaimed })
     : withUnclaimed;
+  const withAttached =
+    row.attached_to !== null
+      ? t("alertGroups.attach.rowLabel", { label: withKeptBack, number: row.attached_to.number })
+      : row.attached_count > 0
+        ? t("alertGroups.attach.rowLabelMain", { label: withKeptBack, count: row.attached_count })
+        : withKeptBack;
   const label = row.delivery_problem
-    ? t("alertGroups.rowLabelDeliveryProblem", { label: withKeptBack })
-    : withKeptBack;
+    ? t("alertGroups.rowLabelDeliveryProblem", { label: withAttached })
+    : withAttached;
   return (
     <li
       className="flex min-w-0 items-start border-t first:border-t-0"
@@ -357,6 +370,8 @@ function CompactRow({ row }: { row: AlertGroup }) {
           {row.unclaimed && <UnclaimedBadge />}
           {row.kept_back && <KeptBackBadge />}
           <span className="font-mono text-sm text-muted-foreground">#{row.number}</span>
+          {row.attached_to !== null && <AttachedMark main={row.attached_to} />}
+          {row.attached_count > 0 && <AttachedCount count={row.attached_count} />}
           {row.urgent && <UrgentMark />}
           <Duration
             start={row.started_at}

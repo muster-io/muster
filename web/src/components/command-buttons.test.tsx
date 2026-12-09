@@ -420,6 +420,34 @@ describe("CommandButtons", () => {
       [refused("owner_must_be_user"), "A Service account cannot be an Owner."],
       [refused("not_owner"), "Only the Owner can answer a Reminder."],
       [refused("no_reminder_pending"), "There is no Reminder to answer."],
+      [
+        refused("alert_group_attached", {
+          related_alert_group: { id: "AG000000001287", number: 1287 },
+        }),
+        "This Alert Group follows #1287; act on #1287, or detach it first.",
+      ],
+      [
+        refused("alert_group_attached"),
+        "This Alert Group follows its main Alert Group; act on that one, or detach it first.",
+      ],
+      [refused("attach_to_itself"), "An Alert Group cannot be attached to itself."],
+      [refused("already_attached"), "This Alert Group is attached already; detach it first."],
+      [
+        refused("has_attached_alert_groups"),
+        "Other Alert Groups are attached to this one, so it cannot be attached itself.",
+      ],
+      [refused("main_resolved"), "The main Alert Group is resolved."],
+      [
+        refused("main_is_attached", {
+          related_alert_group: { id: "AG000000001287", number: 1287 },
+        }),
+        "That Alert Group is attached itself: attach to its main Alert Group #1287 instead.",
+      ],
+      [
+        refused("attach_limit_reached"),
+        "The main Alert Group has 100 attached Alert Groups already, the most it may have.",
+      ],
+      [refused("not_attached"), "This Alert Group is not attached."],
       [new ApiError(403, {}, undefined), "You are not permitted to do this."],
     ];
     for (const [err, text] of cases) {
@@ -520,6 +548,115 @@ describe("CommandButtons", () => {
   });
 });
 
+describe("CommandButtons of Attach and Detach", () => {
+  const MAIN = alertGroup({
+    id: "AG000000001287",
+    number: 1287,
+    title: "PostgresPrimaryDown",
+    route: { id: "RT00000000DATA", name: "databases" },
+  });
+  const OTHER = alertGroup({ id: "AG000000001286", number: 1286, title: "PostgresReplicaLag" });
+
+  test("offers Attach to #… by allowed_commands, opens its dialog and sends the chosen main Alert Group", async () => {
+    const g = group("firing", ["acknowledge", "resolve", "snooze", "add_note", "attach"], {
+      number: 1288,
+    });
+    answer = (path) =>
+      path === "/api/v1/alert-groups"
+        ? { status: 200, body: { items: [MAIN], next_cursor: null } }
+        : {
+            status: 200,
+            body: {
+              outcome: "done",
+              alert_group: {
+                ...g,
+                attached_to: { id: MAIN.id, number: 1287, title: MAIN.title },
+                allowed_commands: ["add_note", "detach"],
+              },
+            },
+          };
+    await renderWith(<CommandButtons group={g} />);
+    expect(await buttonTexts()).toEqual(["Acknowledge", "Resolve", "Snooze", "Attach to #…"]);
+    const attach = page.getByRole("button", { name: "Attach to #…" });
+    await expect.element(attach).toHaveAttribute("aria-haspopup", "dialog");
+    await attach.click();
+    const dialog = page.getByRole("dialog", { name: "Attach #1288 to the main Alert Group" });
+    await dialog.getByRole("radio", { name: /#1287 PostgresPrimaryDown/ }).click();
+    await dialog.getByRole("button", { name: "Attach", exact: true }).click();
+    await vi.waitFor(() => expect(page.getByRole("dialog").query()).toBeNull());
+    expect(posted()?.path).toBe("/api/v1/alert-groups/AG0000000000AA/attach");
+    expect(JSON.parse(posted()?.body ?? "{}")).toEqual({ main_alert_group_id: MAIN.id });
+  });
+
+  test("a refused Attach says why at the search field, and the dialog stays open", async () => {
+    const g = group("firing", ["attach"], { number: 1291 });
+    answer = (path) =>
+      path === "/api/v1/alert-groups"
+        ? { status: 200, body: { items: [OTHER], next_cursor: null } }
+        : refusal("main_is_attached", {
+            related_alert_group: { id: MAIN.id, number: 1287 },
+          });
+    await renderWith(<CommandButtons group={g} />);
+    await page.getByRole("button", { name: "Attach to #…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Attach #1291 to the main Alert Group" });
+    await dialog.getByRole("radio", { name: /#1286 PostgresReplicaLag/ }).click();
+    await dialog.getByRole("button", { name: "Attach", exact: true }).click();
+    await expect
+      .element(dialog.getByTestId("command-refusal"))
+      .toHaveTextContent(
+        "That Alert Group is attached itself: attach to its main Alert Group #1287 instead.",
+      );
+    await expect
+      .element(dialog.getByLabelText("Number or title"))
+      .toHaveAccessibleDescription(
+        "That Alert Group is attached itself: attach to its main Alert Group #1287 instead.",
+      );
+  });
+
+  test("an attached Alert Group's page offers no button: its Detach sits in the notice, Add Note in the Note box", async () => {
+    await renderWith(
+      <div data-testid="page">
+        <CommandButtons
+          group={group("acknowledged", ["add_note", "detach"], {
+            attached_to: { id: MAIN.id, number: 1287 },
+          })}
+        />
+      </div>,
+    );
+    await expect.element(page.getByTestId("page")).toBeInTheDocument();
+    expect(page.getByTestId("command-buttons").query()).toBeNull();
+    expect(document.querySelectorAll("button")).toHaveLength(0);
+  });
+
+  test("the menu of an attached row offers Detach alone and sends it", async () => {
+    const g = group("acknowledged", ["add_note", "detach"], {
+      attached_to: { id: MAIN.id, number: 1287 },
+    });
+    answer = () => ({
+      status: 200,
+      body: {
+        outcome: "done",
+        alert_group: { ...g, attached_to: null, allowed_commands: ["unacknowledge", "attach"] },
+      },
+    });
+    await renderWith(<CommandMenu group={g} />);
+    await page.getByRole("button", { name: "Commands for #412" }).click();
+    const items = page.getByRole("menuitem");
+    await expect.element(items.first()).toBeVisible();
+    expect(items.elements().map((e) => e.textContent)).toEqual(["Detach"]);
+    await page.getByRole("menuitem", { name: "Detach" }).click();
+    await vi.waitFor(() =>
+      expect(posted()?.path).toBe("/api/v1/alert-groups/AG0000000000AA/detach"),
+    );
+  });
+
+  test("speaks Russian", async () => {
+    await i18n.changeLanguage("ru");
+    await renderWith(<CommandButtons group={group("firing", ["acknowledge", "attach"])} />);
+    expect(await buttonTexts()).toEqual(["Подтвердить", "Присоединить к #…"]);
+  });
+});
+
 describe("CommandMenu", () => {
   test("a list row offers the same Commands in its menu", async () => {
     const g = group("firing", ["acknowledge", "resolve", "snooze", "add_note"]);
@@ -586,7 +723,28 @@ describe("bulkItemText", () => {
         code: "not_found",
       }),
     ).toBe("AGX: not found");
+    // An attached Alert Group refused by a bulk Acknowledge names its main Alert Group once it was read.
+    const attached = {
+      alert_group_id: "AG1",
+      number: 1288,
+      outcome: "refused" as const,
+      code: "alert_group_attached",
+    };
+    expect(bulkItemText(t, attached, undefined, { id: "AG000000001287", number: 1287 })).toBe(
+      "#1288: This Alert Group follows #1287; act on #1287, or detach it first.",
+    );
+    expect(
+      bulkItemText(t, {
+        alert_group_id: "AG2",
+        number: 1289,
+        outcome: "refused",
+        code: "already_resolved",
+      }),
+    ).toBe("#1289: This Alert Group is already resolved.");
     await i18n.changeLanguage("ru");
+    expect(bulkItemText(t, attached, undefined, { id: "AG000000001287", number: 1287 })).toBe(
+      "#1288: Эта группа алертов следует за #1287; действуйте в #1287 или сначала отсоедините её.",
+    );
     expect(
       bulkItemText(
         t,

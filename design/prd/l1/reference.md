@@ -245,6 +245,7 @@ the UI and the API (C-37.FR-1, C-37.FR-10).
 | Thread reply | a Maintenance window's end, early close or deletion stopped keeping back a firing Alert Group, published before it, that nobody owns | "The Maintenance window ended: still firing, {N} alerts" | C-34 |
 | Thread reply | a firing Alert Group, published before it was kept back, that nobody owns stopped being kept back while no window ended (C-34.FR-19) | "No longer kept back by a Maintenance window: still firing, {N} alerts" | C-34 |
 | Alert Group page, delivery state | resolved while a Maintenance window kept it back, never published there | "Not posted: resolved during a Maintenance window" | C-34 |
+| Alert Group page | it is attached to a main Alert Group (C-37.FR-12) | "This Alert Group is attached to #{M} and follows its status." with the link to #{M} and "Detach" | C-37 |
 
 ## Documentation links
 
