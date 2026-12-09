@@ -577,6 +577,7 @@ type process struct {
 	renderer     *messages.Renderer
 	mentions     *mentions.Service
 	destinations *destinations.Service
+	testRuns     *destinations.TestRuns
 	webhooks     *webhooks.Service
 	// requests sends the requests of outgoing webhooks in both modes, renders the Desired state of the template mode
 	// and previews request templates.
@@ -1212,6 +1213,11 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 			destinations.TypeWebhook: &webhooks.Tester{Adapter: p.requests, Path: interactive, Data: p.renderer,
 				DB: pool},
 		}})
+	// The step-by-step tests of Destinations go through the interactive path too; in this build only Mattermost
+	// Destinations have their steps (C-42).
+	p.testRuns = destinations.NewTestRuns(p.destinations, destinations.NewRunStore(pool),
+		map[string]delivery.Stepper{destinations.TypeMattermost: &mattermost.Stepper{Adapter: p.mattermost,
+			Path: interactive, Renderer: p.renderer, Real: p.clocks.Real}})
 	if p.opts.Development {
 		if err := conns.EnsureDemo(ctx, devmode.ConnectionDemo()); err != nil {
 			return nil, fmt.Errorf("the demo connection: %w", err)
@@ -1303,6 +1309,8 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 		Log:                p.log,
 		Real:               p.clocks.Real,
 		PublicURL:          p.cfg.PublicURL.String(),
+		// The step-by-step tests of the Destinations (C-42).
+		DestinationTestRuns: p.testRuns,
 	})
 }
 

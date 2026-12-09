@@ -19,6 +19,8 @@ import type {
   DestinationSecret,
   DestinationSecretList,
   DestinationTestResult,
+  DestinationTestRun,
+  DestinationTestStepResult,
   SigningSecretGenerated,
   SigningSecretStatus
 } from '../../model';
@@ -26,8 +28,11 @@ import type {
 import {
   getCheckDestinationResponseMock,
   getCreateDestinationResponseMock,
+  getCreateDestinationTestRunResponseMock,
+  getCreateDestinationTestRunStepResponseMock,
   getGenerateSigningSecretResponseMock,
   getGetDestinationResponseMock,
+  getGetDestinationTestRunResponseMock,
   getGetSigningSecretResponseMock,
   getListDestinationSecretsResponseMock,
   getListDestinationsResponseMock,
@@ -37,7 +42,7 @@ import {
   getUpdateDestinationResponseMock
 } from './destinations.faker';
 
-export { getListDestinationsResponseMock, getCreateDestinationResponseMock, getGetDestinationResponseMock, getUpdateDestinationResponseMock, getCheckDestinationResponseMock, getTestDestinationResponseMock, getPreviewDestinationResponseMock, getListDestinationSecretsResponseMock, getSetDestinationSecretResponseMock, getGetSigningSecretResponseMock, getGenerateSigningSecretResponseMock } from './destinations.faker';
+export { getListDestinationsResponseMock, getCreateDestinationResponseMock, getGetDestinationResponseMock, getUpdateDestinationResponseMock, getCheckDestinationResponseMock, getTestDestinationResponseMock, getPreviewDestinationResponseMock, getCreateDestinationTestRunResponseMock, getGetDestinationTestRunResponseMock, getCreateDestinationTestRunStepResponseMock, getListDestinationSecretsResponseMock, getSetDestinationSecretResponseMock, getGetSigningSecretResponseMock, getGenerateSigningSecretResponseMock } from './destinations.faker';
 
 
 export const getListDestinationsMockHandler = (overrideResponse?: DestinationList | ((info: Parameters<Parameters<typeof http.get>[1]>[0]) => Promise<DestinationList> | DestinationList), options?: RequestHandlerOptions) => {
@@ -134,6 +139,52 @@ export const getPreviewDestinationMockHandler = (overrideResponse?: DestinationP
   }, options)
 }
 
+export const getCreateDestinationTestRunMockHandler = (overrideResponse?: DestinationTestRun | ((info: Parameters<Parameters<typeof http.post>[1]>[0]) => Promise<DestinationTestRun> | DestinationTestRun), options?: RequestHandlerOptions) => {
+  return http.post('*/destinations/:destinationId/test-runs', async (info: Parameters<Parameters<typeof http.post>[1]>[0]) => {
+
+
+    return HttpResponse.json(overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getCreateDestinationTestRunResponseMock(),
+      { status: 201
+      })
+  }, options)
+}
+
+export const getGetDestinationTestRunMockHandler = (overrideResponse?: DestinationTestRun | ((info: Parameters<Parameters<typeof http.get>[1]>[0]) => Promise<DestinationTestRun> | DestinationTestRun), options?: RequestHandlerOptions) => {
+  return http.get('*/destinations/:destinationId/test-runs/:runId', async (info: Parameters<Parameters<typeof http.get>[1]>[0]) => {
+
+
+    return HttpResponse.json(overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getGetDestinationTestRunResponseMock(),
+      { status: 200
+      })
+  }, options)
+}
+
+export const getDeleteDestinationTestRunMockHandler = (overrideResponse?: void | ((info: Parameters<Parameters<typeof http.delete>[1]>[0]) => Promise<void> | void), options?: RequestHandlerOptions) => {
+  return http.delete('*/destinations/:destinationId/test-runs/:runId', async (info: Parameters<Parameters<typeof http.delete>[1]>[0]) => {
+  if (typeof overrideResponse === 'function') {await overrideResponse(info); }
+
+    return new HttpResponse(null,
+      { status: 204
+      })
+  }, options)
+}
+
+export const getCreateDestinationTestRunStepMockHandler = (overrideResponse?: DestinationTestStepResult | ((info: Parameters<Parameters<typeof http.post>[1]>[0]) => Promise<DestinationTestStepResult> | DestinationTestStepResult), options?: RequestHandlerOptions) => {
+  return http.post('*/destinations/:destinationId/test-runs/:runId/steps', async (info: Parameters<Parameters<typeof http.post>[1]>[0]) => {
+
+
+    return HttpResponse.json(overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getCreateDestinationTestRunStepResponseMock(),
+      { status: 201
+      })
+  }, options)
+}
+
 export const getListDestinationSecretsMockHandler = (overrideResponse?: DestinationSecretList | ((info: Parameters<Parameters<typeof http.get>[1]>[0]) => Promise<DestinationSecretList> | DestinationSecretList), options?: RequestHandlerOptions) => {
   return http.get('*/destinations/:destinationId/secrets', async (info: Parameters<Parameters<typeof http.get>[1]>[0]) => {
 
@@ -210,6 +261,10 @@ export const getDestinationsMock = () => [
   getCheckDestinationMockHandler(),
   getTestDestinationMockHandler(),
   getPreviewDestinationMockHandler(),
+  getCreateDestinationTestRunMockHandler(),
+  getGetDestinationTestRunMockHandler(),
+  getDeleteDestinationTestRunMockHandler(),
+  getCreateDestinationTestRunStepMockHandler(),
   getListDestinationSecretsMockHandler(),
   getSetDestinationSecretMockHandler(),
   getDeleteDestinationSecretMockHandler(),

@@ -2765,18 +2765,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (67)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (68)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":67`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":68`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":67`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":68`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2792,10 +2792,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (67)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (68)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":67`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":68`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -7027,6 +7027,115 @@ func TestIntegrationDeliveriesMaintenanceRelease(t *testing.T) {
 		e.step(t, 1)
 		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 67 {
 			t.Errorf("up again: version %d, dirty %v, %v", v, dirty, err)
+		}
+	})
+}
+
+// destinationTestRunsVersion is the migration that adds destination_test_runs.
+const destinationTestRunsVersion = 68
+
+// versionBefore is the embedded migration right before version v, so that a test of v starts from it whatever the
+// numbers of the migrations before it.
+func versionBefore(t *testing.T, v uint) uint {
+	t.Helper()
+	var out uint
+	for _, n := range embeddedVersions(t) {
+		if n < v {
+			out = n
+		}
+	}
+	if out == 0 {
+		t.Fatalf("no migration before %d", v)
+	}
+	return out
+}
+
+// TestIntegrationDestinationTestRuns runs 0068: up adds the empty destination_test_runs with its CHECKs — the DT
+// public_id, the Severity level, the steps made, one creator — and its two indexes; a run cascades with its
+// Destination's row; down drops the table; up again works.
+func TestIntegrationDestinationTestRuns(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, versionBefore(t, destinationTestRunsVersion))
+		e.exec(t, `INSERT INTO connections (org_id, public_id, type, name, mattermost_server_url, bot_token_ciphertext,
+			bot_token_key_id, bot_token_updated_at, limiter_limit, limiter_per_seconds, created_at, updated_at)
+			SELECT id, 'CN0000000000M1', 'mattermost', 'mm', 'http://mm', '\x00', 'k1', '2026-12-01', 1, 1,
+				'2026-12-01', '2026-12-01'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO destinations (org_id, public_id, type, name, connection_id, mattermost_team_id,
+			mattermost_channel_id, mentions, limiter_limit, limiter_per_seconds, health, created_at, updated_at)
+			SELECT org_id, 'DS0000000000M1', 'mattermost', 'mm', id, 'team', 'alerts', '{}', 1, 1, 'healthy',
+				'2026-12-01', '2026-12-01'
+			FROM connections`)
+		e.exec(t, `INSERT INTO users (org_id, public_id, login, name, role, source, status, created_at, updated_at)
+			SELECT id, 'SR0000000000A1', 'anna', 'Anna', 'admin', 'local', 'active', '2026-12-01', '2026-12-01'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO service_accounts (org_id, public_id, name, role, status, created_at, updated_at)
+			SELECT id, 'SA0000000000A1', 'ci', 'admin', 'active', '2026-12-01', '2026-12-01' FROM organizations`)
+		tables := func(t *testing.T) int {
+			t.Helper()
+			return e.count(t, `SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()
+				AND tablename = 'destination_test_runs'`)
+		}
+		indexes := func(t *testing.T) string {
+			t.Helper()
+			var out string
+			if err := e.d.Pool.QueryRow(t.Context(), `SELECT coalesce(string_agg(indexname, ' ' ORDER BY indexname), '')
+				FROM pg_indexes WHERE tablename = 'destination_test_runs' AND indexname LIKE '%_idx'`).Scan(
+				&out); err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		run := func(publicID, creator, severity string, step int) string {
+			return `INSERT INTO destination_test_runs (org_id, public_id, destination_id, ` + creator + `, source,
+				severity_level, step_number, created_at, last_step_at)
+				SELECT d.org_id, '` + publicID + `', d.id, x.id, '{"kind":"example"}', '` + severity + `', ` +
+				strconv.Itoa(step) + `, '2026-12-01', '2026-12-01'
+				FROM destinations d, ` + map[string]string{"created_by_user_id": "users",
+				"created_by_service_account_id": "service_accounts"}[creator] + ` x`
+		}
+		if got := tables(t); got != 0 {
+			t.Fatalf("before 0068: %d tables destination_test_runs", got)
+		}
+		e.step(t, 1)
+		if got, idx := tables(t), indexes(t); got != 1 ||
+			idx != "destination_test_runs_destination_idx destination_test_runs_last_step_idx" {
+			t.Errorf("after up: %d tables, indexes %q", got, idx)
+		}
+		e.exec(t, run("DT0000000000A1", "created_by_user_id", "critical", 0))
+		e.exec(t, run("DT0000000000A2", "created_by_service_account_id", "info", 8))
+		if got := e.count(t, `SELECT count(*) FROM destination_test_runs WHERE results = '[]'
+			AND message_ref IS NULL`); got != 2 {
+			t.Errorf("after up: %d runs with no results and no message_ref", got)
+		}
+		for name, sql := range map[string]string{
+			"a public_id of another prefix": run("DS0000000000A3", "created_by_user_id", "critical", 0),
+			"an unknown Severity level":     run("DT0000000000A3", "created_by_user_id", "urgent", 0),
+			"a ninth step":                  run("DT0000000000A3", "created_by_user_id", "critical", 9),
+			"no creator": `INSERT INTO destination_test_runs (org_id, public_id, destination_id, source,
+				severity_level, created_at, last_step_at)
+				SELECT org_id, 'DT0000000000A3', id, '{}', 'info', '2026-12-01', '2026-12-01' FROM destinations`,
+			"two creators": `INSERT INTO destination_test_runs (org_id, public_id, destination_id, created_by_user_id,
+				created_by_service_account_id, source, severity_level, created_at, last_step_at)
+				SELECT d.org_id, 'DT0000000000A3', d.id, u.id, a.id, '{}', 'info', '2026-12-01', '2026-12-01'
+				FROM destinations d, users u, service_accounts a`,
+			"a public_id used twice": run("DT0000000000A1", "created_by_user_id", "critical", 0),
+		} {
+			if _, err := e.d.Pool.Exec(t.Context(), sql); err == nil {
+				t.Errorf("after up: %s was written", name)
+			}
+		}
+		e.exec(t, `DELETE FROM destinations`)
+		if got := e.count(t, `SELECT count(*) FROM destination_test_runs`); got != 0 {
+			t.Errorf("after the destination's row went: %d runs", got)
+		}
+		e.step(t, -1)
+		if got := tables(t); got != 0 {
+			t.Errorf("after down: %d tables destination_test_runs", got)
+		}
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != destinationTestRunsVersion || tables(t) != 1 {
+			t.Errorf("up again: version %d, dirty %v, %v, %d tables", v, dirty, err, tables(t))
 		}
 	})
 }

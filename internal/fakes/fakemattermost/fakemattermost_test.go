@@ -590,6 +590,17 @@ func TestFacts(t *testing.T) {
 		if n := fx.notifications(); len(n) != 0 {
 			t.Errorf("an edit notified %+v", n)
 		}
+		// Each edit is kept with the post, in the order they came, as GET /_fake/posts lists it.
+		fx.api(http.MethodPut, "/api/v4/posts/"+p.ID+"/patch", `{"props":{"attachments":[{"title":"t"}]}}`)
+		var listed []fakemattermost.RecordedPost
+		if err := json.Unmarshal(fx.control(http.MethodGet, "/_fake/posts", "").body, &listed); err != nil {
+			t.Fatal(err)
+		}
+		if len(listed) != 1 || len(listed[0].Edits) != 2 || listed[0].Edits[0].Message != "firing @alice" ||
+			listed[0].Edits[1].Message != "firing @alice" || !strings.Contains(string(listed[0].Edits[1].Props),
+			`"title":"t"`) || listed[0].Edits[0].AtMs == 0 {
+			t.Errorf("edits %+v", listed)
+		}
 		fx.post(fakemattermost.ChannelAlerts, "firing @Alice", "", "")
 		if n := fx.notifications(); len(n) != 1 || n[0].UserID != fakemattermost.AliceUserID ||
 			n[0].Kind != fakemattermost.KindMention || n[0].Preview != "firing @Alice" {

@@ -224,6 +224,24 @@ INFO · fields: `destination`, `broken_for_s` · C-11
 
 A Broken Destination is healthy again after a successful probe or Destination check: destination is its public_id and broken_for_s how long it was Broken, in seconds. Its deliveries resume with the current state.
 
+### `destination_test_run_ended`
+
+INFO · fields: `destination`, `run`, `reason` · C-42
+
+A step-by-step test of a Destination ended: destination and run name the Destination and the run, and reason says why — completed, its last step was made; ended, a person ended it; expired, it made no step for destination_test.idle_timeout. Its Test messages stay in the Destination.
+
+### `destination_test_run_started`
+
+INFO · fields: `destination`, `run`, `source`, `severity_level` · C-42
+
+A person or a Service account started a step-by-step test of a Destination: destination is its public_id, run the public_id of the run (DT…), source the kind of its source, alert_group or example, and severity_level the Severity level of its Test message. Its first step follows at once.
+
+### `destination_test_step_made`
+
+INFO · fields: `destination`, `run`, `step`, `requests` · C-42
+
+A step of a step-by-step test of a Destination was made or tried: destination and run name the Destination and the run, step is the step, such as acknowledge, and requests each request of the step with its error class, as name:class separated by commas, such as update:none,reply_in_thread:none; a step with a class other than none failed and is made again by the next call, and one limited sent nothing.
+
 ### `destination_tested`
 
 INFO · fields: `destination`, `steps` · C-16

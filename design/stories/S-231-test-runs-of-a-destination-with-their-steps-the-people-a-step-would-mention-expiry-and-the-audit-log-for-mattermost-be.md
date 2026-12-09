@@ -9,9 +9,11 @@ covers: [C-42.FR-1, C-42.FR-2, C-42.FR-3, C-42.FR-4, C-42.FR-5, C-42.FR-6, C-42.
 files_touched:
   - api/openapi.yaml
   - api/README.md
-  - internal/db/migrations/00NN_destination_test_runs.up.sql
-  - internal/db/migrations/00NN_destination_test_runs.down.sql
+  - internal/db/migrations/0068_destination_test_runs.up.sql
+  - internal/db/migrations/0068_destination_test_runs.down.sql
   - internal/db/migrate_test.go
+  - internal/db/db_test.go
+  - docs/install/versions.md
   - design/db/schema.md
   - internal/publicid/publicid.go
   - internal/publicid/publicid_test.go
@@ -88,7 +90,8 @@ issue: 838
   shape with `DeliveryErrorClass`, `would_mention`, `buttons`), `WouldMention` (`entries`, each `{kind, name, reason}`).
   A call after a failed step makes that step again; a call after the last step finds the run ended, `404`, as a call on
   an expired or deleted one does. `api/README.md` says so.
-- **Schema** (a new migration, expand only; the number is assigned by the orchestrator at dispatch; `schema.md` §4.5):
+- **Schema** (a new migration `0068_destination_test_runs`, expand only; the number is assigned by the orchestrator at
+  dispatch; `schema.md` §4.5):
   `destination_test_runs` — `id`, `org_id`, `public_id` (the prefix `DT`,
   `CHECK ~ '^DT[0-9A-HJKMNP-TV-Z]{12}$'`, added to `internal/publicid` and the table of prefixes of `api/README.md`;
   journal D768), `destination_id`
@@ -147,7 +150,7 @@ D=$(curl -s "${A[@]}" $API/destinations | jq -r '.items[] | select(.name=="infra
 # C-42.AC-1: the run, step by step
 R=$(curl -s -X POST "${A[@]}" $API/destinations/$D/test-runs -d '{"source":{"kind":"example"},"severity_level":"critical"}')
 RID=$(jq -r .id <<<"$R"); jq -c '{s: .steps[0].name, w: .steps[0].would_mention.entries[].name}' <<<"$R"
-# {"s":"created","w":"@devops"} ...
+# {"s":"created","w":"devops"} ...   (names without the @, as the Notes say)
 curl -s $FMM/posts | jq -r '.[] | select(.root_id=="") | .message' | head -3   # contains "🧪 Test message"
 for i in 2 3 4 5 6 7 8; do curl -s -X POST "${A[@]}" $API/destinations/$D/test-runs/$RID/steps | jq -r '.name + " " + (.requests[0].response_status|tostring)'; done
 # new_alert 200 / acknowledge 200 / reminder 200 / takeover 200 / snooze 200 / resolve 200 / unresolve 200
