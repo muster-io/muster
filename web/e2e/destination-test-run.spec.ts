@@ -61,11 +61,6 @@ const STEPS = [
 const EXPIRED =
   "The test ended after an hour without a step. Its Test messages stay in the Destination.";
 
-interface Named {
-  id: string;
-  name: string;
-}
-
 interface FakePost {
   id: string;
   root_id: string;
@@ -94,8 +89,10 @@ async function posts(): Promise<FakePost[]> {
 
 async function lastRoot(): Promise<FakePost> {
   const root = (await posts()).filter((p) => p.root_id === "").at(-1);
-  expect(root, "a Root message in the fake server").toBeDefined();
-  return root ?? (await posts())[0];
+  if (root === undefined) {
+    throw new Error("no Root message in the fake server");
+  }
+  return root;
 }
 
 async function health(id: string): Promise<string> {
@@ -134,13 +131,17 @@ test.beforeAll(async () => {
       ],
     });
     ids.mm = mm.destination.id;
-    const slack = await admin.call<{ destination: { id: string } }>("POST", "/api/v1/destinations", {
-      type: "slack",
-      name: SLACK,
-      connection_id: await connectionNamed(admin, "Example Slack"),
-      channel_id: "C0FAKEALERTS",
-      limiter: { limit: 200, per_seconds: 1 },
-    });
+    const slack = await admin.call<{ destination: { id: string } }>(
+      "POST",
+      "/api/v1/destinations",
+      {
+        type: "slack",
+        name: SLACK,
+        connection_id: await connectionNamed(admin, "Example Slack"),
+        channel_id: "C0FAKEALERTS",
+        limiter: { limit: 200, per_seconds: 1 },
+      },
+    );
     ids.slack = slack.destination.id;
     const profiles = await admin.call<{ items: { id: string; policy: unknown }[] }>(
       "GET",

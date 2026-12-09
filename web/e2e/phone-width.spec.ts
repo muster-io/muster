@@ -14,7 +14,8 @@
 // below them, whose payload scrolls inside its own box. The Maintenance windows of a Team, their form as a full-screen
 // sheet, the banner with the plural of its count and the page "Maintenance windows" fit 360 px, in English and in
 // Russian; so do the page of a kept-back Alert Group with its banner and badge, and the list with the filter "Kept
-// back" and the badge.
+// back" and the badge. The step-by-step test of a Destination puts its steps one under the other with the requests
+// and answers folded, in English and in Russian with the Russian names of the steps.
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
@@ -28,6 +29,9 @@ import {
   advance,
   alertGroupOf,
   alignBrowserClock,
+  checkConnection,
+  connectionNamed,
+  removeNamed,
   clearWindows,
   devClockOffset,
   ensureTeam,
@@ -1116,6 +1120,100 @@ test("a kept-back Alert Group's page and the list with the filter Kept back fit 
       await clearWindows(cleanup, teamId);
       await removeIntegration(cleanup, "kbp-team");
       await removeTeamsBySlug(cleanup, [slug]);
+    } finally {
+      await cleanup.dispose();
+    }
+  }
+  expect(csp).toEqual([]);
+});
+
+// The step-by-step test of a Destination at 360 × 740 (C-42.FR-11, C-42.AC-9): the steps one under the other, the
+// requests and answers folded, no horizontal scrolling with a request open, in English and in Russian.
+test("the step-by-step test of a Destination fits 360 px with its steps one under the other, in English and in Russian", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const csp = watchCsp(page);
+  const name = "s237-phone";
+  let id = "";
+  const admin = await adminApi();
+  try {
+    await removeNamed(admin, "/api/v1/destinations", name, "?limit=500");
+    const connection = await connectionNamed(admin, "Example Mattermost");
+    await checkConnection(admin, connection);
+    const created = await admin.call<{ destination: { id: string } }>(
+      "POST",
+      "/api/v1/destinations",
+      {
+        type: "mattermost",
+        name,
+        connection_id: connection,
+        team_id: "team-dev",
+        channel_id: "ch-alerts",
+        limiter: { limit: 200, per_seconds: 1 },
+      },
+    );
+    id = created.destination.id;
+  } finally {
+    await admin.dispose();
+  }
+  const panel = page.getByTestId("destination-test-preview");
+  const section = page.getByTestId("destination-step-test");
+  const titles = section.getByTestId("test-run-step-title");
+  const steps = section.getByTestId("test-run-step");
+  try {
+    await signInAdmin(page);
+    await page.goto(`/destinations/${id}`);
+    await panel.getByRole("tab", { name: "Test" }).tap();
+    await section.getByRole("button", { name: "Start", exact: true }).tap();
+    await expect(titles).toHaveText(["Created: Sent"]);
+    await section.getByRole("button", { name: "Next: New Alert" }).tap();
+    await expect(titles).toHaveText(["Created: Sent", "New Alert: Sent"]);
+    await section.getByRole("button", { name: "Next: Acknowledge" }).tap();
+    await expect(titles).toHaveText(["Created: Sent", "New Alert: Sent", "Acknowledge: Sent"]);
+    await isBelow(steps.nth(0), steps.nth(1));
+    await isBelow(steps.nth(1), steps.nth(2));
+    await expect(section.locator("details").first()).toBeVisible();
+    await expect(section.locator("details[open]")).toHaveCount(0);
+    await expectNoHorizontalScroll(page);
+    await shot(page, "s237-phone-360");
+    // An open request wraps inside the page.
+    await steps.first().getByText("Request", { exact: true }).first().tap();
+    await expect(steps.first().getByTestId("rendered-request-line").first()).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await section.getByRole("button", { name: "End the test" }).tap();
+    await expect(section.getByTestId("test-run-ended")).toBeVisible();
+
+    await adminLanguage("ru");
+    await page.goto(`/destinations/${id}`);
+    await panel.getByRole("tab", { name: "Тест" }).tap();
+    await expect(section.getByRole("heading", { name: "Пошаговый тест" })).toBeVisible();
+    await expect(section.getByLabel("Уровень важности")).toHaveValue("");
+    await section.getByRole("button", { name: "Начать", exact: true }).tap();
+    await expect(titles).toHaveText(["Создан: Отправлено"]);
+    await expect(steps.first().getByTestId("test-run-would-mention")).toHaveText(
+      "Упомянул бы: никого",
+    );
+    await expect(section.getByTestId("test-run-presses-count")).toHaveText(
+      "До Muster дошло 1 нажатие.",
+    );
+    await section.getByRole("button", { name: "Дальше: Новый алерт" }).tap();
+    await expect(titles).toHaveText(["Создан: Отправлено", "Новый алерт: Отправлено"]);
+    await expect(section.getByRole("button", { name: "Дальше: Подтверждение" })).toBeVisible();
+    await isBelow(steps.nth(0), steps.nth(1));
+    await expect(section.locator("details[open]")).toHaveCount(0);
+    await expectNoHorizontalScroll(page);
+    await shot(page, "s237-phone-ru-360");
+    await section.getByRole("button", { name: "Завершить тест" }).tap();
+    await expect(section.getByTestId("test-run-ended")).toHaveText(
+      "Тест завершён. Его тестовые сообщения остаются в месте доставки.",
+    );
+    await expectNoHorizontalScroll(page);
+  } finally {
+    await adminLanguage("en");
+    const cleanup = await adminApi();
+    try {
+      await removeNamed(cleanup, "/api/v1/destinations", name, "?limit=500");
     } finally {
       await cleanup.dispose();
     }
