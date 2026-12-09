@@ -31,13 +31,15 @@ import (
 // contacts as they are, in one read-only transaction, which a write would fail, and decides each step by the functions
 // the running engine takes — stepSkip, pageable, repeatTo, destinationSkip, teamOf, gatewaySkip and contactSkip,
 // notificationrules.Plan over the rule a run would take, delivery's targets of a Page and groups.MentionOutcome — never
-// by a copy, so that a change of the engine changes the play. Its moments are the start plus the waits: no clock is
-// read for them and none moves. Every firing of a play is on time, so no step is held as a late firing holds it
-// (walk.holdFor). The passes of a repeat after its first are folded into one entry with their count: only the steps
-// of the first pass are decided, and those of the folded passes count toward MaxStepsPerRun as a run counts them,
-// since a step skipped or made takes as long and counts the same. A chain runs out after its last step or at
-// MaxStepsPerRun, as a run does, and the Alert Group would be Unclaimed once the last chain played ran out
-// (C-32.FR-7). A chain that several plays name runs once with all their origins as its sources (P-70).
+// by a copy, so that a change of the engine changes the play. A step that Pages people shows a Page only where their
+// rules Mention someone at once, naming those, as the engine makes it; each later Mention and each call is an action of
+// a rule at its own moment. Its moments are the start plus the waits: no clock is read for them and none moves. Every
+// firing of a play is on time, so no step is held as a late firing holds it (walk.holdFor). The passes of a repeat
+// after its first are folded into one entry with their count: only the steps of the first pass are decided, and those
+// of the folded passes count toward MaxStepsPerRun as a run counts them, since a step skipped or made takes as long
+// and counts the same. A chain runs out after its last step or at MaxStepsPerRun, as a run does, and the Alert Group
+// would be Unclaimed once the last chain played ran out (C-32.FR-7). A chain that several plays name runs once with
+// all their origins as its sources (P-70).
 
 // The kinds of an entry of a play's timeline (ChainPlayEntry).
 const (
@@ -176,7 +178,7 @@ type Player struct {
 // PlayerConfig is what a play reads: the main pool, in whose read-only transaction it reads everything, the On-call of
 // the Schedules, the Notification gateways and the contacts there, where Pages go, and the Notification rules. Without
 // OnCalls a Schedule has no gap and Pages no one; without Calls a call reaches no one; without Targets a Page has no
-// Destination; without Rules a Page makes no action of a rule.
+// Destination; without Rules nobody is Paged by Mention, as the engine Pages nobody without its rule runs.
 type PlayerConfig struct {
 	DB      db.Beginner
 	OnCalls OnCalls
@@ -668,35 +670,53 @@ func (r *playReads) destination(ctx context.Context, id int64) (PlayDestination,
 	return d, nil
 }
 
-// page is the Page of the On-call or of the people of the step st at at (Pages.makeStep): the Page naming them in
-// the Threads of the chain's Destinations, then for each person the actions of their rule of the step's importance
-// at their own times (notificationrules.Plan): each Mention, with the person not reached by it and why
-// (groups.MentionOutcome), and each call.
+// page is the step st that Pages the On-call or people at at as Pages.makeStep makes it: the run of each person's rule
+// of the step's importance (notificationrules.Plan over EffectiveAt), whose Mentions due at once are one Page of the
+// step naming those people in the Threads of the chain's Destinations — none when no rule Mentions anyone at once, as
+// Started.Mentioned is then empty, such as a rule that begins with a wait or only calls —, then each action of each
+// rule at its own time: each Mention, with the person not reached by it and why (groups.MentionOutcome), and each
+// call. Without the rules nobody is Paged, as the engine Pages nobody without its rule runs; the Destinations are read
+// only when a rule Mentions.
 func (c *chainPlay) page(ctx context.Context, st runStep, target *PlayTarget, people []person, at time.Time) error {
-	ids := make([]int64, len(people))
-	for i, x := range people {
-		ids[i] = x.id
-	}
-	targets, err := c.targets(ctx, groups.PageRequest{People: ids})
-	if err != nil {
-		return err
-	}
-	dests, err := c.destinations(ctx, targets)
-	if err != nil {
-		return err
-	}
-	e := c.entry(st, PlayPage)
-	e.Importance, e.Target, e.Destinations = st.Importance, target, dests
-	c.add(at, e)
-	if c.r.p.rules == nil {
+	if c.r.p.rules == nil || len(people) == 0 {
 		return nil
 	}
-	for _, x := range people {
+	plans := make([][]notificationrules.Moment, len(people))
+	ids := make([]int64, len(people))
+	var mentioned []UserRef
+	mentions := false
+	for i, x := range people {
 		actions, err := c.r.p.rules.EffectiveAt(ctx, c.r.tx, x.id, st.Importance)
 		if err != nil {
 			return err
 		}
-		for _, m := range notificationrules.Plan(actions, at) {
+		plans[i], ids[i] = notificationrules.Plan(actions, at), x.id
+		for _, m := range plans[i] {
+			mentions = mentions || m.Mentions > 0
+		}
+		if len(plans[i]) > 0 && plans[i][0].At.Equal(at) && plans[i][0].Mentions > 0 {
+			mentioned = append(mentioned, x.ref)
+		}
+	}
+	var targets []groups.PageTarget
+	var dests []PlayDestination
+	if mentions {
+		var err error
+		if targets, err = c.targets(ctx, groups.PageRequest{People: ids}); err != nil {
+			return err
+		}
+		if dests, err = c.destinations(ctx, targets); err != nil {
+			return err
+		}
+	}
+	if len(mentioned) > 0 {
+		target.People = mentioned
+		e := c.entry(st, PlayPage)
+		e.Importance, e.Target, e.Destinations = st.Importance, target, dests
+		c.add(at, e)
+	}
+	for i, x := range people {
+		for _, m := range plans[i] {
 			if m.Mentions > 0 {
 				c.mention(st, x, dests, targets, m.At)
 			}
