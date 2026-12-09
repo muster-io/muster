@@ -3,7 +3,8 @@
 
 // The Test panel of the Destination page against `muster dev` and its fake Mattermost server and fake receiver:
 // Verification steps 1 to 4, 6 and 7 of its story. "alerts" → "Test" → "Example" → "Send test message" shows
-// "Message: Sent" and "Button press: Button presses reach Muster.", and the press error that names
+// "Message: Sent" and "Button press: Button presses reach Muster.", with the step-by-step test beside it, not started,
+// and the press error that names
 // AllowedUntrustedInternalConnections once the fake no longer allows Muster's address, translated by its code with the
 // server's text, which names the ingest address, as its detail. The template-mode webhook "chat"
 // shows "Create: Sent" with the extracted id and its Secret as [redacted]; the events-mode webhook "auto" shows
@@ -271,6 +272,11 @@ test("tests a Mattermost Destination and its button press, and ends its Broken s
   await expect(
     page.getByTestId("test-step").first().getByTestId("rendered-header").first(),
   ).toHaveText("Authorization: Bearer [redacted]");
+  // Beside "Send test message" stands the step-by-step test, which the one-message test does not start.
+  const stepTest = page.getByTestId("destination-step-test");
+  await expect(stepTest.getByRole("heading", { name: "Step-by-step test" })).toBeVisible();
+  await expect(stepTest.getByRole("button", { name: "Start", exact: true })).toBeVisible();
+  await expect(stepTest.getByTestId("test-run-step")).toHaveCount(0);
   await shot(page, "destination-test-mattermost");
 
   // 2. The fake server does not allow Muster's address: the press does not reach Muster.
