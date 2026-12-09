@@ -103,11 +103,11 @@ func TestAttachWebhookEventsOnPostgreSQL(t *testing.T) {
 		defer l.groups.SetRerender(l.svc.Enqueue)
 		ivan := l.alice
 		ivan.Permissions = append(slices.Clone(ivan.Permissions), groups.PermissionAttach)
-		l.fire(t, "{}:{alertname=\"Main\"}", "Main")
-		l.fire(t, "{}:{alertname=\"Kept\"}", "Kept")
-		l.fire(t, "{}:{alertname=\"Gone\"}", "Gone")
-		l.fire(t, "{}:{alertname=\"Alone\"}", "Alone")
-		if n := l.count(t, `SELECT count(*) FROM alert_groups WHERE title IN ('Main', 'Kept', 'Gone', 'Alone')`); n != 4 {
+		l.fire(t, "attach-main", "Main")
+		l.fire(t, "attach-kept", "Kept")
+		l.fire(t, "attach-gone", "Gone")
+		l.fire(t, "attach-alone", "Alone")
+		if n := l.count(t, `SELECT count(*) FROM alert_groups WHERE title ~ '^(Main|Kept|Gone|Alone)'`); n != 4 {
 			var failed string
 			_ = l.d.Pool.QueryRow(t.Context(), `SELECT coalesce(string_agg(processing_error, '; '), '')
 				FROM stored_snapshots WHERE state = 'failed'`).Scan(&failed)
