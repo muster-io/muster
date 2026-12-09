@@ -20,6 +20,7 @@ import (
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/destinations/dbgen"
+	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messages"
@@ -144,13 +145,15 @@ type TestRun struct {
 
 // TestRunStep is a step made or tried (DestinationTestStepResult): its name, its requests masked, whom it would
 // mention — nil for a Quiet step — the buttons the Test message shows after it, and when it was made, on the business
-// clock. It is stored as JSON in the run's results.
+// clock. It is stored as JSON in the run's results, with State, what the Destination type's Stepper keeps after it for
+// the next step (delivery.StepOutcome.State), which no read shows.
 type TestRunStep struct {
 	Name         string                `json:"name"`
 	Requests     []delivery.TestStep   `json:"requests"`
 	WouldMention *WouldMention         `json:"would_mention"`
 	Buttons      []delivery.StepButton `json:"buttons"`
 	MadeAt       time.Time             `json:"made_at"`
+	State        json.RawMessage       `json:"state,omitempty"`
 }
 
 // OK reports whether the step succeeded.
@@ -180,6 +183,15 @@ type run struct {
 	createdAt   time.Time
 	lastStepAt  time.Time
 	destination string
+}
+
+// state is what the Stepper kept after the last step the run made, which succeeded: nil before the first. A step that
+// failed and is made again starts from it, not from what the failed try kept.
+func (r run) state() json.RawMessage {
+	if r.stepNumber < 1 || r.stepNumber > len(r.results) {
+		return nil
+	}
+	return r.results[r.stepNumber-1].State
 }
 
 // view is the run as a read gives it.
@@ -499,14 +511,20 @@ func (t *TestRuns) make(ctx, send context.Context, q RunQueries, r Requester, d 
 		return madeStep{}, err
 	}
 	would := wouldMention(d.MentionEntries, plan, in.Source.Teams, owner, absent)
+	state := rn.state()
 	sctx, _ := outbound.StartCheck(send, outbound.CheckTest, d.ID)
-	out, err := stepper.Step(sctx, delivery.StepInput{Destination: in.Destination, Step: name, Source: src,
-		People: people, MessageRef: rn.messageRef, WouldMention: messages.WouldMentionLine(src.Route.Language,
-			would.Names())})
+	out, err := stepper.Step(sctx, delivery.StepInput{Destination: in.Destination, Run: rn.publicID, Step: name,
+		Source: src, People: people, Actor: groups.Actor{Kind: r.Actor.Kind, Transport: r.Transport, Person: r.Actor,
+			Address: r.Address}, MessageRef: rn.messageRef, WouldMention: messages.WouldMentionLine(src.Route.Language,
+			would.Names()), Now: now, State: state})
 	if err != nil {
 		return madeStep{}, fmt.Errorf("make the step %s of test run %s: %w", name, rn.publicID, err)
 	}
-	res := TestRunStep{Name: name, Requests: out.Requests, WouldMention: would, Buttons: out.Buttons, MadeAt: now}
+	if out.State != nil {
+		state = out.State
+	}
+	res := TestRunStep{Name: name, Requests: out.Requests, WouldMention: would, Buttons: out.Buttons, MadeAt: now,
+		State: state}
 	if res.Requests == nil {
 		res.Requests = []delivery.TestStep{}
 	}

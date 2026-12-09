@@ -4255,7 +4255,11 @@ func (e TestMessageButtonMessage) Valid() bool {
 
 // Defines values for TestRunRequestName.
 const (
+	TestRunRequestNameCreate        TestRunRequestName = "create"
+	TestRunRequestNameEvent         TestRunRequestName = "event"
 	TestRunRequestNameMessage       TestRunRequestName = "message"
+	TestRunRequestNameOpenThread    TestRunRequestName = "open_thread"
+	TestRunRequestNamePointerReply  TestRunRequestName = "pointer_reply"
 	TestRunRequestNameReplyInThread TestRunRequestName = "reply_in_thread"
 	TestRunRequestNameUpdate        TestRunRequestName = "update"
 )
@@ -4263,7 +4267,15 @@ const (
 // Valid indicates whether the value is a known member of the TestRunRequestName enum.
 func (e TestRunRequestName) Valid() bool {
 	switch e {
+	case TestRunRequestNameCreate:
+		return true
+	case TestRunRequestNameEvent:
+		return true
 	case TestRunRequestNameMessage:
+		return true
+	case TestRunRequestNameOpenThread:
+		return true
+	case TestRunRequestNamePointerReply:
 		return true
 	case TestRunRequestNameReplyInThread:
 		return true
@@ -9087,10 +9099,10 @@ type OutgoingWebhookEvent struct {
 	// Page The Page, only on `paged` and `page_not_delivered`.
 	Page *WebhookPage `json:"page,omitempty"`
 
-	// Sequence The lifecycle event number of the Alert Group, kept across retries. It grows with every lifecycle event of the Alert Group but may have gaps, and for a Destination added to the Route later it does not start at 1; receivers rely only on "greater means newer". 0 on the `test` event.
+	// Sequence The lifecycle event number of the Alert Group, kept across retries. It grows with every lifecycle event of the Alert Group but may have gaps, and for a Destination added to the Route later it does not start at 1; receivers rely only on "greater means newer". 0 on the `test` event; on an event of a step-by-step test, the number of its step, 1 to 8.
 	Sequence int `json:"sequence"`
 
-	// Test True only on the `test` event, which carries an example or recent Alert Group and belongs to no Alert Group's order.
+	// Test True only on the `test` event, which carries an example or recent Alert Group and belongs to no Alert Group's order, and on the events of a step-by-step test of the Destination (C-42.FR-2), one per step, each named as the lifecycle event its step stands for — `created`, `alerts_added`, `acknowledged`, `reminder`, `takeover`, `snoozed`, `resolved`, `unresolved` — Quiet, without Mentions, about the test's Alert Group, which belongs to no Alert Group's order either; the example people who acknowledge or take over in such a test are no Users, so its Alert Group then has no `owner`.
 	Test    *bool                       `json:"test,omitempty"`
 	Version OutgoingWebhookEventVersion `json:"version"`
 }
@@ -11475,7 +11487,10 @@ type TestRunRequest struct {
 	// ErrorClass How a delivery attempt ended. `limited`: no limiter token was free within `delivery.interactive_budget`, so nothing was sent (a test only; the attempt did not reach the remote side).
 	ErrorClass DeliveryErrorClass `json:"error_class"`
 
-	// Name `message` — the Root message posted by the step `created`; `update` — an edit of it; `reply_in_thread` — a Thread reply under it.
+	// Extracted The values the extraction rules of an outgoing webhook's "create" or "open thread" request found in its answer, which the later steps of the run read as delivery's requests do; masked.
+	Extracted *map[string]string `json:"extracted,omitempty"`
+
+	// Name `message` — the Root message posted by the step `created`, or posted again by a later step once a Bridge Root message is past its bridge's edit window; `update` — an edit of it, the "update" request of an outgoing webhook; `reply_in_thread` — a Thread reply under it, the "reply in thread" request of an outgoing webhook; `pointer_reply` — the reply under a Bridge Root message posted again, which links to the new one; `event` — the event of an outgoing webhook in the events mode; `create` and `open_thread` — the "create" and "open thread" requests of an outgoing webhook in the template mode.
 	Name TestRunRequestName `json:"name"`
 
 	// Request A request as it would be or was sent, with Secrets, the Signing secret and tokens masked.
@@ -11486,7 +11501,7 @@ type TestRunRequest struct {
 	ResponseStatus nullable.Nullable[int]    `json:"response_status,omitempty"`
 }
 
-// TestRunRequestName `message` — the Root message posted by the step `created`; `update` — an edit of it; `reply_in_thread` — a Thread reply under it.
+// TestRunRequestName `message` — the Root message posted by the step `created`, or posted again by a later step once a Bridge Root message is past its bridge's edit window; `update` — an edit of it, the "update" request of an outgoing webhook; `reply_in_thread` — a Thread reply under it, the "reply in thread" request of an outgoing webhook; `pointer_reply` — the reply under a Bridge Root message posted again, which links to the new one; `event` — the event of an outgoing webhook in the events mode; `create` and `open_thread` — the "create" and "open thread" requests of an outgoing webhook in the template mode.
 type TestRunRequestName string
 
 // TestRunStepName A step of a step-by-step test, in their order (C-42.FR-2): `created` — the Root message, Loud; `new_alert` — a second Alert joins, Loud: an edit and a Thread reply; `acknowledge` — by the person who runs the test as the Owner, or by "Example person" when a Service account runs it: an edit; `reminder` — a Thread reply to the Owner with "Still on it" and "Unack", Loud; `takeover` — by "Example person" ("Second example person" for a Service account), Loud: an edit and a Thread reply; `snooze` — for the first Snooze duration of the Destination's button set, or 1 hour: an edit; `resolve` — by the person who runs the test: an edit; `unresolve` — Firing again without an Owner: an edit.

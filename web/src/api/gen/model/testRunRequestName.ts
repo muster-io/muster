@@ -4,7 +4,7 @@
  */
 
 /**
- * `message` — the Root message posted by the step `created`; `update` — an edit of it; `reply_in_thread` — a Thread reply under it.
+ * `message` — the Root message posted by the step `created`, or posted again by a later step once a Bridge Root message is past its bridge's edit window; `update` — an edit of it, the "update" request of an outgoing webhook; `reply_in_thread` — a Thread reply under it, the "reply in thread" request of an outgoing webhook; `pointer_reply` — the reply under a Bridge Root message posted again, which links to the new one; `event` — the event of an outgoing webhook in the events mode; `create` and `open_thread` — the "create" and "open thread" requests of an outgoing webhook in the template mode.
  */
 export type TestRunRequestName = typeof TestRunRequestName[keyof typeof TestRunRequestName];
 
@@ -13,4 +13,8 @@ export const TestRunRequestName = {
   message: 'message',
   update: 'update',
   reply_in_thread: 'reply_in_thread',
+  pointer_reply: 'pointer_reply',
+  event: 'event',
+  create: 'create',
+  open_thread: 'open_thread',
 } as const;

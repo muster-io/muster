@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -34,24 +35,32 @@ const (
 	RootEdit   RootChange = "edit"
 )
 
-// The names of the requests of a step (TestStep.name): the Root message posted by the step created, an edit of it,
-// and a Thread reply under it.
+// The names of the requests of a step (TestStep.name): the Root message posted by the step created — or posted again
+// past a bridge's edit window — an edit of it, and a Thread reply under it; the pointer reply under a Root message
+// that a bridge's edit window replaced; and an outgoing webhook's event of the events mode and its "create" and "open
+// thread" requests of the template mode, whose "update" and "reply in thread" are update and reply_in_thread.
 const (
-	RequestMessage = "message"
-	RequestUpdate  = "update"
-	RequestReply   = "reply_in_thread"
+	RequestMessage    = "message"
+	RequestUpdate     = "update"
+	RequestReply      = "reply_in_thread"
+	RequestPointer    = "pointer_reply"
+	RequestEvent      = "event"
+	RequestCreate     = "create"
+	RequestOpenThread = "open_thread"
 )
 
 // StepPlan is what a step of a run sends, from the lifecycle event it stands for (the Loud and Quiet table, C-09.FR-22,
 // C-10.FR-15, C-17.FR-11): the change of the Root message, whether a Thread reply follows it, whether the step is Loud,
-// the symbolic Mentions of its event, whom its Test message names after "Would mention:" instead (C-42.FR-4), and the
-// Loud event of a Route that governs its row (C-36.FR-2), none for a row that stays Loud on every Route.
+// the symbolic Mentions of its event, whom its Test message names after "Would mention:" instead (C-42.FR-4), the
+// Loud event of a Route that governs its row (C-36.FR-2), none for a row that stays Loud on every Route, and the
+// lifecycle event itself, whose name an outgoing webhook's event and request carry (C-15.FR-2).
 type StepPlan struct {
 	Root       RootChange
 	Reply      bool
 	Loud       bool
 	Mentions   []string
 	GovernedBy groups.Mention
+	Event      groups.Event
 }
 
 // stepPlans are the plans of the steps: created posts the Root message Loud, as new_alert_group; new_alert, a second
@@ -61,15 +70,16 @@ type StepPlan struct {
 // the Takeover stay Loud on every Route.
 var stepPlans = map[string]StepPlan{
 	messages.StepCreated: {Root: RootCreate, Loud: true, Mentions: []string{mentions.KindNewAlertGroup},
-		GovernedBy: groups.MentionNewAlertGroup},
+		GovernedBy: groups.MentionNewAlertGroup, Event: groups.EventCreated},
 	messages.StepNewAlert: {Root: RootEdit, Reply: true, Loud: true, Mentions: []string{mentions.KindNewAlerts},
-		GovernedBy: groups.MentionNewAlerts},
-	messages.StepAcknowledge: {Root: RootEdit},
-	messages.StepReminder:    {Reply: true, Loud: true, Mentions: []string{mentions.Owner}},
-	messages.StepTakeover:    {Root: RootEdit, Reply: true, Loud: true, Mentions: []string{mentions.PreviousOwner}},
-	messages.StepSnooze:      {Root: RootEdit},
-	messages.StepResolve:     {Root: RootEdit},
-	messages.StepUnresolve:   {Root: RootEdit},
+		GovernedBy: groups.MentionNewAlerts, Event: groups.EventAlertsAdded},
+	messages.StepAcknowledge: {Root: RootEdit, Event: groups.EventAcknowledged},
+	messages.StepReminder:    {Reply: true, Loud: true, Mentions: []string{mentions.Owner}, Event: groups.EventReminder},
+	messages.StepTakeover: {Root: RootEdit, Reply: true, Loud: true, Mentions: []string{mentions.PreviousOwner},
+		Event: groups.EventTakeover},
+	messages.StepSnooze:    {Root: RootEdit, Event: groups.EventSnoozed},
+	messages.StepResolve:   {Root: RootEdit, Event: groups.EventResolved},
+	messages.StepUnresolve: {Root: RootEdit, Event: groups.EventUnresolved},
 }
 
 // PlanOf is the plan of the step, false for no step of a run.
@@ -100,17 +110,22 @@ func (p StepPlan) FirstRequest() string {
 	return RequestReply
 }
 
-// StepInput is one step of a run for a Stepper: the Destination, the step, its Alert Group as the step leaves it
-// (messages.TestStepSource), the people the steps name, the Root message's identifier in its messenger once the step
-// created posted it, and WouldMention, the line a Loud step writes where its Mentions would stand
-// (messages.WouldMentionLine), empty for none.
+// StepInput is one step of a run for a Stepper: the Destination, the run's public_id, the step, its Alert Group as the
+// step leaves it (messages.TestStepSource), the people the steps name and who makes the step, the Root message's
+// identifier in its messenger once the step created posted it, WouldMention, the line a Loud step writes where its
+// Mentions would stand (messages.WouldMentionLine), empty for none, the business time of the step, and State, what
+// the Stepper kept after the last step the run made (StepOutcome.State), nil before the first.
 type StepInput struct {
 	Destination  Destination
+	Run          string
 	Step         string
 	Source       *messages.Source
 	People       messages.TestPeople
+	Actor        groups.Actor
 	MessageRef   string
 	WouldMention string
+	Now          time.Time
+	State        []byte
 }
 
 // PostCopy is the id of the automatic copy of the channel post p.PostID of the channel p.ChannelChatID in the
@@ -146,14 +161,18 @@ const (
 )
 
 // StepOutcome is a step made or tried: each request in order, masked as a Destination test shows them, the Root
-// message's identifier — the one the step created posted, else the run's — the buttons the Test message shows after
-// the step, and whether it sent anything, which is what the Audit log records: false when every request was limited
-// or refused before it left, or failed before any, such as when the Destination's Connection could not be read.
+// message's identifier — the one the step created posted, or a step posted again past a bridge's edit window, else the
+// run's — the buttons the Test message shows after the step, whether it sent anything, which is what the Audit log
+// records: false when every request was limited or refused before it left, or failed before any, such as when the
+// Destination's Connection could not be read; and State, what the Stepper keeps for the run's next step — a Bridge's
+// thread_ref and edit window, an outgoing webhook's extracted values — nil to keep the run's. The run keeps the State of
+// a step that succeeded only: a step made again starts from the State of the step before it.
 type StepOutcome struct {
 	Requests   []TestStep
 	MessageRef string
 	Buttons    []StepButton
 	Sent       bool
+	State      []byte
 }
 
 // OK reports whether the step had requests and each succeeded; a step that did not is made again by the next call.

@@ -29,9 +29,11 @@ const (
 
 // Why an entry would mention nobody (WouldMentionReason). In every messenger a person without an Account link in the
 // Destination's identity space is no_account_link, and a target the Destination's Connection cannot mention — a Slack
-// user group without usergroups:read, a group in Telegram — mention_unavailable; in Telegram a person whom the last
-// Destination check saw outside the discussion group is not_in_discussion_group for a Mention in a Thread reply, which
-// reaches only the group's members (F-014).
+// user group without usergroups:read, a group in Telegram, a group or a mention of everyone that a bridge's info does
+// not declare — mention_unavailable; in Telegram a person whom the last Destination check saw outside the discussion
+// group is not_in_discussion_group for a Mention in a Thread reply, which reaches only the group's members (F-014). An
+// outgoing webhook takes every person as data, by their login, so that only a deleted target, a Team without anyone
+// on call and the Teams from the label of a source without Teams mention nobody there.
 const (
 	ReasonNoAccountLink        = "no_account_link"
 	ReasonDeleted              = "deleted"

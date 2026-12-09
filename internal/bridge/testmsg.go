@@ -41,12 +41,14 @@ type TestRenderer interface {
 	TestRoot(src *messages.Source, markup messages.Markup, destination string) messages.Rendered
 }
 
-// Tester is the Destination test and the preview of Bridge Destinations, on the interactive path Path, the test within
-// Budget (delivery.interactive_budget; zero is delivery.InteractiveBudget), timed on the real clock Real.
+// Tester is the Destination test, the preview and the steps of the test runs of Bridge Destinations (teststeps.go), on
+// the interactive path Path, each request within Budget (delivery.interactive_budget; zero is
+// delivery.InteractiveBudget), timed on the real clock Real. Steps renders the messages of a step of a run.
 type Tester struct {
 	Adapter  *Adapter
 	Path     Path
 	Renderer TestRenderer
+	Steps    StepRenderer
 	Budget   time.Duration
 	Real     clock.Clock
 }

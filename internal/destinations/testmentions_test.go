@@ -248,3 +248,55 @@ func TestWouldMentionTelegramAndSlack(t *testing.T) {
 		t.Errorf("names %v", w.Names())
 	}
 }
+
+// TestWouldMentionBridgeAndWebhook is C-42.FR-4 and AC-4 for a Bridge and an outgoing webhook: through a bridge, a
+// person without an Account link in the Identity space of its Connection would mention nobody (no_account_link), and so
+// would a group or a mention of everyone that its info does not declare (mention_unavailable, their entries showing
+// bridge_no_group_mentions and bridge_not_declared); an outgoing webhook takes every person as data, by their login,
+// the Owner of a Reminder too. Neither has a discussion group.
+func TestWouldMentionBridgeAndWebhook(t *testing.T) {
+	olga := mentionEntry(mentions.EntryTarget{Kind: mentions.TargetUser, UserID: "SRAAAAAAAAAAA1"}, nil,
+		resolution(nil, mentions.Resolved{Kind: mentions.TargetUser, Name: "olga", UserID: 5}))
+	olga.User = &mentions.UserRef{ID: 5, Name: "Olga", Login: "olga"}
+	alice := mentionEntry(mentions.EntryTarget{Kind: mentions.TargetUser, UserID: "SRAAAAAAAAAAA2"}, nil,
+		resolution(nil, mentions.Resolved{Kind: mentions.TargetUser, Name: "u-alice", Linked: true, UserID: 6}))
+	alice.User = &mentions.UserRef{ID: 6, Name: "Alice", Login: "alice"}
+	group := mentionEntry(mentions.EntryTarget{Kind: mentions.TargetGroup, Group: "ops"}, nil)
+	group.Available, group.UnavailableReason = false, mentions.ReasonBridgeNoGroupMentions
+	here := mentionEntry(mentions.EntryTarget{Kind: mentions.TargetEveryone, Everyone: "here"}, nil)
+	here.Available, here.UnavailableReason = false, mentions.ReasonBridgeNotDeclared
+	show := func(w *WouldMention) []string {
+		var out []string
+		for _, e := range w.Entries {
+			out = append(out, e.Kind+":"+e.Name+":"+e.Reason)
+		}
+		return out
+	}
+	newAlert := plan(t, messages.StepNewAlert)
+	if inDiscussionGroup(TypeBridge, newAlert) || inDiscussionGroup(TypeWebhook, newAlert) {
+		t.Error("a discussion group of a bridge or a webhook")
+	}
+	bridge := wouldMention([]mentions.Entry{olga, alice, group, here}, plan(t, messages.StepCreated), nil, TestOwner{},
+		nil)
+	if got := show(bridge); !slices.Equal(got, []string{"user:olga:no_account_link", "user:u-alice:",
+		"group:ops:mention_unavailable", "everyone:here:mention_unavailable"}) {
+		t.Errorf("bridge %q", got)
+	}
+	if !slices.Equal(bridge.Names(), []string{"u-alice"}) {
+		t.Errorf("bridge names %v", bridge.Names())
+	}
+	// An outgoing webhook resolves every person as linked, by their login (mentions.describe), and the Owner the same
+	// (GetTestRunUser).
+	olga.ResolvesTo = []mentions.Resolution{resolution(nil, mentions.Resolved{Kind: mentions.TargetUser, Name: "olga",
+		Linked: true, UserID: 5})}
+	ops := mentionEntry(mentions.EntryTarget{Kind: mentions.TargetGroup, Group: "ops"}, nil)
+	hook := wouldMention([]mentions.Entry{olga, ops}, newAlert, nil, TestOwner{}, nil)
+	if got := show(hook); !slices.Equal(got, []string{"user:olga:", "group:ops:"}) {
+		t.Errorf("webhook %q", got)
+	}
+	owner := TestOwner{Name: "Anna", Username: "anna", Linked: true, UserID: 1}
+	if got := show(wouldMention(nil, plan(t, messages.StepReminder), nil, owner, nil)); !slices.Equal(got,
+		[]string{"owner:anna:"}) {
+		t.Errorf("webhook reminder %q", got)
+	}
+}

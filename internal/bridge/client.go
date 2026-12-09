@@ -329,9 +329,16 @@ func (c *Client) postMessage(ctx context.Context, class outbound.Class, key stri
 // Mentions and is always Quiet.
 func (c *Client) EditMessage(ctx context.Context, class outbound.Class, messageID string, in gen.MessageContent) (
 	gen.MessageEdited, Result) {
-	var out gen.MessageEdited
-	_, r := c.do(ctx, class, "editMessage", http.MethodPatch, "messages/"+Segment(messageID), nil, in, &out)
+	out, _, r := c.editMessage(ctx, class, messageID, in)
 	return out, r
+}
+
+// editMessage is EditMessage that also returns the outbound result, whose answer a step of a test run shows.
+func (c *Client) editMessage(ctx context.Context, class outbound.Class, messageID string, in gen.MessageContent) (
+	gen.MessageEdited, outbound.Result, Result) {
+	var out gen.MessageEdited
+	res, r := c.do(ctx, class, "editMessage", http.MethodPatch, "messages/"+Segment(messageID), nil, in, &out)
+	return out, res, r
 }
 
 // ReplyInThread calls replyInThread (C-22.FR-6): it posts the reply in into the Thread of the message messageID with
@@ -339,13 +346,20 @@ func (c *Client) EditMessage(ctx context.Context, class outbound.Class, messageI
 // thread_ref of 1 to 512 characters each is invalid.
 func (c *Client) ReplyInThread(ctx context.Context, class outbound.Class, messageID, key string,
 	in gen.ThreadReplyInput) (gen.ThreadReplyPosted, Result) {
+	out, _, r := c.replyInThread(ctx, class, messageID, key, in)
+	return out, r
+}
+
+// replyInThread is ReplyInThread that also returns the outbound result, whose answer a step of a test run shows.
+func (c *Client) replyInThread(ctx context.Context, class outbound.Class, messageID, key string,
+	in gen.ThreadReplyInput) (gen.ThreadReplyPosted, outbound.Result, Result) {
 	var out gen.ThreadReplyPosted
-	_, r := c.do(ctx, class, "replyInThread", http.MethodPost, "messages/"+Segment(messageID)+"/thread-replies",
+	res, r := c.do(ctx, class, "replyInThread", http.MethodPost, "messages/"+Segment(messageID)+"/thread-replies",
 		idempotency(key), in, &out)
 	if r.OK() && (!validID(out.MessageId) || !validID(out.ThreadRef)) {
-		return gen.ThreadReplyPosted{}, notExpected(r.Status, "POST messages/{message_id}/thread-replies")
+		return gen.ThreadReplyPosted{}, res, notExpected(r.Status, "POST messages/{message_id}/thread-replies")
 	}
-	return out, r
+	return out, res, r
 }
 
 // DeleteMessage calls deleteMessage in class: it deletes the message messageID of the bot, and a message that no

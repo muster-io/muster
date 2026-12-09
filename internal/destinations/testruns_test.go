@@ -216,6 +216,8 @@ type fakeStepper struct {
 	unsent  bool
 	during  func()
 	ins     []delivery.StepInput
+	// states are the States the steps keep, the next first; an empty one keeps none.
+	states []string
 	// cancelled is whether the context of the last step was cancelled once during ran.
 	cancelled bool
 }
@@ -243,6 +245,12 @@ func (f *fakeStepper) Step(ctx context.Context, in delivery.StepInput) (delivery
 	}
 	if in.Step == messages.StepCreated && out.OK() {
 		out.MessageRef = "post-1"
+	}
+	if len(f.states) > 0 {
+		if f.states[0] != "" {
+			out.State = []byte(f.states[0])
+		}
+		f.states = f.states[1:]
 	}
 	return out, nil
 }
@@ -422,6 +430,45 @@ func TestTestRunFailedStep(t *testing.T) {
 	got, _ = e.tr.Get(t.Context(), "DSAAAAAAAAAAA1", run.PublicID)
 	if got.NextStep != messages.StepAcknowledge || len(got.Steps) != 2 || !got.Steps[1].OK() {
 		t.Errorf("after the retry %+v", got)
+	}
+}
+
+// TestTestRunState is C-42.FR-2 and FR-3 for the Steppers that keep something of their Root message between steps — a
+// Bridge's thread_ref and edit window, an outgoing webhook's extracted values: each step is given the run, who makes
+// it, its business time and the State the last step that succeeded kept; a failed step's State is not given to the
+// step made again, and a step that keeps none keeps the run's, stored with its result.
+func TestTestRunState(t *testing.T) {
+	e := newRunEnv(t)
+	e.stepper.states = []string{`{"n":1}`, `{"n":2}`, "", `{"n":4}`, ""}
+	run, err := e.tr.Create(t.Context(), saver, "DSAAAAAAAAAAA1", Source{Kind: SourceExample}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Advance(time.Minute)
+	e.stepper.classes = [][]string{{"transient"}}
+	if st := e.step(t, run.PublicID); st.OK() {
+		t.Fatalf("failed %+v", st)
+	}
+	for range 3 {
+		e.clock.Advance(time.Minute)
+		if st := e.step(t, run.PublicID); !st.OK() {
+			t.Fatalf("step %+v", st)
+		}
+	}
+	var got []string
+	for i, in := range e.stepper.ins {
+		got = append(got, string(in.State))
+		if in.Run != run.PublicID || in.Actor.Person.ID != saver.Actor.ID || in.Actor.Transport != saver.Transport ||
+			!in.Now.Equal(t0.Add(time.Duration(i)*time.Minute)) {
+			t.Errorf("step %d: run %q, actor %+v, now %v", i, in.Run, in.Actor, in.Now)
+		}
+	}
+	if !slices.Equal(got, []string{"", `{"n":1}`, `{"n":1}`, `{"n":1}`, `{"n":4}`}) {
+		t.Errorf("states given %q", got)
+	}
+	read, err := e.tr.Get(t.Context(), "DSAAAAAAAAAAA1", run.PublicID)
+	if err != nil || len(read.Steps) != 4 || string(read.Steps[3].State) != `{"n":4}` {
+		t.Fatalf("read %+v %v", read, err)
 	}
 }
 
