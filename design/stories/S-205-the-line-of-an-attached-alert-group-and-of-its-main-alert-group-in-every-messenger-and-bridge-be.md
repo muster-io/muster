@@ -53,6 +53,7 @@ files_touched:
   - internal/slack/layout_test.go
   - test/e2e/attach_messages_test.go
   - test/e2e/bridge_layout_test.go
+  - test/e2e/slack_test.go
 acceptance:
   - "[C-37.FR-10, C-37.AC-1] Attaching `#1288` to `#1287` edits the Root message of `#1288` in the fake Mattermost server to \"Attached to #1287 PostgresPrimaryDown\" in the Route's language, with a link to the page of `#1287` in Muster and without buttons, Quietly, and posts one Quiet Thread reply \"Attached to #1287 by @ivan; it follows the status of #1287.\" with no Mention; the same holds in the fake Telegram server (an edit, which notifies nobody) and the fake Slack server, and the `layout` the fake bridge receives carries the same line as its one notice and the link to `#1287` as its one link, with no fields, labels, Alerts or people (`render_test.go`, `envelope_test.go`, `test/e2e/attach_messages_test.go`, `test/e2e/bridge_layout_test.go`)."
   - "[C-37.FR-10, C-37.AC-6] Detaching `#1290` while `#1287` is acknowledged by Ivan edits its Root message back to the layout of its status with the buttons of that status and of its Destination's button set (Unack, Resolve and Snooze), and posts a Quiet Thread reply \"Detached from #1287 by @ivan\", or for a system detach \"Detached from #1287: #1287 resolved by itself\"; a Bridge Root message past its edit window is republished as on a change of status, also when the status stays (`render_test.go`, `enqueue_test.go`, `editwindow_test.go`, `test/e2e/attach_messages_test.go`)."
