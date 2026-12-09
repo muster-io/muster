@@ -13,6 +13,7 @@ import (
 
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/messages"
+	"github.com/muster-io/muster/internal/outbound"
 )
 
 // stepsRunID is the public_id of the run of the steps.
@@ -248,6 +249,13 @@ func TestWebhookStepFailures(t *testing.T) {
 		t.Fatalf("a missing value %+v", out)
 	}
 
+	blocked := newStepsEnv(t)
+	policy, _ := outbound.ParsePolicy("strict", nil, nil)
+	blocked.a.Network.Policy = outbound.StaticPolicy(policy)
+	if out := blocked.step(t, messages.StepCreated); stepClasses(out) != "event:blocked" || out.Sent ||
+		len(blocked.ep.reqs) != 0 {
+		t.Errorf("blocked %+v", out)
+	}
 	e.tester.Path = limited{}
 	if out := e.step(t, messages.StepAcknowledge); stepClasses(out) != "update:limited" || out.Sent {
 		t.Errorf("limited %+v", out)

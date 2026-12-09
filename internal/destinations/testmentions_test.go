@@ -277,7 +277,7 @@ func TestWouldMentionBridgeAndWebhook(t *testing.T) {
 		t.Error("a discussion group of a bridge or a webhook")
 	}
 	bridge := wouldMention([]mentions.Entry{olga, alice, group, here}, plan(t, messages.StepCreated), nil, TestOwner{},
-		[]int64{6})
+		nil)
 	if got := show(bridge); !slices.Equal(got, []string{"user:olga:no_account_link", "user:u-alice:",
 		"group:ops:mention_unavailable", "everyone:here:mention_unavailable"}) {
 		t.Errorf("bridge %q", got)
