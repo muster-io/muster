@@ -73,9 +73,11 @@ func (e *attachMessages) mmLoud(channel, text string) bool {
 	})
 }
 
-// route creates the Route name for team to the Destinations of the three messengers, and the critical Destination
-// critical when it is not empty, without ack timeout and Reminders, in the language lang.
-func (e *attachMessages) route(name, team, lang, critical string) {
+// route creates the Route name for team to the Destinations of Mattermost and Slack, Telegram's with telegram, and the
+// critical Destination critical when it is not empty, without ack timeout and Reminders, in the language lang. The fake
+// Telegram server limits the messages of a chat per minute as Telegram does, so only the first scenario goes there:
+// the clock of a limit's retry after does not move in this test.
+func (e *attachMessages) route(name, team, lang, critical string, telegram bool) {
 	e.t.Helper()
 	var profiles struct {
 		Items []struct {
@@ -93,7 +95,11 @@ func (e *attachMessages) route(name, team, lang, critical string) {
 	calm(policy)
 	policy["language"] = lang
 	entries := []map[string]string{}
-	for _, d := range []string{e.mmDest, e.tgDest, e.slDest} {
+	dests := []string{e.mmDest, e.slDest}
+	if telegram {
+		dests = append(dests, e.tgDest)
+	}
+	for _, d := range dests {
 		entries = append(entries, map[string]string{"destination_id": d, "severity_condition": "any"})
 	}
 	if critical != "" {
@@ -279,10 +285,12 @@ func TestAttachMessages(t *testing.T) {
 		display_name, created_at) SELECT 1, 'AK0000000000S9', u.id, 'slack', c.id, '`+fakeslack.UserBob+`', 'bob',
 		u.name, now() FROM users u, connections c WHERE u.login = 'bob' AND c.public_id = '`+e.sl.conn+`'`)
 	critical := e.destination("critical", e.mmConn, fakemattermost.ChannelPaymentsCritical, nil, 50)
-	e.route("databases", "db", "en", "")
-	e.route("payments", "pay", "en", critical)
-	e.route("databases-ru", "dbru", "ru", "")
-	e.route("payments-ru", "payru", "ru", "")
+	e.route("databases", "db", "en", "", true)
+	e.route("payments", "pay", "en", "", true)
+	e.route("databases-later", "db2", "en", "", false)
+	e.route("payments-later", "pay2", "en", critical, false)
+	e.route("databases-ru", "dbru", "ru", "", false)
+	e.route("payments-ru", "payru", "ru", "", false)
 
 	gm := e.fire("m1", "PostgresPrimaryDown", "db", true)
 	ga := e.fire("a1", "CheckoutLatencyHigh", "pay", true)
@@ -405,13 +413,13 @@ func TestAttachMessages(t *testing.T) {
 
 	t.Run("a destination reached while attached", func(t *testing.T) {
 		e := e.on(t)
-		m2 := e.fire("m2", "PostgresReplicaLag", "db", true)
-		a2 := e.fire("a2", "CartErrors", "pay", true)
+		m2 := e.fire("m2", "PostgresReplicaLag", "db2", true)
+		a2 := e.fire("a2", "CartErrors", "pay2", true)
 		n2, na2 := e.number(m2), e.number(a2)
 		e.ack(e.bob, m2)
 		e.attach(a2, m2)
 		before := len(e.mmReplies(e.rootIn(na2, fakemattermost.ChannelAlerts).ID))
-		e.alert("a2", "b", e.labels("pay", "a2", "critical"), "")
+		e.alert("a2", "b", e.labels("pay2", "a2", "critical"), "")
 		e.notify("a2", "critical alert")
 		e.settle()
 		p := e.mmRoot(na2, fakemattermost.ChannelPaymentsCritical, fmt.Sprintf("Attached to #%d", n2))
@@ -440,10 +448,10 @@ func TestAttachMessages(t *testing.T) {
 
 	t.Run("more than five attached", func(t *testing.T) {
 		e := e.on(t)
-		m := e.fire("m5", "ClusterDown", "db", true)
+		m := e.fire("m5", "ClusterDown", "db2", true)
 		var numbers []string
 		for i := range 6 {
-			g := e.fire(fmt.Sprintf("f%d", i), fmt.Sprintf("Follower%d", i), "pay", true)
+			g := e.fire(fmt.Sprintf("f%d", i), fmt.Sprintf("Follower%d", i), "pay2", true)
 			e.attach(g, m)
 			numbers = append(numbers, fmt.Sprintf("#%d", e.number(g)))
 		}
@@ -468,8 +476,8 @@ func TestAttachMessages(t *testing.T) {
 
 	t.Run("kept back with the main alert group", func(t *testing.T) {
 		e := e.on(t)
-		m := e.fire("k1", "PrimaryDown", "db", true)
-		g := e.fire("k2", "CartLatency", "pay", true)
+		m := e.fire("k1", "PrimaryDown", "db2", true)
+		g := e.fire("k2", "CartLatency", "pay2", true)
 		n, ng := e.number(m), e.number(g)
 		root := e.rootIn(ng, fakemattermost.ChannelAlerts)
 		routeOf := func(id string) string { return e.alertGroup(id)["route"].(map[string]any)["id"].(string) }
@@ -487,7 +495,7 @@ func TestAttachMessages(t *testing.T) {
 			t.Errorf("the line while kept back %q", p.attachment(t).Text)
 		}
 		replies := len(e.mmReplies(root.ID))
-		e.alert("k2", "b", e.labels("pay", "k2", "critical"), "")
+		e.alert("k2", "b", e.labels("pay2", "k2", "critical"), "")
 		e.notify("k2", "critical alert")
 		e.settle()
 		if got := e.roots(ng); slices.ContainsFunc(got, func(p mmPost) bool {
