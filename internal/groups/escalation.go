@@ -111,11 +111,20 @@ func (s *Service) SetChainRuns(r ChainRuns) {
 }
 
 // chainsRun says whether the chains of an Alert Group in the state run (C-32.FR-5): only while it is firing, once it
-// has been published or its chains started without a Destination to publish it, and while no Maintenance window keeps
-// it back (C-34.FR-14, FR-15). Becoming kept back stops them as at a start-over (stopChains), and the end of the
-// windows makes them run again, which starts them over at their first step (syncChains, C-34.FR-18, FR-19).
+// has been published or its chains started without a Destination to publish it, while no Maintenance window keeps it
+// back (C-34.FR-14, FR-15) and while it is attached to no main Alert Group (C-37.FR-4, FR-5). Becoming kept back or
+// attached stops them as at a start-over (stopChains), and the end of the windows or a Detach makes them run again,
+// which starts them over at their first step (syncChains, C-34.FR-18, FR-19, C-37.FR-8).
 func (s timerState) chainsRun() bool {
-	return s.status == StatusFiring && !s.keptBack && (s.published || s.generation > 0)
+	return s.status == StatusFiring && !s.keptBack && !s.attached && (s.published || s.generation > 0)
+}
+
+// Escalates reports whether the Escalation chains of the Alert Group may make a step or an action: it is firing, no
+// Maintenance window keeps it back (C-34.FR-14) and it is attached to no main Alert Group (C-37.FR-4) — the predicate
+// of the dispatcher's sync (chainsRun) for the packages of Paging, which check it before each step of a run, each
+// action of a Notification rule's run and each call.
+func (g *Group) Escalates() bool {
+	return g.Status == StatusFiring && !g.KeptBack && g.AttachedToID == nil
 }
 
 // chainSync is what the dispatcher's sync of the chains did: whether a chain started in this change, and whether
@@ -198,21 +207,24 @@ func (d *dispatcher) chainsRunning(ctx context.Context, q Queries, g *Group, s c
 // before the change. When Maintenance windows start to keep it back while it is firing, the runs stop as at a
 // start-over, with started_over, naming its maintenance_started, and the runs of the Notification rules they started
 // stop with them, so that their waiting calls are dropped (C-34.FR-15, C-30.FR-4); its Assignees and Unclaimed stay.
+// An Attach stops them the same way, naming its attached, whatever status it takes (C-37.FR-4): the clearing of the
+// Assignees and the end of Unclaimed follow the status it takes, not the stop.
 func (d *dispatcher) stopChains(ctx context.Context, q Queries, g *Group, b timerState, recorded []Recorded,
 	now time.Time, after *committed) error {
 	if d.chains == nil || !b.chainsRun() || timerStateOf(g).chainsRun() {
 		return nil
 	}
 	command, stoppedBy := StopResolve, func(r Recorded) bool { return rowOf(r.Event, r.Variant).Kind == KindStatus }
-	switch g.Status {
-	case StatusAcknowledged:
+	switch {
+	case g.AttachedToID != nil:
+		command, stoppedBy = StopStartedOver, func(r Recorded) bool { return r.Event == EventAttached }
+	case g.Status == StatusAcknowledged:
 		command = StopAcknowledge
-	case StatusSnoozed:
+	case g.Status == StatusSnoozed:
 		command = StopSnooze
-	case StatusFiring:
+	case g.Status == StatusFiring:
 		// Still firing, the chains stop only because windows keep it back now.
 		command, stoppedBy = StopStartedOver, func(r Recorded) bool { return r.Event == EventMaintenanceStarted }
-	case StatusResolved:
 	}
 	var seq int64
 	for _, r := range recorded {
@@ -231,10 +243,10 @@ func (d *dispatcher) stopChains(ctx context.Context, q Queries, g *Group, b time
 // or only Broken ones (C-32.FR-5): a new start of its chains, written after the dispatcher saved g. Its ack timeout
 // still waits for its first Publication (C-17.FR-1). One that Maintenance windows keep back starts none at its creation
 // (C-34.FR-14); the release of one never published starts them instead when the re-render step finds no Destination
-// that can publish it then (C-34.FR-18).
+// that can publish it then (C-34.FR-18), unless it is attached to a main Alert Group, whose chains run for it
+// (C-37.FR-7).
 func (d *dispatcher) startUnreached(ctx context.Context, q Queries, g *Group, now time.Time, after *committed) error {
-	if d.chains == nil || g.Status != StatusFiring || g.KeptBack || g.FirstPublishedAt != nil ||
-		g.ChainGeneration != 0 {
+	if d.chains == nil || !g.Escalates() || g.FirstPublishedAt != nil || g.ChainGeneration != 0 {
 		return nil
 	}
 	g.ChainGeneration = 1
