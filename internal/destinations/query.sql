@@ -529,20 +529,27 @@ WHERE org_id = @org_id AND deleted_at IS NULL
 -- GetTestPressRun reads the run whose Test message a press or a Text command names (C-42.FR-5), among the runs of the
 -- Destinations of the Connection that have not expired (last_step_at after idle_before): of the Destination the signed
 -- data of a button name, of any of the Connection's for a Text command (an empty destination); whose Root message is
--- the message (message_ref) — for Telegram, in the Destination's channel — or whose step posted it as a Thread reply
--- (reply_ref in results) — for Telegram, in its discussion group; an empty chat checks no chat. on_root says which.
--- The newest run wins, should two name one message.
+-- the message (message_ref) — for Telegram, in the Destination's channel, or, while no check has learned the channel's
+-- id (its Root message went to its @username), in any chat but its discussion group — or whose step posted it as a
+-- Thread reply (reply_ref in results) — for Telegram, in its discussion group; an empty chat checks no chat. on_root
+-- says which, so that a Thread reply whose id is the channel post's is never taken for the Root message. The newest
+-- run wins, should two name one message.
 -- name: GetTestPressRun :one
 SELECT r.id, r.public_id, d.public_id AS destination_public_id, r.step_number, r.results,
-       coalesce(r.message_ref = @message::text AND (@chat::text = '' OR d.telegram_channel_chat_id IS NULL
-                OR d.telegram_channel_chat_id::text = @chat::text), false)::boolean AS on_root
+       coalesce(r.message_ref = @message::text
+                AND (@chat::text = '' OR d.telegram_channel_chat_id::text = @chat::text
+                     OR (d.telegram_channel_chat_id IS NULL
+                         AND coalesce(d.telegram_discussion_chat_id::text, '') <> @chat::text)),
+                false)::boolean AS on_root
 FROM destination_test_runs r
 JOIN destinations d ON d.org_id = @org_id AND d.id = r.destination_id
 WHERE r.org_id = @org_id AND d.connection_id = @connection_id AND d.deleted_at IS NULL
   AND (@destination::text = '' OR d.public_id = @destination::text)
   AND r.last_step_at > @idle_before::timestamptz
   AND ((r.message_ref = @message::text
-        AND (@chat::text = '' OR d.telegram_channel_chat_id IS NULL OR d.telegram_channel_chat_id::text = @chat::text))
+        AND (@chat::text = '' OR d.telegram_channel_chat_id::text = @chat::text
+             OR (d.telegram_channel_chat_id IS NULL
+                 AND coalesce(d.telegram_discussion_chat_id::text, '') <> @chat::text)))
     OR (r.results @> jsonb_build_array(jsonb_build_object('reply_ref', @message::text))
         AND (@chat::text = '' OR d.telegram_discussion_chat_id IS NULL
              OR d.telegram_discussion_chat_id::text = @chat::text)))

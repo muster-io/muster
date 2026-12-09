@@ -1159,8 +1159,9 @@ Serves C-11.FR-18, C-12.FR-8, C-13, C-14, C-15, C-18, C-22, C-24;
   Account link, with `user_id`, else the messenger's own name of the person, and `pressed_at`, on the business clock.
   The interactive path of each messenger finds the run by the Destination its signed data name — a Text command, which
   has none, by the Bridge Connection — and the identifier of the message pressed, `message_ref` or a step's
-  `reply_ref`, in the chat of the Root message or of its Thread for Telegram, while the run has not expired; a press
-  whose run has ended is recorded nowhere. The bot's own press of a Mattermost run's first step is written in the
+  `reply_ref`, in the chat of the Root message or of its Thread for Telegram (before a check learned the channel's id,
+  any chat but the discussion group for the Root message), while the run has not expired; a press whose run has ended
+  is recorded nowhere. The bot's own press of a Mattermost run's first step is written in the
   transaction of that step, with the bot's username as the person. `destination_test_presses_run_idx`
   `(org_id, run_id)` serves the read and the cascade.
 - **`account_links`** — a new, replaced or removed link, and a link made again whose username or display name

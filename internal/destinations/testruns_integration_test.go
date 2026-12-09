@@ -354,7 +354,8 @@ func TestIntegrationTestRuns(t *testing.T) {
 // press on a step's Thread reply by a linked account with that step and the User; a step being made holds the run
 // without keeping a press from being recorded; the read lists the presses in order; a press of another Destination,
 // Connection or message, or on a run that has expired, is recorded nowhere; a Telegram run is found by the chat of the
-// message, its channel for the Root message and its discussion group for a Thread reply; the presses go with their
+// message, its channel for the Root message and its discussion group for a Thread reply, and before a check learned the
+// channel's id a press in its discussion group is never taken for one on the Root message; the presses go with their
 // run, and nothing else is written — no Alert Group, Command or Audit log entry.
 func TestIntegrationTestPresses(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
@@ -539,12 +540,36 @@ func TestIntegrationTestPresses(t *testing.T) {
 			&steps); err != nil || steps != "takeover,reminder,new_alert" {
 			t.Errorf("telegram steps %q %v", steps, err)
 		}
+
+		// A Destination whose channel's id no check has learned: its Root message is pressed in any chat but its
+		// discussion group, where a Thread reply whose id is the channel post's is the reply, never the Root message.
+		unchecked := id(`INSERT INTO destinations (org_id, public_id, type, name, connection_id, telegram_channel_id,
+			telegram_discussion_chat_id, mentions, limiter_limit, limiter_per_seconds, health, created_at, updated_at)
+			VALUES ($1, 'DS0000000000T2', 'telegram', 'unchecked-tg', $2, '@unchecked', -1012, '{}', 30, 1, 'healthy',
+				$3, $3) RETURNING id`, org.ID, tg, t0)
+		exec(`INSERT INTO destination_test_runs (org_id, public_id, destination_id, created_by_user_id, source,
+			severity_level, step_number, results, message_ref, created_at, last_step_at)
+			VALUES ($1, 'DT0000000000T2', $2, $3, '{"kind":"example"}', 'critical', 3,
+				'[{"name":"created"},{"name":"new_alert","reply_ref":"7"},{"name":"acknowledge"}]', '7', $4, $4)`,
+			org.ID, unchecked, anna, now)
+		for _, chat := range []string{"-1012", "-1011"} {
+			if ok, err := presses.TestPress(ctx, delivery.TestPress{ConnectionID: tg, Destination: "DS0000000000T2",
+				Message: "7", Chat: chat, Action: buttons.CommandAcknowledge, IdentitySpace: accountlinks.SpaceTelegram,
+				ExternalID: "5001", Name: "bobtg"}); !ok || err != nil {
+				t.Errorf("unchecked telegram %s/7: %v %v", chat, ok, err)
+			}
+		}
+		if err := d.Pool.QueryRow(ctx, `SELECT string_agg(p.step, ',' ORDER BY p.id) FROM destination_test_presses p
+			JOIN destination_test_runs r ON r.id = p.run_id WHERE r.public_id = 'DT0000000000T2'`).Scan(
+			&steps); err != nil || steps != "new_alert,acknowledge" {
+			t.Errorf("unchecked telegram steps %q %v", steps, err)
+		}
 		if n := id(`SELECT (SELECT count(*) FROM alert_groups) + (SELECT count(*) FROM timeline_entries)
 			+ (SELECT count(*) FROM notes) + (SELECT count(*) FROM audit_log WHERE org_id = $1) - $2`, org.ID,
 			audited); n != 2 {
 			t.Errorf("the presses wrote %d rows outside the runs, besides the audit entries of two steps", n-2)
 		}
-		if strings.Count(logs.String(), `"event":"destination_test_press"`) != 6 {
+		if strings.Count(logs.String(), `"event":"destination_test_press"`) != 8 {
 			t.Errorf("logged %s", logs.String())
 		}
 	})
