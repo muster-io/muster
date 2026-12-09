@@ -2623,3 +2623,245 @@ func TestRemovalRepliesAtOnce(t *testing.T) {
 		}
 	})
 }
+
+// windowEnd is the end of the Maintenance window of the kept-back tests, as GetMaintenanceUntil reads it.
+var windowEnd = time.Date(2026, 10, 7, 14, 30, 0, 0, time.UTC)
+
+// maintenanceStarted is the Quiet maintenance_started that the window of the fixtures records (C-34.FR-13).
+func maintenanceStarted(seq int64) groups.Recorded {
+	return groups.Recorded{Seq: seq, Event: groups.EventMaintenanceStarted, Loudness: groups.Quiet, Window: 1}
+}
+
+// renderKeptBack renders g as the dispatcher does while a Maintenance window keeps it back until windowEnd
+// (groups.Rendering.KeptBack), with the events and the Teams teams.
+func (e *env) renderKeptBack(t *testing.T, g *groups.Group, teams []int64, events ...groups.Recorded) {
+	t.Helper()
+	fg := e.db.groups[g.ID]
+	fg.keptBack, fg.maintenanceUntil, g.KeptBack = true, windowEnd, true
+	if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System, Events: events,
+		Teams: teams, KeptBack: true}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// releaseKeptBack ends the window of the fixtures for g in the fake: no window keeps it back any more.
+func (e *env) releaseKeptBack(g *groups.Group) {
+	fg := e.db.groups[g.ID]
+	fg.keptBack, fg.maintenanceUntil, g.KeptBack = false, time.Time{}, false
+}
+
+// markText is the mark of the window of the fixtures, in English and UTC.
+const markText = "In a Maintenance window until 2026-10-07 14:30 UTC"
+
+// TestEnqueueKeptBackCreation is C-34.FR-11, FR-12 and AC-3 in Enqueue: the creation of an Alert Group that a
+// Maintenance window keeps back records its deliveries pending and held_by_maintenance — a messenger's and an outgoing
+// webhook's in the template mode, which is kept back like a messenger — joins no Storm, and the worker publishes
+// nothing: the recorder, which stands for every messenger, receives nothing for it, as the held deliveries are no work
+// of the queue and its next work is none of theirs.
+func TestEnqueueKeptBackCreation(t *testing.T) {
+	e := newEnv(t)
+	e.db.routeDests[routeID] = []int64{destMM, destWH}
+	e.renderKeptBack(t, e.group(groups.StatusFiring, "a"), nil, created(), maintenanceStarted(2))
+	if len(e.db.deliveries) != 2 {
+		t.Fatalf("%d deliveries", len(e.db.deliveries))
+	}
+	for _, d := range e.db.deliveries {
+		if !d.heldMaintenance || d.state != "pending" || d.heldBy != 0 || d.publishedAt != nil ||
+			!d.next.Equal(infinity) {
+			t.Errorf("delivery to %d %+v", d.dest, d)
+		}
+	}
+	if e.db.calls["JoinStorm"]+e.db.calls["CountRecentGroups"] != 0 || len(e.db.storms) != 0 {
+		t.Errorf("the creation counted toward a Storm: %v", e.db.calls)
+	}
+	e.round(t)
+	if len(e.rec.Calls()) != 0 || e.db.calls["GetLeasedDelivery"] != 0 {
+		t.Errorf("delivered while kept back %+v, %d leased", e.rec.Calls(), e.db.calls["GetLeasedDelivery"])
+	}
+	e.business.Advance(time.Hour)
+	e.round(t)
+	if len(e.rec.Calls()) != 0 {
+		t.Errorf("delivered while kept back %+v", e.rec.Calls())
+	}
+	if e.db.calls["GetMaintenanceUntil"] != 1 {
+		t.Errorf("the mark was read %d times", e.db.calls["GetMaintenanceUntil"])
+	}
+}
+
+// TestEnqueueKeptBackPublished is C-34.FR-11, AC-9 and AC-11 in Enqueue: an Alert Group published before a window
+// starts to keep it back has its Root message edited, Quietly, with the mark "In a Maintenance window until {time}"
+// by the rendering of maintenance_started, which drops the Thread replies queued before and still to be sent; while
+// it is kept back the Alerts that join it, a Snooze that ends and a rise get no Thread reply — each is created dropped,
+// not delayed — and the Root message keeps the mark through a Command's edit, such as an acknowledgement; the release
+// edits the mark away and sends no reply of what happened meanwhile.
+func TestEnqueueKeptBackPublished(t *testing.T) {
+	e := published(t)
+	g := e.group(groups.StatusFiring, "a")
+	g.FirstPublishedAt = at(business0)
+	e.enqueue(t, g, groups.System, alertsAdded(2, groups.StatusFiring, "fp2"))
+	e.business.Advance(10 * time.Second)
+	e.enqueue(t, g, groups.System, alertsAdded(3, groups.StatusFiring, "fp3")) // collected, due later
+	e.round(t)
+	e.rec.Reset()
+
+	e.renderKeptBack(t, g, nil, maintenanceStarted(4))
+	for _, r := range e.db.replies {
+		if r.state == "pending" || r.state == "collecting" {
+			t.Errorf("a reply queued before the window is still to be sent: %+v", r)
+		}
+	}
+	e.round(t)
+	calls := e.rec.Calls()
+	if len(calls) != 1 || calls[0].Method != deliverytest.MethodUpdate || calls[0].Loudness != groups.Quiet ||
+		!strings.Contains(textOf(calls[0]), markText) {
+		t.Fatalf("the start of the window %+v", calls)
+	}
+	if d := e.only(t); d.heldMaintenance {
+		t.Errorf("the published delivery is held: %+v", d)
+	}
+
+	e.rec.Reset()
+	before := len(e.db.replies)
+	e.business.Advance(2 * time.Minute)
+	snoozeEnded := groups.Recorded{Seq: 6, Event: groups.EventSnoozeEnded, Loudness: groups.Loud,
+		Mentions: []groups.Mention{groups.MentionSnoozeEnded}}
+	e.renderKeptBack(t, g, nil, alertsAdded(5, groups.StatusFiring, "fp5"), snoozeEnded)
+	e.business.Advance(2 * time.Minute)
+	e.round(t)
+	if len(e.db.replies) != before+2 {
+		t.Fatalf("%d replies queued while kept back", len(e.db.replies)-before)
+	}
+	for _, r := range e.db.replies[before:] {
+		if r.state != "dropped" {
+			t.Errorf("a reply while kept back %+v", r)
+		}
+	}
+	if len(e.replies()) != 0 {
+		t.Errorf("Thread replies sent while kept back %+v", e.replies())
+	}
+
+	e.rec.Reset()
+	ack := e.group(groups.StatusAcknowledged, "a")
+	ack.FirstPublishedAt = g.FirstPublishedAt
+	e.renderKeptBack(t, ack, nil, groups.Recorded{Seq: 7, Event: groups.EventAcknowledged, Loudness: groups.Quiet})
+	e.round(t)
+	calls = e.rec.Calls()
+	if len(calls) != 1 || calls[0].Method != deliverytest.MethodUpdate ||
+		!strings.Contains(textOf(calls[0]), "Acknowledged") || !strings.Contains(textOf(calls[0]), markText) {
+		t.Errorf("the acknowledgement while kept back %+v", calls)
+	}
+
+	e.rec.Reset()
+	e.releaseKeptBack(ack)
+	e.enqueue(t, ack, groups.System, groups.Recorded{Seq: 8, Event: groups.EventMaintenanceEnded,
+		Variant: groups.VariantAcknowledged, Loudness: groups.Quiet, Cause: groups.CauseWindowEnded})
+	e.round(t)
+	calls = e.rec.Calls()
+	if len(calls) != 1 || calls[0].Method != deliverytest.MethodUpdate ||
+		strings.Contains(textOf(calls[0]), "Maintenance window") {
+		t.Errorf("the release %+v", calls)
+	}
+}
+
+// TestEnqueueKeptBackDropsPageReply is C-34.FR-11 and C-09.FR-22 for a Page: the reply of a paged step of an Alert
+// Group published before a window that keeps it back is created dropped, not delayed, in the Destination it targets —
+// nobody is mentioned and nothing is sent — and the worker's round settles its Page as ended, delivered nowhere.
+func TestEnqueueKeptBackDropsPageReply(t *testing.T) {
+	e, s := pageEnv(t)
+	e.addPage(pageID, dbgen.GetPageReplyRow{StepNumber: 1, Importance: "normal"}, ivanID)
+	g := e.group(groups.StatusFiring, "a")
+	g.FirstPublishedAt = at(business0)
+	e.renderKeptBack(t, g, nil, pagedEvent(2, pageID, groups.PageTarget{DestinationID: destMM,
+		Source: groups.PageSourceRoute, Linked: []int64{ivanID}}))
+	var page *fakeReply
+	for _, r := range e.db.replies {
+		if r.page == pageID {
+			page = r
+		}
+	}
+	if page == nil || page.state != "dropped" || len(e.db.replies) != 1 {
+		t.Fatalf("the page reply while kept back %+v, %d replies", page, len(e.db.replies))
+	}
+	e.rounds(t)
+	if len(e.replies()) != 0 {
+		t.Errorf("a Thread reply sent while kept back %+v", e.replies())
+	}
+	if len(s.outcomes) != 1 || s.outcomes[0].Page != pageID || !s.outcomes[0].Ended || s.outcomes[0].Delivered ||
+		len(s.outcomes[0].Reached) != 0 || e.db.pageDB.state[pageID] != "ended" {
+		t.Errorf("outcomes %+v, page %s", s.outcomes, e.db.pageDB.state[pageID])
+	}
+}
+
+// TestEnqueueKeptBackAddsNoDestination is C-34.FR-11 and C-26.FR-5 in Enqueue: while an Alert Group published before
+// is kept back, a rise into a critical Destination and a Team that joins publish nothing in their Destinations — the
+// dispatcher records no destination_joined, and one in the rendering is not applied either — and only the Root
+// message it has is edited; before its first Publication, the Destination a rise adds is part of it, held with the
+// others.
+func TestEnqueueKeptBackAddsNoDestination(t *testing.T) {
+	e := reachEnv(t)
+	e.render(t, e.leveled(groups.StatusFiring, "warning", false), groups.System, false, nil, created())
+	e.round(t)
+	e.rec.Reset()
+	rise := groups.Recorded{Seq: 3, Event: groups.EventSeverityRaised, Loudness: groups.Quiet}
+	team := groups.Recorded{Seq: 5, Event: groups.EventTeamJoined, Loudness: groups.Quiet, Team: teamPayments}
+	e.renderKeptBack(t, e.leveled(groups.StatusFiring, "critical", true), []int64{teamPayments},
+		maintenanceStarted(2), rise, joinedEvent(4, destCritical, groups.StatusFiring), team)
+	e.round(t)
+	for _, dest := range []int64{destCritical, destTeamNotice, destTeamCrit} {
+		if e.deliveryOf(groupID, dest) != nil || len(e.callsTo(dest)) != 0 {
+			t.Errorf("published in %d, joined while kept back: %+v", dest, e.db.deliveries)
+		}
+	}
+	if calls := e.callsTo(destMM); len(calls) != 1 || calls[0].Method != deliverytest.MethodUpdate ||
+		!strings.Contains(textOf(calls[0]), markText) {
+		t.Errorf("the Root message it has %+v", calls)
+	}
+
+	e = reachEnv(t)
+	e.renderKeptBack(t, e.leveled(groups.StatusFiring, "warning", false), nil, created(), maintenanceStarted(2))
+	e.renderKeptBack(t, e.leveled(groups.StatusFiring, "critical", false), nil, rise)
+	e.round(t)
+	for _, dest := range []int64{destMM, destCritical} {
+		if d := e.deliveryOf(groupID, dest); d == nil || !d.heldMaintenance || d.state != "pending" {
+			t.Errorf("the first Publication in %d %+v", dest, d)
+		}
+	}
+	if len(e.rec.Calls()) != 0 {
+		t.Errorf("published while kept back %+v", e.rec.Calls())
+	}
+}
+
+// TestEnqueueKeptBackPendingPublicationHeld is C-34.FR-11 in Enqueue: a first Publication still pending when a window
+// starts to keep its Alert Group back — refused by its limiter, say — is held by the rendering of maintenance_started,
+// so the worker does not publish it while it is kept back.
+func TestEnqueueKeptBackPendingPublicationHeld(t *testing.T) {
+	e := newEnv(t)
+	e.db.fail["TakeTokens"] = errBoom
+	e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
+	_, _ = e.w.Round(t.Context())
+	delete(e.db.fail, "TakeTokens")
+	d := e.only(t)
+	if d.heldMaintenance || d.publishedAt != nil {
+		t.Fatalf("before the window %+v", d)
+	}
+	e.renderKeptBack(t, e.group(groups.StatusFiring, "a"), nil, maintenanceStarted(2))
+	if !d.heldMaintenance {
+		t.Errorf("the pending Publication is not held: %+v", d)
+	}
+	e.real.Advance(delivery.Lease)
+	e.round(t)
+	if len(e.rec.Calls()) != 0 {
+		t.Errorf("published while kept back %+v", e.rec.Calls())
+	}
+	for _, q := range []string{"GetMaintenanceUntil", "DropDeliveryReplies"} {
+		e.db.fail[q] = errBoom
+		g := e.group(groups.StatusFiring, "b")
+		g.KeptBack = true
+		err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System,
+			Events: []groups.Recorded{maintenanceStarted(3)}, KeptBack: true})
+		if !errors.Is(err, errBoom) {
+			t.Errorf("%s = %v", q, err)
+		}
+		delete(e.db.fail, q)
+	}
+}

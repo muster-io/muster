@@ -57,7 +57,7 @@ func (f *fakeDB) LockRerenderGroup(_ context.Context, arg dbgen.LockRerenderGrou
 		return dbgen.LockRerenderGroupRow{}, pgx.ErrNoRows
 	}
 	return dbgen.LockRerenderGroupRow{ID: g.id, PublicID: g.publicID, Number: g.number, Title: g.title,
-		Status: g.status, Urgent: g.urgent, RouteID: g.route}, nil
+		Status: g.status, Urgent: g.urgent, RouteID: g.route, KeptBack: g.keptBack}, nil
 }
 
 func (f *fakeDB) LockRerenderDeliveries(_ context.Context, arg dbgen.LockRerenderDeliveriesParams) (
@@ -248,6 +248,30 @@ func TestRerenderAfterRotation(t *testing.T) {
 	again, err := e.svc.RerenderOpen(t.Context(), "k-new")
 	if err != nil || again != 0 || e.organizationHints() != 2 {
 		t.Errorf("second run %d, %v, hints %d", again, err, e.organizationHints())
+	}
+}
+
+// TestRerenderKeepsMaintenanceMark is C-34.FR-11 for the re-render after a rotation: the Root messages of an Alert
+// Group that a Maintenance window keeps back keep the mark "In a Maintenance window until {time}" when their buttons
+// are signed again, so that no rendering drops it while the Alert Group is kept back.
+func TestRerenderKeepsMaintenanceMark(t *testing.T) {
+	e, key := rotationEnv(t)
+	e.renderKeptBack(t, e.group(groups.StatusFiring, "disk full"), nil, maintenanceStarted(2))
+	e.round(t)
+	e.rec.Reset()
+	*key = "k-new"
+	if n, err := e.svc.RerenderOpen(t.Context(), "k-new"); err != nil || n != 2 {
+		t.Fatalf("re-rendered %d, %v", n, err)
+	}
+	e.round(t)
+	calls := e.rec.Calls()
+	if len(calls) != 2 {
+		t.Fatalf("calls %+v", calls)
+	}
+	for _, c := range calls {
+		if c.Message.Buttons[0].KeyID != "k-new" || !strings.Contains(textOf(c), markText) {
+			t.Errorf("the re-signed Root message %q", textOf(c))
+		}
 	}
 }
 

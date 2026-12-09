@@ -61,10 +61,22 @@ LEFT JOIN teams t ON t.org_id = a.org_id AND t.id = a.team_id
 WHERE a.org_id = @org_id AND a.alert_group_id = @alert_group_id
 ORDER BY u.name, a.user_id, team_name, a.escalation_run_id;
 
--- GetGroupIDByPublicID reads the internal id of an Alert Group by its public_id, for a preview, with when it was
--- resolved and retention.alert_details, after which the preview offers it no more (C-38.FR-11).
+-- GetGroupIDByPublicID reads the internal id of an Alert Group by its public_id, for a preview or a test message, with
+-- when it was resolved and retention.alert_details, after which the preview offers it no more (C-38.FR-11), and, while
+-- Maintenance windows keep it back, the end that the mark of its Root messages names, as GetMaintenanceUntil of
+-- internal/delivery reads it (C-34.FR-11): by object type, the earliest of the latest ends of the windows of each
+-- object, and the latest of those; the zero time when none keeps it back.
 -- name: GetGroupIDByPublicID :one
-SELECT g.id, g.resolved_at, o.retention_alert_details_days
+SELECT g.id, g.resolved_at, o.retention_alert_details_days,
+       (SELECT coalesce(max(per_type.ends_at), '0001-01-01 00:00:00+00')
+        FROM (SELECT per_object.object_type, min(per_object.ends_at) AS ends_at
+              FROM (SELECT w.object_type, coalesce(w.integration_id, w.route_id, w.team_id) AS object_id,
+                           max(w.ends_at) AS ends_at
+                    FROM alert_group_maintenance_windows gw
+                    JOIN maintenance_windows w ON w.org_id = gw.org_id AND w.id = gw.maintenance_window_id
+                    WHERE gw.org_id = g.org_id AND gw.alert_group_id = g.id
+                    GROUP BY w.object_type, coalesce(w.integration_id, w.route_id, w.team_id)) per_object
+              GROUP BY per_object.object_type) per_type)::timestamptz AS maintenance_until
 FROM alert_groups g
 JOIN organizations o ON o.id = g.org_id
 WHERE g.org_id = @org_id AND g.public_id = @public_id;

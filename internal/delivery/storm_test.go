@@ -44,7 +44,7 @@ func (f *fakeDB) CountRecentGroups(_ context.Context, arg dbgen.CountRecentGroup
 	}
 	var n int64
 	for _, g := range f.groups {
-		if g.route == arg.RouteID && g.created.After(arg.Since) {
+		if g.route == arg.RouteID && g.created.After(arg.Since) && !g.keptBack {
 			n++
 		}
 	}
@@ -151,7 +151,10 @@ func (f *fakeDB) ReleaseHeld(_ context.Context, arg dbgen.ReleaseHeldParams) err
 		return err
 	}
 	if d := f.delivery(arg.ID); d.heldBy != 0 {
-		d.heldBy, d.next, d.updated = 0, arg.Now, arg.Now
+		d.heldBy, d.updated = 0, arg.Now
+		if !d.heldMaintenance {
+			d.next = arg.Now
+		}
 		d.loud = pgtype.Bool{Bool: d.loud.Bool && arg.Loud, Valid: d.loud.Valid}
 		d.byConfiguration = !arg.Loud
 	}
@@ -195,7 +198,7 @@ func (f *fakeDB) GetStormRankTime(_ context.Context, arg dbgen.GetStormRankTimeP
 	}
 	var recent []*fakeGroup
 	for _, g := range f.groups {
-		if g.route == arg.RouteID && g.created.After(arg.Floor) {
+		if g.route == arg.RouteID && g.created.After(arg.Floor) && !g.keptBack {
 			recent = append(recent, g)
 		}
 	}
@@ -253,7 +256,10 @@ func (f *fakeDB) ReleaseHeldOpen(_ context.Context, arg dbgen.ReleaseHeldOpenPar
 	}
 	f.held(arg.StormID, func(d *fakeDelivery, resolved bool) {
 		if !resolved {
-			d.heldBy, d.loud, d.next, d.updated = 0, pgtype.Bool{Bool: arg.Loud, Valid: true}, arg.Now, arg.Now
+			d.heldBy, d.loud, d.updated = 0, pgtype.Bool{Bool: arg.Loud, Valid: true}, arg.Now
+			if !d.heldMaintenance {
+				d.next = arg.Now
+			}
 			d.byConfiguration = false
 		}
 	})
@@ -1188,5 +1194,72 @@ func TestStormEndReadsRoute(t *testing.T) {
 		return strings.HasPrefix(textOf(c), "Storm over on Route renamed")
 	}) {
 		t.Errorf("the final summary: %+v", e.callsTo(destWH))
+	}
+}
+
+// addKeptBack creates the firing Alert Group id of the Route now, kept back by a Maintenance window, and renders its
+// creation as the dispatcher does: created with maintenance_started (C-34.FR-13).
+func (e *env) addKeptBack(t *testing.T, id int64) {
+	t.Helper()
+	e.db.groups[id] = &fakeGroup{id: id, publicID: fmt.Sprintf("AGAAAAAAAA%04d", id), number: id, title: "g",
+		status: "firing", route: routeID, created: e.business.Now()}
+	e.renderKeptBack(t, e.view(id, groups.StatusFiring), nil, created(), maintenanceStarted(2))
+}
+
+// TestStormKeptBack is C-34.FR-12, AC-3 and C-11.FR-6 revised for L2: Alert Groups created while a Maintenance window
+// keeps them back count toward no Storm threshold of their Route and are in no Storm summary. 30 of them within a
+// minute on a Route with route.storm_threshold 20 start no Storm and publish nothing, and the next Alert Group that is
+// not kept back counts alone and is published; during a Storm that other Alert Groups started, one created kept back
+// changes neither the Storm's counts nor its summary and is held by the window, not by the Storm.
+func TestStormKeptBack(t *testing.T) {
+	e := stormEnv(t)
+	for i := int64(1); i <= 30; i++ {
+		e.business.Set(business0.Add(time.Duration(i) * time.Second))
+		e.addKeptBack(t, 1000+i)
+		e.round(t)
+	}
+	if len(e.db.storms) != 0 || e.db.calls["JoinStorm"] != 0 || len(e.rec.Calls()) != 0 {
+		t.Fatalf("kept back: storms %+v, calls %+v", e.db.storms, e.rec.Calls())
+	}
+	e.business.Set(business0.Add(31 * time.Second))
+	e.addGroup(t, 2000, false)
+	e.round(t)
+	if len(e.db.storms) != 0 || e.rec.Count(deliverytest.MethodPublish) != 1 {
+		t.Fatalf("the next Alert Group: storms %+v, calls %+v", e.db.storms, e.rec.Calls())
+	}
+
+	for i := int64(1); i <= 21; i++ {
+		e.business.Set(business0.Add(time.Duration(31+i) * time.Second))
+		e.addGroup(t, 2000+i, false)
+	}
+	e.round(t)
+	st := e.onlyStorm(t)
+	count, urgent := st.alertGroupCount, st.urgentCount
+	e.rec.Reset()
+	e.addKeptBack(t, 3000)
+	e.round(t)
+	if st.alertGroupCount != count || st.urgentCount != urgent || len(e.rec.Calls()) != 0 {
+		t.Errorf("a kept-back Alert Group during the Storm: storm %+v, calls %+v", st, e.rec.Calls())
+	}
+	if d := e.deliveryOf(3000, destMM); d == nil || d.heldBy != 0 || !d.heldMaintenance {
+		t.Errorf("its delivery %+v", d)
+	}
+
+	// More Alert Groups than the threshold created kept back while the Storm runs leave its calm where the others put
+	// it: the 21st most recent of the 22 that are not kept back, created at 32 s, so calm since 92 s (GetStormRankTime).
+	for i := int64(1); i <= 25; i++ {
+		e.business.Set(business0.Add(time.Duration(59+i) * time.Second))
+		e.addKeptBack(t, 3000+i)
+	}
+	calm := business0.Add(32*time.Second + delivery.StormWindow)
+	e.calmCheck(t, st)
+	if st.ended != nil || st.calmSince == nil || !st.calmSince.Equal(calm) ||
+		!e.db.timers[st.id].Equal(calm.Add(delivery.StormCalmPeriod)) {
+		t.Fatalf("the calm with kept-back Alert Groups: storm %+v, timer %v, want calm since %v", st,
+			e.db.timers[st.id], calm)
+	}
+	e.calmCheck(t, st)
+	if st.ended == nil || !e.business.Now().Equal(calm.Add(delivery.StormCalmPeriod)) {
+		t.Errorf("the Storm did not end at %v: %+v", calm.Add(delivery.StormCalmPeriod), st)
 	}
 }

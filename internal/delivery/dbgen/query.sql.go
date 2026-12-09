@@ -252,8 +252,9 @@ SELECT r.urgent::boolean AS urgent, r.configuration_only::boolean AS configurati
                          FROM destinations f
                          WHERE f.org_id = $1 AND f.id = z.destination_id)
                  FROM deliveries z
-                 WHERE z.org_id = $1 AND z.state = 'pending' AND z.urgent = r.urgent
-                   AND z.configuration_only = r.configuration_only AND z.next_attempt_at <= $2::timestamptz
+                 WHERE z.org_id = $1 AND z.state = 'pending' AND NOT z.held_by_maintenance
+                   AND z.urgent = r.urgent AND z.configuration_only = r.configuration_only
+                   AND z.next_attempt_at <= $2::timestamptz
                  ORDER BY z.next_attempt_at
                  LIMIT 1), false)
        AND (SELECT count(*) = 32 AND bool_and(n.broken)
@@ -261,8 +262,9 @@ SELECT r.urgent::boolean AS urgent, r.configuration_only::boolean AS configurati
                           FROM destinations f
                           WHERE f.org_id = $1 AND f.id = z.destination_id) AS broken
                   FROM deliveries z
-                  WHERE z.org_id = $1 AND z.state = 'pending' AND z.urgent = r.urgent
-                    AND z.configuration_only = r.configuration_only AND z.next_attempt_at <= $2::timestamptz
+                  WHERE z.org_id = $1 AND z.state = 'pending' AND NOT z.held_by_maintenance
+                    AND z.urgent = r.urgent AND z.configuration_only = r.configuration_only
+                    AND z.next_attempt_at <= $2::timestamptz
                   ORDER BY z.next_attempt_at
                   LIMIT 32) n) AS broken
 FROM (VALUES (true, false), (true, true), (false, false), (false, true)) AS r (urgent, configuration_only)
@@ -280,7 +282,8 @@ type BrokenFrontsRow struct {
 }
 
 // BrokenFronts says, for each rank of ClaimDueDeliveries, whether its front is Broken: whether the first 32 pending
-// deliveries of the rank due by @due all belong to Broken Destinations. The health of a Destination is a filter of the
+// deliveries of the rank due by @due that no Maintenance window holds, in the range of deliveries_due_v3_idx, all
+// belong to Broken Destinations. The health of a Destination is a filter of the
 // claim, not part of its range, and the due work of a Broken Destination stopped moving when it broke, so it sits at
 // the front of the range while the healthy work keeps coming due behind it, and every claim of the rank reads past it
 // row by row (ClaimDueDeliveries). The worker reads this once per round, with @due the start of the round, after the
@@ -360,7 +363,8 @@ WITH due AS MATERIALIZED (
                AND (EXISTS (SELECT 1
                             FROM deliveries w
                             WHERE w.org_id = x.org_id AND w.destination_id = x.id AND w.state = 'pending'
-                              AND w.held_by_storm_id IS NULL AND w.next_attempt_at <= $3::timestamptz
+                              AND w.held_by_storm_id IS NULL AND NOT w.held_by_maintenance
+                              AND w.next_attempt_at <= $3::timestamptz
                               AND (w.lease_until IS NULL OR w.lease_until <= $4::timestamptz))
                     OR EXISTS (SELECT 1
                                FROM webhook_events e
@@ -434,7 +438,8 @@ WITH due AS MATERIALIZED (
     SELECT x.id
     FROM deliveries x
     JOIN destinations ds ON ds.org_id = x.org_id AND ds.id = x.destination_id
-    WHERE x.org_id = $3 AND x.state = 'pending' AND x.next_attempt_at <= $4::timestamptz
+    WHERE x.org_id = $3 AND x.state = 'pending' AND NOT x.held_by_maintenance
+      AND x.next_attempt_at <= $4::timestamptz
       AND (x.lease_until IS NULL OR x.lease_until <= $5::timestamptz) AND ds.health = 'healthy'
       AND x.held_by_storm_id IS NULL
       AND (ds.deleted_at IS NULL OR x.desired_retire OR x.published_at IS NULL)
@@ -530,16 +535,18 @@ type ClaimDueDeliveriesRow struct {
 // Groups that keep flapping, for one — and none is dropped: an edit that waits is carried by the next change of its
 // Alert Group, which ends the mark, and a delivered edit ends it too. A claimed edit without a token is released at
 // once, due when the token is (RescheduleDelivery), so a claimed batch never holds a token or a lease against the work
-// before it. A delivery a Storm holds waits for its Storm, and one of a deleted Destination is claimed only for its
+// before it. A delivery a Storm holds waits for its Storm, one a Maintenance window holds waits for its release and is
+// not in the index at all (held_by_maintenance, C-34.FR-11), and one of a deleted Destination is claimed only for its
 // final edit or, never published there, to end it (prepare): an Enqueue that read the Destination's entries before its
 // deletion committed can create one after the deletion ended the others, and a Publication claimed before it committed
 // can fail meanwhile (C-11.FR-14). The choice is a materialized CTE, run once: as a subquery in FROM, PostgreSQL may
 // plan it as the inner side of a nested loop over every delivery, run once per row. The two equalities bound a range
-// of deliveries_due_v2_idx, read in next_attempt_at order; an OR of ranks would be a filter over every pending
+// of deliveries_due_v3_idx, whose predicate NOT held_by_maintenance repeats, read in next_attempt_at order; an OR of
+// ranks would be a filter over every pending
 // delivery. The skip lists are each a CASE on NULL, not a coalesce: a generic plan, which sees neither array, takes
 // `<> ALL` of an array for ten values it does not know, each kept by 1 − 1/n of a column with n distinct values, so
 // with one Connection it expected no Destination to pass, looped over every Destination through its pending
-// deliveries and sorted them all to keep a batch; it takes the CASE for half the rows and reads deliveries_due_v2_idx
+// deliveries and sorted them all to keep a batch; it takes the CASE for half the rows and reads deliveries_due_v3_idx
 // in order, while a custom plan folds it to true or to the `<> ALL` of its array, estimated as before.
 // The update finds the chosen rows by their primary key, as one array of ids the choice yields once: joined to the
 // CTE, a plan that expects many chosen rows, as a generic plan does, which cannot know @lim and expects a tenth of the
@@ -589,7 +596,8 @@ WITH due AS MATERIALIZED (
     SELECT x.id
     FROM deliveries x
     JOIN destinations ds ON ds.org_id = x.org_id AND ds.id = x.destination_id
-    WHERE x.org_id = $3 AND x.state = 'pending' AND x.next_attempt_at <= $4::timestamptz
+    WHERE x.org_id = $3 AND x.state = 'pending' AND NOT x.held_by_maintenance
+      AND x.next_attempt_at <= $4::timestamptz
       AND (x.lease_until IS NULL OR x.lease_until <= $5::timestamptz) AND ds.health = 'healthy'
       AND x.held_by_storm_id IS NULL
       AND (ds.deleted_at IS NULL OR x.desired_retire OR x.published_at IS NULL)
@@ -659,7 +667,7 @@ type ClaimDueDeliveriesPastBrokenRow struct {
 // plan for 1.3 ms longer, so the worker takes it only for a Broken front. Apart, it plans in 0.7 to 1.3 ms, as
 // ClaimDueDeliveries does, and plan_cache_mode auto gives it generic plans after five calls. The start, unknown to the
 // planner, is a row comparison, (next_attempt_at, id) >= (start, 0), which bounds the same range of
-// deliveries_due_v2_idx: as `next_attempt_at >= start` beside `<= @due` it made a range the planner expects a
+// deliveries_due_v3_idx: as `next_attempt_at >= start` beside `<= @due` it made a range the planner expects a
 // two-hundredth of the rank's due rows in, so with a few thousand due rows it read them all and sorted them, 3,322 rows
 // past a run of 40; past the row comparison it expects a third of them. A custom plan of a rank that the planner
 // expects few rows of may still sort the healthy due rows past the start: 6 ms and 3,144 buffers for 2,143
@@ -998,7 +1006,7 @@ SELECT ds.public_id,
        ((SELECT count(*)
         FROM deliveries d
         WHERE d.org_id = ds.org_id AND d.destination_id = ds.id AND d.state = 'pending'
-          AND d.held_by_storm_id IS NULL)::bigint
+          AND d.next_attempt_at < 'infinity' AND d.held_by_storm_id IS NULL AND NOT d.held_by_maintenance)::bigint
        + (SELECT count(*)
           FROM thread_replies r
           WHERE r.org_id = ds.org_id AND r.destination_id = ds.id AND r.state IN ('collecting', 'pending')
@@ -1020,8 +1028,10 @@ type CountDeliveryQueuesRow struct {
 	Queued   int64
 }
 
-// CountDeliveryQueues counts, per Destination that is not deleted, its pending deliveries that no Storm holds, its
-// Thread replies due at @now and its pending outgoing webhook events, for muster_delivery_queue.
+// CountDeliveryQueues counts, per Destination that is not deleted, its pending deliveries that neither a Storm nor a
+// Maintenance window holds, its Thread replies due at @now and its pending outgoing webhook events, for
+// muster_delivery_queue. Those a window holds are due at 'infinity', past the range it counts (NextDeliveryWork). It
+// counts as ListDeliveryQueues of internal/systemstatus counts; a change of one changes the other.
 func (q *Queries) CountDeliveryQueues(ctx context.Context, arg CountDeliveryQueuesParams) ([]CountDeliveryQueuesRow, error) {
 	rows, err := q.db.Query(ctx, countDeliveryQueues, arg.Now, arg.OrgID)
 	if err != nil {
@@ -1067,7 +1077,7 @@ const countRecentGroups = `-- name: CountRecentGroups :one
 
 SELECT count(*)::bigint
 FROM alert_groups
-WHERE org_id = $1 AND route_id = $2 AND created_at > $3::timestamptz
+WHERE org_id = $1 AND route_id = $2 AND created_at > $3::timestamptz AND NOT kept_back
 `
 
 type CountRecentGroupsParams struct {
@@ -1077,7 +1087,8 @@ type CountRecentGroupsParams struct {
 }
 
 // Storms (C-11.FR-6; storms, timers kind storm_calm_check, deliveries.storm_id and held_by_storm_id).
-// CountRecentGroups counts the Alert Groups of a Route created after @since, the Storm count of the last minute.
+// CountRecentGroups counts the Alert Groups of a Route created after @since that no Maintenance window keeps back, the
+// Storm count of the last minute: one kept back counts toward no Storm threshold (C-34.FR-12).
 func (q *Queries) CountRecentGroups(ctx context.Context, arg CountRecentGroupsParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countRecentGroups, arg.OrgID, arg.RouteID, arg.Since)
 	var column_1 int64
@@ -1420,10 +1431,11 @@ func (q *Queries) EnsureBuckets(ctx context.Context, arg EnsureBucketsParams) er
 }
 
 const ensureDelivery = `-- name: EnsureDelivery :one
-INSERT INTO deliveries (org_id, destination_id, alert_group_id, held_by_storm_id, state, urgent, publication_loud,
-                        entries, next_attempt_at, created_at, updated_at)
-VALUES ($1, $2, $3, $4::bigint, 'pending', $5,
-        $6::boolean, $7::jsonb, $8, $8, $8)
+INSERT INTO deliveries (org_id, destination_id, alert_group_id, held_by_storm_id, held_by_maintenance, state, urgent,
+                        publication_loud, entries, next_attempt_at, created_at, updated_at)
+VALUES ($1, $2, $3, $4::bigint,
+        $5::boolean, 'pending', $6, $7::boolean, $8::jsonb,
+        CASE WHEN $5::boolean THEN 'infinity'::timestamptz ELSE $9 END, $9, $9)
 ON CONFLICT (alert_group_id, destination_id) WHERE alert_group_id IS NOT NULL
 DO UPDATE SET updated_at = deliveries.updated_at,
               entries    = deliveries.entries
@@ -1436,14 +1448,15 @@ RETURNING id, desired_version, desired_hash, thread_batch_until, state, held_by_
 `
 
 type EnsureDeliveryParams struct {
-	OrgID           int64
-	DestinationID   int64
-	AlertGroupID    pgtype.Int8
-	HeldByStormID   pgtype.Int8
-	Urgent          bool
-	PublicationLoud pgtype.Bool
-	Entries         []byte
-	Now             time.Time
+	OrgID             int64
+	DestinationID     int64
+	AlertGroupID      pgtype.Int8
+	HeldByStormID     pgtype.Int8
+	HeldByMaintenance bool
+	Urgent            bool
+	PublicationLoud   pgtype.Bool
+	Entries           []byte
+	Now               time.Time
 }
 
 type EnsureDeliveryRow struct {
@@ -1458,16 +1471,18 @@ type EnsureDeliveryRow struct {
 }
 
 // EnsureDelivery creates the delivery of an Alert Group and a Destination when it is missing, held by the Storm
-// @held_by_storm_id when one stands for it, and locks it either way; inserted tells a new one, state whether it ended
-// and held_by_storm_id whether a Storm holds it, unpublished whether it has no Root message for Thread replies to wait
-// for. The @entries that reach it are appended to those it has, each Route or Team once with the condition it first
-// reached it with (C-26.FR-3).
+// @held_by_storm_id when one stands for it, or by a Maintenance window (@held_by_maintenance) that keeps its Alert
+// Group back (C-34.FR-11), due at 'infinity' then, as every delivery a window holds, and locks it either way; inserted
+// tells a new one, state whether it ended and held_by_storm_id whether a Storm holds it, unpublished whether it has no
+// Root message for Thread replies to wait for. The @entries that reach it are appended to those it has, each Route or
+// Team once with the condition it first reached it with (C-26.FR-3).
 func (q *Queries) EnsureDelivery(ctx context.Context, arg EnsureDeliveryParams) (EnsureDeliveryRow, error) {
 	row := q.db.QueryRow(ctx, ensureDelivery,
 		arg.OrgID,
 		arg.DestinationID,
 		arg.AlertGroupID,
 		arg.HeldByStormID,
+		arg.HeldByMaintenance,
 		arg.Urgent,
 		arg.PublicationLoud,
 		arg.Entries,
@@ -1853,13 +1868,14 @@ SELECT d.id, coalesce(d.alert_group_id, 0)::bigint AS alert_group_id, d.storm_id
        d.republished_after_delete, d.actual_hash, d.message_id, d.message_url, d.publication_started_at, d.attempts,
        d.published_at, d.publications, d.response_values, d.thread_opened, d.actual_button_key_id, d.thread_anchor_id,
        d.actual_status, d.past_edit_window, d.republication_started_at, d.urgent, d.configuration_only,
-       d.published_by_configuration, ds.id AS destination_id,
+       d.published_by_configuration, d.held_by_maintenance, ds.id AS destination_id,
        ds.public_id AS destination_public_id, ds.name AS destination_name,
        ds.type AS destination_type, ds.connection_id, ds.health AS destination_health, ds.telegram_channel_chat_id,
        ds.telegram_discussion_chat_id, (ds.deleted_at IS NOT NULL)::boolean AS destination_deleted,
        coalesce(g.public_id, '')::text AS alert_group_public_id, coalesce(g.number, 0)::bigint AS number,
        coalesce(g.status, '')::text AS group_status, coalesce(g.created_at, d.created_at)::timestamptz AS group_created_at,
-       g.resolved_at AS group_resolved_at, (g.id IS NOT NULL AND g.first_published_at IS NULL)::boolean AS group_unpublished
+       g.resolved_at AS group_resolved_at, (g.id IS NOT NULL AND g.first_published_at IS NULL)::boolean AS group_unpublished,
+       coalesce(g.kept_back, false)::boolean AS group_kept_back
 FROM deliveries d
 JOIN destinations ds ON ds.org_id = d.org_id AND ds.id = d.destination_id
 LEFT JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
@@ -1903,6 +1919,7 @@ type GetLeasedDeliveryRow struct {
 	Urgent                   bool
 	ConfigurationOnly        bool
 	PublishedByConfiguration bool
+	HeldByMaintenance        bool
 	DestinationID            int64
 	DestinationPublicID      string
 	DestinationName          string
@@ -1918,6 +1935,7 @@ type GetLeasedDeliveryRow struct {
 	GroupCreatedAt           time.Time
 	GroupResolvedAt          pgtype.Timestamptz
 	GroupUnpublished         bool
+	GroupKeptBack            bool
 }
 
 // GetLeasedDelivery reads, and locks, a delivery whose lease this replica still holds at the real time now: its latest
@@ -1925,10 +1943,12 @@ type GetLeasedDeliveryRow struct {
 // webhook in the template mode the values extracted from its responses — its notes, its Destination with its health
 // and, for Telegram, its channel and discussion group, and its Alert Group, or its Storm for a Storm summary, whose
 // Alert Group fields are empty, with whether the Alert Group still waits for its first Publication to be marked
-// (C-17.FR-1). A bridge's Root message also brings its Thread anchor, the status it shows, whether it is past its
-// edit window and the start of a republication past it (C-22.FR-9), and every delivery its rank (urgent,
-// configuration_only), which the memo of refused limiters records (Round). No row when the lease ran out or went to
-// another replica.
+// (C-17.FR-1) and whether a Maintenance window keeps it back (C-34.FR-11) — read from the Alert Group without a lock,
+// so possibly from before a change that committed while this waited for the delivery's lock — and whether one holds
+// the delivery (held_by_maintenance), read as locked. A bridge's Root message also brings its
+// Thread anchor, the status it shows, whether it is past its edit window and the start of a republication past it
+// (C-22.FR-9), and every delivery its rank (urgent, configuration_only), which the memo of refused limiters records
+// (Round). No row when the lease ran out or went to another replica.
 func (q *Queries) GetLeasedDelivery(ctx context.Context, arg GetLeasedDeliveryParams) (GetLeasedDeliveryRow, error) {
 	row := q.db.QueryRow(ctx, getLeasedDelivery,
 		arg.OrgID,
@@ -1966,6 +1986,7 @@ func (q *Queries) GetLeasedDelivery(ctx context.Context, arg GetLeasedDeliveryPa
 		&i.Urgent,
 		&i.ConfigurationOnly,
 		&i.PublishedByConfiguration,
+		&i.HeldByMaintenance,
 		&i.DestinationID,
 		&i.DestinationPublicID,
 		&i.DestinationName,
@@ -1981,6 +2002,7 @@ func (q *Queries) GetLeasedDelivery(ctx context.Context, arg GetLeasedDeliveryPa
 		&i.GroupCreatedAt,
 		&i.GroupResolvedAt,
 		&i.GroupUnpublished,
+		&i.GroupKeptBack,
 	)
 	return i, err
 }
@@ -2103,7 +2125,7 @@ const getLeasedWebhookEvent = `-- name: GetLeasedWebhookEvent :one
 SELECT e.id, e.alert_group_id, e.sequence, e.webhook_id, e.event, e.body, e.attempts, e.received_at,
        ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name AS destination_name,
        ds.type AS destination_type, ds.health AS destination_health, g.public_id AS alert_group_public_id, g.number,
-       (g.first_published_at IS NULL)::boolean AS group_unpublished
+       (g.first_published_at IS NULL)::boolean AS group_unpublished, g.kept_back AS group_kept_back
 FROM webhook_events e
 JOIN destinations ds ON ds.org_id = e.org_id AND ds.id = e.destination_id
 JOIN alert_groups g ON g.org_id = e.org_id AND g.id = e.alert_group_id
@@ -2136,11 +2158,13 @@ type GetLeasedWebhookEventRow struct {
 	AlertGroupPublicID  string
 	Number              int64
 	GroupUnpublished    bool
+	GroupKeptBack       bool
 }
 
 // GetLeasedWebhookEvent reads, and locks, a pending event whose lease this replica still holds at the real time now,
-// with its Destination and its Alert Group, and whether the Alert Group still waits for its first Publication to be
-// marked (C-17.FR-1). No row when the lease ran out, went to another replica, or the event ended meanwhile.
+// with its Destination and its Alert Group, whether the Alert Group still waits for its first Publication to be
+// marked (C-17.FR-1) and whether a Maintenance window keeps it back, whose events are no Publication (C-34.FR-12). No
+// row when the lease ran out, went to another replica, or the event ended meanwhile.
 func (q *Queries) GetLeasedWebhookEvent(ctx context.Context, arg GetLeasedWebhookEventParams) (GetLeasedWebhookEventRow, error) {
 	row := q.db.QueryRow(ctx, getLeasedWebhookEvent,
 		arg.OrgID,
@@ -2166,8 +2190,39 @@ func (q *Queries) GetLeasedWebhookEvent(ctx context.Context, arg GetLeasedWebhoo
 		&i.AlertGroupPublicID,
 		&i.Number,
 		&i.GroupUnpublished,
+		&i.GroupKeptBack,
 	)
 	return i, err
+}
+
+const getMaintenanceUntil = `-- name: GetMaintenanceUntil :one
+SELECT coalesce(max(o.ends_at), '0001-01-01 00:00:00+00')::timestamptz AS until
+FROM (SELECT b.object_type, min(b.ends_at) AS ends_at
+      FROM (SELECT w.object_type, coalesce(w.integration_id, w.route_id, w.team_id) AS object_id,
+                   max(w.ends_at) AS ends_at
+            FROM alert_group_maintenance_windows gw
+            JOIN maintenance_windows w ON w.org_id = gw.org_id AND w.id = gw.maintenance_window_id
+            WHERE gw.org_id = $1 AND gw.alert_group_id = $2
+            GROUP BY w.object_type, coalesce(w.integration_id, w.route_id, w.team_id)) b
+      GROUP BY b.object_type) o
+`
+
+type GetMaintenanceUntilParams struct {
+	OrgID        int64
+	AlertGroupID int64
+}
+
+// GetMaintenanceUntil is the end of the keeping back of an Alert Group by the Maintenance windows that keep it back,
+// as its Root messages show it (C-34.FR-11): by object type, the earliest of the latest ends of the windows of each
+// object — a window of a Route keeps it back while one of the Route's is active, one of an Integration or a Team only
+// while every Integration or Team of its Alerts is in a window — and the latest of those; the zero time when none
+// keeps it back. It locks nothing: the dispatcher's KeepBack.Decide read the windows under their locks in the same
+// transaction.
+func (q *Queries) GetMaintenanceUntil(ctx context.Context, arg GetMaintenanceUntilParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, getMaintenanceUntil, arg.OrgID, arg.AlertGroupID)
+	var until time.Time
+	err := row.Scan(&until)
+	return until, err
 }
 
 const getPageReply = `-- name: GetPageReply :one
@@ -2640,7 +2695,8 @@ const getStormRankTime = `-- name: GetStormRankTime :one
 SELECT x.created_at
 FROM (SELECT g.created_at, row_number() OVER (ORDER BY g.created_at DESC, g.id DESC) AS n
       FROM alert_groups g
-      WHERE g.org_id = $1 AND g.route_id = $2 AND g.created_at > $3::timestamptz) AS x
+      WHERE g.org_id = $1 AND g.route_id = $2 AND g.created_at > $3::timestamptz
+        AND NOT g.kept_back) AS x
 WHERE x.n = $4::bigint
 `
 
@@ -2651,8 +2707,10 @@ type GetStormRankTimeParams struct {
 	Rank    int64
 }
 
-// GetStormRankTime is when the @rank-th most recent Alert Group of a Route created after @floor was created: one more
-// than the Storm threshold, so that the count of the last minute fell to the threshold one minute after it.
+// GetStormRankTime is when the @rank-th most recent Alert Group of a Route created after @floor that no Maintenance
+// window keeps back was created: one more than the Storm threshold, so that the count of the last minute fell to the
+// threshold one minute after it. The Alert Groups kept back count toward no Storm (C-34.FR-12), here as in
+// CountRecentGroups, so those created while the Storm runs do not keep it from calming.
 func (q *Queries) GetStormRankTime(ctx context.Context, arg GetStormRankTimeParams) (time.Time, error) {
 	row := q.db.QueryRow(ctx, getStormRankTime,
 		arg.OrgID,
@@ -2829,6 +2887,61 @@ func (q *Queries) HoldBucket(ctx context.Context, arg HoldBucketParams) error {
 		arg.SubjectID,
 	)
 	return err
+}
+
+const holdLeased = `-- name: HoldLeased :one
+WITH g AS MATERIALIZED (
+    SELECT x.kept_back
+    FROM alert_groups x
+    WHERE x.org_id = $2 AND x.id = $5::bigint
+    FOR SHARE
+), k AS (
+    SELECT coalesce((SELECT g.kept_back FROM g), false) AS kept
+)
+UPDATE deliveries d
+SET held_by_maintenance = k.kept,
+    next_attempt_at     = CASE
+                              WHEN k.kept THEN 'infinity'::timestamptz
+                              ELSE least(d.next_attempt_at, $1::timestamptz)
+                          END,
+    lease_owner         = NULL,
+    lease_until         = NULL,
+    updated_at          = $1::timestamptz
+FROM k
+WHERE d.org_id = $2 AND d.id = $3 AND d.lease_owner = $4::text
+RETURNING d.held_by_maintenance AS held
+`
+
+type HoldLeasedParams struct {
+	Now          time.Time
+	OrgID        int64
+	ID           int64
+	Owner        string
+	AlertGroupID int64
+}
+
+// HoldLeased holds a leased delivery without a Root message whose Alert Group @alert_group_id a Maintenance window
+// keeps back, so that its Publication waits, pending and due at 'infinity', for the release (C-34.FR-11): a delivery
+// that no change of its Desired state held, such as one published afresh in a Destination its Route joined, or one the
+// worker read as kept back. It reads kept_back again, under a lock of the Alert Group FOR SHARE taken before the
+// delivery's (the materialized CTE, which the update of the delivery waits for), in a transaction of its own that
+// holds nothing before it: the dispatcher's order, the Alert Group and then its deliveries (worker.go). So a release
+// in flight, which holds the Alert Group FOR NO KEY UPDATE until it commits, is waited for, and then read: the
+// delivery is not held, as it would stay held forever when the release cleared the holds before this one; and a
+// release that comes after waits for this hold to commit and clears it. Not kept back any more, the delivery is
+// released as it is, its hold ended, due no later than @now, for the next claim to publish. held says whether it
+// holds it; no row when the lease went to another replica.
+func (q *Queries) HoldLeased(ctx context.Context, arg HoldLeasedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, holdLeased,
+		arg.Now,
+		arg.OrgID,
+		arg.ID,
+		arg.Owner,
+		arg.AlertGroupID,
+	)
+	var held bool
+	err := row.Scan(&held)
+	return held, err
 }
 
 const insertDeliveryEvent = `-- name: InsertDeliveryEvent :exec
@@ -3057,7 +3170,7 @@ WITH oldest AS (
     SELECT x.id, (x.lease_until IS NULL OR x.lease_until <= $1::timestamptz) AS free
     FROM deliveries x
     WHERE x.org_id = $2 AND x.destination_id = $3 AND x.state = 'pending'
-      AND x.held_by_storm_id IS NULL
+      AND x.next_attempt_at < 'infinity' AND x.held_by_storm_id IS NULL AND NOT x.held_by_maintenance
     ORDER BY x.next_attempt_at, x.id
     LIMIT 1
     FOR UPDATE OF x
@@ -3095,10 +3208,12 @@ type LeaseOldestWaitingRow struct {
 	Free bool
 }
 
-// LeaseOldestWaiting is the probe's delivery: the oldest pending delivery of a Destination that no Storm holds, leased
-// to this replica when its lease is free. No row when nothing waits; free is false when it is leased elsewhere. A
-// first Publication of an Alert Group it leases follows the recovery rule: Loud only when the Alert Group is firing at
-// that moment and its Route lists new_alert_group then, and without the late note (C-11.FR-19, C-36.FR-2 to FR-4).
+// LeaseOldestWaiting is the probe's delivery: the oldest pending delivery of a Destination that neither a Storm nor a
+// Maintenance window holds, leased to this replica when its lease is free; those a window holds are due at 'infinity',
+// past the end of the range it reads (NextDeliveryWork). No row when nothing waits; free is false when it is leased
+// elsewhere. A first Publication of an Alert Group it leases follows the recovery rule: Loud only when the Alert Group
+// is firing at that moment and its Route lists new_alert_group then, and without the late note (C-11.FR-19, C-36.FR-2
+// to FR-4).
 func (q *Queries) LeaseOldestWaiting(ctx context.Context, arg LeaseOldestWaitingParams) (LeaseOldestWaitingRow, error) {
 	row := q.db.QueryRow(ctx, leaseOldestWaiting,
 		arg.Now,
@@ -3680,7 +3795,8 @@ func (q *Queries) ListGroupTeams(ctx context.Context, arg ListGroupTeamsParams) 
 
 const listOpenGroupsOfRoute = `-- name: ListOpenGroupsOfRoute :many
 
-SELECT g.id, g.public_id, g.number, g.title, g.status, g.urgent, g.severity_level,
+SELECT g.id, g.public_id, g.number, g.title, g.status, g.urgent, g.severity_level, g.kept_back,
+       (g.first_published_at IS NULL)::boolean AS unpublished,
        coalesce((SELECT array_agg(t.team_id ORDER BY t.team_id)
                  FROM alert_group_teams t
                  WHERE t.org_id = g.org_id AND t.alert_group_id = g.id), '{}')::bigint[] AS team_ids,
@@ -3710,6 +3826,8 @@ type ListOpenGroupsOfRouteRow struct {
 	Status        string
 	Urgent        bool
 	SeverityLevel string
+	KeptBack      bool
+	Unpublished   bool
 	TeamIds       []int64
 	Held          bool
 }
@@ -3718,7 +3836,8 @@ type ListOpenGroupsOfRouteRow struct {
 // ListOpenGroupsOfRoute lists the open Alert Groups of a Route, as delivery renders them, in id order, with their
 // Severity level, their Teams by id, deleted ones included, and whether the active Storm @storm_id of the Route,
 // started at @storm_started, holds it: not Urgent, and created since the Storm started or held by it in another
-// Destination. held is false when there is no Storm.
+// Destination. held is false when there is no Storm. kept_back is whether a Maintenance window keeps it back and
+// unpublished whether its first Publication is still to come (C-34.FR-11).
 func (q *Queries) ListOpenGroupsOfRoute(ctx context.Context, arg ListOpenGroupsOfRouteParams) ([]ListOpenGroupsOfRouteRow, error) {
 	rows, err := q.db.Query(ctx, listOpenGroupsOfRoute,
 		arg.StormID,
@@ -3741,6 +3860,8 @@ func (q *Queries) ListOpenGroupsOfRoute(ctx context.Context, arg ListOpenGroupsO
 			&i.Status,
 			&i.Urgent,
 			&i.SeverityLevel,
+			&i.KeptBack,
+			&i.Unpublished,
 			&i.TeamIds,
 			&i.Held,
 		); err != nil {
@@ -3965,6 +4086,7 @@ FROM deliveries x
 JOIN destinations d ON d.org_id = x.org_id AND d.id = x.destination_id
 LEFT JOIN connections c ON c.org_id = d.org_id AND c.id = d.connection_id
 WHERE x.org_id = $1 AND x.alert_group_id = $2::bigint AND x.held_by_storm_id IS NULL
+  AND NOT x.held_by_maintenance
   AND (x.message_id IS NOT NULL OR (x.state = 'pending' AND x.published_at IS NULL))
   AND x.state NOT IN ('withheld', 'deleted_in_messenger', 'retired') AND NOT x.desired_retire
   AND d.deleted_at IS NULL
@@ -3992,9 +4114,10 @@ type ListPageRootsRow struct {
 
 // ListPageRoots lists the Destinations that are not deleted where an Alert Group has its Root message, which a Page of
 // its chains may reply under (C-32.FR-8): a delivery with a message that has not ended, or whose first Publication is
-// on its way — the chains start with the first Publication in one Destination, often before the others — and that no
-// Storm holds, with the type, the Connection and the health of its Destination, and the entries that reached the
-// delivery, which tell the sources that own it (where.go); whether an outgoing webhook has a "reply in thread"
+// on its way — the chains start with the first Publication in one Destination, often before the others — and that
+// neither a Storm nor a Maintenance window holds, with the type, the Connection and the health of its Destination,
+// and the entries that reached the delivery, which tell the sources that own it (where.go); whether an outgoing
+// webhook has a "reply in thread"
 // request, and what the Connection can mention (C-28.FR-2): whether the last check of a Slack Connection found
 // usergroups:read, and from a Bridge's stored info whether it declares group mentions and native mentions — neither
 // while no info was read —, the role messenger and which mentions of everyone, as GetMentionConnection reads them.
@@ -4593,7 +4716,7 @@ func (q *Queries) LockRerenderDeliveries(ctx context.Context, arg LockRerenderDe
 }
 
 const lockRerenderGroup = `-- name: LockRerenderGroup :one
-SELECT id, public_id, number, title, status, urgent, route_id
+SELECT id, public_id, number, title, status, urgent, route_id, kept_back
 FROM alert_groups
 WHERE org_id = $1 AND id = $2 AND status <> 'resolved'
 FOR NO KEY UPDATE SKIP LOCKED
@@ -4612,10 +4735,12 @@ type LockRerenderGroupRow struct {
 	Status   string
 	Urgent   bool
 	RouteID  int64
+	KeptBack bool
 }
 
 // LockRerenderGroup locks an open Alert Group as the dispatcher does, FOR NO KEY UPDATE, and reads what its Root
-// message is rendered from; no row when it resolved meanwhile or a Command holds it, which re-renders it itself.
+// message is rendered from, with whether a Maintenance window keeps it back, whose mark it carries (C-34.FR-11); no row
+// when it resolved meanwhile or a Command holds it, which re-renders it itself.
 func (q *Queries) LockRerenderGroup(ctx context.Context, arg LockRerenderGroupParams) (LockRerenderGroupRow, error) {
 	row := q.db.QueryRow(ctx, lockRerenderGroup, arg.OrgID, arg.ID)
 	var i LockRerenderGroupRow
@@ -4627,6 +4752,7 @@ func (q *Queries) LockRerenderGroup(ctx context.Context, arg LockRerenderGroupPa
 		&i.Status,
 		&i.Urgent,
 		&i.RouteID,
+		&i.KeptBack,
 	)
 	return i, err
 }
@@ -4818,7 +4944,8 @@ WITH due AS (
     CROSS JOIN LATERAL (SELECT y.next_attempt_at AS at, y.lease_until
                         FROM deliveries y
                         WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
-                          AND y.held_by_storm_id IS NULL
+                          AND y.next_attempt_at < 'infinity'
+                          AND y.held_by_storm_id IS NULL AND NOT y.held_by_maintenance
                         ORDER BY y.next_attempt_at
                         LIMIT 1) f
     WHERE ds.org_id = $2 AND ds.deleted_at IS NULL AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
@@ -4833,7 +4960,9 @@ WITH due AS (
     CROSS JOIN LATERAL (SELECT y.next_attempt_at AS at, y.lease_until
                         FROM deliveries y
                         WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
-                          AND y.held_by_storm_id IS NULL AND (y.desired_retire OR y.published_at IS NULL)
+                          AND y.next_attempt_at < 'infinity'
+                          AND y.held_by_storm_id IS NULL AND NOT y.held_by_maintenance
+                          AND (y.desired_retire OR y.published_at IS NULL)
                         ORDER BY y.next_attempt_at
                         LIMIT 1) f
     WHERE ds.org_id = $2 AND ds.deleted_at IS NOT NULL
@@ -4940,7 +5069,10 @@ type NextDeliveryWorkRow struct {
 // before. A first row is also read past the rows before it that are not work: the replies and events behind a head
 // that is due later, as when the head waits out a backoff and the rows behind it are due, and the deliveries of a
 // Destination that a Storm holds, due before its first one that no Storm holds. Those rows cost what reading every
-// pending row cost, up to the whole backlog per call, and the 3 buffers per Destination hold only without them.
+// pending row cost, up to the whole backlog per call, and the 3 buffers per Destination hold only without them. The
+// deliveries a Maintenance window holds cost nothing (C-34.FR-11): each is due at 'infinity' while it is held
+// (held_by_maintenance), so the range of a Destination ends before them (next_attempt_at < 'infinity'), and a window
+// that holds thousands of Alert Groups for hours adds no read to a call; NOT held_by_maintenance decides.
 func (q *Queries) NextDeliveryWork(ctx context.Context, arg NextDeliveryWorkParams) (NextDeliveryWorkRow, error) {
 	row := q.db.QueryRow(ctx, nextDeliveryWork,
 		arg.Now,
@@ -5072,7 +5204,8 @@ WITH RECURSIVE reply_first AS (
     LEFT JOIN LATERAL (SELECT y.next_attempt_at AS at
                        FROM deliveries y
                        WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
-                         AND y.held_by_storm_id IS NULL
+                         AND y.next_attempt_at < 'infinity'
+                         AND y.held_by_storm_id IS NULL AND NOT y.held_by_maintenance
                          AND CASE WHEN ds.deleted_at IS NULL THEN true
                                   ELSE y.desired_retire OR y.published_at IS NULL END
                          AND (y.lease_until IS NULL OR y.lease_until <= $5::timestamptz)
@@ -5081,7 +5214,7 @@ WITH RECURSIVE reply_first AS (
     CROSS JOIN LATERAL (SELECT min(y.lease_until) AS lease_end
                         FROM deliveries y
                         WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
-                          AND y.held_by_storm_id IS NULL
+                          AND y.held_by_storm_id IS NULL AND NOT y.held_by_maintenance
                           AND (ds.deleted_at IS NULL OR y.desired_retire OR y.published_at IS NULL)
                           AND y.lease_until > $5::timestamptz
                           AND y.next_attempt_at < coalesce(n.at, 'infinity')) l
@@ -5160,7 +5293,8 @@ type NextLeasedWorkRow struct {
 // rows only. The Worker reads it only when a first row is leased and no free work is due now, as when another replica
 // works the same queues; the queues not asked for are left out of a custom plan. A Destination's deliveries are read
 // up to its first free one, twice: past the leased ones, which the claims hold a batch at a time, and those a Storm
-// holds. Walking the due order of the Thread replies and of the events so read every row behind their leased heads,
+// holds, never into those a Maintenance window holds, due at 'infinity' (NextDeliveryWork). Walking the due order of
+// the Thread replies and of the events so read every row behind their leased heads,
 // twice, with a head probe each: 0.85 to 0.98 s and 365,000 buffers a call with the 5 head events of 120,000 leased,
 // and 0.63 to 0.78 s and 503,000 buffers with the first replies of 20 deliveries of 5,000 each. So each of these
 // queues looks for its first free head that is work among its first 100 rows due (reply_first, event_first), more than
@@ -5312,7 +5446,11 @@ SET actual_version      = CASE WHEN $1::boolean THEN d.actual_version ELSE $2::b
                                                     OR d.desired_retire OR $1::boolean),
     desired_retire      = d.desired_retire OR (f.raced AND d.storm_id IS NULL AND f.left_destination),
     desired_received_at = CASE WHEN $1::boolean THEN d.desired_received_at END,
-    next_attempt_at     = $10::timestamptz,
+    held_by_maintenance = d.held_by_maintenance AND NOT $9::boolean,
+    next_attempt_at     = CASE
+                              WHEN d.held_by_maintenance AND NOT $9::boolean THEN d.next_attempt_at
+                              ELSE $10::timestamptz
+                          END,
     attempts            = 0,
     first_failed_at     = NULL,
     last_error_class    = NULL,
@@ -5387,7 +5525,11 @@ type RecordDeliveredRow struct {
 // to the latest Desired state. @possible_duplicate records a possible duplicate that the outcome decided. The status
 // the message shows (@actual_status) is unknown after a replay. A Publication clears the start of a republication past
 // a bridge's edit window, which only a published Root message has: one left by the deleted Root message flow of an
-// older replica would otherwise republish the new Root message.
+// older replica would otherwise republish the new Root message. A Publication ends the hold of a Maintenance window
+// (held_by_maintenance, C-34.FR-11) and makes the delivery due: a window that started to keep the Alert Group back
+// while its first Publication was in flight held the delivery, which had no Root message until this records one, and
+// the hold would keep its edits — the mark of the window among them — from ever being claimed. Clearing it here holds
+// whatever order the window's transaction and this record commit in; a delivery with a Root message is never held.
 func (q *Queries) RecordDelivered(ctx context.Context, arg RecordDeliveredParams) (RecordDeliveredRow, error) {
 	row := q.db.QueryRow(ctx, recordDelivered,
 		arg.Replayed,
@@ -5413,7 +5555,7 @@ func (q *Queries) RecordDelivered(ctx context.Context, arg RecordDeliveredParams
 
 const recordDeliveryRetry = `-- name: RecordDeliveryRetry :one
 UPDATE deliveries
-SET next_attempt_at          = $1,
+SET next_attempt_at          = CASE WHEN held_by_maintenance THEN 'infinity'::timestamptz ELSE $1::timestamptz END,
     attempts                 = attempts + CASE WHEN $2::boolean THEN 1 ELSE 0 END,
     first_failed_at          = CASE
                                    WHEN $2::boolean THEN coalesce(first_failed_at, $3)
@@ -5456,7 +5598,8 @@ type RecordDeliveryRetryRow struct {
 // idempotency keys, a Publication that may have reached it — started before this attempt, or a request without an
 // answer — keeps the start of its first attempt for the retry (C-22.FR-6). The start of a republication past a bridge's
 // edit window is kept by @keep_started alone (C-22.FR-9): unlike publication_started_at, it is not kept for a published
-// row, since only the attempts of a republication set it. No row when the lease went to another replica.
+// row, since only the attempts of a republication set it. A Publication that a Maintenance window held while it was in
+// flight stays held, due at 'infinity', until the release (C-34.FR-11). No row when the lease went to another replica.
 func (q *Queries) RecordDeliveryRetry(ctx context.Context, arg RecordDeliveryRetryParams) (RecordDeliveryRetryRow, error) {
 	row := q.db.QueryRow(ctx, recordDeliveryRetry,
 		arg.At,
@@ -6001,7 +6144,8 @@ SET publication_loud = (g.status = 'firing' AND 'new_alert_group' = ANY(r.loud_e
 FROM alert_groups g
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 WHERE d.org_id = $2 AND d.destination_id = $3 AND d.state = 'pending' AND d.published_at IS NULL
-  AND d.held_by_storm_id IS NULL AND g.org_id = $2 AND g.id = d.alert_group_id AND g.status <> 'resolved'
+  AND d.held_by_storm_id IS NULL AND NOT d.held_by_maintenance AND g.org_id = $2 AND g.id = d.alert_group_id
+  AND g.status <> 'resolved'
 `
 
 type RecoverUnpublishedParams struct {
@@ -6011,7 +6155,8 @@ type RecoverUnpublishedParams struct {
 }
 
 // RecoverUnpublished makes the open Alert Groups never published on a recovered Destination due now: Loud when it is
-// firing at that moment and its Route lists new_alert_group then, Quiet otherwise (C-11.FR-19, C-36.FR-2 to FR-4).
+// firing at that moment and its Route lists new_alert_group then, Quiet otherwise (C-11.FR-19, C-36.FR-2 to FR-4);
+// those a Maintenance window holds wait for its release.
 func (q *Queries) RecoverUnpublished(ctx context.Context, arg RecoverUnpublishedParams) error {
 	_, err := q.db.Exec(ctx, recoverUnpublished, arg.Now, arg.OrgID, arg.DestinationID)
 	return err
@@ -6070,6 +6215,7 @@ SET message_id               = CASE WHEN state IN ('retired', 'withheld') THEN N
     desired_retire           = false,
     configuration_only       = false,
     held_by_storm_id         = CASE WHEN state IN ('retired', 'withheld') THEN $2::bigint END,
+    held_by_maintenance      = held_by_maintenance AND state NOT IN ('retired', 'withheld'),
     attempts                 = CASE WHEN state IN ('retired', 'withheld') THEN 0 ELSE attempts END,
     first_failed_at          = CASE WHEN state IN ('retired', 'withheld') THEN NULL ELSE first_failed_at END,
     last_error_class         = CASE WHEN state IN ('retired', 'withheld') THEN NULL ELSE last_error_class END,
@@ -6100,7 +6246,8 @@ type RejoinDeliveryParams struct {
 // counted before it left are forgotten, so that time spent away does not count against delivery.transient_budget; one
 // whose final edit still waits keeps its Root message and its budget and is edited to the current state instead, at
 // once, or when it waits out the backoff of a counted Transient error (attempts > 0) at that time or a later wait set
-// since (C-11.FR-8).
+// since (C-11.FR-8). One published afresh is not held by a Maintenance window: the change of its Desired state that
+// follows holds it while its Alert Group is kept back, and the worker holds it if none does (C-34.FR-11).
 func (q *Queries) RejoinDelivery(ctx context.Context, arg RejoinDeliveryParams) (int64, error) {
 	result, err := q.db.Exec(ctx, rejoinDelivery,
 		arg.Loud,
@@ -6119,7 +6266,8 @@ func (q *Queries) RejoinDelivery(ctx context.Context, arg RejoinDeliveryParams) 
 const releaseHeld = `-- name: ReleaseHeld :exec
 UPDATE deliveries
 SET held_by_storm_id = NULL, publication_loud = (publication_loud AND $1::boolean),
-    published_by_configuration = NOT $1::boolean, next_attempt_at = $2, updated_at = $2
+    published_by_configuration = NOT $1::boolean,
+    next_attempt_at = CASE WHEN held_by_maintenance THEN next_attempt_at ELSE $2 END, updated_at = $2
 WHERE org_id = $3 AND id = $4 AND held_by_storm_id IS NOT NULL
 `
 
@@ -6133,7 +6281,8 @@ type ReleaseHeldParams struct {
 // ReleaseHeld lets an Alert Group a Storm holds be published at once: it became Urgent. A release that a change of
 // configuration made — a raised Minimum severity — publishes Quietly (@loud false) and marks the Publication as made by
 // configuration, which starts no Escalation chain (published_by_configuration); one that an Alert made keeps the
-// loudness the delivery was created with.
+// loudness the delivery was created with. One that a Maintenance window holds too stays held, due at 'infinity', until
+// the window's release (C-34.FR-11), here and in ReleaseHeldOpen.
 func (q *Queries) ReleaseHeld(ctx context.Context, arg ReleaseHeldParams) error {
 	_, err := q.db.Exec(ctx, releaseHeld,
 		arg.Loud,
@@ -6147,7 +6296,7 @@ func (q *Queries) ReleaseHeld(ctx context.Context, arg ReleaseHeldParams) error 
 const releaseHeldOpen = `-- name: ReleaseHeldOpen :exec
 UPDATE deliveries d
 SET held_by_storm_id = NULL, publication_loud = $1::boolean, published_by_configuration = false,
-    next_attempt_at = $2, updated_at = $2
+    next_attempt_at = CASE WHEN d.held_by_maintenance THEN d.next_attempt_at ELSE $2 END, updated_at = $2
 FROM (SELECT x.id
       FROM deliveries x
       JOIN alert_groups g ON g.org_id = x.org_id AND g.id = x.alert_group_id
@@ -6545,8 +6694,9 @@ SET state            = CASE WHEN published_at IS NULL AND publication_started_at
     desired_retire   = NOT (published_at IS NULL AND publication_started_at IS NULL),
     configuration_only = false,
     held_by_storm_id = NULL,
+    held_by_maintenance = false,
     next_attempt_at  = CASE
-                           WHEN state = 'pending' AND attempts > 0
+                           WHEN state = 'pending' AND attempts > 0 AND NOT held_by_maintenance
                                 AND NOT (published_at IS NULL AND publication_started_at IS NULL)
                                THEN greatest(next_attempt_at, $1)
                            ELSE $1
@@ -6567,7 +6717,8 @@ type RetireDeliveriesParams struct {
 // (C-11.FR-14, C-26.FR-6): a published Root message is edited once more, and one never published there is withheld.
 // The final edit is due at once, or, for a delivery that waits out the backoff of a counted Transient error
 // (attempts > 0), at that time or a later wait set since (C-11.FR-8), as in RetireGroupDeliveries and
-// RetireDestinationDeliveries. It returns the deliveries it changed; one that ended meanwhile is left as it is.
+// RetireDestinationDeliveries; one that a Maintenance window held, due at 'infinity', is due at once. It returns the
+// deliveries it changed; one that ended meanwhile is left as it is.
 func (q *Queries) RetireDeliveries(ctx context.Context, arg RetireDeliveriesParams) ([]int64, error) {
 	rows, err := q.db.Query(ctx, retireDeliveries, arg.Now, arg.OrgID, arg.Ids)
 	if err != nil {
@@ -6594,8 +6745,9 @@ SET state            = CASE WHEN d.published_at IS NULL AND d.publication_starte
     desired_retire   = NOT (d.published_at IS NULL AND d.publication_started_at IS NULL),
     configuration_only = false,
     held_by_storm_id = NULL,
+    held_by_maintenance = false,
     next_attempt_at  = CASE
-                           WHEN d.state = 'pending' AND d.attempts > 0
+                           WHEN d.state = 'pending' AND d.attempts > 0 AND NOT d.held_by_maintenance
                                 AND NOT (d.published_at IS NULL AND d.publication_started_at IS NULL)
                                THEN greatest(d.next_attempt_at, $1)
                            ELSE $1
@@ -6641,8 +6793,9 @@ SET state            = CASE WHEN published_at IS NULL AND publication_started_at
     desired_retire   = NOT (published_at IS NULL AND publication_started_at IS NULL),
     configuration_only = false,
     held_by_storm_id = NULL,
+    held_by_maintenance = false,
     next_attempt_at  = CASE
-                           WHEN state = 'pending' AND attempts > 0
+                           WHEN state = 'pending' AND attempts > 0 AND NOT held_by_maintenance
                                 AND NOT (published_at IS NULL AND publication_started_at IS NULL)
                                THEN greatest(next_attempt_at, $1)
                            ELSE $1
@@ -6690,7 +6843,7 @@ func (q *Queries) RetireGroupDeliveries(ctx context.Context, arg RetireGroupDeli
 
 const retireLeased = `-- name: RetireLeased :exec
 UPDATE deliveries
-SET desired_retire = true, held_by_storm_id = NULL, updated_at = $1
+SET desired_retire = true, held_by_storm_id = NULL, held_by_maintenance = false, updated_at = $1
 WHERE org_id = $2 AND id = $3 AND lease_owner = $4::text
 `
 
@@ -6702,7 +6855,8 @@ type RetireLeasedParams struct {
 }
 
 // RetireLeased makes a leased delivery of a deleted Destination that was never published there a final edit
-// (C-11.FR-14): withheld when its Publication never succeeded, edited to the final state when it may exist.
+// (C-11.FR-14): withheld when its Publication never succeeded, edited to the final state when it may exist. A
+// Maintenance window's hold ends with it, as in the other retirements, so that no final edit waits for a release.
 func (q *Queries) RetireLeased(ctx context.Context, arg RetireLeasedParams) error {
 	_, err := q.db.Exec(ctx, retireLeased,
 		arg.Now,
@@ -6792,19 +6946,32 @@ SET desired_version     = desired_version + 1,
                           END,
     late_note           = CASE WHEN $6::boolean THEN false ELSE late_note END,
     published_by_configuration = published_by_configuration AND $7::boolean,
-    configuration_only  = $9::boolean AND published_at IS NOT NULL AND NOT desired_retire
+    held_by_maintenance = CASE
+                              WHEN state = 'withheld' AND $6::boolean
+                                  THEN $9::boolean AND published_at IS NULL
+                              WHEN state IN ('withheld', 'deleted_in_messenger', 'retired') THEN held_by_maintenance
+                              ELSE held_by_maintenance OR ($9::boolean AND published_at IS NULL)
+                          END,
+    configuration_only  = $10::boolean AND published_at IS NOT NULL AND NOT desired_retire
                           AND (state = 'delivered' OR (state = 'pending' AND configuration_only)),
-    urgent              = $10,
+    urgent              = $11,
     attempts            = CASE WHEN state = 'withheld' AND $6::boolean THEN 0 ELSE attempts END,
     first_failed_at     = CASE WHEN state = 'withheld' AND $6::boolean THEN NULL ELSE first_failed_at END,
     last_error_class    = CASE WHEN state = 'withheld' AND $6::boolean THEN NULL ELSE last_error_class END,
     last_error          = CASE WHEN state = 'withheld' AND $6::boolean THEN NULL ELSE last_error END,
     next_attempt_at     = CASE
-                              WHEN state = 'pending' AND attempts > 0 THEN greatest(next_attempt_at, $11)
-                              ELSE $11
+                              WHEN CASE
+                                       WHEN state = 'withheld' AND $6::boolean
+                                           THEN $9::boolean AND published_at IS NULL
+                                       WHEN state IN ('withheld', 'deleted_in_messenger', 'retired') THEN false
+                                       ELSE held_by_maintenance OR ($9::boolean AND published_at IS NULL)
+                                   END
+                                  THEN 'infinity'::timestamptz
+                              WHEN state = 'pending' AND attempts > 0 THEN greatest(next_attempt_at, $12)
+                              ELSE $12
                           END,
-    updated_at          = $11
-WHERE org_id = $12 AND id = $13
+    updated_at          = $12
+WHERE org_id = $13 AND id = $14
 RETURNING state
 `
 
@@ -6817,6 +6984,7 @@ type SetDesiredParams struct {
 	Open              bool
 	Quiet             bool
 	Firing            bool
+	KeptBack          bool
 	ConfigurationOnly bool
 	Urgent            bool
 	Now               time.Time
@@ -6845,7 +7013,13 @@ type SetDesiredParams struct {
 // RecordRepublished) and by any other change, so that a Publication, a final edit, a delivery restarted after Not
 // delivered and a re-render on top of the pending change of an Alert or a Command keep their place. A change that is
 // not one of configuration (not @quiet) clears published_by_configuration: an Alert or a Command restarting the first
-// Publication makes it one that starts the Escalation chains.
+// Publication makes it one that starts the Escalation chains. While a Maintenance window keeps the Alert Group back
+// (@kept_back), a delivery without a Root message is held (held_by_maintenance), so that its Publication waits for the
+// release; its Root messages are edited as usual (C-34.FR-11). Only a withheld delivery published after all takes the
+// hold afresh; nothing else here clears it. A delivery left pending and held is due at 'infinity', behind every due
+// delivery of its Destination, so that the reads of a Destination's first pending delivery stop before it; the
+// release makes it due again. One whose first Publication is in flight is held too: its outcome, which publishes it,
+// clears the hold (RecordDelivered), so that its edits — the mark among them — go out.
 func (q *Queries) SetDesired(ctx context.Context, arg SetDesiredParams) (string, error) {
 	row := q.db.QueryRow(ctx, setDesired,
 		arg.DesiredText,
@@ -6856,6 +7030,7 @@ func (q *Queries) SetDesired(ctx context.Context, arg SetDesiredParams) (string,
 		arg.Open,
 		arg.Quiet,
 		arg.Firing,
+		arg.KeptBack,
 		arg.ConfigurationOnly,
 		arg.Urgent,
 		arg.Now,
@@ -7022,6 +7197,7 @@ UPDATE deliveries d
 SET state            = CASE WHEN d.published_at IS NULL THEN 'withheld' ELSE 'retired' END,
     desired_retire   = false,
     held_by_storm_id = NULL,
+    held_by_maintenance = false,
     updated_at       = $1
 WHERE d.org_id = $2 AND d.destination_id = $3 AND NOT d.desired_retire
   AND (d.state = 'pending' OR (d.storm_id IS NOT NULL AND d.state NOT IN ('withheld', 'deleted_in_messenger', 'retired')))
@@ -7056,7 +7232,8 @@ SET state            = CASE WHEN ds.health = 'broken' THEN 'withheld' ELSE d.sta
     updated_at       = $1
 FROM destinations ds
 WHERE d.org_id = $2 AND d.id = $3 AND ds.org_id = $2 AND ds.id = d.destination_id
-  AND d.state = 'pending' AND d.published_at IS NULL AND d.held_by_storm_id IS NULL AND d.storm_id IS NULL
+  AND d.state = 'pending' AND d.published_at IS NULL AND d.held_by_storm_id IS NULL AND NOT d.held_by_maintenance
+  AND d.storm_id IS NULL
 `
 
 type SettleResolvedPublicationParams struct {
@@ -7068,9 +7245,10 @@ type SettleResolvedPublicationParams struct {
 // SettleResolvedPublication decides the first Publication of a resolved Alert Group that is still pending (C-11.FR-11,
 // FR-19): withheld while its Destination is Broken, so that nothing waits for it; Quiet with the late note when it
 // waited for a RetryAfter or Transient retries; unchanged otherwise, also when no error was ever recorded
-// (last_error_class is null, which coalesce turns into false rather than a null late_note). Storm summaries and held
-// deliveries are not touched. A lease stays: the record of a call in flight, such as a probe's, then follows the rule
-// of RecordDelivered for a row that ended meanwhile.
+// (last_error_class is null, which coalesce turns into false rather than a null late_note). Storm summaries and the
+// deliveries a Storm or a Maintenance window holds are not touched: the release decides those (C-34.FR-17). A lease
+// stays: the record of a call in flight, such as a probe's, then follows the rule of RecordDelivered for a row that
+// ended meanwhile.
 func (q *Queries) SettleResolvedPublication(ctx context.Context, arg SettleResolvedPublicationParams) error {
 	_, err := q.db.Exec(ctx, settleResolvedPublication, arg.Now, arg.OrgID, arg.ID)
 	return err
@@ -7518,7 +7696,8 @@ UPDATE deliveries d
 SET state = 'withheld', lease_owner = NULL, lease_until = NULL, updated_at = $1
 FROM alert_groups g
 WHERE d.org_id = $2 AND d.destination_id = $3 AND d.state = 'pending' AND d.published_at IS NULL
-  AND d.held_by_storm_id IS NULL AND g.org_id = $2 AND g.id = d.alert_group_id AND g.status = 'resolved'
+  AND d.held_by_storm_id IS NULL AND NOT d.held_by_maintenance AND g.org_id = $2 AND g.id = d.alert_group_id
+  AND g.status = 'resolved'
 `
 
 type WithholdResolvedUnpublishedParams struct {
@@ -7528,7 +7707,7 @@ type WithholdResolvedUnpublishedParams struct {
 }
 
 // WithholdResolvedUnpublished withholds, on a recovered Destination, the deliveries never published there whose Alert
-// Group resolved meanwhile (C-11.FR-19).
+// Group resolved meanwhile (C-11.FR-19); those a Maintenance window holds wait for its release (C-34.FR-17).
 func (q *Queries) WithholdResolvedUnpublished(ctx context.Context, arg WithholdResolvedUnpublishedParams) error {
 	_, err := q.db.Exec(ctx, withholdResolvedUnpublished, arg.Now, arg.OrgID, arg.DestinationID)
 	return err

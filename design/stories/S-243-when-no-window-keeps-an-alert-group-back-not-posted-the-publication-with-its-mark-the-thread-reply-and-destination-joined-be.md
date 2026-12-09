@@ -104,7 +104,9 @@ issue: 850
   whether S-191's moments or S-242's batches record it; the decision of FR-17 to FR-19 is made in `Enqueue` from that,
   in the dispatcher's transaction. `read.go` and `query.sql` read `withheld_reason` for `listAlertGroupDeliveries`.
 - **Delivery** (`internal/delivery`): `publication.go` releases the deliveries that S-192 held (`held_by_maintenance`
-  cleared), settles the resolved ones as `withheld` with the reason and gives the final update to the Root messages they
+  cleared and `next_attempt_at`, `'infinity'` while held, set to the business clock's now, by one statement on every
+  delivery of the Alert Group after the locks `Enqueue` takes, as the `held_by_maintenance` rule of `schema.md` says),
+  settles the resolved ones as `withheld` with the reason and gives the final update to the Root messages they
   had; `outcomes.go` clears the reason when a delivery comes back from `withheld`; Publications that follow go through
   the existing limiters and `urgent` ordering of C-11.FR-3, and a release never calls `joinStorm` (`storm.go`), while a
   Storm of the Route still active holds those that are not Urgent; `threads.go` holds the one Loud Thread reply of the

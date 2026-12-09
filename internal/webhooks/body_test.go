@@ -6,6 +6,7 @@ package webhooks
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -359,6 +360,49 @@ func TestBodyAssignees(t *testing.T) {
 	f.fail["ListBodyAssignees"] = errBoom
 	if _, err := s.eventBodies(t.Context(), f, in); err == nil {
 		t.Error("a failing read")
+	}
+}
+
+// TestBodyKeptBack is C-34.FR-12, FR-13, FR-21 and AC-14: the alert_group of every event carries kept_back — true for
+// an Alert Group that Maintenance windows keep back, whose created, maintenance_started and maintenance_ended reach
+// events mode, and false otherwise — valid against OutgoingWebhookEvent, which requires it.
+func TestBodyKeptBack(t *testing.T) {
+	schema := eventSchema(t)
+	s, f := newService(t)
+	for _, kept := range []bool{true, false} {
+		in := bodyFixture(f)
+		in.Group.KeptBack = kept
+		render, err := s.eventBodies(t.Context(), f, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, ev := range []groups.Event{groups.EventCreated, groups.EventMaintenanceStarted,
+			groups.EventMaintenanceEnded} {
+			raw, err := render(delivery.EventBody{Event: groups.Recorded{Seq: int64(i + 1), Event: ev},
+				OccurredAt: t0})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var v any
+			if err := json.Unmarshal(raw, &v); err != nil || schema.VisitJSON(v) != nil {
+				t.Fatalf("%s: %v %v\n%s", ev, err, schema.VisitJSON(v), raw)
+			}
+			var b Body
+			_ = json.Unmarshal(raw, &b)
+			if b.Event != string(ev) || b.AlertGroup.KeptBack != kept ||
+				!strings.Contains(string(raw), fmt.Sprintf(`"kept_back":%v`, kept)) {
+				t.Errorf("%s kept back %v: %s", ev, kept, raw)
+			}
+		}
+	}
+	var v any
+	_ = json.Unmarshal([]byte(`{"version":1,"event":"created","notify":false,"mentions":[],"sequence":1,
+		"occurred_at":"2026-10-04T14:05:00Z","actor":{"kind":"system","transport":"system"},"alert_group":{
+		"number":1,"id":"AGAAAAAAAAAA21","title":"t","status":"firing","route":{"id":"RTAAAAAAAAAAA1","name":"r"},
+		"urgent":false,"severity_level":"warning","started_at":"2026-10-04T14:05:00Z","url":"https://m/ag",
+		"teams":[],"assignees":[]},"alerts":[]}`), &v)
+	if schema.VisitJSON(v) == nil {
+		t.Error("a body without kept_back is valid")
 	}
 }
 

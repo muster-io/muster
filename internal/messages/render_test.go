@@ -52,6 +52,9 @@ type fakeQueries struct {
 	// resolvedAt is when the group was resolved, nil while it is not, and details retention.alert_details in days.
 	resolvedAt *time.Time
 	details    int64
+	// maintenanceUntil is the end that the mark of the group's Root messages names while Maintenance windows keep it
+	// back, the zero time while none does.
+	maintenanceUntil time.Time
 	// other is a second Route a preview may name, and otherLayout what its routes.message_layout stores.
 	other       *RouteRef
 	otherLayout []byte
@@ -122,7 +125,11 @@ func (f *fakeQueries) GetGroupIDByPublicID(_ context.Context, arg dbgen.GetGroup
 	if f.group == nil || arg.PublicID != f.group.PublicID {
 		return dbgen.GetGroupIDByPublicIDRow{}, pgx.ErrNoRows
 	}
-	row := dbgen.GetGroupIDByPublicIDRow{ID: f.group.ID, RetentionAlertDetailsDays: cmp.Or(f.details, 90)}
+	row := dbgen.GetGroupIDByPublicIDRow{ID: f.group.ID, RetentionAlertDetailsDays: cmp.Or(f.details, 90),
+		MaintenanceUntil: f.maintenanceUntil}
+	if row.MaintenanceUntil.IsZero() {
+		row.MaintenanceUntil = time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)
+	}
 	if f.resolvedAt != nil {
 		row.ResolvedAt = pgtype.Timestamptz{Time: *f.resolvedAt, Valid: true}
 	}
@@ -752,6 +759,16 @@ func TestStormAndNotes(t *testing.T) {
 	}
 	if d := DeletedNote(Message{}, t0); d.Notices[0] != "The previous message was deleted at 14:05." {
 		t.Errorf("deleted %q", d.Notices)
+	}
+	// The mark of C-34.FR-11 names the end of the Maintenance windows with its date, in the message's time zone.
+	kept := MaintenanceNote(base, t0.Add(36*time.Hour))
+	if !slices.Equal(kept.Notices, []string{"n", "В окне обслуживания до 2026-10-06 05:05 MSK"}) ||
+		len(base.Notices) != 1 {
+		t.Errorf("ru mark %q, base %q", kept.Notices, base.Notices)
+	}
+	if m := MaintenanceNote(Message{}, t0); !slices.Equal(m.Notices,
+		[]string{"In a Maintenance window until 2026-10-04 14:05 UTC"}) {
+		t.Errorf("en mark %q", m.Notices)
 	}
 	final := FinalEdit(base, "https://m/ag")
 	if final.Notices[1] != "Здесь больше не обновляется; текущее состояние — в Muster: https://m/ag" ||

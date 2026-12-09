@@ -169,7 +169,7 @@ func (f *fakeDB) GetLeasedWebhookEvent(_ context.Context, arg dbgen.GetLeasedWeb
 	row := dbgen.GetLeasedWebhookEventRow{ID: e.id, AlertGroupID: e.group, Sequence: e.seq, WebhookID: e.webhookID,
 		Event: e.event, Body: e.body, Attempts: e.attempts, DestinationID: ds.id, DestinationPublicID: ds.publicID,
 		DestinationName: ds.name, DestinationType: ds.typ, DestinationHealth: ds.health,
-		AlertGroupPublicID: g.publicID, Number: g.number, GroupUnpublished: !g.published}
+		AlertGroupPublicID: g.publicID, Number: g.number, GroupUnpublished: !g.published, GroupKeptBack: g.keptBack}
 	if e.received != nil {
 		row.ReceivedAt = pgtype.Timestamptz{Time: *e.received, Valid: true}
 	}
@@ -1661,5 +1661,49 @@ func TestEscalationWebhookNotToTeamDestinations(t *testing.T) {
 	}
 	if got := e.sender.sentTo(t, destOps); !slices.Equal(got, []string{"escalation_webhook#2"}) {
 		t.Errorf("ops-bot received %v", got)
+	}
+}
+
+// TestWebhookEventsKeptBack is C-34.FR-12, AC-14 and C-17.FR-1 revised for L2: an outgoing webhook Destination in the
+// events mode is not kept back by Maintenance windows — it receives created, maintenance_started, the Alerts that join
+// and maintenance_ended of a kept-back Alert Group, rendered from the Alert Group that the body marks kept back — but a
+// delivered event of a kept-back Alert Group is no Publication, so the Route whose only Destination it is starts no
+// ack timeout and no chain while it is kept back; the first event delivered once no window keeps it back is.
+func TestWebhookEventsKeptBack(t *testing.T) {
+	e := newEventsEnv(t, nil)
+	calls := e.recordPublished()
+	g := e.group(groups.StatusFiring, "t")
+	e.renderKeptBack(t, g, nil, created(), maintenanceStarted(2))
+	e.drain(t)
+	e.business.Advance(time.Minute)
+	e.renderKeptBack(t, g, nil, alertsAdded(3, groups.StatusFiring, "fp3"))
+	e.drain(t)
+	if got := e.sender.sent(t); !slices.Equal(got, []string{"created@21", "maintenance_started@21",
+		"alerts_added@21"}) {
+		t.Fatalf("sent while kept back %v", got)
+	}
+	if len(*calls) != 0 || e.db.groups[groupID].published {
+		t.Fatalf("a delivered event of a kept-back alert group marked it published: %+v", *calls)
+	}
+	for _, src := range e.bodies.sources {
+		if !src.Group.KeptBack {
+			t.Errorf("a body rendered from an alert group not kept back: %+v", src.Group)
+		}
+	}
+	if len(e.db.deliveries) != 0 {
+		t.Errorf("deliveries of an events-mode Destination %+v", e.db.deliveries)
+	}
+
+	e.business.Advance(time.Minute)
+	e.releaseKeptBack(g)
+	e.enqueue(t, g, groups.System, groups.Recorded{Seq: 4, Event: groups.EventMaintenanceEnded,
+		Variant: groups.VariantFiring, Loudness: groups.Loud, Mentions: []groups.Mention{groups.MentionNewAlertGroup},
+		Cause: groups.CauseWindowEnded})
+	e.drain(t)
+	if got := e.sender.sent(t); len(got) != 4 || got[3] != "maintenance_ended@21" {
+		t.Errorf("the release %v", got)
+	}
+	if len(*calls) != 1 || (*calls)[0].group != groupID {
+		t.Errorf("the first event after the release is the Publication: %+v", *calls)
 	}
 }

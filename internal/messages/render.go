@@ -190,6 +190,10 @@ type Source struct {
 	// ChainsStopped whether its acknowledgement stopped running chains, which item 7 says after it.
 	Assignees     []SourceAssignee
 	ChainsStopped bool
+	// MaintenanceUntil is, for an Alert Group that Maintenance windows keep back, the end that the mark of its Root
+	// messages names (C-34.FR-11), which a preview and a test message of it show as delivery does (C-38.FR-10, FR-17);
+	// zero when none keeps it back, for the example and for what delivery renders, which adds the mark itself.
+	MaintenanceUntil time.Time
 	// teamNames are the names of its Teams and hasAssignees whether it has Assignees, as the read of the Alert Group
 	// found them; Load takes the Teams and reads the Assignees only then.
 	teamNames    []string
@@ -681,6 +685,16 @@ func (r *Renderer) TemplateSaved(ctx context.Context, db DBTX, routeID int64, pu
 func LateNote(m Message, started, resolved time.Time) Message {
 	m.Notices = append(m.Notices, T(m.Language, "notice.late", Args{"started": NoteTime(started, m.TimeZone),
 		"resolved": NoteTime(resolved, m.TimeZone)}))
+	return m
+}
+
+// MaintenanceNote adds the mark of a Root message whose Alert Group a Maintenance window keeps back to m (C-34.FR-11):
+// "In a Maintenance window until {time}", with until in m's time zone and its date, since a window may end on another
+// day. Unlike the other notes it is part of the Desired state, so the Root messages are edited when it comes and goes,
+// and the `layout` a bridge receives carries it among its notices (C-29.FR-8).
+func MaintenanceNote(m Message, until time.Time) Message {
+	m.Notices = append(append([]string{}, m.Notices...), T(m.Language, "notice.maintenance",
+		Args{"time": FullTime(until, m.TimeZone)}))
 	return m
 }
 

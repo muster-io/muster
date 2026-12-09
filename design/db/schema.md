@@ -178,12 +178,16 @@
   (the timer kinds of the start and the end of a Maintenance window, `timers.maintenance_window_id`, and the work rows
   their moments leave for its Alert Groups, the kinds `maintenance_window_keep_back` and `maintenance_window_release` of
   `open_group_updates` with `maintenance_window_id`, `cause` and `affected_count`, C-34.FR-1, FR-16,
-  [4.10](#410-timers-and-storms), [4.20](#420-maintenance-windows)) and
+  [4.10](#410-timers-and-storms), [4.20](#420-maintenance-windows)),
   [`0065_alert_groups_kept_back`](../../internal/db/migrations/0065_alert_groups_kept_back.up.sql)
   (`alert_groups.kept_back`, the Maintenance windows that keep an Alert Group back in
   `alert_group_maintenance_windows`, the index of the kept-back open Alert Groups by Route, and the lifecycle events
   `maintenance_started` and `maintenance_ended` with `timeline_entries.maintenance_window_id` and `cause`, C-34.FR-6 to
-  FR-9, FR-13, FR-21, [4.9](#49-alert-groups-alerts-inside-them-and-the-timeline)), in
+  FR-9, FR-13, FR-21, [4.9](#49-alert-groups-alerts-inside-them-and-the-timeline)) and
+  [`0066_deliveries_held_by_maintenance`](../../internal/db/migrations/0066_deliveries_held_by_maintenance.up.sql)
+  (`deliveries.held_by_maintenance`, the Publications that a Maintenance window holds, and the claim index
+  `deliveries_due_v3_idx`, which leaves them out in place of `deliveries_due_v2_idx`, C-34.FR-11,
+  [4.11](#411-delivery)), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -1743,9 +1747,34 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
     `delivered`, `not_delivered` (terminal until the desired state changes; requires the error), `withheld` (never to be
     published: covered by a Storm summary, or resolved before publication while the Destination was Broken),
     `deleted_in_messenger`, `retired`;
-    `held_by_storm_id` names the Storm whose summary stands for the Alert Group;
+    `held_by_storm_id` names the Storm whose summary stands for the Alert Group; `held_by_maintenance` (migration
+    0066, default false) — a Maintenance window keeps the Alert Group back and the delivery has no Root message yet, so
+    its Publication waits, pending, for the release (C-34.FR-11): set at the creation of a kept-back Alert Group, by a
+    change of the Desired state of an unpublished delivery while it is kept back, and by the worker for one it finds
+    kept back, or held, when it would publish it; cleared when the delivery leaves its Destination (the final edits,
+    which withhold it, and a rejoin) and by the record of a Publication (`RecordDelivered`): a window that starts while
+    the first Publication is in flight holds the delivery, and the Root message that Publication makes is never held,
+    so its edits, the mark among them, go out. The Alert Group's own `kept_back` decides; the column keeps the queue. A
+    held delivery is no work: the claims, the next due time, the Broken probe, the recovery of a Destination, the
+    settling of a resolved Alert Group's first Publication, the Destinations of a Page and the queue depth leave it
+    out, as they leave out the deliveries a Storm holds. While held, its `next_attempt_at` is `'infinity'` — set where
+    it is held (`EnsureDelivery`, `SetDesired`, `HoldLeased`) and kept by every change that leaves it held (a retry of
+    an in-flight Publication, the release of a Storm that held it too) — so it sits behind every due delivery of its
+    Destination in the per-Destination pending index, and the reads of a Destination's first pending delivery and its
+    queue depth stop before it (`next_attempt_at < 'infinity'`): a window that holds thousands of Alert Groups for
+    hours adds no read to a round. Whatever ends the hold makes it due again: the final edits and the record of a
+    Publication at their time, and the release (S-243) at the business clock's now; no delivery that is not held is
+    ever due at `'infinity'`. The worker's hold (`HoldLeased`) runs in a transaction of its own and reads `kept_back`
+    again under a lock of the Alert Group `FOR SHARE` taken before the delivery's, the dispatcher's order. So the
+    release keeps one rule: in the dispatcher's transaction, after the Alert Group's lock and the membership locks
+    `Enqueue` takes, one statement clears `held_by_maintenance` on every delivery of the Alert Group and makes it due at
+    the business clock's now. A worker's hold then either committed before that statement, which clears it, or waits
+    for the release and reads `kept_back` false; and a held delivery that a change of the Route's or a Team's
+    Destinations created from a `kept_back` read before the release committed commits before that statement, as that
+    change holds the membership lock the release waits for;
   - *retry and lease*: `attempts` and `first_failed_at` (the attempt and time budgets of `delivery.transient_budget`),
-    `next_attempt_at`, `lease_owner`, `lease_until`, `last_error_class`, `last_error` (masked, untrusted);
+    `next_attempt_at` (`'infinity'` while a Maintenance window holds the delivery), `lease_owner`, `lease_until`,
+    `last_error_class`, `last_error` (masked, untrusted);
     `configuration_only` (migration 0038, default false) — the pending work is only an edit of the published Root
     message that a change of configuration made (a re-render of the open Root messages, the evaluation of the Teams, a
     raised Minimum severity, the re-render after a key rotation): set by a change of the Desired state of a delivered
@@ -1755,10 +1784,16 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
     — a change of configuration released the delivery from its Storm (`ReleaseHeld` of a raised Minimum severity), so
     its Publication, when it is the Alert Group's first, starts no Escalation chain (C-32.FR-5, ADR-0018); every other
     first Publication, after a Storm, a restart or a join, starts them.
-  The claim index `deliveries_due_v2_idx` `(org_id, urgent DESC, configuration_only, next_attempt_at) WHERE state =
-  'pending'` (migration 0038, which replaced `deliveries_due_idx` without `configuration_only`) serves the four
-  claims of due deliveries, one per urgency and mark, each a range read in `next_attempt_at` order; the per-
-  Destination pending index gives queue depth and the oldest waiting delivery for the Broken probe;
+  The claim index `deliveries_due_v3_idx` `(org_id, urgent DESC, configuration_only, next_attempt_at) WHERE state =
+  'pending' AND NOT held_by_maintenance` (migration 0066, which replaced `deliveries_due_v2_idx` of 0038 without the
+  hold, itself in place of `deliveries_due_idx` without `configuration_only`) serves the four claims of due deliveries,
+  one per urgency and mark, each a range read in `next_attempt_at` order, and leaves out the deliveries a Maintenance
+  window holds, so that a window holding many Alert Groups costs the claims nothing; each claim repeats `NOT
+  held_by_maintenance`, a constant condition, which custom and generic plans both match. Migration 0066 builds it in a
+  transaction of its own under a `lock_timeout` of 5 seconds and a `statement_timeout` of 5 minutes, and its down
+  migration makes the held deliveries, due at `'infinity'`, due again at their last change; the per-
+  Destination pending index gives queue depth and the oldest waiting delivery for the Broken probe, each read up to
+  `'infinity'`, short of the deliveries a Maintenance window holds;
   `deliveries_alert_group_pending_idx` `(org_id, alert_group_id) WHERE state = 'pending' AND alert_group_id IS NOT
   NULL` (migration 0054) gives the walks of a change of configuration the resolved Alert Groups whose final edit
   waits, by Alert Group after the cursor, without reading `deliveries_alert_group_key`, which keeps every delivery ever
@@ -2489,7 +2524,7 @@ duplicate window, where order does not matter, and Alert-level ordering uses `st
 
 ```sql
 SELECT d.id FROM deliveries d JOIN destinations ds ON ds.id = d.destination_id
- WHERE d.org_id = $1 AND d.state = 'pending' AND d.next_attempt_at <= $business_now
+ WHERE d.org_id = $1 AND d.state = 'pending' AND NOT d.held_by_maintenance AND d.next_attempt_at <= $business_now
    AND (d.lease_until IS NULL OR d.lease_until <= $real_now) AND ds.health = 'healthy'
    AND d.urgent = $urgent AND d.configuration_only = $configuration_only
  ORDER BY d.next_attempt_at
@@ -2501,7 +2536,8 @@ A delivery whose limiter has no token is rescheduled (`next_attempt_at`), not fa
 claims, per Organization, the Urgent deliveries that are not configuration only, the Urgent configuration edits, the
 other deliveries that are not configuration only, the Thread replies, the outgoing webhook events and last the other
 configuration edits (C-11.FR-3). Each claim is an equality on `urgent` and `configuration_only`, a range of
-`deliveries_due_v2_idx`; an `OR` of ranks would filter every pending delivery instead. Every row denied a token is due
+`deliveries_due_v3_idx`, which holds no delivery a Maintenance window holds (C-34.FR-11); an `OR` of ranks would
+filter every pending delivery instead. Every row denied a token is due
 again at that token's time plus a margin, which leaves the token to the interactive path, so the order of the claims
 decides who gets it. Urgent Root messages wait behind those that are not Urgent for at most one claimed batch of a later
 rank; Thread replies and webhook events, Urgent or not, come after the Root-message work of both. Within one replica the

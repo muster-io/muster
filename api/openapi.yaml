@@ -22438,6 +22438,7 @@ components:
       - url
       - teams
       - assignees
+      - kept_back
       properties:
         number:
           type: integer
@@ -22494,6 +22495,11 @@ components:
             once acknowledged, snoozed or resolved. The Owner is `owner`, named without a Team.
           items:
             $ref: '#/components/schemas/WebhookAssignee'
+        kept_back:
+          type: boolean
+          description: True while Maintenance windows keep the Alert Group back (C-34.FR-12, FR-21). Nothing else is
+            delivered for it then, while the events mode receives every event, `maintenance_started` and
+            `maintenance_ended` included; a delivered `created` is then not its first Publication.
     WebhookAssignee:
       type: object
       description: An Assignee as an outgoing webhook event names them, with the owning Team of their chain.

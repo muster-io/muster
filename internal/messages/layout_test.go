@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/muster-io/muster/internal/links"
 	"github.com/muster-io/muster/internal/mentions"
@@ -402,6 +403,36 @@ func TestLayoutInTheDesiredState(t *testing.T) {
 	}
 }
 
+// TestLayoutCarriesMaintenanceMark is C-34.FR-11 with C-29.FR-8: the `layout` a bridge receives of a Root message whose
+// Alert Group a Maintenance window keeps back carries the mark "In a Maintenance window until {time}" among its
+// notices, before the footer's line, in the Root message's data and not only in its rendered text, also once the
+// Desired state is stored and read back; the compact default keeps its layout.
+func TestLayoutCarriesMaintenanceMark(t *testing.T) {
+	r := newRenderer(t)
+	src := source("firing", 3)
+	src.Unclaimed = true
+	m := MaintenanceNote(r.Root(src, MarkupCommonMark).Message, t0.Add(time.Hour))
+	payload, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored Message
+	if err := json.Unmarshal(payload, &restored); err != nil {
+		t.Fatal(err)
+	}
+	const mark = "In a Maintenance window until 2026-10-04 15:05 UTC"
+	for _, msg := range []Message{m, restored} {
+		l := LayoutOf(msg)
+		if !HasLayout(msg) || !slices.Contains(l.Notices, mark) ||
+			slices.Index(l.Notices, mark) != slices.Index(l.Notices, T("en", "notice.unclaimed", nil))+1 {
+			t.Errorf("the layout's notices %q", l.Notices)
+		}
+	}
+	if !strings.Contains(m.Text(), mark) {
+		t.Errorf("the rendered text %q", m.Text())
+	}
+}
+
 // TestOnlyFooterIn is C-12.FR-12 for the Desired state of one Destination: the footer and the user of its identity space
 // are kept, those of the other spaces dropped, so that a link there changes nothing it stores; without an entry for the
 // space only the footer that names the user by their Muster display name is left, and WithFooterIn lays both out as
@@ -426,5 +457,46 @@ func TestOnlyFooterIn(t *testing.T) {
 	plain := Message{Footer: "Acknowledged by Alice"}
 	if got := plain.OnlyFooterIn("telegram"); !reflect.DeepEqual(got, plain) {
 		t.Errorf("a message without footers by space: %+v", got)
+	}
+}
+
+// TestMaintenanceMarkUnderRouteLayout is C-34.FR-11 with C-38.FR-6: under a Route's message layout that puts the Alert
+// list first, the mark of a kept-back Alert Group stays the last of the notices, which follow every movable block in
+// the layout's order and come before the buttons — in Mattermost's Markdown, Telegram's HTML, Slack's mrkdwn and a
+// bridge's CommonMark, whose links keep their place before the notices — and the `layout` a bridge receives keeps the
+// Route's order beside the mark among its notices.
+func TestMaintenanceMarkUnderRouteLayout(t *testing.T) {
+	r := newRenderer(t)
+	src := acSource()
+	src.Unclaimed = true
+	l := DefaultLayout(CompactAlertsListed)
+	l.Order = []string{BlockAlerts, BlockFields, BlockText, BlockLabels}
+	src.Route.Layout = &l
+	for _, c := range []struct {
+		name string
+		note func(Message) Message
+		mark string
+	}{
+		{"in a window", func(m Message) Message { return MaintenanceNote(m, t0.Add(time.Hour)) },
+			"In a Maintenance window until 2026-10-04 15:05 UTC"},
+	} {
+		for _, mk := range []Markup{MarkupMarkdown, MarkupHTML, MarkupMrkdwn, MarkupCommonMark} {
+			m := c.note(r.Root(src, mk).Message)
+			out := Layout(m, mk)
+			at := strings.Index(out, c.mark)
+			if at < 0 || m.Notices[len(m.Notices)-1] != c.mark || at > strings.Index(out, "Ack") {
+				t.Errorf("%s %s: notices %q\n%s", c.name, mk, m.Notices, out)
+				continue
+			}
+			for _, block := range []string{"pod: p1", "Severity: critical", "Pods are down", "namespace=shop"} {
+				if i := strings.LastIndex(out, block); i < 0 || i > at {
+					t.Errorf("%s %s: %q is not before the mark\n%s", c.name, mk, block, out)
+				}
+			}
+		}
+		got := LayoutOf(c.note(r.Root(src, MarkupCommonMark).Message))
+		if !slices.Equal(got.Order, l.Order) || len(got.Notices) == 0 || got.Notices[len(got.Notices)-1] != c.mark {
+			t.Errorf("%s: the bridge's layout has the order %v and the notices %q", c.name, got.Order, got.Notices)
+		}
 	}
 }

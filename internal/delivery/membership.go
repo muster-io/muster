@@ -288,12 +288,14 @@ func (s *Service) retireSummaries(ctx context.Context, q queries, routeID int64,
 // entry of a Destination taken off it, or every Team's entry when the option was turned off — gets the final edit when
 // no entry still names its Destination (settle); a Destination taken off the Route then has the summary of an active
 // Storm retired once nothing of the Route is kept current there. A changed condition removes nothing; a fallen level
-// gains no Destination its condition no longer meets. Locks: after the Route's membership lock, the membership locks
-// of the Teams of its open Alert Groups shared, by Team id, when the Route delivers to the Teams, so that no Team save
-// commits between the read of its entries and the deliveries; then the Route's active Storm FOR SHARE
-// (LockActiveStorm), before any delivery is written, as in the lock order of worker.go: a calm check waits until the
-// deliveries this change holds for the Storm are committed, or ends the Storm before this change reads it. It wakes the
-// delivery workers once tx commits.
+// gains no Destination its condition no longer meets. An Alert Group that Maintenance windows keep back gains no
+// Destination once it was published, and before that gains one held by the windows instead of a Storm, with no Storm
+// summary, for its first Publication at their release (C-34.FR-11, FR-12). Locks: after the Route's membership lock,
+// the membership locks of the Teams of its open Alert Groups shared, by Team id, when the Route delivers to the Teams,
+// so that no Team save commits between the read of its entries and the deliveries; then the Route's active Storm FOR
+// SHARE (LockActiveStorm), before any delivery is written, as in the lock order of worker.go: a calm check waits until
+// the deliveries this change holds for the Storm are committed, or ends the Storm before this change reads it. It wakes
+// the delivery workers once tx commits.
 func (s *Service) RouteDestinationsChanged(ctx context.Context, tx dbgen.DBTX, c routing.MembershipChange) error {
 	if !c.Changed() {
 		return nil
@@ -355,7 +357,7 @@ func (s *Service) RouteDestinationsChanged(ctx context.Context, tx dbgen.DBTX, c
 	var summaries []stormDest
 	for _, g := range open {
 		view := GroupView{ID: g.ID, PublicID: g.PublicID, Number: g.Number, Title: g.Title,
-			Status: groups.Status(g.Status), Urgent: g.Urgent}
+			Status: groups.Status(g.Status), Urgent: g.Urgent, KeptBack: g.KeptBack}
 		var cands []entryDelivery
 		for _, d := range had[g.ID] {
 			if d.live() && ((slices.Contains(removed, d.DestinationID) && d.holds(routing.EntryRoute, 0)) ||
@@ -370,8 +372,13 @@ func (s *Service) RouteDestinationsChanged(ctx context.Context, tx dbgen.DBTX, c
 		left = append(left, retired...)
 		changed = changed || len(retired) > 0
 		var heldBy *int64
-		if g.Held {
+		if g.Held && !g.KeptBack {
 			heldBy = &st.id
+		}
+		if g.KeptBack && !g.Unpublished {
+			// Published before Maintenance windows kept it back: nothing new is published for it until they release it
+			// (C-34.FR-11); its Root messages are kept current.
+			continue
 		}
 		gained, err := s.gain(ctx, tx, q, view, n.reach(g.SeverityLevel, g.TeamIds), touched, had[g.ID], n, heldBy,
 			now)
@@ -461,7 +468,7 @@ func (s *Service) gain(ctx context.Context, tx dbgen.DBTX, q queries, g GroupVie
 	for i, d := range dests {
 		types[i] = d.Type
 	}
-	roots, err := s.renderer.Roots(ctx, tx, g, markupsOf(types))
+	roots, err := s.roots(ctx, tx, q, g, markupsOf(types))
 	if err != nil {
 		return nil, fmt.Errorf("render alert group #%d: %w", g.Number, err)
 	}
@@ -532,8 +539,9 @@ func (s *Service) join(ctx context.Context, tx dbgen.DBTX, q queries, g GroupVie
 	groupID := g.ID
 	loud := deliveryEvent(DeliveryAddedDestination).loud(g.Status == groups.StatusFiring)
 	row, err := q.EnsureDelivery(ctx, dbgen.EnsureDeliveryParams{OrgID: s.orgID, DestinationID: d.ID,
-		AlertGroupID: pgtype.Int8{Int64: groupID, Valid: true}, HeldByStormID: nullInt(heldBy), Urgent: g.Urgent,
-		PublicationLoud: pgtype.Bool{Bool: loud, Valid: true}, Entries: entries, Now: now})
+		AlertGroupID: pgtype.Int8{Int64: groupID, Valid: true}, HeldByStormID: nullInt(heldBy),
+		HeldByMaintenance: g.KeptBack, Urgent: g.Urgent, PublicationLoud: pgtype.Bool{Bool: loud, Valid: true},
+		Entries: entries, Now: now})
 	if err != nil {
 		return fmt.Errorf("create the delivery of alert group #%d to %s: %w", g.Number, d.PublicID, err)
 	}
@@ -564,7 +572,7 @@ func (s *Service) join(ctx context.Context, tx dbgen.DBTX, q queries, g GroupVie
 	}
 	if _, err := q.SetDesired(ctx, dbgen.SetDesiredParams{OrgID: s.orgID, ID: row.ID, DesiredText: msg.text,
 		DesiredPayload: msg.payload, DesiredHash: msg.hash, ButtonKeyID: nonEmpty(msg.keyID), Open: true,
-		Firing: loud, Urgent: g.Urgent, Quiet: true, Now: now}); err != nil {
+		Firing: loud, Urgent: g.Urgent, Quiet: true, KeptBack: g.KeptBack, Now: now}); err != nil {
 		return fmt.Errorf("set the desired state of alert group #%d in %s: %w", g.Number, d.PublicID, err)
 	}
 	return nil
