@@ -49,6 +49,8 @@ files_touched:
   - internal/telegram/presses_test.go
   - internal/slack/presses.go
   - internal/slack/presses_test.go
+  - internal/slack/layout.go
+  - internal/slack/layout_test.go
   - test/e2e/attach_messages_test.go
   - test/e2e/bridge_layout_test.go
 acceptance:
@@ -100,7 +102,7 @@ issue: 812
   text, labels, Alerts, footer or buttons and no Route template applied (ADR-0005 lets the Root message follow its
   Desired state alone), so that a status it follows changes nothing of it and edits nothing there (C-37.FR-7); the
   adapters lay it out as a Root message without a heading — in Mattermost the text of the post's attachment, in Slack
-  one section — so they need no change. In CommonMark, a bridge's, it keeps what the `layout` of the Bridge protocol
+  one section, whose message `text` is the line itself rather than the cut link (`internal/slack/layout.go`). In CommonMark, a bridge's, it keeps what the `layout` of the Bridge protocol
   requires — its own number, title and status, as heading, colour and word — with the line as its one notice and "Open
   #{M} in Muster" as its one link (journal D764), so a bridge's Root message is edited on each status it follows. The
   delivery's own notes still add their lines: the mark of the windows while it is kept back (C-34.FR-11), the mark of
