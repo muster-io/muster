@@ -194,10 +194,25 @@ type Source struct {
 	// messages names (C-34.FR-11), which a preview and a test message of it show as delivery does (C-38.FR-10, FR-17);
 	// zero when none keeps it back, for the example and for what delivery renders, which adds the mark itself.
 	MaintenanceUntil time.Time
+	// AttachedTo is the main Alert Group it is attached to, nil while it lives on its own, whose line its Root messages
+	// are then (C-37.FR-10); AttachedNumbers are the first numbers of the Alert Groups attached to it, in order, of
+	// AttachedCount in all, which the line of a main Alert Group names (C-37.FR-11); ResolvedWith is the number of the
+	// main Alert Group whose resolve resolved it, 0 for none (C-37.FR-6).
+	AttachedTo      *MainRef
+	AttachedNumbers []int64
+	AttachedCount   int64
+	ResolvedWith    int64
 	// teamNames are the names of its Teams and hasAssignees whether it has Assignees, as the read of the Alert Group
 	// found them; Load takes the Teams and reads the Assignees only then.
 	teamNames    []string
 	hasAssignees bool
+}
+
+// MainRef is the main Alert Group of an attached one as its line names it: its public_id, number and title.
+type MainRef struct {
+	PublicID string
+	Number   int64
+	Title    string
 }
 
 // SourceAssignee is an Assignee of an Alert Group: the User by id and display name, the name of the owning Team of
@@ -360,9 +375,13 @@ func (r *Renderer) loadGroup(ctx context.Context, db DBTX, groupID int64) (*Sour
 			Line: textOf(g.TemplateLine), AckTimeoutNotice: textOf(g.TemplateAckTimeoutNotice),
 			ErrorTemplate: g.TemplateErrorTemplate.String,
 			MessageLabels: routing.MessageLabels(g.MessageLabels, g.RouteGroupKey, g.SeverityLabel, g.TeamLabel)},
-		teamNames: g.TeamNames, hasAssignees: g.HasAssignees}
+		teamNames: g.TeamNames, hasAssignees: g.HasAssignees, AttachedNumbers: g.AttachedNumbers,
+		AttachedCount: g.AttachedCount, ResolvedWith: g.ResolvedWithNumber}
 	if src.teamNames == nil {
 		src.teamNames = []string{}
+	}
+	if g.AttachedToPublicID != "" {
+		src.AttachedTo = &MainRef{PublicID: g.AttachedToPublicID, Number: g.AttachedToNumber, Title: g.AttachedToTitle}
 	}
 	if g.MessageLayout != nil {
 		layout, err := ParseLayout(g.MessageLayout)
@@ -431,9 +450,13 @@ func (r *Renderer) Root(src *Source, markup Markup) Rendered {
 // renders the summary, the description, the key labels and the Alert list as one body, which stands at the place of the
 // first of them in the layout's order (C-38.FR-8); the Fallback template ignores the layout.
 func (r *Renderer) root(src *Source, markup Markup, sign bool) Rendered {
+	lang := language(src.Route.Language)
+	if src.AttachedTo != nil {
+		// The line is Muster's, not the Route's: no template runs for it.
+		return Rendered{Message: r.attachedLine(src, lang)}
+	}
 	start := r.real.Now()
 	defer func() { observe(TemplateRootMessage, r.real.Now().Sub(start)) }()
-	lang := language(src.Route.Language)
 	layout := src.Route.layout()
 	m, keyID := r.frame(src, lang, sign, layout)
 	if markup == MarkupCommonMark || markup == MarkupMrkdwn {

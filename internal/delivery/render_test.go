@@ -63,8 +63,13 @@ func (s stubRenderer) Roots(_ context.Context, _ messages.DBTX, g delivery.Group
 	}
 	m := messages.Message{Kind: messages.KindRoot, Language: "en", TimeZone: "UTC", Colour: string(g.Status),
 		Lines: []string{fmt.Sprintf("#%d %s", g.Number, g.Title), status}, Buttons: []messages.Button{}}
+	// A title "Attached to …" stands for an attached Alert Group, whose Root message is its line without buttons
+	// (C-37.FR-10).
+	m.Attached = strings.HasPrefix(g.Title, "Attached to")
 	for _, c := range stubButtons[g.Status] {
-		m.Buttons = append(m.Buttons, messages.Button{Command: c, Label: c})
+		if !m.Attached {
+			m.Buttons = append(m.Buttons, messages.Button{Command: c, Label: c})
+		}
 	}
 	if s.footer != nil && g.Status == groups.StatusAcknowledged {
 		m.Footer = "Acknowledged by " + s.footer.Name

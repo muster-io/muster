@@ -1795,6 +1795,17 @@ func endedBy(loud bool, window string, cause MaintenanceCause) string {
 //   - kept back only through m and detached, it records maintenance_ended with the cause detached, Loud since it is
 //     firing, nobody owns it and it is no longer attached, and its chains start over once;
 //   - kept back by 75 and attached to m kept back by 71, it records no event and takes m's window.
+//
+// renderingOf is the last rendering of g among rs that records the event e, nil for none.
+func renderingOf(rs []Rendering, g *dbgen.LockGroupsRow, e Event) *Rendering {
+	for i := len(rs) - 1; i >= 0; i-- {
+		if rs[i].Group.ID == g.ID && slices.ContainsFunc(rs[i].Events, func(x Recorded) bool { return x.Event == e }) {
+			return &rs[i]
+		}
+	}
+	return nil
+}
+
 func TestAttachedKeptBackWithTheMain(t *testing.T) {
 	setup := func(t *testing.T) (*windowUpdates, *fakeChains, *dbgen.LockGroupsRow, *dbgen.LockGroupsRow) {
 		w := newWindowUpdates(t)
@@ -1878,6 +1889,12 @@ func TestAttachedKeptBackWithTheMain(t *testing.T) {
 		if got := w.maintenanceEntries(m); m.KeptBack || got[len(got)-1] != endedBy(true, "71", CauseWindowEnded) {
 			t.Errorf("the main alert group: %v", got)
 		}
+		// Its release is rendered as one of an attached Alert Group, Quiet: delivery publishes its line Quietly and
+		// sends no reply of the end (C-37.FR-7, S-205).
+		if r := renderingOf(w.renderings, g, EventMaintenanceEnded); r == nil || !r.Attached || r.Released == nil ||
+			r.Released.Loud || r.Released.Cause != CauseWindowEnded {
+			t.Errorf("the release of g rendered %+v", r)
+		}
 		if w.db.calls["LockOpenGroupUpdate"]-rounds != 1 {
 			t.Errorf("released in %d batches", w.db.calls["LockOpenGroupUpdate"]-rounds)
 		}
@@ -1904,6 +1921,15 @@ func TestAttachedKeptBackWithTheMain(t *testing.T) {
 		e := w.last(t, g)
 		if e.ActorKind != "system" || e.Loudness.String != "quiet" || len(e.Mentions) != 0 {
 			t.Errorf("maintenance_ended %+v", e.InsertTimelineEntryParams)
+		}
+		// The Attach is rendered with its release to follow, and the release as one of an attached Alert Group, so
+		// that delivery sends the attached reply and no reply of the end (C-37.FR-7, S-205).
+		if r := renderingOf(w.renderings, g, EventAttached); r == nil || !r.Releases || !r.Attached || !r.KeptBack {
+			t.Errorf("the attach rendered %+v", r)
+		}
+		if r := renderingOf(w.renderings, g, EventMaintenanceEnded); r == nil || !r.Attached || r.Releases ||
+			r.Released == nil || r.Released.Cause != CauseAttached || r.Released.Loud {
+			t.Errorf("the release rendered %+v", r)
 		}
 		// Detached while 75 is still active: kept back again, and no chain starts until 75 ends.
 		w.detach(t, g)
@@ -1953,6 +1979,14 @@ func TestAttachedKeptBackWithTheMain(t *testing.T) {
 		}
 		if r == nil || r.Cause != CauseDetached || r.End != nil || !r.Loud || !r.Published {
 			t.Errorf("the release rendered %+v", r)
+		}
+		// The Detach is rendered attached, with its release to follow, so that delivery sends its detached reply; the
+		// release is no longer an attached Alert Group's, whose reply of C-34.FR-19 is sent (S-205).
+		if x := renderingOf(w.renderings, g, EventDetached); x == nil || !x.Releases || !x.Attached || !x.KeptBack {
+			t.Errorf("the detach rendered %+v", x)
+		}
+		if x := renderingOf(w.renderings, g, EventMaintenanceEnded); x == nil || x.Attached || x.Releases {
+			t.Errorf("the release rendered %+v", x)
 		}
 		if !m.KeptBack {
 			t.Error("the main alert group released")

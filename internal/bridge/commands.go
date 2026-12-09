@@ -211,6 +211,10 @@ func (e *Events) textCommandOf(ctx context.Context, c Conn, ev Event, tc textCom
 		r.answer = messages.T(lang, "bridge.done", messages.Args{
 			"command": messages.T(lang, "bridge.did."+textKeys[tc.command], nil),
 			"number":  strconv.FormatInt(res.Group.Number, 10)})
+		if res.Attached > 0 {
+			// The attached Alert Groups that followed it are named (C-37.FR-11).
+			r.answer = delivery.DoneText(lang, tc.command, res)
+		}
 		return r, nil
 	}
 	if ctx.Err() != nil {

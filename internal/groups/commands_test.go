@@ -1337,7 +1337,8 @@ func TestAttachedRefusals(t *testing.T) {
 			_, err := h.do(bob, cmd, p.g)
 			r, ok := errors.AsType[*RefusedError](err)
 			if !ok || r.Code != CodeAlertGroupAttached || r.Related == nil || r.Related.Number != p.m.Number ||
-				r.Related.PublicID != p.m.PublicID || r.Detail() != "#2 follows #1; act on #1, or detach it first." {
+				r.Related.PublicID != p.m.PublicID || r.Number != p.g.Number ||
+				r.Detail() != "#2 follows #1; act on #1, or detach it first." {
 				t.Errorf("%s of an attached %s one = %v", cmd, status, err)
 			}
 			if len(h.entriesOf(p.g)) != entries || len(h.db.audit) != audits || p.g.Status != before.Status ||

@@ -112,6 +112,8 @@ type (
 		keptBack         bool
 		maintenanceUntil time.Time
 		createdKeptBack  bool
+		// attached is whether it is attached to a main Alert Group (alert_groups.attached_to_id, C-37.FR-1).
+		attached bool
 	}
 	fakeDelivery struct {
 		id, dest, group                     int64
@@ -1371,7 +1373,19 @@ func (f *fakeDB) GetLeasedReply(_ context.Context, arg dbgen.GetLeasedReplyParam
 		PublishedAt:    tz(d.publishedAt),
 		ResponseValues: valuesOf(d.responseValues), ThreadOpened: d.threadOpened,
 		PageID: pgtype.Int8{Int64: r.page, Valid: r.page != 0}, PagedUserIds: r.pagedUsers,
-		PageSource: pgtype.Text{String: r.pageSource, Valid: r.pageSource != ""}}, nil
+		PageSource: pgtype.Text{String: r.pageSource, Valid: r.pageSource != ""}, Attached: g.attached}, nil
+}
+
+func (f *fakeDB) DropLeasedReply(_ context.Context, arg dbgen.DropLeasedReplyParams) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("DropLeasedReply"); err != nil {
+		return err
+	}
+	if r := f.reply(arg.ID); r.owner == arg.Owner {
+		r.state, r.owner, r.until = "dropped", "", time.Time{}
+	}
+	return nil
 }
 
 // valuesOf is the JSON object of extracted values as a column holds it.

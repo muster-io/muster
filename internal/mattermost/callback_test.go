@@ -590,6 +590,10 @@ func TestPressRefusals(t *testing.T) {
 				"forbidden"},
 			{&groups.RefusedError{Code: groups.CodeAlreadyResolved, Message: "already resolved"}, "Already resolved.",
 				"refused"},
+			// An attached Alert Group refuses it in the language of the Route (C-37.FR-9).
+			{&groups.RefusedError{Code: groups.CodeAlertGroupAttached, Number: 1288,
+				Related: &groups.GroupRef{PublicID: groupB, Number: 1287}, Message: "#1288 follows #1287"},
+				"#1288 follows #1287; act on #1287, or detach it first", "refused"},
 		} {
 			e.commands.err = c.err
 			e.expectAnswered(t, e.pressAs(t, fakemattermost.BobUserID, fakemattermost.ChannelAlerts, postA, groupA,
@@ -611,6 +615,36 @@ func TestPressRefusals(t *testing.T) {
 			want := map[bool]string{true: "", false: "Muster could not run this command; nothing was changed."}
 			expectAnswer(t, got, want[e.admin])
 		}
+	})
+}
+
+// TestPressAnswersTheFollowers is C-37.FR-11 and C-37.AC-8 at the callback: a press whose Command attached Alert
+// Groups followed is answered privately with how many, in the language of the Route — "Acknowledged #1287 and 1
+// attached Alert Group", the Russian plural on a Russian Route, "Took over" for a Takeover — while one that none
+// followed stays unanswered, its edited Root message showing it; a refusal of an attached Alert Group is answered in the
+// language of the Route.
+func TestPressAnswersTheFollowers(t *testing.T) {
+	bots(t, func(t *testing.T, e *callbackEnv) {
+		alerts := fakemattermost.ChannelAlerts
+		e.commands.result = groups.Result{Outcome: groups.OutcomeDone, Group: groups.View{Number: 1287}, Attached: 1}
+		e.expectAnswered(t, e.pressAs(t, fakemattermost.BobUserID, alerts, postA, groupA, buttons.CommandAcknowledge,
+			0), fakemattermost.BobUserID, alerts, "Acknowledged #1287 and 1 attached Alert Group")
+		e.expectLine(t, groupA, buttons.CommandAcknowledge, "done")
+		e.commands.result.Attached, e.commands.result.Takeover = 2, true
+		e.expectAnswered(t, e.pressAs(t, fakemattermost.BobUserID, alerts, postA, groupA, buttons.CommandAcknowledge,
+			0), fakemattermost.BobUserID, alerts, "Took over #1287 and 2 attached Alert Groups")
+		e.commands.result.Attached, e.commands.result.Takeover = 5, false
+		e.expectAnswered(t, e.pressAs(t, fakemattermost.BobUserID, alerts, postB, groupB, buttons.CommandResolve, 0),
+			fakemattermost.BobUserID, alerts, "Закрыты: #1287 и 5 присоединённых групп алертов")
+		e.commands.result.Attached = 0
+		n := len(e.ephemeralCalls())
+		e.expectUnanswered(t, e.pressAs(t, fakemattermost.BobUserID, alerts, postA, groupA, buttons.CommandAcknowledge,
+			0), n)
+		e.commands.err = &groups.RefusedError{Code: groups.CodeAlertGroupAttached, Number: 1288,
+			Related: &groups.GroupRef{Number: 1287}, Message: "#1288 follows #1287"}
+		e.expectAnswered(t, e.pressAs(t, fakemattermost.BobUserID, alerts, postB, groupB, buttons.CommandResolve, 0),
+			fakemattermost.BobUserID, alerts, "#1288 следует за #1287: действуйте в #1287 или сначала отсоедините её")
+		e.expectLine(t, groupB, buttons.CommandResolve, "refused")
 	})
 }
 

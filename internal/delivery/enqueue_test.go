@@ -43,19 +43,21 @@ var person = groups.Actor{Kind: audit.ActorUser, Transport: audit.TransportUI}
 // C-34, maintenance_started, a Root message update, and the four of maintenance_ended — firing, the Thread reply of
 // the end of an Alert Group published before, whose release publishes one never published instead, and nothing of its
 // own otherwise, as its release updates the Root messages or publishes them Quietly (C-34.FR-17 to FR-19) — and the
-// five of Attach and Detach of C-37, nothing of their own until S-205, complete the 54; a Loud row of the lifecycle
-// event tables is always a new message and an edit is always Quiet (C-11.FR-7). The loudness and Mentions are the
-// event's, not delivery's: its table keeps only the messenger form.
+// five of Attach and Detach of C-37.FR-15 — attached and detached a Root message edit and a Thread reply, the other
+// three a Root message update — complete the 54; a Loud row of the lifecycle event tables is always a new message and
+// an edit is always Quiet (C-11.FR-7). The loudness and Mentions are the event's, not delivery's: its table keeps only
+// the messenger form.
 func TestTableMatchesLifecycleEvents(t *testing.T) {
 	if len(delivery.Table) != 54 {
 		t.Errorf("%d rows", len(delivery.Table))
 	}
-	for _, e := range []groups.Event{groups.EventAttached, groups.EventAlertGroupAttached, groups.EventStatusFollowed,
-		groups.EventDetached, groups.EventAlertGroupDetached} {
+	for e, form := range map[groups.Event]delivery.Form{groups.EventAttached: delivery.FormReplyAndUpdate,
+		groups.EventAlertGroupAttached: delivery.FormUpdate, groups.EventStatusFollowed: delivery.FormUpdate,
+		groups.EventDetached: delivery.FormReplyAndUpdate, groups.EventAlertGroupDetached: delivery.FormUpdate} {
 		if i := slices.IndexFunc(delivery.Table, func(r delivery.Row) bool {
 			return r.Event == e && r.Variant == groups.VariantAny
-		}); i < 0 || delivery.Table[i].Form != delivery.FormNothing {
-			t.Errorf("%s: no row of the form nothing", e)
+		}); i < 0 || delivery.Table[i].Form != form {
+			t.Errorf("%s: no row of the form %s", e, form)
 		}
 	}
 	for v, form := range map[groups.Variant]delivery.Form{groups.VariantFiring: delivery.FormReply,
@@ -3101,4 +3103,168 @@ func TestEnqueueKeptBackPendingPublicationHeld(t *testing.T) {
 		}
 		delete(e.db.fail, q)
 	}
+}
+
+// attachEvent is an event of Attach and Detach as the dispatcher records it: Quiet, without Mentions (C-37.FR-15).
+func attachEvent(seq int64, e groups.Event) groups.Recorded {
+	return groups.Recorded{Seq: seq, Event: e, Loudness: groups.Quiet}
+}
+
+// renderAttach renders g as the dispatcher does for a change of an Alert Group attached before or after it, or of a
+// main Alert Group, with the events; kept marks it kept back, and releases a change its release follows.
+func (e *env) renderAttach(t *testing.T, g *groups.Group, attached, kept, releases bool, events ...groups.Recorded) {
+	t.Helper()
+	fg := e.db.groups[g.ID]
+	// A Detach or a resolve ends the attachment in the change (C-37.FR-6, FR-8).
+	fg.attached = attached && g.Status != groups.StatusResolved &&
+		!slices.ContainsFunc(events, func(r groups.Recorded) bool { return r.Event == groups.EventDetached })
+	fg.keptBack, g.KeptBack = kept, kept
+	if kept {
+		fg.maintenanceUntil = windowEnd
+	}
+	if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System, Events: events,
+		KeptBack: kept, Attached: attached, Releases: releases}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAttachForms is C-37.FR-15 row by row in Enqueue, each event rendered as the dispatcher marks it: attached on the
+// Alert Group it attaches, and detached on the one it detaches, edit its Root message and reply in its Thread, Quietly;
+// status_followed updates the line of the attached Alert Group, and alert_group_attached and alert_group_detached the
+// Root message of the main Alert Group, without a Thread reply.
+func TestAttachForms(t *testing.T) {
+	for _, c := range []struct {
+		event    groups.Event
+		attached bool
+		title    string
+		replies  int
+	}{
+		{groups.EventAttached, true, "Attached to #1 main", 1},
+		{groups.EventAlertGroupAttached, false, "a · Attached: #8", 0},
+		{groups.EventStatusFollowed, true, "Attached to #1 main", 0},
+		{groups.EventDetached, true, "a", 1},
+		{groups.EventAlertGroupDetached, false, "a", 0},
+	} {
+		t.Run(string(c.event), func(t *testing.T) {
+			e := published(t)
+			if c.event == groups.EventDetached || c.event == groups.EventAlertGroupDetached {
+				e.renderAttach(t, e.group(groups.StatusFiring, "before"), c.event == groups.EventDetached, false,
+					false)
+				e.round(t)
+				e.rec.Reset()
+			}
+			status := groups.StatusFiring
+			if c.event == groups.EventStatusFollowed {
+				status = groups.StatusAcknowledged
+			}
+			e.renderAttach(t, e.group(status, c.title), c.attached, false, false, attachEvent(2, c.event))
+			e.round(t)
+			var updates, replies []deliverytest.Call
+			for _, x := range e.rec.Calls() {
+				switch x.Method {
+				case deliverytest.MethodUpdate:
+					updates = append(updates, x)
+				case deliverytest.MethodReply:
+					replies = append(replies, x)
+				default:
+					t.Errorf("unexpected %+v", x)
+				}
+			}
+			if len(updates) != 1 || len(replies) != c.replies {
+				t.Fatalf("%d updates, %d replies", len(updates), len(replies))
+			}
+			for _, x := range slices.Concat(updates, replies) {
+				if x.Loudness != groups.Quiet || len(x.Mentions) != 0 {
+					t.Errorf("%s %s %v", x.Method, x.Loudness, x.Mentions)
+				}
+			}
+			if u := updates[0]; u.Message.Attached != strings.HasPrefix(c.title, "Attached to") {
+				t.Errorf("the update shows %+v", u.Message)
+			}
+			if len(replies) == 1 && textOf(replies[0]) != "#7 "+string(c.event) {
+				t.Errorf("the reply %q", textOf(replies[0]))
+			}
+		})
+	}
+}
+
+// TestEnqueueAttachedReplies is C-37.FR-7 and FR-10 in Enqueue: a rendering of an attached Alert Group sends only the
+// replies of Attach and Detach — those of every other event it records, new Alerts, a resolve by its own Alerts, the
+// release of its keeping back, are created dropped, and its Root message is only updated — and the same events of an
+// Alert Group that lives on its own reply as before.
+func TestEnqueueAttachedReplies(t *testing.T) {
+	e := published(t)
+	resolved := groups.Recorded{Seq: 4, Event: groups.EventResolved, Variant: groups.VariantAny,
+		Loudness: groups.Quiet}
+	e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+		attachEvent(2, groups.EventAttached), alertsAdded(3, groups.StatusFiring, "fp2"))
+	e.round(t)
+	if r := e.replies(); len(r) != 1 || textOf(r[0]) != "#7 attached" {
+		t.Fatalf("replies %+v", r)
+	}
+	before := len(e.db.replies)
+	e.rec.Reset()
+	// The release of its keeping back with its main Alert Group: no reply "The Maintenance window ended".
+	g := e.group(groups.StatusFiring, "Attached to #1 main")
+	g.FirstPublishedAt = at(business0)
+	ended := endedEvent(4, groups.StatusFiring, groups.CauseWindowEnded)
+	ended.Loudness, ended.Mentions = groups.Quiet, nil
+	if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System,
+		Events: []groups.Recorded{ended}, Attached: true, Released: releasedOf(g, []groups.Recorded{ended})}); err != nil {
+		t.Fatal(err)
+	}
+	// Its own resolve, which ends the attachment: no reply of the resolve.
+	e.renderAttach(t, e.group(groups.StatusResolved, "Attached to #1 main · resolved"), true, false, false, resolved)
+	e.round(t)
+	if calls := e.rec.Calls(); callMethods(calls) != "update" {
+		t.Errorf("an attached alert group's release and own resolve %s", callMethods(calls))
+	}
+	for _, r := range e.db.replies[before:] {
+		if r.state != "dropped" {
+			t.Errorf("a reply of an attached alert group %+v", r)
+		}
+	}
+	if len(e.db.replies)-before != 2 {
+		t.Errorf("%d replies created", len(e.db.replies)-before)
+	}
+	e.rec.Reset()
+	e.enqueue(t, e.group(groups.StatusResolved, "a"), groups.System, resolved)
+	e.round(t)
+	if r := e.replies(); len(r) != 1 || !strings.HasPrefix(textOf(r[0]), "#7 resolved") {
+		t.Errorf("on its own %+v", r)
+	}
+}
+
+// TestEnqueueAttachReleases is C-37.FR-7 and FR-8 with C-34.FR-11 in Enqueue: while Maintenance windows keep the Alert
+// Group back, the replies of attached and detached are created dropped; a change whose release follows it queues them
+// where the Alert Group has a Root message, which the worker sends, and drops them where it has none, whose first
+// Publication shows the current state.
+func TestEnqueueAttachReleases(t *testing.T) {
+	t.Run("published", func(t *testing.T) {
+		e := published(t)
+		g := e.group(groups.StatusFiring, "Attached to #1 main")
+		g.FirstPublishedAt = at(business0)
+		e.renderAttach(t, g, true, true, false, attachEvent(2, groups.EventAttached))
+		e.round(t)
+		if r := e.replies(); len(r) != 0 || e.db.replies[len(e.db.replies)-1].state != "dropped" {
+			t.Fatalf("the attached reply while kept back %+v", r)
+		}
+		e.rec.Reset()
+		g = e.group(groups.StatusFiring, "a")
+		g.FirstPublishedAt = at(business0)
+		e.renderAttach(t, g, true, true, true, attachEvent(3, groups.EventDetached))
+		e.releaseKeptBack(g)
+		e.round(t)
+		if r := e.replies(); len(r) != 1 || textOf(r[0]) != "#7 detached" || r[0].Loudness != groups.Quiet {
+			t.Errorf("the detached reply of a detach that releases %+v", r)
+		}
+	})
+	t.Run("never published", func(t *testing.T) {
+		e := newEnv(t)
+		e.renderKeptBack(t, e.group(groups.StatusFiring, "a"), nil, created(), maintenanceStarted(2))
+		e.renderAttach(t, e.group(groups.StatusFiring, "a"), true, true, true, attachEvent(3, groups.EventDetached))
+		if r := e.db.replies; len(r) != 1 || r[0].state != "dropped" {
+			t.Errorf("the detached reply of an alert group never published %+v", r)
+		}
+	})
 }

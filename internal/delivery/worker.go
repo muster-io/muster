@@ -1079,7 +1079,7 @@ func (w *Worker) prepare(ctx context.Context, org, id int64, win *editWindow) (a
 			if win != nil {
 				known = *win
 			}
-			if rule = ruleOf(row, msg.Colour, known, now); rule == ruleNoCall {
+			if rule = ruleOf(row, shownStatus(msg), known, now); rule == ruleNoCall {
 				if err := q.MarkDelivered(ctx, dbgen.MarkDeliveredParams{OrgID: org, ID: id, Owner: w.Lease.Owner,
 					Version: row.DesiredVersion, PastEditWindow: true, Now: now}); err != nil {
 					return fmt.Errorf("mark the delivery delivered past its edit window: %w", err)

@@ -209,6 +209,10 @@ const (
 type Result struct {
 	Outcome Outcome
 	Group   View
+	// Attached is how many Alert Groups attached to the Alert Group took the status the Command gave it, in its
+	// transaction (C-37.FR-11), and Takeover whether an Acknowledge was a Takeover; a press is answered with both.
+	Attached int
+	Takeover bool
 }
 
 // GroupRef names an Alert Group by public_id and #N, and by its title where a reference shows it, such as the main
@@ -224,8 +228,10 @@ type GroupRef struct {
 type RefusedError struct {
 	Code    string
 	Message string
-	// Related is the newer open Alert Group of newer_alert_group_exists.
+	// Related is the newer open Alert Group of newer_alert_group_exists, and the main Alert Group of
+	// alert_group_attached, whose refused Alert Group is Number (C-37.FR-9).
 	Related *GroupRef
+	Number  int64
 	// OwnerName is the name of the Owner of owned_by_other, which an Acknowledge through a Notification gateway is
 	// refused with; empty for an Owner without a row, whom the Transport names in its own language.
 	OwnerName string
@@ -349,6 +355,31 @@ type args struct {
 	added   *noteEntry
 	bulk    bool
 	checked bool
+	// report, when set, receives what the Result of the Command says beside its outcome: how many attached Alert
+	// Groups followed it and whether an Acknowledge was a Takeover.
+	report *report
+}
+
+// report is what a Command's transaction learned for its Result (Result.Attached, Result.Takeover).
+type report struct {
+	attached int
+	takeover bool
+}
+
+// followersKey carries, in the transaction of one Command, the count of the attached Alert Groups that followed it
+// (follow).
+type followersKey struct{}
+
+// withFollowers marks ctx as the transaction of a Command that counts the attached Alert Groups following it into n.
+func withFollowers(ctx context.Context, n *int) context.Context {
+	return context.WithValue(ctx, followersKey{}, n)
+}
+
+// followedOne counts one attached Alert Group that followed the Command of the transaction of ctx, if it counts.
+func followedOne(ctx context.Context) {
+	if n, ok := ctx.Value(followersKey{}).(*int); ok {
+		*n++
+	}
 }
 
 // check checks the arguments of a Command after its Permission; prefix is where the Snooze is in the request.
@@ -364,8 +395,9 @@ func (a args) check(prefix string, now time.Time) error {
 	return nil
 }
 
-// command runs one Command and reads the Alert Group after it.
+// command runs one Command and reads the Alert Group after it, with how many attached Alert Groups followed it.
 func (s *Service) command(ctx context.Context, c Caller, cmd Command, publicID string, a args) (Result, error) {
+	a.report = &report{}
 	outcome, _, err := s.run(ctx, c, cmd, publicID, a)
 	if err != nil {
 		return Result{}, err
@@ -374,7 +406,7 @@ func (s *Service) command(ctx context.Context, c Caller, cmd Command, publicID s
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{Outcome: outcome, Group: v}, nil
+	return Result{Outcome: outcome, Group: v, Attached: a.report.attached, Takeover: a.report.takeover}, nil
 }
 
 // permit is the first step of the dispatcher for a Command: the caller holds its Permission, or the Command is
@@ -482,6 +514,10 @@ func (s *Service) transact(ctx context.Context, c Caller, cmd Command, publicID 
 	err = s.store.InTx(ctx, func(q Queries) error {
 		after, outcome = nil, OutcomeDone
 		ctx := withHeld(ctx, nil)
+		if a.report != nil {
+			*a.report = report{}
+			ctx = withFollowers(ctx, &a.report.attached)
+		}
 		row, err := q.GetGroupID(ctx, dbgen.GetGroupIDParams{OrgID: s.orgID, PublicID: id})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
@@ -533,11 +569,14 @@ func (s *Service) transact(ctx context.Context, c Caller, cmd Command, publicID 
 				metrics.Commands.With(string(CommandAddNote), transport, string(OutcomeDone)).Inc()
 			})
 		}
-		if a, ok := t.(*acknowledge); ok {
-			if a.unchanged {
+		if ack, ok := t.(*acknowledge); ok {
+			if ack.unchanged {
 				outcome = OutcomeUnchanged
 			}
-			if a.first {
+			if a.report != nil {
+				a.report.takeover = ack.takeover
+			}
+			if ack.first {
 				return s.observeTimeToAck(ctx, q, g, &after)
 			}
 		}
@@ -627,6 +666,7 @@ func (s *Service) attachedRefusal(ctx context.Context, q Queries, c Caller, g *G
 		return fmt.Errorf("read the main alert group of #%d: %w", g.Number, err)
 	}
 	return &RefusedError{Code: CodeAlertGroupAttached, Related: &GroupRef{PublicID: m.PublicID, Number: m.Number},
+		Number:  g.Number,
 		Message: fmt.Sprintf("#%d follows #%d; act on #%d, or detach it first", g.Number, m.Number, m.Number)}
 }
 
@@ -727,6 +767,7 @@ type acknowledge struct {
 	orgID     int64
 	first     bool
 	unchanged bool
+	takeover  bool
 }
 
 func (t *acknowledge) precondition(g *Group) error {
@@ -756,7 +797,7 @@ func (t *acknowledge) apply(ctx context.Context, q Queries, g *Group, c *change)
 		if err != nil {
 			return err
 		}
-		g.OwnerUserID, g.AcknowledgedAt = ptr(t.user), ptr(t.now)
+		g.OwnerUserID, g.AcknowledgedAt, t.takeover = ptr(t.user), ptr(t.now), true
 		c.action, c.details = ActionTakenOver, details
 		c.add(entry{Event: EventTakeover, From: StatusAcknowledged, To: StatusAcknowledged, OwnerUserID: g.OwnerUserID,
 			PreviousOwner: previous})

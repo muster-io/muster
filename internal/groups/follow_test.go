@@ -580,6 +580,95 @@ func acknowledgeMain(t *testing.T, h *harness, p pair) error {
 // TestFollowLeavesTheMainAlertGroup is C-37.FR-7: the main Alert Group's computations read only its own Alerts, so a
 // critical Alert of an attached Alert Group changes neither its Severity level nor its urgency, and following an
 // acknowledgement changes nothing of the main Alert Group beyond the Command.
+// TestResultCountsTheFollowers is the Result a press is answered from (C-37.FR-11): a Command on a main Alert Group
+// counts the attached Alert Groups that took its change in its transaction — none for one that changed nothing, or an
+// Alert Group with none attached — and says whether an Acknowledge was a Takeover; a resolve by a person counts those
+// it resolved with it.
+func TestResultCountsTheFollowers(t *testing.T) {
+	h := newHarness(t)
+	h.people()
+	p := h.pair(t)
+	third := h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "third"})
+	h.changes(t, ingest.ChangeFired, third)
+	g3 := h.groupOf(t, third)
+	h.publish(t, g3, t0)
+	g3.AttachedToID = i8(p.m.ID)
+	check := func(name string, res Result, err error, attached int, takeover bool) {
+		t.Helper()
+		if err != nil || res.Attached != attached || res.Takeover != takeover || res.Group.Number != p.m.Number {
+			t.Errorf("%s: %d attached, takeover %v, #%d, %v", name, res.Attached, res.Takeover, res.Group.Number, err)
+		}
+	}
+	res, err := h.svc.Acknowledge(t.Context(), bob, p.m.PublicID)
+	check("acknowledge", res, err, 2, false)
+	res, err = h.svc.Acknowledge(t.Context(), bob, p.m.PublicID)
+	check("acknowledge by the owner", res, err, 0, false)
+	res, err = h.svc.Acknowledge(t.Context(), alice, p.m.PublicID)
+	check("takeover", res, err, 2, true)
+	res, err = h.svc.Unacknowledge(t.Context(), alice, p.m.PublicID)
+	check("unacknowledge", res, err, 2, false)
+	res, err = h.svc.Resolve(t.Context(), bob, p.m.PublicID, nil)
+	check("resolve", res, err, 2, false)
+	if p.g.AttachedToID.Valid || g3.AttachedToID.Valid || p.g.Status != "resolved" || g3.Status != "resolved" {
+		t.Errorf("after the resolve: %s attached %v, %s attached %v", p.g.Status, p.g.AttachedToID, g3.Status,
+			g3.AttachedToID)
+	}
+	other := h.alert(2, "warning", map[string]string{"alertname": "B", "cluster": "alone"})
+	h.changes(t, ingest.ChangeFired, other)
+	res, err = h.svc.Acknowledge(t.Context(), bob, h.groupOf(t, other).PublicID)
+	if err != nil || res.Attached != 0 {
+		t.Errorf("an alert group with none attached counts %d, %v", res.Attached, err)
+	}
+}
+
+// TestRenderedAttached is what delivery is told of an attachment (C-37.FR-7, FR-10): the renderings of an Alert Group
+// attached before or after its change are marked Attached — the Attach, following, its own Alerts, the Detach — and
+// those of its main Alert Group and of the Alert Group after its Detach are not; no release follows any of them.
+func TestRenderedAttached(t *testing.T) {
+	h := newHarness(t)
+	h.people()
+	m := h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "main"})
+	a := h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "g"})
+	h.changes(t, ingest.ChangeFired, m, a)
+	mg, g := h.groupOf(t, m), h.groupOf(t, a)
+	h.publish(t, mg, t0)
+	h.publish(t, g, t0)
+	var rs []Rendering
+	h.svc.SetRerender(func(_ context.Context, _ DBTX, r Rendering) error {
+		rs = append(rs, r)
+		return nil
+	})
+	attached := func(g *dbgen.LockGroupsRow, e Event) bool {
+		t.Helper()
+		r := renderingOf(rs, g, e)
+		if r == nil || r.Releases {
+			t.Fatalf("%s of #%d rendered %+v", e, g.Number, r)
+		}
+		return r.Attached
+	}
+	h.ok(t)(h.svc.Attach(t.Context(), bobAttacher, g.PublicID, mg.PublicID))
+	if !attached(g, EventAttached) || attached(mg, EventAlertGroupAttached) {
+		t.Error("the attach")
+	}
+	h.ok(t)(h.svc.Acknowledge(t.Context(), bob, mg.PublicID))
+	if !attached(g, EventStatusFollowed) || attached(mg, EventAcknowledged) {
+		t.Error("following")
+	}
+	h.changes(t, ingest.ChangeFired, h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "g",
+		"job": "more"}))
+	if !attached(g, EventAlertsAdded) {
+		t.Error("its own alerts")
+	}
+	h.ok(t)(h.svc.Detach(t.Context(), bobAttacher, g.PublicID))
+	if !attached(g, EventDetached) || attached(mg, EventAlertGroupDetached) {
+		t.Error("the detach")
+	}
+	h.ok(t)(h.svc.Unacknowledge(t.Context(), bob, g.PublicID))
+	if attached(g, EventUnacknowledged) {
+		t.Error("after the detach")
+	}
+}
+
 func TestFollowLeavesTheMainAlertGroup(t *testing.T) {
 	h := newHarness(t)
 	h.people()

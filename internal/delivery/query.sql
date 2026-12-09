@@ -1094,7 +1094,8 @@ FOR NO KEY UPDATE OF d;
 -- GetLeasedReply reads, and locks, a Thread reply whose lease this replica still holds at the real time now, with its
 -- delivery's Root message, its Thread and the start of its Publication, for an outgoing webhook in the template mode
 -- the latest Desired state, the values extracted so far and whether "open thread" ran, its Destination with, for
--- Telegram, its channel and discussion group, its Alert Group and the language of its Route.
+-- Telegram, its channel and discussion group, its Alert Group, whether that is attached to a main Alert Group, whose
+-- Thread replies but those of Attach and Detach are dropped (C-37.FR-7, FR-10), and the language of its Route.
 -- name: GetLeasedReply :one
 SELECT r.id, r.delivery_id, r.alert_group_id, r.event, r.event_seqs, r.loudness, r.mentions, r.fingerprints,
        r.attempts, d.message_id, d.thread_state, d.thread_anchor_id, d.thread_chain_last_id, d.republished_after_delete,
@@ -1102,7 +1103,8 @@ SELECT r.id, r.delivery_id, r.alert_group_id, r.event, r.event_seqs, r.loudness,
        ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name AS destination_name,
        ds.type AS destination_type, ds.connection_id, ds.telegram_channel_chat_id, ds.telegram_discussion_chat_id,
        g.public_id AS alert_group_public_id, g.number, g.title, g.status, g.urgent,
-       rt.language, r.page_id, r.paged_user_ids, r.page_source
+       rt.language, r.page_id, r.paged_user_ids, r.page_source,
+       (g.attached_to_id IS NOT NULL)::boolean AS attached
 FROM thread_replies r
 JOIN deliveries d ON d.org_id = r.org_id AND d.id = r.delivery_id
 JOIN destinations ds ON ds.org_id = r.org_id AND ds.id = r.destination_id
@@ -1123,6 +1125,13 @@ WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text;
 UPDATE thread_replies
 SET lease_until = @lease_until::timestamptz
 WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text AND lease_until > @now::timestamptz;
+
+-- DropLeasedReply drops a Thread reply this replica leased and will not send: its Alert Group was attached meanwhile
+-- (C-37.FR-7, FR-10).
+-- name: DropLeasedReply :exec
+UPDATE thread_replies
+SET state = 'dropped', lease_owner = NULL, lease_until = NULL
+WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text;
 
 -- RescheduleReply releases a Thread reply that waits for its limiter tokens until @at.
 -- name: RescheduleReply :exec

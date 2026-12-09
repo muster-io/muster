@@ -401,11 +401,33 @@ func TestTextCommandRefusals(t *testing.T) {
 	}
 }
 
+// TestTextCommandAnswersTheFollowers is C-37.FR-11 and C-37.AC-8 for a Text command in a bridge's Thread: one whose
+// Command attached Alert Groups followed is answered with how many, in the profile language of the linked User, and a
+// refusal of an attached Alert Group with its text in that language (C-37.FR-9).
+func TestTextCommandAnswersTheFollowers(t *testing.T) {
+	e := newPressEnv(t)
+	e.commands.attached = 1
+	e.handle(t, e.said(t, "ev-1", "m1", "u-bob", "ack"))
+	e.commands.attached = 2
+	e.handle(t, e.said(t, "ev-2", "m1", "u-ivan", "resolve"))
+	e.commands.attached = 0
+	e.commands.err = &groups.RefusedError{Code: groups.CodeAlertGroupAttached, Number: 1288,
+		Related: &groups.GroupRef{Number: 1287}, Message: "#1288 follows #1287"}
+	e.handle(t, e.said(t, "ev-3", "m1", "u-ivan", "ack"))
+	if got := e.texts(t); !slices.Equal(got, []string{"Acknowledged #1 and 1 attached Alert Group",
+		"Закрыты: #1 и 2 присоединённые группы алертов",
+		"#1288 следует за #1287: действуйте в #1287 или сначала отсоедините её"}) {
+		t.Errorf("answers %q", got)
+	}
+}
+
 // TestTextCommandOtherTextIgnored covers C-22.FR-14 and AC-16: a Thread message that is no Text command changes
-// nothing, reads nothing, and is neither answered nor logged; its event is recorded.
+// nothing, reads nothing, and is neither answered nor logged; its event is recorded. Attach and Detach are no Text
+// command (C-37.FR-1).
 func TestTextCommandOtherTextIgnored(t *testing.T) {
 	e := newPressEnv(t)
-	for i, text := range []string{"looking into it", "ack please", "snooze", "snooze 4 h", "/ack@bot"} {
+	for i, text := range []string{"looking into it", "ack please", "snooze", "snooze 4 h", "/ack@bot", "attach",
+		"detach", "/attach #1287", "присоединить"} {
 		e.handle(t, e.said(t, fmt.Sprintf("ev-%d", i), "m1", "u-bob", text))
 		if !e.store.recorded(e.conn.ID, fmt.Sprintf("ev-%d", i)) {
 			t.Errorf("%q was not recorded", text)

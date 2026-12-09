@@ -14,6 +14,8 @@ import (
 
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
+	"github.com/muster-io/muster/internal/groups"
+	"github.com/muster-io/muster/internal/messages"
 )
 
 // ErrNotBound is a button press whose post is not the Root message, or a Reminder, of the Alert Group in a Destination
@@ -323,4 +325,22 @@ func (s *Service) SlackTestDestination(ctx context.Context, connectionID int64, 
 	}
 	return Destination{ID: r.ID, PublicID: r.PublicID, Name: r.Name, Type: TypeSlack, Connection: &connectionID},
 		true, nil
+}
+
+// DoneText is the answer, in lang, to a press or a Text command whose Command ran with the result res: with attached
+// Alert Groups that followed it, "Acknowledged #1287 and 2 attached Alert Groups" (C-37.FR-11); otherwise "Done:
+// {command}". The adapters answer it in the language they answer every press in.
+func DoneText(lang, command string, res groups.Result) string {
+	return messages.DoneFor(lang, command, res.Takeover, res.Group.Number, res.Attached)
+}
+
+// RefusalText is the answer, in lang, to a press or a Text command that the dispatcher refused with r: the text of
+// alert_group_attached in lang — "#1288 follows #1287; act on #1287, or detach it first" (C-37.FR-9) — and the
+// refusal's detail otherwise (C-10.FR-2).
+func RefusalText(lang string, r *groups.RefusedError) string {
+	if r.Code == groups.CodeAlertGroupAttached && r.Related != nil && r.Number != 0 {
+		return messages.T(lang, "refused.alertGroupAttached", messages.Args{
+			"number": strconv.FormatInt(r.Number, 10), "main": strconv.FormatInt(r.Related.Number, 10)})
+	}
+	return r.Detail()
 }

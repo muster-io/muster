@@ -103,12 +103,17 @@ func (d *dispatcher) follow(ctx context.Context, q Queries, m *Group, before fol
 		default:
 			t = detachedBySystem{main: m, now: now}
 		}
+		seq := g.EventSeq
 		err := d.dispatch(ctx, q, g, System, t, after)
 		if errors.Is(err, errNotDue) {
 			continue
 		}
 		if err != nil {
 			return err
+		}
+		if g.EventSeq != seq {
+			// It took the change: the answer to the press of a Command says so (C-37.FR-11).
+			followedOne(ctx)
 		}
 		if _, ok := t.(detachedBySystem); ok {
 			detached = append(detached, g.ID)

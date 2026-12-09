@@ -400,6 +400,11 @@ func (p *Presses) press(ctx context.Context, c Conn, in interaction) pressed {
 		// Nothing else shows that "Still on it" was taken: no message changes.
 		r.outcome = string(res.Outcome)
 		return answered(r, messages.Done(lang, a.Command))
+	case err == nil && res.Attached > 0:
+		// The edited Root message shows the change, and the answer the attached Alert Groups that followed it
+		// (C-37.FR-11).
+		r.outcome = string(res.Outcome)
+		return answered(r, delivery.DoneText(lang, a.Command, res))
 	case err == nil:
 		r.outcome = string(res.Outcome)
 		return r
@@ -533,7 +538,7 @@ func refusal(lang string, err error) (outcome, answer string, logged error) {
 	case errors.As(err, &forbidden):
 		return outcomeForbidden, messages.T(lang, "press.forbidden", nil), nil
 	case errors.As(err, &refused):
-		return outcomeRefused, refused.Detail(), nil
+		return outcomeRefused, delivery.RefusalText(lang, refused), nil
 	}
 	return outcomeFailed, messages.T(lang, "press.failed", nil), err
 }

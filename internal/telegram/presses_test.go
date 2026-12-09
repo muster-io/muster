@@ -404,6 +404,29 @@ func TestPressRunsTheCommandAndAnswersFirst(t *testing.T) {
 	}
 }
 
+// TestPressAnswersTheFollowers is C-37.FR-11 and C-37.AC-8 in Telegram: a press whose Command attached Alert Groups
+// followed is answered with how many, in the language of the Route with the Russian plural, and a refusal of an attached
+// Alert Group with its text in that language (C-37.FR-9).
+func TestPressAnswersTheFollowers(t *testing.T) {
+	e := newPressEnv(t)
+	e.commands.result = groups.Result{Outcome: groups.OutcomeDone, Group: groups.View{Number: 1287}, Attached: 1}
+	if got := e.pressAs(t, bobTG, "Ack"); got != "Acknowledged #1287 and 1 attached Alert Group" {
+		t.Errorf("answer %q", got)
+	}
+	e.bindings.bound[[3]int64{pressConn, faketelegram.ChannelID, e.post}] = delivery.Binding{Destination: pressDest,
+		Language: "ru", SnoozeSeconds: []int64{3600}}
+	e.commands.result.Attached = 3
+	if got := e.pressAs(t, bobTG, "Ack"); got != "Подтверждены: #1287 и 3 присоединённые группы алертов" {
+		t.Errorf("a Russian answer %q", got)
+	}
+	e.commands.err = &groups.RefusedError{Code: groups.CodeAlertGroupAttached, Number: 1288,
+		Related: &groups.GroupRef{Number: 1287}, Message: "#1288 follows #1287"}
+	if got := e.pressAs(t, bobTG, "Ack"); got != "#1288 следует за #1287: действуйте в #1287 или сначала отсоедините её" ||
+		e.last(t, "telegram_press")["outcome"] != "refused" {
+		t.Errorf("a refusal of an attached alert group %q", got)
+	}
+}
+
 // TestPressSnoozesForThePressedDuration covers C-10.FR-6: a Snooze button snoozes until the business time plus the
 // Route's duration at its index; a duration the Route no longer has is a button that cannot be verified.
 func TestPressSnoozesForThePressedDuration(t *testing.T) {

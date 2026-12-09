@@ -1325,6 +1325,25 @@ func (q *Queries) DropDueReplies(ctx context.Context, arg DropDueRepliesParams) 
 	return err
 }
 
+const dropLeasedReply = `-- name: DropLeasedReply :exec
+UPDATE thread_replies
+SET state = 'dropped', lease_owner = NULL, lease_until = NULL
+WHERE org_id = $1 AND id = $2 AND lease_owner = $3::text
+`
+
+type DropLeasedReplyParams struct {
+	OrgID int64
+	ID    int64
+	Owner string
+}
+
+// DropLeasedReply drops a Thread reply this replica leased and will not send: its Alert Group was attached meanwhile
+// (C-37.FR-7, FR-10).
+func (q *Queries) DropLeasedReply(ctx context.Context, arg DropLeasedReplyParams) error {
+	_, err := q.db.Exec(ctx, dropLeasedReply, arg.OrgID, arg.ID, arg.Owner)
+	return err
+}
+
 const dropPageReplies = `-- name: DropPageReplies :many
 UPDATE thread_replies
 SET state = 'dropped', lease_owner = NULL, lease_until = NULL
@@ -2034,7 +2053,8 @@ SELECT r.id, r.delivery_id, r.alert_group_id, r.event, r.event_seqs, r.loudness,
        ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name AS destination_name,
        ds.type AS destination_type, ds.connection_id, ds.telegram_channel_chat_id, ds.telegram_discussion_chat_id,
        g.public_id AS alert_group_public_id, g.number, g.title, g.status, g.urgent,
-       rt.language, r.page_id, r.paged_user_ids, r.page_source
+       rt.language, r.page_id, r.paged_user_ids, r.page_source,
+       (g.attached_to_id IS NOT NULL)::boolean AS attached
 FROM thread_replies r
 JOIN deliveries d ON d.org_id = r.org_id AND d.id = r.delivery_id
 JOIN destinations ds ON ds.org_id = r.org_id AND ds.id = r.destination_id
@@ -2087,12 +2107,14 @@ type GetLeasedReplyRow struct {
 	PageID                   pgtype.Int8
 	PagedUserIds             []int64
 	PageSource               pgtype.Text
+	Attached                 bool
 }
 
 // GetLeasedReply reads, and locks, a Thread reply whose lease this replica still holds at the real time now, with its
 // delivery's Root message, its Thread and the start of its Publication, for an outgoing webhook in the template mode
 // the latest Desired state, the values extracted so far and whether "open thread" ran, its Destination with, for
-// Telegram, its channel and discussion group, its Alert Group and the language of its Route.
+// Telegram, its channel and discussion group, its Alert Group, whether that is attached to a main Alert Group, whose
+// Thread replies but those of Attach and Detach are dropped (C-37.FR-7, FR-10), and the language of its Route.
 func (q *Queries) GetLeasedReply(ctx context.Context, arg GetLeasedReplyParams) (GetLeasedReplyRow, error) {
 	row := q.db.QueryRow(ctx, getLeasedReply,
 		arg.OrgID,
@@ -2137,6 +2159,7 @@ func (q *Queries) GetLeasedReply(ctx context.Context, arg GetLeasedReplyParams) 
 		&i.PageID,
 		&i.PagedUserIds,
 		&i.PageSource,
+		&i.Attached,
 	)
 	return i, err
 }

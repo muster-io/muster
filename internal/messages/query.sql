@@ -11,8 +11,11 @@
 -- severity and Team labels, from which the computed "Labels in the message" are made, and its Instance labels, and the
 -- names of its Owner, of who snoozed it and of who resolved it; with them the names of its Teams, which its Root
 -- message shows in the field Teams (C-25.FR-6), in the order they joined, deleted ones included with their name, and
--- whether it has Assignees, which ListRenderAssignees then lists. It reads through the caller's transaction, so that a
--- change the dispatcher made is seen before it commits.
+-- whether it has Assignees, which ListRenderAssignees then lists. Its attachment (C-37.FR-10, FR-11): the main Alert
+-- Group it is attached to, by public_id, number and title, which its line names, the first five numbers of the Alert
+-- Groups attached to it and how many there are, which the line of a main Alert Group names, and the number of the main
+-- Alert Group whose resolve resolved it (resolved_with_id), each read through the partial indexes of 0070. It reads
+-- through the caller's transaction, so that a change the dispatcher made is seen before it commits.
 -- name: GetRenderGroup :one
 SELECT g.id, g.public_id, g.number, g.title, g.summary, g.description, g.status, g.severity_level, g.urgent,
        g.group_key_labels,
@@ -38,10 +41,23 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.description, g.status,
              ORDER BY gt.joined_at, gt.team_id)::text[] AS team_names,
        EXISTS (SELECT 1
                FROM alert_group_assignees a
-               WHERE a.org_id = g.org_id AND a.alert_group_id = g.id)::boolean AS has_assignees
+               WHERE a.org_id = g.org_id AND a.alert_group_id = g.id)::boolean AS has_assignees,
+       coalesce(am.public_id, '')::text AS attached_to_public_id, coalesce(am.number, 0)::bigint AS attached_to_number,
+       coalesce(am.title, '')::text AS attached_to_title,
+       ARRAY(SELECT x.number
+             FROM alert_groups x
+             WHERE x.org_id = g.org_id AND x.attached_to_id = g.id
+             ORDER BY x.number
+             LIMIT 5)::bigint[] AS attached_numbers,
+       (SELECT count(*)
+        FROM alert_groups x
+        WHERE x.org_id = g.org_id AND x.attached_to_id = g.id)::bigint AS attached_count,
+       coalesce(rw.number, 0)::bigint AS resolved_with_number
 FROM alert_groups g
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 JOIN organizations o ON o.id = g.org_id
+LEFT JOIN alert_groups am ON am.org_id = g.org_id AND am.id = g.attached_to_id
+LEFT JOIN alert_groups rw ON rw.org_id = g.org_id AND rw.id = g.resolved_with_id
 LEFT JOIN users ou ON ou.org_id = g.org_id AND ou.id = g.owner_user_id
 LEFT JOIN users su ON su.org_id = g.org_id AND su.id = g.snoozed_by_user_id
 LEFT JOIN service_accounts ss ON ss.org_id = g.org_id AND ss.id = g.snoozed_by_service_account_id
@@ -104,13 +120,20 @@ ORDER BY a.fingerprint, m.id DESC;
 
 -- GetReplyEntry reads the reason, the replaced label, the count of missed notices, the status before, the name of the
 -- Owner of the lifecycle event a Thread reply is about — the Owner after it, or the previous Owner of one that removed
--- the acknowledgement — and the cause of a maintenance_ended.
+-- the acknowledgement — and the cause of a maintenance_ended; for attached and detached, the number of the other Alert
+-- Group, the main one, 0 once it is gone, and who made the change, a User by login and a Service account by name, empty
+-- for the system (C-37.FR-10).
 -- name: GetReplyEntry :one
 SELECT coalesce(e.reason, '')::text AS reason, coalesce(e.replaced_label, '')::text AS replaced_label,
        coalesce(e.missed_count, 0)::bigint AS missed_count, coalesce(u.name, '')::text AS owner_name,
-       coalesce(e.from_status, '')::text AS from_status, coalesce(e.cause, '')::text AS cause
+       coalesce(e.from_status, '')::text AS from_status, coalesce(e.cause, '')::text AS cause,
+       coalesce(og.number, 0)::bigint AS other_number, e.actor_kind,
+       coalesce(au.login, sa.name, '')::text AS actor_login
 FROM timeline_entries e
 LEFT JOIN users u ON u.org_id = e.org_id AND u.id = coalesce(e.owner_user_id, e.previous_owner_user_id)
+LEFT JOIN alert_groups og ON og.org_id = e.org_id AND og.id = e.other_alert_group_id
+LEFT JOIN users au ON au.org_id = e.org_id AND au.id = e.actor_user_id
+LEFT JOIN service_accounts sa ON sa.org_id = e.org_id AND sa.id = e.actor_service_account_id
 WHERE e.org_id = @org_id AND e.alert_group_id = @alert_group_id AND e.event_seq = @event_seq::bigint
 LIMIT 1;
 

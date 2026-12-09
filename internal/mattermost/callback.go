@@ -309,6 +309,10 @@ func (h *pressHandler) handle(ctx context.Context, w http.ResponseWriter, r *htt
 	case err == nil && a.Command == buttons.CommandStillOnIt:
 		// Nothing else shows that "Still on it" was taken: the Root message does not change.
 		return answer(string(res.Outcome), messages.Done(b.Language, a.Command), nil)
+	case err == nil && res.Attached > 0:
+		// The edited Root message shows the change, and the answer the attached Alert Groups that followed it
+		// (C-37.FR-11).
+		return answer(string(res.Outcome), delivery.DoneText(b.Language, a.Command, res), nil)
 	case err == nil:
 		p.outcome = string(res.Outcome)
 		return p
@@ -317,7 +321,7 @@ func (h *pressHandler) handle(ctx context.Context, w http.ResponseWriter, r *htt
 	case errors.As(err, &forbidden):
 		return answer(outcomeForbidden, messages.T(b.Language, "press.forbidden", nil), nil)
 	case errors.As(err, &refused):
-		return answer(outcomeRefused, refused.Detail(), nil)
+		return answer(outcomeRefused, delivery.RefusalText(b.Language, refused), nil)
 	}
 	return answer(outcomeFailed, messages.T(b.Language, "press.failed", nil), err)
 }

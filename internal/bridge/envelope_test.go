@@ -200,6 +200,41 @@ func TestEnvelopeMatchesTheProtocol(t *testing.T) {
 	}
 }
 
+// TestAttachedLineEnvelope is C-37.FR-10 and C-37.AC-1 for a bridge (journal D764): the line of an attached Alert
+// Group is an envelope with its own title, status and link, no buttons and no commands line, whose body is the line and
+// the link to the main Alert Group, and whose layout — valid by the protocol — carries the line as its one notice and
+// that link as its one link, with no fields, labels, Alerts or people.
+func TestAttachedLineEnvelope(t *testing.T) {
+	m := messages.Message{Kind: messages.KindRoot, Language: "en", TimeZone: "UTC", Colour: messages.ColourAcknowledged,
+		Heading:    &messages.Heading{Number: 1288, Title: "CheckoutLatencyHigh", URL: groupPage},
+		StatusWord: "Acknowledged", Notices: []string{"Attached to #1287 PostgresPrimaryDown"},
+		Links:   []messages.Link{{Text: "Open #1287 in Muster", URL: "https://muster.example.org/alert-groups/AGM"}},
+		Buttons: []messages.Button{}, Attached: true}
+	for _, i := range []Info{infoOf(t), infoOf(t, threadOnly("all"))} {
+		c := content(m, i, nil)
+		l := c.Layout
+		if c.Title != "#1288 CheckoutLatencyHigh" || c.Status != gen.Status("acknowledged") || len(c.Buttons) != 0 ||
+			c.Link.Url != groupPage || l == nil || l.Number != 1288 || l.Status.Word != "Acknowledged" ||
+			!slices.Equal(l.Notices, []string{"Attached to #1287 PostgresPrimaryDown"}) || len(l.Links) != 1 ||
+			l.Links[0].Url != "https://muster.example.org/alert-groups/AGM" || len(l.Fields) != 0 ||
+			len(l.Labels) != 0 || !l.Alerts.IsNull() || !l.Owner.IsNull() || len(l.Assignees) != 0 || l.Summary != "" {
+			t.Fatalf("the envelope %+v, layout %+v", c, l)
+		}
+		// The links keep their place before the notices in a bridge's body.
+		if c.Body != "[Open #1287 in Muster](https://muster.example.org/alert-groups/AGM)\n\n"+
+			"Attached to #1287 PostgresPrimaryDown" {
+			t.Errorf("the body %q", c.Body)
+		}
+		b, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := visit(t, bridgeSchema(t, "MessageContent"), b); err != nil {
+			t.Fatalf("%s does not match MessageContent: %v", b, err)
+		}
+	}
+}
+
 // TestRootEnvelope covers C-22.FR-4 and FR-5 for the parts of the envelope: the status, colour and emoji of each
 // status, the heading as title and link, and the body of items 3 to 11 without the heading or the buttons.
 func TestRootEnvelope(t *testing.T) {

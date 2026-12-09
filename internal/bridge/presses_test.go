@@ -229,12 +229,14 @@ type pressCommands struct {
 	calls []ran
 	err   error
 	hook  func(ctx context.Context) error
+	// attached is how many attached Alert Groups follow a Command that ran (C-37.FR-11).
+	attached int
 }
 
 func (f *pressCommands) run(ctx context.Context, r ran) (groups.Result, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, r)
-	err, hook := f.err, f.hook
+	err, hook, attached := f.err, f.hook, f.attached
 	f.mu.Unlock()
 	if hook != nil {
 		if err := hook(ctx); err != nil {
@@ -247,7 +249,8 @@ func (f *pressCommands) run(ctx context.Context, r ran) (groups.Result, error) {
 	if err != nil {
 		return groups.Result{}, err
 	}
-	return groups.Result{Outcome: groups.OutcomeDone, Group: groups.View{PublicID: r.group, Number: 1}}, nil
+	return groups.Result{Outcome: groups.OutcomeDone, Group: groups.View{PublicID: r.group, Number: 1},
+		Attached: attached}, nil
 }
 
 func (f *pressCommands) ran() []ran {
@@ -784,6 +787,32 @@ func TestPressRefusedAndFailed(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || e.store.recorded(e.conn.ID, "ev-1") || len(e.answers(t)) != 0 ||
 		e.log.String() != "" {
 		t.Errorf("a Command cut short = %v, logged %s", err, e.log.String())
+	}
+}
+
+// TestPressAnswersTheFollowers is C-37.FR-11 and C-37.AC-8 through a bridge: a press whose Command attached Alert
+// Groups followed is answered with how many, in the profile language of the linked User with the Russian plural
+// (C-22.FR-13), one that none followed is not answered, and a refusal of an attached Alert Group is answered with its
+// text in that language (C-37.FR-9).
+func TestPressAnswersTheFollowers(t *testing.T) {
+	e := newPressEnv(t)
+	data := e.sign(t, buttons.SubjectRoot, pressGroup, buttons.CommandAcknowledge, 0)
+	e.commands.attached = 1
+	e.handle(t, e.press(t, "ev-1", "m1", "u-bob", data))
+	e.commands.attached = 5
+	e.handle(t, e.press(t, "ev-2", "m1", "u-ivan", data))
+	e.commands.attached = 0
+	e.handle(t, e.press(t, "ev-3", "m1", "u-bob", data))
+	e.commands.err = &groups.RefusedError{Code: groups.CodeAlertGroupAttached, Number: 1288,
+		Related: &groups.GroupRef{Number: 1287}, Message: "#1288 follows #1287"}
+	e.handle(t, e.press(t, "ev-4", "m1", "u-bob", data))
+	if got := e.texts(t); !slices.Equal(got, []string{"Acknowledged #1 and 1 attached Alert Group",
+		"Подтверждены: #1 и 5 присоединённых групп алертов",
+		"#1288 follows #1287; act on #1287, or detach it first"}) {
+		t.Errorf("answers %q", got)
+	}
+	if got := e.log.String(); !strings.Contains(got, pressLine(pressGroup, "acknowledge", "done", "u-ivan")) {
+		t.Errorf("logged %s", got)
 	}
 }
 

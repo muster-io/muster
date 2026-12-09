@@ -157,6 +157,11 @@ func (e *Events) pressOf(ctx context.Context, c Conn, ev Event) (pressed, error)
 		res, err = e.run(ctx, e.caller(u), a.Command, a.PublicID, s)
 		if err == nil {
 			r.outcome = string(res.Outcome)
+			if res.Attached > 0 {
+				// The edited Root message shows the change, and the answer the attached Alert Groups that followed it
+				// (C-37.FR-11).
+				r.answer = delivery.DoneText(lang, a.Command, res)
+			}
 			return r, nil
 		}
 	}
@@ -288,7 +293,7 @@ func refusal(lang string, err error) (outcome, answer string, logged error) {
 	case errors.As(err, &forbidden):
 		return outcomeForbidden, messages.T(lang, "press.forbidden", nil), nil
 	case errors.As(err, &refused):
-		return outcomeRefused, refused.Detail(), nil
+		return outcomeRefused, delivery.RefusalText(lang, refused), nil
 	}
 	return outcomeFailed, messages.T(lang, "press.failed", nil), err
 }

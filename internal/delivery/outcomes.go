@@ -312,7 +312,7 @@ func (w *Worker) delivered(ctx context.Context, q queries, org int64, a attempt,
 		Version: a.row.DesiredVersion, Hash: a.row.DesiredHash, MessageID: nonEmpty(out.MessageID),
 		MessageUrl: nonEmpty(out.MessageURL), ThreadRef: nonEmpty(out.ThreadRef), Published: a.publication,
 		Replayed: a.replayed(out), PossibleDuplicate: duplicate, ResponseValues: valuesJSON(out.Values),
-		ButtonKeyID: nonEmpty(key), ActualStatus: nonEmpty(a.message.Colour), Now: now})
+		ButtonKeyID: nonEmpty(key), ActualStatus: nonEmpty(shownStatus(a.message)), Now: now})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

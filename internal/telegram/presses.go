@@ -226,7 +226,7 @@ func (p *Presses) run(ctx context.Context, q *CallbackQuery, a buttons.Action, b
 	switch {
 	case err == nil:
 		r.outcome = string(res.Outcome)
-		return messages.Done(b.Language, a.Command)
+		return delivery.DoneText(b.Language, a.Command, res)
 	case errors.Is(err, errUnverifiable):
 		r.outcome = outcomeNotVerified
 		return messages.T(b.Language, "press.notVerified", nil)
@@ -235,7 +235,7 @@ func (p *Presses) run(ctx context.Context, q *CallbackQuery, a buttons.Action, b
 		return messages.T(b.Language, "press.forbidden", nil)
 	case errors.As(err, &refused):
 		r.outcome = outcomeRefused
-		return refused.Detail()
+		return delivery.RefusalText(b.Language, refused)
 	}
 	r.outcome, r.err = outcomeFailed, err
 	return messages.T(b.Language, "press.failed", nil)
