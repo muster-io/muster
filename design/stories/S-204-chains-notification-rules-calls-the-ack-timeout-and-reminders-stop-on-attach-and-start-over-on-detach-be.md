@@ -21,6 +21,8 @@ files_touched:
   - internal/groups/snooze.go
   - internal/groups/dispatcher.go
   - internal/groups/query.sql
+  - internal/groups/updates.go
+  - internal/groups/teams.go
   - internal/groups/loudness_test.go
   - internal/groups/groups_integration_test.go
   - internal/escalation/engine.go
@@ -161,10 +163,20 @@ issue: 811
   chain applies, at the moment of the Detach. The Detach itself leaves it kept back, so it starts nothing; its release
   runs right after it as a system transition of its own (`keepBackAfter` returns it), which starts them. This story
   owns that rule and its test; S-205 sends the messages of the same Detach.
-- **Actor** (`dispatcher.go`): a `maintenance_started` that an Attach or a Detach by a person records in its change is
-  recorded with Muster as its actor through the Transport `system` (`entry.BySystem`), as C-34.FR-13 says of both
-  events; the Detach records it in its own change, not as a transition after it, so that a firing Alert Group that a
-  window of its own keeps back starts no chain in between.
+- **Actor** (`dispatcher.go`, `maintenance.go`): every `maintenance_started` is recorded with Muster as its actor through
+  the Transport `system` (`entry.BySystem`, set by `maintenanceStarted.apply`), as C-34.FR-13 says of both events,
+  whatever change records it: one that an Attach or a Detach by a person, or a person's move of an Alert Group to
+  another Route, records in its own change included, which before recorded the person. The Detach records it in its own
+  change, not as a transition after it, so that a firing Alert Group that a window of its own keeps back starts no
+  chain in between.
+- **Counts and locks of the walks** (`maintenance.go`, `updates.go`, `teams.go`): `followKeptBack` returns how many
+  attached Alert Groups it made kept back or released, which a batch of a window's moment adds to its `affected_count`
+  (the lines `maintenance_window_started` and `maintenance_window_ended`), beside the attached ones it releases itself;
+  a batch reads the windows of each main Alert Group once (`attachedListed`). The walks that may release a kept-back
+  Alert Group at its own moment — a raised Minimum severity (`applyMinimumSeverity`) and the evaluation of the Teams
+  (`evaluateTeams`, `evaluateAndRerender`) — read the Alert Groups attached to the kept-back ones among their Alert
+  Groups in one statement (`ListAttachedGroupsOf`), lock them after them and share their membership locks up front
+  with the others (`shareWithAttached`), so that no dispatch of a walk takes a membership lock below one it holds.
 - **Spec** (`api/openapi.yaml`): `MaintenanceEndedCause` gains `attached` and `detached`; the web UI's Timeline
   (`web/src/components/timeline.tsx`) shows the two as they are, as it shows an unknown cause, until S-207 adds their
   texts, so that the exhaustive switch over the generated type stays lint-clean. No migration:
