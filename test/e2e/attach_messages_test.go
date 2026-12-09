@@ -109,13 +109,44 @@ func (e *attachMessages) attach(g, main string) {
 	e.t.Helper()
 	e.ivan.json(http.MethodPost, "/api/v1/alert-groups/"+g+"/attach", `{"main_alert_group_id":"`+main+`"}`,
 		http.StatusOK)
-	e.settle()
+	e.settled()
 }
 
 func (e *attachMessages) detach(g string) {
 	e.t.Helper()
 	e.ivan.json(http.MethodPost, "/api/v1/alert-groups/"+g+"/detach", "", http.StatusOK)
-	e.settle()
+	e.settled()
+}
+
+// settled is settle that names, when it times out, the due timers, the pending Thread replies and deliveries and the
+// pending webhook events it waits for.
+func (e *attachMessages) settled() {
+	e.t.Helper()
+	now := readClock(e.t, e.r).Now.UTC().Format(time.RFC3339Nano)
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if e.h.count(e.t, `SELECT (SELECT count(*) FROM timers WHERE deadline <= '`+now+`')
+			+ (SELECT count(*) FROM thread_replies r JOIN destinations d ON d.id = r.destination_id
+				WHERE r.state = 'pending' AND d.health = 'healthy')
+			+ (SELECT count(*) FROM deliveries x JOIN destinations d ON d.id = x.destination_id
+				WHERE x.state = 'pending' AND d.health = 'healthy')
+			+ (SELECT count(*) FROM webhook_events WHERE state = 'pending')`) == 0 {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	e.t.Fatalf("not settled: %s", e.h.text(e.t, `SELECT coalesce(string_agg(x, '; '), '') FROM (
+		SELECT 'timer ' || t.kind || ' of ' || g.number || ' at ' || t.deadline AS x FROM timers t
+			JOIN alert_groups g ON g.id = t.alert_group_id WHERE t.deadline <= '`+now+`'
+		UNION ALL SELECT 'reply ' || r.event || ' of ' || g.number || ' in ' || d.name || ' (published '
+			|| (x.published_at IS NOT NULL) || ', ' || x.state || ') due ' || r.next_attempt_at FROM thread_replies r
+			JOIN destinations d ON d.id = r.destination_id JOIN deliveries x ON x.id = r.delivery_id
+			JOIN alert_groups g ON g.id = r.alert_group_id WHERE r.state = 'pending'
+		UNION ALL SELECT 'delivery of ' || g.number || ' in ' || d.name || ' due ' || x.next_attempt_at || ' after '
+			|| x.attempts || ' attempts, ' || coalesce(x.last_error, '-') FROM deliveries x
+			JOIN destinations d ON d.id = x.destination_id JOIN alert_groups g ON g.id = x.alert_group_id
+			WHERE x.state = 'pending'
+		UNION ALL SELECT 'webhook event ' || w.event FROM webhook_events w WHERE w.state = 'pending') s`))
 }
 
 // mmRoot waits until the live Mattermost Root message of #n in channel has an attachment whose title or text
