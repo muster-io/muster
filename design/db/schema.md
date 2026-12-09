@@ -1137,7 +1137,9 @@ Serves C-11.FR-18, C-12.FR-8, C-13, C-14, C-15, C-18, C-22, C-24;
   so that any replica makes its next step: its `public_id` (`DT`), its Destination (`ON DELETE CASCADE`), who started
   it — `created_by_user_id` or `created_by_service_account_id`, exactly one (`destination_test_runs_creator_check`) —
   its `source` (the `TestSource` as JSON), its `severity_level`, `step_number`, how many of its eight steps were made,
-  `results`, the result of each step made or tried, in order, with its requests masked, and `message_ref`, the Root
+  `results`, the result of each step made or tried, in order, with its requests masked and what the Destination type
+  keeps after it for the next step, which no read shows — a Bridge's last `thread_ref`, when its Root message was
+  posted and the status it shows, an outgoing webhook's extracted values (S-233) — and `message_ref`, the Root
   message's identifier in its messenger once the first step posted it, which lives as long as the run (journal D768).
   `last_step_at` is the business time of its last step, or of its start before one. A run is deleted when its last step
   is made, by `deleteDestinationTestRun`, and once it has made no step for `destination_test.idle_timeout`: the next
