@@ -670,7 +670,8 @@ func (r *resolver) describe(destinationType string, c Connection, list []Entry) 
 					if u.Linked && u.Username != "" {
 						name = u.Username
 					}
-					res.Mentions = append(res.Mentions, Resolved{Kind: TargetUser, Name: name, Linked: linked})
+					res.Mentions = append(res.Mentions, Resolved{Kind: TargetUser, Name: name, Linked: linked,
+						UserID: u.ID})
 				}
 			}
 			list[i].ResolvesTo = append(list[i].ResolvesTo, res)

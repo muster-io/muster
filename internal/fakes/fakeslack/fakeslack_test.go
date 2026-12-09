@@ -970,6 +970,20 @@ func TestUpdateKeepsAndReplaces(t *testing.T) {
 	}
 	invalid(t, update(map[string]any{"blocks": []any{textBlock("s", "")}}), "/blocks/0/text/text")
 	slackError(t, update(map[string]any{"text": "", "blocks": []any{}}), "no_text")
+	// Each edit that was taken is kept in the order it came, with the message as it left it; refused ones are not.
+	m = f.Messages(fakeslack.AppB, alerts)[0]
+	var texts []string
+	for _, e := range m.Edits {
+		texts = append(texts, e.Text)
+		if e.User != botUserB || e.TS == "" || e.TS == ts {
+			t.Errorf("edit %+v", e)
+		}
+	}
+	if !slices.Equal(texts, []string{"🟠 #1", "🟠 #1", "🟢 #1", "🟢 #1"}) || m.Edits[3].TS != m.Edited.TS ||
+		!strings.Contains(string(m.Edits[0].Blocks), "acked") || !strings.Contains(string(m.Edits[0].Attachments),
+		"heading") || string(m.Edits[2].Attachments) != "[]" {
+		t.Errorf("edits %+v", m.Edits)
+	}
 }
 
 // TestUpdateTooLong covers F-078 and F-079: chat.update takes a text of 4,000 bytes in Slack's stored form and refuses

@@ -4,7 +4,7 @@
  */
 
 /**
- * Why the entry would mention nobody, null when it would mention `name`: `no_account_link` — the person has no linked account in the Destination's Identity space; `deleted` — the User or the Team was deleted; `no_team_mention` — the Team has no Team mention for the Destination's Connection; `no_on_call` — the Team's main Schedule has nobody on call now; `no_teams` — the source has no Teams for a target from the label; `example_person` — the Owner is one of the example people a test made up; `mention_unavailable` — the Destination's Connection cannot mention the target now, for the `unavailable_reason` its Mention entry shows.
+ * Why the entry would mention nobody, null when it would mention `name`: `no_account_link` — the person has no linked account in the Destination's Identity space; `deleted` — the User or the Team was deleted; `no_team_mention` — the Team has no Team mention for the Destination's Connection; `no_on_call` — the Team's main Schedule has nobody on call now; `no_teams` — the source has no Teams for a target from the label; `example_person` — the Owner is one of the example people a test made up; `mention_unavailable` — the Destination's Connection cannot mention the target now, for the `unavailable_reason` its Mention entry shows, such as a Slack user group without `usergroups:read` (`usergroups_read_missing`) or a group in Telegram; `not_in_discussion_group` — the last Destination check of a Telegram Destination saw the person outside the discussion group of its channel, where the step's Thread reply would mention them. The check asks only about the active people of the Teams that name the Destination, other than Viewers, with a Telegram Account link: a person whom a Mention entry names and who is in none of those Teams is never seen outside the group, so their entry never has this reason.
  * @nullable
  */
 export type WouldMentionReason = typeof WouldMentionReason[keyof typeof WouldMentionReason] | null;
@@ -18,4 +18,5 @@ export const WouldMentionReason = {
   no_teams: 'no_teams',
   example_person: 'example_person',
   mention_unavailable: 'mention_unavailable',
+  not_in_discussion_group: 'not_in_discussion_group',
 } as const;

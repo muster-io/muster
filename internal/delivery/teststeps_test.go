@@ -4,6 +4,7 @@
 package delivery_test
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -115,5 +116,39 @@ func TestStepButtons(t *testing.T) {
 	}
 	if got := delivery.StepButtons(messages.TestStepMessages{}, ack); got == nil || len(got) != 0 {
 		t.Errorf("none %+v", got)
+	}
+}
+
+// TestPostCopy is C-42.FR-2 for a Telegram run: the Thread reply of a step goes under the copy of its post that the
+// update path learned into the copy buffer, read without a lock and without writing; a copy not yet learned, of
+// another Organization or in another discussion group is none, and a failed read is an error.
+func TestPostCopy(t *testing.T) {
+	e := telegramEnv(t)
+	key := delivery.Copy{ConnectionID: connID, ChannelChatID: tgChannel, PostID: 777, DiscussionChatID: tgGroup}
+	if id, ok, err := e.svc.PostCopy(t.Context(), key); id != 0 || ok || err != nil {
+		t.Fatalf("not learned: %d %v %v", id, ok, err)
+	}
+	if err := e.svc.LearnCopy(t.Context(), delivery.Copy{ConnectionID: connID, ChannelChatID: tgChannel, PostID: 777,
+		DiscussionChatID: tgGroup, CopyID: tgCopy, LearnedFrom: delivery.LearnedFromAutomaticForward}); err != nil {
+		t.Fatal(err)
+	}
+	locks := len(e.db.postLocks)
+	if id, ok, err := e.svc.PostCopy(t.Context(), key); id != tgCopy || !ok || err != nil ||
+		len(e.db.postLocks) != locks {
+		t.Errorf("learned: %d %v %v", id, ok, err)
+	}
+	other := key
+	other.DiscussionChatID = -42
+	if _, ok, err := e.svc.PostCopy(t.Context(), other); ok || err != nil {
+		t.Errorf("another discussion group: %v %v", ok, err)
+	}
+	e.db.copies[copyKey{connID, tgChannel, 778}] = &fakeCopy{org: orgID + 1, discussion: tgGroup, copyID: 5}
+	key.PostID = 778
+	if _, ok, err := e.svc.PostCopy(t.Context(), key); ok || err != nil {
+		t.Errorf("another organization: %v %v", ok, err)
+	}
+	e.db.fail["GetPostCopy"] = errBoom
+	if _, _, err := e.svc.PostCopy(t.Context(), key); !errors.Is(err, errBoom) {
+		t.Errorf("failed read: %v", err)
 	}
 }

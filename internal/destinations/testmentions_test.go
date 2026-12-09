@@ -69,7 +69,7 @@ func TestWouldMention(t *testing.T) {
 		team, onCall, mentionEntry(mentions.EntryTarget{Kind: mentions.TargetEveryone, Everyone: "here"}, all), ivan,
 		olga, silent, gap, gone, unavailable, label, other,
 	}
-	w := wouldMention(entries, plan(t, messages.StepCreated), nil, TestOwner{Name: "Anna"})
+	w := wouldMention(entries, plan(t, messages.StepCreated), nil, TestOwner{Name: "Anna"}, nil)
 	want := []WouldMentionEntry{
 		{Kind: WouldGroup, Name: "sre"},
 		{Kind: WouldTeam, Name: "devops-team", Team: "devops"},
@@ -90,17 +90,17 @@ func TestWouldMention(t *testing.T) {
 		t.Errorf("names %v", got)
 	}
 	// new_alerts: only the entries for it and those for every event.
-	w = wouldMention(entries, plan(t, messages.StepNewAlert), nil, TestOwner{Name: "Anna"})
+	w = wouldMention(entries, plan(t, messages.StepNewAlert), nil, TestOwner{Name: "Anna"}, nil)
 	if got := w.Names(); !slices.Equal(got, []string{"ivan.mm", "night"}) {
 		t.Errorf("new alerts %v", got)
 	}
 	// A Quiet step mentions nobody and lists nothing.
-	if w := wouldMention(entries, plan(t, messages.StepAcknowledge), nil, TestOwner{Name: "Anna"}); w != nil ||
+	if w := wouldMention(entries, plan(t, messages.StepAcknowledge), nil, TestOwner{Name: "Anna"}, nil); w != nil ||
 		w.Names() != nil {
 		t.Errorf("quiet %+v", w)
 	}
 	// No entries: a Loud step lists none.
-	if w := wouldMention(nil, plan(t, messages.StepCreated), nil, TestOwner{}); w == nil || len(w.Entries) != 0 {
+	if w := wouldMention(nil, plan(t, messages.StepCreated), nil, TestOwner{}, nil); w == nil || len(w.Entries) != 0 {
 		t.Errorf("no entries %+v", w)
 	}
 }
@@ -116,7 +116,7 @@ func TestWouldMentionFromLabel(t *testing.T) {
 	deleted := mentionEntry(mentions.EntryTarget{Kind: mentions.TargetTeam}, nil)
 	deleted.Team = &mentions.TeamRef{Name: "old", Deleted: true}
 	w := wouldMention([]mentions.Entry{label, deleted}, plan(t, messages.StepCreated), []string{"devops", "web"},
-		TestOwner{})
+		TestOwner{}, nil)
 	want := []WouldMentionEntry{{Kind: WouldOnCall, Name: "ivan", Team: "devops"},
 		{Kind: WouldOnCall, Name: "web", Team: "web", Reason: ReasonNoOnCall},
 		{Kind: WouldTeam, Name: "old", Reason: ReasonDeleted}}
@@ -145,7 +145,7 @@ func TestWouldMentionOwners(t *testing.T) {
 			WouldMentionEntry{Kind: WouldPreviousOwner, Name: "Example person", Reason: ReasonExamplePerson}},
 	}
 	for _, c := range cases {
-		w := wouldMention(entries, plan(t, c.step), nil, c.owner)
+		w := wouldMention(entries, plan(t, c.step), nil, c.owner, nil)
 		if len(w.Entries) != 1 || w.Entries[0] != c.want {
 			t.Errorf("%s %+v: %+v", c.step, c.owner, w.Entries)
 		}
@@ -168,16 +168,83 @@ func TestTargetNames(t *testing.T) {
 		}
 	}
 	e := mentionEntry(mentions.EntryTarget{Kind: mentions.TargetOnCallOfTeam}, nil)
-	if got := entryMentions(e, nil); len(got) != 1 || got[0].Reason != ReasonDeleted {
+	if got := entryMentions(e, nil, nil); len(got) != 1 || got[0].Reason != ReasonDeleted {
 		t.Errorf("on-call of no team %+v", got)
 	}
 	if got := entryMentions(mentions.Entry{Available: true, EntryInput: mentions.EntryInput{
-		Target: mentions.EntryTarget{Kind: "unknown"}}}, nil); got != nil {
+		Target: mentions.EntryTarget{Kind: "unknown"}}}, nil, nil); got != nil {
 		t.Errorf("unknown kind %+v", got)
 	}
 	u := mentionEntry(mentions.EntryTarget{Kind: mentions.TargetUser}, nil)
 	u.User = &mentions.UserRef{Name: "Vera"}
-	if got := entryMentions(u, nil); len(got) != 1 || got[0].Name != "Vera" || got[0].Reason != ReasonNoAccountLink {
+	if got := entryMentions(u, nil, nil); len(got) != 1 || got[0].Name != "Vera" ||
+		got[0].Reason != ReasonNoAccountLink {
 		t.Errorf("unresolved user %+v", got)
+	}
+}
+
+// TestWouldMentionTelegramAndSlack is C-42.FR-4 and AC-4 for Telegram and Slack: a person without an Account link in
+// the messenger's identity space is no_account_link, as in Mattermost; a user group of a Slack Connection whose check
+// found no usergroups:read, and a group in Telegram, are targets the Connection cannot mention, mention_unavailable;
+// and in a Telegram Destination a person whom its last check saw outside the discussion group — by an entry, as an
+// On-call or as the Owner — is not_in_discussion_group for a step whose Mentions stand in its Thread reply, which
+// reaches only the group's members (F-014), but not for the step created, whose Mentions stand in the channel post,
+// nor in Slack.
+func TestWouldMentionTelegramAndSlack(t *testing.T) {
+	devops := &mentions.TeamRef{ID: 1, Name: "devops", Slug: "devops"}
+	olga := mentionEntry(mentions.EntryTarget{Kind: mentions.TargetUser, UserID: "SRAAAAAAAAAAA1"}, nil,
+		resolution(nil, mentions.Resolved{Kind: mentions.TargetUser, Name: "olga", UserID: 5}))
+	olga.User = &mentions.UserRef{ID: 5, Name: "Olga", Login: "olga"}
+	petr := mentionEntry(mentions.EntryTarget{Kind: mentions.TargetUser, UserID: "SRAAAAAAAAAAA2"}, nil,
+		resolution(nil, mentions.Resolved{Kind: mentions.TargetUser, Name: "petr_tg", Linked: true, UserID: 8}))
+	petr.User = &mentions.UserRef{ID: 8, Name: "Petr", Login: "petr"}
+	onCall := mentionEntry(mentions.EntryTarget{Kind: mentions.TargetOnCallOfTeam, TeamID: "TMAAAAAAAAAAA1"}, nil,
+		resolution(devops, mentions.Resolved{Kind: mentions.TargetUser, Name: "petr_tg", Linked: true, UserID: 8},
+			mentions.Resolved{Kind: mentions.TargetUser, Name: "ivan_tg", Linked: true, UserID: 9}))
+	onCall.Team = devops
+	group := mentionEntry(mentions.EntryTarget{Kind: mentions.TargetGroup, Group: "payments-team",
+		GroupID: "S0FAKEPAYTEAM"}, nil)
+	group.Available, group.UnavailableReason = false, mentions.ReasonUsergroupsReadMissing
+	entries := []mentions.Entry{olga, petr, onCall, group}
+	absent := []int64{8}
+	show := func(w *WouldMention) []string {
+		var out []string
+		for _, e := range w.Entries {
+			out = append(out, e.Kind+":"+e.Name+":"+e.Reason)
+		}
+		return out
+	}
+	created := plan(t, messages.StepCreated)
+	newAlert := plan(t, messages.StepNewAlert)
+	if inDiscussionGroup(TypeTelegram, created) || !inDiscussionGroup(TypeTelegram, newAlert) ||
+		!inDiscussionGroup(TypeTelegram, plan(t, messages.StepReminder)) ||
+		!inDiscussionGroup(TypeTelegram, plan(t, messages.StepTakeover)) ||
+		inDiscussionGroup(TypeTelegram, plan(t, messages.StepAcknowledge)) ||
+		inDiscussionGroup(TypeTelegram, newAlert.On(nil)) || inDiscussionGroup(TypeSlack, newAlert) ||
+		inDiscussionGroup(TypeMattermost, newAlert) {
+		t.Error("the steps whose Mentions stand in the discussion group")
+	}
+	want := []string{"user:olga:no_account_link", "user:petr_tg:not_in_discussion_group", "on_call:petr_tg:" +
+		"not_in_discussion_group", "on_call:ivan_tg:", "group:payments-team:mention_unavailable"}
+	if got := show(wouldMention(entries, newAlert, nil, TestOwner{}, absent)); !slices.Equal(got, want) {
+		t.Errorf("new alert in telegram %q", got)
+	}
+	want = []string{"user:olga:no_account_link", "user:petr_tg:", "on_call:petr_tg:", "on_call:ivan_tg:",
+		"group:payments-team:mention_unavailable"}
+	if got := show(wouldMention(entries, created, nil, TestOwner{}, nil)); !slices.Equal(got, want) {
+		t.Errorf("created %q", got)
+	}
+	owner := TestOwner{Name: "Petr", Username: "petr_tg", Linked: true, UserID: 8}
+	if got := show(wouldMention(nil, plan(t, messages.StepReminder), nil, owner, absent)); !slices.Equal(got,
+		[]string{"owner:petr_tg:not_in_discussion_group"}) {
+		t.Errorf("reminder %q", got)
+	}
+	if got := show(wouldMention(nil, plan(t, messages.StepTakeover), nil, owner, []int64{9})); !slices.Equal(got,
+		[]string{"previous_owner:petr_tg:"}) {
+		t.Errorf("takeover %q", got)
+	}
+	if w := wouldMention(entries, newAlert, nil, TestOwner{}, absent); !slices.Equal(w.Names(),
+		[]string{"ivan_tg"}) {
+		t.Errorf("names %v", w.Names())
 	}
 }

@@ -126,11 +126,13 @@ type Resolution struct {
 }
 
 // Resolved is one Mention an entry makes now: a user by the username of their Account link, else their login, with
-// whether they have one; a group, a Team mention or a Team of an outgoing webhook by name; or the word of everyone.
+// whether they have one and their id; a group, a Team mention or a Team of an outgoing webhook by name; or the word of
+// everyone.
 type Resolved struct {
 	Kind   string
 	Name   string
 	Linked bool
+	UserID int64
 }
 
 // Connection is what a Destination's Connection can mention (C-28.FR-2): its type, whether the last check of a Slack
