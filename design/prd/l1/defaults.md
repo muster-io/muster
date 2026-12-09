@@ -249,7 +249,7 @@ Other lifecycle values:
 | `retention.stored_snapshots` | 14 days | Organization | C-05, C-20 | decided |
 | `retention.alert_details` | 90 days (Alerts in Alert Groups, Timeline entries, delivery events and, from L2, the steps of the runs of Escalation chains and the delivery state of each Destination; never Notes) | Organization | C-09, C-20, C-32 | decided |
 | `retention.alert_group_summaries` | 2 years (summary rows with their Notes); at least `retention.alert_details`, otherwise `422` | Organization | C-09, C-20 | decided |
-| `retention.audit_log` | 1 year; from L2 also the ended Maintenance windows (C-34) | Organization | C-03, C-20, C-34 | decided |
+| `retention.audit_log` | 1 year; from L2 also the ended Maintenance windows, which the Leader task `maintenance_window_retention` deletes in batches this long after their end, once their release is done, with their timers (C-34.FR-3) | Organization | C-03, C-20, C-34 | decided |
 | `organization.outbound_policy` | standard (private allowed, loopback blocked) | Organization | C-02, C-20 | decided |
 | `organization.outbound_allowed` / `organization.outbound_denied` | empty | Organization | C-02, C-20 | decided |
 

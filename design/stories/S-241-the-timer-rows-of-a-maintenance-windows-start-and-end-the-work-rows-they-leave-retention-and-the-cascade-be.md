@@ -7,9 +7,10 @@ layer: L2
 depends_on: [S-190]
 covers: [C-34.FR-1, C-34.FR-3, C-34.FR-5, C-34.FR-16, C-34.AC-2, C-34.AC-9]
 files_touched:
-  - internal/db/migrations/00NN_maintenance_window_timers.up.sql
-  - internal/db/migrations/00NN_maintenance_window_timers.down.sql
+  - internal/db/migrations/0064_maintenance_window_timers.up.sql
+  - internal/db/migrations/0064_maintenance_window_timers.down.sql
   - design/db/schema.md
+  - internal/db/db_test.go
   - internal/db/migrate_test.go
   - internal/timers/query.sql
   - internal/timers/worker.go
@@ -17,14 +18,15 @@ files_touched:
   - internal/maintenance/timers.go
   - internal/maintenance/timers_test.go
   - internal/maintenance/windows.go
+  - internal/maintenance/windows_test.go
   - internal/maintenance/query.sql
   - internal/maintenance/maintenance_integration_test.go
   - internal/integrations/integrations.go
-  - internal/integrations/query.sql
+  - internal/integrations/integrations_test.go
   - internal/routing/routes.go
-  - internal/routing/query.sql
+  - internal/routing/routes_test.go
   - internal/teams/teams.go
-  - internal/teams/query.sql
+  - internal/teams/teams_test.go
   - internal/leader/tasks.go
   - internal/leader/leader_test.go
   - internal/runtime/runtime.go
@@ -32,6 +34,7 @@ files_touched:
   - design/prd/l1/defaults.md
   - docs/install/versions.md
   - test/e2e/maintenance_window_timers_test.go
+  - test/e2e/maintenancewindows_test.go
 acceptance:
   - "[C-34.FR-1, C-34.AC-9] The start and the end of a window are `timers` rows of the kinds `maintenance_window_start` and `maintenance_window_end` with the window in `maintenance_window_id`; `ClaimDueTimers` returns the window with the row, and the timer worker of any replica hands each kind to its handler in `internal/maintenance` as it hands every kind to its own, so with two replicas each fires once, on the business clock, and the development clock moves them (`worker_test.go`, `timers_test.go`, `test/e2e/maintenance_window_timers_test.go` with `E2E_REPLICAS=2`)."
   - "[C-34.FR-1, C-34.FR-3] Creating a window sets its two timer rows, the start of a window opened from now due at once; a change of a planned or active window moves them, closing it with `endMaintenanceWindow` and deleting a planned one remove them, and an ended window has none (`timers_test.go`, `maintenance_integration_test.go`)."
@@ -39,7 +42,7 @@ acceptance:
   - "[C-34.FR-16] The end handler, the early close and the cascade's close lock the window's row `FOR UPDATE` and stamp `released_at` under that lock before they insert the release row, in one transaction; a second transaction that holds the row `FOR SHARE` delays the release until it commits (`timers_test.go`, `maintenance_integration_test.go`)."
   - "[C-34.FR-3, C-34.FR-16] Closing an active window early removes its timer rows and inserts a release row with the cause `window_closed`; a change of an active window that can only release, `urgent_passes` turned on, inserts one with the cause `window_changed`; an insert for a window, kind and cause that already has a row waiting inserts nothing, through the unique index `open_group_updates_maintenance_window_key` and `ON CONFLICT DO NOTHING` (`timers_test.go`, `maintenance_integration_test.go`)."
   - "[C-34.FR-3, C-34.FR-5, C-34.AC-2] Deleting an Integration, a Route or a Team closes its active windows, each with a release row of the cause `window_deleted`, and deletes its planned ones, in the transaction of the delete, each recorded in the Audit log with a before/after diff, the actor and the Transport of the delete; an ended window stays (`maintenance_integration_test.go`, `test/e2e/maintenance_window_timers_test.go`)."
-  - "[C-34.FR-3] The Leader's task `maintenance_window_retention` deletes in batches the windows that ended longer ago than `retention.audit_log`, and is safe to run twice (`leader_test.go`, `maintenance_integration_test.go`)."
+  - "[C-34.FR-3] The Leader's task `maintenance_window_retention` deletes in batches the windows that ended longer ago than `retention.audit_log` once their release is done (`released_at` set and no work row waiting), and is safe to run twice (`leader_test.go`, `maintenance_integration_test.go`)."
   - "[C-34.FR-1, C-34.FR-16] The migration replaces `timers_kind_v3_check`, `timers_subject_v3_check` and `open_group_updates_kind_v9_check` with their next versions in the order the stories merge, adds `open_group_updates_cause_check` and `open_group_updates_maintenance_window_scope_check`, and runs up, down and up; the down migration deletes the timers and work rows of the new kinds first (`migrate_test.go`)."
 verify: "make ci test-integration e2e-go docs-check"
 operator_attention: false
@@ -69,7 +72,7 @@ issue: 848
 
 ## Contracts
 
-- **Schema** (a new migration `00NN_maintenance_window_timers`, expand only; the number is assigned by the orchestrator
+- **Schema** (a new migration `0064_maintenance_window_timers`, expand only; the number is assigned by the orchestrator
   at dispatch; `schema.md` §4.10, §5 and its paragraph "Open Alert Group updates"; each transaction sets
   `SET LOCAL lock_timeout = '5s'`, as `0049` does):
   - `timers`: `kind` gains `maintenance_window_start` and `maintenance_window_end`, and the table gains
@@ -133,17 +136,21 @@ issue: 848
   until S-242 merges nothing claims them; S-242 claims and walks them.
 - **Cascade** (moved from S-190; ADR-0016: an interface is declared by its consumer, the same choice as S-190 and S-191,
   so that no import cycle arises): the packages `integrations`, `routing` and `teams` each declare the small interface
-  they consume in the transaction of their delete, `WindowCloser` (`CloseOnDelete(ctx, tx, orgID, objectID)`), and
-  `internal/runtime` wires `maintenance` into the three; `maintenance` imports none of them. In the transaction of the
-  delete it closes the object's active windows — under the window's row lock, `ends_at`, `closed_at` and `released_at`
-  set to now, the timer rows removed, a release row `window_deleted` inserted — and deletes its planned ones, each with
-  an Audit log entry (`maintenance_window.updated` or `maintenance_window.deleted`) with a before/after diff and the
-  actor and Transport of the delete; an ended window stays. The objects are deleted softly, so the foreign keys of
+  they consume in the transaction of their delete, `WindowCloser` (`CloseOnDelete(ctx, tx, orgID, objectID, actor,
+  transport, address)`, with the `dbgen.DBTX` of its own package and the actor, Transport and address of the delete for
+  the Audit log), and `internal/runtime` wires `maintenance` into the three through one generic adapter over
+  `maintenance.Service.CloseOnDelete`, since the three `dbgen.DBTX` types differ; a nil `WindowCloser` closes nothing.
+  `maintenance` imports none of them and holds all the SQL, so the three packages' `query.sql` do not change. In the
+  transaction of the delete it closes the object's active windows — under the window's row lock, `ends_at`,
+  `closed_at` and `released_at` set to now, the timer rows removed, a release row `window_deleted` inserted — and
+  deletes its planned ones, each with an Audit log entry (`maintenance_window.updated` or `maintenance_window.deleted`)
+  with a before/after diff and the actor and Transport of the delete; an ended window stays. The objects are deleted softly, so the foreign keys of
   S-190 never act.
 - **Leader** (`internal/leader/tasks.go`): a new `Work` function field, `MaintenanceWindowRetention`, and its task
   `maintenance_window_retention` (as `thread_reply_retention`), which deletes in batches the windows that ended longer
-  ago than `retention.audit_log`; the SQL is in `internal/maintenance/query.sql`, `internal/runtime` wires it; it is
-  safe to run twice (ADR-0007).
+  ago than `retention.audit_log` once their release is done (`released_at` set and no work row waiting), so that
+  pruning never drops a release that S-242 has not walked; the SQL is in `internal/maintenance/query.sql`,
+  `internal/runtime` wires it; it is safe to run twice (ADR-0007).
 - **Settings**: `retention.audit_log`, now also the ended windows (`defaults.md`).
 - **Log events and metrics**: none here; the log events of the start and the end are S-242's, logged when their work
   rows are done.

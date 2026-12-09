@@ -12,6 +12,41 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const deleteEndedWindows = `-- name: DeleteEndedWindows :execrows
+WITH doomed AS MATERIALIZED (
+    SELECT w.id
+    FROM maintenance_windows w
+    WHERE w.org_id = $1 AND w.ends_at < $2 AND w.released_at IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM open_group_updates u
+                      WHERE u.org_id = $1 AND u.maintenance_window_id = w.id)
+    ORDER BY w.ends_at, w.id
+    LIMIT $3
+    FOR UPDATE OF w SKIP LOCKED
+)
+DELETE FROM maintenance_windows m
+USING doomed d
+WHERE m.org_id = $1 AND m.id = d.id
+`
+
+type DeleteEndedWindowsParams struct {
+	OrgID     int64
+	Cutoff    time.Time
+	BatchSize int32
+}
+
+// DeleteEndedWindows deletes at most @batch_size windows that ended before @cutoff and whose release is done — queued,
+// released_at set, and no work row of the window left waiting — skipping rows another transaction holds; their timers
+// go with them (ON DELETE CASCADE). A window whose release still waits stays until its last work row is gone. The batch
+// is chosen once, in a materialized CTE, on maintenance_windows_ends_at_idx, each candidate's work rows looked up on
+// open_group_updates_maintenance_window_key, as DeleteExpiredReplies does.
+func (q *Queries) DeleteEndedWindows(ctx context.Context, arg DeleteEndedWindowsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteEndedWindows, arg.OrgID, arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteWindow = `-- name: DeleteWindow :exec
 DELETE FROM maintenance_windows
 WHERE org_id = $1 AND id = $2
@@ -26,6 +61,36 @@ type DeleteWindowParams struct {
 func (q *Queries) DeleteWindow(ctx context.Context, arg DeleteWindowParams) error {
 	_, err := q.db.Exec(ctx, deleteWindow, arg.OrgID, arg.ID)
 	return err
+}
+
+const deleteWindowTimers = `-- name: DeleteWindowTimers :exec
+DELETE FROM timers
+WHERE org_id = $1 AND maintenance_window_id = $2::bigint
+`
+
+type DeleteWindowTimersParams struct {
+	OrgID               int64
+	MaintenanceWindowID int64
+}
+
+// DeleteWindowTimers removes the timers of a window that is closed or released.
+func (q *Queries) DeleteWindowTimers(ctx context.Context, arg DeleteWindowTimersParams) error {
+	_, err := q.db.Exec(ctx, deleteWindowTimers, arg.OrgID, arg.MaintenanceWindowID)
+	return err
+}
+
+const getRetentionAuditLogDays = `-- name: GetRetentionAuditLogDays :one
+SELECT retention_audit_log_days
+FROM organizations
+WHERE id = $1
+`
+
+// GetRetentionAuditLogDays reads retention.audit_log, in days, for which ended windows are kept (C-34.FR-3).
+func (q *Queries) GetRetentionAuditLogDays(ctx context.Context, orgID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, getRetentionAuditLogDays, orgID)
+	var retention_audit_log_days int64
+	err := row.Scan(&retention_audit_log_days)
+	return retention_audit_log_days, err
 }
 
 const getWindow = `-- name: GetWindow :one
@@ -144,6 +209,35 @@ func (q *Queries) InsertWindow(ctx context.Context, arg InsertWindowParams) erro
 		arg.CreatedByUserID,
 		arg.CreatedByServiceAccountID,
 		arg.Now,
+	)
+	return err
+}
+
+const insertWindowUpdate = `-- name: InsertWindowUpdate :exec
+INSERT INTO open_group_updates (org_id, kind, maintenance_window_id, cause, requested_at)
+VALUES ($1, $2::text, $3::bigint, $4::text, $5)
+ON CONFLICT (maintenance_window_id, kind, (coalesce(cause, ''))) WHERE maintenance_window_id IS NOT NULL
+DO NOTHING
+`
+
+type InsertWindowUpdateParams struct {
+	OrgID               int64
+	Kind                string
+	MaintenanceWindowID int64
+	Cause               pgtype.Text
+	RequestedAt         time.Time
+}
+
+// InsertWindowUpdate inserts the work row of a moment of a window, a keep_back row without a cause or a release row
+// with its cause, unless a row of the window, kind and cause still waits: that row covers the moment, since its run
+// reads the window as it is then.
+func (q *Queries) InsertWindowUpdate(ctx context.Context, arg InsertWindowUpdateParams) error {
+	_, err := q.db.Exec(ctx, insertWindowUpdate,
+		arg.OrgID,
+		arg.Kind,
+		arg.MaintenanceWindowID,
+		arg.Cause,
+		arg.RequestedAt,
 	)
 	return err
 }
@@ -428,6 +522,44 @@ func (q *Queries) LockIntegration(ctx context.Context, arg LockIntegrationParams
 	return i, err
 }
 
+const lockIntegrationWindows = `-- name: LockIntegrationWindows :many
+SELECT w.public_id
+FROM maintenance_windows w
+WHERE w.org_id = $1 AND w.integration_id = $2::bigint AND w.ends_at > $3 AND w.closed_at IS NULL
+ORDER BY w.id
+FOR UPDATE
+`
+
+type LockIntegrationWindowsParams struct {
+	OrgID    int64
+	ObjectID int64
+	Now      time.Time
+}
+
+// LockIntegrationWindows locks FOR UPDATE, in id order, the windows of the Integration @object_id that neither ended
+// at @now nor were closed: the active and planned windows that its deletion closes or deletes. The object column is
+// compared alone and the end bounded by @now, so that maintenance_windows_integration_idx serves the read under any
+// plan and the ended windows, which stay, are never scanned.
+func (q *Queries) LockIntegrationWindows(ctx context.Context, arg LockIntegrationWindowsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, lockIntegrationWindows, arg.OrgID, arg.ObjectID, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var public_id string
+		if err := rows.Scan(&public_id); err != nil {
+			return nil, err
+		}
+		items = append(items, public_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockRoute = `-- name: LockRoute :one
 SELECT id, public_id, name
 FROM routes
@@ -452,6 +584,42 @@ func (q *Queries) LockRoute(ctx context.Context, arg LockRouteParams) (LockRoute
 	var i LockRouteRow
 	err := row.Scan(&i.ID, &i.PublicID, &i.Name)
 	return i, err
+}
+
+const lockRouteWindows = `-- name: LockRouteWindows :many
+SELECT w.public_id
+FROM maintenance_windows w
+WHERE w.org_id = $1 AND w.route_id = $2::bigint AND w.ends_at > $3 AND w.closed_at IS NULL
+ORDER BY w.id
+FOR UPDATE
+`
+
+type LockRouteWindowsParams struct {
+	OrgID    int64
+	ObjectID int64
+	Now      time.Time
+}
+
+// LockRouteWindows locks the windows of the Route @object_id that its deletion closes or deletes, on
+// maintenance_windows_route_idx, as LockIntegrationWindows.
+func (q *Queries) LockRouteWindows(ctx context.Context, arg LockRouteWindowsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, lockRouteWindows, arg.OrgID, arg.ObjectID, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var public_id string
+		if err := rows.Scan(&public_id); err != nil {
+			return nil, err
+		}
+		items = append(items, public_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lockTeam = `-- name: LockTeam :one
@@ -480,6 +648,42 @@ func (q *Queries) LockTeam(ctx context.Context, arg LockTeamParams) (LockTeamRow
 	return i, err
 }
 
+const lockTeamWindows = `-- name: LockTeamWindows :many
+SELECT w.public_id
+FROM maintenance_windows w
+WHERE w.org_id = $1 AND w.team_id = $2::bigint AND w.ends_at > $3 AND w.closed_at IS NULL
+ORDER BY w.id
+FOR UPDATE
+`
+
+type LockTeamWindowsParams struct {
+	OrgID    int64
+	ObjectID int64
+	Now      time.Time
+}
+
+// LockTeamWindows locks the windows of the Team @object_id that its deletion closes or deletes, on
+// maintenance_windows_team_idx, as LockIntegrationWindows.
+func (q *Queries) LockTeamWindows(ctx context.Context, arg LockTeamWindowsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, lockTeamWindows, arg.OrgID, arg.ObjectID, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var public_id string
+		if err := rows.Scan(&public_id); err != nil {
+			return nil, err
+		}
+		items = append(items, public_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockWindow = `-- name: LockWindow :one
 SELECT id
 FROM maintenance_windows
@@ -498,6 +702,106 @@ func (q *Queries) LockWindow(ctx context.Context, arg LockWindowParams) (int64, 
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const lockWindowByID = `-- name: LockWindowByID :one
+SELECT id, public_id, starts_at, ends_at, closed_at, released_at
+FROM maintenance_windows
+WHERE org_id = $1 AND id = $2
+FOR UPDATE
+`
+
+type LockWindowByIDParams struct {
+	OrgID int64
+	ID    int64
+}
+
+type LockWindowByIDRow struct {
+	ID         int64
+	PublicID   string
+	StartsAt   time.Time
+	EndsAt     time.Time
+	ClosedAt   pgtype.Timestamptz
+	ReleasedAt pgtype.Timestamptz
+}
+
+// LockWindowByID locks a window FOR UPDATE in the transaction of its timer and reads its span, its early close and
+// whether its release was queued.
+func (q *Queries) LockWindowByID(ctx context.Context, arg LockWindowByIDParams) (LockWindowByIDRow, error) {
+	row := q.db.QueryRow(ctx, lockWindowByID, arg.OrgID, arg.ID)
+	var i LockWindowByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.PublicID,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.ClosedAt,
+		&i.ReleasedAt,
+	)
+	return i, err
+}
+
+const notifyWorkers = `-- name: NotifyWorkers :exec
+SELECT pg_notify($1::text, '')
+`
+
+// NotifyWorkers wakes the workers that listen on @channel on every replica once the transaction commits: the timer
+// workers after a timer was set, the open Alert Group update workers after a work row was inserted.
+func (q *Queries) NotifyWorkers(ctx context.Context, channel string) error {
+	_, err := q.db.Exec(ctx, notifyWorkers, channel)
+	return err
+}
+
+const releaseWindow = `-- name: ReleaseWindow :exec
+UPDATE maintenance_windows
+SET released_at = $1::timestamptz
+WHERE org_id = $2 AND id = $3 AND released_at IS NULL
+`
+
+type ReleaseWindowParams struct {
+	Now   time.Time
+	OrgID int64
+	ID    int64
+}
+
+// ReleaseWindow stamps the moment the release of a window was queued, under the window's row lock and in the
+// transaction that inserts its release row: a window whose released_at is set keeps nothing back any more.
+func (q *Queries) ReleaseWindow(ctx context.Context, arg ReleaseWindowParams) error {
+	_, err := q.db.Exec(ctx, releaseWindow, arg.Now, arg.OrgID, arg.ID)
+	return err
+}
+
+const setWindowTimer = `-- name: SetWindowTimer :exec
+
+INSERT INTO timers (org_id, maintenance_window_id, kind, deadline, created_at, updated_at)
+VALUES ($1, $2::bigint, $3::text, $4, $5, $5)
+ON CONFLICT (maintenance_window_id, kind) WHERE maintenance_window_id IS NOT NULL
+DO UPDATE SET deadline = excluded.deadline, lease_owner = NULL, lease_until = NULL, attempts = 0,
+              updated_at = excluded.updated_at
+`
+
+type SetWindowTimerParams struct {
+	OrgID               int64
+	MaintenanceWindowID int64
+	Kind                string
+	Deadline            time.Time
+	Now                 time.Time
+}
+
+// The moments of a window (C-34.FR-1, FR-16): the timer rows of its start and its end, which the timer worker of any
+// replica claims on the business clock, and the work rows they leave in open_group_updates for the Alert Groups the
+// window covers (schema.md §4.10, §5).
+// SetWindowTimer sets the timer of the start or the end of a window at its deadline, a new lease to claim. The subject
+// is the window: the conflict is on timers_maintenance_window_key, never timers_alert_group_key.
+func (q *Queries) SetWindowTimer(ctx context.Context, arg SetWindowTimerParams) error {
+	_, err := q.db.Exec(ctx, setWindowTimer,
+		arg.OrgID,
+		arg.MaintenanceWindowID,
+		arg.Kind,
+		arg.Deadline,
+		arg.Now,
+	)
+	return err
 }
 
 const updateWindow = `-- name: UpdateWindow :exec

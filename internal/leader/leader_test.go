@@ -326,7 +326,7 @@ func TestTasksAreTheClosedList(t *testing.T) {
 		"ingest_backlog", "alert_retention", "heartbeat_check", "stale_scan", "alert_group_gauges",
 		"alert_group_retention", "delivery_queue", "thread_reply_retention", "webhook_event_retention",
 		"telegram_polling", "oidc_secret_expiry", "outgoing_heartbeat", "rerender_after_rotation", "bridge_polling",
-		"request_log_pruning", "slack_socket_mode", "schedule_gap_scan"}
+		"request_log_pruning", "slack_socket_mode", "schedule_gap_scan", "maintenance_window_retention"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("Leader tasks %v, want %v", names, want)
 	}
@@ -384,9 +384,64 @@ func TestTasksAreTheClosedList(t *testing.T) {
 		t.Errorf("slack socket mode without the sockets")
 	}
 	// Without a gap scan the task does nothing, and outside development mode nothing wakes it.
-	if gaps := tasks[len(tasks)-1]; gaps.Every != ScheduleGapScanInterval || gaps.Wake != nil ||
+	if gaps := tasks[20]; gaps.Every != ScheduleGapScanInterval || gaps.Wake != nil ||
 		gaps.Run(t.Context()) != nil {
 		t.Errorf("the gap scan without a scan")
+	}
+	// Without a retention of Maintenance windows the task does nothing, and outside development mode nothing wakes it.
+	if windows := tasks[21]; windows.Every != MaintenanceInterval || windows.Wake != nil ||
+		windows.Run(t.Context()) != nil {
+		t.Errorf("the maintenance window retention without a retention")
+	}
+}
+
+// TestMaintenanceWindowRetentionTask is C-34.FR-3: the Leader prunes the ended Maintenance windows of every
+// Organization at one business time, goes on past one that fails and returns its error, runs when the development clock
+// moves, and a second run deletes nothing more.
+func TestMaintenanceWindowRetentionTask(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	failed := errors.New("locked")
+	moved := &Wakes{}
+	ended := map[int64]int64{1: 3, 2: 1200}
+	var orgs []int64
+	work := Work{
+		Organizations: func(context.Context) ([]int64, error) { return []int64{1, 2, 3}, nil },
+		Business:      clock.NewManual(now),
+		MaintenanceWindowRetention: func(_ context.Context, org int64, at time.Time) (int64, error) {
+			orgs = append(orgs, org)
+			if !at.Equal(now) {
+				return 0, fmt.Errorf("pruned at %v", at)
+			}
+			if org == 3 {
+				return 0, failed
+			}
+			n := ended[org]
+			ended[org] = 0
+			return n, nil
+		},
+		ClockMoved: moved,
+	}
+	task := Tasks(work)()[21]
+	if task.Name != "maintenance_window_retention" || task.Wake == nil {
+		t.Fatalf("task %s, woken %v", task.Name, task.Wake != nil)
+	}
+	if err := task.Run(t.Context()); !errors.Is(err, failed) || !slices.Equal(orgs, []int64{1, 2, 3}) ||
+		ended[1] != 0 || ended[2] != 0 {
+		t.Errorf("organizations %v, left %v: %v", orgs, ended, err)
+	}
+	orgs = nil
+	if err := task.Run(t.Context()); !errors.Is(err, failed) || !slices.Equal(orgs, []int64{1, 2, 3}) {
+		t.Errorf("again: %v, %v", orgs, err)
+	}
+	moved.Wake()
+	select {
+	case <-task.Wake:
+	default:
+		t.Error("the maintenance window retention was not woken")
+	}
+	work.Organizations = func(context.Context) ([]int64, error) { return nil, failed }
+	if err := Tasks(work)()[21].Run(t.Context()); !errors.Is(err, failed) {
+		t.Errorf("listing the organizations failed with %v", err)
 	}
 }
 
@@ -1357,7 +1412,7 @@ func TestScheduleGapScanTask(t *testing.T) {
 		ClockMoved: moved,
 	}
 	tasks := Tasks(w)()
-	last := len(tasks) - 1
+	last := 20
 	task := tasks[last]
 	if task.Name != "schedule_gap_scan" || task.Every != 5*time.Minute || task.Wake == nil {
 		t.Fatalf("task %s every %v", task.Name, task.Every)
@@ -1405,7 +1460,7 @@ func TestTaskStop(t *testing.T) {
 	}
 	forgot := 0
 	tasks := Tasks(Work{ScheduleGapForget: func() { forgot++ }})()
-	if last := tasks[len(tasks)-1]; last.Name != "schedule_gap_scan" || last.Stop == nil {
+	if last := tasks[20]; last.Name != "schedule_gap_scan" || last.Stop == nil {
 		t.Fatalf("the gap scan task %+v", last)
 	} else {
 		last.Stop()

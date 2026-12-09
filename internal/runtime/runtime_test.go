@@ -13,6 +13,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -56,6 +57,7 @@ import (
 	linksdb "github.com/muster-io/muster/internal/links/dbgen"
 	"github.com/muster-io/muster/internal/live"
 	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/maintenance"
 	"github.com/muster-io/muster/internal/mattermost"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/notificationrules"
@@ -1834,6 +1836,41 @@ func TestDeliveryLeaderTasks(t *testing.T) {
 	}
 }
 
+// TestMaintenanceWindowWiring: the Leader task maintenance_window_retention prunes this process's Organization only, and
+// the deletion of an Integration, a Route or a Team closes the Maintenance windows of its own object type, in the
+// transaction of the deletion and as its actor and Transport (C-34.FR-3).
+func TestMaintenanceWindowWiring(t *testing.T) {
+	business := clock.NewManual(time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC))
+	p := &process{orgID: 1, maintenance: maintenance.New(maintenance.Config{OrgID: 1,
+		Store: maintenance.NewStore(noDB{}), Business: business})}
+	if n, err := p.maintenanceWindowRetention(t.Context(), 2, business.Now()); n != 0 || err != nil {
+		t.Errorf("another organization = %d, %v", n, err)
+	}
+	if _, err := p.maintenanceWindowRetention(t.Context(), 1, business.Now()); !errors.Is(err, errNoDB) ||
+		!strings.Contains(err.Error(), "retention.audit_log") {
+		t.Errorf("retention = %v", err)
+	}
+	actor := audit.User(1, "SR0000000000AD")
+	var team teams.WindowCloser = windowCloser[teamsdb.DBTX]{windows: p.maintenance,
+		objectType: maintenance.ObjectTeam}
+	var route routing.WindowCloser = windowCloser[rdb.DBTX]{windows: p.maintenance,
+		objectType: maintenance.ObjectRoute}
+	var integration integrations.WindowCloser = windowCloser[idb.DBTX]{windows: p.maintenance,
+		objectType: maintenance.ObjectIntegration}
+	if err := team.CloseOnDelete(t.Context(), noDB{}, 1, 9, actor, audit.TransportAPI, netip.Addr{}); !errors.Is(err,
+		errNoDB) || !strings.Contains(err.Error(), "team 9") {
+		t.Errorf("the team's windows = %v", err)
+	}
+	if err := route.CloseOnDelete(t.Context(), noDB{}, 1, 4, actor, audit.TransportAPI, netip.Addr{}); !errors.Is(err,
+		errNoDB) || !strings.Contains(err.Error(), "route 4") {
+		t.Errorf("the route's windows = %v", err)
+	}
+	if err := integration.CloseOnDelete(t.Context(), noDB{}, 2, 4, actor, audit.TransportAPI,
+		netip.Addr{}); err == nil {
+		t.Error("the windows of another organization were closed")
+	}
+}
+
 // TestHintWakesDelivery: the listener's hint of a change of a Destination or a Connection wakes the delivery worker,
 // which may sleep until a token of a limiter that refused and reads the limiters again in its round; other hints do
 // not.
@@ -1879,6 +1916,8 @@ func TestConfigureWorker(t *testing.T) {
 		gatewayBroken: &gateways.Broken{Log: log},
 		groups:        groups.New(groups.Config{OrgID: 1, Business: business, Log: log}),
 		delivery: delivery.New(delivery.Config{OrgID: 1, Store: delivery.NewStore(noDB{}, noDB{}),
+			Business: business}),
+		maintenance: maintenance.New(maintenance.Config{OrgID: 1, Store: maintenance.NewStore(noDB{}),
 			Business: business})}
 	p.chainRuns = escalation.New(escalation.Config{OrgID: 1, Store: escalation.NewStore(noDB{}),
 		Business: business}).Runs(escalation.RunsConfig{DB: noDB{}, Groups: p.groups})
@@ -1913,13 +1952,17 @@ func TestConfigureWorker(t *testing.T) {
 	for name, h := range p.timers.Handlers {
 		for _, org := range []int64{2, 1} {
 			after, err := h(t.Context(), noDB{}, org, timers.Timer{AlertGroupID: &id, StormID: &id,
-				EscalationRunID: &id, NotificationRuleRunID: &id})
+				EscalationRunID: &id, NotificationRuleRunID: &id, MaintenanceWindowID: &id})
 			if after != nil || (org == 1) != errors.Is(err, errNoDB) {
 				t.Errorf("%s in organization %d = %v", name, org, err)
 			}
 		}
 	}
-	if len(p.timers.Handlers) != 8 || p.deliverer.Published == nil || p.deliverer.Pages == nil {
+	// The start and the end of the Maintenance windows fire with their window (C-34.FR-1).
+	if p.timers.Handlers[maintenance.TimerStart] == nil || p.timers.Handlers[maintenance.TimerEnd] == nil {
+		t.Errorf("no handlers of the maintenance windows' timers")
+	}
+	if len(p.timers.Handlers) != 10 || p.deliverer.Published == nil || p.deliverer.Pages == nil {
 		t.Errorf("handlers %v", slices.Collect(maps.Keys(p.timers.Handlers)))
 	}
 }

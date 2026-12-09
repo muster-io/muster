@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -482,6 +483,51 @@ func (s *fakeStore) Notify(_ context.Context, h db.Hint) error {
 	}
 	s.hints = append(s.hints, h)
 	return nil
+}
+
+func (s *fakeStore) DB() dbgen.DBTX { return nil }
+
+// fakeWindows records the closes of the Maintenance windows of deleted Integrations.
+type fakeWindows struct {
+	closed []int64
+	by     Requester
+	err    error
+}
+
+func (w *fakeWindows) CloseOnDelete(_ context.Context, _ dbgen.DBTX, org, id int64, actor audit.Actor,
+	transport audit.Transport, address netip.Addr) error {
+	if org != orgID {
+		return errors.New("another organization")
+	}
+	w.closed, w.by = append(w.closed, id), Requester{Actor: actor, Transport: transport, Address: address}
+	return w.err
+}
+
+// TestDeleteClosesItsMaintenanceWindows is C-34.FR-3: the deletion of an Integration closes its Maintenance windows in
+// the transaction of the deletion, with the actor and the Transport of the deletion, before the Integration is marked
+// deleted; a failure there fails the deletion.
+func TestDeleteClosesItsMaintenanceWindows(t *testing.T) {
+	svc, _, _, _ := newService(t)
+	windows := &fakeWindows{err: errors.New("locked")}
+	svc.windows = windows
+	created, err := svc.Create(t.Context(), by, input("prod-eu"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Delete(t.Context(), by, created.PublicID, nil); err == nil ||
+		!strings.Contains(err.Error(), "close the maintenance windows of the integration") {
+		t.Errorf("a failed close = %v", err)
+	}
+	if _, err := svc.Get(t.Context(), created.PublicID); err != nil {
+		t.Errorf("the Integration is gone after a failed close: %v", err)
+	}
+	windows.err = nil
+	if err := svc.Delete(t.Context(), by, created.PublicID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(windows.closed, []int64{created.ID, created.ID}) || windows.by != by {
+		t.Errorf("closed %v by %+v", windows.closed, windows.by)
+	}
 }
 
 func (s *fakeStore) lastAudit(t *testing.T) (auditdb.InsertAuditEntryParams, []audit.Change) {
