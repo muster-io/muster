@@ -134,7 +134,8 @@ export function AttachedAlertGroups({
       }
     });
   }, [shown, group.id, queryClient]);
-  if (!shown) {
+  // A count read before the last Detach may still say one is attached: a read that found none shows no section.
+  if (!shown || (query.isSuccess && items.length === 0)) {
     return null;
   }
   return (
@@ -147,7 +148,7 @@ export function AttachedAlertGroups({
       <CardContent>
         {items.length === 0 ? (
           <p className="text-sm text-muted-foreground" role="status">
-            {query.isError ? problemText(t, query.error) : t("common.loading")}
+            {query.isPending ? t("common.loading") : problemText(t, query.error)}
           </p>
         ) : (
           <ul className="flex min-w-0 flex-col" aria-label={t("alertGroups.attachedSection.title")}>

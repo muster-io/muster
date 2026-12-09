@@ -311,6 +311,10 @@ test("Detach brings the commands back with the status kept and names the main on
     .getByTestId("timeline-entry")
     .filter({ hasText: `Took the status of #${main.number}: Acknowledged` });
   await expect(followed.getByRole("link", { name: `#${main.number}` })).toBeVisible();
+  // The person whose acknowledgement of the main Alert Group it followed.
+  await expect(followed.getByTestId("timeline-text")).toHaveText(
+    `Took the status of #${main.number}: Acknowledged · by ${IVAN}`,
+  );
   await shot(page, "attach-detached-timeline");
 
   // A resolve of the main Alert Group by hand resolves the one still attached, which reads "Resolved with #M".

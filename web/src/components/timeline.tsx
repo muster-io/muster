@@ -25,7 +25,6 @@ import {
 } from "../api/gen/endpoints/alert-groups/alert-groups";
 import {
   type AlertGroupRef,
-  type AlertGroupStatus,
   type GetAlertGroupTimelineParams,
   type MaintenanceWindowRef,
   type NullableStatusChangeReason,
@@ -33,6 +32,7 @@ import {
   type TimelineActor,
   type TimelineEntry,
   type TimelineEscalationEntry,
+  type TimelineStatusEntry,
   type TimelineSystemEntry,
   type Transport,
   type UserRef,
@@ -315,7 +315,7 @@ export function entryText(
         case "attached":
         case "status_followed":
         case "detached":
-          return attachedText(t, entry.event, entry.main_alert_group ?? null, entry.to_status);
+          return attachedText(t, { ...entry, event: entry.event });
         default:
           return t("timeline.events.other");
       }
@@ -456,29 +456,49 @@ export function entryText(
 }
 
 /**
- * The status entries of Attach and Detach (C-37.FR-15): "Attached to #1287", "Took the status of #1287:
- * Acknowledged", "Detached from #1287"; once the main Alert Group is gone, the same without its number.
+ * The status entries of Attach and Detach (C-37.FR-5, FR-6, FR-15): "Attached to #1287", "Took the status of #1287:
+ * Acknowledged · by Ivan Petrov", naming the person whose Command on the main Alert Group it followed, and "Detached
+ * from #1287", or "Detached from #1287: #1287 resolved by itself" when the system detached it with that reason, as the
+ * Thread reply says; once the main Alert Group is gone, the same without its number.
  */
 function attachedText(
   t: TFunction,
-  event: "attached" | "status_followed" | "detached",
-  main: AlertGroupRef | null,
-  to: AlertGroupStatus | undefined,
+  entry: Pick<
+    TimelineStatusEntry,
+    "main_alert_group" | "to_status" | "caused_by" | "actor" | "reason"
+  > & { event: "attached" | "status_followed" | "detached" },
 ): string {
-  switch (event) {
+  const main = entry.main_alert_group ?? null;
+  switch (entry.event) {
     case "attached":
       return main === null
         ? t("timeline.attach.attachedUnknown")
         : t("timeline.attach.attached", { number: main.number });
-    case "detached":
-      return main === null
-        ? t("timeline.attach.detachedUnknown")
+    case "detached": {
+      const bySystem = entry.actor.kind === "system" && Boolean(entry.reason);
+      if (main === null) {
+        return bySystem
+          ? t("timeline.attach.detachedUnknownBySystem")
+          : t("timeline.attach.detachedUnknown");
+      }
+      return bySystem
+        ? t("timeline.attach.detachedBySystem", { number: main.number })
         : t("timeline.attach.detached", { number: main.number });
+    }
     default: {
-      const status = to === undefined ? "" : statusLabel(t, to);
+      const status = entry.to_status === undefined ? "" : statusLabel(t, entry.to_status);
+      const cause = entry.caused_by ?? null;
+      if (cause === null) {
+        return main === null
+          ? t("timeline.attach.statusFollowedUnknown", { status })
+          : t("timeline.attach.statusFollowed", { number: main.number, status });
+      }
+      const name = cause.deactivated
+        ? t("alertGroups.deactivated", { name: cause.name })
+        : cause.name;
       return main === null
-        ? t("timeline.attach.statusFollowedUnknown", { status })
-        : t("timeline.attach.statusFollowed", { number: main.number, status });
+        ? t("timeline.attach.statusFollowedUnknownBy", { status, name })
+        : t("timeline.attach.statusFollowedBy", { number: main.number, status, name });
     }
   }
 }

@@ -639,11 +639,11 @@
     "attach": {
       "acknowledgedBy": "Подтверждена, владелец {{name}}",
       "candidates": "Основная группа алертов",
-      "chainsStop_one": "Её запущенная цепочка эскалации останавливается: {{names}}.",
+      "chainsStop_one": "Её {{count}} запущенная цепочка эскалации останавливается: {{names}}.",
       "chainsStop_few": "Её {{count}} запущенные цепочки эскалации останавливаются: {{names}}.",
       "chainsStop_many": "Её {{count}} запущенных цепочек эскалации останавливаются: {{names}}.",
       "chainsStop_other": "Её {{count}} запущенные цепочки эскалации останавливаются: {{names}}.",
-      "chainsStopBulk_one": "Их запущенная цепочка эскалации останавливается: {{names}}.",
+      "chainsStopBulk_one": "Их {{count}} запущенная цепочка эскалации останавливается: {{names}}.",
       "chainsStopBulk_few": "Их {{count}} запущенные цепочки эскалации останавливаются: {{names}}.",
       "chainsStopBulk_many": "Их {{count}} запущенных цепочек эскалации останавливаются: {{names}}.",
       "chainsStopBulk_other": "Их {{count}} запущенные цепочки эскалации останавливаются: {{names}}.",
@@ -4271,9 +4271,13 @@
       "attached": "Присоединена к #{{number}}",
       "attachedUnknown": "Присоединена к основной группе алертов",
       "detached": "Отсоединена от #{{number}}",
+      "detachedBySystem": "Отсоединена от #{{number}}: #{{number}} закрылась сама",
       "detachedUnknown": "Отсоединена от основной группы алертов",
+      "detachedUnknownBySystem": "Отсоединена от основной группы алертов, которая закрылась сама",
       "statusFollowed": "Приняла статус #{{number}}: {{status}}",
-      "statusFollowedUnknown": "Приняла статус основной группы алертов: {{status}}"
+      "statusFollowedBy": "Приняла статус #{{number}}: {{status}} · по команде {{name}}",
+      "statusFollowedUnknown": "Приняла статус основной группы алертов: {{status}}",
+      "statusFollowedUnknownBy": "Приняла статус основной группы алертов: {{status}} · по команде {{name}}"
     },
     "deletedActor": "Удалённая учётная запись",
     "delivery": {

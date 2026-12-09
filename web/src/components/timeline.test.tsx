@@ -705,6 +705,41 @@ describe("entryText", () => {
         "Detached from its main Alert Group",
         "Отсоединена от основной группы алертов",
       ],
+      // The person whose Command on the main Alert Group it followed (C-37.FR-5), a deleted one marked.
+      [
+        status("status_followed", {
+          main_alert_group: main,
+          to_status: "acknowledged",
+          caused_by: { kind: "user", id: "SR0000000IVAN", name: "Ivan Petrov", deactivated: false },
+        }),
+        "Took the status of #1287: Acknowledged · by Ivan Petrov",
+        "Приняла статус #1287: Подтверждена · по команде Ivan Petrov",
+      ],
+      [
+        status("status_followed", {
+          to_status: "resolved",
+          caused_by: { kind: "user", id: "SR0000000IVAN", name: "Ivan Petrov", deactivated: true },
+        }),
+        "Took the status of its main Alert Group: Resolved · by Ivan Petrov (deactivated)",
+        "Приняла статус основной группы алертов: Закрыта · по команде Ivan Petrov (деактивирован)",
+      ],
+      // Detached by the system when its main Alert Group resolved by itself (C-37.FR-6), as the Thread reply says.
+      [
+        status("detached", { main_alert_group: main, reason: "#1287 resolved by itself" }),
+        "Detached from #1287: #1287 resolved by itself",
+        "Отсоединена от #1287: #1287 закрылась сама",
+      ],
+      [
+        status("detached", { main_alert_group: null, reason: "#1287 resolved by itself" }),
+        "Detached from its main Alert Group, which resolved by itself",
+        "Отсоединена от основной группы алертов, которая закрылась сама",
+      ],
+      // Detached by a person: no reason.
+      [
+        status("detached", { main_alert_group: main, actor: ALICE }),
+        "Detached from #1287",
+        "Отсоединена от #1287",
+      ],
       [
         system("alert_group_attached", {
           event: "alert_group_attached",
@@ -1181,6 +1216,38 @@ describe("Timeline", () => {
     await expect
       .element(item("Приняла статус #1287: Подтверждена").getByRole("link", { name: "#1287" }))
       .toHaveAttribute("href", "/alert-groups/AG000000001287");
+  });
+
+  test("names the person behind a followed status and the system's reason of a Detach, linking the main Alert Group", async () => {
+    const main = { id: "AG000000001287", number: 1287, title: "PostgresPrimaryDown" };
+    entries = [
+      status("status_followed", {
+        id: "TE1",
+        main_alert_group: main,
+        to_status: "acknowledged",
+        caused_by: { kind: "user", id: "SR0000000IVAN", name: "Ivan Petrov", deactivated: false },
+      }),
+      status("detached", { id: "TE2", main_alert_group: main, reason: "#1287 resolved by itself" }),
+    ];
+    await renderTimeline();
+    const followed = item("Took the status of #1287: Acknowledged · by Ivan Petrov");
+    await expect
+      .element(followed.getByTestId("timeline-text"))
+      .toHaveTextContent("Took the status of #1287: Acknowledged · by Ivan Petrov");
+    await expect.element(followed.getByTestId("timeline-actor")).toHaveTextContent("Muster");
+    const detached = item("Detached from #1287: #1287 resolved by itself");
+    await expect
+      .element(detached.getByRole("link", { name: "#1287" }))
+      .toHaveAttribute("href", "/alert-groups/AG000000001287");
+    expect(detached.getByRole("link").elements()).toHaveLength(1);
+
+    await i18n.changeLanguage("ru");
+    await expect
+      .element(item("Отсоединена от #1287: #1287 закрылась сама").getByTestId("timeline-text"))
+      .toBeVisible();
+    await expect
+      .element(item("Приняла статус #1287: Подтверждена · по команде Ivan Petrov"))
+      .toBeVisible();
   });
 
   test("shows maintenance_started and maintenance_ended with their loudness, the window and the cause, in English and Russian", async () => {

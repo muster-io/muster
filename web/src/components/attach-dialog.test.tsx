@@ -293,7 +293,7 @@ describe("AttachDialog", () => {
       .toHaveTextContent("#1288 примет статус #1287: Горит.");
     await expect
       .element(page.getByTestId("attach-preview-chains"))
-      .toHaveTextContent("Её запущенная цепочка эскалации останавливается: payments.");
+      .toHaveTextContent("Её 1 запущенная цепочка эскалации останавливается: payments.");
     await expect
       .element(page.getByTestId("attach-critical-warning"))
       .toHaveTextContent(
@@ -307,6 +307,16 @@ describe("AttachDialog", () => {
     );
     expect(i18n.t("commands.attach.titleBulk", { count: 3 })).toBe(
       "Присоединить 3 группы алертов к основной",
+    );
+    // 21 and 31 take the form of one, and still name their number.
+    expect(i18n.t("commands.attach.chainsStop", { count: 21, names: "a" })).toBe(
+      "Её 21 запущенная цепочка эскалации останавливается: a.",
+    );
+    expect(i18n.t("commands.attach.chainsStopBulk", { count: 31, names: "a" })).toBe(
+      "Их 31 запущенная цепочка эскалации останавливается: a.",
+    );
+    expect(i18n.t("commands.attach.chainsStopBulk", { count: 5, names: "a" })).toBe(
+      "Их 5 запущенных цепочек эскалации останавливаются: a.",
     );
   });
 });
