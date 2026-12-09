@@ -4,7 +4,7 @@ A **Maintenance window** says ahead of a deploy or an upgrade that the Alerts of
 expected. While a window keeps an Alert Group back, Muster goes on ingesting and grouping its Alerts and its status
 changes as usual, but nothing new is delivered for it and no Escalation chain Pages anyone. When the window ends, the
 Alert Groups still firing are published with a mark and their chains start over; those that resolved meanwhile are
-never posted. One team's window never keeps back an Alert Group that another team shares.
+never posted. One Team's window never keeps back an Alert Group that another Team shares.
 
 Windows are opened in the web UI, on the page of their Integration, Route or Team, and through the API under
 `/api/v1/maintenance-windows`, listed in the [API reference](../reference/api.md). A pipeline opens one before a deploy
@@ -68,7 +68,7 @@ The pages of an Integration, a Route and a Team have a section **Maintenance win
 
 Times are entered and shown in the time zone of your profile, with the date where it is not today. While a window is
 active, the page says under its title how many Alert Groups its windows keep back: "In a Maintenance window until
-11:45: 1 Alert Group kept back.". On a Team page, the section reminds the rule of every Team: "Keeps back an Alert Group
+11:45: 1 Alert Group kept back.". On a Team page, the section states the rule of every Team: "Keeps back an Alert Group
 only while every Team of its Alerts is in a Maintenance window: Alert Groups shared with Teams outside a window are still
 delivered."
 
@@ -147,9 +147,9 @@ What goes on:
 What stops:
 
 - Delivery: no Root message is published and no Thread reply is sent — no new Alerts, Reopens, end of a Snooze, rise to
-  Urgent, ack timeout notice, Reminder, Page or reply to its resolution — so nobody is mentioned. An outgoing webhook in the template mode is held
-  like a messenger. A Destination it reaches meanwhile, by a rise in Severity level or a Team that joins, waits for the
-  end.
+  Urgent, ack timeout notice, Reminder, Page or reply to its resolution — so nobody is mentioned. An outgoing webhook in
+  the template mode is held like a messenger. A Destination it reaches meanwhile, by a rise in Severity level or a Team
+  that joins, waits for the end.
 - Escalation chains: none starts and no step is made — no Page, no action of a
   [Notification rule](notification-rules.md), no call through a Notification gateway, no `escalation_webhook`. When a
   window starts to keep the Alert Group back, its running chains stop, as at a start-over, and so do the runs of the
@@ -273,10 +273,11 @@ done.
 A pipeline opens a window before a deploy and closes it after. Create a Service account `ci` with the Role Responder
 and a token for it ([Create a Service account](../configure/api-tokens.md#create-a-service-account)), keep the token in
 the pipeline's secrets as `MUSTER_TOKEN`, and find the `id` of the Team, the Route or the Integration to cover, for
-example the Teams by slug:
+example the Team payments by its slug:
 
 ```sh
-curl -fsS -H "Authorization: Bearer $MUSTER_TOKEN" "$MUSTER/api/v1/teams" | jq -r '.items[] | "\(.id) \(.slug)"'
+curl -fsS -H "Authorization: Bearer $MUSTER_TOKEN" "$MUSTER/api/v1/teams?q=payments" |
+  jq -r '.items[] | select(.slug == "payments") | .id'
 ```
 
 The script opens a window on the Team payments from now for 30 minutes with `createMaintenanceWindow`, runs the deploy,
@@ -289,9 +290,10 @@ MUSTER=https://muster.example.org
 TEAM=TM4D7K2Q9X1VBN  # the id of the Team payments
 VERSION=2.14         # what the pipeline deploys
 
-# Before the deploy: a window on payments from now for 30 minutes.
+# Before the deploy: a window on payments from now for 30 minutes. A start a minute back still opens it now, at
+# Muster's clock, even if the runner's clock is a little ahead.
 window=$(jq -n --arg team "$TEAM" --arg reason "Deploy of payments-api $VERSION" \
-    '{object: {type: "team", id: $team}, start: (now | todate), end: (now + 1800 | todate), reason: $reason}' |
+    '{object: {type: "team", id: $team}, start: (now - 60 | todate), end: (now + 1800 | todate), reason: $reason}' |
   curl -fsS -X POST "$MUSTER/api/v1/maintenance-windows" \
     -H "Authorization: Bearer $MUSTER_TOKEN" -H 'Content-Type: application/json' --data-binary @-)
 echo "$window" | jq -r '"\(.id) \(.state) until \(.end)"'
