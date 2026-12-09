@@ -203,7 +203,7 @@ describe("the chains offered", () => {
     );
     const admin = await render(app(<Part />));
     await expect
-      .element(page.getByTestId("chain-play-none"))
+      .element(page.getByTestId("chain-play-none-text"))
       .toHaveTextContent("No Escalation chain Pages in this Destination.");
     await expect
       .element(page.getByRole("link", { name: "Escalation chains" }))

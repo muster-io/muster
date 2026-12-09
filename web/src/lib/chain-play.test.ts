@@ -68,10 +68,7 @@ function words(kind: EntryKind, overrides: EntryFields): string {
 function rowsText(play: ReturnType<typeof chainPlay>, language = "en"): string[][] {
   return timelineRows(play).map((row) =>
     row.kind === "moment"
-      ? [
-          offsetText(t, row.offset),
-          ...row.lines.map((l) => lineText(t, language, l, "mattermost")),
-        ]
+      ? [offsetText(t, row.offset), ...row.lines.map((l) => lineText(t, language, l, "mattermost"))]
       : [offsetText(t, row.offset), unclaimedText(t, language, play)],
   );
 }
