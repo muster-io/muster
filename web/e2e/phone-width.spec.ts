@@ -1190,6 +1190,8 @@ test("Attach and Detach fit 360 px: the dialog, the notice, the section, the lis
     await expect(dialog).toBeVisible();
     await fitsWidth(dialog);
     await dialog.getByLabel(texts.search).fill(String(main.number));
+    // The search by the number offers that Alert Group alone.
+    await expect(dialog.getByRole("radio")).toHaveCount(1);
     await dialog.getByRole("radio", { name: new RegExp(`#${main.number} ${main.title}`) }).check();
     await expect(dialog.getByTestId("attach-critical-warning")).toHaveText(texts.warning);
     await expectNoHorizontalScroll(page);
