@@ -249,6 +249,12 @@ func TestWebhookStepFailures(t *testing.T) {
 		t.Fatalf("a missing value %+v", out)
 	}
 
+	unrendered := newStepsEnv(t)
+	unrendered.f.dests[0].events = `{"url":"http://x/{{ .Secrets.missing }}","headers":[]}`
+	if out := unrendered.step(t, messages.StepCreated); stepClasses(out) != "event:template_error" || out.Sent ||
+		len(unrendered.ep.reqs) != 0 {
+		t.Errorf("an event whose URL fails %+v", out)
+	}
 	blocked := newStepsEnv(t)
 	policy, _ := outbound.ParsePolicy("strict", nil, nil)
 	blocked.a.Network.Policy = outbound.StaticPolicy(policy)

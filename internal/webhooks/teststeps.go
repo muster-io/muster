@@ -176,7 +176,7 @@ func (s *webhookStep) request(ctx context.Context, name string, rt RequestTempla
 		return s.add(templateStep(name, s.red, name, err)), nil
 	}
 	p := prepared{method: b.method, url: b.url, header: b.header, body: b.body}
-	if len(p.body) > 0 && headerValue(p.header, "Content-Type") == "" {
+	if len(p.body) > 0 && contentType(p.header) == "" {
 		p.header = append(p.header, [2]string{"Content-Type", "application/json"})
 	}
 	p.view = view(p, s.red)
