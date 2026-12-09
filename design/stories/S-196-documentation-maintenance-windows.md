@@ -52,9 +52,11 @@ issue: 803
 ## Contracts
 
 - **Page**: `docs/concepts/maintenance-windows.md`, in `mkdocs.yml` after Escalation chains; the anchor
-  `#urgent-alert-groups`; the sections "What a window is", "Who can open one", "Which Alert Groups it keeps back" with the
-  Team and Integration rules and the worked example, "Urgent Alert Groups", "What happens at the end", "Statistics", "From
-  CI" and "Scheduled windows".
+  `#urgent-alert-groups`; the sections "What a window is", "Who can open one", "In the web UI" with the first
+  screenshot, "Which Alert Groups it keeps back" with the Team and Integration rules, the worked example and the
+  Internal alerts of an Integration, "While an Alert Group is kept back" with the second screenshot, "Urgent Alert
+  Groups", "What happens at the end" with the causes of `maintenance_ended`, "Statistics", "From CI" and "Scheduled
+  windows".
 - **Examples**: generic — the Teams payments and analytics, the Integration `am-prod`, the Service account `ci`; no
   employer or work-specific system is named. The CI example is a shell snippet with `curl`, the Service account token in
   a variable and `jq`.
