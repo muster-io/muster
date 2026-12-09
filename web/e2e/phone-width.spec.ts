@@ -13,7 +13,8 @@
 // regions, in English and in Russian. The message layout editor of a Route has its blocks full width and its preview
 // below them, whose payload scrolls inside its own box. The Maintenance windows of a Team, their form as a full-screen
 // sheet, the banner with the plural of its count and the page "Maintenance windows" fit 360 px, in English and in
-// Russian.
+// Russian; so do the page of a kept-back Alert Group with its banner and badge, and the list with the filter "Kept
+// back" and the badge.
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
@@ -1026,6 +1027,97 @@ test("the Maintenance windows of a Team and the list fit 360 px, with the banner
       await clearWindows(closing, teamId);
     } finally {
       await closing.dispose();
+    }
+  }
+  expect(csp).toEqual([]);
+});
+
+test("a kept-back Alert Group's page and the list with the filter Kept back fit 360 px, in English and in Russian", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const csp = watchCsp(page);
+  const run = Math.random().toString(36).slice(2, 7);
+  const slug = "payments-kbp";
+  const admin = await adminApi();
+  let teamId = "";
+  let end = "";
+  try {
+    await removeIntegration(admin, "kbp-team");
+    teamId = await ensureTeam(admin, slug);
+    const now = new Date(Date.now() + (await devClockOffset()) * 1000);
+    const opened = await admin.call<{ end: string }>("POST", "/api/v1/maintenance-windows", {
+      object: { type: "team", id: teamId },
+      start: now.toISOString(),
+      end: new Date(now.getTime() + 30 * 60 * 1000).toISOString(),
+      reason: "phone",
+    });
+    end = opened.end;
+  } finally {
+    await admin.dispose();
+  }
+  const integration = await fakeIntegration("kbp-team");
+  const name = `KbpPhone${run}`;
+  await fireAlert(integration, "kbp-team", `kbp-${run}`, {
+    alertname: name,
+    team: slug,
+    severity: "warning",
+  });
+  const id = await alertGroupOf(integration, name);
+  const banner = page.getByTestId("kept-back-banner");
+  const badge = page.getByTestId("alert-group-header").getByTestId("kept-back-badge");
+  const row = page.getByTestId("alert-group-row").filter({ hasText: name });
+  try {
+    // Verification step 5 of the story of kept-back Alert Groups: steps 1 and 2, 360 px wide.
+    await signInAdmin(page);
+    await alignBrowserClock(page);
+    const now = new Date(Date.now() + (await devClockOffset()) * 1000);
+    await page.goto(`/alert-groups/${id}`);
+    await expect(banner).toHaveText(
+      `Kept back by the Maintenance window of ${slug} until ${windowTimeText(end, now)}: nothing is delivered and no Escalation chain runs.`,
+    );
+    await expect(badge).toHaveText("Kept back");
+    await expectNoHorizontalScroll(page);
+    await shot(page, "kept-back-page-360");
+
+    await page.goto(`/alert-groups?kept_back=true&q=${run}`);
+    await expect(row.getByTestId("kept-back-badge")).toHaveText("Kept back");
+    await expect(row.getByRole("link")).toHaveAttribute("aria-label", /, kept back$/);
+    await expectNoHorizontalScroll(page);
+    await shot(page, "kept-back-list-360");
+    await page.getByTestId("filters-button").tap();
+    const sheet = page.getByRole("dialog", { name: "Filters" });
+    await expect(sheet.getByRole("checkbox", { name: "Kept back" })).toBeChecked();
+    await expectNoHorizontalScroll(page);
+    await sheet.getByRole("button", { name: "Show Alert Groups" }).tap();
+    await expect(sheet).toHaveCount(0);
+
+    await adminLanguage("ru");
+    await page.goto(`/alert-groups/${id}`);
+    await expect(banner).toHaveText(
+      `Удержано окном обслуживания ${slug} до ${windowTimeText(end, now, "ru")}: ничего не доставляется, цепочки эскалации не работают.`,
+    );
+    await expect(badge).toHaveText("Удержано");
+    await expectNoHorizontalScroll(page);
+    await shot(page, "kept-back-page-ru-360");
+    await page.goto(`/alert-groups?kept_back=true&q=${run}`);
+    await expect(row.getByTestId("kept-back-badge")).toHaveText("Удержано");
+    await expect(row.getByRole("link")).toHaveAttribute("aria-label", /, удержано$/);
+    await expectNoHorizontalScroll(page);
+    await page.getByTestId("filters-button").tap();
+    const russian = page.getByRole("dialog", { name: "Фильтры" });
+    await expect(russian.getByRole("checkbox", { name: "Удержано" })).toBeChecked();
+    await expectNoHorizontalScroll(page);
+    await shot(page, "kept-back-list-ru-360");
+  } finally {
+    await adminLanguage("en");
+    const cleanup = await adminApi();
+    try {
+      await clearWindows(cleanup, teamId);
+      await removeIntegration(cleanup, "kbp-team");
+      await removeTeamsBySlug(cleanup, [slug]);
+    } finally {
+      await cleanup.dispose();
     }
   }
   expect(csp).toEqual([]);

@@ -7,9 +7,10 @@
 // "(deactivated)"; the badge "Unclaimed" (C-17.FR-3) and the next ack timeout notice or Reminder from next_notice, in
 // the user's time zone with the time left on hover (C-17.FR-9); the Teams with the rule that brought each (C-25.FR-6);
 // the Guide link beside the title (C-21.FR-11); the Assignees with their Teams, and after an acknowledgement "Acknowledged
-// by @ivan · Escalation chains stopped" (C-32.FR-18, C-09.FR-11). Status
-// and urgency are words, never only a colour. The title and summary come from alert labels and annotations, so they
-// show as text only. The list shares the status, the Urgent mark and the badge "Unclaimed".
+// by @ivan · Escalation chains stopped" (C-32.FR-18, C-09.FR-11); while Maintenance windows keep it back, the badge
+// "Kept back" and the banner that names them (C-34.FR-20). Status and urgency are words, never only a colour. The title
+// and summary come from alert labels and annotations, so they show as text only. The list shares the status, the
+// Urgent mark and the badges "Unclaimed" and "Kept back".
 
 import { Link } from "@tanstack/react-router";
 import type { TFunction } from "i18next";
@@ -28,6 +29,7 @@ import type {
   UserRef,
 } from "../api/gen/model";
 import { useTimeFormat } from "../lib/time";
+import { KeptBackBadge, KeptBackBanner } from "./alert-group-kept-back";
 import { useCan } from "./app-shell";
 import { PageTitle } from "./docs-link";
 import { reasonLabel, severityLabel } from "./integration-alerts";
@@ -280,6 +282,7 @@ export function AlertGroupHeader({ group }: { group: AlertGroup }) {
         <div className="flex flex-wrap items-center gap-2">
           <StatusBadge status={group.status} />
           {group.unclaimed && <UnclaimedBadge />}
+          {group.kept_back && <KeptBackBadge />}
           <span
             className="font-mono text-sm text-muted-foreground"
             data-testid="alert-group-number"
@@ -301,6 +304,7 @@ export function AlertGroupHeader({ group }: { group: AlertGroup }) {
             {group.summary}
           </p>
         )}
+        <KeptBackBanner group={group} />
         {group.status === "resolved" && group.resolution !== undefined && (
           <p className="text-sm font-medium wrap-anywhere" data-testid="alert-group-resolution">
             {resolutionText(t, group.resolution)}

@@ -3,7 +3,8 @@
 
 // The Timeline in a real browser, against a stubbed API: a text for every event and system entry (the timer entries of
 // C-17 among them), the actor with the Transport, the Loud or Quiet mark and the Mentions, the details, a Note with
-// markup shown as text, Russian plurals, the kind filter and the order sent to the API. A delivery entry names its
+// markup shown as text, Russian plurals, the kind filter and the order sent to the API. maintenance_started and
+// maintenance_ended name their Maintenance window and every cause of a release (C-34.FR-13). A delivery entry names its
 // Destination and, with destinations:read, carries the Destination's full label as its tooltip and description.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -12,22 +13,24 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import type {
-  Connection,
-  DeliveryEventKind,
-  Destination,
-  LifecycleEvent,
-  Permission,
-  Session,
-  TimelineAlertsEntry,
-  TimelineDeliveryEntry,
-  TimelineEntry,
-  TimelineEscalationEntry,
-  TimelineNoteEntry,
-  TimelineStatusEntry,
-  TimelineSystemEntry,
-  TimelineSystemEntrySystemEvent,
-  TimelineTimersEntry,
+import {
+  type Connection,
+  type DeliveryEventKind,
+  type Destination,
+  type LifecycleEvent,
+  MaintenanceEndedCause,
+  type MaintenanceWindowRef,
+  type Permission,
+  type Session,
+  type TimelineAlertsEntry,
+  type TimelineDeliveryEntry,
+  type TimelineEntry,
+  type TimelineEscalationEntry,
+  type TimelineNoteEntry,
+  type TimelineStatusEntry,
+  type TimelineSystemEntry,
+  type TimelineSystemEntrySystemEvent,
+  type TimelineTimersEntry,
 } from "../api/gen/model";
 import i18n from "../i18n";
 import { SESSION_QUERY_KEY, type SessionRead } from "../lib/api";
@@ -53,6 +56,13 @@ const SEARCH_NOTICE = {
   health: { state: "healthy" },
 } as const;
 const BOB = { id: "US0000000000BB", name: "Bob", deactivated: false };
+/** The Maintenance window of the Team payments that a maintenance_started or maintenance_ended names. */
+const WINDOW: MaintenanceWindowRef = {
+  id: "MW0000000000AA",
+  object: { type: "team", id: "TM0000000000PA", name: "payments" },
+  start: "2026-10-07T08:30:00Z",
+  end: "2026-10-07T09:00:00Z",
+};
 const MARKUP = "<img src=x onerror=alert(1)> {{count}} $t(errors.generic)";
 
 function status(event: LifecycleEvent, extra: Partial<TimelineStatusEntry> = {}): TimelineEntry {
@@ -557,6 +567,91 @@ describe("entryText", () => {
     );
   });
 
+  test("says that a Maintenance window kept the Alert Group back, and why it stopped for every cause, in English and Russian", async () => {
+    const ended = (cause: MaintenanceEndedCause | null, extra: Partial<TimelineSystemEntry> = {}) =>
+      text(system("maintenance_ended", { event: "maintenance_ended", cause, ...extra }));
+    const started = system("maintenance_started", {
+      event: "maintenance_started",
+      maintenance_window: WINDOW,
+      cause: null,
+    });
+    const team = { id: "TM0000000000AN", name: "analytics", slug: "analytics", deleted: false };
+    expect(text(started)).toBe("Kept back by a Maintenance window");
+    const english: [MaintenanceEndedCause, string][] = [
+      ["window_ended", "No longer kept back: the Maintenance window ended"],
+      ["window_closed", "No longer kept back: the Maintenance window was closed early"],
+      [
+        "window_changed",
+        "No longer kept back: the Maintenance window now lets Urgent Alert Groups through",
+      ],
+      [
+        "window_deleted",
+        "No longer kept back: the Maintenance window was closed with its deleted object",
+      ],
+      [
+        "urgent",
+        "No longer kept back: it became Urgent, and every window that kept it back lets Urgent Alert Groups through",
+      ],
+      ["team_joined", "No longer kept back: analytics joined, which is in no Maintenance window"],
+      [
+        "integration_joined",
+        "No longer kept back: an Alert joined from an Integration that is in no Maintenance window",
+      ],
+      ["moved", "No longer kept back: it moved to another Route"],
+    ];
+    // Every cause of the API has its text.
+    expect(english.map(([c]) => c)).toEqual(
+      Object.values(MaintenanceEndedCause).filter((c) => c !== null),
+    );
+    for (const [cause, words] of english) {
+      expect(ended(cause, cause === "team_joined" ? { team } : {})).toBe(words);
+    }
+    expect(ended("team_joined", { team: null })).toBe(
+      "No longer kept back: a Team that is in no Maintenance window joined",
+    );
+    expect(ended(null)).toBe("No longer kept back by a Maintenance window");
+    // A cause of a later version of the server shows as it is.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a value the generated type does not have yet
+    expect(ended("attached" as string as MaintenanceEndedCause)).toBe(
+      "No longer kept back: attached",
+    );
+
+    await i18n.changeLanguage("ru");
+    expect(text(started)).toBe("Удержана окном обслуживания");
+    const russian: [MaintenanceEndedCause, string][] = [
+      ["window_ended", "Больше не удерживается: окно обслуживания закончилось"],
+      ["window_closed", "Больше не удерживается: окно обслуживания закрыто досрочно"],
+      [
+        "window_changed",
+        "Больше не удерживается: окно обслуживания теперь пропускает срочные группы алертов",
+      ],
+      [
+        "window_deleted",
+        "Больше не удерживается: окно обслуживания закрыто вместе с удалённым объектом",
+      ],
+      [
+        "urgent",
+        "Больше не удерживается: группа стала срочной, а все окна, которые её удерживали, пропускают срочные группы алертов",
+      ],
+      [
+        "team_joined",
+        "Больше не удерживается: добавлена команда analytics, которая не в окне обслуживания",
+      ],
+      [
+        "integration_joined",
+        "Больше не удерживается: пришёл алерт интеграции, которая не в окне обслуживания",
+      ],
+      ["moved", "Больше не удерживается: группа перенесена в другой маршрут"],
+    ];
+    for (const [cause, words] of russian) {
+      expect(ended(cause, cause === "team_joined" ? { team } : {})).toBe(words);
+    }
+    expect(ended("team_joined", { team: null })).toBe(
+      "Больше не удерживается: добавлена команда, которая не в окне обслуживания",
+    );
+    expect(ended(null)).toBe("Больше не удерживается окном обслуживания");
+  });
+
   test("names a Mention not delivered, in English and Russian", async () => {
     expect(text(delivery("mention_not_delivered"))).toBe("Mention not delivered in ops");
     await i18n.changeLanguage("ru");
@@ -946,6 +1041,64 @@ describe("Timeline", () => {
     const published = item("Published in ops");
     await expect.element(published).toBeVisible();
     expect(published.getByTestId("timeline-quiet").elements()).toHaveLength(0);
+  });
+
+  test("shows maintenance_started and maintenance_ended with their loudness, the window and the cause, in English and Russian", async () => {
+    entries = [
+      system("maintenance_ended", {
+        id: "TS2",
+        event: "maintenance_ended",
+        loudness: "loud",
+        mentions: ["new_alert_group"],
+        maintenance_window: WINDOW,
+        cause: "window_closed",
+      }),
+      system("maintenance_started", {
+        id: "TS1",
+        event: "maintenance_started",
+        loudness: "quiet",
+        mentions: [],
+        maintenance_window: WINDOW,
+        cause: null,
+      }),
+      system("maintenance_ended", {
+        id: "TS3",
+        event: "maintenance_ended",
+        loudness: "quiet",
+        mentions: [],
+        maintenance_window: null,
+        cause: "moved",
+      }),
+    ];
+    await renderTimeline();
+
+    const started = item("Kept back by a Maintenance window");
+    await expect.element(started.getByTestId("timeline-actor")).toHaveTextContent("Muster");
+    await expect.element(started.getByTestId("timeline-quiet")).toHaveTextContent("Quiet");
+    await expect.element(started.getByText("Maintenance window:")).toBeVisible();
+    const windowOf = (entry: typeof started) =>
+      entry.getByTestId("timeline-maintenance-window").element().textContent;
+    await expect.poll(() => windowOf(started)).toMatch(/^Team payments, .+ – .+$/);
+
+    const closed = item("No longer kept back: the Maintenance window was closed early");
+    await expect.element(closed.getByTestId("timeline-loud")).toHaveTextContent("Loud");
+    await expect
+      .element(closed.getByTestId("timeline-mentions"))
+      .toHaveTextContent("Mentions: new_alert_group");
+    await expect.poll(() => windowOf(closed)).toMatch(/^Team payments, .+ – .+$/);
+
+    // A window deleted since: the entry names no window.
+    const moved = item("No longer kept back: it moved to another Route");
+    await expect.element(moved).toBeVisible();
+    expect(moved.getByTestId("timeline-maintenance-window").elements()).toHaveLength(0);
+
+    await i18n.changeLanguage("ru");
+    await expect
+      .element(item("Больше не удерживается: окно обслуживания закрыто досрочно"))
+      .toBeVisible();
+    const russian = item("Удержана окном обслуживания");
+    await expect.element(russian.getByText("Окно обслуживания:")).toBeVisible();
+    await expect.poll(() => windowOf(russian)).toMatch(/^Команда payments, .+ – .+$/);
   });
 
   test("filters by kind and turns the order", async () => {

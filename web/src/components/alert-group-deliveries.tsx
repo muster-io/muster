@@ -4,11 +4,12 @@
 // The Delivery section of the Alert Group page (C-11.FR-16, FR-10; C-09.FR-14; reference.md, banners): one row per
 // Destination with its name, health and delivery state — "Delivered" with a link to the message where the messenger
 // gives one, "Pending", "Not delivered: {error}", "Waiting: {Destination} is Broken", "Deleted in the messenger", "Not
-// posted: …" or "No longer updated here" — and the marks "Thread not attached to the Root message", "Possible
-// duplicate" and, for a Bridge message past its bridge's edit window, "Past the edit window: updated on the next change
-// of status" (C-22.FR-9). The error comes from the messenger and is text only; a link opens in a new tab, and only an
-// http or https one. The alert-group hint reads the section again: the dispatcher sends it with every change of the
-// Alert Group, and the delivery worker when a delivery ends or starts or stops waiting for a Broken Destination, so
+// posted: …" (with "resolved during a Maintenance window" where its withheld_reason says so, C-34.FR-17) or "No longer
+// updated here" — and the marks "Thread not attached to the Root message", "Possible duplicate" and, for a Bridge
+// message past its bridge's edit window, "Past the edit window: updated on the next change of status" (C-22.FR-9). The
+// error comes from the messenger and is text only; a link opens in a new tab, and only an http or https one. The
+// alert-group hint reads the section again: the dispatcher sends it with every change of the Alert Group, and the
+// delivery worker when a delivery ends or starts or stops waiting for a Broken Destination, so
 // nothing polls. A Destination shows its name; its full label (D309) is the name's tooltip and accessible description,
 // and a Destination the Destinations list does not show keeps its name alone. With destinations:read each row has
 // "Requests" (C-23.FR-6, AC-1): what was sent to the Destination for this Alert Group and what came back, in a dialog.
@@ -63,7 +64,9 @@ export function deliveryStateText(t: TFunction, delivery: AlertGroupDelivery): s
     case "deleted_in_messenger":
       return t("deliveries.state.deletedInMessenger");
     case "withheld":
-      return t("deliveries.state.withheld");
+      return delivery.withheld_reason === "resolved_in_maintenance"
+        ? t("deliveries.state.withheldInMaintenance")
+        : t("deliveries.state.withheld");
     default:
       return t("deliveries.state.retired");
   }

@@ -4,7 +4,8 @@
 // The filters of the Alert Group list in a real browser, against a stubbed API: every filter set through its control
 // lands in the URL, the URL read back in a new router shows the same filters, and the view's request names them; the
 // "Unclaimed" quick filter sets the same value as its checkbox. The Team filter and the "My Teams" quick filter keep `team`
-// in the URL (C-25.FR-2, C-25.AC-11). A Matcher the server refuses leaves the URL as it was.
+// in the URL (C-25.FR-2, C-25.AC-11), and the filter "Kept back" keeps `kept_back` (C-34.FR-20). A Matcher the server
+// refuses leaves the URL as it was.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -253,6 +254,16 @@ describe("search parameters", () => {
     expect(compact(listParams(search, 0))).toEqual({ unclaimed: true });
     expect(alertGroupSearchSchema.parse(defaultParseSearch("?unclaimed=no"))).toEqual({});
   });
+
+  test("keep the Kept back filter in the URL as kept_back and send it to the list and the counts", () => {
+    const search = alertGroupSearchSchema.parse(defaultParseSearch("?kept_back=true"));
+    expect(search).toEqual({ kept_back: true });
+    expect(defaultStringifySearch(search)).toBe("?kept_back=true");
+    expect(compact(countParams(search, 0))).toEqual({ kept_back: true });
+    expect(compact(listParams(search, 0))).toEqual({ kept_back: true });
+    expect(activeFilterCount(search)).toBe(1);
+    expect(alertGroupSearchSchema.parse(defaultParseSearch("?kept_back=no"))).toEqual({});
+  });
 });
 
 describe("AlertGroupFilters", () => {
@@ -340,6 +351,30 @@ describe("AlertGroupFilters", () => {
     await toggle.click();
     await expect.poll(() => searchOf(router)).toEqual({});
     await expect.element(screen.getByRole("checkbox", { name: "Unclaimed" })).not.toBeChecked();
+  });
+
+  test("the Kept back filter keeps kept_back=true in the URL, shows it from the URL and clears it, in English and Russian", async () => {
+    const { router, screen } = await renderAt("/alert-groups");
+    const box = screen.getByRole("checkbox", { name: "Kept back" });
+    await expect.element(box).not.toBeChecked();
+    await box.click();
+    await expect.poll(() => searchOf(router)).toEqual({ kept_back: true });
+    expect(router.state.location.searchStr).toBe("?kept_back=true");
+    await expect.element(box).toBeChecked();
+
+    const href = router.state.location.href;
+    await screen.unmount();
+    const again = await renderAt(href);
+    const shown = again.screen.getByRole("checkbox", { name: "Kept back" });
+    await expect.element(shown).toBeChecked();
+    await i18n.changeLanguage("ru");
+    await expect.element(again.screen.getByRole("checkbox", { name: "Удержано" })).toBeChecked();
+    await i18n.changeLanguage("en");
+    await shown.click();
+    await expect.poll(() => searchOf(again.router)).toEqual({});
+    await again.screen.getByRole("checkbox", { name: "Kept back" }).click();
+    await again.screen.getByRole("button", { name: "Clear filters" }).click();
+    await expect.poll(() => searchOf(again.router)).toEqual({});
   });
 
   test("the Assignee filter keeps me or a User in the URL, in English and Russian", async () => {

@@ -3,8 +3,8 @@
 
 // The header of the Alert Group page in a real browser: the next notice from next_notice ("Next ack timeout notice
 // at …", "Next Reminder at …", nothing without one) in the user's time zone, and the badge "Unclaimed" exactly while
-// the Alert Group is Unclaimed, and the Teams with the rule that brought each (a deleted Team marked), in English and
-// Russian.
+// the Alert Group is Unclaimed, the badge "Kept back" and its banner exactly while a Maintenance window keeps it back,
+// and the Teams with the rule that brought each (a deleted Team marked), in English and Russian.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -231,6 +231,47 @@ describe("AlertGroupHeader", () => {
     await expect
       .element(nextNotice())
       .toHaveTextContent(`Следующее напоминание: ${formatDateTime(AT, ZONE, "ru")}`);
+  });
+
+  test("shows the badge Kept back and the banner naming the window while a Maintenance window keeps it back, in English and Russian", async () => {
+    const end = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+    await renderHeader(
+      group({
+        kept_back: true,
+        maintenance_windows: [
+          {
+            id: "MW0000000000AA",
+            object: { type: "team", id: "TM0000000000PA", name: "payments" },
+            start: new Date().toISOString(),
+            end,
+          },
+        ],
+      }),
+    );
+    const header = page.getByTestId("alert-group-header");
+    await expect.element(header.getByTestId("kept-back-badge")).toHaveTextContent("Kept back");
+    const banner = header.getByTestId("kept-back-banner");
+    await expect
+      .poll(() => banner.element().textContent)
+      .toMatch(
+        /^Kept back by the Maintenance window of payments until .+: nothing is delivered and no Escalation chain runs\.$/,
+      );
+    // Without teams:read the Team is named without a link.
+    expect(banner.getByRole("link").elements()).toHaveLength(0);
+    await i18n.changeLanguage("ru");
+    await expect.element(header.getByTestId("kept-back-badge")).toHaveTextContent("Удержано");
+    await expect
+      .poll(() => banner.element().textContent)
+      .toMatch(
+        /^Удержано окном обслуживания payments до .+: ничего не доставляется, цепочки эскалации не работают\.$/,
+      );
+  });
+
+  test("shows neither the badge Kept back nor the banner while no window keeps it back", async () => {
+    await renderHeader(group({ kept_back: false, maintenance_windows: [] }));
+    await expect.element(page.getByTestId("alert-group-number")).toBeVisible();
+    expect(page.getByTestId("kept-back-badge").elements()).toHaveLength(0);
+    expect(page.getByTestId("kept-back-banner").elements()).toHaveLength(0);
   });
 
   test("shows the Guide link to the statuses and commands beside the title (C-21.FR-11)", async () => {

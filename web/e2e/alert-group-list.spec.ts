@@ -6,7 +6,8 @@
 // Route "ag-k8s", and two Alerts of the Route "ag-mix" in payments and billing. The list opens on "Open" with counts,
 // a view built from filters, a range, a label column and a search is reproduced from its URL in another browser, "#N"
 // finds an Alert Group outside the range, a new Alert Group appears as "1 new" without moving the rows, a changed one
-// updates in place, and a duration shows its absolute start on hover.
+// updates in place, and a duration shows its absolute start on hover. The badge and the filter "Kept back" mark and
+// list the Alert Groups that a Maintenance window keeps back.
 
 import { expect, test, type Page } from "@playwright/test";
 
@@ -16,12 +17,16 @@ import {
   TEAM_BOB,
   TEAM_SPEC_PASSWORD,
   adminApi,
+  clearWindows,
   createRoute,
   deleteRoute,
+  devClockOffset,
   dropAssignees,
+  ensureTeam,
   expectNoHorizontalScroll,
   fakeIntegration,
   fam,
+  fireAlert,
   notify,
   removeIntegration,
   removeTeamsBySlug,
@@ -328,6 +333,89 @@ test("lists the Teams of each Alert Group and filters by Team and My Teams, whic
     await removeIntegration(cleanup, "ag-list-teams");
     await removeTeamsBySlug(cleanup, [slugs.pay, slugs.sea]);
     await cleanup.dispose();
+  }
+  expect(csp).toEqual([]);
+});
+
+// Verification step 2 of the story of kept-back Alert Groups (C-34.FR-20): a window on the Team "payments-kbl" keeps
+// back the Alert Group of its Alert, and not the one of an Alert of no Team. The list shows the badge "Kept back" on
+// the first row alone; the filter "Kept back" lists only that row, keeps `kept_back=true` in the URL, and the address
+// alone reproduces the view in another browser.
+test("the filter Kept back lists only the kept-back Alert Groups, each with its badge, and keeps kept_back=true in the URL", async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(150_000);
+  const csp = watchCsp(page);
+  const run = Math.random().toString(36).slice(2, 7);
+  const slug = "payments-kbl";
+  const admin = await adminApi();
+  let teamId = "";
+  try {
+    await removeIntegration(admin, "kbl-team");
+    teamId = await ensureTeam(admin, slug);
+    const now = new Date(Date.now() + (await devClockOffset()) * 1000);
+    await admin.call("POST", "/api/v1/maintenance-windows", {
+      object: { type: "team", id: teamId },
+      start: now.toISOString(),
+      end: new Date(now.getTime() + 30 * 60 * 1000).toISOString(),
+      reason: "list",
+    });
+  } finally {
+    await admin.dispose();
+  }
+  const integration = await fakeIntegration("kbl-team");
+  const kept = `KblKept${run}`;
+  const free = `KblFree${run}`;
+  await fireAlert(integration, "kbl-team", `kbl-kept-${run}`, {
+    alertname: kept,
+    team: slug,
+    severity: "warning",
+  });
+  await fireAlert(integration, "kbl-team", `kbl-free-${run}`, {
+    alertname: free,
+    team: "nobody-kbl",
+    severity: "warning",
+  });
+  try {
+    await signInAdmin(page);
+    await page.goto(`/alert-groups?q=${run}`);
+    await expect(groupRow(page, kept).getByTestId("kept-back-badge")).toHaveText("Kept back");
+    await expect(groupRow(page, free)).toHaveCount(1);
+    await expect(groupRow(page, free).getByTestId("kept-back-badge")).toHaveCount(0);
+
+    // The box follows the URL, which the router changes a moment after the click.
+    const filter = page.getByRole("checkbox", { name: "Kept back" });
+    await filter.click();
+    await expect(filter).toBeChecked();
+    await expect(page).toHaveURL(/[?&]kept_back=true(&|$)/);
+    await expect(groupRow(page, kept)).toHaveCount(1);
+    await expect(groupRow(page, free)).toHaveCount(0);
+    await expectNoHorizontalScroll(page);
+    await shot(page, "alert-group-list-kept-back");
+
+    const other = await browser.newContext();
+    const copy = await other.newPage();
+    await signInAdmin(copy);
+    await copy.goto(page.url());
+    await expect(copy.getByRole("checkbox", { name: "Kept back" })).toBeChecked();
+    await expect(groupRow(copy, kept)).toHaveCount(1);
+    await expect(groupRow(copy, free)).toHaveCount(0);
+    await other.close();
+
+    await filter.click();
+    await expect(filter).not.toBeChecked();
+    await expect(page).not.toHaveURL(/kept_back/);
+    await expect(groupRow(page, free)).toHaveCount(1);
+  } finally {
+    const cleanup = await adminApi();
+    try {
+      await clearWindows(cleanup, teamId);
+      await removeIntegration(cleanup, "kbl-team");
+      await removeTeamsBySlug(cleanup, [slug]);
+    } finally {
+      await cleanup.dispose();
+    }
   }
   expect(csp).toEqual([]);
 });
