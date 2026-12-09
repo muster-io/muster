@@ -23,8 +23,8 @@ files_touched:
   - web/e2e/phone-width.spec.ts
 acceptance:
   - "[C-42.FR-7] Under \"Escalation chains\" in the Test panel, after the step-by-step test and whether or not a run is going on, the page takes the source chosen above and a \"Severity level\" of its own, as the step-by-step form does, and lists the offered chains of `listDestinationChainPlayOffers` — each with its name, its origin (\"devops · Route Infrastructure\", \"payments · Team payments\") and the Destinations its Pages would reach (\"Pages in the Threads of infra-critical and infra-notice\") — re-read when the source or the Severity level changes; with none, it says \"No Escalation chain Pages in this Destination.\" with a link to Escalation chains for those who may change them (`escalation-chains:write`); an Alert Group no longer offered sends the selector back to the example (`destination-chain-play.test.tsx`, `chain-play.test.ts`, `destination-chain-play.spec.ts`)."
-  - "[C-42.FR-8, C-42.AC-6] \"Start from\" is \"Now\" or a chosen date and time in the person's time zone, and \"Play\" plays the checked chains, one or several from their origin, or, with \"All chains\" (every offer checked), every offered one with `plays` left out, with `createDestinationChainPlay`, showing the answer at once as a timeline of moments \"+0 min\", \"+10 min\" … from the start, each with its time in the person's time zone: each entry with its chain and step number and what it does, whom it \"would Page\" — the On-call with its Team and Schedule, chosen people, a Team or everyone in the chat — normally or importantly and in which Destinations' Threads, each action of a person's Notification rule at its own moment (\"would mention @{login} by their normal Notification rule …\", \"would call @{login} through {gateway} by their important Notification rule\"), a call step's \"would call @{login} through {gateway}\", \"would send escalation_webhook to {Destination}\", and at the end \"the chains have run out: Unclaimed\"; playing makes no request but the operation's own (`chain-play.test.ts`, `chain-play-timeline.test.tsx`, `destination-chain-play.test.tsx`, `destination-chain-play.spec.ts`)."
-  - "[C-42.FR-8, C-42.AC-7] A step the play skips shows \"skipped\" and its reason — only during Working hours, Severity level, a gap in the Schedule, a gateway or contact gone, a Viewer or disabled person (\"skipped: @olga is a Viewer\") — and every code of `ChainPlayReason` has its words in English and Russian; a step all of whose people are skipped, which the answer gives only as the skips of its people, says \"skipped: nobody it names may be Paged\" before them; a person a Page would not reach shows, on the line after the Page, \"Page not delivered\" and the reason, such as \"Page not delivered: @petr has no linked Mattermost account\"; played from a chosen Saturday 03:00 a step limited to Working hours and a Schedule with a gap show them; passes after the first of a repeating chain are folded into one line with their count (\"repeats: 2 more passes after the first, folded into this line\"), and a chain that repeats without end says so and ends at the step limit of a run (`chain-play.test.ts`, `chain-play-timeline.test.tsx`, `destination-chain-play.spec.ts`)."
+  - "[C-42.FR-8, C-42.AC-6] \"Start from\" is \"Now\" or a chosen date and time in the person's time zone, and \"Play\" plays the checked chains, one or several from their origin, or, with \"All chains\" (every offer checked), every offered one with `plays` left out, with `createDestinationChainPlay`, showing the answer at once as a timeline of moments \"+0 min\", \"+10 min\" … from the start, each with its time in the person's time zone: each entry with its chain and step number and what it does, whom it \"would Page\" — the On-call with its Team and Schedule, chosen people, a Team or everyone in the chat — normally or importantly and in which Destinations' Threads, each action of a person's Notification rule at its own moment (\"would mention @{login} by their normal Notification rule …\", \"would call @{login} through {gateway} by their important Notification rule\") except the first Mention of the rule of a person a Page names, due at the moment of that Page, which is the Page's own Mention and has no line of its own, as C-42 scenario 5 writes it, a call step's \"would call @{login} through {gateway}\", \"would send escalation_webhook to {Destination}\", and at the end \"the chains have run out: Unclaimed\"; playing makes no request but the operation's own (`chain-play.test.ts`, `chain-play-timeline.test.tsx`, `destination-chain-play.test.tsx`, `destination-chain-play.spec.ts`)."
+  - "[C-42.FR-8, C-42.AC-7] A step the play skips shows \"skipped\" and its reason — only during Working hours, Severity level, a gap in the Schedule, a gateway or contact gone, a Viewer or disabled person (\"skipped: @olga is a Viewer\") — and every code of `ChainPlayReason` has its words in English and Russian; a step all of whose people are skipped, which the answer gives only as the skips of its people, says \"skipped: nobody it names may be Paged\" before them; a person a Page would not reach ends the Page's line with \"Page not delivered\" and the reason, as C-42 scenario 5 writes it (\"would Page @petr importantly in the Threads of infra-critical: Page not delivered, @petr has no linked Mattermost account\"), and a later Mention of their rule that would not reach them is followed by a line of its own (\"Page not delivered: @petr has no linked Mattermost account\"); played from a chosen Saturday 03:00 a step limited to Working hours and a Schedule with a gap show them; passes after the first of a repeating chain are folded into one line with their count (\"repeats: 2 more passes after the first, folded into this line\"), and a chain that repeats without end says so and ends at the step limit of a run (`chain-play.test.ts`, `chain-play-timeline.test.tsx`, `destination-chain-play.spec.ts`)."
   - "[C-42.FR-9] The page calls the computation \"Play\" and never a run of a chain: it says that nothing is sent to anyone and nothing is recorded, that the moments are computed and the clock does not move, and that it reads the chains, Schedules, Notification rules, Account links and contacts as they are now; the timeline is shown only on the page and posts nothing in any Test message's Thread; in a real browser the fake Mattermost server and the fake gateway receive nothing while the timeline is played, and the development clock's offset stays (`destination-test-panel.test.tsx`, `destination-chain-play.test.tsx`, `destination-chain-play.spec.ts`)."
   - "[C-42.FR-11, C-42.AC-9] At 360 CSS pixels wide the timeline is a list, entries one under the other, with no horizontal scrolling of the page, in English and in Russian, and the controls — source, Severity level, \"Start from\", \"All chains\", \"Play\" — are reachable; every new text exists in English and Russian with Russian plurals, and a missing key fails `make ci` (`phone-width.spec.ts`, `destination-chain-play.spec.ts`, the missing-key check of `make ci`)."
   - "[C-42.FR-7] The section is absent for a User without `destinations:test`; a `403` or `422` of the operation shows its problem at the form and keeps the last timeline — more than 50 chains, a chain chosen from two Routes, a chain changed since the offers were read (which reads them again) — (`destination-test-panel.test.tsx`, `destination-chain-play.test.tsx`, `chain-play.test.ts`, `destination-chain-play.spec.ts`)."
@@ -66,21 +66,29 @@ issue: 845
   `ChainPlayReason` (the skip codes of `EscalationSkipReason` and `no_root_message`, `no_account_link`,
   `not_delivered`); it refuses more than 50 chains with `422` `too_long` at `/plays`, a chain chosen twice with
   `duplicate`, and a chain or origin that changed with `unknown_id` at `/plays/{i}/…`. A `page` entry names only the
-  people whose rules Mention them at once; a step all of whose people are skipped has only the skips of its people.
+  people whose rules Mention them at once, so the page writes, as C-42 scenario 5 does, one line for the Page: the
+  first `rule_action` `mention` of a person it names at the same moment, chain and step is the Page's own Mention and
+  gets no line, and the `not_reached` of a person it names that directly follows it ends the Page's line ("…: Page not
+  delivered, @petr has no linked Mattermost account"); a later Mention and its `not_reached` have lines of their own. A
+  step all of whose people are skipped has only the skips of its people.
 - **Components**: `destination-chain-play.tsx` — the part: the Severity level of its own beside the source chosen above
   (the one the Test and Preview tabs and the step-by-step test share), the offers as rows with a check each, "All
   chains" (checked when every offer is, then the plays are left out), "Start from" ("Now" or "A date and time" in a
   `datetime-local` field, refused at the form when that time does not exist in the person's time zone) and "Play"; a
   refusal shows its problem at the form and keeps the last timeline, a chain changed since the offers were read reads
-  them again, and an Alert Group no longer offered sends the selector back to the example. `chain-play-timeline.tsx` —
-  what it was played from and the number of moments, then the moments as a list, each "+N min" with its time in the
-  person's time zone and its entries, the Unclaimed moment placed by its time and the note of a chain that repeats
-  without end. `web/src/lib/chain-play.ts` — the formatting of "+N min" ("+1 h 5 min" past an hour), the words of every
-  kind of entry and of every reason in both languages, the line that a step Pages nobody before the skips of its
-  people, the Start conversion from the person's time zone (C-09.FR-17) with `fromLocalInput` of the Schedule pages, and
-  the problems of a refused play. The explanation of what playing is stands under the heading in
-  `destination-test-panel.tsx`, which mounts the part after the step-by-step test; `test-source-picker.tsx`'s
-  `SeverityLevelPicker` takes a `hint`, which says here that it is the level of the Alert Group the chains would run on.
+  them again, and Play waits while the offers are read; a problem goes when the source or the Severity level changes;
+  an Alert Group no longer offered sends the selector back to the example; a refused read of the offers is shown and
+  announced by a live region (a status, since the selector's alert announces an Alert Group no longer offered).
+  `chain-play-timeline.tsx` — what it was played from and the number of moments, then the moments as a list, each "+N
+  min" with its time in the person's time zone and its lines, "Page not delivered" in the colour of errors, also at the
+  end of a Page's line, the Unclaimed moment placed by its time and the note of a chain that repeats without end.
+  `web/src/lib/chain-play.ts` — the formatting of "+N min" ("+1 h 5 min" past an hour), the words of every kind of
+  entry and of every reason in both languages, a Page's line with its own Mention and the people it would not reach
+  folded in, the line that a step Pages nobody before the skips of its people, the Start conversion from the person's
+  time zone (C-09.FR-17) with `fromLocalInput` of the Schedule pages, and the problems of a refused play. The
+  explanation of what playing is stands under the heading in `destination-test-panel.tsx`, which mounts the part after
+  the step-by-step test; `test-source-picker.tsx`'s `SeverityLevelPicker` takes a `hint`, which says here that it is the
+  level of the Alert Group the chains would run on.
 - **Permissions**: `destinations:test`, which only Admins have; absent without it. The link to the Escalation chains of
   "No Escalation chain Pages in this Destination." is shown with `escalation-chains:write`.
 - **Texts** (EN / RU; a missing key fails CI): "Escalation chains" / «Цепочки эскалации»; "All chains" / «Все цепочки»;
@@ -126,15 +134,15 @@ on the Route and Destination `s238-phone`, so that it needs no person, Schedule 
    "critical". Expect "devops · Route Infrastructure" and "payments · Team payments" offered, with "Pages in the Threads
    of infra-critical and infra-notice" and "Pages in the Threads of infra-critical".
 2. Choose "All chains", "Start from" a Saturday at 03:00, press "Play". Expect the request without `plays`, "Played:
-   Example · Severity level: critical · Start: Sat, …, 03:00 · 3 moments" and the timeline: "+0 min" with "devops ·
-   Step 1 · would Page @s238-ivan (On-call of devops, Main) normally in the Threads of infra-critical and infra-notice",
-   "devops · Step 1 · would mention @s238-ivan by their normal Notification rule in the Threads of infra-critical and
-   infra-notice" and "payments · Step 1 · skipped: only during Working hours"; "+10 min" with "devops · Step 3 · would
-   call @s238-ivan through Example Gateway by their important Notification rule", "payments · Step 3 · would Page
-   @s238-petr importantly in the Threads of infra-critical", "payments · Step 3 · would mention @s238-petr by their
-   important Notification rule …" and "payments · Step 3 · Page not delivered: @s238-petr has no linked Mattermost
-   account"; "+15 min" with petr's second Mention and its "Page not delivered"; "+25 min" with "the chains have run
-   out: Unclaimed". The spec compares the answer with `createDestinationChainPlay` called with the same body through
+   Example · Severity level: critical · Start: Sat, …, 03:00 · 3 moments" and the timeline, one line for each Page as
+   C-42 scenario 5 writes it: "+0 min" with "devops · Step 1 · would Page @s238-ivan (On-call of devops, Main) normally
+   in the Threads of infra-critical and infra-notice" and "payments · Step 1 · skipped: only during Working hours";
+   "+10 min" with "devops · Step 3 · would call @s238-ivan through Example Gateway by their important Notification
+   rule" and "payments · Step 3 · would Page @s238-petr importantly in the Threads of infra-critical: Page not
+   delivered, @s238-petr has no linked Mattermost account"; "+15 min" with petr's second Mention, "payments · Step 3 ·
+   would mention @s238-petr by their important Notification rule in the Threads of infra-critical", and "payments ·
+   Step 3 · Page not delivered: @s238-petr has no linked Mattermost account"; "+25 min" with "the chains have run out:
+   Unclaimed". The spec compares the answer with `createDestinationChainPlay` called with the same body through
    the API, as `curl -s -X POST "${A[@]}" $API/destinations/$D/chain-plays …` would.
 3. Limit Main to the weekdays, which leaves the Saturday without its member: expect "devops · Step 1 · skipped: a gap
    in the Schedule" (and Step 3 at "+10 min"); the spec restores Main. Set "Start from" to "Now": the request has no
@@ -150,7 +158,9 @@ on the Route and Destination `s238-phone`, so that it needs no person, Schedule 
    Route `s238-search` naming infra-critical and devops, devops is offered from each Route: "All chains" plays it once,
    and devops checked from both is refused with "A chain is chosen twice, from two Routes: …" at the form, the timeline
    kept; a `403` of the operation, answered by the spec's route, shows "You do not have permission to do this." and
-   keeps it too.
+   keeps it too; another Severity level clears the problem and keeps the timeline; a `500` of the offers' read,
+   answered by the spec's route, shows "Something went wrong. Try again." in the list and in a live region (`status`),
+   with "Play" disabled.
 7. At 360 px: the timeline is a list, no horizontal scrolling, the controls reachable by touch. Switch to Russian: the
    Russian texts and plurals («3 момента», «ещё 2 прохода»).
 
