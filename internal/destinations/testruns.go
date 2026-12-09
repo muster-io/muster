@@ -605,13 +605,17 @@ func (t *TestRuns) people(ctx context.Context, q RunQueries, d Destination, rn *
 
 // absent reads, through q, the people whom a Mention of a step of the plan p in d would not reach for being outside its
 // discussion group: those the last check of a Telegram Destination saw outside it, for a step whose Mentions stand in
-// a comment there (inDiscussionGroup); none for any other step.
+// a comment there (inDiscussionGroup); none for any other step. A Destination deleted since the step read it is
+// ErrNotFound, as the next call's read of it is: the step sends nothing.
 func (t *TestRuns) absent(ctx context.Context, q RunQueries, d Destination, p delivery.StepPlan) ([]int64, error) {
 	if !inDiscussionGroup(d.Type, p) {
 		return nil, nil
 	}
 	ids, err := q.GetTestRunAbsentUsers(ctx, dbgen.GetTestRunAbsentUsersParams{OrgID: t.s.orgID, ID: d.ID})
-	if err != nil {
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, fmt.Errorf("destination %s was deleted: %w", d.PublicID, ErrNotFound)
+	case err != nil:
 		return nil, fmt.Errorf("read who is outside the discussion group of destination %s: %w", d.PublicID, err)
 	}
 	return ids, nil
