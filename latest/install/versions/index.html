@@ -3309,8 +3309,47 @@ writes the table. It runs in one transaction under a <code>lock_timeout</code> o
 minutes; a failure leaves nothing of it, but the schema recorded as dirty at version 63. To recover, with the same
 database role as Muster, run <code>UPDATE schema_migrations SET version = 62, dirty = false;</code> and start the replica
 again, or run <code>muster migrate</code>.</p>
-<p>A 0.2.2 replica that starts after this migration refuses schema 63 with <code>schema_too_new</code>, so going back to 0.2.2
-needs the database backup taken before the upgrade, as <a href="../../operations/upgrades/">Upgrades</a> describes.</p>
+<p>Migration 0064 adds the start and the end of each Maintenance window as timers that any replica fires, and the
+work rows they leave for the window's Alert Groups, none after the upgrade; windows opened on an earlier <code>edge</code>
+image get the timers of their start and their end, unless they were closed early or already released. It is
+expand only: a 0.2.2 replica that still runs during a rolling update neither writes nor claims them, as it claims
+only the kinds it knows. It runs in three transactions under a <code>lock_timeout</code> of 5 seconds: the first adds the
+columns, the unique indexes and the new CHECKs of <code>timers</code> and <code>open_group_updates</code>, the second validates them,
+the third drops the CHECKs they replace. The first builds a unique index on <code>timers</code> while it holds the table's
+lock, for at most its <code>statement_timeout</code> of 5 minutes, so an installation with a large <code>timers</code> table can expect
+its timers to pause briefly while it runs. A failure leaves the schema recorded as dirty at version 64. To
+recover, with the same database role as Muster:</p>
+<ol>
+<li>
+<p>Check whether the first transaction took effect:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="k">count</span><span class="p">(</span><span class="o">*</span><span class="p">)</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">information_schema</span><span class="p">.</span><span class="n">columns</span>
+<span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">table_schema</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">current_schema</span><span class="p">()</span><span class="w"> </span><span class="k">AND</span><span class="w"> </span><span class="k">table_name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'timers'</span><span class="w"> </span><span class="k">AND</span><span class="w"> </span><span class="k">column_name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'maintenance_window_id'</span><span class="p">;</span>
+</code></pre></div>
+</li>
+<li>
+<p>If it returns 0, clear the failed attempt: <code>UPDATE schema_migrations SET version = 63, dirty = false;</code>.</p>
+</li>
+<li>
+<p>If it returns 1, finish the second and the third transactions and clear the mark:</p>
+<div class="highlight"><pre><span></span><code><span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">timers</span><span class="w"> </span><span class="n">VALIDATE</span><span class="w"> </span><span class="k">CONSTRAINT</span><span class="w"> </span><span class="n">timers_maintenance_window_id_fkey</span><span class="p">;</span>
+<span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">timers</span><span class="w"> </span><span class="n">VALIDATE</span><span class="w"> </span><span class="k">CONSTRAINT</span><span class="w"> </span><span class="n">timers_kind_v4_check</span><span class="p">;</span>
+<span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">timers</span><span class="w"> </span><span class="n">VALIDATE</span><span class="w"> </span><span class="k">CONSTRAINT</span><span class="w"> </span><span class="n">timers_subject_v4_check</span><span class="p">;</span>
+<span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">open_group_updates</span><span class="w"> </span><span class="n">VALIDATE</span><span class="w"> </span><span class="k">CONSTRAINT</span><span class="w"> </span><span class="n">open_group_updates_maintenance_window_id_fkey</span><span class="p">;</span>
+<span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">open_group_updates</span><span class="w"> </span><span class="n">VALIDATE</span><span class="w"> </span><span class="k">CONSTRAINT</span><span class="w"> </span><span class="n">open_group_updates_kind_v10_check</span><span class="p">;</span>
+<span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">open_group_updates</span><span class="w"> </span><span class="n">VALIDATE</span><span class="w"> </span><span class="k">CONSTRAINT</span><span class="w"> </span><span class="n">open_group_updates_maintenance_window_scope_check</span><span class="p">;</span>
+<span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">open_group_updates</span><span class="w"> </span><span class="n">VALIDATE</span><span class="w"> </span><span class="k">CONSTRAINT</span><span class="w"> </span><span class="n">open_group_updates_cause_check</span><span class="p">;</span>
+<span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">timers</span><span class="w"> </span><span class="k">DROP</span><span class="w"> </span><span class="k">CONSTRAINT</span><span class="w"> </span><span class="k">IF</span><span class="w"> </span><span class="k">EXISTS</span><span class="w"> </span><span class="n">timers_kind_v3_check</span><span class="p">;</span>
+<span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">timers</span><span class="w"> </span><span class="k">DROP</span><span class="w"> </span><span class="k">CONSTRAINT</span><span class="w"> </span><span class="k">IF</span><span class="w"> </span><span class="k">EXISTS</span><span class="w"> </span><span class="n">timers_subject_v3_check</span><span class="p">;</span>
+<span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">open_group_updates</span><span class="w"> </span><span class="k">DROP</span><span class="w"> </span><span class="k">CONSTRAINT</span><span class="w"> </span><span class="k">IF</span><span class="w"> </span><span class="k">EXISTS</span><span class="w"> </span><span class="n">open_group_updates_kind_v9_check</span><span class="p">;</span>
+<span class="k">UPDATE</span><span class="w"> </span><span class="n">schema_migrations</span><span class="w"> </span><span class="k">SET</span><span class="w"> </span><span class="n">dirty</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">false</span><span class="p">;</span>
+</code></pre></div>
+</li>
+<li>
+<p>Start the 0.2.3 replica again, or run <code>muster migrate</code>.</p>
+</li>
+</ol>
+<p>A 0.2.2 replica that starts after these migrations refuses schema 64 with <code>schema_too_new</code>, so going back to
+0.2.2 needs the database backup taken before the upgrade, as <a href="../../operations/upgrades/">Upgrades</a> describes.</p>
 </dd>
 <dt>0.2.2</dt>
 <dd>Migration 0062 adds the message layout of a Route's own, <code>routes.message_layout</code>, null on every existing Route,

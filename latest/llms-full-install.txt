@@ -649,8 +649,45 @@ while the schema is still dirty.
     database role as Muster, run `UPDATE schema_migrations SET version = 62, dirty = false;` and start the replica
     again, or run `muster migrate`.
 
-    A 0.2.2 replica that starts after this migration refuses schema 63 with `schema_too_new`, so going back to 0.2.2
-    needs the database backup taken before the upgrade, as [Upgrades](https://muster-io.github.io/muster/latest/operations/upgrades.md) describes.
+    Migration 0064 adds the start and the end of each Maintenance window as timers that any replica fires, and the
+    work rows they leave for the window's Alert Groups, none after the upgrade; windows opened on an earlier `edge`
+    image get the timers of their start and their end, unless they were closed early or already released. It is
+    expand only: a 0.2.2 replica that still runs during a rolling update neither writes nor claims them, as it claims
+    only the kinds it knows. It runs in three transactions under a `lock_timeout` of 5 seconds: the first adds the
+    columns, the unique indexes and the new CHECKs of `timers` and `open_group_updates`, the second validates them,
+    the third drops the CHECKs they replace. The first builds a unique index on `timers` while it holds the table's
+    lock, for at most its `statement_timeout` of 5 minutes, so an installation with a large `timers` table can expect
+    its timers to pause briefly while it runs. A failure leaves the schema recorded as dirty at version 64. To
+    recover, with the same database role as Muster:
+
+    1. Check whether the first transaction took effect:
+
+        ```sql
+        SELECT count(*) FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = 'timers' AND column_name = 'maintenance_window_id';
+        ```
+
+    2. If it returns 0, clear the failed attempt: `UPDATE schema_migrations SET version = 63, dirty = false;`.
+    3. If it returns 1, finish the second and the third transactions and clear the mark:
+
+        ```sql
+        ALTER TABLE timers VALIDATE CONSTRAINT timers_maintenance_window_id_fkey;
+        ALTER TABLE timers VALIDATE CONSTRAINT timers_kind_v4_check;
+        ALTER TABLE timers VALIDATE CONSTRAINT timers_subject_v4_check;
+        ALTER TABLE open_group_updates VALIDATE CONSTRAINT open_group_updates_maintenance_window_id_fkey;
+        ALTER TABLE open_group_updates VALIDATE CONSTRAINT open_group_updates_kind_v10_check;
+        ALTER TABLE open_group_updates VALIDATE CONSTRAINT open_group_updates_maintenance_window_scope_check;
+        ALTER TABLE open_group_updates VALIDATE CONSTRAINT open_group_updates_cause_check;
+        ALTER TABLE timers DROP CONSTRAINT IF EXISTS timers_kind_v3_check;
+        ALTER TABLE timers DROP CONSTRAINT IF EXISTS timers_subject_v3_check;
+        ALTER TABLE open_group_updates DROP CONSTRAINT IF EXISTS open_group_updates_kind_v9_check;
+        UPDATE schema_migrations SET dirty = false;
+        ```
+
+    4. Start the 0.2.3 replica again, or run `muster migrate`.
+
+    A 0.2.2 replica that starts after these migrations refuses schema 64 with `schema_too_new`, so going back to
+    0.2.2 needs the database backup taken before the upgrade, as [Upgrades](https://muster-io.github.io/muster/latest/operations/upgrades.md) describes.
 
 0.2.2
 :   Migration 0062 adds the message layout of a Route's own, `routes.message_layout`, null on every existing Route,
