@@ -1355,6 +1355,7 @@
         "repeats_other": "повторяет: ещё {{count}} прохода после первого, свёрнуты в эту строку",
         "skipped": "пропущен: {{reason}}",
         "skippedRuleCall": "пропущен звонок {{rule}}: {{reason}}",
+        "withNotReached": "{{page}}: {{notReached}}",
         "wouldCall": "позвонил бы {{person}} через {{gateway}}",
         "wouldCallGone": "позвонил бы {{person}} через шлюз, которого больше нет",
         "wouldMention": "упомянул бы {{person}}",
@@ -1376,6 +1377,12 @@
         "noRootMessage": "Призыв не доставлен {{person}}: в местах доставки цепочки нет корневого сообщения",
         "notDelivered": "Призыв не доставлен {{person}}: ни один ответ в треде не дошёл бы",
         "other": "Призыв не доставлен {{person}}: {{reason}}"
+      },
+      "notReachedFolded": {
+        "noAccountLink": "Призыв не доставлен, у {{person}} нет привязки к {{messenger}}",
+        "noRootMessage": "Призыв не доставлен {{person}}, в местах доставки цепочки нет корневого сообщения",
+        "notDelivered": "Призыв не доставлен {{person}}, ни один ответ в треде не дошёл бы",
+        "other": "Призыв не доставлен {{person}}, {{reason}}"
       },
       "offers": {
         "all": "Все цепочки",

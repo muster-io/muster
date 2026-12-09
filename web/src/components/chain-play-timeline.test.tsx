@@ -5,8 +5,9 @@
 // and how many moments it has, then the moments one under the other, "+N min" with the time in the person's time zone,
 // each entry after its chain and step — the Page of the On-call with its Schedule, normally, in the Threads of every
 // Destination of the chain, the action of a person's Notification rule, "would call @ivan through Phone gateway", a
-// step skipped outside Working hours and for a gap in the Schedule, "Page not delivered" with its reason —, and at the
-// end "the chains have run out: Unclaimed". A repeating chain folds its passes after the first into one line with
+// step skipped outside Working hours and for a gap in the Schedule, "Page not delivered" with its reason at the end of
+// the Page's line, as C-42 scenario 5 writes it, or on a line of its own after a later Mention —, and at the end "the
+// chains have run out: Unclaimed". A repeating chain folds its passes after the first into one line with
 // their count and, repeating without end, says so. In English and Russian, with the Russian plurals.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -100,15 +101,12 @@ describe("the timeline", () => {
       [
         "+0 min · Sat 03:00",
         "devops · Step 1 · would Page @ivan (On-call of devops, Main) normally in the Threads of infra-critical and infra-notice",
-        "devops · Step 1 · would mention @ivan by their normal Notification rule in the Threads of infra-critical and infra-notice",
         "payments · Step 1 · skipped: only during Working hours",
       ],
       [
         "+10 min · Sat 03:10",
         "devops · Step 3 · would call @ivan through Phone gateway by their important Notification rule",
-        "payments · Step 3 · would Page @petr importantly in the Threads of infra-critical",
-        "payments · Step 3 · would mention @petr by their important Notification rule in the Threads of infra-critical",
-        "payments · Step 3 · Page not delivered: @petr has no linked Mattermost account",
+        "payments · Step 3 · would Page @petr importantly in the Threads of infra-critical: Page not delivered, @petr has no linked Mattermost account",
       ],
       [
         "+15 min · Sat 03:15",
@@ -117,11 +115,21 @@ describe("the timeline", () => {
       ],
       ["+25 min · Sat 03:25", "the chains have run out: Unclaimed"],
     ]);
-    // The kinds are told apart for the eye: skips muted, a Page not delivered in the colour of errors.
+    // The kinds are told apart for the eye: skips muted, a Page not delivered in the colour of errors — at the end of
+    // the Page's line, or on a line of its own after a later Mention.
     const entries = page.getByTestId("chain-play-entry");
-    await expect.element(entries.nth(2)).toHaveAttribute("data-kind", "skipped");
-    await expect.element(entries.nth(6)).toHaveAttribute("data-kind", "not_reached");
-    await expect.element(entries.nth(6)).toHaveClass(/text-destructive/);
+    await expect.element(entries.nth(1)).toHaveAttribute("data-kind", "skipped");
+    await expect.element(entries.nth(1)).toHaveClass(/text-muted-foreground/);
+    await expect.element(entries.nth(3)).toHaveAttribute("data-kind", "page");
+    await expect.element(entries.nth(3)).not.toHaveClass(/text-destructive/);
+    const folded = entries.nth(3).getByTestId("chain-play-not-delivered");
+    await expect.element(folded).toHaveClass(/text-destructive/);
+    expect(folded.element().textContent).toBe(
+      "Page not delivered, @petr has no linked Mattermost account",
+    );
+    expect(document.querySelectorAll('[data-testid="chain-play-not-delivered"]')).toHaveLength(1);
+    await expect.element(entries.nth(5)).toHaveAttribute("data-kind", "not_reached");
+    await expect.element(entries.nth(5)).toHaveClass(/text-destructive/);
     await expect.element(page.getByTestId("chain-play-without-end")).not.toBeInTheDocument();
   });
 
@@ -169,12 +177,21 @@ describe("the timeline", () => {
       .toHaveTextContent(
         "Проиграно: Пример · уровень важности: critical · начало: сб, 12 дек., 03:00 · 3 момента",
       );
-    expect(moments()[0]).toEqual([
-      "+0 мин · сб 03:00",
-      "devops · Шаг 1 · вызвал бы @ivan (дежурный команды devops, Main) обычно в тредах infra-critical и infra-notice",
-      "devops · Шаг 1 · упомянул бы @ivan по обычному правилу уведомлений в тредах infra-critical и infra-notice",
-      "payments · Шаг 1 · пропущен: только в рабочее время",
+    expect(moments().slice(0, 2)).toEqual([
+      [
+        "+0 мин · сб 03:00",
+        "devops · Шаг 1 · вызвал бы @ivan (дежурный команды devops, Main) обычно в тредах infra-critical и infra-notice",
+        "payments · Шаг 1 · пропущен: только в рабочее время",
+      ],
+      [
+        "+10 мин · сб 03:10",
+        "devops · Шаг 3 · позвонил бы @ivan через Phone gateway по важному правилу уведомлений",
+        "payments · Шаг 3 · вызвал бы @petr важно в тредах infra-critical: Призыв не доставлен, у @petr нет привязки к Mattermost",
+      ],
     ]);
+    expect(page.getByTestId("chain-play-not-delivered").element().textContent).toBe(
+      "Призыв не доставлен, у @petr нет привязки к Mattermost",
+    );
     expect(moments().at(-1)).toEqual([
       "+25 мин · сб 03:25",
       "цепочки закончились: не взята в работу",

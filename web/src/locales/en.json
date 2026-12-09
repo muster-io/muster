@@ -1295,6 +1295,7 @@
         "repeats_other": "repeats: {{count}} more passes after the first, folded into this line",
         "skipped": "skipped: {{reason}}",
         "skippedRuleCall": "skipped the call {{rule}}: {{reason}}",
+        "withNotReached": "{{page}}: {{notReached}}",
         "wouldCall": "would call {{person}} through {{gateway}}",
         "wouldCallGone": "would call {{person}} through a gateway that is gone",
         "wouldMention": "would mention {{person}}",
@@ -1314,6 +1315,12 @@
         "noRootMessage": "Page not delivered to {{person}}: no Root message in the chain's Destinations",
         "notDelivered": "Page not delivered to {{person}}: no Thread reply would reach them",
         "other": "Page not delivered to {{person}}: {{reason}}"
+      },
+      "notReachedFolded": {
+        "noAccountLink": "Page not delivered, {{person}} has no linked {{messenger}} account",
+        "noRootMessage": "Page not delivered to {{person}}, no Root message in the chain's Destinations",
+        "notDelivered": "Page not delivered to {{person}}, no Thread reply would reach them",
+        "other": "Page not delivered to {{person}}, {{reason}}"
       },
       "offers": {
         "all": "All chains",
