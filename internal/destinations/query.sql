@@ -483,9 +483,12 @@ ORDER BY g.public_id;
 
 -- GetTestRunUser reads the User who runs a test of the Destination: their display name and the username of their
 -- Account link in the Destination's identity space — every Telegram link for a Telegram Destination, the links through
--- its Connection otherwise — if they have one.
+-- its Connection otherwise — if they have one; an outgoing webhook, which takes every person as data, names them by
+-- their login, linked or not (C-15.FR-11).
 -- name: GetTestRunUser :one
-SELECT u.name, coalesce(al.username, '')::text AS username, (al.user_id IS NOT NULL)::boolean AS linked
+SELECT u.name,
+       (CASE WHEN d.type = 'webhook' THEN u.login ELSE coalesce(al.username, '') END)::text AS username,
+       (al.user_id IS NOT NULL OR d.type = 'webhook')::boolean AS linked
 FROM users u
 JOIN destinations d ON d.org_id = u.org_id AND d.id = @destination_id
 LEFT JOIN account_links al ON al.org_id = u.org_id AND al.user_id = u.id AND al.messenger = d.type

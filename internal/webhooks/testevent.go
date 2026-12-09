@@ -115,7 +115,8 @@ func (t *Tester) event(ctx context.Context, in delivery.TestInput, tg target, re
 		return templateStep(StepEvent, red, RequestEvents, err), nil
 	}
 	p.view = view(p, red)
-	return t.send(ctx, in.Destination, tg, red, StepEvent, p, nil)
+	st, _, err := t.send(ctx, in.Destination, tg, red, StepEvent, newRequestID(), p, nil)
+	return st, err
 }
 
 // eventRequest renders the URL and the headers of the events mode with the Destination's Secrets around body.
@@ -161,22 +162,30 @@ func (t *Tester) create(ctx context.Context, in delivery.TestInput, tg target, r
 	p.view = view(p, red)
 	if shown, err := (renderer{sandbox: t.Adapter.Sandbox, fill: masked}).request(RequestCreate, rt,
 		t.requestData(in, RequestCreate)); err == nil {
-		p.view = view(prepared{method: shown.method, url: shown.url, header: shown.header, body: shown.body}, red)
-		if len(shown.body) > 0 && headerValue(shown.header, "Content-Type") == "" {
-			p.view.Headers = append(p.view.Headers, [2]string{"Content-Type", "application/json"})
-		}
+		p.view = shownView(shown, red)
 	}
-	return t.send(ctx, in.Destination, tg, red, StepCreate, p, rt.Extract)
+	st, _, err := t.send(ctx, in.Destination, tg, red, StepCreate, newRequestID(), p, rt.Extract)
+	return st, err
 }
 
-// send signs p and sends it once on the interactive path, within the budget, and shows the result: the request with
-// its signature headers, the status and the start of the body of the answer, masked, and the values the rules extract
-// from a successful answer, which are stored nowhere.
-func (t *Tester) send(ctx context.Context, d delivery.Destination, tg target, red redactor, name string, p prepared,
-	rules []ExtractionRule) (delivery.TestStep, error) {
+// shownView is the request b rendered for a test to show, masked, with the Content-Type a body without one is sent
+// with.
+func shownView(b built, red redactor) *delivery.TestRequest {
+	v := view(prepared{method: b.method, url: b.url, header: b.header, body: b.body}, red)
+	if len(b.body) > 0 && headerValue(b.header, "Content-Type") == "" {
+		v.Headers = append(v.Headers, [2]string{"Content-Type", "application/json"})
+	}
+	return v
+}
+
+// send signs p with the webhook-id id and sends it once on the interactive path, within the budget, and shows the
+// result: the request with its signature headers, the status and the start of the body of the answer, masked, and the
+// values the rules extract from a successful answer, masked; it also returns them as they are, which a test stores
+// nowhere and a step of a test run keeps for its next steps.
+func (t *Tester) send(ctx context.Context, d delivery.Destination, tg target, red redactor, name, id string,
+	p prepared, rules []ExtractionRule) (delivery.TestStep, map[string]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, t.budget())
 	defer cancel()
-	id := newRequestID()
 	var res outbound.Result
 	var sendErr error
 	var header http.Header
@@ -205,7 +214,7 @@ func (t *Tester) send(ctx context.Context, d delivery.Destination, tg target, re
 		}))
 	st, err := delivery.Step(name, out, err, t.Adapter.Network.Real.Now().Sub(start))
 	if err != nil {
-		return delivery.TestStep{}, err
+		return delivery.TestStep{}, nil, err
 	}
 	st.Request = p.view
 	for _, h := range []string{HeaderID, HeaderTimestamp, HeaderSignature} {
@@ -222,14 +231,15 @@ func (t *Tester) send(ctx context.Context, d delivery.Destination, tg target, re
 		}
 	}
 	st.ResponseBody = delivery.ResponseText(res.Body, red.redact)
+	var values map[string]string
 	if st.OK() && len(rules) > 0 {
-		values, _ := extract(res.Body, rules)
+		values, _ = extract(res.Body, rules)
 		st.Extracted = make(map[string]string, len(values))
 		for k, v := range values {
 			st.Extracted[k] = red.redact(v)
 		}
 	}
-	return st, nil
+	return st, values, nil
 }
 
 // templateStep is the step name whose request template failed: nothing was sent.
@@ -287,11 +297,19 @@ func orNoLabels(m map[string]string) map[string]string {
 }
 
 // body is the body of an events-mode request about the source of in: the event, its sequence, and test for the test
-// event. A test or preview event is Quiet and mentions nobody; its actor is the person who started the test. The
-// source names no Teams and no Assignees, so its teams and assignees are empty lists, as WebhookAlertGroup requires.
+// event, at the business clock's now.
 func (t *Tester) body(ctx context.Context, in delivery.TestInput, event string, seq int64, test bool) ([]byte, error) {
-	src := in.Source
-	ag := AlertGroup{Number: src.Number, ID: src.PublicID, Title: src.Title, Status: src.Status,
+	return t.eventBody(in.Source, t.actor(ctx, in.Actor), nil, event, seq, test,
+		t.Adapter.Service.cfg.Business.Now())
+}
+
+// eventBody is the body of an events-mode request about src by actor, with its Owner owner, nil for none: the event,
+// its sequence, test for an event of a Destination test or a test run, and when it occurred. A test or preview event is
+// Quiet and mentions nobody. The source names no Teams and no Assignees, so its teams and assignees are empty lists,
+// as WebhookAlertGroup requires.
+func (t *Tester) eventBody(src *messages.Source, actor Actor, owner *User, event string, seq int64, test bool,
+	at time.Time) ([]byte, error) {
+	ag := AlertGroup{Number: src.Number, ID: src.PublicID, Title: src.Title, Status: src.Status, Owner: owner,
 		Route: RouteRef{ID: src.Route.PublicID, Name: src.Route.Name}, Urgent: src.Urgent,
 		SeverityLevel: src.SeverityLevel, StartedAt: src.StartedAt.UTC(), SnoozeUntil: utc(src.SnoozeUntil),
 		ReopenCount: src.ReopenCount, URL: t.Data.GroupURL(src.PublicID), Teams: []Team{}, Assignees: []Assignee{}}
@@ -322,10 +340,8 @@ func (t *Tester) body(ctx context.Context, in delivery.TestInput, event string, 
 		}
 		alerts = append(alerts, out)
 	}
-	actor := t.actor(ctx, in.Actor)
 	return json.Marshal(Body{Version: BodyVersion, Event: event, Notify: false, Mentions: []MentionTarget{},
-		Sequence: seq, OccurredAt: t.Adapter.Service.cfg.Business.Now().UTC(), Actor: actor, AlertGroup: ag,
-		Alerts: alerts, Test: test})
+		Sequence: seq, OccurredAt: at.UTC(), Actor: actor, AlertGroup: ag, Alerts: alerts, Test: test})
 }
 
 // actor is the person who started a test as the test event names them; without the main pool, or when they cannot be

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/muster-io/muster/internal/delivery"
+	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messages"
 )
@@ -16,7 +17,9 @@ import (
 // TestStepPlans is C-42.FR-2 with the Loud and Quiet table: created posts the Root message Loud for new_alert_group;
 // new_alert edits it and replies Loud for new_alerts; acknowledge, snooze, resolve and unresolve are Quiet edits; the
 // Reminder replies Loud to the Owner and the Takeover edits and replies Loud to the previous Owner; every step of a run
-// has a plan, in their order, and nothing else does.
+// has a plan, in their order, and nothing else does. Each stands for the lifecycle event whose name an outgoing
+// webhook's event carries (C-15.FR-2): created, alerts_added, acknowledged, reminder, takeover, snoozed, resolved and
+// unresolved.
 func TestStepPlans(t *testing.T) {
 	want := []struct {
 		root     delivery.RootChange
@@ -24,21 +27,24 @@ func TestStepPlans(t *testing.T) {
 		loud     bool
 		mentions []string
 		first    string
+		event    groups.Event
 	}{
-		{delivery.RootCreate, false, true, []string{mentions.KindNewAlertGroup}, delivery.RequestMessage},
-		{delivery.RootEdit, true, true, []string{mentions.KindNewAlerts}, delivery.RequestUpdate},
-		{delivery.RootEdit, false, false, nil, delivery.RequestUpdate},
-		{delivery.RootNone, true, true, []string{mentions.Owner}, delivery.RequestReply},
-		{delivery.RootEdit, true, true, []string{mentions.PreviousOwner}, delivery.RequestUpdate},
-		{delivery.RootEdit, false, false, nil, delivery.RequestUpdate},
-		{delivery.RootEdit, false, false, nil, delivery.RequestUpdate},
-		{delivery.RootEdit, false, false, nil, delivery.RequestUpdate},
+		{delivery.RootCreate, false, true, []string{mentions.KindNewAlertGroup}, delivery.RequestMessage,
+			groups.EventCreated},
+		{delivery.RootEdit, true, true, []string{mentions.KindNewAlerts}, delivery.RequestUpdate,
+			groups.EventAlertsAdded},
+		{delivery.RootEdit, false, false, nil, delivery.RequestUpdate, groups.EventAcknowledged},
+		{delivery.RootNone, true, true, []string{mentions.Owner}, delivery.RequestReply, groups.EventReminder},
+		{delivery.RootEdit, true, true, []string{mentions.PreviousOwner}, delivery.RequestUpdate, groups.EventTakeover},
+		{delivery.RootEdit, false, false, nil, delivery.RequestUpdate, groups.EventSnoozed},
+		{delivery.RootEdit, false, false, nil, delivery.RequestUpdate, groups.EventResolved},
+		{delivery.RootEdit, false, false, nil, delivery.RequestUpdate, groups.EventUnresolved},
 	}
 	for i, step := range messages.TestRunSteps {
 		p, ok := delivery.PlanOf(step)
 		w := want[i]
 		if !ok || p.Root != w.root || p.Reply != w.reply || p.Loud != w.loud || !slices.Equal(p.Mentions, w.mentions) ||
-			p.FirstRequest() != w.first {
+			p.FirstRequest() != w.first || p.Event != w.event {
 			t.Errorf("%s: %+v, first request %s", step, p, p.FirstRequest())
 		}
 	}

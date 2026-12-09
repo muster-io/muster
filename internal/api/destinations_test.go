@@ -1918,6 +1918,22 @@ func TestDestinationTestRunsAPI(t *testing.T) {
 	if !slices.Equal(fr.calls, want) {
 		t.Errorf("calls %v", fr.calls)
 	}
+	// An outgoing webhook's step names its requests as the webhook does and shows the values "create" extracted; what
+	// its Stepper keeps for the next step never shows.
+	fr.step = destinations.TestRunStep{Name: messages.StepCreated, MadeAt: t0, Buttons: []delivery.StepButton{},
+		Requests: []delivery.TestStep{{Name: delivery.RequestEvent, ErrorClass: delivery.ClassNone},
+			{Name: delivery.RequestCreate, ErrorClass: delivery.ClassNone, Extracted: map[string]string{"id": "m1"}}},
+		State: json.RawMessage(`{"values":{"id":"kept-value"}}`)}
+	a = x.as(t, destinationsTester, http.MethodPost, base+"/DTAAAAAAAAAAA1/steps", "")
+	step = gen.DestinationTestStepResult{}
+	decodeInto(t, a, &step)
+	if a.status != http.StatusCreated || len(step.Requests) != 2 ||
+		step.Requests[0].Name != gen.TestRunRequestName("event") || step.Requests[0].Extracted != nil ||
+		step.Requests[1].Name != gen.TestRunRequestName("create") || step.Requests[1].Extracted == nil ||
+		(*step.Requests[1].Extracted)["id"] != "m1" || strings.Contains(string(a.body), "kept-value") ||
+		strings.Contains(string(a.body), `"state"`) {
+		t.Errorf("a webhook step = %d %s", a.status, a.body)
+	}
 	// A type without a Stepper is 501; an ended run is 404, on every operation.
 	fr.err = destinations.ErrNoTester
 	for _, c := range []struct{ method, path, body string }{{http.MethodPost, base, `{"source":{"kind":"example"}}`},
