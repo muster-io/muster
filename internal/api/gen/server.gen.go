@@ -617,6 +617,24 @@ func (e ChainPlayEntryKind) Valid() bool {
 	}
 }
 
+// Defines values for ChainPlayOriginKind.
+const (
+	ChainPlayOriginKindRoute ChainPlayOriginKind = "route"
+	ChainPlayOriginKindTeam  ChainPlayOriginKind = "team"
+)
+
+// Valid indicates whether the value is a known member of the ChainPlayOriginKind enum.
+func (e ChainPlayOriginKind) Valid() bool {
+	switch e {
+	case ChainPlayOriginKindRoute:
+		return true
+	case ChainPlayOriginKindTeam:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ChainPlayReason.
 const (
 	ChainPlayReasonDestinationDeleted    ChainPlayReason = "destination_deleted"
@@ -5357,6 +5375,24 @@ func (e GetAlertGroupTimelineParamsOrder) Valid() bool {
 	}
 }
 
+// Defines values for ListDestinationChainPlayOffersParamsSourceKind.
+const (
+	ListDestinationChainPlayOffersParamsSourceKindAlertGroup ListDestinationChainPlayOffersParamsSourceKind = "alert_group"
+	ListDestinationChainPlayOffersParamsSourceKindExample    ListDestinationChainPlayOffersParamsSourceKind = "example"
+)
+
+// Valid indicates whether the value is a known member of the ListDestinationChainPlayOffersParamsSourceKind enum.
+func (e ListDestinationChainPlayOffersParamsSourceKind) Valid() bool {
+	switch e {
+	case ListDestinationChainPlayOffersParamsSourceKindAlertGroup:
+		return true
+	case ListDestinationChainPlayOffersParamsSourceKindExample:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ListIntegrationAlertsParamsSort.
 const (
 	LastSeenAt      ListIntegrationAlertsParamsSort = "last_seen_at"
@@ -6596,6 +6632,37 @@ type ChainPlayMoment struct {
 	OffsetSeconds int `json:"offset_seconds"`
 }
 
+// ChainPlayOffer A chain that would run on the Alert Group and Page in the Destination, with its origin and every Destination whose Threads its Pages would be made in, not only this one; played alone with `{chain_id, route_id}` or `{chain_id, team_id}` by the kind of its origin.
+type ChainPlayOffer struct {
+	Chain EntityRef `json:"chain"`
+
+	// Destinations The Destinations whose Threads the chain's Pages would be made in, as the play names them, by name; this one among them.
+	Destinations []ChainPlayDestination `json:"destinations"`
+
+	// Origin The Route or the Team whose naming of a chain makes it run (C-32.FR-4).
+	Origin ChainPlayOrigin `json:"origin"`
+}
+
+// ChainPlayOffers The Escalation chains a Destination would Page in (C-42.FR-7), for a source and a Severity level, computed and stored nowhere; complete and not paginated.
+type ChainPlayOffers struct {
+	// Items The offers by chain name, then the Routes before the Teams, each by name.
+	Items []ChainPlayOffer `json:"items"`
+
+	// SeverityLevel The Severity level the chains are offered for, the request's or else the source's.
+	SeverityLevel SeverityLevel `json:"severity_level"`
+}
+
+// ChainPlayOrigin The Route or the Team whose naming of a chain makes it run (C-32.FR-4).
+type ChainPlayOrigin struct {
+	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	Id   PublicId            `json:"id"`
+	Kind ChainPlayOriginKind `json:"kind"`
+	Name string              `json:"name"`
+}
+
+// ChainPlayOriginKind defines model for ChainPlayOrigin.Kind.
+type ChainPlayOriginKind string
+
 // ChainPlayReason Why a step or a person is skipped, the reasons of `escalation_step_skipped` (`EscalationSkipReason`, C-32.FR-14), or why a Mention would not reach a person (`not_reached`), those of `page_not_delivered` for a Page by Mention (`PageNotDeliveredReason`, C-32.FR-10) — no Root message (`no_root_message`), no Account link in the Identity space of any of the chain's Destinations (`no_account_link`), or every reply withheld or naming them by the plain name (`not_delivered`). Null for the other entries. Later versions add reasons; clients show an unknown one as it is.
 type ChainPlayReason string
 
@@ -6846,8 +6913,8 @@ type DestinationButtonSetSource string
 
 // DestinationChainPlayRequest defines model for DestinationChainPlayRequest.
 type DestinationChainPlayRequest struct {
-	// Plays The chains to play, each with the Route or the Team whose naming of it makes it run, which decides the Destinations of its Pages (C-32.FR-8). A chain named by several plays — by the Route and a Team — is played once with all of them, as an Alert Group runs it once (P-70); the same chain twice from one origin, or from two Routes, is refused with `422` `duplicate`.
-	Plays []ChainPlayChoice `json:"plays"`
+	// Plays The chains to play, each with the Route or the Team whose naming of it makes it run, which decides the Destinations of its Pages (C-32.FR-8). A chain named by several plays — by the Route and a Team — is played once with all of them, as an Alert Group runs it once (P-70); the same chain twice from one origin, or from two Routes, is refused with `422` `duplicate`. Left out, every chain that `listDestinationChainPlayOffers` offers for the same source and Severity level is played ("All chains"), read in the same transaction as the play; a chain offered from several Routes is then played once, from the source's Route where it is one of them, else from the first by name, since an Alert Group has one Route; more than 50 chains to play are refused with `422` `too_long` at `/plays`.
+	Plays *[]ChainPlayChoice `json:"plays,omitempty"`
 
 	// SeverityLevel The Severity level of the Alert Group the chains are played on, which their steps' Severity conditions are checked against; the source's when it is left out.
 	SeverityLevel *SeverityLevel `json:"severity_level,omitempty"`
@@ -13337,6 +13404,21 @@ type UpdateDestinationParams struct {
 	IfMatch IfMatch `json:"If-Match"`
 }
 
+// ListDestinationChainPlayOffersParams defines parameters for ListDestinationChainPlayOffers.
+type ListDestinationChainPlayOffersParams struct {
+	// SourceKind The kind of the source, as `TestSource.kind`.
+	SourceKind ListDestinationChainPlayOffersParamsSourceKind `form:"source_kind" json:"source_kind"`
+
+	// SourceAlertGroupId A recent Alert Group of one of the Destination's Routes, as `TestSource.alert_group_id`; required for `alert_group`, refused with `422` `required` at `/query/source_alert_group_id` when it is missing and `unknown_id` when it is no such Alert Group.
+	SourceAlertGroupId *string `form:"source_alert_group_id,omitempty" json:"source_alert_group_id,omitempty"`
+
+	// SeverityLevel The Severity level of the Alert Group, which the chains' Severity conditions are checked against; the source's when it is left out.
+	SeverityLevel *SeverityLevel `form:"severity_level,omitempty" json:"severity_level,omitempty"`
+}
+
+// ListDestinationChainPlayOffersParamsSourceKind defines parameters for ListDestinationChainPlayOffers.
+type ListDestinationChainPlayOffersParamsSourceKind string
+
 // DeleteDestinationSecretParams defines parameters for DeleteDestinationSecret.
 type DeleteDestinationSecretParams struct {
 	// IfMatch Optional ETag; when present and stale, the request gets `412`.
@@ -16313,6 +16395,9 @@ type ServerInterface interface {
 	// UpdateDestination Update Destination
 	// (PUT /destinations/{destination_id})
 	UpdateDestination(w http.ResponseWriter, r *http.Request, destinationId DestinationId, params UpdateDestinationParams)
+	// ListDestinationChainPlayOffers List the Escalation chains a Destination would Page in
+	// (GET /destinations/{destination_id}/chain-play-offers)
+	ListDestinationChainPlayOffers(w http.ResponseWriter, r *http.Request, destinationId DestinationId, params ListDestinationChainPlayOffersParams)
 	// CreateDestinationChainPlay Play Escalation chains
 	// (POST /destinations/{destination_id}/chain-plays)
 	CreateDestinationChainPlay(w http.ResponseWriter, r *http.Request, destinationId DestinationId)
@@ -19411,6 +19496,74 @@ func (siw *ServerInterfaceWrapper) UpdateDestination(w http.ResponseWriter, r *h
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.UpdateDestination(w, r, destinationId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListDestinationChainPlayOffers operation middleware
+func (siw *ServerInterfaceWrapper) ListDestinationChainPlayOffers(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "destination_id" -------------
+	var destinationId DestinationId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "destination_id", r.PathValue("destination_id"), &destinationId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "destination_id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListDestinationChainPlayOffersParams
+
+	// ------------- Required query parameter "source_kind" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "source_kind", r.URL.Query(), &params.SourceKind, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "source_kind"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "source_kind", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "source_alert_group_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "source_alert_group_id", r.URL.Query(), &params.SourceAlertGroupId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "source_alert_group_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "source_alert_group_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "severity_level" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "severity_level", r.URL.Query(), &params.SeverityLevel, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "severity_level"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "severity_level", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListDestinationChainPlayOffers(w, r, destinationId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -25426,6 +25579,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/destinations/{destination_id}/test-runs/{run_id}", wrapper.DeleteDestinationTestRun)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/destinations/{destination_id}/test-runs/{run_id}", wrapper.GetDestinationTestRun)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/destinations/{destination_id}/test-runs/{run_id}/steps", wrapper.CreateDestinationTestRunStep)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/destinations/{destination_id}/chain-play-offers", wrapper.ListDestinationChainPlayOffers)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/destinations/{destination_id}/chain-plays", wrapper.CreateDestinationChainPlay)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/destinations/{destination_id}/secrets", wrapper.ListDestinationSecrets)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/destinations/{destination_id}/secrets/{secret_name}", wrapper.DeleteDestinationSecret)
@@ -29906,6 +30060,128 @@ func (response UpdateDestination503ApplicationProblemPlusJSONResponse) VisitUpda
 		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
 	}
 	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDestinationChainPlayOffersRequestObject struct {
+	DestinationId DestinationId `json:"destination_id"`
+	Params        ListDestinationChainPlayOffersParams
+}
+
+type ListDestinationChainPlayOffersResponseObject interface {
+	VisitListDestinationChainPlayOffersResponse(w http.ResponseWriter) error
+}
+
+type ListDestinationChainPlayOffers200JSONResponse ChainPlayOffers
+
+func (response ListDestinationChainPlayOffers200JSONResponse) VisitListDestinationChainPlayOffersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDestinationChainPlayOffers400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ListDestinationChainPlayOffers400ApplicationProblemPlusJSONResponse) VisitListDestinationChainPlayOffersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDestinationChainPlayOffers401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListDestinationChainPlayOffers401ApplicationProblemPlusJSONResponse) VisitListDestinationChainPlayOffersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDestinationChainPlayOffers403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ListDestinationChainPlayOffers403ApplicationProblemPlusJSONResponse) VisitListDestinationChainPlayOffersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDestinationChainPlayOffers404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response ListDestinationChainPlayOffers404ApplicationProblemPlusJSONResponse) VisitListDestinationChainPlayOffersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDestinationChainPlayOffers422ApplicationProblemPlusJSONResponse struct {
+	UnprocessableApplicationProblemPlusJSONResponse
+}
+
+func (response ListDestinationChainPlayOffers422ApplicationProblemPlusJSONResponse) VisitListDestinationChainPlayOffersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDestinationChainPlayOffers429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response ListDestinationChainPlayOffers429ApplicationProblemPlusJSONResponse) VisitListDestinationChainPlayOffersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(429)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -49109,6 +49385,9 @@ type StrictServerInterface interface {
 	// UpdateDestination Update Destination
 	// (PUT /destinations/{destination_id})
 	UpdateDestination(ctx context.Context, request UpdateDestinationRequestObject) (UpdateDestinationResponseObject, error)
+	// ListDestinationChainPlayOffers List the Escalation chains a Destination would Page in
+	// (GET /destinations/{destination_id}/chain-play-offers)
+	ListDestinationChainPlayOffers(ctx context.Context, request ListDestinationChainPlayOffersRequestObject) (ListDestinationChainPlayOffersResponseObject, error)
 	// CreateDestinationChainPlay Play Escalation chains
 	// (POST /destinations/{destination_id}/chain-plays)
 	CreateDestinationChainPlay(ctx context.Context, request CreateDestinationChainPlayRequestObject) (CreateDestinationChainPlayResponseObject, error)
@@ -50809,6 +51088,33 @@ func (sh *strictHandler) UpdateDestination(w http.ResponseWriter, r *http.Reques
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(UpdateDestinationResponseObject); ok {
 		if err := validResponse.VisitUpdateDestinationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListDestinationChainPlayOffers operation middleware
+func (sh *strictHandler) ListDestinationChainPlayOffers(w http.ResponseWriter, r *http.Request, destinationId DestinationId, params ListDestinationChainPlayOffersParams) {
+	var request ListDestinationChainPlayOffersRequestObject
+
+	request.DestinationId = destinationId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ListDestinationChainPlayOffers(ctx, request.(ListDestinationChainPlayOffersRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListDestinationChainPlayOffers")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListDestinationChainPlayOffersResponseObject); ok {
+		if err := validResponse.VisitListDestinationChainPlayOffersResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

@@ -619,6 +619,24 @@ func (e ChainPlayEntryKind) Valid() bool {
 	}
 }
 
+// Defines values for ChainPlayOriginKind.
+const (
+	ChainPlayOriginKindRoute ChainPlayOriginKind = "route"
+	ChainPlayOriginKindTeam  ChainPlayOriginKind = "team"
+)
+
+// Valid indicates whether the value is a known member of the ChainPlayOriginKind enum.
+func (e ChainPlayOriginKind) Valid() bool {
+	switch e {
+	case ChainPlayOriginKindRoute:
+		return true
+	case ChainPlayOriginKindTeam:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ChainPlayReason.
 const (
 	ChainPlayReasonDestinationDeleted    ChainPlayReason = "destination_deleted"
@@ -5359,6 +5377,24 @@ func (e GetAlertGroupTimelineParamsOrder) Valid() bool {
 	}
 }
 
+// Defines values for ListDestinationChainPlayOffersParamsSourceKind.
+const (
+	ListDestinationChainPlayOffersParamsSourceKindAlertGroup ListDestinationChainPlayOffersParamsSourceKind = "alert_group"
+	ListDestinationChainPlayOffersParamsSourceKindExample    ListDestinationChainPlayOffersParamsSourceKind = "example"
+)
+
+// Valid indicates whether the value is a known member of the ListDestinationChainPlayOffersParamsSourceKind enum.
+func (e ListDestinationChainPlayOffersParamsSourceKind) Valid() bool {
+	switch e {
+	case ListDestinationChainPlayOffersParamsSourceKindAlertGroup:
+		return true
+	case ListDestinationChainPlayOffersParamsSourceKindExample:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ListIntegrationAlertsParamsSort.
 const (
 	LastSeenAt      ListIntegrationAlertsParamsSort = "last_seen_at"
@@ -6598,6 +6634,37 @@ type ChainPlayMoment struct {
 	OffsetSeconds int `json:"offset_seconds"`
 }
 
+// ChainPlayOffer A chain that would run on the Alert Group and Page in the Destination, with its origin and every Destination whose Threads its Pages would be made in, not only this one; played alone with `{chain_id, route_id}` or `{chain_id, team_id}` by the kind of its origin.
+type ChainPlayOffer struct {
+	Chain EntityRef `json:"chain"`
+
+	// Destinations The Destinations whose Threads the chain's Pages would be made in, as the play names them, by name; this one among them.
+	Destinations []ChainPlayDestination `json:"destinations"`
+
+	// Origin The Route or the Team whose naming of a chain makes it run (C-32.FR-4).
+	Origin ChainPlayOrigin `json:"origin"`
+}
+
+// ChainPlayOffers The Escalation chains a Destination would Page in (C-42.FR-7), for a source and a Severity level, computed and stored nowhere; complete and not paginated.
+type ChainPlayOffers struct {
+	// Items The offers by chain name, then the Routes before the Teams, each by name.
+	Items []ChainPlayOffer `json:"items"`
+
+	// SeverityLevel The Severity level the chains are offered for, the request's or else the source's.
+	SeverityLevel SeverityLevel `json:"severity_level"`
+}
+
+// ChainPlayOrigin The Route or the Team whose naming of a chain makes it run (C-32.FR-4).
+type ChainPlayOrigin struct {
+	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	Id   PublicId            `json:"id"`
+	Kind ChainPlayOriginKind `json:"kind"`
+	Name string              `json:"name"`
+}
+
+// ChainPlayOriginKind defines model for ChainPlayOrigin.Kind.
+type ChainPlayOriginKind string
+
 // ChainPlayReason Why a step or a person is skipped, the reasons of `escalation_step_skipped` (`EscalationSkipReason`, C-32.FR-14), or why a Mention would not reach a person (`not_reached`), those of `page_not_delivered` for a Page by Mention (`PageNotDeliveredReason`, C-32.FR-10) — no Root message (`no_root_message`), no Account link in the Identity space of any of the chain's Destinations (`no_account_link`), or every reply withheld or naming them by the plain name (`not_delivered`). Null for the other entries. Later versions add reasons; clients show an unknown one as it is.
 type ChainPlayReason string
 
@@ -6848,8 +6915,8 @@ type DestinationButtonSetSource string
 
 // DestinationChainPlayRequest defines model for DestinationChainPlayRequest.
 type DestinationChainPlayRequest struct {
-	// Plays The chains to play, each with the Route or the Team whose naming of it makes it run, which decides the Destinations of its Pages (C-32.FR-8). A chain named by several plays — by the Route and a Team — is played once with all of them, as an Alert Group runs it once (P-70); the same chain twice from one origin, or from two Routes, is refused with `422` `duplicate`.
-	Plays []ChainPlayChoice `json:"plays"`
+	// Plays The chains to play, each with the Route or the Team whose naming of it makes it run, which decides the Destinations of its Pages (C-32.FR-8). A chain named by several plays — by the Route and a Team — is played once with all of them, as an Alert Group runs it once (P-70); the same chain twice from one origin, or from two Routes, is refused with `422` `duplicate`. Left out, every chain that `listDestinationChainPlayOffers` offers for the same source and Severity level is played ("All chains"), read in the same transaction as the play; a chain offered from several Routes is then played once, from the source's Route where it is one of them, else from the first by name, since an Alert Group has one Route; more than 50 chains to play are refused with `422` `too_long` at `/plays`.
+	Plays *[]ChainPlayChoice `json:"plays,omitempty"`
 
 	// SeverityLevel The Severity level of the Alert Group the chains are played on, which their steps' Severity conditions are checked against; the source's when it is left out.
 	SeverityLevel *SeverityLevel `json:"severity_level,omitempty"`
@@ -13339,6 +13406,21 @@ type UpdateDestinationParams struct {
 	IfMatch IfMatch `json:"If-Match"`
 }
 
+// ListDestinationChainPlayOffersParams defines parameters for ListDestinationChainPlayOffers.
+type ListDestinationChainPlayOffersParams struct {
+	// SourceKind The kind of the source, as `TestSource.kind`.
+	SourceKind ListDestinationChainPlayOffersParamsSourceKind `form:"source_kind" json:"source_kind"`
+
+	// SourceAlertGroupId A recent Alert Group of one of the Destination's Routes, as `TestSource.alert_group_id`; required for `alert_group`, refused with `422` `required` at `/query/source_alert_group_id` when it is missing and `unknown_id` when it is no such Alert Group.
+	SourceAlertGroupId *string `form:"source_alert_group_id,omitempty" json:"source_alert_group_id,omitempty"`
+
+	// SeverityLevel The Severity level of the Alert Group, which the chains' Severity conditions are checked against; the source's when it is left out.
+	SeverityLevel *SeverityLevel `form:"severity_level,omitempty" json:"severity_level,omitempty"`
+}
+
+// ListDestinationChainPlayOffersParamsSourceKind defines parameters for ListDestinationChainPlayOffers.
+type ListDestinationChainPlayOffersParamsSourceKind string
+
 // DeleteDestinationSecretParams defines parameters for DeleteDestinationSecret.
 type DeleteDestinationSecretParams struct {
 	// IfMatch Optional ETag; when present and stale, the request gets `412`.
@@ -16689,9 +16771,16 @@ type ClientInterface interface {
 	// Corresponds with PUT /destinations/{destination_id} (the `UpdateDestination` operationId).
 	UpdateDestination(ctx context.Context, destinationId DestinationId, params *UpdateDestinationParams, body UpdateDestinationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListDestinationChainPlayOffers List the Escalation chains a Destination would Page in
+	//
+	// The chains that would run on an Alert Group of the source and the Severity level and Page in this Destination (C-42.FR-7) — the same offers, for the same source and Severity level, that `createDestinationChainPlay` plays when its `plays` are left out: each chain that a Route naming this Destination names and, where the source's Route delivers to the Teams from the label and runs their chains (for the example of a Destination that no Route names, where any Route does), each chain that a Team naming this Destination names, whose Severity condition the Severity level meets; and of those only a chain with a step that Pages by Mention whose Pages would be made in the Threads of this Destination, so that a chain that Pages only through a gateway, or only in other Destinations, is not offered. Each offer names its chain, its origin — the Route or the Team, whose id a play takes as `route_id` or `team_id` — and every Destination whose Threads its Pages would be made in, by name; a chain that several Routes or Teams name is offered once from each. The offers assume that the Alert Group reaches the Route, as the Destination's Route preview does: a Route's matchers and Minimum severity are those of the Alert Groups that arrive. The source is taken as `testDestination` takes it, flattened into `source_kind` and `source_alert_group_id`, whether or not a step-by-step test of the Destination is going on; the Severity level is the source's when it is left out. The offers read the Routes, the Teams, the chains and their Destinations as they are, in a read-only transaction, and store nothing; they are complete and not paginated.
+	//
+	// Corresponds with GET /destinations/{destination_id}/chain-play-offers (the `ListDestinationChainPlayOffers` operationId).
+	ListDestinationChainPlayOffers(ctx context.Context, destinationId DestinationId, params *ListDestinationChainPlayOffersParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// CreateDestinationChainPlayWithBody Play Escalation chains
 	//
-	// Plays the Escalation chains of `plays` from `start` — the business clock's now when it is left out, or any time before or after it, so that nights, weekends and Shifts can be checked — as they would run on an Alert Group of the source and the Severity level if nobody acknowledged, and answers the timeline at once (C-42.FR-8): each step with its number, whom it would Page — the On-call of a Schedule at that moment from its Result, chosen people, a Team or everyone in the chat —, normally or importantly, in the Threads of which Destinations of the chain, every one named and not only this one; each action of each person's Notification rule at its own moment; each person a Page would not reach and why; each skipped step and person with the reason of `escalation_step_skipped`; repeats, the passes after the first folded into one entry; a webhook step as the Destination it would send `escalation_webhook` to; and when the Alert Group would become Unclaimed. The source is taken as `testDestination` takes it, and the Severity level is the source's when it is left out; the Destination only chooses the source's Routes. Playing is only a computation: it runs in a read-only transaction, stores nothing — no run, step, timer, Page, Notification rule run or call —, sends nothing through a messenger, an outgoing webhook or a Notification gateway, records no Timeline entry, makes no Assignee, counts in no metric, moves neither the business nor the development clock, and is not recorded in the Audit log. A chain that does not exist, or that the Route or the Team given does not name, is refused with `422` `unknown_id` at its play; a start that is not a time with `400`.
+	// Plays the Escalation chains of `plays` — every chain that `listDestinationChainPlayOffers` offers for the same source and Severity level when `plays` is left out — from `start` — the business clock's now when it is left out, or any time before or after it, so that nights, weekends and Shifts can be checked — as they would run on an Alert Group of the source and the Severity level if nobody acknowledged, and answers the timeline at once (C-42.FR-8): overlapping chains on one timeline, ordered by moment and then by chain name; each step with its number and its chain, whom it would Page — the On-call of a Schedule at that moment from its Result, chosen people, a Team or everyone in the chat —, normally or importantly, in the Threads of which Destinations of the chain, every one named and not only this one; each action of each person's Notification rule at its own moment; each person a Page would not reach and why; each skipped step and person with the reason of `escalation_step_skipped`; repeats, the passes after the first folded into one entry; a webhook step as the Destination it would send `escalation_webhook` to; and when the Alert Group would become Unclaimed. The source is taken as `testDestination` takes it, and the Severity level is the source's when it is left out; the Destination only chooses the source's Routes. Playing is only a computation: it runs in a read-only transaction, stores nothing — no run, step, timer, Page, Notification rule run or call —, sends nothing through a messenger, an outgoing webhook or a Notification gateway, records no Timeline entry, makes no Assignee, counts in no metric, moves neither the business nor the development clock, posts nothing in the Thread of any Test message of a step-by-step test, and is not recorded in the Audit log. A chain that does not exist, or that the Route or the Team given does not name, is refused with `422` `unknown_id` at its play; a start that is not a time with `400`; with `plays` left out, more than 50 chains to play with `422` `too_long` at `/plays`, and no chain offered answers a timeline without moments.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -16700,7 +16789,7 @@ type ClientInterface interface {
 
 	// CreateDestinationChainPlay Play Escalation chains
 	//
-	// Plays the Escalation chains of `plays` from `start` — the business clock's now when it is left out, or any time before or after it, so that nights, weekends and Shifts can be checked — as they would run on an Alert Group of the source and the Severity level if nobody acknowledged, and answers the timeline at once (C-42.FR-8): each step with its number, whom it would Page — the On-call of a Schedule at that moment from its Result, chosen people, a Team or everyone in the chat —, normally or importantly, in the Threads of which Destinations of the chain, every one named and not only this one; each action of each person's Notification rule at its own moment; each person a Page would not reach and why; each skipped step and person with the reason of `escalation_step_skipped`; repeats, the passes after the first folded into one entry; a webhook step as the Destination it would send `escalation_webhook` to; and when the Alert Group would become Unclaimed. The source is taken as `testDestination` takes it, and the Severity level is the source's when it is left out; the Destination only chooses the source's Routes. Playing is only a computation: it runs in a read-only transaction, stores nothing — no run, step, timer, Page, Notification rule run or call —, sends nothing through a messenger, an outgoing webhook or a Notification gateway, records no Timeline entry, makes no Assignee, counts in no metric, moves neither the business nor the development clock, and is not recorded in the Audit log. A chain that does not exist, or that the Route or the Team given does not name, is refused with `422` `unknown_id` at its play; a start that is not a time with `400`.
+	// Plays the Escalation chains of `plays` — every chain that `listDestinationChainPlayOffers` offers for the same source and Severity level when `plays` is left out — from `start` — the business clock's now when it is left out, or any time before or after it, so that nights, weekends and Shifts can be checked — as they would run on an Alert Group of the source and the Severity level if nobody acknowledged, and answers the timeline at once (C-42.FR-8): overlapping chains on one timeline, ordered by moment and then by chain name; each step with its number and its chain, whom it would Page — the On-call of a Schedule at that moment from its Result, chosen people, a Team or everyone in the chat —, normally or importantly, in the Threads of which Destinations of the chain, every one named and not only this one; each action of each person's Notification rule at its own moment; each person a Page would not reach and why; each skipped step and person with the reason of `escalation_step_skipped`; repeats, the passes after the first folded into one entry; a webhook step as the Destination it would send `escalation_webhook` to; and when the Alert Group would become Unclaimed. The source is taken as `testDestination` takes it, and the Severity level is the source's when it is left out; the Destination only chooses the source's Routes. Playing is only a computation: it runs in a read-only transaction, stores nothing — no run, step, timer, Page, Notification rule run or call —, sends nothing through a messenger, an outgoing webhook or a Notification gateway, records no Timeline entry, makes no Assignee, counts in no metric, moves neither the business nor the development clock, posts nothing in the Thread of any Test message of a step-by-step test, and is not recorded in the Audit log. A chain that does not exist, or that the Route or the Team given does not name, is refused with `422` `unknown_id` at its play; a start that is not a time with `400`; with `plays` left out, more than 50 chains to play with `422` `too_long` at `/plays`, and no chain offered answers a timeline without moments.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -19498,9 +19587,26 @@ func (c *Client) UpdateDestination(ctx context.Context, destinationId Destinatio
 	return c.Client.Do(req)
 }
 
+// ListDestinationChainPlayOffers List the Escalation chains a Destination would Page in
+//
+// The chains that would run on an Alert Group of the source and the Severity level and Page in this Destination (C-42.FR-7) — the same offers, for the same source and Severity level, that `createDestinationChainPlay` plays when its `plays` are left out: each chain that a Route naming this Destination names and, where the source's Route delivers to the Teams from the label and runs their chains (for the example of a Destination that no Route names, where any Route does), each chain that a Team naming this Destination names, whose Severity condition the Severity level meets; and of those only a chain with a step that Pages by Mention whose Pages would be made in the Threads of this Destination, so that a chain that Pages only through a gateway, or only in other Destinations, is not offered. Each offer names its chain, its origin — the Route or the Team, whose id a play takes as `route_id` or `team_id` — and every Destination whose Threads its Pages would be made in, by name; a chain that several Routes or Teams name is offered once from each. The offers assume that the Alert Group reaches the Route, as the Destination's Route preview does: a Route's matchers and Minimum severity are those of the Alert Groups that arrive. The source is taken as `testDestination` takes it, flattened into `source_kind` and `source_alert_group_id`, whether or not a step-by-step test of the Destination is going on; the Severity level is the source's when it is left out. The offers read the Routes, the Teams, the chains and their Destinations as they are, in a read-only transaction, and store nothing; they are complete and not paginated.
+//
+// Corresponds with GET /destinations/{destination_id}/chain-play-offers (the `ListDestinationChainPlayOffers` operationId).
+func (c *Client) ListDestinationChainPlayOffers(ctx context.Context, destinationId DestinationId, params *ListDestinationChainPlayOffersParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListDestinationChainPlayOffersRequest(c.Server, destinationId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // CreateDestinationChainPlayWithBody Play Escalation chains
 //
-// Plays the Escalation chains of `plays` from `start` — the business clock's now when it is left out, or any time before or after it, so that nights, weekends and Shifts can be checked — as they would run on an Alert Group of the source and the Severity level if nobody acknowledged, and answers the timeline at once (C-42.FR-8): each step with its number, whom it would Page — the On-call of a Schedule at that moment from its Result, chosen people, a Team or everyone in the chat —, normally or importantly, in the Threads of which Destinations of the chain, every one named and not only this one; each action of each person's Notification rule at its own moment; each person a Page would not reach and why; each skipped step and person with the reason of `escalation_step_skipped`; repeats, the passes after the first folded into one entry; a webhook step as the Destination it would send `escalation_webhook` to; and when the Alert Group would become Unclaimed. The source is taken as `testDestination` takes it, and the Severity level is the source's when it is left out; the Destination only chooses the source's Routes. Playing is only a computation: it runs in a read-only transaction, stores nothing — no run, step, timer, Page, Notification rule run or call —, sends nothing through a messenger, an outgoing webhook or a Notification gateway, records no Timeline entry, makes no Assignee, counts in no metric, moves neither the business nor the development clock, and is not recorded in the Audit log. A chain that does not exist, or that the Route or the Team given does not name, is refused with `422` `unknown_id` at its play; a start that is not a time with `400`.
+// Plays the Escalation chains of `plays` — every chain that `listDestinationChainPlayOffers` offers for the same source and Severity level when `plays` is left out — from `start` — the business clock's now when it is left out, or any time before or after it, so that nights, weekends and Shifts can be checked — as they would run on an Alert Group of the source and the Severity level if nobody acknowledged, and answers the timeline at once (C-42.FR-8): overlapping chains on one timeline, ordered by moment and then by chain name; each step with its number and its chain, whom it would Page — the On-call of a Schedule at that moment from its Result, chosen people, a Team or everyone in the chat —, normally or importantly, in the Threads of which Destinations of the chain, every one named and not only this one; each action of each person's Notification rule at its own moment; each person a Page would not reach and why; each skipped step and person with the reason of `escalation_step_skipped`; repeats, the passes after the first folded into one entry; a webhook step as the Destination it would send `escalation_webhook` to; and when the Alert Group would become Unclaimed. The source is taken as `testDestination` takes it, and the Severity level is the source's when it is left out; the Destination only chooses the source's Routes. Playing is only a computation: it runs in a read-only transaction, stores nothing — no run, step, timer, Page, Notification rule run or call —, sends nothing through a messenger, an outgoing webhook or a Notification gateway, records no Timeline entry, makes no Assignee, counts in no metric, moves neither the business nor the development clock, posts nothing in the Thread of any Test message of a step-by-step test, and is not recorded in the Audit log. A chain that does not exist, or that the Route or the Team given does not name, is refused with `422` `unknown_id` at its play; a start that is not a time with `400`; with `plays` left out, more than 50 chains to play with `422` `too_long` at `/plays`, and no chain offered answers a timeline without moments.
 //
 // Takes any type of body and a specified content type.
 //
@@ -19519,7 +19625,7 @@ func (c *Client) CreateDestinationChainPlayWithBody(ctx context.Context, destina
 
 // CreateDestinationChainPlay Play Escalation chains
 //
-// Plays the Escalation chains of `plays` from `start` — the business clock's now when it is left out, or any time before or after it, so that nights, weekends and Shifts can be checked — as they would run on an Alert Group of the source and the Severity level if nobody acknowledged, and answers the timeline at once (C-42.FR-8): each step with its number, whom it would Page — the On-call of a Schedule at that moment from its Result, chosen people, a Team or everyone in the chat —, normally or importantly, in the Threads of which Destinations of the chain, every one named and not only this one; each action of each person's Notification rule at its own moment; each person a Page would not reach and why; each skipped step and person with the reason of `escalation_step_skipped`; repeats, the passes after the first folded into one entry; a webhook step as the Destination it would send `escalation_webhook` to; and when the Alert Group would become Unclaimed. The source is taken as `testDestination` takes it, and the Severity level is the source's when it is left out; the Destination only chooses the source's Routes. Playing is only a computation: it runs in a read-only transaction, stores nothing — no run, step, timer, Page, Notification rule run or call —, sends nothing through a messenger, an outgoing webhook or a Notification gateway, records no Timeline entry, makes no Assignee, counts in no metric, moves neither the business nor the development clock, and is not recorded in the Audit log. A chain that does not exist, or that the Route or the Team given does not name, is refused with `422` `unknown_id` at its play; a start that is not a time with `400`.
+// Plays the Escalation chains of `plays` — every chain that `listDestinationChainPlayOffers` offers for the same source and Severity level when `plays` is left out — from `start` — the business clock's now when it is left out, or any time before or after it, so that nights, weekends and Shifts can be checked — as they would run on an Alert Group of the source and the Severity level if nobody acknowledged, and answers the timeline at once (C-42.FR-8): overlapping chains on one timeline, ordered by moment and then by chain name; each step with its number and its chain, whom it would Page — the On-call of a Schedule at that moment from its Result, chosen people, a Team or everyone in the chat —, normally or importantly, in the Threads of which Destinations of the chain, every one named and not only this one; each action of each person's Notification rule at its own moment; each person a Page would not reach and why; each skipped step and person with the reason of `escalation_step_skipped`; repeats, the passes after the first folded into one entry; a webhook step as the Destination it would send `escalation_webhook` to; and when the Alert Group would become Unclaimed. The source is taken as `testDestination` takes it, and the Severity level is the source's when it is left out; the Destination only chooses the source's Routes. Playing is only a computation: it runs in a read-only transaction, stores nothing — no run, step, timer, Page, Notification rule run or call —, sends nothing through a messenger, an outgoing webhook or a Notification gateway, records no Timeline entry, makes no Assignee, counts in no metric, moves neither the business nor the development clock, posts nothing in the Thread of any Test message of a step-by-step test, and is not recorded in the Audit log. A chain that does not exist, or that the Route or the Team given does not name, is refused with `422` `unknown_id` at its play; a start that is not a time with `400`; with `plays` left out, more than 50 chains to play with `422` `too_long` at `/plays`, and no chain offered answers a timeline without moments.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -26765,6 +26871,87 @@ func NewUpdateDestinationRequestWithBody(server string, destinationId Destinatio
 
 		req.Header.Set("If-Match", headerParam0)
 
+	}
+
+	return req, nil
+}
+
+// NewListDestinationChainPlayOffersRequest constructs an http.Request for the ListDestinationChainPlayOffers method
+func NewListDestinationChainPlayOffersRequest(server string, destinationId DestinationId, params *ListDestinationChainPlayOffersParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "destination_id", destinationId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/destinations/%s/chain-play-offers", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "source_kind", params.SourceKind, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if params.SourceAlertGroupId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "source_alert_group_id", *params.SourceAlertGroupId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.SeverityLevel != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "severity_level", *params.SeverityLevel, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
 	}
 
 	return req, nil
@@ -35376,9 +35563,18 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with PUT /destinations/{destination_id} (the `UpdateDestination` operationId).
 	UpdateDestinationWithResponse(ctx context.Context, destinationId DestinationId, params *UpdateDestinationParams, body UpdateDestinationJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateDestinationResponse, error)
 
+	// ListDestinationChainPlayOffersWithResponse List the Escalation chains a Destination would Page in
+	//
+	// The chains that would run on an Alert Group of the source and the Severity level and Page in this Destination (C-42.FR-7) — the same offers, for the same source and Severity level, that `createDestinationChainPlay` plays when its `plays` are left out: each chain that a Route naming this Destination names and, where the source's Route delivers to the Teams from the label and runs their chains (for the example of a Destination that no Route names, where any Route does), each chain that a Team naming this Destination names, whose Severity condition the Severity level meets; and of those only a chain with a step that Pages by Mention whose Pages would be made in the Threads of this Destination, so that a chain that Pages only through a gateway, or only in other Destinations, is not offered. Each offer names its chain, its origin — the Route or the Team, whose id a play takes as `route_id` or `team_id` — and every Destination whose Threads its Pages would be made in, by name; a chain that several Routes or Teams name is offered once from each. The offers assume that the Alert Group reaches the Route, as the Destination's Route preview does: a Route's matchers and Minimum severity are those of the Alert Groups that arrive. The source is taken as `testDestination` takes it, flattened into `source_kind` and `source_alert_group_id`, whether or not a step-by-step test of the Destination is going on; the Severity level is the source's when it is left out. The offers read the Routes, the Teams, the chains and their Destinations as they are, in a read-only transaction, and store nothing; they are complete and not paginated.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /destinations/{destination_id}/chain-play-offers (the `ListDestinationChainPlayOffers` operationId).
+	ListDestinationChainPlayOffersWithResponse(ctx context.Context, destinationId DestinationId, params *ListDestinationChainPlayOffersParams, reqEditors ...RequestEditorFn) (*ListDestinationChainPlayOffersResponse, error)
+
 	// CreateDestinationChainPlayWithBodyWithResponse Play Escalation chains
 	//
-	// Plays the Escalation chains of `plays` from `start` — the business clock's now when it is left out, or any time before or after it, so that nights, weekends and Shifts can be checked — as they would run on an Alert Group of the source and the Severity level if nobody acknowledged, and answers the timeline at once (C-42.FR-8): each step with its number, whom it would Page — the On-call of a Schedule at that moment from its Result, chosen people, a Team or everyone in the chat —, normally or importantly, in the Threads of which Destinations of the chain, every one named and not only this one; each action of each person's Notification rule at its own moment; each person a Page would not reach and why; each skipped step and person with the reason of `escalation_step_skipped`; repeats, the passes after the first folded into one entry; a webhook step as the Destination it would send `escalation_webhook` to; and when the Alert Group would become Unclaimed. The source is taken as `testDestination` takes it, and the Severity level is the source's when it is left out; the Destination only chooses the source's Routes. Playing is only a computation: it runs in a read-only transaction, stores nothing — no run, step, timer, Page, Notification rule run or call —, sends nothing through a messenger, an outgoing webhook or a Notification gateway, records no Timeline entry, makes no Assignee, counts in no metric, moves neither the business nor the development clock, and is not recorded in the Audit log. A chain that does not exist, or that the Route or the Team given does not name, is refused with `422` `unknown_id` at its play; a start that is not a time with `400`.
+	// Plays the Escalation chains of `plays` — every chain that `listDestinationChainPlayOffers` offers for the same source and Severity level when `plays` is left out — from `start` — the business clock's now when it is left out, or any time before or after it, so that nights, weekends and Shifts can be checked — as they would run on an Alert Group of the source and the Severity level if nobody acknowledged, and answers the timeline at once (C-42.FR-8): overlapping chains on one timeline, ordered by moment and then by chain name; each step with its number and its chain, whom it would Page — the On-call of a Schedule at that moment from its Result, chosen people, a Team or everyone in the chat —, normally or importantly, in the Threads of which Destinations of the chain, every one named and not only this one; each action of each person's Notification rule at its own moment; each person a Page would not reach and why; each skipped step and person with the reason of `escalation_step_skipped`; repeats, the passes after the first folded into one entry; a webhook step as the Destination it would send `escalation_webhook` to; and when the Alert Group would become Unclaimed. The source is taken as `testDestination` takes it, and the Severity level is the source's when it is left out; the Destination only chooses the source's Routes. Playing is only a computation: it runs in a read-only transaction, stores nothing — no run, step, timer, Page, Notification rule run or call —, sends nothing through a messenger, an outgoing webhook or a Notification gateway, records no Timeline entry, makes no Assignee, counts in no metric, moves neither the business nor the development clock, posts nothing in the Thread of any Test message of a step-by-step test, and is not recorded in the Audit log. A chain that does not exist, or that the Route or the Team given does not name, is refused with `422` `unknown_id` at its play; a start that is not a time with `400`; with `plays` left out, more than 50 chains to play with `422` `too_long` at `/plays`, and no chain offered answers a timeline without moments.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -35387,7 +35583,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateDestinationChainPlayWithResponse Play Escalation chains
 	//
-	// Plays the Escalation chains of `plays` from `start` — the business clock's now when it is left out, or any time before or after it, so that nights, weekends and Shifts can be checked — as they would run on an Alert Group of the source and the Severity level if nobody acknowledged, and answers the timeline at once (C-42.FR-8): each step with its number, whom it would Page — the On-call of a Schedule at that moment from its Result, chosen people, a Team or everyone in the chat —, normally or importantly, in the Threads of which Destinations of the chain, every one named and not only this one; each action of each person's Notification rule at its own moment; each person a Page would not reach and why; each skipped step and person with the reason of `escalation_step_skipped`; repeats, the passes after the first folded into one entry; a webhook step as the Destination it would send `escalation_webhook` to; and when the Alert Group would become Unclaimed. The source is taken as `testDestination` takes it, and the Severity level is the source's when it is left out; the Destination only chooses the source's Routes. Playing is only a computation: it runs in a read-only transaction, stores nothing — no run, step, timer, Page, Notification rule run or call —, sends nothing through a messenger, an outgoing webhook or a Notification gateway, records no Timeline entry, makes no Assignee, counts in no metric, moves neither the business nor the development clock, and is not recorded in the Audit log. A chain that does not exist, or that the Route or the Team given does not name, is refused with `422` `unknown_id` at its play; a start that is not a time with `400`.
+	// Plays the Escalation chains of `plays` — every chain that `listDestinationChainPlayOffers` offers for the same source and Severity level when `plays` is left out — from `start` — the business clock's now when it is left out, or any time before or after it, so that nights, weekends and Shifts can be checked — as they would run on an Alert Group of the source and the Severity level if nobody acknowledged, and answers the timeline at once (C-42.FR-8): overlapping chains on one timeline, ordered by moment and then by chain name; each step with its number and its chain, whom it would Page — the On-call of a Schedule at that moment from its Result, chosen people, a Team or everyone in the chat —, normally or importantly, in the Threads of which Destinations of the chain, every one named and not only this one; each action of each person's Notification rule at its own moment; each person a Page would not reach and why; each skipped step and person with the reason of `escalation_step_skipped`; repeats, the passes after the first folded into one entry; a webhook step as the Destination it would send `escalation_webhook` to; and when the Alert Group would become Unclaimed. The source is taken as `testDestination` takes it, and the Severity level is the source's when it is left out; the Destination only chooses the source's Routes. Playing is only a computation: it runs in a read-only transaction, stores nothing — no run, step, timer, Page, Notification rule run or call —, sends nothing through a messenger, an outgoing webhook or a Notification gateway, records no Timeline entry, makes no Assignee, counts in no metric, moves neither the business nor the development clock, posts nothing in the Thread of any Test message of a step-by-step test, and is not recorded in the Audit log. A chain that does not exist, or that the Route or the Team given does not name, is refused with `422` `unknown_id` at its play; a start that is not a time with `400`; with `plays` left out, more than 50 chains to play with `422` `too_long` at `/plays`, and no chain offered answers a timeline without moments.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -40777,6 +40973,96 @@ func (r UpdateDestinationResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r UpdateDestinationResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ListDestinationChainPlayOffersResponse429Headers the declared response headers of an HTTP 429 response for ListDestinationChainPlayOffers
+type ListDestinationChainPlayOffersResponse429Headers struct {
+	RetryAfter *int
+}
+
+type ListDestinationChainPlayOffersResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ChainPlayOffers
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Unprocessable
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *TooManyRequests
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *ListDestinationChainPlayOffersResponse429Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListDestinationChainPlayOffersResponse) GetJSON200() *ChainPlayOffers {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListDestinationChainPlayOffersResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListDestinationChainPlayOffersResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListDestinationChainPlayOffersResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ListDestinationChainPlayOffersResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ListDestinationChainPlayOffersResponse) GetApplicationproblemJSON422() *Unprocessable {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListDestinationChainPlayOffersResponse) GetApplicationproblemJSON429() *TooManyRequests {
+	return r.ApplicationproblemJSON429
+}
+
+// GetBody returns the raw response body bytes
+func (r ListDestinationChainPlayOffersResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListDestinationChainPlayOffersResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListDestinationChainPlayOffersResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListDestinationChainPlayOffersResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -56522,9 +56808,24 @@ func (c *ClientWithResponses) UpdateDestinationWithResponse(ctx context.Context,
 	return ParseUpdateDestinationResponse(rsp)
 }
 
+// ListDestinationChainPlayOffersWithResponse List the Escalation chains a Destination would Page in
+//
+// The chains that would run on an Alert Group of the source and the Severity level and Page in this Destination (C-42.FR-7) — the same offers, for the same source and Severity level, that `createDestinationChainPlay` plays when its `plays` are left out: each chain that a Route naming this Destination names and, where the source's Route delivers to the Teams from the label and runs their chains (for the example of a Destination that no Route names, where any Route does), each chain that a Team naming this Destination names, whose Severity condition the Severity level meets; and of those only a chain with a step that Pages by Mention whose Pages would be made in the Threads of this Destination, so that a chain that Pages only through a gateway, or only in other Destinations, is not offered. Each offer names its chain, its origin — the Route or the Team, whose id a play takes as `route_id` or `team_id` — and every Destination whose Threads its Pages would be made in, by name; a chain that several Routes or Teams name is offered once from each. The offers assume that the Alert Group reaches the Route, as the Destination's Route preview does: a Route's matchers and Minimum severity are those of the Alert Groups that arrive. The source is taken as `testDestination` takes it, flattened into `source_kind` and `source_alert_group_id`, whether or not a step-by-step test of the Destination is going on; the Severity level is the source's when it is left out. The offers read the Routes, the Teams, the chains and their Destinations as they are, in a read-only transaction, and store nothing; they are complete and not paginated.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /destinations/{destination_id}/chain-play-offers (the `ListDestinationChainPlayOffers` operationId).
+func (c *ClientWithResponses) ListDestinationChainPlayOffersWithResponse(ctx context.Context, destinationId DestinationId, params *ListDestinationChainPlayOffersParams, reqEditors ...RequestEditorFn) (*ListDestinationChainPlayOffersResponse, error) {
+	rsp, err := c.ListDestinationChainPlayOffers(ctx, destinationId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListDestinationChainPlayOffersResponse(rsp)
+}
+
 // CreateDestinationChainPlayWithBodyWithResponse Play Escalation chains
 //
-// Plays the Escalation chains of `plays` from `start` — the business clock's now when it is left out, or any time before or after it, so that nights, weekends and Shifts can be checked — as they would run on an Alert Group of the source and the Severity level if nobody acknowledged, and answers the timeline at once (C-42.FR-8): each step with its number, whom it would Page — the On-call of a Schedule at that moment from its Result, chosen people, a Team or everyone in the chat —, normally or importantly, in the Threads of which Destinations of the chain, every one named and not only this one; each action of each person's Notification rule at its own moment; each person a Page would not reach and why; each skipped step and person with the reason of `escalation_step_skipped`; repeats, the passes after the first folded into one entry; a webhook step as the Destination it would send `escalation_webhook` to; and when the Alert Group would become Unclaimed. The source is taken as `testDestination` takes it, and the Severity level is the source's when it is left out; the Destination only chooses the source's Routes. Playing is only a computation: it runs in a read-only transaction, stores nothing — no run, step, timer, Page, Notification rule run or call —, sends nothing through a messenger, an outgoing webhook or a Notification gateway, records no Timeline entry, makes no Assignee, counts in no metric, moves neither the business nor the development clock, and is not recorded in the Audit log. A chain that does not exist, or that the Route or the Team given does not name, is refused with `422` `unknown_id` at its play; a start that is not a time with `400`.
+// Plays the Escalation chains of `plays` — every chain that `listDestinationChainPlayOffers` offers for the same source and Severity level when `plays` is left out — from `start` — the business clock's now when it is left out, or any time before or after it, so that nights, weekends and Shifts can be checked — as they would run on an Alert Group of the source and the Severity level if nobody acknowledged, and answers the timeline at once (C-42.FR-8): overlapping chains on one timeline, ordered by moment and then by chain name; each step with its number and its chain, whom it would Page — the On-call of a Schedule at that moment from its Result, chosen people, a Team or everyone in the chat —, normally or importantly, in the Threads of which Destinations of the chain, every one named and not only this one; each action of each person's Notification rule at its own moment; each person a Page would not reach and why; each skipped step and person with the reason of `escalation_step_skipped`; repeats, the passes after the first folded into one entry; a webhook step as the Destination it would send `escalation_webhook` to; and when the Alert Group would become Unclaimed. The source is taken as `testDestination` takes it, and the Severity level is the source's when it is left out; the Destination only chooses the source's Routes. Playing is only a computation: it runs in a read-only transaction, stores nothing — no run, step, timer, Page, Notification rule run or call —, sends nothing through a messenger, an outgoing webhook or a Notification gateway, records no Timeline entry, makes no Assignee, counts in no metric, moves neither the business nor the development clock, posts nothing in the Thread of any Test message of a step-by-step test, and is not recorded in the Audit log. A chain that does not exist, or that the Route or the Team given does not name, is refused with `422` `unknown_id` at its play; a start that is not a time with `400`; with `plays` left out, more than 50 chains to play with `422` `too_long` at `/plays`, and no chain offered answers a timeline without moments.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -56539,7 +56840,7 @@ func (c *ClientWithResponses) CreateDestinationChainPlayWithBodyWithResponse(ctx
 
 // CreateDestinationChainPlayWithResponse Play Escalation chains
 //
-// Plays the Escalation chains of `plays` from `start` — the business clock's now when it is left out, or any time before or after it, so that nights, weekends and Shifts can be checked — as they would run on an Alert Group of the source and the Severity level if nobody acknowledged, and answers the timeline at once (C-42.FR-8): each step with its number, whom it would Page — the On-call of a Schedule at that moment from its Result, chosen people, a Team or everyone in the chat —, normally or importantly, in the Threads of which Destinations of the chain, every one named and not only this one; each action of each person's Notification rule at its own moment; each person a Page would not reach and why; each skipped step and person with the reason of `escalation_step_skipped`; repeats, the passes after the first folded into one entry; a webhook step as the Destination it would send `escalation_webhook` to; and when the Alert Group would become Unclaimed. The source is taken as `testDestination` takes it, and the Severity level is the source's when it is left out; the Destination only chooses the source's Routes. Playing is only a computation: it runs in a read-only transaction, stores nothing — no run, step, timer, Page, Notification rule run or call —, sends nothing through a messenger, an outgoing webhook or a Notification gateway, records no Timeline entry, makes no Assignee, counts in no metric, moves neither the business nor the development clock, and is not recorded in the Audit log. A chain that does not exist, or that the Route or the Team given does not name, is refused with `422` `unknown_id` at its play; a start that is not a time with `400`.
+// Plays the Escalation chains of `plays` — every chain that `listDestinationChainPlayOffers` offers for the same source and Severity level when `plays` is left out — from `start` — the business clock's now when it is left out, or any time before or after it, so that nights, weekends and Shifts can be checked — as they would run on an Alert Group of the source and the Severity level if nobody acknowledged, and answers the timeline at once (C-42.FR-8): overlapping chains on one timeline, ordered by moment and then by chain name; each step with its number and its chain, whom it would Page — the On-call of a Schedule at that moment from its Result, chosen people, a Team or everyone in the chat —, normally or importantly, in the Threads of which Destinations of the chain, every one named and not only this one; each action of each person's Notification rule at its own moment; each person a Page would not reach and why; each skipped step and person with the reason of `escalation_step_skipped`; repeats, the passes after the first folded into one entry; a webhook step as the Destination it would send `escalation_webhook` to; and when the Alert Group would become Unclaimed. The source is taken as `testDestination` takes it, and the Severity level is the source's when it is left out; the Destination only chooses the source's Routes. Playing is only a computation: it runs in a read-only transaction, stores nothing — no run, step, timer, Page, Notification rule run or call —, sends nothing through a messenger, an outgoing webhook or a Notification gateway, records no Timeline entry, makes no Assignee, counts in no metric, moves neither the business nor the development clock, posts nothing in the Thread of any Test message of a step-by-step test, and is not recorded in the Audit log. A chain that does not exist, or that the Route or the Team given does not name, is refused with `422` `unknown_id` at its play; a start that is not a time with `400`; with `plays` left out, more than 50 chains to play with `422` `too_long` at `/plays`, and no chain offered answers a timeline without moments.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -63045,6 +63346,87 @@ func ParseUpdateDestinationResponse(rsp *http.Response) (*UpdateDestinationRespo
 			headers.RetryAfter = &value
 		}
 		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseListDestinationChainPlayOffersResponse parses an HTTP response from a ListDestinationChainPlayOffersWithResponse call
+func ParseListDestinationChainPlayOffersResponse(rsp *http.Response) (*ListDestinationChainPlayOffersResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListDestinationChainPlayOffersResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ChainPlayOffers
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Unprocessable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers ListDestinationChainPlayOffersResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
 	}
 
 	return response, nil

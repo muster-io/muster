@@ -6800,16 +6800,88 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '501':
           $ref: '#/components/responses/NotImplemented'
+  /destinations/{destination_id}/chain-play-offers:
+    get:
+      operationId: listDestinationChainPlayOffers
+      tags:
+      - Destinations
+      summary: List the Escalation chains a Destination would Page in
+      description: 'The chains that would run on an Alert Group of the source and the Severity level and Page in this
+        Destination (C-42.FR-7) — the same offers, for the same source and Severity level, that
+        `createDestinationChainPlay` plays when its `plays` are left out: each chain that a Route naming this
+        Destination names and, where the source''s Route delivers to the Teams from the label and runs their chains
+        (for the example of a Destination that no Route names, where any Route does), each chain that a Team naming
+        this Destination names, whose Severity condition the Severity level meets; and of those only a chain with a
+        step that Pages by Mention whose Pages would be made in the Threads of this Destination, so that a chain that
+        Pages only through a gateway, or only in other Destinations, is not offered. Each offer names its chain, its
+        origin — the Route or the Team, whose id a play takes as `route_id` or `team_id` — and every Destination whose
+        Threads its Pages would be made in, by name; a chain that several Routes or Teams name is offered once from
+        each. The offers assume that the Alert Group reaches the Route, as the Destination''s Route preview does: a
+        Route''s matchers and Minimum severity are those of the Alert Groups that arrive. The source is taken as
+        `testDestination` takes it, flattened into `source_kind` and `source_alert_group_id`, whether or not a
+        step-by-step test of the Destination is going on; the Severity level is the source''s when it is left out. The
+        offers read the Routes, the Teams, the chains and their Destinations as they are, in a read-only transaction,
+        and store nothing; they are complete and not paginated.'
+      x-permission: destinations:test
+      x-listener: app
+      security:
+      - sessionCookie: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/DestinationId'
+      - name: source_kind
+        in: query
+        required: true
+        description: The kind of the source, as `TestSource.kind`.
+        schema:
+          type: string
+          enum:
+          - alert_group
+          - example
+      - name: source_alert_group_id
+        in: query
+        description: A recent Alert Group of one of the Destination's Routes, as `TestSource.alert_group_id`; required
+          for `alert_group`, refused with `422` `required` at `/query/source_alert_group_id` when it is missing and
+          `unknown_id` when it is no such Alert Group.
+        schema:
+          type: string
+      - name: severity_level
+        in: query
+        description: The Severity level of the Alert Group, which the chains' Severity conditions are checked against;
+          the source's when it is left out.
+        schema:
+          $ref: '#/components/schemas/SeverityLevel'
+      responses:
+        '200':
+          description: The chains offered; nothing was stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChainPlayOffers'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /destinations/{destination_id}/chain-plays:
     post:
       operationId: createDestinationChainPlay
       tags:
       - Destinations
       summary: Play Escalation chains
-      description: 'Plays the Escalation chains of `plays` from `start` — the business clock''s now when it is left out,
-        or any time before or after it, so that nights, weekends and Shifts can be checked — as they would run on an
-        Alert Group of the source and the Severity level if nobody acknowledged, and answers the timeline at once
-        (C-42.FR-8): each step with its number, whom it would Page — the On-call of a Schedule at that moment from its
+      description: 'Plays the Escalation chains of `plays` — every chain that `listDestinationChainPlayOffers` offers
+        for the same source and Severity level when `plays` is left out — from `start` — the business clock''s now when
+        it is left out, or any time before or after it, so that nights, weekends and Shifts can be checked — as they
+        would run on an Alert Group of the source and the Severity level if nobody acknowledged, and answers the
+        timeline at once (C-42.FR-8): overlapping chains on one timeline, ordered by moment and then by chain name; each
+        step with its number and its chain, whom it would Page — the On-call of a Schedule at that moment from its
         Result, chosen people, a Team or everyone in the chat —, normally or importantly, in the Threads of which
         Destinations of the chain, every one named and not only this one; each action of each person''s Notification
         rule at its own moment; each person a Page would not reach and why; each skipped step and person with the
@@ -6819,9 +6891,11 @@ paths:
         the Destination only chooses the source''s Routes. Playing is only a computation: it runs in a read-only
         transaction, stores nothing — no run, step, timer, Page, Notification rule run or call —, sends nothing
         through a messenger, an outgoing webhook or a Notification gateway, records no Timeline entry, makes no
-        Assignee, counts in no metric, moves neither the business nor the development clock, and is not recorded in
-        the Audit log. A chain that does not exist, or that the Route or the Team given does not name, is refused with
-        `422` `unknown_id` at its play; a start that is not a time with `400`.'
+        Assignee, counts in no metric, moves neither the business nor the development clock, posts nothing in the
+        Thread of any Test message of a step-by-step test, and is not recorded in the Audit log. A chain that does not
+        exist, or that the Route or the Team given does not name, is refused with `422` `unknown_id` at its play; a
+        start that is not a time with `400`; with `plays` left out, more than 50 chains to play with `422` `too_long`
+        at `/plays`, and no chain offered answers a timeline without moments.'
       x-permission: destinations:test
       x-listener: app
       security:
@@ -21360,7 +21434,6 @@ components:
       type: object
       required:
       - source
-      - plays
       properties:
         source:
           $ref: '#/components/schemas/TestSource'
@@ -21375,7 +21448,11 @@ components:
           description: The chains to play, each with the Route or the Team whose naming of it makes it run, which
             decides the Destinations of its Pages (C-32.FR-8). A chain named by several plays — by the Route and a Team
             — is played once with all of them, as an Alert Group runs it once (P-70); the same chain twice from one
-            origin, or from two Routes, is refused with `422` `duplicate`.
+            origin, or from two Routes, is refused with `422` `duplicate`. Left out, every chain that
+            `listDestinationChainPlayOffers` offers for the same source and Severity level is played ("All chains"),
+            read in the same transaction as the play; a chain offered from several Routes is then played once, from
+            the source's Route where it is one of them, else from the first by name, since an Alert Group has one
+            Route; more than 50 chains to play are refused with `422` `too_long` at `/plays`.
           items:
             $ref: '#/components/schemas/ChainPlayChoice'
         start:
@@ -21399,6 +21476,59 @@ components:
           $ref: '#/components/schemas/PublicId'
         team_id:
           $ref: '#/components/schemas/PublicId'
+    ChainPlayOffers:
+      type: object
+      description: The Escalation chains a Destination would Page in (C-42.FR-7), for a source and a Severity level,
+        computed and stored nowhere; complete and not paginated.
+      required:
+      - severity_level
+      - items
+      properties:
+        severity_level:
+          description: The Severity level the chains are offered for, the request's or else the source's.
+          $ref: '#/components/schemas/SeverityLevel'
+        items:
+          type: array
+          description: The offers by chain name, then the Routes before the Teams, each by name.
+          items:
+            $ref: '#/components/schemas/ChainPlayOffer'
+    ChainPlayOffer:
+      type: object
+      description: A chain that would run on the Alert Group and Page in the Destination, with its origin and every
+        Destination whose Threads its Pages would be made in, not only this one; played alone with `{chain_id,
+        route_id}` or `{chain_id, team_id}` by the kind of its origin.
+      required:
+      - chain
+      - origin
+      - destinations
+      properties:
+        chain:
+          $ref: '#/components/schemas/EntityRef'
+        origin:
+          $ref: '#/components/schemas/ChainPlayOrigin'
+        destinations:
+          type: array
+          description: The Destinations whose Threads the chain's Pages would be made in, as the play names them, by
+            name; this one among them.
+          items:
+            $ref: '#/components/schemas/ChainPlayDestination'
+    ChainPlayOrigin:
+      type: object
+      description: The Route or the Team whose naming of a chain makes it run (C-32.FR-4).
+      required:
+      - kind
+      - id
+      - name
+      properties:
+        kind:
+          type: string
+          enum:
+          - route
+          - team
+        id:
+          $ref: '#/components/schemas/PublicId'
+        name:
+          type: string
     ChainPlay:
       type: object
       description: The timeline of a play of Escalation chains (C-42.FR-8), computed and stored nowhere.
