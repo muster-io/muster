@@ -3561,7 +3561,7 @@ func TestIntegrationAttach(t *testing.T) {
 		ctx := t.Context()
 		e.route(t, "db", "db", "alertname", "pod")
 		e.route(t, "payments", "pay", "alertname", "pod")
-		ivan := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAI1", "ivan"), "SRAAAAAAAAAAI1"),
+		ivan := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAJ1", "ivan"), "SRAAAAAAAAAAJ1"),
 			Transport: audit.TransportUI, Permissions: []auth.Permission{groups.PermissionAcknowledge,
 				groups.PermissionAttach}}
 		const s1 = "2026-10-07T11:00:00Z"

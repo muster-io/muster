@@ -569,6 +569,8 @@ func (e ButtonSetItemButton) Valid() bool {
 const (
 	CommandNameAcknowledge   CommandName = "acknowledge"
 	CommandNameAddNote       CommandName = "add_note"
+	CommandNameAttach        CommandName = "attach"
+	CommandNameDetach        CommandName = "detach"
 	CommandNameResolve       CommandName = "resolve"
 	CommandNameSnooze        CommandName = "snooze"
 	CommandNameStillOnIt     CommandName = "still_on_it"
@@ -583,6 +585,10 @@ func (e CommandName) Valid() bool {
 	case CommandNameAcknowledge:
 		return true
 	case CommandNameAddNote:
+		return true
+	case CommandNameAttach:
+		return true
+	case CommandNameDetach:
 		return true
 	case CommandNameResolve:
 		return true
@@ -1602,14 +1608,18 @@ const (
 	LifecycleEventAckTimeout            LifecycleEvent = "ack_timeout"
 	LifecycleEventAcknowledged          LifecycleEvent = "acknowledged"
 	LifecycleEventAlertContinued        LifecycleEvent = "alert_continued"
+	LifecycleEventAlertGroupAttached    LifecycleEvent = "alert_group_attached"
+	LifecycleEventAlertGroupDetached    LifecycleEvent = "alert_group_detached"
 	LifecycleEventAlertReplaced         LifecycleEvent = "alert_replaced"
 	LifecycleEventAlertResolved         LifecycleEvent = "alert_resolved"
 	LifecycleEventAlertsAdded           LifecycleEvent = "alerts_added"
 	LifecycleEventAnnotationsChanged    LifecycleEvent = "annotations_changed"
 	LifecycleEventAssigneesChanged      LifecycleEvent = "assignees_changed"
+	LifecycleEventAttached              LifecycleEvent = "attached"
 	LifecycleEventAutoUnacknowledged    LifecycleEvent = "auto_unacknowledged"
 	LifecycleEventCreated               LifecycleEvent = "created"
 	LifecycleEventDestinationJoined     LifecycleEvent = "destination_joined"
+	LifecycleEventDetached              LifecycleEvent = "detached"
 	LifecycleEventEscalationStepSkipped LifecycleEvent = "escalation_step_skipped"
 	LifecycleEventEscalationWebhook     LifecycleEvent = "escalation_webhook"
 	LifecycleEventMaintenanceEnded      LifecycleEvent = "maintenance_ended"
@@ -1626,6 +1636,7 @@ const (
 	LifecycleEventSeverityRaised        LifecycleEvent = "severity_raised"
 	LifecycleEventSnoozeEnded           LifecycleEvent = "snooze_ended"
 	LifecycleEventSnoozed               LifecycleEvent = "snoozed"
+	LifecycleEventStatusFollowed        LifecycleEvent = "status_followed"
 	LifecycleEventTakeover              LifecycleEvent = "takeover"
 	LifecycleEventTeamJoined            LifecycleEvent = "team_joined"
 	LifecycleEventUnacknowledged        LifecycleEvent = "unacknowledged"
@@ -1645,6 +1656,10 @@ func (e LifecycleEvent) Valid() bool {
 		return true
 	case LifecycleEventAlertContinued:
 		return true
+	case LifecycleEventAlertGroupAttached:
+		return true
+	case LifecycleEventAlertGroupDetached:
+		return true
 	case LifecycleEventAlertReplaced:
 		return true
 	case LifecycleEventAlertResolved:
@@ -1655,11 +1670,15 @@ func (e LifecycleEvent) Valid() bool {
 		return true
 	case LifecycleEventAssigneesChanged:
 		return true
+	case LifecycleEventAttached:
+		return true
 	case LifecycleEventAutoUnacknowledged:
 		return true
 	case LifecycleEventCreated:
 		return true
 	case LifecycleEventDestinationJoined:
+		return true
+	case LifecycleEventDetached:
 		return true
 	case LifecycleEventEscalationStepSkipped:
 		return true
@@ -1692,6 +1711,8 @@ func (e LifecycleEvent) Valid() bool {
 	case LifecycleEventSnoozeEnded:
 		return true
 	case LifecycleEventSnoozed:
+		return true
+	case LifecycleEventStatusFollowed:
 		return true
 	case LifecycleEventTakeover:
 		return true
@@ -3127,6 +3148,7 @@ func (e PageNotDeliveredReason) Valid() bool {
 // Defines values for Permission.
 const (
 	AlertGroupsAcknowledge Permission = "alert-groups:acknowledge"
+	AlertGroupsAttach      Permission = "alert-groups:attach"
 	AlertGroupsNote        Permission = "alert-groups:note"
 	AlertGroupsRead        Permission = "alert-groups:read"
 	AlertGroupsResolve     Permission = "alert-groups:resolve"
@@ -3172,6 +3194,8 @@ const (
 func (e Permission) Valid() bool {
 	switch e {
 	case AlertGroupsAcknowledge:
+		return true
+	case AlertGroupsAttach:
 		return true
 	case AlertGroupsNote:
 		return true
@@ -4425,6 +4449,8 @@ func (e TimelineSystemEntryKind) Valid() bool {
 
 // Defines values for TimelineSystemEntrySystemEvent.
 const (
+	TimelineSystemEntrySystemEventAlertGroupAttached   TimelineSystemEntrySystemEvent = "alert_group_attached"
+	TimelineSystemEntrySystemEventAlertGroupDetached   TimelineSystemEntrySystemEvent = "alert_group_detached"
 	TimelineSystemEntrySystemEventDestinationJoined    TimelineSystemEntrySystemEvent = "destination_joined"
 	TimelineSystemEntrySystemEventFallbackTemplateUsed TimelineSystemEntrySystemEvent = "fallback_template_used"
 	TimelineSystemEntrySystemEventMaintenanceEnded     TimelineSystemEntrySystemEvent = "maintenance_ended"
@@ -4438,6 +4464,10 @@ const (
 // Valid indicates whether the value is a known member of the TimelineSystemEntrySystemEvent enum.
 func (e TimelineSystemEntrySystemEvent) Valid() bool {
 	switch e {
+	case TimelineSystemEntrySystemEventAlertGroupAttached:
+		return true
+	case TimelineSystemEntrySystemEventAlertGroupDetached:
+		return true
 	case TimelineSystemEntrySystemEventDestinationJoined:
 		return true
 	case TimelineSystemEntrySystemEventFallbackTemplateUsed:
@@ -4707,14 +4737,18 @@ const (
 	WebhookEventNameAckTimeout            WebhookEventName = "ack_timeout"
 	WebhookEventNameAcknowledged          WebhookEventName = "acknowledged"
 	WebhookEventNameAlertContinued        WebhookEventName = "alert_continued"
+	WebhookEventNameAlertGroupAttached    WebhookEventName = "alert_group_attached"
+	WebhookEventNameAlertGroupDetached    WebhookEventName = "alert_group_detached"
 	WebhookEventNameAlertReplaced         WebhookEventName = "alert_replaced"
 	WebhookEventNameAlertResolved         WebhookEventName = "alert_resolved"
 	WebhookEventNameAlertsAdded           WebhookEventName = "alerts_added"
 	WebhookEventNameAnnotationsChanged    WebhookEventName = "annotations_changed"
 	WebhookEventNameAssigneesChanged      WebhookEventName = "assignees_changed"
+	WebhookEventNameAttached              WebhookEventName = "attached"
 	WebhookEventNameAutoUnacknowledged    WebhookEventName = "auto_unacknowledged"
 	WebhookEventNameCreated               WebhookEventName = "created"
 	WebhookEventNameDestinationJoined     WebhookEventName = "destination_joined"
+	WebhookEventNameDetached              WebhookEventName = "detached"
 	WebhookEventNameEscalationStepSkipped WebhookEventName = "escalation_step_skipped"
 	WebhookEventNameEscalationWebhook     WebhookEventName = "escalation_webhook"
 	WebhookEventNameMaintenanceEnded      WebhookEventName = "maintenance_ended"
@@ -4731,6 +4765,7 @@ const (
 	WebhookEventNameSeverityRaised        WebhookEventName = "severity_raised"
 	WebhookEventNameSnoozeEnded           WebhookEventName = "snooze_ended"
 	WebhookEventNameSnoozed               WebhookEventName = "snoozed"
+	WebhookEventNameStatusFollowed        WebhookEventName = "status_followed"
 	WebhookEventNameTakeover              WebhookEventName = "takeover"
 	WebhookEventNameTeamJoined            WebhookEventName = "team_joined"
 	WebhookEventNameTest                  WebhookEventName = "test"
@@ -4751,6 +4786,10 @@ func (e WebhookEventName) Valid() bool {
 		return true
 	case WebhookEventNameAlertContinued:
 		return true
+	case WebhookEventNameAlertGroupAttached:
+		return true
+	case WebhookEventNameAlertGroupDetached:
+		return true
 	case WebhookEventNameAlertReplaced:
 		return true
 	case WebhookEventNameAlertResolved:
@@ -4761,11 +4800,15 @@ func (e WebhookEventName) Valid() bool {
 		return true
 	case WebhookEventNameAssigneesChanged:
 		return true
+	case WebhookEventNameAttached:
+		return true
 	case WebhookEventNameAutoUnacknowledged:
 		return true
 	case WebhookEventNameCreated:
 		return true
 	case WebhookEventNameDestinationJoined:
+		return true
+	case WebhookEventNameDetached:
 		return true
 	case WebhookEventNameEscalationStepSkipped:
 		return true
@@ -4798,6 +4841,8 @@ func (e WebhookEventName) Valid() bool {
 	case WebhookEventNameSnoozeEnded:
 		return true
 	case WebhookEventNameSnoozed:
+		return true
+	case WebhookEventNameStatusFollowed:
 		return true
 	case WebhookEventNameTakeover:
 		return true
@@ -5144,6 +5189,12 @@ type AlertGroup struct {
 	// Assignees The Assignees of the Alert Group (C-32.FR-12): for each chain started on it, running or run out, the people its latest step Paging people by name reached, each with the owning Team of the chain; in the order they became Assignees, by chain. Empty before the chains reach anyone and once acknowledged, snoozed or resolved. Changes arrive as the `alert-group` hint.
 	Assignees []Assignee `json:"assignees"`
 
+	// AttachedCount How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16); 0 in the items of `listAlertGroups` until a later version of 0.2.x reads it there.
+	AttachedCount int `json:"attached_count"`
+
+	// AttachedTo The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1); null while it lives on its own. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there. Changes arrive as the `alert-group` hint.
+	AttachedTo nullable.Nullable[AlertGroupRef] `json:"attached_to"`
+
 	// CommonAnnotations Label names and values.
 	CommonAnnotations *Labels `json:"common_annotations,omitempty"`
 
@@ -5384,6 +5435,9 @@ type AlertGroupRef struct {
 
 	// Number The `#N` of the Alert Group.
 	Number int `json:"number"`
+
+	// Title The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.
+	Title *string `json:"title,omitempty"`
 }
 
 // AlertGroupStatistics defines model for AlertGroupStatistics.
@@ -5545,6 +5599,12 @@ type Assignee struct {
 
 	// User A User. Used wherever the person must be a User: the Owner and the previous Owner.
 	User UserRef `json:"user"`
+}
+
+// AttachRequest The main Alert Group to attach the Alert Group to (C-37.FR-2).
+type AttachRequest struct {
+	// MainAlertGroupId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	MainAlertGroupId PublicId `json:"main_alert_group_id"`
 }
 
 // AuditActor defines model for AuditActor.
@@ -6161,7 +6221,7 @@ type ChainEntry struct {
 	SeverityCondition *SeverityCondition `json:"severity_condition,omitempty"`
 }
 
-// CommandName The Commands a caller may run on an Alert Group now (`allowed_commands`). `still_on_it` appears while a Reminder is pending and the caller is the Owner; `add_note` while the caller holds `alert-groups:note`. A Service account is never offered `acknowledge` or `still_on_it`.
+// CommandName The Commands a caller may run on an Alert Group now (`allowed_commands`). `still_on_it` appears while a Reminder is pending and the caller is the Owner; `add_note` while the caller holds `alert-groups:note`; `attach` on an open Alert Group that is not attached and has none attached to it, and `detach` on an attached one, while the caller holds `alert-groups:attach`. An attached Alert Group offers only `add_note` and `detach`. A Service account is never offered `acknowledge` or `still_on_it`.
 type CommandName string
 
 // CommandOutcome `unchanged` for an idempotent repeat, such as Acknowledge by the current Owner.
@@ -8972,6 +9032,7 @@ type PasswordSetupLink struct {
 // | `integrations:read`, `routes:read`, `connections:read`, `destinations:read`, `link-rules:read`, `lookup-tables:read` (Secrets masked) | yes | yes | yes |
 // | `teams:read` (Teams, the people in them and their Working hours) | yes | yes | yes |
 // | `alert-groups:acknowledge` (also "Still on it"), `alert-groups:resolve`, `alert-groups:snooze`, `alert-groups:note` | yes | yes | no |
+// | `alert-groups:attach` (Attach and Detach) | yes | yes | no |
 // | `integrations:write`, `routes:write`, `connections:write`, `destinations:write`, `destinations:test`, `link-rules:write`, `lookup-tables:write`, `templates:preview` | yes | no | no |
 // | `teams:write` (Teams and the people in them) | yes | no | no |
 // | `schedules:read` (Schedules, Rotation layers, Overrides and the On-call) | yes | yes | yes |
@@ -11528,9 +11589,12 @@ type TimelineStatusEntry struct {
 	Kind TimelineStatusEntryKind `json:"kind"`
 
 	// LabelConflicts Static labels the Alerts of `created` or `reopened` already carried.
-	LabelConflicts *[]string     `json:"label_conflicts,omitempty"`
-	Loudness       Loudness      `json:"loudness"`
-	Mentions       []MentionName `json:"mentions"`
+	LabelConflicts *[]string `json:"label_conflicts,omitempty"`
+	Loudness       Loudness  `json:"loudness"`
+
+	// MainAlertGroup The main Alert Group of `attached`, `status_followed` and `detached` (C-37.FR-15), with its title; null once retention deleted it, and for the other entries.
+	MainAlertGroup nullable.Nullable[AlertGroupRef] `json:"main_alert_group,omitempty"`
+	Mentions       []MentionName                    `json:"mentions"`
 
 	// Owner The Owner after the entry, if any.
 	Owner *UserRef `json:"owner,omitempty"`
@@ -11555,6 +11619,9 @@ type TimelineSystemEntry struct {
 	// Actor Who caused the entry. `system` entries carry the reason in `reason`.
 	Actor TimelineActor `json:"actor"`
 	At    time.Time     `json:"at"`
+
+	// AttachedAlertGroup The Alert Group attached to this one of `alert_group_attached`, or detached from it of `alert_group_detached` (C-37.FR-15), with its title; null once retention deleted it, and for the other entries.
+	AttachedAlertGroup nullable.Nullable[AlertGroupRef] `json:"attached_alert_group,omitempty"`
 
 	// Cause Why a `maintenance_ended` released the Alert Group; null for the other entries.
 	Cause nullable.Nullable[MaintenanceEndedCause] `json:"cause,omitempty"`
@@ -13251,6 +13318,9 @@ type DeliverAlertGroupEventParams struct {
 
 // RunBulkCommandJSONRequestBody defines body for RunBulkCommand for application/json ContentType.
 type RunBulkCommandJSONRequestBody = BulkCommandRequest
+
+// AttachAlertGroupJSONRequestBody defines body for AttachAlertGroup for application/json ContentType.
+type AttachAlertGroupJSONRequestBody = AttachRequest
 
 // CreateAlertGroupNoteJSONRequestBody defines body for CreateAlertGroupNote for application/json ContentType.
 type CreateAlertGroupNoteJSONRequestBody = NoteInput
@@ -15720,12 +15790,37 @@ type ClientInterface interface {
 	// Corresponds with GET /alert-groups/{alert_group_id}/alerts (the `ListAlertGroupAlerts` operationId).
 	ListAlertGroupAlerts(ctx context.Context, alertGroupId AlertGroupId, params *ListAlertGroupAlertsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// AttachAlertGroupWithBody Attach to a main Alert Group
+	//
+	// Attaches the Alert Group to the main Alert Group `main_alert_group_id`, of any Route and Integration of the Organization (C-37.FR-1 to FR-4): it takes the main Alert Group's status with its Owner and Snooze end, even when that ends its own acknowledgement or Snooze, records `attached`, and the main Alert Group records `alert_group_attached`. Messengers never offer it. A main Alert Group that does not exist in the Organization is `404`; otherwise refused with `409` `command-refused` and the code of the first of these checks that fails, in this order: `attach_to_itself`, `already_resolved`, `already_attached`, `has_attached_alert_groups`, `main_resolved`, `main_is_attached` (`related_alert_group` names the main Alert Group to attach to instead) and `attach_limit_reached` (`alert_group.attach_max`). A Service account may attach.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /alert-groups/{alert_group_id}/attach (the `AttachAlertGroup` operationId).
+	AttachAlertGroupWithBody(ctx context.Context, alertGroupId AlertGroupId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AttachAlertGroup Attach to a main Alert Group
+	//
+	// Attaches the Alert Group to the main Alert Group `main_alert_group_id`, of any Route and Integration of the Organization (C-37.FR-1 to FR-4): it takes the main Alert Group's status with its Owner and Snooze end, even when that ends its own acknowledgement or Snooze, records `attached`, and the main Alert Group records `alert_group_attached`. Messengers never offer it. A main Alert Group that does not exist in the Organization is `404`; otherwise refused with `409` `command-refused` and the code of the first of these checks that fails, in this order: `attach_to_itself`, `already_resolved`, `already_attached`, `has_attached_alert_groups`, `main_resolved`, `main_is_attached` (`related_alert_group` names the main Alert Group to attach to instead) and `attach_limit_reached` (`alert_group.attach_max`). A Service account may attach.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /alert-groups/{alert_group_id}/attach (the `AttachAlertGroup` operationId).
+	AttachAlertGroup(ctx context.Context, alertGroupId AlertGroupId, body AttachAlertGroupJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListAlertGroupDeliveries Read delivery state per Destination
 	//
 	// The delivery state of the Alert Group in each Destination. The retention removes it with the details once `retention.alert_details` has passed since the Alert Group resolved (`details_removed`), and it is no longer listed.
 	//
 	// Corresponds with GET /alert-groups/{alert_group_id}/deliveries (the `ListAlertGroupDeliveries` operationId).
 	ListAlertGroupDeliveries(ctx context.Context, alertGroupId AlertGroupId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DetachAlertGroup Detach from its main Alert Group
+	//
+	// The attached Alert Group lives on its own again with the status, Owner and Snooze end it took last (C-37.FR-8), records `detached`, and its main Alert Group records `alert_group_detached`. Messengers never offer it. Refused with `409` `command-refused` and the code `not_attached` for an Alert Group that is not attached.
+	//
+	// Corresponds with POST /alert-groups/{alert_group_id}/detach (the `DetachAlertGroup` operationId).
+	DetachAlertGroup(ctx context.Context, alertGroupId AlertGroupId, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListAlertGroupNotes List Notes
 	//
@@ -18032,6 +18127,44 @@ func (c *Client) ListAlertGroupAlerts(ctx context.Context, alertGroupId AlertGro
 	return c.Client.Do(req)
 }
 
+// AttachAlertGroupWithBody Attach to a main Alert Group
+//
+// Attaches the Alert Group to the main Alert Group `main_alert_group_id`, of any Route and Integration of the Organization (C-37.FR-1 to FR-4): it takes the main Alert Group's status with its Owner and Snooze end, even when that ends its own acknowledgement or Snooze, records `attached`, and the main Alert Group records `alert_group_attached`. Messengers never offer it. A main Alert Group that does not exist in the Organization is `404`; otherwise refused with `409` `command-refused` and the code of the first of these checks that fails, in this order: `attach_to_itself`, `already_resolved`, `already_attached`, `has_attached_alert_groups`, `main_resolved`, `main_is_attached` (`related_alert_group` names the main Alert Group to attach to instead) and `attach_limit_reached` (`alert_group.attach_max`). A Service account may attach.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /alert-groups/{alert_group_id}/attach (the `AttachAlertGroup` operationId).
+func (c *Client) AttachAlertGroupWithBody(ctx context.Context, alertGroupId AlertGroupId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAttachAlertGroupRequestWithBody(c.Server, alertGroupId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AttachAlertGroup Attach to a main Alert Group
+//
+// Attaches the Alert Group to the main Alert Group `main_alert_group_id`, of any Route and Integration of the Organization (C-37.FR-1 to FR-4): it takes the main Alert Group's status with its Owner and Snooze end, even when that ends its own acknowledgement or Snooze, records `attached`, and the main Alert Group records `alert_group_attached`. Messengers never offer it. A main Alert Group that does not exist in the Organization is `404`; otherwise refused with `409` `command-refused` and the code of the first of these checks that fails, in this order: `attach_to_itself`, `already_resolved`, `already_attached`, `has_attached_alert_groups`, `main_resolved`, `main_is_attached` (`related_alert_group` names the main Alert Group to attach to instead) and `attach_limit_reached` (`alert_group.attach_max`). A Service account may attach.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /alert-groups/{alert_group_id}/attach (the `AttachAlertGroup` operationId).
+func (c *Client) AttachAlertGroup(ctx context.Context, alertGroupId AlertGroupId, body AttachAlertGroupJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAttachAlertGroupRequest(c.Server, alertGroupId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // ListAlertGroupDeliveries Read delivery state per Destination
 //
 // The delivery state of the Alert Group in each Destination. The retention removes it with the details once `retention.alert_details` has passed since the Alert Group resolved (`details_removed`), and it is no longer listed.
@@ -18039,6 +18172,23 @@ func (c *Client) ListAlertGroupAlerts(ctx context.Context, alertGroupId AlertGro
 // Corresponds with GET /alert-groups/{alert_group_id}/deliveries (the `ListAlertGroupDeliveries` operationId).
 func (c *Client) ListAlertGroupDeliveries(ctx context.Context, alertGroupId AlertGroupId, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListAlertGroupDeliveriesRequest(c.Server, alertGroupId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DetachAlertGroup Detach from its main Alert Group
+//
+// The attached Alert Group lives on its own again with the status, Owner and Snooze end it took last (C-37.FR-8), records `detached`, and its main Alert Group records `alert_group_detached`. Messengers never offer it. Refused with `409` `command-refused` and the code `not_attached` for an Alert Group that is not attached.
+//
+// Corresponds with POST /alert-groups/{alert_group_id}/detach (the `DetachAlertGroup` operationId).
+func (c *Client) DetachAlertGroup(ctx context.Context, alertGroupId AlertGroupId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDetachAlertGroupRequest(c.Server, alertGroupId)
 	if err != nil {
 		return nil, err
 	}
@@ -24073,6 +24223,53 @@ func NewListAlertGroupAlertsRequest(server string, alertGroupId AlertGroupId, pa
 	return req, nil
 }
 
+// NewAttachAlertGroupRequest calls the generic AttachAlertGroup builder with application/json body
+func NewAttachAlertGroupRequest(server string, alertGroupId AlertGroupId, body AttachAlertGroupJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewAttachAlertGroupRequestWithBody(server, alertGroupId, "application/json", bodyReader)
+}
+
+// NewAttachAlertGroupRequestWithBody constructs an http.Request for the AttachAlertGroup method, with any body, and a specified content type
+func NewAttachAlertGroupRequestWithBody(server string, alertGroupId AlertGroupId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "alert_group_id", alertGroupId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/alert-groups/%s/attach", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewListAlertGroupDeliveriesRequest constructs an http.Request for the ListAlertGroupDeliveries method
 func NewListAlertGroupDeliveriesRequest(server string, alertGroupId AlertGroupId) (*http.Request, error) {
 	var err error
@@ -24100,6 +24297,40 @@ func NewListAlertGroupDeliveriesRequest(server string, alertGroupId AlertGroupId
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewDetachAlertGroupRequest constructs an http.Request for the DetachAlertGroup method
+func NewDetachAlertGroupRequest(server string, alertGroupId AlertGroupId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "alert_group_id", alertGroupId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/alert-groups/%s/detach", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -33970,6 +34201,24 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /alert-groups/{alert_group_id}/alerts (the `ListAlertGroupAlerts` operationId).
 	ListAlertGroupAlertsWithResponse(ctx context.Context, alertGroupId AlertGroupId, params *ListAlertGroupAlertsParams, reqEditors ...RequestEditorFn) (*ListAlertGroupAlertsResponse, error)
 
+	// AttachAlertGroupWithBodyWithResponse Attach to a main Alert Group
+	//
+	// Attaches the Alert Group to the main Alert Group `main_alert_group_id`, of any Route and Integration of the Organization (C-37.FR-1 to FR-4): it takes the main Alert Group's status with its Owner and Snooze end, even when that ends its own acknowledgement or Snooze, records `attached`, and the main Alert Group records `alert_group_attached`. Messengers never offer it. A main Alert Group that does not exist in the Organization is `404`; otherwise refused with `409` `command-refused` and the code of the first of these checks that fails, in this order: `attach_to_itself`, `already_resolved`, `already_attached`, `has_attached_alert_groups`, `main_resolved`, `main_is_attached` (`related_alert_group` names the main Alert Group to attach to instead) and `attach_limit_reached` (`alert_group.attach_max`). A Service account may attach.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /alert-groups/{alert_group_id}/attach (the `AttachAlertGroup` operationId).
+	AttachAlertGroupWithBodyWithResponse(ctx context.Context, alertGroupId AlertGroupId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AttachAlertGroupResponse, error)
+
+	// AttachAlertGroupWithResponse Attach to a main Alert Group
+	//
+	// Attaches the Alert Group to the main Alert Group `main_alert_group_id`, of any Route and Integration of the Organization (C-37.FR-1 to FR-4): it takes the main Alert Group's status with its Owner and Snooze end, even when that ends its own acknowledgement or Snooze, records `attached`, and the main Alert Group records `alert_group_attached`. Messengers never offer it. A main Alert Group that does not exist in the Organization is `404`; otherwise refused with `409` `command-refused` and the code of the first of these checks that fails, in this order: `attach_to_itself`, `already_resolved`, `already_attached`, `has_attached_alert_groups`, `main_resolved`, `main_is_attached` (`related_alert_group` names the main Alert Group to attach to instead) and `attach_limit_reached` (`alert_group.attach_max`). A Service account may attach.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /alert-groups/{alert_group_id}/attach (the `AttachAlertGroup` operationId).
+	AttachAlertGroupWithResponse(ctx context.Context, alertGroupId AlertGroupId, body AttachAlertGroupJSONRequestBody, reqEditors ...RequestEditorFn) (*AttachAlertGroupResponse, error)
+
 	// ListAlertGroupDeliveriesWithResponse Read delivery state per Destination
 	//
 	// The delivery state of the Alert Group in each Destination. The retention removes it with the details once `retention.alert_details` has passed since the Alert Group resolved (`details_removed`), and it is no longer listed.
@@ -33978,6 +34227,15 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /alert-groups/{alert_group_id}/deliveries (the `ListAlertGroupDeliveries` operationId).
 	ListAlertGroupDeliveriesWithResponse(ctx context.Context, alertGroupId AlertGroupId, reqEditors ...RequestEditorFn) (*ListAlertGroupDeliveriesResponse, error)
+
+	// DetachAlertGroupWithResponse Detach from its main Alert Group
+	//
+	// The attached Alert Group lives on its own again with the status, Owner and Snooze end it took last (C-37.FR-8), records `detached`, and its main Alert Group records `alert_group_detached`. Messengers never offer it. Refused with `409` `command-refused` and the code `not_attached` for an Alert Group that is not attached.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /alert-groups/{alert_group_id}/detach (the `DetachAlertGroup` operationId).
+	DetachAlertGroupWithResponse(ctx context.Context, alertGroupId AlertGroupId, reqEditors ...RequestEditorFn) (*DetachAlertGroupResponse, error)
 
 	// ListAlertGroupNotesWithResponse List Notes
 	//
@@ -37059,6 +37317,103 @@ func (r ListAlertGroupAlertsResponse) ContentType() string {
 	return ""
 }
 
+// AttachAlertGroupResponse429Headers the declared response headers of an HTTP 429 response for AttachAlertGroup
+type AttachAlertGroupResponse429Headers struct {
+	RetryAfter *int
+}
+
+type AttachAlertGroupResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *CommandResult
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Unprocessable
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *TooManyRequests
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *AttachAlertGroupResponse429Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AttachAlertGroupResponse) GetJSON200() *CommandResult {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r AttachAlertGroupResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r AttachAlertGroupResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r AttachAlertGroupResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r AttachAlertGroupResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r AttachAlertGroupResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r AttachAlertGroupResponse) GetApplicationproblemJSON422() *Unprocessable {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r AttachAlertGroupResponse) GetApplicationproblemJSON429() *TooManyRequests {
+	return r.ApplicationproblemJSON429
+}
+
+// GetBody returns the raw response body bytes
+func (r AttachAlertGroupResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AttachAlertGroupResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AttachAlertGroupResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AttachAlertGroupResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // ListAlertGroupDeliveriesResponse429Headers the declared response headers of an HTTP 429 response for ListAlertGroupDeliveries
 type ListAlertGroupDeliveriesResponse429Headers struct {
 	RetryAfter *int
@@ -37129,6 +37484,89 @@ func (r ListAlertGroupDeliveriesResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r ListAlertGroupDeliveriesResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// DetachAlertGroupResponse429Headers the declared response headers of an HTTP 429 response for DetachAlertGroup
+type DetachAlertGroupResponse429Headers struct {
+	RetryAfter *int
+}
+
+type DetachAlertGroupResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *CommandResult
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *TooManyRequests
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *DetachAlertGroupResponse429Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r DetachAlertGroupResponse) GetJSON200() *CommandResult {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r DetachAlertGroupResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r DetachAlertGroupResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r DetachAlertGroupResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r DetachAlertGroupResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r DetachAlertGroupResponse) GetApplicationproblemJSON429() *TooManyRequests {
+	return r.ApplicationproblemJSON429
+}
+
+// GetBody returns the raw response body bytes
+func (r DetachAlertGroupResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DetachAlertGroupResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DetachAlertGroupResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DetachAlertGroupResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -54367,6 +54805,36 @@ func (c *ClientWithResponses) ListAlertGroupAlertsWithResponse(ctx context.Conte
 	return ParseListAlertGroupAlertsResponse(rsp)
 }
 
+// AttachAlertGroupWithBodyWithResponse Attach to a main Alert Group
+//
+// Attaches the Alert Group to the main Alert Group `main_alert_group_id`, of any Route and Integration of the Organization (C-37.FR-1 to FR-4): it takes the main Alert Group's status with its Owner and Snooze end, even when that ends its own acknowledgement or Snooze, records `attached`, and the main Alert Group records `alert_group_attached`. Messengers never offer it. A main Alert Group that does not exist in the Organization is `404`; otherwise refused with `409` `command-refused` and the code of the first of these checks that fails, in this order: `attach_to_itself`, `already_resolved`, `already_attached`, `has_attached_alert_groups`, `main_resolved`, `main_is_attached` (`related_alert_group` names the main Alert Group to attach to instead) and `attach_limit_reached` (`alert_group.attach_max`). A Service account may attach.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /alert-groups/{alert_group_id}/attach (the `AttachAlertGroup` operationId).
+func (c *ClientWithResponses) AttachAlertGroupWithBodyWithResponse(ctx context.Context, alertGroupId AlertGroupId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AttachAlertGroupResponse, error) {
+	rsp, err := c.AttachAlertGroupWithBody(ctx, alertGroupId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAttachAlertGroupResponse(rsp)
+}
+
+// AttachAlertGroupWithResponse Attach to a main Alert Group
+//
+// Attaches the Alert Group to the main Alert Group `main_alert_group_id`, of any Route and Integration of the Organization (C-37.FR-1 to FR-4): it takes the main Alert Group's status with its Owner and Snooze end, even when that ends its own acknowledgement or Snooze, records `attached`, and the main Alert Group records `alert_group_attached`. Messengers never offer it. A main Alert Group that does not exist in the Organization is `404`; otherwise refused with `409` `command-refused` and the code of the first of these checks that fails, in this order: `attach_to_itself`, `already_resolved`, `already_attached`, `has_attached_alert_groups`, `main_resolved`, `main_is_attached` (`related_alert_group` names the main Alert Group to attach to instead) and `attach_limit_reached` (`alert_group.attach_max`). A Service account may attach.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /alert-groups/{alert_group_id}/attach (the `AttachAlertGroup` operationId).
+func (c *ClientWithResponses) AttachAlertGroupWithResponse(ctx context.Context, alertGroupId AlertGroupId, body AttachAlertGroupJSONRequestBody, reqEditors ...RequestEditorFn) (*AttachAlertGroupResponse, error) {
+	rsp, err := c.AttachAlertGroup(ctx, alertGroupId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAttachAlertGroupResponse(rsp)
+}
+
 // ListAlertGroupDeliveriesWithResponse Read delivery state per Destination
 //
 // The delivery state of the Alert Group in each Destination. The retention removes it with the details once `retention.alert_details` has passed since the Alert Group resolved (`details_removed`), and it is no longer listed.
@@ -54380,6 +54848,21 @@ func (c *ClientWithResponses) ListAlertGroupDeliveriesWithResponse(ctx context.C
 		return nil, err
 	}
 	return ParseListAlertGroupDeliveriesResponse(rsp)
+}
+
+// DetachAlertGroupWithResponse Detach from its main Alert Group
+//
+// The attached Alert Group lives on its own again with the status, Owner and Snooze end it took last (C-37.FR-8), records `detached`, and its main Alert Group records `alert_group_detached`. Messengers never offer it. Refused with `409` `command-refused` and the code `not_attached` for an Alert Group that is not attached.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /alert-groups/{alert_group_id}/detach (the `DetachAlertGroup` operationId).
+func (c *ClientWithResponses) DetachAlertGroupWithResponse(ctx context.Context, alertGroupId AlertGroupId, reqEditors ...RequestEditorFn) (*DetachAlertGroupResponse, error) {
+	rsp, err := c.DetachAlertGroup(ctx, alertGroupId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDetachAlertGroupResponse(rsp)
 }
 
 // ListAlertGroupNotesWithResponse List Notes
@@ -59039,6 +59522,94 @@ func ParseListAlertGroupAlertsResponse(rsp *http.Response) (*ListAlertGroupAlert
 	return response, nil
 }
 
+// ParseAttachAlertGroupResponse parses an HTTP response from a AttachAlertGroupWithResponse call
+func ParseAttachAlertGroupResponse(rsp *http.Response) (*AttachAlertGroupResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AttachAlertGroupResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest CommandResult
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Unprocessable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers AttachAlertGroupResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
 // ParseListAlertGroupDeliveriesResponse parses an HTTP response from a ListAlertGroupDeliveriesWithResponse call
 func ParseListAlertGroupDeliveriesResponse(rsp *http.Response) (*ListAlertGroupDeliveriesResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -59093,6 +59664,80 @@ func ParseListAlertGroupDeliveriesResponse(rsp *http.Response) (*ListAlertGroupD
 	switch {
 	case rsp.StatusCode == 429:
 		var headers ListAlertGroupDeliveriesResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseDetachAlertGroupResponse parses an HTTP response from a DetachAlertGroupWithResponse call
+func ParseDetachAlertGroupResponse(rsp *http.Response) (*DetachAlertGroupResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DetachAlertGroupResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest CommandResult
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers DetachAlertGroupResponse429Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {

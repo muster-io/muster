@@ -567,6 +567,8 @@ func (e ButtonSetItemButton) Valid() bool {
 const (
 	CommandNameAcknowledge   CommandName = "acknowledge"
 	CommandNameAddNote       CommandName = "add_note"
+	CommandNameAttach        CommandName = "attach"
+	CommandNameDetach        CommandName = "detach"
 	CommandNameResolve       CommandName = "resolve"
 	CommandNameSnooze        CommandName = "snooze"
 	CommandNameStillOnIt     CommandName = "still_on_it"
@@ -581,6 +583,10 @@ func (e CommandName) Valid() bool {
 	case CommandNameAcknowledge:
 		return true
 	case CommandNameAddNote:
+		return true
+	case CommandNameAttach:
+		return true
+	case CommandNameDetach:
 		return true
 	case CommandNameResolve:
 		return true
@@ -1600,14 +1606,18 @@ const (
 	LifecycleEventAckTimeout            LifecycleEvent = "ack_timeout"
 	LifecycleEventAcknowledged          LifecycleEvent = "acknowledged"
 	LifecycleEventAlertContinued        LifecycleEvent = "alert_continued"
+	LifecycleEventAlertGroupAttached    LifecycleEvent = "alert_group_attached"
+	LifecycleEventAlertGroupDetached    LifecycleEvent = "alert_group_detached"
 	LifecycleEventAlertReplaced         LifecycleEvent = "alert_replaced"
 	LifecycleEventAlertResolved         LifecycleEvent = "alert_resolved"
 	LifecycleEventAlertsAdded           LifecycleEvent = "alerts_added"
 	LifecycleEventAnnotationsChanged    LifecycleEvent = "annotations_changed"
 	LifecycleEventAssigneesChanged      LifecycleEvent = "assignees_changed"
+	LifecycleEventAttached              LifecycleEvent = "attached"
 	LifecycleEventAutoUnacknowledged    LifecycleEvent = "auto_unacknowledged"
 	LifecycleEventCreated               LifecycleEvent = "created"
 	LifecycleEventDestinationJoined     LifecycleEvent = "destination_joined"
+	LifecycleEventDetached              LifecycleEvent = "detached"
 	LifecycleEventEscalationStepSkipped LifecycleEvent = "escalation_step_skipped"
 	LifecycleEventEscalationWebhook     LifecycleEvent = "escalation_webhook"
 	LifecycleEventMaintenanceEnded      LifecycleEvent = "maintenance_ended"
@@ -1624,6 +1634,7 @@ const (
 	LifecycleEventSeverityRaised        LifecycleEvent = "severity_raised"
 	LifecycleEventSnoozeEnded           LifecycleEvent = "snooze_ended"
 	LifecycleEventSnoozed               LifecycleEvent = "snoozed"
+	LifecycleEventStatusFollowed        LifecycleEvent = "status_followed"
 	LifecycleEventTakeover              LifecycleEvent = "takeover"
 	LifecycleEventTeamJoined            LifecycleEvent = "team_joined"
 	LifecycleEventUnacknowledged        LifecycleEvent = "unacknowledged"
@@ -1643,6 +1654,10 @@ func (e LifecycleEvent) Valid() bool {
 		return true
 	case LifecycleEventAlertContinued:
 		return true
+	case LifecycleEventAlertGroupAttached:
+		return true
+	case LifecycleEventAlertGroupDetached:
+		return true
 	case LifecycleEventAlertReplaced:
 		return true
 	case LifecycleEventAlertResolved:
@@ -1653,11 +1668,15 @@ func (e LifecycleEvent) Valid() bool {
 		return true
 	case LifecycleEventAssigneesChanged:
 		return true
+	case LifecycleEventAttached:
+		return true
 	case LifecycleEventAutoUnacknowledged:
 		return true
 	case LifecycleEventCreated:
 		return true
 	case LifecycleEventDestinationJoined:
+		return true
+	case LifecycleEventDetached:
 		return true
 	case LifecycleEventEscalationStepSkipped:
 		return true
@@ -1690,6 +1709,8 @@ func (e LifecycleEvent) Valid() bool {
 	case LifecycleEventSnoozeEnded:
 		return true
 	case LifecycleEventSnoozed:
+		return true
+	case LifecycleEventStatusFollowed:
 		return true
 	case LifecycleEventTakeover:
 		return true
@@ -3125,6 +3146,7 @@ func (e PageNotDeliveredReason) Valid() bool {
 // Defines values for Permission.
 const (
 	AlertGroupsAcknowledge Permission = "alert-groups:acknowledge"
+	AlertGroupsAttach      Permission = "alert-groups:attach"
 	AlertGroupsNote        Permission = "alert-groups:note"
 	AlertGroupsRead        Permission = "alert-groups:read"
 	AlertGroupsResolve     Permission = "alert-groups:resolve"
@@ -3170,6 +3192,8 @@ const (
 func (e Permission) Valid() bool {
 	switch e {
 	case AlertGroupsAcknowledge:
+		return true
+	case AlertGroupsAttach:
 		return true
 	case AlertGroupsNote:
 		return true
@@ -4423,6 +4447,8 @@ func (e TimelineSystemEntryKind) Valid() bool {
 
 // Defines values for TimelineSystemEntrySystemEvent.
 const (
+	TimelineSystemEntrySystemEventAlertGroupAttached   TimelineSystemEntrySystemEvent = "alert_group_attached"
+	TimelineSystemEntrySystemEventAlertGroupDetached   TimelineSystemEntrySystemEvent = "alert_group_detached"
 	TimelineSystemEntrySystemEventDestinationJoined    TimelineSystemEntrySystemEvent = "destination_joined"
 	TimelineSystemEntrySystemEventFallbackTemplateUsed TimelineSystemEntrySystemEvent = "fallback_template_used"
 	TimelineSystemEntrySystemEventMaintenanceEnded     TimelineSystemEntrySystemEvent = "maintenance_ended"
@@ -4436,6 +4462,10 @@ const (
 // Valid indicates whether the value is a known member of the TimelineSystemEntrySystemEvent enum.
 func (e TimelineSystemEntrySystemEvent) Valid() bool {
 	switch e {
+	case TimelineSystemEntrySystemEventAlertGroupAttached:
+		return true
+	case TimelineSystemEntrySystemEventAlertGroupDetached:
+		return true
 	case TimelineSystemEntrySystemEventDestinationJoined:
 		return true
 	case TimelineSystemEntrySystemEventFallbackTemplateUsed:
@@ -4705,14 +4735,18 @@ const (
 	WebhookEventNameAckTimeout            WebhookEventName = "ack_timeout"
 	WebhookEventNameAcknowledged          WebhookEventName = "acknowledged"
 	WebhookEventNameAlertContinued        WebhookEventName = "alert_continued"
+	WebhookEventNameAlertGroupAttached    WebhookEventName = "alert_group_attached"
+	WebhookEventNameAlertGroupDetached    WebhookEventName = "alert_group_detached"
 	WebhookEventNameAlertReplaced         WebhookEventName = "alert_replaced"
 	WebhookEventNameAlertResolved         WebhookEventName = "alert_resolved"
 	WebhookEventNameAlertsAdded           WebhookEventName = "alerts_added"
 	WebhookEventNameAnnotationsChanged    WebhookEventName = "annotations_changed"
 	WebhookEventNameAssigneesChanged      WebhookEventName = "assignees_changed"
+	WebhookEventNameAttached              WebhookEventName = "attached"
 	WebhookEventNameAutoUnacknowledged    WebhookEventName = "auto_unacknowledged"
 	WebhookEventNameCreated               WebhookEventName = "created"
 	WebhookEventNameDestinationJoined     WebhookEventName = "destination_joined"
+	WebhookEventNameDetached              WebhookEventName = "detached"
 	WebhookEventNameEscalationStepSkipped WebhookEventName = "escalation_step_skipped"
 	WebhookEventNameEscalationWebhook     WebhookEventName = "escalation_webhook"
 	WebhookEventNameMaintenanceEnded      WebhookEventName = "maintenance_ended"
@@ -4729,6 +4763,7 @@ const (
 	WebhookEventNameSeverityRaised        WebhookEventName = "severity_raised"
 	WebhookEventNameSnoozeEnded           WebhookEventName = "snooze_ended"
 	WebhookEventNameSnoozed               WebhookEventName = "snoozed"
+	WebhookEventNameStatusFollowed        WebhookEventName = "status_followed"
 	WebhookEventNameTakeover              WebhookEventName = "takeover"
 	WebhookEventNameTeamJoined            WebhookEventName = "team_joined"
 	WebhookEventNameTest                  WebhookEventName = "test"
@@ -4749,6 +4784,10 @@ func (e WebhookEventName) Valid() bool {
 		return true
 	case WebhookEventNameAlertContinued:
 		return true
+	case WebhookEventNameAlertGroupAttached:
+		return true
+	case WebhookEventNameAlertGroupDetached:
+		return true
 	case WebhookEventNameAlertReplaced:
 		return true
 	case WebhookEventNameAlertResolved:
@@ -4759,11 +4798,15 @@ func (e WebhookEventName) Valid() bool {
 		return true
 	case WebhookEventNameAssigneesChanged:
 		return true
+	case WebhookEventNameAttached:
+		return true
 	case WebhookEventNameAutoUnacknowledged:
 		return true
 	case WebhookEventNameCreated:
 		return true
 	case WebhookEventNameDestinationJoined:
+		return true
+	case WebhookEventNameDetached:
 		return true
 	case WebhookEventNameEscalationStepSkipped:
 		return true
@@ -4796,6 +4839,8 @@ func (e WebhookEventName) Valid() bool {
 	case WebhookEventNameSnoozeEnded:
 		return true
 	case WebhookEventNameSnoozed:
+		return true
+	case WebhookEventNameStatusFollowed:
 		return true
 	case WebhookEventNameTakeover:
 		return true
@@ -5142,6 +5187,12 @@ type AlertGroup struct {
 	// Assignees The Assignees of the Alert Group (C-32.FR-12): for each chain started on it, running or run out, the people its latest step Paging people by name reached, each with the owning Team of the chain; in the order they became Assignees, by chain. Empty before the chains reach anyone and once acknowledged, snoozed or resolved. Changes arrive as the `alert-group` hint.
 	Assignees []Assignee `json:"assignees"`
 
+	// AttachedCount How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16); 0 in the items of `listAlertGroups` until a later version of 0.2.x reads it there.
+	AttachedCount int `json:"attached_count"`
+
+	// AttachedTo The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1); null while it lives on its own. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there. Changes arrive as the `alert-group` hint.
+	AttachedTo nullable.Nullable[AlertGroupRef] `json:"attached_to"`
+
 	// CommonAnnotations Label names and values.
 	CommonAnnotations *Labels `json:"common_annotations,omitempty"`
 
@@ -5382,6 +5433,9 @@ type AlertGroupRef struct {
 
 	// Number The `#N` of the Alert Group.
 	Number int `json:"number"`
+
+	// Title The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.
+	Title *string `json:"title,omitempty"`
 }
 
 // AlertGroupStatistics defines model for AlertGroupStatistics.
@@ -5543,6 +5597,12 @@ type Assignee struct {
 
 	// User A User. Used wherever the person must be a User: the Owner and the previous Owner.
 	User UserRef `json:"user"`
+}
+
+// AttachRequest The main Alert Group to attach the Alert Group to (C-37.FR-2).
+type AttachRequest struct {
+	// MainAlertGroupId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	MainAlertGroupId PublicId `json:"main_alert_group_id"`
 }
 
 // AuditActor defines model for AuditActor.
@@ -6159,7 +6219,7 @@ type ChainEntry struct {
 	SeverityCondition *SeverityCondition `json:"severity_condition,omitempty"`
 }
 
-// CommandName The Commands a caller may run on an Alert Group now (`allowed_commands`). `still_on_it` appears while a Reminder is pending and the caller is the Owner; `add_note` while the caller holds `alert-groups:note`. A Service account is never offered `acknowledge` or `still_on_it`.
+// CommandName The Commands a caller may run on an Alert Group now (`allowed_commands`). `still_on_it` appears while a Reminder is pending and the caller is the Owner; `add_note` while the caller holds `alert-groups:note`; `attach` on an open Alert Group that is not attached and has none attached to it, and `detach` on an attached one, while the caller holds `alert-groups:attach`. An attached Alert Group offers only `add_note` and `detach`. A Service account is never offered `acknowledge` or `still_on_it`.
 type CommandName string
 
 // CommandOutcome `unchanged` for an idempotent repeat, such as Acknowledge by the current Owner.
@@ -8970,6 +9030,7 @@ type PasswordSetupLink struct {
 // | `integrations:read`, `routes:read`, `connections:read`, `destinations:read`, `link-rules:read`, `lookup-tables:read` (Secrets masked) | yes | yes | yes |
 // | `teams:read` (Teams, the people in them and their Working hours) | yes | yes | yes |
 // | `alert-groups:acknowledge` (also "Still on it"), `alert-groups:resolve`, `alert-groups:snooze`, `alert-groups:note` | yes | yes | no |
+// | `alert-groups:attach` (Attach and Detach) | yes | yes | no |
 // | `integrations:write`, `routes:write`, `connections:write`, `destinations:write`, `destinations:test`, `link-rules:write`, `lookup-tables:write`, `templates:preview` | yes | no | no |
 // | `teams:write` (Teams and the people in them) | yes | no | no |
 // | `schedules:read` (Schedules, Rotation layers, Overrides and the On-call) | yes | yes | yes |
@@ -11526,9 +11587,12 @@ type TimelineStatusEntry struct {
 	Kind TimelineStatusEntryKind `json:"kind"`
 
 	// LabelConflicts Static labels the Alerts of `created` or `reopened` already carried.
-	LabelConflicts *[]string     `json:"label_conflicts,omitempty"`
-	Loudness       Loudness      `json:"loudness"`
-	Mentions       []MentionName `json:"mentions"`
+	LabelConflicts *[]string `json:"label_conflicts,omitempty"`
+	Loudness       Loudness  `json:"loudness"`
+
+	// MainAlertGroup The main Alert Group of `attached`, `status_followed` and `detached` (C-37.FR-15), with its title; null once retention deleted it, and for the other entries.
+	MainAlertGroup nullable.Nullable[AlertGroupRef] `json:"main_alert_group,omitempty"`
+	Mentions       []MentionName                    `json:"mentions"`
 
 	// Owner The Owner after the entry, if any.
 	Owner *UserRef `json:"owner,omitempty"`
@@ -11553,6 +11617,9 @@ type TimelineSystemEntry struct {
 	// Actor Who caused the entry. `system` entries carry the reason in `reason`.
 	Actor TimelineActor `json:"actor"`
 	At    time.Time     `json:"at"`
+
+	// AttachedAlertGroup The Alert Group attached to this one of `alert_group_attached`, or detached from it of `alert_group_detached` (C-37.FR-15), with its title; null once retention deleted it, and for the other entries.
+	AttachedAlertGroup nullable.Nullable[AlertGroupRef] `json:"attached_alert_group,omitempty"`
 
 	// Cause Why a `maintenance_ended` released the Alert Group; null for the other entries.
 	Cause nullable.Nullable[MaintenanceEndedCause] `json:"cause,omitempty"`
@@ -13249,6 +13316,9 @@ type DeliverAlertGroupEventParams struct {
 
 // RunBulkCommandJSONRequestBody defines body for RunBulkCommand for application/json ContentType.
 type RunBulkCommandJSONRequestBody = BulkCommandRequest
+
+// AttachAlertGroupJSONRequestBody defines body for AttachAlertGroup for application/json ContentType.
+type AttachAlertGroupJSONRequestBody = AttachRequest
 
 // CreateAlertGroupNoteJSONRequestBody defines body for CreateAlertGroupNote for application/json ContentType.
 type CreateAlertGroupNoteJSONRequestBody = NoteInput
@@ -15605,9 +15675,15 @@ type ServerInterface interface {
 	// ListAlertGroupAlerts List the Alerts of an Alert Group
 	// (GET /alert-groups/{alert_group_id}/alerts)
 	ListAlertGroupAlerts(w http.ResponseWriter, r *http.Request, alertGroupId AlertGroupId, params ListAlertGroupAlertsParams)
+	// AttachAlertGroup Attach to a main Alert Group
+	// (POST /alert-groups/{alert_group_id}/attach)
+	AttachAlertGroup(w http.ResponseWriter, r *http.Request, alertGroupId AlertGroupId)
 	// ListAlertGroupDeliveries Read delivery state per Destination
 	// (GET /alert-groups/{alert_group_id}/deliveries)
 	ListAlertGroupDeliveries(w http.ResponseWriter, r *http.Request, alertGroupId AlertGroupId)
+	// DetachAlertGroup Detach from its main Alert Group
+	// (POST /alert-groups/{alert_group_id}/detach)
+	DetachAlertGroup(w http.ResponseWriter, r *http.Request, alertGroupId AlertGroupId)
 	// ListAlertGroupNotes List Notes
 	// (GET /alert-groups/{alert_group_id}/notes)
 	ListAlertGroupNotes(w http.ResponseWriter, r *http.Request, alertGroupId AlertGroupId, params ListAlertGroupNotesParams)
@@ -17280,6 +17356,32 @@ func (siw *ServerInterfaceWrapper) ListAlertGroupAlerts(w http.ResponseWriter, r
 	handler.ServeHTTP(w, r)
 }
 
+// AttachAlertGroup operation middleware
+func (siw *ServerInterfaceWrapper) AttachAlertGroup(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "alert_group_id" -------------
+	var alertGroupId AlertGroupId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "alert_group_id", r.PathValue("alert_group_id"), &alertGroupId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "alert_group_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AttachAlertGroup(w, r, alertGroupId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListAlertGroupDeliveries operation middleware
 func (siw *ServerInterfaceWrapper) ListAlertGroupDeliveries(w http.ResponseWriter, r *http.Request) {
 
@@ -17297,6 +17399,32 @@ func (siw *ServerInterfaceWrapper) ListAlertGroupDeliveries(w http.ResponseWrite
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListAlertGroupDeliveries(w, r, alertGroupId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DetachAlertGroup operation middleware
+func (siw *ServerInterfaceWrapper) DetachAlertGroup(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "alert_group_id" -------------
+	var alertGroupId AlertGroupId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "alert_group_id", r.PathValue("alert_group_id"), &alertGroupId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "alert_group_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DetachAlertGroup(w, r, alertGroupId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -24615,6 +24743,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/alert-groups/{alert_group_id}/notes", wrapper.ListAlertGroupNotes)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/alert-groups/{alert_group_id}/notes", wrapper.CreateAlertGroupNote)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/alert-groups/{alert_group_id}/still-on-it", wrapper.AnswerReminder)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/alert-groups/{alert_group_id}/attach", wrapper.AttachAlertGroup)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/alert-groups/{alert_group_id}/detach", wrapper.DetachAlertGroup)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/alert-groups/bulk-commands", wrapper.RunBulkCommand)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/snooze-presets", wrapper.ListSnoozePresets)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/live-updates", wrapper.StreamLiveUpdates)
@@ -25678,6 +25808,144 @@ func (response ListAlertGroupAlerts429ApplicationProblemPlusJSONResponse) VisitL
 	return err
 }
 
+type AttachAlertGroupRequestObject struct {
+	AlertGroupId AlertGroupId `json:"alert_group_id"`
+	Body         *AttachAlertGroupJSONRequestBody
+}
+
+type AttachAlertGroupResponseObject interface {
+	VisitAttachAlertGroupResponse(w http.ResponseWriter) error
+}
+
+type AttachAlertGroup200JSONResponse CommandResult
+
+func (response AttachAlertGroup200JSONResponse) VisitAttachAlertGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachAlertGroup400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response AttachAlertGroup400ApplicationProblemPlusJSONResponse) VisitAttachAlertGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachAlertGroup401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response AttachAlertGroup401ApplicationProblemPlusJSONResponse) VisitAttachAlertGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachAlertGroup403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response AttachAlertGroup403ApplicationProblemPlusJSONResponse) VisitAttachAlertGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachAlertGroup404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response AttachAlertGroup404ApplicationProblemPlusJSONResponse) VisitAttachAlertGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachAlertGroup409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response AttachAlertGroup409ApplicationProblemPlusJSONResponse) VisitAttachAlertGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachAlertGroup422ApplicationProblemPlusJSONResponse struct {
+	UnprocessableApplicationProblemPlusJSONResponse
+}
+
+func (response AttachAlertGroup422ApplicationProblemPlusJSONResponse) VisitAttachAlertGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachAlertGroup429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response AttachAlertGroup429ApplicationProblemPlusJSONResponse) VisitAttachAlertGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListAlertGroupDeliveriesRequestObject struct {
 	AlertGroupId AlertGroupId `json:"alert_group_id"`
 }
@@ -25753,6 +26021,111 @@ type ListAlertGroupDeliveries429ApplicationProblemPlusJSONResponse struct {
 }
 
 func (response ListAlertGroupDeliveries429ApplicationProblemPlusJSONResponse) VisitListAlertGroupDeliveriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DetachAlertGroupRequestObject struct {
+	AlertGroupId AlertGroupId `json:"alert_group_id"`
+}
+
+type DetachAlertGroupResponseObject interface {
+	VisitDetachAlertGroupResponse(w http.ResponseWriter) error
+}
+
+type DetachAlertGroup200JSONResponse CommandResult
+
+func (response DetachAlertGroup200JSONResponse) VisitDetachAlertGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DetachAlertGroup401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response DetachAlertGroup401ApplicationProblemPlusJSONResponse) VisitDetachAlertGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DetachAlertGroup403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response DetachAlertGroup403ApplicationProblemPlusJSONResponse) VisitDetachAlertGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DetachAlertGroup404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response DetachAlertGroup404ApplicationProblemPlusJSONResponse) VisitDetachAlertGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DetachAlertGroup409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response DetachAlertGroup409ApplicationProblemPlusJSONResponse) VisitDetachAlertGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DetachAlertGroup429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response DetachAlertGroup429ApplicationProblemPlusJSONResponse) VisitDetachAlertGroupResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
@@ -47668,9 +48041,15 @@ type StrictServerInterface interface {
 	// ListAlertGroupAlerts List the Alerts of an Alert Group
 	// (GET /alert-groups/{alert_group_id}/alerts)
 	ListAlertGroupAlerts(ctx context.Context, request ListAlertGroupAlertsRequestObject) (ListAlertGroupAlertsResponseObject, error)
+	// AttachAlertGroup Attach to a main Alert Group
+	// (POST /alert-groups/{alert_group_id}/attach)
+	AttachAlertGroup(ctx context.Context, request AttachAlertGroupRequestObject) (AttachAlertGroupResponseObject, error)
 	// ListAlertGroupDeliveries Read delivery state per Destination
 	// (GET /alert-groups/{alert_group_id}/deliveries)
 	ListAlertGroupDeliveries(ctx context.Context, request ListAlertGroupDeliveriesRequestObject) (ListAlertGroupDeliveriesResponseObject, error)
+	// DetachAlertGroup Detach from its main Alert Group
+	// (POST /alert-groups/{alert_group_id}/detach)
+	DetachAlertGroup(ctx context.Context, request DetachAlertGroupRequestObject) (DetachAlertGroupResponseObject, error)
 	// ListAlertGroupNotes List Notes
 	// (GET /alert-groups/{alert_group_id}/notes)
 	ListAlertGroupNotes(ctx context.Context, request ListAlertGroupNotesRequestObject) (ListAlertGroupNotesResponseObject, error)
@@ -48541,6 +48920,39 @@ func (sh *strictHandler) ListAlertGroupAlerts(w http.ResponseWriter, r *http.Req
 	}
 }
 
+// AttachAlertGroup operation middleware
+func (sh *strictHandler) AttachAlertGroup(w http.ResponseWriter, r *http.Request, alertGroupId AlertGroupId) {
+	var request AttachAlertGroupRequestObject
+
+	request.AlertGroupId = alertGroupId
+
+	var body AttachAlertGroupJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.AttachAlertGroup(ctx, request.(AttachAlertGroupRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AttachAlertGroup")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(AttachAlertGroupResponseObject); ok {
+		if err := validResponse.VisitAttachAlertGroupResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListAlertGroupDeliveries operation middleware
 func (sh *strictHandler) ListAlertGroupDeliveries(w http.ResponseWriter, r *http.Request, alertGroupId AlertGroupId) {
 	var request ListAlertGroupDeliveriesRequestObject
@@ -48560,6 +48972,32 @@ func (sh *strictHandler) ListAlertGroupDeliveries(w http.ResponseWriter, r *http
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListAlertGroupDeliveriesResponseObject); ok {
 		if err := validResponse.VisitListAlertGroupDeliveriesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DetachAlertGroup operation middleware
+func (sh *strictHandler) DetachAlertGroup(w http.ResponseWriter, r *http.Request, alertGroupId AlertGroupId) {
+	var request DetachAlertGroupRequestObject
+
+	request.AlertGroupId = alertGroupId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DetachAlertGroup(ctx, request.(DetachAlertGroupRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DetachAlertGroup")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DetachAlertGroupResponseObject); ok {
+		if err := validResponse.VisitDetachAlertGroupResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

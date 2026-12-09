@@ -12,6 +12,7 @@
  * | `integrations:read`, `routes:read`, `connections:read`, `destinations:read`, `link-rules:read`, `lookup-tables:read` (Secrets masked) | yes | yes | yes |
  * | `teams:read` (Teams, the people in them and their Working hours) | yes | yes | yes |
  * | `alert-groups:acknowledge` (also "Still on it"), `alert-groups:resolve`, `alert-groups:snooze`, `alert-groups:note` | yes | yes | no |
+ * | `alert-groups:attach` (Attach and Detach) | yes | yes | no |
  * | `integrations:write`, `routes:write`, `connections:write`, `destinations:write`, `destinations:test`, `link-rules:write`, `lookup-tables:write`, `templates:preview` | yes | no | no |
  * | `teams:write` (Teams and the people in them) | yes | no | no |
  * | `schedules:read` (Schedules, Rotation layers, Overrides and the On-call) | yes | yes | yes |
@@ -38,6 +39,7 @@ export const Permission = {
   'alert-groups:resolve': 'alert-groups:resolve',
   'alert-groups:snooze': 'alert-groups:snooze',
   'alert-groups:note': 'alert-groups:note',
+  'alert-groups:attach': 'alert-groups:attach',
   'alerts:read': 'alerts:read',
   'integrations:read': 'integrations:read',
   'integrations:write': 'integrations:write',

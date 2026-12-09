@@ -484,9 +484,14 @@ func alertGroupOf(v groups.View, c groups.Caller, chains []escalation.GroupChain
 		Teams: alertGroupTeamsOf(v.Teams), EscalationChains: alertGroupChainsOf(chains),
 		Assignees: assigneesOf(v.Assignees), KeptBack: v.KeptBack,
 		MaintenanceWindows: make([]gen.MaintenanceWindowRef, 0, len(v.MaintenanceWindows)),
+		AttachedCount:      int(v.AttachedCount),
 	}
 	for _, w := range v.MaintenanceWindows {
 		out.MaintenanceWindows = append(out.MaintenanceWindows, maintenanceWindowRefOf(w))
+	}
+	out.AttachedTo.SetNull()
+	if v.AttachedTo != nil {
+		out.AttachedTo.Set(alertGroupRefOf(*v.AttachedTo))
 	}
 	if v.NextNotice != nil {
 		out.NextNotice = &gen.NextNotice{Kind: gen.NextNoticeKind(v.NextNotice.Kind), At: v.NextNotice.At}
@@ -534,6 +539,26 @@ func alertGroupOf(v groups.View, c groups.Caller, chains []escalation.GroupChain
 		notices = append(notices, g)
 	}
 	out.Notices = &notices
+	return out
+}
+
+// alertGroupRefOf is the API form of an Alert Group another one or a Timeline entry names, with its title where the
+// reference carries one.
+func alertGroupRefOf(r groups.GroupRef) gen.AlertGroupRef {
+	out := gen.AlertGroupRef{Id: r.PublicID, Number: int(r.Number)}
+	if r.Title != "" {
+		out.Title = &r.Title
+	}
+	return out
+}
+
+// otherAlertGroupOf is the other Alert Group of a Timeline entry of Attach and Detach, null once it is gone.
+func otherAlertGroupOf(r *groups.GroupRef) nullable.Nullable[gen.AlertGroupRef] {
+	var out nullable.Nullable[gen.AlertGroupRef]
+	out.SetNull()
+	if r != nil {
+		out.Set(alertGroupRefOf(*r))
+	}
 	return out
 }
 
@@ -820,6 +845,11 @@ func timelineEntryOf(e groups.TimelineEntry) (gen.TimelineEntry, error) {
 		} else {
 			v.Gateway.SetNull()
 		}
+		switch groups.Event(e.Event) {
+		case groups.EventAttached, groups.EventStatusFollowed, groups.EventDetached:
+			v.MainAlertGroup = otherAlertGroupOf(e.Other)
+		default:
+		}
 		err = out.FromTimelineStatusEntry(v)
 	case groups.KindAlerts:
 		v := gen.TimelineAlertsEntry{Id: e.PublicID, At: e.At, Kind: gen.TimelineAlertsEntryKindAlerts, Actor: actor,
@@ -945,6 +975,9 @@ func timelineEntryOf(e groups.TimelineEntry) (gen.TimelineEntry, error) {
 			if t := e.Team; t != nil {
 				v.Team.Set(gen.TeamRef{Id: t.PublicID, Name: t.Name, Slug: t.Slug, Deleted: t.Deleted})
 			}
+		}
+		if e.Event == string(groups.EventAlertGroupAttached) || e.Event == string(groups.EventAlertGroupDetached) {
+			v.AttachedAlertGroup = otherAlertGroupOf(e.Other)
 		}
 		err = out.FromTimelineSystemEntry(v)
 	}
