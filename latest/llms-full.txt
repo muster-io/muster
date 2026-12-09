@@ -4,7 +4,7 @@ The full text of the documentation is split into one file per section of the nav
 
 - [Rules and scenarios for AI agents](https://muster-io.github.io/muster/latest/llms-full-guide.txt): 23442 bytes, about 5860 tokens.
 - [Home, Quick start, First alert in a messenger](https://muster-io.github.io/muster/latest/llms-full-home.txt): 3 pages, 29883 bytes, about 7470 tokens.
-- [Install](https://muster-io.github.io/muster/latest/llms-full-install.txt): 3 pages, 134999 bytes, about 33749 tokens.
+- [Install](https://muster-io.github.io/muster/latest/llms-full-install.txt): 3 pages, 135936 bytes, about 33984 tokens.
 - [Configure](https://muster-io.github.io/muster/latest/llms-full-configure.txt): 3 pages, 63820 bytes, about 15955 tokens.
 - [Integrations](https://muster-io.github.io/muster/latest/llms-full-integrations.txt): 3 pages, 45452 bytes, about 11363 tokens.
 - [Messengers](https://muster-io.github.io/muster/latest/llms-full-messengers.txt): 10 pages, 286938 bytes, about 71734 tokens.
@@ -12,4 +12,4 @@ The full text of the documentation is split into one file per section of the nav
 - [Sign-in](https://muster-io.github.io/muster/latest/llms-full-sign-in.txt): 5 pages, 45781 bytes, about 11445 tokens.
 - [Concepts](https://muster-io.github.io/muster/latest/llms-full-concepts.txt): 15 pages, 317737 bytes, about 79434 tokens.
 - [Operations](https://muster-io.github.io/muster/latest/llms-full-operations.txt): 26 pages, 129826 bytes, about 32456 tokens.
-- [Reference](https://muster-io.github.io/muster/latest/llms-full-reference.txt): 8 pages, 137136 bytes, about 34284 tokens.
+- [Reference](https://muster-io.github.io/muster/latest/llms-full-reference.txt): 8 pages, 138732 bytes, about 34683 tokens.

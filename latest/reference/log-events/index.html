@@ -3313,6 +3313,39 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#destination_test_run_ended" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>destination_test_run_ended</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#destination_test_run_started" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>destination_test_run_started</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#destination_test_step_made" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>destination_test_step_made</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#destination_tested" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -5122,6 +5155,39 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#destination_test_run_ended" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>destination_test_run_ended</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#destination_test_run_started" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>destination_test_run_started</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#destination_test_step_made" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>destination_test_step_made</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#destination_tested" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6478,6 +6544,15 @@ the event.</p>
 <h3 id="destination_recovered"><code>destination_recovered</code><a class="headerlink" href="#destination_recovered" title="Permanent link">&para;</a></h3>
 <p>INFO · fields: <code>destination</code>, <code>broken_for_s</code> · C-11</p>
 <p>A Broken Destination is healthy again after a successful probe or Destination check: destination is its public_id and broken_for_s how long it was Broken, in seconds. Its deliveries resume with the current state.</p>
+<h3 id="destination_test_run_ended"><code>destination_test_run_ended</code><a class="headerlink" href="#destination_test_run_ended" title="Permanent link">&para;</a></h3>
+<p>INFO · fields: <code>destination</code>, <code>run</code>, <code>reason</code> · C-42</p>
+<p>A step-by-step test of a Destination ended: destination and run name the Destination and the run, and reason says why — completed, its last step was made; ended, a person ended it; expired, it made no step for destination_test.idle_timeout. Its Test messages stay in the Destination.</p>
+<h3 id="destination_test_run_started"><code>destination_test_run_started</code><a class="headerlink" href="#destination_test_run_started" title="Permanent link">&para;</a></h3>
+<p>INFO · fields: <code>destination</code>, <code>run</code>, <code>source</code>, <code>severity_level</code> · C-42</p>
+<p>A person or a Service account started a step-by-step test of a Destination: destination is its public_id, run the public_id of the run (DT…), source the kind of its source, alert_group or example, and severity_level the Severity level of its Test message. Its first step follows at once.</p>
+<h3 id="destination_test_step_made"><code>destination_test_step_made</code><a class="headerlink" href="#destination_test_step_made" title="Permanent link">&para;</a></h3>
+<p>INFO · fields: <code>destination</code>, <code>run</code>, <code>step</code>, <code>requests</code> · C-42</p>
+<p>A step of a step-by-step test of a Destination was made or tried: destination and run name the Destination and the run, step is the step, such as acknowledge, and requests each request of the step with its error class, as name:class separated by commas, such as update:none,reply_in_thread:none; a step with a class other than none failed and is made again by the next call, and one limited sent nothing.</p>
 <h3 id="destination_tested"><code>destination_tested</code><a class="headerlink" href="#destination_tested" title="Permanent link">&para;</a></h3>
 <p>INFO · fields: <code>destination</code>, <code>steps</code> · C-16</p>
 <p>A person tested a Destination: destination is its public_id and steps each step of the test with its error class, as name:class separated by commas, such as message:none,press:none; the class none is a step that succeeded, limited one that found no limiter token in time and sent nothing. The Audit log entry destination.tested records the same with the source.</p>

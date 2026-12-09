@@ -639,6 +639,17 @@ After a recovery from a failed migration below, run [`muster doctor`](https://mu
 line is `WARN` while migrations remain, `OK` once `muster migrate` or a replica's start has applied them, and `FAIL`
 while the schema is still dirty.
 
+0.2.4
+:   Migration 0068 adds the step-by-step tests of Destinations, one row per test going on, which a test deletes when
+    it ends or an hour after its last step. It is expand only: the table is new and empty, and a 0.2.3 replica that
+    still runs during a rolling update neither reads nor writes it. It runs in one transaction under a `lock_timeout`
+    of 5 seconds and a `statement_timeout` of 5 minutes; a failure leaves nothing of it, but the schema recorded as
+    dirty at version 68. To recover, with the same database role as Muster, run
+    `UPDATE schema_migrations SET version = 67, dirty = false;` and start the replica again, or run `muster migrate`.
+
+    A 0.2.3 replica that starts after this migration refuses schema 68 with `schema_too_new`, so going back to 0.2.3
+    needs the database backup taken before the upgrade, as [Upgrades](https://muster-io.github.io/muster/latest/operations/upgrades.md) describes.
+
 0.2.3
 :   Migration 0063 adds the Maintenance windows of Integrations, Routes and Teams, none after the upgrade, and the
     Permissions `maintenance:read`, which every Role gets, and `maintenance:write`, which Admins and Responders get.
