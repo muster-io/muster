@@ -4283,9 +4283,13 @@
       "attached": "Attached to #{{number}}",
       "attachedUnknown": "Attached to a main Alert Group",
       "detached": "Detached from #{{number}}",
+      "detachedBySystem": "Detached from #{{number}}: #{{number}} resolved by itself",
       "detachedUnknown": "Detached from its main Alert Group",
+      "detachedUnknownBySystem": "Detached from its main Alert Group, which resolved by itself",
       "statusFollowed": "Took the status of #{{number}}: {{status}}",
+      "statusFollowedBy": "Took the status of #{{number}}: {{status}} · by {{name}}",
       "statusFollowedUnknown": "Took the status of its main Alert Group: {{status}}",
+      "statusFollowedUnknownBy": "Took the status of its main Alert Group: {{status}} · by {{name}}",
       "statusWithReason": "{{status}} ({{reason}})"
     },
     "deletedActor": "A deleted account",

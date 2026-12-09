@@ -19,7 +19,8 @@
 // controls reachable by touch and play a timeline whose moments stand one under the other, with the Russian plurals.
 // Attach and Detach fit 360 px, in English and in Russian: the dialog "Attach #{N} to the main
 // Alert Group" as a full-screen sheet with its warning, the notice of the attached Alert Group, the section of the main
-// one, the list with the mark, the count and the filter "Attached", and the bulk bar with "Attach to #…".
+// one, the list with the mark, the count and the filter "Attached", the bulk bar with "Attach to #…", and the page again
+// after "Detach" in the notice, with its commands back.
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
@@ -1413,6 +1414,7 @@ test("Attach and Detach fit 360 px: the dialog, the notice, the section, the lis
     attached: SeededGroup,
     texts: {
       attach: string;
+      acknowledge: string;
       title: string;
       search: string;
       submit: string;
@@ -1480,6 +1482,17 @@ test("Attach and Detach fit 360 px: the dialog, the notice, the section, the lis
     await expectNoHorizontalScroll(page);
     await sheet.getByRole("button", { name: texts.done }).tap();
     await expect(sheet).toHaveCount(0);
+
+    // Step 7 at 360 px: "Detach" in the notice brings the commands back.
+    await page.goto(`/alert-groups/${attached.id}`);
+    await page.getByTestId("notice-attached").getByRole("button", { name: texts.detach }).tap();
+    await expect(page.getByTestId("notice-attached")).toHaveCount(0);
+    const bar = page.getByTestId("command-buttons");
+    await expect(bar.getByRole("button", { name: texts.attach })).toBeVisible();
+    await expect(bar.getByRole("button", { name: texts.acknowledge })).toBeVisible();
+    await fitsWidth(bar);
+    await expectNoHorizontalScroll(page);
+    await shot(page, `attach-detached-${lang}-360`);
   };
 
   try {
@@ -1491,6 +1504,7 @@ test("Attach and Detach fit 360 px: the dialog, the notice, the section, the lis
       attached,
       {
         attach: "Attach to #…",
+        acknowledge: "Acknowledge",
         title: `Attach #${attached.number} to the main Alert Group`,
         search: "Number or title",
         submit: "Attach",
@@ -1527,6 +1541,7 @@ test("Attach and Detach fit 360 px: the dialog, the notice, the section, the lis
       attachedRu,
       {
         attach: "Присоединить к #…",
+        acknowledge: "Подтвердить",
         title: `Присоединить #${attachedRu.number} к основной группе алертов`,
         search: "Номер или заголовок",
         submit: "Присоединить",

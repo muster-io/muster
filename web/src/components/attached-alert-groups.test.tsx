@@ -20,7 +20,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import type { AlertGroupAlert, Session } from "../api/gen/model";
+import type { AlertGroup, AlertGroupAlert, Session } from "../api/gen/model";
 import i18n from "../i18n";
 import { SESSION_QUERY_KEY, type SessionRead } from "../lib/api";
 import { attachedAlertGroup, mainAlertGroup } from "../test/fixtures/alert-groups";
@@ -67,6 +67,8 @@ const ALERTS: AlertGroupAlert[] = [
 
 let reads: URL[] = [];
 let posts: string[] = [];
+/** The Alert Groups the read of the section answers; pending leaves it unanswered. */
+let listed: AlertGroup[] | "pending" = ATTACHED;
 
 function json(body: unknown): Promise<Response> {
   return Promise.resolve(
@@ -80,6 +82,7 @@ function json(body: unknown): Promise<Response> {
 beforeEach(async () => {
   reads = [];
   posts = [];
+  listed = ATTACHED;
   await i18n.changeLanguage("en");
   vi.spyOn(window, "fetch").mockImplementation((input, init) => {
     const url = new URL(
@@ -97,7 +100,9 @@ beforeEach(async () => {
     if (url.pathname.endsWith("/alerts")) {
       return json({ items: ALERTS, next_cursor: null });
     }
-    return json({ items: ATTACHED, next_cursor: null });
+    return listed === "pending"
+      ? new Promise<Response>(() => {})
+      : json({ items: listed, next_cursor: null });
   });
 });
 
@@ -129,7 +134,7 @@ async function renderRouted(node: ReactNode) {
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(SESSION_QUERY_KEY, SESSION);
-  await render(
+  return render(
     <I18nextProvider i18n={i18n}>
       <QueryClientProvider client={queryClient}>
         <RouterProvider router={router} />
@@ -179,6 +184,29 @@ describe("AttachedAlertGroups", () => {
     await expect.element(page.getByTestId("page")).toBeInTheDocument();
     expect(page.getByTestId("attached-alert-groups").query()).toBeNull();
     expect(reads).toHaveLength(0);
+  });
+
+  test("says Loading… only while the read is under way, and shows nothing once it found none for a stale count", async () => {
+    listed = "pending";
+    const { unmount } = await renderRouted(
+      <AttachedAlertGroups group={mainAlertGroup({ attached_count: 1 })} />,
+    );
+    await expect
+      .element(page.getByTestId("attached-alert-groups").getByRole("status"))
+      .toHaveTextContent("Loading…");
+    await unmount();
+
+    listed = [];
+    await renderRouted(
+      <div data-testid="page">
+        <AttachedAlertGroups group={mainAlertGroup({ attached_count: 1 })} />
+      </div>,
+    );
+    await expect
+      .poll(() => reads.filter((u) => u.pathname === "/api/v1/alert-groups").length)
+      .toBe(2);
+    await expect.element(page.getByTestId("page")).toBeInTheDocument();
+    await expect.poll(() => page.getByTestId("attached-alert-groups").query()).toBeNull();
   });
 
   test("speaks Russian", async () => {
