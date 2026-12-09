@@ -69,10 +69,10 @@ export const ListIntegrationsResponse = zod.object({
 }).describe('Who opened or planned the window.'),
   "created_at": zod.iso.datetime({"offset":true}),
   "closed_at": zod.iso.datetime({"offset":true}).nullable().describe('When the window was closed early with `endMaintenanceWindow`; null otherwise.'),
-  "kept_back_count": zod.int().min(listIntegrationsResponseItemsItemTwoMaintenanceWindowsItemTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now; 0 in this version, which keeps none back yet.'),
+  "kept_back_count": zod.int().min(listIntegrationsResponseItemsItemTwoMaintenanceWindowsItemTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now, those resolved while kept back included.'),
   "etag": zod.string().describe('The same value as the `ETag` header; send it as `If-Match` on the next update.')
 }))).describe('Its active Maintenance windows, the earliest start first; at most 500, the 500 that started first.'),
-  "kept_back_count": zod.int().min(listIntegrationsResponseItemsItemTwoMaintenanceKeptBackCountMin).describe('The Alert Groups these windows keep back; 0 in this version, which keeps none back yet.')
+  "kept_back_count": zod.int().min(listIntegrationsResponseItemsItemTwoMaintenanceKeptBackCountMin).describe('The Alert Groups these windows keep back, each counted once however many of them keep it back.')
 }).optional().describe('Set on `getIntegration` for a caller who holds `maintenance:read`, omitted otherwise. The built-in Integration never has a window.'),
   "heartbeat": zod.object({
   "enabled": zod.boolean(),
@@ -176,10 +176,10 @@ export const CreateIntegrationResponse = zod.object({
 }).describe('Who opened or planned the window.'),
   "created_at": zod.iso.datetime({"offset":true}),
   "closed_at": zod.iso.datetime({"offset":true}).nullable().describe('When the window was closed early with `endMaintenanceWindow`; null otherwise.'),
-  "kept_back_count": zod.int().min(createIntegrationResponseTwoMaintenanceWindowsItemTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now; 0 in this version, which keeps none back yet.'),
+  "kept_back_count": zod.int().min(createIntegrationResponseTwoMaintenanceWindowsItemTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now, those resolved while kept back included.'),
   "etag": zod.string().describe('The same value as the `ETag` header; send it as `If-Match` on the next update.')
 }))).describe('Its active Maintenance windows, the earliest start first; at most 500, the 500 that started first.'),
-  "kept_back_count": zod.int().min(createIntegrationResponseTwoMaintenanceKeptBackCountMin).describe('The Alert Groups these windows keep back; 0 in this version, which keeps none back yet.')
+  "kept_back_count": zod.int().min(createIntegrationResponseTwoMaintenanceKeptBackCountMin).describe('The Alert Groups these windows keep back, each counted once however many of them keep it back.')
 }).optional().describe('Set on `getIntegration` for a caller who holds `maintenance:read`, omitted otherwise. The built-in Integration never has a window.'),
   "heartbeat": zod.object({
   "enabled": zod.boolean(),
@@ -265,10 +265,10 @@ export const GetIntegrationResponse = zod.object({
 }).describe('Who opened or planned the window.'),
   "created_at": zod.iso.datetime({"offset":true}),
   "closed_at": zod.iso.datetime({"offset":true}).nullable().describe('When the window was closed early with `endMaintenanceWindow`; null otherwise.'),
-  "kept_back_count": zod.int().min(getIntegrationResponseTwoMaintenanceWindowsItemTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now; 0 in this version, which keeps none back yet.'),
+  "kept_back_count": zod.int().min(getIntegrationResponseTwoMaintenanceWindowsItemTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now, those resolved while kept back included.'),
   "etag": zod.string().describe('The same value as the `ETag` header; send it as `If-Match` on the next update.')
 }))).describe('Its active Maintenance windows, the earliest start first; at most 500, the 500 that started first.'),
-  "kept_back_count": zod.int().min(getIntegrationResponseTwoMaintenanceKeptBackCountMin).describe('The Alert Groups these windows keep back; 0 in this version, which keeps none back yet.')
+  "kept_back_count": zod.int().min(getIntegrationResponseTwoMaintenanceKeptBackCountMin).describe('The Alert Groups these windows keep back, each counted once however many of them keep it back.')
 }).optional().describe('Set on `getIntegration` for a caller who holds `maintenance:read`, omitted otherwise. The built-in Integration never has a window.'),
   "heartbeat": zod.object({
   "enabled": zod.boolean(),
@@ -382,10 +382,10 @@ export const UpdateIntegrationResponse = zod.object({
 }).describe('Who opened or planned the window.'),
   "created_at": zod.iso.datetime({"offset":true}),
   "closed_at": zod.iso.datetime({"offset":true}).nullable().describe('When the window was closed early with `endMaintenanceWindow`; null otherwise.'),
-  "kept_back_count": zod.int().min(updateIntegrationResponseTwoMaintenanceWindowsItemTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now; 0 in this version, which keeps none back yet.'),
+  "kept_back_count": zod.int().min(updateIntegrationResponseTwoMaintenanceWindowsItemTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now, those resolved while kept back included.'),
   "etag": zod.string().describe('The same value as the `ETag` header; send it as `If-Match` on the next update.')
 }))).describe('Its active Maintenance windows, the earliest start first; at most 500, the 500 that started first.'),
-  "kept_back_count": zod.int().min(updateIntegrationResponseTwoMaintenanceKeptBackCountMin).describe('The Alert Groups these windows keep back; 0 in this version, which keeps none back yet.')
+  "kept_back_count": zod.int().min(updateIntegrationResponseTwoMaintenanceKeptBackCountMin).describe('The Alert Groups these windows keep back, each counted once however many of them keep it back.')
 }).optional().describe('Set on `getIntegration` for a caller who holds `maintenance:read`, omitted otherwise. The built-in Integration never has a window.'),
   "heartbeat": zod.object({
   "enabled": zod.boolean(),

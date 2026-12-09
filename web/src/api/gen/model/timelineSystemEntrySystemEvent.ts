@@ -13,4 +13,6 @@ export const TimelineSystemEntrySystemEvent = {
   template_value_missing: 'template_value_missing',
   unknown_team_value: 'unknown_team_value',
   destination_joined: 'destination_joined',
+  maintenance_started: 'maintenance_started',
+  maintenance_ended: 'maintenance_ended',
 } as const;

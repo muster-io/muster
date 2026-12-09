@@ -12,6 +12,7 @@ import type { Assignee } from './assignee';
 import type { CommandName } from './commandName';
 import type { EntityRef } from './entityRef';
 import type { Labels } from './labels';
+import type { MaintenanceWindowRef } from './maintenanceWindowRef';
 import type { NextNotice } from './nextNotice';
 import type { PublicId } from './publicId';
 import type { ResolvedBy } from './resolvedBy';
@@ -53,6 +54,10 @@ export interface AlertGroup {
   /** Set when resolved. */
   resolution?: ResolvedBy;
   unclaimed: boolean;
+  /** A Maintenance window keeps the Alert Group back (C-34.FR-6 to FR-9, FR-21); it is ingested and grouped as usual and its status changes as usual. Changes arrive as the `alert-group` hint. */
+  kept_back: boolean;
+  /** The Maintenance windows that keep it back, by id; empty while it is not kept back. */
+  maintenance_windows: MaintenanceWindowRef[];
   /** The next scheduled ack timeout notice or Reminder. */
   next_notice?: NextNotice;
   /** Any Destination is Not delivered, waiting for a Broken Destination, deleted in the messenger or has a Thread not attached. */

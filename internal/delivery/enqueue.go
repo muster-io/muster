@@ -62,7 +62,9 @@ type Row struct {
 // step names, whether or not the Alert Group is delivered there (C-32.FR-13, C-15.FR-2 revised): queueEvents.
 // assignees_changed edits the Root messages Quietly, whose item 7 names the Assignees (C-32.FR-12, C-11.FR-20 revised).
 // alerts_added that removes the acknowledgement is a Thread reply and the update of the Root message to firing
-// (C-36.FR-6). Whether a Publication or a Thread reply of a row is Loud is the event's (Row).
+// (C-36.FR-6). maintenance_started updates the Root messages an Alert Group has (C-34.FR-13), which the mark of a
+// window will change; maintenance_ended sends nothing of its own yet, Loud or Quiet, until the release publishes what
+// was kept back (C-34.FR-17 to FR-19). Whether a Publication or a Thread reply of a row is Loud is the event's (Row).
 var Table = []Row{
 	{groups.EventCreated, groups.VariantAny, FormPublication},
 	{groups.EventAlertsAdded, groups.VariantFiring, FormReply},
@@ -83,6 +85,11 @@ var Table = []Row{
 	{groups.EventSnoozeEnded, groups.VariantAny, FormReply},
 	{groups.EventResolved, VariantSystem, FormReplyAndUpdate},
 	{groups.EventMovedToDefaultRoute, groups.VariantAny, FormUpdate},
+	{groups.EventMaintenanceStarted, groups.VariantAny, FormUpdate},
+	{groups.EventMaintenanceEnded, groups.VariantFiring, FormNothing},
+	{groups.EventMaintenanceEnded, groups.VariantAcknowledged, FormNothing},
+	{groups.EventMaintenanceEnded, groups.VariantSnoozed, FormNothing},
+	{groups.EventMaintenanceEnded, groups.VariantResolved, FormNothing},
 	{groups.EventUnknownTeamValue, groups.VariantAny, FormNothing},
 	{groups.EventPaged, groups.VariantAny, FormReply},
 	{groups.EventPaged, groups.VariantCall, FormNothing},

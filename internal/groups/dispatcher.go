@@ -141,6 +141,7 @@ type Queries interface {
 	statisticsQueries
 	retentionQueries
 	updateQueries
+	maintenanceQueries
 	audit.Store
 }
 
@@ -300,6 +301,9 @@ type Group struct {
 	// ChainGeneration is the current start of its Escalation chains, raised by each start and start-over, 0 before the
 	// first (C-32.FR-5).
 	ChainGeneration int64
+	// KeptBack says that Maintenance windows keep the Alert Group back (C-34.FR-6 to FR-9); the windows are the rows of
+	// alert_group_maintenance_windows (maintenance.go).
+	KeptBack bool
 
 	// noTeams says that the Alert Group has no Team without reading them: this transaction created it, and no Team
 	// joined it since (joinTeams). An Alert Group read from the database has it unset.
@@ -327,7 +331,7 @@ func groupOf(r dbgen.LockGroupsRow) (*Group, error) {
 		AckTimeoutNoticesSent: r.AckTimeoutNoticesSent,
 		Unclaimed:             r.Unclaimed, RemindersSent: r.RemindersSent, RemindersUnanswered: r.RemindersUnanswered,
 		LastReminderAt: timeOf(r.LastReminderAt), OwnerAnsweredAt: timeOf(r.OwnerAnsweredAt),
-		ChainGeneration: r.ChainGeneration,
+		ChainGeneration: r.ChainGeneration, KeptBack: r.KeptBack,
 	}
 	if r.PriorStatus.Valid {
 		g.Prior = &Prior{Status: Status(r.PriorStatus.String), OwnerUserID: int8Of(r.PriorOwnerUserID),
@@ -367,7 +371,7 @@ func (g *Group) saveParams(orgID int64) dbgen.SaveGroupParams {
 		AckTimeoutStartedAt: timestamptz(g.AckTimeoutStartedAt), AckTimeoutNoticesSent: g.AckTimeoutNoticesSent,
 		Unclaimed: g.Unclaimed, RemindersSent: g.RemindersSent, RemindersUnanswered: g.RemindersUnanswered,
 		LastReminderAt: timestamptz(g.LastReminderAt), OwnerAnsweredAt: timestamptz(g.OwnerAnsweredAt),
-		ChainGeneration: g.ChainGeneration,
+		ChainGeneration: g.ChainGeneration, KeptBack: g.KeptBack,
 	}
 	if g.Prior != nil {
 		p.PriorStatus = pgtype.Text{String: string(g.Prior.Status), Valid: true}
@@ -421,6 +425,10 @@ type entry struct {
 	Chain *ChainEntry
 	// Assignees are the Assignees after an assignees_changed, none once cleared (C-32.FR-12).
 	Assignees *[]assigneeRecord
+	// Window is the Maintenance window a maintenance_started or maintenance_ended names, by id, and Cause the cause of a
+	// maintenance_ended (C-34.FR-13).
+	Window *int64
+	Cause  MaintenanceCause
 }
 
 // change is what one transition does to a locked Alert Group: the entries it records and, for a status change, the
@@ -505,6 +513,11 @@ type Rendering struct {
 	// Unreached, when set, is called by the re-render of the creation of the Alert Group when no Destination reaches
 	// it, or only Broken ones, so that its chains start at once (C-32.FR-5).
 	Unreached func()
+	// KeptBack is whether Maintenance windows keep the Alert Group back after the change (C-34.FR-6 to FR-9): the
+	// creation and the move that make it kept back render it so, and the release renders it no longer kept back with
+	// the Cause of its maintenance_ended (C-34.FR-13), empty for every other rendering.
+	KeptBack bool
+	Cause    MaintenanceCause
 }
 
 // Growth is what a change of a Team's Destination entries may add to the reach of the open Alert Groups that have the
@@ -551,6 +564,10 @@ type Recorded struct {
 	Page *Page
 	// Chain is the run, the chain and the step of an event of an Escalation chain, which outgoing webhooks carry.
 	Chain *ChainEntry
+	// Window is the Maintenance window a maintenance_started or maintenance_ended names, by id, 0 for none, and Cause
+	// the cause of a maintenance_ended (C-34.FR-13).
+	Window int64
+	Cause  MaintenanceCause
 }
 
 // JoinedDestination is the Destination of a destination_joined: its internal id, public_id, name and type, and the
@@ -635,7 +652,10 @@ func (d *dispatcher) receivedAt(ctx context.Context, q Queries) (*time.Time, err
 // Whatever path enters, moves or leaves a Snooze with an end, the dispatcher keeps its snooze_end timer with it;
 // whatever path makes a published Alert Group firing, or stops it being firing, starts its ack timeout over or stops
 // it, whatever path acknowledges it, hands it over or ends its acknowledgement starts its Reminders, continues or stops
-// them, and any change by its Owner answers a Reminder (timers.go).
+// them, and any change by its Owner answers a Reminder (timers.go). After a transition that can change whether
+// Maintenance windows keep it back — its creation, a move, Alerts or a Team that join it, a rise to Urgent — it asks
+// KeepBack, records maintenance_started in the same change or runs maintenance_ended as a system transition of its own
+// right after it (maintenance.go).
 type dispatcher struct {
 	orgID int64
 	clock clock.Clock
@@ -651,6 +671,8 @@ type dispatcher struct {
 	chains ChainRuns
 	// pages finds the Destinations a Page by Mention goes to; nil Pages nobody by Mention.
 	pages PageTargets
+	// keepBack decides whether Maintenance windows keep an Alert Group back (maintenance.go); nil keeps none back.
+	keepBack KeepBack
 }
 
 // dispatch runs t on the locked Alert Group g as actor and records what it did; after are the counters and log lines
@@ -661,6 +683,7 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 		return err
 	}
 	from, snoozeEnd, timersBefore := g.Status, snoozeDeadline(g), timerStateOf(g)
+	kept := keepBackStateOf(g)
 	var c change
 	now := d.clock.Now().UTC()
 	if r, ok := t.(loudReader); ok {
@@ -671,6 +694,10 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 	}
 	if len(c.entries) == 0 && !c.written {
 		return nil
+	}
+	release, err := d.keepBackAfter(ctx, q, g, from, kept, &c, after)
+	if err != nil {
+		return err
 	}
 	if err := d.clearAssignees(ctx, q, g, from, &c); err != nil {
 		return err
@@ -738,6 +765,11 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 			return err
 		}
 	}
+	if release != nil {
+		// The release is a system transition of its own after the change that caused it, so that it records and renders
+		// Loud or Quiet by its own rule, whatever the change was (C-34.FR-13).
+		return d.dispatch(ctx, q, g, System, release, after)
+	}
 	return nil
 }
 
@@ -769,7 +801,7 @@ func (d *dispatcher) render(ctx context.Context, q Queries, g *Group, actor Acto
 	if err := d.rerender(ctx, q, Rendering{Group: g, Actor: actor, Events: recorded, ReceivedAt: received,
 		After: after.add, Fallback: func(f TemplateFailure) { failures = append(failures, f) },
 		Changed: func() { changed = true }, Configuration: how.configuration || how.grows != nil, Grows: how.grows,
-		Teams: teams, Unreached: how.unreached}); err != nil {
+		Teams: teams, Unreached: how.unreached, KeptBack: g.KeptBack, Cause: causeOf(recorded)}); err != nil {
 		return nil, false, err
 	}
 	return failures, changed, nil
@@ -856,6 +888,7 @@ func (d *dispatcher) record(ctx context.Context, q Queries, g *Group, actor Acto
 			p.StepNumber = pgtype.Int4{Int32: int32(e.Chain.Step), Valid: true} //nolint:gosec // G115: at most 20
 		}
 		p.Assignees = assigneesJSON(e.Assignees)
+		p.MaintenanceWindowID, p.Cause = nullInt(e.Window), nonEmpty(string(e.Cause))
 		// The gateway of a Command through the Transport gateway names its status entry, such as acknowledged, never
 		// the other entries the same Command records.
 		if actor.Gateway != 0 && e.Page == nil && e.Event != "" && rowOf(e.Event, e.Variant).Kind == KindStatus {
@@ -885,9 +918,12 @@ func (d *dispatcher) record(ctx context.Context, q Queries, g *Group, actor Acto
 			}
 			rec := Recorded{Seq: g.EventSeq, Event: row.Event, Variant: row.Variant, Loudness: loudness,
 				Mentions: mentions, Fingerprints: e.Fingerprints, Reason: e.Reason, Destination: e.Destination,
-				Page: e.Page, Chain: e.Chain}
+				Page: e.Page, Chain: e.Chain, Cause: e.Cause}
 			if e.TeamID != nil {
 				rec.Team = *e.TeamID
+			}
+			if e.Window != nil {
+				rec.Window = *e.Window
 			}
 			out = append(out, rec)
 		}

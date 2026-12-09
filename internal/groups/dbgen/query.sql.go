@@ -160,6 +160,25 @@ func (q *Queries) AddAlertTeams(ctx context.Context, arg AddAlertTeamsParams) er
 	return err
 }
 
+const addGroupMaintenanceWindows = `-- name: AddGroupMaintenanceWindows :exec
+INSERT INTO alert_group_maintenance_windows (org_id, alert_group_id, maintenance_window_id)
+SELECT $1, $2, w
+FROM unnest($3::bigint[]) AS w
+ON CONFLICT (alert_group_id, maintenance_window_id) DO NOTHING
+`
+
+type AddGroupMaintenanceWindowsParams struct {
+	OrgID        int64
+	AlertGroupID int64
+	WindowIds    []int64
+}
+
+// AddGroupMaintenanceWindows records the windows that keep an Alert Group back, those it has already kept.
+func (q *Queries) AddGroupMaintenanceWindows(ctx context.Context, arg AddGroupMaintenanceWindowsParams) error {
+	_, err := q.db.Exec(ctx, addGroupMaintenanceWindows, arg.OrgID, arg.AlertGroupID, arg.WindowIds)
+	return err
+}
+
 const addGroupTeams = `-- name: AddGroupTeams :many
 INSERT INTO alert_group_teams (org_id, alert_group_id, team_id, rule, matcher, joined_at)
 SELECT $1, $2, t.team_id, t.rule, nullif(t.matcher, ''), $3
@@ -530,9 +549,10 @@ WHERE g.org_id = $2
   AND ($19::boolean IS NULL
        OR dp.delivery_problem = $19::boolean)
   AND ($20::boolean IS NULL OR g.unclaimed = $20::boolean)
-  AND ($21::jsonb IS NULL OR g.common_labels @> $21::jsonb)
-  AND ($22::text IS NULL OR g.title ILIKE $22::text
-       OR g.summary ILIKE $22::text)
+  AND ($21::boolean IS NULL OR g.kept_back = $21::boolean)
+  AND ($22::jsonb IS NULL OR g.common_labels @> $22::jsonb)
+  AND ($23::text IS NULL OR g.title ILIKE $23::text
+       OR g.summary ILIKE $23::text)
 GROUP BY g.status, (CASE WHEN $1::boolean THEN g.common_labels END)
 `
 
@@ -557,6 +577,7 @@ type CountGroupsParams struct {
 	SnoozedNoEnd    pgtype.Bool
 	DeliveryProblem pgtype.Bool
 	Unclaimed       pgtype.Bool
+	KeptBack        pgtype.Bool
 	Contains        []byte
 	Pattern         pgtype.Text
 }
@@ -591,6 +612,7 @@ func (q *Queries) CountGroups(ctx context.Context, arg CountGroupsParams) ([]Cou
 		arg.SnoozedNoEnd,
 		arg.DeliveryProblem,
 		arg.Unclaimed,
+		arg.KeptBack,
 		arg.Contains,
 		arg.Pattern,
 	)
@@ -835,6 +857,27 @@ func (q *Queries) DeleteGroupAssignees(ctx context.Context, arg DeleteGroupAssig
 	return result.RowsAffected(), nil
 }
 
+const deleteGroupMaintenanceWindows = `-- name: DeleteGroupMaintenanceWindows :exec
+
+DELETE FROM alert_group_maintenance_windows
+WHERE org_id = $1 AND alert_group_id = $2 AND NOT (maintenance_window_id = ANY($3::bigint[]))
+`
+
+type DeleteGroupMaintenanceWindowsParams struct {
+	OrgID        int64
+	AlertGroupID int64
+	Keep         []int64
+}
+
+// Kept back (C-34.FR-6 to FR-9, FR-13, FR-21): alert_groups.kept_back and the Maintenance windows that keep an Alert
+// Group back, alert_group_maintenance_windows, which only the dispatcher writes, on the locked Alert Group.
+// DeleteGroupMaintenanceWindows removes the windows of an Alert Group other than @keep: those that no longer keep it
+// back, or every one at its release.
+func (q *Queries) DeleteGroupMaintenanceWindows(ctx context.Context, arg DeleteGroupMaintenanceWindowsParams) error {
+	_, err := q.db.Exec(ctx, deleteGroupMaintenanceWindows, arg.OrgID, arg.AlertGroupID, arg.Keep)
+	return err
+}
+
 const deleteOpenGroupUpdate = `-- name: DeleteOpenGroupUpdate :exec
 DELETE FROM open_group_updates
 WHERE org_id = $1 AND id = $2
@@ -1024,7 +1067,7 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.snoozed_by_service_account_id,
        coalesce(nw.public_id, '')::text AS newer_public_id, coalesce(nw.number, 0)::bigint AS newer_number,
        (r.deleted_at IS NOT NULL)::boolean AS route_deleted, dp.delivery_problem::boolean AS delivery_problem,
-       g.unclaimed, coalesce(nn.kind, '')::text AS next_notice_kind,
+       g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
         AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
@@ -1096,6 +1139,7 @@ type GetGroupRow struct {
 	RouteDeleted               bool
 	DeliveryProblem            bool
 	Unclaimed                  bool
+	KeptBack                   bool
 	NextNoticeKind             string
 	NextNoticeAt               time.Time
 	ReminderPending            bool
@@ -1152,6 +1196,7 @@ func (q *Queries) GetGroup(ctx context.Context, arg GetGroupParams) (GetGroupRow
 		&i.RouteDeleted,
 		&i.DeliveryProblem,
 		&i.Unclaimed,
+		&i.KeptBack,
 		&i.NextNoticeKind,
 		&i.NextNoticeAt,
 		&i.ReminderPending,
@@ -1787,7 +1832,7 @@ INSERT INTO timeline_entries (
     owner_user_id, previous_owner_user_id, snooze_until, fingerprints, replaced_label, label_conflicts, period_from,
     period_to, detail, notice_number, missed_count, team_id, team_rule, team_matcher, team_value, destination_id,
     paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, page_everyone,
-    page_importance, assignees
+    page_importance, assignees, maintenance_window_id, cause
 )
 VALUES (
     $1, $2, $3, $4, $5, $6, $7,
@@ -1800,7 +1845,8 @@ VALUES (
     $31, $32, $33, $34,
     $35, $36::bigint[], $37,
     $38, $39, $40,
-    $41, $42, $43::jsonb
+    $41, $42, $43::jsonb,
+    $44::bigint, $45::text
 )
 `
 
@@ -1848,6 +1894,8 @@ type InsertTimelineEntryParams struct {
 	PageEveryone          pgtype.Text
 	PageImportance        pgtype.Text
 	Assignees             []byte
+	MaintenanceWindowID   pgtype.Int8
+	Cause                 pgtype.Text
 }
 
 // InsertTimelineEntry records one Timeline entry: a lifecycle event or a system entry.
@@ -1896,6 +1944,8 @@ func (q *Queries) InsertTimelineEntry(ctx context.Context, arg InsertTimelineEnt
 		arg.PageEveryone,
 		arg.PageImportance,
 		arg.Assignees,
+		arg.MaintenanceWindowID,
+		arg.Cause,
 	)
 	return err
 }
@@ -2738,7 +2788,7 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.owner_user_id, g.snooze_until, g.snoozed_by_user_id, g.snoozed_by_service_account_id,
        coalesce(nw.public_id, '')::text AS newer_public_id, coalesce(nw.number, 0)::bigint AS newer_number,
        (r.deleted_at IS NOT NULL)::boolean AS route_deleted, dp.delivery_problem::boolean AS delivery_problem,
-       g.unclaimed, coalesce(nn.kind, '')::text AS next_notice_kind,
+       g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
         AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
@@ -2791,13 +2841,14 @@ WHERE g.org_id = $1 AND g.status = ANY($2::text[])
   AND ($19::boolean IS NULL
        OR dp.delivery_problem = $19::boolean)
   AND ($20::boolean IS NULL OR g.unclaimed = $20::boolean)
-  AND ($21::jsonb IS NULL OR g.common_labels @> $21::jsonb)
-  AND ($22::text IS NULL OR g.title ILIKE $22::text
-       OR g.summary ILIKE $22::text)
-  AND ($23::timestamptz IS NULL
-       OR (g.last_changed_at, g.id) > ($23::timestamptz, $24::bigint))
+  AND ($21::boolean IS NULL OR g.kept_back = $21::boolean)
+  AND ($22::jsonb IS NULL OR g.common_labels @> $22::jsonb)
+  AND ($23::text IS NULL OR g.title ILIKE $23::text
+       OR g.summary ILIKE $23::text)
+  AND ($24::timestamptz IS NULL
+       OR (g.last_changed_at, g.id) > ($24::timestamptz, $25::bigint))
 ORDER BY g.last_changed_at, g.id
-LIMIT $25
+LIMIT $26
 `
 
 type ListGroupsChangedAscParams struct {
@@ -2821,6 +2872,7 @@ type ListGroupsChangedAscParams struct {
 	SnoozedNoEnd    pgtype.Bool
 	DeliveryProblem pgtype.Bool
 	Unclaimed       pgtype.Bool
+	KeptBack        pgtype.Bool
 	Contains        []byte
 	Pattern         pgtype.Text
 	AfterAt         pgtype.Timestamptz
@@ -2861,6 +2913,7 @@ type ListGroupsChangedAscRow struct {
 	RouteDeleted               bool
 	DeliveryProblem            bool
 	Unclaimed                  bool
+	KeptBack                   bool
 	NextNoticeKind             string
 	NextNoticeAt               time.Time
 	ReminderPending            bool
@@ -2889,6 +2942,7 @@ func (q *Queries) ListGroupsChangedAsc(ctx context.Context, arg ListGroupsChange
 		arg.SnoozedNoEnd,
 		arg.DeliveryProblem,
 		arg.Unclaimed,
+		arg.KeptBack,
 		arg.Contains,
 		arg.Pattern,
 		arg.AfterAt,
@@ -2935,6 +2989,7 @@ func (q *Queries) ListGroupsChangedAsc(ctx context.Context, arg ListGroupsChange
 			&i.RouteDeleted,
 			&i.DeliveryProblem,
 			&i.Unclaimed,
+			&i.KeptBack,
 			&i.NextNoticeKind,
 			&i.NextNoticeAt,
 			&i.ReminderPending,
@@ -2958,7 +3013,7 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.owner_user_id, g.snooze_until, g.snoozed_by_user_id, g.snoozed_by_service_account_id,
        coalesce(nw.public_id, '')::text AS newer_public_id, coalesce(nw.number, 0)::bigint AS newer_number,
        (r.deleted_at IS NOT NULL)::boolean AS route_deleted, dp.delivery_problem::boolean AS delivery_problem,
-       g.unclaimed, coalesce(nn.kind, '')::text AS next_notice_kind,
+       g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
         AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
@@ -3011,13 +3066,14 @@ WHERE g.org_id = $1 AND g.status = ANY($2::text[])
   AND ($19::boolean IS NULL
        OR dp.delivery_problem = $19::boolean)
   AND ($20::boolean IS NULL OR g.unclaimed = $20::boolean)
-  AND ($21::jsonb IS NULL OR g.common_labels @> $21::jsonb)
-  AND ($22::text IS NULL OR g.title ILIKE $22::text
-       OR g.summary ILIKE $22::text)
-  AND ($23::timestamptz IS NULL
-       OR (g.last_changed_at, g.id) < ($23::timestamptz, $24::bigint))
+  AND ($21::boolean IS NULL OR g.kept_back = $21::boolean)
+  AND ($22::jsonb IS NULL OR g.common_labels @> $22::jsonb)
+  AND ($23::text IS NULL OR g.title ILIKE $23::text
+       OR g.summary ILIKE $23::text)
+  AND ($24::timestamptz IS NULL
+       OR (g.last_changed_at, g.id) < ($24::timestamptz, $25::bigint))
 ORDER BY g.last_changed_at DESC, g.id DESC
-LIMIT $25
+LIMIT $26
 `
 
 type ListGroupsChangedDescParams struct {
@@ -3041,6 +3097,7 @@ type ListGroupsChangedDescParams struct {
 	SnoozedNoEnd    pgtype.Bool
 	DeliveryProblem pgtype.Bool
 	Unclaimed       pgtype.Bool
+	KeptBack        pgtype.Bool
 	Contains        []byte
 	Pattern         pgtype.Text
 	AfterAt         pgtype.Timestamptz
@@ -3081,6 +3138,7 @@ type ListGroupsChangedDescRow struct {
 	RouteDeleted               bool
 	DeliveryProblem            bool
 	Unclaimed                  bool
+	KeptBack                   bool
 	NextNoticeKind             string
 	NextNoticeAt               time.Time
 	ReminderPending            bool
@@ -3109,6 +3167,7 @@ func (q *Queries) ListGroupsChangedDesc(ctx context.Context, arg ListGroupsChang
 		arg.SnoozedNoEnd,
 		arg.DeliveryProblem,
 		arg.Unclaimed,
+		arg.KeptBack,
 		arg.Contains,
 		arg.Pattern,
 		arg.AfterAt,
@@ -3155,9 +3214,70 @@ func (q *Queries) ListGroupsChangedDesc(ctx context.Context, arg ListGroupsChang
 			&i.RouteDeleted,
 			&i.DeliveryProblem,
 			&i.Unclaimed,
+			&i.KeptBack,
 			&i.NextNoticeKind,
 			&i.NextNoticeAt,
 			&i.ReminderPending,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGroupsMaintenanceWindows = `-- name: ListGroupsMaintenanceWindows :many
+SELECT k.alert_group_id, w.id, w.public_id, w.object_type, w.starts_at, w.ends_at,
+       coalesce(i.public_id, r.public_id, t.public_id)::text AS object_public_id,
+       coalesce(i.name, r.name, t.name)::text AS object_name
+FROM alert_group_maintenance_windows k
+JOIN maintenance_windows w ON w.org_id = k.org_id AND w.id = k.maintenance_window_id
+LEFT JOIN integrations i ON i.org_id = w.org_id AND i.id = w.integration_id
+LEFT JOIN routes r ON r.org_id = w.org_id AND r.id = w.route_id
+LEFT JOIN teams t ON t.org_id = w.org_id AND t.id = w.team_id
+WHERE k.org_id = $1 AND k.alert_group_id = ANY($2::bigint[])
+ORDER BY k.alert_group_id, w.id
+`
+
+type ListGroupsMaintenanceWindowsParams struct {
+	OrgID         int64
+	AlertGroupIds []int64
+}
+
+type ListGroupsMaintenanceWindowsRow struct {
+	AlertGroupID   int64
+	ID             int64
+	PublicID       string
+	ObjectType     string
+	StartsAt       time.Time
+	EndsAt         time.Time
+	ObjectPublicID string
+	ObjectName     string
+}
+
+// ListGroupsMaintenanceWindows names the windows that keep the Alert Groups of @alert_group_ids back, with their object
+// and span, for their reads, each Alert Group's in id order.
+func (q *Queries) ListGroupsMaintenanceWindows(ctx context.Context, arg ListGroupsMaintenanceWindowsParams) ([]ListGroupsMaintenanceWindowsRow, error) {
+	rows, err := q.db.Query(ctx, listGroupsMaintenanceWindows, arg.OrgID, arg.AlertGroupIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListGroupsMaintenanceWindowsRow{}
+	for rows.Next() {
+		var i ListGroupsMaintenanceWindowsRow
+		if err := rows.Scan(
+			&i.AlertGroupID,
+			&i.ID,
+			&i.PublicID,
+			&i.ObjectType,
+			&i.StartsAt,
+			&i.EndsAt,
+			&i.ObjectPublicID,
+			&i.ObjectName,
 		); err != nil {
 			return nil, err
 		}
@@ -3178,7 +3298,7 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.owner_user_id, g.snooze_until, g.snoozed_by_user_id, g.snoozed_by_service_account_id,
        coalesce(nw.public_id, '')::text AS newer_public_id, coalesce(nw.number, 0)::bigint AS newer_number,
        (r.deleted_at IS NOT NULL)::boolean AS route_deleted, dp.delivery_problem::boolean AS delivery_problem,
-       g.unclaimed, coalesce(nn.kind, '')::text AS next_notice_kind,
+       g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
         AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
@@ -3231,13 +3351,14 @@ WHERE g.org_id = $1 AND g.status = ANY($2::text[])
   AND ($19::boolean IS NULL
        OR dp.delivery_problem = $19::boolean)
   AND ($20::boolean IS NULL OR g.unclaimed = $20::boolean)
-  AND ($21::jsonb IS NULL OR g.common_labels @> $21::jsonb)
-  AND ($22::text IS NULL OR g.title ILIKE $22::text
-       OR g.summary ILIKE $22::text)
-  AND ($23::timestamptz IS NULL
-       OR (g.created_at, g.id) > ($23::timestamptz, $24::bigint))
+  AND ($21::boolean IS NULL OR g.kept_back = $21::boolean)
+  AND ($22::jsonb IS NULL OR g.common_labels @> $22::jsonb)
+  AND ($23::text IS NULL OR g.title ILIKE $23::text
+       OR g.summary ILIKE $23::text)
+  AND ($24::timestamptz IS NULL
+       OR (g.created_at, g.id) > ($24::timestamptz, $25::bigint))
 ORDER BY g.created_at, g.id
-LIMIT $25
+LIMIT $26
 `
 
 type ListGroupsStartedAscParams struct {
@@ -3261,6 +3382,7 @@ type ListGroupsStartedAscParams struct {
 	SnoozedNoEnd    pgtype.Bool
 	DeliveryProblem pgtype.Bool
 	Unclaimed       pgtype.Bool
+	KeptBack        pgtype.Bool
 	Contains        []byte
 	Pattern         pgtype.Text
 	AfterAt         pgtype.Timestamptz
@@ -3301,6 +3423,7 @@ type ListGroupsStartedAscRow struct {
 	RouteDeleted               bool
 	DeliveryProblem            bool
 	Unclaimed                  bool
+	KeptBack                   bool
 	NextNoticeKind             string
 	NextNoticeAt               time.Time
 	ReminderPending            bool
@@ -3329,6 +3452,7 @@ func (q *Queries) ListGroupsStartedAsc(ctx context.Context, arg ListGroupsStarte
 		arg.SnoozedNoEnd,
 		arg.DeliveryProblem,
 		arg.Unclaimed,
+		arg.KeptBack,
 		arg.Contains,
 		arg.Pattern,
 		arg.AfterAt,
@@ -3375,6 +3499,7 @@ func (q *Queries) ListGroupsStartedAsc(ctx context.Context, arg ListGroupsStarte
 			&i.RouteDeleted,
 			&i.DeliveryProblem,
 			&i.Unclaimed,
+			&i.KeptBack,
 			&i.NextNoticeKind,
 			&i.NextNoticeAt,
 			&i.ReminderPending,
@@ -3399,7 +3524,7 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.owner_user_id, g.snooze_until, g.snoozed_by_user_id, g.snoozed_by_service_account_id,
        coalesce(nw.public_id, '')::text AS newer_public_id, coalesce(nw.number, 0)::bigint AS newer_number,
        (r.deleted_at IS NOT NULL)::boolean AS route_deleted, dp.delivery_problem::boolean AS delivery_problem,
-       g.unclaimed, coalesce(nn.kind, '')::text AS next_notice_kind,
+       g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
         AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
@@ -3452,13 +3577,14 @@ WHERE g.org_id = $1 AND g.status = ANY($2::text[])
   AND ($19::boolean IS NULL
        OR dp.delivery_problem = $19::boolean)
   AND ($20::boolean IS NULL OR g.unclaimed = $20::boolean)
-  AND ($21::jsonb IS NULL OR g.common_labels @> $21::jsonb)
-  AND ($22::text IS NULL OR g.title ILIKE $22::text
-       OR g.summary ILIKE $22::text)
-  AND ($23::timestamptz IS NULL
-       OR (g.created_at, g.id) < ($23::timestamptz, $24::bigint))
+  AND ($21::boolean IS NULL OR g.kept_back = $21::boolean)
+  AND ($22::jsonb IS NULL OR g.common_labels @> $22::jsonb)
+  AND ($23::text IS NULL OR g.title ILIKE $23::text
+       OR g.summary ILIKE $23::text)
+  AND ($24::timestamptz IS NULL
+       OR (g.created_at, g.id) < ($24::timestamptz, $25::bigint))
 ORDER BY g.created_at DESC, g.id DESC
-LIMIT $25
+LIMIT $26
 `
 
 type ListGroupsStartedDescParams struct {
@@ -3482,6 +3608,7 @@ type ListGroupsStartedDescParams struct {
 	SnoozedNoEnd    pgtype.Bool
 	DeliveryProblem pgtype.Bool
 	Unclaimed       pgtype.Bool
+	KeptBack        pgtype.Bool
 	Contains        []byte
 	Pattern         pgtype.Text
 	AfterAt         pgtype.Timestamptz
@@ -3522,6 +3649,7 @@ type ListGroupsStartedDescRow struct {
 	RouteDeleted               bool
 	DeliveryProblem            bool
 	Unclaimed                  bool
+	KeptBack                   bool
 	NextNoticeKind             string
 	NextNoticeAt               time.Time
 	ReminderPending            bool
@@ -3564,6 +3692,7 @@ func (q *Queries) ListGroupsStartedDesc(ctx context.Context, arg ListGroupsStart
 		arg.SnoozedNoEnd,
 		arg.DeliveryProblem,
 		arg.Unclaimed,
+		arg.KeptBack,
 		arg.Contains,
 		arg.Pattern,
 		arg.AfterAt,
@@ -3610,6 +3739,7 @@ func (q *Queries) ListGroupsStartedDesc(ctx context.Context, arg ListGroupsStart
 			&i.RouteDeleted,
 			&i.DeliveryProblem,
 			&i.Unclaimed,
+			&i.KeptBack,
 			&i.NextNoticeKind,
 			&i.NextNoticeAt,
 			&i.ReminderPending,
@@ -3777,6 +3907,62 @@ func (q *Queries) ListJoinedDuringSnooze(ctx context.Context, arg ListJoinedDuri
 			return nil, err
 		}
 		items = append(items, fingerprint)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listKeptBackWindows = `-- name: ListKeptBackWindows :many
+SELECT w.id, w.starts_at, w.ends_at, w.closed_at, w.released_at,
+       (coalesce(i.deleted_at, r.deleted_at, t.deleted_at) IS NOT NULL)::boolean AS object_deleted
+FROM alert_group_maintenance_windows k
+JOIN maintenance_windows w ON w.org_id = k.org_id AND w.id = k.maintenance_window_id
+LEFT JOIN integrations i ON i.org_id = w.org_id AND i.id = w.integration_id
+LEFT JOIN routes r ON r.org_id = w.org_id AND r.id = w.route_id
+LEFT JOIN teams t ON t.org_id = w.org_id AND t.id = w.team_id
+WHERE k.org_id = $1 AND k.alert_group_id = $2
+ORDER BY w.id
+`
+
+type ListKeptBackWindowsParams struct {
+	OrgID        int64
+	AlertGroupID int64
+}
+
+type ListKeptBackWindowsRow struct {
+	ID            int64
+	StartsAt      time.Time
+	EndsAt        time.Time
+	ClosedAt      pgtype.Timestamptz
+	ReleasedAt    pgtype.Timestamptz
+	ObjectDeleted bool
+}
+
+// ListKeptBackWindows lists the windows that keep an Alert Group back, in id order, with what decides whether each
+// still keeps anything back at @now, the business clock, and whether its object was deleted, which closed it: the
+// cause of a release names the first that no longer does (C-34.FR-13).
+func (q *Queries) ListKeptBackWindows(ctx context.Context, arg ListKeptBackWindowsParams) ([]ListKeptBackWindowsRow, error) {
+	rows, err := q.db.Query(ctx, listKeptBackWindows, arg.OrgID, arg.AlertGroupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListKeptBackWindowsRow{}
+	for rows.Next() {
+		var i ListKeptBackWindowsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.StartsAt,
+			&i.EndsAt,
+			&i.ClosedAt,
+			&i.ReleasedAt,
+			&i.ObjectDeleted,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -4905,7 +5091,7 @@ SELECT id, public_id, at, kind, event, event_seq, system_event, loudness, mentio
        previous_owner_user_id, snooze_until, fingerprints, replaced_label, label_conflicts, notice_number,
        missed_count, period_from, period_to, detail, team_id, team_rule, team_matcher, team_value, destination_id,
        paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, assignees,
-       page_everyone, page_importance
+       page_everyone, page_importance, maintenance_window_id, cause
 FROM timeline_entries
 WHERE org_id = $1 AND alert_group_id = $2
   AND (cardinality($3::text[]) = 0 OR kind = ANY($3::text[]))
@@ -4967,6 +5153,8 @@ type ListTimelineAscRow struct {
 	Assignees             []byte
 	PageEveryone          pgtype.Text
 	PageImportance        pgtype.Text
+	MaintenanceWindowID   pgtype.Int8
+	Cause                 pgtype.Text
 }
 
 // ListTimelineAsc reads the Timeline entries of an Alert Group, oldest first, after a position.
@@ -5029,6 +5217,8 @@ func (q *Queries) ListTimelineAsc(ctx context.Context, arg ListTimelineAscParams
 			&i.Assignees,
 			&i.PageEveryone,
 			&i.PageImportance,
+			&i.MaintenanceWindowID,
+			&i.Cause,
 		); err != nil {
 			return nil, err
 		}
@@ -5200,7 +5390,7 @@ SELECT id, public_id, at, kind, event, event_seq, system_event, loudness, mentio
        previous_owner_user_id, snooze_until, fingerprints, replaced_label, label_conflicts, notice_number,
        missed_count, period_from, period_to, detail, team_id, team_rule, team_matcher, team_value, destination_id,
        paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, assignees,
-       page_everyone, page_importance
+       page_everyone, page_importance, maintenance_window_id, cause
 FROM timeline_entries
 WHERE org_id = $1 AND alert_group_id = $2
   AND (cardinality($3::text[]) = 0 OR kind = ANY($3::text[]))
@@ -5262,6 +5452,8 @@ type ListTimelineDescRow struct {
 	Assignees             []byte
 	PageEveryone          pgtype.Text
 	PageImportance        pgtype.Text
+	MaintenanceWindowID   pgtype.Int8
+	Cause                 pgtype.Text
 }
 
 // The Timeline merges three sources by (at, source, id): its entries (source 0), Notes (1) and delivery events (2).
@@ -5326,6 +5518,8 @@ func (q *Queries) ListTimelineDesc(ctx context.Context, arg ListTimelineDescPara
 			&i.Assignees,
 			&i.PageEveryone,
 			&i.PageImportance,
+			&i.MaintenanceWindowID,
+			&i.Cause,
 		); err != nil {
 			return nil, err
 		}
@@ -5699,6 +5893,62 @@ func (q *Queries) ListUsersByPublicID(ctx context.Context, arg ListUsersByPublic
 	return items, nil
 }
 
+const listWindowRefs = `-- name: ListWindowRefs :many
+SELECT w.id, w.public_id, w.object_type, w.starts_at, w.ends_at,
+       coalesce(i.public_id, r.public_id, t.public_id)::text AS object_public_id,
+       coalesce(i.name, r.name, t.name)::text AS object_name
+FROM maintenance_windows w
+LEFT JOIN integrations i ON i.org_id = w.org_id AND i.id = w.integration_id
+LEFT JOIN routes r ON r.org_id = w.org_id AND r.id = w.route_id
+LEFT JOIN teams t ON t.org_id = w.org_id AND t.id = w.team_id
+WHERE w.org_id = $1 AND w.id = ANY($2::bigint[])
+`
+
+type ListWindowRefsParams struct {
+	OrgID int64
+	Ids   []int64
+}
+
+type ListWindowRefsRow struct {
+	ID             int64
+	PublicID       string
+	ObjectType     string
+	StartsAt       time.Time
+	EndsAt         time.Time
+	ObjectPublicID string
+	ObjectName     string
+}
+
+// ListWindowRefs names the Maintenance windows of the Timeline entries by id, with their object and span; a window
+// deleted since is not listed.
+func (q *Queries) ListWindowRefs(ctx context.Context, arg ListWindowRefsParams) ([]ListWindowRefsRow, error) {
+	rows, err := q.db.Query(ctx, listWindowRefs, arg.OrgID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListWindowRefsRow{}
+	for rows.Next() {
+		var i ListWindowRefsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PublicID,
+			&i.ObjectType,
+			&i.StartsAt,
+			&i.EndsAt,
+			&i.ObjectPublicID,
+			&i.ObjectName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockActiveUser = `-- name: LockActiveUser :many
 SELECT id
 FROM users
@@ -5800,7 +6050,7 @@ SELECT id, public_id, number, route_id, moved_from_route_id, group_key_labels, g
        prior_snoozed_by_service_account_id, grace_deadline, firing_again_after_id, event_seq, created_at,
        last_changed_at, first_acknowledged_at, first_published_at, ack_timeout_started_at, ack_timeout_notices_sent,
        unclaimed, reminders_sent, reminders_unanswered, last_reminder_at, owner_answered_at,
-       first_acknowledged_by_user_id, chain_generation
+       first_acknowledged_by_user_id, chain_generation, kept_back
 FROM alert_groups
 WHERE org_id = $1 AND id = ANY($2::bigint[])
 ORDER BY id
@@ -5871,6 +6121,7 @@ type LockGroupsRow struct {
 	OwnerAnsweredAt                pgtype.Timestamptz
 	FirstAcknowledgedByUserID      pgtype.Int8
 	ChainGeneration                int64
+	KeptBack                       bool
 }
 
 // LockGroups locks Alert Groups for a change, in id order, so that two transactions never wait for each other. The lock
@@ -5946,6 +6197,7 @@ func (q *Queries) LockGroups(ctx context.Context, arg LockGroupsParams) ([]LockG
 			&i.OwnerAnsweredAt,
 			&i.FirstAcknowledgedByUserID,
 			&i.ChainGeneration,
+			&i.KeptBack,
 		); err != nil {
 			return nil, err
 		}
@@ -6740,8 +6992,8 @@ SET route_id = $1, moved_from_route_id = $2, title = $3,
     first_published_at = $42, ack_timeout_started_at = $43,
     ack_timeout_notices_sent = $44, unclaimed = $45, reminders_sent = $46,
     reminders_unanswered = $47, last_reminder_at = $48,
-    owner_answered_at = $49, chain_generation = $50
-WHERE org_id = $51 AND id = $52
+    owner_answered_at = $49, chain_generation = $50, kept_back = $51
+WHERE org_id = $52 AND id = $53
 `
 
 type SaveGroupParams struct {
@@ -6795,6 +7047,7 @@ type SaveGroupParams struct {
 	LastReminderAt                 pgtype.Timestamptz
 	OwnerAnsweredAt                pgtype.Timestamptz
 	ChainGeneration                int64
+	KeptBack                       bool
 	OrgID                          int64
 	ID                             int64
 }
@@ -6852,6 +7105,7 @@ func (q *Queries) SaveGroup(ctx context.Context, arg SaveGroupParams) error {
 		arg.LastReminderAt,
 		arg.OwnerAnsweredAt,
 		arg.ChainGeneration,
+		arg.KeptBack,
 		arg.OrgID,
 		arg.ID,
 	)

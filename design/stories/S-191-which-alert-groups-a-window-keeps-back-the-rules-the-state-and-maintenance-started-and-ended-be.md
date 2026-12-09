@@ -8,39 +8,36 @@ depends_on: [S-190, S-111, S-118, S-121, S-169]
 covers: [C-34.FR-6, C-34.FR-7, C-34.FR-8, C-34.FR-9, C-34.FR-10, C-34.FR-13, C-34.FR-21, C-34.FR-22, C-34.AC-3, C-34.AC-7, C-34.AC-8, C-34.AC-11, C-34.AC-12, C-34.AC-15, C-34.AC-17, C-34.AC-18, C-09.FR-1, C-09.FR-22]
 files_touched:
   - api/openapi.yaml
-  - internal/db/migrations/00NN_alert_groups_kept_back.up.sql
-  - internal/db/migrations/00NN_alert_groups_kept_back.down.sql
+  - internal/db/migrations/0065_alert_groups_kept_back.up.sql
+  - internal/db/migrations/0065_alert_groups_kept_back.down.sql
   - design/db/schema.md
   - internal/db/migrate_test.go
   - internal/maintenance/keepback.go
   - internal/maintenance/keepback_test.go
   - internal/maintenance/query.sql
   - internal/maintenance/keepback_integration_test.go
+  - internal/maintenance/windows.go
   - internal/groups/maintenance.go
   - internal/groups/maintenance_test.go
   - internal/groups/dispatcher.go
+  - internal/groups/dispatcher_test.go
   - internal/groups/events.go
   - internal/groups/events_test.go
   - internal/groups/loudness.go
   - internal/groups/loudness_test.go
-  - internal/groups/transitions.go
-  - internal/groups/grouping.go
-  - internal/groups/move.go
-  - internal/groups/updates.go
   - internal/groups/updates_test.go
-  - internal/groups/teams.go
   - internal/groups/read.go
   - internal/groups/list.go
+  - internal/groups/counts.go
   - internal/groups/filters.go
   - internal/groups/list_test.go
   - internal/groups/query.sql
   - internal/groups/groups_integration_test.go
-  - internal/ingest/process.go
-  - internal/ingest/changes.go
+  - internal/teams/teams.go
+  - internal/teams/teams_test.go
+  - internal/logging/events.go
   - internal/api/alertgroups.go
   - internal/api/alertgroups_test.go
-  - internal/api/maintenancewindows.go
-  - internal/api/server.go
   - internal/runtime/runtime.go
   - internal/runtime/runtime_test.go
   - internal/delivery/enqueue.go
@@ -49,6 +46,8 @@ files_touched:
   - internal/metrics/metrics_test.go
   - web/src/test/fixtures/alert-groups.ts
   - design/prd/l1/reference.md
+  - internal/db/db_test.go
+  - docs/install/versions.md
   - test/e2e/maintenance_keep_back_test.go
 acceptance:
   - "[C-34.FR-6, C-34.AC-3, C-34.AC-15] A window of a Route keeps back every open Alert Group of the Route that is created or moved into it; during one, an Alert Group created from a webhook has its Alerts on its page and in the Alerts view and a Timeline with `created` and a Quiet `maintenance_started` of the kind `system` naming the window; moving the open Alert Groups of the Route to the Default route (C-09.FR-19) records `maintenance_ended` with the cause `moved`, unless a window of the Default route covers them (`keepback_integration_test.go`, `keepback_test.go`, `test/e2e/maintenance_keep_back_test.go`)."
@@ -58,11 +57,11 @@ acceptance:
   - "[C-34.FR-9, C-34.AC-12] An Alert Group that is Urgent when it is created during a window is kept back unless every window that would keep it back lets Urgent Alert Groups through; a rise to critical of an Alert Group kept back by a window with `urgent_passes` stops keeping it back with `maintenance_ended` (cause `urgent`), and so does raising its Route's Minimum severity; under two overlapping windows of which only one lets them through the same rise keeps it back; when the Severity level falls again it is not kept back again (`keepback_test.go`, `updates_test.go`)."
   - "[C-34.FR-10, C-34.AC-11] While it is kept back an Alert Group is ingested and grouped as usual: Alerts join and resolve, the Reopen window and the Grace period apply, the system resolves it, its Severity level and Teams follow its Alerts; a Snooze that ends makes it firing with `snooze_ended` and Acknowledge from a Command acknowledges it, each in the Timeline (`maintenance_test.go`, `groups_integration_test.go`)."
   - "[C-34.FR-10] Before any other query `KeepBack` asks whether any window of the Organization is active at the business clock, with one `EXISTS` on the index `(org_id, ends_at)` of `maintenance_windows`; with none it answers \"not kept back\" at once, so that with no window active a Snapshot pays one index probe more: a test counts the queries that deciding an Alert Group makes with no window active (`keepback_integration_test.go`)."
-  - "[C-34.FR-13, C-34.AC-18, C-09.FR-22] `maintenance_started` is Quiet without Mentions and `maintenance_ended` records its cause (`window_ended`, `window_closed`, `window_changed`, `window_deleted`, `urgent`, `team_joined`, `moved`) and is Loud with the Mentions of the entries for `new_alert_group` when the Alert Group is firing and nobody owns it, Quiet otherwise, each of the Timeline kind `system` and a system transition of the dispatcher with Muster as the actor; a table-driven test checks that every row of the L2 lifecycle event table for these events produces exactly one Timeline entry with its `event`, kind, `loudness` and `mentions` (`events_test.go`)."
+  - "[C-34.FR-13, C-34.AC-18, C-09.FR-22] `maintenance_started` is Quiet without Mentions and `maintenance_ended` records its cause (`window_ended`, `window_closed`, `window_changed`, `window_deleted`, `urgent`, `team_joined`, `integration_joined`, `moved`) and is Loud with the Mentions of the entries for `new_alert_group` when the Alert Group is firing and nobody owns it, Quiet otherwise, each of the Timeline kind `system` and a system transition of the dispatcher with Muster as the actor; a table-driven test checks that every row of the L2 lifecycle event table for these events produces exactly one Timeline entry with its `event`, kind, `loudness` and `mentions` (`events_test.go`)."
   - "[C-34.FR-21, C-09.FR-1] `getAlertGroup` reads `kept_back` and the `maintenance_windows` that keep it back; `listAlertGroups` takes `kept_back`; the window's read and the `maintenance` of `getIntegration`, `getRoute` and `getTeam` count the Alert Groups kept back in `kept_back_count` (`alertgroups_test.go`, `list_test.go`, `keepback_integration_test.go`)."
   - "[C-34.FR-22, C-34.AC-17] `muster_maintenance_kept_back_total{route}` counts the Alert Groups that became kept back at their creation or a move, by Route `public_id`, and its row joins the metrics catalogue of reference.md (`metrics_test.go`)."
   - "[NFR-2] On one host, `make load-test` with its defaults and with `LOAD_TEST_FLAGS='-scenario l2'`, against `muster dev` built from this branch and from `master`, interleaved ABBA with at least 3 runs per arm and no window active: P-44 (ingestion's 99th percentile at most 1 s) holds in every run of the branch, NFR-2 (delivery's 95th percentile at most 5 s) passes in at least as many runs as on `master`, and the Snapshots are no slower: the samples are the per-run mean `duration_ms` of `snapshot_processed` (n ≥ 3 per arm, `muster dev` restarted on a fresh database and `dev.log` truncated before each run), and the statement fails when the branch's mean exceeds 1.02 × `master`'s and a one-sided Welch's t-test gives p < 0.05; the pull request carries the table of runs."
-verify: "make ci test-integration e2e-go"
+verify: "make ci test-integration e2e-go docs-check"
 operator_attention: false
 issue: 798
 ---
@@ -102,10 +101,12 @@ issue: 798
 ## Contracts
 
 - **Spec**: `AlertGroup` gains the required `kept_back` and `maintenance_windows` (`MaintenanceWindowRef`[]), in the
-  list, the read and the result of a Command alike; `listAlertGroups` gains the filter `kept_back`; `LifecycleEvent`
-  gains `maintenance_started` and `maintenance_ended` (`x-event-kinds` `system`), `WebhookEventName` too;
-  `TimelineSystemEntry` gains `maintenance_window` (`MaintenanceWindowRef`, null once deleted) and `cause`
-  (`MaintenanceEndedCause`, the seven values below); `HintEvent` `alert-group` covers a change of `kept_back`;
+  list, the read and the result of a Command alike; `listAlertGroups` gains the filter `kept_back`, and so does
+  `getAlertGroupCounts`, which takes the same filters as the list; `LifecycleEvent` gains `maintenance_started` and
+  `maintenance_ended` (`x-event-kinds` `system`), `WebhookEventName` too; `TimelineSystemEntry` gains
+  `maintenance_window` (`MaintenanceWindowRef`, null once deleted), `cause` (`MaintenanceEndedCause`, the values below)
+  and `team` (`TeamRef`, the joined Team of the cause `team_joined`, which C-34.AC-8 names); `HintEvent` `alert-group`
+  covers a change of `kept_back`;
   `kept_back_count` of `MaintenanceWindow` and of the `maintenance` of `Integration`, `Route` and `Team` (S-190) counts.
 - **Schema** (a new migration, expand only; the number is assigned by the orchestrator at dispatch; `schema.md`):
   `alert_groups.kept_back boolean NOT NULL DEFAULT false`, `alert_group_maintenance_windows` (`org_id`,
@@ -156,10 +157,14 @@ issue: 798
   only on creation, a move or the start of a covering window (S-242), so a joining Alert, a joining Team and a rise ask
   only whether it is still kept back; the result is stored with its windows, `maintenance_started` and
   `maintenance_ended` are recorded once on the change, and the cause of a release is the first of: the window's end,
-  close, change or deletion (S-242), a rise to Urgent, a joining Team, a move.
-- **Raised Minimum severity** (`internal/groups/updates.go`): the system transition `minimumSeverityChanged` that
-  re-evaluates the open Alert Groups of a Route whose Minimum severity was raised also asks `KeepBack`, so that the
-  release on a rise to Urgent through the Route's setting records `maintenance_ended` with the cause `urgent`.
+  close, change or deletion (S-242), a rise to Urgent, a joining Team, a joining Alert of an Integration that no window
+  covers (`integration_joined`), a move. Any Alert that joins a kept-back Alert Group decides it again, since an
+  Internal alert of the built-in Integration may name, in its `integration` label, an Integration outside every window.
+- **Raised Minimum severity** (`internal/groups/updates_test.go`): the system transition `minimumSeverityChanged` of
+  `internal/groups/updates.go`, which re-evaluates the open Alert Groups of a Route whose Minimum severity was raised,
+  is left unchanged: it runs through the dispatcher, which asks `KeepBack` after any transition that makes a kept-back
+  Alert Group Urgent, so that the release on a rise to Urgent through the Route's setting records `maintenance_ended`
+  with the cause `urgent`.
 - **Internal alerts** (C-34.FR-22): the window of an Integration covers every Internal alert that carries its
   `integration` label — the immutable id of the Integration (C-06.FR-14) — read as "the Integration of the Alert" for
   the Alert Groups of the built-in Integration, `MusterHeartbeatLost` and `MusterSnapshotTruncated` among them.
@@ -172,6 +177,12 @@ issue: 798
 - **Metrics** (`internal/metrics/catalogue.go`): `muster_maintenance_kept_back_total{route}`, which S-242 also counts at
   a window's start; its row moves from "Metrics added in L2" of reference.md into the metrics catalogue that
   `TestCatalogueConstructed` checks; the reference pages regenerate. `muster_maintenance_released_total` is S-243's.
+- **Log events** (`internal/logging/events.go`): `maintenance_release_unexplained` (WARN), for a release at an Alert
+  Group's own moment that no cause explains — every window still active and only its urgency changed, which the
+  rules say cannot happen. It is recorded with the cause `urgent`, the cause of the rise and one whose mark names no
+  window's end, naming the first window, rather than failing the change, which would fail every retry of the Snapshot
+  behind it and stop its Integration's Snapshots; the reference page regenerates. The log events of a window's moments
+  are S-242's.
 - **Settings**: `maintenance.urgent_passes`; `route.minimum_severity`, whose raise is a configuration change of C-26
   that now releases.
 - **Web fixture** (`web/src/test/fixtures/alert-groups.ts`): the builder sets `kept_back` to false and
@@ -251,6 +262,10 @@ p < 0.05. The pull request carries the table of runs — for each, the arm, inge
    values `window_ended`, `window_closed`, `window_changed`, `window_deleted`, `urgent`, `team_joined` and `moved`
    (`MaintenanceEndedCause`) are this contract's names. Settled by the maintainer (journal D764): the names are
    accepted; C-37 adds `attached` and `detached` in S-204 (journal D768). S-192, S-195, S-196, S-242 and S-243 use them.
+   This story adds an eighth value, `integration_joined`: C-34.FR-8 lets a joining Alert release an Alert Group kept
+   back by the rule of every Integration, when its Integration is in no window, and C-34.FR-13 names no cause for it.
+   Settled by the maintainer (journal D775): `integration_joined` is accepted as written, with its row in reference.md;
+   an Alert of an Integration that no window covers, joining a kept-back Alert Group, releases it.
 4. **Internal alerts and the Integration rule (settled).** The `integration` label of `MusterHeartbeatLost` and
    `MusterSnapshotTruncated` is the immutable id of an Integration (C-06.FR-14); the rule reads it as "the Integration
    of the Alert" for the Alert Groups of the built-in Integration. Settled by the maintainer (journal D768): the rule
@@ -278,7 +293,14 @@ p < 0.05. The pull request carries the table of runs — for each, the arm, inge
   Integration (ingestion does so at the end of a Snapshot today) takes the other order, so a Snapshot and the delete of
   its Integration can deadlock; PostgreSQL breaks it and the Snapshot retries, which is wasted work on the hot path.
   Take the object's lock before the windows in every transaction that does both, or show in the pull request that the
-  two never meet.
+  two never meet. As built: `Decide` takes the objects of the windows `FOR KEY SHARE` in id order, then the windows
+  `FOR SHARE`; the delete of a Team closes its windows right after it releases the Routes it owns and before it takes
+  the membership lock of its Destinations (`internal/teams/teams.go`), the order a dispatch takes them in (Routes,
+  `Decide`, then the membership locks of delivery). A transaction that changes several Alert Groups can still take a
+  Team's membership lock for one and that Team's windows for a later one; against the delete of that Team PostgreSQL
+  breaks the rare deadlock, and whichever transaction it ends runs again: the Snapshot retries, and the deletion of
+  the Team runs again up to three times on SQLSTATE `40P01`, as the deletion of a Destination does
+  (`TestDeleteRunsAgainAfterADeadlock` in `internal/teams/teams_test.go`).
 
 ## Coverage
 

@@ -2765,18 +2765,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (64)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (65)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":64`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":65`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":64`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":65`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2792,10 +2792,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (64)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (65)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":64`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":65`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -6691,6 +6691,145 @@ func TestIntegrationMaintenanceWindowTimers(t *testing.T) {
 		}
 		if got := backfilled(t); got != theTimers {
 			t.Errorf("up again: the timers of the window %q, want %q", got, theTimers)
+		}
+	})
+}
+
+// TestIntegrationAlertGroupsKeptBack runs 0065 over a database at 64 with an Alert Group, its created entry, a window
+// on its Route and a webhook Destination: up keeps them and adds alert_groups.kept_back, false for the existing Alert
+// Group, alert_group_maintenance_windows, whose rows cascade from the Alert Group and from the window, the partial
+// index alert_groups_kept_back_idx, and the Timeline's maintenance_window_id and cause; the CHECKs of the Timeline's
+// events become validated _v5 and _v4 ones that take maintenance_started and maintenance_ended of the kind system with
+// the system entry of the same name only, and webhook_events_event_v5_check takes the two events. Down deletes the
+// entries and outgoing webhook events of the two, keeps the others, restores the CHECKs of 0034 and 0032, validated,
+// and drops the rest; up runs again.
+func TestIntegrationAlertGroupsKeptBack(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, 64)
+		e.exec(t, `INSERT INTO routes (org_id, public_id, name, position, urgent, group_key, reopen_window_seconds,
+			grace_period_seconds, urgent_rise_removes_ack, snooze_durations_seconds, thread_batching_window_seconds,
+			storm_threshold, language, ack_timeout_enabled, ack_timeout_first_interval_seconds, reminders_enabled,
+			reminders_first_interval_seconds, reminders_cap_seconds, auto_unacknowledge, created_at, updated_at)
+			SELECT id, 'RT0000000000KB', 'r', 1, false, '{alertname}', 0, 0, true, '{}', 0, 10, 'en', true, 900,
+				false, 60, 60, false, '2026-11-30', '2026-11-30'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO alert_groups (org_id, public_id, number, route_id, group_key_labels, group_key_values,
+			group_key_sha256, title, common_labels, common_annotations, integration_ids, status, severity_level, urgent,
+			created_at, last_changed_at)
+			SELECT org_id, 'AG0000000000KB', 1, id, '{alertname}', '{}', sha256('g'), 't', '{}', '{}', '{}', 'firing',
+				'warning', false, '2026-11-30', '2026-11-30'
+			FROM routes`)
+		e.exec(t, `INSERT INTO users (org_id, public_id, login, name, role, source, status, created_at, updated_at)
+			SELECT id, 'SR0000000000KB', 'petr', 'Petr', 'responder', 'local', 'active', '2026-11-30', '2026-11-30'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO maintenance_windows (org_id, public_id, object_type, route_id, starts_at, ends_at,
+			created_by_user_id, created_at, updated_at)
+			SELECT r.org_id, 'MW0000000000KB', 'route', r.id, '2026-11-30 02:00Z', '2026-11-30 04:00Z', u.id,
+				'2026-11-30', '2026-11-30'
+			FROM routes r, users u`)
+		e.exec(t, `CREATE TABLE timeline_entries_p202611 PARTITION OF timeline_entries
+			FOR VALUES FROM ('2026-11-01 00:00:00+00') TO ('2026-12-01 00:00:00+00')`)
+		entry := func(publicID, kind, event, system string) string {
+			return `INSERT INTO timeline_entries (org_id, public_id, alert_group_id, at, kind, event, event_seq,
+				system_event, loudness, actor_kind, transport)
+				SELECT org_id, '` + publicID + `', id, '2026-11-30 12:00:00+00', '` + kind + `', ` + event + `, 1, ` +
+				system + `, 'quiet', 'system', 'system' FROM alert_groups`
+		}
+		e.exec(t, entry("TE0000000000K1", "status", "'created'", "NULL"))
+		e.exec(t, `INSERT INTO destinations (org_id, public_id, type, name, webhook_mode, webhook_events_config,
+			signing_secret_ciphertext, signing_secret_key_id, signing_secret_updated_at, mentions, limiter_limit,
+			limiter_per_seconds, health, created_at, updated_at)
+			SELECT id, 'DS0000000000KB', 'webhook', 'hook', 'events', '{}', '\x00', 'k1', '2026-11-30', '{}', 1, 1,
+				'healthy', '2026-11-30', '2026-11-30'
+			FROM organizations`)
+
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 65 {
+			t.Fatalf("after up: version %d, dirty %v, %v", v, dirty, err)
+		}
+		if got := e.count(t, `SELECT count(*) FROM alert_groups WHERE NOT kept_back`); got != 1 {
+			t.Errorf("after up: %d alert groups not kept back, want 1", got)
+		}
+		checks := func(t *testing.T) string {
+			t.Helper()
+			return e.constraints(t, []string{"timeline_entries"}, "timeline_entries_event") + " " +
+				e.constraints(t, []string{"timeline_entries"}, "timeline_entries_system") + " " +
+				e.constraints(t, []string{"webhook_events"}, "webhook_events_event")
+		}
+		if got := checks(t); got != "timeline_entries.timeline_entries_event_kind_v5_check:true "+
+			"timeline_entries.timeline_entries_event_v5_check:true "+
+			"timeline_entries.timeline_entries_system_event_v4_check:true "+
+			"timeline_entries.timeline_entries_system_v4_check:true webhook_events.webhook_events_event_v5_check:true" {
+			t.Errorf("after up: the CHECKs %q", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM pg_indexes WHERE indexname = 'alert_groups_kept_back_idx'
+			AND indexdef LIKE '%(org_id, route_id, id) WHERE (kept_back AND (status <> ''resolved''::text))'`); got != 1 {
+			t.Errorf("%d partial indexes of the kept-back open alert groups by route", got)
+		}
+		refusedBy := func(t *testing.T, sql, constraint string) {
+			t.Helper()
+			_, err := e.d.Pool.Exec(t.Context(), sql)
+			if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.ConstraintName != constraint {
+				t.Errorf("%s: refused by %v, want %s", sql, err, constraint)
+			}
+		}
+		e.exec(t, entry("TE0000000000K2", "system", "'maintenance_started'", "'maintenance_started'"))
+		e.exec(t, entry("TE0000000000K3", "system", "'maintenance_ended'", "'maintenance_ended'"))
+		e.exec(t, `UPDATE timeline_entries SET maintenance_window_id = 9, cause = 'window_ended'
+			WHERE public_id = 'TE0000000000K3'`)
+		refusedBy(t, entry("TE0000000000K4", "status", "'maintenance_started'", "NULL"),
+			"timeline_entries_event_kind_v5_check")
+		refusedBy(t, entry("TE0000000000K5", "system", "'maintenance_ended'", "'maintenance_started'"),
+			"timeline_entries_system_v4_check")
+		// An unknown event fails the pairs of event and kind first, which list every event by name.
+		refusedBy(t, entry("TE0000000000K6", "system", "'maintenance_paused'", "'maintenance_paused'"),
+			"timeline_entries_event_kind_v5_check")
+		refusedBy(t, `INSERT INTO timeline_entries (org_id, public_id, alert_group_id, at, kind, system_event,
+			actor_kind, transport)
+			SELECT org_id, 'TE0000000000K7', id, '2026-11-30 12:00:00+00', 'system', 'maintenance_paused', 'system',
+				'system' FROM alert_groups`, "timeline_entries_system_event_v4_check")
+		webhook := func(event, id string, sequence int) string {
+			return `INSERT INTO webhook_events (org_id, destination_id, alert_group_id, sequence, webhook_id, event,
+				notify, occurred_at, body, state, next_attempt_at, created_at)
+				SELECT g.org_id, d.id, g.id, ` + strconv.Itoa(sequence) + `, '` + id + `', '` + event + `', false,
+					'2026-11-30', '{}', 'pending', '2026-11-30', '2026-11-30'
+				FROM alert_groups g, destinations d`
+		}
+		e.exec(t, webhook("maintenance_started", "wh-1", 1))
+		e.exec(t, webhook("created", "wh-2", 2))
+		refusedBy(t, webhook("maintenance_paused", "wh-3", 3), "webhook_events_event_v5_check")
+		e.exec(t, `INSERT INTO alert_group_maintenance_windows (org_id, alert_group_id, maintenance_window_id)
+			SELECT g.org_id, g.id, w.id FROM alert_groups g, maintenance_windows w`)
+		e.exec(t, `DELETE FROM maintenance_windows`)
+		if got := e.count(t, `SELECT count(*) FROM alert_group_maintenance_windows`); got != 0 {
+			t.Errorf("%d rows of a deleted window left", got)
+		}
+
+		e.step(t, -1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 64 {
+			t.Fatalf("after down: version %d, dirty %v, %v", v, dirty, err)
+		}
+		if got := checks(t); got != "timeline_entries.timeline_entries_event_kind_v4_check:true "+
+			"timeline_entries.timeline_entries_event_v4_check:true "+
+			"timeline_entries.timeline_entries_system_event_v3_check:true "+
+			"timeline_entries.timeline_entries_system_v3_check:true webhook_events.webhook_events_event_v4_check:true" {
+			t.Errorf("after down: the CHECKs %q", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM timeline_entries`) +
+			e.count(t, `SELECT count(*) FROM webhook_events`); got != 2 {
+			t.Errorf("after down: %d entries and events, want created's", got)
+		}
+		if got := e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
+			AND (table_name, column_name) IN (('alert_groups', 'kept_back'), ('timeline_entries', 'cause'),
+				('timeline_entries', 'maintenance_window_id'))`) + e.count(t, `SELECT count(*) FROM pg_tables
+			WHERE tablename = 'alert_group_maintenance_windows'`) + e.count(t, `SELECT count(*) FROM pg_indexes
+			WHERE indexname = 'alert_groups_kept_back_idx'`); got != 0 {
+			t.Errorf("after down: %d columns, tables and indexes of kept back left", got)
+		}
+
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 65 {
+			t.Errorf("up again: version %d, dirty %v, %v", v, dirty, err)
 		}
 	})
 }

@@ -76,6 +76,9 @@ type Filter struct {
 	DeliveryProblem *bool
 	// Unclaimed selects the Unclaimed Alert Groups when true, and the others when false (C-17.FR-3).
 	Unclaimed *bool
+	// KeptBack selects the Alert Groups that Maintenance windows keep back when true, and the others when false
+	// (C-34.FR-21); the statistics ignore it.
+	KeptBack *bool
 	// Team is a Team's public_id, or TeamMine for the Teams of the User Me: the Alert Groups that have it among their
 	// Teams (C-09.FR-13, C-25.FR-2); empty does not filter.
 	Team string
@@ -112,6 +115,7 @@ type query struct {
 	snoozedNoEnd pgtype.Bool
 	problem      pgtype.Bool
 	unclaimed    pgtype.Bool
+	keptBack     pgtype.Bool
 	teamSet      bool
 	teamIDs      []int64
 	firstAckBy   pgtype.Int8
@@ -195,6 +199,9 @@ func (s *Service) resolve(ctx context.Context, f Filter, now time.Time) (query, 
 	}
 	if f.Unclaimed != nil {
 		q.unclaimed = pgtype.Bool{Bool: *f.Unclaimed, Valid: true}
+	}
+	if f.KeptBack != nil {
+		q.keptBack = pgtype.Bool{Bool: *f.KeptBack, Valid: true}
 	}
 	contains := map[string]string{}
 	for _, m := range f.Matchers {

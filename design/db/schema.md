@@ -173,12 +173,17 @@
   FR-14, [4.8](#48-routes)),
   [`0063_maintenance_windows`](../../internal/db/migrations/0063_maintenance_windows.up.sql)
   (`maintenance_windows`, the Maintenance windows of Integrations, Routes and Teams, and the Permissions
-  `maintenance:read` and `maintenance:write`, C-34.FR-1, FR-2, [4.20](#420-maintenance-windows)) and
+  `maintenance:read` and `maintenance:write`, C-34.FR-1, FR-2, [4.20](#420-maintenance-windows)),
   [`0064_maintenance_window_timers`](../../internal/db/migrations/0064_maintenance_window_timers.up.sql)
   (the timer kinds of the start and the end of a Maintenance window, `timers.maintenance_window_id`, and the work rows
   their moments leave for its Alert Groups, the kinds `maintenance_window_keep_back` and `maintenance_window_release` of
   `open_group_updates` with `maintenance_window_id`, `cause` and `affected_count`, C-34.FR-1, FR-16,
-  [4.10](#410-timers-and-storms), [4.20](#420-maintenance-windows)), in
+  [4.10](#410-timers-and-storms), [4.20](#420-maintenance-windows)) and
+  [`0065_alert_groups_kept_back`](../../internal/db/migrations/0065_alert_groups_kept_back.up.sql)
+  (`alert_groups.kept_back`, the Maintenance windows that keep an Alert Group back in
+  `alert_group_maintenance_windows`, the index of the kept-back open Alert Groups by Route, and the lifecycle events
+  `maintenance_started` and `maintenance_ended` with `timeline_entries.maintenance_window_id` and `cause`, C-34.FR-6 to
+  FR-9, FR-13, FR-21, [4.9](#49-alert-groups-alerts-inside-them-and-the-timeline)), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -291,7 +296,8 @@ and the Alert Groups each Storm counts, `storm_alert_groups` (0043), and the Esc
 `team_escalation_chains` (0046), and the runs of the chains, `escalation_runs` and `escalation_run_steps` (0047), and
 the Pages with their people and the runs of the Notification rules, `pages`, `page_users` and `notification_rule_runs`
 (0049), and the Assignees of Alert Groups, `alert_group_assignees` (0050), and the Maintenance windows,
-`maintenance_windows` (0063), which makes 92 tables.
+`maintenance_windows` (0063), and the windows that keep Alert Groups back, `alert_group_maintenance_windows` (0065),
+which makes 93 tables.
 
 | Group | Tables | Writer | Retention |
 |---|---|---|---|
@@ -310,7 +316,7 @@ the Pages with their people and the runs of the Notification rules, `pages`, `pa
 | Paging | `notification_rules`, `escalation_chains`, `escalation_steps`, `escalation_step_users`, `escalation_runs`, `escalation_run_steps`, `notification_rule_runs`, `pages`, `page_users` | notificationrules, its rule runs in the dispatcher's transaction; users deletes a deleted user's row through the Notification rules; escalation, the runs in the dispatcher's transaction; `groups` deletes `escalation_run_steps` in the retention of the details, and writes `pages` and `page_users`, a Page as its dispatcher records it and its outcome as delivery reports it | `notification_rules` with "Reset to the Organization's rules" or the User's deletion; steps with their chain; run steps with the details (`retention.alert_details`, by the Leader task `alert_group_retention`); runs, rule runs and Pages with their Alert Group |
 | Schedules | `schedules`, `rotation_layers`, `rotation_layer_users`, `schedule_overrides`, `ical_feeds` | schedules; users deletes a deleted user's `ical_feeds` row through the Schedules | deleted with their Schedule; a feed with its revocation or its User's deletion |
 | Maintenance windows | `maintenance_windows` | maintenance | a planned window with its deletion or its object's; ended windows `retention.audit_log` after their end, by the Leader task `maintenance_window_retention` (C-34.FR-3) |
-| Alert Groups | `alert_groups`, `alert_group_alerts`, `alert_group_teams`, `alert_group_assignees`, **`timeline_entries`**, `notes` | `groups` only | summaries, their Notes and their Teams 2 years; details 90 days; Assignees only while firing |
+| Alert Groups | `alert_groups`, `alert_group_alerts`, `alert_group_teams`, `alert_group_assignees`, `alert_group_maintenance_windows`, **`timeline_entries`**, `notes` | `groups` only | summaries, their Notes and their Teams 2 years; details 90 days; Assignees only while firing; the windows that keep one back only while they do, and with the Alert Group or the window |
 | Timers and Storms | `timers`, `storms`, `storm_alert_groups` | `groups`, timers, delivery, escalation (the timers of runs), notificationrules (the timers of rule runs), maintenance (the timers of windows); `storm_alert_groups` delivery, as a Storm starts and joins | queue rows deleted when done; `storm_alert_groups` with its Storm or its Alert Group; the timer of a run or a rule run with its run, of a window with its window |
 | Delivery | `deliveries`, `thread_replies`, `webhook_events`, **`delivery_events`**, `telegram_post_copies`, `rate_limit_buckets` | delivery | events 90 days, monthly partitions |
 | Request log | `request_log` | requestlog | newest `request_log.max_records` per owner and `request_log.max_age`; batched `DELETE` every minute |
@@ -1390,6 +1396,7 @@ Columns by concern:
 | Grace period | `grace_deadline`, `firing_again_after_id` ("firing again after a manual resolve of #N"; `ON DELETE SET NULL` since migration 0003, so that summary retention can delete the earlier Alert Group) |
 | Counters | `firing_alert_count`, `resolved_alert_count`, `reopen_count`, `event_seq` |
 | Timers | `first_published_at` (filled by migration 0007 for Alert Groups published before it was set: the earliest `deliveries.published_at` or delivered `webhook_events.delivered_at`; their ack timeout starts at their next transition into firing), `ack_timeout_started_at`, `ack_timeout_notices_sent`, `unclaimed`, `reminders_sent`, `reminders_unanswered`, `last_reminder_at`, `owner_answered_at`, `chain_generation` (migration 0047: the current start of its Escalation chains, raised by each start and start-over, 0 before the first; [4.18](#418-paging)) |
+| Maintenance | `kept_back` (migration 0065: Maintenance windows keep it back, C-34.FR-6 to FR-9; the windows are the rows of `alert_group_maintenance_windows`; false for every Alert Group before it) |
 | Time | `created_at` (start), `last_changed_at` |
 
 Invariants, enforced by `CHECK`:
@@ -1514,8 +1521,8 @@ and the Transport (`ui`, `api`, `mattermost`, `telegram`, `bridge`, `slack`, `ga
 recorded; the Transport CHECK is widened as the one of `audit_log` is ([4.13](#413-audit-log)). `CHECK` constraints encode the
 lifecycle event tables: every event has its Timeline kind (`x-event-kinds` of the API specification), a lifecycle
 event always carries loudness and a sequence number, an entry without an event is a `system` entry,
-`moved_to_default_route`, `unknown_team_value` and `destination_joined` are both, and `mentions` only uses the nine
-symbolic names, `paged` among them from 0034.
+`moved_to_default_route`, `unknown_team_value`, `destination_joined`, and from 0065 `maintenance_started` and
+`maintenance_ended`, are both, and `mentions` only uses the nine symbolic names, `paged` among them from 0034.
 Migration 0024 replaced the `CHECK`s of the events, event kinds, system events and the system rule of `0001` by `_v2`
 ones with `team_joined` (kind `alerts`) and `unknown_team_value` (kind `system`, with the same `system_event`), added
 `NOT VALID`, validated in a second transaction and the old ones dropped in a third, and added the columns of the Teams:
@@ -1544,7 +1551,35 @@ the Team of such a step is `team_id` (S-118), and the people of a Page of people
 CHECK or a foreign key: the Timeline keeps what the Page was. Migration 0050 added `assignees`, the Assignees after an
 `assignees_changed` as a JSON array of `{user_id, team_id, run_id, since}` by internal ids, `[]` once Acknowledge,
 Snooze or Resolve cleared them, null on every other entry; without a foreign key, as the people, Teams and runs may be
-deleted since.
+deleted since. Migration 0065 replaced the `CHECK`s of the events and event kinds by `_v5` ones
+(`timeline_entries_event_v5_check`, `timeline_entries_event_kind_v5_check`) and those of the system entries by `_v4`
+ones (`timeline_entries_system_event_v4_check`, `timeline_entries_system_v4_check`) with `maintenance_started` and
+`maintenance_ended` of C-34.FR-13, both of the kind `system` with the `system_event` of the same name, in the same
+three transactions, and added `maintenance_window_id`, the Maintenance window an entry of the two names, and `cause`,
+the cause of a `maintenance_ended` (`window_ended`, `window_closed`, `window_changed`, `window_deleted`, `urgent`,
+`team_joined`, `integration_joined`, `moved`, as the API's `MaintenanceEndedCause` lists them); neither has a CHECK or
+a foreign key: the Timeline outlives the window, and later causes need no migration.
+
+**`alert_group_maintenance_windows`** (migration 0065) holds the Maintenance windows that keep an Alert Group back
+(C-34.FR-6 to FR-9, FR-21): `org_id`, `alert_group_id` (cascade) and `maintenance_window_id` (`ON DELETE CASCADE`, so
+that neither retention ever fails on a row left behind), primary key both; a row exists exactly while the window keeps
+the Alert Group back, with `alert_groups.kept_back` set, and only the dispatcher writes them, on the locked Alert
+Group: its creation and a move may make it kept back, and a joining Alert or Team, a rise to Urgent, a move and a
+window's end, close, change or deletion may release it, which deletes its rows. `alert_group_maintenance_windows_window_idx`
+on `(maintenance_window_id, alert_group_id)` serves a window's `kept_back_count`, the walk of its release row
+([section 5](#5-queues-and-claims)) and the cascade. `alert_groups_kept_back_idx` on `alert_groups (org_id, route_id,
+id) WHERE kept_back AND status <> 'resolved'` holds the open Alert Groups kept back, by Route, for the filter
+`kept_back` of the list; migration 0065 builds it in a transaction of its own under a `lock_timeout` of 5 seconds and
+a `statement_timeout` of 5 minutes, as 0053 to 0055 do. Whether windows keep an Alert Group back is decided by
+`internal/maintenance` (`KeepBack.Decide`) in the dispatcher's transaction: with no window of the Organization active
+at the business clock, one probe of `maintenance_windows_ends_at_idx` answers; otherwise it reads the windows that
+would keep it back `FOR SHARE`, after their Integrations, Routes and Teams `FOR KEY SHARE` — object then window, the
+order in which the deletion of an object takes them — and a window whose `released_at` is set keeps nothing back. The
+deletion of an Integration locks it `FOR UPDATE`, which waits for that `FOR KEY SHARE`; the deletions of a Route and
+of a Team lock their row `FOR NO KEY UPDATE`, which it lets through, and the order holds by the locks around the
+decision: grouping holds the Route's row `FOR SHARE` before it, a Route with open Alert Groups is not deleted, and a
+Team's deletion closes the Team's windows before it takes the Team's membership lock, which the re-render takes
+shared after the decision.
 
 **`alert_group_assignees`** (migration 0050) holds the Assignees of an Alert Group (C-32.FR-12): one row per run of
 an Escalation chain and person — `org_id`, `alert_group_id` (cascade), `escalation_run_id` (cascade), `step_number`
@@ -1778,8 +1813,9 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
   subject to Storms and never dropped while the Destination is Broken, with no age limit. The `CHECK` of `event` lists
   every lifecycle event; migration 0024 replaced the one of `0001` by `webhook_events_event_v2_check` with
   `team_joined` and `unknown_team_value`, migration 0032 replaced it by `webhook_events_event_v3_check` with
-  `destination_joined`, and migration 0034 by `webhook_events_event_v4_check` with the five events of the kind
-  `escalation`, each in the three transactions of the Timeline's.
+  `destination_joined`, migration 0034 by `webhook_events_event_v4_check` with the five events of the kind
+  `escalation`, and migration 0065 by `webhook_events_event_v5_check` with `maintenance_started` and
+  `maintenance_ended`, each in the three transactions of the Timeline's.
 - **`delivery_events`** (partitioned by month on `occurred_at`) — what happened while delivering: Publication, possible
   duplicate, Not delivered with its error class and error, delivered late, deleted in the messenger, republished, Thread
   not attached, rejected markup, Broken and recovered, Storm summary, final edit, republished past the edit window

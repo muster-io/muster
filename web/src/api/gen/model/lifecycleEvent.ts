@@ -44,4 +44,6 @@ export const LifecycleEvent = {
   escalation_step_skipped: 'escalation_step_skipped',
   escalation_webhook: 'escalation_webhook',
   assignees_changed: 'assignees_changed',
+  maintenance_started: 'maintenance_started',
+  maintenance_ended: 'maintenance_ended',
 } as const;

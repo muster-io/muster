@@ -53,7 +53,7 @@ export const ListMaintenanceWindowsResponse = zod.object({
 }).describe('Who opened or planned the window.'),
   "created_at": zod.iso.datetime({"offset":true}),
   "closed_at": zod.iso.datetime({"offset":true}).nullable().describe('When the window was closed early with `endMaintenanceWindow`; null otherwise.'),
-  "kept_back_count": zod.int().min(listMaintenanceWindowsResponseItemsItemTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now; 0 in this version, which keeps none back yet.'),
+  "kept_back_count": zod.int().min(listMaintenanceWindowsResponseItemsItemTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now, those resolved while kept back included.'),
   "etag": zod.string().describe('The same value as the `ETag` header; send it as `If-Match` on the next update.')
 }))),
   "next_cursor": zod.string().nullable()
@@ -108,7 +108,7 @@ export const CreateMaintenanceWindowResponse = zod.object({
 }).describe('Who opened or planned the window.'),
   "created_at": zod.iso.datetime({"offset":true}),
   "closed_at": zod.iso.datetime({"offset":true}).nullable().describe('When the window was closed early with `endMaintenanceWindow`; null otherwise.'),
-  "kept_back_count": zod.int().min(createMaintenanceWindowResponseTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now; 0 in this version, which keeps none back yet.'),
+  "kept_back_count": zod.int().min(createMaintenanceWindowResponseTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now, those resolved while kept back included.'),
   "etag": zod.string().describe('The same value as the `ETag` header; send it as `If-Match` on the next update.')
 }))
 
@@ -151,7 +151,7 @@ export const GetMaintenanceWindowResponse = zod.object({
 }).describe('Who opened or planned the window.'),
   "created_at": zod.iso.datetime({"offset":true}),
   "closed_at": zod.iso.datetime({"offset":true}).nullable().describe('When the window was closed early with `endMaintenanceWindow`; null otherwise.'),
-  "kept_back_count": zod.int().min(getMaintenanceWindowResponseTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now; 0 in this version, which keeps none back yet.'),
+  "kept_back_count": zod.int().min(getMaintenanceWindowResponseTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now, those resolved while kept back included.'),
   "etag": zod.string().describe('The same value as the `ETag` header; send it as `If-Match` on the next update.')
 }))
 
@@ -215,7 +215,7 @@ export const UpdateMaintenanceWindowResponse = zod.object({
 }).describe('Who opened or planned the window.'),
   "created_at": zod.iso.datetime({"offset":true}),
   "closed_at": zod.iso.datetime({"offset":true}).nullable().describe('When the window was closed early with `endMaintenanceWindow`; null otherwise.'),
-  "kept_back_count": zod.int().min(updateMaintenanceWindowResponseTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now; 0 in this version, which keeps none back yet.'),
+  "kept_back_count": zod.int().min(updateMaintenanceWindowResponseTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now, those resolved while kept back included.'),
   "etag": zod.string().describe('The same value as the `ETag` header; send it as `If-Match` on the next update.')
 }))
 
@@ -276,7 +276,7 @@ export const EndMaintenanceWindowResponse = zod.object({
 }).describe('Who opened or planned the window.'),
   "created_at": zod.iso.datetime({"offset":true}),
   "closed_at": zod.iso.datetime({"offset":true}).nullable().describe('When the window was closed early with `endMaintenanceWindow`; null otherwise.'),
-  "kept_back_count": zod.int().min(endMaintenanceWindowResponseTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now; 0 in this version, which keeps none back yet.'),
+  "kept_back_count": zod.int().min(endMaintenanceWindowResponseTwoKeptBackCountMin).describe('The Alert Groups the window keeps back now, those resolved while kept back included.'),
   "etag": zod.string().describe('The same value as the `ETag` header; send it as `If-Match` on the next update.')
 }))
 

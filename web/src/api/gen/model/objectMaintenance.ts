@@ -11,7 +11,7 @@ export interface ObjectMaintenance {
   /** Its active Maintenance windows, the earliest start first; at most 500, the 500 that started first. */
   windows: MaintenanceWindow[];
   /**
-     * The Alert Groups these windows keep back; 0 in this version, which keeps none back yet.
+     * The Alert Groups these windows keep back, each counted once however many of them keep it back.
      * @minimum 0
      */
   kept_back_count: number;

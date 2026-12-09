@@ -19,7 +19,7 @@ export type MaintenanceWindow = MaintenanceWindowRef & ({
      */
   closed_at: string | null;
   /**
-     * The Alert Groups the window keeps back now; 0 in this version, which keeps none back yet.
+     * The Alert Groups the window keeps back now, those resolved while kept back included.
      * @minimum 0
      */
   kept_back_count: number;
