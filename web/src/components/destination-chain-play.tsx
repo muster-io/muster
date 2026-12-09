@@ -9,9 +9,10 @@
 // them. Each offer has a check, and "All chains" checks them all; "Start from" is "Now" or a date and time on the wall
 // clock of the person's time zone. "Play" plays the checked chains (createDestinationChainPlay) — every offered one,
 // with `plays` left out, when all are checked — and shows the answer at once as a timeline. Playing only computes:
-// nothing is sent or recorded, and the page makes no request but the operation's own. A refusal, a 403 or a 422,
-// shows its problem at the form and keeps the last timeline; a chain changed since the offers were read reads them
-// again, and an Alert Group no longer offered sends the selector back to the example.
+// nothing is sent or recorded, and the page makes no request but the operation's own; while the offers are read, Play
+// waits for them. A refusal, a 403 or a 422, shows its problem at the form, until the source or the Severity level
+// changes, and keeps the last timeline; a chain changed since the offers were read reads them again, and an Alert Group
+// no longer offered sends the selector back to the example. A refused read of the offers is announced.
 
 import { keepPreviousData, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -116,6 +117,16 @@ export function DestinationChainPlay({
     }
   }, [gone, onSourceGone, queryClient]);
 
+  // A problem belongs to the source and the Severity level it was met with: another of either clears it.
+  const formKey = `${source.kind === "example" ? "example" : source.id}:${severity}`;
+  const problemFor = useRef(formKey);
+  useEffect(() => {
+    if (problemFor.current !== formKey) {
+      problemFor.current = formKey;
+      setProblem(null);
+    }
+  }, [formKey]);
+
   const play = useCreateDestinationChainPlay({
     mutation: {
       onMutate: () => setProblem(null),
@@ -153,7 +164,8 @@ export function DestinationChainPlay({
 
   const start = startChosen ? startFromLocal(startValue, timeZone) : null;
   const startInvalid = startChosen && start === null;
-  const reading = offers.isPending || offers.isPlaceholderData;
+  // While the offers are read, those shown may be stale — another source's, or a chain's that changed — so Play waits.
+  const reading = offers.isFetching || offers.isPlaceholderData;
   const canPlay = someChecked && !startInvalid && !reading && !play.isPending;
   const offersRefusal = offers.isError && !gone ? problemText(t, offers.error) : null;
 
@@ -193,6 +205,16 @@ export function DestinationChainPlay({
             {offersRefusal}
           </p>
         )}
+        {/* Announces a refused read of the offers; it stays mounted, so that the refusal is announced when it comes. An
+            Alert Group no longer offered is no refusal here: the selector says so. */}
+        <div
+          role="status"
+          aria-live="polite"
+          className="sr-only"
+          data-testid="chain-play-offers-status"
+        >
+          {offersRefusal}
+        </div>
         {offersRefusal === null && offers.data === undefined && (
           <p className="text-sm text-muted-foreground" data-testid="chain-play-reading">
             {t("destinationTest.chains.offers.reading")}
