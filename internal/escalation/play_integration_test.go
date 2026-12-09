@@ -50,6 +50,27 @@ func (w *writingRules) EffectiveAt(ctx context.Context, db notificationrules.DBT
 	return w.inner.EffectiveAt(ctx, db, userID, importance)
 }
 
+// playRows counts the rows a play must not write: of runs, steps, rule runs, Pages, calls, timers, Timeline entries,
+// the Audit log and the step-by-step tests.
+const playRows = `SELECT (SELECT count(*) FROM escalation_runs) + (SELECT count(*) FROM escalation_run_steps) +
+	(SELECT count(*) FROM notification_rule_runs) + (SELECT count(*) FROM pages) +
+	(SELECT count(*) FROM page_users) + (SELECT count(*) FROM gateway_calls) +
+	(SELECT count(*) FROM gateway_call_items) + (SELECT count(*) FROM timers) +
+	(SELECT count(*) FROM timeline_entries) + (SELECT count(*) FROM audit_log) +
+	(SELECT count(*) FROM destination_test_runs)`
+
+// player is the Player of the setup with the real reads of every part, and its Notification rules.
+func (e *runsEnv) player() (*escalation.Player, *writingRules) {
+	logger := logging.New(e.log, logging.LevelInfo)
+	rules := &writingRules{orgID: e.orgID, inner: notificationrules.New(notificationrules.Config{OrgID: e.orgID,
+		Store: notificationrules.NewStore(e.d.Pool), Business: e.clock}).Runs(notificationrules.RunsConfig{
+		Business: e.clock, TimersChannel: groups.TimersChannel})}
+	return e.svc.Player(escalation.PlayerConfig{DB: e.d.Pool, OnCalls: e.schedules,
+		Calls: gateways.NewCalls(e.orgID, e.clock, logger), Rules: rules,
+		Targets: delivery.New(delivery.Config{OrgID: e.orgID, Store: delivery.NewStore(e.d.Pool, e.d.Pool),
+			Business: e.clock})}), rules
+}
+
 // playLines are the entries of a play as "+{minutes} {chain} {kind} {step}", then whom a Page names, the person, the
 // action, the gateway, the reason and the Destinations, each when the entry has them.
 func playLines(p escalation.Play) []string {
@@ -120,20 +141,8 @@ func TestIntegrationPlay(t *testing.T) {
 			"gateway_id": "CN0000000000G1"}]}' WHERE id = $1`, e.orgID); err != nil {
 			t.Fatal(err)
 		}
-		logger := logging.New(e.log, logging.LevelInfo)
-		rules := &writingRules{orgID: e.orgID, inner: notificationrules.New(notificationrules.Config{OrgID: e.orgID,
-			Store: notificationrules.NewStore(e.d.Pool), Business: e.clock}).Runs(notificationrules.RunsConfig{
-			Business: e.clock, TimersChannel: groups.TimersChannel})}
-		player := e.svc.Player(escalation.PlayerConfig{DB: e.d.Pool, OnCalls: e.schedules,
-			Calls: gateways.NewCalls(e.orgID, e.clock, logger), Rules: rules,
-			Targets: delivery.New(delivery.Config{OrgID: e.orgID, Store: delivery.NewStore(e.d.Pool, e.d.Pool),
-				Business: e.clock})})
-		const rows = `SELECT (SELECT count(*) FROM escalation_runs) + (SELECT count(*) FROM escalation_run_steps) +
-			(SELECT count(*) FROM notification_rule_runs) + (SELECT count(*) FROM pages) +
-			(SELECT count(*) FROM page_users) + (SELECT count(*) FROM gateway_calls) +
-			(SELECT count(*) FROM gateway_call_items) + (SELECT count(*) FROM timers) +
-			(SELECT count(*) FROM timeline_entries) + (SELECT count(*) FROM audit_log)`
-		before := e.id(t, rows)
+		player, rules := e.player()
+		before := e.id(t, playRows)
 		p, err := player.Play(ctx, escalation.PlayInput{Level: "critical", Start: t0,
 			Plays: []escalation.PlayChain{{Chain: e.devops.PublicID, Route: e.route.PublicID}}})
 		if err != nil {
@@ -169,7 +178,7 @@ func TestIntegrationPlay(t *testing.T) {
 			got[3] != "+10 payments skipped 3 severity" {
 			t.Errorf("the Team's chain: %v", got)
 		}
-		if after := e.id(t, rows); after != before || !e.clock.Now().Equal(t0) {
+		if after := e.id(t, playRows); after != before || !e.clock.Now().Equal(t0) {
 			t.Errorf("rows %d → %d, the clock %v", before, after, e.clock.Now())
 		}
 		// A write in the transaction of a play fails it: the transaction is read-only.
@@ -180,11 +189,136 @@ func TestIntegrationPlay(t *testing.T) {
 		if err == nil || !errors.As(rules.err, &pgErr) || pgErr.Code != "25006" {
 			t.Errorf("a write in the play: %v, %v", err, rules.err)
 		}
-		if after := e.id(t, rows); after != before {
+		if after := e.id(t, playRows); after != before {
 			t.Errorf("rows %d → %d after the refused write", before, after)
 		}
 		if name := e.id(t, `SELECT count(*) FROM organizations WHERE id = $1 AND name LIKE '%!'`, e.orgID); name != 0 {
 			t.Error("the write of the play was kept")
 		}
+	})
+}
+
+// offerLines are the offers as "{chain} {origin kind} {origin name} in {Destinations}".
+func offerLines(offers []escalation.PlayOffer) []string {
+	out := []string{}
+	for _, o := range offers {
+		var names []string
+		for _, d := range o.Destinations {
+			names = append(names, d.Name)
+		}
+		out = append(out, o.Chain.Name+" "+o.Origin.Kind+" "+o.Origin.Name+" in "+strings.Join(names, ","))
+	}
+	return out
+}
+
+// TestIntegrationPlayOffers is C-42.FR-7 to FR-9 on PostgreSQL, with the real reads of every part: the Route infra
+// names the Destinations alerts-mm and alerts-tg and the chains devops and payments, delivers to the Teams and runs
+// their chains; the Team payments names alerts-mm and the chain payments. alerts-mm is offered devops and payments of
+// the Route, Paging in both Destinations, and payments of the Team, in the Team's; not the chain of a deleted Route,
+// nor a chain that only waits, nor, for a warning, the chain of the Route crit, whose entry of alerts-mm is for
+// critical only and which then Pages only in alerts-tg, while a critical Alert Group's offers have it, and alerts-tg's
+// have it for a warning too. A source's Route that does not run the Teams' chains offers none of them, and without one
+// a Route that does decides. The offers are the same whether or not a step-by-step test of the Destination is going
+// on, read the configuration as it is when asked and write nothing; a play of every offer plays them on one timeline,
+// the chain of the Route and the Team once (P-70), and writes nothing either.
+func TestIntegrationPlayOffers(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setupRuns(t, s)
+		ctx := t.Context()
+		exec := func(sql string, args ...any) {
+			t.Helper()
+			if _, err := e.d.Pool.Exec(ctx, sql, args...); err != nil {
+				t.Fatalf("%s: %v", sql, err)
+			}
+		}
+		d := e.pageDestinations(t)
+		names := func(route, dest int64, condition string) {
+			exec(`INSERT INTO route_destinations (org_id, route_id, destination_id, severity_condition, added_at)
+				VALUES ($1, $2, $3, $4, $5)`, e.orgID, route, dest, condition, t0)
+		}
+		names(e.route.ID, d.mm, "any")
+		names(e.route.ID, d.tg, "any")
+		exec(`INSERT INTO team_destinations (org_id, team_id, destination_id, added_at) VALUES ($1, $2, $3, $4)`,
+			e.orgID, e.env.payments.ID, d.mm, t0)
+		waits, err := e.svc.Create(ctx, by, escalation.Input{Name: "waits", Steps: []escalation.StepInput{
+			{Kind: escalation.KindWait, WaitSeconds: ptr(600)}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		crit, err := e.svc.Create(ctx, by, escalation.Input{Name: "crit", Steps: []escalation.StepInput{
+			{Kind: escalation.KindPageOnCall, ScheduleID: ptr(e.main.PublicID), Importance: ptr("normal")}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		names(e.newRoute(t, "quiet", true, waits.PublicID).ID, d.mm, "any")
+		critical := e.newRoute(t, "crit", true, crit.PublicID)
+		names(critical.ID, d.mm, "critical")
+		names(critical.ID, d.tg, "any")
+		gone := e.newRoute(t, "gone", true, e.devops.PublicID)
+		names(gone.ID, d.mm, "any")
+		exec(`UPDATE routes SET deleted_at = $2 WHERE id = $1`, gone.ID, t0)
+		other := e.newRoute(t, "other", false)
+		names(other.ID, d.mm, "any")
+		player, _ := e.player()
+		offersOf := func(dest, level, route string) []string {
+			t.Helper()
+			got, err := player.Offers(ctx, escalation.OffersInput{Destination: dest, Level: level, Route: route})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return offerLines(got)
+		}
+		offers := func(level, route string) []string {
+			t.Helper()
+			return offersOf("DSAAAAAAAAAAM1", level, route)
+		}
+		check := func(name string, got, want []string) {
+			t.Helper()
+			if !slices.Equal(got, want) {
+				t.Errorf("%s:\n%s\nwant:\n%s", name, strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+		}
+		before := e.id(t, playRows)
+		warning := []string{
+			"devops route infra in alerts-mm,alerts-tg",
+			"payments route infra in alerts-mm,alerts-tg",
+			"payments team payments in alerts-mm",
+		}
+		check("a warning", offers("warning", e.route.PublicID), warning)
+		check("a critical", offers("critical", e.route.PublicID), append([]string{
+			"crit route crit in alerts-mm,alerts-tg"}, warning...))
+		check("a Route that does not run the Teams' chains", offers("warning", other.PublicID), warning[:2])
+		check("no Route", offers("warning", ""), warning)
+		// alerts-tg, which the Team does not name, is offered the chain of crit for a warning too.
+		check("alerts-tg", offersOf("DSAAAAAAAAAAT1", "warning", e.route.PublicID), append([]string{
+			"crit route crit in alerts-tg"}, warning[:2]...))
+		// A step-by-step test of the Destination going on changes nothing.
+		exec(`INSERT INTO destination_test_runs (org_id, public_id, destination_id, created_by_user_id, source,
+			severity_level, step_number, created_at, last_step_at)
+			VALUES ($1, 'DT0000000000R1', $2, $3, '{"kind": "example"}', 'warning', 1, $4, $4)`,
+			e.orgID, d.mm, d.petr, t0)
+		check("with a test going on", offers("warning", e.route.PublicID), warning)
+		// A play of every offer plays them on one timeline, devops and payments once each.
+		p, err := player.Play(ctx, escalation.PlayInput{Level: "warning", Start: t0, Route: e.route.PublicID,
+			Destination: "DSAAAAAAAAAAM1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var chains []string
+		for _, l := range playLines(p) {
+			if name := strings.Fields(l)[1]; !slices.Contains(chains, name) {
+				chains = append(chains, name)
+			}
+		}
+		if !slices.Equal(chains, []string{"devops", "payments"}) || p.UnclaimedAt == nil ||
+			!p.UnclaimedAt.Equal(t0.Add(10*time.Minute)) {
+			t.Errorf("all chains: %v, unclaimed %v\n%s", chains, p.UnclaimedAt, strings.Join(playLines(p), "\n"))
+		}
+		if after := e.id(t, playRows); after != before+1 || !e.clock.Now().Equal(t0) {
+			t.Errorf("rows %d → %d (the test run only), the clock %v", before, after, e.clock.Now())
+		}
+		// The configuration is read as it is when asked: the Route no longer runs the Teams' chains.
+		exec(`UPDATE routes SET run_team_chains = false WHERE id = $1`, e.route.ID)
+		check("the Teams' chains no longer run", offers("warning", e.route.PublicID), warning[:2])
 	})
 }

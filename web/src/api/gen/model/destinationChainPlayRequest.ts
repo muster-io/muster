@@ -11,11 +11,11 @@ export interface DestinationChainPlayRequest {
   /** The Severity level of the Alert Group the chains are played on, which their steps' Severity conditions are checked against; the source's when it is left out. */
   severity_level?: SeverityLevel;
   /**
-     * The chains to play, each with the Route or the Team whose naming of it makes it run, which decides the Destinations of its Pages (C-32.FR-8). A chain named by several plays — by the Route and a Team — is played once with all of them, as an Alert Group runs it once (P-70); the same chain twice from one origin, or from two Routes, is refused with `422` `duplicate`.
+     * The chains to play, each with the Route or the Team whose naming of it makes it run, which decides the Destinations of its Pages (C-32.FR-8). A chain named by several plays — by the Route and a Team — is played once with all of them, as an Alert Group runs it once (P-70); the same chain twice from one origin, or from two Routes, is refused with `422` `duplicate`. Left out, every chain that `listDestinationChainPlayOffers` offers for the same source and Severity level is played ("All chains"), read in the same transaction as the play; a chain offered from several Routes is then played once, from the source's Route where it is one of them, else from the first by name, since an Alert Group has one Route; more than 50 chains to play are refused with `422` `too_long` at `/plays`.
      * @minItems 1
      * @maxItems 50
      */
-  plays: ChainPlayChoice[];
+  plays?: ChainPlayChoice[];
   /** The moment the chains start, in the past or the future; the business clock's now when it is left out. The moments of the timeline are this start plus the waits. */
   start?: string;
 }

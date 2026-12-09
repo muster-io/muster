@@ -247,4 +247,9 @@ them when a story touches the operation.
   timer, Page, Notification rule run or call —, nothing is sent and nothing is recorded in the Audit log, so it answers
   `200` with the timeline and has no read. The request names each chain with the Route or the Team that names it
   (`plays`), and the timeline's moments are the chosen `start` plus the waits; neither the business clock nor the
-  development clock moves.
+  development clock moves. The chains a Destination would Page in (C-42.FR-7, from S-236) are read with
+  `listDestinationChainPlayOffers` (`GET /destinations/{id}/chain-play-offers`), whose source is the test's
+  `TestSource` flattened into the query parameters `source_kind` and `source_alert_group_id`, since a GET has no body
+  and an object in a query has no single serialisation; its refusals point at `/query/…`. Each offer names its origin,
+  the Route or the Team, which a play takes as `route_id` or `team_id`; a play with `plays` left out plays every offer
+  for the same source and Severity level ("All chains"), at most 50.

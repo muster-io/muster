@@ -65,9 +65,10 @@ type DestinationTestRuns interface {
 	End(ctx context.Context, publicID, runID string) error
 }
 
-// DestinationChainPlays is what the API needs of the plays of Escalation chains (C-42.FR-8 to FR-10): the timeline of
-// the chains played, computed and stored nowhere; (*escalation.Player).
+// DestinationChainPlays is what the API needs of the plays of Escalation chains (C-42.FR-7 to FR-10): the chains a
+// Destination would Page in, and the timeline of the chains played, computed and stored nowhere; (*escalation.Player).
 type DestinationChainPlays interface {
+	Offers(ctx context.Context, in escalation.OffersInput) ([]escalation.PlayOffer, error)
 	Play(ctx context.Context, in escalation.PlayInput) (escalation.Play, error)
 }
 
@@ -385,10 +386,66 @@ func (s *Server) CreateDestinationTestRunStep(ctx context.Context, req gen.Creat
 	return gen.CreateDestinationTestRunStep201JSONResponse(testRunStepOf(st)), nil
 }
 
+// ListDestinationChainPlayOffers is listDestinationChainPlayOffers (C-42.FR-7, FR-10): the Destination resolves the
+// source of the query and the Severity level as for a play (destinations.PlaySource), the refusals of the source
+// pointing at the query, and escalation lists the chains that would run on such an Alert Group and Page in the
+// Destination; nothing is stored or recorded in the Audit log.
+func (s *Server) ListDestinationChainPlayOffers(ctx context.Context,
+	req gen.ListDestinationChainPlayOffersRequestObject) (gen.ListDestinationChainPlayOffersResponseObject, error) {
+	p := req.Params
+	severity := ""
+	if p.SeverityLevel != nil {
+		severity = string(*p.SeverityLevel)
+	}
+	src, err := s.destinations.PlaySource(ctx, req.DestinationId, destinations.Source{Kind: string(p.SourceKind),
+		AlertGroupID: deref(p.SourceAlertGroupId)}, severity)
+	if err != nil {
+		return nil, inQuery(err)
+	}
+	offers, err := s.chainPlays.Offers(ctx, escalation.OffersInput{Destination: req.DestinationId, Level: src.Level,
+		Route: src.Route})
+	if err != nil {
+		return nil, err
+	}
+	out := gen.ChainPlayOffers{SeverityLevel: gen.SeverityLevel(src.Level),
+		Items: make([]gen.ChainPlayOffer, 0, len(offers))}
+	for _, o := range offers {
+		offer := gen.ChainPlayOffer{Chain: gen.EntityRef{Id: o.Chain.PublicID, Name: o.Chain.Name},
+			Origin: gen.ChainPlayOrigin{Kind: gen.ChainPlayOriginKind(o.Origin.Kind), Id: o.Origin.PublicID,
+				Name: o.Origin.Name}, Destinations: make([]gen.ChainPlayDestination, 0, len(o.Destinations))}
+		for _, d := range o.Destinations {
+			offer.Destinations = append(offer.Destinations, gen.ChainPlayDestination{Id: d.PublicID, Name: d.Name,
+				Type: gen.DestinationType(d.Type)})
+		}
+		out.Items = append(out.Items, offer)
+	}
+	return gen.ListDestinationChainPlayOffers200JSONResponse(out), nil
+}
+
+// queryPointers are the pointers of the source and the Severity level of a test as the query of the offers carries
+// them.
+var queryPointers = map[string]string{
+	"/source/kind":           "/query/source_kind",
+	"/source/alert_group_id": "/query/source_alert_group_id",
+	"/severity_level":        "/query/severity_level",
+}
+
+// inQuery is err with the pointer of a refused source or Severity level at its query parameter.
+func inQuery(err error) error {
+	f, ok := errors.AsType[*destinations.FieldError](err)
+	if !ok || queryPointers[f.Pointer] == "" {
+		return err
+	}
+	q := *f
+	q.Pointer = queryPointers[f.Pointer]
+	return &q
+}
+
 // CreateDestinationChainPlay is createDestinationChainPlay (C-42.FR-8 to FR-10): the Destination resolves the source
 // and the Severity level as a test run takes them (destinations.PlaySource), and escalation plays the chains of the
-// request from the start, the business clock's now without one, as they would run on such an Alert Group; nothing is
-// stored, sent or recorded in the Audit log.
+// request — every chain it offers for the Destination when the request names none — from the start, the business
+// clock's now without one, as they would run on such an Alert Group; nothing is stored, sent or recorded in the Audit
+// log.
 func (s *Server) CreateDestinationChainPlay(ctx context.Context, req gen.CreateDestinationChainPlayRequestObject) (
 	gen.CreateDestinationChainPlayResponseObject, error) {
 	if req.Body == nil {
@@ -402,18 +459,16 @@ func (s *Server) CreateDestinationChainPlay(ctx context.Context, req gen.CreateD
 	if err != nil {
 		return nil, err
 	}
-	in := escalation.PlayInput{Level: src.Level, Route: src.Route, Plays: make([]escalation.PlayChain,
-		len(req.Body.Plays))}
+	in := escalation.PlayInput{Level: src.Level, Route: src.Route}
 	if req.Body.Start != nil {
 		in.Start = *req.Body.Start
 	}
-	for i, p := range req.Body.Plays {
-		in.Plays[i] = escalation.PlayChain{Chain: p.ChainId}
-		if p.RouteId != nil {
-			in.Plays[i].Route = *p.RouteId
-		}
-		if p.TeamId != nil {
-			in.Plays[i].Team = *p.TeamId
+	if req.Body.Plays == nil {
+		in.Destination = req.DestinationId
+	} else {
+		for _, p := range *req.Body.Plays {
+			in.Plays = append(in.Plays, escalation.PlayChain{Chain: p.ChainId, Route: deref(p.RouteId),
+				Team: deref(p.TeamId)})
 		}
 	}
 	p, err := s.chainPlays.Play(ctx, in)

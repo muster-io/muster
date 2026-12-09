@@ -47,6 +47,21 @@ type playQ struct {
 	*fakeStore
 	runs   *fakeRuns
 	routes map[string]int64
+	offers *playOffers
+}
+
+// playOffers are the rows of ListPlayOffers of each Destination, by public_id, and what was asked.
+type playOffers struct {
+	rows  map[string][]dbgen.ListPlayOffersRow
+	asked []dbgen.ListPlayOffersParams
+}
+
+func (q playQ) ListPlayOffers(_ context.Context, arg dbgen.ListPlayOffersParams) ([]dbgen.ListPlayOffersRow, error) {
+	q.offers.asked = append(q.offers.asked, arg)
+	if err := q.err("ListPlayOffers"); err != nil || arg.OrgID != orgID {
+		return nil, err
+	}
+	return slices.Clone(q.offers.rows[arg.Destination]), nil
 }
 
 func (q playQ) SnapshotSteps(ctx context.Context, arg dbgen.SnapshotStepsParams) ([]dbgen.SnapshotStepsRow, error) {
@@ -130,9 +145,11 @@ func (o namingOnCalls) OnCallAtIn(ctx context.Context, db mentions.DBTX, schedul
 }
 
 // fakePlayTargets answers where a Page of a play goes: by default the Mattermost Destination payments-critical,
-// where everyone but petr has an Account link, for people, and for a Team only the Team devops (2) or everyone.
+// where everyone but petr has an Account link, for people, and for a Team only the Team devops (2) or everyone; on
+// the Route Other (3) only the Telegram Destination payments-tg, when the Route counts.
 type fakePlayTargets struct {
 	answer func(r groups.PageRequest) []groups.PageTarget
+	routes bool
 	asked  []string
 	err    error
 }
@@ -149,6 +166,9 @@ func (f *fakePlayTargets) PlayTargets(_ context.Context, _ groups.DBTX, routeID 
 	}
 	if f.answer != nil {
 		return f.answer(r), nil
+	}
+	if f.routes && routeID == 3 {
+		return []groups.PageTarget{{DestinationID: 44, Type: "telegram", Source: groups.PageSourceRoute}}, nil
 	}
 	if r.Team != 0 && r.Team != 2 {
 		return nil, nil
@@ -243,7 +263,8 @@ func newPlayEnv(t *testing.T) *playEnv {
 		rules: &fakeRuleSets{sets: map[int64]notificationrules.Set{}},
 		calls: &fakeCallTargets{gateways: []fakeGateway{{id: 31, publicID: gatewayOne, name: "Phone", live: true,
 			callable: []int64{22}}, {id: 32, publicID: gatewayTwo, name: "Old"}}}}
-	e.pq = playQ{fakeStore: e.store, runs: e.q, routes: map[string]int64{routeInfra: 2, routeOther: 3}}
+	e.pq = playQ{fakeStore: e.store, runs: e.q, routes: map[string]int64{routeInfra: 2, routeOther: 3},
+		offers: &playOffers{rows: map[string][]dbgen.ListPlayOffersRow{}}}
 	e.named = &namingOnCalls{inner: e.onCalls, runs: e.q}
 	e.player = e.runs.s.Player(PlayerConfig{OnCalls: e.named, Calls: e.calls, Targets: e.targets, Rules: e.rules})
 	e.player.read = func(_ context.Context, f func(DBTX, playQueries) error) error {
@@ -1343,4 +1364,258 @@ func TestPlayReadOnly(t *testing.T) {
 	if p := s.Player(PlayerConfig{DB: b}); p.read == nil || p.s != s {
 		t.Error("the player has no read")
 	}
+}
+
+// offered adds a row of ListPlayOffers of the Destination payments-critical: the chain, by public_id and name, named
+// by its origin, the Route or the Team by public_id and name, with the condition.
+func (e *playEnv) offered(kind, origin, originName, chain, chainName, condition string) {
+	e.pq.offers.rows[destMM] = append(e.pq.offers.rows[destMM], dbgen.ListPlayOffersRow{Kind: kind,
+		OriginPublicID: origin, OriginName: originName, ChainPublicID: chain, ChainName: chainName,
+		SeverityCondition: condition})
+}
+
+// offers are the offers of payments-critical at the level with the source's Route route, one a line: "{chain}
+// {origin kind} {origin name} in {Destinations}".
+func (e *playEnv) offers(t *testing.T, level, route string) []string {
+	t.Helper()
+	offers, err := e.player.Offers(t.Context(), OffersInput{Destination: destMM, Level: level, Route: route})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := []string{}
+	for _, o := range offers {
+		var names []string
+		for _, d := range o.Destinations {
+			names = append(names, d.Name)
+		}
+		out = append(out, o.Chain.Name+" "+o.Origin.Kind+" "+o.Origin.Name+" in "+strings.Join(names, ","))
+	}
+	return out
+}
+
+// TestPlayOffers is C-42.FR-7: the chains offered for the Destination payments-critical are those of ListPlayOffers —
+// asked with the Destination and the source's Route, which decides whether the Teams' chains would run — whose
+// condition the level meets and whose Pages by Mention the play would make in the Destination, each with every
+// Destination of its Pages: the Route's chain in the Route's, the Team's in the Team's, a chain for the Team devops
+// where its Connection can mention it. A chain that only calls through a gateway, sends to a webhook and waits is not
+// offered, nor one whose Pages go only to another Destination, one for a Team that no Destination can mention, or one
+// for critical only at warning. Each kind of Page of a chain is asked once, in one read-only transaction that writes
+// nothing; an unknown Destination, or one no chain Pages in, has no offer.
+func TestPlayOffers(t *testing.T) {
+	e := newPlayEnv(t)
+	e.targets.routes = true
+	devops := e.playable(1, "devops", false, page(schedMain), wait(600), people(22), important(page(schedMain)))
+	payments := e.playable(2, "payments", true, workingHours(page(schedMain)))
+	e.store.teamRefs = append(e.store.teamRefs, fakeTeamRef{chain: 2, team: 1, condition: ConditionAny})
+	phone := e.playable(3, "phone", false, gateway(31, call(22)), webhookStep(41), wait(60), repeat(1, 1))
+	elsewhere := e.playable(4, "elsewhere", false, people(22))
+	e.store.routeRefs = append(e.store.routeRefs, fakeRouteRef{chain: 4, route: 3, publicID: routeOther,
+		name: "Other", condition: ConditionAny})
+	devopsTeam, paymentsTeam := team(), team()
+	devopsTeam.TeamID, paymentsTeam.TeamID = pgtype.Int8{Int64: 2, Valid: true}, pgtype.Int8{Int64: 1, Valid: true}
+	forDevops := e.playable(5, "for devops", false, devopsTeam, wait(60), devopsTeam)
+	forPayments := e.playable(6, "for payments", false, paymentsTeam, team())
+	night := e.playable(7, "night", false, people(22))
+	e.offered(OriginRoute, routeInfra, "Infrastructure", devops, "devops", ConditionAny)
+	e.offered(OriginRoute, routeOther, "Other", elsewhere, "elsewhere", ConditionAny)
+	e.offered(OriginRoute, routeInfra, "Infrastructure", forDevops, "for devops", ConditionAny)
+	e.offered(OriginRoute, routeInfra, "Infrastructure", forPayments, "for payments", ConditionAny)
+	e.offered(OriginRoute, routeInfra, "Infrastructure", night, "night", ConditionCritical)
+	e.offered(OriginTeam, teamPay, "payments", payments, "payments", ConditionAny)
+	e.offered(OriginRoute, routeInfra, "Infrastructure", phone, "phone", ConditionAny)
+
+	diff(t, e.offers(t, "warning", routeInfra), []string{
+		"devops route Infrastructure in payments-critical",
+		"for devops route Infrastructure in payments-critical",
+		"payments team payments in payments-critical",
+	})
+	if want := []string{"route 2 teams [] warning [route0]", "route 3 teams [] warning [route0]",
+		"route 2 teams [] warning [route0]", "route 2 teams [] warning [route0]",
+		"route 2 teams [1] warning [team1]"}; !slices.Equal(e.targets.asked, want) {
+		t.Errorf("targets asked %v", e.targets.asked)
+	}
+	if want := []dbgen.ListPlayOffersParams{{OrgID: orgID, Destination: destMM, Route: routeInfra}}; !slices.Equal(
+		e.pq.offers.asked, want) {
+		t.Errorf("offers asked %+v", e.pq.offers.asked)
+	}
+	if e.reads != 1 || len(e.q.runs) != 0 || len(e.q.timers) != 0 || len(e.store.audit) != 0 || len(e.store.hints) != 0 {
+		t.Errorf("reads %d, runs %d, timers %d, audit %d", e.reads, len(e.q.runs), len(e.q.timers), len(e.store.audit))
+	}
+	// For critical the chain for critical only is offered too; a Route that is not one is asked as none.
+	diff(t, e.offers(t, "critical", "not a route"), []string{
+		"devops route Infrastructure in payments-critical",
+		"for devops route Infrastructure in payments-critical",
+		"night route Infrastructure in payments-critical",
+		"payments team payments in payments-critical",
+	})
+	if got := e.pq.offers.asked[1]; got.Route != "" {
+		t.Errorf("asked with the Route %q", got.Route)
+	}
+	// A Destination that is not one, or that no chain Pages in, has none.
+	e.pq.offers.asked = nil
+	for _, d := range []string{"nope", destTG} {
+		got, err := e.player.Offers(t.Context(), OffersInput{Destination: d, Level: "warning"})
+		if err != nil || got == nil || len(got) != 0 {
+			t.Errorf("%s: %v %v", d, got, err)
+		}
+	}
+	if len(e.pq.offers.asked) != 1 || e.pq.offers.asked[0].Destination != destTG {
+		t.Errorf("offers asked %+v", e.pq.offers.asked)
+	}
+}
+
+// TestPlayAll is C-42.FR-8 and C-42.AC-6: a play without chains plays every offer of its Destination, read in the
+// transaction of the play, on one timeline whose entries are ordered by moment and then by chain name, each named with
+// its chain, the Alert Group Unclaimed once the last chain ran out: from a Saturday 03:00 the Route's chain devops
+// Pages ivan, the On-call, at once and calls him at +10 min, and the Team's chain payments skips its step limited to
+// Working hours and Pages petr, who has no Account link, at +10 min, the chains run out at +25 min. A Destination with
+// no offer plays nothing; with chains named, only those are played.
+func TestPlayAll(t *testing.T) {
+	e := newPlayEnv(t)
+	e.onCalls.onCall[schedMain] = 22
+	devops := e.playable(1, "devops", false, page(schedMain), wait(600), important(page(schedMain)), wait(900))
+	payments := e.playable(2, "payments", true, workingHours(page(schedMain)), wait(600), important(people(21)))
+	e.store.teamRefs = append(e.store.teamRefs, fakeTeamRef{chain: 2, team: 1, condition: ConditionAny})
+	e.rules.sets[22] = notificationrules.Set{Normal: notificationrules.Defaults().Normal,
+		Important: []notificationrules.Action{{Kind: notificationrules.KindCall, GatewayID: gatewayOne}}}
+	e.offered(OriginRoute, routeInfra, "Infrastructure", devops, "devops", ConditionAny)
+	e.offered(OriginTeam, teamPay, "payments", payments, "payments", ConditionAny)
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saturday := time.Date(2026, 11, 28, 3, 0, 0, 0, berlin)
+	p, err := e.player.Play(t.Context(), PlayInput{Level: "critical", Start: saturday, Route: routeInfra,
+		Destination: destMM})
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff(t, lines(p), []string{
+		"+0 devops page 1 normal on_call(payments Main)@ivan in payments-critical",
+		"+0 devops rule_action 1 normal @ivan mention in payments-critical",
+		"+0 payments skipped 1 outside_working_hours",
+		"+10 devops call 3 important @ivan call via Phone",
+		"+10 payments page 3 important people@petr in payments-critical",
+		"+10 payments rule_action 3 important @petr mention in payments-critical",
+		"+10 payments not_reached 3 important @petr no_account_link",
+		"+15 payments rule_action 3 important @petr mention in payments-critical",
+		"+15 payments not_reached 3 important @petr no_account_link",
+	})
+	if p.UnclaimedAt == nil || !p.UnclaimedAt.Equal(saturday.Add(25*time.Minute)) || p.RepeatsWithoutEnd {
+		t.Errorf("unclaimed %v", p.UnclaimedAt)
+	}
+	if e.reads != 1 || len(e.pq.offers.asked) != 1 || len(e.q.runs) != 0 || len(e.q.timers) != 0 ||
+		len(e.store.audit) != 0 {
+		t.Errorf("reads %d, offers asked %d, runs %d, timers %d, audit %d", e.reads, len(e.pq.offers.asked),
+			len(e.q.runs), len(e.q.timers), len(e.store.audit))
+	}
+	// A Destination no chain Pages in plays nothing.
+	p, err = e.player.Play(t.Context(), PlayInput{Level: "critical", Start: saturday, Destination: destTG})
+	if err != nil || len(p.Moments) != 0 || p.UnclaimedAt != nil {
+		t.Errorf("no offer: %+v %v", p, err)
+	}
+	// Chains named are played, and not the offers.
+	e.pq.offers.asked = nil
+	p = e.play(t, "critical", saturday, PlayChain{Chain: payments, Team: teamPay})
+	if got := lines(p); len(got) != 6 || got[0] != "+0 payments skipped 1 outside_working_hours" ||
+		len(e.pq.offers.asked) != 0 {
+		t.Errorf("one chain named: %v, offers asked %d", got, len(e.pq.offers.asked))
+	}
+}
+
+// TestPlayAllOneRoute: a chain that two Routes naming the Destination name is offered from each, and a play of every
+// offer plays it once, as an Alert Group has one Route — from the source's Route where it is one of them, else from
+// the first offered.
+func TestPlayAllOneRoute(t *testing.T) {
+	e := newPlayEnv(t)
+	e.rules.sets[22] = notificationrules.Set{Important: []notificationrules.Action{{Kind: notificationrules.KindMention}}}
+	shared := e.playable(3, "shared", false, people(22))
+	e.store.routeRefs = append(e.store.routeRefs, fakeRouteRef{chain: 3, route: 3, publicID: routeOther,
+		name: "Other", condition: ConditionAny})
+	e.offered(OriginRoute, routeInfra, "Infrastructure", shared, "shared", ConditionAny)
+	e.offered(OriginRoute, routeOther, "Other", shared, "shared", ConditionAny)
+	diff(t, e.offers(t, "warning", routeOther), []string{
+		"shared route Infrastructure in payments-critical",
+		"shared route Other in payments-critical",
+	})
+	for route, want := range map[string]string{routeOther: "route 3", routeInfra: "route 2", "": "route 2"} {
+		e.targets.asked = nil
+		p, err := e.player.Play(t.Context(), PlayInput{Level: "warning", Start: t0, Route: route, Destination: destMM})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := lines(p); len(got) != 2 || !strings.HasPrefix(e.targets.asked[len(e.targets.asked)-1], want+" ") {
+			t.Errorf("the source's Route %q: %v, targets asked %v", route, got, e.targets.asked)
+		}
+	}
+}
+
+// TestPlayAllLimit: a play of every offer plays at most MaxPlays chains; more are too_long at /plays, and nothing is
+// played.
+func TestPlayAllLimit(t *testing.T) {
+	e := newPlayEnv(t)
+	e.rules.sets[22] = notificationrules.Set{Important: []notificationrules.Action{{Kind: notificationrules.KindMention}}}
+	for i := range int64(MaxPlays + 1) {
+		name := fmt.Sprintf("chain %02d", i)
+		e.offered(OriginRoute, routeInfra, "Infrastructure", e.playable(100+i, name, false, people(22)), name,
+			ConditionAny)
+	}
+	_, err := e.player.Play(t.Context(), PlayInput{Level: "warning", Start: t0, Destination: destMM})
+	if f := fieldError(t, err); f.Pointer != "/plays" || f.Code != CodeTooLong {
+		t.Errorf("%s %s", f.Pointer, f.Code)
+	}
+	e.pq.offers.rows[destMM] = e.pq.offers.rows[destMM][:MaxPlays]
+	p, err := e.player.Play(t.Context(), PlayInput{Level: "warning", Start: t0, Destination: destMM})
+	if err != nil || len(p.Moments) != 1 || len(p.Moments[0].Entries) != 2*MaxPlays {
+		t.Errorf("%d chains: %v", MaxPlays, err)
+	}
+}
+
+// TestPlayOffersFailures: a read that fails fails the offers and a play of every offer; a chain that no longer exists,
+// or that its origin no longer names, when it is resolved is not offered.
+func TestPlayOffersFailures(t *testing.T) {
+	errBoom := errors.New("boom")
+	e := newPlayEnv(t)
+	chain := e.playable(1, "devops", false, people(22))
+	e.offered(OriginRoute, routeInfra, "Infrastructure", chain, "devops", ConditionAny)
+	offers := func() error {
+		_, err := e.player.Offers(t.Context(), OffersInput{Destination: destMM, Level: "warning", Route: routeInfra})
+		return err
+	}
+	play := func() error {
+		_, err := e.player.Play(t.Context(), PlayInput{Destination: destMM, Level: "warning", Start: t0})
+		return err
+	}
+	for _, name := range []string{"ListPlayOffers", "GetChain", "ListRouteReferrers", "ListSteps"} {
+		e.store.fail[name] = errBoom
+		if err, again := offers(), play(); !errors.Is(err, errBoom) || !errors.Is(again, errBoom) {
+			t.Errorf("%s: %v, %v", name, err, again)
+		}
+		delete(e.store.fail, name)
+	}
+	for _, name := range []string{"SnapshotSteps", "GetStepDestination"} {
+		e.q.fail[name] = errBoom
+		if err, again := offers(), play(); !errors.Is(err, errBoom) || !errors.Is(again, errBoom) {
+			t.Errorf("%s: %v, %v", name, err, again)
+		}
+		delete(e.q.fail, name)
+	}
+	e.targets.err = errBoom
+	if err, again := offers(), play(); !errors.Is(err, errBoom) || !errors.Is(again, errBoom) {
+		t.Errorf("targets: %v, %v", err, again)
+	}
+	e.targets.err = nil
+	e.offered(OriginRoute, routeInfra, "Infrastructure", "EC000000000099", "gone", ConditionAny)
+	e.offered(OriginTeam, teamDev, "devops", chain, "devops", ConditionAny)
+	diff(t, e.offers(t, "warning", routeInfra), []string{"devops route Infrastructure in payments-critical"})
+	read := e.player.read
+	e.player.read = func(context.Context, func(DBTX, playQueries) error) error { return errBoom }
+	if got, err := e.player.Offers(t.Context(), OffersInput{Destination: destMM}); !errors.Is(err, errBoom) ||
+		got != nil {
+		t.Errorf("no transaction: %v %v", got, err)
+	}
+	e.player.read = read
+	// Without where Pages go, no chain is offered.
+	e.player.targets = nil
+	diff(t, e.offers(t, "warning", routeInfra), []string{})
 }

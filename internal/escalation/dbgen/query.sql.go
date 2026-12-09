@@ -1081,6 +1081,79 @@ func (q *Queries) ListPeopleStates(ctx context.Context, arg ListPeopleStatesPara
 	return items, nil
 }
 
+const listPlayOffers = `-- name: ListPlayOffers :many
+SELECT x.kind, x.origin_public_id, x.origin_name, x.chain_public_id, x.chain_name, x.severity_condition
+FROM (SELECT 'route'::text AS kind, r.public_id AS origin_public_id, r.name AS origin_name,
+             c.public_id AS chain_public_id, c.name AS chain_name, rc.severity_condition
+      FROM destinations d
+      JOIN route_destinations rd ON rd.org_id = d.org_id AND rd.destination_id = d.id
+      JOIN routes r ON r.org_id = rd.org_id AND r.id = rd.route_id
+      JOIN route_escalation_chains rc ON rc.org_id = r.org_id AND rc.route_id = r.id
+      JOIN escalation_chains c ON c.org_id = rc.org_id AND c.id = rc.chain_id
+      WHERE d.org_id = $1 AND d.public_id = $2 AND d.deleted_at IS NULL AND r.deleted_at IS NULL
+      UNION ALL
+      SELECT 'team'::text, t.public_id, t.name, c.public_id, c.name, tc.severity_condition
+      FROM destinations d
+      JOIN team_destinations td ON td.org_id = d.org_id AND td.destination_id = d.id
+      JOIN teams t ON t.org_id = td.org_id AND t.id = td.team_id
+      JOIN team_escalation_chains tc ON tc.org_id = t.org_id AND tc.team_id = t.id
+      JOIN escalation_chains c ON c.org_id = tc.org_id AND c.id = tc.chain_id
+      WHERE d.org_id = $1 AND d.public_id = $2 AND d.deleted_at IS NULL AND t.deleted_at IS NULL
+        AND EXISTS (SELECT 1
+                    FROM routes rt
+                    WHERE rt.org_id = $1 AND rt.deleted_at IS NULL AND rt.deliver_to_teams AND rt.run_team_chains
+                      AND ($3::text = '' OR rt.public_id = $3::text))) x
+ORDER BY lower(x.chain_name), x.chain_public_id, x.kind, lower(x.origin_name), x.origin_public_id
+`
+
+type ListPlayOffersParams struct {
+	OrgID       int64
+	Destination string
+	Route       string
+}
+
+type ListPlayOffersRow struct {
+	Kind              string
+	OriginPublicID    string
+	OriginName        string
+	ChainPublicID     string
+	ChainName         string
+	SeverityCondition string
+}
+
+// ListPlayOffers lists the chains that may run on an Alert Group and Page in the Destination @destination, by
+// public_id, that is not deleted (C-42.FR-7), each by the origin that names it with its Severity condition: each chain
+// of a Route that is not deleted and names the Destination and, where the Route @route — by public_id, or any Route
+// for none — is not deleted and delivers to the Teams and runs their chains, as ListChainSources takes the Teams'
+// chains, each chain of a Team that is not deleted and names the Destination; by chain name, the Routes before the
+// Teams, then by origin name.
+func (q *Queries) ListPlayOffers(ctx context.Context, arg ListPlayOffersParams) ([]ListPlayOffersRow, error) {
+	rows, err := q.db.Query(ctx, listPlayOffers, arg.OrgID, arg.Destination, arg.Route)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPlayOffersRow{}
+	for rows.Next() {
+		var i ListPlayOffersRow
+		if err := rows.Scan(
+			&i.Kind,
+			&i.OriginPublicID,
+			&i.OriginName,
+			&i.ChainPublicID,
+			&i.ChainName,
+			&i.SeverityCondition,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRouteReferrers = `-- name: ListRouteReferrers :many
 SELECT rc.chain_id, r.id, r.public_id, r.name, rc.severity_condition
 FROM route_escalation_chains rc

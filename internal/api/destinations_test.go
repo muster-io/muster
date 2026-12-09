@@ -2014,16 +2014,122 @@ func TestDestinationTestRunsAPI(t *testing.T) {
 	}
 }
 
-// fakeChainPlays are the plays the API reaches: each play is recorded and answered with the timeline or err.
+// fakeChainPlays are the plays the API reaches: each play is recorded and answered with the timeline or err, each ask
+// for offers recorded and answered with the offers or err.
 type fakeChainPlays struct {
-	play escalation.Play
-	err  error
-	ins  []escalation.PlayInput
+	play   escalation.Play
+	err    error
+	ins    []escalation.PlayInput
+	offers []escalation.PlayOffer
+	asked  []escalation.OffersInput
 }
 
 func (f *fakeChainPlays) Play(_ context.Context, in escalation.PlayInput) (escalation.Play, error) {
 	f.ins = append(f.ins, in)
 	return f.play, f.err
+}
+
+func (f *fakeChainPlays) Offers(_ context.Context, in escalation.OffersInput) ([]escalation.PlayOffer, error) {
+	f.asked = append(f.asked, in)
+	return f.offers, f.err
+}
+
+// TestDestinationChainPlayOffersAPI is C-42.FR-7, FR-10 and C-42.AC-8 at the API: listDestinationChainPlayOffers with
+// destinations:test takes the source flattened into the query and the Severity level, resolves them as a play does,
+// and answers the chains offered with their origins and Destinations and the Severity level they are for, the
+// source's without one; a refused source or Severity level is 422 at its query parameter, a query that is not one
+// 400, an unknown Destination 404; a Responder and a Viewer get 403 and a request without authentication 401, none
+// of them reaching the domain.
+func TestDestinationChainPlayOffersAPI(t *testing.T) {
+	x, fd, _ := newDestinationsAPI(t)
+	ft := x.srv.tokens.(*fakeTokens)
+	ft.idents[destinationsTester] = &auth.Identity{Session: ft.idents[fullToken].Session,
+		Permissions: []auth.Permission{"destinations:read", "destinations:test"}, Transport: audit.TransportAPI,
+		Token: &auth.Token{ID: 53, Name: "destinations-test"}}
+	ft.idents[runsResponder] = &auth.Identity{Session: ft.idents[fullToken].Session,
+		Permissions: []auth.Permission{"destinations:read", "alert-groups:read", "alert-groups:acknowledge"},
+		Transport:   audit.TransportAPI, Token: &auth.Token{ID: 54, Name: "responder"}}
+	ft.idents[runsViewer] = &auth.Identity{Session: ft.idents[fullToken].Session,
+		Permissions: []auth.Permission{"destinations:read"}, Transport: audit.TransportAPI,
+		Token: &auth.Token{ID: 55, Name: "viewer"}}
+	critical := escalation.PlayDestination{PublicID: mattermostID, Name: "infra-critical", Type: "mattermost"}
+	fp := &fakeChainPlays{offers: []escalation.PlayOffer{
+		{Chain: escalation.PlayChainRef{PublicID: "EC0000000000DV", Name: "devops"},
+			Origin: escalation.PlayOrigin{Kind: escalation.OriginRoute, PublicID: "RT0000000000RA",
+				Name: "Infrastructure"}, Destinations: []escalation.PlayDestination{critical,
+				{PublicID: "DS0000000000NT", Name: "infra-notice", Type: "telegram"}}},
+		{Chain: escalation.PlayChainRef{PublicID: "EC0000000000PA", Name: "payments"},
+			Origin:       escalation.PlayOrigin{Kind: escalation.OriginTeam, PublicID: "TM0000000000PA", Name: "payments"},
+			Destinations: []escalation.PlayDestination{critical}}}}
+	x.srv.chainPlays = fp
+	base := "/api/v1/destinations/" + mattermostID + "/chain-play-offers"
+	a := x.as(t, destinationsTester, http.MethodGet, base+"?source_kind=alert_group&source_alert_group_id="+groupID+
+		"&severity_level=critical", "")
+	var o gen.ChainPlayOffers
+	decodeInto(t, a, &o)
+	if a.status != http.StatusOK || o.SeverityLevel != gen.SeverityLevelCritical || len(o.Items) != 2 {
+		t.Fatalf("offers = %d %s", a.status, a.body)
+	}
+	devops, payments := o.Items[0], o.Items[1]
+	if devops.Chain != (gen.EntityRef{Id: "EC0000000000DV", Name: "devops"}) ||
+		devops.Origin != (gen.ChainPlayOrigin{Kind: gen.ChainPlayOriginKindRoute, Id: "RT0000000000RA",
+			Name: "Infrastructure"}) || len(devops.Destinations) != 2 ||
+		devops.Destinations[0] != (gen.ChainPlayDestination{Id: mattermostID, Name: "infra-critical",
+			Type: gen.DestinationTypeMattermost}) || devops.Destinations[1].Type != gen.DestinationTypeTelegram ||
+		payments.Origin.Kind != gen.ChainPlayOriginKindTeam || payments.Origin.Id != "TM0000000000PA" ||
+		len(payments.Destinations) != 1 {
+		t.Errorf("offers %s", a.body)
+	}
+	src := fd.sources[len(fd.sources)-1]
+	if src.Kind != "alert_group" || src.AlertGroupID != groupID || !slices.Equal(fp.asked,
+		[]escalation.OffersInput{{Destination: mattermostID, Level: "critical", Route: "RT0000000000RA"}}) {
+		t.Errorf("reached %+v from %+v", fp.asked, src)
+	}
+	// Without a Severity level, the source's; no chain offered is an empty list. Nothing is played.
+	fp.offers = nil
+	a = x.as(t, destinationsTester, http.MethodGet, base+"?source_kind=example", "")
+	if src := fd.sources[len(fd.sources)-1]; a.status != http.StatusOK || src.Kind != "example" ||
+		src.AlertGroupID != "" || fp.asked[1].Level != "warning" ||
+		!strings.Contains(string(a.body), `"severity_level":"warning"`) ||
+		!strings.Contains(string(a.body), `"items":[]`) || len(fp.ins) != 0 {
+		t.Errorf("defaults = %d %s %+v", a.status, a.body, fp.asked)
+	}
+	asked := len(fp.asked)
+	for _, q := range []string{"", "?source_kind=nope", "?source_kind=example&severity_level=major"} {
+		if a := x.as(t, destinationsTester, http.MethodGet, base+q, ""); a.status != http.StatusBadRequest {
+			t.Errorf("%q = %d %s", q, a.status, a.body)
+		}
+	}
+	for pointer, query := range map[string]string{"/source/alert_group_id": "/query/source_alert_group_id",
+		"/source/kind": "/query/source_kind", "/severity_level": "/query/severity_level", "/route_id": "/route_id"} {
+		fd.testErr = &destinations.FieldError{Pointer: pointer, Code: destinations.CodeRequired, Detail: "Refused."}
+		a := x.as(t, destinationsTester, http.MethodGet, base+"?source_kind=alert_group", "")
+		if a.status != http.StatusUnprocessableEntity || !strings.Contains(string(a.body), `"pointer":"`+query+`"`) ||
+			!strings.Contains(string(a.body), `"code":"required"`) {
+			t.Errorf("%s refused = %d %s", pointer, a.status, a.body)
+		}
+	}
+	fd.testErr = nil
+	if a := x.as(t, destinationsTester, http.MethodGet, "/api/v1/destinations/DSAAAAAAAAAAZZ/chain-play-offers"+
+		"?source_kind=example", ""); a.status != http.StatusNotFound {
+		t.Errorf("an unknown destination = %d %s", a.status, a.body)
+	}
+	for _, token := range []string{runsResponder, runsViewer} {
+		if a := x.as(t, token, http.MethodGet, base+"?source_kind=example", ""); a.status != http.StatusForbidden {
+			t.Errorf("by %s = %d", token, a.status)
+		}
+	}
+	if a := x.call(t, http.MethodGet, base+"?source_kind=example", ""); a.status != http.StatusUnauthorized {
+		t.Errorf("without authentication = %d", a.status)
+	}
+	if len(fp.asked) != asked {
+		t.Errorf("a refused request reached the offers: %+v", fp.asked[asked:])
+	}
+	fp.err = errors.New("boom")
+	if a := x.as(t, destinationsTester, http.MethodGet, base+"?source_kind=example", ""); a.status !=
+		http.StatusInternalServerError {
+		t.Errorf("a failed read = %d %s", a.status, a.body)
+	}
 }
 
 // TestDestinationChainPlaysAPI is C-42.FR-8 to FR-10 and C-42.AC-8 at the API: createDestinationChainPlay with
@@ -2119,9 +2225,23 @@ func TestDestinationChainPlaysAPI(t *testing.T) {
 	a = x.as(t, destinationsTester, http.MethodPost, base, `{"source":{"kind":"example"},"plays":[{"chain_id":`+
 		`"EC0000000000DV","route_id":"RT0000000000RA"}]}`)
 	if a.status != http.StatusOK || !fp.ins[1].Start.IsZero() || fp.ins[1].Level != "warning" ||
-		!strings.Contains(string(a.body), `"unclaimed_at":null`) || !strings.Contains(string(a.body), `"moments":[]`) {
+		fp.ins[1].Destination != "" || !strings.Contains(string(a.body), `"unclaimed_at":null`) ||
+		!strings.Contains(string(a.body), `"moments":[]`) {
 		t.Errorf("defaults = %d %s %+v", a.status, a.body, fp.ins[1])
 	}
+	// C-42.FR-8: plays left out play every chain offered for the Destination, "All chains".
+	a = x.as(t, destinationsTester, http.MethodPost, base, `{"source":{"kind":"example"},"severity_level":"critical"}`)
+	if in := fp.ins[2]; a.status != http.StatusOK || in.Plays != nil || in.Destination != mattermostID ||
+		in.Level != "critical" || in.Route != "RT0000000000RA" {
+		t.Errorf("all chains = %d %s %+v", a.status, a.body, in)
+	}
+	fp.err = &escalation.FieldError{Pointer: "/plays", Code: escalation.CodeTooLong, Detail: "Too many."}
+	if a := x.as(t, destinationsTester, http.MethodPost, base, `{"source":{"kind":"example"}}`); a.status !=
+		http.StatusUnprocessableEntity || !strings.Contains(string(a.body), `"pointer":"/plays"`) ||
+		!strings.Contains(string(a.body), `"code":"too_long"`) {
+		t.Errorf("too many chains = %d %s", a.status, a.body)
+	}
+	fp.err = nil
 	calls := len(fp.ins)
 	for _, c := range []struct {
 		body   string
@@ -2130,7 +2250,7 @@ func TestDestinationChainPlaysAPI(t *testing.T) {
 		{`{"source":{"kind":"example"},"start":"saturday","plays":[{"chain_id":"EC0000000000DV",` +
 			`"route_id":"RT0000000000RA"}]}`, http.StatusBadRequest},
 		{`{"source":{"kind":"example"},"plays":[]}`, http.StatusBadRequest},
-		{`{"source":{"kind":"example"}}`, http.StatusBadRequest},
+		{`{"plays":[{"chain_id":"EC0000000000DV","route_id":"RT0000000000RA"}]}`, http.StatusBadRequest},
 		{``, http.StatusBadRequest},
 	} {
 		if a := x.as(t, destinationsTester, http.MethodPost, base, c.body); a.status != c.status {
