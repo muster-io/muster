@@ -21,6 +21,7 @@ files_touched:
   - internal/groups/snooze.go
   - internal/groups/dispatcher.go
   - internal/groups/query.sql
+  - internal/groups/loudness_test.go
   - internal/groups/groups_integration_test.go
   - internal/escalation/engine.go
   - internal/escalation/engine_test.go
@@ -34,6 +35,7 @@ files_touched:
   - internal/gateways/query.sql
   - internal/gateways/calls_integration_test.go
   - docs/concepts/escalation-chains.md
+  - web/src/components/timeline.tsx
   - test/e2e/attach_chains_test.go
 acceptance:
   - "[C-37.FR-4, C-37.AC-2] A firing `#1288` with a running chain, attached to a firing `#1287`: its running runs stop, so no later step is recorded, a queued call through a Notification gateway is not made, the runs of Notification rules for its Pages stop, no ack timeout notice comes for it with the clock advanced by an hour, its Assignees stay as the chain left them and it stays not Unclaimed; once `#1287` is acknowledged, the Assignees of `#1288` are cleared with `assignees_changed` (`escalation_test.go`, `engine_test.go`, `pages_test.go`, `runs_integration_test.go`, `calls_integration_test.go`, `test/e2e/attach_chains_test.go`)."
@@ -159,13 +161,21 @@ issue: 811
   chain applies, at the moment of the Detach. The Detach itself leaves it kept back, so it starts nothing; its release
   runs right after it as a system transition of its own (`keepBackAfter` returns it), which starts them. This story
   owns that rule and its test; S-205 sends the messages of the same Detach.
-- **Spec** (`api/openapi.yaml`): `MaintenanceEndedCause` gains `attached` and `detached`. No migration:
+- **Actor** (`dispatcher.go`): a `maintenance_started` that an Attach or a Detach by a person records in its change is
+  recorded with Muster as its actor through the Transport `system` (`entry.BySystem`), as C-34.FR-13 says of both
+  events; the Detach records it in its own change, not as a transition after it, so that a firing Alert Group that a
+  window of its own keeps back starts no chain in between.
+- **Spec** (`api/openapi.yaml`): `MaintenanceEndedCause` gains `attached` and `detached`; the web UI's Timeline
+  (`web/src/components/timeline.tsx`) shows the two as they are, as it shows an unknown cause, until S-207 adds their
+  texts, so that the exhaustive switch over the generated type stays lint-clean. No migration:
   `timeline_entries.cause` is `text` without a CHECK of its values (migration 0065), and `started_over` is already a
   value of `escalation_runs.stop_command`.
 - **Query** (`internal/groups/query.sql`): `ListAttachedGroupsOf` lists the Alert Groups attached to any of a set of
   main Alert Groups, with their main one, for the batches of a window's moments.
 - **Documentation**: `docs/concepts/escalation-chains.md` gains the row "An attached Alert Group" in the table of what
-  stops the chains, pointing to the page of S-208.
+  stops the chains, and its list of what stops a run names an Attach; the row links to no page yet, since
+  `docs/concepts/attach-and-detach.md` does not exist before S-208, which adds the link with the page (`make docs-check`
+  fails on a link to a missing page).
 - **Settings**: `route.ack_timeout`, `route.reminders`, `route.auto_unacknowledge`.
 - **Log events and metrics**: none new.
 
