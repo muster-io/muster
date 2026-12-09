@@ -3548,3 +3548,113 @@ func TestIntegrationWindowBatchDeletions(t *testing.T) {
 		})
 	}
 }
+
+// TestIntegrationAttach is S-202 on PostgreSQL: an Alert Group of the Route payments attached to one of the Route db
+// acknowledged by Ivan takes its status and Owner and its first acknowledgement, through the CHECKs of alert_groups, and
+// both record their entries naming each other with one Audit log entry (C-37.FR-1, FR-2, FR-4, FR-15); its Detach keeps
+// it acknowledged by Ivan (C-37.FR-8, C-37.AC-6); and two Attaches that cross — #A to #B and #B to #A — end with
+// exactly one succeeding and the other refused, never both and never an error, run after run, whichever PostgreSQL
+// ends to break their deadlock (C-37.FR-3).
+func TestIntegrationAttach(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		e.route(t, "db", "db", "alertname", "pod")
+		e.route(t, "payments", "pay", "alertname", "pod")
+		ivan := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAI1", "ivan"), "SRAAAAAAAAAAI1"),
+			Transport: audit.TransportUI, Permissions: []auth.Permission{groups.PermissionAcknowledge,
+				groups.PermissionAttach}}
+		const s1 = "2026-10-07T11:00:00Z"
+		e.process(t, gk, alert("firing", s1, "alertname", "DiskFull", "team", "db", "pod", "main"),
+			alert("firing", s1, "alertname", "DiskFull", "team", "pay", "pod", "pay"))
+		main, pay := e.groupOf(t, "main"), e.groupOf(t, "pay")
+		if _, err := e.groups.Acknowledge(ctx, ivan, main); err != nil {
+			t.Fatal(err)
+		}
+		e.clock.Advance(time.Minute)
+		r, err := e.groups.Attach(ctx, ivan, pay, main)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Group.Status != groups.StatusAcknowledged || r.Group.Owner == nil || r.Group.Owner.Login != "ivan" ||
+			r.Group.AttachedTo == nil || r.Group.AttachedTo.PublicID != main || r.Group.AttachedTo.Title == "" {
+			t.Errorf("after attach %+v", r.Group)
+		}
+		if n := e.count(t, `SELECT count(*) FROM alert_groups p JOIN alert_groups m ON m.id = p.attached_to_id
+			WHERE p.public_id = $1 AND m.public_id = $2 AND p.owner_user_id = m.owner_user_id
+			AND p.first_acknowledged_by_user_id = m.owner_user_id AND p.first_acknowledged_at = $3`, pay, main,
+			t0.Add(time.Minute)); n != 1 {
+			t.Error("the attached alert group did not take the status, the owner and the first acknowledgement")
+		}
+		if n := e.count(t, `SELECT count(*) FROM timeline_entries e JOIN alert_groups g ON g.id = e.alert_group_id
+			JOIN alert_groups o ON o.id = e.other_alert_group_id
+			WHERE (e.event, e.kind, g.public_id, o.public_id) IN (('attached', 'status', $1, $2),
+				('alert_group_attached', 'system', $2, $1)) AND e.loudness = 'quiet' AND e.mentions = '{}'
+				AND e.transport = 'ui'`, pay, main); n != 2 {
+			t.Errorf("%d entries of the attach", n)
+		}
+		v, err := e.groups.Get(ctx, main)
+		if err != nil || v.AttachedCount != 1 || slices.Contains(v.Allowed(ivan), groups.CommandAttach) {
+			t.Errorf("the main alert group: %+v %v", v, err)
+		}
+		if _, err := e.groups.Attach(ctx, ivan, main, pay); groupsCode(err) != groups.CodeHasAttachedGroups {
+			t.Errorf("attach of the main alert group = %v", err)
+		}
+		e.clock.Advance(time.Minute)
+		r, err = e.groups.Detach(ctx, ivan, pay)
+		if err != nil || r.Group.Status != groups.StatusAcknowledged || r.Group.Owner == nil ||
+			r.Group.Owner.Login != "ivan" || r.Group.AttachedTo != nil {
+			t.Fatalf("after detach %v %+v", err, r.Group)
+		}
+		if !slices.Equal(e.events(t, main)[len(e.events(t, main))-2:], []string{"alert_group_attached",
+			"alert_group_detached"}) || e.events(t, pay)[len(e.events(t, pay))-1] != "detached" {
+			t.Errorf("events %v %v", e.events(t, main), e.events(t, pay))
+		}
+		if n := e.count(t, `SELECT count(*) FROM audit_log WHERE resource_public_id = $1
+			AND action IN ('alert_group.attached', 'alert_group.detached')
+			AND details->>'main_alert_group' = $2`, pay, main); n != 2 {
+			t.Errorf("%d audit entries of the attach and the detach", n)
+		}
+
+		// Two Attaches that cross, run after run.
+		for run := range 10 {
+			a, b := fmt.Sprintf("a%d", run), fmt.Sprintf("b%d", run)
+			e.process(t, gk, alert("firing", s1, "alertname", "DiskFull", "team", "db", "pod", a),
+				alert("firing", s1, "alertname", "DiskFull", "team", "pay", "pod", b))
+			ga, gb := e.groupOf(t, a), e.groupOf(t, b)
+			var wg sync.WaitGroup
+			errs := make([]error, 2)
+			wg.Go(func() { _, errs[0] = e.groups.Attach(ctx, ivan, ga, gb) })
+			wg.Go(func() { _, errs[1] = e.groups.Attach(ctx, ivan, gb, ga) })
+			wg.Wait()
+			done := 0
+			for _, err := range errs {
+				switch groupsCode(err) {
+				case "":
+					done++
+				case groups.CodeHasAttachedGroups, groups.CodeMainIsAttached, groups.CodeAlreadyAttached:
+				default:
+					t.Fatalf("run %d: an attach failed: %v", run, err)
+				}
+			}
+			if done != 1 {
+				t.Fatalf("run %d: %d attaches succeeded: %v", run, done, errs)
+			}
+			if n := e.count(t, `SELECT count(*) FROM alert_groups WHERE public_id IN ($1, $2)
+				AND attached_to_id IS NOT NULL`, ga, gb); n != 1 {
+				t.Fatalf("run %d: %d of the pair attached", run, n)
+			}
+		}
+	})
+}
+
+// groupsCode is the code of a refusal of the dispatcher, empty for none, and the error otherwise.
+func groupsCode(err error) string {
+	if r, ok := errors.AsType[*groups.RefusedError](err); ok {
+		return r.Code
+	}
+	if err != nil {
+		return err.Error()
+	}
+	return ""
+}

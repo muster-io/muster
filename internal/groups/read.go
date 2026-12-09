@@ -52,6 +52,7 @@ type readQueries interface {
 		[]dbgen.ListTimelineGatewaysRow, error)
 	ListTimelineChains(ctx context.Context, arg dbgen.ListTimelineChainsParams) ([]dbgen.ListTimelineChainsRow, error)
 	ListTimelinePages(ctx context.Context, arg dbgen.ListTimelinePagesParams) ([]dbgen.ListTimelinePagesRow, error)
+	ListTimelineGroups(ctx context.Context, arg dbgen.ListTimelineGroupsParams) ([]dbgen.ListTimelineGroupsRow, error)
 }
 
 // The notices of the Alert Group page (AlertGroupNotice).
@@ -150,6 +151,10 @@ type View struct {
 	// (C-34.FR-21).
 	KeptBack           bool
 	MaintenanceWindows []WindowRef
+	// AttachedTo is the main Alert Group it is attached to, with its title, nil while it lives on its own, and
+	// AttachedCount how many Alert Groups are attached to it (C-37.FR-1); the list reads neither yet (S-206).
+	AttachedTo    *GroupRef
+	AttachedCount int64
 	// ownerID is the Owner's id, stillFiring the Alerts still firing in it, routeDeleted whether its Route was
 	// deleted and reminderPending whether a Reminder waits for the Owner's answer, which allowed_commands needs.
 	ownerID         int64
@@ -248,7 +253,10 @@ func (s *Service) Get(ctx context.Context, publicID string) (View, error) {
 		FiringCount: r.FiringAlertCount, ResolvedCount: r.ResolvedAlertCount, Integrations: []Ref{},
 		Notices: []Notice{}, Links: []Link{}, DeliveryProblem: r.DeliveryProblem, Unclaimed: r.Unclaimed,
 		NextNotice: nextNoticeOf(r.NextNoticeKind, r.NextNoticeAt), KeptBack: r.KeptBack,
-		MaintenanceWindows: []WindowRef{}}
+		MaintenanceWindows: []WindowRef{}, AttachedCount: r.AttachedCount}
+	if r.AttachedToPublicID != "" {
+		v.AttachedTo = &GroupRef{PublicID: r.AttachedToPublicID, Number: r.AttachedToNumber, Title: r.AttachedToTitle}
+	}
 	for _, f := range []struct {
 		raw  []byte
 		into *map[string]string
@@ -657,9 +665,14 @@ type TimelineEntry struct {
 	Assignees []Assignee
 	// Window is the Maintenance window a maintenance_started or maintenance_ended names, nil once deleted, and Cause the
 	// cause of a maintenance_ended (C-34.FR-13); windowID is the id of Window, which entryWindows names.
-	Window    *WindowRef
-	Cause     *string
-	windowID  int64
+	Window   *WindowRef
+	Cause    *string
+	windowID int64
+	// Other is the other Alert Group of an event of Attach and Detach with its title — the main one of attached,
+	// status_followed and detached, the attached one of alert_group_attached and alert_group_detached — nil once
+	// summary retention deleted it (C-37.FR-15); otherID is its id, which entryGroups names.
+	Other     *GroupRef
+	otherID   int64
 	assignees []assigneeRecord
 	position  TimelinePosition
 	// teamID is the id of Team, which entryTeams names, destinationID the id of Destination, which entryDestinations
@@ -820,7 +833,38 @@ func (s *Service) Timeline(ctx context.Context, publicID string, f TimelineFilte
 	if err := s.entryWindows(ctx, out.Entries); err != nil {
 		return TimelinePage{}, err
 	}
+	if err := s.entryGroups(ctx, out.Entries); err != nil {
+		return TimelinePage{}, err
+	}
 	return out, nil
+}
+
+// entryGroups names the other Alert Group of the entries of Attach and Detach, with its title; one that summary
+// retention deleted stays nil.
+func (s *Service) entryGroups(ctx context.Context, entries []TimelineEntry) error {
+	var ids []int64
+	for _, e := range entries {
+		if e.otherID != 0 {
+			ids = append(ids, e.otherID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := s.store.ListTimelineGroups(ctx, dbgen.ListTimelineGroupsParams{OrgID: s.orgID, Ids: ids})
+	if err != nil {
+		return fmt.Errorf("read the alert groups of the timeline: %w", err)
+	}
+	named := make(map[int64]GroupRef, len(rows))
+	for _, r := range rows {
+		named[r.ID] = GroupRef{PublicID: r.PublicID, Number: r.Number, Title: r.Title}
+	}
+	for i := range entries {
+		if ref, ok := named[entries[i].otherID]; ok {
+			entries[i].Other = &ref
+		}
+	}
+	return nil
 }
 
 // entryRow is a row of either order of the Timeline entries.
@@ -864,7 +908,7 @@ func (s *Service) entries(ctx context.Context, gid int64, asc bool, kinds []stri
 			TeamRule: textOf(r.TeamRule), TeamMatcher: textOf(r.TeamMatcher), TeamValue: textOf(r.TeamValue),
 			teamID: r.TeamID.Int64, destinationID: r.DestinationID.Int64, gatewayID: r.GatewayConnectionID.Int64,
 			runID: r.EscalationRunID.Int64, Everyone: textOf(r.PageEveryone), Importance: textOf(r.PageImportance),
-			windowID: r.MaintenanceWindowID.Int64, Cause: textOf(r.Cause)}
+			windowID: r.MaintenanceWindowID.Int64, Cause: textOf(r.Cause), otherID: r.OtherAlertGroupID.Int64}
 		if r.StepNumber.Valid {
 			e.Step = ptr(int(r.StepNumber.Int32))
 		}

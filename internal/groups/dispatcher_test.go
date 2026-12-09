@@ -476,7 +476,10 @@ func (f *fakeDB) SaveGroup(_ context.Context, a dbgen.SaveGroupParams) error {
 		a.AckTimeoutNoticesSent
 	g.Unclaimed, g.RemindersSent, g.RemindersUnanswered = a.Unclaimed, a.RemindersSent, a.RemindersUnanswered
 	g.LastReminderAt, g.OwnerAnsweredAt = a.LastReminderAt, a.OwnerAnsweredAt
-	g.ChainGeneration, g.KeptBack = a.ChainGeneration, a.KeptBack
+	g.ChainGeneration, g.KeptBack, g.AttachedToID = a.ChainGeneration, a.KeptBack, a.AttachedToID
+	if a.AttachedToID.Valid && a.AttachedToID.Int64 == a.ID {
+		return errors.New(`new row for relation "alert_groups" violates check constraint "alert_groups_attached_to_check"`)
+	}
 	if a.CreatedKeptBack && !slices.Contains(f.maintenance.created, a.ID) {
 		f.maintenance.created = append(f.maintenance.created, a.ID)
 	}
@@ -745,6 +748,10 @@ func (f *fakeDB) GetGroup(_ context.Context, arg dbgen.GetGroupParams) (dbgen.Ge
 		KeptBack: g.KeptBack}
 	out.NewerPublicID, out.NewerNumber = f.newer(g)
 	out.NextNoticeKind, out.NextNoticeAt = f.nextNotice(g.ID)
+	if m := f.groups[g.AttachedToID.Int64]; g.AttachedToID.Valid && m != nil {
+		out.AttachedToPublicID, out.AttachedToNumber, out.AttachedToTitle = m.PublicID, m.Number, m.Title
+	}
+	out.AttachedCount = f.attachedTo(g.ID)
 	if g.FiringAgainAfterID.Valid {
 		out.FiringAgainAfterNumber = f.groups[g.FiringAgainAfterID.Int64].Number
 	}
@@ -919,7 +926,7 @@ func (f *fakeDB) timeline(group int64, kinds []string, at pgtype.Timestamptz, so
 			PagedUserIds: e.PagedUserIds, GatewayConnectionID: e.GatewayConnectionID,
 			EscalationRunID: e.EscalationRunID, EscalationChainID: e.EscalationChainID, StepNumber: e.StepNumber,
 			Assignees: e.Assignees, PageEveryone: e.PageEveryone, PageImportance: e.PageImportance,
-			MaintenanceWindowID: e.MaintenanceWindowID, Cause: e.Cause})
+			MaintenanceWindowID: e.MaintenanceWindowID, Cause: e.Cause, OtherAlertGroupID: e.OtherAlertGroupID})
 	}
 	slices.SortFunc(out, func(a, b dbgen.ListTimelineDescRow) int {
 		c := cmp.Or(a.At.Compare(b.At), cmp.Compare(a.ID, b.ID))
@@ -1198,7 +1205,7 @@ func TestGroupRoundTrip(t *testing.T) {
 		ReopenDeadline: ts(t0.Add(time.Minute)), PriorStatus: txt("snoozed"), PriorSnoozeUntil: ts(t0),
 		PriorSnoozeNoEnd: pgtype.Bool{Bool: false, Valid: true}, PriorSnoozedWhileUrgent: pgtype.Bool{Bool: true,
 			Valid: true}, PriorSnoozedByServiceAccountID: i8(8), GraceDeadline: ts(t0), EventSeq: 9, LastChangedAt: t0,
-		FirstAcknowledgedAt: ts(t0), FirstAcknowledgedByUserID: i8(7)}
+		FirstAcknowledgedAt: ts(t0), FirstAcknowledgedByUserID: i8(7), AttachedToID: i8(6)}
 	g, err := groupOf(r)
 	if err != nil {
 		t.Fatal(err)
@@ -1208,7 +1215,7 @@ func TestGroupRoundTrip(t *testing.T) {
 		p.PriorSnoozedByServiceAccountID != i8(8) || !p.PriorSnoozedWhileUrgent.Bool || p.EventSeq != 9 ||
 		p.ResolveReason != txt("gone") || string(p.CommonLabels) != `{"a":"1"}` || p.Summary != txt("s") ||
 		!p.GraceDeadline.Valid || p.ReopenCount != 3 || p.FirstAcknowledgedByUserID != i8(7) ||
-		p.FirstAcknowledgedAt != ts(t0) {
+		p.FirstAcknowledgedAt != ts(t0) || p.AttachedToID != i8(6) {
 		t.Errorf("params %+v", p)
 	}
 	if string(jsonOf(nil)) != `{}` {
