@@ -75,7 +75,9 @@ func (s *Service) pair(ctx context.Context, c Caller, cmd Command, publicID, mai
 		s.refused(ctx, c, cmd, publicID, r.Code, 1)
 		return Result{}, err
 	}
-	if errors.Is(err, ErrNotFound) {
+	// An Alert Group that is not found, and a run that still deadlocked or found the main Alert Group changed after the
+	// last attempt, count as failed; the latter stays an error of the server, as other failures of a Command do.
+	if errors.Is(err, ErrNotFound) || runsAgain(err) {
 		metrics.Commands.With(string(cmd), string(c.Transport), "failed").Inc()
 		return Result{}, err
 	}

@@ -513,9 +513,16 @@ func TestAttachRunsAgainAfterADeadlock(t *testing.T) {
 	other := h.firing(t, "other")
 	h.db.fail["CountAttachedGroups"] = deadlock
 	reads = h.db.calls["GetGroupID"]
+	failed, done := metrics.Commands.With(string(CommandAttach), "ui", "failed"),
+		metrics.Commands.With(string(CommandAttach), "ui", "done")
+	failedBefore, doneBefore := failed.Get(), done.Get()
 	if _, err := h.svc.Attach(t.Context(), bobAttacher, other.PublicID, m.PublicID); !errors.Is(err, deadlock) ||
 		h.db.calls["GetGroupID"]-reads != 6 || other.AttachedToID.Valid {
 		t.Errorf("attach in a deadlock = %v after %d reads", err, h.db.calls["GetGroupID"]-reads)
+	}
+	if failed.Get() != failedBefore+1 || done.Get() != doneBefore {
+		t.Errorf("an attach out of retries counted %d failed, %d done", failed.Get()-failedBefore,
+			done.Get()-doneBefore)
 	}
 	delete(h.db.fail, "CountAttachedGroups")
 
@@ -528,6 +535,25 @@ func TestAttachRunsAgainAfterADeadlock(t *testing.T) {
 	if h.last(t, second).Event.String != string(EventAlertGroupDetached) ||
 		h.last(t, m).Event.String == string(EventAlertGroupDetached) {
 		t.Errorf("detached from %v and %v", h.events(m), h.events(second))
+	}
+
+	// A main Alert Group that changes under every run of a Detach: the error after the last, counted as failed.
+	g.AttachedToID = i8(m.ID)
+	var flip func()
+	flip = func() {
+		if g.AttachedToID == i8(m.ID) {
+			g.AttachedToID = i8(second.ID)
+		} else {
+			g.AttachedToID = i8(m.ID)
+		}
+		h.db.before["LockGroups"] = func() { h.db.before["LockGroups"] = flip }
+	}
+	h.db.before["LockGroups"] = flip
+	detachFailed := metrics.Commands.With(string(CommandDetach), "ui", "failed")
+	before := detachFailed.Get()
+	if _, err := h.svc.Detach(t.Context(), bobAttacher, g.PublicID); !errors.Is(err, errMainChanged) ||
+		detachFailed.Get() != before+1 || !g.AttachedToID.Valid {
+		t.Errorf("detach whose main alert group keeps changing = %v, counted %d", err, detachFailed.Get()-before)
 	}
 }
 

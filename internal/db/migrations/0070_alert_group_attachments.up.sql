@@ -5,7 +5,7 @@
 -- the main Alert Group that resolved it with itself (C-37.FR-6, FR-14), both null for every existing Alert Group and
 -- both SET NULL when the Alert Group they name is deleted, as firing_again_after_id since 0003, so that summary
 -- retention deletes either one; timeline_entries.other_alert_group_id, the other Alert Group of the lifecycle events of
--- Attach and Detach (no foreign key, as the actor columns have none: the Timeline outlives the summary row); the
+-- Attach and Detach (no foreign key, as maintenance_window_id has none: the Timeline outlives the summary row); the
 -- Permission alert-groups:attach for Admins and Responders; and the five lifecycle events attached, status_followed and
 -- detached of the kind status, alert_group_attached and alert_group_detached of the kind system with the system_event of
 -- the same name, through _v6 CHECKs of the Timeline's events and of the pairs of event and kind, _v5 CHECKs of its
