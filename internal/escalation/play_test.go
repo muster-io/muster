@@ -5,8 +5,10 @@ package escalation
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/escalation/dbgen"
 	"github.com/muster-io/muster/internal/gateways"
 	"github.com/muster-io/muster/internal/groups"
@@ -244,8 +247,12 @@ func newPlayEnv(t *testing.T) *playEnv {
 func (e *playEnv) playable(id int64, name string, owned bool, steps ...dbgen.SnapshotStepsRow) string {
 	e.chain(id, name, owned, steps...)
 	c := e.q.chains[id]
-	e.store.chains = append(e.store.chains, dbgen.GetChainRow{ID: id, PublicID: c.PublicID, Name: name,
-		OwningTeamID: c.OwningTeamID})
+	row := dbgen.GetChainRow{ID: id, PublicID: c.PublicID, Name: name, OwningTeamID: c.OwningTeamID}
+	if t, ok := e.store.teamByID(c.OwningTeamID.Int64); ok && owned {
+		row.TeamPublicID, row.TeamName, row.TeamSlug = pgtype.Text{String: t.publicID, Valid: true},
+			pgtype.Text{String: t.name, Valid: true}, pgtype.Text{String: t.slug, Valid: true}
+	}
+	e.store.chains = append(e.store.chains, row)
 	e.store.routeRefs = append(e.store.routeRefs, fakeRouteRef{chain: id, route: 2, publicID: routeInfra,
 		name: "Infrastructure", condition: ConditionAny})
 	return c.PublicID
@@ -507,6 +514,45 @@ func TestPlayNotReached(t *testing.T) {
 	})
 }
 
+// TestPlayPageOnlyWithMentionsAtOnce is C-31.FR-3 and C-32.FR-3 as a play shows them: the Page of a step is made only
+// with the Mentions its people's rules make at once and names only those people, as Pages.makeStep makes it of
+// Started.Mentioned; a rule that begins with a wait Mentions later, an action of its own and no Page of the step, a
+// rule of only a call makes no Page and reads no Destination, and without the rules nobody is Paged.
+func TestPlayPageOnlyWithMentionsAtOnce(t *testing.T) {
+	e := newPlayEnv(t)
+	chain := e.playable(1, "devops", false, people(21, 22))
+	later := notificationrules.Set{Important: []notificationrules.Action{{Kind: notificationrules.KindWait,
+		WaitSeconds: 300}, {Kind: notificationrules.KindMention}}}
+	e.rules.sets[21] = notificationrules.Set{Important: []notificationrules.Action{{Kind: notificationrules.KindMention}}}
+	e.rules.sets[22] = later
+	play := func() []string { return lines(e.play(t, "warning", t0, PlayChain{Chain: chain, Route: routeInfra})) }
+	diff(t, play(), []string{
+		"+0 devops page 1 important people@petr in payments-critical",
+		"+0 devops rule_action 1 important @petr mention in payments-critical",
+		"+0 devops not_reached 1 important @petr no_account_link",
+		"+5 devops rule_action 1 important @ivan mention in payments-critical",
+	})
+	e.rules.sets[21] = later
+	diff(t, play(), []string{
+		"+5 devops rule_action 1 important @petr mention in payments-critical",
+		"+5 devops not_reached 1 important @petr no_account_link",
+		"+5 devops rule_action 1 important @ivan mention in payments-critical",
+	})
+	calls := notificationrules.Set{Important: []notificationrules.Action{{Kind: notificationrules.KindCall,
+		GatewayID: gatewayOne}}}
+	e.rules.sets[21], e.rules.sets[22] = calls, calls
+	asked := len(e.targets.asked)
+	diff(t, play(), []string{
+		"+0 devops skipped 1 important @petr call via Phone no_confirmed_contact",
+		"+0 devops call 1 important @ivan call via Phone",
+	})
+	if len(e.targets.asked) != asked {
+		t.Errorf("a step of calls read where Pages go: %v", e.targets.asked[asked:])
+	}
+	e.player.rules = nil
+	diff(t, play(), nil)
+}
+
 // TestPlayRepeats is C-32.FR-15 and C-42.FR-8: the passes of a repeat after its first are one entry with their count,
 // a repeat nested in the first pass of another its own, and the steps of the folded passes count and take their time,
 // so that the Alert Group would be Unclaimed after the last pass and the last wait.
@@ -577,77 +623,391 @@ func TestPlayStepLimit(t *testing.T) {
 	}
 }
 
+// planRuleRuns are the runs of the Notification rules on the engine's side of TestPlayDecidesAsTheEngine: each
+// person's rule read through the play's rule sets, its actions made at the moments notificationrules.Plan gives —
+// those Start and Advance make when every timer fires on time, as TestPlan of notificationrules proves —, each rule
+// run with its timer and the step and time of the run step that started it.
+type planRuleRuns struct {
+	rules *fakeRuleSets
+	clock *clock.Manual
+	runs  *fakeRuns
+	next  int64
+	all   map[int64]*planRuleRun
+}
+
+// planRuleRun is a rule run: its start, its person, when its step started it, and the moments still to come.
+type planRuleRun struct {
+	start   notificationrules.Start
+	user    int64
+	at      time.Time
+	moments []notificationrules.Moment
+}
+
+func (f *planRuleRuns) Start(ctx context.Context, _ notificationrules.DBTX, s notificationrules.Start) (
+	notificationrules.Started, error) {
+	now := f.clock.Now().UTC()
+	var out notificationrules.Started
+	for _, u := range s.Users {
+		actions, err := f.rules.EffectiveAt(ctx, nil, u, s.Importance)
+		if err != nil {
+			return notificationrules.Started{}, err
+		}
+		f.next++
+		r := &planRuleRun{start: s, user: u, at: now, moments: notificationrules.Plan(actions, now)}
+		f.all[f.next] = r
+		if len(r.moments) == 0 || !r.moments[0].At.Equal(now) {
+			continue
+		}
+		m := r.moments[0]
+		r.moments = r.moments[1:]
+		for _, gw := range m.Calls {
+			out.Calls = append(out.Calls, notificationrules.Call{User: u, RuleRun: f.next, Gateway: gw})
+		}
+		if m.Mentions > 0 {
+			out.Mentioned = append(out.Mentioned, u)
+		}
+	}
+	return out, nil
+}
+
+func (f *planRuleRuns) StopForGroup(context.Context, notificationrules.DBTX, int64, time.Time) error {
+	for _, r := range f.all {
+		r.moments = nil
+	}
+	return nil
+}
+
+func (f *planRuleRuns) Group(_ context.Context, _ notificationrules.DBTX, id int64) (int64, bool, error) {
+	_, ok := f.all[id]
+	return 1, ok, nil
+}
+
+func (f *planRuleRuns) Advance(_ context.Context, _ notificationrules.DBTX, id int64, deadline time.Time,
+	firing bool) (*notificationrules.Due, error) {
+	r := f.all[id]
+	if r == nil || len(r.moments) == 0 || !r.moments[0].At.Equal(deadline) {
+		return nil, nil
+	}
+	m := r.moments[0]
+	r.moments = r.moments[1:]
+	if !firing {
+		r.moments = nil
+		return nil, nil
+	}
+	d := &notificationrules.Due{Mention: m.Mentions > 0, Calls: m.Calls, Again: m.Again, RuleRun: id, User: r.user,
+		Run: r.start.Run, Step: r.start.Step, Importance: r.start.Importance}
+	for _, run := range f.runs.runs {
+		if run.id == r.start.Run {
+			d.Chain, d.ChainName, d.OwningTeam = run.ChainID.Int64, run.ChainName, run.OwningTeamID.Int64
+			if err := json.Unmarshal(run.Sources, &d.Sources); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return d, nil
+}
+
+// due is the rule run whose timer is due first, and its deadline; 0 for none.
+func (f *planRuleRuns) due() (int64, time.Time) {
+	var id int64
+	var at time.Time
+	for _, k := range slices.Sorted(maps.Keys(f.all)) {
+		if r := f.all[k]; len(r.moments) > 0 && (id == 0 || r.moments[0].At.Before(at)) {
+			id, at = k, r.moments[0].At
+		}
+	}
+	return id, at
+}
+
+// answeredTargets are where the engine's Pages go, what answer says for the request, as the play's targets answer.
+type answeredTargets func(groups.PageRequest) []groups.PageTarget
+
+func (a answeredTargets) PageTargets(_ context.Context, _ groups.DBTX, _ *groups.Group, r groups.PageRequest) (
+	[]groups.PageTarget, error) {
+	return a(r), nil
+}
+
+// queueingCalls are the Notification gateways of the plays as the engine's Pages call through them.
+type queueingCalls struct{ *fakeCallTargets }
+
+func (queueingCalls) Queue(context.Context, gateways.DBTX, gateways.PageCall) (int64, func(context.Context), error) {
+	return 0, nil, nil
+}
+
+// line is an entry of TestPlayDecidesAsTheEngine at the offset from the start, of the step: its words that are not
+// empty.
+func line(offset time.Duration, step int, words ...string) string {
+	return strings.Join(append([]string{"+" + strconv.Itoa(int(offset.Minutes())), strconv.Itoa(step)},
+		slices.DeleteFunc(words, func(w string) bool { return w == "" })...), " ")
+}
+
+// playedLines are what a play shows, an entry a line: the skips, with their person; each Page with whom it names; each
+// Mention of a rule and the person it would not reach; each call; each webhook; each folded repeat with its passes.
+func playedLines(p Play) []string {
+	var out []string
+	for _, m := range p.Moments {
+		for _, x := range m.Entries {
+			who := ""
+			if x.Person != nil {
+				who = "@" + x.Person.Login
+			}
+			switch x.Kind {
+			case PlaySkipped:
+				out = append(out, line(m.Offset, x.Step, "skipped", x.Reason, who))
+			case PlayPage:
+				whom := ""
+				switch t := x.Target; {
+				case t.Team != nil:
+					whom = "team(" + t.Team.PublicID + ")"
+				case t.Everyone != "":
+					whom = "everyone(" + t.Everyone + ")"
+				default:
+					for _, u := range t.People {
+						whom += "@" + u.Login
+					}
+				}
+				out = append(out, line(m.Offset, x.Step, "page", x.Importance, whom))
+			case PlayRuleAction:
+				out = append(out, line(m.Offset, x.Step, x.Action, x.Importance, who))
+			case PlayNotReached:
+				out = append(out, line(m.Offset, x.Step, "not_reached", x.Importance, who, x.Reason))
+			case PlayCall:
+				out = append(out, line(m.Offset, x.Step, "call", x.Importance, who, "via", x.Gateway.Name))
+			case PlayWebhook:
+				out = append(out, line(m.Offset, x.Step, "webhook", x.Destinations[0].PublicID))
+			case PlayRepeats:
+				out = append(out, line(m.Offset, x.Step, "repeats", "x"+strconv.Itoa(x.Count)))
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// engineLines run the chain 1 of e from its start on the running engine, with its Pages, the runs of the rules and
+// where Pages go as answer says, every timer — of the run and of the rule runs — fired at its deadline until none is
+// left, and are what it made as playedLines say what a play shows: the skips; each Page; each Mention, with the person
+// the dispatcher would record not reached (groups.MentionOutcome over the targets of the Page); each call; each
+// webhook. The steps of the passes of a repeat after its first, which a play folds, are left out with what their rule
+// runs make, and their passes counted at the repeat; each repeat of the chains compared goes back over a wait, so that
+// a step of a folded pass has a time of its own.
+func engineLines(t *testing.T, e *playEnv, answer answeredTargets, start time.Time) ([]string, *fakeRun) {
+	t.Helper()
+	rules := &planRuleRuns{rules: e.rules, clock: e.clock, runs: e.q, all: map[int64]*planRuleRun{}}
+	pages := NewPages(PagesConfig{OnCalls: e.onCalls, Rules: rules, Targets: answer,
+		Calls: queueingCalls{e.calls}, Business: e.clock})
+	e.runs.pages = pages
+	e.source(1, 0, ConditionAny)
+	e.start(t, groups.ChainStart{All: true})
+	run := e.q.runs[0]
+	type firing struct {
+		at       time.Time
+		rule     int64
+		progress []groups.ChainProgress
+	}
+	var firings []firing
+	for {
+		at, rule := time.Time{}, int64(0)
+		if run.state == RunRunning {
+			at = e.q.timers[run.id]
+		}
+		if id, due := rules.due(); id != 0 && (at.IsZero() || due.Before(at)) {
+			at, rule = due, id
+		}
+		if at.IsZero() {
+			break
+		}
+		e.clock.Set(at)
+		before := len(e.groups.progress)
+		if rule == 0 {
+			e.fire(t, run.id)
+		} else {
+			after, err := pages.FireRule(t.Context(), e.groups, nil, rule, at)
+			if err != nil || after == nil {
+				t.Fatalf("the rule run %d: %v", rule, err)
+			}
+			after(t.Context())
+		}
+		firings = append(firings, firing{at: at, rule: rule, progress: e.groups.progress[before:]})
+	}
+	type stepAt struct {
+		step int
+		at   int64
+	}
+	decided := map[stepAt]bool{}
+	var out []string
+	folding, passes, from := int32(0), 0, time.Time{}
+	for i, st := range e.q.recorded {
+		if st.Kind != KindRepeat {
+			if folding == 0 && st.Kind != KindWait {
+				decided[stepAt{int(st.Number), st.At.UnixNano()}] = true
+			}
+			continue
+		}
+		back := i+1 < len(e.q.recorded) && e.q.recorded[i+1].Number <= st.Number
+		switch {
+		case folding == 0 && back:
+			folding, passes, from = st.Number, 1, st.At
+		case folding == st.Number && back:
+			passes++
+		case folding == st.Number:
+			out = append(out, line(from.Sub(start), int(folding), "repeats", "x"+strconv.Itoa(passes)))
+			folding = 0
+		}
+	}
+	login := func(id int64) string { return "@" + e.q.people[id].Login }
+	for _, f := range firings {
+		origin := func(step int) bool { return decided[stepAt{step, f.at.UnixNano()}] }
+		if f.rule != 0 {
+			r := rules.all[f.rule]
+			origin = func(int) bool { return decided[stepAt{r.start.Step, r.at.UnixNano()}] }
+		}
+		at := f.at.Sub(start)
+		for _, p := range f.progress {
+			for _, s := range p.Skips {
+				if !origin(s.Step) {
+					continue
+				}
+				who := ""
+				if s.Person != nil {
+					who = login(s.Person.ID)
+				}
+				out = append(out, line(at, s.Step, "skipped", s.Reason, who))
+			}
+			for _, pg := range p.Pages {
+				if !origin(pg.Step) {
+					continue
+				}
+				switch {
+				case pg.Call != nil:
+					out = append(out, line(at, pg.Step, "call", pg.Importance, login(pg.People[0]), "via",
+						pg.Call.Gateway.Name))
+				case pg.Team != 0:
+					team, _ := e.store.teamByID(pg.Team)
+					out = append(out, line(at, pg.Step, "page", pg.Importance, "team("+team.publicID+")"))
+				case pg.Everyone != "":
+					out = append(out, line(at, pg.Step, "page", pg.Importance, "everyone("+pg.Everyone+")"))
+				default:
+					if pg.RuleRun == 0 {
+						whom := ""
+						for _, u := range pg.People {
+							whom += login(u)
+						}
+						out = append(out, line(at, pg.Step, "page", pg.Importance, whom))
+					}
+					targets := answer(groups.PageRequest{Sources: pg.Sources, People: pg.People})
+					for _, u := range pg.People {
+						out = append(out, line(at, pg.Step, ActionMention, pg.Importance, login(u)))
+						if outcome, reason := groups.MentionOutcome(u, targets); outcome == groups.PageNotDelivered {
+							out = append(out, line(at, pg.Step, "not_reached", pg.Importance, login(u), reason))
+						}
+					}
+				}
+			}
+			for _, w := range p.Webhooks {
+				if origin(w.Step) {
+					out = append(out, line(at, w.Step, "webhook", w.Destination.PublicID))
+				}
+			}
+		}
+	}
+	slices.Sort(out)
+	return out, run
+}
+
 // TestPlayDecidesAsTheEngine is C-42.FR-8 and FR-9: the running engine and the play take the same decisions of each
-// step — skipped and why, the people it names, the time it is made — from the same functions: a chain played and run
-// over the same fakes, every firing of the run on time, gives the same steps at the same times with the same skips.
+// step from the same functions — skipped and why (stepSkip), the people it may Page (pageable), whom a step for the
+// Team Pages (teamOf), the calls and their skips (gatewaySkip, contactSkip), the actions of each person's rule at
+// their own moments (notificationrules.Plan), whom a Mention would not reach (groups.MentionOutcome) and the passes of
+// a repeat (repeatTo): a chain played and run over the same fakes, with the Pages, the rules, the gateways and where
+// Pages go wired on both sides and every timer of the run and of the rule runs fired on time, shows the same skips,
+// Pages, Mentions, calls and webhooks at the same moments, the passes of a repeat after its first folded with their
+// count, and runs out when the Alert Group would be Unclaimed. A step whose people's rules Mention nobody at once makes
+// no Page then, on both sides.
 func TestPlayDecidesAsTheEngine(t *testing.T) {
+	// Where Pages go, on both sides: payments-critical, where everyone but petr has an Account link, for people, the
+	// owning Team payments and everyone; nowhere for the Team devops.
+	answer := answeredTargets(func(r groups.PageRequest) []groups.PageTarget {
+		if r.Team == 2 {
+			return nil
+		}
+		x := groups.PageTarget{DestinationID: 43, Type: "mattermost", Source: groups.PageSourceRoute}
+		for _, u := range r.People {
+			if u != 21 {
+				x.Linked = append(x.Linked, u)
+			}
+		}
+		return []groups.PageTarget{x}
+	})
+	devops := team()
+	devops.TeamID = pgtype.Int8{Int64: 2, Valid: true}
 	for _, c := range []struct {
 		name  string
 		level organization.SeverityLevel
 		at    time.Time
 		steps []dbgen.SnapshotStepsRow
+		rules map[int64]notificationrules.Set
+		want  []string
 	}{
 		{"skips and waits", organization.SeverityWarning, t0, []dbgen.SnapshotStepsRow{critical(people(22)),
 			workingHours(people(21)), wait(600), page(schedMain), people(23, 24, 22), wait(900), webhookStep(41),
-			webhookStep(42), page(schedSecond)}},
+			webhookStep(42), page(schedSecond)}, nil, nil},
 		{"in the Working hours, critical", organization.SeverityCritical, t0.Add(-time.Hour),
-			[]dbgen.SnapshotStepsRow{critical(people(22)), workingHours(people(21)), wait(60), webhookStep(45)}},
+			[]dbgen.SnapshotStepsRow{critical(people(22)), workingHours(people(21)), wait(60), webhookStep(45)}, nil,
+			nil},
 		{"outside them, on Saturday", organization.SeverityCritical, t0.Add(5 * 24 * time.Hour),
-			[]dbgen.SnapshotStepsRow{workingHours(people(21)), wait(3600), workingHours(webhookStep(41))}},
+			[]dbgen.SnapshotStepsRow{workingHours(people(21)), wait(3600), workingHours(webhookStep(41))}, nil, nil},
+		{"rules, calls, the Team and a repeat", organization.SeverityCritical, t0, []dbgen.SnapshotStepsRow{
+			page(schedMain), people(21, 22, 23), wait(300), gateway(31, call(22, 21)), gateway(32, call(22)), team(),
+			devops, everyone("here"), wait(600), repeat(1, 2), webhookStep(41)},
+			map[int64]notificationrules.Set{
+				22: {Normal: []notificationrules.Action{{Kind: notificationrules.KindMention},
+					{Kind: notificationrules.KindWait, WaitSeconds: 300}, {Kind: notificationrules.KindMention}},
+					Important: []notificationrules.Action{{Kind: notificationrules.KindWait, WaitSeconds: 120},
+						{Kind: notificationrules.KindMention}, {Kind: notificationrules.KindCall, GatewayID: gatewayOne}}},
+				21: {Normal: notificationrules.Defaults().Normal, Important: []notificationrules.Action{
+					{Kind: notificationrules.KindMention}, {Kind: notificationrules.KindCall, GatewayID: gatewayTwo}}},
+			},
+			[]string{
+				"+0 1 mention normal @ivan",
+				"+0 1 page normal @ivan",
+				"+0 2 mention important @petr",
+				"+0 2 not_reached important @petr no_account_link",
+				"+0 2 page important @petr",
+				"+0 2 skipped gateway_deleted @petr",
+				"+0 2 skipped viewer @vic",
+				"+15 10 repeats x2",
+				"+2 2 call important @ivan via Phone",
+				"+2 2 mention important @ivan",
+				"+45 11 webhook " + destHook,
+				"+5 1 mention normal @ivan",
+				"+5 4 call @ivan via Phone",
+				"+5 4 skipped no_confirmed_contact @petr",
+				"+5 5 skipped gateway_deleted",
+				"+5 6 page team(" + teamPay + ")",
+				"+5 7 skipped no_mention_possible",
+				"+5 8 page everyone(here)",
+			}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newPlayEnv(t)
 			e.clock.Set(c.at)
 			e.g.Severity = c.level
-			e.onCalls.onCall[schedSecond] = 0
-			e.targets.answer = func(groups.PageRequest) []groups.PageTarget { return nil }
-			e.player.rules = nil
+			e.onCalls.onCall[schedMain], e.onCalls.onCall[schedSecond] = 22, 0
+			e.targets.answer = answer
+			maps.Copy(e.rules.sets, c.rules)
 			chain := e.playable(1, "payments", true, c.steps...)
 			p := e.play(t, string(c.level), c.at, PlayChain{Chain: chain, Route: routeInfra})
-			e.source(1, 0, ConditionAny)
-			e.start(t, groups.ChainStart{All: true})
-			run := e.q.runs[0]
-			for run.state == RunRunning {
-				e.clock.Set(e.q.timers[run.id])
-				e.fire(t, run.id)
-			}
-			var engine []string
-			for _, st := range e.q.recorded {
-				if st.Kind == KindWait {
-					continue
-				}
-				outcome := "made"
-				if st.Outcome == OutcomeSkipped {
-					outcome = "skipped " + st.Reason.String
-				}
-				engine = append(engine, fmt.Sprintf("+%d %d %s", int(st.At.Sub(c.at).Minutes()), st.Number, outcome))
-			}
-			var played []string
-			for _, m := range p.Moments {
-				for _, x := range m.Entries {
-					switch {
-					case x.Kind == PlaySkipped && x.Person == nil:
-						played = append(played, fmt.Sprintf("+%d %d skipped %s", int(m.Offset.Minutes()), x.Step,
-							x.Reason))
-					case x.Kind == PlayPage || x.Kind == PlayWebhook:
-						played = append(played, fmt.Sprintf("+%d %d made", int(m.Offset.Minutes()), x.Step))
-					}
-				}
-			}
+			played := playedLines(p)
+			engine, run := engineLines(t, e, answer, c.at)
 			if len(engine) < 2 {
 				t.Fatalf("the engine made %v", engine)
 			}
-			t.Logf("the engine and the play: %v", engine)
+			t.Logf("the engine and the play:\n%s", strings.Join(engine, "\n"))
 			diff(t, played, engine)
-			var people []string
-			for _, m := range p.Moments {
-				for _, x := range m.Entries {
-					if x.Kind == PlaySkipped && x.Person != nil {
-						people = append(people, strconv.Itoa(x.Step)+" "+x.Reason+" "+x.Person.Login)
-					}
-				}
+			if c.want != nil {
+				diff(t, played, slices.Sorted(slices.Values(c.want)))
 			}
-			diff(t, people, slices.DeleteFunc(e.skips(), func(s string) bool { return strings.Count(s, " ") < 2 }))
 			if !run.endedAt.Time.Equal(*p.UnclaimedAt) {
 				t.Errorf("ran out at %v, the play at %v", run.endedAt.Time, *p.UnclaimedAt)
 			}
