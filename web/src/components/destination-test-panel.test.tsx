@@ -9,7 +9,8 @@
 // taken by the page at once, and the refusal of an Alert Group that is no longer offered. The source selector offers
 // the example and the recent Alert Groups of the Destination's Routes. The hint of a Bridge Destination says what its
 // test sends instead of the outgoing webhook's. A test or a Destination check whose result names its run offers
-// "Requests of this check", which lists the requests of that run beside the Destination. Both in English and Russian.
+// "Requests of this check", which lists the requests of that run beside the Destination. The Escalation chains follow
+// the step-by-step test with what playing is and is not, only with destinations:test. Both in English and Russian.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
@@ -39,6 +40,7 @@ import type {
 import i18n from "../i18n";
 import { SESSION_QUERY_KEY, type SessionRead } from "../lib/api";
 import { alertGroup } from "../test/fixtures/alert-groups";
+import { scenarioOffers } from "../test/fixtures/chain-play";
 import { runRequest, stepResult, testRun } from "../test/fixtures/destination-test-run";
 import {
   bridgeDestination,
@@ -839,6 +841,61 @@ describe("the step-by-step test", () => {
     expect(
       queryClient.getQueryData<Destination>(getGetDestinationQueryKey(MM_ID))?.health.state,
     ).toBe("healthy");
+  });
+});
+
+describe("the Escalation chains", () => {
+  test("follow the step-by-step test with what playing is and is not, only with destinations:test", async () => {
+    const calls: string[] = [];
+    vi.spyOn(window, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      calls.push(url);
+      return Promise.resolve(
+        url.startsWith(`/api/v1/destinations/${MM_ID}/chain-play-offers`)
+          ? json(200, scenarioOffers("warning"))
+          : json(404, { title: "not mocked" }),
+      );
+    });
+    const screen = await render(providers(stepPanel(BROKEN_MM)).ui);
+    const section = page.getByTestId("destination-chain-play");
+    await expect.element(section.getByRole("heading", { name: "Escalation chains" })).toBeVisible();
+    await expect
+      .element(section.getByTestId("chain-play-hint"))
+      .toHaveTextContent(
+        "“Play” computes how the Escalation chains would run on such an Alert Group if nobody acknowledged it, and shows the timeline at once. Nothing is sent to anyone and nothing is recorded: the moments are computed, and the clock does not move. It reads the chains, Schedules, Notification rules, Account links and contacts as they are now, and the timeline is shown only on this page.",
+      );
+    await expect
+      .element(section.getByTestId("chain-play-offer-name").first())
+      .toHaveTextContent("devops · Route Infrastructure");
+    // After the step-by-step test, whose run does not hold the offers back.
+    const headings = Array.from(document.querySelectorAll("h3")).map((h) => h.textContent);
+    expect(headings.indexOf("Escalation chains")).toBeGreaterThan(
+      headings.indexOf("Step-by-step test"),
+    );
+    // The page calls the computation "Play", never a run of a chain.
+    await expect.element(section.getByRole("button", { name: "Play" })).toBeEnabled();
+    expect(section.element().textContent).not.toMatch(/\brun of (the|a) chain/i);
+    await screen.unmount();
+
+    // Without destinations:test the part is absent, and nothing reads the offers.
+    const reads = calls.length;
+    const viewer = await render(providers(stepPanel(BROKEN_MM), ["destinations:read"]).ui);
+    await expect.element(page.getByRole("button", { name: "Send test message" })).toBeVisible();
+    await expect.element(page.getByTestId("destination-chain-play")).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("Escalation chains");
+    expect(calls.slice(reads).some((url) => url.includes("chain-play"))).toBe(false);
+    await viewer.unmount();
+
+    await i18n.changeLanguage("ru");
+    await render(providers(stepPanel(BROKEN_MM)).ui);
+    await expect
+      .element(
+        page
+          .getByTestId("destination-chain-play")
+          .getByRole("heading", { name: "Цепочки эскалации" }),
+      )
+      .toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Проиграть" })).toBeVisible();
   });
 });
 

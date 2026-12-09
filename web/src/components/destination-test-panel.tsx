@@ -15,7 +15,8 @@
 // a person's press on the test message checks presses (C-24.FR-13, AC-16). A result names its check run, and "Requests
 // of this check" opens the requests it made (C-23.FR-6). Beside it, "Step-by-step test" walks one Test message through
 // the life of an Alert Group (C-42.FR-1 to FR-5), with the hint of what each type sends in a step and that a Test
-// message mentions nobody.
+// message mentions nobody; then "Escalation chains" plays the chains that would Page in the Destination on a timeline
+// (C-42.FR-7 to FR-9), with what playing is and is not: nothing is sent or recorded and the clock does not move.
 
 import { useQueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
@@ -38,6 +39,7 @@ import type {
 import { problemText } from "../lib/api";
 import { classText, isSourceGone, unreachable } from "../lib/destination-test";
 import { useCan } from "./app-shell";
+import { DestinationChainPlay } from "./destination-chain-play";
 import { DestinationStepTest } from "./destination-step-test";
 import { CodeText, RenderedRequest, readableBody } from "./rendered-request";
 import { RequestLogButton } from "./request-log";
@@ -354,7 +356,8 @@ export function DestinationTestPanel({
   // The selector shows a refusal of the source.
   const refusal = test.isError && !isSourceGone(test.error) ? problemText(t, test.error) : null;
   const stepTestId = useId();
-  // The step-by-step test, like the panel, needs destinations:test, which only Admins have.
+  const chainsId = useId();
+  // The step-by-step test and the Escalation chains, like the panel, need destinations:test, which only Admins have.
   const canTest = useCan("destinations:test");
   return (
     <div className="flex min-w-0 flex-col gap-6">
@@ -413,6 +416,25 @@ export function DestinationTestPanel({
             {stepTestHint(t, destination.type)} {t("destinationTest.run.mentionsNobody")}
           </p>
           <DestinationStepTest
+            destination={destination}
+            source={source}
+            onSourceGone={onSourceGone}
+          />
+        </section>
+      )}
+      {canTest && (
+        <section
+          aria-labelledby={chainsId}
+          className="flex min-w-0 flex-col gap-3 border-t pt-4"
+          data-testid="destination-chain-play"
+        >
+          <h3 id={chainsId} className="text-base font-medium">
+            {t("destinationTest.chains.title")}
+          </h3>
+          <p className="text-sm text-muted-foreground" data-testid="chain-play-hint">
+            {t("destinationTest.chains.hint")}
+          </p>
+          <DestinationChainPlay
             destination={destination}
             source={source}
             onSourceGone={onSourceGone}
