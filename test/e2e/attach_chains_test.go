@@ -361,6 +361,8 @@ func TestAttachChains(t *testing.T) {
 		t.Fatalf("petr's acknowledge = %v", out)
 	}
 	ackAt := readClock(t, rep).Now
+	at(ackAt, 4*time.Hour)
+	eventually(t, "reminder 1 of g4", func() bool { return timerEvents(g4, "reminder") == 1 })
 	at(ackAt, 12*time.Hour)
 	eventually(t, "two reminders of g4", func() bool { return timerEvents(g4, "reminder") == 2 })
 	if out := e.command(m3, "acknowledge"); out != "done" {
