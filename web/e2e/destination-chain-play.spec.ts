@@ -456,12 +456,11 @@ test("All chains from a Saturday 03:00 plays scenario 5, sending nothing and lea
   const { body, answer } = await play(page, section);
   // 4. Nothing was sent to the fake Mattermost server or the fake gateway, and the development clock stayed.
   expect(await effects()).toEqual(before);
-  expect(body).toEqual({
-    source: { kind: "example" },
-    severity_level: "critical",
-    start: answer.start,
-  });
-  // The chosen wall time of Berlin, the person's time zone (the browser's here, as the profile names none).
+  // "All chains": the plays left out; the start the chosen wall time of Berlin, the person's time zone (the browser's
+  // here, as the profile names none).
+  const { start, ...rest } = body;
+  expect(rest).toEqual({ source: { kind: "example" }, severity_level: "critical" });
+  expect(Date.parse(String(start))).toBe(Date.parse(answer.start));
   expect(berlinWall(answer.start)).toBe(value);
   await expect(section.getByTestId("chain-play-played")).toHaveText(
     `Played: Example · Severity level: critical · Start: ${startText(answer.start)} · 3 moments`,
