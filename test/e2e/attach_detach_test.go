@@ -260,18 +260,38 @@ func TestAttachDetach(t *testing.T) {
 	}
 	robot.json(http.MethodPost, "/api/v1/alert-groups/"+x1+"/detach", "", http.StatusOK)
 
-	// C-37.AC-11: 99 more firing Alert Groups attached to #A make 100 with #B; the next is refused.
+	// C-37.AC-11: 99 more firing Alert Groups attached to #A make 100 with #B; the next is refused. A token may send
+	// api.rate_limit — 20 requests per second, bursts of 100 — so the 100 Alert Groups are found with one read of a page,
+	// and Ivan attaches them in his web session, which the limit does not count, whatever the speed of the host.
 	for i := range 100 {
 		alert("Limit", "pay", fmt.Sprintf("l%03d", i))
 	}
 	notify()
+	var page struct {
+		Items []struct {
+			Labels map[string]string `json:"labels"`
+			Group  struct {
+				ID string `json:"id"`
+			} `json:"alert_group"`
+		} `json:"items"`
+	}
+	decode(t, adminPAT.do(http.MethodGet, "/api/v1/integrations/"+intID+"/alerts?"+url.Values{
+		"label": {`alertname="Limit"`}, "limit": {"200"}}.Encode(), ""), &page)
+	byCluster := map[string]string{}
+	for _, it := range page.Items {
+		byCluster[it.Labels["cluster"]] = it.Group.ID
+	}
 	var limit []string
 	for i := range 100 {
-		id, _ := groupOf("Limit", fmt.Sprintf("l%03d", i))
+		id := byCluster[fmt.Sprintf("l%03d", i)]
+		if id == "" {
+			t.Fatalf("no alert group of Limit l%03d in %d items", i, len(page.Items))
+		}
 		limit = append(limit, id)
 	}
 	for _, id := range limit[:99] {
-		attach(ivan, id, a, http.StatusOK)
+		ivanSession.json(http.MethodPost, "/api/v1/alert-groups/"+id+"/attach", `{"main_alert_group_id":"`+a+`"}`,
+			http.StatusOK)
 	}
 	if main := read(a); main["attached_count"] != float64(100) {
 		t.Fatalf("attached to the main alert group: %v", main["attached_count"])
