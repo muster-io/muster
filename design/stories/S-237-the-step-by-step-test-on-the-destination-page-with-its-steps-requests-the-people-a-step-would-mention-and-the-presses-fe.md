@@ -15,6 +15,7 @@ files_touched:
   - web/src/components/destination-test-step.tsx
   - web/src/components/destination-test-step.test.tsx
   - web/src/components/test-source-picker.tsx
+  - web/src/lib/destination-test.ts
   - web/src/lib/destination-test-run.ts
   - web/src/lib/destination-test-run.test.ts
   - web/src/test/fixtures/destination-test-run.ts
@@ -85,7 +86,11 @@ issue: 844
   its own outcome and folds; the presses of the run, read every 3 s while a messenger's run is open (an outgoing
   webhook's run has no buttons and is not read), stand under the step whose message was pressed, and the run says how
   many reached Muster, with the Russian plurals; the run ends in the page when "Next:", "Try again", "End the test" or
-  its reading answers `404`.
+  its reading answers `404`, and after a `409` the page reads the run again through the same Query cache as the
+  reading for presses. `web/src/lib/destination-test.ts` holds what the one-message test, the Preview and the
+  step-by-step test share — the text of an error class, whether a test's Alert Group is no longer offered, and
+  `unreachable` —, moved out of `destination-test-panel.tsx`, which still exports them for its other importers, so
+  that the panel and the step-by-step test's components do not import each other.
 - **Permissions**: `destinations:test`, which only Admins have; the section is absent without it.
 - **Texts** (EN / RU; `en.json` and `ru.json` are the real files; a missing key fails CI): "Step-by-step test" /
   «Пошаговый тест»; "Start" / «Начать»; "Next: {step}" / «Дальше: {step}»; "Try again" / «Повторить»; "End the test" /
@@ -120,7 +125,8 @@ Destination "infra-critical" whose Mention entries name `@devops` and olga, who 
 Mattermost server. `muster dev` seeds no Destination, so `destination-test-run.spec.ts` creates "infra-critical" in
 `ch-infra-critical` through the API, with the group `devops` and the local user `s237-olga` — not `olga`, the login
 `users.spec.ts` signs in through the fake OIDC server —, a Slack Destination in `C0FAKEALERTS` and a Route to make
-"infra-critical" Broken; Ivan's press is `POST $FMM/press` `{post_id, action_id, user_id: "u-ivan"}` and the fault
+"infra-critical" Broken; Ivan's press is `POST $FMM/press` `{post_id, action_id, user_id: "u-ivan"}`, after which the
+spec moves the page clock 3 s ahead (`page.clock.fastForward`) for the page's next read of the run, and the fault
 of step 4 is `POST $FMM/faults` `{path: "/api/v4/posts/<root>/patch", status: 500, times: 1}`. In step 5 the spec
 holds back the page's reads of the run, so that "Next:" is what meets the expired run; left alone, the page's next
 read finds it and says the same. In step 6 the first step made while the bot is out of the channel fails and leaves
