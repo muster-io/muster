@@ -1398,8 +1398,9 @@ func (e *playEnv) offers(t *testing.T, level, route string) []string {
 // condition the level meets and whose Pages by Mention the play would make in the Destination, each with every
 // Destination of its Pages: the Route's chain in the Route's, the Team's in the Team's, a chain for the Team devops
 // where its Connection can mention it. A chain that only calls through a gateway, sends to a webhook and waits is not
-// offered, nor one whose Pages go only to another Destination, one for a Team that no Destination can mention, or one
-// for critical only at warning. Each kind of Page of a chain is asked once, in one read-only transaction that writes
+// offered, nor one whose Pages go only to another Destination, one for a Team that no Destination can mention, one for
+// critical only at warning, or one named for any level whose only Paging step is for critical, at warning, since the
+// play would skip that step. Each kind of Page of a chain is asked once, in one read-only transaction that writes
 // nothing; an unknown Destination, or one no chain Pages in, has no offer.
 func TestPlayOffers(t *testing.T) {
 	e := newPlayEnv(t)
@@ -1416,11 +1417,13 @@ func TestPlayOffers(t *testing.T) {
 	forDevops := e.playable(5, "for devops", false, devopsTeam, wait(60), devopsTeam)
 	forPayments := e.playable(6, "for payments", false, paymentsTeam, team())
 	night := e.playable(7, "night", false, people(22))
+	criticalSteps := e.playable(8, "critical steps", false, wait(60), critical(people(22)), critical(team()))
 	e.offered(OriginRoute, routeInfra, "Infrastructure", devops, "devops", ConditionAny)
 	e.offered(OriginRoute, routeOther, "Other", elsewhere, "elsewhere", ConditionAny)
 	e.offered(OriginRoute, routeInfra, "Infrastructure", forDevops, "for devops", ConditionAny)
 	e.offered(OriginRoute, routeInfra, "Infrastructure", forPayments, "for payments", ConditionAny)
 	e.offered(OriginRoute, routeInfra, "Infrastructure", night, "night", ConditionCritical)
+	e.offered(OriginRoute, routeInfra, "Infrastructure", criticalSteps, "critical steps", ConditionAny)
 	e.offered(OriginTeam, teamPay, "payments", payments, "payments", ConditionAny)
 	e.offered(OriginRoute, routeInfra, "Infrastructure", phone, "phone", ConditionAny)
 
@@ -1441,11 +1444,13 @@ func TestPlayOffers(t *testing.T) {
 	if e.reads != 1 || len(e.q.runs) != 0 || len(e.q.timers) != 0 || len(e.store.audit) != 0 || len(e.store.hints) != 0 {
 		t.Errorf("reads %d, runs %d, timers %d, audit %d", e.reads, len(e.q.runs), len(e.q.timers), len(e.store.audit))
 	}
-	// For critical the chain for critical only is offered too; a Route that is not one is asked as none.
+	// For critical the chain for critical only, and the chain whose Paging steps are for critical only, are offered
+	// too; a Route that is not one is asked as none.
 	diff(t, e.offers(t, "critical", "not a route"), []string{
 		"devops route Infrastructure in payments-critical",
 		"for devops route Infrastructure in payments-critical",
 		"night route Infrastructure in payments-critical",
+		"critical steps route Infrastructure in payments-critical",
 		"payments team payments in payments-critical",
 	})
 	if got := e.pq.offers.asked[1]; got.Route != "" {
