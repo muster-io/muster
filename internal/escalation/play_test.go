@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/escalation/dbgen"
 	"github.com/muster-io/muster/internal/gateways"
 	"github.com/muster-io/muster/internal/groups"
@@ -29,10 +29,15 @@ import (
 	"github.com/muster-io/muster/internal/schedules"
 )
 
-// The Route of the fixtures that names the chains, and another one.
+// The Route of the fixtures that names the chains, and another one; and the Teams alpha and beta, which name a chain
+// with no owning Team.
 const (
-	routeInfra = "RT0000000000RA"
-	routeOther = "RT0000000000RB"
+	routeInfra  = "RT0000000000RA"
+	routeOther  = "RT0000000000RB"
+	teamAlpha   = 9
+	teamAlphaID = "TM0000000000AA"
+	teamBeta    = 4
+	teamBetaID  = "TM0000000000BB"
 )
 
 // playQ are the reads of a play over the fakes of the runs: the chains, the Routes and the Teams that name them, the
@@ -157,14 +162,17 @@ func (f *fakePlayTargets) PlayTargets(_ context.Context, _ groups.DBTX, routeID 
 	return []groups.PageTarget{t}, nil
 }
 
-// fakeRuleSets are the Notification rules of the people, the default ones for any other.
+// fakeRuleSets are the Notification rules of the people, the default ones for any other, and how many times they were
+// read.
 type fakeRuleSets struct {
-	sets map[int64]notificationrules.Set
-	err  error
+	sets  map[int64]notificationrules.Set
+	err   error
+	reads int
 }
 
 func (f *fakeRuleSets) EffectiveAt(_ context.Context, _ notificationrules.DBTX, userID int64, importance string) (
 	[]notificationrules.Action, error) {
+	f.reads++
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -188,14 +196,16 @@ type fakeGateway struct {
 }
 
 // fakeCallTargets are the Notification gateways of the plays: Phone (31), where ivan has a confirmed contact, and the
-// deleted Old (32).
+// deleted Old (32); and how many times they were read.
 type fakeCallTargets struct {
 	gateways []fakeGateway
 	err      error
+	reads    int
 }
 
 func (f *fakeCallTargets) Target(_ context.Context, _ gateways.DBTX, id int64, publicID string, users []int64) (
 	gateways.CallTarget, error) {
+	f.reads++
 	if f.err != nil {
 		return gateways.CallTarget{}, f.err
 	}
@@ -553,6 +563,32 @@ func TestPlayPageOnlyWithMentionsAtOnce(t *testing.T) {
 	diff(t, play(), nil)
 }
 
+// TestPlayReadsOnce: a play reads the rule of a person for an importance, and the gateway of a call with its people,
+// once, however many steps and chains ask for them again, since its snapshot does not change; another person or
+// importance, or another gateway or people, is a read of its own.
+func TestPlayReadsOnce(t *testing.T) {
+	e := newPlayEnv(t)
+	e.rules.sets[22] = notificationrules.Set{Normal: notificationrules.Defaults().Normal,
+		Important: []notificationrules.Action{{Kind: notificationrules.KindMention},
+			{Kind: notificationrules.KindCall, GatewayID: gatewayOne}}}
+	one := e.playable(1, "one", false, people(22), wait(60), people(22), wait(60), page(schedMain))
+	two := e.playable(2, "two", false, people(22), wait(60), gateway(31, call(22, 21)), gateway(31, call(22, 21)))
+	p := e.play(t, "warning", t0, PlayChain{Chain: one, Route: routeInfra}, PlayChain{Chain: two, Route: routeInfra})
+	calls := 0
+	for _, m := range p.Moments {
+		for _, x := range m.Entries {
+			if x.Kind == PlayCall && x.Gateway != nil && x.Gateway.Name == "Phone" {
+				calls++
+			}
+		}
+	}
+	// ivan's important rule and petr's normal one; the gateway of ivan's rule calls and of the call steps.
+	if calls != 5 || e.rules.reads != 2 || e.calls.reads != 2 {
+		t.Errorf("%d calls, %d reads of the rules, %d of the gateways:\n%s", calls, e.rules.reads, e.calls.reads,
+			strings.Join(lines(p), "\n"))
+	}
+}
+
 // TestPlayRepeats is C-32.FR-15 and C-42.FR-8: the passes of a repeat after its first are one entry with their count,
 // a repeat nested in the first pass of another its own, and the steps of the folded passes count and take their time,
 // so that the Alert Group would be Unclaimed after the last pass and the last wait.
@@ -623,101 +659,164 @@ func TestPlayStepLimit(t *testing.T) {
 	}
 }
 
-// planRuleRuns are the runs of the Notification rules on the engine's side of TestPlayDecidesAsTheEngine: each
-// person's rule read through the play's rule sets, its actions made at the moments notificationrules.Plan gives —
-// those Start and Advance make when every timer fires on time, as TestPlan of notificationrules proves —, each rule
-// run with its timer and the step and time of the run step that started it.
-type planRuleRuns struct {
-	rules *fakeRuleSets
-	clock *clock.Manual
-	runs  *fakeRuns
-	next  int64
-	all   map[int64]*planRuleRun
+// ruleDB is the database of the Notification rules and their runs in memory, answering the generated queries of
+// notificationrules by their names, so that the real notificationrules.Runs reads the rules of a play and starts and
+// advances the rule runs of the engine in TestPlayDecidesAsTheEngine: the custom rules of the people, the
+// Organization's default ones for any other, the rule runs with their timers, and the runs of the chains that the
+// action of a rule run reads (LockRuleRun). reads counts the reads of a person's rules.
+type ruleDB struct {
+	sets   map[int64]notificationrules.Set
+	runs   *fakeRuns
+	rows   []*ruleRow
+	timers map[int64]time.Time
+	reads  int
 }
 
-// planRuleRun is a rule run: its start, its person, when its step started it, and the moments still to come.
-type planRuleRun struct {
-	start   notificationrules.Start
-	user    int64
-	at      time.Time
-	moments []notificationrules.Moment
+// ruleRow is a row of notification_rule_runs: its Alert Group, its run, its person, the step and time that started
+// it, its rule and where it is in it.
+type ruleRow struct {
+	id, group, run, user int64
+	step                 int32
+	importance           string
+	actions              []byte
+	position             int32
+	state                string
+	at                   time.Time
 }
 
-func (f *planRuleRuns) Start(ctx context.Context, _ notificationrules.DBTX, s notificationrules.Start) (
-	notificationrules.Started, error) {
-	now := f.clock.Now().UTC()
-	var out notificationrules.Started
-	for _, u := range s.Users {
-		actions, err := f.rules.EffectiveAt(ctx, nil, u, s.Importance)
-		if err != nil {
-			return notificationrules.Started{}, err
+// queryName is the name of a generated query, from its first line "-- name: {Name} :{kind}".
+func queryName(sql string) string {
+	first, _, _ := strings.Cut(sql, "\n")
+	name, _, _ := strings.Cut(strings.TrimPrefix(first, "-- name: "), " ")
+	return name
+}
+
+func (d *ruleDB) row(id int64) *ruleRow {
+	if id < 1 || int(id) > len(d.rows) {
+		return nil
+	}
+	return d.rows[id-1]
+}
+
+func (d *ruleDB) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	switch name := queryName(sql); name {
+	case "UpsertRuleTimer":
+		d.timers[args[1].(int64)] = args[2].(time.Time)
+	case "DeleteRuleTimers":
+		for _, id := range args[1].([]int64) {
+			delete(d.timers, id)
 		}
-		f.next++
-		r := &planRuleRun{start: s, user: u, at: now, moments: notificationrules.Plan(actions, now)}
-		f.all[f.next] = r
-		if len(r.moments) == 0 || !r.moments[0].At.Equal(now) {
-			continue
+	case "NotifyRuleTimers":
+	case "SaveRuleRun":
+		r := d.row(args[4].(int64))
+		r.position, r.state = args[0].(int32), args[1].(string)
+	default:
+		return pgconn.CommandTag{}, fmt.Errorf("no statement %q in the rules' database", name)
+	}
+	return pgconn.CommandTag{}, nil
+}
+
+func (d *ruleDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	switch name := queryName(sql); name {
+	case "GetRules":
+		d.reads++
+		set, ok := d.sets[args[1].(int64)]
+		if !ok {
+			return scannedRow{err: pgx.ErrNoRows}
 		}
-		m := r.moments[0]
-		r.moments = r.moments[1:]
-		for _, gw := range m.Calls {
-			out.Calls = append(out.Calls, notificationrules.Call{User: u, RuleRun: f.next, Gateway: gw})
+		normal, _ := json.Marshal(set.Normal)
+		important, _ := json.Marshal(set.Important)
+		return scannedRow{vals: []any{"custom", pgtype.Int8{}, normal, important, int64(1)}}
+	case "GetOrganizationRules":
+		return scannedRow{vals: []any{notificationrules.Defaults().JSON(), int64(1)}}
+	case "InsertRuleRun":
+		r := &ruleRow{id: int64(len(d.rows) + 1), group: args[1].(int64), run: args[2].(int64),
+			step: args[3].(int32), user: args[4].(int64), importance: args[5].(string), actions: args[6].([]byte),
+			position: args[7].(int32), state: args[8].(string), at: args[9].(time.Time)}
+		d.rows = append(d.rows, r)
+		return scannedRow{vals: []any{r.id}}
+	case "GetRuleRunGroup":
+		if r := d.row(args[1].(int64)); r != nil {
+			return scannedRow{vals: []any{r.group}}
 		}
-		if m.Mentions > 0 {
-			out.Mentioned = append(out.Mentioned, u)
+		return scannedRow{err: pgx.ErrNoRows}
+	case "LockRuleRun":
+		r := d.row(args[1].(int64))
+		if r == nil {
+			return scannedRow{err: pgx.ErrNoRows}
+		}
+		run := d.runs.run(r.run)
+		deadline, ok := d.timers[r.id]
+		if !ok {
+			deadline = time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)
+		}
+		return scannedRow{vals: []any{r.id, r.group, r.run, r.step, r.user, r.importance, r.actions, r.position, r.state,
+			run.state, run.ChainID.Int64, run.ChainName, run.Sources, run.OwningTeamID.Int64,
+			d.runs.chains[run.ChainID.Int64].PublicID, int64(0), deadline}}
+	default:
+		return scannedRow{err: fmt.Errorf("no query %q in the rules' database", name)}
+	}
+}
+
+func (d *ruleDB) Query(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if name := queryName(sql); name != "StopRuleRuns" {
+		return nil, fmt.Errorf("no query %q in the rules' database", name)
+	}
+	var ids []int64
+	for _, r := range d.rows {
+		if r.group == args[2].(int64) && r.state == notificationrules.RunRunning {
+			r.state = notificationrules.RunStopped
+			ids = append(ids, r.id)
 		}
 	}
-	return out, nil
+	return &idRows{ids: ids}, nil
 }
 
-func (f *planRuleRuns) StopForGroup(context.Context, notificationrules.DBTX, int64, time.Time) error {
-	for _, r := range f.all {
-		r.moments = nil
-	}
-	return nil
-}
-
-func (f *planRuleRuns) Group(_ context.Context, _ notificationrules.DBTX, id int64) (int64, bool, error) {
-	_, ok := f.all[id]
-	return 1, ok, nil
-}
-
-func (f *planRuleRuns) Advance(_ context.Context, _ notificationrules.DBTX, id int64, deadline time.Time,
-	firing bool) (*notificationrules.Due, error) {
-	r := f.all[id]
-	if r == nil || len(r.moments) == 0 || !r.moments[0].At.Equal(deadline) {
-		return nil, nil
-	}
-	m := r.moments[0]
-	r.moments = r.moments[1:]
-	if !firing {
-		r.moments = nil
-		return nil, nil
-	}
-	d := &notificationrules.Due{Mention: m.Mentions > 0, Calls: m.Calls, Again: m.Again, RuleRun: id, User: r.user,
-		Run: r.start.Run, Step: r.start.Step, Importance: r.start.Importance}
-	for _, run := range f.runs.runs {
-		if run.id == r.start.Run {
-			d.Chain, d.ChainName, d.OwningTeam = run.ChainID.Int64, run.ChainName, run.OwningTeamID.Int64
-			if err := json.Unmarshal(run.Sources, &d.Sources); err != nil {
-				return nil, err
-			}
-		}
-	}
-	return d, nil
-}
-
-// due is the rule run whose timer is due first, and its deadline; 0 for none.
-func (f *planRuleRuns) due() (int64, time.Time) {
+// due is the rule run whose timer is due first, the lowest id first, and its deadline; 0 for none.
+func (d *ruleDB) due() (int64, time.Time) {
 	var id int64
 	var at time.Time
-	for _, k := range slices.Sorted(maps.Keys(f.all)) {
-		if r := f.all[k]; len(r.moments) > 0 && (id == 0 || r.moments[0].At.Before(at)) {
-			id, at = k, r.moments[0].At
+	for _, k := range slices.Sorted(maps.Keys(d.timers)) {
+		if t := d.timers[k]; id == 0 || t.Before(at) {
+			id, at = k, t
 		}
 	}
 	return id, at
 }
+
+// scannedRow is a row of the rules' database, or its error.
+type scannedRow struct {
+	vals []any
+	err  error
+}
+
+func (s scannedRow) Scan(dest ...any) error {
+	if s.err != nil {
+		return s.err
+	}
+	for i, d := range dest {
+		reflect.ValueOf(d).Elem().Set(reflect.ValueOf(s.vals[i]))
+	}
+	return nil
+}
+
+// idRows are the ids a statement of the rules' database returns.
+type idRows struct {
+	pgx.Rows
+	ids []int64
+	at  int
+}
+
+func (r *idRows) Next() bool { r.at++; return r.at <= len(r.ids) }
+
+func (r *idRows) Scan(dest ...any) error {
+	*dest[0].(*int64) = r.ids[r.at-1]
+	return nil
+}
+
+func (r *idRows) Close() {}
+
+func (r *idRows) Err() error { return nil }
 
 // answeredTargets are where the engine's Pages go, what answer says for the request, as the play's targets answer.
 type answeredTargets func(groups.PageRequest) []groups.PageTarget
@@ -784,21 +883,24 @@ func playedLines(p Play) []string {
 	return out
 }
 
-// engineLines run the chain 1 of e from its start on the running engine, with its Pages, the runs of the rules and
-// where Pages go as answer says, every timer — of the run and of the rule runs — fired at its deadline until none is
-// left, and are what it made as playedLines say what a play shows: the skips; each Page; each Mention, with the person
-// the dispatcher would record not reached (groups.MentionOutcome over the targets of the Page); each call; each
-// webhook. The steps of the passes of a repeat after its first, which a play folds, are left out with what their rule
-// runs make, and their passes counted at the repeat; each repeat of the chains compared goes back over a wait, so that
-// a step of a folded pass has a time of its own.
-func engineLines(t *testing.T, e *playEnv, answer answeredTargets, start time.Time) ([]string, *fakeRun) {
+// engineLines run the chain 1 of e from its start on the running engine, with its sources as e.q.sources lists them —
+// in the order of ListChainSources —, its Pages, the real runs of the Notification rules over db and where Pages go as
+// answer says, every timer — of the run and of the rule runs — fired at its deadline until none is left, and are what
+// it made as playedLines say what a play shows: the skips; each Page; each Mention, with the person the dispatcher
+// would record not reached (groups.MentionOutcome over the targets of the Page); each call; each webhook. The steps of
+// the passes of a repeat after its first, which a play folds, are left out with what their rule runs make, and their
+// passes counted at the repeat, a repeat still folding when the run reaches MaxStepsPerRun with the passes it made;
+// each repeat of the chains compared goes back over a wait, so that a step of a folded pass has a time of its own.
+func engineLines(t *testing.T, e *playEnv, answer answeredTargets, db *ruleDB, start time.Time) ([]string, *fakeRun) {
 	t.Helper()
-	rules := &planRuleRuns{rules: e.rules, clock: e.clock, runs: e.q, all: map[int64]*planRuleRun{}}
+	rules := notificationrules.New(notificationrules.Config{OrgID: orgID}).Runs(notificationrules.RunsConfig{
+		Business: e.clock, TimersChannel: groups.TimersChannel})
 	pages := NewPages(PagesConfig{OnCalls: e.onCalls, Rules: rules, Targets: answer,
 		Calls: queueingCalls{e.calls}, Business: e.clock})
 	e.runs.pages = pages
-	e.source(1, 0, ConditionAny)
-	e.start(t, groups.ChainStart{All: true})
+	if _, err := e.runs.Start(t.Context(), db, e.g, groups.ChainStart{All: true, At: e.clock.Now()}); err != nil {
+		t.Fatal(err)
+	}
 	run := e.q.runs[0]
 	type firing struct {
 		at       time.Time
@@ -811,7 +913,7 @@ func engineLines(t *testing.T, e *playEnv, answer answeredTargets, start time.Ti
 		if run.state == RunRunning {
 			at = e.q.timers[run.id]
 		}
-		if id, due := rules.due(); id != 0 && (at.IsZero() || due.Before(at)) {
+		if id, due := db.due(); id != 0 && (at.IsZero() || due.Before(at)) {
 			at, rule = due, id
 		}
 		if at.IsZero() {
@@ -819,13 +921,17 @@ func engineLines(t *testing.T, e *playEnv, answer answeredTargets, start time.Ti
 		}
 		e.clock.Set(at)
 		before := len(e.groups.progress)
+		var after func(context.Context)
+		var err error
 		if rule == 0 {
-			e.fire(t, run.id)
+			after, err = e.runs.FireStep(t.Context(), db, run.id, at)
 		} else {
-			after, err := pages.FireRule(t.Context(), e.groups, nil, rule, at)
-			if err != nil || after == nil {
-				t.Fatalf("the rule run %d: %v", rule, err)
-			}
+			after, err = pages.FireRule(t.Context(), e.groups, db, rule, at)
+		}
+		if err != nil || (rule != 0 && after == nil) {
+			t.Fatalf("the timer of run %d, rule run %d: %v", run.id, rule, err)
+		}
+		if after != nil {
 			after(t.Context())
 		}
 		firings = append(firings, firing{at: at, rule: rule, progress: e.groups.progress[before:]})
@@ -855,12 +961,15 @@ func engineLines(t *testing.T, e *playEnv, answer answeredTargets, start time.Ti
 			folding = 0
 		}
 	}
+	if folding != 0 {
+		out = append(out, line(from.Sub(start), int(folding), "repeats", "x"+strconv.Itoa(passes)))
+	}
 	login := func(id int64) string { return "@" + e.q.people[id].Login }
 	for _, f := range firings {
 		origin := func(step int) bool { return decided[stepAt{step, f.at.UnixNano()}] }
 		if f.rule != 0 {
-			r := rules.all[f.rule]
-			origin = func(int) bool { return decided[stepAt{r.start.Step, r.at.UnixNano()}] }
+			r := db.row(f.rule)
+			origin = func(int) bool { return decided[stepAt{int(r.step), r.at.UnixNano()}] }
 		}
 		at := f.at.Sub(start)
 		for _, p := range f.progress {
@@ -920,15 +1029,18 @@ func engineLines(t *testing.T, e *playEnv, answer answeredTargets, start time.Ti
 // Team Pages (teamOf), the calls and their skips (gatewaySkip, contactSkip), the actions of each person's rule at
 // their own moments (notificationrules.Plan), whom a Mention would not reach (groups.MentionOutcome) and the passes of
 // a repeat (repeatTo): a chain played and run over the same fakes, with the Pages, the rules, the gateways and where
-// Pages go wired on both sides and every timer of the run and of the rule runs fired on time, shows the same skips,
-// Pages, Mentions, calls and webhooks at the same moments, the passes of a repeat after its first folded with their
-// count, and runs out when the Alert Group would be Unclaimed. A step whose people's rules Mention nobody at once makes
-// no Page then, on both sides.
+// Pages go wired on both sides — the real runs of the Notification rules (notificationrules.Runs, Start and Advance)
+// on the engine's side and the same rules read by EffectiveAt on the play's, over one rules' database — and every
+// timer of the run and of the rule runs fired on time, shows the same skips, Pages, Mentions, calls and webhooks at the
+// same moments, entry by entry, the passes of a repeat after its first folded with their count, repeats nested and up
+// to MaxStepsPerRun included, and runs out when the Alert Group would be Unclaimed. A step whose people's rules Mention
+// nobody at once makes no Page then, on both sides. A step "Page the whole Team" of a chain with no owning Team that two
+// Teams name Pages the first of them in the order of ListChainSources, whatever order the plays name them in.
 func TestPlayDecidesAsTheEngine(t *testing.T) {
 	// Where Pages go, on both sides: payments-critical, where everyone but petr has an Account link, for people, the
-	// owning Team payments and everyone; nowhere for the Team devops.
+	// owning Team payments, the Team beta and everyone; nowhere for the Teams devops and alpha.
 	answer := answeredTargets(func(r groups.PageRequest) []groups.PageTarget {
-		if r.Team == 2 {
+		if r.Team == 2 || r.Team == teamAlpha {
 			return nil
 		}
 		x := groups.PageTarget{DestinationID: 43, Type: "mattermost", Source: groups.PageSourceRoute}
@@ -941,6 +1053,7 @@ func TestPlayDecidesAsTheEngine(t *testing.T) {
 	})
 	devops := team()
 	devops.TeamID = pgtype.Int8{Int64: 2, Valid: true}
+	byRoute := []PlayChain{{Route: routeInfra}}
 	for _, c := range []struct {
 		name  string
 		level organization.SeverityLevel
@@ -948,15 +1061,21 @@ func TestPlayDecidesAsTheEngine(t *testing.T) {
 		steps []dbgen.SnapshotStepsRow
 		rules map[int64]notificationrules.Set
 		want  []string
+		// owned is whether the chain has the owning Team payments, sources the Teams whose naming runs it in the
+		// order of ListChainSources, none for its Route, and plays the plays of the play.
+		owned   bool
+		sources []int64
+		plays   []PlayChain
 	}{
 		{"skips and waits", organization.SeverityWarning, t0, []dbgen.SnapshotStepsRow{critical(people(22)),
 			workingHours(people(21)), wait(600), page(schedMain), people(23, 24, 22), wait(900), webhookStep(41),
-			webhookStep(42), page(schedSecond)}, nil, nil},
+			webhookStep(42), page(schedSecond)}, nil, nil, true, nil, byRoute},
 		{"in the Working hours, critical", organization.SeverityCritical, t0.Add(-time.Hour),
 			[]dbgen.SnapshotStepsRow{critical(people(22)), workingHours(people(21)), wait(60), webhookStep(45)}, nil,
-			nil},
+			nil, true, nil, byRoute},
 		{"outside them, on Saturday", organization.SeverityCritical, t0.Add(5 * 24 * time.Hour),
-			[]dbgen.SnapshotStepsRow{workingHours(people(21)), wait(3600), workingHours(webhookStep(41))}, nil, nil},
+			[]dbgen.SnapshotStepsRow{workingHours(people(21)), wait(3600), workingHours(webhookStep(41))}, nil, nil,
+			true, nil, byRoute},
 		{"rules, calls, the Team and a repeat", organization.SeverityCritical, t0, []dbgen.SnapshotStepsRow{
 			page(schedMain), people(21, 22, 23), wait(300), gateway(31, call(22, 21)), gateway(32, call(22)), team(),
 			devops, everyone("here"), wait(600), repeat(1, 2), webhookStep(41)},
@@ -987,7 +1106,34 @@ func TestPlayDecidesAsTheEngine(t *testing.T) {
 				"+5 6 page team(" + teamPay + ")",
 				"+5 7 skipped no_mention_possible",
 				"+5 8 page everyone(here)",
-			}},
+			}, true, nil, byRoute},
+		// A repeat nested in the pass of another, each going back over a wait: the passes of each after its first
+		// folded, the inner one's passes inside the outer one's folded with them.
+		{"nested repeats", organization.SeverityCritical, t0, []dbgen.SnapshotStepsRow{people(22), wait(60),
+			repeat(1, 1), wait(120), repeat(1, 2), webhookStep(41)}, nil, []string{
+			"+0 1 page important @ivan",
+			"+0 1 mention important @ivan",
+			"+1 3 repeats x1",
+			"+4 5 repeats x2",
+			"+5 1 mention important @ivan",
+			"+12 6 webhook " + destHook,
+		}, true, nil, byRoute},
+		// Repeats nested three deep run until MaxStepsPerRun: the outermost one is still folding when the run reaches
+		// it, with the passes it made by then.
+		{"the step limit", organization.SeverityWarning, t0, []dbgen.SnapshotStepsRow{people(22), wait(60),
+			repeat(1, 10), repeat(1, 10), repeat(1, 10)}, nil, []string{
+			"+0 1 page important @ivan",
+			"+0 1 mention important @ivan",
+			"+1 3 repeats x10",
+			"+11 4 repeats x10",
+			"+121 5 repeats x10",
+			"+5 1 mention important @ivan",
+		}, true, nil, byRoute},
+		// A chain with no owning Team that the Teams alpha and beta both name: ListChainSources gives its run beta (4)
+		// before alpha (9), so its step "Page the whole Team" Pages beta, though the plays name alpha first.
+		{"two Teams", organization.SeverityWarning, t0, []dbgen.SnapshotStepsRow{team(), wait(60)}, nil, []string{
+			"+0 1 page team(" + teamBetaID + ")",
+		}, false, []int64{teamBeta, teamAlpha}, []PlayChain{{Team: teamAlphaID}, {Team: teamBetaID}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newPlayEnv(t)
@@ -995,12 +1141,31 @@ func TestPlayDecidesAsTheEngine(t *testing.T) {
 			e.g.Severity = c.level
 			e.onCalls.onCall[schedMain], e.onCalls.onCall[schedSecond] = 22, 0
 			e.targets.answer = answer
-			maps.Copy(e.rules.sets, c.rules)
-			chain := e.playable(1, "payments", true, c.steps...)
-			p := e.play(t, string(c.level), c.at, PlayChain{Chain: chain, Route: routeInfra})
+			e.store.teams = append(e.store.teams, fakeTeam{id: teamAlpha, publicID: teamAlphaID, name: "alpha",
+				slug: "alpha"}, fakeTeam{id: teamBeta, publicID: teamBetaID, name: "beta", slug: "beta"})
+			// Both sides read the same rules through the real notificationrules.Runs.
+			db := &ruleDB{sets: c.rules, runs: e.q, timers: map[int64]time.Time{}}
+			e.player.rules = notificationrules.New(notificationrules.Config{OrgID: orgID}).Runs(
+				notificationrules.RunsConfig{Business: e.clock})
+			e.player.read = func(_ context.Context, f func(DBTX, playQueries) error) error {
+				return f(db, e.pq)
+			}
+			chain := e.playable(1, "payments", c.owned, c.steps...)
+			plays := slices.Clone(c.plays)
+			for i := range plays {
+				plays[i].Chain = chain
+			}
+			for _, id := range c.sources {
+				e.store.teamRefs = append(e.store.teamRefs, fakeTeamRef{chain: 1, team: id, condition: ConditionAny})
+				e.source(1, id, ConditionAny)
+			}
+			if len(c.sources) == 0 {
+				e.source(1, 0, ConditionAny)
+			}
+			p := e.play(t, string(c.level), c.at, plays...)
 			played := playedLines(p)
-			engine, run := engineLines(t, e, answer, c.at)
-			if len(engine) < 2 {
+			engine, run := engineLines(t, e, answer, db, c.at)
+			if len(engine) == 0 {
 				t.Fatalf("the engine made %v", engine)
 			}
 			t.Logf("the engine and the play:\n%s", strings.Join(engine, "\n"))
@@ -1049,8 +1214,9 @@ func TestPlayRefusals(t *testing.T) {
 			t.Errorf("%+v: %s %s", c.plays, f.Pointer, f.Code)
 		}
 	}
+	// Named Team first, the sources are the Route's, then the Team's, as ListChainSources gives them to a run.
 	p := e.play(t, "warning", t0, PlayChain{Chain: chain, Team: teamDev}, PlayChain{Chain: chain, Route: routeInfra})
-	if got := lines(p); len(got) != 3 || !slices.Equal(e.targets.asked, []string{"route 2 teams [2] warning [team2 route0]"}) {
+	if got := lines(p); len(got) != 3 || !slices.Equal(e.targets.asked, []string{"route 2 teams [2] warning [route0 team2]"}) {
 		t.Errorf("a chain of a Team and the Route: %v %v", got, e.targets.asked)
 	}
 	if p := e.play(t, "warning", t0); len(p.Moments) != 0 || p.UnclaimedAt != nil {
@@ -1150,14 +1316,16 @@ func (t *fakeTx) Rollback(context.Context) error {
 	return nil
 }
 
-// TestPlayReadOnly is C-42.FR-9: a play runs in a transaction made read-only by its first statement and rolled back,
-// whatever it read; a transaction that cannot begin or be made read-only fails the play before any read.
+// TestPlayReadOnly is C-42.FR-9: a play runs in a transaction made read-only and REPEATABLE READ, one snapshot for all
+// its reads, by its first statement and rolled back, whatever it read; a transaction that cannot begin or be made
+// read-only fails the play before any read.
 func TestPlayReadOnly(t *testing.T) {
 	b := &fakeBeginner{}
 	read := readOnlyOn(b)
 	called := false
 	if err := read(t.Context(), func(DBTX, playQueries) error { called = true; return nil }); err != nil || !called ||
-		!slices.Equal(b.statements, []string{"SET TRANSACTION READ ONLY"}) || b.rolledBack != 1 {
+		!slices.Equal(b.statements, []string{"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"}) ||
+		b.rolledBack != 1 {
 		t.Errorf("%v %v %v %d", err, called, b.statements, b.rolledBack)
 	}
 	errBoom := errors.New("boom")

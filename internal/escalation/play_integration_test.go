@@ -25,17 +25,23 @@ import (
 	"github.com/muster-io/muster/internal/notificationrules"
 )
 
-// writingRules are the Notification rules of the people as a run takes them, read in the transaction of the play;
-// with write set, each read first tries to change the Organization through that transaction, and keeps the error.
+// writingRules are the Notification rules of the people as a run takes them, read in the transaction of the play,
+// whose isolation level and access mode each read keeps; with write set, each read first tries to change the
+// Organization through that transaction, and keeps the error.
 type writingRules struct {
 	inner *notificationrules.Runs
 	orgID int64
 	write bool
 	err   error
+	mode  string
 }
 
 func (w *writingRules) EffectiveAt(ctx context.Context, db notificationrules.DBTX, userID int64, importance string) (
 	[]notificationrules.Action, error) {
+	if err := db.QueryRow(ctx, `SELECT current_setting('transaction_isolation') || ' ' ||
+		current_setting('transaction_read_only')`).Scan(&w.mode); err != nil {
+		return nil, err
+	}
 	if w.write {
 		if _, w.err = db.Exec(ctx, `UPDATE organizations SET name = name || '!' WHERE id = $1`, w.orgID); w.err != nil {
 			return nil, w.err
@@ -96,7 +102,8 @@ func playLines(p escalation.Play) []string {
 // the Alert Group would be Unclaimed at "+10 min". The chain payments of the Team payments, which has no Destination,
 // Pages in the Route's, and its step for critical only is skipped for a warning. Playing writes no row of a run, a
 // step, a rule run, a Page, a call, a timer, a Timeline entry or the Audit log and leaves the business clock as it
-// was; a write in its transaction fails with read_only_sql_transaction and fails the play.
+// was; it reads in one REPEATABLE READ snapshot, and a write in its transaction fails with read_only_sql_transaction
+// and fails the play.
 func TestIntegrationPlay(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		e := setupRuns(t, s)
@@ -143,6 +150,10 @@ func TestIntegrationPlay(t *testing.T) {
 		}
 		if got := playLines(p); !slices.Equal(got, want) {
 			t.Errorf("the timeline:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		// Every read of the play sees one snapshot, in a read-only transaction.
+		if rules.mode != "repeatable read on" {
+			t.Errorf("the transaction of the play: %q", rules.mode)
 		}
 		if p.UnclaimedAt == nil || !p.UnclaimedAt.Equal(t0.Add(10*time.Minute)) {
 			t.Errorf("unclaimed at %v", p.UnclaimedAt)
