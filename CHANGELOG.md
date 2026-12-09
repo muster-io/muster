@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.4](https://github.com/muster-io/muster/compare/v0.2.3...v0.2.4) (2026-12-09)
+
+
+### Features
+
+* **destinations:** add step-by-step test runs for bridge and outgoing webhook destinations ([#947](https://github.com/muster-io/muster/issues/947)) ([5afc74c](https://github.com/muster-io/muster/commit/5afc74c859e20591c0201797293c9ba65ffd6f37))
+* **destinations:** add step-by-step test runs for telegram and slack destinations ([#946](https://github.com/muster-io/muster/issues/946)) ([d8e47e1](https://github.com/muster-io/muster/commit/d8e47e167020dfd8fbc23bff8a7d0f113069edbf))
+* **destinations:** add step-by-step test runs of a destination with the people each step would mention ([#895](https://github.com/muster-io/muster/issues/895)) ([05f0c49](https://github.com/muster-io/muster/commit/05f0c4953faebc552065eec92b6a0fbd955ba92a))
+
 ## [0.2.3](https://github.com/muster-io/muster/compare/v0.2.2...v0.2.3) (2026-12-09)
 
 
