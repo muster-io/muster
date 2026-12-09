@@ -27,6 +27,7 @@ files_touched:
   - internal/groups/dispatcher.go
   - internal/groups/dispatcher_test.go
   - internal/groups/grouping.go
+  - internal/groups/bulk.go
   - internal/groups/read.go
   - internal/groups/query.sql
   - internal/groups/groups_integration_test.go
@@ -34,6 +35,8 @@ files_touched:
   - internal/api/commands_test.go
   - internal/api/alertgroups.go
   - internal/api/alertgroups_test.go
+  - internal/api/server.go
+  - internal/api/server_test.go
   - internal/delivery/enqueue.go
   - internal/delivery/enqueue_test.go
   - internal/metrics/catalogue.go
@@ -144,7 +147,9 @@ issue: 809
   `attach` where the status is not resolved and the Alert Group is not attached and has no attached Alert Groups, and
   `detach` where it is attached, to a caller with the Permission; an attached Alert Group offers only `add_note` and
   `detach` (C-10.FR-16 as revised). The Audit log types `alert_group.attached` and `alert_group.detached` follow the
-  other Commands' types, on the Alert Group, with the main Alert Group in their details.
+  other Commands' types, on the Alert Group, with the main Alert Group in their details. `bulk.go` lists `attach` and
+  `detach` among the Commands without a bulk form until S-206 adds the bulk Attach, and `internal/api/server.go` marks
+  `attachAlertGroup` and `detachAlertGroup` implemented, which answered `501` before.
 - **What Attach does to the status** (C-37.FR-4): the Alert Group takes the main Alert Group's status, Owner and Snooze
   end in the same transition, through the same fields a Takeover or a Snooze sets, so that the checks of the table
   (`alert_groups_owner_check`, `alert_groups_snooze_check`) hold; it clears the Assignees when it takes a status other
@@ -189,14 +194,17 @@ issue: 809
 ## Verification
 
 ```sh
-make dev > dev.log 2>&1 &
+# muster dev on a database of its own on the development PostgreSQL, so that the shared one is not migrated past what
+# the other branches know: MUSTER_DATABASE_URL=postgres://muster:muster@127.0.0.1:55432/<db>?sslmode=disable
+make build && ./bin/muster dev > dev.log 2>&1 &
 API=localhost:8080/api/v1; CLK=localhost:8082/_dev/clock   # A: Admin; I: Ivan (Responder); V: a Viewer's token; AG1287, AG1288, AG1290 the public ids of three firing Alert Groups on two Routes
-curl -s -H "$I" -X POST $API/alert-groups/$AG1288/attach -d "{\"main_alert_group_id\":\"$AG1287\"}" | jq -c '{n: .number, a: .attached_to.number, ac: .allowed_commands}'
+# the Commands answer a CommandResult: the Alert Group is .alert_group
+curl -s -H "$I" -X POST $API/alert-groups/$AG1288/attach -d "{\"main_alert_group_id\":\"$AG1287\"}" | jq -c '{n: .alert_group.number, a: .alert_group.attached_to.number, ac: .alert_group.allowed_commands}'
 # {"n":1288,"a":1287,"ac":["add_note","detach"]}
 curl -s -H "$A" $API/alert-groups/$AG1287 | jq -c '{attached_count, allowed: .allowed_commands}'     # {"attached_count":1,...}  (an Alert Group with attached ones is not offered attach)
-curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=status" | jq -c '[.items[] | {e: .event, l: .loudness, m: .mentions, main: .main_alert_group.number}] | last'
+curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=status&order=asc" | jq -c '[.items[] | {e: .event, l: .loudness, m: .mentions, main: .main_alert_group.number}] | last'
 # {"e":"attached","l":"quiet","m":[],"main":1287}
-curl -s -H "$A" "$API/alert-groups/$AG1287/timeline?kind=system" | jq -c '[.items[].event] | last'  # "alert_group_attached"
+curl -s -H "$A" "$API/alert-groups/$AG1287/timeline?kind=system&order=asc" | jq -c '[.items[].event] | last'  # "alert_group_attached"
 curl -s -H "$A" "$API/audit-log?limit=5" | jq -c '[.items[].action] | map(select(startswith("alert_group.")))'   # ["alert_group.attached"]
 # refusals, in order
 curl -s -H "$I" -X POST $API/alert-groups/$AG1287/attach -d "{\"main_alert_group_id\":\"$AG1287\"}" | jq -c '{status, code}'   # {"status":409,"code":"attach_to_itself"}
@@ -206,16 +214,18 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "$V" -X POST $API/alert-groups/$AG12
 curl -s -H "$I" -X POST $API/alert-groups/$AG1290/detach | jq -c '{status, code}'                      # {"status":409,"code":"not_attached"}
 # the main Alert Group is acknowledged; a later attach takes its status and Owner
 curl -s -H "$I" -X POST $API/alert-groups/$AG1287/acknowledge > /dev/null
-curl -s -H "$I" -X POST $API/alert-groups/$AG1290/attach -d "{\"main_alert_group_id\":\"$AG1287\"}" | jq -c '{status, owner: .owner.login}'   # {"status":"acknowledged","owner":"ivan"}
+curl -s -H "$I" -X POST $API/alert-groups/$AG1290/attach -d "{\"main_alert_group_id\":\"$AG1287\"}" | jq -c '{status: .alert_group.status, owner: .alert_group.owner.login}'   # {"status":"acknowledged","owner":"ivan"}
 # Detach keeps it
-curl -s -H "$I" -X POST $API/alert-groups/$AG1290/detach | jq -c '{status, owner: .owner.login, a: .attached_to}'   # {"status":"acknowledged","owner":"ivan","a":null}
+curl -s -H "$I" -X POST $API/alert-groups/$AG1290/detach | jq -c '{status: .alert_group.status, owner: .alert_group.owner.login, a: .alert_group.attached_to}'   # {"status":"acknowledged","owner":"ivan","a":null}
 # the limit: alert_group.attach_max is built in (100) and no environment variable changes it (ADR-0010), so attach 99 more
 # firing Alert Groups to #1287 in a loop (the e2e test does the same), which makes 100 with #1288; the next attach is refused
 curl -s -H "$I" -X POST $API/alert-groups/$AG_101/attach -d "{\"main_alert_group_id\":\"$AG1287\"}" | jq -c '{status, code}'   # {"status":409,"code":"attach_limit_reached"}
-psql "$MUSTER_DB" -c "select number, attached_to_id is not null as attached from alert_groups order by number"
+psql "$MUSTER_DATABASE_URL" -c "select number, attached_to_id is not null as attached from alert_groups order by number"
 ```
 
-`test/e2e/attach_detach_test.go` repeats these checks and adds the order of the checks over every pair, a Service account
+`test/e2e/attach_detach_test.go` repeats these checks and adds the order of the checks over the pairs whose states exist
+without the following of S-203 (a resolved Alert Group still attached, say, waits for it; every pair is
+`attach_test.go`'s), a Service account
 that attaches, the crossing Attaches, the limit (100 attached, the 101st refused), an Alert Group of another Route and
 Integration, and the Audit log and Timeline entries of each row; `attach_test.go` proves the limit as well, with the
 setting read at the moment of the Attach.
