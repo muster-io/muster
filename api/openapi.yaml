@@ -6812,8 +6812,9 @@ paths:
         Destination names and, where the source''s Route delivers to the Teams from the label and runs their chains
         (for the example of a Destination that no Route names, where any Route does), each chain that a Team naming
         this Destination names, whose Severity condition the Severity level meets; and of those only a chain with a
-        step that Pages by Mention whose Pages would be made in the Threads of this Destination, so that a chain that
-        Pages only through a gateway, or only in other Destinations, is not offered. Each offer names its chain, its
+        step that Pages by Mention, whose own Severity condition the Severity level meets, whose Pages would be made in
+        the Threads of this Destination, so that a chain that Pages only through a gateway, only in other
+        Destinations or only at another Severity level, is not offered. Each offer names its chain, its
         origin — the Route or the Team, whose id a play takes as `route_id` or `team_id` — and every Destination whose
         Threads its Pages would be made in, by name; a chain that several Routes or Teams name is offered once from
         each. The offers assume that the Alert Group reaches the Route, as the Destination''s Route preview does: a
@@ -6821,7 +6822,9 @@ paths:
         `testDestination` takes it, flattened into `source_kind` and `source_alert_group_id`, whether or not a
         step-by-step test of the Destination is going on; the Severity level is the source''s when it is left out. The
         offers read the Routes, the Teams, the chains and their Destinations as they are, in a read-only transaction,
-        and store nothing; they are complete and not paginated.'
+        and store nothing; they are complete and not paginated. Each candidate chain is resolved as a play resolves it,
+        with a read of where its Pages would go for each kind of Page, so one listing costs a few reads per chain that
+        the Routes and Teams naming this Destination name, and only a holder of `destinations:test` may ask for it.'
       x-permission: destinations:test
       x-listener: app
       security:
@@ -6889,7 +6892,8 @@ paths:
         as the Destination it would send `escalation_webhook` to; and when the Alert Group would become Unclaimed. The
         source is taken as `testDestination` takes it, and the Severity level is the source''s when it is left out;
         the Destination only chooses the source''s Routes. Playing is only a computation: it runs in a read-only
-        transaction, stores nothing — no run, step, timer, Page, Notification rule run or call —, sends nothing
+        transaction that sees the configuration in one snapshot, the offers it plays included, as it is when the play
+        is made, stores nothing — no run, step, timer, Page, Notification rule run or call —, sends nothing
         through a messenger, an outgoing webhook or a Notification gateway, records no Timeline entry, makes no
         Assignee, counts in no metric, moves neither the business nor the development clock, posts nothing in the
         Thread of any Test message of a step-by-step test, and is not recorded in the Audit log. A chain that does not
