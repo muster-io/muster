@@ -23,7 +23,7 @@ export interface TestRunRequest {
   duration_ms: number;
   error_class: DeliveryErrorClass;
   /**
-     * What failed, in English. Secrets, the Signing secret and tokens are masked.
+     * What failed, in English, or, with `error_class` `none` and no `request`, why the request was not sent, as the Thread reply of a Telegram Destination without a discussion group, which delivery sends no Thread replies either. Secrets, the Signing secret and tokens are masked.
      * @nullable
      */
   error?: string | null;

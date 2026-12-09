@@ -38,12 +38,14 @@ type TestRenderer interface {
 	TestRoot(src *messages.Source, markup messages.Markup, destination string) messages.Rendered
 }
 
-// Tester is the Destination test and the preview of Slack Destinations, on the interactive path Path, the test within
-// Budget (delivery.interactive_budget; zero is delivery.InteractiveBudget), timed on the real clock Real.
+// Tester is the Destination test, the preview and the steps of the test runs of Slack Destinations (teststeps.go), on
+// the interactive path Path, each request within Budget (delivery.interactive_budget; zero is
+// delivery.InteractiveBudget), timed on the real clock Real. Steps renders the messages of a step of a run.
 type Tester struct {
 	Adapter  *Adapter
 	Path     Path
 	Renderer TestRenderer
+	Steps    StepRenderer
 	Budget   time.Duration
 	Real     clock.Clock
 }
@@ -169,7 +171,13 @@ func (t *Tester) Preview(ctx context.Context, in delivery.TestInput) ([]delivery
 // postRequest is the chat.postMessage call of o as a test or a preview shows it: the body as the client sends it, the
 // bot token masked.
 func postRequest(tg Target, o outgoing) *delivery.TestRequest {
-	r := &delivery.TestRequest{Method: http.MethodPost, URL: tg.Client.Base() + "chat.postMessage",
+	return callRequest(tg, "chat.postMessage", o)
+}
+
+// callRequest is the call of the chat method with o as a test or a step of a test run shows it: the body as the client
+// sends it, the bot token masked.
+func callRequest(tg Target, method string, o outgoing) *delivery.TestRequest {
+	r := &delivery.TestRequest{Method: http.MethodPost, URL: tg.Client.Base() + method,
 		Headers: [][2]string{{"Authorization", "Bearer " + redacted},
 			{"Content-Type", "application/json; charset=utf-8"}}}
 	if b, err := json.Marshal(o.args()); err == nil {

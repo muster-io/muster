@@ -39,6 +39,9 @@ type fakeRuns struct {
 	loud     []string
 	fail     map[string]error
 	locked   []string
+	// absent are the Users outside the discussion group of every Telegram Destination, read absentReads times.
+	absent      []int64
+	absentReads int
 	// deadlines are the deadlines of the transactions that inserted or locked a run, zero for none.
 	deadlines []time.Time
 }
@@ -182,6 +185,18 @@ func (f *fakeRuns) GetTestRunRouteLoudEvents(context.Context, dbgen.GetTestRunRo
 		return nil, pgx.ErrNoRows
 	}
 	return f.loud, nil
+}
+
+func (f *fakeRuns) GetTestRunAbsentUsers(_ context.Context, arg dbgen.GetTestRunAbsentUsersParams) ([]int64,
+	error) {
+	if err := f.fail["Absent"]; err != nil {
+		return nil, err
+	}
+	if arg.OrgID != 1 {
+		return nil, pgx.ErrNoRows
+	}
+	f.absentReads++
+	return f.absent, nil
 }
 
 func (f *fakeRuns) InsertAuditEntry(ctx context.Context, arg auditdb.InsertAuditEntryParams) error {
@@ -547,6 +562,48 @@ func TestTestRunLoudness(t *testing.T) {
 	if _, err := e.tr.Create(t.Context(), saver, "DSAAAAAAAAAAA1", Source{Kind: SourceAlertGroup,
 		AlertGroupID: "AGAAAAAAAAAA21"}, ""); !errors.Is(err, errBoom) {
 		t.Errorf("failed loud events %v", err)
+	}
+}
+
+// TestTestRunDiscussionGroup is C-42.FR-4 and AC-4 for a Telegram Destination, whose Stepper the registry has like
+// Mattermost's: the people its last check saw outside the discussion group are read for each Loud step whose Mentions
+// stand in its Thread reply — New Alert, the Reminder, the Takeover — and never for created or a Quiet step, nor for a
+// Mattermost Destination; the Owner among them would be mentioned by nobody, not_in_discussion_group; a failed read
+// fails the step.
+func TestTestRunDiscussionGroup(t *testing.T) {
+	e := newRunEnv(t)
+	e.tr.steppers[TypeTelegram] = e.stepper
+	e.runs.absent = []int64{1}
+	mm, err := e.tr.Create(t.Context(), saver, "DSAAAAAAAAAAA1", Source{Kind: SourceExample}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := e.step(t, mm.PublicID); st.Name != messages.StepNewAlert || e.runs.absentReads != 0 {
+		t.Errorf("a step of a mattermost destination read the discussion group: %d", e.runs.absentReads)
+	}
+	run, err := e.tr.Create(t.Context(), saver, "DSAAAAAAAAAAA2", Source{Kind: SourceExample}, "")
+	if err != nil || e.runs.absentReads != 0 {
+		t.Fatalf("created %+v %v, %d reads", run, err, e.runs.absentReads)
+	}
+	var steps []TestRunStep
+	for range 3 {
+		st, err := e.tr.Step(t.Context(), saver, "DSAAAAAAAAAAA2", run.PublicID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		steps = append(steps, st)
+	}
+	reminder := steps[2]
+	if e.runs.absentReads != 2 || steps[1].WouldMention != nil || reminder.Name != messages.StepReminder ||
+		len(reminder.WouldMention.Entries) != 1 || reminder.WouldMention.Entries[0] != (WouldMentionEntry{
+		Kind: WouldOwner, Name: "anna.mm", Reason: ReasonNotInDiscussionGroup}) ||
+		e.stepper.ins[len(e.stepper.ins)-1].WouldMention != "" {
+		t.Errorf("%d reads, reminder %+v, input %+v", e.runs.absentReads, reminder.WouldMention,
+			e.stepper.ins[len(e.stepper.ins)-1])
+	}
+	e.runs.fail["Absent"] = errBoom
+	if _, err := e.tr.Step(t.Context(), saver, "DSAAAAAAAAAAA2", run.PublicID); !errors.Is(err, errBoom) {
+		t.Errorf("a failed read: %v", err)
 	}
 }
 

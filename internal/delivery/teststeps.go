@@ -5,8 +5,13 @@ package delivery
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/muster-io/muster/internal/delivery/dbgen"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messages"
@@ -106,6 +111,24 @@ type StepInput struct {
 	People       messages.TestPeople
 	MessageRef   string
 	WouldMention string
+}
+
+// PostCopy is the id of the automatic copy of the channel post p.PostID of the channel p.ChannelChatID in the
+// discussion group p.DiscussionChatID, as the update path of the Connection p.ConnectionID learned it into the copy
+// buffer (copies.go): the Thread reply of a step of a Telegram test run goes under it, as a Thread reply of delivery
+// does. It is false while the copy is not known, or when the copy known is in another discussion group. It only reads.
+func (s *Service) PostCopy(ctx context.Context, p Copy) (int64, bool, error) {
+	c, err := s.store.q().GetPostCopy(ctx, dbgen.GetPostCopyParams{OrgID: s.orgID, ConnectionID: p.ConnectionID,
+		ChannelChatID: p.ChannelChatID, ChannelMessageID: p.PostID})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return 0, false, nil
+	case err != nil:
+		return 0, false, fmt.Errorf("read the copy of post %d: %w", p.PostID, err)
+	case c.DiscussionChatID != p.DiscussionChatID:
+		return 0, false, nil
+	}
+	return c.CopyMessageID, true, nil
 }
 
 // StepButton is a button the Test message shows after a step (TestMessageButton): on the Root message or on the step's

@@ -5026,14 +5026,15 @@ func (e WouldMentionKind) Valid() bool {
 
 // Defines values for WouldMentionReason.
 const (
-	WouldMentionReasonDeleted            WouldMentionReason = "deleted"
-	WouldMentionReasonExamplePerson      WouldMentionReason = "example_person"
-	WouldMentionReasonLessThannil        WouldMentionReason = "<nil>"
-	WouldMentionReasonMentionUnavailable WouldMentionReason = "mention_unavailable"
-	WouldMentionReasonNoAccountLink      WouldMentionReason = "no_account_link"
-	WouldMentionReasonNoOnCall           WouldMentionReason = "no_on_call"
-	WouldMentionReasonNoTeamMention      WouldMentionReason = "no_team_mention"
-	WouldMentionReasonNoTeams            WouldMentionReason = "no_teams"
+	WouldMentionReasonDeleted              WouldMentionReason = "deleted"
+	WouldMentionReasonExamplePerson        WouldMentionReason = "example_person"
+	WouldMentionReasonLessThannil          WouldMentionReason = "<nil>"
+	WouldMentionReasonMentionUnavailable   WouldMentionReason = "mention_unavailable"
+	WouldMentionReasonNoAccountLink        WouldMentionReason = "no_account_link"
+	WouldMentionReasonNoOnCall             WouldMentionReason = "no_on_call"
+	WouldMentionReasonNoTeamMention        WouldMentionReason = "no_team_mention"
+	WouldMentionReasonNoTeams              WouldMentionReason = "no_teams"
+	WouldMentionReasonNotInDiscussionGroup WouldMentionReason = "not_in_discussion_group"
 )
 
 // Valid indicates whether the value is a known member of the WouldMentionReason enum.
@@ -5054,6 +5055,8 @@ func (e WouldMentionReason) Valid() bool {
 	case WouldMentionReasonNoTeamMention:
 		return true
 	case WouldMentionReasonNoTeams:
+		return true
+	case WouldMentionReasonNotInDiscussionGroup:
 		return true
 	default:
 		return false
@@ -11466,7 +11469,7 @@ type TestMessageButtonMessage string
 type TestRunRequest struct {
 	DurationMs int `json:"duration_ms"`
 
-	// Error What failed, in English. Secrets, the Signing secret and tokens are masked.
+	// Error What failed, in English, or, with `error_class` `none` and no `request`, why the request was not sent, as the Thread reply of a Telegram Destination without a discussion group, which delivery sends no Thread replies either. Secrets, the Signing secret and tokens are masked.
 	Error nullable.Nullable[string] `json:"error,omitempty"`
 
 	// ErrorClass How a delivery attempt ended. `limited`: no limiter token was free within `delivery.interactive_budget`, so nothing was sent (a test only; the attempt did not reach the remote side).
@@ -12357,7 +12360,7 @@ type WouldMentionEntry struct {
 	// Name The name it would mention — a username, a group, a Team mention or the word of everyone, without `@` — or, when it would mention nobody, what the entry names.
 	Name string `json:"name"`
 
-	// Reason Why the entry would mention nobody, null when it would mention `name`: `no_account_link` — the person has no linked account in the Destination's Identity space; `deleted` — the User or the Team was deleted; `no_team_mention` — the Team has no Team mention for the Destination's Connection; `no_on_call` — the Team's main Schedule has nobody on call now; `no_teams` — the source has no Teams for a target from the label; `example_person` — the Owner is one of the example people a test made up; `mention_unavailable` — the Destination's Connection cannot mention the target now, for the `unavailable_reason` its Mention entry shows.
+	// Reason Why the entry would mention nobody, null when it would mention `name`: `no_account_link` — the person has no linked account in the Destination's Identity space; `deleted` — the User or the Team was deleted; `no_team_mention` — the Team has no Team mention for the Destination's Connection; `no_on_call` — the Team's main Schedule has nobody on call now; `no_teams` — the source has no Teams for a target from the label; `example_person` — the Owner is one of the example people a test made up; `mention_unavailable` — the Destination's Connection cannot mention the target now, for the `unavailable_reason` its Mention entry shows, such as a Slack user group without `usergroups:read` (`usergroups_read_missing`) or a group in Telegram; `not_in_discussion_group` — the last Destination check of a Telegram Destination saw the person outside the discussion group of its channel, where the step's Thread reply would mention them.
 	Reason nullable.Nullable[WouldMentionReason] `json:"reason"`
 
 	// Team The Team an On-call or a target from the label is of, by name; null otherwise.
@@ -12367,7 +12370,7 @@ type WouldMentionEntry struct {
 // WouldMentionKind Whom a Loud step would mention: everyone in the chat (`everyone`), a person (`user`), a messenger group (`group`), a Team by its Team mention (`team`), the On-call of a Team (`on_call`), and the Owner of a Reminder (`owner`) and the previous Owner of a Takeover (`previous_owner`), whom L1 mentions whatever the Mention entries.
 type WouldMentionKind string
 
-// WouldMentionReason Why the entry would mention nobody, null when it would mention `name`: `no_account_link` — the person has no linked account in the Destination's Identity space; `deleted` — the User or the Team was deleted; `no_team_mention` — the Team has no Team mention for the Destination's Connection; `no_on_call` — the Team's main Schedule has nobody on call now; `no_teams` — the source has no Teams for a target from the label; `example_person` — the Owner is one of the example people a test made up; `mention_unavailable` — the Destination's Connection cannot mention the target now, for the `unavailable_reason` its Mention entry shows.
+// WouldMentionReason Why the entry would mention nobody, null when it would mention `name`: `no_account_link` — the person has no linked account in the Destination's Identity space; `deleted` — the User or the Team was deleted; `no_team_mention` — the Team has no Team mention for the Destination's Connection; `no_on_call` — the Team's main Schedule has nobody on call now; `no_teams` — the source has no Teams for a target from the label; `example_person` — the Owner is one of the example people a test made up; `mention_unavailable` — the Destination's Connection cannot mention the target now, for the `unavailable_reason` its Mention entry shows, such as a Slack user group without `usergroups:read` (`usergroups_read_missing`) or a group in Telegram; `not_in_discussion_group` — the last Destination check of a Telegram Destination saw the person outside the discussion group of its channel, where the step's Thread reply would mention them.
 type WouldMentionReason string
 
 // AccountLinkId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.

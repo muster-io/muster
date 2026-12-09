@@ -267,6 +267,27 @@ func (q *Queries) GetDestinationTestRun(ctx context.Context, arg GetDestinationT
 	return i, err
 }
 
+const getTestRunAbsentUsers = `-- name: GetTestRunAbsentUsers :one
+SELECT coalesce(telegram_absent_user_ids, '{}')::bigint[] AS absent_user_ids
+FROM destinations
+WHERE org_id = $1 AND id = $2
+`
+
+type GetTestRunAbsentUsersParams struct {
+	OrgID int64
+	ID    int64
+}
+
+// GetTestRunAbsentUsers reads the Users whom the last Destination check of a Telegram Destination saw outside its
+// discussion group (C-27.FR-8), whom a Mention in a Thread reply does not reach (F-014): none before a check, and none
+// for another type.
+func (q *Queries) GetTestRunAbsentUsers(ctx context.Context, arg GetTestRunAbsentUsersParams) ([]int64, error) {
+	row := q.db.QueryRow(ctx, getTestRunAbsentUsers, arg.OrgID, arg.ID)
+	var absent_user_ids []int64
+	err := row.Scan(&absent_user_ids)
+	return absent_user_ids, err
+}
+
 const getTestRunRoute = `-- name: GetTestRunRoute :one
 SELECT r.language, r.loud_events
 FROM route_destinations rd

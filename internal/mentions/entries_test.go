@@ -364,6 +364,9 @@ func TestEntries(t *testing.T) {
 				if !m.Linked {
 					n += "(unlinked)"
 				}
+				if (m.Kind == TargetUser) != (m.UserID != 0) {
+					n += "(no user id)"
+				}
 				names = append(names, n)
 			}
 			parts = append(parts, p+"="+strings.Join(names, "+"))

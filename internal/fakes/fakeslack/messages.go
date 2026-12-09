@@ -67,7 +67,8 @@ var blockTypes = []string{"section", "context", "actions", "header", "divider", 
 
 // Message is a message of a channel as GET /_fake/messages lists it: the app and channel it is in, its `ts`, its user,
 // its text, its blocks and attachments as sent — an empty list when none were — whether it asked for unfurling, its
-// subtype (tombstone for a deleted root with replies), its last edit and its Thread replies, in order.
+// subtype (tombstone for a deleted root with replies), its last edit, every edit in the order they came, and its Thread
+// replies, in order.
 type Message struct {
 	App         string          `json:"app"`
 	Channel     string          `json:"channel"`
@@ -80,7 +81,18 @@ type Message struct {
 	UnfurlMedia *bool           `json:"unfurl_media"`
 	Subtype     string          `json:"subtype"`
 	Edited      *Edited         `json:"edited"`
+	Edits       []Edit          `json:"edits"`
 	Replies     []Reply         `json:"replies"`
+}
+
+// Edit is one chat.update of a message: the `ts` of the edit, who made it, and the text, blocks and attachments the
+// message had after it.
+type Edit struct {
+	TS          string          `json:"ts"`
+	User        string          `json:"user"`
+	Text        string          `json:"text"`
+	Blocks      json.RawMessage `json:"blocks"`
+	Attachments json.RawMessage `json:"attachments"`
 }
 
 // Reply is a Thread reply of a Message: its `ts`, the `ts` of its root, its user, text, blocks and attachments as sent,
@@ -123,6 +135,7 @@ type stored struct {
 	tombstone bool
 	broadcast bool
 	edited    *Edited
+	edits     []Edit
 	threadTS  string
 	replies   []*stored
 }
@@ -193,7 +206,7 @@ func (f *Fake) Messages(app, channel string) []Message {
 		m := e.m
 		msg := Message{App: e.k.app, Channel: e.k.channel, TS: m.ts, User: m.user, Text: m.text, Blocks: m.blocks,
 			Attachments: m.attachments, UnfurlLinks: m.unfurlLinks, UnfurlMedia: m.unfurlMedia, Edited: m.edited,
-			Replies: []Reply{}}
+			Edits: append([]Edit{}, m.edits...), Replies: []Reply{}}
 		if m.tombstone {
 			msg.Subtype = "tombstone"
 		}
@@ -767,6 +780,8 @@ func (f *Fake) updateMessage(w http.ResponseWriter, c caller, cfg Config, scopes
 	m.text, m.blocks, m.attachments, m.richOnly = text, blocks, attachments, rich
 	_, editTS := f.nextTS()
 	m.edited = &Edited{User: userOf(c), TS: editTS}
+	m.edits = append(m.edits, Edit{TS: editTS, User: m.edited.User, Text: text, Blocks: blocks,
+		Attachments: attachments})
 	writeOK(w, map[string]any{"channel": id, "ts": m.ts, "text": m.text, "message": answerOf(c, m, root)})
 }
 

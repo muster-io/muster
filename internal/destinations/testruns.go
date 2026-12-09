@@ -83,6 +83,7 @@ type RunQueries interface {
 	GetTestRunServiceAccount(ctx context.Context, arg dbgen.GetTestRunServiceAccountParams) (string, error)
 	GetTestRunRoute(ctx context.Context, arg dbgen.GetTestRunRouteParams) (dbgen.GetTestRunRouteRow, error)
 	GetTestRunRouteLoudEvents(ctx context.Context, arg dbgen.GetTestRunRouteLoudEventsParams) ([]string, error)
+	GetTestRunAbsentUsers(ctx context.Context, arg dbgen.GetTestRunAbsentUsersParams) ([]int64, error)
 	audit.Store
 }
 
@@ -493,7 +494,11 @@ func (t *TestRuns) make(ctx, send context.Context, q RunQueries, r Requester, d 
 	if err != nil {
 		return madeStep{}, err
 	}
-	would := wouldMention(d.MentionEntries, plan, in.Source.Teams, owner)
+	absent, err := t.absent(ctx, q, d, plan)
+	if err != nil {
+		return madeStep{}, err
+	}
+	would := wouldMention(d.MentionEntries, plan, in.Source.Teams, owner, absent)
 	sctx, _ := outbound.StartCheck(send, outbound.CheckTest, d.ID)
 	out, err := stepper.Step(sctx, delivery.StepInput{Destination: in.Destination, Step: name, Source: src,
 		People: people, MessageRef: rn.messageRef, WouldMention: messages.WouldMentionLine(src.Route.Language,
@@ -594,7 +599,22 @@ func (t *TestRuns) people(ctx context.Context, q RunQueries, d Destination, rn *
 	if err != nil {
 		return messages.TestPeople{}, TestOwner{}, fmt.Errorf("read who runs test run %s: %w", rn.publicID, err)
 	}
-	return messages.TestPeople{Runner: u.Name}, TestOwner{Name: u.Name, Username: u.Username, Linked: u.Linked}, nil
+	return messages.TestPeople{Runner: u.Name}, TestOwner{Name: u.Name, Username: u.Username, Linked: u.Linked,
+		UserID: rn.user}, nil
+}
+
+// absent reads, through q, the people whom a Mention of a step of the plan p in d would not reach for being outside its
+// discussion group: those the last check of a Telegram Destination saw outside it, for a step whose Mentions stand in
+// a comment there (inDiscussionGroup); none for any other step.
+func (t *TestRuns) absent(ctx context.Context, q RunQueries, d Destination, p delivery.StepPlan) ([]int64, error) {
+	if !inDiscussionGroup(d.Type, p) {
+		return nil, nil
+	}
+	ids, err := q.GetTestRunAbsentUsers(ctx, dbgen.GetTestRunAbsentUsersParams{OrgID: t.s.orgID, ID: d.ID})
+	if err != nil {
+		return nil, fmt.Errorf("read who is outside the discussion group of destination %s: %w", d.PublicID, err)
+	}
+	return ids, nil
 }
 
 // route reads, through q, the Route of the run's source: for the built-in example the first Route, by name, that
