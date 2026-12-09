@@ -9,11 +9,9 @@ covers: [C-37.FR-1, C-37.FR-7, C-37.FR-8, C-37.FR-10, C-37.FR-11, C-37.FR-15, C-
 files_touched:
   - internal/messages/message.go
   - internal/messages/default.go
-  - internal/messages/layout_test.go
   - internal/messages/render.go
   - internal/messages/render_test.go
   - internal/messages/replies.go
-  - internal/messages/replies_test.go
   - internal/messages/query.sql
   - internal/messages/texts/en.json
   - internal/messages/texts/ru.json
@@ -22,12 +20,16 @@ files_touched:
   - internal/groups/follow_test.go
   - internal/groups/commands.go
   - internal/groups/commands_test.go
+  - internal/groups/maintenance_test.go
+  - internal/delivery/delivery.go
   - internal/delivery/enqueue.go
   - internal/delivery/enqueue_test.go
+  - internal/delivery/render_test.go
   - internal/delivery/publication_test.go
   - internal/delivery/threads.go
   - internal/delivery/threads_test.go
   - internal/delivery/worker.go
+  - internal/delivery/worker_test.go
   - internal/delivery/outcomes.go
   - internal/delivery/editwindow.go
   - internal/delivery/editwindow_test.go
@@ -50,11 +52,11 @@ files_touched:
   - test/e2e/attach_messages_test.go
   - test/e2e/bridge_layout_test.go
 acceptance:
-  - "[C-37.FR-10, C-37.AC-1] Attaching `#1288` to `#1287` edits the Root message of `#1288` in the fake Mattermost server to \"Attached to #1287 PostgresPrimaryDown\" in the Route's language, under the heading of `#1288` with its status, with a link to the page of `#1287` in Muster and without buttons, Quietly, and posts one Quiet Thread reply \"Attached to #1287 by @ivan; it follows the status of #1287.\" with no Mention; the same holds in the fake Telegram server (an edit, which notifies nobody) and the fake Slack server, and the `layout` the fake bridge receives carries the same line as its one notice and the link to `#1287` as its one link, with no fields, labels, Alerts or people (`render_test.go`, `layout_test.go`, `envelope_test.go`, `test/e2e/attach_messages_test.go`, `test/e2e/bridge_layout_test.go`)."
-  - "[C-37.FR-10, C-37.AC-6] Detaching `#1290` while `#1287` is acknowledged by Ivan edits its Root message back to the layout of its status with the buttons of that status and of its Destination's button set (Unack, Resolve and Snooze), and posts a Quiet Thread reply \"Detached from #1287 by @ivan\", or for a system detach \"Detached from #1287: #1287 resolved by itself\"; a Bridge Root message past its edit window is republished as on a change of status, also when the status stays (`render_test.go`, `replies_test.go`, `enqueue_test.go`, `editwindow_test.go`, `test/e2e/attach_messages_test.go`)."
+  - "[C-37.FR-10, C-37.AC-1] Attaching `#1288` to `#1287` edits the Root message of `#1288` in the fake Mattermost server to \"Attached to #1287 PostgresPrimaryDown\" in the Route's language, under the heading of `#1288` with its status, with a link to the page of `#1287` in Muster and without buttons, Quietly, and posts one Quiet Thread reply \"Attached to #1287 by @ivan; it follows the status of #1287.\" with no Mention; the same holds in the fake Telegram server (an edit, which notifies nobody) and the fake Slack server, and the `layout` the fake bridge receives carries the same line as its one notice and the link to `#1287` as its one link, with no fields, labels, Alerts or people (`render_test.go`, `envelope_test.go`, `test/e2e/attach_messages_test.go`, `test/e2e/bridge_layout_test.go`)."
+  - "[C-37.FR-10, C-37.AC-6] Detaching `#1290` while `#1287` is acknowledged by Ivan edits its Root message back to the layout of its status with the buttons of that status and of its Destination's button set (Unack, Resolve and Snooze), and posts a Quiet Thread reply \"Detached from #1287 by @ivan\", or for a system detach \"Detached from #1287: #1287 resolved by itself\"; a Bridge Root message past its edit window is republished as on a change of status, also when the status stays (`render_test.go`, `enqueue_test.go`, `editwindow_test.go`, `test/e2e/attach_messages_test.go`)."
   - "[C-37.FR-10, C-37.FR-7, C-37.AC-7] Every other event recorded on an attached Alert Group changes only its line in the Root message and posts no Thread reply; a Reminder or ack timeout notice already queued for it is dropped and never sent; a Destination it reaches meanwhile receives the line Quietly, with its `destination_joined` Quiet (`enqueue_test.go`, `threads_test.go`, `test/e2e/attach_messages_test.go`)."
   - "[C-37.FR-10, C-37.AC-5] The Root message of an Alert Group that the main Alert Group's resolve resolved is edited to the layout of its resolved status with \"Resolved with #1287\", and a `status_followed` on a resolve shows no Thread reply (`render_test.go`, `test/e2e/attach_messages_test.go`)."
-  - "[C-37.FR-11, C-37.AC-8] The Root messages of an open main Alert Group show, Quietly, the line \"Attached: #1288, #1290\" with up to five numbers and \"+{K} more\", without links, and nothing is written in its Thread for an attachment; a press of Ack on the Root message of `#1287` in the fake Mattermost, Telegram and Slack servers and through the fake bridge, and a Text command `ack` in its bridge Thread, acknowledge `#1288` too, and the private answer says \"Acknowledged #1287 and 1 attached Alert Group\" in the language the adapter answers in — the Route's in Mattermost and Telegram, the person's in Slack and bridges (C-24.FR-11, C-22.FR-13) — with the Russian plural; a refused press on an attached Alert Group is answered with `refused.alertGroupAttached` in that language (`render_test.go`, `replies_test.go`, `presses_test.go` of delivery, `callback_test.go`, `presses_test.go`, `commands_test.go`, `test/e2e/attach_messages_test.go`)."
+  - "[C-37.FR-11, C-37.AC-8] The Root messages of an open main Alert Group show, Quietly, the line \"Attached: #1288, #1290\" with up to five numbers and \"+{K} more\", without links, and nothing is written in its Thread for an attachment; a press of Ack on the Root message of `#1287` in the fake Mattermost, Telegram and Slack servers and through the fake bridge, and a Text command `ack` in its bridge Thread, acknowledge `#1288` too, and the private answer says \"Acknowledged #1287 and 1 attached Alert Group\" in the language the adapter answers in — the Route's in Mattermost and Telegram, the person's in Slack and bridges (C-24.FR-11, C-22.FR-13) — with the Russian plural; a refused press on an attached Alert Group is answered with `refused.alertGroupAttached` in that language (`render_test.go`, `follow_test.go`, `presses_test.go` of delivery, `callback_test.go`, `presses_test.go`, `commands_test.go`, `test/e2e/attach_messages_test.go`)."
   - "[C-37.FR-1] A messenger has no button and no Text command for Attach or Detach: the button sets and the Root message of any status offer none, Telegram has no Text commands, and in a bridge Thread `attach` and `detach` are no Text command, neither answered nor logged (C-22.FR-14) (`buttons_test.go`, `commands_test.go`)."
   - "[C-37.FR-7, C-37.AC-13] While an attached Alert Group is kept back with its main Alert Group, its line is not published in a Destination where it was never published, a Destination it reaches meanwhile included, and is edited Quietly where it was; when its main Alert Group stops being kept back, the line is published Quietly in each Destination where it was never published and brought to its current state where it was, and no Thread reply \"The Maintenance window ended\" is sent for it (`publication_test.go`, `enqueue_test.go`, `threads_test.go`, `test/e2e/attach_messages_test.go`)."
   - "[C-37.FR-7, C-37.FR-8, C-37.FR-10] While an Alert Group is kept back, the Thread replies of `attached` and `detached` are not sent (C-34.FR-11); an Attach that releases it (cause `attached`) publishes it Quietly as its line where it was never published and edits its Root message to the line, Quietly, where it was, with its `attached` reply there, since it is no longer kept back, and no Thread reply of C-34.FR-19; a Detach that releases it (cause `detached`) sends its `detached` reply where it has a Root message, since it is no longer kept back, and is its first Publication where it was never published — Loud with the Mentions of the entries for `new_alert_group` if firing and nobody owns it (C-34.FR-18) — or, where it was published, edits its Root message back to its status and sends the Thread reply of C-34.FR-19 where it is firing and nobody owns it (`publication_test.go`, `enqueue_test.go`, `threads_test.go`, `test/e2e/attach_messages_test.go`)."
@@ -176,7 +178,7 @@ issue: 812
 
 ## Steps
 
-1. Write the line, the layout and the texts. Check: `render_test.go`, `layout_test.go`, `replies_test.go` in English
+1. Write the line, the layout and the texts. Check: `render_test.go` and `bridge/envelope_test.go` in English
    and Russian, with the Russian plurals of "{K} more" and "attached Alert Groups".
 2. Carry the attachment through the re-render and the forms of the table. Check: `enqueue_test.go` (row by row),
    `rerender_integration_test.go`.
