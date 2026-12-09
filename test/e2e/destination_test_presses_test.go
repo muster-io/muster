@@ -54,6 +54,20 @@ func (p pressRun) presses() []string {
 	return out
 }
 
+// commandsTotal are the series of muster_commands_total on the replica's /metrics: the delivery attempts of counters
+// gain a series of zeros for every Destination created, which a press does not touch.
+func commandsTotal(t *testing.T, r *Replica) string {
+	t.Helper()
+	all, _ := counters(t, r)
+	var out []string
+	for line := range strings.Lines(all) {
+		if strings.HasPrefix(line, "muster_commands_total") {
+			out = append(out, strings.TrimSpace(line))
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
 // pressEnv starts and reads the runs of Destinations through the Admin's token of e.
 type pressEnv struct {
 	*mm
@@ -134,7 +148,7 @@ func TestDestinationTestPresses(t *testing.T) {
 	h.exec(t, `INSERT INTO account_links (org_id, public_id, user_id, messenger, connection_id, external_id, username,
 		created_at) SELECT 1, 'AK0000000000N7', u.id, 'mattermost', c.id, '`+fakemattermost.IvanUserID+`', 'ivan',
 		now() FROM users u, connections c WHERE u.public_id = '`+ivan+`' AND c.public_id = '`+mmConn+`'`)
-	beforeCounters, _ := counters(t, r)
+	beforeCommands := commandsTotal(t, r)
 	rows := untouched()
 	run := e.start(mmDest)
 	if got := run.presses(); len(got) != 1 || got[0] != fakemattermost.BotUsername+":acknowledge:created" ||
@@ -288,11 +302,11 @@ func TestDestinationTestPresses(t *testing.T) {
 		t.Errorf("bridge presses %v", got)
 	}
 
-	afterCounters, _ := counters(t, r)
-	if afterCounters != beforeCounters || untouched() != rows {
-		t.Errorf("the presses changed counters %q → %q, rows %d → %d", beforeCounters, afterCounters, rows,
+	if after := commandsTotal(t, r); after != beforeCommands || untouched() != rows {
+		t.Errorf("the presses changed muster_commands_total %q → %q, rows %d → %d", beforeCommands, after, rows,
 			untouched())
 	}
+	t.Logf("muster_commands_total %q, rows a Command would write %d", beforeCommands, rows)
 
 	// A press after the run expired is answered the same and recorded nowhere.
 	expiring := e.start(mmDest)
@@ -310,7 +324,9 @@ func TestDestinationTestPresses(t *testing.T) {
 		WHERE r.public_id = '`+expiring.ID+`'`); n != 0 {
 		t.Errorf("%d presses of the expired run", n)
 	}
-	if n := len(logLines(r, "destination_test_press")); n != 13 {
+	// Four presses in Mattermost, the bot's included, two in Telegram, two in Slack, five through the bridge, and the
+	// bot's press of the run that expired.
+	if n := len(logLines(r, "destination_test_press")); n != 14 {
 		t.Errorf("%d destination_test_press lines", n)
 	}
 }
