@@ -36,7 +36,7 @@ import {
   webhookDestination,
 } from "../test/fixtures/destinations";
 import { runRequest, stepResult, testPress, testRun } from "../test/fixtures/destination-test-run";
-import { DestinationStepTest } from "./destination-step-test";
+import { DestinationStepTest, PRESS_POLL_MS } from "./destination-step-test";
 import { EXAMPLE, type PickedSource } from "./test-source-picker";
 
 const ID = "DS0000000000MM";
@@ -150,6 +150,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   await i18n.changeLanguage("en");
 });
@@ -341,6 +342,9 @@ describe("DestinationStepTest", () => {
   });
 
   test("lists the presses that reached Muster while the run is open, and a read that answers 404 ends it", async () => {
+    // The polling interval is fake, so that each read comes when the test moves the clock; setTimeout stays real for
+    // the browser's assertions.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const bot = testPress({ person: "muster-dev-bot", step: "created" });
     const ivan = testPress({ person: "ivan", step: "created", pressed_at: "2026-12-09T10:02:00Z" });
     let reads = 0;
@@ -366,10 +370,13 @@ describe("DestinationStepTest", () => {
     await expect
       .element(page.getByTestId("test-run-presses-count"))
       .toHaveTextContent("1 press has reached Muster.");
-    // Read again within the polling interval.
+    expect(reads).toBe(1);
+    // Read again one polling interval later.
+    await vi.advanceTimersByTimeAsync(PRESS_POLL_MS);
     await expect
-      .element(page.getByTestId("test-run-press-text").nth(1), { timeout: 6000 })
+      .element(page.getByTestId("test-run-press-text").nth(1))
       .toHaveTextContent("A press reached Muster: @ivan, Acknowledge");
+    expect(reads).toBe(2);
     await expect
       .element(page.getByTestId("test-run-presses-count"))
       .toHaveTextContent("2 presses have reached Muster.");
@@ -383,15 +390,16 @@ describe("DestinationStepTest", () => {
     expect(calls.filter((c) => isStep(c))).toHaveLength(0);
 
     gone = true;
+    await vi.advanceTimersByTimeAsync(PRESS_POLL_MS);
     await expect
-      .element(page.getByTestId("test-run-ended"), { timeout: 6000 })
+      .element(page.getByTestId("test-run-ended"))
       .toHaveTextContent(
         "The test ended after an hour without a step. Its Test messages stay in the Destination.",
       );
-    const after = reads;
-    await new Promise((done) => setTimeout(done, 3500));
-    // An ended run is read no more.
-    expect(reads).toBe(after);
+    expect(reads).toBe(3);
+    // An ended run is read no more, however long the page stays open.
+    await vi.advanceTimersByTimeAsync(10 * PRESS_POLL_MS);
+    expect(reads).toBe(3);
   });
 
   test("says that a Slack, Telegram or Bridge bot cannot press its own button; a webhook's run is not read", async () => {
