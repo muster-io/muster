@@ -69,6 +69,11 @@ Teams
     ([Routing to Teams](routing-to-teams.md#also-to-the-teams-from-the-label)). The list filters by Team, and **My
     Teams** shows those of the Teams you are in.
 
+Kept back
+:   Whether a [Maintenance window](maintenance-windows.md) keeps it back: it is then ingested and grouped and its status
+    changes as usual, but nothing new is delivered for it and no Escalation chain runs on it. Its page says which
+    windows keep it back, and the list has the badge and the filter **Kept back**.
+
 Alerts
 :   One entry per fingerprint, firing first, resolved ones struck through with their reason.
 
@@ -207,7 +212,8 @@ only in Muster. Its page, the list, the statistics and the Timeline still work.
 The Timeline of an Alert Group shows, in order: Alerts added, resolved, replaced and continued; status changes with the
 actor and the Transport; Reopens; Notes; Takeovers; ack timeout notices, Reminders and their answers; use of the
 Fallback template; delivery events such as a Publication, a possible duplicate or a delivery that was Not delivered;
-moves to the Default route; and the periods when Muster itself was down. Each entry that records something Muster might
+moves to the Default route; when a [Maintenance window](maintenance-windows.md) started and stopped keeping it back;
+and the periods when Muster itself was down. Each entry that records something Muster might
 tell people also shows whether it was Loud and whom it Mentioned.
 
 You can filter the Timeline by kind and read it oldest first or newest first. Notes belong to it: Responders and Admins
@@ -229,6 +235,9 @@ It has four views, chosen under **Show**: **By route**, **By integration**, **By
 give, for each Route, Integration or Team, the number of Alert Groups and the median and the 95th percentile of the
 time to acknowledge and of the time to resolve. **By people** shows who did the acknowledging and the resolving. Days
 are split in your time zone. Everyone who can read Alert Groups sees every view and filter; Teams limit nothing.
+
+An Alert Group that a Maintenance window kept back counts like any other: its time to acknowledge runs from its start,
+the window included ([Maintenance windows](maintenance-windows.md#statistics)).
 
 The period counts the Alert Groups that **started** in it, not those that were open during it. Choose the **Period** —
 **Last 7 days**, **Last 30 days**, **Last 90 days** or **Custom**. The Home page sums up the same numbers in its

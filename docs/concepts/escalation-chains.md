@@ -197,7 +197,7 @@ A chain runs only while the Alert Group is firing, and only Alerts and Commands 
 | A Team joins it by a new Alert while it is firing and nobody owns it | That Team's chains start, where the Route runs the chains of Teams |
 | A change of configuration: saving a Team, turning on "Also to the Teams from the label" or "Run the Teams' Escalation chains", naming a chain on a Route or a Team or changing its condition, changing the Severity condition of a Destination, changing the Minimum severity | No chain starts, and the running chains go on |
 | Acknowledge, Snooze, Resolve | Every chain stops |
-| A Maintenance window: it starts to keep the Alert Group back, it stops keeping it back, or a Team joins it | Becoming kept back stops every chain, as at a start-over; when it stops being kept back while firing and nobody owns it, the chains that apply start over at their first step; a Team that joins, in a window or not, stops none |
+| A [Maintenance window](maintenance-windows.md): it starts to keep the Alert Group back, it stops keeping it back, or a Team joins it | Becoming kept back stops every chain, as at a start-over; when it stops being kept back while firing and nobody owns it, the chains that apply start over at their first step; a Team that joins, in a window or not, stops none |
 
 A chain whose condition the Alert Group no longer meets after its Severity level falls goes on. A chain that a change of
 configuration would apply to starts at the next point that starts or starts over the chains, such as an Unacknowledge.
@@ -214,7 +214,8 @@ keeps it back any more while it is firing and nobody owns it, its chains start o
 same moment as the Thread reply of the end for one published before the window; one never published starts them at its
 first Publication then, or at once when no Destination can publish it. One acknowledged or snoozed during the window
 starts none. An Alert Group created during a window on a Route with a chain and no Destination does not start its
-chain at its creation: it starts it when the window ends.
+chain at its creation: it starts it when the window ends. [Maintenance windows](maintenance-windows.md) says which
+Alert Groups a window keeps back and what happens at its end.
 
 Each run keeps the steps its chain had when it started, until it stops or starts over: a change of the chain applies to
 the runs that start after it. A step that Pages or sends, limited to Working hours, is skipped outside the Working hours

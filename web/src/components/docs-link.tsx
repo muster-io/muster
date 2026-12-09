@@ -110,6 +110,7 @@ const GUIDE_ABOUT = {
   "page.organization.outgoing_heartbeat": (t) => t("docs.guides.organization.outgoingHeartbeat"),
   "page.lookup_tables": (t) => t("docs.guides.lookupTables"),
   "page.link_rules": (t) => t("docs.guides.linkRules"),
+  "page.maintenance_windows": (t) => t("docs.guides.maintenanceWindows"),
   "page.system_status": (t) => t("docs.guides.systemStatus"),
   "page.audit_log": (t) => t("docs.guides.auditLog"),
 } satisfies Record<PageDocsKey, (t: TFunction) => string>;
