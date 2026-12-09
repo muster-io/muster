@@ -12,7 +12,8 @@
 // with the offer to reload. A new version with the same settings — a Secret or the Signing secret changed — becomes the
 // form's version without a word, whether the form has changes or not. Health comes and goes without a reload: from the
 // destination hint, and at once from a check's or a test's result. "Test" and "Preview" (C-16) close the page, with
-// destinations:test. The outgoing webhook's page has the tab "Request log" (C-23.FR-6), with the tab and its filters in
+// destinations:test; "Test" holds the step-by-step test too (C-42), whose run lasts while the page stays open, the
+// Preview tab included, and whose first step reads the health again. The outgoing webhook's page has the tab "Request log" (C-23.FR-6), with the tab and its filters in
 // the URL; the form stays mounted behind it, so that its changes last. A messenger Destination's requests are its
 // Connection's, which the check and test panels and the Alert Group page link to.
 
