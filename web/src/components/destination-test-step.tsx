@@ -23,13 +23,13 @@ import type {
   TestRunRequest,
   TestRunRequestName,
 } from "../api/gen/model";
+import { classText, unreachable } from "../lib/destination-test";
 import {
   pressPerson,
   stepFailed,
   testRunStepName,
   wouldMentionLine,
 } from "../lib/destination-test-run";
-import { classText, unreachable } from "./destination-test-panel";
 import { DateTime } from "./relative-time";
 import { CodeText, RenderedRequest, readableBody } from "./rendered-request";
 import { cn } from "./ui/utils";

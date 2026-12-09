@@ -37,6 +37,7 @@ import type {
   SeverityLevel,
 } from "../api/gen/model";
 import { isApiError, problemText } from "../lib/api";
+import { isSourceGone } from "../lib/destination-test";
 import {
   type RunEnd,
   nextStepLabel,
@@ -46,7 +47,6 @@ import {
   testRunStepName,
   withStep,
 } from "../lib/destination-test-run";
-import { isSourceGone } from "./destination-test-panel";
 import { DestinationTestStep, stepOutcome } from "./destination-test-step";
 import { severityLabel } from "./integration-alerts";
 import {
