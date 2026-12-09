@@ -197,11 +197,25 @@ A chain runs only while the Alert Group is firing, and only Alerts and Commands 
 | A Team joins it by a new Alert while it is firing and nobody owns it | That Team's chains start, where the Route runs the chains of Teams |
 | A change of configuration: saving a Team, turning on "Also to the Teams from the label" or "Run the Teams' Escalation chains", naming a chain on a Route or a Team or changing its condition, changing the Severity condition of a Destination, changing the Minimum severity | No chain starts, and the running chains go on |
 | Acknowledge, Snooze, Resolve | Every chain stops |
+| A [Maintenance window](maintenance-windows.md): it starts to keep the Alert Group back, it stops keeping it back, or a Team joins it | Becoming kept back stops every chain, as at a start-over; when it stops being kept back while firing and nobody owns it, the chains that apply start over at their first step; a Team that joins, in a window or not, stops none |
 
 A chain whose condition the Alert Group no longer meets after its Severity level falls goes on. A chain that a change of
 configuration would apply to starts at the next point that starts or starts over the chains, such as an Unacknowledge.
 A held Alert Group that a raised Minimum severity releases is published Quietly and starts its ack timeout, but no
-chain: that release is a change of configuration.
+chain: that release is a change of configuration. A kept-back Alert Group is not released that way: when a raised
+Minimum severity makes it Urgent and every window that keeps it back lets Urgent Alert Groups through, its chains start
+over as they do whenever no window keeps it back any more, below.
+
+While a Maintenance window keeps an Alert Group back, no chain starts on it and no step is made: no Page, no action of a
+[Notification rule](notification-rules.md), no call and no `escalation_webhook`. When a window starts to keep it back,
+its running chains stop with the stop command `started_over`, and so do the runs of the Notification rules they
+started, so that a call that waits for them is not sent; its Assignees and Unclaimed stay as they are. When no window
+keeps it back any more while it is firing and nobody owns it, its chains start over at their first step once, at the
+same moment as the Thread reply of the end for one published before the window; one never published starts them at its
+first Publication then, or at once when no Destination can publish it. One acknowledged or snoozed during the window
+starts none. An Alert Group created during a window on a Route with a chain and no Destination does not start its
+chain at its creation: it starts it when the window ends. [Maintenance windows](maintenance-windows.md) says which
+Alert Groups a window keeps back and what happens at its end.
 
 Each run keeps the steps its chain had when it started, until it stops or starts over: a change of the chain applies to
 the runs that start after it. A step that Pages or sends, limited to Working hours, is skipped outside the Working hours
@@ -222,7 +236,8 @@ steps 3 to the repeat three times in all, then goes on. Outgoing webhooks in the
 Steps are timer rows that any replica claims, and each step is a change of its Alert Group made by Muster, so a replica
 that stops never stops a chain. `getAlertGroup` gives the runs of the chains since they last started in
 `escalation_chains`: each with its chain, its sources, its state — `running`, `ran_out` once it passed its last step,
-`stopped` by Acknowledge, Snooze or Resolve —, the step it is at and `next_step_at`, when its next step is due.
+`stopped` by Acknowledge, Snooze or Resolve, or by a start-over or a Maintenance window —, the step it is at and
+`next_step_at`, when its next step is due.
 `listEscalationChainRuns` (`GET /api/v1/escalation-chains/{escalation_chain_id}/runs`) lists the recent runs of a chain,
 newest first: each with its Alert Group, the steps it made and skipped with their reasons, and what stopped it — the
 Command and the person who ran it — or that it ran out. An Alert Group whose chains started over has a run per start.
@@ -232,7 +247,14 @@ Command and the person who ran it — or that it ran out. An Alert Group whose c
 When the first chain of an Alert Group starts, its running ack timeout stops and sends no more notices: the steps take
 their place. When the Alert Group becomes firing again, its ack timeout starts over only if none of its chains starts.
 An Alert Group on which no chain applies keeps the ack timeout of its Route, as in L1
-([Statuses and commands](statuses-and-commands.md#ack-timeouts-reminders-and-auto-unacknowledge)).
+([Statuses and commands](statuses-and-commands.md#ack-timeouts-reminders-and-auto-unacknowledge)). While a Maintenance
+window keeps an Alert Group back its ack timeout sends no notice: it stops when the window starts to keep it back, and
+where no chain applies it starts when no window keeps it back any more while it is firing and nobody owns it: its first
+notice comes the Route's first interval (`route.ack_timeout`) after the Publication or the Thread reply of the end. A
+`created` event delivered while a window keeps the Alert Group back is not its Publication: for a Route whose only
+Destination is an outgoing webhook in events mode, the first event delivered after the end is. Its Reminders keep
+their schedule, but a Reminder due while it is kept back is not sent and does not count as unanswered for
+auto-unacknowledge.
 
 ## Where chains Page
 
@@ -355,9 +377,9 @@ their Alert Groups.
 Calls depend on no Root message and on no messenger: they keep working while a messenger is down or a Destination is
 [Broken](broken-destinations.md), and a Route with a chain and no Destination starts its chain when the Alert Group is
 created, so that its call steps still call. Right before its first attempt, a call drops the Alert Groups on which the
-chain or the rule that Paged has stopped — acknowledged, snoozed, resolved or started over —, and a call left without
-any is not sent; a chain that started over and Paged again keeps its Alert Group in the call. Once every Alert Group
-of a call being retried has stopped, its retries end.
+chain or the rule that Paged has stopped — acknowledged, snoozed, resolved, started over or kept back by a Maintenance
+window —, and a call left without any is not sent; a chain that started over and Paged again keeps its Alert Group in
+the call. Once every Alert Group of a call being retried has stopped, its retries end.
 
 A call that the gateway accepted reaches the person: they become an Assignee of the chain, as by a delivered Mention
 ([Assignees](#assignees)). A call that ends Not delivered — refused, an answer Muster cannot classify, the retry

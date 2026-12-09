@@ -79,6 +79,154 @@ After a recovery from a failed migration below, run [`muster doctor`](../operati
 line is `WARN` while migrations remain, `OK` once `muster migrate` or a replica's start has applied them, and `FAIL`
 while the schema is still dirty.
 
+0.2.3
+:   Migration 0063 adds the Maintenance windows of Integrations, Routes and Teams, none after the upgrade, and the
+    Permissions `maintenance:read`, which every Role gets, and `maintenance:write`, which Admins and Responders get.
+    Roles get them at once; a Personal access token keeps the Permissions it was issued with, so issue a new one to
+    reach the windows. It is expand only: a 0.2.2 replica that still runs during a rolling update neither reads nor
+    writes the table. It runs in one transaction under a `lock_timeout` of 5 seconds and a `statement_timeout` of 5
+    minutes; a failure leaves nothing of it, but the schema recorded as dirty at version 63. To recover, with the same
+    database role as Muster, run `UPDATE schema_migrations SET version = 62, dirty = false;` and start the replica
+    again, or run `muster migrate`.
+
+    Migration 0064 adds the start and the end of each Maintenance window as timers that any replica fires, and the
+    work rows they leave for the window's Alert Groups, none after the upgrade; windows opened on an earlier `edge`
+    image get the timers of their start and their end, unless they were closed early or already released. It is
+    expand only: a 0.2.2 replica that still runs during a rolling update neither writes nor claims them, as it claims
+    only the kinds it knows. It runs in three transactions under a `lock_timeout` of 5 seconds: the first adds the
+    columns, the unique indexes and the new CHECKs of `timers` and `open_group_updates`, the second validates them,
+    the third drops the CHECKs they replace. The first builds a unique index on `timers` while it holds the table's
+    lock, for at most its `statement_timeout` of 5 minutes, so an installation with a large `timers` table can expect
+    its timers to pause briefly while it runs. A failure leaves the schema recorded as dirty at version 64. To
+    recover, with the same database role as Muster:
+
+    1. Check whether the first transaction took effect:
+
+        ```sql
+        SELECT count(*) FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = 'timers' AND column_name = 'maintenance_window_id';
+        ```
+
+    2. If it returns 0, clear the failed attempt: `UPDATE schema_migrations SET version = 63, dirty = false;`.
+    3. If it returns 1, finish the second and the third transactions and clear the mark:
+
+        ```sql
+        ALTER TABLE timers VALIDATE CONSTRAINT timers_maintenance_window_id_fkey;
+        ALTER TABLE timers VALIDATE CONSTRAINT timers_kind_v4_check;
+        ALTER TABLE timers VALIDATE CONSTRAINT timers_subject_v4_check;
+        ALTER TABLE open_group_updates VALIDATE CONSTRAINT open_group_updates_maintenance_window_id_fkey;
+        ALTER TABLE open_group_updates VALIDATE CONSTRAINT open_group_updates_kind_v10_check;
+        ALTER TABLE open_group_updates VALIDATE CONSTRAINT open_group_updates_maintenance_window_scope_check;
+        ALTER TABLE open_group_updates VALIDATE CONSTRAINT open_group_updates_cause_check;
+        ALTER TABLE timers DROP CONSTRAINT IF EXISTS timers_kind_v3_check;
+        ALTER TABLE timers DROP CONSTRAINT IF EXISTS timers_subject_v3_check;
+        ALTER TABLE open_group_updates DROP CONSTRAINT IF EXISTS open_group_updates_kind_v9_check;
+        UPDATE schema_migrations SET dirty = false;
+        ```
+
+    4. Start the 0.2.3 replica again, or run `muster migrate`.
+
+    Migration 0065 records which Alert Groups Maintenance windows keep back, and by which windows: none after the
+    upgrade, as every existing Alert Group reads not kept back. The Timeline gains the lifecycle events
+    `maintenance_started` and `maintenance_ended`, and outgoing webhooks in events mode may receive them. It is expand
+    only: a 0.2.2 replica that still runs during a rolling update neither reads nor writes the new column and table,
+    and delivers every Alert Group as before. It runs in four transactions, each under a `lock_timeout` of 5 seconds
+    and the first three also under a `statement_timeout` of 5 minutes: the first adds the column, the table and the new
+    CHECKs of the Timeline and of the outgoing webhook events, the second builds an index of `alert_groups` while it
+    holds the table's lock, so an installation with many Alert Groups can expect their processing to pause briefly
+    while it runs, the third validates the CHECKs and the fourth drops those they replace. A failure leaves the schema
+    recorded as dirty at version 65. To recover, with the same database role as Muster:
+
+    1. Check whether the first transaction took effect:
+
+        ```sql
+        SELECT count(*) FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = 'alert_groups' AND column_name = 'kept_back';
+        ```
+
+    2. If it returns 0, clear the failed attempt: `UPDATE schema_migrations SET version = 64, dirty = false;`.
+    3. If it returns 1, finish the other transactions and clear the mark:
+
+        ```sql
+        CREATE INDEX IF NOT EXISTS alert_groups_kept_back_idx ON alert_groups (org_id, route_id, id)
+            WHERE kept_back AND status <> 'resolved';
+        ALTER TABLE timeline_entries VALIDATE CONSTRAINT timeline_entries_event_v5_check;
+        ALTER TABLE timeline_entries VALIDATE CONSTRAINT timeline_entries_event_kind_v5_check;
+        ALTER TABLE timeline_entries VALIDATE CONSTRAINT timeline_entries_system_event_v4_check;
+        ALTER TABLE timeline_entries VALIDATE CONSTRAINT timeline_entries_system_v4_check;
+        ALTER TABLE webhook_events VALIDATE CONSTRAINT webhook_events_event_v5_check;
+        ALTER TABLE timeline_entries DROP CONSTRAINT IF EXISTS timeline_entries_event_v4_check;
+        ALTER TABLE timeline_entries DROP CONSTRAINT IF EXISTS timeline_entries_event_kind_v4_check;
+        ALTER TABLE timeline_entries DROP CONSTRAINT IF EXISTS timeline_entries_system_event_v3_check;
+        ALTER TABLE timeline_entries DROP CONSTRAINT IF EXISTS timeline_entries_system_v3_check;
+        ALTER TABLE webhook_events DROP CONSTRAINT IF EXISTS webhook_events_event_v4_check;
+        UPDATE schema_migrations SET dirty = false;
+        ```
+
+    4. Start the 0.2.3 replica again, or run `muster migrate`.
+
+    Migration 0066 lets a Maintenance window hold the Publication of an Alert Group it keeps back, none after the
+    upgrade, as every existing delivery reads not held, and replaces the index the delivery worker claims due
+    deliveries through by one that leaves the held ones out. It is expand only: a 0.2.2 replica that still runs during a
+    rolling update neither reads nor writes the new column and keeps nothing back, so it may publish an Alert Group
+    that a window keeps back, and it may claim its due deliveries more slowly until it stops. It runs in two
+    transactions, each under a `lock_timeout` of 5 seconds and a `statement_timeout` of 5 minutes: the first adds the
+    column, the second builds the new index of `deliveries` while it holds the table's lock, so an installation with
+    many deliveries can expect delivery to pause briefly while it runs, and drops the index it replaces. A failure
+    leaves the schema recorded as dirty at version 66. To recover, with the same database role as Muster:
+
+    1. Check whether the first transaction took effect:
+
+        ```sql
+        SELECT count(*) FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = 'deliveries' AND column_name = 'held_by_maintenance';
+        ```
+
+    2. If it returns 0, clear the failed attempt: `UPDATE schema_migrations SET version = 65, dirty = false;`.
+    3. If it returns 1, finish the second transaction and clear the mark:
+
+        ```sql
+        CREATE INDEX IF NOT EXISTS deliveries_due_v3_idx
+            ON deliveries (org_id, urgent DESC, configuration_only, next_attempt_at)
+            WHERE state = 'pending' AND NOT held_by_maintenance;
+        DROP INDEX IF EXISTS deliveries_due_v2_idx;
+        UPDATE schema_migrations SET dirty = false;
+        ```
+
+    4. Start the 0.2.3 replica again, or run `muster migrate`.
+
+    Migration 0067 records what the release of an Alert Group that no Maintenance window keeps back any more does to
+    its deliveries: the mark "Published after a Maintenance window" of its Root messages and the reason "resolved
+    during a Maintenance window" of a delivery never posted, none after the upgrade, marks the Alert Groups created
+    while a window kept them back, which count toward no Storm even once released, and lets a Thread reply say that
+    the window ended. It is expand only: a 0.2.2 replica that still runs during a rolling update neither reads nor
+    writes the new columns. It runs in three transactions under a `lock_timeout` of 5 seconds: the first adds the
+    columns and the new CHECKs, the second validates them, the third drops the CHECK of the Thread replies they
+    replace. A failure leaves the schema recorded as dirty at version 67. To recover, with the same database role as
+    Muster:
+
+    1. Check whether the first transaction took effect:
+
+        ```sql
+        SELECT count(*) FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = 'deliveries' AND column_name = 'withheld_reason';
+        ```
+
+    2. If it returns 0, clear the failed attempt: `UPDATE schema_migrations SET version = 66, dirty = false;`.
+    3. If it returns 1, finish the second and the third transactions and clear the mark:
+
+        ```sql
+        ALTER TABLE deliveries VALIDATE CONSTRAINT deliveries_withheld_reason_check;
+        ALTER TABLE thread_replies VALIDATE CONSTRAINT thread_replies_event_v3_check;
+        ALTER TABLE thread_replies DROP CONSTRAINT IF EXISTS thread_replies_event_v2_check;
+        UPDATE schema_migrations SET dirty = false;
+        ```
+
+    4. Start the 0.2.3 replica again, or run `muster migrate`.
+
+    A 0.2.2 replica that starts after these migrations refuses schema 67 with `schema_too_new`, so going back to
+    0.2.2 needs the database backup taken before the upgrade, as [Upgrades](../operations/upgrades.md) describes.
+
 0.2.2
 :   Migration 0062 adds the message layout of a Route's own, `routes.message_layout`, null on every existing Route,
     which then follows Muster's default layout as before. It is expand only: a 0.2.1 replica that still runs during a

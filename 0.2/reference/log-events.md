@@ -488,6 +488,24 @@ INFO · no fields · C-03
 
 A replica listens for live-update hints again after live_updates_listen_failed; it sent every connected browser the hints of everything, so that they read it again.
 
+### `maintenance_release_unexplained`
+
+WARN · fields: `group`, `windows`, `cause` · C-34
+
+An Alert Group kept back by Maintenance windows that are all still active was released at its own moment although no Team or Alert joined it, it did not move and not every window lets Urgent Alert Groups through, which the rules say cannot happen. The release is recorded all the same, so that the change behind it, such as a Snapshot, completes, with cause, here urgent, which names no window's end, naming the first window that kept it back; group is the public_id of the Alert Group and windows how many windows kept it back. Report it with the Alert Group's Timeline and its windows.
+
+### `maintenance_window_ended`
+
+INFO · fields: `window`, `object_type`, `object`, `cause`, `affected_count` · C-34
+
+A Maintenance window ended and every Alert Group it kept back was decided again, on whichever replica walked its work row: window, object_type and object name the window and its object as in maintenance_window_started, cause is window_ended at its end, window_closed at an early close or window_deleted at the deletion of its object, and affected_count how many Alert Groups it stopped keeping back; one that another window still keeps back is not counted. A change that lets Urgent Alert Groups through releases them without this line.
+
+### `maintenance_window_started`
+
+INFO · fields: `window`, `object_type`, `object`, `affected_count` · C-34
+
+A Maintenance window started and every open Alert Group its object covers was decided, on whichever replica walked its work row: window is the public_id of the window, object_type its object's type (integration, route or team) and object that object's public_id, and affected_count how many Alert Groups it started to keep back, 0 when the window had ended or been closed before its start was walked.
+
 ### `mattermost_press`
 
 INFO · fields: `connection`, `group`, `command`, `outcome`, `answer`, `error` · C-13
@@ -532,15 +550,15 @@ An OIDC sign-in ended at the sign-in page, or the linking of an OIDC identity at
 
 ### `open_group_update_done`
 
-INFO · fields: `kind`, `route`, `destination`, `team`, `user`, `service_account`, `alert_groups` · C-26
+INFO · fields: `kind`, `route`, `destination`, `team`, `user`, `service_account`, `maintenance_window`, `alert_groups` · C-26
 
-A change of configuration reached the open Alert Groups of its scope: kind is the kind of the change, such as route_minimum_severity; the scope is named by route, destination, team, user or service_account, the public_id of the Route, the Destination, the Team, the User or the Service account, whichever the kind has, and by none for the Organization; alert_groups is how many open Alert Groups it changed.
+A change of configuration reached the open Alert Groups of its scope: kind is the kind of the change, such as route_minimum_severity; the scope is named by route, destination, team, user, service_account or maintenance_window, the public_id of the Route, the Destination, the Team, the User, the Service account or the Maintenance window, whichever the kind has, and by none for the Organization; alert_groups is how many open Alert Groups it changed.
 
 ### `open_group_update_failed`
 
-WARN · fields: `kind`, `route`, `destination`, `team`, `user`, `service_account`, `error` · C-26
+WARN · fields: `kind`, `route`, `destination`, `team`, `user`, `service_account`, `maintenance_window`, `error` · C-26
 
-A change of configuration could not reach the open Alert Groups of its scope: kind is the kind of the change, route, destination, team, user or service_account names its scope as in open_group_update_done, and error is what failed. Any replica runs it again from the last Alert Group it reached once its lease runs out.
+A change of configuration could not reach the open Alert Groups of its scope: kind is the kind of the change, route, destination, team, user, service_account or maintenance_window names its scope as in open_group_update_done, and error is what failed. Any replica runs it again from the last Alert Group it reached once its lease runs out.
 
 ### `organization_created`
 
