@@ -7032,7 +7032,7 @@ func TestIntegrationDeliveriesMaintenanceRelease(t *testing.T) {
 }
 
 // destinationTestRunsVersion is the migration that adds destination_test_runs.
-const destinationTestRunsVersion = 67
+const destinationTestRunsVersion = 68
 
 // versionBefore is the embedded migration right before version v, so that a test of v starts from it whatever the
 // numbers of the migrations before it.
@@ -7050,7 +7050,7 @@ func versionBefore(t *testing.T, v uint) uint {
 	return out
 }
 
-// TestIntegrationDestinationTestRuns runs 0067: up adds the empty destination_test_runs with its CHECKs — the DT
+// TestIntegrationDestinationTestRuns runs 0068: up adds the empty destination_test_runs with its CHECKs — the DT
 // public_id, the Severity level, the steps made, one creator — and its two indexes; a run cascades with its
 // Destination's row; down drops the table; up again works.
 func TestIntegrationDestinationTestRuns(t *testing.T) {
@@ -7095,7 +7095,7 @@ func TestIntegrationDestinationTestRuns(t *testing.T) {
 				"created_by_service_account_id": "service_accounts"}[creator] + ` x`
 		}
 		if got := tables(t); got != 0 {
-			t.Fatalf("before 0067: %d tables destination_test_runs", got)
+			t.Fatalf("before 0068: %d tables destination_test_runs", got)
 		}
 		e.step(t, 1)
 		if got, idx := tables(t), indexes(t); got != 1 ||

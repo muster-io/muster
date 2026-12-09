@@ -307,7 +307,7 @@ and the Alert Groups each Storm counts, `storm_alert_groups` (0043), and the Esc
 the Pages with their people and the runs of the Notification rules, `pages`, `page_users` and `notification_rule_runs`
 (0049), and the Assignees of Alert Groups, `alert_group_assignees` (0050), and the Maintenance windows,
 `maintenance_windows` (0063), and the windows that keep Alert Groups back, `alert_group_maintenance_windows` (0065),
-and the step-by-step tests of Destinations, `destination_test_runs` (0067), which makes 94 tables.
+and the step-by-step tests of Destinations, `destination_test_runs` (0068), which makes 94 tables.
 
 | Group | Tables | Writer | Retention |
 |---|---|---|---|
@@ -1132,7 +1132,7 @@ Serves C-11.FR-18, C-12.FR-8, C-13, C-14, C-15, C-18, C-22, C-24;
   "Team {Team}" for every event when no entry names that Team.
 - **`destination_secrets`** — the named Secrets of an outgoing webhook, referenced as `{{ .Secrets.<name> }}`; the name
   is checked to be a template identifier.
-- **`destination_test_runs`** (migration 0067, C-42.FR-1) — the step-by-step tests of a Destination, one row per run,
+- **`destination_test_runs`** (migration 0068, C-42.FR-1) — the step-by-step tests of a Destination, one row per run,
   so that any replica makes its next step: its `public_id` (`DT`), its Destination (`ON DELETE CASCADE`), who started
   it — `created_by_user_id` or `created_by_service_account_id`, exactly one (`destination_test_runs_creator_check`) —
   its `source` (the `TestSource` as JSON), its `severity_level`, `step_number`, how many of its eight steps were made,
