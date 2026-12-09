@@ -6,8 +6,9 @@
 // either changes; none offered says so, with a link to the Escalation chains for those who may change them. "All chains"
 // plays every offer with `plays` left out, one chain plays only it from its origin, "Start from" is "Now" or a date and
 // time in the person's time zone, and the page makes no request but the two operations'. A 403 or a 422 shows its
-// problem at the form and keeps the last timeline; a chain changed since the offers were read reads them again; an
-// Alert Group no longer offered sends the selector back to the example. In English and Russian.
+// problem at the form, until the source or the Severity level changes, and keeps the last timeline; a chain changed
+// since the offers were read reads them again, and Play waits for them; a refused read of the offers is shown and
+// announced; an Alert Group no longer offered sends the selector back to the example. In English and Russian.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -28,6 +29,7 @@ import { SESSION_QUERY_KEY, type SessionRead } from "../lib/api";
 import {
   DEVOPS_CHAIN,
   START,
+  chainOffer,
   chainPlay,
   scenarioOffers,
   scenarioPlay,
@@ -65,8 +67,8 @@ function problem(status: number, errors: { pointer: string; code: string }[] = [
   return json(status, { type: "about:blank", title: "Refused", status, errors });
 }
 
-/** Answers each call with answer's Response; a call it leaves unanswered never answers. */
-function fakeApi(answer: (call: Call, calls: Call[]) => Response | undefined) {
+/** Answers each call with answer's Response, when it settles; a call it leaves unanswered never answers. */
+function fakeApi(answer: (call: Call, calls: Call[]) => Response | Promise<Response> | undefined) {
   const calls: Call[] = [];
   vi.spyOn(window, "fetch").mockImplementation(async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -228,6 +230,31 @@ describe("the chains offered", () => {
     await render(app(<Part source={DISK_FULL} onSourceGone={gone} />));
     await expect.poll(() => gone.mock.calls.length).toBe(1);
     await expect.element(page.getByTestId("chain-play-offers-error")).not.toBeInTheDocument();
+    // The selector says why; the part announces nothing of its own.
+    await expect.element(page.getByTestId("chain-play-offers-status")).toBeEmptyDOMElement();
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  });
+
+  test("a refused read of the offers is shown and announced", async () => {
+    fakeApi((c) => {
+      if (!c.url.startsWith(OFFERS)) {
+        return undefined;
+      }
+      return c.url.includes("severity_level=critical") ? problem(500) : problem(403);
+    });
+    await render(app(<Part />));
+    const shown = page.getByTestId("chain-play-offers-error");
+    const announced = page.getByTestId("chain-play-offers-status");
+    await expect.element(shown).toHaveTextContent("You do not have permission to do this.");
+    // A live region that stays mounted, so that a screen reader announces the refusal when it comes; a status, so
+    // that it does not compete with the selector's alert for an Alert Group no longer offered.
+    await expect.element(announced).toHaveAttribute("role", "status");
+    await expect.element(announced).toHaveTextContent("You do not have permission to do this.");
+    await expect.element(page.getByRole("button", { name: "Play" })).toBeDisabled();
+
+    await userEvent.selectOptions(page.getByLabelText("Severity level"), "critical");
+    await expect.element(announced).toHaveTextContent("Something went wrong. Try again.");
+    await expect.element(shown).toHaveTextContent("Something went wrong. Try again.");
   });
 });
 
@@ -364,6 +391,78 @@ describe("Play", () => {
       );
   });
 
+  test("after a chain changed, Play waits for the offers read again and plays those", async () => {
+    const held: { release?: (answer: Response) => void } = {};
+    const again = new Promise<Response>((resolve) => {
+      held.release = resolve;
+    });
+    const answers = [
+      problem(422, [{ pointer: "/plays/0/chain_id", code: "unknown_id" }]),
+      json(200, scenarioPlay()),
+    ];
+    const calls = fakeApi((c, all) => {
+      if (c.url.startsWith(OFFERS)) {
+        // The first read offers devops and payments; the read after the refusal answers when the test lets it.
+        return all.filter((r) => r.url.startsWith(OFFERS)).length === 1
+          ? json(200, offersOf(c))
+          : again;
+      }
+      return isPlay(c) ? answers.shift() : undefined;
+    });
+    await render(app(<Part />));
+    await expect.element(page.getByTestId("chain-play-offer").first()).toBeVisible();
+    await page.getByRole("checkbox", { name: /^payments · Team payments/ }).click();
+    const play = page.getByRole("button", { name: "Play" });
+    await play.click();
+    await expect
+      .element(page.getByTestId("chain-play-error"))
+      .toHaveTextContent(
+        "A chain changed since the chains were read: they were read again, so choose and play again.",
+      );
+    expect(bodies(calls)).toEqual([
+      {
+        source: { kind: "example" },
+        plays: [{ chain_id: DEVOPS_CHAIN.id, route_id: "RT0000000INFRA" }],
+      },
+    ]);
+    // While the offers are read again, those shown may be stale: Play and the checks wait.
+    await expect.poll(() => calls.filter((c) => c.url.startsWith(OFFERS)).length).toBe(2);
+    await expect.element(play).toBeDisabled();
+    await expect.element(page.getByLabelText("All chains")).toBeDisabled();
+
+    // payments is no longer offered: devops, still checked, is every offer, so the plays are left out.
+    held.release?.(json(200, { severity_level: "warning", items: [chainOffer()] }));
+    await expect.element(play).toBeEnabled();
+    expect(offerNames()).toEqual(["devops · Route Infrastructure"]);
+    await play.click();
+    await expect.poll(() => bodies(calls).length).toBe(2);
+    expect(bodies(calls)[1]).toEqual({ source: { kind: "example" } });
+    await expect.element(page.getByTestId("chain-play-error")).not.toBeInTheDocument();
+  });
+
+  test("a problem goes when the source or the Severity level changes", async () => {
+    fakeApi((c) => {
+      if (c.url.startsWith(OFFERS)) {
+        return json(200, offersOf(c));
+      }
+      return isPlay(c) ? problem(403) : undefined;
+    });
+    await render(app(<Switcher />));
+    await expect.element(page.getByTestId("chain-play-offer").first()).toBeVisible();
+    const play = page.getByRole("button", { name: "Play" });
+    const error = page.getByTestId("chain-play-error");
+    await play.click();
+    await expect.element(error).toHaveTextContent("You do not have permission to do this.");
+
+    await userEvent.selectOptions(page.getByLabelText("Severity level"), "critical");
+    await expect.element(error).not.toBeInTheDocument();
+    await play.click();
+    await expect.element(error).toHaveTextContent("You do not have permission to do this.");
+
+    await page.getByRole("button", { name: "Choose DiskFull" }).click();
+    await expect.element(error).not.toBeInTheDocument();
+  });
+
   test("reads in Russian", async () => {
     await i18n.changeLanguage("ru");
     fakeApi((c) => {
@@ -387,8 +486,14 @@ describe("Play", () => {
       .toHaveTextContent(
         "Проиграно: Пример · уровень важности: warning · начало: сб, 12 дек., 03:00 · 3 момента",
       );
+    // As C-42 scenario 5 writes it: the person a Page would not reach at the end of its line.
     await expect
-      .element(page.getByTestId("chain-play-entry").nth(6))
+      .element(page.getByTestId("chain-play-entry").nth(3))
+      .toHaveTextContent(
+        "payments · Шаг 3 · вызвал бы @petr важно в тредах infra-critical: Призыв не доставлен, у @petr нет привязки к Mattermost",
+      );
+    await expect
+      .element(page.getByTestId("chain-play-entry").nth(5))
       .toHaveTextContent(
         "payments · Шаг 3 · Призыв не доставлен: у @petr нет привязки к Mattermost",
       );
