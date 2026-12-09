@@ -13,7 +13,9 @@
 // above the button says what the test of each type sends; a Bridge sends one test message through the bridge, and Slack
 // one to its channel, whose result says beside its one step that Slack does not let a bot press its own button, so that
 // a person's press on the test message checks presses (C-24.FR-13, AC-16). A result names its check run, and "Requests
-// of this check" opens the requests it made (C-23.FR-6).
+// of this check" opens the requests it made (C-23.FR-6). Beside it, "Step-by-step test" walks one Test message through
+// the life of an Alert Group (C-42.FR-1 to FR-5), with the hint of what each type sends in a step and that a Test
+// message mentions nobody.
 
 import { useQueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
@@ -35,6 +37,8 @@ import type {
   TestStepName,
 } from "../api/gen/model";
 import { isApiError, problemText } from "../lib/api";
+import { useCan } from "./app-shell";
+import { DestinationStepTest } from "./destination-step-test";
 import { CodeText, RenderedRequest, readableBody } from "./rendered-request";
 import { RequestLogButton } from "./request-log";
 import { type PickedSource, TEST_SOURCE_QUERY, testSource } from "./test-source-picker";
@@ -317,6 +321,24 @@ function testHint(t: TFunction, type: DestinationType): string {
   }
 }
 
+/** What a step of the step-by-step test sends to a Destination of the type. */
+function stepTestHint(t: TFunction, type: DestinationType): string {
+  switch (type) {
+    case "mattermost":
+      return t("destinationTest.run.hints.mattermost");
+    case "telegram":
+      return t("destinationTest.run.hints.telegram");
+    case "bridge":
+      return t("destinationTest.run.hints.bridge");
+    case "webhook":
+      return t("destinationTest.run.hints.webhook");
+    case "slack":
+      return t("destinationTest.run.hints.slack");
+    default:
+      return unreachable(type);
+  }
+}
+
 export interface DestinationTestPanelProps {
   destination: Destination;
   source: PickedSource;
@@ -367,47 +389,71 @@ export function DestinationTestPanel({
   }, [sourceKey, reset]);
   // The selector shows a refusal of the source.
   const refusal = test.isError && !isSourceGone(test.error) ? problemText(t, test.error) : null;
+  const stepTestId = useId();
+  // The step-by-step test, like the panel, needs destinations:test, which only Admins have.
+  const canTest = useCan("destinations:test");
   return (
-    <div className="flex min-w-0 flex-col gap-3" data-testid="destination-test">
-      <p className="text-sm text-muted-foreground">
-        {testHint(t, destination.type)} {t("destinationTest.hints.broken")}
-      </p>
-      <div className="flex flex-wrap items-center gap-3">
-        <Button
-          disabled={test.isPending}
-          onClick={() =>
-            test.mutate({ destinationId: destination.id, data: { source: testSource(source) } })
-          }
-        >
-          {test.isPending ? t("destinationTest.sending") : t("destinationTest.send")}
-        </Button>
-        {dirty && (
-          <span className="text-sm text-muted-foreground">{t("destinationTest.unsaved")}</span>
-        )}
-      </div>
-      {/* One live region, which stays mounted, announces the outcome or the refusal once; the steps follow it. */}
-      <div role="status" aria-live="polite" className="sr-only">
-        {test.isSuccess &&
-          (testPassed(test.data) ? t("destinationTest.passed") : t("destinationTest.failed"))}
-        {refusal}
-      </div>
-      {refusal !== null && (
-        <div
-          className="rounded-lg border border-destructive/40 px-4 py-2.5 text-sm wrap-anywhere text-destructive"
-          data-testid="test-error"
-        >
+    <div className="flex min-w-0 flex-col gap-6">
+      <div className="flex min-w-0 flex-col gap-3" data-testid="destination-test">
+        <p className="text-sm text-muted-foreground">
+          {testHint(t, destination.type)} {t("destinationTest.hints.broken")}
+        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            disabled={test.isPending}
+            onClick={() =>
+              test.mutate({ destinationId: destination.id, data: { source: testSource(source) } })
+            }
+          >
+            {test.isPending ? t("destinationTest.sending") : t("destinationTest.send")}
+          </Button>
+          {dirty && (
+            <span className="text-sm text-muted-foreground">{t("destinationTest.unsaved")}</span>
+          )}
+        </div>
+        {/* One live region, which stays mounted, announces the outcome or the refusal once; the steps follow it. */}
+        <div role="status" aria-live="polite" className="sr-only">
+          {test.isSuccess &&
+            (testPassed(test.data) ? t("destinationTest.passed") : t("destinationTest.failed"))}
           {refusal}
         </div>
-      )}
-      {test.isSuccess && <TestResult result={test.data} note={testNote(t, destination.type)} />}
-      {test.isSuccess && (
-        <div>
-          <RequestLogButton
-            scope={{ destination: destination.id, run: test.data.request_log_run }}
-            label={t("requestLog.ofThisCheck")}
-            title={t("requestLog.ofThisCheck")}
+        {refusal !== null && (
+          <div
+            className="rounded-lg border border-destructive/40 px-4 py-2.5 text-sm wrap-anywhere text-destructive"
+            data-testid="test-error"
+          >
+            {refusal}
+          </div>
+        )}
+        {test.isSuccess && <TestResult result={test.data} note={testNote(t, destination.type)} />}
+        {test.isSuccess && (
+          <div>
+            <RequestLogButton
+              scope={{ destination: destination.id, run: test.data.request_log_run }}
+              label={t("requestLog.ofThisCheck")}
+              title={t("requestLog.ofThisCheck")}
+            />
+          </div>
+        )}
+      </div>
+      {canTest && (
+        <section
+          aria-labelledby={stepTestId}
+          className="flex min-w-0 flex-col gap-3 border-t pt-4"
+          data-testid="destination-step-test"
+        >
+          <h3 id={stepTestId} className="text-base font-medium">
+            {t("destinationTest.run.title")}
+          </h3>
+          <p className="text-sm text-muted-foreground">
+            {stepTestHint(t, destination.type)} {t("destinationTest.run.mentionsNobody")}
+          </p>
+          <DestinationStepTest
+            destination={destination}
+            source={source}
+            onSourceGone={onSourceGone}
           />
-        </div>
+        </section>
       )}
     </div>
   );

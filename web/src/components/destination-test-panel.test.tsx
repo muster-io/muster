@@ -18,7 +18,10 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import { getGetDestinationQueryKey } from "../api/gen/endpoints/destinations/destinations";
+import {
+  getGetDestinationQueryKey,
+  useGetDestination,
+} from "../api/gen/endpoints/destinations/destinations";
 import type {
   AlertGroupList,
   BridgeDestination,
@@ -36,6 +39,7 @@ import type {
 import i18n from "../i18n";
 import { SESSION_QUERY_KEY, type SessionRead } from "../lib/api";
 import { alertGroup } from "../test/fixtures/alert-groups";
+import { runRequest, stepResult, testRun } from "../test/fixtures/destination-test-run";
 import {
   bridgeDestination,
   mattermostDestination,
@@ -43,6 +47,7 @@ import {
   webhookDestination,
 } from "../test/fixtures/destinations";
 import { DestinationCheck } from "./destination-check";
+import { HealthBadge } from "./destination-health";
 import { DestinationTestPanel, TestResult } from "./destination-test-panel";
 import { readableBody } from "./rendered-request";
 import { EXAMPLE, type PickedSource, TestSourcePicker } from "./test-source-picker";
@@ -67,6 +72,9 @@ const DESTINATION: WebhookDestination = webhookDestination({
 });
 
 const ALL: Permission[] = ["destinations:read", "destinations:test", "alert-groups:read"];
+
+/** The options of the source selector; the step-by-step test beside it has a select of its own. */
+const SOURCE_OPTIONS = '[data-testid="test-source-select"] option';
 
 function step(
   name: TestStep["name"],
@@ -461,7 +469,9 @@ describe("DestinationTestPanel", () => {
     const select = page.getByLabelText("Based on");
     await expect.element(select).toHaveValue("example");
     await expect
-      .poll(() => Array.from(document.querySelectorAll("option")).map((o) => o.textContent ?? ""))
+      .poll(() =>
+        Array.from(document.querySelectorAll(SOURCE_OPTIONS)).map((o) => o.textContent ?? ""),
+      )
       .toEqual(["Example", "#12 DiskFull", "#11 QueueStuck"]);
     const list = calls.find((c) => c.url.startsWith("/api/v1/alert-groups"));
     expect(list?.url).toContain("route=RT0000000000DB");
@@ -515,7 +525,7 @@ describe("DestinationTestPanel", () => {
 
     // An Alert Group that is no longer offered: the selector returns to the example.
     const select = page.getByLabelText("Based on");
-    await expect.poll(() => document.querySelectorAll("option").length).toBe(3);
+    await expect.poll(() => document.querySelectorAll(SOURCE_OPTIONS).length).toBe(3);
     await userEvent.selectOptions(select, "AG0000000000K2");
     answer = json(422, {
       title: "Validation failed",
@@ -647,9 +657,9 @@ describe("DestinationTestPanel", () => {
     await expect
       .element(page.getByText("Only the example is offered: you may not read Alert Groups."))
       .toBeVisible();
-    expect(Array.from(document.querySelectorAll("option")).map((o) => o.textContent)).toEqual([
-      "Example",
-    ]);
+    expect(Array.from(document.querySelectorAll(SOURCE_OPTIONS)).map((o) => o.textContent)).toEqual(
+      ["Example"],
+    );
     expect(calls.some((c) => c.url.startsWith("/api/v1/alert-groups"))).toBe(false);
     expect(document.querySelector('input[type="search"]')).toBeNull();
   });
@@ -699,6 +709,138 @@ function serveRun(result: unknown, record: Record<string, unknown>): Record<stri
   });
   return queries;
 }
+
+const MM_ID = "DS0000000000MM";
+const BROKEN_MM: MattermostDestination = mattermostDestination({
+  id: MM_ID,
+  name: "infra-critical",
+  health: { state: "broken", since: "2026-12-09T09:30:00Z", reason: "Refused" },
+});
+
+/** The health of the Destination as the page shows it, from its read. */
+function Health() {
+  const query = useGetDestination(MM_ID);
+  return query.data === undefined ? null : <HealthBadge health={query.data.health} />;
+}
+
+function stepPanel(destination: Destination) {
+  return (
+    <DestinationTestPanel
+      destination={destination}
+      source={EXAMPLE}
+      dirty={false}
+      onSourceGone={() => undefined}
+    />
+  );
+}
+
+describe("the step-by-step test", () => {
+  test("sits beside Send test message with the hint of its type, only with destinations:test", async () => {
+    fakeApi(() => Promise.resolve(json(500, {})));
+    const screen = await render(providers(stepPanel(BROKEN_MM)).ui);
+    const section = page.getByTestId("destination-step-test");
+    await expect.element(section.getByRole("heading", { name: "Step-by-step test" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Send test message" })).toBeVisible();
+    await expect
+      .element(section.getByText(/^Walks one Test message/))
+      .toHaveTextContent(
+        "Walks one Test message, marked 🧪, through the life of an Alert Group, one step each time you press “Next”: each step edits the Root message, replies in its Thread, or both, as delivery would, with the saved settings. The first step also presses the first button of the Test message through the bot. No Alert Group changes. A Test message mentions nobody, so that a test notifies nobody's devices: whom a step would mention is written after “Would mention:” as plain text.",
+      );
+    await expect.element(section.getByRole("button", { name: "Start", exact: true })).toBeVisible();
+    await screen.unmount();
+
+    // An outgoing webhook's hint says what its steps send.
+    const webhook = await render(providers(stepPanel(DESTINATION)).ui);
+    await expect
+      .element(page.getByTestId("destination-step-test").getByText(/^Sends what each step/))
+      .toHaveTextContent(
+        "Sends what each step in the life of an Alert Group sends to this outgoing webhook, one step each time you press “Next”, with the saved settings: the event marked as a test in the events mode, the requests its templates build in the template mode. No Alert Group changes.",
+      );
+    await webhook.unmount();
+
+    // Without destinations:test the section is absent.
+    const viewer = await render(providers(stepPanel(BROKEN_MM), ["destinations:read"]).ui);
+    await expect.element(page.getByRole("button", { name: "Send test message" })).toBeVisible();
+    await expect.element(page.getByTestId("destination-step-test")).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("Step-by-step test");
+    await viewer.unmount();
+
+    await i18n.changeLanguage("ru");
+    await render(providers(stepPanel(BROKEN_MM)).ui);
+    await expect
+      .element(
+        page.getByTestId("destination-step-test").getByRole("heading", { name: "Пошаговый тест" }),
+      )
+      .toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Начать", exact: true })).toBeVisible();
+  });
+
+  test("a Broken Destination whose first step succeeds shows Healthy without a reload; a failed one leaves it Broken", async () => {
+    let healthy = false;
+    let firstFails = true;
+    const reads: string[] = [];
+    vi.spyOn(window, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url === `/api/v1/destinations/${MM_ID}` && method === "GET") {
+        reads.push(url);
+        return json(200, {
+          ...BROKEN_MM,
+          health: healthy ? { state: "healthy" } : BROKEN_MM.health,
+        });
+      }
+      const created = firstFails
+        ? stepResult("created", {
+            requests: [runRequest({ error_class: "fatal", response_status: 403 })],
+          })
+        : stepResult("created");
+      if (url === `/api/v1/destinations/${MM_ID}/test-runs` && method === "POST") {
+        return json(201, testRun({ steps: [created], next_step: "created" }));
+      }
+      if (url.endsWith("/steps") && method === "POST") {
+        return json(201, created);
+      }
+      // The run is read for its presses; this test has none.
+      return new Promise<Response>(() => undefined);
+    });
+    const { queryClient, ui } = providers(
+      <>
+        <Health />
+        <DestinationTestPanel
+          destination={BROKEN_MM}
+          source={EXAMPLE}
+          dirty={false}
+          onSourceGone={() => undefined}
+        />
+      </>,
+    );
+    queryClient.setQueryData(getGetDestinationQueryKey(MM_ID), BROKEN_MM);
+    await render(ui);
+    await expect
+      .element(page.getByTestId("destination-health"))
+      .toHaveAttribute("data-state", "broken");
+    await page.getByRole("button", { name: "Start", exact: true }).click();
+    await expect
+      .element(page.getByTestId("test-run-step-title"))
+      .toHaveTextContent("Created: Refused");
+    // The page read the health again after the first step: still Broken.
+    await expect.poll(() => reads.length).toBeGreaterThan(1);
+    await expect
+      .element(page.getByTestId("destination-health"))
+      .toHaveAttribute("data-state", "broken");
+
+    firstFails = false;
+    healthy = true;
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect
+      .element(page.getByTestId("test-run-step-title"))
+      .toHaveTextContent("Created: Sent");
+    await expect.element(page.getByTestId("destination-health")).toHaveTextContent("Healthy");
+    expect(
+      queryClient.getQueryData<Destination>(getGetDestinationQueryKey(MM_ID))?.health.state,
+    ).toBe("healthy");
+  });
+});
 
 describe("the requests of a test or a check", () => {
   test("opens the requests of the test's run beside the Destination", async () => {
