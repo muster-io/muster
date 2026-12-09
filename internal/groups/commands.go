@@ -570,6 +570,8 @@ func (s *Service) transition(ctx context.Context, q Queries, c Caller, cmd Comma
 			note = newNote(*a.note)
 		}
 		return addNote{note: note}, nil
+	case CommandAttach, CommandDetach:
+		// They change two Alert Groups and run through pair (attach.go).
 	}
 	return nil, fmt.Errorf("unknown command %q", cmd)
 }
