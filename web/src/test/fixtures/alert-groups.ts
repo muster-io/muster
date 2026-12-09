@@ -38,6 +38,8 @@ export function alertGroup(overrides: Partial<AlertGroup> = {}): AlertGroup {
     assignees: [],
     kept_back: false,
     maintenance_windows: [],
+    attached_to: null,
+    attached_count: 0,
     ...overrides,
   };
 }

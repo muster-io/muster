@@ -790,7 +790,7 @@ func TestAttachedToAPI(t *testing.T) {
 	ft := x.srv.tokens.(*fakeTokens)
 	ft.idents["mstr_pat_attach"] = &auth.Identity{Session: ft.idents[fullToken].Session,
 		Permissions: []auth.Permission{"alert-groups:read", "alert-groups:note", "alert-groups:attach"},
-		Transport: audit.TransportAPI, Token: &auth.Token{ID: 44, Name: "attach"}}
+		Transport:   audit.TransportAPI, Token: &auth.Token{ID: 44, Name: "attach"}}
 	fg.view.Status, fg.view.Resolution = groups.StatusFiring, nil
 	a := x.as(t, "mstr_pat_attach", http.MethodGet, "/api/v1/alert-groups/"+groupID, "")
 	if a.status != http.StatusOK || !strings.Contains(string(a.body), `"attached_to":null`) ||
