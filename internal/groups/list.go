@@ -172,8 +172,10 @@ func (s *Service) attachments(ctx context.Context, rows []listRow) (listAttachme
 	out := make(listAttachments)
 	var named []int64
 	for _, r := range rows {
-		if r.AttachedToID.Valid {
-			named = append(named, r.AttachedToID.Int64)
+		for _, id := range []pgtype.Int8{r.AttachedToID, r.ResolvedWithID} {
+			if id.Valid {
+				named = append(named, id.Int64)
+			}
 		}
 	}
 	if len(named) > 0 {
@@ -216,7 +218,8 @@ func (s *Service) listBatch(ctx context.Context, q query, sort Sort, after *List
 		Urgent: q.urgent, ResolvedBy: q.resolvedBy, ResolveReason: q.reason, Reopened: q.reopened,
 		Contains: q.contains, Pattern: q.pattern, OwnerSet: q.ownerSet, OwnerID: q.owner, SnoozedNoEnd: q.snoozedNoEnd,
 		DeliveryProblem: q.problem, Unclaimed: q.unclaimed, TeamSet: q.teamSet, TeamIds: q.teamIDs,
-		Assignee: q.assignee, KeptBack: q.keptBack, Lim: int32(size)} //nolint:gosec // G115: size is at most maxBatch
+		Assignee: q.assignee, KeptBack: q.keptBack, Attached: q.attached, AttachedTo: q.attachedTo,
+		Lim: int32(size)} //nolint:gosec // G115: size is at most maxBatch
 	if after != nil {
 		p.AfterAt = pgtype.Timestamptz{Time: after.At, Valid: true}
 		p.AfterID = pgtype.Int8{Int64: after.ID, Valid: true}
@@ -318,7 +321,7 @@ func (s *Service) views(ctx context.Context, rows []listRow, retentionDays int64
 			NextNotice: nextNoticeOf(r.NextNoticeKind, r.NextNoticeAt), Teams: orNoTeams(teams[r.ID]),
 			Assignees: orNoTeams(assignees[r.ID]), KeptBack: r.KeptBack,
 			MaintenanceWindows: orNoTeams(windows[r.ID]), AttachedTo: att.ref(r.AttachedToID),
-			AttachedCount: r.AttachedCount}
+			AttachedCount: r.AttachedCount, ResolvedWith: att.ref(r.ResolvedWithID)}
 		for _, id := range r.IntegrationIds {
 			if ref, ok := names[id]; ok {
 				v.Integrations = append(v.Integrations, ref)

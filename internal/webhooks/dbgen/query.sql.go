@@ -53,6 +53,30 @@ func (q *Queries) DeleteSecret(ctx context.Context, arg DeleteSecretParams) (int
 	return result.RowsAffected(), nil
 }
 
+const getBodyAlertGroup = `-- name: GetBodyAlertGroup :one
+SELECT public_id, number
+FROM alert_groups
+WHERE org_id = $1 AND id = $2
+`
+
+type GetBodyAlertGroupParams struct {
+	OrgID int64
+	ID    int64
+}
+
+type GetBodyAlertGroupRow struct {
+	PublicID string
+	Number   int64
+}
+
+// GetBodyAlertGroup reads the main Alert Group of an attached one as the body of an event names it (C-37.FR-15).
+func (q *Queries) GetBodyAlertGroup(ctx context.Context, arg GetBodyAlertGroupParams) (GetBodyAlertGroupRow, error) {
+	row := q.db.QueryRow(ctx, getBodyAlertGroup, arg.OrgID, arg.ID)
+	var i GetBodyAlertGroupRow
+	err := row.Scan(&i.PublicID, &i.Number)
+	return i, err
+}
+
 const getBodyServiceAccount = `-- name: GetBodyServiceAccount :one
 SELECT public_id, name
 FROM service_accounts

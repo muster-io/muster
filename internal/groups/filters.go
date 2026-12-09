@@ -6,11 +6,13 @@ package groups
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/audit"
@@ -88,6 +90,11 @@ type Filter struct {
 	// Assignee is a User's public_id, or OwnerMe for the User Me: the Alert Groups where that User is an Assignee
 	// (C-32.FR-18), which are open, as only a firing Alert Group has Assignees; empty does not filter.
 	Assignee string
+	// Attached selects the Alert Groups attached to a main Alert Group when true, and the others when false, and
+	// AttachedTo, a main Alert Group's public_id, those attached to it (C-37.FR-13); empty does not filter. The
+	// statistics read neither.
+	Attached   *bool
+	AttachedTo string
 }
 
 // The values of Filter.Owner that name no User.
@@ -120,6 +127,8 @@ type query struct {
 	teamIDs      []int64
 	firstAckBy   pgtype.Int8
 	assignee     pgtype.Int8
+	attached     pgtype.Bool
+	attachedTo   pgtype.Int8
 	// rowwise are the Matchers the database does not apply.
 	rowwise []matchers.Matcher
 }
@@ -203,6 +212,14 @@ func (s *Service) resolve(ctx context.Context, f Filter, now time.Time) (query, 
 	if f.KeptBack != nil {
 		q.keptBack = pgtype.Bool{Bool: *f.KeptBack, Valid: true}
 	}
+	if f.Attached != nil {
+		q.attached = pgtype.Bool{Bool: *f.Attached, Valid: true}
+	}
+	if f.AttachedTo != "" {
+		if q.attachedTo, err = s.mainGroup(ctx, f.AttachedTo, "/query/attached_to"); err != nil {
+			return q, err
+		}
+	}
 	contains := map[string]string{}
 	for _, m := range f.Matchers {
 		if _, taken := contains[m.Name]; m.Op == matchers.Equal && m.Value != "" && !taken {
@@ -256,6 +273,24 @@ func (s *Service) user(ctx context.Context, value string, me audit.Actor, pointe
 		return pgtype.Int8{}, err
 	}
 	return pgtype.Int8{Int64: refs[0].ID, Valid: true}, nil
+}
+
+// mainGroup resolves a main Alert Group named by public_id at pointer: the filter attached_to and the argument of a
+// bulk Attach (C-37.FR-13). A malformed or unknown one is a FieldError.
+func (s *Service) mainGroup(ctx context.Context, value, pointer string) (pgtype.Int8, error) {
+	unknown := &FieldError{Pointer: pointer, Code: CodeUnknownID, Detail: "No such Alert Group."}
+	id, err := publicid.Parse(publicid.AlertGroup, value)
+	if err != nil {
+		return pgtype.Int8{}, unknown
+	}
+	row, err := s.store.GetGroupID(ctx, dbgen.GetGroupIDParams{OrgID: s.orgID, PublicID: id})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return pgtype.Int8{}, unknown
+	}
+	if err != nil {
+		return pgtype.Int8{}, fmt.Errorf("read alert group %s: %w", id, err)
+	}
+	return pgtype.Int8{Int64: row.ID, Valid: true}, nil
 }
 
 // orNone is ids, or an empty list for nil, which the queries read as no filter.

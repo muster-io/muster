@@ -692,6 +692,61 @@ func TestWebhookEventsEveryRow(t *testing.T) {
 	}
 }
 
+// TestWebhookEventsAttach is C-37.FR-15, C-37.AC-9 and C-15.FR-2 revised for L2: each of the five events of Attach and
+// Detach, from a rendering of an attached Alert Group or of its main one, is queued exactly once to the events-mode
+// Destination of the Route and sent one to one, Quiet with notify false and without Mentions, its body rendered from
+// the Alert Group after the change — attached to its main Alert Group on attached and on a status_followed that keeps
+// it attached, on its own on detached and on the status_followed of a resolve, the main Alert Group on its own.
+func TestWebhookEventsAttach(t *testing.T) {
+	main := int64(1287)
+	for i, c := range []struct {
+		event    groups.Event
+		status   groups.Status
+		attached *int64
+	}{
+		{groups.EventAttached, groups.StatusAcknowledged, &main},
+		{groups.EventStatusFollowed, groups.StatusSnoozed, &main},
+		{groups.EventStatusFollowed, groups.StatusResolved, nil},
+		{groups.EventDetached, groups.StatusAcknowledged, nil},
+		{groups.EventAlertGroupAttached, groups.StatusFiring, nil},
+		{groups.EventAlertGroupDetached, groups.StatusFiring, nil},
+	} {
+		t.Run(fmt.Sprintf("%s/%s", c.event, c.status), func(t *testing.T) {
+			e := newEventsEnv(t, &fakeMentioner{})
+			g := e.group(c.status, "t")
+			g.AttachedToID = c.attached
+			ev := groups.Recorded{Seq: int64(i + 1), Event: c.event, Variant: groups.VariantAny,
+				Loudness: groups.Quiet}
+			// The Alert Group is attached before or after the change, except the main Alert Group of its own two.
+			attached := c.event != groups.EventAlertGroupAttached && c.event != groups.EventAlertGroupDetached
+			if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: webUser,
+				Events: []groups.Recorded{ev}, Attached: attached}); err != nil {
+				t.Fatal(err)
+			}
+			if len(e.db.webhookEvents) != 1 {
+				t.Fatalf("events %+v", e.db.webhookEvents)
+			}
+			if we := e.db.webhookEvents[0]; we.event != string(c.event) || we.notify || we.seq != int64(i+1) {
+				t.Errorf("event %+v", we)
+			}
+			if len(e.bodies.sources) != 1 || e.bodies.sources[0].Group.AttachedToID != c.attached {
+				t.Errorf("rendered from %+v", e.bodies.sources)
+			}
+			e.drain(t)
+			if len(e.sender.calls) != 1 {
+				t.Fatalf("calls %d", len(e.sender.calls))
+			}
+			var b stubBody
+			if err := json.Unmarshal(e.sender.calls[0].Body, &b); err != nil {
+				t.Fatal(err)
+			}
+			if b.Event != string(c.event) || b.Notify || len(b.Mentions) != 0 {
+				t.Errorf("body %+v", b)
+			}
+		})
+	}
+}
+
 // TestWebhookEventsBody is C-15.FR-2 and FR-11: the body is rendered when the event is queued, with the Route, the
 // actor, the time and the Alert Group after the change; a Loud event carries its Mentions in the Destination and a
 // Quiet one none; the receipt time of the Snapshot is kept for the latency.
