@@ -270,6 +270,9 @@ type Events struct {
 	// Acknowledgements handle notification_acknowledged events; nil records them as handled and logs
 	// bridge_event_unhandled.
 	Acknowledgements Acknowledgements
+	// Runs record the presses and Text commands on the Test messages of step-by-step tests on their runs (C-42.FR-5);
+	// nil records none.
+	Runs RunPresses
 	// Roles are the Permissions of each Role, which a linked User acts with.
 	Roles auth.Roles
 	// Keys verify the signed data of a press: the Keyring.

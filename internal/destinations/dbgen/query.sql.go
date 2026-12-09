@@ -267,6 +267,98 @@ func (q *Queries) GetDestinationTestRun(ctx context.Context, arg GetDestinationT
 	return i, err
 }
 
+const getTestPressRun = `-- name: GetTestPressRun :one
+SELECT r.id, r.public_id, d.public_id AS destination_public_id, r.step_number, r.results,
+       coalesce(r.message_ref = $1::text AND ($2::text = '' OR d.telegram_channel_chat_id IS NULL
+                OR d.telegram_channel_chat_id::text = $2::text), false)::boolean AS on_root
+FROM destination_test_runs r
+JOIN destinations d ON d.org_id = $3 AND d.id = r.destination_id
+WHERE r.org_id = $3 AND d.connection_id = $4 AND d.deleted_at IS NULL
+  AND ($5::text = '' OR d.public_id = $5::text)
+  AND r.last_step_at > $6::timestamptz
+  AND ((r.message_ref = $1::text
+        AND ($2::text = '' OR d.telegram_channel_chat_id IS NULL OR d.telegram_channel_chat_id::text = $2::text))
+    OR (r.results @> jsonb_build_array(jsonb_build_object('reply_ref', $1::text))
+        AND ($2::text = '' OR d.telegram_discussion_chat_id IS NULL
+             OR d.telegram_discussion_chat_id::text = $2::text)))
+ORDER BY r.id DESC
+LIMIT 1
+`
+
+type GetTestPressRunParams struct {
+	Message      string
+	Chat         string
+	OrgID        int64
+	ConnectionID pgtype.Int8
+	Destination  string
+	IdleBefore   time.Time
+}
+
+type GetTestPressRunRow struct {
+	ID                  int64
+	PublicID            string
+	DestinationPublicID string
+	StepNumber          int32
+	Results             []byte
+	OnRoot              bool
+}
+
+// GetTestPressRun reads the run whose Test message a press or a Text command names (C-42.FR-5), among the runs of the
+// Destinations of the Connection that have not expired (last_step_at after idle_before): of the Destination the signed
+// data of a button name, of any of the Connection's for a Text command (an empty destination); whose Root message is
+// the message (message_ref) — for Telegram, in the Destination's channel — or whose step posted it as a Thread reply
+// (reply_ref in results) — for Telegram, in its discussion group; an empty chat checks no chat. on_root says which.
+// The newest run wins, should two name one message.
+func (q *Queries) GetTestPressRun(ctx context.Context, arg GetTestPressRunParams) (GetTestPressRunRow, error) {
+	row := q.db.QueryRow(ctx, getTestPressRun,
+		arg.Message,
+		arg.Chat,
+		arg.OrgID,
+		arg.ConnectionID,
+		arg.Destination,
+		arg.IdleBefore,
+	)
+	var i GetTestPressRunRow
+	err := row.Scan(
+		&i.ID,
+		&i.PublicID,
+		&i.DestinationPublicID,
+		&i.StepNumber,
+		&i.Results,
+		&i.OnRoot,
+	)
+	return i, err
+}
+
+const getTestPressUser = `-- name: GetTestPressUser :one
+SELECT u.id, u.login
+FROM account_links al
+JOIN users u ON u.org_id = $1 AND u.id = al.user_id
+WHERE al.org_id = $1 AND al.identity_space = $2 AND al.external_id = $3
+  AND u.status <> 'deleted'
+`
+
+type GetTestPressUserParams struct {
+	OrgID         int64
+	IdentitySpace string
+	ExternalID    string
+}
+
+type GetTestPressUserRow struct {
+	ID    int64
+	Login string
+}
+
+// GetTestPressUser reads the User the account external_id of the identity space is linked to, which names a press on a
+// Test message by their login; a deleted User has no links. It only reads: a press on a Test message leaves the link's
+// last use as it is.
+func (q *Queries) GetTestPressUser(ctx context.Context, arg GetTestPressUserParams) (GetTestPressUserRow, error) {
+	row := q.db.QueryRow(ctx, getTestPressUser, arg.OrgID, arg.IdentitySpace, arg.ExternalID)
+	var i GetTestPressUserRow
+	err := row.Scan(&i.ID, &i.Login)
+	return i, err
+}
+
 const getTestRunAbsentUsers = `-- name: GetTestRunAbsentUsers :one
 SELECT coalesce(telegram_absent_user_ids, '{}')::bigint[] AS absent_user_ids
 FROM destinations
@@ -286,6 +378,27 @@ func (q *Queries) GetTestRunAbsentUsers(ctx context.Context, arg GetTestRunAbsen
 	var absent_user_ids []int64
 	err := row.Scan(&absent_user_ids)
 	return absent_user_ids, err
+}
+
+const getTestRunBot = `-- name: GetTestRunBot :one
+SELECT coalesce(nullif(c.bot_username, ''), nullif(c.bot_user_id, ''), '')::text AS bot
+FROM destinations d
+JOIN connections c ON c.org_id = $1 AND c.id = d.connection_id
+WHERE d.org_id = $1 AND d.id = $2
+`
+
+type GetTestRunBotParams struct {
+	OrgID         int64
+	DestinationID int64
+}
+
+// GetTestRunBot reads the username of the bot of the Destination's Connection — its user id before a check learned the
+// username — which names the bot's own press of a Mattermost run's Test message (C-42.FR-5).
+func (q *Queries) GetTestRunBot(ctx context.Context, arg GetTestRunBotParams) (string, error) {
+	row := q.db.QueryRow(ctx, getTestRunBot, arg.OrgID, arg.DestinationID)
+	var bot string
+	err := row.Scan(&bot)
+	return bot, err
 }
 
 const getTestRunRoute = `-- name: GetTestRunRoute :one
@@ -436,6 +549,36 @@ func (q *Queries) InsertBridgeDestination(ctx context.Context, arg InsertBridgeD
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const insertDestinationTestPress = `-- name: InsertDestinationTestPress :exec
+INSERT INTO destination_test_presses (org_id, run_id, step, action, person, user_id, pressed_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+`
+
+type InsertDestinationTestPressParams struct {
+	OrgID     int64
+	RunID     int64
+	Step      string
+	Action    string
+	Person    string
+	UserID    pgtype.Int8
+	PressedAt time.Time
+}
+
+// InsertDestinationTestPress records a press on a Test message of the run (C-42.FR-5); a run that is gone fails its
+// foreign key.
+func (q *Queries) InsertDestinationTestPress(ctx context.Context, arg InsertDestinationTestPressParams) error {
+	_, err := q.db.Exec(ctx, insertDestinationTestPress,
+		arg.OrgID,
+		arg.RunID,
+		arg.Step,
+		arg.Action,
+		arg.Person,
+		arg.UserID,
+		arg.PressedAt,
+	)
+	return err
 }
 
 const insertDestinationTestRun = `-- name: InsertDestinationTestRun :one
@@ -930,6 +1073,58 @@ func (q *Queries) ListDestinationTeams(ctx context.Context, arg ListDestinationT
 	return items, nil
 }
 
+const listDestinationTestPresses = `-- name: ListDestinationTestPresses :many
+SELECT p.step, p.action, p.person, p.pressed_at, coalesce(u.public_id, '')::text AS user_public_id,
+       coalesce(u.name, '')::text AS user_name
+FROM destination_test_presses p
+LEFT JOIN users u ON u.org_id = $1 AND u.id = p.user_id
+WHERE p.org_id = $1 AND p.run_id = $2
+ORDER BY p.pressed_at, p.id
+`
+
+type ListDestinationTestPressesParams struct {
+	OrgID int64
+	RunID int64
+}
+
+type ListDestinationTestPressesRow struct {
+	Step         string
+	Action       string
+	Person       string
+	PressedAt    time.Time
+	UserPublicID string
+	UserName     string
+}
+
+// ListDestinationTestPresses reads the presses of the run in order, with the public_id and name of each linked User,
+// empty for none.
+func (q *Queries) ListDestinationTestPresses(ctx context.Context, arg ListDestinationTestPressesParams) ([]ListDestinationTestPressesRow, error) {
+	rows, err := q.db.Query(ctx, listDestinationTestPresses, arg.OrgID, arg.RunID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDestinationTestPressesRow{}
+	for rows.Next() {
+		var i ListDestinationTestPressesRow
+		if err := rows.Scan(
+			&i.Step,
+			&i.Action,
+			&i.Person,
+			&i.PressedAt,
+			&i.UserPublicID,
+			&i.UserName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDestinations = `-- name: ListDestinations :many
 
 
@@ -1358,7 +1553,7 @@ SELECT id, public_id, created_by_user_id, created_by_service_account_id, source,
        message_ref, created_at, last_step_at
 FROM destination_test_runs
 WHERE org_id = $1 AND destination_id = $2 AND public_id = $3
-FOR UPDATE NOWAIT
+FOR NO KEY UPDATE NOWAIT
 `
 
 type LockDestinationTestRunParams struct {
@@ -1383,7 +1578,8 @@ type LockDestinationTestRunRow struct {
 
 // LockDestinationTestRun reads the run public_id of the Destination and locks it for the step a call makes, in the
 // transaction that sends the step and records it, without waiting: a run another call is making a step of fails with
-// lock_not_available (55P03), so that only one call sends a step.
+// lock_not_available (55P03), so that only one call sends a step. The lock is FOR NO KEY UPDATE, which a press
+// recorded meanwhile, whose foreign key takes FOR KEY SHARE of the run, does not wait for.
 func (q *Queries) LockDestinationTestRun(ctx context.Context, arg LockDestinationTestRunParams) (LockDestinationTestRunRow, error) {
 	row := q.db.QueryRow(ctx, lockDestinationTestRun, arg.OrgID, arg.DestinationID, arg.PublicID)
 	var i LockDestinationTestRunRow

@@ -603,12 +603,14 @@ type process struct {
 	gatewayBroken *gateways.Broken
 	// mattermost, telegram, bridge and slack are the adapters of the messenger Destinations, which the delivery worker
 	// and the Destination tests share; testPresses connect the bot's press of a Mattermost test message, reported by
-	// the callback of any replica, with the test that waits for it.
+	// the callback of any replica, with the test that waits for it; runPresses record the presses on the Test messages
+	// of the step-by-step tests that the interactive path of each messenger receives (C-42.FR-5).
 	mattermost  *mattermost.Adapter
 	telegram    *telegram.Adapter
 	bridge      *bridge.Adapter
 	slack       *slack.Adapter
 	testPresses *mattermost.PressWaits
+	runPresses  *destinations.TestPresses
 	// updates routes the updates of Telegram Connections, from the Leader's poller or the webhook endpoint, and poller
 	// is the long polling the Leader task telegram_polling runs.
 	updates *telegram.Router
@@ -901,7 +903,7 @@ func (p *process) callbacks(presses context.Context) http.Handler {
 		Connections: p.connections, Bindings: p.delivery, Links: p.links,
 		Commands: p.groups, Roles: p.roles, Keys: p.keyring, Refresh: p.delivery, Path: p.interactive,
 		Business: p.clocks.Business, PublicURL: p.cfg.PublicURL.String(), BodyLimit: ingest.BodyLimit,
-		TestPresses: p.testPresses, Log: p.log},
+		TestPresses: p.testPresses, RunPresses: p.runPresses, Log: p.log},
 		telegram.WebhookConfig{Connections: p.connections, Router: p.updates, Outages: p.connections,
 			Clock: p.clocks.Business, BodyLimit: ingest.BodyLimit, Log: p.log},
 		bridge.PushConfig{Connections: p.connections, Events: p.bridgeEvents, Real: p.clocks.Real, Log: p.log},
@@ -1154,6 +1156,9 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 		_, err := pool.Exec(ctx, "SELECT pg_notify($1, $2)", channel, payload)
 		return err
 	}}
+	// A press on the Test message of a step-by-step test changes nothing and is recorded on its run, which the main
+	// pool keeps (C-42.FR-5).
+	p.runPresses = destinations.NewTestPresses(orgID, destinationsdb.New(pool), p.clocks.Business, p.log)
 	// The updates of Telegram Connections reach one router, from the Leader's poller or from the webhook endpoint;
 	// delivery learns the automatic copies of channel posts from the messages of channels and groups, and presses and
 	// Account links register their handlers on it.
@@ -1161,7 +1166,8 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	p.updates.Handle(telegram.KindChatMessage, telegram.Copies{Learner: p.delivery}.Handle)
 	p.updates.Handle(telegram.KindCallbackQuery, (&telegram.Presses{Bindings: p.delivery,
 		Links: p.links, Commands: p.groups, Roles: roles, Keys: p.keyring,
-		Path: interactive, Business: p.clocks.Business, PublicURL: p.cfg.PublicURL.String(), Log: p.log}).Handle)
+		Path: interactive, Business: p.clocks.Business, PublicURL: p.cfg.PublicURL.String(), Runs: p.runPresses,
+		Log: p.log}).Handle)
 	p.updates.Handle(telegram.KindPrivateMessage, (&telegram.Start{Links: p.links, Path: interactive}).Handle)
 	p.poller = &telegram.Poller{Source: conns, Router: p.updates, Outages: conns, Clock: p.clocks.Business,
 		Log: p.log}
@@ -1172,7 +1178,7 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	// Acknowledge as the person the call was for, with the Transport gateway (C-30.FR-6).
 	p.bridgeEvents = &bridge.Events{Store: conns, Bindings: p.delivery, Links: p.links, Linker: p.links,
 		Commands: p.groups, Roles: roles, Keys: p.keyring, Path: interactive, PublicURL: p.cfg.PublicURL.String(),
-		Clocks: p.clocks, Log: p.log,
+		Clocks: p.clocks, Runs: p.runPresses, Log: p.log,
 		Acknowledgements: &gateways.Acknowledgements{OrgID: orgID,
 			Queries: gateways.NewAckQueries(p.db.AccountLinksDB()), Commands: p.groups, Roles: roles,
 			Keys: p.keyring, Business: p.clocks.Business, Log: p.log}}
@@ -1181,7 +1187,7 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	// dispatcher and answers the people who pressed on the interactive path (C-24.FR-10, FR-11).
 	p.slackPresses = &slack.Presses{Bindings: p.delivery, Links: p.links, Commands: p.groups, Roles: roles,
 		Keys: p.keyring, Path: interactive, Business: p.clocks.Business, PublicURL: p.cfg.PublicURL.String(),
-		Log: p.log}
+		Runs: p.runPresses, Log: p.log}
 	// The Leader holds the Socket Mode connections of the Slack Connections in socket mode (C-24.FR-9), records their
 	// envelopes in the Request log and hands their presses to the same handler; serve gives them the presses' context.
 	p.slackSockets = &slack.Sockets{Source: conns, Presses: p.slackPresses, Recorder: p.requestLog,
@@ -1219,7 +1225,7 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	p.testRuns = destinations.NewTestRuns(p.destinations, destinations.NewRunStore(pool),
 		map[string]delivery.Stepper{
 			destinations.TypeMattermost: &mattermost.Stepper{Adapter: p.mattermost, Path: interactive,
-				Renderer: p.renderer, Real: p.clocks.Real},
+				Renderer: p.renderer, Waits: p.testPresses, Real: p.clocks.Real},
 			destinations.TypeTelegram: &telegram.Tester{Adapter: p.telegram, Path: interactive, Renderer: p.renderer,
 				Steps: p.renderer, Copies: p.delivery, Real: p.clocks.Real},
 			destinations.TypeBridge: &bridge.Tester{Adapter: p.bridge, Path: interactive, Renderer: p.renderer,

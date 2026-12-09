@@ -91,11 +91,13 @@ func TestSlackSteps(t *testing.T) {
 	line := func(names ...string) string { return messages.WouldMentionLine(messages.LanguageEnglish, names) }
 	would := map[string]string{messages.StepCreated: line("payments-team", "olga"), messages.StepNewAlert: line("here"),
 		messages.StepReminder: line("anna"), messages.StepTakeover: line("anna")}
+	refs := map[string]string{}
 	for _, step := range messages.TestRunSteps {
 		out := e.step(t, step, would[step])
 		if got := stepClasses(out); got != want[step] || !out.OK() || !out.Sent || e.ref == "" {
 			t.Fatalf("%s: %s, ref %q", step, got, e.ref)
 		}
+		refs[step] = out.ReplyRef
 		for _, r := range out.Requests {
 			method := map[string]string{delivery.RequestUpdate: "chat.update"}[r.Name]
 			if method == "" {
@@ -123,6 +125,12 @@ func TestSlackSteps(t *testing.T) {
 		if r.ThreadTS != root.TS || r.ReplyBroadcast {
 			t.Errorf("reply %+v", r)
 		}
+	}
+	// A press on a reply's buttons names its ts, the step's reply ref (C-42.FR-5); the steps without one have none.
+	if refs[messages.StepNewAlert] != root.Replies[0].TS || refs[messages.StepReminder] != root.Replies[1].TS ||
+		refs[messages.StepTakeover] != root.Replies[2].TS || refs[messages.StepCreated] != "" ||
+		refs[messages.StepSnooze] != "" {
+		t.Errorf("reply refs %v, replies %+v", refs, root.Replies)
 	}
 	posts, edits := e.bodies(t, "chat.postMessage"), e.bodies(t, "chat.update")
 	first := posts[0]

@@ -184,6 +184,61 @@ func findPost(posts []fakemattermost.RecordedPost, id string) (fakemattermost.Re
 	return fakemattermost.RecordedPost{}, false
 }
 
+// TestMattermostStepBotPress is C-42.FR-5 against the fake server: once the step created posted the Root message, the
+// bot presses its first button through POST /api/v4/posts/{post_id}/actions/{action_id}, as the Destination test does;
+// the press reaches the callback, which answers it with nothing and runs no Command, and the step's BotPress is the
+// button's Command; no later step presses, and the Reminder's Thread reply is the step's ReplyRef. When the server
+// answers "Action integration error", the press says what to do about AllowedUntrustedInternalConnections and fails
+// no step; a Connection whose bot no check learned does not press; without Waits nothing is pressed.
+func TestMattermostStepBotPress(t *testing.T) {
+	e := newStepper(t)
+	e.stepper.Waits = e.waits
+	out := e.step(t, messages.StepCreated, "")
+	if names(out) != "message:none,press:none" || !out.OK() || out.BotPress != buttons.CommandAcknowledge {
+		t.Fatalf("created %s, bot press %q", names(out), out.BotPress)
+	}
+	press := out.Requests[1]
+	if press.Request == nil || !strings.HasSuffix(press.Request.URL, "/api/v4/posts/"+e.ref+"/actions/ack") ||
+		press.ResponseStatus != http.StatusOK || press.ErrorCode != "" ||
+		press.Request.Headers[0][1] != "Bearer [redacted]" {
+		t.Errorf("press %+v", press)
+	}
+	if len(e.fake.Ephemeral()) != 0 || len(e.commands.calls) != 0 {
+		t.Errorf("the bot's press was answered %+v or ran %+v", e.fake.Ephemeral(), e.commands.calls)
+	}
+	for _, step := range messages.TestRunSteps[1:4] {
+		out = e.step(t, step, "")
+		if strings.Contains(names(out), "press") || out.BotPress != "" {
+			t.Errorf("%s pressed: %s", step, names(out))
+		}
+	}
+	posts := e.fake.Posts()
+	if last := posts[len(posts)-1]; out.ReplyRef == "" || out.ReplyRef != last.ID || last.RootID != e.ref {
+		t.Errorf("reminder reply ref %q, last post %+v", out.ReplyRef, last)
+	}
+	e.ref = ""
+	e.fake.SetAllowedUntrustedInternalConnections("")
+	out = e.step(t, messages.StepCreated, "")
+	if names(out) != "message:none,press:unknown" || !out.OK() || out.BotPress != "" ||
+		out.Requests[1].ErrorCode != "press_not_reached" || out.Requests[1].ResponseStatus != http.StatusBadRequest ||
+		!strings.Contains(out.Requests[1].Error, "ServiceSettings.AllowedUntrustedInternalConnections") {
+		t.Errorf("action integration error %s %+v", names(out), out.Requests)
+	}
+	tg := e.targets.byID[destA.ID]
+	tg.BotUserID = ""
+	e.targets.byID[destA.ID] = tg
+	e.ref = ""
+	out = e.step(t, messages.StepCreated, "")
+	if names(out) != "message:none,press:unknown" || !out.OK() || out.Requests[1].ErrorCode != "bot_unknown" ||
+		out.Requests[1].Request != nil {
+		t.Errorf("bot unknown %s %+v", names(out), out.Requests)
+	}
+	e.stepper.Waits, e.ref = nil, ""
+	if out = e.step(t, messages.StepCreated, ""); names(out) != "message:none" {
+		t.Errorf("without waits %s", names(out))
+	}
+}
+
 // TestMattermostStepButtons is C-42.FR-5: the buttons of the Test message are those its status shows from the
 // Destination's button set, and the presses on them are signed for the test of the Destination.
 func TestMattermostStepButtons(t *testing.T) {

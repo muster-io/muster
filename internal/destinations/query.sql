@@ -445,13 +445,14 @@ WHERE org_id = @org_id AND destination_id = @destination_id AND public_id = @pub
 
 -- LockDestinationTestRun reads the run public_id of the Destination and locks it for the step a call makes, in the
 -- transaction that sends the step and records it, without waiting: a run another call is making a step of fails with
--- lock_not_available (55P03), so that only one call sends a step.
+-- lock_not_available (55P03), so that only one call sends a step. The lock is FOR NO KEY UPDATE, which a press
+-- recorded meanwhile, whose foreign key takes FOR KEY SHARE of the run, does not wait for.
 -- name: LockDestinationTestRun :one
 SELECT id, public_id, created_by_user_id, created_by_service_account_id, source, severity_level, step_number, results,
        message_ref, created_at, last_step_at
 FROM destination_test_runs
 WHERE org_id = @org_id AND destination_id = @destination_id AND public_id = @public_id
-FOR UPDATE NOWAIT;
+FOR NO KEY UPDATE NOWAIT;
 
 -- RecordDestinationTestStep records a step made or tried of the run the transaction locked.
 -- name: RecordDestinationTestStep :exec
@@ -524,3 +525,60 @@ SELECT loud_events
 FROM routes
 WHERE org_id = @org_id AND deleted_at IS NULL
   AND (public_id = @public_id::text OR (@public_id::text = '' AND is_default));
+
+-- GetTestPressRun reads the run whose Test message a press or a Text command names (C-42.FR-5), among the runs of the
+-- Destinations of the Connection that have not expired (last_step_at after idle_before): of the Destination the signed
+-- data of a button name, of any of the Connection's for a Text command (an empty destination); whose Root message is
+-- the message (message_ref) — for Telegram, in the Destination's channel — or whose step posted it as a Thread reply
+-- (reply_ref in results) — for Telegram, in its discussion group; an empty chat checks no chat. on_root says which.
+-- The newest run wins, should two name one message.
+-- name: GetTestPressRun :one
+SELECT r.id, r.public_id, d.public_id AS destination_public_id, r.step_number, r.results,
+       coalesce(r.message_ref = @message::text AND (@chat::text = '' OR d.telegram_channel_chat_id IS NULL
+                OR d.telegram_channel_chat_id::text = @chat::text), false)::boolean AS on_root
+FROM destination_test_runs r
+JOIN destinations d ON d.org_id = @org_id AND d.id = r.destination_id
+WHERE r.org_id = @org_id AND d.connection_id = @connection_id AND d.deleted_at IS NULL
+  AND (@destination::text = '' OR d.public_id = @destination::text)
+  AND r.last_step_at > @idle_before::timestamptz
+  AND ((r.message_ref = @message::text
+        AND (@chat::text = '' OR d.telegram_channel_chat_id IS NULL OR d.telegram_channel_chat_id::text = @chat::text))
+    OR (r.results @> jsonb_build_array(jsonb_build_object('reply_ref', @message::text))
+        AND (@chat::text = '' OR d.telegram_discussion_chat_id IS NULL
+             OR d.telegram_discussion_chat_id::text = @chat::text)))
+ORDER BY r.id DESC
+LIMIT 1;
+
+-- GetTestPressUser reads the User the account external_id of the identity space is linked to, which names a press on a
+-- Test message by their login; a deleted User has no links. It only reads: a press on a Test message leaves the link's
+-- last use as it is.
+-- name: GetTestPressUser :one
+SELECT u.id, u.login
+FROM account_links al
+JOIN users u ON u.org_id = @org_id AND u.id = al.user_id
+WHERE al.org_id = @org_id AND al.identity_space = @identity_space AND al.external_id = @external_id
+  AND u.status <> 'deleted';
+
+-- InsertDestinationTestPress records a press on a Test message of the run (C-42.FR-5); a run that is gone fails its
+-- foreign key.
+-- name: InsertDestinationTestPress :exec
+INSERT INTO destination_test_presses (org_id, run_id, step, action, person, user_id, pressed_at)
+VALUES (@org_id, @run_id, @step, @action, @person, sqlc.narg('user_id'), @pressed_at);
+
+-- ListDestinationTestPresses reads the presses of the run in order, with the public_id and name of each linked User,
+-- empty for none.
+-- name: ListDestinationTestPresses :many
+SELECT p.step, p.action, p.person, p.pressed_at, coalesce(u.public_id, '')::text AS user_public_id,
+       coalesce(u.name, '')::text AS user_name
+FROM destination_test_presses p
+LEFT JOIN users u ON u.org_id = @org_id AND u.id = p.user_id
+WHERE p.org_id = @org_id AND p.run_id = @run_id
+ORDER BY p.pressed_at, p.id;
+
+-- GetTestRunBot reads the username of the bot of the Destination's Connection — its user id before a check learned the
+-- username — which names the bot's own press of a Mattermost run's Test message (C-42.FR-5).
+-- name: GetTestRunBot :one
+SELECT coalesce(nullif(c.bot_username, ''), nullif(c.bot_user_id, ''), '')::text AS bot
+FROM destinations d
+JOIN connections c ON c.org_id = @org_id AND c.id = d.connection_id
+WHERE d.org_id = @org_id AND d.id = @destination_id;

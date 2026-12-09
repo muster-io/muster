@@ -307,7 +307,8 @@ and the Alert Groups each Storm counts, `storm_alert_groups` (0043), and the Esc
 the Pages with their people and the runs of the Notification rules, `pages`, `page_users` and `notification_rule_runs`
 (0049), and the Assignees of Alert Groups, `alert_group_assignees` (0050), and the Maintenance windows,
 `maintenance_windows` (0063), and the windows that keep Alert Groups back, `alert_group_maintenance_windows` (0065),
-and the step-by-step tests of Destinations, `destination_test_runs` (0068), which makes 94 tables.
+and the step-by-step tests of Destinations, `destination_test_runs` (0068), and the presses on their Test messages,
+`destination_test_presses` (0069), which makes 95 tables.
 
 | Group | Tables | Writer | Retention |
 |---|---|---|---|
@@ -316,7 +317,7 @@ and the step-by-step tests of Destinations, `destination_test_runs` (0068), whic
 | Organization | `organizations`, `outbound_policies`, `alert_group_counters` | organization; `alert_group_counters` only `groups` | — |
 | Users and sign-in | `users`, `user_totp`, `user_recovery_codes`, `sessions`, `sign_in_throttles`, `password_setups`, `oidc_auth_requests`, `oidc_settings`, `oidc_checks` | users / auth | expired rows pruned |
 | API tokens | `service_accounts`, `api_tokens`, `api_token_permissions` | users / auth | — |
-| Messengers | `connections`, `destinations`, `destination_secrets`, `destination_test_runs`, `mention_entries`, `account_links`, `account_link_requests`, `bridge_events_seen` | destinations, account links, connections; `teams` clears `destinations.owning_team_id` when it deletes the Team; `mention_entries` mentions, called by destinations at a save and by teams when a Team names a Destination | expired requests and handled Bridge event ids pruned; `mention_entries` with their Destination's row; `destination_test_runs` when they end or idle past `destination_test.idle_timeout`, lazily, and with their Destination's row |
+| Messengers | `connections`, `destinations`, `destination_secrets`, `destination_test_runs`, `destination_test_presses`, `mention_entries`, `account_links`, `account_link_requests`, `bridge_events_seen` | destinations, account links, connections; `teams` clears `destinations.owning_team_id` when it deletes the Team; `mention_entries` mentions, called by destinations at a save and by teams when a Team names a Destination; `destination_test_presses` destinations, called by the interactive path of each messenger | expired requests and handled Bridge event ids pruned; `mention_entries` with their Destination's row; `destination_test_runs` when they end or idle past `destination_test.idle_timeout`, lazily, and with their Destination's row; `destination_test_presses` with their run |
 | Ingestion | `integrations`, `integration_tokens`, `ingest_claims`, **`stored_snapshots`**, **`snapshot_bodies`** | integrations, ingest | 14 days, daily partitions |
 | Snapshot semantics | `alertmanager_routes`, `alertmanager_groups`, `alerts`, `alert_presences`, `alert_teams` | ingest, routing; `alert_teams` routing, and `groups`, which only adds | 90 days after resolution, batched delete; `alert_teams` with its Alert |
 | Routing | `routes`, `route_matchers`, `route_destinations`, `route_escalation_chains`, `route_suggestion_dismissals` | routing; `teams` clears `routes.owning_team_id` when it deletes the Team | `route_escalation_chains` with its chain |
@@ -1147,6 +1148,21 @@ Serves C-11.FR-18, C-12.FR-8, C-13, C-14, C-15, C-18, C-22, C-24;
   `destination_test_runs_last_step_idx` `(org_id, last_step_at)`; `destination_test_runs_destination_idx`
   `(org_id, destination_id)` serves the reads of a Destination's runs. Nothing points at its Test messages, which stay
   in the messenger (C-42.FR-6). A soft-deleted Destination's runs answer `404` with it and stay until its row goes.
+  The identifier of each Thread reply a step posted is kept in its result too (`reply_ref`, which no read shows), so
+  that a press on the Reminder's buttons finds its run as a press on the Root message does (S-234). A step locks its
+  run `FOR NO KEY UPDATE NOWAIT`, so that a press recorded while a step is being made, whose foreign key takes
+  `FOR KEY SHARE` of the run, does not wait for the step.
+- **`destination_test_presses`** (migration 0069, C-42.FR-5) — the presses on the Test messages of a run that reached
+  Muster, which `getDestinationTestRun` lists in order: its run (`ON DELETE CASCADE`), the `step` whose message was
+  pressed — the step the Root message shows, or the step whose Thread reply carries the button —, the `action`, the
+  Command of the button or of a Bridge run's Text command, the `person`, the User's login when the account has an
+  Account link, with `user_id`, else the messenger's own name of the person, and `pressed_at`, on the business clock.
+  The interactive path of each messenger finds the run by the Destination its signed data name — a Text command, which
+  has none, by the Bridge Connection — and the identifier of the message pressed, `message_ref` or a step's
+  `reply_ref`, in the chat of the Root message or of its Thread for Telegram, while the run has not expired; a press
+  whose run has ended is recorded nowhere. The bot's own press of a Mattermost run's first step is written in the
+  transaction of that step, with the bot's username as the person. `destination_test_presses_run_idx`
+  `(org_id, run_id)` serves the read and the cascade.
 - **`account_links`** — a new, replaced or removed link, and a link made again whose username or display name
   changed, insert a row `account_links` of `open_group_updates` in the transaction of the change, under the lock of
   the User, unless one of the User is still unclaimed (migration 0040, [section 5](#5-queues-and-claims)). The identity

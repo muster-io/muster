@@ -17,7 +17,7 @@ export interface DestinationTestRun {
   steps: DestinationTestStepResult[];
   /** The step the next call of `createDestinationTestRunStep` makes; a run whose last step was made has ended. */
   next_step: TestRunStepName;
-  /** The presses on the run's Test messages that reached Muster, in order; empty in this build. */
+  /** The presses on the run's Test messages that reached Muster, in order, while the run lives — by anyone in the messenger, and the bot's own press of the first button of a Mattermost run's first step; the proof that presses reach Muster, also for a Slack or a Bridge Destination, whose bot cannot press its own button. A press whose run has ended is answered and recorded nowhere. */
   presses: DestinationTestPress[];
   created_at: string;
   /** When the run ends unless it makes a step before, its last step or its start plus `destination_test.idle_timeout`, on the business clock. */

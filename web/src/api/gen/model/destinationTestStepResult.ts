@@ -9,7 +9,7 @@ import type { WouldMention } from './wouldMention';
 
 export interface DestinationTestStepResult {
   name: TestRunStepName;
-  /** Each request of the step, in order, with Secrets, the Signing secret and tokens masked and the answer truncated and masked. The step failed when one of them has an `error_class` other than `none`. */
+  /** Each request of the step, in order, with Secrets, the Signing secret and tokens masked and the answer truncated and masked. The step failed when one of them other than `press` has an `error_class` other than `none`. */
   requests: TestRunRequest[];
   /** Whom the step would mention; null for a Quiet step. */
   would_mention: WouldMention | null;

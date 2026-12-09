@@ -19,6 +19,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/oapi-codegen/nullable"
+
 	"github.com/muster-io/muster/internal/accountlinks"
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/auth"
@@ -839,6 +841,66 @@ func TestPressOnATestMessage(t *testing.T) {
 	}
 	if !strings.Contains(e.log.String(), pressLine("", "acknowledge", "test", "u-alice")+"}") {
 		t.Errorf("logged %s", e.log.String())
+	}
+}
+
+// runPresses record the presses and Text commands on Test messages handed to them, as the runs of a step-by-step test
+// do, as a run whose Test message is message, and fail with err.
+type runPresses struct {
+	mu      sync.Mutex
+	got     []delivery.TestPress
+	message string
+	err     error
+}
+
+func (r *runPresses) TestPress(_ context.Context, p delivery.TestPress) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.got = append(r.got, p)
+	return r.err == nil && p.Message == r.message, r.err
+}
+
+func (r *runPresses) handed() []delivery.TestPress {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.got)
+}
+
+// TestPressOnARunTestMessage covers C-42.FR-5 and AC-3: a press on the Test message of a step-by-step test changes
+// nothing, reads no binding and is answered "This is a test message; nothing was changed", as a press on the
+// one-message test is (the bot cannot press its own button); it is handed to the runs with the Destination its data
+// name, the message pressed, the Command and the account, named by its handle, else its display name. A press the runs
+// could not record is answered all the same and logs why, and its event is handled once.
+func TestPressOnARunTestMessage(t *testing.T) {
+	e := newPressEnv(t)
+	runs := &runPresses{message: "t-1"}
+	e.events.Runs = runs
+	data := e.sign(t, buttons.SubjectTest, pressDest.PublicID, buttons.CommandResolve, 0)
+	e.handle(t, e.press(t, "ev-1", "t-1", "u-alice", data))
+	ev := e.press(t, "ev-2", "t-2", "u-vera", data)
+	ev.User.Handle = nullable.NewNullNullable[string]()
+	ev.User.DisplayName = "Vera"
+	e.handle(t, ev)
+	want := []delivery.TestPress{{ConnectionID: pressConnID, Destination: pressDest.PublicID, Message: "t-1",
+		Action: buttons.CommandResolve, IdentitySpace: accountlinks.SpaceBridge(pressConnID), ExternalID: "u-alice",
+		Name: "bob"}, {ConnectionID: pressConnID, Destination: pressDest.PublicID, Message: "t-2",
+		Action: buttons.CommandResolve, IdentitySpace: accountlinks.SpaceBridge(pressConnID), ExternalID: "u-vera",
+		Name: "Vera"}}
+	if got := runs.handed(); !slices.Equal(got, want) {
+		t.Errorf("handed %+v, want %+v", got, want)
+	}
+	runs.err = errors.New("the runs could not be read")
+	e.handle(t, e.press(t, "ev-3", "t-1", "u-bob", data))
+	if len(e.commands.ran()) != 0 || e.bindings.count() != 0 || !e.store.recorded(e.conn.ID, "ev-3") {
+		t.Errorf("a press on a run's test message ran %+v", e.commands.ran())
+	}
+	if got := e.texts(t); len(got) != 3 || got[0] != "This is a test message; nothing was changed" ||
+		got[2] != got[0] {
+		t.Errorf("answers %q", got)
+	}
+	if got := e.log.String(); !strings.Contains(got, pressLine("", "resolve", "test", "u-bob")+
+		`,"error":"the runs could not be read"}`) {
+		t.Errorf("logged %s", got)
 	}
 }
 

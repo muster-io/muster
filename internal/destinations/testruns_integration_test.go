@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/muster-io/muster/internal/accountlinks"
 	"github.com/muster-io/muster/internal/audit"
+	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/config"
 	"github.com/muster-io/muster/internal/db"
@@ -22,6 +24,7 @@ import (
 	"github.com/muster-io/muster/internal/db/dbtest/migrated"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/destinations"
+	destinationsdb "github.com/muster-io/muster/internal/destinations/dbgen"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messages"
@@ -30,18 +33,20 @@ import (
 )
 
 // recordingStepper makes every step succeed as sent, records what it was given and, while hold is set, tells entered
-// that a step started and waits for hold to close before it answers.
+// that a step started and waits for hold to close before it answers. With presses, the step created reports the bot's
+// press of Acknowledge and every step a Thread reply reply-<step>.
 type recordingStepper struct {
 	mu      sync.Mutex
 	ins     []delivery.StepInput
 	entered chan struct{}
 	hold    chan struct{}
+	presses bool
 }
 
 func (r *recordingStepper) Step(_ context.Context, in delivery.StepInput) (delivery.StepOutcome, error) {
 	r.mu.Lock()
 	r.ins = append(r.ins, in)
-	hold, entered := r.hold, r.entered
+	hold, entered, presses := r.hold, r.entered, r.presses
 	r.mu.Unlock()
 	if hold != nil {
 		entered <- struct{}{}
@@ -51,8 +56,15 @@ func (r *recordingStepper) Step(_ context.Context, in delivery.StepInput) (deliv
 	if in.Step == messages.StepCreated {
 		ref = "post-" + in.Source.Route.Language
 	}
-	return delivery.StepOutcome{MessageRef: ref, Sent: true, Requests: []delivery.TestStep{{
-		Name: delivery.RequestUpdate, ErrorClass: delivery.ClassNone}}}, nil
+	out := delivery.StepOutcome{MessageRef: ref, Sent: true, Requests: []delivery.TestStep{{
+		Name: delivery.RequestUpdate, ErrorClass: delivery.ClassNone}}}
+	if presses {
+		out.ReplyRef = "reply-" + in.Step
+		if in.Step == messages.StepCreated {
+			out.BotPress = buttons.CommandAcknowledge
+		}
+	}
+	return out, nil
 }
 
 func (r *recordingStepper) steps() int {
@@ -332,6 +344,208 @@ func TestIntegrationTestRuns(t *testing.T) {
 		}
 		if n := count(`SELECT count(*) FROM destination_test_runs`); n != 0 {
 			t.Errorf("%d runs after the next expiry", n)
+		}
+	})
+}
+
+// TestIntegrationTestPresses is C-42.FR-5, FR-6 and AC-3 against PostgreSQL: the bot's own press that the first step
+// of a Mattermost run reports is recorded in the step's transaction, by the bot's username; a press on the run's Root
+// message by an account without an Account link is recorded with the step the message shows and the account's name, a
+// press on a step's Thread reply by a linked account with that step and the User; a step being made holds the run
+// without keeping a press from being recorded; the read lists the presses in order; a press of another Destination,
+// Connection or message, or on a run that has expired, is recorded nowhere; a Telegram run is found by the chat of the
+// message, its channel for the Root message and its discussion group for a Thread reply; the presses go with their
+// run, and nothing else is written — no Alert Group, Command or Audit log entry.
+func TestIntegrationTestPresses(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		ctx := t.Context()
+		conn := config.Database{URL: logging.Secret(migrated.NewDatabase(t, s)), SSLMode: "disable"}
+		d, err := db.Open(ctx, conn, conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(d.Close)
+		var logs bytes.Buffer
+		logger := logging.New(&logs, logging.LevelInfo)
+		t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+		business := clock.NewManual(t0)
+		if err := organization.Ensure(ctx, organization.NewStore(d.Pool), logger, t0); err != nil {
+			t.Fatal(err)
+		}
+		org, err := organization.NewStore(d.Pool).GetOrganization(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := routing.EnsureDefault(ctx, routing.NewStore(d.Pool), org.ID, t0); err != nil {
+			t.Fatal(err)
+		}
+		exec := func(sql string, args ...any) {
+			t.Helper()
+			if _, err := d.Pool.Exec(ctx, sql, args...); err != nil {
+				t.Fatalf("%s: %v", sql, err)
+			}
+		}
+		exec(`CREATE TABLE audit_log_p202612 PARTITION OF audit_log FOR VALUES FROM ('2026-12-01T00:00:00Z')
+			TO ('2027-01-01T00:00:00Z')`)
+		id := func(sql string, args ...any) int64 {
+			t.Helper()
+			var n int64
+			if err := d.Pool.QueryRow(ctx, sql, args...).Scan(&n); err != nil {
+				t.Fatalf("%s: %v", sql, err)
+			}
+			return n
+		}
+		anna := id(`INSERT INTO users (org_id, public_id, login, name, role, source, status, created_at, updated_at)
+			VALUES ($1, 'SR0000000000AN', 'anna', 'Anna', 'admin', 'local', 'active', $2, $2) RETURNING id`, org.ID, t0)
+		mm := id(`INSERT INTO connections (org_id, public_id, type, name, mattermost_server_url, bot_token_ciphertext,
+			bot_token_key_id, bot_token_updated_at, limiter_limit, limiter_per_seconds, bot_user_id, bot_username,
+			created_at, updated_at)
+			VALUES ($1, 'CN0000000000MM', 'mattermost', 'mm', 'http://mm', '\x01', 'k1', $2, 1, 1, 'bot-id',
+				'muster-bot', $2, $2) RETURNING id`, org.ID, t0)
+		exec(`INSERT INTO account_links (org_id, public_id, user_id, messenger, connection_id, external_id, username,
+			created_at) VALUES ($1, 'AK0000000000AN', $2, 'mattermost', $3, 'u-anna', 'anna.mm', $4)`, org.ID, anna, mm,
+			t0)
+		for _, publicID := range []string{"DS0000000000D1", "DS0000000000D2"} {
+			exec(`INSERT INTO destinations (org_id, public_id, type, name, connection_id, mattermost_team_id,
+				mattermost_channel_id, mentions, limiter_limit, limiter_per_seconds, health, created_at, updated_at)
+				VALUES ($1, $2, 'mattermost', $2, $3, 'team', 'chan', '{}', 1, 1, 'healthy', $4, $4)`, org.ID, publicID,
+				mm, t0)
+		}
+		renderer := messages.New(messages.Config{OrgID: org.ID, DB: d.Pool, PublicURL: "http://localhost:8080",
+			Business: business, Real: clock.Real{}, Log: logger})
+		svc := destinations.New(org.ID, destinations.NewStore(d.Pool))
+		svc.SetWriter(destinations.WriterConfig{Writer: destinations.NewWriter(d.Pool),
+			Audit: audit.NewWriter(logger, business), Business: business, Mentions: mentions.New(org.ID, d.Pool),
+			Samples: renderer, Log: logger})
+		stepper := &recordingStepper{presses: true}
+		runs := destinations.NewTestRuns(svc, destinations.NewRunStore(d.Pool),
+			map[string]delivery.Stepper{destinations.TypeMattermost: stepper})
+		presses := destinations.NewTestPresses(org.ID, destinationsdb.New(d.Pool), business, logger)
+		person := destinations.Requester{Actor: audit.User(anna, "SR0000000000AN"), Transport: audit.TransportAPI}
+		example := destinations.Source{Kind: destinations.SourceExample}
+
+		run, err := runs.Create(ctx, person, "DS0000000000D1", example, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(run.Presses) != 1 || run.Presses[0].Person != "muster-bot" || run.Presses[0].User != nil ||
+			run.Presses[0].Step != messages.StepCreated || run.Presses[0].Action != buttons.CommandAcknowledge {
+			t.Fatalf("the bot's press %+v", run.Presses)
+		}
+		audited := id(`SELECT count(*) FROM audit_log WHERE org_id = $1`, org.ID)
+		press := func(destination, message, command, external, name string) delivery.TestPress {
+			return delivery.TestPress{ConnectionID: mm, Destination: destination, Message: message, Action: command,
+				IdentitySpace: accountlinks.SpaceMattermost(mm), ExternalID: external, Name: name}
+		}
+		business.Advance(time.Minute)
+		if _, err := runs.Step(ctx, person, "DS0000000000D1", run.PublicID); err != nil {
+			t.Fatal(err)
+		}
+		business.Advance(time.Minute)
+		ok, err := presses.TestPress(ctx, press("DS0000000000D1", "post-en", buttons.CommandResolve, "u-ivan", "ivan"))
+		if !ok || err != nil {
+			t.Fatalf("a press on the root message: %v %v", ok, err)
+		}
+		// A step being made holds the run; a press on its Thread reply is recorded meanwhile, without waiting for it.
+		hold := make(chan struct{})
+		stepper.mu.Lock()
+		stepper.entered, stepper.hold = make(chan struct{}), hold
+		stepper.mu.Unlock()
+		stepped := make(chan error, 1)
+		go func() {
+			_, err := runs.Step(ctx, person, "DS0000000000D1", run.PublicID)
+			stepped <- err
+		}()
+		<-stepper.entered
+		stepper.mu.Lock()
+		stepper.hold = nil
+		stepper.mu.Unlock()
+		quick, cancel := context.WithTimeout(ctx, 5*time.Second)
+		ok, err = presses.TestPress(quick, press("", "reply-new_alert", buttons.CommandAcknowledge, "u-anna", "anna.mm"))
+		cancel()
+		close(hold)
+		if !ok || err != nil {
+			t.Errorf("a press on a thread reply while a step is made: %v %v", ok, err)
+		}
+		if err := <-stepped; err != nil {
+			t.Fatal(err)
+		}
+		got, err := runs.Get(ctx, "DS0000000000D1", run.PublicID)
+		if err != nil || len(got.Presses) != 3 {
+			t.Fatalf("read %+v %v", got.Presses, err)
+		}
+		if p := got.Presses[1]; p.Person != "ivan" || p.User != nil || p.Step != messages.StepNewAlert ||
+			p.Action != buttons.CommandResolve || !p.PressedAt.Equal(t0.Add(2*time.Minute)) {
+			t.Errorf("the root message's press %+v", p)
+		}
+		if p := got.Presses[2]; p.Person != "anna" || p.User == nil || p.User.PublicID != "SR0000000000AN" ||
+			p.User.Name != "Anna" || p.Step != messages.StepNewAlert || p.Action != buttons.CommandAcknowledge {
+			t.Errorf("the reply's press %+v", p)
+		}
+		for name, in := range map[string]delivery.TestPress{
+			"another destination": press("DS0000000000D2", "post-en", buttons.CommandResolve, "u-ivan", "ivan"),
+			"another message":     press("DS0000000000D1", "post-xx", buttons.CommandResolve, "u-ivan", "ivan"),
+			"another connection": {ConnectionID: mm + 100, Destination: "DS0000000000D1", Message: "post-en",
+				Action: buttons.CommandResolve, Name: "ivan"},
+		} {
+			if ok, err := presses.TestPress(ctx, in); ok || err != nil {
+				t.Errorf("%s: %v %v", name, ok, err)
+			}
+		}
+		business.Advance(61 * time.Minute)
+		if ok, err := presses.TestPress(ctx, press("DS0000000000D1", "post-en", buttons.CommandResolve, "u-ivan",
+			"ivan")); ok || err != nil {
+			t.Errorf("a press on an expired run: %v %v", ok, err)
+		}
+		if _, err := runs.Get(ctx, "DS0000000000D1", run.PublicID); !errors.Is(err, destinations.ErrRunNotFound) {
+			t.Errorf("the expired run: %v", err)
+		}
+		if n := id(`SELECT count(*) FROM destination_test_presses`); n != 0 {
+			t.Errorf("%d presses after their run went", n)
+		}
+
+		// Telegram: the run is found by the chat of the message pressed.
+		tg := id(`INSERT INTO connections (org_id, public_id, type, name, telegram_bot_api_base_url,
+			telegram_update_mode, bot_token_ciphertext, bot_token_key_id, bot_token_updated_at, limiter_limit,
+			limiter_per_seconds, created_at, updated_at) VALUES ($1, 'CN0000000000TG', 'telegram', 'tg',
+			'https://api.telegram.org', 'long_polling', '\x00', 'k1', $2, 30, 1, $2, $2) RETURNING id`, org.ID, t0)
+		tgDest := id(`INSERT INTO destinations (org_id, public_id, type, name, connection_id, telegram_channel_id,
+			telegram_channel_chat_id, telegram_discussion_chat_id, mentions, limiter_limit, limiter_per_seconds, health,
+			created_at, updated_at) VALUES ($1, 'DS0000000000T1', 'telegram', 'alerts-tg', $2, '@alerts', -1001, -1002,
+			'{}', 30, 1, 'healthy', $3, $3) RETURNING id`, org.ID, tg, t0)
+		now := business.Now()
+		exec(`INSERT INTO destination_test_runs (org_id, public_id, destination_id, created_by_user_id, source,
+			severity_level, step_number, results, message_ref, created_at, last_step_at)
+			VALUES ($1, 'DT0000000000T1', $2, $3, '{"kind":"example"}', 'critical', 5,
+				'[{"name":"created"},{"name":"new_alert","reply_ref":"7"},{"name":"acknowledge"},
+				{"name":"reminder","reply_ref":"9"},{"name":"takeover","reply_ref":"7"}]', '7', $4, $4)`,
+			org.ID, tgDest, anna, now)
+		tgPress := func(chat, message string) (bool, error) {
+			return presses.TestPress(ctx, delivery.TestPress{ConnectionID: tg, Destination: "DS0000000000T1",
+				Message: message, Chat: chat, Action: buttons.CommandAcknowledge,
+				IdentitySpace: accountlinks.SpaceTelegram, ExternalID: "5001", Name: "bobtg"})
+		}
+		for _, c := range []struct {
+			chat, message string
+			recorded      bool
+		}{{"-1001", "7", true}, {"-1002", "9", true}, {"-1002", "7", true}, {"-1003", "7", false},
+			{"-1001", "9", false}} {
+			if ok, err := tgPress(c.chat, c.message); ok != c.recorded || err != nil {
+				t.Errorf("telegram %s/%s: %v %v", c.chat, c.message, ok, err)
+			}
+		}
+		var steps string
+		if err := d.Pool.QueryRow(ctx, `SELECT string_agg(step, ',' ORDER BY id) FROM destination_test_presses`).Scan(
+			&steps); err != nil || steps != "takeover,reminder,new_alert" {
+			t.Errorf("telegram steps %q %v", steps, err)
+		}
+		if n := id(`SELECT (SELECT count(*) FROM alert_groups) + (SELECT count(*) FROM timeline_entries)
+			+ (SELECT count(*) FROM notes) + (SELECT count(*) FROM audit_log WHERE org_id = $1) - $2`, org.ID,
+			audited); n != 2 {
+			t.Errorf("the presses wrote %d rows outside the runs, besides the audit entries of two steps", n-2)
+		}
+		if strings.Count(logs.String(), `"event":"destination_test_press"`) != 6 {
+			t.Errorf("logged %s", logs.String())
 		}
 	})
 }

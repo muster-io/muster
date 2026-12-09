@@ -87,7 +87,11 @@ while the schema is still dirty.
     dirty at version 68. To recover, with the same database role as Muster, run
     `UPDATE schema_migrations SET version = 67, dirty = false;` and start the replica again, or run `muster migrate`.
 
-    A 0.2.3 replica that starts after this migration refuses schema 68 with `schema_too_new`, so going back to 0.2.3
+    Migration 0069 adds the presses on the Test messages of those tests that reached Muster, which go with their test.
+    It is expand only too, runs under the same timeouts, and a failure leaves the schema dirty at version 69: recover
+    with `UPDATE schema_migrations SET version = 68, dirty = false;` the same way.
+
+    A 0.2.3 replica that starts after these migrations refuses schema 69 with `schema_too_new`, so going back to 0.2.3
     needs the database backup taken before the upgrade, as [Upgrades](../operations/upgrades.md) describes.
 
 0.2.3

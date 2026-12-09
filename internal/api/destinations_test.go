@@ -1831,8 +1831,8 @@ const (
 	runsService   = "mstr_sat_runs_admin"
 )
 
-// TestDestinationTestRunsAPI is C-42.FR-1 to FR-4 and FR-10 at the API: the four operations with destinations:test —
-// a run with its source, Severity level, steps, the next step, no presses and its times; a step with its masked
+// TestDestinationTestRunsAPI is C-42.FR-1 to FR-5 and FR-10 at the API: the four operations with destinations:test —
+// a run with its source, Severity level, steps, the next step, its presses and its times; a step with its masked
 // requests, whom it would mention with the reasons, null for a Quiet step, and its buttons; 201 for the creations and
 // 204 for the end; a Service account's token reaches the domain as itself; a type without a Stepper is 501, an ended
 // or unknown run 404; a Responder and a Viewer get 403 on each operation and a request without authentication 401.
@@ -1905,9 +1905,29 @@ func TestDestinationTestRunsAPI(t *testing.T) {
 		step.Requests[0].ErrorClass != gen.DeliveryErrorClassLimited || len(step.Buttons) != 0 {
 		t.Errorf("step = %d %s", a.status, a.body)
 	}
-	if a := x.as(t, destinationsTester, http.MethodGet, base+"/DTAAAAAAAAAAA1", ""); a.status != http.StatusOK ||
-		!strings.Contains(string(a.body), `"next_step":"new_alert"`) {
+	// The read lists the presses that reached Muster (C-42.FR-5): a person without an Account link by the name the
+	// messenger gives them, with no User, and a linked one with their User; the bot's own press shows as a request of
+	// the first step, with why it did not reach Muster.
+	fr.run.Presses = []destinations.TestRunPress{{Person: "muster-bot", Action: "acknowledge", Step: "created",
+		PressedAt: t0}, {Person: "anna", User: &destinations.UserRef{PublicID: "SR0000000000AN", Name: "Anna",
+		Login: "anna"}, Action: "still_on_it", Step: "reminder", PressedAt: t0.Add(time.Minute)}}
+	fr.run.Steps[0].Requests = append(slices.Clone(created.Requests), delivery.TestStep{Name: delivery.RequestPress,
+		ErrorClass: "unknown", Error: "The button press did not reach Muster.", ErrorCode: delivery.CodePressNotReached})
+	a = x.as(t, destinationsTester, http.MethodGet, base+"/DTAAAAAAAAAAA1", "")
+	run = gen.DestinationTestRun{}
+	decodeInto(t, a, &run)
+	if a.status != http.StatusOK || !strings.Contains(string(a.body), `"next_step":"new_alert"`) ||
+		len(run.Presses) != 2 || run.Presses[0].Person != "muster-bot" || !run.Presses[0].User.IsNull() ||
+		run.Presses[0].Action != gen.DestinationTestPressActionAcknowledge ||
+		run.Presses[0].Step != gen.TestRunStepNameCreated || !run.Presses[0].PressedAt.Equal(t0) ||
+		run.Presses[1].User.MustGet() != (gen.EntityRef{Id: "SR0000000000AN", Name: "Anna"}) ||
+		run.Presses[1].Action != gen.DestinationTestPressActionStillOnIt ||
+		run.Presses[1].Step != gen.TestRunStepNameReminder {
 		t.Errorf("read = %d %s", a.status, a.body)
+	}
+	if r := run.Steps[0].Requests; len(r) != 2 || r[1].Name != gen.TestRunRequestNamePress ||
+		r[1].ErrorCode.MustGet() != gen.NullableTestStepErrorCodePressNotReached || !r[0].ErrorCode.IsNull() {
+		t.Errorf("the bot's press %s", a.body)
 	}
 	if a := x.as(t, destinationsTester, http.MethodDelete, base+"/DTAAAAAAAAAAA1", ""); a.status !=
 		http.StatusNoContent {

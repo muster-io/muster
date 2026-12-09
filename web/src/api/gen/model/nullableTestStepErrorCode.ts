@@ -4,7 +4,7 @@
  */
 
 /**
- * What failed in a step where `error_class` does not tell it, for the `press` step of a Mattermost Destination: `press_not_reached` — the bot pressed the button, but the press did not reach Muster's callback; `error` names the host of `MUSTER_INGEST_URL` to add to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server; `bot_unknown` — no Connection check has learned the bot yet, so it did not press; run the Connection check, then test again. Null otherwise.
+ * What failed in a step where `error_class` does not tell it, for the `press` step of a Mattermost Destination, and the `press` request of a Mattermost run's first step: `press_not_reached` — the bot pressed the button, but the press did not reach Muster's callback; `error` names the host of `MUSTER_INGEST_URL` to add to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server; `bot_unknown` — no Connection check has learned the bot yet, so it did not press; run the Connection check, then test again. Null otherwise.
  * @nullable
  */
 export type NullableTestStepErrorCode = typeof NullableTestStepErrorCode[keyof typeof NullableTestStepErrorCode] | null;

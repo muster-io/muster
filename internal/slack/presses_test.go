@@ -767,6 +767,56 @@ func TestTestMessagePress(t *testing.T) {
 	}
 }
 
+// runPresses record the presses on Test messages handed to them, as the runs of a step-by-step test do, and fail with
+// err.
+type runPresses struct {
+	got []delivery.TestPress
+	err error
+}
+
+func (r *runPresses) TestPress(_ context.Context, p delivery.TestPress) (bool, error) {
+	r.got = append(r.got, p)
+	return r.err == nil, r.err
+}
+
+// TestRunTestMessagePress is C-42.FR-5 and AC-3: a person's press on the Test message of a step-by-step test changes
+// nothing and is answered privately "This is a test message; nothing was changed", as a press on the one-message test
+// is, and is handed to the runs with the Destination its action id names, the ts of the message pressed, the Command
+// and the account, named by its username (the bot cannot press its own button, C-24.FR-13); a press the runs could not
+// record is answered all the same and logs why; a press in another channel is not handed over.
+func TestRunTestMessagePress(t *testing.T) {
+	e := newPressEnv(t)
+	runs := &runPresses{}
+	e.presses.Runs = runs
+	test := e.sign(t, buttons.Action{Subject: buttons.SubjectTest, PublicID: pressTestDest,
+		Command: buttons.CommandResolve})
+	line := e.press(t, pressIn{ts: "1.000009", value: test})
+	pressed := delivery.TestPress{ConnectionID: pressConnID, Destination: pressTestDest, Message: "1.000009",
+		Action: buttons.CommandResolve, IdentitySpace: accountlinks.SpaceSlack(pressConnID), ExternalID: "U0BOB",
+		Name: "someone"}
+	if field(line, "outcome") != outcomeTest || field(line, "error") != "" || len(runs.got) != 1 ||
+		runs.got[0] != pressed {
+		t.Errorf("a press on a run's test message: %v, handed %+v", line, runs.got)
+	}
+	runs.err = errors.New("the runs could not be read")
+	if line := e.press(t, pressIn{ts: "1.000009", value: test}); field(line, "outcome") != outcomeTest ||
+		field(line, "error") != "the runs could not be read" || field(line, "answer") != answeredEphemeral {
+		t.Errorf("a press the runs could not record: %v", line)
+	}
+	if line := e.press(t, pressIn{ts: "1.000009", channel: "C0OTHER", value: test}); field(line, "outcome") !=
+		outcomeNotVerified || len(runs.got) != 2 {
+		t.Errorf("another channel: %v, handed %+v", line, runs.got)
+	}
+	answers := e.ephemerals(t)
+	if len(answers) != 3 || answers[0]["text"] != "This is a test message; nothing was changed" ||
+		answers[1]["text"] != "This is a test message; nothing was changed" {
+		t.Errorf("answers %v", answers)
+	}
+	if n := len(e.commands.ran()); n != 0 {
+		t.Errorf("%d Commands ran", n)
+	}
+}
+
 // TestOtherInteraction is C-24.FR-10: another kind of interaction, signed and posted to the callback, is answered 200
 // and ignored — logged as ignored, nothing run, nothing answered.
 func TestOtherInteraction(t *testing.T) {

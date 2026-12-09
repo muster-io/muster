@@ -879,3 +879,54 @@ func TestExpiredButton(t *testing.T) {
 		t.Errorf("a failed binding = %q", got)
 	}
 }
+
+// runPresses record the presses on Test messages handed to them, as the runs of a step-by-step test do, and fail with
+// err.
+type runPresses struct {
+	got []delivery.TestPress
+	err error
+}
+
+func (r *runPresses) TestPress(_ context.Context, p delivery.TestPress) (bool, error) {
+	r.got = append(r.got, p)
+	return r.err == nil, r.err
+}
+
+// TestPressRunTestMessage covers C-42.FR-5 and AC-3: a press on the Test message of a step-by-step test — the channel
+// post or the Reminder's reply in the discussion group — runs nothing and is answered "This is a test message; nothing
+// was changed", as a press on the one-message test is; it is handed to the runs with the Destination its data name, the
+// chat and the id of the message pressed, the Command and the account, named by its username, else its first name. A
+// press the runs could not record is answered all the same and logs why.
+func TestPressRunTestMessage(t *testing.T) {
+	e := newPressEnv(t)
+	runs := &runPresses{}
+	e.presses.Runs = runs
+	want := "This is a test message; nothing was changed"
+	post := e.send(t, faketelegram.ChannelID, 0, e.keyboard(t, e.keys, buttons.SubjectTest, pressDest.PublicID))
+	text := e.handle(t, e.press(t, fmt.Sprintf(`{"chat":%d,"message_id":%d,"from":{"id":%d,"first_name":"Bob",
+		"username":"bobtg"},"button":"Resolve"}`, faketelegram.ChannelID, post, bobTG)))
+	pressed := delivery.TestPress{ConnectionID: pressConn, Destination: pressDest.PublicID,
+		Message: fmt.Sprint(post), Chat: fmt.Sprint(faketelegram.ChannelID), Action: buttons.CommandResolve,
+		IdentitySpace: accountlinks.SpaceTelegram, ExternalID: fmt.Sprint(bobTG), Name: "bobtg"}
+	if l := e.last(t, "telegram_press"); text != want || l["outcome"] != "test" || l["error"] != nil ||
+		len(runs.got) != 1 || runs.got[0] != pressed || len(e.commands.calls) != 0 {
+		t.Errorf("a press on a run's post: answer %q, %v, handed %+v", text, l, runs.got)
+	}
+	reply := e.send(t, faketelegram.GroupID, e.copyOf(t), e.keyboard(t, e.keys, buttons.SubjectTest,
+		pressDest.PublicID))
+	text = e.handle(t, e.press(t, fmt.Sprintf(`{"chat":%d,"message_id":%d,"from":{"id":5002,"first_name":"Vera"},
+		"button":"Unack"}`, faketelegram.GroupID, reply)))
+	pressed = delivery.TestPress{ConnectionID: pressConn, Destination: pressDest.PublicID, Message: fmt.Sprint(reply),
+		Chat: fmt.Sprint(faketelegram.GroupID), Action: buttons.CommandUnacknowledge,
+		IdentitySpace: accountlinks.SpaceTelegram, ExternalID: "5002", Name: "Vera"}
+	if text != want || len(runs.got) != 2 || runs.got[1] != pressed {
+		t.Errorf("a press on a run's reply: answer %q, handed %+v", text, runs.got)
+	}
+	runs.err = errors.New("the runs could not be read")
+	text = e.handle(t, e.press(t, fmt.Sprintf(`{"chat":%d,"message_id":%d,"from":{"id":%d},"button":"Ack"}`,
+		faketelegram.ChannelID, post, bobTG)))
+	if l := e.last(t, "telegram_press"); text != want || l["outcome"] != "test" ||
+		l["error"] != "the runs could not be read" || len(e.commands.calls) != 0 {
+		t.Errorf("a press the runs could not record: answer %q, %v", text, l)
+	}
+}

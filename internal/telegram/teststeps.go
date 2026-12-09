@@ -167,31 +167,35 @@ func (t *Tester) Step(ctx context.Context, in delivery.StepInput) (delivery.Step
 	if err != nil {
 		return delivery.StepOutcome{}, err
 	}
-	st, err := t.reply(ctx, d, tg, *m.Reply, would, post)
+	st, reply, err := t.reply(ctx, d, tg, *m.Reply, would, post)
 	if err != nil {
 		return delivery.StepOutcome{}, err
 	}
 	// A reply that waited for the copy in vain has no request: it sent nothing.
 	left := st.Request != nil && delivery.Left(st)
 	out.Requests, out.Sent = append(out.Requests, st), out.Sent || left
+	if st.OK() && reply != 0 {
+		out.ReplyRef = strconv.FormatInt(reply, 10)
+	}
 	return out, nil
 }
 
 // reply sends the Thread reply m of a step with the line would under the copy of the channel post, within one budget
 // that the wait for the copy shares: a copy that does not appear in it fails the reply as Transient with nothing sent,
-// and a reply limited after it waited for the copy says that the wait took part of the budget.
+// and a reply limited after it waited for the copy says that the wait took part of the budget. It returns the id of
+// the reply in the discussion group, 0 for none, by which a press on its buttons finds the run (C-42.FR-5).
 func (t *Tester) reply(ctx context.Context, d delivery.Destination, tg Target, m messages.Message, would string,
-	post int64) (delivery.TestStep, error) {
+	post int64) (delivery.TestStep, int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, t.budget())
 	defer cancel()
 	start := t.real().Now()
 	copyID, found, waited, err := t.waitCopy(ctx, tg, post)
 	switch {
 	case err != nil:
-		return delivery.TestStep{}, err
+		return delivery.TestStep{}, 0, err
 	case !found:
 		return delivery.TestStep{Name: delivery.RequestReply, ErrorClass: string(delivery.OutcomeTransient),
-			Error: errorNoCopy, Duration: t.real().Now().Sub(start)}, nil
+			Error: errorNoCopy, Duration: t.real().Now().Sub(start)}, 0, nil
 	}
 	s := &stepSender{adapter: t.Adapter, target: tg, out: replyMessage(tg, m, writer{}, mentioned(would, writer{}),
 		copyID), plain: replyMessage(tg, m, writer{plain: true}, mentioned(would, writer{plain: true}), copyID)}
@@ -201,7 +205,7 @@ func (t *Tester) reply(ctx context.Context, d delivery.Destination, tg Target, m
 	if err == nil && waited && st.ErrorClass == delivery.ClassLimited {
 		st.Error = errorLateCopy
 	}
-	return st, err
+	return st, s.answer.MessageID, err
 }
 
 // request makes op of s on the interactive path within the budget, as send does.

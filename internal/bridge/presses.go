@@ -29,6 +29,12 @@ type Bindings interface {
 	RootDeleted(ctx context.Context, connectionID int64, messageID string) error
 }
 
+// RunPresses record a press, or a Text command, on the Test message of a step-by-step test on its run (C-42.FR-5) and
+// say whether there was such a run; *destinations.TestPresses implements them.
+type RunPresses interface {
+	TestPress(ctx context.Context, p delivery.TestPress) (bool, error)
+}
+
 // Links map an account of a Bridge Connection to its User; *accountlinks.Service implements them.
 type Links interface {
 	Lookup(ctx context.Context, identitySpace, externalID string) (accountlinks.User, error)
@@ -104,7 +110,9 @@ func (e *Events) press(ctx context.Context, c Conn, ev Event) (handled, error) {
 
 // pressOf verifies, binds and runs the press ev of the Connection c. The data — the compact action id, its key id
 // prefix and its signature — is verified with the key of the Keyring its prefix names. Verified data of a test message
-// (C-22.FR-17) changes nothing and is answered so. Otherwise the pressed message must be a current or older Root message
+// (C-22.FR-17) changes nothing and is answered so, and a press on the Test message of a step-by-step test going on is
+// recorded on its run (C-42.FR-5); a run that could not record it fails no event. Otherwise the pressed message must be
+// a current or older Root message
 // or a sent Reminder of a Bridge Destination of the Connection, else the press is ignored without an answer; and the
 // data must have been issued for it — its kind and its Alert Group — else it is answered "not verified", like a bad
 // signature, or, for a Reminder whose key left the Keyring, that the button expired (C-17.FR-6). The account is mapped
@@ -120,8 +128,10 @@ func (e *Events) pressOf(ctx context.Context, c Conn, ev Event) (pressed, error)
 		if err != nil {
 			return pressed{}, err
 		}
-		return pressed{command: a.Command, outcome: outcomeTest,
-			answer: messages.T(language(u, linked), "press.test", nil)}, nil
+		r := pressed{command: a.Command, outcome: outcomeTest,
+			answer: messages.T(language(u, linked), "press.test", nil)}
+		_, r.err = e.recordTest(ctx, c, ev, a.PublicID, a.Command)
+		return r, nil
 	}
 	b, err := e.Bindings.BridgePressBinding(ctx, c.ID, ev.MessageID)
 	if errors.Is(err, delivery.ErrNotBound) {
@@ -165,6 +175,23 @@ func (e *Events) pressOf(ctx context.Context, c Conn, ev Event) (pressed, error)
 	}
 	r.outcome, r.answer, r.err = refusal(lang, err)
 	return r, nil
+}
+
+// recordTest records the press or the Text command ev, of command, on the step-by-step test whose Test message is its
+// message, of the Destination destination the press's data name, any Destination of the Connection c for a Text
+// command (C-42.FR-5); the account is named by its handle, else its display name, when it has no Account link. It
+// reports whether there was such a run; without Runs there is none.
+func (e *Events) recordTest(ctx context.Context, c Conn, ev Event, destination, command string) (bool, error) {
+	if e.Runs == nil {
+		return false, nil
+	}
+	name := ev.User.DisplayName
+	if h, err := ev.User.Handle.Get(); err == nil && h != "" {
+		name = h
+	}
+	return e.Runs.TestPress(ctx, delivery.TestPress{ConnectionID: c.ID, Destination: destination,
+		Message: ev.MessageID, Action: command, IdentitySpace: accountlinks.SpaceBridge(c.ID),
+		ExternalID: ev.User.ExternalId, Name: name})
 }
 
 // verdict is how the data of a press verified.

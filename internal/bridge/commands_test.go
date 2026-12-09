@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/muster-io/muster/internal/accountlinks"
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/buttons"
@@ -461,6 +462,55 @@ func TestTextCommandUnknownMessage(t *testing.T) {
 	if strings.Count(got, textLine("", "acknowledge", "unknown_message", "u-bob")+"}") != 2 ||
 		!strings.Contains(got, textLine("", "still_on_it", "unknown_message", "u-bob")+"}") {
 		t.Errorf("logged %s", got)
+	}
+}
+
+// TestTextCommandOnARunTestMessage covers C-42.FR-5: a Text command — ack, resolve, a Snooze preset — in the Thread of
+// the Test message of a step-by-step test runs nothing, is recorded on the run with its Command in the button's place
+// and is answered "This is a test message; nothing was changed", in the profile language of the linked User, logged
+// with the outcome test; one in the Thread of any other unknown message is not answered, as before; a Text command in
+// the Thread of a real Root message is handled as before. A run that cannot be read fails the event, so that it comes
+// again; the account is read before anything is recorded.
+func TestTextCommandOnARunTestMessage(t *testing.T) {
+	e := newPressEnv(t)
+	runs := &runPresses{message: "t-1"}
+	e.events.Runs = runs
+	e.handle(t, e.said(t, "ev-1", "t-1", "u-bob", "ack"))
+	e.handle(t, e.said(t, "ev-2", "t-1", "u-ivan", "resolve"))
+	e.handle(t, e.said(t, "ev-3", "t-1", "u-bob", "snooze tomorrow"))
+	e.handle(t, e.said(t, "ev-4", "m9", "u-bob", "ack"))
+	e.handle(t, e.said(t, "ev-5", "m1", "u-bob", "ack"))
+	if calls := e.commands.ran(); len(calls) != 1 || calls[0].group != pressGroup {
+		t.Errorf("commands %+v", calls)
+	}
+	got := runs.handed()
+	if len(got) != 4 || got[0] != (delivery.TestPress{ConnectionID: pressConnID, Message: "t-1",
+		Action: buttons.CommandAcknowledge, IdentitySpace: accountlinks.SpaceBridge(pressConnID), ExternalID: "u-bob",
+		Name: "bob"}) || got[1].Action != buttons.CommandResolve || got[2].Action != buttons.CommandSnooze ||
+		got[3].Message != "m9" {
+		t.Errorf("handed %+v", got)
+	}
+	test := "This is a test message; nothing was changed"
+	if texts := e.texts(t); !slices.Equal(texts, []string{test, "Это тестовое сообщение; ничего не изменилось", test,
+		"Done: Acknowledged #1"}) {
+		t.Errorf("answers %q", texts)
+	}
+	log := e.log.String()
+	if !strings.Contains(log, textLine("", "acknowledge", "test", "u-bob")+"}") ||
+		!strings.Contains(log, textLine("", "snooze", "test", "u-bob")+"}") ||
+		!strings.Contains(log, textLine("", "acknowledge", "unknown_message", "u-bob")+"}") {
+		t.Errorf("logged %s", log)
+	}
+	runs.err = errors.New("the database went away")
+	if err := e.events.Handle(t.Context(), e.conn, e.said(t, "ev-6", "t-1", "u-bob", "ack")); err == nil ||
+		e.store.recorded(e.conn.ID, "ev-6") || len(e.texts(t)) != 4 {
+		t.Errorf("a run that cannot be read: %v", err)
+	}
+	runs.err, e.links.err = nil, errors.New("the database went away")
+	handed := len(runs.handed())
+	if err := e.events.Handle(t.Context(), e.conn, e.said(t, "ev-7", "t-1", "u-bob", "ack")); err == nil ||
+		len(runs.handed()) != handed {
+		t.Errorf("an account that cannot be read: %v, handed %+v", err, runs.handed()[handed:])
 	}
 }
 

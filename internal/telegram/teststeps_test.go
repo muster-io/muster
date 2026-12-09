@@ -244,7 +244,7 @@ func TestTelegramStepReplies(t *testing.T) {
 		notSentNoGroup || out.Requests[1].Request != nil {
 		t.Errorf("no group %s %+v", got, out.Requests)
 	}
-	if out := e.step(t, messages.StepReminder, ""); !out.OK() || out.Sent {
+	if out := e.step(t, messages.StepReminder, ""); !out.OK() || out.Sent || out.ReplyRef != "" {
 		t.Errorf("a reminder without a group %+v", out)
 	}
 	tg.GroupID = faketelegram.GroupID
@@ -263,9 +263,16 @@ func TestTelegramStepReplies(t *testing.T) {
 		!slices.Equal(waits, []time.Duration{copyPoll, copyPoll}) {
 		t.Errorf("no copy %s %+v, %d looks, waits %v", got, out.Requests, e.copies.looks-looks, waits)
 	}
+	if out.ReplyRef != "" {
+		t.Errorf("a reply that waited in vain has the reply ref %q", out.ReplyRef)
+	}
 	e.copies.hide = false
 	if out = e.step(t, messages.StepReminder, ""); classesOf(out) != "reply_in_thread:none" || !out.Sent {
 		t.Errorf("tried again %s", classesOf(out))
+	}
+	// A press on the Reminder's buttons names the reply in the discussion group (C-42.FR-5).
+	if group := e.fake.Messages(faketelegram.GroupID); out.ReplyRef != strconv.FormatInt(group[len(group)-1].ID, 10) {
+		t.Errorf("reply ref %q, the group's messages %+v", out.ReplyRef, group)
 	}
 	// The copy appears after one wait, and the rest of the budget holds no limiter token.
 	path := e.tester.Path

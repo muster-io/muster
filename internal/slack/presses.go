@@ -50,6 +50,12 @@ type Bindings interface {
 		bool, error)
 }
 
+// RunPresses record a press on the Test message of a step-by-step test on its run (C-42.FR-5) and say whether there
+// was such a run; *destinations.TestPresses implements them.
+type RunPresses interface {
+	TestPress(ctx context.Context, p delivery.TestPress) (bool, error)
+}
+
 // Links map a Slack account to its User; *accountlinks.Service implements them.
 type Links interface {
 	Lookup(ctx context.Context, identitySpace, externalID string) (accountlinks.User, error)
@@ -131,7 +137,9 @@ type Presses struct {
 	PublicURL string
 	// Parallel is slack.parallel_presses; zero is ParallelPresses.
 	Parallel int
-	Log      *logging.Logger
+	// Runs record a press on the Test message of a step-by-step test on its run (C-42.FR-5); nil records none.
+	Runs RunPresses
+	Log  *logging.Logger
 
 	slotsOnce sync.Once
 	slots     chan struct{}
@@ -148,11 +156,14 @@ type Presses struct {
 	idle chan struct{}
 }
 
-// interaction is the part of an interaction payload that Muster reads (F-093).
+// interaction is the part of an interaction payload that Muster reads (F-093): the username and name of the user
+// name a press on the Test message of a step-by-step test whose account has no Account link.
 type interaction struct {
 	Type string `json:"type"`
 	User struct {
-		ID string `json:"id"`
+		ID       string `json:"id"`
+		Username string `json:"username"`
+		Name     string `json:"name"`
 	} `json:"user"`
 	Container struct {
 		MessageTS string `json:"message_ts"`
@@ -335,7 +346,8 @@ func (p *Presses) slotted(ctx context.Context, c Conn, in interaction, err error
 // of the linked User, in English without a link (C-24.FR-11). The value of the first action — a button's value, or the
 // chosen option of the Snooze menu — is the signed action id, verified with the key of the Keyring its prefix names.
 // Verified data of a test message changes nothing and is answered so when it names a Destination of the Connection on
-// the channel of the press (C-24.FR-13). Otherwise the pressed message — by the press's channel and ts — must be a Root
+// the channel of the press (C-24.FR-13), and a press on the Test message of a step-by-step test going on is recorded
+// on its run (C-42.FR-5). Otherwise the pressed message — by the press's channel and ts — must be a Root
 // message or a sent Reminder of a Slack Destination of the Connection, and the action id must have been issued for it:
 // its kind and its Alert Group; else it is answered "not verified", like a bad signature, or, for a Reminder whose key
 // left the Keyring, that the button expired (C-17.FR-6). The Command runs as the linked User with the Transport slack
@@ -365,7 +377,13 @@ func (p *Presses) press(ctx context.Context, c Conn, in interaction) pressed {
 			return answered(pressed{outcome: outcomeNotVerified}, messages.T(lang, "press.notVerified", nil))
 		}
 		to.links = outbound.Links{Destination: d.ID}
-		return answered(pressed{command: a.Command, outcome: outcomeTest}, messages.T(lang, "press.test", nil))
+		r := pressed{command: a.Command, outcome: outcomeTest}
+		if p.Runs != nil {
+			_, r.err = p.Runs.TestPress(ctx, delivery.TestPress{ConnectionID: c.ID, Destination: a.PublicID,
+				Message: in.Container.MessageTS, Action: a.Command, IdentitySpace: accountlinks.SpaceSlack(c.ID),
+				ExternalID: in.User.ID, Name: cmp.Or(in.User.Username, in.User.Name)})
+		}
+		return answered(r, messages.T(lang, "press.test", nil))
 	}
 	b, err := p.Bindings.SlackPressBinding(ctx, c.ID, in.Container.ChannelID, in.Container.MessageTS)
 	switch {

@@ -20,6 +20,31 @@ import (
 // of the Connection.
 var ErrNotBound = errors.New("the post is not a message of the alert group")
 
+// TestPress is a press on a button of a Test message, or a Text command in the Thread of a Bridge's Test message, as
+// the interactive path of a messenger hands it to the step-by-step tests (C-42.FR-5), which record it on the run whose
+// message it names; it changes nothing else, and is answered as a press on the one-message test of C-16 is. A button
+// of a Test message names its Destination in its signed data (buttons.SubjectTest); a Text command names none.
+type TestPress struct {
+	// ConnectionID is the Connection the press came through.
+	ConnectionID int64
+	// Destination is the public_id the signed data of the button name; empty for a Text command, whose run any
+	// Destination of the Connection may have.
+	Destination string
+	// Message is the identifier of the message pressed, or of the message whose Thread the Text command is in, as its
+	// messenger names it: a Mattermost post id, a Slack ts, a Telegram message id, a bridge's message id.
+	Message string
+	// Chat is, for Telegram, the chat of the message in decimal — the channel of a Root message, the discussion group
+	// of a Thread reply — whose message ids are counted per chat; empty for the other messengers.
+	Chat string
+	// Action is the Command of the button or of the Text command.
+	Action string
+	// IdentitySpace and ExternalID are the account that pressed, which its Account link maps to a User.
+	IdentitySpace string
+	ExternalID    string
+	// Name is the messenger's own name of the account, which names the press when the account has no Account link.
+	Name string
+}
+
 // Binding is what a button press on a Root message or a Reminder is bound to (C-13.FR-4): the Destination the message
 // was delivered to, its channel, and the language and Snooze durations of the Alert Group's Route. RootMessageID is,
 // for a press on a Reminder in Mattermost, the Root message it replies to, whose Thread the answers go to; empty for a

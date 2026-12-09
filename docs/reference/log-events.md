@@ -150,7 +150,7 @@ The status of an Alert Group changed while its Bridge Root message was past the 
 
 INFO · fields: `connection`, `group`, `command`, `outcome`, `external_id`, `error` · C-22
 
-A thread_message event of a Bridge Connection was a Text command — one of the words of bridge.text_commands — and was handled once its id was recorded: connection is the public_id of the Connection, external_id the messenger account that wrote it, group the public_id of the Alert Group of the message whose Thread it is in, command the Command; outcome done or unchanged for a Command that ran, answered "Done: {command} #N"; refused, forbidden, not_linked, disabled or unknown_duration — a Snooze duration or preset the Route does not offer — for a Text command that changed nothing; unknown_message for one in the Thread of a message Muster did not post through the Connection, which is not answered; dropped for one older than bridge.event_max_age, which is not answered; failed when the Command failed. error, when present, says why the Command failed or why its answer was not made, masked of the token. Any other text in a Thread is neither answered nor logged.
+A thread_message event of a Bridge Connection was a Text command — one of the words of bridge.text_commands — and was handled once its id was recorded: connection is the public_id of the Connection, external_id the messenger account that wrote it, group the public_id of the Alert Group of the message whose Thread it is in, command the Command; outcome done or unchanged for a Command that ran, answered "Done: {command} #N"; refused, forbidden, not_linked, disabled or unknown_duration — a Snooze duration or preset the Route does not offer — for a Text command that changed nothing; test for one in the Thread of the Test message of a step-by-step test going on, which changed nothing and is answered that it is a test message; unknown_message for one in the Thread of any other message Muster did not post through the Connection, which is not answered; dropped for one older than bridge.event_max_age, which is not answered; failed when the Command failed. error, when present, says why the Command failed or why its answer was not made, masked of the token. Any other text in a Thread is neither answered nor logged.
 
 ### `clock_skew`
 
@@ -223,6 +223,12 @@ A Destination became Broken: destination is its public_id, cause fatal after a F
 INFO · fields: `destination`, `broken_for_s` · C-11
 
 A Broken Destination is healthy again after a successful probe or Destination check: destination is its public_id and broken_for_s how long it was Broken, in seconds. Its deliveries resume with the current state.
+
+### `destination_test_press`
+
+INFO · fields: `destination`, `run`, `step`, `action` · C-42
+
+A press on a button of a Test message of a step-by-step test, or a Text command in the Thread of a Bridge run's Test message, reached Muster and was recorded on its run, which getDestinationTestRun lists: destination and run name the Destination and the run, step the step whose message was pressed, and action the Command of the button or of the Text command. It changed nothing and was answered that it is a test message; the line of the messenger's press names the account as it does for any press. The bot's own press of a Mattermost run's first step is logged after that step.
 
 ### `destination_test_run_ended`
 
