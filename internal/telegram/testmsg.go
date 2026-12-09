@@ -32,12 +32,16 @@ type TestRenderer interface {
 	TestRoot(src *messages.Source, markup messages.Markup, destination string) messages.Rendered
 }
 
-// Tester is the Destination test and the preview of Telegram Destinations, on the interactive path Path, the test
-// within Budget (delivery.interactive_budget; zero is delivery.InteractiveBudget), timed on the real clock Real.
+// Tester is the Destination test, the preview and the steps of the test runs of Telegram Destinations (teststeps.go),
+// on the interactive path Path, each request within Budget (delivery.interactive_budget; zero is
+// delivery.InteractiveBudget), timed on the real clock Real. Steps renders the messages of a step of a run, and Copies
+// finds the copy of a channel post that a step's Thread reply goes under.
 type Tester struct {
 	Adapter  *Adapter
 	Path     Path
 	Renderer TestRenderer
+	Steps    StepRenderer
+	Copies   PostCopies
 	Budget   time.Duration
 	Real     clock.Clock
 }
@@ -157,14 +161,27 @@ func (t *Tester) Preview(ctx context.Context, in delivery.TestInput) ([]delivery
 // testMessage lays out the test message m for the channel of tg: the mark of a test as its first line, then the Root
 // message within the length limit, Quiet, with its keyboard; plain without markup.
 func testMessage(tg Target, m messages.Message, plain bool) outgoing {
-	w := writer{plain: plain}
+	return quiet(markedMessage(tg, m, writer{plain: plain}, ""))
+}
+
+// markedMessage lays out the Root message m of a test for the channel of tg in w: the mark of a test as its first line,
+// then m within the length limit with mentioned — the line "Would mention:" of a step of a test run, laid out for w —
+// after its heading, with its whole keyboard.
+func markedMessage(tg Target, m messages.Message, w writer, mentioned string) outgoing {
 	mark := w.esc(messages.TestMark(m.Language))
-	out := outgoing{Text: mark + "\n" + fit(m, w, "", LengthLimit-length(mark)-1), ReplyMarkup: keyboard(m.Buttons),
-		LinkPreview: linkPreview{IsDisabled: true}, ChatID: chatRef(tg.channel()), DisableNotification: true}
-	if !plain {
+	out := outgoing{Text: mark + "\n" + fit(m, w, mentioned, LengthLimit-length(mark)-1),
+		ReplyMarkup: keyboard(m.Buttons), LinkPreview: linkPreview{IsDisabled: true}, ChatID: chatRef(tg.channel())}
+	if !w.plain {
 		out.ParseMode = "HTML"
 	}
-	if len(out.ReplyMarkup.InlineKeyboard) == 0 {
+	return out
+}
+
+// quiet is the new message out sent Quiet, with disable_notification (F-012), and without a keyboard when it has no
+// buttons.
+func quiet(out outgoing) outgoing {
+	out.DisableNotification = true
+	if out.ReplyMarkup != nil && len(out.ReplyMarkup.InlineKeyboard) == 0 {
 		out.ReplyMarkup = nil
 	}
 	return out
@@ -172,8 +189,13 @@ func testMessage(tg Target, m messages.Message, plain bool) outgoing {
 
 // sendRequest is the sendMessage call of m as a test shows it: the token in the URL masked.
 func sendRequest(tg Target, m outgoing) *delivery.TestRequest {
+	return botRequest(tg, "sendMessage", m)
+}
+
+// botRequest is the call of the Bot API method with m as a test shows it: the token in the URL and the body masked.
+func botRequest(tg Target, method string, m outgoing) *delivery.TestRequest {
 	r := &delivery.TestRequest{Method: http.MethodPost,
-		URL:     strings.TrimSuffix(tg.Client.settings.BaseURL, "/") + "/bot" + redacted + "/sendMessage",
+		URL:     strings.TrimSuffix(tg.Client.settings.BaseURL, "/") + "/bot" + redacted + "/" + method,
 		Headers: [][2]string{{"Content-Type", "application/json"}}}
 	if b, err := json.Marshal(m); err == nil {
 		s := tg.mask(string(b))
