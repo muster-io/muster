@@ -754,7 +754,7 @@ describe("the step-by-step test", () => {
     await expect
       .element(page.getByTestId("destination-step-test").getByText(/^Sends what each step/))
       .toHaveTextContent(
-        "Sends what each step in the life of an Alert Group sends to this outgoing webhook, one step each time you press “Next”, with the saved settings: the event marked as a test in the events mode, the requests its templates build in the template mode. No Alert Group changes.",
+        "Sends what each step in the life of an Alert Group sends to this outgoing webhook, one step each time you press “Next”, with the saved settings: the event marked as a test in the events mode, the requests its templates build in the template mode. No Alert Group changes. A Test message mentions nobody, so that a test notifies nobody's devices: whom a step would mention is written after “Would mention:” as plain text.",
       );
     await webhook.unmount();
 
