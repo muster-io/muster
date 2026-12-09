@@ -4,15 +4,14 @@
 // The Test panel of the Destination page against `muster dev` and its fake Mattermost server and fake receiver:
 // Verification steps 1 to 4, 6 and 7 of its story. "alerts" → "Test" → "Example" → "Send test message" shows
 // "Message: Sent" and "Button press: Button presses reach Muster.", with the step-by-step test beside it, not started,
-// and the press error that names
-// AllowedUntrustedInternalConnections once the fake no longer allows Muster's address, translated by its code with the
-// server's text, which names the ingest address, as its detail. The template-mode webhook "chat"
-// shows "Create: Sent" with the extracted id and its Secret as [redacted]; the events-mode webhook "auto" shows
-// "Event: Sent" with the response status 200, and "limited" once a delivery spent its limiter. A Broken "alerts" stays
-// Broken when only its button press fails, which the panel explains, and shows "Healthy" without a reload after a
-// test that succeeds in every step; a recent Alert Group of its Route, found by its title, is tested and previewed, the
-// Mattermost Root message in a frame without links. A reader of Russian runs a test at phone width. No page scrolls sideways at
-// 360 px; no Content Security Policy violation.
+// and the press error that names AllowedUntrustedInternalConnections once the fake no longer allows Muster's address,
+// translated by its code with the server's text, which names the ingest address, as its detail. The template-mode
+// webhook "chat" shows "Create: Sent" with the extracted id and its Secret as [redacted]; the events-mode webhook
+// "auto" shows "Event: Sent" with the response status 200, and "limited" once a delivery spent its limiter. A Broken
+// "alerts" stays Broken when only its button press fails, which the panel explains, and shows "Healthy" without a
+// reload after a test that succeeds in every step; a recent Alert Group of its Route, found by its title, is tested and
+// previewed, the Mattermost Root message in a frame without links. A reader of Russian runs a test at phone width. No
+// page scrolls sideways at 360 px; no Content Security Policy violation.
 
 import { type Browser, expect, type Page, test } from "@playwright/test";
 
