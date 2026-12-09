@@ -418,6 +418,9 @@ does. Press a button of the test message yourself: Muster answers you "This is a
 even from an account without a link. That answer proves that presses reach Muster and, over HTTP, that the Slack
 signing secret is right.
 
+The **Step-by-step test** under it walks one Test message through the life of an Alert Group, and shows each press that
+reached Muster: see [Testing a Destination](../concepts/testing-a-destination.md#step-by-step).
+
 ## The proxy
 
 A Slack Connection has a proxy section like the others; see [Proxies](proxies.md). The proxy must allow `CONNECT` to

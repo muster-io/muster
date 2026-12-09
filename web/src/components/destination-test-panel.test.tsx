@@ -899,6 +899,40 @@ describe("the Escalation chains", () => {
   });
 });
 
+describe("the links to the documentation", () => {
+  test("Learn more beside the step-by-step test and the Escalation chains opens Testing a Destination at #step-by-step and #play, in English and Russian", async () => {
+    vi.spyOn(window, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      return Promise.resolve(
+        url.startsWith(`/api/v1/destinations/${MM_ID}/chain-play-offers`)
+          ? json(200, scenarioOffers("warning"))
+          : json(404, { title: "not mocked" }),
+      );
+    });
+    await render(providers(stepPanel(BROKEN_MM)).ui);
+    const stepTest = page.getByTestId("destination-step-test").getByTestId("docs-link");
+    await expect.element(stepTest).toHaveAttribute("data-docs", "page.destination_test");
+    await expect
+      .element(stepTest)
+      .toHaveAttribute(
+        "href",
+        "https://muster-io.github.io/muster/latest/concepts/testing-a-destination/#step-by-step",
+      );
+    const chains = page.getByTestId("destination-chain-play").getByTestId("docs-link");
+    await expect.element(chains).toHaveAttribute("data-docs", "field.chain_play");
+    await expect
+      .element(chains)
+      .toHaveAttribute(
+        "href",
+        "https://muster-io.github.io/muster/latest/concepts/testing-a-destination/#play",
+      );
+    await expect.element(stepTest).toHaveTextContent("Learn more");
+    await i18n.changeLanguage("ru");
+    await expect.element(stepTest).toHaveTextContent("Подробнее");
+    await expect.element(chains).toHaveTextContent("Подробнее");
+  });
+});
+
 describe("the requests of a test or a check", () => {
   test("opens the requests of the test's run beside the Destination", async () => {
     const queries = serveRun(

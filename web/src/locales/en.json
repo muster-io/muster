@@ -1550,6 +1550,7 @@
       "alertGroupChains": "Escalation chains and Assignees of an Alert Group",
       "bridgeEvents": "Bridge event delivery",
       "buttons": "Button sets",
+      "chainPlay": "Playing the Escalation chains of a Destination",
       "chainSteps": "Steps of an Escalation chain",
       "deliverToTeams": "Routing to Teams",
       "gatewayContact": "Contact for calls and SMS",
@@ -1659,6 +1660,7 @@
         "webhookTemplate": "Outgoing webhook templates"
       },
       "destinations": "Destinations",
+      "destinationTest": "Step-by-step test of a Destination",
       "escalationChain": "Escalation chains",
       "integrations": "Integrations",
       "linkRules": "Link rules",

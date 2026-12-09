@@ -41,6 +41,7 @@ import { classText, isSourceGone, unreachable } from "../lib/destination-test";
 import { useCan } from "./app-shell";
 import { DestinationChainPlay } from "./destination-chain-play";
 import { DestinationStepTest } from "./destination-step-test";
+import { DocsLink } from "./docs-link";
 import { CodeText, RenderedRequest, readableBody } from "./rendered-request";
 import { RequestLogButton } from "./request-log";
 import { type PickedSource, TEST_SOURCE_QUERY, testSource } from "./test-source-picker";
@@ -409,9 +410,16 @@ export function DestinationTestPanel({
           className="flex min-w-0 flex-col gap-3 border-t pt-4"
           data-testid="destination-step-test"
         >
-          <h3 id={stepTestId} className="text-base font-medium">
-            {t("destinationTest.run.title")}
-          </h3>
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <h3 id={stepTestId} className="text-base font-medium">
+              {t("destinationTest.run.title")}
+            </h3>
+            <DocsLink
+              to="page.destination_test"
+              kind="learn_more"
+              about={t("docs.guides.destinationTest")}
+            />
+          </div>
           <p className="text-sm text-muted-foreground">
             {stepTestHint(t, destination.type)} {t("destinationTest.run.mentionsNobody")}
           </p>
@@ -428,9 +436,12 @@ export function DestinationTestPanel({
           className="flex min-w-0 flex-col gap-3 border-t pt-4"
           data-testid="destination-chain-play"
         >
-          <h3 id={chainsId} className="text-base font-medium">
-            {t("destinationTest.chains.title")}
-          </h3>
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <h3 id={chainsId} className="text-base font-medium">
+              {t("destinationTest.chains.title")}
+            </h3>
+            <DocsLink to="field.chain_play" kind="learn_more" about={t("docs.fields.chainPlay")} />
+          </div>
           <p className="text-sm text-muted-foreground" data-testid="chain-play-hint">
             {t("destinationTest.chains.hint")}
           </p>

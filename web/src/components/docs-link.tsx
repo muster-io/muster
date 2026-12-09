@@ -92,6 +92,7 @@ const GUIDE_ABOUT = {
   "page.destination.bridge": (t) => t("docs.guides.destination.bridge"),
   "page.destination.webhook_events": (t) => t("docs.guides.destination.webhookEvents"),
   "page.destination.webhook_template": (t) => t("docs.guides.destination.webhookTemplate"),
+  "page.destination_test": (t) => t("docs.guides.destinationTest"),
   "page.statistics": (t) => t("docs.guides.statistics"),
   "page.dashboard": (t) => t("docs.guides.dashboard"),
   "page.schedule": (t) => t("docs.guides.schedule"),
