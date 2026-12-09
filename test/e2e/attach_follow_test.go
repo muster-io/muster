@@ -33,6 +33,9 @@ type followEntry struct {
 	PreviousOwner *struct {
 		Login string `json:"login"`
 	} `json:"previous_owner"`
+	CausedBy *struct {
+		Login string `json:"login"`
+	} `json:"caused_by"`
 	Main *struct {
 		Number int `json:"number"`
 	} `json:"main_alert_group"`
@@ -174,7 +177,9 @@ func TestAttachFollow(t *testing.T) {
 	if got := e.state(a); got != "acknowledged ivan" {
 		t.Fatalf("after the acknowledge %s", got)
 	}
-	e.lastFollowed(a, nm, "acknowledged")
+	if x := e.lastFollowed(a, nm, "acknowledged"); login(x.CausedBy) != "ivan" {
+		t.Errorf("the acknowledge followed, caused by %q", login(x.CausedBy))
+	}
 	if got := h.text(t, `SELECT coalesce(first_acknowledged_by_user_id::text, '') FROM alert_groups
 		WHERE public_id = '`+a+`'`); got != h.text(t, `SELECT id::text FROM users WHERE public_id = '`+ivanID+`'`) {
 		t.Errorf("the first acknowledgement of the attached alert group by %q", got)
@@ -283,7 +288,7 @@ func TestAttachFollow(t *testing.T) {
 	e.api.json(http.MethodPost, "/api/v1/users/"+veraID+"/disable", "", http.StatusOK)
 	e.settle()
 	if x := e.lastFollowed(a, nm, "firing"); e.state(a) != "firing -" || x.ReasonCode == nil ||
-		*x.ReasonCode != "owner_disabled" {
+		*x.ReasonCode != "owner_disabled" || x.CausedBy != nil {
 		t.Errorf("after the owner disabled %s, %+v", e.state(a), x)
 	}
 
@@ -301,7 +306,9 @@ func TestAttachFollow(t *testing.T) {
 		resolution["by"] != "user" || actor["name"] != "ivan" {
 		t.Errorf("after the resolve %v with %v by %v attached %v", g["status"], with, resolution, g["attached_to"])
 	}
-	e.lastFollowed(a, nm, "resolved")
+	if x := e.lastFollowed(a, nm, "resolved"); login(x.CausedBy) != "ivan" {
+		t.Errorf("the resolve followed, caused by %q", login(x.CausedBy))
+	}
 	e.cmd(ivan, m, "unresolve", "")
 	if g := e.alertGroup(m); g["status"] != "firing" || g["attached_count"].(float64) != 0 ||
 		e.alertGroup(a)["status"] != "resolved" || e.alertGroup(a)["attached_to"] != nil {

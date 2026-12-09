@@ -763,6 +763,15 @@ func (e *engine) lockStorms(ctx context.Context, targets []int64) error {
 	for _, id := range targets {
 		if g := e.groups[id]; g != nil {
 			add(g.RouteID, false)
+			// An attached Alert Group that resolves by its own Alerts makes its main Alert Group, which lock held with
+			// it, record alert_group_detached and render (C-37.FR-6): its Route's Storm is shared here too. The
+			// attached Alert Groups that following changes are read only once their main one changed; their Routes'
+			// Storms are shared by the re-render then (schema.md §4.9).
+			if g.AttachedToID != nil {
+				if m := e.groups[*g.AttachedToID]; m != nil {
+					add(m.RouteID, false)
+				}
+			}
 		}
 	}
 	if e.source != nil {

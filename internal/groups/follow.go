@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/groups/dbgen"
 )
 
@@ -60,10 +61,11 @@ func endsAttachment(g *Group, before followState) int64 {
 // status, Owner or Snooze end. They are read under m's lock, which every Attach and Detach of one of them takes first,
 // and locked after it by id. While m is not resolved each takes its new status (followChange); resolved by a person,
 // each is resolved with it (resolvedWith); resolved by the system, each, which still has firing Alerts, is detached
-// (detachedBySystem) and m records alert_group_detached for them. An Alert Group attached itself, one created by the
-// change, one that was resolved — a resolve ended every attachment to it — and a change that left that state as it
+// (detachedBySystem) and m records alert_group_detached for them. The entries of following name the person behind the
+// change, actor, when a User or a Service account made it (causedBy). An Alert Group attached itself, one created by
+// the change, one that was resolved — a resolve ended every attachment to it — and a change that left that state as it
 // was have nothing to follow, and read nothing.
-func (d *dispatcher) follow(ctx context.Context, q Queries, m *Group, before followState, c *change,
+func (d *dispatcher) follow(ctx context.Context, q Queries, m *Group, before followState, c *change, actor Actor,
 	after *committed) error {
 	if before.attachedTo != 0 || m.AttachedToID != nil || before.status == "" || before.status == StatusResolved ||
 		before.same(followStateOf(m)) {
@@ -80,7 +82,7 @@ func (d *dispatcher) follow(ctx context.Context, q Queries, m *Group, before fol
 	if err != nil {
 		return err
 	}
-	reason, now := mainReason(c, m), d.clock.Now().UTC()
+	reason, now, cause := mainReason(c, m), d.clock.Now().UTC(), causedBy(actor)
 	var detached []int64
 	for _, id := range slices.Sorted(slices.Values(ids)) {
 		g := locked[id]
@@ -90,13 +92,14 @@ func (d *dispatcher) follow(ctx context.Context, q Queries, m *Group, before fol
 		var t transition
 		switch {
 		case m.Status != StatusResolved:
-			t = &followChange{main: m, reason: reason, now: now}
+			t = &followChange{main: m, reason: reason, cause: cause, now: now}
 		case m.ResolvedByKind != nil && *m.ResolvedByKind == ResolvedByUser:
 			r, err := q.GetRoutePolicy(ctx, dbgen.GetRoutePolicyParams{OrgID: d.orgID, ID: g.RouteID})
 			if err != nil {
 				return fmt.Errorf("read route %d: %w", g.RouteID, err)
 			}
-			t = resolvedWith{main: m, reason: reason, now: now, grace: seconds(r.GracePeriodSeconds), orgID: d.orgID}
+			t = resolvedWith{main: m, reason: reason, cause: cause, now: now, grace: seconds(r.GracePeriodSeconds),
+				orgID: d.orgID}
 		default:
 			t = detachedBySystem{main: m}
 		}
@@ -135,6 +138,18 @@ func (d *dispatcher) recordDetached(ctx context.Context, q Queries, main int64, 
 		others: others}, after)
 }
 
+// causedBy is the person behind a change made by actor, whom status_followed names (C-37.FR-5, FR-6): the User or the
+// Service account of a Command, a Personal access token acting as its User; nobody for a change the system made, whose
+// reason the entry carries.
+func causedBy(actor Actor) audit.Actor {
+	switch actor.Person.Kind {
+	case audit.ActorUser, audit.ActorServiceAccount:
+		return audit.Actor{Kind: actor.Person.Kind, ID: actor.Person.ID, PublicID: actor.Person.PublicID}
+	case audit.ActorSystem, audit.ActorBootstrap, audit.ActorCLI:
+	}
+	return audit.Actor{}
+}
+
 // mainReason is the reason of the status entry of the change of the main Alert Group m, which status_followed repeats
 // as the system change behind it (C-37.FR-5): an Owner disabled or deleted, the unanswered Reminders of an
 // auto-unacknowledge, new Alerts that removed the acknowledgement; empty for a person's Command and for the other
@@ -159,13 +174,14 @@ func followsMain(g, main *Group) error {
 
 // followChange is the change by which an Alert Group attached to main takes main's new status with its Owner and
 // Snooze end (C-37.FR-5), as Attach takes them (takeStatus): a system transition recorded as status_followed, Quiet
-// as every event of an attached Alert Group, naming main, the Owner after it, the Owner it lost and reason, the reason
-// of main's change. It starts no chain, ack timeout, Reminder or end of a Snooze of its own (change.follows); what
-// leaving a status stops still stops, and its Assignees are cleared and Unclaimed ends as its status leaves firing. An
-// Alert Group that already has main's state records nothing.
+// as every event of an attached Alert Group, naming main, the Owner after it, the Owner it lost, the person behind
+// main's change, cause, and reason, the reason of a change the system made. It starts no chain, ack timeout, Reminder
+// or end of a Snooze of its own (change.follows); what leaving a status stops still stops, and its Assignees are
+// cleared and Unclaimed ends as its status leaves firing. An Alert Group that already has main's state records nothing.
 type followChange struct {
 	main   *Group
 	reason string
+	cause  audit.Actor
 	now    time.Time
 }
 
@@ -179,17 +195,18 @@ func (t *followChange) apply(_ context.Context, _ Queries, g *Group, c *change) 
 	}
 	c.follows, c.noChains, c.reason = true, true, string(EventStatusFollowed)
 	c.add(entry{Event: EventStatusFollowed, From: from, To: g.Status, OwnerUserID: g.OwnerUserID, PreviousOwner: lost,
-		SnoozeUntil: g.SnoozeUntil, Reason: t.reason, Other: ptr(t.main.ID)})
+		SnoozeUntil: g.SnoozeUntil, Reason: t.reason, Other: ptr(t.main.ID), CausedBy: t.cause})
 	return nil
 }
 
 // resolvedWith is the resolve of an Alert Group attached to main, which a person resolved (C-37.FR-6): resolved with
-// the same resolver, recorded as status_followed with reason, the attachment ended and resolved_with_id set to main;
-// while Alerts still fire in it, the Grace period of its own Route starts (C-09.FR-5), after which they are grouped
-// again as after any manual resolve.
+// the same resolver, recorded as status_followed naming that person, cause, the attachment ended and resolved_with_id
+// set to main; while Alerts still fire in it, the Grace period of its own Route starts (C-09.FR-5), after which they
+// are grouped again as after any manual resolve.
 type resolvedWith struct {
 	main   *Group
 	reason string
+	cause  audit.Actor
 	now    time.Time
 	grace  time.Duration
 	orgID  int64
@@ -213,7 +230,8 @@ func (t resolvedWith) apply(ctx context.Context, q Queries, g *Group, c *change)
 	}
 	g.AttachedToID, g.ResolvedWithID = nil, ptr(m.ID)
 	c.follows, c.noChains, c.reason = true, true, string(EventStatusFollowed)
-	c.add(entry{Event: EventStatusFollowed, From: from, To: StatusResolved, Reason: t.reason, Other: ptr(m.ID)})
+	c.add(entry{Event: EventStatusFollowed, From: from, To: StatusResolved, Reason: t.reason, Other: ptr(m.ID),
+		CausedBy: t.cause})
 	return nil
 }
 

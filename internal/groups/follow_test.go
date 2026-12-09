@@ -98,6 +98,8 @@ func TestFollowEverySource(t *testing.T) {
 		previous int64
 		until    time.Duration
 		reason   string
+		// causeUser and causeAccount are the person behind the change of the main Alert Group, none for the system.
+		causeUser, causeAccount int64
 	}
 	cases := []struct {
 		name   string
@@ -106,22 +108,23 @@ func TestFollowEverySource(t *testing.T) {
 		want   want
 	}{
 		{"acknowledge", nil, func(t *testing.T, h *harness, p pair) { h.ok(t)(h.svc.Acknowledge(t.Context(), bob, p.m.PublicID)) },
-			want{from: StatusFiring, to: StatusAcknowledged, owner: bobID}},
+			want{from: StatusFiring, to: StatusAcknowledged, owner: bobID, causeUser: bobID}},
 		{"takeover", func(t *testing.T, h *harness, p pair) {
 			h.ok(t)(h.svc.Acknowledge(t.Context(), alice, p.m.PublicID))
 		}, func(t *testing.T, h *harness, p pair) { h.ok(t)(h.svc.Acknowledge(t.Context(), bob, p.m.PublicID)) },
-			want{from: StatusAcknowledged, to: StatusAcknowledged, owner: bobID, previous: owner}},
+			want{from: StatusAcknowledged, to: StatusAcknowledged, owner: bobID, previous: owner, causeUser: bobID}},
 		{"unacknowledge", ackedByBob, func(t *testing.T, h *harness, p pair) {
 			h.ok(t)(h.svc.Unacknowledge(t.Context(), alice, p.m.PublicID))
-		}, want{from: StatusAcknowledged, to: StatusFiring, previous: bobID}},
+		}, want{from: StatusAcknowledged, to: StatusFiring, previous: bobID, causeUser: owner}},
 		{"snooze", ackedByBob, func(t *testing.T, h *harness, p pair) { h.snoozeFor(t, p.m, time.Hour) },
-			want{from: StatusAcknowledged, to: StatusSnoozed, previous: bobID, until: time.Minute + time.Hour}},
+			want{from: StatusAcknowledged, to: StatusSnoozed, previous: bobID, until: time.Minute + time.Hour,
+				causeUser: bobID}},
 		{"a snooze moved", func(t *testing.T, h *harness, p pair) { h.snoozeFor(t, p.m, time.Hour) },
 			func(t *testing.T, h *harness, p pair) { h.snoozeFor(t, p.m, 3*time.Hour) },
-			want{from: StatusSnoozed, to: StatusSnoozed, until: time.Minute + 3*time.Hour}},
-		{"unsnooze", func(t *testing.T, h *harness, p pair) { h.snoozeFor(t, p.m, time.Hour) },
-			func(t *testing.T, h *harness, p pair) { h.ok(t)(h.svc.Unsnooze(t.Context(), bob, p.m.PublicID)) },
-			want{from: StatusSnoozed, to: StatusFiring}},
+			want{from: StatusSnoozed, to: StatusSnoozed, until: time.Minute + 3*time.Hour, causeUser: bobID}},
+		{"unsnooze by a service account", func(t *testing.T, h *harness, p pair) { h.snoozeFor(t, p.m, time.Hour) },
+			func(t *testing.T, h *harness, p pair) { h.ok(t)(h.svc.Unsnooze(t.Context(), robot, p.m.PublicID)) },
+			want{from: StatusSnoozed, to: StatusFiring, causeAccount: robotID}},
 		{"the end of a snooze", func(t *testing.T, h *harness, p pair) { h.snoozeFor(t, p.m, time.Hour) },
 			func(t *testing.T, h *harness, p pair) {
 				h.clock.Set(t0.Add(time.Minute + time.Hour))
@@ -188,7 +191,10 @@ func TestFollowEverySource(t *testing.T) {
 				e.Loudness.String != "quiet" || len(e.Mentions) != 0 || Status(e.FromStatus.String) != w.from ||
 				Status(e.ToStatus.String) != w.to || e.OwnerUserID.Int64 != w.owner ||
 				e.PreviousOwnerUserID.Int64 != w.previous || e.OtherAlertGroupID != i8(p.m.ID) ||
-				e.Reason.String != w.reason || (w.until != 0 && !e.SnoozeUntil.Time.Equal(t0.Add(w.until))) {
+				e.Reason.String != w.reason || (w.until != 0 && !e.SnoozeUntil.Time.Equal(t0.Add(w.until))) ||
+				e.CausedByUserID.Int64 != w.causeUser || e.CausedByUserID.Valid != (w.causeUser != 0) ||
+				e.CausedByServiceAccountID.Int64 != w.causeAccount ||
+				e.CausedByServiceAccountID.Valid != (w.causeAccount != 0) {
 				t.Errorf("status_followed %+v", e.InsertTimelineEntryParams)
 			}
 			if slices.ContainsFunc(h.db.audit[audits:], func(a auditdb.InsertAuditEntryParams) bool {
@@ -299,8 +305,23 @@ func TestFollowResolve(t *testing.T) {
 	}
 	e := h.followed(g)[len(h.followed(g))-1]
 	if e.ToStatus.String != "resolved" || e.FromStatus.String != "acknowledged" || e.ActorKind != "system" ||
-		e.Loudness.String != "quiet" || e.OtherAlertGroupID != i8(p.m.ID) {
+		e.Loudness.String != "quiet" || e.OtherAlertGroupID != i8(p.m.ID) ||
+		e.CausedByServiceAccountID != i8(robotID) || e.CausedByUserID.Valid {
 		t.Errorf("status_followed %+v", e.InsertTimelineEntryParams)
+	}
+	// The Timeline names the resolver behind it, and the person behind the acknowledgement it followed before.
+	page, err := h.svc.Timeline(t.Context(), g.PublicID, TimelineFilter{Ascending: true, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var causes []string
+	for _, x := range page.Entries {
+		if x.Event == string(EventStatusFollowed) && x.CausedBy != nil {
+			causes = append(causes, x.CausedBy.Kind+" "+x.CausedBy.Name)
+		}
+	}
+	if !slices.Equal(causes, []string{"user Bob", "service_account robot"}) {
+		t.Errorf("caused by %v", causes)
 	}
 	if d, ok := h.db.timers[timerKey(g.ID, TimerGracePeriodEnd)]; !ok || !d.Equal(t0.Add(600*time.Second)) ||
 		!g.GraceDeadline.Valid {
@@ -427,6 +448,29 @@ func TestOwnAlertsResolve(t *testing.T) {
 	h.refire(t, ga)
 	if g.Status == "resolved" || g.AttachedToID.Valid {
 		t.Errorf("after the reopen %s attached %v", g.Status, g.AttachedToID)
+	}
+}
+
+// TestOwnResolveSharesTheMainStorm: a Snapshot that resolves the last Alert of an attached Alert Group of the Route net
+// shares up front, besides the Storm of net, the Storm of the Route db of its main Alert Group, which records
+// alert_group_detached in it; a Snapshot without an attachment shares only the Storms of the Routes it changes.
+func TestOwnResolveSharesTheMainStorm(t *testing.T) {
+	h := newHarness(t)
+	h.people()
+	ma := h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "main"})
+	ga := h.alert(3, "warning", map[string]string{"alertname": "A", "cluster": "g"})
+	h.changes(t, ingest.ChangeFired, ma, ga)
+	m, g := h.groupOf(t, ma), h.groupOf(t, ga)
+	h.ok(t)(h.svc.Attach(t.Context(), bobAttacher, g.PublicID, m.PublicID))
+	h.db.storms = nil
+	h.resolve(t, ga)
+	if !slices.Equal(h.db.storms, []stormLock{{route: 2}, {route: 3}}) || g.Status != "resolved" {
+		t.Errorf("shared %+v, %s", h.db.storms, g.Status)
+	}
+	h.db.storms = nil
+	h.resolve(t, ma)
+	if !slices.Equal(h.db.storms, []stormLock{{route: 2}}) {
+		t.Errorf("without an attachment shared %+v", h.db.storms)
 	}
 }
 

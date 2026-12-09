@@ -678,8 +678,11 @@ type TimelineEntry struct {
 	// Other is the other Alert Group of an event of Attach and Detach with its title — the main one of attached,
 	// status_followed and detached, the attached one of alert_group_attached and alert_group_detached — nil once
 	// summary retention deleted it (C-37.FR-15); otherID is its id, which entryGroups names.
-	Other     *GroupRef
-	otherID   int64
+	Other   *GroupRef
+	otherID int64
+	// CausedBy is the User or the Service account whose Command on the main Alert Group a status_followed follows, the
+	// resolver of a resolve, nil for a change the system made (C-37.FR-5, FR-6).
+	CausedBy  *ActorRef
 	assignees []assigneeRecord
 	position  TimelinePosition
 	// teamID is the id of Team, which entryTeams names, destinationID the id of Destination, which entryDestinations
@@ -936,6 +939,7 @@ func (s *Service) entries(ctx context.Context, gid int64, asc bool, kinds []stri
 		}
 		e.Owner, e.PreviousOwner = userRef(r.OwnerUserID), userRef(r.PreviousOwnerUserID)
 		e.Actor.Ref = pendingRef(r.ActorUserID, r.ActorServiceAccountID)
+		e.CausedBy = pendingRef(r.CausedByUserID, r.CausedByServiceAccountID)
 		out = append(out, e)
 	}
 	return out, nil
@@ -1044,7 +1048,7 @@ func (s *Service) actors(ctx context.Context, entries []TimelineEntry) error {
 	each := func(f func(r *ActorRef)) {
 		for i := range entries {
 			e := &entries[i]
-			for _, r := range append([]*ActorRef{e.Actor.Ref, e.Owner, e.PreviousOwner}, e.PagedUsers...) {
+			for _, r := range append([]*ActorRef{e.Actor.Ref, e.Owner, e.PreviousOwner, e.CausedBy}, e.PagedUsers...) {
 				if r != nil {
 					f(r)
 				}
