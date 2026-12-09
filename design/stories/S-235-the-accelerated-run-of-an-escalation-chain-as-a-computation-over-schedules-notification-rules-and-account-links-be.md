@@ -105,7 +105,8 @@ issue: 842
   gateway's target (`gatewaySkip`, `contactSkip`), not by the rule's read.
 - **Where Pages go** (`internal/delivery/where.go`, `internal/groups/pages.go`): `(*delivery.Service).PlayTargets` is
   `PageTargets` for an Alert Group that does not exist — the Destinations the Route's and the Teams' entries reach at
-  the Severity level (`routing.Reach`), each taken to have its Root message where it has Root messages at all, then
+  the Severity level (`routing.Reach`), the Teams' only where the Route delivers to the Teams, read as `PageTargets`
+  reads it (`GetRouteDelivery`), each taken to have its Root message where it has Root messages at all, then
   `PageTargets`' own choice by the sources, types that reply, what the Connection can mention, Broken and Account
   links (one function, `targetsOf`, for both); `query.sql` gains `ListPlayRoots`. `groups.MentionOutcome` is the
   outcome of a person of a new Page (`outcomeOf`), which says why a Page would not reach them.
@@ -128,9 +129,9 @@ issue: 842
 2. Write `EffectiveAt` and `Plan` (`OnCallAtIn` exists), `PlayTargets` and `MentionOutcome`. Check: `runs_test.go`
    (`TestPlan`, `TestEffectiveAt`), `pages_test.go` of delivery (`TestPlayTargets`) and of groups
    (`TestMentionOutcome`).
-3. Write `play.go`. Check: `play_test.go` (the three-step chain of AC-6, skips, not reached, repeats folded, the 4,020
-   limit, Unclaimed, the same decisions as the engine), `play_integration_test.go` (read-only, no rows, no timers, the
-   same clock).
+3. Write `play.go`. Check: `play_test.go` (the three-step chain of AC-6, skips, not reached, a Page only with the
+   Mentions due at once, repeats folded, the 4,020 limit, Unclaimed, the same decisions as the engine with its Pages,
+   rule runs and gateways wired), `play_integration_test.go` (read-only, no rows, no timers, the same clock).
 4. Add the spec, the service, the handler and the wiring. Check: `make generate-check`, `make lint`,
    `destinations_test.go`.
 5. Write `test/e2e/destination_chain_play_test.go`. Check: the Verification below.
@@ -201,8 +202,7 @@ Monday to Friday 09:00 to 18:00, Europe/Berlin) naming `payments-critical` and t
   the business clock only by its own endpoint, which the play does not call (C-42.FR-9).
 - A chain that Pages only through a gateway, or only in other Destinations, is not offered by S-236, but may be played
   here when named explicitly, since the request names the chain and its origin; the Destination only chooses the
-  source's
-  Routes and the layout of the answer.
+  source's Routes and the layout of the answer.
 - Every firing of a play is on time, so the hold of a late firing (`walk.holdFor`, C-32.FR-15 revised #594) never
   applies; the time of each step depends only on the waits and the repeats, never on whether a step was skipped, so
   the passes of a repeat after its first are walked for their time and their count toward the 4,020 steps without
@@ -220,6 +220,30 @@ Monday to Friday 09:00 to 18:00, Europe/Berlin) naming `payments-critical` and t
   entries reach at the Severity level stand for those with the Root message, an outgoing webhook in the events mode
   excepted (it has none); a Destination that is Broken now withholds the reply (`not_delivered`). A Team's chain falls
   back to the source's Route, for the example the first Route by name naming the Destination, as a test run takes it.
+- The Teams' Destinations count, in a play as in a run, only where the Route delivers to the Teams: `PlayTargets`
+  reads "Also to the Teams from the label" of the Route (`GetRouteDelivery`, by `org_id`) as `PageTargets` reads the
+  Alert Group's Route, so a Team's chain played on a Route without it Pages in the Route's Destinations, as a run does
+  whose Route lost the setting after it started; with no Route at all (the example source when no Route names the
+  Destination) the Team's Destinations count. The engine starts a Team's chain only on a Route that delivers to the
+  Teams and runs their chains (`ListChainSources`); a play plays what the request names, and S-236 offers only the
+  chains that would run.
+- The Page of a step is the engine's: `Pages.makeStep` makes the Page of a `page_on_call` or `page_people` step only
+  of the Mentions that the people's rules make at once (`Started.Mentioned`), naming only them, and none when no rule
+  Mentions anyone then — a rule that begins with a wait, or of only calls; a later Mention is a Page of its own when
+  the rule run's timer fires (`FireRule`). The play shows the `page` entry only then, naming those people, and every
+  Mention and call as an action of the rule at its own moment (`TestPlayPageOnlyWithMentionsAtOnce`,
+  `TestPlayDecidesAsTheEngine`, which runs the engine with its Pages, rule runs, gateways and targets wired, every
+  timer on time, against the play of the same chains, a repeat, a step for the Team and calls included).
+- When every person a step names is skipped — each a Viewer or disabled, or none with a confirmed contact at a call
+  step's gateway — the play shows the skip of each person, not an entry of the step: the engine records the step
+  skipped with the first person's reason, or `no_confirmed_contact`, and `escalation_step_skipped` of each person, and
+  the page (S-238) says the step was skipped when all its people were.
+- The cost of one play is bounded: a request has at most 50 plays, each chain decides at most the 20 steps of its
+  first pass (the folded passes are walked for their time, without a read, at most `MaxStepsPerRun` iterations), and
+  a decided step reads at most the On-call of its Schedule, the states of its people, the rule of each person, the
+  gateway of each call and where a Page goes (the Destinations, their Root messages and Account links), all short
+  reads by `org_id` in one read-only transaction of the main pool — at most 50 × 20 steps, each with up to the 50
+  people a step names (`EscalationStepInput.user_ids`) — and only for a holder of `destinations:test`.
 
 ## Coverage
 
