@@ -242,3 +242,9 @@ them when a story touches the operation.
   sends nothing and answers `409` `test_step_in_progress`, so that each step is sent and audited once. Nothing of an ended run is kept, and its Test messages stay in the messenger.
   A Destination of a type whose steps a build cannot make answers `501` on `createDestinationTestRun` and
   `createDestinationTestRunStep`.
+- Playing Escalation chains from a Destination (C-42.FR-8, from S-235) is `createDestinationChainPlay`
+  (`POST /destinations/{id}/chain-plays`), a computation and not a resource: nothing is stored — no play, run, step,
+  timer, Page, Notification rule run or call —, nothing is sent and nothing is recorded in the Audit log, so it answers
+  `200` with the timeline and has no read. The request names each chain with the Route or the Team that names it
+  (`plays`), and the timeline's moments are the chosen `start` plus the waits; neither the business clock nor the
+  development clock moves.

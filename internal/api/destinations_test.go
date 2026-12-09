@@ -23,6 +23,7 @@ import (
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/destinations"
+	"github.com/muster-io/muster/internal/escalation"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mattermost"
 	"github.com/muster-io/muster/internal/mentions"
@@ -1999,5 +2000,159 @@ func TestDestinationTestRunsAPI(t *testing.T) {
 	}
 	if len(fr.calls) != 0 {
 		t.Errorf("a refused request reached the domain: %v", fr.calls)
+	}
+}
+
+// fakeChainPlays are the plays the API reaches: each request is recorded and answered with the timeline or err.
+type fakeChainPlays struct {
+	play escalation.Play
+	err  error
+	ids  []string
+	ins  []destinations.ChainPlayRequest
+}
+
+func (f *fakeChainPlays) Play(_ context.Context, id string, in destinations.ChainPlayRequest) (escalation.Play,
+	error) {
+	f.ids, f.ins = append(f.ids, id), append(f.ins, in)
+	return f.play, f.err
+}
+
+// TestDestinationChainPlaysAPI is C-42.FR-8 to FR-10 and C-42.AC-8 at the API: createDestinationChainPlay with
+// destinations:test takes the source, the Severity level, the plays with their origins and the start, and answers
+// the timeline — each moment's offset and entries with their kind, chain, step, importance, target, Destinations,
+// person, action, gateway, reason and count, null where the kind has none — and when the Alert Group would be
+// Unclaimed; a start that is not a time is 400, a refused play 422 at its pointer, an unknown Destination 404; a
+// Responder and a Viewer get 403 and a request without authentication 401, none of them reaching the domain; playing
+// writes no Audit log entry.
+func TestDestinationChainPlaysAPI(t *testing.T) {
+	x, _, _ := newDestinationsAPI(t)
+	ft := x.srv.tokens.(*fakeTokens)
+	ft.idents[destinationsTester] = &auth.Identity{Session: ft.idents[fullToken].Session,
+		Permissions: []auth.Permission{"destinations:read", "destinations:test"}, Transport: audit.TransportAPI,
+		Token: &auth.Token{ID: 53, Name: "destinations-test"}}
+	ft.idents[runsResponder] = &auth.Identity{Session: ft.idents[fullToken].Session,
+		Permissions: []auth.Permission{"destinations:read", "alert-groups:read", "alert-groups:acknowledge"},
+		Transport:   audit.TransportAPI, Token: &auth.Token{ID: 54, Name: "responder"}}
+	ft.idents[runsViewer] = &auth.Identity{Session: ft.idents[fullToken].Session,
+		Permissions: []auth.Permission{"destinations:read"}, Transport: audit.TransportAPI,
+		Token: &auth.Token{ID: 55, Name: "viewer"}}
+	fp := &fakeChainPlays{}
+	x.srv.chainPlays = fp
+	chain := escalation.PlayChainRef{PublicID: "EC0000000000DV", Name: "devops"}
+	ivan := escalation.UserRef{PublicID: "SR0000000000AV", Name: "Ivan", Login: "ivan", Status: "active"}
+	dest := escalation.PlayDestination{PublicID: mattermostID, Name: "infra-critical", Type: "mattermost"}
+	unclaimed := t0.Add(10 * time.Minute)
+	fp.play = escalation.Play{Start: t0, UnclaimedAt: &unclaimed, Moments: []escalation.PlayMoment{
+		{At: t0, Entries: []escalation.PlayEntry{
+			{Kind: escalation.PlayPage, Chain: chain, Step: 1, Importance: "normal", Target: &escalation.PlayTarget{
+				Kind: escalation.TargetOnCall, Schedule: &escalation.ScheduleRef{PublicID: "SC0000000000MA",
+					Name: "Main", Team: escalation.TeamRef{PublicID: "TM0000000000DV", Name: "devops",
+						Slug: "devops"}}, People: []escalation.UserRef{ivan}},
+				Destinations: []escalation.PlayDestination{dest}},
+			{Kind: escalation.PlaySkipped, Chain: chain, Step: 2, Reason: "outside_working_hours"},
+			{Kind: escalation.PlayPage, Chain: chain, Step: 3, Target: &escalation.PlayTarget{
+				Kind: escalation.TargetTeam, Team: &escalation.TeamRef{PublicID: "TM0000000000DV", Name: "devops",
+					Slug: "devops"}}},
+			{Kind: escalation.PlayPage, Chain: chain, Step: 4, Target: &escalation.PlayTarget{
+				Kind: escalation.TargetEveryone, Everyone: "here"}},
+			{Kind: escalation.PlayRepeats, Chain: chain, Step: 5, Count: 2}}},
+		{At: t0.Add(15 * time.Minute), Offset: 15 * time.Minute, Entries: []escalation.PlayEntry{
+			{Kind: escalation.PlayCall, Chain: chain, Step: 1, Importance: "important", Person: &ivan,
+				Action: escalation.ActionCall, Gateway: &escalation.GatewayRef{PublicID: "CN0000000000G1",
+					Name: "Phone", Live: true}},
+			{Kind: escalation.PlayNotReached, Chain: chain, Step: 1, Person: &escalation.UserRef{
+				PublicID: "SR0000000000PE", Name: "deleted-user", Login: "deleted-user", Status: "deleted"},
+				Reason: "no_account_link"}}}}}
+	base := "/api/v1/destinations/" + mattermostID + "/chain-plays"
+	body := `{"source":{"kind":"alert_group","alert_group_id":"` + groupID + `"},"severity_level":"critical",` +
+		`"start":"2026-11-28T03:00:00+01:00","plays":[{"chain_id":"EC0000000000DV","route_id":"RT0000000000RA"},` +
+		`{"chain_id":"EC0000000000PA","team_id":"TM0000000000PA"}]}`
+	a := x.as(t, destinationsTester, http.MethodPost, base, body)
+	var p gen.ChainPlay
+	decodeInto(t, a, &p)
+	if a.status != http.StatusOK || !p.Start.Equal(t0) || !p.UnclaimedAt.MustGet().Equal(unclaimed) ||
+		p.RepeatsWithoutEnd || len(p.Moments) != 2 || p.Moments[1].OffsetSeconds != 900 ||
+		len(p.Moments[0].Entries) != 5 {
+		t.Fatalf("play = %d %s", a.status, a.body)
+	}
+	in := fp.ins[0]
+	if fp.ids[0] != mattermostID || in.Source.Kind != "alert_group" || in.Source.AlertGroupID != groupID ||
+		in.Severity != "critical" || in.Start == nil || !in.Start.Equal(time.Date(2026, 11, 28, 2, 0, 0, 0, time.UTC)) ||
+		!slices.Equal(in.Plays, []escalation.PlayChain{{Chain: "EC0000000000DV", Route: "RT0000000000RA"},
+			{Chain: "EC0000000000PA", Team: "TM0000000000PA"}}) {
+		t.Errorf("reached %+v", in)
+	}
+	page := p.Moments[0].Entries[0]
+	target := page.Target.MustGet()
+	if page.Kind != gen.ChainPlayEntryKindPage || page.Chain != (gen.EntityRef{Id: "EC0000000000DV", Name: "devops"}) ||
+		page.Step != 1 || page.Importance.MustGet() != gen.PageImportanceNormal || target.Kind != "on_call" ||
+		target.Schedule.MustGet().Team.Name != "devops" || target.People[0].Id != "SR0000000000AV" ||
+		*target.People[0].Login != "ivan" || !target.Team.IsNull() || !target.Everyone.IsNull() ||
+		page.Destinations[0] != (gen.ChainPlayDestination{Id: mattermostID, Name: "infra-critical",
+			Type: gen.DestinationTypeMattermost}) || !page.Person.IsNull() || !page.Action.IsNull() ||
+		!page.Gateway.IsNull() || !page.Reason.IsNull() || !page.Count.IsNull() {
+		t.Errorf("page %s", a.body)
+	}
+	e := p.Moments[0].Entries
+	if e[1].Reason.MustGet() != "outside_working_hours" || len(e[1].Destinations) != 0 || !e[1].Target.IsNull() ||
+		e[2].Target.MustGet().Team.MustGet().Slug != "devops" || e[3].Target.MustGet().Everyone.MustGet() != "here" ||
+		e[4].Kind != gen.ChainPlayEntryKindRepeats || e[4].Count.MustGet() != 2 {
+		t.Errorf("entries %s", a.body)
+	}
+	call, missed := p.Moments[1].Entries[0], p.Moments[1].Entries[1]
+	if call.Action.MustGet() != gen.ChainPlayEntryActionCall || call.Gateway.MustGet().Name != "Phone" ||
+		call.Person.MustGet().Deactivated || !missed.Person.MustGet().Deactivated ||
+		missed.Reason.MustGet() != "no_account_link" {
+		t.Errorf("later %s", a.body)
+	}
+	// A play without a start, nor a Severity level, leaves them to the domain; no chain played reads null.
+	fp.play = escalation.Play{Start: t0, Moments: []escalation.PlayMoment{}}
+	a = x.as(t, destinationsTester, http.MethodPost, base, `{"source":{"kind":"example"},"plays":[{"chain_id":`+
+		`"EC0000000000DV","route_id":"RT0000000000RA"}]}`)
+	if a.status != http.StatusOK || fp.ins[1].Start != nil || fp.ins[1].Severity != "" ||
+		!strings.Contains(string(a.body), `"unclaimed_at":null`) || !strings.Contains(string(a.body), `"moments":[]`) {
+		t.Errorf("defaults = %d %s %+v", a.status, a.body, fp.ins[1])
+	}
+	calls := len(fp.ins)
+	for _, c := range []struct {
+		body   string
+		status int
+	}{
+		{`{"source":{"kind":"example"},"start":"saturday","plays":[{"chain_id":"EC0000000000DV",` +
+			`"route_id":"RT0000000000RA"}]}`, http.StatusBadRequest},
+		{`{"source":{"kind":"example"},"plays":[]}`, http.StatusBadRequest},
+		{`{"source":{"kind":"example"}}`, http.StatusBadRequest},
+		{``, http.StatusBadRequest},
+	} {
+		if a := x.as(t, destinationsTester, http.MethodPost, base, c.body); a.status != c.status {
+			t.Errorf("%s = %d %s", c.body, a.status, a.body)
+		}
+	}
+	if len(fp.ins) != calls {
+		t.Errorf("a bad request reached the domain: %+v", fp.ins[calls:])
+	}
+	ok := `{"source":{"kind":"example"},"plays":[{"chain_id":"EC0000000000DV","route_id":"RT0000000000RA"}]}`
+	fp.err = &escalation.FieldError{Pointer: "/plays/0/chain_id", Code: escalation.CodeUnknownID,
+		Detail: "No such Escalation chain."}
+	if a := x.as(t, destinationsTester, http.MethodPost, base, ok); a.status != http.StatusUnprocessableEntity ||
+		!strings.Contains(string(a.body), `"pointer":"/plays/0/chain_id"`) ||
+		!strings.Contains(string(a.body), `"code":"unknown_id"`) {
+		t.Errorf("an unknown chain = %d %s", a.status, a.body)
+	}
+	fp.err = destinations.ErrNotFound
+	if a := x.as(t, destinationsTester, http.MethodPost, base, ok); a.status != http.StatusNotFound {
+		t.Errorf("an unknown destination = %d %s", a.status, a.body)
+	}
+	fp.err, fp.ins = nil, nil
+	for _, token := range []string{runsResponder, runsViewer} {
+		if a := x.as(t, token, http.MethodPost, base, ok); a.status != http.StatusForbidden {
+			t.Errorf("by %s = %d", token, a.status)
+		}
+	}
+	if a := x.call(t, http.MethodPost, base, ok); a.status != http.StatusUnauthorized {
+		t.Errorf("without authentication = %d", a.status)
+	}
+	if len(fp.ins) != 0 {
+		t.Errorf("a refused request reached the domain: %+v", fp.ins)
 	}
 }

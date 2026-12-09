@@ -302,6 +302,12 @@ func pagedOf(users []PagedUser, ids []int64) []PagedUser {
 	return out
 }
 
+// MentionOutcome is the outcome of the person id of a Page by Mention whose targets PageTargets found, and its reason,
+// as a new Page records it (outcomeOf): the play of a chain says by it whom a Page would not reach (C-42.FR-8).
+func MentionOutcome(id int64, targets []PageTarget) (string, string) {
+	return outcomeOf(id, targets)
+}
+
 // outcomeOf is the outcome of a person of a new Page and its reason: not delivered for no_root_message without a
 // Destination, for no_account_link when no Destination's Identity space has their Account link, and for
 // not_delivered when every reply that would mention them is withheld or names them by the plain name, which reaches

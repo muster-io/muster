@@ -563,6 +563,165 @@ func (e ButtonSetItemButton) Valid() bool {
 	}
 }
 
+// Defines values for ChainPlayEntryAction.
+const (
+	ChainPlayEntryActionCall        ChainPlayEntryAction = "call"
+	ChainPlayEntryActionLessThannil ChainPlayEntryAction = "<nil>"
+	ChainPlayEntryActionMention     ChainPlayEntryAction = "mention"
+)
+
+// Valid indicates whether the value is a known member of the ChainPlayEntryAction enum.
+func (e ChainPlayEntryAction) Valid() bool {
+	switch e {
+	case ChainPlayEntryActionCall:
+		return true
+	case ChainPlayEntryActionLessThannil:
+		return true
+	case ChainPlayEntryActionMention:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ChainPlayEntryKind.
+const (
+	ChainPlayEntryKindCall       ChainPlayEntryKind = "call"
+	ChainPlayEntryKindNotReached ChainPlayEntryKind = "not_reached"
+	ChainPlayEntryKindPage       ChainPlayEntryKind = "page"
+	ChainPlayEntryKindRepeats    ChainPlayEntryKind = "repeats"
+	ChainPlayEntryKindRuleAction ChainPlayEntryKind = "rule_action"
+	ChainPlayEntryKindSkipped    ChainPlayEntryKind = "skipped"
+	ChainPlayEntryKindWebhook    ChainPlayEntryKind = "webhook"
+)
+
+// Valid indicates whether the value is a known member of the ChainPlayEntryKind enum.
+func (e ChainPlayEntryKind) Valid() bool {
+	switch e {
+	case ChainPlayEntryKindCall:
+		return true
+	case ChainPlayEntryKindNotReached:
+		return true
+	case ChainPlayEntryKindPage:
+		return true
+	case ChainPlayEntryKindRepeats:
+		return true
+	case ChainPlayEntryKindRuleAction:
+		return true
+	case ChainPlayEntryKindSkipped:
+		return true
+	case ChainPlayEntryKindWebhook:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ChainPlayReason.
+const (
+	ChainPlayReasonDestinationDeleted    ChainPlayReason = "destination_deleted"
+	ChainPlayReasonDisabled              ChainPlayReason = "disabled"
+	ChainPlayReasonGatewayDeleted        ChainPlayReason = "gateway_deleted"
+	ChainPlayReasonLessThannil           ChainPlayReason = "<nil>"
+	ChainPlayReasonNoAccountLink         ChainPlayReason = "no_account_link"
+	ChainPlayReasonNoConfirmedContact    ChainPlayReason = "no_confirmed_contact"
+	ChainPlayReasonNoMentionPossible     ChainPlayReason = "no_mention_possible"
+	ChainPlayReasonNoRootMessage         ChainPlayReason = "no_root_message"
+	ChainPlayReasonNotDelivered          ChainPlayReason = "not_delivered"
+	ChainPlayReasonOutsideWorkingHours   ChainPlayReason = "outside_working_hours"
+	ChainPlayReasonScheduleGap           ChainPlayReason = "schedule_gap"
+	ChainPlayReasonSeverity              ChainPlayReason = "severity"
+	ChainPlayReasonViewer                ChainPlayReason = "viewer"
+	ChainPlayReasonWebhookEventsRequired ChainPlayReason = "webhook_events_required"
+)
+
+// Valid indicates whether the value is a known member of the ChainPlayReason enum.
+func (e ChainPlayReason) Valid() bool {
+	switch e {
+	case ChainPlayReasonDestinationDeleted:
+		return true
+	case ChainPlayReasonDisabled:
+		return true
+	case ChainPlayReasonGatewayDeleted:
+		return true
+	case ChainPlayReasonLessThannil:
+		return true
+	case ChainPlayReasonNoAccountLink:
+		return true
+	case ChainPlayReasonNoConfirmedContact:
+		return true
+	case ChainPlayReasonNoMentionPossible:
+		return true
+	case ChainPlayReasonNoRootMessage:
+		return true
+	case ChainPlayReasonNotDelivered:
+		return true
+	case ChainPlayReasonOutsideWorkingHours:
+		return true
+	case ChainPlayReasonScheduleGap:
+		return true
+	case ChainPlayReasonSeverity:
+		return true
+	case ChainPlayReasonViewer:
+		return true
+	case ChainPlayReasonWebhookEventsRequired:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ChainPlayTargetEveryone.
+const (
+	ChainPlayTargetEveryoneAll         ChainPlayTargetEveryone = "all"
+	ChainPlayTargetEveryoneChannel     ChainPlayTargetEveryone = "channel"
+	ChainPlayTargetEveryoneEveryone    ChainPlayTargetEveryone = "everyone"
+	ChainPlayTargetEveryoneHere        ChainPlayTargetEveryone = "here"
+	ChainPlayTargetEveryoneLessThannil ChainPlayTargetEveryone = "<nil>"
+)
+
+// Valid indicates whether the value is a known member of the ChainPlayTargetEveryone enum.
+func (e ChainPlayTargetEveryone) Valid() bool {
+	switch e {
+	case ChainPlayTargetEveryoneAll:
+		return true
+	case ChainPlayTargetEveryoneChannel:
+		return true
+	case ChainPlayTargetEveryoneEveryone:
+		return true
+	case ChainPlayTargetEveryoneHere:
+		return true
+	case ChainPlayTargetEveryoneLessThannil:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ChainPlayTargetKind.
+const (
+	ChainPlayTargetKindEveryone ChainPlayTargetKind = "everyone"
+	ChainPlayTargetKindOnCall   ChainPlayTargetKind = "on_call"
+	ChainPlayTargetKindPeople   ChainPlayTargetKind = "people"
+	ChainPlayTargetKindTeam     ChainPlayTargetKind = "team"
+)
+
+// Valid indicates whether the value is a known member of the ChainPlayTargetKind enum.
+func (e ChainPlayTargetKind) Valid() bool {
+	switch e {
+	case ChainPlayTargetKindEveryone:
+		return true
+	case ChainPlayTargetKindOnCall:
+		return true
+	case ChainPlayTargetKindPeople:
+		return true
+	case ChainPlayTargetKindTeam:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CommandName.
 const (
 	CommandNameAcknowledge   CommandName = "acknowledge"
@@ -6351,6 +6510,110 @@ type ChainEntry struct {
 	SeverityCondition *SeverityCondition `json:"severity_condition,omitempty"`
 }
 
+// ChainPlay The timeline of a play of Escalation chains (C-42.FR-8), computed and stored nowhere.
+type ChainPlay struct {
+	// Moments The moments at which something happens, in order from the start.
+	Moments []ChainPlayMoment `json:"moments"`
+
+	// RepeatsWithoutEnd True when a chain repeats until the step limit of a run (`escalation.MaxStepsPerRun`, 4,020 steps) ends it, as a run ends there and its Alert Group becomes Unclaimed at `unclaimed_at`.
+	RepeatsWithoutEnd bool      `json:"repeats_without_end"`
+	Start             time.Time `json:"start"`
+
+	// UnclaimedAt When the Alert Group would become Unclaimed (C-32.FR-7) — once the last chain played ran out, after its last step and the waits before it, or at the step limit of a run; null when no chain was played. The actions of the people's Notification rules may come after it, as they do in a run.
+	UnclaimedAt nullable.Nullable[time.Time] `json:"unclaimed_at"`
+}
+
+// ChainPlayChoice A chain to play and its origin: one of `route_id` and `team_id`, the Route or the Team that names the chain. Without either it is refused with `422` `required` at `route_id`, with both `unsupported` at `team_id`; a chain that does not exist, or that the Route or the Team does not name, `unknown_id` at the field. A Team's chain Pages in the Team's Destinations and, where the Severity level reaches none of them, in those of the source's Route — the Alert Group's, or for the example the first Route by name that names this Destination.
+type ChainPlayChoice struct {
+	// ChainId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	ChainId PublicId `json:"chain_id"`
+
+	// RouteId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	RouteId *PublicId `json:"route_id,omitempty"`
+
+	// TeamId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	TeamId *PublicId `json:"team_id,omitempty"`
+}
+
+// ChainPlayDestination A Destination in whose Thread a Page would be made, or that a webhook step would send to.
+type ChainPlayDestination struct {
+	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	Id   PublicId        `json:"id"`
+	Name string          `json:"name"`
+	Type DestinationType `json:"type"`
+}
+
+// ChainPlayEntry An entry of the timeline of a play, with the fields its kind has and null for the others.
+type ChainPlayEntry struct {
+	// Action The action of a person's Notification rule, `mention` or `call`; null for a step's own Page or call.
+	Action nullable.Nullable[ChainPlayEntryAction] `json:"action"`
+
+	// Chain The chain of the step.
+	Chain EntityRef `json:"chain"`
+
+	// Count The passes of a `repeats` after the first; null otherwise.
+	Count nullable.Nullable[int] `json:"count"`
+
+	// Destinations The Destinations whose Threads a `page` or a `rule_action` would be made in, every one of the chain's and not only this one, by name; the Destination of a `webhook`; empty otherwise, and for a Page that no Destination would carry.
+	Destinations []ChainPlayDestination `json:"destinations"`
+
+	// Gateway The Notification gateway of a `call`, or of a call skipped; null when it no longer exists.
+	Gateway nullable.Nullable[EntityRef] `json:"gateway"`
+
+	// Importance Normally or importantly, for a Page of people and the actions of their rules; null otherwise.
+	Importance nullable.Nullable[PageImportance] `json:"importance"`
+
+	// Kind What an entry of a play is: a step's Page by Mention (`page`) — of the On-call, chosen people, a Team or everyone in the chat —; a Mention of a person by their Notification rule (`rule_action`); a call through a Notification gateway, of a call step or of a person's rule (`call`), "would call @{login} through {gateway}", without the contact; a step or a person skipped (`skipped`); a person a Mention would not reach (`not_reached`); a step "Send to an outgoing webhook", "would send `escalation_webhook` to {Destination}" (`webhook`); the passes of a repeat after its first, folded (`repeats`).
+	Kind ChainPlayEntryKind `json:"kind"`
+
+	// Person The person of a `rule_action`, a `call`, a `not_reached`, or a `skipped` person.
+	Person nullable.Nullable[UserRef] `json:"person"`
+
+	// Reason Why a step or a person is skipped, the reasons of `escalation_step_skipped` (`EscalationSkipReason`, C-32.FR-14), or why a Mention would not reach a person (`not_reached`), those of `page_not_delivered` for a Page by Mention (`PageNotDeliveredReason`, C-32.FR-10) — no Root message (`no_root_message`), no Account link in the Identity space of any of the chain's Destinations (`no_account_link`), or every reply withheld or naming them by the plain name (`not_delivered`). Null for the other entries. Later versions add reasons; clients show an unknown one as it is.
+	Reason nullable.Nullable[ChainPlayReason] `json:"reason"`
+
+	// Step The number of the step, from 1; for `rule_action`, a `call` of a rule and `not_reached`, the step whose Page started the rule; for `repeats`, the repeat step.
+	Step int `json:"step"`
+
+	// Target Whom a `page` names, and the On-call or the people of a step's `call`; null otherwise.
+	Target nullable.Nullable[ChainPlayTarget] `json:"target"`
+}
+
+// ChainPlayEntryAction The action of a person's Notification rule, `mention` or `call`; null for a step's own Page or call.
+type ChainPlayEntryAction string
+
+// ChainPlayEntryKind What an entry of a play is: a step's Page by Mention (`page`) — of the On-call, chosen people, a Team or everyone in the chat —; a Mention of a person by their Notification rule (`rule_action`); a call through a Notification gateway, of a call step or of a person's rule (`call`), "would call @{login} through {gateway}", without the contact; a step or a person skipped (`skipped`); a person a Mention would not reach (`not_reached`); a step "Send to an outgoing webhook", "would send `escalation_webhook` to {Destination}" (`webhook`); the passes of a repeat after its first, folded (`repeats`).
+type ChainPlayEntryKind string
+
+// ChainPlayMoment defines model for ChainPlayMoment.
+type ChainPlayMoment struct {
+	At time.Time `json:"at"`
+
+	// Entries What happens at this moment, by chain name, each chain's entries in the order it makes them.
+	Entries []ChainPlayEntry `json:"entries"`
+
+	// OffsetSeconds The time from the start, the waits that lead to it.
+	OffsetSeconds int `json:"offset_seconds"`
+}
+
+// ChainPlayReason Why a step or a person is skipped, the reasons of `escalation_step_skipped` (`EscalationSkipReason`, C-32.FR-14), or why a Mention would not reach a person (`not_reached`), those of `page_not_delivered` for a Page by Mention (`PageNotDeliveredReason`, C-32.FR-10) — no Root message (`no_root_message`), no Account link in the Identity space of any of the chain's Destinations (`no_account_link`), or every reply withheld or naming them by the plain name (`not_delivered`). Null for the other entries. Later versions add reasons; clients show an unknown one as it is.
+type ChainPlayReason string
+
+// ChainPlayTarget Whom a Page names: the On-call of `schedule` at its moment (`on_call`), with the person in `people`; chosen people (`people`), those who may be Paged; a `team` by its Team mention (`team`); or everyone in the chat by the word `everyone` (`everyone`), naming nobody.
+type ChainPlayTarget struct {
+	Everyone nullable.Nullable[ChainPlayTargetEveryone] `json:"everyone"`
+	Kind     ChainPlayTargetKind                        `json:"kind"`
+	People   []UserRef                                  `json:"people"`
+	Schedule nullable.Nullable[ScheduleRef]             `json:"schedule"`
+	Team     nullable.Nullable[TeamRef]                 `json:"team"`
+}
+
+// ChainPlayTargetEveryone defines model for ChainPlayTarget.Everyone.
+type ChainPlayTargetEveryone string
+
+// ChainPlayTargetKind defines model for ChainPlayTarget.Kind.
+type ChainPlayTargetKind string
+
 // CommandName The Commands a caller may run on an Alert Group now (`allowed_commands`). `still_on_it` appears while a Reminder is pending and the caller is the Owner; `add_note` while the caller holds `alert-groups:note`. A Service account is never offered `acknowledge` or `still_on_it`.
 type CommandName string
 
@@ -6580,6 +6843,19 @@ type DestinationButtonSet struct {
 
 // DestinationButtonSetSource defines model for DestinationButtonSet.Source.
 type DestinationButtonSetSource string
+
+// DestinationChainPlayRequest defines model for DestinationChainPlayRequest.
+type DestinationChainPlayRequest struct {
+	// Plays The chains to play, each with the Route or the Team whose naming of it makes it run, which decides the Destinations of its Pages (C-32.FR-8). A chain named by several plays — by the Route and a Team — is played once with all of them, as an Alert Group runs it once (P-70); the same chain twice from one origin, or from two Routes, is refused with `422` `duplicate`.
+	Plays []ChainPlayChoice `json:"plays"`
+
+	// SeverityLevel The Severity level of the Alert Group the chains are played on, which their steps' Severity conditions are checked against; the source's when it is left out.
+	SeverityLevel *SeverityLevel `json:"severity_level,omitempty"`
+	Source        TestSource     `json:"source"`
+
+	// Start The moment the chains start, in the past or the future; the business clock's now when it is left out. The moments of the timeline are this start plus the waits.
+	Start *time.Time `json:"start,omitempty"`
+}
 
 // DestinationCheckItem defines model for DestinationCheckItem.
 type DestinationCheckItem struct {
@@ -13622,6 +13898,9 @@ type CreateDestinationJSONRequestBody = DestinationInput
 // UpdateDestinationJSONRequestBody defines body for UpdateDestination for application/json ContentType.
 type UpdateDestinationJSONRequestBody = DestinationInput
 
+// CreateDestinationChainPlayJSONRequestBody defines body for CreateDestinationChainPlay for application/json ContentType.
+type CreateDestinationChainPlayJSONRequestBody = DestinationChainPlayRequest
+
 // PreviewDestinationJSONRequestBody defines body for PreviewDestination for application/json ContentType.
 type PreviewDestinationJSONRequestBody = DestinationPreviewRequest
 
@@ -16034,6 +16313,9 @@ type ServerInterface interface {
 	// UpdateDestination Update Destination
 	// (PUT /destinations/{destination_id})
 	UpdateDestination(w http.ResponseWriter, r *http.Request, destinationId DestinationId, params UpdateDestinationParams)
+	// CreateDestinationChainPlay Play Escalation chains
+	// (POST /destinations/{destination_id}/chain-plays)
+	CreateDestinationChainPlay(w http.ResponseWriter, r *http.Request, destinationId DestinationId)
 	// CheckDestination Run the Destination check
 	// (POST /destinations/{destination_id}/checks)
 	CheckDestination(w http.ResponseWriter, r *http.Request, destinationId DestinationId)
@@ -19129,6 +19411,32 @@ func (siw *ServerInterfaceWrapper) UpdateDestination(w http.ResponseWriter, r *h
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.UpdateDestination(w, r, destinationId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateDestinationChainPlay operation middleware
+func (siw *ServerInterfaceWrapper) CreateDestinationChainPlay(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "destination_id" -------------
+	var destinationId DestinationId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "destination_id", r.PathValue("destination_id"), &destinationId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "destination_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateDestinationChainPlay(w, r, destinationId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -25118,6 +25426,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/destinations/{destination_id}/test-runs/{run_id}", wrapper.DeleteDestinationTestRun)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/destinations/{destination_id}/test-runs/{run_id}", wrapper.GetDestinationTestRun)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/destinations/{destination_id}/test-runs/{run_id}/steps", wrapper.CreateDestinationTestRunStep)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/destinations/{destination_id}/chain-plays", wrapper.CreateDestinationChainPlay)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/destinations/{destination_id}/secrets", wrapper.ListDestinationSecrets)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/destinations/{destination_id}/secrets/{secret_name}", wrapper.DeleteDestinationSecret)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/destinations/{destination_id}/secrets/{secret_name}", wrapper.SetDestinationSecret)
@@ -29597,6 +29906,128 @@ func (response UpdateDestination503ApplicationProblemPlusJSONResponse) VisitUpda
 		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
 	}
 	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestinationChainPlayRequestObject struct {
+	DestinationId DestinationId `json:"destination_id"`
+	Body          *CreateDestinationChainPlayJSONRequestBody
+}
+
+type CreateDestinationChainPlayResponseObject interface {
+	VisitCreateDestinationChainPlayResponse(w http.ResponseWriter) error
+}
+
+type CreateDestinationChainPlay200JSONResponse ChainPlay
+
+func (response CreateDestinationChainPlay200JSONResponse) VisitCreateDestinationChainPlayResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestinationChainPlay400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response CreateDestinationChainPlay400ApplicationProblemPlusJSONResponse) VisitCreateDestinationChainPlayResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestinationChainPlay401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response CreateDestinationChainPlay401ApplicationProblemPlusJSONResponse) VisitCreateDestinationChainPlayResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestinationChainPlay403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response CreateDestinationChainPlay403ApplicationProblemPlusJSONResponse) VisitCreateDestinationChainPlayResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestinationChainPlay404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response CreateDestinationChainPlay404ApplicationProblemPlusJSONResponse) VisitCreateDestinationChainPlayResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestinationChainPlay422ApplicationProblemPlusJSONResponse struct {
+	UnprocessableApplicationProblemPlusJSONResponse
+}
+
+func (response CreateDestinationChainPlay422ApplicationProblemPlusJSONResponse) VisitCreateDestinationChainPlayResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateDestinationChainPlay429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response CreateDestinationChainPlay429ApplicationProblemPlusJSONResponse) VisitCreateDestinationChainPlayResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(429)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -48678,6 +49109,9 @@ type StrictServerInterface interface {
 	// UpdateDestination Update Destination
 	// (PUT /destinations/{destination_id})
 	UpdateDestination(ctx context.Context, request UpdateDestinationRequestObject) (UpdateDestinationResponseObject, error)
+	// CreateDestinationChainPlay Play Escalation chains
+	// (POST /destinations/{destination_id}/chain-plays)
+	CreateDestinationChainPlay(ctx context.Context, request CreateDestinationChainPlayRequestObject) (CreateDestinationChainPlayResponseObject, error)
 	// CheckDestination Run the Destination check
 	// (POST /destinations/{destination_id}/checks)
 	CheckDestination(ctx context.Context, request CheckDestinationRequestObject) (CheckDestinationResponseObject, error)
@@ -50375,6 +50809,39 @@ func (sh *strictHandler) UpdateDestination(w http.ResponseWriter, r *http.Reques
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(UpdateDestinationResponseObject); ok {
 		if err := validResponse.VisitUpdateDestinationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateDestinationChainPlay operation middleware
+func (sh *strictHandler) CreateDestinationChainPlay(w http.ResponseWriter, r *http.Request, destinationId DestinationId) {
+	var request CreateDestinationChainPlayRequestObject
+
+	request.DestinationId = destinationId
+
+	var body CreateDestinationChainPlayJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.CreateDestinationChainPlay(ctx, request.(CreateDestinationChainPlayRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateDestinationChainPlay")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateDestinationChainPlayResponseObject); ok {
+		if err := validResponse.VisitCreateDestinationChainPlayResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

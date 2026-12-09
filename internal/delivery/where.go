@@ -42,6 +42,7 @@ var pageTypes = []string{TypeMattermost, TypeSlack, TypeTelegram, TypeBridge, Ty
 type pageQueries interface {
 	ListGroupTeams(ctx context.Context, arg dbgen.ListGroupTeamsParams) ([]int64, error)
 	ListPageRoots(ctx context.Context, arg dbgen.ListPageRootsParams) ([]dbgen.ListPageRootsRow, error)
+	ListPlayRoots(ctx context.Context, arg dbgen.ListPlayRootsParams) ([]dbgen.ListPlayRootsRow, error)
 	ListPageLinks(ctx context.Context, arg dbgen.ListPageLinksParams) ([]dbgen.ListPageLinksRow, error)
 	GetPageReply(ctx context.Context, arg dbgen.GetPageReplyParams) (dbgen.GetPageReplyRow, error)
 	ListPageReplyUsers(ctx context.Context, arg dbgen.ListPageReplyUsersParams) ([]dbgen.ListPageReplyUsersRow, error)
@@ -127,6 +128,52 @@ func (s *Service) PageTargets(ctx context.Context, tx groups.DBTX, g *groups.Gro
 			owned = append(owned, routing.Reached{DestinationID: x.ID, Entries: es})
 		}
 	}
+	return s.targetsOf(ctx, tx, q, byID, owned, r)
+}
+
+// PlayTargets is PageTargets for an Alert Group that does not exist, the play of a chain (C-42.FR-8): of the Severity
+// level level on the Route routeID — none for 0 — and, for a Team's chain, the Teams teams, as a Route that delivers
+// to them. The Destinations that the entries of the Route and of those Teams reach at that level (routing.Reach, as
+// for an Alert Group that arrives), each owned by the entries that reach it, count as having its Root message where
+// they have Root messages at all (hasRoot), so an outgoing webhook in the events mode has none; the rest is
+// PageTargets': the Destinations chosen by the sources of r, those that reply with Pages, what their Connections can
+// mention, whether they are Broken, and whom their replies reach. Reads only, through tx, such as a read-only
+// transaction.
+func (s *Service) PlayTargets(ctx context.Context, tx groups.DBTX, routeID int64, teams []int64, level string,
+	r groups.PageRequest) ([]groups.PageTarget, error) {
+	q := s.store.queries(tx)
+	n, err := s.namingOf(ctx, q, routeID, len(teams) > 0, teams)
+	if err != nil {
+		return nil, fmt.Errorf("read the destinations of the play: %w", err)
+	}
+	reached := n.reach(level, teams)
+	ids := make([]int64, 0, len(reached))
+	for _, x := range reached {
+		if hasRoot(n.dests[x.DestinationID]) {
+			ids = append(ids, x.DestinationID)
+		}
+	}
+	byID := map[int64]pageRoot{}
+	if len(ids) > 0 {
+		rows, err := q.ListPlayRoots(ctx, dbgen.ListPlayRootsParams{OrgID: s.orgID, Ids: ids})
+		if err != nil {
+			return nil, fmt.Errorf("read the destinations of the play: %w", err)
+		}
+		for _, x := range rows {
+			byID[x.ID] = pageRootOf(dbgen.ListPageRootsRow{ID: x.ID, Type: x.Type, ConnectionID: x.ConnectionID,
+				Health: x.Health, WebhookReplies: x.WebhookReplies, UsergroupsRead: x.UsergroupsRead,
+				GroupMentions: x.GroupMentions, NativeMentions: x.NativeMentions, Messenger: x.Messenger,
+				EveryoneMentions: x.EveryoneMentions})
+		}
+	}
+	return s.targetsOf(ctx, tx, q, byID, reached, r)
+}
+
+// targetsOf are the targets of a Page among the Destinations owned, by their entries, with the Root messages of byID
+// (PageTargets): those that the sources of r choose (chooseTargets), that reply with Pages and, for a page_team step,
+// whose Connection can mention the Team or the token, each with whether it is Broken and whom its reply reaches.
+func (s *Service) targetsOf(ctx context.Context, tx groups.DBTX, q queries, byID map[int64]pageRoot,
+	owned []routing.Reached, r groups.PageRequest) ([]groups.PageTarget, error) {
 	chosen := chooseTargets(r.Sources, owned, func(id int64) bool { _, ok := byID[id]; return ok })
 	out := make([]groups.PageTarget, 0, len(chosen))
 	for _, c := range chosen {

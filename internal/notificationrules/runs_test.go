@@ -479,3 +479,80 @@ func TestRuleRunFailures(t *testing.T) {
 		t.Error("broken sources: no error")
 	}
 }
+
+// TestPlan is the rule's actions as the play of a chain shows them (C-31.FR-3, C-42.FR-8): each moment a run would
+// make them on time, the same Mentions, calls and "again" as Start and Advance make, without writing anything.
+func TestPlan(t *testing.T) {
+	gw := "CN0000000000G1"
+	important := []Action{{Kind: KindMention}, {Kind: KindWait, WaitSeconds: 300}, {Kind: KindCall, GatewayID: gw},
+		{Kind: KindWait, WaitSeconds: 600}, {Kind: KindMention}, {Kind: KindCall, GatewayID: gw}}
+	got := Plan(important, runsT0)
+	want := []Moment{{At: runsT0, Mentions: 1}, {At: runsT0.Add(5 * time.Minute), Calls: []string{gw}, Again: true},
+		{At: runsT0.Add(15 * time.Minute), Mentions: 1, Again: true, Calls: []string{gw}}}
+	if len(got) != len(want) {
+		t.Fatalf("plan %+v", got)
+	}
+	for i := range want {
+		if !got[i].At.Equal(want[i].At) || got[i].Mentions != want[i].Mentions || got[i].Again != want[i].Again ||
+			!slices.Equal(got[i].Calls, want[i].Calls) {
+			t.Errorf("moment %d %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	// The same actions through a run: Start makes the first moment, Advance the others, at the same times.
+	c := clock.NewManual(runsT0)
+	q := newFakeRunQueries()
+	q.rules[21] = dbgen.GetRulesRow{State: StateCustom, Normal: ruleJSON(Defaults().Normal),
+		Important: ruleJSON(important)}
+	r := runsOver(q, c)
+	started, err := r.Start(t.Context(), nil, Start{Group: 9, Run: 501, Step: 1, Importance: ImportanceImportant,
+		Users: []int64{21}})
+	if err != nil || !slices.Equal(started.Mentioned, []int64{21}) || len(started.Calls) != 0 {
+		t.Fatalf("start %+v %v", started, err)
+	}
+	for _, m := range want[1:] {
+		c.Set(m.At)
+		due, err := r.Advance(t.Context(), nil, 70, m.At, true)
+		if err != nil || due == nil || due.Mention != (m.Mentions > 0) || due.Again != m.Again ||
+			!slices.Equal(due.Calls, m.Calls) {
+			t.Errorf("advance at %v: %+v %v", m.At, due, err)
+		}
+	}
+	if got := Plan(nil, runsT0); len(got) != 0 {
+		t.Errorf("no actions %+v", got)
+	}
+	if got := Plan([]Action{{Kind: KindWait, WaitSeconds: 60}}, runsT0); len(got) != 0 {
+		t.Errorf("a wait only %+v", got)
+	}
+}
+
+// TestEffectiveAt is the rule a person has for an importance, read without starting a run (C-42.FR-8): the
+// Organization's in the state organization, the stored one otherwise; a read that fails is an error.
+func TestEffectiveAt(t *testing.T) {
+	q := newFakeRunQueries()
+	call := []Action{{Kind: KindCall, GatewayID: "CN0000000000G1"}}
+	q.rules[22] = dbgen.GetRulesRow{State: StateCall, Normal: ruleJSON(Defaults().Normal), Important: ruleJSON(call)}
+	r := runsOver(q, clock.NewManual(runsT0))
+	for _, c := range []struct {
+		user       int64
+		importance string
+		want       []Action
+	}{
+		{21, "normal", Defaults().Normal},
+		{21, ImportanceImportant, Defaults().Important},
+		{22, ImportanceImportant, call},
+		{22, "normal", Defaults().Normal},
+	} {
+		got, err := r.EffectiveAt(t.Context(), nil, c.user, c.importance)
+		if err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("user %d %s: %+v %v", c.user, c.importance, got, err)
+		}
+	}
+	if len(q.runs) != 0 || len(q.timers) != 0 {
+		t.Errorf("a read started runs %d %v", len(q.runs), q.timers)
+	}
+	errRead := errors.New("read")
+	q.fail["GetRules"] = errRead
+	if _, err := r.EffectiveAt(t.Context(), nil, 21, "normal"); !errors.Is(err, errRead) {
+		t.Errorf("a failed read: %v", err)
+	}
+}

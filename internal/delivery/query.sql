@@ -3114,6 +3114,24 @@ WHERE x.org_id = @org_id AND x.alert_group_id = @alert_group_id::bigint AND x.he
   AND d.deleted_at IS NULL
 ORDER BY d.id;
 
+-- ListPlayRoots reads the Destinations among @ids that are not deleted as ListPageRoots does, without a delivery: the
+-- Destinations an Alert Group played from a chain would reach (C-42.FR-8), with the type, the Connection and the
+-- health of each, whether an outgoing webhook has a "reply in thread" request, and what the Connection can mention.
+-- name: ListPlayRoots :many
+SELECT d.id, d.type, d.connection_id, d.health,
+       coalesce(jsonb_typeof(d.webhook_template_config -> 'reply_in_thread') = 'object', false)::boolean AS webhook_replies,
+       coalesce(c.slack_usergroups_read, false)::boolean AS usergroups_read,
+       coalesce(c.bridge_info->'capabilities'->'group_mentions' = 'true'::jsonb, false)::boolean AS group_mentions,
+       coalesce(c.bridge_info->'capabilities'->'native_mentions' = 'true'::jsonb, false)::boolean AS native_mentions,
+       (c.bridge_info->'roles' IS NULL OR c.bridge_info->'roles' @> '["messenger"]'::jsonb)::boolean AS messenger,
+       (CASE jsonb_typeof(c.bridge_info->'capabilities'->'everyone_mentions')
+            WHEN 'array' THEN ARRAY(SELECT jsonb_array_elements_text(c.bridge_info->'capabilities'->'everyone_mentions'))
+            ELSE '{}'::text[] END)::text[] AS everyone_mentions
+FROM destinations d
+LEFT JOIN connections c ON c.org_id = d.org_id AND c.id = d.connection_id
+WHERE d.org_id = @org_id AND d.id = ANY(@ids::bigint[]) AND d.deleted_at IS NULL
+ORDER BY d.id;
+
 -- ListPageLinks lists which of the people have an Account link in which of the Identity spaces.
 -- name: ListPageLinks :many
 SELECT user_id, identity_space

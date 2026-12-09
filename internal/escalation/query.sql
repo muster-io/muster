@@ -507,3 +507,12 @@ LEFT JOIN page_users pu ON pu.org_id = p.org_id AND pu.page_id = p.id
 LEFT JOIN users u ON u.org_id = pu.org_id AND u.id = pu.user_id
 WHERE p.org_id = @org_id AND p.escalation_run_id = ANY(@run_ids::bigint[]) AND p.kind IN ('mention', 'call')
 ORDER BY p.escalation_run_id, p.created_at, p.id, u.name, u.id;
+
+-- The play of Escalation chains (C-42.FR-8, play.go): reads only, in a read-only transaction.
+
+-- GetPlayRouteID reads the id of a Route that is not deleted by public_id: the Route of the source of a play, whose
+-- Destinations a Team's chain Pages in where the Team's reach none (C-32.FR-8).
+-- name: GetPlayRouteID :one
+SELECT id
+FROM routes
+WHERE org_id = @org_id AND public_id = @public_id AND deleted_at IS NULL;
