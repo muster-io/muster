@@ -5289,7 +5289,7 @@ type AlertGroupChain struct {
 	Sources   []EscalationRunSource `json:"sources"`
 	StartedAt time.Time             `json:"started_at"`
 
-	// State The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve.
+	// State The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve, by a start-over, or when Maintenance windows start to keep the Alert Group back.
 	State EscalationRunState `json:"state"`
 
 	// Step The step the run is at while it runs — a wait it waits out, or the step due next — and null once it ran out or stopped.
@@ -6715,7 +6715,7 @@ type EscalationRun struct {
 	Id        PublicId  `json:"id"`
 	StartedAt time.Time `json:"started_at"`
 
-	// State The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve.
+	// State The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve, by a start-over, or when Maintenance windows start to keep the Alert Group back.
 	State EscalationRunState `json:"state"`
 
 	// Steps The steps it made and skipped, in their order, each made one with its Pages; a repeat makes its steps again. A step is `skipped` here only as a whole; a person a step that was made skipped — a Viewer or a disabled User — is in the Timeline of the Alert Group as `escalation_step_skipped`. Once the details of the Alert Group are removed (C-09.FR-16) a run lists no steps, and so no Pages.
@@ -6799,7 +6799,7 @@ type EscalationRunSource struct {
 // EscalationRunSourceKind defines model for EscalationRunSource.Kind.
 type EscalationRunSourceKind string
 
-// EscalationRunState The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve.
+// EscalationRunState The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve, by a start-over, or when Maintenance windows start to keep the Alert Group back.
 type EscalationRunState string
 
 // EscalationRunStep A step a run made or skipped, with the condition it had when the run started, the reason of a skip and the Pages of a made step.
@@ -6827,7 +6827,7 @@ type EscalationRunStep struct {
 // EscalationRunStepOutcome defines model for EscalationRunStep.Outcome.
 type EscalationRunStepOutcome string
 
-// EscalationRunStop What stopped a run: the Command `acknowledge`, `snooze` or `resolve`, or `started_over` for a run that a start-over of the chains found still running; the person who ran it, null for Muster, as for a Resolve by the Alerts; and the Destination whose message the Command came from, which this version does not record yet: always null.
+// EscalationRunStop What stopped a run: the Command `acknowledge`, `snooze` or `resolve`, or `started_over` for a run that a start-over of the chains found still running, or that stopped when Maintenance windows started to keep its Alert Group back (C-34.FR-15); the person who ran it, null for Muster, as for a Resolve by the Alerts; and the Destination whose message the Command came from, which this version does not record yet: always null.
 type EscalationRunStop struct {
 	Actor       nullable.Nullable[ActorRef]       `json:"actor"`
 	Command     EscalationRunStopCommand          `json:"command"`

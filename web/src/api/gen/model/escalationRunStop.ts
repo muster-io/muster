@@ -7,7 +7,7 @@ import type { DestinationRef } from './destinationRef';
 import type { EscalationRunStopCommand } from './escalationRunStopCommand';
 
 /**
- * What stopped a run: the Command `acknowledge`, `snooze` or `resolve`, or `started_over` for a run that a start-over of the chains found still running; the person who ran it, null for Muster, as for a Resolve by the Alerts; and the Destination whose message the Command came from, which this version does not record yet: always null.
+ * What stopped a run: the Command `acknowledge`, `snooze` or `resolve`, or `started_over` for a run that a start-over of the chains found still running, or that stopped when Maintenance windows started to keep its Alert Group back (C-34.FR-15); the person who ran it, null for Muster, as for a Resolve by the Alerts; and the Destination whose message the Command came from, which this version does not record yet: always null.
  */
 export interface EscalationRunStop {
   command: EscalationRunStopCommand;

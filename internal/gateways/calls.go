@@ -75,11 +75,11 @@ const (
 // StopNotFiring.
 type StopCheck string
 
-// The stop checks: the Alert Group is no longer firing — acknowledged, snoozed or resolved —, for the hook of muster
-// dev; or also the run of the chain of a call step stopped or is of an earlier start of its chains, as after a
-// start-over (StopChainRun, PageCall.Run); or also the rule run of a call action stopped (StopRuleRun, PageCall.Run
-// and PageCall.RuleRun). A run that ran out has not stopped: a call step that is the last step of its chain still
-// calls.
+// The stop checks: the Alert Group is no longer firing — acknowledged, snoozed or resolved — or Maintenance windows
+// keep it back (C-34.FR-14, FR-15), for the hook of muster dev; or also the run of the chain of a call step stopped or
+// is of an earlier start of its chains, as after a start-over (StopChainRun, PageCall.Run); or also the rule run of a
+// call action stopped (StopRuleRun, PageCall.Run and PageCall.RuleRun). A run that ran out has not stopped: a call
+// step that is the last step of its chain still calls, unless its Alert Group is kept back meanwhile.
 const (
 	StopNotFiring StopCheck = "not_firing"
 	StopChainRun  StopCheck = "chain_run"

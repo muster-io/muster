@@ -1344,3 +1344,168 @@ func TestNewAlertsStartOver(t *testing.T) {
 		}
 	})
 }
+
+// TestKeptBackAckTimeout is C-34.FR-14, FR-15, FR-18, FR-19, C-34.AC-5, C-34.AC-14 and C-17.FR-1 as revised, where no
+// chain applies: a Maintenance window that starts to keep a published, firing Alert Group back stops its ack timeout,
+// whose notices stop, and leaves Unclaimed as it is; its end starts the ack timeout over at once, the next notice one
+// first interval later. An Alert Group created kept back has its first notice one first interval after its first
+// Publication after the window, and a Publication while kept back — one in flight when the window started, or the
+// delivered created event of an outgoing webhook in events mode, which delivery does not count — starts none until the
+// end. One acknowledged during the window has no ack timeout at the end and keeps its Reminders.
+func TestKeptBackAckTimeout(t *testing.T) {
+	t.Run("the window stops it and its end starts it over", func(t *testing.T) {
+		h := newHarness(t)
+		h.paging()
+		g := h.firing(t, "x")
+		h.publish(t, g, t0)
+		h.runUntil(t, g, t0.Add(20*time.Minute))
+		h.windowStarts(t)
+		if d, _ := h.ackTimer(g); d != nil || g.AckTimeoutStartedAt.Valid || g.AckTimeoutNoticesSent != 0 ||
+			!g.KeptBack {
+			t.Fatalf("kept back: timer %v, %+v", d, g)
+		}
+		h.runUntil(t, g, t0.Add(2*time.Hour))
+		h.windowEnds(t)
+		if d, n := h.ackTimer(g); d == nil || !d.Equal(t0.Add(2*time.Hour+15*time.Minute)) || n != 1 ||
+			g.AckTimeoutStartedAt != ts(t0.Add(2*time.Hour)) {
+			t.Fatalf("after the window: timer %v notice %d, started %v", d, n, g.AckTimeoutStartedAt)
+		}
+		h.runUntil(t, g, t0.Add(5*time.Hour))
+		want := []timerEntry{
+			{"ack_timeout", 15 * time.Minute, 1, 0, "loud", "ack_timeout"},
+			{"ack_timeout", 2*time.Hour + 15*time.Minute, 1, 0, "loud", "ack_timeout"},
+			{"ack_timeout", 2*time.Hour + 45*time.Minute, 2, 0, "loud", "ack_timeout"},
+			{"ack_timeout", 3*time.Hour + 45*time.Minute, 3, 0, "loud", "ack_timeout"},
+			{"unclaimed", 3*time.Hour + 45*time.Minute, 0, 0, "quiet", ""},
+		}
+		if got := h.timerEntries(g); !slices.Equal(got, want) {
+			t.Errorf("entries %v, want %v", got, want)
+		}
+	})
+	t.Run("unclaimed stays while kept back", func(t *testing.T) {
+		h := newHarness(t)
+		h.paging()
+		g := h.firing(t, "x")
+		h.publish(t, g, t0)
+		h.runUntil(t, g, t0.Add(2*time.Hour))
+		if !g.Unclaimed {
+			t.Fatal("setup: not unclaimed")
+		}
+		h.windowStarts(t)
+		if !g.Unclaimed || g.Status != "firing" {
+			t.Errorf("kept back: unclaimed %v, %s", g.Unclaimed, g.Status)
+		}
+		// A timer that an earlier version left fires without a notice while it is kept back.
+		g.AckTimeoutStartedAt, g.AckTimeoutNoticesSent = ts(t0), 1
+		entries := len(h.entriesOf(g))
+		if after, err := h.svc.FireAckTimeout(t.Context(), nil, g.ID); err != nil || after != nil ||
+			len(h.entriesOf(g)) != entries {
+			t.Errorf("a notice while kept back: %v, %d entries", err, len(h.entriesOf(g))-entries)
+		}
+		h.clock.Advance(time.Hour)
+		h.windowEnds(t)
+		if d, _ := h.ackTimer(g); d == nil || g.Unclaimed {
+			t.Errorf("after the window: timer %v, unclaimed %v", d, g.Unclaimed)
+		}
+	})
+	t.Run("a creation kept back starts it at its first publication", func(t *testing.T) {
+		h := newHarness(t)
+		h.paging()
+		h.svc.SetKeepBack(&fakeKeep{decide: keptBy(71)})
+		g := h.firing(t, "x")
+		h.clock.Advance(time.Hour)
+		h.windowEnds(t)
+		if d, _ := h.ackTimer(g); d != nil || g.AckTimeoutStartedAt.Valid {
+			t.Fatalf("before its publication: timer %v", d)
+		}
+		published := h.clock.Now().Add(10 * time.Second)
+		h.clock.Set(published)
+		h.publish(t, g, published)
+		if d, n := h.ackTimer(g); d == nil || !d.Equal(published.Add(15*time.Minute)) || n != 1 {
+			t.Errorf("after its publication: timer %v notice %d", d, n)
+		}
+	})
+	t.Run("a publication while kept back starts it at the end of the window", func(t *testing.T) {
+		h := newHarness(t)
+		h.paging()
+		h.svc.SetKeepBack(&fakeKeep{decide: keptBy(71)})
+		g := h.firing(t, "x")
+		h.publish(t, g, t0.Add(time.Second))
+		if d, _ := h.ackTimer(g); d != nil || g.AckTimeoutStartedAt.Valid || !g.FirstPublishedAt.Valid {
+			t.Fatalf("published while kept back: timer %v, %+v", d, g)
+		}
+		h.clock.Set(t0.Add(time.Hour))
+		h.windowEnds(t)
+		if d, n := h.ackTimer(g); d == nil || !d.Equal(t0.Add(time.Hour+15*time.Minute)) || n != 1 {
+			t.Errorf("after the window: timer %v notice %d", d, n)
+		}
+	})
+	t.Run("acknowledged during the window", func(t *testing.T) {
+		h := newHarness(t)
+		h.paging()
+		h.people()
+		g := h.firing(t, "x")
+		h.publish(t, g, t0)
+		h.windowStarts(t)
+		h.clock.Set(t0.Add(30 * time.Minute))
+		if _, err := h.svc.Acknowledge(t.Context(), bob, g.PublicID); err != nil {
+			t.Fatal(err)
+		}
+		h.clock.Set(t0.Add(time.Hour))
+		h.windowEnds(t)
+		if d, _ := h.ackTimer(g); d != nil || g.Status != "acknowledged" {
+			t.Errorf("after the window: ack timer %v, %s", d, g.Status)
+		}
+		if d, n := h.reminderTimer(g); d == nil || !d.Equal(t0.Add(30*time.Minute+4*time.Hour)) || n != 1 {
+			t.Errorf("reminder timer %v notice %d", d, n)
+		}
+	})
+}
+
+// TestKeptBackReminders is C-34.FR-15, C-34.AC-10 and C-17.FR-5 as revised: with auto-unacknowledge on, Reminders that
+// reach a Destination and an Owner who answers none, an acknowledged Alert Group gets Reminder 1 at 4 hours; kept back
+// from hour 5 to hour 20 it gets no Reminder at hour 12, whose number the schedule counts, the timer moving to hour 28
+// with nothing recorded, and that Reminder does not count as unanswered: Reminder 3 is sent as scheduled at hour 28
+// instead of the auto-unacknowledge that the same Alert Group without the window gets then, which comes at hour 52.
+func TestKeptBackReminders(t *testing.T) {
+	setup := func(t *testing.T) (*harness, *dbgen.LockGroupsRow) {
+		h := newHarness(t)
+		h.people()
+		h.paging()
+		h.db.routes[2].timers.AutoUnacknowledge = true
+		var asked []int64
+		h.svc.SetReminderReached(reachedAll(&asked))
+		return h, h.acknowledgedBy(t, bob, "x")
+	}
+	h, g := setup(t)
+	h.runUntil(t, g, t0.Add(5*time.Hour))
+	h.windowStarts(t)
+	entries := len(h.entriesOf(g))
+	h.runUntil(t, g, t0.Add(20*time.Hour))
+	if d, n := h.reminderTimer(g); d == nil || !d.Equal(t0.Add(28*time.Hour)) || n != 3 ||
+		len(h.entriesOf(g)) != entries || g.RemindersUnanswered != 0 || g.Status != "acknowledged" {
+		t.Fatalf("kept back past reminder 2: timer %v notice %d, %d entries, %d unanswered, %s", d, n,
+			len(h.entriesOf(g))-entries, g.RemindersUnanswered, g.Status)
+	}
+	if strings.Contains(h.log.String(), `"notice":2`) {
+		t.Errorf("reminder 2 logged as fired: %s", h.log)
+	}
+	h.windowEnds(t)
+	h.runUntil(t, g, t0.Add(28*time.Hour))
+	if ns, at := h.reminders(g); g.Status != "acknowledged" || !slices.Equal(ns, []int64{1, 3}) ||
+		!slices.Equal(at, []time.Duration{4 * time.Hour, 28 * time.Hour}) || g.RemindersUnanswered != 1 {
+		t.Errorf("after the window: %s, reminders %v at %v, %d unanswered", g.Status, ns, at, g.RemindersUnanswered)
+	}
+	h.runUntil(t, g, t0.Add(52*time.Hour))
+	if e := h.last(t, g); g.Status != "firing" || e.Event.String != string(EventAutoUnacknowledged) ||
+		e.At != t0.Add(52*time.Hour) {
+		t.Errorf("the auto-unacknowledge: %s, %+v", g.Status, e.InsertTimelineEntryParams)
+	}
+
+	// Without the window the same Alert Group is auto-unacknowledged at hour 28.
+	h, g = setup(t)
+	h.runUntil(t, g, t0.Add(28*time.Hour))
+	if e := h.last(t, g); g.Status != "firing" || e.At != t0.Add(28*time.Hour) {
+		t.Errorf("without the window: %s at %v", g.Status, e.At)
+	}
+}

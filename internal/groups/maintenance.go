@@ -236,6 +236,14 @@ func releaseOf(g *Group, recorded []Recorded) *Release {
 	return nil
 }
 
+// releasedUnpublished reports whether the change of g that recorded the lifecycle events recorded released it open and
+// never published: its first Publication follows and starts its ack timeout and its chains (MarkPublished), unless no
+// Destination can publish it, when its chains start at the release (Rendering.Unreached, C-34.FR-18).
+func releasedUnpublished(g *Group, recorded []Recorded) bool {
+	r := releaseOf(g, recorded)
+	return r != nil && !r.Resolved && !r.Published
+}
+
 // The outcomes of muster_maintenance_released_total (C-34.FR-22).
 const (
 	releasedPublished = "published"

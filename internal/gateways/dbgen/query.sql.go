@@ -1150,7 +1150,7 @@ func (q *Queries) InsertWaitingCall(ctx context.Context, arg InsertWaitingCallPa
 
 const listCallGroups = `-- name: ListCallGroups :many
 SELECT a.id, a.public_id, a.number, a.title, a.severity_level, a.status,
-       (a.status <> 'firing' OR coalesce(r.state = 'stopped' OR r.generation <> a.chain_generation, false)
+       (a.status <> 'firing' OR a.kept_back OR coalesce(r.state = 'stopped' OR r.generation <> a.chain_generation, false)
         OR coalesce(rr.state = 'stopped', false))::boolean AS stopped
 FROM gateway_call_items i
 JOIN alert_groups a ON a.org_id = i.org_id AND a.id = i.alert_group_id
@@ -1177,9 +1177,9 @@ type ListCallGroupsRow struct {
 
 // ListCallGroups lists the Alert Groups a call is about, without those dropped before its first attempt, by number,
 // each with whether the chain or the rule that Paged has stopped on it (C-30.FR-4), the stop check its item keeps: the
-// Alert Group is no longer firing — acknowledged, snoozed or resolved —; the run of its chain stopped, or is of an
-// earlier start of its chains, which a start-over left as it was when it had run out; or the rule run of a call
-// action stopped.
+// Alert Group is no longer firing — acknowledged, snoozed or resolved — or Maintenance windows keep it back, which
+// stops its chains even after one ran out (C-34.FR-14, FR-15); the run of its chain stopped, or is of an earlier start
+// of its chains, which a start-over left as it was when it had run out; or the rule run of a call action stopped.
 func (q *Queries) ListCallGroups(ctx context.Context, arg ListCallGroupsParams) ([]ListCallGroupsRow, error) {
 	rows, err := q.db.Query(ctx, listCallGroups, arg.OrgID, arg.CallID)
 	if err != nil {

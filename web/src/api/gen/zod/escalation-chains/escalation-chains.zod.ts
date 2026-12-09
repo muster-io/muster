@@ -686,7 +686,7 @@ export const ListEscalationChainRunsResponse = zod.object({
   "severity_level": zod.enum(['critical', 'warning', 'info'])
 }).describe('The Alert Group of a run.'),
   "started_at": zod.iso.datetime({"offset":true}),
-  "state": zod.enum(['running', 'ran_out', 'stopped']).describe('The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve.'),
+  "state": zod.enum(['running', 'ran_out', 'stopped']).describe('The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve, by a start-over, or when Maintenance windows start to keep the Alert Group back.'),
   "ended_at": zod.iso.datetime({"offset":true}).nullable().describe('When it ran out or stopped; null while it runs.'),
   "stopped_by": zod.union([zod.object({
   "command": zod.enum(['acknowledge', 'snooze', 'resolve', 'started_over']),
@@ -707,7 +707,7 @@ export const ListEscalationChainRunsResponse = zod.object({
   "reason": zod.string().nullish().describe('The error, or "unavailable after repeated failures: {last error}". Untrusted where it comes from the remote side. Secrets, the Signing secret and tokens are masked.')
 })
 }),zod.null()])
-}).describe('What stopped a run: the Command `acknowledge`, `snooze` or `resolve`, or `started_over` for a run that a start-over of the chains found still running; the person who ran it, null for Muster, as for a Resolve by the Alerts; and the Destination whose message the Command came from, which this version does not record yet: always null.'),zod.null()]).describe('What stopped it; null while it runs and once it ran out.'),
+}).describe('What stopped a run: the Command `acknowledge`, `snooze` or `resolve`, or `started_over` for a run that a start-over of the chains found still running, or that stopped when Maintenance windows started to keep its Alert Group back (C-34.FR-15); the person who ran it, null for Muster, as for a Resolve by the Alerts; and the Destination whose message the Command came from, which this version does not record yet: always null.'),zod.null()]).describe('What stopped it; null while it runs and once it ran out.'),
   "steps": zod.array(zod.object({
   "number": zod.int().min(1),
   "kind": zod.enum(['page_on_call', 'page_people', 'page_team', 'call', 'wait', 'webhook', 'repeat']).describe('The kind of an Escalation step (C-32.FR-3): Page the On-call of a Schedule (`page_on_call`), Page chosen people (`page_people`), Page a whole Team or everyone in the chat (`page_team`), call through a Notification gateway (`call`), wait (`wait`), send to an outgoing webhook (`webhook`) and repeat from an earlier step (`repeat`).'),

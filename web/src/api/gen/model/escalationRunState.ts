@@ -4,7 +4,7 @@
  */
 
 /**
- * The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve.
+ * The state of a run: `running`, `ran_out` once it passed its last step without an acknowledgement, `stopped` by Acknowledge, Snooze or Resolve, by a start-over, or when Maintenance windows start to keep the Alert Group back.
  */
 export type EscalationRunState = typeof EscalationRunState[keyof typeof EscalationRunState];
 

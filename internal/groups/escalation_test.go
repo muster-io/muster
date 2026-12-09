@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/muster-io/muster/internal/clock"
+	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/groups/dbgen"
 	"github.com/muster-io/muster/internal/ingest"
 	"github.com/muster-io/muster/internal/organization"
@@ -98,9 +100,43 @@ func (f *fakeChains) since(from int) []string {
 	return out
 }
 
-// TestChainPoints is C-32.FR-5, C-32.AC-3, C-09.FR-9, C-11.FR-6 and C-10.FR-1: every point of the table of C-32.FR-5
-// starts, starts over or stops the chains as its row says, opening a new start of the chains (chain_generation) only
-// where they start or start over.
+// windowStarts runs the start of the Maintenance window 71 of the Route db, which keeps back every open Alert Group of
+// the Route, as the batches of its keep_back row do (maintenance.go); windowEnds runs its end, which keeps none back
+// any more.
+func (h *harness) windowStarts(t *testing.T) {
+	t.Helper()
+	h.svc.SetKeepBack(&fakeKeep{decide: func(g *Group) Decision {
+		return Decision{KeptBack: g.RouteID == 2, Windows: []int64{71}}
+	}})
+	h.windowMoment(t, KindMaintenanceWindowKeepBack, "", MaintenanceWindow{Active: true})
+}
+
+func (h *harness) windowEnds(t *testing.T) {
+	t.Helper()
+	h.svc.SetKeepBack(&fakeKeep{})
+	h.windowMoment(t, KindMaintenanceWindowRelease, CauseWindowEnded, MaintenanceWindow{Released: true})
+}
+
+// windowMoment runs the work row kind of the window 71 on the Route db, in the state w, with the cause of a release.
+func (h *harness) windowMoment(t *testing.T, kind string, cause MaintenanceCause, w MaintenanceWindow) {
+	t.Helper()
+	w.ID, w.PublicID, w.ObjectType, w.ObjectID, w.ObjectPublicID = 71, windowPublicID(71), WindowOfRoute, 2,
+		"RTDBAAAAAAAAAA"
+	h.db.updates = append(h.db.updates, &fakeUpdate{id: h.db.id(), kind: kind, windowID: 71, cause: string(cause),
+		requested: h.clock.Now()})
+	worker := &UpdateWorker{Service: h.svc, Log: h.svc.log, Windows: &fakeWindows{windows: map[int64]MaintenanceWindow{
+		71: w}}, Lease: db.Lease{Owner: "replica-a", Duration: UpdateLease,
+		Clocks: clock.Clocks{Business: h.clock, Real: clock.NewManual(t0.Add(-24 * time.Hour))}}}
+	if _, err := worker.Round(t.Context()); err != nil {
+		t.Fatalf("the window's %s: %v", kind, err)
+	}
+}
+
+// TestChainPoints is C-32.FR-5, C-32.AC-3, C-09.FR-9, C-11.FR-6, C-10.FR-1, C-34.FR-7, FR-14, FR-15, FR-18 and FR-19:
+// every point of the table of C-32.FR-5 starts, starts over or stops the chains as its row says, opening a new start
+// of the chains (chain_generation) only where they start or start over; a Maintenance window that keeps the Alert Group
+// back stops them as at a start-over, and its end starts them over only while it is firing and nobody owns it, at its
+// first Publication for one never published, at once for one that no Destination can publish.
 func TestChainPoints(t *testing.T) {
 	published := func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
 		g := h.firing(t, "x")
@@ -335,6 +371,161 @@ func TestChainPoints(t *testing.T) {
 			h.resolve(t, 2)
 			return g
 		}, []string{"start all", "start rise from warning"}, 1},
+		// The rows of a Maintenance window (C-34.FR-7, FR-14, FR-15, FR-18, FR-19).
+		{"a maintenance window that keeps it back stops them as at a start-over",
+			func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+				g := published(t, h)
+				h.windowStarts(t)
+				return g
+			}, []string{"start all", "stop started_over"}, 1},
+		{"the end of the window while firing and nobody owns it starts them over",
+			func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+				g := published(t, h)
+				h.windowStarts(t)
+				h.clock.Advance(time.Hour)
+				h.windowEnds(t)
+				return g
+			}, []string{"start all", "stop started_over", "start all"}, 2},
+		{"the end of the window while acknowledged starts none",
+			func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+				g := published(t, h)
+				h.windowStarts(t)
+				h.people()
+				if _, err := h.do(alice, CommandAcknowledge, g); err != nil {
+					t.Fatal(err)
+				}
+				h.windowEnds(t)
+				return g
+			}, []string{"start all", "stop started_over"}, 1},
+		{"the end of the window while snoozed starts none",
+			func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+				g := published(t, h)
+				h.windowStarts(t)
+				h.people()
+				if _, err := h.do(alice, CommandSnooze, g); err != nil {
+					t.Fatal(err)
+				}
+				h.windowEnds(t)
+				return g
+			}, []string{"start all", "stop started_over"}, 1},
+		{"a point of starting over while kept back starts none, the end of the window does",
+			func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+				g := published(t, h)
+				h.windowStarts(t)
+				h.people()
+				if _, err := h.do(alice, CommandAcknowledge, g); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := h.do(alice, CommandUnacknowledge, g); err != nil {
+					t.Fatal(err)
+				}
+				h.windowEnds(t)
+				return g
+			}, []string{"start all", "stop started_over", "start all"}, 2},
+		{"a creation kept back starts them at its first publication after the window",
+			func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+				h.svc.SetKeepBack(&fakeKeep{decide: keptBy(71)})
+				h.svc.SetRerender(func(context.Context, DBTX, Rendering) error { return nil })
+				g := h.firing(t, "x")
+				h.windowEnds(t)
+				if g.ChainGeneration != 0 {
+					t.Fatal("started at the end of the window before its publication")
+				}
+				h.publish(t, g, h.clock.Now())
+				return g
+			}, []string{"start all"}, 1},
+		{"a publication while kept back starts none, the end of the window starts them",
+			func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+				h.svc.SetKeepBack(&fakeKeep{decide: keptBy(71)})
+				g := h.firing(t, "x")
+				h.publish(t, g, t0)
+				if g.ChainGeneration != 0 {
+					t.Fatal("started by a publication while kept back")
+				}
+				h.windowEnds(t)
+				return g
+			}, []string{"start all"}, 1},
+		{"a creation kept back that no destination reaches starts them at the end of the window",
+			func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+				h.svc.SetKeepBack(&fakeKeep{decide: keptBy(71)})
+				h.svc.SetRerender(func(_ context.Context, _ DBTX, r Rendering) error {
+					if r.Unreached != nil {
+						r.Unreached()
+					}
+					return nil
+				})
+				g := h.firing(t, "x")
+				if g.ChainGeneration != 0 {
+					t.Fatal("started at its creation while kept back")
+				}
+				h.windowEnds(t)
+				return g
+			}, []string{"start all"}, 1},
+		{"a creation that no destination reaches keeps its chains stopped while kept back",
+			func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+				h.svc.SetRerender(func(_ context.Context, _ DBTX, r Rendering) error {
+					if r.Unreached != nil {
+						r.Unreached()
+					}
+					return nil
+				})
+				g := h.firing(t, "x")
+				h.windowStarts(t)
+				h.windowEnds(t)
+				return g
+			}, []string{"start all", "stop started_over", "start all"}, 2},
+		{"a team joining stops none", func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+			h.withTeams()
+			a := h.teamAlert("x", "", byLabel(payments))
+			h.changes(t, ingest.ChangeFired, a)
+			g := h.groupOf(t, a)
+			h.publish(t, g, t0)
+			// The joining Team is in a window: it never makes the Alert Group kept back (C-34.FR-7, FR-8).
+			h.svc.SetKeepBack(&fakeKeep{decide: keptBy(71)})
+			h.clock.Advance(time.Minute)
+			h.changes(t, ingest.ChangeFired, h.teamAlert("x", "", byLabel(search)))
+			return g
+		}, []string{"start all", "start teams"}, 1},
+		{"a team joining that ends keeping it back starts them over",
+			func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+				h.withTeams()
+				a := h.teamAlert("x", "", byLabel(payments))
+				h.changes(t, ingest.ChangeFired, a)
+				g := h.groupOf(t, a)
+				h.publish(t, g, t0)
+				h.windowStarts(t)
+				h.svc.SetKeepBack(&fakeKeep{decide: func(*Group) Decision {
+					return Decision{UncoveredTeams: []int64{search}}
+				}})
+				h.clock.Advance(time.Minute)
+				h.changes(t, ingest.ChangeFired, h.teamAlert("x", "", byLabel(search)))
+				if g.KeptBack {
+					t.Fatal("still kept back")
+				}
+				return g
+			}, []string{"start all", "stop started_over", "start all"}, 2},
+		// Unlike a held Alert Group that a raised Minimum severity releases, which starts no chain, one that a window
+		// letting Urgent Alert Groups through no longer keeps back once the raised Minimum severity makes it Urgent
+		// starts them over as at any other end of being kept back (C-34.AC-12, FR-13, FR-19).
+		{"a raised minimum severity that ends keeping it back starts them over",
+			func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+				g := published(t, h)
+				h.windowStarts(t)
+				h.svc.SetKeepBack(&fakeKeep{decide: func(g *Group) Decision {
+					if g.Urgent {
+						return Decision{UrgentPass: true}
+					}
+					return Decision{KeptBack: true, Windows: []int64{71}}
+				}})
+				h.clock.Advance(time.Minute)
+				u := &updates{harness: h, real: clock.NewManual(t0.Add(-24 * time.Hour))}
+				u.request("critical")
+				u.round(t, u.workerOf("replica-a"))
+				if g.KeptBack || g.SeverityLevel != "critical" {
+					t.Fatalf("kept back %v at %s", g.KeptBack, g.SeverityLevel)
+				}
+				return g
+			}, []string{"start all", "stop started_over", "start all"}, 2},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -354,6 +545,53 @@ func TestChainPoints(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestKeptBackStopsChains is C-34.FR-15, C-34.AC-9 and C-32.FR-12 in the dispatcher: the start of a window that keeps a
+// published, firing Alert Group back stops its runs as at a start-over, started_over naming its maintenance_started,
+// at its time, logged once committed; its Assignees and Unclaimed stay as they are, with no assignees_changed. Steps
+// that come due while it is kept back are not the dispatcher's to refuse: the runs are stopped. The end of the window
+// starts the chains over once, and makes it no longer Unclaimed; a Publication marked after it starts nothing more.
+func TestKeptBackStopsChains(t *testing.T) {
+	h, g, _ := assigneeHarness(t)
+	f, ok := h.svc.d.chains.(*fakeChains)
+	if !ok {
+		t.Fatal("no fake chains")
+	}
+	h.reach(t, g, h.page(t, g, runID, 1, 0, owner), owner)
+	g.Unclaimed = true
+	changes, assignees := h.assigneeChanges(t, g), h.assignees(g)
+	if !slices.Equal(assignees, []string{"pay:alice"}) {
+		t.Fatalf("setup: assignees %v", assignees)
+	}
+	h.clock.Advance(time.Minute)
+	from := len(f.calls)
+	h.windowStarts(t)
+	var started *fakeEntry
+	for _, e := range h.entriesOf(g) {
+		if e.Event.String == string(EventMaintenanceStarted) {
+			started = e
+		}
+	}
+	if got := f.since(from); started == nil || !slices.Equal(got, []string{"stop started_over"}) {
+		t.Fatalf("calls %q, maintenance_started %v", got, started)
+	}
+	stop := f.calls[len(f.calls)-1].stop
+	if stop.EventSeq != started.EventSeq.Int64 || !stop.At.Equal(h.clock.Now()) || stop.After == nil {
+		t.Errorf("stop %+v, maintenance_started at %d", stop, started.EventSeq.Int64)
+	}
+	if !g.Unclaimed || !slices.Equal(h.assignees(g), assignees) ||
+		!slices.Equal(h.assigneeChanges(t, g), changes) {
+		t.Errorf("kept back: unclaimed %v, assignees %v, changes %v", g.Unclaimed, h.assignees(g),
+			h.assigneeChanges(t, g))
+	}
+	h.clock.Advance(time.Hour)
+	h.windowEnds(t)
+	h.publish(t, g, h.clock.Now())
+	if got := f.since(from); !slices.Equal(got, []string{"stop started_over", "start all"}) ||
+		g.ChainGeneration != 2 || g.Unclaimed {
+		t.Errorf("after the window: calls %q, generation %d, unclaimed %v", got, g.ChainGeneration, g.Unclaimed)
 	}
 }
 
@@ -825,7 +1063,7 @@ func TestChainStepFailures(t *testing.T) {
 }
 
 // TestChainStateOf: the chains run only while the Alert Group is firing, once published or started without a
-// Destination.
+// Destination, and not kept back by Maintenance windows; nor does its ack timeout run while it is kept back.
 func TestChainStateOf(t *testing.T) {
 	for _, c := range []struct {
 		s    timerState
@@ -836,10 +1074,15 @@ func TestChainStateOf(t *testing.T) {
 		{timerState{status: StatusFiring, generation: 1}, true},
 		{timerState{status: StatusAcknowledged, published: true, generation: 1}, false},
 		{timerState{status: StatusResolved, published: true, severity: organization.SeverityCritical}, false},
+		{timerState{status: StatusFiring, published: true, generation: 1, keptBack: true}, false},
 	} {
 		if got := c.s.chainsRun(); got != c.want {
 			t.Errorf("%+v: %v", c.s, got)
 		}
+	}
+	if (timerState{status: StatusFiring, published: true, keptBack: true}).ackTimeoutRuns() ||
+		!(timerState{status: StatusFiring, published: true}).ackTimeoutRuns() {
+		t.Error("the ack timeout of a kept-back alert group")
 	}
 }
 

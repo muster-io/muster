@@ -111,9 +111,11 @@ func (s *Service) SetChainRuns(r ChainRuns) {
 }
 
 // chainsRun says whether the chains of an Alert Group in the state run (C-32.FR-5): only while it is firing, once it
-// has been published or its chains started without a Destination to publish it.
+// has been published or its chains started without a Destination to publish it, and while no Maintenance window keeps
+// it back (C-34.FR-14, FR-15). Becoming kept back stops them as at a start-over (stopChains), and the end of the
+// windows makes them run again, which starts them over at their first step (syncChains, C-34.FR-18, FR-19).
 func (s timerState) chainsRun() bool {
-	return s.status == StatusFiring && (s.published || s.generation > 0)
+	return s.status == StatusFiring && !s.keptBack && (s.published || s.generation > 0)
 }
 
 // chainSync is what the dispatcher's sync of the chains did: whether a chain started in this change, and whether
@@ -125,12 +127,14 @@ type chainSync struct {
 
 // syncChains starts the chains of g at the points of C-32.FR-5 that this change reached, before g is saved; b is the
 // state before the change. A change that makes the chains run — the first Publication by an Alert or a Command, every
-// change that makes g firing again — opens a new start of its chains (chain_generation) and starts every chain that
-// applies; while they run, a rise of the Severity level by Alerts starts the chains whose condition it newly meets, and
-// a Team that its Alerts bring starts that Team's chains; a change of configuration — a Quiet Publication that a raised
-// Minimum severity released, the evaluation of the Teams on a save, a rise the Minimum severity made — starts none
-// (ADR-0018). A chain that starts makes g no longer Unclaimed (C-32.FR-7). The runs are stopped after the change is
-// recorded (stopChains), as they name its lifecycle event.
+// change that makes g firing again, and the end of the Maintenance windows that kept g back while it is firing and was
+// published, or its chains had started (C-34.FR-18, FR-19) — opens a new start of its chains (chain_generation) and
+// starts every chain that applies; while they run, a rise of the Severity level by Alerts starts the chains whose
+// condition it newly meets, and a Team that its Alerts bring starts that Team's chains; a change of configuration — a
+// Quiet Publication that a raised Minimum severity released, the evaluation of the Teams on a save, a rise the Minimum
+// severity made — starts none (ADR-0018). While windows keep g back none starts (C-34.FR-14); a Team that joins never
+// stops the chains that run (C-34.FR-7). A chain that starts makes g no longer Unclaimed (C-32.FR-7). The runs are
+// stopped after the change is recorded (stopChains), as they name its lifecycle event.
 func (d *dispatcher) syncChains(ctx context.Context, q Queries, g *Group, b timerState, c *change, now time.Time,
 	after *committed) (chainSync, error) {
 	if d.chains == nil {
@@ -191,23 +195,28 @@ func (d *dispatcher) chainsRunning(ctx context.Context, q Queries, g *Group, s c
 
 // stopChains stops the runs of g when the change made it stop being firing — Acknowledge, Snooze or Resolve, by a
 // person or the system (C-32.FR-5, C-10.FR-1) — naming the lifecycle event of the change that did; b is the state
-// before the change.
+// before the change. When Maintenance windows start to keep it back while it is firing, the runs stop as at a
+// start-over, with started_over, naming its maintenance_started, and the runs of the Notification rules they started
+// stop with them, so that their waiting calls are dropped (C-34.FR-15, C-30.FR-4); its Assignees and Unclaimed stay.
 func (d *dispatcher) stopChains(ctx context.Context, q Queries, g *Group, b timerState, recorded []Recorded,
 	now time.Time, after *committed) error {
-	if d.chains == nil || !b.chainsRun() || g.Status == StatusFiring {
+	if d.chains == nil || !b.chainsRun() || timerStateOf(g).chainsRun() {
 		return nil
 	}
-	command := StopResolve
+	command, stoppedBy := StopResolve, func(r Recorded) bool { return rowOf(r.Event, r.Variant).Kind == KindStatus }
 	switch g.Status {
 	case StatusAcknowledged:
 		command = StopAcknowledge
 	case StatusSnoozed:
 		command = StopSnooze
-	case StatusFiring, StatusResolved:
+	case StatusFiring:
+		// Still firing, the chains stop only because windows keep it back now.
+		command, stoppedBy = StopStartedOver, func(r Recorded) bool { return r.Event == EventMaintenanceStarted }
+	case StatusResolved:
 	}
 	var seq int64
 	for _, r := range recorded {
-		if rowOf(r.Event, r.Variant).Kind == KindStatus {
+		if stoppedBy(r) {
 			seq = r.Seq
 		}
 	}
@@ -220,9 +229,12 @@ func (d *dispatcher) stopChains(ctx context.Context, q Queries, g *Group, b time
 
 // startUnreached starts the chains of g at its creation when the re-render step found no Destination that reaches it,
 // or only Broken ones (C-32.FR-5): a new start of its chains, written after the dispatcher saved g. Its ack timeout
-// still waits for its first Publication (C-17.FR-1).
+// still waits for its first Publication (C-17.FR-1). One that Maintenance windows keep back starts none at its creation
+// (C-34.FR-14); the release of one never published starts them instead when the re-render step finds no Destination
+// that can publish it then (C-34.FR-18).
 func (d *dispatcher) startUnreached(ctx context.Context, q Queries, g *Group, now time.Time, after *committed) error {
-	if d.chains == nil || g.Status != StatusFiring || g.FirstPublishedAt != nil || g.ChainGeneration != 0 {
+	if d.chains == nil || g.Status != StatusFiring || g.KeptBack || g.FirstPublishedAt != nil ||
+		g.ChainGeneration != 0 {
 		return nil
 	}
 	g.ChainGeneration = 1

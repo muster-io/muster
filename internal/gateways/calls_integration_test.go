@@ -934,3 +934,44 @@ func TestIntegrationCallStops(t *testing.T) {
 		}
 	})
 }
+
+// TestIntegrationCallStopsKeptBack is C-34.FR-14, FR-15, C-34.AC-9 and C-30.FR-4 on PostgreSQL: right before the first
+// attempt, a call drops the Alert Group that Maintenance windows keep back, though it still fires and the run of its
+// call step ran out, as the last step of its chain, or its call action's rule run never stopped, and a call left with
+// none of its Alert Groups is not sent, ending dropped; the Alert Group of another call, not kept back, is called.
+func TestIntegrationCallStopsKeptBack(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, srv dbtest.Server) {
+		e := setupCalls(t, srv, 2)
+		s := e.sender("r1", e.gateway)
+		p1, p2 := e.users[0], e.users[1]
+		kept, ruled, free := e.group(t, "Kept", "warning"), e.group(t, "Ruled", "warning"), e.group(t, "Free", "warning")
+		rk, rr, rf := e.run(t, kept, "payments"), e.run(t, ruled, "devops"), e.run(t, free, "search")
+		e.callStep(t, kept, rk, 3, p1)
+		rule := e.id(t, `INSERT INTO notification_rule_runs (org_id, alert_group_id, escalation_run_id, step_number,
+			user_id, importance, actions, state, started_at)
+			VALUES ($1, $2, $3, 1, $4, 'important', '[]', 'running', $5) RETURNING id`, e.orgID, ruled, rr, p1, c0)
+		if err := pgx.BeginFunc(t.Context(), e.d.Pool, func(tx pgx.Tx) error {
+			_, _, err := e.calls.Queue(t.Context(), tx, PageCall{UserID: p1, GatewayID: e.gw, AlertGroupID: ruled,
+				Stop: StopRuleRun, Run: rr, RuleRun: rule})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		e.callStep(t, free, rf, 1, p2)
+		// The run of the call step ran out with its last step; then a window keeps both Alert Groups back.
+		e.exec(t, `UPDATE escalation_runs SET state = 'ran_out', ended_at = $2 WHERE id = $1`, rk, c0)
+		e.exec(t, `UPDATE alert_groups SET kept_back = true WHERE id IN ($1, $2)`, kept, ruled)
+		e.round(t, s)
+		if got := e.gateway.sentTexts(); len(got) != 1 || !strings.Contains(got[0], "Free") ||
+			strings.Contains(got[0], "Kept") || strings.Contains(got[0], "Ruled") {
+			t.Fatalf("the calls %q", got)
+		}
+		if n := e.count(t, `SELECT count(*) FROM gateway_calls WHERE user_id = $1 AND state = 'dropped'`, p1); n != 1 {
+			t.Errorf("%d calls of the kept-back alert groups dropped", n)
+		}
+		if n := e.count(t, `SELECT count(*) FROM alert_groups WHERE id IN ($1, $2) AND status = 'firing'`, kept,
+			ruled); n != 2 {
+			t.Errorf("%d kept-back alert groups still fire", n)
+		}
+	})
+}

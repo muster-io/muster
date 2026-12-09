@@ -29,6 +29,7 @@ import (
 	"github.com/muster-io/muster/internal/ingest"
 	"github.com/muster-io/muster/internal/integrations"
 	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/maintenance"
 	"github.com/muster-io/muster/internal/notificationrules"
 	"github.com/muster-io/muster/internal/routing"
 	"github.com/muster-io/muster/internal/teams"
@@ -1301,4 +1302,128 @@ func (e *runsEnv) pageTypes(t *testing.T, publicID string) (runs, timeline []str
 		timeline = append(timeline, fmt.Sprintf("%s/%s:%s", en.Event, reason, strings.Join(en.DestinationTypes, ",")))
 	}
 	return runs, timeline
+}
+
+// TestIntegrationKeptBackRuns is C-34.FR-14, FR-15, FR-19, C-34.AC-9 and C-31.FR-3 on PostgreSQL, through the timers of
+// a Maintenance window and the batches of its work rows as internal/runtime wires them: a chain whose step 1 Paged two
+// people, starting their rule runs, waits for step 3 when a window on its Route starts; the run stops as at a
+// start-over — started_over naming the Alert Group's maintenance_started, logged once — with the runs of the rules, and
+// every timer of them is gone, so no step and no action comes due while it is kept back; the Alert Group stays firing.
+// At the early close of the window the chain starts over at its first step, once, in a second start, logged as a run
+// started.
+func TestIntegrationKeptBackRuns(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setupRuns(t, s)
+		ctx := t.Context()
+		if _, err := e.d.Pool.Exec(ctx, `INSERT INTO users (org_id, public_id, login, name, role, source, status,
+			created_at, updated_at) VALUES ($1, 'SR0000000000JV', 'ivan', 'Ivan', 'responder', 'local', 'active', $2,
+			$2)`, e.orgID, t0); err != nil {
+			t.Fatal(err)
+		}
+		logger := logging.New(e.log, logging.LevelInfo)
+		rules := notificationrules.New(notificationrules.Config{OrgID: e.orgID,
+			Store: notificationrules.NewStore(e.d.Pool), Business: e.clock}).Runs(notificationrules.RunsConfig{
+			Business: e.clock, TimersChannel: groups.TimersChannel})
+		pages := escalation.NewPages(escalation.PagesConfig{OnCalls: e.schedules, Rules: rules, Targets: everywhere{},
+			Business: e.clock})
+		chains := escalation.New(escalation.Config{OrgID: e.orgID, Store: escalation.NewStore(e.d.Pool),
+			Audit: audit.NewWriter(logger, e.clock), Business: e.clock})
+		runs := chains.Runs(escalation.RunsConfig{DB: e.d.Pool, Groups: e.groups, OnCalls: e.schedules, Pages: pages,
+			Log: logger})
+		e.groups.SetChainRuns(runs)
+		e.groups.SetPageTargets(everywhere{})
+		windows := maintenance.New(maintenance.Config{OrgID: e.orgID, Store: maintenance.NewStore(e.d.Pool),
+			Audit: audit.NewWriter(logger, e.clock), Business: e.clock})
+		e.groups.SetKeepBack(windows)
+		two, err := chains.Create(ctx, by, escalation.Input{Name: "two", Steps: []escalation.StepInput{
+			{Kind: escalation.KindPagePeople, UserIDs: &[]string{e.people["petr"], "SR0000000000JV"},
+				Importance: ptr("important")},
+			{Kind: escalation.KindWait, WaitSeconds: ptr(600)},
+			{Kind: escalation.KindPageOnCall, ScheduleID: ptr(e.main.PublicID)}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		route := e.newRoute(t, "kept", false, two.PublicID)
+		id, publicID := e.group(t, 1, route.ID)
+		if err := e.groups.MarkPublished(ctx, id, t0, true); err != nil {
+			t.Fatal(err)
+		}
+		var run int64
+		if err := e.d.Pool.QueryRow(ctx, `SELECT id FROM escalation_runs WHERE alert_group_id = $1`, id).Scan(
+			&run); err != nil {
+			t.Fatal(err)
+		}
+		fireRun(t, e, runs, run)
+		if n := e.count(t, `SELECT count(*) FROM notification_rule_runs WHERE alert_group_id = $1
+			AND state = 'running'`, id); n != 2 {
+			t.Fatalf("%d rule runs", n)
+		}
+		walk := func() {
+			t.Helper()
+			tw := &timers.Worker{Store: timers.NewStore(e.d.Pool), Log: logger,
+				Lease: db.Lease{Owner: "timers", Duration: timers.Lease,
+					Clocks: clock.Clocks{Business: e.clock, Real: clock.Real{}}},
+				Organizations: func(context.Context) ([]int64, error) { return []int64{e.orgID}, nil },
+				Handlers: map[string]timers.Handler{maintenance.TimerStart: windows.FireStart,
+					maintenance.TimerEnd: windows.FireEnd}}
+			if _, err := tw.Round(ctx); err != nil {
+				t.Fatal(err)
+			}
+			uw := &groups.UpdateWorker{Service: e.groups, Log: logger, Windows: maintenance.NewEffects(windows, logger),
+				Lease: db.Lease{Owner: "updates", Duration: groups.UpdateLease,
+					Clocks: clock.Clocks{Business: e.clock, Real: clock.Real{}}}}
+			if _, err := uw.Round(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e.clock.Set(t0.Add(2 * time.Minute))
+		petr := maintenance.Requester{Actor: e.petr(t).Actor, Transport: audit.TransportAPI}
+		w, err := windows.Create(ctx, petr,
+			maintenance.Input{Object: maintenance.ObjectInput{Type: maintenance.ObjectRoute, ID: route.PublicID},
+				Start: e.clock.Now(), End: e.clock.Now().Add(time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		walk()
+		if n := e.count(t, `SELECT count(*) FROM escalation_runs r JOIN timeline_entries te
+			ON te.alert_group_id = r.alert_group_id AND te.event_seq = r.stop_event_seq
+			WHERE r.id = $1 AND r.state = 'stopped' AND r.stop_command = 'started_over' AND r.ended_at = $2
+			  AND te.event = 'maintenance_started'`, run, e.clock.Now()); n != 1 {
+			t.Errorf("the run when kept back: %d", n)
+		}
+		if n := e.count(t, `SELECT count(*) FROM notification_rule_runs WHERE alert_group_id = $1
+			AND state = 'stopped'`, id); n != 2 {
+			t.Errorf("%d rule runs stopped", n)
+		}
+		if n := e.count(t, `SELECT count(*) FROM timers WHERE escalation_run_id = $1 OR notification_rule_run_id IN
+			(SELECT id FROM notification_rule_runs WHERE alert_group_id = $2)`, run, id); n != 0 {
+			t.Errorf("%d timers of the run and its rules left", n)
+		}
+		if n := e.count(t, `SELECT count(*) FROM alert_groups WHERE id = $1 AND kept_back AND status = 'firing'
+			AND chain_generation = 1`, id); n != 1 {
+			t.Errorf("the alert group kept back: %d", n)
+		}
+		if got := strings.Count(e.log.String(), `"command":"started_over"`); got != 1 {
+			t.Errorf("logged the stop %d times: %s", got, e.log)
+		}
+
+		e.clock.Set(t0.Add(30 * time.Minute))
+		if _, err := windows.End(ctx, petr, w.PublicID); err != nil {
+			t.Fatal(err)
+		}
+		walk()
+		chainsOf, err := runs.GroupChains(ctx, []string{publicID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := chainsOf[publicID]; len(got) != 1 || got[0].State != escalation.RunRunning || got[0].Step == nil ||
+			got[0].Step.Number != 1 || !got[0].StartedAt.Equal(e.clock.Now()) {
+			t.Errorf("after the window %+v", got)
+		}
+		if n := e.count(t, `SELECT count(*) FROM escalation_runs WHERE alert_group_id = $1 AND generation = 2
+			AND state = 'running' AND step_index = 0`, id) + e.count(t, `SELECT count(*) FROM alert_groups
+			WHERE id = $1 AND NOT kept_back AND chain_generation = 2`, id); n != 2 {
+			t.Errorf("the start-over at the end: %d of 2", n)
+		}
+	})
 }

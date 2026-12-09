@@ -369,7 +369,9 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 			return t.had == nil || t.had.State != statePending
 		})
 	}
-	if created && r.Unreached != nil && !reachable(targets) {
+	// No Destination that can publish the Alert Group at its creation, or at the release of one never published: its
+	// chains start at once (C-32.FR-5), the dispatcher starting none while windows keep it back (C-34.FR-14, FR-18).
+	if (created || firstRelease(r)) && r.Unreached != nil && !reachable(targets) {
 		r.Unreached()
 	}
 	if len(targets) == 0 && !created {

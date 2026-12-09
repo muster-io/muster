@@ -25,8 +25,10 @@ import (
 // FireStep is the handler of the timer of a run, claimed with its deadline (C-32.FR-5, FR-14, FR-15): it reads the run
 // by the timer's escalation_run_id, locks its Alert Group through the dispatcher (ChainStep) and then the run, and does
 // nothing when the run no longer runs or its timer was moved or removed since it was claimed, so that a second replica
-// firing the same step changes nothing; a run whose Alert Group is no longer firing, as a replica of an earlier
-// version leaves it, which stops no run, is stopped then. Otherwise it makes the steps from the current one on: a step
+// firing the same step changes nothing — the transition that made Maintenance windows keep the Alert Group back stopped
+// its runs, so no step is made for it (C-34.FR-14); a run whose Alert Group is no longer firing, or is kept back, as a
+// replica of an earlier version leaves it, which stops no run, is stopped then. Otherwise it makes the steps from the
+// current one on: a step
 // that Pages or sends is skipped, recording escalation_step_skipped, outside the Working hours of its chain when it is
 // limited to them, for a Severity level its condition does not meet, in a gap of the Schedule it Pages, or for a
 // person it names who became a Viewer or was disabled since; it is made otherwise, by StepPages (pages.go). A
@@ -59,8 +61,9 @@ func (r *Runs) FireStep(ctx context.Context, tx DBTX, runID int64, deadline time
 		if run.State != RunRunning || !run.Deadline.Equal(deadline) {
 			return groups.ChainProgress{}, nil
 		}
-		if g.Status != groups.StatusFiring {
-			// A replica of an earlier version stopped being firing without stopping the runs: they stop now.
+		if g.Status != groups.StatusFiring || g.KeptBack {
+			// A replica of an earlier version stopped being firing, or let Maintenance windows keep it back, without
+			// stopping the runs: they stop now, the latter as at a start-over (C-34.FR-14, FR-15).
 			return groups.ChainProgress{Changed: true}, r.stop(ctx, tx, q, g, groups.ChainStop{Command: stopOf(g.Status),
 				At: r.s.clock.Now().UTC()}, func(f func(context.Context)) { logs = append(logs, f) })
 		}
@@ -99,14 +102,17 @@ func (r *Runs) FireStep(ctx context.Context, tx DBTX, runID int64, deadline time
 	}, nil
 }
 
-// stopOf is the Command that left an Alert Group in a status other than firing.
+// stopOf is the Command that left an Alert Group in a status other than firing, or started_over for one still firing,
+// which Maintenance windows keep back.
 func stopOf(s groups.Status) string {
 	switch s {
 	case groups.StatusAcknowledged:
 		return groups.StopAcknowledge
 	case groups.StatusSnoozed:
 		return groups.StopSnooze
-	case groups.StatusFiring, groups.StatusResolved:
+	case groups.StatusFiring:
+		return groups.StopStartedOver
+	case groups.StatusResolved:
 	}
 	return groups.StopResolve
 }
