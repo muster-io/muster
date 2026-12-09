@@ -1231,6 +1231,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#maintenance-windows" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Maintenance windows
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#versioning" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3263,6 +3274,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#maintenance-windows" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Maintenance windows
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#versioning" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3466,7 +3488,9 @@ field, for example <code>/events/headers/0/value</code>: the value is shown to e
 <span class="w">    </span><span class="nt">"snooze_until"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">"reopen_count"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">"url"</span><span class="p">:</span><span class="w"> </span><span class="s2">"https://muster.example.org/alert-groups/AGK7M3QX9P2RTA"</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"teams"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="w"> </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"TM4D7K2Q9X1VBN"</span><span class="p">,</span><span class="w"> </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Payments"</span><span class="p">,</span><span class="w"> </span><span class="nt">"slug"</span><span class="p">:</span><span class="w"> </span><span class="s2">"payments"</span><span class="w"> </span><span class="p">}]</span>
+<span class="w">    </span><span class="nt">"teams"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="w"> </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"TM4D7K2Q9X1VBN"</span><span class="p">,</span><span class="w"> </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Payments"</span><span class="p">,</span><span class="w"> </span><span class="nt">"slug"</span><span class="p">:</span><span class="w"> </span><span class="s2">"payments"</span><span class="w"> </span><span class="p">}],</span>
+<span class="w">    </span><span class="nt">"assignees"</span><span class="p">:</span><span class="w"> </span><span class="p">[],</span>
+<span class="w">    </span><span class="nt">"kept_back"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span>
 <span class="w">  </span><span class="p">},</span>
 <span class="w">  </span><span class="nt">"alerts"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
 <span class="w">    </span><span class="p">{</span>
@@ -3520,7 +3544,11 @@ used) and the <code>transport</code> (<code>ui</code>, <code>api</code>, <code>m
 its name, <code>[]</code> for none (<a href="../../concepts/teams/#which-alerts-belong-to-a-team">Teams</a>), and its <code>assignees</code>: each
 person as <code>user</code> (<code>id</code>, <code>name</code>, <code>login</code>) with the owning Team of their chain as <code>team</code> (<code>id</code>, <code>name</code>, <code>slug</code>),
 null for none, <code>[]</code> once acknowledged, snoozed or resolved
-(<a href="../../concepts/escalation-chains/#assignees">Assignees</a>). The <code>owner</code> is named without a Team.</dd>
+(<a href="../../concepts/escalation-chains/#assignees">Assignees</a>). The <code>owner</code> is named without a Team. <code>kept_back</code> is
+<code>true</code> while a Maintenance window keeps the Alert Group back: nothing else is delivered for it then — no Root
+message is published, no Thread reply is sent, an outgoing webhook in the template mode is held like a messenger —
+but the events mode is not held back and receives every event, as it does during a Storm. See
+<a href="#maintenance-windows">Maintenance windows</a>.</dd>
 <dt><code>alerts</code></dt>
 <dd>One element per Alert, by fingerprint, with its status, labels, annotations, times and the resolve reason.</dd>
 <dt><code>destination</code></dt>
@@ -3645,6 +3673,15 @@ Resolve cleared them; <code>alert_group.assignees</code> holds them after the ch
 <dd><code>notify</code>: false. A step "Send to an outgoing webhook" of an Escalation chain on the Alert Group was made. Unlike
 every other event, it is sent <strong>only to the outgoing webhook Destination the step names</strong>, not to the
 events-mode Destinations of the Alert Group's Routes; see <a href="#escalation_webhook">escalation_webhook</a>.</dd>
+<dt><code>maintenance_started</code></dt>
+<dd><code>notify</code>: false. A Maintenance window started to keep the Alert Group back — at its creation, at a move to another
+Route, or at the start of a window that covers it — and <code>alert_group.kept_back</code> is <code>true</code> from this event on; see
+<a href="#maintenance-windows">Maintenance windows</a>.</dd>
+<dt><code>maintenance_ended</code></dt>
+<dd><code>notify</code>: true while the Alert Group is firing and nobody owns it; false while it is acknowledged, snoozed or
+resolved. No Maintenance window keeps the Alert Group back any more — a window ended, was closed early, was changed
+or was deleted with its object, the Alert Group became Urgent, a Team or an Alert of another Integration joined it,
+or it moved to another Route — and <code>alert_group.kept_back</code> is <code>false</code> from this event on.</dd>
 </dl>
 <p>The event <code>test</code> is sent only by a Destination test: it carries <code>test: true</code> and <code>sequence</code> 0 and belongs to no Alert
 Group's order.</p>
@@ -3710,6 +3747,48 @@ Destination itself in <code>destination</code>. Muster is the actor, with the Tr
 <p>A step whose Destination was deleted, or switched to the template mode, since the chain was saved sends nothing: it is
 skipped with <code>escalation_step_skipped</code> and the reason <code>destination_deleted</code> or <code>webhook_events_required</code>, and the
 chain goes on with its next step.</p>
+<h3 id="maintenance-windows">Maintenance windows<a class="headerlink" href="#maintenance-windows" title="Permanent link">&para;</a></h3>
+<p>While a Maintenance window keeps an Alert Group back, nothing new is delivered for it to a messenger or to an outgoing
+webhook in the template mode, but the events mode is not held back: the Destination receives every event of the Alert
+Group as usual, <code>created</code>, <code>maintenance_started</code> and <code>maintenance_ended</code> included, each with <code>alert_group.kept_back</code>.</p>
+<ul>
+<li><code>maintenance_started</code> comes when a window starts to keep the Alert Group back, <code>notify</code> false; <code>kept_back</code> is
+  <code>true</code> on it and on every event after it until <code>maintenance_ended</code>.</li>
+<li><code>maintenance_ended</code> comes when no window keeps the Alert Group back any more, with <code>kept_back</code> <code>false</code>; it notifies
+  while the Alert Group is firing and nobody owns it.</li>
+<li>A delivered <code>created</code> of a kept-back Alert Group is not its first Publication, so a Route whose only Destination is
+  an outgoing webhook in the events mode starts no ack timeout and no Escalation chain for it while it is kept back.</li>
+<li><code>destination_joined</code> waits for the end of the window: the Alert Group joins no Destination while it is kept back.</li>
+</ul>
+<div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"event"</span><span class="p">:</span><span class="w"> </span><span class="s2">"maintenance_started"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"notify"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"mentions"</span><span class="p">:</span><span class="w"> </span><span class="p">[],</span>
+<span class="w">  </span><span class="nt">"sequence"</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"occurred_at"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2026-10-03T09:41:07Z"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"actor"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"kind"</span><span class="p">:</span><span class="w"> </span><span class="s2">"system"</span><span class="p">,</span><span class="w"> </span><span class="nt">"transport"</span><span class="p">:</span><span class="w"> </span><span class="s2">"system"</span><span class="w"> </span><span class="p">},</span>
+<span class="w">  </span><span class="nt">"alert_group"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"number"</span><span class="p">:</span><span class="w"> </span><span class="mi">413</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"AG3N8T1K6W2QXA"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"title"</span><span class="p">:</span><span class="w"> </span><span class="s2">"PaymentsAPIDown"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"summary"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"firing"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"route"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"RT8Q2M4X7K1P3B"</span><span class="p">,</span><span class="w"> </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"payments"</span><span class="w"> </span><span class="p">},</span>
+<span class="w">    </span><span class="nt">"urgent"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"severity_level"</span><span class="p">:</span><span class="w"> </span><span class="s2">"warning"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"started_at"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2026-10-03T09:41:07Z"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"resolved_at"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"snooze_until"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"reopen_count"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"url"</span><span class="p">:</span><span class="w"> </span><span class="s2">"https://muster.example.org/alert-groups/AG3N8T1K6W2QXA"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"teams"</span><span class="p">:</span><span class="w"> </span><span class="p">[],</span>
+<span class="w">    </span><span class="nt">"assignees"</span><span class="p">:</span><span class="w"> </span><span class="p">[],</span>
+<span class="w">    </span><span class="nt">"kept_back"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span>
+<span class="w">  </span><span class="p">},</span>
+<span class="w">  </span><span class="nt">"alerts"</span><span class="p">:</span><span class="w"> </span><span class="p">[]</span>
+<span class="p">}</span>
+</code></pre></div>
 <h3 id="versioning">Versioning<a class="headerlink" href="#versioning" title="Permanent link">&para;</a></h3>
 <p>New event names and new fields are added within <code>version</code> 1. Removing a field or changing its meaning needs a new
 <code>version</code>. Ignore event names and fields you do not know.</p>

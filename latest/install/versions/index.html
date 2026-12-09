@@ -3389,7 +3389,39 @@ recorded as dirty at version 65. To recover, with the same database role as Must
 <p>Start the 0.2.3 replica again, or run <code>muster migrate</code>.</p>
 </li>
 </ol>
-<p>A 0.2.2 replica that starts after these migrations refuses schema 65 with <code>schema_too_new</code>, so going back to
+<p>Migration 0066 lets a Maintenance window hold the Publication of an Alert Group it keeps back, none after the
+upgrade, as every existing delivery reads not held, and replaces the index the delivery worker claims due
+deliveries through by one that leaves the held ones out. It is expand only: a 0.2.2 replica that still runs during a
+rolling update neither reads nor writes the new column and keeps nothing back, so it may publish an Alert Group
+that a window keeps back, and it may claim its due deliveries more slowly until it stops. It runs in two
+transactions, each under a <code>lock_timeout</code> of 5 seconds and a <code>statement_timeout</code> of 5 minutes: the first adds the
+column, the second builds the new index of <code>deliveries</code> while it holds the table's lock, so an installation with
+many deliveries can expect delivery to pause briefly while it runs, and drops the index it replaces. A failure
+leaves the schema recorded as dirty at version 66. To recover, with the same database role as Muster:</p>
+<ol>
+<li>
+<p>Check whether the first transaction took effect:</p>
+<div class="highlight"><pre><span></span><code><span class="k">SELECT</span><span class="w"> </span><span class="k">count</span><span class="p">(</span><span class="o">*</span><span class="p">)</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">information_schema</span><span class="p">.</span><span class="n">columns</span>
+<span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">table_schema</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">current_schema</span><span class="p">()</span><span class="w"> </span><span class="k">AND</span><span class="w"> </span><span class="k">table_name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'deliveries'</span><span class="w"> </span><span class="k">AND</span><span class="w"> </span><span class="k">column_name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'held_by_maintenance'</span><span class="p">;</span>
+</code></pre></div>
+</li>
+<li>
+<p>If it returns 0, clear the failed attempt: <code>UPDATE schema_migrations SET version = 65, dirty = false;</code>.</p>
+</li>
+<li>
+<p>If it returns 1, finish the second transaction and clear the mark:</p>
+<div class="highlight"><pre><span></span><code><span class="k">CREATE</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="k">IF</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">EXISTS</span><span class="w"> </span><span class="n">deliveries_due_v3_idx</span>
+<span class="w">    </span><span class="k">ON</span><span class="w"> </span><span class="n">deliveries</span><span class="w"> </span><span class="p">(</span><span class="n">org_id</span><span class="p">,</span><span class="w"> </span><span class="n">urgent</span><span class="w"> </span><span class="k">DESC</span><span class="p">,</span><span class="w"> </span><span class="n">configuration_only</span><span class="p">,</span><span class="w"> </span><span class="n">next_attempt_at</span><span class="p">)</span>
+<span class="w">    </span><span class="k">WHERE</span><span class="w"> </span><span class="k">state</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'pending'</span><span class="w"> </span><span class="k">AND</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="n">held_by_maintenance</span><span class="p">;</span>
+<span class="k">DROP</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="k">IF</span><span class="w"> </span><span class="k">EXISTS</span><span class="w"> </span><span class="n">deliveries_due_v2_idx</span><span class="p">;</span>
+<span class="k">UPDATE</span><span class="w"> </span><span class="n">schema_migrations</span><span class="w"> </span><span class="k">SET</span><span class="w"> </span><span class="n">dirty</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">false</span><span class="p">;</span>
+</code></pre></div>
+</li>
+<li>
+<p>Start the 0.2.3 replica again, or run <code>muster migrate</code>.</p>
+</li>
+</ol>
+<p>A 0.2.2 replica that starts after these migrations refuses schema 66 with <code>schema_too_new</code>, so going back to
 0.2.2 needs the database backup taken before the upgrade, as <a href="../../operations/upgrades/">Upgrades</a> describes.</p>
 </dd>
 <dt>0.2.2</dt>

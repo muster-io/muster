@@ -128,7 +128,9 @@ One `POST` per lifecycle event, with the version 1 body as `application/json`:
     "snooze_until": null,
     "reopen_count": 0,
     "url": "https://muster.example.org/alert-groups/AGK7M3QX9P2RTA",
-    "teams": [{ "id": "TM4D7K2Q9X1VBN", "name": "Payments", "slug": "payments" }]
+    "teams": [{ "id": "TM4D7K2Q9X1VBN", "name": "Payments", "slug": "payments" }],
+    "assignees": [],
+    "kept_back": false
   },
   "alerts": [
     {
@@ -189,7 +191,11 @@ One `POST` per lifecycle event, with the version 1 body as `application/json`:
     its name, `[]` for none ([Teams](https://muster-io.github.io/muster/latest/concepts/teams.md#which-alerts-belong-to-a-team)), and its `assignees`: each
     person as `user` (`id`, `name`, `login`) with the owning Team of their chain as `team` (`id`, `name`, `slug`),
     null for none, `[]` once acknowledged, snoozed or resolved
-    ([Assignees](https://muster-io.github.io/muster/latest/concepts/escalation-chains.md#assignees)). The `owner` is named without a Team.
+    ([Assignees](https://muster-io.github.io/muster/latest/concepts/escalation-chains.md#assignees)). The `owner` is named without a Team. `kept_back` is
+    `true` while a Maintenance window keeps the Alert Group back: nothing else is delivered for it then — no Root
+    message is published, no Thread reply is sent, an outgoing webhook in the template mode is held like a messenger —
+    but the events mode is not held back and receives every event, as it does during a Storm. See
+    [Maintenance windows](https://muster-io.github.io/muster/latest/outgoing-webhooks/events.md#maintenance-windows).
 
 `alerts`
 :   One element per Alert, by fingerprint, with its status, labels, annotations, times and the resolve reason.
@@ -346,6 +352,17 @@ never sent.
     every other event, it is sent **only to the outgoing webhook Destination the step names**, not to the
     events-mode Destinations of the Alert Group's Routes; see [escalation_webhook](https://muster-io.github.io/muster/latest/outgoing-webhooks/events.md#escalation_webhook).
 
+`maintenance_started`
+:   `notify`: false. A Maintenance window started to keep the Alert Group back — at its creation, at a move to another
+    Route, or at the start of a window that covers it — and `alert_group.kept_back` is `true` from this event on; see
+    [Maintenance windows](https://muster-io.github.io/muster/latest/outgoing-webhooks/events.md#maintenance-windows).
+
+`maintenance_ended`
+:   `notify`: true while the Alert Group is firing and nobody owns it; false while it is acknowledged, snoozed or
+    resolved. No Maintenance window keeps the Alert Group back any more — a window ended, was closed early, was changed
+    or was deleted with its object, the Alert Group became Urgent, a Team or an Alert of another Integration joined it,
+    or it moved to another Route — and `alert_group.kept_back` is `false` from this event on.
+
 The event `test` is sent only by a Destination test: it carries `test: true` and `sequence` 0 and belongs to no Alert
 Group's order.
 
@@ -414,6 +431,51 @@ Destination itself in `destination`. Muster is the actor, with the Transport `sy
 A step whose Destination was deleted, or switched to the template mode, since the chain was saved sends nothing: it is
 skipped with `escalation_step_skipped` and the reason `destination_deleted` or `webhook_events_required`, and the
 chain goes on with its next step.
+
+### Maintenance windows
+
+While a Maintenance window keeps an Alert Group back, nothing new is delivered for it to a messenger or to an outgoing
+webhook in the template mode, but the events mode is not held back: the Destination receives every event of the Alert
+Group as usual, `created`, `maintenance_started` and `maintenance_ended` included, each with `alert_group.kept_back`.
+
+- `maintenance_started` comes when a window starts to keep the Alert Group back, `notify` false; `kept_back` is
+  `true` on it and on every event after it until `maintenance_ended`.
+- `maintenance_ended` comes when no window keeps the Alert Group back any more, with `kept_back` `false`; it notifies
+  while the Alert Group is firing and nobody owns it.
+- A delivered `created` of a kept-back Alert Group is not its first Publication, so a Route whose only Destination is
+  an outgoing webhook in the events mode starts no ack timeout and no Escalation chain for it while it is kept back.
+- `destination_joined` waits for the end of the window: the Alert Group joins no Destination while it is kept back.
+
+```json
+{
+  "version": 1,
+  "event": "maintenance_started",
+  "notify": false,
+  "mentions": [],
+  "sequence": 2,
+  "occurred_at": "2026-10-03T09:41:07Z",
+  "actor": { "kind": "system", "transport": "system" },
+  "alert_group": {
+    "number": 413,
+    "id": "AG3N8T1K6W2QXA",
+    "title": "PaymentsAPIDown",
+    "summary": null,
+    "status": "firing",
+    "route": { "id": "RT8Q2M4X7K1P3B", "name": "payments" },
+    "urgent": false,
+    "severity_level": "warning",
+    "started_at": "2026-10-03T09:41:07Z",
+    "resolved_at": null,
+    "snooze_until": null,
+    "reopen_count": 0,
+    "url": "https://muster.example.org/alert-groups/AG3N8T1K6W2QXA",
+    "teams": [],
+    "assignees": [],
+    "kept_back": true
+  },
+  "alerts": []
+}
+```
 
 ### Versioning
 
