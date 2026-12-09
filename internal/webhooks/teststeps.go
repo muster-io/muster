@@ -96,7 +96,8 @@ type webhookStep struct {
 
 // event sends the event of the step in the events mode. ok is false when it failed.
 func (s *webhookStep) event(ctx context.Context) (bool, error) {
-	body, err := s.t.eventBody(s.in.Source, s.t.actor(ctx, s.in.Actor), s.owner(ctx), string(s.plan.Event),
+	actor := s.t.actor(ctx, s.in.Actor)
+	body, err := s.t.eventBody(s.in.Source, actor, s.owner(actor), string(s.plan.Event),
 		int64(messages.TestStepNumber(s.in.Step)), true, s.in.Now)
 	if err != nil {
 		return false, err
@@ -113,15 +114,12 @@ func (s *webhookStep) event(ctx context.Context) (bool, error) {
 	return s.add(st), nil
 }
 
-// owner is the Owner the events of the step name: the User who runs it while they own the Alert Group, by their id,
-// name and login; nobody for one of the example people, who are no Users, or when the User cannot be read.
-func (s *webhookStep) owner(ctx context.Context) *User {
+// owner is the Owner the events of the step name: the User who runs it, a, while they own the Alert Group, by their
+// id, name and login; nobody for one of the example people, who are no Users, or when the User could not be read.
+func (s *webhookStep) owner(a Actor) *User {
 	src, p := s.in.Source, s.in.People
-	if src.Owner == "" || p.ServiceAccount || src.Owner != p.Runner {
-		return nil
-	}
-	a := s.t.actor(ctx, s.in.Actor)
-	if a.ID == nil || a.Name == nil || a.Login == nil {
+	if src.Owner == "" || p.ServiceAccount || src.Owner != p.Runner || a.ID == nil || a.Name == nil ||
+		a.Login == nil {
 		return nil
 	}
 	return &User{ID: *a.ID, Name: *a.Name, Login: *a.Login}
