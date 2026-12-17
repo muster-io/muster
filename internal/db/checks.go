@@ -101,6 +101,10 @@ const GatewayStateLockClass int32 = 0x6d75_000c
 // re-render workers never take it.
 const LinkRulesLockClass int32 = 0x6d75_000d
 
+// TestRunStartLockClass pairs a Mattermost run's first post with a person's press that arrives before the
+// transaction creating the run has committed. The second key is hashtext of the run's public_id.
+const TestRunStartLockClass int32 = 0x6d75_000e
+
 // querier is what the checks need of the main pool or of a connection.
 type querier interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)

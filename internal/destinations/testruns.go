@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/audit"
+	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/destinations/dbgen"
 	"github.com/muster-io/muster/internal/groups"
@@ -71,6 +72,7 @@ var severityLevels = []string{"critical", "warning", "info"}
 
 // RunQueries are the queries of the runs, inside one transaction with its Audit log entry.
 type RunQueries interface {
+	LockTestRunStart(ctx context.Context, arg dbgen.LockTestRunStartParams) error
 	InsertDestinationTestRun(ctx context.Context, arg dbgen.InsertDestinationTestRunParams) (int64, error)
 	GetDestinationTestRun(ctx context.Context, arg dbgen.GetDestinationTestRunParams) (dbgen.GetDestinationTestRunRow,
 		error)
@@ -85,6 +87,10 @@ type RunQueries interface {
 	GetTestRunRoute(ctx context.Context, arg dbgen.GetTestRunRouteParams) (dbgen.GetTestRunRouteRow, error)
 	GetTestRunRouteLoudEvents(ctx context.Context, arg dbgen.GetTestRunRouteLoudEventsParams) ([]string, error)
 	GetTestRunAbsentUsers(ctx context.Context, arg dbgen.GetTestRunAbsentUsersParams) ([]int64, error)
+	GetTestRunBot(ctx context.Context, arg dbgen.GetTestRunBotParams) (string, error)
+	InsertDestinationTestPress(ctx context.Context, arg dbgen.InsertDestinationTestPressParams) error
+	ListDestinationTestPresses(ctx context.Context, arg dbgen.ListDestinationTestPressesParams) (
+		[]dbgen.ListDestinationTestPressesRow, error)
 	audit.Store
 }
 
@@ -132,13 +138,15 @@ func NewTestRuns(s *Service, store RunStore, steppers map[string]delivery.Steppe
 }
 
 // TestRun is a run as a read gives it (DestinationTestRun): its public_id, source and Severity level, the steps made —
-// and the step last tried when it failed — the step the next call makes, and when it started and when it expires.
+// and the step last tried when it failed — the step the next call makes, the presses on its Test messages that
+// reached Muster, in order (C-42.FR-5), and when it started and when it expires.
 type TestRun struct {
 	PublicID      string
 	Source        Source
 	SeverityLevel string
 	Steps         []TestRunStep
 	NextStep      string
+	Presses       []TestRunPress
 	CreatedAt     time.Time
 	ExpiresAt     time.Time
 }
@@ -146,7 +154,9 @@ type TestRun struct {
 // TestRunStep is a step made or tried (DestinationTestStepResult): its name, its requests masked, whom it would
 // mention — nil for a Quiet step — the buttons the Test message shows after it, and when it was made, on the business
 // clock. It is stored as JSON in the run's results, with State, what the Destination type's Stepper keeps after it for
-// the next step (delivery.StepOutcome.State), which no read shows.
+// the next step (delivery.StepOutcome.State), and ReplyRef, the identifier of the Thread reply it posted, by which a
+// press on that reply's buttons finds the run (C-42.FR-5). RootUpdated remembers a successful edit while the
+// Thread reply still needs a retry. None of these fields is exposed by the API.
 type TestRunStep struct {
 	Name         string                `json:"name"`
 	Requests     []delivery.TestStep   `json:"requests"`
@@ -154,6 +164,8 @@ type TestRunStep struct {
 	Buttons      []delivery.StepButton `json:"buttons"`
 	MadeAt       time.Time             `json:"made_at"`
 	State        json.RawMessage       `json:"state,omitempty"`
+	ReplyRef     string                `json:"reply_ref,omitempty"`
+	RootUpdated  bool                  `json:"root_updated,omitempty"`
 }
 
 // OK reports whether the step succeeded.
@@ -183,6 +195,7 @@ type run struct {
 	createdAt   time.Time
 	lastStepAt  time.Time
 	destination string
+	presses     []TestRunPress
 }
 
 // state is what the Stepper kept after the last step the run made, which succeeded: nil before the first. A step that
@@ -196,12 +209,15 @@ func (r run) state() json.RawMessage {
 
 // view is the run as a read gives it.
 func (r run) view() TestRun {
-	steps := r.results
+	steps, presses := r.results, r.presses
 	if steps == nil {
 		steps = []TestRunStep{}
 	}
+	if presses == nil {
+		presses = []TestRunPress{}
+	}
 	return TestRun{PublicID: r.publicID, Source: r.source, SeverityLevel: r.severity, Steps: steps,
-		NextStep: messages.TestStepName(r.stepNumber + 1), CreatedAt: r.createdAt,
+		NextStep: messages.TestStepName(r.stepNumber + 1), Presses: presses, CreatedAt: r.createdAt,
 		ExpiresAt: r.lastStepAt.Add(TestRunIdleTimeout)}
 }
 
@@ -403,13 +419,14 @@ func (t *TestRuns) stepper(ctx context.Context, publicID string) (Destination, d
 	return d, st, nil
 }
 
-// load ends the idle runs of the Organization, then reads the run runID of d.
+// load ends the idle runs of the Organization, then reads the run runID of d with its presses.
 func (t *TestRuns) load(ctx context.Context, d Destination, runID string) (run, error) {
 	id, err := publicid.Parse(publicid.DestinationTestRun, runID)
 	if err != nil {
 		return run{}, ErrRunNotFound
 	}
 	var row dbgen.GetDestinationTestRunRow
+	var presses []dbgen.ListDestinationTestPressesRow
 	var expired []dbgen.DeleteIdleDestinationTestRunsRow
 	found := true
 	err = t.store.InTx(ctx, func(q RunQueries) error {
@@ -423,6 +440,11 @@ func (t *TestRuns) load(ctx context.Context, d Destination, runID string) (run, 
 			found = false
 			return nil
 		}
+		if err != nil {
+			return err
+		}
+		presses, err = q.ListDestinationTestPresses(ctx, dbgen.ListDestinationTestPressesParams{OrgID: t.s.orgID,
+			RunID: row.ID})
 		return err
 	})
 	if err != nil {
@@ -432,7 +454,9 @@ func (t *TestRuns) load(ctx context.Context, d Destination, runID string) (run, 
 	if !found {
 		return run{}, ErrRunNotFound
 	}
-	return runOf(row, d.PublicID)
+	rn, err := runOf(row, d.PublicID)
+	rn.presses = pressesOf(presses)
+	return rn, err
 }
 
 // runOf is the run of a row of the Destination destination.
@@ -471,12 +495,14 @@ func (t *TestRuns) ended(ctx context.Context, rows []dbgen.DeleteIdleDestination
 	}
 }
 
-// madeStep is a step made or tried in the transaction that recorded it: its result, whether it ended the run, and
-// whether it was the first step and succeeded.
+// madeStep is a step made or tried in the transaction that recorded it: its result, whether it ended the run, whether
+// it was the first step and succeeded, and the Command of the button the bot pressed and the run recorded, empty for
+// none.
 type madeStep struct {
-	step  TestRunStep
-	done  bool
-	first bool
+	step    TestRunStep
+	done    bool
+	first   bool
+	pressed string
 }
 
 // make makes the next step of rn on d from the source of in through stepper, inside the transaction q that holds the
@@ -512,6 +538,12 @@ func (t *TestRuns) make(ctx, send context.Context, q RunQueries, r Requester, d 
 	}
 	would := wouldMention(d.MentionEntries, plan, in.Source.Teams, owner, absent)
 	state := rn.state()
+	if n == 1 && d.Type == TypeMattermost {
+		// Hold this until commit, including while the bot presses the button. Only people need to wait.
+		if err := q.LockTestRunStart(ctx, startLock(rn.publicID)); err != nil {
+			return madeStep{}, fmt.Errorf("lock the first post of test run %s: %w", rn.publicID, err)
+		}
+	}
 	sctx, _ := outbound.StartCheck(send, outbound.CheckTest, d.ID)
 	out, err := stepper.Step(sctx, delivery.StepInput{Destination: in.Destination, Run: rn.publicID, Step: name,
 		Source: src, People: people, Actor: groups.Actor{Kind: r.Actor.Kind, Transport: r.Transport, Person: r.Actor,
@@ -524,7 +556,7 @@ func (t *TestRuns) make(ctx, send context.Context, q RunQueries, r Requester, d 
 		state = out.State
 	}
 	res := TestRunStep{Name: name, Requests: out.Requests, WouldMention: would, Buttons: out.Buttons, MadeAt: now,
-		State: state}
+		State: state, ReplyRef: out.ReplyRef}
 	if res.Requests == nil {
 		res.Requests = []delivery.TestStep{}
 	}
@@ -532,6 +564,15 @@ func (t *TestRuns) make(ctx, send context.Context, q RunQueries, r Requester, d 
 		res.Buttons = []delivery.StepButton{}
 	}
 	next := *rn
+	if !out.OK() && plan.Root == delivery.RootEdit && plan.Reply {
+		// The retry replaces the previous result, even when it fails before another edit.
+		res.RootUpdated = len(rn.results) >= n && rn.results[n-1].RootUpdated
+		for _, req := range out.Requests {
+			if req.Name == delivery.RequestUpdate && req.OK() && req.Error == "" {
+				res.RootUpdated = true
+			}
+		}
+	}
 	next.results = append(slices.Clone(rn.results[:min(n-1, len(rn.results))]), res)
 	if out.OK() {
 		next.stepNumber, next.messageRef = n, cmp.Or(out.MessageRef, rn.messageRef)
@@ -541,8 +582,40 @@ func (t *TestRuns) make(ctx, send context.Context, q RunQueries, r Requester, d 
 	if err := t.record(ctx, q, r, d, next, res, out.Sent, made.done); err != nil {
 		return madeStep{}, err
 	}
+	if out.BotPress != "" && !made.done {
+		pressedAt := out.BotPressedAt
+		if pressedAt.IsZero() {
+			pressedAt = t.now()
+		}
+		p, err := t.botPress(ctx, q, d, next, name, out.BotPress, pressedAt)
+		if err != nil {
+			return madeStep{}, err
+		}
+		next.presses, made.pressed = append(slices.Clip(next.presses), p), p.Action
+	}
 	*rn = next
 	return made, nil
+}
+
+func startLock(run string) dbgen.LockTestRunStartParams {
+	return dbgen.LockTestRunStartParams{LockClass: db.TestRunStartLockClass, PublicID: run}
+}
+
+// botPress records, through q, the bot's own press of the button command on the Test message of rn's step, which
+// reached Muster (C-42.FR-5): it is a press of the run like a person's, by the bot of d's Connection, named by its
+// username, at now. It is written in the step's transaction, before which no press can find the run.
+func (t *TestRuns) botPress(ctx context.Context, q RunQueries, d Destination, rn run, step, command string,
+	now time.Time) (TestRunPress, error) {
+	bot, err := q.GetTestRunBot(ctx, dbgen.GetTestRunBotParams{OrgID: t.s.orgID, DestinationID: d.ID})
+	if err != nil {
+		return TestRunPress{}, fmt.Errorf("read the bot of test run %s: %w", rn.publicID, err)
+	}
+	p := TestRunPress{Person: cmp.Or(bot, "bot"), Action: command, Step: step, PressedAt: now}
+	if err := q.InsertDestinationTestPress(ctx, dbgen.InsertDestinationTestPressParams{OrgID: t.s.orgID,
+		RunID: rn.id, Step: step, Action: command, Person: p.Person, PressedAt: now}); err != nil {
+		return TestRunPress{}, fmt.Errorf("record the bot's press on test run %s: %w", rn.publicID, err)
+	}
+	return p, nil
 }
 
 // after is what follows a step once its transaction committed: its log line, the end of the run after its last step,
@@ -552,6 +625,10 @@ func (t *TestRuns) after(ctx context.Context, d Destination, rn run, made madeSt
 	defer cancel()
 	t.log(ctx, logging.DestinationTestStepMade, logging.F("destination", d.PublicID), logging.F("run", rn.publicID),
 		logging.F("step", made.step.Name), logging.F("requests", requestClasses(made.step.Requests)))
+	if made.pressed != "" {
+		t.log(ctx, logging.DestinationTestPress, logging.F("destination", d.PublicID), logging.F("run", rn.publicID),
+			logging.F("step", made.step.Name), logging.F("action", made.pressed))
+	}
 	if made.done {
 		t.log(ctx, logging.DestinationTestRunEnded, logging.F("destination", d.PublicID),
 			logging.F("run", rn.publicID), logging.F("reason", runCompleted))

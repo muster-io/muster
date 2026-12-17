@@ -4,7 +4,7 @@
  */
 
 /**
- * `message` — the Root message posted by the step `created`, or posted again by a later step once a Bridge Root message is past its bridge's edit window; `update` — an edit of it, the "update" request of an outgoing webhook; `reply_in_thread` — a Thread reply under it, the "reply in thread" request of an outgoing webhook; `pointer_reply` — the reply under a Bridge Root message posted again, which links to the new one; `event` — the event of an outgoing webhook in the events mode; `create` and `open_thread` — the "create" and "open thread" requests of an outgoing webhook in the template mode.
+ * `message` — the Root message posted by the step `created`, or posted again by a later step once a Bridge Root message is past its bridge's edit window; `update` — an edit of it, the "update" request of an outgoing webhook; `reply_in_thread` — a Thread reply under it, the "reply in thread" request of an outgoing webhook; `pointer_reply` — the reply under a Bridge Root message posted again, which links to the new one; `event` — the event of an outgoing webhook in the events mode; `create` and `open_thread` — the "create" and "open thread" requests of an outgoing webhook in the template mode; `press` — the bot's press of the first button of a Mattermost run's Root message, after the step `created` posted it, which fails no step: when it does not reach Muster, `error_code` says why and the run goes on.
  */
 export type TestRunRequestName = typeof TestRunRequestName[keyof typeof TestRunRequestName];
 
@@ -17,4 +17,5 @@ export const TestRunRequestName = {
   event: 'event',
   create: 'create',
   open_thread: 'open_thread',
+  press: 'press',
 } as const;

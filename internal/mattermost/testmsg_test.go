@@ -147,7 +147,7 @@ func newTester(t *testing.T) *testerEnv {
 	t.Helper()
 	e := newCallback(t)
 	e.conns.conn.BotUserID = fakemattermost.BotUserID
-	waits := &mattermost.PressWaits{}
+	waits := &mattermost.PressWaits{Business: e.business}
 	waits.Notify = func(_ context.Context, channel, payload string) error {
 		if channel != mattermost.TestPressChannel {
 			return errors.New("wrong channel")
@@ -214,6 +214,9 @@ func TestMattermostTest(t *testing.T) {
 	a, err := buttons.Verify(e.keys, ctx["action"].(string), ctx["key_id"].(string))
 	if err != nil || a.Subject != buttons.SubjectTest || a.PublicID != destA.PublicID || ctx["test"] == "" {
 		t.Errorf("action %+v %v %v", a, err, ctx)
+	}
+	if strings.Contains(ctx["test"].(string), ".") {
+		t.Error("a one-message test carries a run id")
 	}
 	if len(e.fake.Ephemeral()) != 0 || len(e.commands.calls) != 0 {
 		t.Errorf("the bot's press was answered %+v %+v", e.fake.Ephemeral(), e.commands.calls)
@@ -319,7 +322,7 @@ func TestMattermostTestFailures(t *testing.T) {
 		t.Error("a failed path is not an error")
 	}
 	e.src.Status, e.src.Alerts[0].Firing = messages.ColourFiring, true
-	e.tester.Path = &pressFails{inner: e.cfg.Path}
+	e.tester.Path = &pressFails{inner: e.cfg.Path, err: errors.New("db down")}
 	if _, err := e.tester.Test(t.Context(), delivery.TestInput{Destination: destA, Source: e.src}); err == nil {
 		t.Error("a failed path of the press is not an error")
 	}
@@ -335,13 +338,14 @@ func (failingPath) Do(context.Context, delivery.Subject, delivery.Op) (delivery.
 // pressFails is a path that fails its second call.
 type pressFails struct {
 	inner mattermost.Path
+	err   error
 	n     int
 }
 
 func (p *pressFails) Do(ctx context.Context, s delivery.Subject, op delivery.Op) (delivery.Outcome, error) {
 	p.n++
 	if p.n > 1 {
-		return delivery.Outcome{}, errors.New("db down")
+		return delivery.Outcome{}, p.err
 	}
 	return p.inner.Do(ctx, s, op)
 }

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/muster-io/muster/internal/accountlinks"
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/buttons"
@@ -461,6 +462,101 @@ func TestTextCommandUnknownMessage(t *testing.T) {
 	if strings.Count(got, textLine("", "acknowledge", "unknown_message", "u-bob")+"}") != 2 ||
 		!strings.Contains(got, textLine("", "still_on_it", "unknown_message", "u-bob")+"}") {
 		t.Errorf("logged %s", got)
+	}
+}
+
+// TestTextCommandOnARunTestMessage covers C-42.FR-5: a Text command — ack, resolve, a Snooze preset — in the Thread of
+// the Test message of a step-by-step test runs nothing, is recorded on the run with its Command in the button's place
+// and is answered "This is a test message; nothing was changed", in the profile language of the linked User, logged
+// with the outcome test; one in the Thread of any other unknown message is not answered, as before; a Text command in
+// the Thread of a real Root message is handled as before. A run that cannot be read fails the event, so that it comes
+// again, before the account is looked up.
+func TestTextCommandOnARunTestMessage(t *testing.T) {
+	e := newPressEnv(t)
+	runs := &runPresses{message: "t-1"}
+	e.events.Runs = runs
+	e.handle(t, e.said(t, "ev-1", "t-1", "u-bob", "ack"))
+	e.handle(t, e.said(t, "ev-2", "t-1", "u-ivan", "resolve"))
+	e.handle(t, e.said(t, "ev-3", "t-1", "u-bob", "snooze tomorrow"))
+	e.handle(t, e.said(t, "ev-4", "m9", "u-bob", "ack"))
+	e.handle(t, e.said(t, "ev-5", "m1", "u-bob", "ack"))
+	if calls := e.commands.ran(); len(calls) != 1 || calls[0].group != pressGroup {
+		t.Errorf("commands %+v", calls)
+	}
+	got := runs.handed()
+	if len(got) != 4 || got[0] != (delivery.TestPress{ConnectionID: pressConnID, Message: "t-1",
+		Action: buttons.CommandAcknowledge, IdentitySpace: accountlinks.SpaceBridge(pressConnID), ExternalID: "u-bob",
+		Name: "bob"}) || got[1].Action != buttons.CommandResolve || got[2].Action != buttons.CommandSnooze ||
+		got[3].Message != "m9" {
+		t.Errorf("handed %+v", got)
+	}
+	test := "This is a test message; nothing was changed"
+	if texts := e.texts(t); !slices.Equal(texts, []string{test, "Это тестовое сообщение; ничего не изменилось", test,
+		"Done: Acknowledged #1"}) {
+		t.Errorf("answers %q", texts)
+	}
+	log := e.log.String()
+	if !strings.Contains(log, textLine("", "acknowledge", "test", "u-bob")+"}") ||
+		!strings.Contains(log, textLine("", "snooze", "test", "u-bob")+"}") ||
+		!strings.Contains(log, textLine("", "acknowledge", "unknown_message", "u-bob")+"}") {
+		t.Errorf("logged %s", log)
+	}
+	runs.err = errors.New("the database went away")
+	if err := e.events.Handle(t.Context(), e.conn, e.said(t, "ev-6", "t-1", "u-bob", "ack")); err == nil ||
+		e.store.recorded(e.conn.ID, "ev-6") || len(e.texts(t)) != 4 {
+		t.Errorf("a run that cannot be read: %v", err)
+	}
+	if spaces := e.lookups(); len(spaces) != 1 {
+		t.Errorf("looked up %v, want only the real Command on m1", spaces)
+	}
+}
+
+// lookups are the identity spaces the Account links were looked up in, in order.
+func (e *pressEnv) lookups() []string {
+	e.links.mu.Lock()
+	defer e.links.mu.Unlock()
+	return slices.Clone(e.links.spaces)
+}
+
+// TestTextCommandOnAnotherMessageWithRuns covers C-42.FR-5 and C-22.FR-14: while step-by-step tests go on, a Text
+// command in the Thread of a message that is neither a Root message nor a run's Test message — an unknown one, or a
+// Reminder — is handed to the runs, which do not know it, and is then ignored as before: not answered, logged with the
+// outcome unknown_message, and the account never looked up, so that its Account link's last use is left as it is.
+func TestTextCommandOnAnotherMessageWithRuns(t *testing.T) {
+	e := newPressEnv(t)
+	runs := &runPresses{message: "t-1"}
+	e.events.Runs = runs
+	e.handle(t, e.said(t, "ev-1", "m9", "u-bob", "ack"))
+	e.handle(t, e.said(t, "ev-2", "r1", "u-ivan", "still on it"))
+	if got := runs.handed(); len(got) != 2 || got[0].Message != "m9" || got[1].Message != "r1" {
+		t.Errorf("handed %+v", got)
+	}
+	if len(e.answers(t)) != 0 || len(e.commands.ran()) != 0 || len(e.lookups()) != 0 {
+		t.Errorf("answers %+v, commands %+v, looked up %v", e.answers(t), e.commands.ran(), e.lookups())
+	}
+	got := e.log.String()
+	if !strings.Contains(got, textLine("", "acknowledge", "unknown_message", "u-bob")+"}") ||
+		!strings.Contains(got, textLine("", "still_on_it", "unknown_message", "u-ivan")+"}") {
+		t.Errorf("logged %s", got)
+	}
+}
+
+// TestTextCommandOnARunTestMessageReadOnly checks that answering a recorded Text command does not need a
+// second lookup, which would update the Account link's last use.
+func TestTextCommandOnARunTestMessageReadOnly(t *testing.T) {
+	e := newPressEnv(t)
+	runs := &runPresses{message: "t-1"}
+	e.events.Runs = runs
+	e.links.err = errors.New("unexpected lookup")
+	e.handle(t, e.said(t, "ev-1", "t-1", "u-ivan", "ack"))
+	if got := runs.handed(); len(got) != 1 || got[0].Message != "t-1" || !e.store.recorded(e.conn.ID, "ev-1") {
+		t.Errorf("handed %+v", got)
+	}
+	if texts := e.texts(t); !slices.Equal(texts, []string{"Это тестовое сообщение; ничего не изменилось"}) {
+		t.Errorf("answers %q", texts)
+	}
+	if len(e.lookups()) != 0 || len(e.commands.ran()) != 0 {
+		t.Errorf("lookups %v, commands %+v", e.lookups(), e.commands.ran())
 	}
 }
 

@@ -2765,18 +2765,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (68)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (69)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":68`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":69`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":68`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":69`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2792,10 +2792,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (68)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (69)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":68`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":69`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -7135,6 +7135,88 @@ func TestIntegrationDestinationTestRuns(t *testing.T) {
 		}
 		e.step(t, 1)
 		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != destinationTestRunsVersion || tables(t) != 1 {
+			t.Errorf("up again: version %d, dirty %v, %v, %d tables", v, dirty, err, tables(t))
+		}
+	})
+}
+
+// destinationTestPressesVersion is the migration that adds destination_test_presses.
+const destinationTestPressesVersion = 69
+
+// TestIntegrationDestinationTestPresses runs 0069: up adds the empty destination_test_presses with its CHECKs — a step
+// of a run, an action, a person — and its index; a press goes with its run, and with it with its Destination's row;
+// down drops the table and leaves the runs; up again works.
+func TestIntegrationDestinationTestPresses(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, versionBefore(t, destinationTestPressesVersion))
+		e.exec(t, `INSERT INTO connections (org_id, public_id, type, name, mattermost_server_url, bot_token_ciphertext,
+			bot_token_key_id, bot_token_updated_at, limiter_limit, limiter_per_seconds, created_at, updated_at)
+			SELECT id, 'CN0000000000M1', 'mattermost', 'mm', 'http://mm', '\x00', 'k1', '2026-12-01', 1, 1,
+				'2026-12-01', '2026-12-01'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO destinations (org_id, public_id, type, name, connection_id, mattermost_team_id,
+			mattermost_channel_id, mentions, limiter_limit, limiter_per_seconds, health, created_at, updated_at)
+			SELECT org_id, 'DS0000000000M1', 'mattermost', 'mm', id, 'team', 'alerts', '{}', 1, 1, 'healthy',
+				'2026-12-01', '2026-12-01'
+			FROM connections`)
+		e.exec(t, `INSERT INTO users (org_id, public_id, login, name, role, source, status, created_at, updated_at)
+			SELECT id, 'SR0000000000A1', 'anna', 'Anna', 'admin', 'local', 'active', '2026-12-01', '2026-12-01'
+			FROM organizations`)
+		for _, id := range []string{"DT0000000000A1", "DT0000000000A2"} {
+			e.exec(t, `INSERT INTO destination_test_runs (org_id, public_id, destination_id, created_by_user_id,
+				source, severity_level, step_number, message_ref, created_at, last_step_at)
+				SELECT d.org_id, '`+id+`', d.id, u.id, '{"kind":"example"}', 'critical', 1, 'post-`+id+`',
+					'2026-12-01', '2026-12-01'
+				FROM destinations d, users u`)
+		}
+		tables := func(t *testing.T) int {
+			t.Helper()
+			return e.count(t, `SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()
+				AND tablename = 'destination_test_presses'`)
+		}
+		press := func(run, step, action, person, user string) string {
+			return `INSERT INTO destination_test_presses (org_id, run_id, step, action, person, user_id, pressed_at)
+				SELECT r.org_id, r.id, '` + step + `', '` + action + `', '` + person + `', ` + user + `, '2026-12-01'
+				FROM destination_test_runs r WHERE r.public_id = '` + run + `'`
+		}
+		if got := tables(t); got != 0 {
+			t.Fatalf("before 0069: %d tables destination_test_presses", got)
+		}
+		e.step(t, 1)
+		if got := tables(t); got != 1 || e.count(t, `SELECT count(*) FROM pg_indexes
+			WHERE tablename = 'destination_test_presses' AND indexname = 'destination_test_presses_run_idx'`) != 1 {
+			t.Errorf("after up: %d tables, without the index of the runs", got)
+		}
+		e.exec(t, press("DT0000000000A1", "created", "acknowledge", "muster-bot", "NULL"))
+		e.exec(t, press("DT0000000000A1", "reminder", "still_on_it", "anna", "(SELECT id FROM users)"))
+		e.exec(t, press("DT0000000000A2", "created", "resolve", "ivan", "NULL"))
+		for name, sql := range map[string]string{
+			"an unknown step": press("DT0000000000A1", "escalate", "acknowledge", "ivan", "NULL"),
+			"an empty action": press("DT0000000000A1", "created", "", "ivan", "NULL"),
+			"an empty person": press("DT0000000000A1", "created", "acknowledge", "", "NULL"),
+			"an unknown User": press("DT0000000000A1", "created", "acknowledge", "ivan", "-1"),
+			"no run": `INSERT INTO destination_test_presses (org_id, run_id, step, action, person, pressed_at)
+				SELECT id, -1, 'created', 'acknowledge', 'ivan', '2026-12-01' FROM organizations`,
+		} {
+			if _, err := e.d.Pool.Exec(t.Context(), sql); err == nil {
+				t.Errorf("after up: %s was written", name)
+			}
+		}
+		e.exec(t, `DELETE FROM destination_test_runs WHERE public_id = 'DT0000000000A1'`)
+		if got := e.count(t, `SELECT count(*) FROM destination_test_presses`); got != 1 {
+			t.Errorf("after a run went: %d presses, want the other run's 1", got)
+		}
+		e.exec(t, `DELETE FROM destinations`)
+		if got := e.count(t, `SELECT count(*) FROM destination_test_presses`); got != 0 {
+			t.Errorf("after the destination's row went: %d presses", got)
+		}
+		e.step(t, -1)
+		if got := tables(t); got != 0 || e.count(t, `SELECT count(*) FROM pg_tables
+			WHERE schemaname = current_schema() AND tablename = 'destination_test_runs'`) != 1 {
+			t.Errorf("after down: %d tables destination_test_presses, or the runs went", got)
+		}
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != destinationTestPressesVersion || tables(t) != 1 {
 			t.Errorf("up again: version %d, dirty %v, %v, %d tables", v, dirty, err, tables(t))
 		}
 	})

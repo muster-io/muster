@@ -53,13 +53,17 @@ func TestStepPlans(t *testing.T) {
 	}
 }
 
-// TestStepOutcome is C-42.FR-3 and FR-10: a step succeeded when it had requests and each did; a request left unless
-// it was limited or refused by the outbound address policy, which is what a stepper records as sent.
+// TestStepOutcome is C-42.FR-3 and FR-10: a step succeeded when it had requests and each did, the bot's press of a
+// Mattermost run's Root message aside, which fails no step (C-42.FR-5) — though a press alone is no step that
+// succeeded; a request left unless it was limited or refused by the outbound address policy, which is what a stepper
+// records as sent.
 func TestStepOutcome(t *testing.T) {
 	ok := delivery.TestStep{Name: delivery.RequestUpdate, ErrorClass: delivery.ClassNone}
 	failed := delivery.TestStep{Name: delivery.RequestReply, ErrorClass: "transient"}
 	limited := delivery.TestStep{Name: delivery.RequestMessage, ErrorClass: delivery.ClassLimited}
 	blocked := delivery.TestStep{Name: delivery.RequestMessage, ErrorClass: delivery.ClassBlocked}
+	notReached := delivery.TestStep{Name: delivery.RequestPress, ErrorClass: "unknown",
+		ErrorCode: delivery.CodePressNotReached}
 	cases := []struct {
 		requests []delivery.TestStep
 		ok       bool
@@ -68,6 +72,8 @@ func TestStepOutcome(t *testing.T) {
 		{[]delivery.TestStep{ok}, true},
 		{[]delivery.TestStep{ok, failed}, false},
 		{[]delivery.TestStep{limited}, false},
+		{[]delivery.TestStep{ok, notReached}, true},
+		{[]delivery.TestStep{limited, notReached}, false},
 	}
 	for i, c := range cases {
 		if o := (delivery.StepOutcome{Requests: c.requests}); o.OK() != c.ok {

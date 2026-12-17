@@ -4,6 +4,8 @@
 package mattermost_test
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -43,7 +45,7 @@ func (e *stepperEnv) step(t *testing.T, step, would string) delivery.StepOutcome
 		t.Fatal(err)
 	}
 	out, err := e.stepper.Step(t.Context(), delivery.StepInput{Destination: destA, Step: step, Source: src,
-		People: e.people, MessageRef: e.ref, WouldMention: would})
+		Run: "DTAAAAAAAAAAA1", Now: press0, People: e.people, MessageRef: e.ref, WouldMention: would})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,6 +186,108 @@ func findPost(posts []fakemattermost.RecordedPost, id string) (fakemattermost.Re
 	return fakemattermost.RecordedPost{}, false
 }
 
+// TestMattermostStepBotPress is C-42.FR-5 against the fake server: once the step created posted the Root message, the
+// bot presses its first button through POST /api/v4/posts/{post_id}/actions/{action_id}, as the Destination test does;
+// the press reaches the callback, which answers it with nothing and runs no Command, and the step's BotPress is the
+// button's Command; no later step presses, and the Reminder's Thread reply is the step's ReplyRef. When the server
+// answers "Action integration error", the press says what to do about AllowedUntrustedInternalConnections and fails
+// no step; a Connection whose bot no check learned does not press; without Waits nothing is pressed.
+func TestMattermostStepBotPress(t *testing.T) {
+	e := newStepper(t)
+	e.stepper.Waits = e.waits
+	// The step started at press0. The callback sees a later time, and the notification arrives later still.
+	pressedAt := press0.Add(7*time.Second + time.Millisecond)
+	e.business.Set(pressedAt)
+	notify := e.waits.Notify
+	e.waits.Notify = func(ctx context.Context, channel, payload string) error {
+		e.business.Advance(time.Second)
+		nonce, _, _ := strings.Cut(payload, " ")
+		e.waits.Arrived(nonce + " invalid-time") // a malformed notification must not end the wait
+		return notify(ctx, channel, payload)
+	}
+	out := e.step(t, messages.StepCreated, "")
+	if names(out) != "message:none,press:none" || !out.OK() || out.BotPress != buttons.CommandAcknowledge {
+		t.Fatalf("created %s, bot press %q", names(out), out.BotPress)
+	}
+	if !out.BotPressedAt.Equal(pressedAt) {
+		t.Errorf("bot pressed at %v, want %v", out.BotPressedAt, pressedAt)
+	}
+	for _, action := range attachmentOf(t, e.fake.Posts()[0])["actions"].([]any) {
+		c := action.(map[string]any)["integration"].(map[string]any)["context"].(map[string]any)
+		nonce, run, _ := strings.Cut(c["test"].(string), ".")
+		if nonce == "" || run != "DTAAAAAAAAAAA1" {
+			t.Error("button lacks the nonce and run id")
+		}
+	}
+	press := out.Requests[1]
+	if press.Request == nil || !strings.HasSuffix(press.Request.URL, "/api/v4/posts/"+e.ref+"/actions/ack") ||
+		press.ResponseStatus != http.StatusOK || press.ErrorCode != "" ||
+		press.Request.Headers[0][1] != "Bearer [redacted]" {
+		t.Errorf("press %+v", press)
+	}
+	if len(e.fake.Ephemeral()) != 0 || len(e.commands.calls) != 0 {
+		t.Errorf("the bot's press was answered %+v or ran %+v", e.fake.Ephemeral(), e.commands.calls)
+	}
+	for _, step := range messages.TestRunSteps[1:4] {
+		out = e.step(t, step, "")
+		if strings.Contains(names(out), "press") || out.BotPress != "" {
+			t.Errorf("%s pressed: %s", step, names(out))
+		}
+	}
+	posts := e.fake.Posts()
+	if last := posts[len(posts)-1]; out.ReplyRef == "" || out.ReplyRef != last.ID || last.RootID != e.ref {
+		t.Errorf("reminder reply ref %q, last post %+v", out.ReplyRef, last)
+	}
+	e.ref = ""
+	e.fake.SetAllowedUntrustedInternalConnections("")
+	out = e.step(t, messages.StepCreated, "")
+	if names(out) != "message:none,press:unknown" || !out.OK() || out.BotPress != "" ||
+		out.Requests[1].ErrorCode != "press_not_reached" || out.Requests[1].ResponseStatus != http.StatusBadRequest ||
+		!strings.Contains(out.Requests[1].Error, "ServiceSettings.AllowedUntrustedInternalConnections") {
+		t.Errorf("action integration error %s %+v", names(out), out.Requests)
+	}
+	tg := e.targets.byID[destA.ID]
+	tg.BotUserID = ""
+	e.targets.byID[destA.ID] = tg
+	e.ref = ""
+	out = e.step(t, messages.StepCreated, "")
+	if names(out) != "message:none,press:unknown" || !out.OK() || out.Requests[1].ErrorCode != "bot_unknown" ||
+		out.Requests[1].Request != nil {
+		t.Errorf("bot unknown %s %+v", names(out), out.Requests)
+	}
+	e.stepper.Waits, e.ref = nil, ""
+	if out = e.step(t, messages.StepCreated, ""); names(out) != "message:none" {
+		t.Errorf("without waits %s", names(out))
+	}
+}
+
+// TestMattermostStepPressPathFailure checks that a cancellation or a database failure after posting the Root message
+// leaves that post on the run, with a masked press failure and no recorded press.
+func TestMattermostStepPressPathFailure(t *testing.T) {
+	for name, err := range map[string]error{
+		"cancelled": errors.Join(context.Canceled, errors.New("private error "+token)),
+		"database":  errors.New("private error " + token),
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newStepper(t)
+			e.stepper.Waits = e.waits
+			e.stepper.Path = &pressFails{inner: e.cfg.Path, err: err}
+			out := e.step(t, messages.StepCreated, "")
+			posts := e.fake.Posts()
+			if names(out) != "message:none,press:unknown" || !out.OK() || !out.Sent || len(posts) != 1 ||
+				out.MessageRef == "" || out.MessageRef != posts[0].ID || out.BotPress != "" || !out.BotPressedAt.IsZero() {
+				t.Fatalf("created %s, sent %t, ref %q, bot press %q", names(out), out.Sent, out.MessageRef, out.BotPress)
+			}
+			press := out.Requests[1]
+			shown, _ := json.Marshal(press)
+			if press.Error == "" || press.Request == nil || press.Request.Headers[0][1] != "Bearer [redacted]" ||
+				strings.Contains(string(shown), token) || strings.Contains(string(shown), "private error") {
+				t.Error("the press lacks a masked request and safe error")
+			}
+		})
+	}
+}
+
 // TestMattermostStepButtons is C-42.FR-5: the buttons of the Test message are those its status shows from the
 // Destination's button set, and the presses on them are signed for the test of the Destination.
 func TestMattermostStepButtons(t *testing.T) {
@@ -247,5 +351,33 @@ func TestMattermostStepFailures(t *testing.T) {
 	if _, err := e.stepper.Step(t.Context(), delivery.StepInput{Destination: destA, Step: "press", Source: src}); err ==
 		nil {
 		t.Error("an unknown step was made")
+	}
+}
+
+// lostActionResponse delivers the callback, then loses the response to the bot's action.
+type lostActionResponse struct {
+	inner mattermost.Path
+	calls int
+}
+
+func (p *lostActionResponse) Do(ctx context.Context, s delivery.Subject, op delivery.Op) (delivery.Outcome, error) {
+	p.calls++
+	out, err := p.inner.Do(ctx, s, op)
+	if p.calls == 2 && err == nil && out.Kind == delivery.OutcomeOK {
+		return delivery.Outcome{Kind: delivery.OutcomeTransient}, nil
+	}
+	return out, err
+}
+
+func TestMattermostStepLostActionResponse(t *testing.T) {
+	e := newStepper(t)
+	e.stepper.Waits = e.waits
+	e.stepper.Path = &lostActionResponse{inner: e.cfg.Path}
+	at := press0.Add(3 * time.Second)
+	e.business.Set(at)
+	out := e.step(t, messages.StepCreated, "")
+	if names(out) != "message:none,press:transient" || !out.OK() || out.BotPress != buttons.CommandAcknowledge ||
+		!out.BotPressedAt.Equal(at) || out.Requests[1].ErrorCode != "" {
+		t.Fatalf("requests %s, press %q at %v", names(out), out.BotPress, out.BotPressedAt)
 	}
 }

@@ -970,6 +970,36 @@ func (e DestinationPreviewItemName) Valid() bool {
 	}
 }
 
+// Defines values for DestinationTestPressAction.
+const (
+	DestinationTestPressActionAcknowledge   DestinationTestPressAction = "acknowledge"
+	DestinationTestPressActionResolve       DestinationTestPressAction = "resolve"
+	DestinationTestPressActionSnooze        DestinationTestPressAction = "snooze"
+	DestinationTestPressActionStillOnIt     DestinationTestPressAction = "still_on_it"
+	DestinationTestPressActionUnacknowledge DestinationTestPressAction = "unacknowledge"
+	DestinationTestPressActionUnsnooze      DestinationTestPressAction = "unsnooze"
+)
+
+// Valid indicates whether the value is a known member of the DestinationTestPressAction enum.
+func (e DestinationTestPressAction) Valid() bool {
+	switch e {
+	case DestinationTestPressActionAcknowledge:
+		return true
+	case DestinationTestPressActionResolve:
+		return true
+	case DestinationTestPressActionSnooze:
+		return true
+	case DestinationTestPressActionStillOnIt:
+		return true
+	case DestinationTestPressActionUnacknowledge:
+		return true
+	case DestinationTestPressActionUnsnooze:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DestinationType.
 const (
 	DestinationTypeBridge     DestinationType = "bridge"
@@ -4262,6 +4292,7 @@ const (
 	TestRunRequestNameMessage       TestRunRequestName = "message"
 	TestRunRequestNameOpenThread    TestRunRequestName = "open_thread"
 	TestRunRequestNamePointerReply  TestRunRequestName = "pointer_reply"
+	TestRunRequestNamePress         TestRunRequestName = "press"
 	TestRunRequestNameReplyInThread TestRunRequestName = "reply_in_thread"
 	TestRunRequestNameUpdate        TestRunRequestName = "update"
 )
@@ -4278,6 +4309,8 @@ func (e TestRunRequestName) Valid() bool {
 	case TestRunRequestNameOpenThread:
 		return true
 	case TestRunRequestNamePointerReply:
+		return true
+	case TestRunRequestNamePress:
 		return true
 	case TestRunRequestNameReplyInThread:
 		return true
@@ -6705,16 +6738,26 @@ type DestinationSecretList struct {
 	Items []DestinationSecret `json:"items"`
 }
 
-// DestinationTestPress A press on a Test message of the run that reached Muster (C-42.FR-5).
+// DestinationTestPress A press on a button of a Test message of the run that reached Muster, or a Text command in the Thread of a Bridge run's Test message (C-42.FR-5). It changed nothing and was answered privately "This is a test message; nothing was changed".
 type DestinationTestPress struct {
-	At time.Time `json:"at"`
+	// Action The Command of the button pressed, or of the Text command.
+	Action DestinationTestPressAction `json:"action"`
 
-	// Button The command of the button pressed.
-	Button string `json:"button"`
-
-	// Person Who pressed, as the messenger names them.
+	// Person Who pressed — the User's login when the account has an Account link, else the messenger's own name of the person, such as a Mattermost username; for the press a Mattermost run makes itself, the bot's username. Untrusted text; render as plain text.
 	Person string `json:"person"`
+
+	// PressedAt When the press reached Muster, on the business clock.
+	PressedAt time.Time `json:"pressed_at"`
+
+	// Step The step whose message was pressed — the step the Root message showed, or the step whose Thread reply carries the button, the Reminder's.
+	Step TestRunStepName `json:"step"`
+
+	// User The User the account that pressed is linked to; null without an Account link.
+	User nullable.Nullable[EntityRef] `json:"user"`
 }
+
+// DestinationTestPressAction The Command of the button pressed, or of the Text command.
+type DestinationTestPressAction string
 
 // DestinationTestRequest defines model for DestinationTestRequest.
 type DestinationTestRequest struct {
@@ -6751,7 +6794,7 @@ type DestinationTestRun struct {
 	// NextStep The step the next call of `createDestinationTestRunStep` makes; a run whose last step was made has ended.
 	NextStep TestRunStepName `json:"next_step"`
 
-	// Presses The presses on the run's Test messages that reached Muster, in order; empty in this build.
+	// Presses The presses on the run's Test messages that reached Muster, in order, while the run lives — by anyone in the messenger, and the bot's own press of the first button of a Mattermost run's first step; the proof that presses reach Muster, also for a Slack or a Bridge Destination, whose bot cannot press its own button. A press whose run has ended is answered and recorded nowhere.
 	Presses       []DestinationTestPress `json:"presses"`
 	SeverityLevel SeverityLevel          `json:"severity_level"`
 	Source        TestSource             `json:"source"`
@@ -6777,7 +6820,7 @@ type DestinationTestStepResult struct {
 	// Name A step of a step-by-step test, in their order (C-42.FR-2): `created` — the Root message, Loud; `new_alert` — a second Alert joins, Loud: an edit and a Thread reply; `acknowledge` — by the person who runs the test as the Owner, or by "Example person" when a Service account runs it: an edit; `reminder` — a Thread reply to the Owner with "Still on it" and "Unack", Loud; `takeover` — by "Example person" ("Second example person" for a Service account), Loud: an edit and a Thread reply; `snooze` — for the first Snooze duration of the Destination's button set, or 1 hour: an edit; `resolve` — by the person who runs the test: an edit; `unresolve` — Firing again without an Owner: an edit.
 	Name TestRunStepName `json:"name"`
 
-	// Requests Each request of the step, in order, with Secrets, the Signing secret and tokens masked and the answer truncated and masked. The step failed when one of them has an `error_class` other than `none`.
+	// Requests Each request of the step, in order, with Secrets, the Signing secret and tokens masked and the answer truncated and masked. The step failed when one of them other than `press` has an `error_class` other than `none`.
 	Requests []TestRunRequest `json:"requests"`
 
 	// WouldMention Whom the step would mention; null for a Quiet step.
@@ -8607,7 +8650,7 @@ type NullableSeverityCondition string
 // NullableStatusChangeReason The stable code of the reason of an automatic status change: why the Alert that resolved the Alert Group resolved (`resolved`, `gone`, `stale`, `integration_deleted`), why the Owner was released (`owner_disabled`, `owner_deleted`), `reminders_unanswered` when nobody answered the last two Reminders and the Alert Group was unacknowledged automatically, `minimum_severity` when the Severity level was raised by the Minimum severity of the Route, or `new_alerts` ("New Alerts arrived") when new Alerts removed the acknowledgement where the Route says so. Null when the entry has no reason or its reason has no code.
 type NullableStatusChangeReason string
 
-// NullableTestStepErrorCode What failed in a step where `error_class` does not tell it, for the `press` step of a Mattermost Destination: `press_not_reached` — the bot pressed the button, but the press did not reach Muster's callback; `error` names the host of `MUSTER_INGEST_URL` to add to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server; `bot_unknown` — no Connection check has learned the bot yet, so it did not press; run the Connection check, then test again. Null otherwise.
+// NullableTestStepErrorCode What failed in a step where `error_class` does not tell it, for the `press` step of a Mattermost Destination, and the `press` request of a Mattermost run's first step: `press_not_reached` — the bot pressed the button, but the press did not reach Muster's callback; `error` names the host of `MUSTER_INGEST_URL` to add to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server; `bot_unknown` — no Connection check has learned the bot yet, so it did not press; run the Connection check, then test again. Null otherwise.
 type NullableTestStepErrorCode string
 
 // ObjectMaintenance The maintenance of an Integration, a Route or a Team (C-34.FR-21).
@@ -11489,10 +11532,13 @@ type TestRunRequest struct {
 	// ErrorClass How a delivery attempt ended. `limited`: no limiter token was free within `delivery.interactive_budget`, so nothing was sent (a test only; the attempt did not reach the remote side).
 	ErrorClass DeliveryErrorClass `json:"error_class"`
 
+	// ErrorCode What failed in a step where `error_class` does not tell it, for the `press` step of a Mattermost Destination, and the `press` request of a Mattermost run's first step: `press_not_reached` — the bot pressed the button, but the press did not reach Muster's callback; `error` names the host of `MUSTER_INGEST_URL` to add to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server; `bot_unknown` — no Connection check has learned the bot yet, so it did not press; run the Connection check, then test again. Null otherwise.
+	ErrorCode nullable.Nullable[NullableTestStepErrorCode] `json:"error_code,omitempty"`
+
 	// Extracted The values the extraction rules of an outgoing webhook's "create" or "open thread" request found in its answer, which the later steps of the run read as delivery's requests do; masked.
 	Extracted *map[string]string `json:"extracted,omitempty"`
 
-	// Name `message` — the Root message posted by the step `created`, or posted again by a later step once a Bridge Root message is past its bridge's edit window; `update` — an edit of it, the "update" request of an outgoing webhook; `reply_in_thread` — a Thread reply under it, the "reply in thread" request of an outgoing webhook; `pointer_reply` — the reply under a Bridge Root message posted again, which links to the new one; `event` — the event of an outgoing webhook in the events mode; `create` and `open_thread` — the "create" and "open thread" requests of an outgoing webhook in the template mode.
+	// Name `message` — the Root message posted by the step `created`, or posted again by a later step once a Bridge Root message is past its bridge's edit window; `update` — an edit of it, the "update" request of an outgoing webhook; `reply_in_thread` — a Thread reply under it, the "reply in thread" request of an outgoing webhook; `pointer_reply` — the reply under a Bridge Root message posted again, which links to the new one; `event` — the event of an outgoing webhook in the events mode; `create` and `open_thread` — the "create" and "open thread" requests of an outgoing webhook in the template mode; `press` — the bot's press of the first button of a Mattermost run's Root message, after the step `created` posted it, which fails no step: when it does not reach Muster, `error_code` says why and the run goes on.
 	Name TestRunRequestName `json:"name"`
 
 	// Request A request as it would be or was sent, with Secrets, the Signing secret and tokens masked.
@@ -11503,7 +11549,7 @@ type TestRunRequest struct {
 	ResponseStatus nullable.Nullable[int]    `json:"response_status,omitempty"`
 }
 
-// TestRunRequestName `message` — the Root message posted by the step `created`, or posted again by a later step once a Bridge Root message is past its bridge's edit window; `update` — an edit of it, the "update" request of an outgoing webhook; `reply_in_thread` — a Thread reply under it, the "reply in thread" request of an outgoing webhook; `pointer_reply` — the reply under a Bridge Root message posted again, which links to the new one; `event` — the event of an outgoing webhook in the events mode; `create` and `open_thread` — the "create" and "open thread" requests of an outgoing webhook in the template mode.
+// TestRunRequestName `message` — the Root message posted by the step `created`, or posted again by a later step once a Bridge Root message is past its bridge's edit window; `update` — an edit of it, the "update" request of an outgoing webhook; `reply_in_thread` — a Thread reply under it, the "reply in thread" request of an outgoing webhook; `pointer_reply` — the reply under a Bridge Root message posted again, which links to the new one; `event` — the event of an outgoing webhook in the events mode; `create` and `open_thread` — the "create" and "open thread" requests of an outgoing webhook in the template mode; `press` — the bot's press of the first button of a Mattermost run's Root message, after the step `created` posted it, which fails no step: when it does not reach Muster, `error_code` says why and the run goes on.
 type TestRunRequestName string
 
 // TestRunStepName A step of a step-by-step test, in their order (C-42.FR-2): `created` — the Root message, Loud; `new_alert` — a second Alert joins, Loud: an edit and a Thread reply; `acknowledge` — by the person who runs the test as the Owner, or by "Example person" when a Service account runs it: an edit; `reminder` — a Thread reply to the Owner with "Still on it" and "Unack", Loud; `takeover` — by "Example person" ("Second example person" for a Service account), Loud: an edit and a Thread reply; `snooze` — for the first Snooze duration of the Destination's button set, or 1 hour: an edit; `resolve` — by the person who runs the test: an edit; `unresolve` — Firing again without an Owner: an edit.
@@ -11529,7 +11575,7 @@ type TestStep struct {
 	// ErrorClass How a delivery attempt ended. `limited`: no limiter token was free within `delivery.interactive_budget`, so nothing was sent (a test only; the attempt did not reach the remote side).
 	ErrorClass DeliveryErrorClass `json:"error_class"`
 
-	// ErrorCode What failed in a step where `error_class` does not tell it, for the `press` step of a Mattermost Destination: `press_not_reached` — the bot pressed the button, but the press did not reach Muster's callback; `error` names the host of `MUSTER_INGEST_URL` to add to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server; `bot_unknown` — no Connection check has learned the bot yet, so it did not press; run the Connection check, then test again. Null otherwise.
+	// ErrorCode What failed in a step where `error_class` does not tell it, for the `press` step of a Mattermost Destination, and the `press` request of a Mattermost run's first step: `press_not_reached` — the bot pressed the button, but the press did not reach Muster's callback; `error` names the host of `MUSTER_INGEST_URL` to add to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server; `bot_unknown` — no Connection check has learned the bot yet, so it did not press; run the Connection check, then test again. Null otherwise.
 	ErrorCode nullable.Nullable[NullableTestStepErrorCode] `json:"error_code,omitempty"`
 	Extracted *map[string]string                           `json:"extracted,omitempty"`
 
