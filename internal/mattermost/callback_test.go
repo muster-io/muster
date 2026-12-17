@@ -1364,9 +1364,10 @@ func TestPressRunTestMessage(t *testing.T) {
 			}
 		}
 		answered(t, e.press(t, http.MethodPost, connectionPublicID, e.testBody(fakemattermost.BobUserID, alerts, id,
-			kid, "")))
+			kid, "nonce.DTAAAAAAAAAAA1")))
 		pressed := delivery.TestPress{ConnectionID: connID, Destination: destA.PublicID, Message: "post-test",
-			Action: buttons.CommandResolve, IdentitySpace: accountlinks.SpaceMattermost(connID),
+			StartingRun: "DTAAAAAAAAAAA1",
+			Action:      buttons.CommandResolve, IdentitySpace: accountlinks.SpaceMattermost(connID),
 			ExternalID: fakemattermost.BobUserID, Name: "someone"}
 		if l := e.last(t); l["outcome"] != "test" || l["command"] != buttons.CommandResolve || l["error"] != nil ||
 			len(e.commands.calls) != 0 || len(runs.got) != 1 || runs.got[0] != pressed {

@@ -1385,11 +1385,12 @@ func (s *probeSnapshots) Store(context.Context, ingest.Received) (ingest.Stored,
 
 // probeMattermost pushes the bot token (secret 0) and the proxy password (secret 1) of a Mattermost Connection through
 // its creation, the Connection check, the channel list and the Destination check, against a stand-in server that
-// answers every call with the token and the Authorization header in its error, directly and through a SOCKS5 proxy
+// echoes the token and the Authorization header in its errors, directly and through a SOCKS5 proxy
 // that refuses the password; sends button presses to the callback of the Connection, whose ephemeral posts the
 // server refuses and whose answers carry their text instead; publishes, edits, replies and checks through the adapter
-// and runs the checks of muster doctor against the same server; and builds a client whose proxy, with a password
-// (secret 2), is refused.
+// and runs the checks of muster doctor against the same server. Only the first step of a test run succeeds: the
+// server echoes the post with its buttons and answers the bot's action with the token, a secret and a key id.
+// The probe also builds a client whose proxy, with a password (secret 2), is refused.
 func probeMattermost(ctx context.Context, secrets []string, log io.Writer) error {
 	logger := logging.New(log, logging.LevelInfo)
 	now := time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
@@ -1411,9 +1412,33 @@ func probeMattermost(ctx context.Context, secrets []string, log io.Writer) error
 	if err != nil {
 		return err
 	}
+	waits := &mattermost.PressWaits{Business: clocks.Business}
+	waits.Notify = func(_ context.Context, _, payload string) error {
+		waits.Arrived(payload)
+		return nil
+	}
+	var nonce atomic.Pointer[string]
+	run := regexp.MustCompile(`"test":"([A-Za-z0-9_-]+\.DTAAAAAAAAAAA1)"`)
 	srv := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(
 		func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/v4/posts":
+				body, _ := io.ReadAll(r.Body)
+				if m := run.FindSubmatch(body); m != nil && probeSecretMember.Match(body) {
+					nonce.Store(new(string(m[1])))
+					w.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": "probe-post", "echo": json.RawMessage(body),
+						"authorization": r.Header.Get("Authorization")})
+					return
+				}
+			case "/api/v4/posts/probe-post/actions/ack":
+				if n := nonce.Load(); n != nil && waits.Pressed(r.Context(), *n) == nil {
+					_ = json.NewEncoder(w).Encode(map[string]string{"authorization": r.Header.Get("Authorization"),
+						"secret": secrets[1], "key_id": secrets[2]})
+					return
+				}
+			}
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = fmt.Fprintf(w, `{"id":"api.context.session_expired.app_error","message":%q,"status_code":401}`, //nolint:gosec // G705: a stand-in server that echoes the token on purpose
 				"invalid token "+secrets[0]+" "+r.Header.Get("Authorization"))
@@ -1466,7 +1491,7 @@ func probeMattermost(ctx context.Context, secrets []string, log io.Writer) error
 		errs = append(errs, errors.New(g.ID+" "+g.Name+" "+g.DisplayName))
 	}
 	errs = append(errs, probePresses(ctx, svc, k, clocks, log, c.PublicID), probeAdapter(ctx, svc, k, store, clocks,
-		c.PublicID))
+		c.PublicID, waits))
 	checked, err := svc.CheckChannel(ctx, destinations.ChannelCheck{Connection: c.PublicID, TeamID: "t",
 		ChannelID: "c"})
 	errs = append(errs, err)
@@ -1780,7 +1805,7 @@ func (probeRefresher) RefreshButtons(context.Context, int64, int64) (bool, error
 // the Destination test and the preview, carry callback secrets, which are not planted secrets: the probe looks for
 // the secret of its button and for any unmasked secret member in what it returns itself.
 func probeAdapter(ctx context.Context, svc *connections.Service, k *keyring.Keyring, store *probeConnections,
-	clocks clock.Clocks, publicID string) error {
+	clocks clock.Clocks, publicID string, waits *mattermost.PressWaits) error {
 	a := &mattermost.Adapter{Targets: svc, PublicURL: "http://localhost:8080", IngestURL: "http://localhost:8081",
 		Version: "v0.0.0", Keys: k}
 	conn := int64(1)
@@ -1804,10 +1829,25 @@ func probeAdapter(ctx context.Context, svc *connections.Service, k *keyring.Keyr
 	o := a.Check(ctx, delivery.Call{Class: outbound.ClassDelivery, Destination: dest})
 	errs = append(errs, errors.New(string(o.Error)))
 	// A Destination test and a preview (C-16.FR-2): the token never shows in their requests, responses or errors.
-	tester := &mattermost.Tester{Adapter: a, Path: path, Renderer: probeRenderer(clocks),
-		Waits:  &mattermost.PressWaits{Notify: func(context.Context, string, string) error { return nil }},
-		Budget: time.Second, Real: clocks.Real}
+	renderer := messages.New(messages.Config{OrgID: 1, PublicURL: a.PublicURL, Business: clocks.Business,
+		Real: clocks.Real, Keys: k, Log: logging.New(io.Discard, logging.LevelInfo)})
+	tester := &mattermost.Tester{Adapter: a, Path: path, Renderer: renderer, Waits: waits, Budget: time.Second,
+		Real: clocks.Real}
 	errs = append(errs, probeTester(ctx, tester, dest))
+	// C-42.FR-5: exercise both requests and check their masked results, including the successful action response.
+	stepper := &mattermost.Stepper{Adapter: a, Path: path, Renderer: renderer, Waits: waits, Budget: time.Second,
+		Real: clocks.Real}
+	step, err := stepper.Step(ctx, delivery.StepInput{Destination: dest, Run: "DTAAAAAAAAAAA1",
+		Step: messages.StepCreated, Source: probeTestInput(dest).Source, Now: clocks.Business.Now()})
+	shown, marshalErr := json.Marshal(step)
+	errs = append(errs, err, marshalErr, errors.New(string(shown)))
+	if len(step.Requests) != 2 || step.BotPress != buttons.CommandAcknowledge ||
+		step.Requests[1].Name != delivery.RequestPress || step.Requests[1].ResponseBody == nil {
+		errs = append(errs, &probeIncomplete{"the Mattermost test run did not post and press its first button"})
+	}
+	if bytes.Contains(shown, []byte(keyID)) {
+		errs = append(errs, &probeLeak{what: []string{"the key id of a Mattermost button reached a test run"}})
+	}
 	found, err := svc.Doctor(ctx, store, 5*time.Second)
 	errs = append(errs, err)
 	for _, f := range found {
@@ -1820,7 +1860,7 @@ func probeAdapter(ctx context.Context, svc *connections.Service, k *keyring.Keyr
 	returned := strings.Join(errorTexts(errors.Join(errs...), 0), "\n")
 	if strings.Contains(returned, secret) || probeSecretMember.MatchString(returned) {
 		errs = append(errs, &probeLeak{what: []string{"the callback secret of a Mattermost button reached the " +
-			"returned error, a Destination test or a preview"}})
+			"returned error, a Destination test, a test run or a preview"}})
 	}
 	return errors.Join(errs...)
 }
@@ -3720,6 +3760,7 @@ func (s *probeConnections) GetDestinationTarget(context.Context, cdb.GetDestinat
 	}
 	r := s.row
 	return cdb.GetDestinationTargetRow{MattermostTeamID: pgtype.Text{String: "t", Valid: true},
+		BotUserID:           pgtype.Text{String: "bot", Valid: true},
 		MattermostChannelID: pgtype.Text{String: "c", Valid: true}, ID: r.ID, PublicID: r.PublicID, Type: r.Type,
 		Name: r.Name, MattermostServerUrl: r.MattermostServerUrl, BotTokenCiphertext: r.BotTokenCiphertext,
 		BotTokenKeyID: r.BotTokenKeyID, BotTokenUpdatedAt: r.BotTokenUpdatedAt, Proxy: r.Proxy,
@@ -4204,15 +4245,19 @@ type destinationTester interface {
 	Preview(ctx context.Context, in delivery.TestInput) ([]delivery.PreviewItem, error)
 }
 
-// probeTester runs the test and the preview of dest with an Alert Group of one firing Alert, and returns everything
-// they show, as JSON, and their errors.
-func probeTester(ctx context.Context, t destinationTester, dest delivery.Destination) error {
+// probeTestInput tests dest with an Alert Group of one firing Alert.
+func probeTestInput(dest delivery.Destination) delivery.TestInput {
 	now := time.Date(2026, 10, 10, 12, 0, 0, 0, time.UTC)
-	in := delivery.TestInput{Destination: dest, Actor: groups.System, Source: &messages.Source{Number: 1,
+	return delivery.TestInput{Destination: dest, Actor: groups.System, Source: &messages.Source{Number: 1,
 		Title: "probe", Status: messages.ColourFiring, TimeZone: "UTC", StartedAt: now,
 		Route: messages.RouteRef{Name: "probe", Language: "en", SnoozeDurations: []int64{3600}}, TotalAlerts: 1,
 		Alerts: []messages.SourceAlert{{Fingerprint: "f1", Labels: map[string]string{"alertname": "Probe"},
 			StartsAt: now, Firing: true}}}}
+}
+
+// probeTester runs the test and the preview of dest and returns everything they show, as JSON, and their errors.
+func probeTester(ctx context.Context, t destinationTester, dest delivery.Destination) error {
+	in := probeTestInput(dest)
 	steps, err := t.Test(ctx, in)
 	shown, _ := json.Marshal(steps)
 	items, perr := t.Preview(ctx, in)

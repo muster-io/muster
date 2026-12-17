@@ -225,23 +225,17 @@ func (e *Events) textCommandOf(ctx context.Context, c Conn, ev Event, tc textCom
 // on the Test message of a step-by-step test going on it changes nothing, is recorded on the run and is answered "This
 // is a test message; nothing was changed" in the profile language of the linked User, as a press on a Test message is
 // (C-42.FR-5); on any other message it is ignored without an answer and the account is never looked up, as before. A
-// run that cannot be read fails the event before anything was recorded, so that it comes again; once the Text command
-// is recorded, an account that cannot be looked up is answered in English and logged with the line, so that the event
-// is not handled, and recorded, twice.
+// run that cannot be read fails the event before anything was recorded, so that it comes again. The read that
+// identifies the person also gives the answer's language and leaves the Account link's last use unchanged.
 func (e *Events) testCommand(ctx context.Context, c Conn, ev Event, r pressed) (pressed, error) {
 	r.outcome = outcomeUnknownMessage
-	recorded, err := e.recordTest(ctx, c, ev, "", r.command)
-	switch {
-	case err != nil:
-		return pressed{}, err
-	case !recorded:
-		return r, nil
-	}
-	u, linked, err := e.lookup(ctx, c, ev)
+	lang, err := e.recordTest(ctx, c, ev, "", r.command)
 	if err != nil {
-		u, linked, r.err = accountlinks.User{}, false, err
+		return pressed{}, err
 	}
-	r.outcome, r.answer = outcomeTest, messages.T(language(u, linked), "press.test", nil)
+	if lang != "" {
+		r.outcome, r.answer = outcomeTest, messages.T(lang, "press.test", nil)
+	}
 	return r, nil
 }
 

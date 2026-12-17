@@ -27,7 +27,7 @@ import (
 // waits for the callback, on any replica, to report that press with the test's nonce. Nothing is stored.
 
 // TestPressChannel is the LISTEN/NOTIFY channel on which the callback of any replica reports the bot's own press of a
-// test message, with the nonce of its test as the payload.
+// test message, with the test's nonce and, for a run, the business time of the press.
 const TestPressChannel = "muster_test_press"
 
 // The texts of the step press: what the bot's press of the test message got when it did not reach the callback, the
@@ -57,41 +57,55 @@ type TestPresses interface {
 }
 
 // PressWaits connect the bot's press of a test message, which reaches the callback of any replica, with the test that
-// waits for it: the callback sends the test's nonce on TestPressChannel through Notify, and every replica's listener
-// hands it to Arrived, which ends the wait of that nonce on the replica running the test.
+// waits for it. Every replica's listener hands the notification to Arrived on that replica.
 type PressWaits struct {
+	Business clock.Clock
 	// Notify sends payload on a LISTEN/NOTIFY channel: pg_notify through the main pool.
 	Notify func(ctx context.Context, channel, payload string) error
 
 	mu    sync.Mutex
-	waits map[string]chan struct{}
+	waits map[string]chan time.Time
 }
 
 var _ TestPresses = (*PressWaits)(nil)
 
-// Pressed reports the bot's press of the test message of nonce to every replica.
+// Pressed reports the bot's press to every replica. Only a run has a dot in its nonce. Record its time here, before
+// the notification travels to the waiting replica and Mattermost answers the bot.
 func (w *PressWaits) Pressed(ctx context.Context, nonce string) error {
+	if strings.Contains(nonce, ".") && w.Business != nil {
+		nonce += " " + w.Business.Now().UTC().Format(time.RFC3339Nano)
+	}
 	return w.Notify(ctx, TestPressChannel, nonce)
 }
 
-// Arrived ends the wait of the nonce payload, if this replica runs its test.
+// Arrived ends the wait for this nonce, if this replica runs its test. A one-message test or an older replica
+// sends just the nonce.
 func (w *PressWaits) Arrived(payload string) {
+	nonce, stamp, dated := strings.Cut(payload, " ")
+	var at time.Time
+	if dated {
+		var err error
+		if at, err = time.Parse(time.RFC3339Nano, stamp); err != nil {
+			return
+		}
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if ch, ok := w.waits[payload]; ok {
-		close(ch)
-		delete(w.waits, payload)
+	if ch, ok := w.waits[nonce]; ok {
+		ch <- at
+		delete(w.waits, nonce)
 	}
 }
 
-// wait registers nonce and returns the channel its arrival closes and the function that forgets it.
-func (w *PressWaits) wait(nonce string) (<-chan struct{}, func()) {
+// wait registers nonce and returns the channel of its arrival and the function that forgets it. The callback can
+// arrive before Mattermost answers the bot, so the listener must be able to send before the test starts waiting.
+func (w *PressWaits) wait(nonce string) (<-chan time.Time, func()) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.waits == nil {
-		w.waits = map[string]chan struct{}{}
+		w.waits = map[string]chan time.Time{}
 	}
-	ch := make(chan struct{})
+	ch := make(chan time.Time, 1)
 	w.waits[nonce] = ch
 	return ch, func() {
 		w.mu.Lock()
@@ -180,7 +194,7 @@ func (t *Tester) Test(ctx context.Context, in delivery.TestInput) ([]delivery.Te
 		return append(steps, delivery.TestStep{Name: StepPress, ErrorClass: string(delivery.OutcomeUnknown),
 			Error: botUnknown, ErrorCode: delivery.CodeBotUnknown}), nil
 	}
-	press, err := t.press(ctx, d, tg, pub.answer.ID, actions[0].ID, nonce)
+	press, _, err := t.press(ctx, d, tg, pub.answer.ID, actions[0].ID, nonce)
 	if err != nil {
 		return nil, err
 	}
@@ -188,9 +202,9 @@ func (t *Tester) Test(ctx context.Context, in delivery.TestInput) ([]delivery.Te
 }
 
 // press presses the button actionID of the test message postID through the bot and waits, within the budget, for the
-// callback to report it with nonce.
+// callback to report it with nonce. The returned time is when the callback received the press of a run.
 func (t *Tester) press(ctx context.Context, d delivery.Destination, tg Target, postID, actionID, nonce string) (
-	delivery.TestStep, error) {
+	delivery.TestStep, time.Time, error) {
 	arrived, forget := t.Waits.wait(nonce)
 	defer forget()
 	ctx, cancel := context.WithTimeout(ctx, t.budget())
@@ -203,17 +217,20 @@ func (t *Tester) press(ctx context.Context, d delivery.Destination, tg Target, p
 			r = tg.Client.doAction(ctx, c.Class, postID, actionID)
 			return r.Outcome
 		}))
+	var at time.Time
 	reached := false
 	if err == nil && out.Kind == delivery.OutcomeOK {
 		select {
-		case <-arrived:
+		case at = <-arrived:
 			reached = true
 		case <-ctx.Done():
 		}
 	}
-	st, err := delivery.Step(StepPress, out, err, t.real().Now().Sub(start))
+	duration := t.real().Now().Sub(start)
+	st, err := delivery.Step(StepPress, out, err, duration)
 	if err != nil {
-		return delivery.TestStep{}, err
+		// The one-message test returns the path error. A run keeps the masked request and reports a safe failure.
+		st = delivery.TestStep{Name: StepPress, Duration: duration}
 	}
 	st.Request = postRequest(tg, http.MethodPost, path, struct{}{})
 	st.ResponseStatus, st.ResponseBody = r.Status, delivery.ResponseText(r.Body, tg.mask)
@@ -223,7 +240,7 @@ func (t *Tester) press(ctx context.Context, d delivery.Destination, tg Target, p
 		st.ErrorClass, st.ErrorCode = string(delivery.OutcomeUnknown), delivery.CodePressNotReached
 		st.Error = fmt.Sprintf(pressNotReached, strings.TrimSuffix(t.Adapter.IngestURL, "/"))
 	}
-	return st, nil
+	return st, at, err
 }
 
 // do makes op on the interactive path, limited by d, within the budget.

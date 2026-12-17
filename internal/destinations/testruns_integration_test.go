@@ -572,5 +572,58 @@ func TestIntegrationTestPresses(t *testing.T) {
 		if strings.Count(logs.String(), `"event":"destination_test_press"`) != 8 {
 			t.Errorf("logged %s", logs.String())
 		}
+
+		// Anna can already see the first post while the bot is still pressing its button.
+		hold = make(chan struct{})
+		release := sync.OnceFunc(func() { close(hold) })
+		defer release()
+		stepper.entered, stepper.hold = make(chan struct{}), hold
+		created := make(chan error, 1)
+		go func() {
+			_, err := runs.Create(ctx, person, "DS0000000000D1", example, "")
+			created <- err
+		}()
+		select {
+		case err := <-created:
+			t.Fatalf("creation finished before publication: %v", err)
+		case <-stepper.entered:
+		}
+		stepper.mu.Lock()
+		first := stepper.ins[len(stepper.ins)-1].Run
+		stepper.mu.Unlock()
+		human := press("DS0000000000D1", "post-en", buttons.CommandResolve, "u-anna", "anna.mm")
+		human.StartingRun = first
+		q := &pressDuringStart{Queries: destinationsdb.New(d.Pool)}
+		q.before = func(arg destinationsdb.LockTestRunStartParams) {
+			var free bool
+			err := d.Pool.QueryRow(ctx, "SELECT pg_try_advisory_xact_lock($1, hashtext($2))",
+				arg.LockClass, arg.PublicID).Scan(&free)
+			if err != nil || free || arg.PublicID != first {
+				t.Errorf("no start lock for %s: %v, %v", first, free, err)
+			}
+			release()
+		}
+		other := destinations.NewTestPresses(org.ID, q, business, logger)
+		ok, err = other.TestPress(ctx, human)
+		release()
+		if createErr := <-created; createErr != nil || !ok || err != nil {
+			t.Fatalf("create: %v, concurrent press: %v %v", createErr, ok, err)
+		}
+		got, err = runs.Get(ctx, "DS0000000000D1", first)
+		if err != nil || len(got.Presses) != 2 || got.Presses[1].Person != "anna" ||
+			got.Presses[1].Step != messages.StepCreated {
+			t.Errorf("presses on first post: %+v, %v", got.Presses, err)
+		}
 	})
+}
+
+// pressDuringStart lets the bot finish only after the human callback has missed the uncommitted run.
+type pressDuringStart struct {
+	*destinationsdb.Queries
+	before func(destinationsdb.LockTestRunStartParams)
+}
+
+func (q *pressDuringStart) LockTestRunStart(ctx context.Context, arg destinationsdb.LockTestRunStartParams) error {
+	q.before(arg)
+	return q.Queries.LockTestRunStart(ctx, arg)
 }

@@ -30,9 +30,9 @@ type Bindings interface {
 }
 
 // RunPresses record a press, or a Text command, on the Test message of a step-by-step test on its run (C-42.FR-5) and
-// say whether there was such a run; *destinations.TestPresses implements them.
+// return the language of the answer, empty if no run was found. *destinations.TestPresses implements them.
 type RunPresses interface {
-	TestPress(ctx context.Context, p delivery.TestPress) (bool, error)
+	TestPressLanguage(ctx context.Context, p delivery.TestPress) (string, error)
 }
 
 // Links map an account of a Bridge Connection to its User; *accountlinks.Service implements them.
@@ -180,16 +180,16 @@ func (e *Events) pressOf(ctx context.Context, c Conn, ev Event) (pressed, error)
 // recordTest records the press or the Text command ev, of command, on the step-by-step test whose Test message is its
 // message, of the Destination destination the press's data name, any Destination of the Connection c for a Text
 // command (C-42.FR-5); the account is named by its handle, else its display name, when it has no Account link. It
-// reports whether there was such a run; without Runs there is none.
-func (e *Events) recordTest(ctx context.Context, c Conn, ev Event, destination, command string) (bool, error) {
+// returns the language of the answer, empty when there was no run.
+func (e *Events) recordTest(ctx context.Context, c Conn, ev Event, destination, command string) (string, error) {
 	if e.Runs == nil {
-		return false, nil
+		return "", nil
 	}
 	name := ev.User.DisplayName
 	if h, err := ev.User.Handle.Get(); err == nil && h != "" {
 		name = h
 	}
-	return e.Runs.TestPress(ctx, delivery.TestPress{ConnectionID: c.ID, Destination: destination,
+	return e.Runs.TestPressLanguage(ctx, delivery.TestPress{ConnectionID: c.ID, Destination: destination,
 		Message: ev.MessageID, Action: command, IdentitySpace: accountlinks.SpaceBridge(c.ID),
 		ExternalID: ev.User.ExternalId, Name: name})
 }

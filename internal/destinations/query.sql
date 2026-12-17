@@ -428,6 +428,11 @@ ORDER BY ev.destination_id, lower(coalesce(u.name, ev.mention ->> 'name')), u.id
 -- The step-by-step tests of Destinations (C-42.FR-1): a run is a row, so that any replica makes its next step. Every
 -- time is the business clock's, passed in.
 
+-- LockTestRunStart serializes the publication of the first Mattermost post and a human press that reached a
+-- replica while the bot's action was still in flight. The press re-reads the run in a fresh statement.
+-- name: LockTestRunStart :exec
+SELECT pg_advisory_xact_lock(@lock_class::int, hashtext(@public_id::text));
+
 -- InsertDestinationTestRun starts a run of the Destination, by a User or a Service account, before its first step.
 -- name: InsertDestinationTestRun :one
 INSERT INTO destination_test_runs (org_id, public_id, destination_id, created_by_user_id,
@@ -560,7 +565,7 @@ LIMIT 1;
 -- Test message by their login; a deleted User has no links. It only reads: a press on a Test message leaves the link's
 -- last use as it is.
 -- name: GetTestPressUser :one
-SELECT u.id, u.login
+SELECT u.id, u.login, u.language
 FROM account_links al
 JOIN users u ON u.org_id = @org_id AND u.id = al.user_id
 WHERE al.org_id = @org_id AND al.identity_space = @identity_space AND al.external_id = @external_id

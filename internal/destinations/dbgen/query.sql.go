@@ -338,7 +338,7 @@ func (q *Queries) GetTestPressRun(ctx context.Context, arg GetTestPressRunParams
 }
 
 const getTestPressUser = `-- name: GetTestPressUser :one
-SELECT u.id, u.login
+SELECT u.id, u.login, u.language
 FROM account_links al
 JOIN users u ON u.org_id = $1 AND u.id = al.user_id
 WHERE al.org_id = $1 AND al.identity_space = $2 AND al.external_id = $3
@@ -352,8 +352,9 @@ type GetTestPressUserParams struct {
 }
 
 type GetTestPressUserRow struct {
-	ID    int64
-	Login string
+	ID       int64
+	Login    string
+	Language pgtype.Text
 }
 
 // GetTestPressUser reads the User the account external_id of the identity space is linked to, which names a press on a
@@ -362,7 +363,7 @@ type GetTestPressUserRow struct {
 func (q *Queries) GetTestPressUser(ctx context.Context, arg GetTestPressUserParams) (GetTestPressUserRow, error) {
 	row := q.db.QueryRow(ctx, getTestPressUser, arg.OrgID, arg.IdentitySpace, arg.ExternalID)
 	var i GetTestPressUserRow
-	err := row.Scan(&i.ID, &i.Login)
+	err := row.Scan(&i.ID, &i.Login, &i.Language)
 	return i, err
 }
 
@@ -589,7 +590,6 @@ func (q *Queries) InsertDestinationTestPress(ctx context.Context, arg InsertDest
 }
 
 const insertDestinationTestRun = `-- name: InsertDestinationTestRun :one
-
 INSERT INTO destination_test_runs (org_id, public_id, destination_id, created_by_user_id,
                                    created_by_service_account_id, source, severity_level, created_at, last_step_at)
 VALUES ($1, $2, $3, $4, $5, $6,
@@ -608,8 +608,6 @@ type InsertDestinationTestRunParams struct {
 	Now              time.Time
 }
 
-// The step-by-step tests of Destinations (C-42.FR-1): a run is a row, so that any replica makes its next step. Every
-// time is the business clock's, passed in.
 // InsertDestinationTestRun starts a run of the Destination, by a User or a Service account, before its first step.
 func (q *Queries) InsertDestinationTestRun(ctx context.Context, arg InsertDestinationTestRunParams) (int64, error) {
 	row := q.db.QueryRow(ctx, insertDestinationTestRun,
@@ -1700,6 +1698,25 @@ func (q *Queries) LockTelegramConnection(ctx context.Context, arg LockTelegramCo
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const lockTestRunStart = `-- name: LockTestRunStart :exec
+
+SELECT pg_advisory_xact_lock($1::int, hashtext($2::text))
+`
+
+type LockTestRunStartParams struct {
+	LockClass int32
+	PublicID  string
+}
+
+// The step-by-step tests of Destinations (C-42.FR-1): a run is a row, so that any replica makes its next step. Every
+// time is the business clock's, passed in.
+// LockTestRunStart serializes the publication of the first Mattermost post and a human press that reached a
+// replica while the bot's action was still in flight. The press re-reads the run in a fresh statement.
+func (q *Queries) LockTestRunStart(ctx context.Context, arg LockTestRunStartParams) error {
+	_, err := q.db.Exec(ctx, lockTestRunStart, arg.LockClass, arg.PublicID)
+	return err
 }
 
 const markDestinationDeleted = `-- name: MarkDestinationDeleted :exec

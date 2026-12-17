@@ -93,6 +93,10 @@ func (f *fakeRuns) LockDestinationTestRun(ctx context.Context, arg dbgen.LockDes
 	return dbgen.LockDestinationTestRunRow(row), nil
 }
 
+func (f *fakeRuns) LockTestRunStart(context.Context, dbgen.LockTestRunStartParams) error {
+	return f.fail["LockStart"]
+}
+
 func (f *fakeRuns) InsertDestinationTestRun(ctx context.Context, arg dbgen.InsertDestinationTestRunParams) (int64,
 	error) {
 	if err := f.fail["Insert"]; err != nil {
@@ -262,6 +266,7 @@ type fakeStepper struct {
 	cancelled bool
 	// botPress and replyRef are the BotPress and the ReplyRef of every step, empty for none.
 	botPress, replyRef string
+	botPressedAt       time.Time
 }
 
 func (f *fakeStepper) Step(ctx context.Context, in delivery.StepInput) (delivery.StepOutcome, error) {
@@ -281,7 +286,7 @@ func (f *fakeStepper) Step(ctx context.Context, in delivery.StepInput) (delivery
 	}
 	out := delivery.StepOutcome{MessageRef: in.MessageRef, Buttons: []delivery.StepButton{{
 		Message: delivery.ButtonOnRoot, Command: "acknowledge", Label: "Ack"}}, BotPress: f.botPress,
-		ReplyRef: f.replyRef}
+		ReplyRef: f.replyRef, BotPressedAt: f.botPressedAt}
 	for _, c := range classes {
 		st := delivery.TestStep{Name: delivery.RequestUpdate, ErrorClass: c}
 		out.Requests, out.Sent = append(out.Requests, st), out.Sent || (delivery.Left(st) && !f.unsent)
@@ -453,10 +458,11 @@ func TestTestRunFailedStep(t *testing.T) {
 	}
 	audited(2)
 	got, _ := e.tr.Get(t.Context(), "DSAAAAAAAAAAA1", run.PublicID)
-	if got.NextStep != messages.StepNewAlert || len(got.Steps) != 2 || got.Steps[1].OK() {
+	if got.NextStep != messages.StepNewAlert || len(got.Steps) != 2 || got.Steps[1].OK() || !got.Steps[1].RootUpdated {
 		t.Errorf("after a failure %+v", got)
 	}
-	if st := e.step(t, run.PublicID); st.Name != messages.StepNewAlert || st.Requests[0].ErrorClass != "limited" {
+	if st := e.step(t, run.PublicID); st.Name != messages.StepNewAlert || st.Requests[0].ErrorClass != "limited" ||
+		!st.RootUpdated {
 		t.Errorf("limited %+v", st)
 	}
 	audited(2)
@@ -927,7 +933,7 @@ func TestTestRunRefusals(t *testing.T) {
 	if _, err := e.tr.Step(t.Context(), saver, "DSAAAAAAAAAAA2", "DT0000000000A1"); !errors.Is(err, ErrNoTester) {
 		t.Errorf("step of a telegram run: %v", err)
 	}
-	for _, f := range []string{"InTx", "Insert", "Expire"} {
+	for _, f := range []string{"InTx", "Insert", "Expire", "LockStart"} {
 		e.runs.fail[f] = errBoom
 		if _, err := e.tr.Create(t.Context(), saver, "DSAAAAAAAAAAA1", Source{Kind: SourceExample}, ""); !errors.Is(err,
 			errBoom) {
@@ -1001,9 +1007,10 @@ func TestTestRunPresses(t *testing.T) {
 	e := newRunEnv(t)
 	e.runs.bot = "muster-bot"
 	e.stepper.botPress, e.stepper.replyRef = buttons.CommandAcknowledge, "reply-1"
+	e.stepper.botPressedAt = t0.Add(2 * time.Second)
 	run, err := e.tr.Create(t.Context(), saver, "DSAAAAAAAAAAA1", Source{Kind: SourceExample}, "")
 	bot := TestRunPress{Person: "muster-bot", Action: buttons.CommandAcknowledge, Step: messages.StepCreated,
-		PressedAt: t0}
+		PressedAt: e.stepper.botPressedAt}
 	if err != nil || len(run.Presses) != 1 || run.Presses[0] != bot {
 		t.Fatalf("run %+v %v", run.Presses, err)
 	}

@@ -1151,7 +1151,11 @@ Serves C-11.FR-18, C-12.FR-8, C-13, C-14, C-15, C-18, C-22, C-24;
   The identifier of each Thread reply a step posted is kept in its result too (`reply_ref`, which no read shows), so
   that a press on the Reminder's buttons finds its run as a press on the Root message does (S-234). A step locks its
   run `FOR NO KEY UPDATE NOWAIT`, so that a press recorded while a step is being made, whose foreign key takes
-  `FOR KEY SHARE` of the run, does not wait for the step.
+  `FOR KEY SHARE` of the run, does not wait for the step. When an edit succeeds and its Thread reply fails,
+  the result keeps `root_updated` across retries so the retry position and the step visible on the Root message
+  can differ. While a Mattermost run starts, the transaction holds an advisory lock of class `0x6d75_000e`
+  (`db.TestRunStartLockClass`, keyed by `hashtext` of the run's public_id). A person's press that cannot yet
+  see the run waits on that lock and repeats the message lookup after commit. The bot callback does not take it.
 - **`destination_test_presses`** (migration 0069, C-42.FR-5) — the presses on the Test messages of a run that reached
   Muster, which `getDestinationTestRun` lists in order: its run (`ON DELETE CASCADE`), the `step` whose message was
   pressed — the step the Root message shows, or the step whose Thread reply carries the button —, the `action`, the

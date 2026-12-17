@@ -506,8 +506,8 @@ func TestTextCommandOnARunTestMessage(t *testing.T) {
 		e.store.recorded(e.conn.ID, "ev-6") || len(e.texts(t)) != 4 {
 		t.Errorf("a run that cannot be read: %v", err)
 	}
-	if spaces := e.lookups(); len(spaces) != 4 {
-		t.Errorf("looked up %v: the three Text commands on the run's Test message and the one on m1", spaces)
+	if spaces := e.lookups(); len(spaces) != 1 {
+		t.Errorf("looked up %v, want only the real Command on m1", spaces)
 	}
 }
 
@@ -541,27 +541,22 @@ func TestTextCommandOnAnotherMessageWithRuns(t *testing.T) {
 	}
 }
 
-// TestTextCommandOnARunTestMessageUnreadAccount covers C-42.FR-5: once a Text command on a run's Test message is
-// recorded, an account whose Account link cannot be read is answered in English all the same and its event is
-// handled, logged with the error, so that it does not come again to be recorded a second time.
-func TestTextCommandOnARunTestMessageUnreadAccount(t *testing.T) {
+// TestTextCommandOnARunTestMessageReadOnly checks that answering a recorded Text command does not need a
+// second lookup, which would update the Account link's last use.
+func TestTextCommandOnARunTestMessageReadOnly(t *testing.T) {
 	e := newPressEnv(t)
 	runs := &runPresses{message: "t-1"}
 	e.events.Runs = runs
-	e.links.err = errors.New("the database went away")
+	e.links.err = errors.New("unexpected lookup")
 	e.handle(t, e.said(t, "ev-1", "t-1", "u-ivan", "ack"))
 	if got := runs.handed(); len(got) != 1 || got[0].Message != "t-1" || !e.store.recorded(e.conn.ID, "ev-1") {
 		t.Errorf("handed %+v", got)
 	}
-	if texts := e.texts(t); !slices.Equal(texts, []string{"This is a test message; nothing was changed"}) {
+	if texts := e.texts(t); !slices.Equal(texts, []string{"Это тестовое сообщение; ничего не изменилось"}) {
 		t.Errorf("answers %q", texts)
 	}
-	if got := e.log.String(); !strings.Contains(got, textLine("", "acknowledge", "test", "u-ivan")+
-		`,"error":"the database went away"}`) {
-		t.Errorf("logged %s", got)
-	}
-	if len(e.commands.ran()) != 0 {
-		t.Errorf("commands %+v", e.commands.ran())
+	if len(e.lookups()) != 0 || len(e.commands.ran()) != 0 {
+		t.Errorf("lookups %v, commands %+v", e.lookups(), e.commands.ran())
 	}
 }
 

@@ -11,6 +11,8 @@ files_touched:
   - internal/db/migrations/0069_destination_test_presses.down.sql
   - internal/db/migrate_test.go
   - internal/db/db_test.go
+  - internal/db/checks.go
+  - internal/archlint/secretleak.go
   - docs/install/versions.md
   - design/db/schema.md
   - api/openapi.yaml
@@ -27,6 +29,8 @@ files_touched:
   - internal/delivery/teststeps_test.go
   - internal/mattermost/callback.go
   - internal/mattermost/callback_test.go
+  - internal/mattermost/testmsg.go
+  - internal/mattermost/testmsg_test.go
   - internal/mattermost/teststeps.go
   - internal/mattermost/teststeps_test.go
   - internal/telegram/presses.go
@@ -76,8 +80,8 @@ issue: 841
 
 ## Contracts
 
-- **Schema** (a new migration `0069_destination_test_presses`, expand only; the number is provisional, assigned by the
-  orchestrator at merge; `schema.md` §4.5): `destination_test_presses` — `id`, `org_id`, `run_id`
+- **Schema** (a new migration `0069_destination_test_presses`, expand only; `schema.md` §4.5):
+  `destination_test_presses` — `id`, `org_id`, `run_id`
   (`destination_test_runs`, `ON DELETE CASCADE`), `step` (one of the eight `TestRunStepName`s), `action` (the button's
   Command or a Text command's), `person` (text: the User's login, or the messenger's name of the person), `user_id`
   (nullable), `pressed_at` (business clock); an index on `(org_id, run_id)`. No CHECK replaces another; down drops the
@@ -100,8 +104,8 @@ issue: 841
   the run among the runs of the Connection's Destinations that have not expired, records the press and says whether it
   did — and nothing else; it never reaches the dispatcher. The Account link is only read (`GetTestPressUser`), so
   recording a press leaves the link's last use as it is; the answer's language in Slack and through a Bridge is the
-  lookup a press on the one-message test already makes, and a Text command looks the account up only once it was
-  recorded on a run, never on any other message. Telegram's `callback_data` takes 64 bytes
+  lookup a press on the one-message test already makes. A Text command uses the language from the read-only
+  lookup that names the person on the run. Telegram's `callback_data` takes 64 bytes
   (`buttons.MaxLen`) and already holds the action id, the key id and the signature, so for Telegram the marker is not
   extended: `message_ref` holds a Telegram run's channel post id as S-232 stores it (not `{chat_id}:{message_id}`), and
   the handler passes the chat of the callback's message, which must be the Destination's channel
@@ -125,7 +129,12 @@ issue: 841
   (`connections.bot_username`, `GetTestRunBot`) as the person. A press that does not reach Muster, or a bot no check
   has learned, is shown with `error_code` `press_not_reached` or `bot_unknown` and fails no step
   (`StepOutcome.OK` leaves the `press` request out): posting the Root message again would not make it reach Muster, and
-  the run goes on to its next step.
+  the run goes on to its next step. A cancelled or failed press request also leaves the posted step and its Audit
+  log entry intact. The bot's press is dated when the callback reaches Muster. A person's press on the first
+  visible post can arrive on any replica before the step commits. In that case the handler waits for that run's
+  transaction and repeats the lookup by Connection, Destination and message. The bot callback never waits for it.
+  After an edit succeeds but its Thread reply fails the run remembers which step the Root message shows, even
+  when a retry fails before editing it again.
 - **Fake servers**: the `POST /_fake/press` of the four fakes and the fake bridge's `POST /_fake/thread-message` press a
   button or send a Text command in the Thread of a message they hold, Thread replies included, by message and button,
   as they do for real messages; none lacks anything, so none changes.
@@ -144,7 +153,7 @@ issue: 841
 3. Wire the four messengers' handlers and the Bridge's Text commands. Check: `presses_test.go` of each,
    `callback_test.go`, `commands_test.go` of `bridge`, `teststeps_test.go` of each (the reply refs).
 4. Add the bot's press to the Mattermost stepper. Check: its test (reached, "Action integration error", the bot
-   unknown).
+   unknown, client cancellation and a concurrent human press). Extend the lint-5 probe through the bot action.
 5. Write `test/e2e/destination_test_presses_test.go`. Check: the Verification below; `make lint-arch`.
 
 ## Verification
@@ -198,10 +207,9 @@ None.
 ## Notes
 
 - Suggested commit: `feat(destinations): record and answer presses on the test message of a step-by-step run`.
-- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. The migration number
-  0069 is provisional, the next after S-231's 0068; the orchestrator assigns the final one at merge (with
-  `migrate_test.go`, `db_test.go` and the 0.2.4 entry of `docs/install/versions.md`, which name it). The migration
-  replaces no CHECK and needs no re-versioning.
+- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. Migration 0069
+  follows S-231's 0068. `migrate_test.go`, `db_test.go` and the 0.2.4 entry of `docs/install/versions.md` name it.
+  The migration replaces no CHECK and needs no re-versioning.
 - The presses are the proof that buttons reach Muster for every messenger: a Slack bot cannot press its own button
   (C-24.FR-13), so a person presses and the page shows the press (S-237).
 - Presses on the one-message test of C-16 are answered as before and are not recorded: only a run has a place to show

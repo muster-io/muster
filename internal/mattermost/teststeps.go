@@ -110,8 +110,11 @@ func (s *Stepper) Step(ctx context.Context, in delivery.StepInput) (delivery.Ste
 		a.post = markedPost(rootPost(m.Root, l, would), m.Root.Language, l.limit)
 		a.post.ChannelID = tg.ChannelID
 		nonce := ""
-		if s.Waits != nil {
+		if s.Waits != nil || in.Run != "" {
 			nonce = newNonce()
+			if in.Run != "" {
+				nonce += "." + in.Run
+			}
 			withNonce(a.post, nonce)
 		}
 		st, err := s.request(ctx, d, tg, delivery.RequestMessage, http.MethodPost, "/api/v4/posts", a.post, a,
@@ -124,14 +127,11 @@ func (s *Stepper) Step(ctx context.Context, in delivery.StepInput) (delivery.Ste
 			return out, nil
 		}
 		out.MessageRef, would = a.answer.ID, nil
-		if nonce != "" && a.answer.ID != "" && len(m.Root.Buttons) > 0 {
-			press, err := s.press(ctx, d, tg, a.post, a.answer.ID, nonce)
-			if err != nil {
-				return delivery.StepOutcome{}, err
-			}
+		if actions := firstActions(a.post); s.Waits != nil && a.answer.ID != "" && len(actions) > 0 {
+			press, at := s.press(ctx, d, tg, a.answer.ID, actions[0].ID, nonce)
 			out.Requests = append(out.Requests, press)
 			if press.OK() && press.ErrorCode == "" {
-				out.BotPress = m.Root.Buttons[0].Command
+				out.BotPress, out.BotPressedAt = m.Root.Buttons[0].Command, at
 			}
 		}
 	case delivery.RootEdit:
@@ -166,28 +166,29 @@ func (s *Stepper) Step(ctx context.Context, in delivery.StepInput) (delivery.Ste
 	return out, nil
 }
 
-// press presses the first button of the Root message postID, laid out as p with nonce in the context of its buttons,
+// press presses the first button of the Root message postID, with nonce in the context of its buttons,
 // through the bot and waits for the callback to report it, as the Destination test does (C-16.FR-3): the request
 // press, which says, without pressing, that the bot is unknown while no check has learned it, and, when the press did
 // not reach Muster, what to do about it.
-func (s *Stepper) press(ctx context.Context, d delivery.Destination, tg Target, p post, postID, nonce string) (
-	delivery.TestStep, error) {
-	actions := firstActions(p)
-	if len(actions) == 0 {
-		return delivery.TestStep{}, errors.New("the root message of the test run has no buttons to press")
-	}
+func (s *Stepper) press(ctx context.Context, d delivery.Destination, tg Target, postID, actionID, nonce string) (
+	delivery.TestStep, time.Time) {
 	if tg.BotUserID == "" {
 		return delivery.TestStep{Name: delivery.RequestPress, ErrorClass: string(delivery.OutcomeUnknown),
-			Error: botUnknown, ErrorCode: delivery.CodeBotUnknown}, nil
+			Error: botUnknown, ErrorCode: delivery.CodeBotUnknown}, time.Time{}
 	}
 	t := &Tester{Adapter: s.Adapter, Path: s.Path, Waits: s.Waits, Budget: s.Budget, Real: s.Real}
-	st, err := t.press(ctx, d, tg, postID, actions[0].ID, nonce)
+	st, at, err := t.press(ctx, d, tg, postID, actionID, nonce)
 	st.Name = delivery.RequestPress
-	return st, err
+	if err != nil {
+		// The Root message was posted. Keep it and its Audit log entry even if the limiter failed or the caller
+		// cancelled the press. A path error can contain database details and must never be shown.
+		st.ErrorClass, st.Error = string(delivery.OutcomeUnknown), "Muster could not complete the button press."
+	}
+	return st, at
 }
 
-// withNonce puts the nonce of a run's step into the context of every button of p, so that the callback tells the step
-// waiting for it that the bot's press arrived.
+// withNonce puts the nonce of a run's step into the context of every button of p. The suffix names the run for
+// a person's press that reaches the callback before the step commits. The bot's press reports the whole nonce.
 func withNonce(p post, nonce string) {
 	if p.Props == nil {
 		return

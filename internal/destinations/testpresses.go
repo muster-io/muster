@@ -20,6 +20,7 @@ import (
 	"github.com/muster-io/muster/internal/destinations/dbgen"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/messages"
+	"github.com/muster-io/muster/internal/publicid"
 )
 
 // The presses on the Test messages of the step-by-step tests (C-42.FR-5): a press on any button of a run's Test
@@ -44,6 +45,7 @@ type TestRunPress struct {
 
 // PressQueries are the queries of the presses on Test messages.
 type PressQueries interface {
+	LockTestRunStart(ctx context.Context, arg dbgen.LockTestRunStartParams) error
 	GetTestPressRun(ctx context.Context, arg dbgen.GetTestPressRunParams) (dbgen.GetTestPressRunRow, error)
 	GetTestPressUser(ctx context.Context, arg dbgen.GetTestPressUserParams) (dbgen.GetTestPressUserRow, error)
 	InsertDestinationTestPress(ctx context.Context, arg dbgen.InsertDestinationTestPressParams) error
@@ -72,60 +74,84 @@ func NewTestPresses(orgID int64, q PressQueries, business clock.Clock, log *logg
 // error: the press is answered all the same. The account is named by the login of the User its Account link names,
 // else by its name in the messenger; the link is only read. Nil TestPresses record nothing.
 func (t *TestPresses) TestPress(ctx context.Context, p delivery.TestPress) (bool, error) {
+	lang, err := t.TestPressLanguage(ctx, p)
+	return lang != "", err
+}
+
+// TestPressLanguage records p and returns the language for its private answer, empty when no press was recorded.
+// A Bridge Text command can thus use the same read of the Account link without marking it as used.
+func (t *TestPresses) TestPressLanguage(ctx context.Context, p delivery.TestPress) (string, error) {
 	if t == nil {
-		return false, nil
+		return "", nil
 	}
 	now := t.business.Now().UTC()
-	r, err := t.q.GetTestPressRun(ctx, dbgen.GetTestPressRunParams{OrgID: t.orgID,
+	args := dbgen.GetTestPressRunParams{OrgID: t.orgID,
 		ConnectionID: pgtype.Int8{Int64: p.ConnectionID, Valid: true}, Destination: p.Destination,
-		Message: p.Message, Chat: p.Chat, IdleBefore: now.Add(-TestRunIdleTimeout)})
+		Message: p.Message, Chat: p.Chat, IdleBefore: now.Add(-TestRunIdleTimeout)}
+	r, err := t.q.GetTestPressRun(ctx, args)
+	if errors.Is(err, pgx.ErrNoRows) && p.StartingRun != "" {
+		// The nonce only selects a lock, never a message. Read again with a fresh snapshot once the
+		// transaction that posted the first message has finished, even on another replica.
+		if id, parseErr := publicid.Parse(publicid.DestinationTestRun, p.StartingRun); parseErr == nil {
+			if err := t.q.LockTestRunStart(ctx, startLock(id)); err != nil {
+				return "", fmt.Errorf("wait for the first post of a test run: %w", err)
+			}
+			r, err = t.q.GetTestPressRun(ctx, args)
+		}
+	}
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return false, nil
+		return "", nil
 	case err != nil:
-		return false, fmt.Errorf("read the test run of a press: %w", err)
+		return "", fmt.Errorf("read the test run of a press: %w", err)
 	}
 	step, err := pressedStep(r, p.Message)
 	if err != nil || step == "" {
-		return false, err
+		return "", err
 	}
+	lang := messages.LanguageEnglish
 	person, user := cmp.Or(p.Name, p.ExternalID), pgtype.Int8{}
 	u, err := t.q.GetTestPressUser(ctx, dbgen.GetTestPressUserParams{OrgID: t.orgID, IdentitySpace: p.IdentitySpace,
 		ExternalID: p.ExternalID})
 	switch {
 	case err == nil:
+		lang = cmp.Or(u.Language.String, lang)
 		person, user = u.Login, pgtype.Int8{Int64: u.ID, Valid: true}
 	case !errors.Is(err, pgx.ErrNoRows):
-		return false, fmt.Errorf("read the user of a press on test run %s: %w", r.PublicID, err)
+		return "", fmt.Errorf("read the user of a press on test run %s: %w", r.PublicID, err)
 	}
 	if person == "" {
-		return false, nil
+		return "", nil
 	}
 	err = t.q.InsertDestinationTestPress(ctx, dbgen.InsertDestinationTestPressParams{OrgID: t.orgID, RunID: r.ID,
 		Step: step, Action: p.Action, Person: person, UserID: user, PressedAt: now})
 	var pe *pgconn.PgError
 	switch {
 	case errors.As(err, &pe) && pe.Code == foreignKeyViolation:
-		return false, nil
+		return "", nil
 	case err != nil:
-		return false, fmt.Errorf("record a press on test run %s: %w", r.PublicID, err)
+		return "", fmt.Errorf("record a press on test run %s: %w", r.PublicID, err)
 	}
 	if t.log != nil {
 		t.log.Log(ctx, logging.DestinationTestPress, logging.F("destination", r.DestinationPublicID),
 			logging.F("run", r.PublicID), logging.F("step", step), logging.F("action", p.Action))
 	}
-	return true, nil
+	return lang, nil
 }
 
 // pressedStep is the step whose message the press on message found in r was on: the step the Root message shows, the
-// last one made, or the step that posted the Thread reply message; empty when there is none.
+// last one made or an edit still waiting for its reply, or the step that posted the Thread reply message.
+// An unknown reply has no step.
 func pressedStep(r dbgen.GetTestPressRunRow, message string) (string, error) {
-	if r.OnRoot {
-		return messages.TestStepName(int(r.StepNumber)), nil
-	}
 	var steps []TestRunStep
 	if err := json.Unmarshal(r.Results, &steps); err != nil {
 		return "", fmt.Errorf("decode the steps of test run %s: %w", r.PublicID, err)
+	}
+	if r.OnRoot {
+		if n := int(r.StepNumber); n < len(steps) && n >= 0 && steps[n].RootUpdated {
+			return steps[n].Name, nil
+		}
+		return messages.TestStepName(int(r.StepNumber)), nil
 	}
 	for _, st := range steps {
 		if st.ReplyRef == message {

@@ -6,6 +6,7 @@ package destinations
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -86,7 +87,7 @@ func newPressesEnv() (*TestPresses, *fakePresses, *bytes.Buffer, *clock.Manual) 
 	c := clock.NewManual(t0)
 	f := &fakePresses{last: t0.Add(-time.Minute), fail: map[string]error{},
 		links: map[string]dbgen.GetTestPressUserRow{accountlinks.SpaceMattermost(3) + "/u-anna": {ID: 1,
-			Login: "anna"}}}
+			Login: "anna", Language: pgtype.Text{String: "ru", Valid: true}}}}
 	var out bytes.Buffer
 	return NewTestPresses(1, f, c, logging.New(&out, logging.LevelInfo)), f, &out, c
 }
@@ -188,5 +189,41 @@ func TestPressesOf(t *testing.T) {
 	}
 	if got := pressesOf(nil); got == nil || len(got) != 0 {
 		t.Errorf("no presses %+v", got)
+	}
+}
+
+func (f *fakePresses) LockTestRunStart(context.Context, dbgen.LockTestRunStartParams) error {
+	return f.fail["LockStart"]
+}
+
+func TestPressDuringStart(t *testing.T) {
+	p, f, _, _ := newPressesEnv()
+	in := press("another-post", buttons.CommandResolve)
+	in.StartingRun = "DTAAAAAAAAAAA1"
+	if ok, err := p.TestPress(t.Context(), in); ok || err != nil || len(f.asked) != 2 || f.asked[0] != f.asked[1] {
+		t.Errorf("a run id alone cannot bind a press: %v %v, reads %+v", ok, err, f.asked)
+	}
+	f.fail["LockStart"] = errors.New("lock failed")
+	if ok, err := p.TestPress(t.Context(), in); ok || !errors.Is(err, f.fail["LockStart"]) {
+		t.Errorf("lock error: %v %v", ok, err)
+	}
+	in.Message, in.ExternalID = "post-1", "u-anna"
+	if lang, err := p.TestPressLanguage(t.Context(), in); err != nil || lang != "ru" {
+		t.Errorf("an already visible post: %q, %v", lang, err)
+	}
+}
+
+func TestPressedRootAfterPartialStep(t *testing.T) {
+	for _, n := range []int32{2, 5} {
+		steps := make([]TestRunStep, n)
+		steps[n-1] = TestRunStep{Name: messages.TestStepName(int(n)), RootUpdated: true}
+		data, err := json.Marshal(steps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := dbgen.GetTestPressRunRow{OnRoot: true, StepNumber: n - 1, Results: data}
+		if got, err := pressedStep(r, "post-1"); err != nil || got != steps[n-1].Name {
+			t.Errorf("after edit of %s: %q, %v", steps[n-1].Name, got, err)
+		}
 	}
 }

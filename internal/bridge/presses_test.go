@@ -853,11 +853,17 @@ type runPresses struct {
 	err     error
 }
 
-func (r *runPresses) TestPress(_ context.Context, p delivery.TestPress) (bool, error) {
+func (r *runPresses) TestPressLanguage(_ context.Context, p delivery.TestPress) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.got = append(r.got, p)
-	return r.err == nil && p.Message == r.message, r.err
+	if r.err != nil || p.Message != r.message {
+		return "", r.err
+	}
+	if p.ExternalID == "u-ivan" {
+		return "ru", nil
+	}
+	return "en", nil
 }
 
 func (r *runPresses) handed() []delivery.TestPress {

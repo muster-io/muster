@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/audit"
+	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/destinations/dbgen"
 	"github.com/muster-io/muster/internal/groups"
@@ -71,6 +72,7 @@ var severityLevels = []string{"critical", "warning", "info"}
 
 // RunQueries are the queries of the runs, inside one transaction with its Audit log entry.
 type RunQueries interface {
+	LockTestRunStart(ctx context.Context, arg dbgen.LockTestRunStartParams) error
 	InsertDestinationTestRun(ctx context.Context, arg dbgen.InsertDestinationTestRunParams) (int64, error)
 	GetDestinationTestRun(ctx context.Context, arg dbgen.GetDestinationTestRunParams) (dbgen.GetDestinationTestRunRow,
 		error)
@@ -153,7 +155,8 @@ type TestRun struct {
 // mention — nil for a Quiet step — the buttons the Test message shows after it, and when it was made, on the business
 // clock. It is stored as JSON in the run's results, with State, what the Destination type's Stepper keeps after it for
 // the next step (delivery.StepOutcome.State), and ReplyRef, the identifier of the Thread reply it posted, by which a
-// press on that reply's buttons finds the run (C-42.FR-5), neither of which a read shows.
+// press on that reply's buttons finds the run (C-42.FR-5). RootUpdated remembers a successful edit while the
+// Thread reply still needs a retry. None of these fields is exposed by the API.
 type TestRunStep struct {
 	Name         string                `json:"name"`
 	Requests     []delivery.TestStep   `json:"requests"`
@@ -162,6 +165,7 @@ type TestRunStep struct {
 	MadeAt       time.Time             `json:"made_at"`
 	State        json.RawMessage       `json:"state,omitempty"`
 	ReplyRef     string                `json:"reply_ref,omitempty"`
+	RootUpdated  bool                  `json:"root_updated,omitempty"`
 }
 
 // OK reports whether the step succeeded.
@@ -534,6 +538,12 @@ func (t *TestRuns) make(ctx, send context.Context, q RunQueries, r Requester, d 
 	}
 	would := wouldMention(d.MentionEntries, plan, in.Source.Teams, owner, absent)
 	state := rn.state()
+	if n == 1 && d.Type == TypeMattermost {
+		// Hold this until commit, including while the bot presses the button. Only people need to wait.
+		if err := q.LockTestRunStart(ctx, startLock(rn.publicID)); err != nil {
+			return madeStep{}, fmt.Errorf("lock the first post of test run %s: %w", rn.publicID, err)
+		}
+	}
 	sctx, _ := outbound.StartCheck(send, outbound.CheckTest, d.ID)
 	out, err := stepper.Step(sctx, delivery.StepInput{Destination: in.Destination, Run: rn.publicID, Step: name,
 		Source: src, People: people, Actor: groups.Actor{Kind: r.Actor.Kind, Transport: r.Transport, Person: r.Actor,
@@ -554,6 +564,15 @@ func (t *TestRuns) make(ctx, send context.Context, q RunQueries, r Requester, d 
 		res.Buttons = []delivery.StepButton{}
 	}
 	next := *rn
+	if !out.OK() && plan.Root == delivery.RootEdit && plan.Reply {
+		// The retry replaces the previous result, even when it fails before another edit.
+		res.RootUpdated = len(rn.results) >= n && rn.results[n-1].RootUpdated
+		for _, req := range out.Requests {
+			if req.Name == delivery.RequestUpdate && req.OK() && req.Error == "" {
+				res.RootUpdated = true
+			}
+		}
+	}
 	next.results = append(slices.Clone(rn.results[:min(n-1, len(rn.results))]), res)
 	if out.OK() {
 		next.stepNumber, next.messageRef = n, cmp.Or(out.MessageRef, rn.messageRef)
@@ -564,7 +583,11 @@ func (t *TestRuns) make(ctx, send context.Context, q RunQueries, r Requester, d 
 		return madeStep{}, err
 	}
 	if out.BotPress != "" && !made.done {
-		p, err := t.botPress(ctx, q, d, next, name, out.BotPress, now)
+		pressedAt := out.BotPressedAt
+		if pressedAt.IsZero() {
+			pressedAt = t.now()
+		}
+		p, err := t.botPress(ctx, q, d, next, name, out.BotPress, pressedAt)
 		if err != nil {
 			return madeStep{}, err
 		}
@@ -572,6 +595,10 @@ func (t *TestRuns) make(ctx, send context.Context, q RunQueries, r Requester, d 
 	}
 	*rn = next
 	return made, nil
+}
+
+func startLock(run string) dbgen.LockTestRunStartParams {
+	return dbgen.LockTestRunStartParams{LockClass: db.TestRunStartLockClass, PublicID: run}
 }
 
 // botPress records, through q, the bot's own press of the button command on the Test message of rn's step, which

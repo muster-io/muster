@@ -30,6 +30,9 @@ type TestPress struct {
 	// Destination is the public_id the signed data of the button name; empty for a Text command, whose run any
 	// Destination of the Connection may have.
 	Destination string
+	// StartingRun is the run in the nonce of a first Mattermost post. It only identifies a transaction to
+	// wait for. The Connection, Destination and message still have to match.
+	StartingRun string
 	// Message is the identifier of the message pressed, or of the message whose Thread the Text command is in, as its
 	// messenger names it: a Mattermost post id, a Slack ts, a Telegram message id, a bridge's message id.
 	Message string

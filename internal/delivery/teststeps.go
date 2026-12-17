@@ -172,14 +172,16 @@ const (
 // identifier of the Thread reply the step posted, as a press on its buttons names it — the Reminder's "Still on it"
 // and "Unack" — empty for none (C-42.FR-5); BotPress the Command of the button the bot pressed itself, when that press
 // reached Muster: the first button of a Mattermost run's Root message, which the run records as a press by the bot.
+// BotPressedAt is the business time at the callback that received it.
 type StepOutcome struct {
-	Requests   []TestStep
-	MessageRef string
-	ReplyRef   string
-	Buttons    []StepButton
-	Sent       bool
-	State      []byte
-	BotPress   string
+	Requests     []TestStep
+	MessageRef   string
+	ReplyRef     string
+	Buttons      []StepButton
+	Sent         bool
+	State        []byte
+	BotPress     string
+	BotPressedAt time.Time
 }
 
 // OK reports whether the step had requests and each succeeded, the bot's press aside: a press that did not reach

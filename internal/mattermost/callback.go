@@ -427,8 +427,9 @@ func (h *pressHandler) testPress(ctx context.Context, p press, conn Connection, 
 	p.outcome = outcomeTest
 	var recordErr error
 	if h.cfg.RunPresses != nil {
+		_, run, _ := strings.Cut(req.Context.Test, ".")
 		_, recordErr = h.cfg.RunPresses.TestPress(ctx, delivery.TestPress{ConnectionID: conn.ID,
-			Destination: a.PublicID, Message: req.PostID, Action: a.Command,
+			Destination: a.PublicID, StartingRun: run, Message: req.PostID, Action: a.Command,
 			IdentitySpace: accountlinks.SpaceMattermost(conn.ID), ExternalID: req.UserID, Name: req.UserName})
 	}
 	return h.answer(ctx, p, conn, d, req, "", messages.T(messages.LanguageEnglish, "press.test", nil), recordErr)

@@ -1152,10 +1152,11 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	p.gatewayContacts = gateways.New(gateways.Config{OrgID: orgID, Store: gateways.NewStore(p.db.AccountLinksDB()),
 		Keys: p.keyring, Audit: w, Business: p.clocks.Business, Log: p.log, Gateway: p.bridge, Path: interactive})
 	pool := p.db.MessagesDB()
-	p.testPresses = &mattermost.PressWaits{Notify: func(ctx context.Context, channel, payload string) error {
-		_, err := pool.Exec(ctx, "SELECT pg_notify($1, $2)", channel, payload)
-		return err
-	}}
+	p.testPresses = &mattermost.PressWaits{Business: p.clocks.Business,
+		Notify: func(ctx context.Context, channel, payload string) error {
+			_, err := pool.Exec(ctx, "SELECT pg_notify($1, $2)", channel, payload)
+			return err
+		}}
 	// A press on the Test message of a step-by-step test changes nothing and is recorded on its run, which the main
 	// pool keeps (C-42.FR-5).
 	p.runPresses = destinations.NewTestPresses(orgID, destinationsdb.New(pool), p.clocks.Business, p.log)
