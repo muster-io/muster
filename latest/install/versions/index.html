@@ -3336,7 +3336,10 @@ still runs during a rolling update neither reads nor writes it. It runs in one t
 of 5 seconds and a <code>statement_timeout</code> of 5 minutes; a failure leaves nothing of it, but the schema recorded as
 dirty at version 68. To recover, with the same database role as Muster, run
 <code>UPDATE schema_migrations SET version = 67, dirty = false;</code> and start the replica again, or run <code>muster migrate</code>.</p>
-<p>A 0.2.3 replica that starts after this migration refuses schema 68 with <code>schema_too_new</code>, so going back to 0.2.3
+<p>Migration 0069 adds the presses on the Test messages of those tests that reached Muster, which go with their test.
+It is expand only too, runs under the same timeouts, and a failure leaves the schema dirty at version 69: recover
+with <code>UPDATE schema_migrations SET version = 68, dirty = false;</code> the same way.</p>
+<p>A 0.2.3 replica that starts after these migrations refuses schema 69 with <code>schema_too_new</code>, so going back to 0.2.3
 needs the database backup taken before the upgrade, as <a href="../../operations/upgrades/">Upgrades</a> describes.</p>
 </dd>
 <dt>0.2.3</dt>

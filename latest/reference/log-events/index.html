@@ -3313,6 +3313,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#destination_test_press" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>destination_test_press</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#destination_test_run_ended" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -5155,6 +5166,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#destination_test_press" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>destination_test_press</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#destination_test_run_ended" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6507,7 +6529,7 @@ the event.</p>
 <p>The status of an Alert Group changed while its Bridge Root message was past the bridge's edit window, so Muster posted a new Root message Quietly and replied under the old one with a link to it: destination is the public_id of the Destination, group the public_id of the Alert Group, old_message_id and new_message_id the bridge's ids of the old and the new Root message. Later Thread replies go under the new one; the old one keeps working. Logged once the republication was recorded.</p>
 <h3 id="bridge_text_command"><code>bridge_text_command</code><a class="headerlink" href="#bridge_text_command" title="Permanent link">&para;</a></h3>
 <p>INFO · fields: <code>connection</code>, <code>group</code>, <code>command</code>, <code>outcome</code>, <code>external_id</code>, <code>error</code> · C-22</p>
-<p>A thread_message event of a Bridge Connection was a Text command — one of the words of bridge.text_commands — and was handled once its id was recorded: connection is the public_id of the Connection, external_id the messenger account that wrote it, group the public_id of the Alert Group of the message whose Thread it is in, command the Command; outcome done or unchanged for a Command that ran, answered "Done: {command} #N"; refused, forbidden, not_linked, disabled or unknown_duration — a Snooze duration or preset the Route does not offer — for a Text command that changed nothing; unknown_message for one in the Thread of a message Muster did not post through the Connection, which is not answered; dropped for one older than bridge.event_max_age, which is not answered; failed when the Command failed. error, when present, says why the Command failed or why its answer was not made, masked of the token. Any other text in a Thread is neither answered nor logged.</p>
+<p>A thread_message event of a Bridge Connection was a Text command — one of the words of bridge.text_commands — and was handled once its id was recorded: connection is the public_id of the Connection, external_id the messenger account that wrote it, group the public_id of the Alert Group of the message whose Thread it is in, command the Command; outcome done or unchanged for a Command that ran, answered "Done: {command} #N"; refused, forbidden, not_linked, disabled or unknown_duration — a Snooze duration or preset the Route does not offer — for a Text command that changed nothing; test for one in the Thread of the Test message of a step-by-step test going on, which changed nothing and is answered that it is a test message; unknown_message for one in the Thread of any other message Muster did not post through the Connection, which is not answered; dropped for one older than bridge.event_max_age, which is not answered; failed when the Command failed. error, when present, says why the Command failed or why its answer was not made, masked of the token. Any other text in a Thread is neither answered nor logged.</p>
 <h3 id="clock_skew"><code>clock_skew</code><a class="headerlink" href="#clock_skew" title="Permanent link">&para;</a></h3>
 <p>WARN · fields: <code>skew_seconds</code>, <code>warning_seconds</code> · C-02</p>
 <p>This replica's clock differs from the database clock by more than process.clock_skew_warning; skew_seconds is positive when the replica's clock is ahead. Synchronise the clocks with NTP.</p>
@@ -6544,6 +6566,9 @@ the event.</p>
 <h3 id="destination_recovered"><code>destination_recovered</code><a class="headerlink" href="#destination_recovered" title="Permanent link">&para;</a></h3>
 <p>INFO · fields: <code>destination</code>, <code>broken_for_s</code> · C-11</p>
 <p>A Broken Destination is healthy again after a successful probe or Destination check: destination is its public_id and broken_for_s how long it was Broken, in seconds. Its deliveries resume with the current state.</p>
+<h3 id="destination_test_press"><code>destination_test_press</code><a class="headerlink" href="#destination_test_press" title="Permanent link">&para;</a></h3>
+<p>INFO · fields: <code>destination</code>, <code>run</code>, <code>step</code>, <code>action</code> · C-42</p>
+<p>A press on a button of a Test message of a step-by-step test, or a Text command in the Thread of a Bridge run's Test message, reached Muster and was recorded on its run, which getDestinationTestRun lists: destination and run name the Destination and the run, step the step whose message was pressed, and action the Command of the button or of the Text command. It changed nothing and was answered that it is a test message; the line of the messenger's press names the account as it does for any press. The bot's own press of a Mattermost run's first step is logged after that step.</p>
 <h3 id="destination_test_run_ended"><code>destination_test_run_ended</code><a class="headerlink" href="#destination_test_run_ended" title="Permanent link">&para;</a></h3>
 <p>INFO · fields: <code>destination</code>, <code>run</code>, <code>reason</code> · C-42</p>
 <p>A step-by-step test of a Destination ended: destination and run name the Destination and the run, and reason says why — completed, its last step was made; ended, a person ended it; expired, it made no step for destination_test.idle_timeout. Its Test messages stay in the Destination.</p>
