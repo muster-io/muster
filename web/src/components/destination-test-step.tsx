@@ -121,6 +121,14 @@ export function stepOutcome(
 ): string {
   const failed = step.requests.find((r) => r.name !== "press" && r.error_class !== "none");
   if (failed !== undefined) {
+    if (
+      failed.error_class === "limited" &&
+      step.requests.some(
+        (r) => r.name !== "press" && r.error_class === "none" && r.request !== undefined,
+      )
+    ) {
+      return t("destinationTest.run.partialLimit");
+    }
     return runRequestOutcome(t, failed, type);
   }
   return step.requests.some((r) => r.name !== "press" && r.request !== undefined)

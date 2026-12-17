@@ -421,7 +421,8 @@ export function DestinationTestPanel({
             />
           </div>
           <p className="text-sm text-muted-foreground">
-            {stepTestHint(t, destination.type)} {t("destinationTest.run.mentionsNobody")}
+            {stepTestHint(t, destination.type)}{" "}
+            {destination.type !== "webhook" && t("destinationTest.run.mentionsNobody")}
           </p>
           <DestinationStepTest
             destination={destination}

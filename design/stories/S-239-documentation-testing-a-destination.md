@@ -7,6 +7,11 @@ layer: L2
 depends_on: [S-237, S-238, S-234, S-233, S-232]
 covers: [C-42.FR-12]
 files_touched:
+  - design/stories/S-232-the-steps-of-a-test-run-for-telegram-and-slack-destinations-be.md
+  - design/stories/S-233-the-steps-of-a-test-run-for-bridge-and-outgoing-webhook-destinations-be.md
+  - design/stories/S-237-the-step-by-step-test-on-the-destination-page-with-its-steps-requests-the-people-a-step-would-mention-and-the-presses-fe.md
+  - web/src/components/destination-test-step.tsx
+  - web/src/components/destination-test-step.test.tsx
   - design/prd/l2/C-42-destination-test.md
   - design/stories/S-231-test-runs-of-a-destination-with-their-steps-the-people-a-step-would-mention-expiry-and-the-audit-log-for-mattermost-be.md
   - docs/concepts/testing-a-destination.md

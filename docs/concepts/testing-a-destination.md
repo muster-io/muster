@@ -151,10 +151,12 @@ and Slack this depends on each member's settings. Telegram still delivers a push
 discussion group can ring. See [What Loud means in each Destination](loud-and-quiet.md#what-loud-means-in-each-destination)
 before you test in a live channel.
 
-For each Loud step the result lists the people, messenger groups, Teams and On-call that the Destination's Mention
-entries would mention. The Reminder includes the Owner and the Takeover includes the previous Owner whatever the
-entries say. The Test message lists only the names that would be mentioned, once each, as plain text after **Would
-mention:**. If there are none, it leaves out the line. No "Mention not delivered" is recorded.
+For each Loud step the result lists whom the Destination's Mention entries would mention, including people, messenger
+groups, Teams, the On-call or everyone in the chat. The Reminder includes the Owner and the Takeover includes the
+previous Owner whatever the entries say. No "Mention not delivered" is recorded.
+
+In a messenger, the Test message lists only the names that would be mentioned, once each, as plain text after
+**Would mention:**. If there are none, it leaves out the line. Muster adds no such line to outgoing webhook requests.
 
 For each entry that would mention nobody, the result shows the reason in brackets, for example:
 
@@ -215,6 +217,8 @@ nobody acknowledged it, whom would the chains Page, where, and when? It takes th
 
 **Which chains are offered.** Muster checks the chains of the Routes that name this Destination. If the source's Route
 delivers to Teams and runs their chains, Muster also checks the chains of the Teams that name this Destination.
+For the built-in example, the first Route by name that names this Destination decides. If no Route names it directly,
+the Teams' chains are considered when at least one Route delivers to Teams and runs their chains.
 Each offer names the Route or Team and the Destinations its Pages would reach. Only chains that would Page in this
 Destination at the chosen Severity level are offered. A chain that only calls through a gateway, only sends to a webhook
 or Pages only in other Destinations is left out.

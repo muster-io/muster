@@ -746,7 +746,7 @@ describe("the step-by-step test", () => {
     await expect
       .element(section.getByText(/^Walks one Test message/))
       .toHaveTextContent(
-        "Walks one Test message, marked 🧪, through the life of an Alert Group, one step each time you press “Next”: each step edits the Root message, replies in its Thread, or both, as delivery would, with the saved settings. The first step also presses the first button of the Test message through the bot. No Alert Group changes. A Test message mentions nobody, so that a test notifies nobody's devices: whom a step would mention is written after “Would mention:” as plain text.",
+        "Walks one Test message, marked 🧪, through the life of an Alert Group, one step each time you press “Next”: each step edits the Root message, replies in its Thread, or both, as delivery would, with the saved settings. The first step also presses the first button of the Test message through the bot. No Alert Group changes. A Test message mentions nobody. Names after “Would mention:” are plain text. The messenger may still notify people.",
       );
     await expect.element(section.getByRole("button", { name: "Start", exact: true })).toBeVisible();
     await screen.unmount();
@@ -756,7 +756,7 @@ describe("the step-by-step test", () => {
     await expect
       .element(page.getByTestId("destination-step-test").getByText(/^Sends what each step/))
       .toHaveTextContent(
-        "Sends what each step in the life of an Alert Group sends to this outgoing webhook, one step each time you press “Next”, with the saved settings: the event marked as a test in the events mode, the requests its templates build in the template mode. No Alert Group changes. A Test message mentions nobody, so that a test notifies nobody's devices: whom a step would mention is written after “Would mention:” as plain text.",
+        "Sends what each step in the life of an Alert Group sends to this outgoing webhook, one step each time you press “Next”, with the saved settings: the event marked as a test in the events mode, the requests its templates build in the template mode. No Alert Group changes. Muster sends no Mentions. Template requests have no test mark. The receiver may notify people.",
       );
     await webhook.unmount();
 
@@ -775,6 +775,9 @@ describe("the step-by-step test", () => {
       )
       .toBeVisible();
     await expect.element(page.getByRole("button", { name: "Начать", exact: true })).toBeVisible();
+    expect(document.body.textContent).toContain(
+      "Мессенджер всё равно может отправить уведомления.",
+    );
   });
 
   test("a Broken Destination whose first step succeeds shows Healthy without a reload; a failed one leaves it Broken", async () => {

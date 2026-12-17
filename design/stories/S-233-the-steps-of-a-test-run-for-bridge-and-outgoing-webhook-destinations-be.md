@@ -155,8 +155,8 @@ None.
   and the `muster bridge check` command is unchanged.
 - The Test message of a Bridge run is of the kind `test`, which `api/bridge.yaml` gives a test message sent from the
   Destination page, and Quiet (`notify: false`) on every step, as the Test message of C-16 and every Test message of a
-  Telegram run are (S-232), so that a test rings nobody (C-42.FR-4); the Verification said the kind `root`, written
-  before. The line "Would mention:" stands after the mark in the body and among the notices of the `layout`, so that a
+  Telegram run are (S-232, C-42.FR-4). Whether a Quiet message makes a sound depends on the bridge. The Verification
+  previously said `root`. The line "Would mention:" stands after the mark in the body and among the notices of the `layout`, so that a
   bridge that renders `layout` shows it too.
 - A step's requests to a bridge have the idempotency keys `test-<Destination>-<run>-<step>-<request>`, so that a step
   made again after a lost answer gets the first result, replayed; the replayed message shows the same step, so no edit
