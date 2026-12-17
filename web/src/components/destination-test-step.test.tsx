@@ -211,6 +211,30 @@ describe("DestinationTestStep", () => {
     expect(document.querySelectorAll("details")).toHaveLength(0);
   });
 
+  test("a later limit does not hide an event the webhook has already received", async () => {
+    const step = stepResult("created", {
+      requests: [
+        runRequest({ name: "event", response_status: 200 }),
+        runRequest({
+          name: "create",
+          error_class: "limited",
+          request: undefined,
+          response_status: null,
+        }),
+      ],
+    });
+    await render(providers(<DestinationTestStep step={step} type="webhook" />));
+    await expect
+      .element(page.getByTestId("test-run-step-title"))
+      .toHaveTextContent(
+        "Created: The rate limit stopped a request after another was sent. Check the requests before trying again.",
+      );
+    expect(texts("test-run-request-title")).toEqual([
+      "Event: Sent",
+      "Create: The endpoint's rate limit is reached; nothing was sent. Try again in a few seconds.",
+    ]);
+  });
+
   test("names an outgoing webhook's requests with their extracted values and its endpoint's limit", async () => {
     const step = stepResult("created", {
       requests: [

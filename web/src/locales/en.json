@@ -1449,11 +1449,11 @@
       },
       "failed": "This step failed, so the test stops here: try the step again or end the test.",
       "hints": {
-        "bridge": "Walks one Test message, marked 🧪, through the life of an Alert Group, one step each time you press “Next”: each step edits the message through the bridge, replies in its Thread, or both, as delivery would, with the saved settings and without sound. No Alert Group changes.",
+        "bridge": "Walks one Test message, marked 🧪, through the life of an Alert Group, one step each time you press “Next”: each step edits the message through the bridge, replies in its Thread, or both, as delivery would, with the saved settings. Muster asks the bridge to send quietly. No Alert Group changes.",
         "mattermost": "Walks one Test message, marked 🧪, through the life of an Alert Group, one step each time you press “Next”: each step edits the Root message, replies in its Thread, or both, as delivery would, with the saved settings. The first step also presses the first button of the Test message through the bot. No Alert Group changes.",
         "slack": "Walks one Test message, marked 🧪, through the life of an Alert Group, one step each time you press “Next”: each step edits the message, replies in its thread, or both, as delivery would, with the saved settings. No Alert Group changes.",
-        "telegram": "Walks one Test message, marked 🧪, through the life of an Alert Group, one step each time you press “Next”: each step edits the channel post, comments in the discussion group, or both, as delivery would, with the saved settings and without sound. No Alert Group changes.",
-        "webhook": "Sends what each step in the life of an Alert Group sends to this outgoing webhook, one step each time you press “Next”, with the saved settings: the event marked as a test in the events mode, the requests its templates build in the template mode. No Alert Group changes."
+        "telegram": "Walks one Test message, marked 🧪, through the life of an Alert Group, one step each time you press “Next”: each step edits the channel post, comments in the discussion group, or both, as delivery would, with the saved settings. Telegram can sound a notification for the automatic copy in the discussion group. No Alert Group changes.",
+        "webhook": "Sends what each step in the life of an Alert Group sends to this outgoing webhook, one step each time you press “Next”, with the saved settings: the event marked as a test in the events mode, the requests its templates build in the template mode. No Alert Group changes. Muster sends no Mentions. Template requests have no test mark. The receiver may notify people."
       },
       "inProgress": "Another call was making a step of this test, so nothing was sent. The page read the test again.",
       "kinds": {
@@ -1464,11 +1464,12 @@
         "team": "Team {{team}}"
       },
       "making": "Making the step…",
-      "mentionsNobody": "A Test message mentions nobody, so that a test notifies nobody's devices: whom a step would mention is written after “Would mention:” as plain text.",
+      "mentionsNobody": "A Test message mentions nobody. Names after “Would mention:” are plain text. The messenger may still notify people.",
       "next": "Next: {{step}}",
       "nobody": "nobody",
       "nothingSent": "Nothing to send",
       "notSent": "Not sent",
+      "partialLimit": "The rate limit stopped a request after another was sent. Check the requests before trying again.",
       "presses": {
         "count_one": "{{count}} press has reached Muster.",
         "count_other": "{{count}} presses have reached Muster.",
@@ -1550,6 +1551,7 @@
       "alertGroupChains": "Escalation chains and Assignees of an Alert Group",
       "bridgeEvents": "Bridge event delivery",
       "buttons": "Button sets",
+      "chainPlay": "Playing the Escalation chains of a Destination",
       "chainSteps": "Steps of an Escalation chain",
       "deliverToTeams": "Routing to Teams",
       "gatewayContact": "Contact for calls and SMS",
@@ -1659,6 +1661,7 @@
         "webhookTemplate": "Outgoing webhook templates"
       },
       "destinations": "Destinations",
+      "destinationTest": "Step-by-step test of a Destination",
       "escalationChain": "Escalation chains",
       "integrations": "Integrations",
       "linkRules": "Link rules",

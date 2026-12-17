@@ -63,10 +63,12 @@ decided by the maintainer in its review (#673).
 
   Each step renders and sends what delivery sends for that lifecycle event to that Destination type — an edit of the
   Root message to its Desired state, a Thread reply, or both, as the [Loud and Quiet
-  table](../l1/reference.md#loud-and-quiet) says, with the compact layout (C-29) and the Destination's button set
-  (C-28.FR-9); to an outgoing webhook, the event in events mode, marked `test: true` like the `test` event of
-  C-16.FR-1, and the "create", "update" or "reply in thread" request of its templates in template mode. "Next:
-  {step}" makes the next step; a step is never made on its own.
+  table](../l1/reference.md#loud-and-quiet) says, with the layout of the source's Route (Muster's default for the
+  built-in example, C-38.FR-7) and the Destination's button set (C-28.FR-9); to an outgoing webhook, the event in
+  events mode, marked `test: true` like the `test` event of C-16.FR-1, and the "create", "update" or "reply in thread"
+  request of its templates in template mode. A step's Loud or Quiet decides only its "Would mention" (FR-4): every
+  Test message is sent Quiet, whatever the step. The messenger can still notify people of a Quiet message.
+  "Next: {step}" makes the next step. A step is never made on its own.
 - **C-42.FR-3** Every step goes through the interactive path (C-11.FR-2) under `delivery.interactive_budget`, as the
   Test message of C-16 does, and its result shows each request with Secrets, the Signing secret and tokens masked, the
   answer (truncated, as untrusted text, masked), the duration and the error class (C-16.FR-2); a step that gets no
@@ -76,10 +78,9 @@ decided by the maintainer in its review (#673).
 - **C-42.FR-4** For each Loud step the result lists whom the Destination's Mention entries for that event would mention
   (C-28.FR-1, FR-3) — each person, messenger group, Team and On-call by name, and each entry that would mention nobody
   with the reason, such as "has no linked Mattermost account" — and, for the Reminder and the Takeover, the Owner and
-  the previous Owner that L1 mentions whatever the entries (C-28.FR-4). The Test message never mentions them, so that
-  a test notifies nobody's devices, possibly at night: a step sends no Mention, of an entry or of an Owner, and writes
-  the names as plain text after "Would mention:". No "Mention not delivered" is recorded and no warning of the
-  Destination changes (C-28.FR-3).
+  the previous Owner that L1 mentions whatever the entries (C-28.FR-4). A step sends no Mention, of an entry or of an
+  Owner. The Test message lists the names it would mention as plain text after "Would mention:". No "Mention not
+  delivered" is recorded and no warning of the Destination changes (C-28.FR-3).
 - **C-42.FR-5** The buttons of the Test message are those its status shows from the Destination's button set
   (C-28.FR-8). A press on any of them, by anyone, changes nothing and is answered privately with "This is a test
   message; nothing was changed" (C-16.FR-3), and the result of the run shows each press that reached Muster with the

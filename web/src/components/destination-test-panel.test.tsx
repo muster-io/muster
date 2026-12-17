@@ -746,7 +746,7 @@ describe("the step-by-step test", () => {
     await expect
       .element(section.getByText(/^Walks one Test message/))
       .toHaveTextContent(
-        "Walks one Test message, marked 🧪, through the life of an Alert Group, one step each time you press “Next”: each step edits the Root message, replies in its Thread, or both, as delivery would, with the saved settings. The first step also presses the first button of the Test message through the bot. No Alert Group changes. A Test message mentions nobody, so that a test notifies nobody's devices: whom a step would mention is written after “Would mention:” as plain text.",
+        "Walks one Test message, marked 🧪, through the life of an Alert Group, one step each time you press “Next”: each step edits the Root message, replies in its Thread, or both, as delivery would, with the saved settings. The first step also presses the first button of the Test message through the bot. No Alert Group changes. A Test message mentions nobody. Names after “Would mention:” are plain text. The messenger may still notify people.",
       );
     await expect.element(section.getByRole("button", { name: "Start", exact: true })).toBeVisible();
     await screen.unmount();
@@ -756,7 +756,7 @@ describe("the step-by-step test", () => {
     await expect
       .element(page.getByTestId("destination-step-test").getByText(/^Sends what each step/))
       .toHaveTextContent(
-        "Sends what each step in the life of an Alert Group sends to this outgoing webhook, one step each time you press “Next”, with the saved settings: the event marked as a test in the events mode, the requests its templates build in the template mode. No Alert Group changes. A Test message mentions nobody, so that a test notifies nobody's devices: whom a step would mention is written after “Would mention:” as plain text.",
+        "Sends what each step in the life of an Alert Group sends to this outgoing webhook, one step each time you press “Next”, with the saved settings: the event marked as a test in the events mode, the requests its templates build in the template mode. No Alert Group changes. Muster sends no Mentions. Template requests have no test mark. The receiver may notify people.",
       );
     await webhook.unmount();
 
@@ -775,6 +775,9 @@ describe("the step-by-step test", () => {
       )
       .toBeVisible();
     await expect.element(page.getByRole("button", { name: "Начать", exact: true })).toBeVisible();
+    expect(document.body.textContent).toContain(
+      "Мессенджер всё равно может отправить уведомления.",
+    );
   });
 
   test("a Broken Destination whose first step succeeds shows Healthy without a reload; a failed one leaves it Broken", async () => {
@@ -896,6 +899,40 @@ describe("the Escalation chains", () => {
       )
       .toBeVisible();
     await expect.element(page.getByRole("button", { name: "Проиграть" })).toBeVisible();
+  });
+});
+
+describe("the links to the documentation", () => {
+  test("Learn more beside the step-by-step test and the Escalation chains opens Testing a Destination at #step-by-step and #play, in English and Russian", async () => {
+    vi.spyOn(window, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      return Promise.resolve(
+        url.startsWith(`/api/v1/destinations/${MM_ID}/chain-play-offers`)
+          ? json(200, scenarioOffers("warning"))
+          : json(404, { title: "not mocked" }),
+      );
+    });
+    await render(providers(stepPanel(BROKEN_MM)).ui);
+    const stepTest = page.getByTestId("destination-step-test").getByTestId("docs-link");
+    await expect.element(stepTest).toHaveAttribute("data-docs", "page.destination_test");
+    await expect
+      .element(stepTest)
+      .toHaveAttribute(
+        "href",
+        "https://muster-io.github.io/muster/latest/concepts/testing-a-destination/#step-by-step",
+      );
+    const chains = page.getByTestId("destination-chain-play").getByTestId("docs-link");
+    await expect.element(chains).toHaveAttribute("data-docs", "field.chain_play");
+    await expect
+      .element(chains)
+      .toHaveAttribute(
+        "href",
+        "https://muster-io.github.io/muster/latest/concepts/testing-a-destination/#play",
+      );
+    await expect.element(stepTest).toHaveTextContent("Learn more");
+    await i18n.changeLanguage("ru");
+    await expect.element(stepTest).toHaveTextContent("Подробнее");
+    await expect.element(chains).toHaveTextContent("Подробнее");
   });
 });
 

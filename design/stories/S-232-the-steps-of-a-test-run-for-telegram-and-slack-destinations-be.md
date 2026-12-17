@@ -72,7 +72,7 @@ issue: 839
   send them either. The copy is the one the update path learns into the copy buffer `telegram_post_copies` (S-066),
   read through `delivery.Service.PostCopy`, which only reads; the wait and the reply share the reply's interactive
   budget. Every Test message of a run is Quiet (`disable_notification`), as the Test message of C-16 is, whether its
-  step is Loud or Quiet, so that a test rings nobody (C-42.FR-4).
+  step is Loud or Quiet (C-42.FR-4). The automatic copy in the discussion group can still ring (F-013).
 - **Slack**: `chat.postMessage` with `blocks` and one attachment, `chat.update` for the edits, replies with `thread_ts`;
   the bot token is masked in every request and the answer is shown as untrusted text.
 - **Mentions** (`internal/destinations/testmentions.go`, S-231): the reasons specific to these messengers are added to

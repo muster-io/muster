@@ -672,7 +672,7 @@ test("a Destination no chain Pages in says so, with the link to the Escalation c
   );
   await expect(section.getByRole("button", { name: "Play", exact: true })).toBeDisabled();
   await shot(page, "s238-none");
-  await section.getByRole("link", { name: "Escalation chains" }).click();
+  await section.getByRole("link", { name: "Escalation chains", exact: true }).click();
   await expect(page).toHaveURL(/\/escalation-chains$/);
 });
 

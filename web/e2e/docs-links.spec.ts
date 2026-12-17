@@ -286,6 +286,38 @@ test("Learn more in the editor of Notification rules opens their page at the sec
   await section.getByRole("button", { name: "Cancel" }).click();
 });
 
+test("the Test tab of a Destination links its step-by-step test and its Escalation chains to Testing a Destination", async ({
+  page,
+  context,
+}) => {
+  await answerSite(context);
+  const csp = watchCsp(page);
+  await signInAdmin(page);
+  await page.goto(`/destinations/${ids.destinations.slack}`);
+  await page
+    .getByTestId("destination-test-preview")
+    .getByRole("tab", { name: "Test", exact: true })
+    .click();
+  for (const [section, anchor] of [
+    ["destination-step-test", "step-by-step"],
+    ["destination-chain-play", "play"],
+  ] as const) {
+    const link = page.getByTestId(section).getByTestId("docs-link");
+    const url = `${DOCS}concepts/testing-a-destination/#${anchor}`;
+    await expect(link).toHaveText("Learn more");
+    await expect(link).toHaveAttribute("href", url);
+    await expect(link).toHaveAttribute("target", "_blank");
+    const opened = context.waitForEvent("page");
+    await link.click();
+    const docs = await opened;
+    await docs.waitForLoadState();
+    expect(docs.url()).toBe(url);
+    await expect(docs.getByRole("heading", { name: "Documentation" })).toBeVisible();
+    await docs.close();
+  }
+  expect(csp).toEqual([]);
+});
+
 test("every page of Alert Groups, Integrations, Routes, Connections and Destinations links to its guide", async ({
   page,
   context,
