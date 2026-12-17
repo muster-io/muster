@@ -7,6 +7,8 @@ layer: L2
 depends_on: [S-237, S-238, S-234, S-233, S-232]
 covers: [C-42.FR-12]
 files_touched:
+  - design/prd/l2/C-42-destination-test.md
+  - design/stories/S-231-test-runs-of-a-destination-with-their-steps-the-people-a-step-would-mention-expiry-and-the-audit-log-for-mattermost-be.md
   - docs/concepts/testing-a-destination.md
   - mkdocs.yml
   - docs/messengers/mattermost.md
