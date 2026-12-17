@@ -6800,6 +6800,61 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '501':
           $ref: '#/components/responses/NotImplemented'
+  /destinations/{destination_id}/chain-plays:
+    post:
+      operationId: createDestinationChainPlay
+      tags:
+      - Destinations
+      summary: Play Escalation chains
+      description: 'Plays the Escalation chains of `plays` from `start` — the business clock''s now when it is left out,
+        or any time before or after it, so that nights, weekends and Shifts can be checked — as they would run on an
+        Alert Group of the source and the Severity level if nobody acknowledged, and answers the timeline at once
+        (C-42.FR-8): each step with its number, whom it would Page — the On-call of a Schedule at that moment from its
+        Result, chosen people, a Team or everyone in the chat —, normally or importantly, in the Threads of which
+        Destinations of the chain, every one named and not only this one; each action of each person''s Notification
+        rule at its own moment; each person a Page would not reach and why; each skipped step and person with the
+        reason of `escalation_step_skipped`; repeats, the passes after the first folded into one entry; a webhook step
+        as the Destination it would send `escalation_webhook` to; and when the Alert Group would become Unclaimed. The
+        source is taken as `testDestination` takes it, and the Severity level is the source''s when it is left out;
+        the Destination only chooses the source''s Routes. Playing is only a computation: it runs in a read-only
+        transaction, stores nothing — no run, step, timer, Page, Notification rule run or call —, sends nothing
+        through a messenger, an outgoing webhook or a Notification gateway, records no Timeline entry, makes no
+        Assignee, counts in no metric, moves neither the business nor the development clock, and is not recorded in
+        the Audit log. A chain that does not exist, or that the Route or the Team given does not name, is refused with
+        `422` `unknown_id` at its play; a start that is not a time with `400`.'
+      x-permission: destinations:test
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/DestinationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DestinationChainPlayRequest'
+      responses:
+        '200':
+          description: The timeline of the chains played; nothing was stored or sent.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChainPlay'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /destinations/{destination_id}/secrets:
     get:
       operationId: listDestinationSecrets
@@ -21301,6 +21356,261 @@ components:
           format: date-time
           description: When the run ends unless it makes a step before, its last step or its start plus
             `destination_test.idle_timeout`, on the business clock.
+    DestinationChainPlayRequest:
+      type: object
+      required:
+      - source
+      - plays
+      properties:
+        source:
+          $ref: '#/components/schemas/TestSource'
+        severity_level:
+          description: The Severity level of the Alert Group the chains are played on, which their steps' Severity
+            conditions are checked against; the source's when it is left out.
+          $ref: '#/components/schemas/SeverityLevel'
+        plays:
+          type: array
+          minItems: 1
+          maxItems: 50
+          description: The chains to play, each with the Route or the Team whose naming of it makes it run, which
+            decides the Destinations of its Pages (C-32.FR-8). A chain named by several plays — by the Route and a Team
+            — is played once with all of them, as an Alert Group runs it once (P-70); the same chain twice from one
+            origin, or from two Routes, is refused with `422` `duplicate`.
+          items:
+            $ref: '#/components/schemas/ChainPlayChoice'
+        start:
+          type: string
+          format: date-time
+          description: The moment the chains start, in the past or the future; the business clock's now when it is left
+            out. The moments of the timeline are this start plus the waits.
+    ChainPlayChoice:
+      type: object
+      description: 'A chain to play and its origin: one of `route_id` and `team_id`, the Route or the Team that names the
+        chain. Without either it is refused with `422` `required` at `route_id`, with both `unsupported` at `team_id`;
+        a chain that does not exist, or that the Route or the Team does not name, `unknown_id` at the field. A Team''s
+        chain Pages in the Team''s Destinations and, where the Severity level reaches none of them, in those of the
+        source''s Route — the Alert Group''s, or for the example the first Route by name that names this Destination.'
+      required:
+      - chain_id
+      properties:
+        chain_id:
+          $ref: '#/components/schemas/PublicId'
+        route_id:
+          $ref: '#/components/schemas/PublicId'
+        team_id:
+          $ref: '#/components/schemas/PublicId'
+    ChainPlay:
+      type: object
+      description: The timeline of a play of Escalation chains (C-42.FR-8), computed and stored nowhere.
+      required:
+      - start
+      - moments
+      - unclaimed_at
+      - repeats_without_end
+      properties:
+        start:
+          type: string
+          format: date-time
+        moments:
+          type: array
+          description: The moments at which something happens, in order from the start.
+          items:
+            $ref: '#/components/schemas/ChainPlayMoment'
+        unclaimed_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When the Alert Group would become Unclaimed (C-32.FR-7) — once the last chain played ran out,
+            after its last step and the waits before it, or at the step limit of a run; null when no chain was played.
+            The actions of the people's Notification rules may come after it, as they do in a run.
+        repeats_without_end:
+          type: boolean
+          description: True when a chain repeats until the step limit of a run (`escalation.MaxStepsPerRun`, 4,020
+            steps) ends it, as a run ends there and its Alert Group becomes Unclaimed at `unclaimed_at`.
+    ChainPlayMoment:
+      type: object
+      required:
+      - offset_seconds
+      - at
+      - entries
+      properties:
+        offset_seconds:
+          type: integer
+          description: The time from the start, the waits that lead to it.
+        at:
+          type: string
+          format: date-time
+        entries:
+          type: array
+          description: What happens at this moment, by chain name, each chain's entries in the order it makes them.
+          items:
+            $ref: '#/components/schemas/ChainPlayEntry'
+    ChainPlayEntryKind:
+      type: string
+      description: 'What an entry of a play is: a step''s Page by Mention (`page`) — of the On-call, chosen people, a
+        Team or everyone in the chat —; a Mention of a person by their Notification rule (`rule_action`); a call
+        through a Notification gateway, of a call step or of a person''s rule (`call`), "would call @{login} through
+        {gateway}", without the contact; a step or a person skipped (`skipped`); a person a Mention would not reach
+        (`not_reached`); a step "Send to an outgoing webhook", "would send `escalation_webhook` to {Destination}"
+        (`webhook`); the passes of a repeat after its first, folded (`repeats`).'
+      enum:
+      - page
+      - rule_action
+      - call
+      - skipped
+      - not_reached
+      - webhook
+      - repeats
+    ChainPlayReason:
+      type:
+      - string
+      - 'null'
+      description: Why a step or a person is skipped, the reasons of `escalation_step_skipped` (`EscalationSkipReason`,
+        C-32.FR-14), or why a Mention would not reach a person (`not_reached`), those of `page_not_delivered` for a Page
+        by Mention (`PageNotDeliveredReason`, C-32.FR-10) — no Root message (`no_root_message`), no Account link in the
+        Identity space of any of the chain's Destinations (`no_account_link`), or every reply withheld or naming them
+        by the plain name (`not_delivered`). Null for the other entries. Later versions add reasons; clients show an
+        unknown one as it is.
+      enum:
+      - outside_working_hours
+      - severity
+      - schedule_gap
+      - viewer
+      - disabled
+      - destination_deleted
+      - webhook_events_required
+      - no_mention_possible
+      - gateway_deleted
+      - no_confirmed_contact
+      - no_root_message
+      - no_account_link
+      - not_delivered
+      - null
+    ChainPlayTarget:
+      type: object
+      description: 'Whom a Page names: the On-call of `schedule` at its moment (`on_call`), with the person in `people`;
+        chosen people (`people`), those who may be Paged; a `team` by its Team mention (`team`); or everyone in the
+        chat by the word `everyone` (`everyone`), naming nobody.'
+      required:
+      - kind
+      - schedule
+      - people
+      - team
+      - everyone
+      properties:
+        kind:
+          type: string
+          enum:
+          - on_call
+          - people
+          - team
+          - everyone
+        schedule:
+          oneOf:
+          - $ref: '#/components/schemas/ScheduleRef'
+          - type: 'null'
+        people:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserRef'
+        team:
+          oneOf:
+          - $ref: '#/components/schemas/TeamRef'
+          - type: 'null'
+        everyone:
+          type:
+          - string
+          - 'null'
+          enum:
+          - channel
+          - here
+          - all
+          - everyone
+          - null
+    ChainPlayDestination:
+      type: object
+      description: A Destination in whose Thread a Page would be made, or that a webhook step would send to.
+      required:
+      - id
+      - name
+      - type
+      properties:
+        id:
+          $ref: '#/components/schemas/PublicId'
+        name:
+          type: string
+        type:
+          $ref: '#/components/schemas/DestinationType'
+    ChainPlayEntry:
+      type: object
+      description: An entry of the timeline of a play, with the fields its kind has and null for the others.
+      required:
+      - kind
+      - chain
+      - step
+      - importance
+      - target
+      - destinations
+      - person
+      - action
+      - gateway
+      - reason
+      - count
+      properties:
+        kind:
+          $ref: '#/components/schemas/ChainPlayEntryKind'
+        chain:
+          description: The chain of the step.
+          $ref: '#/components/schemas/EntityRef'
+        step:
+          type: integer
+          description: The number of the step, from 1; for `rule_action`, a `call` of a rule and `not_reached`, the step
+            whose Page started the rule; for `repeats`, the repeat step.
+        importance:
+          description: Normally or importantly, for a Page of people and the actions of their rules; null otherwise.
+          oneOf:
+          - $ref: '#/components/schemas/PageImportance'
+          - type: 'null'
+        target:
+          description: Whom a `page` names, and the On-call or the people of a step's `call`; null otherwise.
+          oneOf:
+          - $ref: '#/components/schemas/ChainPlayTarget'
+          - type: 'null'
+        destinations:
+          type: array
+          description: The Destinations whose Threads a `page` or a `rule_action` would be made in, every one of the
+            chain's and not only this one, by name; the Destination of a `webhook`; empty otherwise, and for a Page that
+            no Destination would carry.
+          items:
+            $ref: '#/components/schemas/ChainPlayDestination'
+        person:
+          description: The person of a `rule_action`, a `call`, a `not_reached`, or a `skipped` person.
+          oneOf:
+          - $ref: '#/components/schemas/UserRef'
+          - type: 'null'
+        action:
+          type:
+          - string
+          - 'null'
+          description: The action of a person's Notification rule, `mention` or `call`; null for a step's own Page or
+            call.
+          enum:
+          - mention
+          - call
+          - null
+        gateway:
+          description: The Notification gateway of a `call`, or of a call skipped; null when it no longer exists.
+          oneOf:
+          - $ref: '#/components/schemas/EntityRef'
+          - type: 'null'
+        reason:
+          $ref: '#/components/schemas/ChainPlayReason'
+        count:
+          type:
+          - integer
+          - 'null'
+          description: The passes of a `repeats` after the first; null otherwise.
     DestinationPreviewRequest:
       type: object
       required:
