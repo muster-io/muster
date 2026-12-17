@@ -381,6 +381,34 @@ describe("DestinationStepTest", () => {
       expect(titles()[0]).toBe(first);
     });
 
+    test(`the final conflict read on ${destination.type} applies a failed retry before unlocking`, async () => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      const limited = stepResult("created", {
+        requests: [runRequest({ error_class: "limited", request: undefined })],
+      });
+      const temporary = stepResult("created", {
+        requests: [runRequest({ error_class: "transient", response_status: 500 })],
+      });
+      let committed = false;
+      fakeApi((c) => {
+        if (c.method === "POST" && c.url === RUNS) return json(201, testRun({ steps: [limited] }));
+        if (isStep(c)) return problem(409, "test_step_in_progress");
+        if (isRead(c)) return json(200, testRun({ steps: [committed ? temporary : limited] }));
+        return undefined;
+      });
+      await render(providers(<StepTest destination={destination} />));
+      await start();
+      const retry = page.getByRole("button", { name: "Try again" });
+      await retry.click();
+      await expect.element(page.getByTestId("test-run-error")).toBeVisible();
+      await vi.advanceTimersByTimeAsync(19_999);
+      await expect.element(retry).toBeDisabled();
+      committed = true;
+      await vi.advanceTimersByTimeAsync(1);
+      await expect.element(retry).toBeEnabled();
+      expect(titles()).toEqual(["Created: No answer or a temporary error"]);
+    });
+
     test(`a conflict waits for the committed step on ${destination.type}`, async () => {
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
       let conflict = false;

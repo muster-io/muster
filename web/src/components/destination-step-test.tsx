@@ -266,10 +266,15 @@ export function DestinationStepTest({
     if (!checking) return undefined;
     let done = false;
     const timer = window.setInterval(() => {
-      void refetch().then(({ isSuccess }) => {
-        if (isSuccess && !done) {
-          setRun((r) => (r?.id === runId ? { ...r, checking: false } : r));
-        }
+      void refetch().then((result) => {
+        if (done || !result.isSuccess || result.data.id !== runId) return;
+        // Apply the answer before unlocking. A query observer can be notified after this promise resolves.
+        const { steps, presses } = result.data;
+        setRun((r) =>
+          r?.id === runId && r.checking && r.end === null && steps.length >= r.steps.length
+            ? { ...r, steps, presses, checking: false }
+            : r,
+        );
       });
     }, 20_000);
     return () => {
