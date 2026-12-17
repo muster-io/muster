@@ -1303,7 +1303,7 @@
         "wouldSend": "would send escalation_webhook to {{destination}}"
       },
       "errors": {
-        "changed": "A chain changed since the chains were read: they were read again, so choose and play again.",
+        "changed": "A chain has changed. Check your selection after the list refreshes.",
         "duplicate": "A chain is chosen twice, from two Routes: an Alert Group runs it once, from one Route. Choose one of them.",
         "tooMany": "More than 50 chains would be played: choose the chains to play."
       },

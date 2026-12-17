@@ -515,7 +515,7 @@ describe("a refused play", () => {
     const changed = refused(422, [{ pointer: "/plays/0/chain_id", code: "unknown_id" }]);
     expect(isChainChanged(changed)).toBe(true);
     expect(playProblemText(t, changed)).toBe(
-      "A chain changed since the chains were read: they were read again, so choose and play again.",
+      "A chain has changed. Check your selection after the list refreshes.",
     );
     expect(playProblemText(t, refused(403, []))).toBe("You do not have permission to do this.");
     expect(

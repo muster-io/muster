@@ -375,9 +375,7 @@ describe("Play", () => {
     await play.click();
     await expect
       .element(page.getByTestId("chain-play-error"))
-      .toHaveTextContent(
-        "A chain changed since the chains were read: they were read again, so choose and play again.",
-      );
+      .toHaveTextContent("A chain has changed. Check your selection after the list refreshes.");
     await expect.poll(() => calls.filter((c) => c.url.startsWith(OFFERS)).length).toBe(reads + 1);
     await expect.element(moments.nth(2)).toBeVisible();
 
@@ -416,9 +414,7 @@ describe("Play", () => {
     await play.click();
     await expect
       .element(page.getByTestId("chain-play-error"))
-      .toHaveTextContent(
-        "A chain changed since the chains were read: they were read again, so choose and play again.",
-      );
+      .toHaveTextContent("A chain has changed. Check your selection after the list refreshes.");
     expect(bodies(calls)).toEqual([
       {
         source: { kind: "example" },
@@ -452,6 +448,9 @@ describe("Play", () => {
     const play = page.getByRole("button", { name: "Play" });
     await play.click();
     await expect.element(page.getByTestId("chain-play-offers-error")).toBeVisible();
+    await expect
+      .element(page.getByTestId("chain-play-error"))
+      .toHaveTextContent("A chain has changed. Check your selection after the list refreshes.");
     await expect.element(play).toBeDisabled();
     await expect.element(page.getByLabelText("All chains")).toBeDisabled();
   });
