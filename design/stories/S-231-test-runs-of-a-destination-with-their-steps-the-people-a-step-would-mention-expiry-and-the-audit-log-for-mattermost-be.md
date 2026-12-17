@@ -207,9 +207,9 @@ parallel on one Destination and checks they share nothing, and fails a step by a
 - Between this story and S-233 a run on a Telegram, Slack, Bridge or outgoing webhook Destination answers `501`
   (`ErrNoTester`'s way: the build has no stepper of that type), as S-047's `testDestination` did between its parts; the
   page of S-237 follows S-233, so no one sees it on `edge` through the UI.
-- A Test message never mentions people (C-42.FR-4): a test at night must not ring anyone's phone. The text after "Would
-  mention:" uses the names as the Mention entries print them, without the `@` that Mattermost would turn into a Mention
-  — the fake server's check in the Verification is the proof.
+- A Test message never mentions people (C-42.FR-4). Mattermost can still notify people according to their settings.
+  The text after "Would mention:" uses the names as the Mention entries print them, without the `@` that Mattermost
+  would turn into a Mention. The fake server's check in the Verification is the proof.
 - A step is a valid transition of the step before it, so a Reminder comes right after Acknowledge: after Unresolve an
   Alert Group has no Owner to remind (C-42.FR-2). The end of a Snooze, an ack timeout notice and a rise to critical are
   not steps.

@@ -298,16 +298,23 @@ test("the Test tab of a Destination links its step-by-step test and its Escalati
     .getByTestId("destination-test-preview")
     .getByRole("tab", { name: "Test", exact: true })
     .click();
-  const stepTest = page.getByTestId("destination-step-test").getByTestId("docs-link");
-  await expect(stepTest).toHaveText("Learn more");
-  await expect(stepTest).toHaveAttribute(
-    "href",
-    `${DOCS}concepts/testing-a-destination/#step-by-step`,
-  );
-  await expect(stepTest).toHaveAttribute("target", "_blank");
-  const chains = page.getByTestId("destination-chain-play").getByTestId("docs-link");
-  await expect(chains).toHaveText("Learn more");
-  await expect(chains).toHaveAttribute("href", `${DOCS}concepts/testing-a-destination/#play`);
+  for (const [section, anchor] of [
+    ["destination-step-test", "step-by-step"],
+    ["destination-chain-play", "play"],
+  ] as const) {
+    const link = page.getByTestId(section).getByTestId("docs-link");
+    const url = `${DOCS}concepts/testing-a-destination/#${anchor}`;
+    await expect(link).toHaveText("Learn more");
+    await expect(link).toHaveAttribute("href", url);
+    await expect(link).toHaveAttribute("target", "_blank");
+    const opened = context.waitForEvent("page");
+    await link.click();
+    const docs = await opened;
+    await docs.waitForLoadState();
+    expect(docs.url()).toBe(url);
+    await expect(docs.getByRole("heading", { name: "Documentation" })).toBeVisible();
+    await docs.close();
+  }
   expect(csp).toEqual([]);
 });
 

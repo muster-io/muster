@@ -18,8 +18,10 @@ API token. None of them changes an Alert Group.
 
 **Send test message** sends one message marked "🧪 Test message", built from a source you choose: the built-in example
 or one of the recent Alert Groups of the Destination's Routes. The result lists each request that Muster made, with
-tokens and Secrets masked, the answer of the messenger or of your endpoint and the error class. What the message is
-depends on the type of the Destination:
+tokens and Secrets masked, the answer of the messenger or of your endpoint and the error class. For the built-in
+example this single message uses Muster's default layout and the language of the Default route.
+
+What the message is depends on the type of the Destination.
 
 Mattermost
 :   One Root message with the buttons of its status. Muster then presses the message's first button through the bot,
@@ -58,8 +60,8 @@ The eight steps, in order:
 
 | # | Step | Root message | Thread reply | Loud |
 |---|---|---|---|---|
-| 1 | Created | posted | no | yes |
-| 2 | New Alert | edited: two Alerts | yes | yes |
+| 1 | Created | posted | no | by Route |
+| 2 | New Alert | edited: two Alerts | yes | by Route |
 | 3 | Acknowledge | edited: Acknowledged by you | no | no |
 | 4 | Reminder | not changed | yes, with the buttons "Still on it" and "Unack" | yes |
 | 5 | Takeover | edited: a new Owner | yes: "{new Owner} took over", would mention the previous Owner | yes |
@@ -78,14 +80,16 @@ The Snooze lasts the first Snooze duration of the Destination's button set, or 1
 [Loud and Quiet table](loud-and-quiet.md) says for that event; the Loud events of the source's Route decide whether
 Created and New Alert are Loud, as they do for real alerts, and the Reminder and the Takeover are always Loud.
 
-Every Test message follows the message layout and the language of the source's Route. For the example, they are those
-of the first Route, by name, that names the Destination.
+For an Alert Group, each step uses the message layout, language and Loud events of its Route. For the built-in example,
+each step uses Muster's default layout. Its language and Loud events come from the first Route, by name, that names
+the Destination, or from the Default route if none does.
 
 What a step does:
 
 - **It sends through the interactive path.** Each request goes through the Destination's own rate limiter, within
-  `delivery.interactive_budget`, as a person's Command does. A step that finds no free limiter token in time sends
-  nothing and says that the messenger is busy: try the step again in a few seconds.
+  `delivery.interactive_budget`, as a person's Command does. If a request gets no free limiter token in time, that request
+  is skipped. Earlier requests of the same step may already have gone through. For example, a webhook in both modes
+  may have received the event before the limit stopped the template request. Check the requests before you try again.
 - **It shows its requests.** Under each step, **Request** and **Answer** are folded: the request with every token and
   Secret as `[redacted]`, the answer as plain text, and the duration and the error class.
 - **A failed step stops the run.** The page offers **Try again**, which makes the same step, and **End the test**. A
@@ -103,15 +107,15 @@ the source's Route (Muster's default for the built-in example) and the Destinati
 sent Quiet: whether a step is Loud decides only whom it lists after "Would mention:".
 
 Mattermost
-:   The Root message is posted with the step Created and edited by the steps after it, and Thread replies are posts
-    under it. The first step also presses the first button through the bot.
+:   Created posts the Root message. Each later step except Reminder edits it. Thread replies are posts under the Root
+    message. The first step also presses the first button through the bot.
 
 Telegram
 :   The Root message is a channel post, and a Thread reply is a message in the linked discussion group, under the
     automatic copy of the post. Muster waits for that copy within the same budget, as delivery does, and when the copy
-    does not appear the reply fails as Transient with nothing sent: try the step again. A Destination with no discussion group sends no Thread
-    replies in delivery either, so the step says that nothing was sent, which is not an error. Every Telegram Test
-    message is sent Quiet, with no notification sound, whether its step is Loud or not.
+    does not appear the reply fails as Transient. A Destination with no discussion group sends no Thread replies in
+    delivery either. Skipping such a reply is expected. Muster sends new Telegram posts and replies with
+    `disable_notification`, whether the step is Loud or Quiet.
 
 Slack
 :   The Root message is posted with `chat.postMessage`, edited with `chat.update` and answered in its thread. The bot
@@ -142,13 +146,17 @@ Outgoing webhook, template mode
 
 ### Who would be mentioned
 
-A Test message **mentions nobody**, so that a test at night notifies no device. For each Loud step the Test message and
-the result write the names that the Destination's Mention entries for that event would mention, as plain text after **Would mention:**: each
-person, messenger group, Team and On-call by name. For the Reminder and the Takeover, the Owner and the previous Owner
-are included, as they are mentioned whatever the entries say. No Mention is sent, of an entry or of an Owner, and no
-"Mention not delivered" is recorded.
+A Test message **mentions nobody**, but a messenger can still notify people about a Quiet message. In Mattermost
+and Slack this depends on each member's settings. Telegram still delivers a push, and the automatic copy in the
+discussion group can ring. See [What Loud means in each Destination](loud-and-quiet.md#what-loud-means-in-each-destination)
+before you test in a live channel.
 
-A name that would mention nobody carries the reason in brackets, for example:
+For each Loud step the result lists the people, messenger groups, Teams and On-call that the Destination's Mention
+entries would mention. The Reminder includes the Owner and the Takeover includes the previous Owner whatever the
+entries say. The Test message lists only the names that would be mentioned, once each, as plain text after **Would
+mention:**. If there are none, it leaves out the line. No "Mention not delivered" is recorded.
+
+For each entry that would mention nobody, the result shows the reason in brackets, for example:
 
 - "has no linked {messenger} account": the person has no [Account link](../messengers/account-links.md) there;
 - "this Connection cannot mention it now": for example a Slack user group, when the app lacks the scope
@@ -194,8 +202,8 @@ A run changes nothing outside itself:
   wish.
 
 What the test does leave is its trail in the [Audit log](../configure/organization.md#audit-log): each step that sends is
-recorded as a test of the Destination, `destination.tested`, with the run and the step. A step that sent nothing, such as
-one that found no limiter token, is not recorded. Playing the Escalation chains sends nothing and is not recorded.
+recorded as a test of the Destination, `destination.tested`, with the run and the step. A step that sent even one request is
+recorded, including when the limit stopped a later request. A step that sent nothing is not recorded. Playing the Escalation chains sends nothing and is not recorded.
 
 ## Play the Escalation chains { #play }
 
@@ -203,14 +211,17 @@ The part **Escalation chains** of the Test tab answers a different question: if 
 nobody acknowledged it, whom would the chains Page, where, and when? It takes the source chosen above it and a
 **Severity level** of its own, whether or not a test run is going on.
 
-![The Escalation chains of the Destination infra-critical played for critical from Saturday, December 12, at 03:00: devops would Page ivan at +0 min and call him through Phone gateway at +10 min, payments skips its first step outside Working hours and would Page petr importantly, with Page not delivered because petr has no linked Mattermost account, and at +25 min the chains have run out: Unclaimed](../assets/screenshots/concepts/testing-a-destination/02-chains-timeline.png){ .screenshot }
+![The Escalation chains of the Destination infra-critical played for critical from Saturday at 03:00: devops would Page ivan at +0 min and call him through Phone gateway at +10 min, payments skips its first step outside Working hours and would Page petr importantly, with Page not delivered because petr has no linked Mattermost account, and at +25 min the chains have run out: Unclaimed](../assets/screenshots/concepts/testing-a-destination/02-chains-timeline.png){ .screenshot }
 
-**Which chains are offered.** The chains of the Routes that name this Destination and, where a Route delivers to Teams
-and runs their chains, of the Teams that name it, each whose Severity condition the level meets. A chain is offered with
-the Route or Team it comes from and the Destinations its Pages would reach, only when it would Page in this Destination:
-a chain that only calls through a gateway, only sends to a webhook, Pages only in other Destinations, or Pages only for
-another Severity level, is not offered. **All chains** plays every offer once; more than 50 are refused ("More than
-50 chains would be played: choose the chains to play."), so then choose the chains to play.
+**Which chains are offered.** Muster checks the chains of the Routes that name this Destination. If the source's Route
+delivers to Teams and runs their chains, Muster also checks the chains of the Teams that name this Destination.
+Each offer names the Route or Team and the Destinations its Pages would reach. Only chains that would Page in this
+Destination at the chosen Severity level are offered. A chain that only calls through a gateway, only sends to a webhook
+or Pages only in other Destinations is left out.
+
+**All chains** plays each distinct chain once, even if several Routes or Teams name it. When several Routes offer the
+same chain, Muster uses the source's Route if it is among them, otherwise the first of those Routes. If more than 50
+distinct chains would be played, choose which chains to play.
 
 **The start.** **Now** starts at the business clock's now. **A date and time** starts then, in your time zone, so that
 you can check a night, a weekend or a Shift change: a chain limited to Working hours, or an On-call Schedule with a gap,
