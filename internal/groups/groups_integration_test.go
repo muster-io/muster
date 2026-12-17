@@ -3866,6 +3866,60 @@ func TestIntegrationFollowConcurrently(t *testing.T) {
 	})
 }
 
+// TestIntegrationAttachedWalk changes a main Alert Group and its attached one in a single batch. The first
+// releases the second, whose own change must preserve the release and advance its Timeline sequence again.
+func TestIntegrationAttachedWalk(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, walk := range []string{"move", "minimum severity"} {
+			t.Run(walk, func(t *testing.T) {
+				e := setup(t, s)
+				ctx := t.Context()
+				w := e.withWindows(t)
+				r := e.route(t, "db", "db", "alertname", "pod")
+				for _, pod := range []string{"main", "later"} {
+					e.process(t, gk, alert("firing", "2026-10-07T11:00:00Z", "alertname", "DiskFull", "pod", pod,
+						"team", "db", "severity", "warning"))
+				}
+				main, later := e.groupOf(t, "main"), e.groupOf(t, "later")
+				ivan := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAJ1", "ivan"), "SRAAAAAAAAAAJ1"),
+					Transport: audit.TransportAPI, Permissions: []auth.Permission{groups.PermissionAttach}}
+				if _, err := e.groups.Attach(ctx, ivan, later, main); err != nil {
+					t.Fatal(err)
+				}
+				w.open(t, maintenance.ObjectRoute, r.PublicID, e.clock.Now(), e.clock.Now().Add(time.Hour), true)
+				w.fire(t)
+				w.walk(t)
+				if len(w.keptBy(t, later)) != 1 {
+					t.Fatal("the attached alert group is not kept back")
+				}
+				seq := e.count(t, `SELECT event_seq FROM alert_groups WHERE public_id = $1`, later)
+				e.clock.Advance(time.Minute)
+				if walk == "move" {
+					n, err := e.groups.MoveOpenAlertGroups(ctx, groups.Requester{Actor: audit.System,
+						Transport: audit.TransportSystem}, r.PublicID)
+					if err != nil || n != 2 {
+						t.Fatalf("moved %d: %v", n, err)
+					}
+				} else {
+					in := routing.Input{Name: r.Name, GroupKey: r.GroupKey, Policy: r.Policy, Matchers: r.Matchers,
+						MinimumSeverity: new(routing.MinimumCritical)}
+					if _, err := e.routes.Update(ctx, by, r.PublicID, nil, in); err != nil {
+						t.Fatal(err)
+					}
+					w.walk(t)
+				}
+				if len(w.keptBy(t, later)) != 0 || len(w.keptBy(t, main)) != 0 ||
+					e.count(t, `SELECT count(*) FROM alert_groups WHERE public_id IN ($1, $2) AND kept_back`, main, later) != 0 ||
+					e.count(t, `SELECT event_seq FROM alert_groups WHERE public_id = $1`, later) != seq+2 ||
+					e.count(t, `SELECT count(DISTINCT x.event_seq) FROM timeline_entries x JOIN alert_groups g
+						ON g.id = x.alert_group_id WHERE g.public_id = $1 AND x.event_seq > $2`, later, seq) != 2 {
+					t.Errorf("the walk lost the release: %v, %v", w.keptBy(t, later), e.events(t, later))
+				}
+			})
+		}
+	})
+}
+
 // TestIntegrationAttachedKeptBack is C-34.FR-8 and FR-13 as revised (journal D768, D770), C-37.FR-3, FR-7, FR-8 and
 // C-37.AC-13 on PostgreSQL, through the timers of the windows and the batches of their work rows, two Alert Groups a
 // batch: pay, of the Route payments, created first, is attached to main, of the Route db, which three Alert Groups of

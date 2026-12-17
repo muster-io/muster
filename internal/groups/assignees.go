@@ -28,9 +28,9 @@ import (
 
 // assigneeQueries are the queries of the Assignees.
 type assigneeQueries interface {
-	ListRunAssignees(ctx context.Context, arg dbgen.ListRunAssigneesParams) ([]dbgen.ListRunAssigneesRow, error)
+	ListChainAssignees(ctx context.Context, arg dbgen.ListChainAssigneesParams) ([]dbgen.ListChainAssigneesRow, error)
 	UpsertAssignee(ctx context.Context, arg dbgen.UpsertAssigneeParams) error
-	DeleteRunAssigneesExcept(ctx context.Context, arg dbgen.DeleteRunAssigneesExceptParams) (int64, error)
+	DeleteRunAssigneesExcept(ctx context.Context, arg dbgen.DeleteRunAssigneesExceptParams) error
 	DeleteGroupAssignees(ctx context.Context, arg dbgen.DeleteGroupAssigneesParams) (int64, error)
 	ListGroupAssignees(ctx context.Context, arg dbgen.ListGroupAssigneesParams) ([]dbgen.ListGroupAssigneesRow, error)
 }
@@ -72,35 +72,42 @@ func assigneesChanged(ctx context.Context, q Queries, orgID int64, g *Group) (en
 	return entry{Event: EventAssigneesChanged, Assignees: &recs}, nil
 }
 
-// reachAssignees updates, in the change c of the locked g, the Assignees of the run of the Page p by the people it
-// newly reached, and records assignees_changed when they changed. Only a Page of people of a run of a firing Alert
-// Group whose run was not stopped counts. Its run step — that of its first Mentions, or the one that started the rule
-// run of a later Mention, p.RunStepSeq — replaces the run's Assignees when it is greater than the one that made them,
-// and adds to them when it is that one: another reply of its first Mentions, or a later Mention of that step's rules.
-// A reach by a smaller one, such as a late reply or a later Mention of the rule of a step that a later step replaced,
-// changes nothing. A Page written before migration 0050 has no run step: it adds only to a run without Assignees, or
-// whose Assignees have none either.
+// reachAssignees updates the Assignees of the chain of Page p on the locked Alert Group g. An Attach keeps the
+// Assignees while firing. A late reply or call, even of a run that ran out, cannot change them while attached or
+// after a restart (C-37.FR-4, FR-8). The first Page to reach people in the new run replaces the chain's Assignees.
+//
+// Within a run, p.RunStepSeq orders the steps, including the step that started a rule run for a later Mention.
+// A greater step replaces the run's Assignees, the same step adds to them and a smaller step changes nothing.
+// A Page written before migration 0050 has no run step. It adds only to a run without Assignees or whose Assignees
+// have no run step either.
 func reachAssignees(ctx context.Context, q Queries, orgID int64, g *Group, p dbgen.LockPageRow, reached []int64,
 	now time.Time, c *change) error {
-	if len(reached) == 0 || p.Team || !p.EscalationRunID.Valid || g.Status != StatusFiring || p.RunState == "stopped" {
+	if len(reached) == 0 || p.Team || !p.EscalationRunID.Valid || !g.Escalates() || p.RunState == "stopped" ||
+		p.RunGeneration != g.ChainGeneration {
 		return nil
 	}
 	run := p.EscalationRunID.Int64
-	rows, err := q.ListRunAssignees(ctx, dbgen.ListRunAssigneesParams{OrgID: orgID, AlertGroupID: g.ID,
-		EscalationRunID: run})
+	rows, err := q.ListChainAssignees(ctx, dbgen.ListChainAssigneesParams{OrgID: orgID, AlertGroupID: g.ID,
+		EscalationRunID: run, ChainID: p.ChainID})
 	if err != nil {
 		return fmt.Errorf("read the assignees of alert group #%d: %w", g.Number, err)
 	}
 	var pass pgtype.Int4
-	have := make(map[int64]bool, len(rows))
+	var previous []int64
+	have := make(map[int64]dbgen.ListChainAssigneesRow, len(rows))
+	replace := true
 	for _, r := range rows {
-		have[r.UserID] = true
+		have[r.UserID] = r
+		if r.EscalationRunID != run {
+			previous = append(previous, r.EscalationRunID)
+			continue
+		}
+		replace = false
 		if r.RunStepSeq.Valid && (!pass.Valid || r.RunStepSeq.Int32 > pass.Int32) {
 			pass = r.RunStepSeq
 		}
 	}
 	key := p.RunStepSeq
-	replace := len(rows) == 0
 	switch {
 	case replace:
 	case !key.Valid:
@@ -114,21 +121,29 @@ func reachAssignees(ctx context.Context, q Queries, orgID int64, g *Group, p dbg
 	}
 	changed := false
 	if replace {
-		n, err := q.DeleteRunAssigneesExcept(ctx, dbgen.DeleteRunAssigneesExceptParams{OrgID: orgID,
-			AlertGroupID: g.ID, EscalationRunID: run, Keep: reached})
+		err := q.DeleteRunAssigneesExcept(ctx, dbgen.DeleteRunAssigneesExceptParams{OrgID: orgID,
+			AlertGroupID: g.ID, EscalationRunID: run, Keep: reached, PreviousRuns: slices.Compact(previous)})
 		if err != nil {
 			return fmt.Errorf("replace the assignees of alert group #%d: %w", g.Number, err)
 		}
-		changed = n > 0
+		// Moving the same people to a new run of their chain keeps their since and records no change unless
+		// the chain's owning Team changed.
+		changed = len(rows) != len(reached)
 	}
 	for _, u := range reached {
-		if have[u] && !replace {
-			continue
+		since := now
+		if old, ok := have[u]; ok {
+			if !replace {
+				continue
+			}
+			since = old.Since
+			changed = changed || old.TeamID != p.OwningTeamID
+		} else {
+			changed = true
 		}
-		changed = changed || !have[u]
 		if err := q.UpsertAssignee(ctx, dbgen.UpsertAssigneeParams{OrgID: orgID, AlertGroupID: g.ID,
 			EscalationRunID: run, StepNumber: p.StepNumber, RunStepSeq: key, UserID: u, TeamID: p.OwningTeamID,
-			Since: now}); err != nil {
+			Since: since}); err != nil {
 			return fmt.Errorf("record the assignees of alert group #%d: %w", g.Number, err)
 		}
 	}

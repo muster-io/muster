@@ -220,7 +220,7 @@ func (d *dispatcher) scheduleReminder(ctx context.Context, q Queries, g *Group, 
 // markAnswered records that the Owner answered a Reminder (C-17.FR-5): any change of g by the User who owned it before
 // the change — "Still on it", a Command that changed it or a Note. b is the state before the change.
 func markAnswered(g *Group, b timerState, actor Actor, now time.Time) {
-	if actor.Person.Kind == audit.ActorUser && b.owner != 0 && b.owner == actor.Person.ID {
+	if g.AttachedToID == nil && !b.attached && actor.Person.Kind == audit.ActorUser && b.owner != 0 && b.owner == actor.Person.ID {
 		g.OwnerAnsweredAt = &now
 	}
 }
@@ -523,9 +523,9 @@ func (t *reminderDue) next(ctx context.Context, q Queries, g *Group, sent, k int
 
 // unanswered is the answer rule for the last Reminder of g (C-17.FR-5): it reached at least one Destination and the
 // Owner has not answered since it was sent. A Reminder that reached nobody — no Destination, or only Broken ones —
-// never counts.
+// never counts. A window can skip the first Reminder after Detach, leaving no delivery to check in this schedule.
 func (t *reminderDue) unanswered(ctx context.Context, q Queries, g *Group) (bool, error) {
-	if t.reached == nil || (g.OwnerAnsweredAt != nil && g.LastReminderAt != nil &&
+	if t.reached == nil || g.LastReminderAt == nil || (g.OwnerAnsweredAt != nil &&
 		g.OwnerAnsweredAt.After(*g.LastReminderAt)) {
 		return false, nil
 	}

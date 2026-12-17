@@ -521,11 +521,11 @@ func (d *dispatcher) followKeptBack(ctx context.Context, q Queries, m *Group, fr
 	if err != nil {
 		return 0, err
 	}
-	var named *int64
+	var named, team *int64
 	var cause MaintenanceCause
 	for _, e := range c.entries {
 		if e.Event == EventMaintenanceStarted || e.Event == EventMaintenanceEnded {
-			named, cause = e.Window, e.Cause
+			named, team, cause = e.Window, e.TeamID, e.Cause
 		}
 	}
 	n := 0
@@ -547,8 +547,8 @@ func (d *dispatcher) followKeptBack(ctx context.Context, q Queries, m *Group, fr
 				return n, err
 			}
 		case g.KeptBack:
-			t := &maintenanceEnded{orgID: d.orgID, cause: cause, window: named, now: d.clock.Now().UTC(), d: d,
-				after: after}
+			t := &maintenanceEnded{orgID: d.orgID, cause: cause, window: named, team: team,
+				now: d.clock.Now().UTC(), d: d, after: after}
 			if err := d.dispatch(ctx, q, g, System, t, after); err != nil {
 				return n, err
 			}
@@ -803,9 +803,6 @@ func (s *Service) windowBatch(ctx context.Context, q Queries, fx WindowEffects, 
 	if fx == nil || !row.MaintenanceWindowID.Valid {
 		return out, fmt.Errorf("no handler for the kind %q", row.Kind)
 	}
-	// The registry of the batch's locks: the main Alert Group of an attached one that the batch locks is held with it,
-	// and following changes the Groups the batch holds.
-	ctx = withHeld(ctx, nil)
 	w, found, err := fx.Window(ctx, q.DB(), row.MaintenanceWindowID.Int64)
 	if err != nil {
 		return out, err

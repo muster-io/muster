@@ -964,10 +964,11 @@ func (q *Queries) DeleteOpenGroupUpdate(ctx context.Context, arg DeleteOpenGroup
 	return err
 }
 
-const deleteRunAssigneesExcept = `-- name: DeleteRunAssigneesExcept :execrows
+const deleteRunAssigneesExcept = `-- name: DeleteRunAssigneesExcept :exec
 DELETE FROM alert_group_assignees
-WHERE org_id = $1 AND alert_group_id = $2 AND escalation_run_id = $3
-  AND NOT (user_id = ANY($4::bigint[]))
+WHERE org_id = $1 AND alert_group_id = $2
+  AND ((escalation_run_id = $3 AND NOT (user_id = ANY($4::bigint[])))
+       OR escalation_run_id = ANY($5::bigint[]))
 `
 
 type DeleteRunAssigneesExceptParams struct {
@@ -975,20 +976,20 @@ type DeleteRunAssigneesExceptParams struct {
 	AlertGroupID    int64
 	EscalationRunID int64
 	Keep            []int64
+	PreviousRuns    []int64
 }
 
-// DeleteRunAssigneesExcept removes the Assignees of a run other than @keep, whom a later step replaces.
-func (q *Queries) DeleteRunAssigneesExcept(ctx context.Context, arg DeleteRunAssigneesExceptParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteRunAssigneesExcept,
+// DeleteRunAssigneesExcept removes the Assignees of the current run other than @keep and those of earlier runs
+// of its chain. The people reached again in this run get rows of the new run with their original since.
+func (q *Queries) DeleteRunAssigneesExcept(ctx context.Context, arg DeleteRunAssigneesExceptParams) error {
+	_, err := q.db.Exec(ctx, deleteRunAssigneesExcept,
 		arg.OrgID,
 		arg.AlertGroupID,
 		arg.EscalationRunID,
 		arg.Keep,
+		arg.PreviousRuns,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	return err
 }
 
 const deleteTimer = `-- name: DeleteTimer :exec
@@ -2399,6 +2400,66 @@ func (q *Queries) ListCallPages(ctx context.Context, arg ListCallPagesParams) ([
 	for rows.Next() {
 		var i ListCallPagesRow
 		if err := rows.Scan(&i.ID, &i.AlertGroupID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listChainAssignees = `-- name: ListChainAssignees :many
+
+SELECT a.escalation_run_id, a.user_id, a.run_step_seq, a.team_id, a.since
+FROM alert_group_assignees a
+JOIN escalation_runs r ON r.org_id = a.org_id AND r.alert_group_id = a.alert_group_id AND r.id = a.escalation_run_id
+WHERE a.org_id = $1 AND a.alert_group_id = $2
+  AND (a.escalation_run_id = $3 OR r.chain_id = $4)
+ORDER BY r.generation, a.user_id
+`
+
+type ListChainAssigneesParams struct {
+	OrgID           int64
+	AlertGroupID    int64
+	EscalationRunID int64
+	ChainID         pgtype.Int8
+}
+
+type ListChainAssigneesRow struct {
+	EscalationRunID int64
+	UserID          int64
+	RunStepSeq      pgtype.Int4
+	TeamID          pgtype.Int8
+	Since           time.Time
+}
+
+// The Assignees of Alert Groups (C-32.FR-12, schema.md §4.9): per run of a chain, the people its latest step Paging
+// people by name reached; only the dispatcher writes them, and only while the Alert Group is firing.
+// ListChainAssignees includes previous runs of the same chain on this Alert Group. Once a chain is deleted, its
+// chain_id is null and only the Page's own run matches.
+func (q *Queries) ListChainAssignees(ctx context.Context, arg ListChainAssigneesParams) ([]ListChainAssigneesRow, error) {
+	rows, err := q.db.Query(ctx, listChainAssignees,
+		arg.OrgID,
+		arg.AlertGroupID,
+		arg.EscalationRunID,
+		arg.ChainID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListChainAssigneesRow{}
+	for rows.Next() {
+		var i ListChainAssigneesRow
+		if err := rows.Scan(
+			&i.EscalationRunID,
+			&i.UserID,
+			&i.RunStepSeq,
+			&i.TeamID,
+			&i.Since,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -5108,48 +5169,6 @@ func (q *Queries) ListRoutesByPublicID(ctx context.Context, arg ListRoutesByPubl
 	return items, nil
 }
 
-const listRunAssignees = `-- name: ListRunAssignees :many
-
-SELECT user_id, run_step_seq
-FROM alert_group_assignees
-WHERE org_id = $1 AND alert_group_id = $2 AND escalation_run_id = $3
-ORDER BY user_id
-`
-
-type ListRunAssigneesParams struct {
-	OrgID           int64
-	AlertGroupID    int64
-	EscalationRunID int64
-}
-
-type ListRunAssigneesRow struct {
-	UserID     int64
-	RunStepSeq pgtype.Int4
-}
-
-// The Assignees of Alert Groups (C-32.FR-12, schema.md §4.9): per run of a chain, the people its latest step Paging
-// people by name reached; only the dispatcher writes them, and only while the Alert Group is firing.
-// ListRunAssignees lists the Assignees of a run with the run step that made them.
-func (q *Queries) ListRunAssignees(ctx context.Context, arg ListRunAssigneesParams) ([]ListRunAssigneesRow, error) {
-	rows, err := q.db.Query(ctx, listRunAssignees, arg.OrgID, arg.AlertGroupID, arg.EscalationRunID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListRunAssigneesRow{}
-	for rows.Next() {
-		var i ListRunAssigneesRow
-		if err := rows.Scan(&i.UserID, &i.RunStepSeq); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listServiceAccountRefs = `-- name: ListServiceAccountRefs :many
 SELECT id, public_id, name, status
 FROM service_accounts
@@ -6755,7 +6774,8 @@ func (q *Queries) LockOpenGroupUpdate(ctx context.Context, arg LockOpenGroupUpda
 const lockPage = `-- name: LockPage :one
 SELECT p.id, p.alert_group_id, p.kind, p.state, p.step_number, (p.team_id IS NOT NULL OR p.everyone IS NOT NULL)::boolean AS team,
        coalesce(p.importance, '')::text AS importance,
-       p.escalation_run_id, r.chain_id, coalesce(c.public_id, '')::text AS chain_public_id,
+       p.escalation_run_id, coalesce(r.generation, 0)::bigint AS run_generation,
+       r.chain_id, coalesce(c.public_id, '')::text AS chain_public_id,
        coalesce(r.chain_name, '')::text AS chain_name, coalesce(r.state, '')::text AS run_state, r.owning_team_id,
        coalesce(rr.run_step_seq, p.run_step_seq) AS run_step_seq,
        coalesce(rr.state, '')::text AS rule_run_state,
@@ -6786,6 +6806,7 @@ type LockPageRow struct {
 	Team            bool
 	Importance      string
 	EscalationRunID pgtype.Int8
+	RunGeneration   int64
 	ChainID         pgtype.Int8
 	ChainPublicID   string
 	ChainName       string
@@ -6799,7 +6820,7 @@ type LockPageRow struct {
 }
 
 // LockPage locks a Page whose outcome its Thread replies settle, after its Alert Group, with the run, the chain and the
-// step that made it, the importance of a Page of people, empty for none, the state and the owning Team of the run,
+// step that made it, the importance of a Page of people, empty for none, the generation, state and owning Team of the run,
 // which its Assignees take, and run_step_seq, the run step whose Page it is (C-32.FR-12): that of the rule run of a
 // later Mention of a rule, which the step that started it made, else the Page's own; null for a Page or a rule run
 // written before migration 0050. The state of the rule run, when the run and the rule run ended and when a later
@@ -6817,6 +6838,7 @@ func (q *Queries) LockPage(ctx context.Context, arg LockPageParams) (LockPageRow
 		&i.Team,
 		&i.Importance,
 		&i.EscalationRunID,
+		&i.RunGeneration,
 		&i.ChainID,
 		&i.ChainPublicID,
 		&i.ChainName,

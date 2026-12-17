@@ -289,7 +289,7 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 		later = func(f func(ctx context.Context)) { f(ctx) }
 	}
 	var replies []reply
-	var created, moved, detached, createdLoud bool
+	var created, moved, createdLoud bool
 	for _, e := range r.Events {
 		row, ok := rowOf(e, r.Actor)
 		if !ok {
@@ -300,7 +300,6 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 			created, createdLoud = true, e.Loudness == groups.Loud
 		}
 		moved = moved || e.Event == groups.EventMovedToDefaultRoute
-		detached = detached || e.Event == groups.EventDetached
 		if row.Form.replies() && (e.Event != groups.EventMaintenanceEnded || releaseReplies(r)) {
 			replies = append(replies, reply{event: e})
 		}
@@ -377,10 +376,9 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 			return t.had == nil || t.had.State != statePending
 		})
 	}
-	// Check again on Detach: the Alert Group may have been released while attached, when it could start no
-	// chains of its own (C-34.FR-18, C-37.FR-7, FR-8). If still kept back, its release checks the reach instead.
-	unpublishedDetach := detached && g.FirstPublishedAt == nil && !kept
-	if (created || firstRelease(r) || unpublishedDetach) && r.Unreached != nil && !reachable(targets) {
+	// The dispatcher asks at creation, release, Detach and a return to firing before the first Publication.
+	// A healthy Destination held by a Storm still counts as reachable (C-32.FR-5, C-37.FR-8).
+	if r.Unreached != nil && !kept && g.FirstPublishedAt == nil && len(r.Events) > 0 && !reachable(targets) {
 		r.Unreached()
 	}
 	if len(targets) == 0 && !created {

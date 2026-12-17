@@ -550,8 +550,8 @@ type Rendering struct {
 	Configuration bool
 	Grows         *Growth
 	Teams         []int64
-	// Unreached, when set, reports that no Destination reaches the Alert Group, or only Broken ones, at creation
-	// (C-32.FR-5) or at the release or Detach of one never published (C-34.FR-18, C-37.FR-8). Its chains start at
+	// Unreached, when set, reports that no Destination reaches the Alert Group, or only Broken ones, at creation,
+	// release, Detach or a return to firing before Publication (C-32.FR-5, C-34.FR-18, C-37.FR-8). Its chains start at
 	// once if it is firing, no window keeps it back and it is attached to no main Alert Group.
 	Unreached func()
 	// KeptBack is whether Maintenance windows keep the Alert Group back after the change (C-34.FR-6 to FR-9): the
@@ -599,6 +599,7 @@ type Recorded struct {
 	Mentions     []Mention
 	Fingerprints []string
 	Reason       string
+	BySystem     bool // this event has Muster as its actor, even in a change by a person
 	// Destination is the Destination a destination_joined joined, or the only one an escalation_webhook is sent to;
 	// Team is the Team a team_joined joined, 0 for none.
 	Destination *JoinedDestination
@@ -791,11 +792,15 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 		return err
 	}
 	if d.rerender != nil {
-		// An Alert Group first released on Attach may still have no Destination that can publish it when a person
-		// or the system detaches it (C-37.FR-6, FR-8).
-		unreached, startsUnreached := false, from == "" || c.detached || releasedUnpublished(g, recorded)
-		failures, _, err := d.render(ctx, q, g, actor, recorded, rendering{configuration: c.configuration,
-			unreached: func() { unreached = startsUnreached }}, after)
+		// A Detach can leave an unpublished Alert Group acknowledged or snoozed. It needs the same check of
+		// its Destinations when it becomes firing again as at creation or release (C-32.FR-5, C-37.FR-8).
+		how := rendering{configuration: c.configuration}
+		unreached := false
+		if g.Escalates() && g.FirstPublishedAt == nil && g.ChainGeneration == 0 && !c.noChains && !c.configuration &&
+			(from != StatusFiring || c.detached || releasedUnpublished(g, recorded)) {
+			how.unreached = func() { unreached = true }
+		}
+		failures, _, err := d.render(ctx, q, g, actor, recorded, how, after)
 		if err != nil {
 			return err
 		}
@@ -1004,7 +1009,7 @@ func (d *dispatcher) record(ctx context.Context, q Queries, g *Group, actor Acto
 			}
 			rec := Recorded{Seq: g.EventSeq, Event: row.Event, Variant: row.Variant, Loudness: loudness,
 				Mentions: mentions, Fingerprints: e.Fingerprints, Reason: e.Reason, Destination: e.Destination,
-				Page: e.Page, Chain: e.Chain, Cause: e.Cause, End: e.WindowEnd}
+				Page: e.Page, Chain: e.Chain, Cause: e.Cause, End: e.WindowEnd, BySystem: e.BySystem}
 			if e.TeamID != nil {
 				rec.Team = *e.TeamID
 			}

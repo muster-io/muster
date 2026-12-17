@@ -1874,6 +1874,13 @@ func TestAttachedKeptBackWithTheMain(t *testing.T) {
 		net := metrics.MaintenanceKeptBack.With("RTNETAAAAAAAAA")
 		before := net.Get()
 		w.attach(t, g, m)
+		if !slices.ContainsFunc(w.renderingsOf(g), func(r Rendering) bool {
+			return slices.ContainsFunc(r.Events, func(e Recorded) bool {
+				return e.Event == EventMaintenanceStarted && e.BySystem
+			})
+		}) {
+			t.Error("the rendering of the attach did not name the system for maintenance_started")
+		}
 		if got := w.maintenanceEntries(g); !g.KeptBack || !slices.Equal(got, []string{started("71")}) ||
 			!slices.Equal(w.db.maint().kept[g.ID], []int64{71}) || net.Get()-before != 1 {
 			t.Errorf("attached: kept back %v by %v, %v, counted %d", g.KeptBack, w.db.maint().kept[g.ID], got,
@@ -2156,6 +2163,60 @@ func TestWalkSharesTheAttachedUpFront(t *testing.T) {
 		w.db.calls["ListAttachedGroups"] != single {
 		t.Errorf("route locks before the first save %v; read the attached ones %d and %d times", atSave,
 			w.db.calls["ListAttachedGroupsOf"]-reads, w.db.calls["ListAttachedGroups"]-single)
+	}
+}
+
+// TestAttachedReleaseNamesTeam: both entries name the Team outside the window that joined the main Alert Group.
+func TestAttachedReleaseNamesTeam(t *testing.T) {
+	h := newHarness(t)
+	h.people()
+	h.withTeams()
+	keep := &fakeKeep{decide: keptBy(71)}
+	h.svc.SetKeepBack(keep)
+	a := h.teamAlert("x", "", byLabel(payments))
+	h.changes(t, ingest.ChangeFired, a)
+	m, g := h.groupOf(t, a), h.firingOn(t, 3, "elsewhere")
+	h.attach(t, g, m)
+	keep.decide = func(*Group) Decision { return Decision{UncoveredTeams: []int64{search}} }
+	h.changes(t, ingest.ChangeFired, h.teamAlert("x", "", byLabel(search)))
+	for _, group := range []*dbgen.LockGroupsRow{m, g} {
+		e := h.last(t, group)
+		if group.KeptBack || e.Event.String != string(EventMaintenanceEnded) ||
+			e.Cause.String != string(CauseTeamJoined) || e.TeamID != i8(search) {
+			t.Errorf("#%d: %v", group.Number, h.maintenanceEntries(group))
+		}
+	}
+}
+
+// TestAttachedInTheSameWalk: changing the main Alert Group releases the attached one before the walk reaches
+// it. Its own change must keep the release, including the event sequence it advanced.
+func TestAttachedInTheSameWalk(t *testing.T) {
+	for _, walk := range []string{"minimum severity", "move"} {
+		t.Run(walk, func(t *testing.T) {
+			w := newWindowUpdates(t)
+			w.people()
+			m, g := w.firing, w.firingOn(t, 2, "later")
+			w.keptBack(m, 71)
+			w.attach(t, g, m)
+			if !g.KeptBack {
+				t.Fatal("the attached alert group is not kept back")
+			}
+			before := g.EventSeq
+			if walk == "move" {
+				by := Requester{Actor: audit.System, Transport: audit.TransportSystem}
+				if _, err := w.svc.MoveOpenAlertGroups(t.Context(), by, "RTDBAAAAAAAAAA"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				w.keep.decide = func(x *Group) Decision { return Decision{UrgentPass: x.Urgent} }
+				w.request("critical")
+				w.round(t, w.worker)
+			}
+			if g.KeptBack || m.KeptBack || len(w.db.maint().kept[g.ID]) != 0 || g.EventSeq != before+2 {
+				t.Errorf("kept back %v and %v, windows %v, sequence %d after %d: %v", m.KeptBack, g.KeptBack,
+					w.db.maint().kept[g.ID], g.EventSeq, before, w.events(g))
+			}
+		})
 	}
 }
 

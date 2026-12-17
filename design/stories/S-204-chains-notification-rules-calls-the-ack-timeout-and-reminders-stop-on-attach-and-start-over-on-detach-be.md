@@ -10,8 +10,13 @@ files_touched:
   - api/openapi.yaml
   - internal/delivery/enqueue.go
   - internal/delivery/enqueue_test.go
+  - internal/delivery/footer_integration_test.go
   - internal/groups/maintenance.go
   - internal/groups/maintenance_test.go
+  - internal/groups/assignees.go
+  - internal/groups/assignees_test.go
+  - internal/groups/pages_test.go
+  - internal/groups/list_integration_test.go
   - internal/groups/escalation.go
   - internal/groups/escalation_test.go
   - internal/groups/timers.go
@@ -23,6 +28,7 @@ files_touched:
   - internal/groups/snooze.go
   - internal/groups/dispatcher.go
   - internal/groups/query.sql
+  - internal/groups/move.go
   - internal/groups/updates.go
   - internal/groups/teams.go
   - internal/groups/loudness_test.go
@@ -35,6 +41,8 @@ files_touched:
   - internal/escalation/calls.go
   - internal/escalation/runs_integration_test.go
   - internal/notificationrules/runs.go
+  - internal/webhooks/body.go
+  - internal/webhooks/body_test.go
   - internal/gateways/calls.go
   - internal/gateways/query.sql
   - internal/gateways/calls_integration_test.go
@@ -172,13 +180,19 @@ issue: 811
   Alert Group first released on Attach may still have no Root message. On a Detach by a person or by Muster,
   `enqueue.go` reports through `Rendering.Unreached` when it has no Destination or only Broken ones, so its chains
   start without waiting for a Publication that cannot happen (C-32.FR-5, C-37.FR-8). This story owns that rule and
-  its tests in groups and delivery. S-205 sends the messages of the same Detach.
+  its tests in groups and delivery. When a Detach keeps it acknowledged or snoozed, check reach again when it
+  returns to firing. A Reminder skipped during a window counts neither as a delivery nor as a missed answer to a
+  Reminder from before Attach. S-205 sends the messages of the same Detach.
+- **Assignees** (C-32.FR-12, C-37.FR-4): an Attach that leaves the Alert Group firing keeps the Assignees. A late
+  delivery of the previous run cannot change them while attached or after a restart. The first successful Page of
+  people in a new run replaces the previous Assignees of that chain only.
 - **Actor** (`dispatcher.go`, `maintenance.go`): every `maintenance_started` is recorded with Muster as its actor through
   the Transport `system` (`entry.BySystem`, set by `maintenanceStarted.apply`), as C-34.FR-13 says of both events,
   whatever change records it: one that an Attach or a Detach by a person, or a person's move of an Alert Group to
   another Route, records in its own change included, which before recorded the person. The Detach records it in its own
   change, not as a transition after it, so that a firing Alert Group that a window of its own keeps back starts no
-  chain in between.
+  chain in between. The actor of that event in outgoing webhooks is also Muster. A release caused by a Team
+  joining the main Alert Group names that Team on its attached Alert Groups too.
 - **Counts and locks of the walks** (`maintenance.go`, `updates.go`, `teams.go`): `followKeptBack` returns how many
   attached Alert Groups it made kept back or released, which a batch of a window's moment adds to its `affected_count`
   (the lines `maintenance_window_started` and `maintenance_window_ended`), beside the attached ones it releases itself;
@@ -187,6 +201,9 @@ issue: 811
   (`evaluateTeams`, `evaluateAndRerender`) — read the Alert Groups attached to the kept-back ones among their Alert
   Groups in one statement (`ListAttachedGroupsOf`), lock them after them and share their membership locks up front
   with the others (`shareWithAttached`), so that no dispatch of a walk takes a membership lock below one it holds.
+  Each batch and each attempt to move a Route's open Alert Groups (`move.go`) keeps one locked copy per Alert
+  Group (`withHeld`). If a main Alert Group and an attached one are in the same batch, the second change keeps
+  the result of the first, including its windows and Timeline sequence.
 - **Spec** (`api/openapi.yaml`): `MaintenanceEndedCause` gains `attached` and `detached`; the web UI's Timeline
   (`web/src/components/timeline.tsx`) names both causes in English and Russian. The test of every cause of the API
   covers them in both languages and still checks that an unknown cause shows as it is. No migration:
@@ -238,9 +255,16 @@ curl -s -H "$I" -X POST $API/alert-groups/$AG1287/acknowledge > /dev/null
 curl -s -H "$I" -X POST $API/alert-groups/$AG1290/detach | jq -c '{status: .alert_group.status, owner: .alert_group.owner.login}'   # {"status":"acknowledged","owner":"ivan"}
 curl -s -X POST $CLK -d '{"advance_seconds": 14500}' > /dev/null; sleep 3
 curl -s -H "$A" "$API/alert-groups/$AG1290/timeline?kind=timers&order=asc" | jq -c '[.items[].event]'        # ["reminder"]  (first, 4 hours after the Detach)
-# Detach of a firing Alert Group: chains start at step 1
-curl -s -H "$I" -X POST $API/alert-groups/$AG1288/detach > /dev/null
-curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=escalation&order=asc" | jq -c '[.items[] | select(.event=="paged")] | last | .step'   # 1
+# Detach of a firing Alert Group: the first new Page is at step 1
+curl -fsS -H "$I" -X POST $API/alert-groups/$AG1287/unacknowledge > /dev/null
+pages() {
+  curl -fsS -H "$A" "$API/alert-groups/$AG1288/timeline?kind=escalation&order=asc" |
+    jq -c '[.items[] | select(.event=="paged") | .step]'
+}
+before=$(pages | jq length)
+curl -fsS -H "$I" -X POST $API/alert-groups/$AG1288/detach | jq -e '.alert_group.status == "firing"'
+# Once the chain worker has run, check the first Page after the previous ones.
+pages | jq -e --argjson before "$before" '.[$before] == 1'
 ```
 
 `test/e2e/attach_chains_test.go` repeats these checks and adds the Notification rule run and the waiting call dropped on

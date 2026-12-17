@@ -487,6 +487,8 @@ func (s *Service) updateBatch(ctx context.Context, l db.Lease, u update, limit i
 	var out batchOutcome
 	var after committed
 	err := s.store.InTx(ctx, func(q Queries) error {
+		// A main Alert Group can release an attached one before the walk reaches that same row.
+		ctx := withHeld(ctx, nil)
 		out, after = batchOutcome{}, nil
 		row, err := q.LockOpenGroupUpdate(ctx, dbgen.LockOpenGroupUpdateParams{OrgID: s.orgID, ID: u.id,
 			Owner: l.Owner, Now: l.Clocks.Real.Now().UTC()})

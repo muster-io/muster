@@ -2355,7 +2355,7 @@ func TestEnqueueUnreached(t *testing.T) {
 }
 
 // TestEnqueueDetachUnreached is C-37.FR-6 and FR-8: a Detach of an Alert Group first released on Attach reports
-// it unreached once if it still has no Destination that can publish it. The main Alert Group reports nothing.
+// it unreached once if it still has no Destination that can publish it, as does a later return to firing.
 func TestEnqueueDetachUnreached(t *testing.T) {
 	for _, c := range []struct {
 		name      string
@@ -2371,7 +2371,7 @@ func TestEnqueueDetachUnreached(t *testing.T) {
 		{"waiting for publication", person, groups.EventDetached, "healthy", false, false, 0},
 		{"kept back again", person, groups.EventDetached, "", false, true, 0},
 		{"published before", groups.System, groups.EventDetached, "broken", true, false, 0},
-		{"the main alert group", person, groups.EventAlertGroupDetached, "", false, false, 0},
+		{"snooze ended", groups.System, groups.EventSnoozeEnded, "broken", false, false, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t)

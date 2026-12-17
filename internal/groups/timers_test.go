@@ -1525,6 +1525,36 @@ func TestAttachStopsTimers(t *testing.T) {
 		h.svc.SetReminderReached(reachedAll(&asked))
 		return h
 	}
+	t.Run("the owner attaches and detaches into a window", func(t *testing.T) {
+		h := setup(t)
+		g := h.acknowledgedBy(t, bob, "x")
+		h.runUntil(t, g, t0.Add(5*time.Hour))
+		if !g.LastReminderAt.Valid {
+			t.Fatal("no reminder before attaching")
+		}
+		m := h.firingOn(t, 3, "m")
+		ackedByBob(t, h, pair{m: m})
+		h.attach(t, g, m)
+		if g.OwnerAnsweredAt.Valid || g.LastReminderAt.Valid {
+			t.Error("the attach left an answer or a reminder")
+		}
+		h.windowStarts(t)
+		h.detach(t, g)
+		at := h.clock.Now()
+		h.runUntil(t, g, at.Add(5*time.Hour))
+		if !g.KeptBack || g.RemindersSent != 1 || g.LastReminderAt.Valid {
+			t.Fatal("the first reminder after the detach was not skipped")
+		}
+		h.windowEnds(t)
+		h.runUntil(t, g, at.Add(12*time.Hour))
+		if !g.LastReminderAt.Valid || g.RemindersUnanswered != 0 {
+			t.Errorf("the first reminder sent after the detach: %d unanswered", g.RemindersUnanswered)
+		}
+		h.runUntil(t, g, at.Add(28*time.Hour))
+		if g.Status != "acknowledged" || g.RemindersUnanswered != 1 {
+			t.Errorf("after one missed answer: %s, %d unanswered", g.Status, g.RemindersUnanswered)
+		}
+	})
 	t.Run("an acknowledged alert group with reminders", func(t *testing.T) {
 		h := setup(t)
 		g := h.acknowledgedBy(t, alice, "x")

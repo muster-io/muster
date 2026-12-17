@@ -652,8 +652,12 @@ func TestDetachBeforeFirstPublication(t *testing.T) {
 	for _, c := range []struct {
 		name                    string
 		system, reachable, kept bool
+		acked, snoozed          bool
 	}{
 		{name: "by a person"},
+		{name: "unacknowledged after detach", acked: true},
+		{name: "snooze ends after detach", snoozed: true},
+		{name: "snooze ends waiting for publication", snoozed: true, reachable: true},
 		{name: "by the system", system: true},
 		{name: "waiting for publication", reachable: true},
 		{name: "kept back again", kept: true},
@@ -664,8 +668,17 @@ func TestDetachBeforeFirstPublication(t *testing.T) {
 			h.paging()
 			f := h.withChains()
 			m := h.firingOn(t, 3, "m")
+			switch {
+			case c.acked:
+				ackedByBob(t, h, pair{m: m})
+			case c.snoozed:
+				h.snoozeFor(t, m, time.Hour)
+			}
 			h.windowStarts(t)
 			h.svc.SetRerender(func(_ context.Context, _ DBTX, r Rendering) error {
+				if r.Group.ID == m.ID && r.Unreached != nil {
+					t.Error("a change of the attachment asked for the reach of the main alert group")
+				}
 				if r.Group.RouteID == 2 && !c.reachable && r.Unreached != nil {
 					r.Unreached()
 				}
@@ -698,6 +711,14 @@ func TestDetachBeforeFirstPublication(t *testing.T) {
 			if c.kept {
 				check()
 				h.windowEnds(t)
+			}
+			switch {
+			case c.acked:
+				check()
+				h.ok(t)(h.svc.Unacknowledge(t.Context(), bob, g.PublicID))
+			case c.snoozed:
+				check()
+				h.runUntil(t, g, t0.Add(time.Hour))
 			}
 			if c.reachable {
 				check()

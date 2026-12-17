@@ -378,8 +378,8 @@ func TestBodyKeptBack(t *testing.T) {
 		}
 		for i, ev := range []groups.Event{groups.EventCreated, groups.EventMaintenanceStarted,
 			groups.EventMaintenanceEnded} {
-			raw, err := render(delivery.EventBody{Event: groups.Recorded{Seq: int64(i + 1), Event: ev},
-				OccurredAt: t0})
+			raw, err := render(delivery.EventBody{Event: groups.Recorded{Seq: int64(i + 1), Event: ev,
+				BySystem: ev == groups.EventMaintenanceStarted}, OccurredAt: t0})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -389,6 +389,13 @@ func TestBodyKeptBack(t *testing.T) {
 			}
 			var b Body
 			_ = json.Unmarshal(raw, &b)
+			if ev == groups.EventMaintenanceStarted {
+				if b.Actor != (Actor{Kind: "system", Transport: "system"}) {
+					t.Errorf("maintenance actor %+v", b.Actor)
+				}
+			} else if b.Actor.Kind != "user" {
+				t.Errorf("actor of %s: %s", ev, b.Actor.Kind)
+			}
 			if b.Event != string(ev) || b.AlertGroup.KeptBack != kept ||
 				!strings.Contains(string(raw), fmt.Sprintf(`"kept_back":%v`, kept)) {
 				t.Errorf("%s kept back %v: %s", ev, kept, raw)

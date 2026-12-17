@@ -552,8 +552,8 @@ func TestSettlePageAgainstRename(t *testing.T) {
 		f.fire(t, "fp", "FpA/a")
 		f.round(t, f.a)
 		var group, run, page int64
-		if err := f.d.Pool.QueryRow(ctx, `SELECT id FROM alert_groups WHERE public_id = $1`,
-			f.group(t, "FpA")).Scan(&group); err != nil {
+		if err := f.d.Pool.QueryRow(ctx, `UPDATE alert_groups SET chain_generation = 1
+			WHERE org_id = $1 AND public_id = $2 RETURNING id`, f.orgID, f.group(t, "FpA")).Scan(&group); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.d.Pool.QueryRow(ctx, `INSERT INTO escalation_runs (org_id, public_id, alert_group_id, chain_name,

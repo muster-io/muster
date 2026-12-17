@@ -231,6 +231,9 @@ func (s *Service) eventBodies(ctx context.Context, q bodyQueries, in delivery.Ev
 	}
 	return func(e delivery.EventBody) ([]byte, error) {
 		a := actor
+		if e.Event.BySystem {
+			a = Actor{Kind: string(audit.ActorSystem), Transport: string(audit.TransportSystem)}
+		}
 		if a.Kind == string(audit.ActorSystem) && e.Event.Reason != "" {
 			reason := e.Event.Reason
 			a.Reason = &reason
