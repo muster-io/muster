@@ -244,7 +244,8 @@ func (d *dispatcher) stopChains(ctx context.Context, q Queries, g *Group, b time
 // still waits for its first Publication (C-17.FR-1). One that Maintenance windows keep back starts none at its creation
 // (C-34.FR-14); the release of one never published starts them instead when the re-render step finds no Destination
 // that can publish it then (C-34.FR-18), unless it is attached to a main Alert Group, whose chains run for it
-// (C-37.FR-7).
+// (C-37.FR-7). A Detach checks again (C-37.FR-8). If the chains started before the first Publication, syncChains
+// already started them over in a new generation.
 func (d *dispatcher) startUnreached(ctx context.Context, q Queries, g *Group, now time.Time, after *committed) error {
 	if d.chains == nil || !g.Escalates() || g.FirstPublishedAt != nil || g.ChainGeneration != 0 {
 		return nil

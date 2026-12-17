@@ -563,7 +563,7 @@ func TestChainPoints(t *testing.T) {
 // m, published too, which is firing unless the row changes it first. An Attach stops its chains as at a start-over,
 // whatever status it takes; following starts none; a Detach of a firing one, by a person or by the system after m
 // resolved by itself, starts them over at their first step in a new start; a Detach of an acknowledged or snoozed one
-// starts none.
+// starts none. Where no Destination reaches x, its chains start at creation and restart only once on Detach.
 var attachmentPoints = []struct {
 	name string
 	run  func(t *testing.T, h *harness) *dbgen.LockGroupsRow
@@ -593,6 +593,22 @@ var attachmentPoints = []struct {
 		h.detach(t, g)
 		return g
 	}, []string{"start all", "stop started_over", "start all"}, 2},
+	{"a detach after an unreached creation starts them over only once",
+		func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+			h.people()
+			m := h.firing(t, "m")
+			h.publish(t, m, t0)
+			h.svc.SetRerender(func(_ context.Context, _ DBTX, r Rendering) error {
+				if r.Unreached != nil {
+					r.Unreached()
+				}
+				return nil
+			})
+			g := h.firing(t, "x")
+			h.attach(t, g, m)
+			h.detach(t, g)
+			return g
+		}, []string{"start all", "stop started_over", "start all"}, 2},
 	{"a detach of an acknowledged alert group starts none", func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
 		_, g := h.attachedPoint(t, func(m *dbgen.LockGroupsRow) { h.ok(t)(h.do(alice, CommandAcknowledge, m)) })
 		h.detach(t, g)
@@ -627,6 +643,71 @@ func (h *harness) attachedPoint(t *testing.T, main func(m *dbgen.LockGroupsRow))
 	}
 	h.attach(t, g, m)
 	return m, g
+}
+
+// TestDetachBeforeFirstPublication is C-37.FR-6 to FR-8 and C-34.FR-18: an Attach releases an Alert Group kept
+// back since creation. If no Destination can publish it, its chains start on Detach, unless its own window keeps
+// it back again. A later first Publication starts them only if they waited for it.
+func TestDetachBeforeFirstPublication(t *testing.T) {
+	for _, c := range []struct {
+		name                    string
+		system, reachable, kept bool
+	}{
+		{name: "by a person"},
+		{name: "by the system", system: true},
+		{name: "waiting for publication", reachable: true},
+		{name: "kept back again", kept: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.people()
+			h.paging()
+			f := h.withChains()
+			m := h.firingOn(t, 3, "m")
+			h.windowStarts(t)
+			h.svc.SetRerender(func(_ context.Context, _ DBTX, r Rendering) error {
+				if r.Group.RouteID == 2 && !c.reachable && r.Unreached != nil {
+					r.Unreached()
+				}
+				return nil
+			})
+			g := h.firing(t, "x")
+			h.attach(t, g, m)
+			if g.KeptBack || g.ChainGeneration != 0 ||
+				!slices.Equal(h.maintenanceEntries(g), []string{started("71"), endedBy(false, "71", CauseAttached)}) {
+				t.Fatalf("after attach: %v, generation %d", h.maintenanceEntries(g), g.ChainGeneration)
+			}
+			if !c.kept {
+				h.windowEnds(t)
+			}
+			if c.system {
+				h.resolve(t, 1)
+			} else {
+				h.detach(t, g)
+			}
+			if g.AttachedToID.Valid || g.KeptBack != c.kept || g.AckTimeoutStartedAt.Valid {
+				t.Fatalf("after detach: attached %v, kept back %v, ack timeout %v", g.AttachedToID, g.KeptBack,
+					g.AckTimeoutStartedAt)
+			}
+			check := func(want ...string) {
+				t.Helper()
+				if got := f.sinceOf(0, g.ID); !slices.Equal(got, want) || g.ChainGeneration != int64(len(want)) {
+					t.Fatalf("calls %q, generation %d, want %q", got, g.ChainGeneration, want)
+				}
+			}
+			if c.kept {
+				check()
+				h.windowEnds(t)
+			}
+			if c.reachable {
+				check()
+			} else {
+				check("start all")
+			}
+			h.publish(t, g, h.clock.Now())
+			check("start all")
+		})
+	}
 }
 
 // TestKeptBackStopsChains is C-34.FR-15, C-34.AC-9 and C-32.FR-12 in the dispatcher: the start of a window that keeps a

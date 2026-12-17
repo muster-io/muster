@@ -1463,6 +1463,27 @@ func TestWindowEndMoved(t *testing.T) {
 				len(w.db.entries)-entries, w.db.calls, w.fx.ended, len(w.db.updates))
 		}
 	})
+	t.Run("attached to a main Alert Group kept back by the same window", func(t *testing.T) {
+		w, _ := setup(t)
+		w.people()
+		m, g := w.firing, w.elsewhere
+		w.attach(t, g, m)
+		w.renderings, w.db.hints = nil, nil
+		entries := len(w.db.entries)
+		w.row(KindMaintenanceWindowRelease, 71, CauseWindowChanged)
+		w.round(t, w.worker)
+		for _, group := range []*dbgen.LockGroupsRow{m, g} {
+			got := w.renderingsOf(group)
+			if len(got) != 1 || !got[0].Configuration || !got[0].KeptBack || len(got[0].Events) != 0 ||
+				w.hintsOf(live.HintAlertGroup, group) != 1 {
+				t.Errorf("#%d: %d renderings for the new end, %d hints", group.Number, len(got),
+					w.hintsOf(live.HintAlertGroup, group))
+			}
+		}
+		if len(w.db.entries) != entries || !slices.Equal(w.db.maint().kept[g.ID], []int64{71}) {
+			t.Errorf("new entries %d, windows %v", len(w.db.entries)-entries, w.db.maint().kept[g.ID])
+		}
+	})
 	t.Run("changed again while it walked", func(t *testing.T) {
 		w, kept := setup(t)
 		w.row(KindMaintenanceWindowRelease, 71, CauseWindowChanged)

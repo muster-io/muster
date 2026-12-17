@@ -8,6 +8,8 @@ depends_on: [S-203, S-169, S-155, S-157, S-168, S-242, S-193]
 covers: [C-37.FR-4, C-37.FR-5, C-37.FR-6, C-37.FR-7, C-37.FR-8, C-37.AC-2, C-37.AC-5, C-37.AC-6, C-37.AC-13, C-34.FR-8, C-34.FR-13, C-32.FR-5, C-17.FR-1]
 files_touched:
   - api/openapi.yaml
+  - internal/delivery/enqueue.go
+  - internal/delivery/enqueue_test.go
   - internal/groups/maintenance.go
   - internal/groups/maintenance_test.go
   - internal/groups/escalation.go
@@ -38,6 +40,9 @@ files_touched:
   - internal/gateways/calls_integration_test.go
   - docs/concepts/escalation-chains.md
   - web/src/components/timeline.tsx
+  - web/src/components/timeline.test.tsx
+  - web/src/locales/en.json
+  - web/src/locales/ru.json
   - test/e2e/attach_chains_test.go
 acceptance:
   - "[C-37.FR-4, C-37.AC-2] A firing `#1288` with a running chain, attached to a firing `#1287`: its running runs stop, so no later step is recorded, a queued call through a Notification gateway is not made, the runs of Notification rules for its Pages stop, no ack timeout notice comes for it with the clock advanced by an hour, its Assignees stay as the chain left them and it stays not Unclaimed; once `#1287` is acknowledged, the Assignees of `#1288` are cleared with `assignees_changed` (`escalation_test.go`, `engine_test.go`, `pages_test.go`, `runs_integration_test.go`, `calls_integration_test.go`, `test/e2e/attach_chains_test.go`)."
@@ -146,7 +151,9 @@ issue: 811
   main Alert Group's windows. A batch decides no attached Alert Group by its own Route, Integrations or Teams — the
   start of a window on its own Route keeps nothing back — and reads the attached Alert Groups of the main ones it
   changes in one statement (`ListAttachedGroupsOf`, on `alert_groups_attached_to_idx`), locks them after them and takes
-  their membership locks up front with the others, so that following adds no statement per Alert Group and no lock out
+  their membership locks up front with the others. Changing only the end of a window refreshes the time on the Root
+  messages of the main and attached Alert Groups even when the set of windows stays the same. The batch reads the
+  attachments together so that following adds no statement per Alert Group and no lock out
   of order; one listed by the release of a window that its main Alert Group no longer keeps it back by is released with
   the batch, so that the walk ends. A Detach (`change.detached`) decides it again with `KeepBack.Decide`, by its own
   Route, Integrations and Teams, as at its creation, and records `maintenance_started` or `maintenance_ended` (cause
@@ -161,8 +168,11 @@ issue: 811
   keeping back (cause `detached`), is one point of C-32.FR-5 for C-37.FR-8 and C-34.FR-19 together: `syncChains`
   starts its chains over at their first step once — one new `chain_generation` — or its ack timeout once where no
   chain applies, at the moment of the Detach. The Detach itself leaves it kept back, so it starts nothing; its release
-  runs right after it as a system transition of its own (`keepBackAfter` returns it), which starts them. This story
-  owns that rule and its test; S-205 sends the messages of the same Detach.
+  runs right after it as a system transition of its own (`keepBackAfter` returns it), which starts them. An open
+  Alert Group first released on Attach may still have no Root message. On a Detach by a person or by Muster,
+  `enqueue.go` reports through `Rendering.Unreached` when it has no Destination or only Broken ones, so its chains
+  start without waiting for a Publication that cannot happen (C-32.FR-5, C-37.FR-8). This story owns that rule and
+  its tests in groups and delivery. S-205 sends the messages of the same Detach.
 - **Actor** (`dispatcher.go`, `maintenance.go`): every `maintenance_started` is recorded with Muster as its actor through
   the Transport `system` (`entry.BySystem`, set by `maintenanceStarted.apply`), as C-34.FR-13 says of both events,
   whatever change records it: one that an Attach or a Detach by a person, or a person's move of an Alert Group to
@@ -178,8 +188,8 @@ issue: 811
   Groups in one statement (`ListAttachedGroupsOf`), lock them after them and share their membership locks up front
   with the others (`shareWithAttached`), so that no dispatch of a walk takes a membership lock below one it holds.
 - **Spec** (`api/openapi.yaml`): `MaintenanceEndedCause` gains `attached` and `detached`; the web UI's Timeline
-  (`web/src/components/timeline.tsx`) shows the two as they are, as it shows an unknown cause, until S-207 adds their
-  texts, so that the exhaustive switch over the generated type stays lint-clean. No migration:
+  (`web/src/components/timeline.tsx`) names both causes in English and Russian. The test of every cause of the API
+  covers them in both languages and still checks that an unknown cause shows as it is. No migration:
   `timeline_entries.cause` is `text` without a CHECK of its values (migration 0065), and `started_over` is already a
   value of `escalation_runs.stop_command`.
 - **Query** (`internal/groups/query.sql`): `ListAttachedGroupsOf` lists the Alert Groups attached to any of a set of
@@ -272,8 +282,8 @@ None.
   command `started_over` already exists.
 - The chain page's "How it went" shows a run stopped by an Attach as stopped at the `attached` entry, with the existing
   rendering of `started_over`; S-207 adds nothing for it.
-- The causes `attached` and `detached` add no migration (S-191); the web UI's Timeline texts of the two are S-207's,
-  beside the seven of S-195.
+- The causes `attached` and `detached` need no migration (S-191). Their Timeline texts come with the API change
+  so that every known cause has a translation as soon as it appears. S-207 adds the links to the other Alert Groups.
 - Placed after S-242 and S-193, in the maintainer's order C-36, C-34, C-37 (journal D768), so that the batches of a
   window's moments and the predicate of the chains exist when attached Alert Groups take their main one's keeping back.
 

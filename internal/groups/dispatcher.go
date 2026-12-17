@@ -550,10 +550,9 @@ type Rendering struct {
 	Configuration bool
 	Grows         *Growth
 	Teams         []int64
-	// Unreached, when set, is called by the re-render of the creation of the Alert Group when no Destination reaches
-	// it, or only Broken ones, so that its chains start at once (C-32.FR-5), and by the re-render of the release of an
-	// open Alert Group never published, whose chains then start when it stops being kept back (C-34.FR-18); the
-	// dispatcher starts none while Maintenance windows keep it back (C-34.FR-14).
+	// Unreached, when set, reports that no Destination reaches the Alert Group, or only Broken ones, at creation
+	// (C-32.FR-5) or at the release or Detach of one never published (C-34.FR-18, C-37.FR-8). Its chains start at
+	// once if it is firing, no window keeps it back and it is attached to no main Alert Group.
 	Unreached func()
 	// KeptBack is whether Maintenance windows keep the Alert Group back after the change (C-34.FR-6 to FR-9): the
 	// creation and the move that make it kept back render it so, and the release renders it no longer kept back with
@@ -792,9 +791,9 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 		return err
 	}
 	if d.rerender != nil {
-		// The creation, and the release of an open Alert Group never published, start its chains at once when no
-		// Destination can publish it (C-32.FR-5, C-34.FR-14, FR-18).
-		unreached, startsUnreached := false, from == "" || releasedUnpublished(g, recorded)
+		// An Alert Group first released on Attach may still have no Destination that can publish it when a person
+		// or the system detaches it (C-37.FR-6, FR-8).
+		unreached, startsUnreached := false, from == "" || c.detached || releasedUnpublished(g, recorded)
 		failures, _, err := d.render(ctx, q, g, actor, recorded, rendering{configuration: c.configuration,
 			unreached: func() { unreached = startsUnreached }}, after)
 		if err != nil {

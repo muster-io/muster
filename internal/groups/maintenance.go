@@ -559,28 +559,25 @@ func (d *dispatcher) followKeptBack(ctx context.Context, q Queries, m *Group, fr
 }
 
 // followWindows makes windows the windows that keep back the Alert Groups ids attached to m, which m's keep it back by
-// (C-37.FR-7), and returns those whose windows changed, locked after m, for the re-render of the time on their Root
-// messages (rerenderKept).
+// (C-37.FR-7), and returns them, locked after m, for the re-render of the time on their Root messages (rerenderKept).
+// A window's end can change without its id changing. Also, attachedListed may already have set the new windows.
 func (d *dispatcher) followWindows(ctx context.Context, q Queries, m *Group, ids, windows []int64) ([]*Group, error) {
 	locked, err := lock(ctx, q, d.orgID, ids)
 	if err != nil {
 		return nil, err
 	}
-	var changed []*Group
+	var kept []*Group
 	for _, id := range slices.Sorted(slices.Values(ids)) {
 		g := locked[id]
 		if g == nil || g.AttachedToID == nil || *g.AttachedToID != m.ID || !g.KeptBack {
 			continue
 		}
-		moved, err := changeWindows(ctx, q, d.orgID, g, windows)
-		if err != nil {
+		if err := setWindows(ctx, q, d.orgID, g, windows); err != nil {
 			return nil, err
 		}
-		if moved {
-			changed = append(changed, g)
-		}
+		kept = append(kept, g)
 	}
-	return changed, nil
+	return kept, nil
 }
 
 // attachedOfBatch reads, in one statement, the Alert Groups attached to the main Alert Groups mains that a batch of a
@@ -995,11 +992,11 @@ func (s *Service) startWindow(ctx context.Context, q Queries, w MaintenanceWindo
 }
 
 // followBatch prepares the following of the main Alert Groups of a batch (C-37.FR-3, FR-7): those that the batch
-// changes, changed, and those that stay kept back by other windows than before, kept, whose attached Alert Groups take
+// changes, changed, and those kept back whose windows or window ends changed, kept, whose attached Alert Groups take
 // their windows now (followWindows). It reads and locks their attached Alert Groups once (attachedOfBatch), takes the
 // membership locks of all of them, shared, up front, the Routes' then the Teams' in id order, and returns ctx for the
 // changes, which carries the attached Alert Groups for following, with the Alert Groups to render again for their
-// windows (rerenderKept): the kept ones and their attached ones whose windows changed.
+// windows (rerenderKept): the kept ones and their attached ones.
 func (s *Service) followBatch(ctx context.Context, q Queries, changed []*Group, kept []decided) (context.Context,
 	[]*Group, error) {
 	mains := slices.Clone(changed)

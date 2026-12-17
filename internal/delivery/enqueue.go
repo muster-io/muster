@@ -289,7 +289,7 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 		later = func(f func(ctx context.Context)) { f(ctx) }
 	}
 	var replies []reply
-	created, moved, createdLoud := false, false, false
+	var created, moved, detached, createdLoud bool
 	for _, e := range r.Events {
 		row, ok := rowOf(e, r.Actor)
 		if !ok {
@@ -300,6 +300,7 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 			created, createdLoud = true, e.Loudness == groups.Loud
 		}
 		moved = moved || e.Event == groups.EventMovedToDefaultRoute
+		detached = detached || e.Event == groups.EventDetached
 		if row.Form.replies() && (e.Event != groups.EventMaintenanceEnded || releaseReplies(r)) {
 			replies = append(replies, reply{event: e})
 		}
@@ -376,9 +377,10 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 			return t.had == nil || t.had.State != statePending
 		})
 	}
-	// No Destination that can publish the Alert Group at its creation, or at the release of one never published: its
-	// chains start at once (C-32.FR-5), the dispatcher starting none while windows keep it back (C-34.FR-14, FR-18).
-	if (created || firstRelease(r)) && r.Unreached != nil && !reachable(targets) {
+	// Check again on Detach: the Alert Group may have been released while attached, when it could start no
+	// chains of its own (C-34.FR-18, C-37.FR-7, FR-8). If still kept back, its release checks the reach instead.
+	unpublishedDetach := detached && g.FirstPublishedAt == nil && !kept
+	if (created || firstRelease(r) || unpublishedDetach) && r.Unreached != nil && !reachable(targets) {
 		r.Unreached()
 	}
 	if len(targets) == 0 && !created {
@@ -488,8 +490,8 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 	return s.wake(ctx, q, true)
 }
 
-// reachable reports whether a Destination that is not Broken reaches the Alert Group among the targets of its creation:
-// one without, or with only Broken ones, starts its Escalation chains at once (C-32.FR-5).
+// reachable reports whether a Destination that is not Broken reaches the Alert Group among the targets of this
+// rendering (C-32.FR-5).
 func reachable(targets []target) bool {
 	for _, t := range targets {
 		if len(t.entries) > 0 && t.dest.Health != healthBroken {
