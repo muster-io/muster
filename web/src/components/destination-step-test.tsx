@@ -191,7 +191,7 @@ export function DestinationStepTest({
           readHealth();
         }
       },
-      onError: (err, { runId: stepRunId }) => {
+      onError: async (err, { runId: stepRunId }) => {
         if (isGone(err)) {
           endRun("expired");
           return;
@@ -201,7 +201,8 @@ export function DestinationStepTest({
           // webhooks, and don't let a click on the old step send the one after it.
           setProblem(t("destinationTest.run.inProgress"));
           setRun((r) => (r?.id === stepRunId ? { ...r, checking: true } : r));
-          void poll.refetch();
+          // Keep the mutation pending until the conflict read replaces any cached failure.
+          await poll.refetch();
           return;
         }
         setProblem(problemText(t, err));
@@ -244,12 +245,14 @@ export function DestinationStepTest({
     } else if (read?.id === runId) {
       const last = run.steps.at(-1);
       const latest = read.steps.at(-1);
+      // Only a fresh conflict read can replace one failure with another. Replica clocks can differ.
       const retried =
         last &&
         latest &&
         last.name === latest.name &&
         stepFailed(last) &&
-        (!stepFailed(latest) || Date.parse(latest.made_at) > Date.parse(last.made_at));
+        (!stepFailed(latest) ||
+          (checking && !poll.isError && JSON.stringify(latest) !== JSON.stringify(last)));
       if (read.steps.length > run.steps.length || retried) {
         setRun({ ...run, steps: read.steps, presses: read.presses, checking: false });
       }

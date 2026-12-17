@@ -343,6 +343,44 @@ describe("DestinationStepTest", () => {
   });
 
   for (const destination of [MM, webhookDestination({ id: ID })]) {
+    test(`a failed retry on ${destination.type} wins over a cached failure from a faster clock`, async () => {
+      const limited = stepResult("created", {
+        made_at: "2026-12-09T10:00:01Z",
+        requests: [runRequest({ error_class: "limited", request: undefined })],
+      });
+      const temporary = stepResult("created", {
+        made_at: "2026-12-09T10:00:00Z",
+        requests: [runRequest({ error_class: "transient", response_status: 500 })],
+      });
+      let calls = 0;
+      fakeApi((c) => {
+        if (c.method === "POST" && c.url === RUNS) return json(201, testRun({ steps: [limited] }));
+        if (isStep(c)) {
+          return ++calls === 1 ? json(201, temporary) : problem(409, "test_step_in_progress");
+        }
+        if (isRead(c)) {
+          return json(
+            200,
+            testRun({ steps: [calls < 2 ? limited : { ...limited, made_at: temporary.made_at }] }),
+          );
+        }
+        return undefined;
+      });
+      await render(providers(<StepTest destination={destination} />));
+      await start();
+      const retry = page.getByRole("button", { name: "Try again" });
+      await expect.element(retry).toBeEnabled();
+      const first = titles()[0];
+      await retry.click();
+      await expect.element(retry).toBeEnabled();
+      expect(titles()).toEqual(["Created: No answer or a temporary error"]);
+      // A fresh read after a conflict can contain a new failure even at the same timestamp.
+      await retry.click();
+      await expect.element(page.getByTestId("test-run-error")).toBeVisible();
+      await expect.element(retry).toBeEnabled();
+      expect(titles()[0]).toBe(first);
+    });
+
     test(`a conflict waits for the committed step on ${destination.type}`, async () => {
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
       let conflict = false;
