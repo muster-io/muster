@@ -301,9 +301,13 @@ describe("DestinationStepTest", () => {
 
   test("a 404 says the test ended after an hour without a step and offers Start again; a 409 reads the run", async () => {
     let stepCalls = 0;
+    const second = testRun({ id: "DT0000000000R2" });
     const calls = fakeApi((c) => {
       if (c.method === "POST" && c.url === RUNS) {
-        return json(201, testRun());
+        return json(201, stepCalls === 0 ? testRun() : second);
+      }
+      if (isRead(c, second.id)) {
+        return json(200, { ...second, presses: [testPress({ person: "ivan" })] });
       }
       if (isStep(c)) {
         stepCalls++;
@@ -335,9 +339,13 @@ describe("DestinationStepTest", () => {
     await expect.element(page.getByTestId("test-run-error")).not.toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: "Start", exact: true })).toBeVisible();
     expect(nextButtons()).toBe(0);
-    // Start again: a new run.
+    // The restarted run has its own id. Check its first read before asserting the actions.
     const runs = calls.filter((c) => c.method === "POST" && c.url === RUNS).length;
     await start();
+    await expect
+      .element(page.getByTestId("test-run-press-text"))
+      .toHaveTextContent("A press reached Muster: @ivan, Acknowledge");
+    expect(titles()).toEqual(["Created: Sent"]);
     await expect.element(page.getByRole("button", { name: "Next: New Alert" })).toBeVisible();
     expect(calls.filter((c) => c.method === "POST" && c.url === RUNS)).toHaveLength(runs + 1);
   });
