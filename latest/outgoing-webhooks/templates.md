@@ -227,3 +227,11 @@ request, and the Internal alert `MusterTemplateError` fires with the labels `des
 
 Preview a request template before you save it with `POST /api/v1/template-previews` and the kind `webhook_request`: it
 renders against a sample, with Secrets shown as `[redacted]` and extracted values as `example-<name>`.
+
+## Testing the Destination
+
+**Send test message** on the Destination page sends the "Create" request. The **Step-by-step test** sends, one step each
+time you ask, the "Create", "Update" and "Reply in thread" requests that your templates build for the eight steps of an
+Alert Group's life, with the values extracted from "Create" (and "Open thread") kept for the later steps. Unlike the events of the events
+mode, **these requests carry no test mark**: a chat that receives them shows what looks like a real alert. Test against a
+chat nobody is watching. See [Testing a Destination](../concepts/testing-a-destination.md#what-each-step-sends).

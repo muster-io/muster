@@ -299,6 +299,9 @@ A Mattermost Destination is one channel of one team that the bot is a member of.
 
     ![The step Button press of the test: Button presses reach Muster](https://muster-io.github.io/muster/latest/assets/screenshots/messengers/mattermost/07-button-press.png){ .screenshot }
 
+    To see every edit, Thread reply and button of an Alert Group's life in the channel, one step at a time, use the
+    **Step-by-step test** under it: see [Testing a Destination](https://muster-io.github.io/muster/latest/concepts/testing-a-destination.md#step-by-step).
+
 **Check** on the Destination page runs the Destination check at any time.
 
 ## Direct messages
@@ -572,6 +575,10 @@ A Telegram Destination is the channel only: Muster finds its discussion group.
    with your `MUSTER_PUBLIC_URL`.
 
     ![The result of the test message: Test passed, Message: Sent, with the request to the Bot API](https://muster-io.github.io/muster/latest/assets/screenshots/messengers/telegram/06-test-message.png){ .screenshot }
+
+    The **Step-by-step test** under it walks one Test message through the life of an Alert Group, with its Thread
+    replies in the discussion group, and every Telegram Test message is sent Quiet: see [Testing a
+    Destination](https://muster-io.github.io/muster/latest/concepts/testing-a-destination.md#step-by-step).
 
 Muster keeps sending to that channel and that group: when comments are moved to another group later, or the
 `@username` to another channel, the check fails with "The channel or its discussion group changed since the
@@ -1305,6 +1312,9 @@ does. Press a button of the test message yourself: Muster answers you "This is a
 even from an account without a link. That answer proves that presses reach Muster and, over HTTP, that the Slack
 signing secret is right.
 
+The **Step-by-step test** under it walks one Test message through the life of an Alert Group, and shows each press that
+reached Muster: see [Testing a Destination](https://muster-io.github.io/muster/latest/concepts/testing-a-destination.md#step-by-step).
+
 ## The proxy
 
 A Slack Connection has a proxy section like the others; see [Proxies](https://muster-io.github.io/muster/latest/messengers/proxies.md). The proxy must allow `CONNECT` to
@@ -1792,6 +1802,10 @@ status, whose presses change nothing. It goes through the same limiters as deliv
 `{"source":{"kind":"alert_group","alert_group_id":"AG…"}}` to render a recent Alert Group of one of the
 Destination's Routes instead of the example. `POST …/previews` with the same body returns, without posting anything,
 the envelope the test would post, as JSON in the item `message`.
+
+The **Step-by-step test** on the Destination page walks such a message through the life of an Alert Group, one step at
+a time, with every edit and Thread reply Quiet, and answers the Text commands written in the Thread of its message: see
+[Testing a Destination](https://muster-io.github.io/muster/latest/concepts/testing-a-destination.md#step-by-step).
 
 ## Broken Destinations
 

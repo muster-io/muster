@@ -2,14 +2,14 @@
 
 The full text of the documentation is split into one file per section of the navigation, each smaller than 1 MiB; this file lists them. The index of the documentation is https://muster-io.github.io/muster/latest/llms.txt.
 
-- [Rules and scenarios for AI agents](https://muster-io.github.io/muster/latest/llms-full-guide.txt): 23442 bytes, about 5860 tokens.
+- [Rules and scenarios for AI agents](https://muster-io.github.io/muster/latest/llms-full-guide.txt): 24117 bytes, about 6029 tokens.
 - [Home, Quick start, First alert in a messenger](https://muster-io.github.io/muster/latest/llms-full-home.txt): 3 pages, 29883 bytes, about 7470 tokens.
 - [Install](https://muster-io.github.io/muster/latest/llms-full-install.txt): 3 pages, 136259 bytes, about 34064 tokens.
 - [Configure](https://muster-io.github.io/muster/latest/llms-full-configure.txt): 3 pages, 63820 bytes, about 15955 tokens.
 - [Integrations](https://muster-io.github.io/muster/latest/llms-full-integrations.txt): 3 pages, 45452 bytes, about 11363 tokens.
-- [Messengers](https://muster-io.github.io/muster/latest/llms-full-messengers.txt): 10 pages, 286938 bytes, about 71734 tokens.
-- [Outgoing webhooks](https://muster-io.github.io/muster/latest/llms-full-outgoing-webhooks.txt): 3 pages, 59895 bytes, about 14973 tokens.
+- [Messengers](https://muster-io.github.io/muster/latest/llms-full-messengers.txt): 10 pages, 288143 bytes, about 72035 tokens.
+- [Outgoing webhooks](https://muster-io.github.io/muster/latest/llms-full-outgoing-webhooks.txt): 3 pages, 60880 bytes, about 15220 tokens.
 - [Sign-in](https://muster-io.github.io/muster/latest/llms-full-sign-in.txt): 5 pages, 45781 bytes, about 11445 tokens.
-- [Concepts](https://muster-io.github.io/muster/latest/llms-full-concepts.txt): 15 pages, 317737 bytes, about 79434 tokens.
+- [Concepts](https://muster-io.github.io/muster/latest/llms-full-concepts.txt): 16 pages, 338141 bytes, about 84535 tokens.
 - [Operations](https://muster-io.github.io/muster/latest/llms-full-operations.txt): 26 pages, 129826 bytes, about 32456 tokens.
 - [Reference](https://muster-io.github.io/muster/latest/llms-full-reference.txt): 8 pages, 139758 bytes, about 34939 tokens.

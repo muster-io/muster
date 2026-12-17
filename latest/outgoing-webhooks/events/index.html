@@ -1612,6 +1612,8 @@
       
         
       
+        
+      
     
     
     
@@ -1806,6 +1808,33 @@
     
   
   Broken Destinations
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/testing-a-destination/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Testing a Destination
 
     
   </span>
@@ -3715,6 +3744,9 @@ or it moved to another Route — and <code>alert_group.kept_back</code> is <code
 </dl>
 <p>The event <code>test</code> is sent only by a Destination test: it carries <code>test: true</code> and <code>sequence</code> 0 and belongs to no Alert
 Group's order.</p>
+<p>The <strong>Step-by-step test</strong> of the Destination sends, in place of it, one event for each of its eight steps, with
+<code>test: true</code> and the number of the step, 1 to 8, as <code>sequence</code>: see <a href="../../concepts/testing-a-destination/#what-each-step-sends">What each step
+sends</a>.</p>
 <h3 id="escalation_webhook">escalation_webhook<a class="headerlink" href="#escalation_webhook" title="Permanent link">&para;</a></h3>
 <p>A step "Send to an outgoing webhook" of an <a href="../../concepts/escalation-chains/#steps">Escalation chain</a> names an
 outgoing webhook Destination in the mode events or both. When the step is made, Muster sends that Destination one
