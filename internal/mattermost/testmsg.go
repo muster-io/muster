@@ -202,11 +202,12 @@ func (t *Tester) Test(ctx context.Context, in delivery.TestInput) ([]delivery.Te
 }
 
 // press presses the button actionID of the test message postID through the bot and waits, within the budget, for the
-// callback to report it with nonce. The returned time is when the callback received the press of a run.
+// callback to report it with nonce. A non-nil time means a callback arrived, even if the action response was
+// lost. The time is zero for a notification from an older replica.
 func (t *Tester) press(ctx context.Context, d delivery.Destination, tg Target, postID, actionID, nonce string) (
-	delivery.TestStep, time.Time, error) {
+	delivery.TestStep, *time.Time, error) {
 	arrived, forget := t.Waits.wait(nonce)
-	defer forget()
+	defer forget() // also remove the waiter if the interactive path panics
 	ctx, cancel := context.WithTimeout(ctx, t.budget())
 	defer cancel()
 	path := "/api/v4/posts/" + postID + "/actions/" + actionID
@@ -226,6 +227,16 @@ func (t *Tester) press(ctx context.Context, d delivery.Destination, tg Target, p
 		case <-ctx.Done():
 		}
 	}
+	// Stop accepting notifications before checking the buffer. The callback may already have arrived
+	// when the POST failed, or at the same time as cancellation.
+	if !reached {
+		forget()
+		select {
+		case at = <-arrived:
+			reached = true
+		default:
+		}
+	}
 	duration := t.real().Now().Sub(start)
 	st, err := delivery.Step(StepPress, out, err, duration)
 	if err != nil {
@@ -234,13 +245,15 @@ func (t *Tester) press(ctx context.Context, d delivery.Destination, tg Target, p
 	}
 	st.Request = postRequest(tg, http.MethodPost, path, struct{}{})
 	st.ResponseStatus, st.ResponseBody = r.Status, delivery.ResponseText(r.Body, tg.mask)
-	notReached := (out.Kind == delivery.OutcomeOK && !reached) ||
-		(r.Status == http.StatusBadRequest && r.ErrorID == errorActionIntegration)
-	if notReached {
+	if reached {
+		return st, &at, err
+	}
+	if (err == nil && out.Kind == delivery.OutcomeOK) ||
+		(r.Status == http.StatusBadRequest && r.ErrorID == errorActionIntegration) {
 		st.ErrorClass, st.ErrorCode = string(delivery.OutcomeUnknown), delivery.CodePressNotReached
 		st.Error = fmt.Sprintf(pressNotReached, strings.TrimSuffix(t.Adapter.IngestURL, "/"))
 	}
-	return st, at, err
+	return st, nil, err
 }
 
 // do makes op on the interactive path, limited by d, within the budget.

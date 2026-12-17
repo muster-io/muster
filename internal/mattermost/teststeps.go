@@ -130,8 +130,8 @@ func (s *Stepper) Step(ctx context.Context, in delivery.StepInput) (delivery.Ste
 		if actions := firstActions(a.post); s.Waits != nil && a.answer.ID != "" && len(actions) > 0 {
 			press, at := s.press(ctx, d, tg, a.answer.ID, actions[0].ID, nonce)
 			out.Requests = append(out.Requests, press)
-			if press.OK() && press.ErrorCode == "" {
-				out.BotPress, out.BotPressedAt = m.Root.Buttons[0].Command, at
+			if at != nil {
+				out.BotPress, out.BotPressedAt = m.Root.Buttons[0].Command, *at
 			}
 		}
 	case delivery.RootEdit:
@@ -171,10 +171,10 @@ func (s *Stepper) Step(ctx context.Context, in delivery.StepInput) (delivery.Ste
 // press, which says, without pressing, that the bot is unknown while no check has learned it, and, when the press did
 // not reach Muster, what to do about it.
 func (s *Stepper) press(ctx context.Context, d delivery.Destination, tg Target, postID, actionID, nonce string) (
-	delivery.TestStep, time.Time) {
+	delivery.TestStep, *time.Time) {
 	if tg.BotUserID == "" {
 		return delivery.TestStep{Name: delivery.RequestPress, ErrorClass: string(delivery.OutcomeUnknown),
-			Error: botUnknown, ErrorCode: delivery.CodeBotUnknown}, time.Time{}
+			Error: botUnknown, ErrorCode: delivery.CodeBotUnknown}, nil
 	}
 	t := &Tester{Adapter: s.Adapter, Path: s.Path, Waits: s.Waits, Budget: s.Budget, Real: s.Real}
 	st, at, err := t.press(ctx, d, tg, postID, actionID, nonce)

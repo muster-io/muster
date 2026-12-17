@@ -353,3 +353,31 @@ func TestMattermostStepFailures(t *testing.T) {
 		t.Error("an unknown step was made")
 	}
 }
+
+// lostActionResponse delivers the callback, then loses the response to the bot's action.
+type lostActionResponse struct {
+	inner mattermost.Path
+	calls int
+}
+
+func (p *lostActionResponse) Do(ctx context.Context, s delivery.Subject, op delivery.Op) (delivery.Outcome, error) {
+	p.calls++
+	out, err := p.inner.Do(ctx, s, op)
+	if p.calls == 2 && err == nil && out.Kind == delivery.OutcomeOK {
+		return delivery.Outcome{Kind: delivery.OutcomeTransient}, nil
+	}
+	return out, err
+}
+
+func TestMattermostStepLostActionResponse(t *testing.T) {
+	e := newStepper(t)
+	e.stepper.Waits = e.waits
+	e.stepper.Path = &lostActionResponse{inner: e.cfg.Path}
+	at := press0.Add(3 * time.Second)
+	e.business.Set(at)
+	out := e.step(t, messages.StepCreated, "")
+	if names(out) != "message:none,press:transient" || !out.OK() || out.BotPress != buttons.CommandAcknowledge ||
+		!out.BotPressedAt.Equal(at) || out.Requests[1].ErrorCode != "" {
+		t.Fatalf("requests %s, press %q at %v", names(out), out.BotPress, out.BotPressedAt)
+	}
+}
