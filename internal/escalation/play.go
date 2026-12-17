@@ -404,11 +404,12 @@ func (r *playReads) pagedIn(ctx context.Context, c *playChain, level string) ([]
 			continue
 		}
 		asked = append(asked, req)
-		got, err := cp.targets(ctx, req)
+		replies, err := cp.targets(ctx, req)
 		if err != nil {
 			return nil, err
 		}
-		for _, t := range got {
+		// Offers need the Destinations alone, before a play resolves the people of a Page.
+		for _, t := range replies(nil) {
 			if !slices.ContainsFunc(targets, func(x groups.PageTarget) bool { return x.DestinationID == t.DestinationID }) {
 				targets = append(targets, t)
 			}
