@@ -11540,7 +11540,9 @@ components:
         `owner_deleted`), `reminders_unanswered` when nobody answered the last two Reminders and the Alert Group was
         unacknowledged automatically, `minimum_severity` when the Severity level was raised by the Minimum severity of
         the Route, or `new_alerts` ("New Alerts arrived") when new Alerts removed the acknowledgement where the Route
-        says so. Null when the entry has no reason or its reason has no code.'
+        says so. On `status_followed`, `snooze_ended` names the end of the main Alert Group''s Snooze and
+        `urgency_raised` a rise to Urgent that ended its Snooze or removed its acknowledgement.
+        Null when the entry has no reason or its reason has no code.'
       enum:
       - resolved
       - gone
@@ -11551,6 +11553,8 @@ components:
       - reminders_unanswered
       - minimum_severity
       - new_alerts
+      - snooze_ended
+      - urgency_raised
       - null
     Language:
       type: string

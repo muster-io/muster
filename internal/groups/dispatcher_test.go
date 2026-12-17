@@ -344,12 +344,25 @@ func (f *fakeDB) LockGroups(_ context.Context, arg dbgen.LockGroupsParams) ([]db
 		return nil, err
 	}
 	f.locked = append(f.locked, slices.Clone(arg.Ids))
-	// As the query: the Alert Groups asked for with the main Alert Group of each attached one, each main one right
-	// before its attached ones, any other by id.
+	// As the query: add the main Alert Group of each attached one. When the main one was requested too, include
+	// every attached Alert Group below the highest requested id so following can take the rest in order.
 	ids := slices.Clone(arg.Ids)
+	last := map[int64]int64{}
 	for _, id := range arg.Ids {
 		if g := f.groups[id]; g != nil && g.AttachedToID.Valid {
-			ids = append(ids, g.AttachedToID.Int64)
+			main := g.AttachedToID.Int64
+			ids = append(ids, main)
+			last[main] = max(last[main], id)
+		}
+	}
+	for main, high := range last {
+		if !slices.Contains(arg.Ids, main) {
+			continue
+		}
+		for _, g := range f.groups {
+			if g.AttachedToID == i8(main) && g.ID < high {
+				ids = append(ids, g.ID)
+			}
 		}
 	}
 	var out []dbgen.LockGroupsRow
@@ -1932,6 +1945,41 @@ func TestLockTakesTheMainFirst(t *testing.T) {
 	h.db.fail["LockGroups"] = errBoom
 	if _, err := lock(withHeld(t.Context(), nil), h.db, orgID, []int64{6}); !errors.Is(err, errBoom) {
 		t.Errorf("failing = %v", err)
+	}
+}
+
+// A Snapshot changes the main Alert Group and only the higher of two attached Alert Groups. Following needs the
+// lower one too, so it must be locked before the higher one in the first statement (C-37.FR-3).
+func TestLockBeforeFollowingInASnapshot(t *testing.T) {
+	h := newHarness(t)
+	h.people()
+	p := h.pair(t)
+	a := h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "higher"})
+	h.changes(t, ingest.ChangeFired, a)
+	high := h.groupOf(t, a)
+	high.AttachedToID = i8(p.m.ID)
+	h.ok(t)(h.svc.Acknowledge(t.Context(), bob, p.m.PublicID))
+
+	// Only the requested Alert Groups reach the caller. The registry holds the lower one for following.
+	ctx := withHeld(t.Context(), nil)
+	locked, err := lock(ctx, h.db, orgID, []int64{p.m.ID, high.ID})
+	if err != nil || len(locked) != 2 || locked[p.m.ID] == nil || locked[high.ID] == nil || heldIn(ctx)[p.g.ID] == nil {
+		t.Errorf("returned %v, held %v, error %v", locked, heldIn(ctx), err)
+	}
+
+	before := len(h.db.lockOrder)
+	rise := h.alert(2, "critical", map[string]string{"alertname": "A", "cluster": "main", "job": "rise"})
+	h.db.alerts[a].Annotations = []byte(`{"summary":"changed"}`)
+	_, err = h.svc.AlertChanges(t.Context(), nil, []ingest.AlertChange{{Kind: ingest.ChangeFired, AlertID: rise},
+		{Kind: ingest.ChangeAnnotations, AlertID: a}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := h.db.lockOrder[before:]; len(got) != 1 || !slices.Equal(got[0], []int64{p.m.ID, p.g.ID, high.ID}) {
+		t.Errorf("the snapshot locked %v, want the main alert group then both attached ones by id", got)
+	}
+	if p.m.Status != "firing" || p.g.Status != "firing" || high.Status != "firing" {
+		t.Errorf("after following: main %s, lower %s, higher %s", p.m.Status, p.g.Status, high.Status)
 	}
 }
 

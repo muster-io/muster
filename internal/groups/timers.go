@@ -374,9 +374,13 @@ const (
 // StatusReasonCode is the code of the reason of an automatic status change, as the API gives it beside the reason
 // (reason_code): the reason itself where it is one already — why an Alert resolved, why an Owner was released — and
 // ReasonCodeNoAnswer for ReasonNoAnswer, ReasonCodeMinimumSeverity for ReasonMinimumSeverity, ReasonCodeNewAlerts for
-// ReasonNewAlerts; "" for any other reason.
+// ReasonNewAlerts, and the event behind a followed Snooze end or rise to Urgent. Other reasons have no code.
 func StatusReasonCode(reason string) string {
 	switch {
+	case reason == reasonSnoozeEnded:
+		return string(EventSnoozeEnded)
+	case reason == reasonUrgencyRaised:
+		return string(EventUrgencyRaised)
 	case reason == ReasonNoAnswer:
 		return ReasonCodeNoAnswer
 	case reason == ReasonMinimumSeverity:

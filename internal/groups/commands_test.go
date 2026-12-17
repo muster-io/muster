@@ -22,6 +22,7 @@ import (
 	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/groups/dbgen"
 	"github.com/muster-io/muster/internal/ingest"
+	"github.com/muster-io/muster/internal/metrics"
 )
 
 func (f *fakeDB) GetGroupRef(_ context.Context, arg dbgen.GetGroupRefParams) (dbgen.GetGroupRefRow, error) {
@@ -1379,6 +1380,9 @@ func TestCommandRunsAgainAfterADeadlock(t *testing.T) {
 	h := newHarness(t)
 	h.people()
 	g := h.firing(t, "x")
+	done := metrics.Commands.With(string(CommandAcknowledge), "ui", "done")
+	failed := metrics.Commands.With(string(CommandAcknowledge), "ui", "failed")
+	doneBefore, failedBefore := done.Get(), failed.Get()
 	deadlock := &pgconn.PgError{Code: deadlockDetected}
 	h.db.before["GetGroupID"] = func() {
 		h.db.fail["LockGroups"] = deadlock
@@ -1389,10 +1393,18 @@ func TestCommandRunsAgainAfterADeadlock(t *testing.T) {
 		h.db.calls["GetGroupID"] != before+2 {
 		t.Fatalf("acknowledge after a deadlock = %v, %s after %d runs", err, g.Status, h.db.calls["GetGroupID"]-before)
 	}
+	if done.Get() != doneBefore+1 || failed.Get() != failedBefore {
+		t.Errorf("acknowledge counted %d done, %d failed", done.Get()-doneBefore, failed.Get()-failedBefore)
+	}
+	failed = metrics.Commands.With(string(CommandUnacknowledge), "ui", "failed")
+	failedBefore = failed.Get()
 	h.db.fail["LockGroups"] = deadlock
 	before = h.db.calls["GetGroupID"]
 	if _, err := h.svc.Unacknowledge(t.Context(), bob, g.PublicID); !deadlocked(err) ||
 		h.db.calls["GetGroupID"] != before+commandAttempts {
 		t.Errorf("unacknowledge deadlocking every time = %v after %d runs", err, h.db.calls["GetGroupID"]-before)
+	}
+	if failed.Get() != failedBefore+1 {
+		t.Errorf("unacknowledge counted %d failures after exhausting retries", failed.Get()-failedBefore)
 	}
 }

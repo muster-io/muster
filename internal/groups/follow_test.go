@@ -130,7 +130,7 @@ func TestFollowEverySource(t *testing.T) {
 			func(t *testing.T, h *harness, p pair) {
 				h.clock.Set(t0.Add(time.Minute + time.Hour))
 				h.fire(t, p.m, TimerSnoozeEnd)
-			}, want{from: StatusSnoozed, to: StatusFiring}},
+			}, want{from: StatusSnoozed, to: StatusFiring, reason: "Snooze ended"}},
 		{"auto-unacknowledge", func(t *testing.T, h *harness, p pair) {
 			var asked []int64
 			h.db.routes[2].timers.AutoUnacknowledge = true
@@ -141,7 +141,20 @@ func TestFollowEverySource(t *testing.T) {
 		{"a rise to critical", ackedByBob, func(t *testing.T, h *harness, _ pair) {
 			h.changes(t, ingest.ChangeFired, h.alert(2, "critical", map[string]string{"alertname": "A",
 				"cluster": "main", "job": "rise"}))
-		}, want{from: StatusAcknowledged, to: StatusFiring, previous: bobID}},
+		}, want{from: StatusAcknowledged, to: StatusFiring, previous: bobID, reason: "Became Urgent"}},
+		{"a rise ends a snooze", func(t *testing.T, h *harness, p pair) { h.snoozeFor(t, p.m, time.Hour) },
+			func(t *testing.T, h *harness, _ pair) {
+				h.changes(t, ingest.ChangeFired, h.alert(2, "critical", map[string]string{"alertname": "A",
+					"cluster": "main", "job": "rise"}))
+			}, want{from: StatusSnoozed, to: StatusFiring, reason: "Became Urgent"}},
+		{"new alerts and a quiet rise", func(t *testing.T, h *harness, p pair) {
+			h.db.routes[2].UrgentRiseRemovesAck = false
+			h.db.routes[2].NewAlertsRemoveAck = true
+			ackedByBob(t, h, p)
+		}, func(t *testing.T, h *harness, _ pair) {
+			h.changes(t, ingest.ChangeFired, h.alert(2, "critical", map[string]string{"alertname": "A",
+				"cluster": "main", "job": "more"}))
+		}, want{from: StatusAcknowledged, to: StatusFiring, previous: bobID, reason: ReasonNewAlerts}},
 		{"new alerts", func(t *testing.T, h *harness, p pair) {
 			h.db.routes[2].NewAlertsRemoveAck = true
 			ackedByBob(t, h, p)
@@ -225,6 +238,25 @@ func TestFollowEverySource(t *testing.T) {
 				t.Errorf("locked %v, want the main alert group first", h.db.lockOrder[lockedBefore:])
 			}
 		})
+	}
+}
+
+// TestSnapshotFollowsBothNumbers includes Alert Groups changed indirectly by following and by ending the attachment.
+func TestSnapshotFollowsBothNumbers(t *testing.T) {
+	h := newHarness(t)
+	h.people()
+	p := h.pair(t)
+	ackedByBob(t, h, p)
+	want := []int64{p.m.Number, p.g.Number}
+	slices.Sort(want)
+	got := h.changes(t, ingest.ChangeFired, h.alert(2, "critical", map[string]string{"alertname": "A",
+		"cluster": "main", "job": "rise"}))
+	if !slices.Equal(got.AlertGroups, want) {
+		t.Errorf("status followed: changed %v, want %v", got.AlertGroups, want)
+	}
+	h.db.alerts[p.ga].Status = "resolved"
+	if got := h.changes(t, ingest.ChangeResolved, p.ga); !slices.Equal(got.AlertGroups, want) {
+		t.Errorf("own resolution: changed %v, want %v", got.AlertGroups, want)
 	}
 }
 
@@ -351,7 +383,7 @@ func TestFollowResolve(t *testing.T) {
 	e := h.followed(g)[len(h.followed(g))-1]
 	if e.ToStatus.String != "resolved" || e.FromStatus.String != "acknowledged" || e.ActorKind != "system" ||
 		e.Loudness.String != "quiet" || e.OtherAlertGroupID != i8(p.m.ID) ||
-		e.CausedByServiceAccountID != i8(robotID) || e.CausedByUserID.Valid {
+		e.CausedByServiceAccountID != i8(robotID) || e.CausedByUserID.Valid || e.PreviousOwnerUserID != i8(bobID) {
 		t.Errorf("status_followed %+v", e.InsertTimelineEntryParams)
 	}
 	// The Timeline names the resolver behind it, and the person behind the acknowledgement it followed before.
@@ -363,6 +395,9 @@ func TestFollowResolve(t *testing.T) {
 	for _, x := range page.Entries {
 		if x.Event == string(EventStatusFollowed) && x.CausedBy != nil {
 			causes = append(causes, x.CausedBy.Kind+" "+x.CausedBy.Name)
+			if x.CausedBy.Kind == "service_account" && (x.PreviousOwner == nil || x.PreviousOwner.Name != "Bob") {
+				t.Errorf("previous Owner on resolve: %+v", x.PreviousOwner)
+			}
 		}
 	}
 	if !slices.Equal(causes, []string{"user Bob", "service_account robot"}) {

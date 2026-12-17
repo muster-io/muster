@@ -204,7 +204,8 @@ func TestAttachFollow(t *testing.T) {
 		t.Errorf("after the snooze %s", got)
 	}
 	e.adv(3700)
-	if x := e.lastFollowed(a, nm, "firing"); x.FromStatus == nil || *x.FromStatus != "snoozed" {
+	if x := e.lastFollowed(a, nm, "firing"); x.FromStatus == nil || *x.FromStatus != "snoozed" ||
+		x.ReasonCode == nil || *x.ReasonCode != "snooze_ended" {
 		t.Errorf("the end of the snooze followed %+v", x)
 	}
 	e.cmd(petr, m, "snooze", `{"no_end":true}`)
@@ -270,7 +271,9 @@ func TestAttachFollow(t *testing.T) {
 	if got := e.state(a); got != "firing -" {
 		t.Errorf("after the rise %s", got)
 	}
-	e.lastFollowed(a, nm, "firing")
+	if x := e.lastFollowed(a, nm, "firing"); x.ReasonCode == nil || *x.ReasonCode != "urgency_raised" {
+		t.Errorf("the rise followed %+v", x)
+	}
 	// New Alerts remove it.
 	e.ack(ivan, m)
 	e.alert(mc, "more", `{"team":"db","cluster":"`+mc+`","severity":"critical","service":"web"}`, "")

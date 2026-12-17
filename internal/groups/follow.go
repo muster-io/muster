@@ -150,13 +150,26 @@ func causedBy(actor Actor) audit.Actor {
 	return audit.Actor{}
 }
 
-// mainReason is the reason of the status entry of the change of the main Alert Group m, which status_followed repeats
-// as the system change behind it (C-37.FR-5): an Owner disabled or deleted, the unanswered Reminders of an
-// auto-unacknowledge, new Alerts that removed the acknowledgement; empty for a person's Command and for the other
-// changes, which the main Alert Group's own Timeline names.
+// A status_followed entry needs the cause even when the main Alert Group's own event names it (C-37.FR-5).
+const (
+	reasonSnoozeEnded   = "Snooze ended"
+	reasonUrgencyRaised = "Became Urgent"
+)
+
+// mainReason takes the entry that actually changed status. A later Quiet urgency_raised can have the same
+// destination status as the alerts_added that removed the acknowledgement, without causing the change.
 func mainReason(c *change, m *Group) string {
 	for i := len(c.entries) - 1; i >= 0; i-- {
-		if e := c.entries[i]; e.From != "" && e.To == m.Status {
+		e := c.entries[i]
+		if e.From == "" || e.From == e.To || e.To != m.Status {
+			continue
+		}
+		switch e.Event {
+		case EventSnoozeEnded:
+			return reasonSnoozeEnded
+		case EventUrgencyRaised:
+			return reasonUrgencyRaised
+		default:
 			return e.Reason
 		}
 	}
@@ -215,7 +228,7 @@ type resolvedWith struct {
 func (t resolvedWith) precondition(g *Group) error { return followsMain(g, t.main) }
 
 func (t resolvedWith) apply(ctx context.Context, q Queries, g *Group, c *change) error {
-	m, from := t.main, g.Status
+	m, from, previous := t.main, g.Status, g.OwnerUserID
 	clearSnooze(g)
 	g.Status, g.OwnerUserID, g.AcknowledgedAt = StatusResolved, nil, nil
 	g.ResolvedAt, g.ResolvedByKind = ptr(t.now), ptr(ResolvedByUser)
@@ -231,7 +244,7 @@ func (t resolvedWith) apply(ctx context.Context, q Queries, g *Group, c *change)
 	g.AttachedToID, g.ResolvedWithID = nil, ptr(m.ID)
 	c.follows, c.noChains, c.reason = true, true, string(EventStatusFollowed)
 	c.add(entry{Event: EventStatusFollowed, From: from, To: StatusResolved, Reason: t.reason, Other: ptr(m.ID),
-		CausedBy: t.cause})
+		PreviousOwner: previous, CausedBy: t.cause})
 	return nil
 }
 

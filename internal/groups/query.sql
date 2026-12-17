@@ -95,7 +95,9 @@ WHERE org_id = @org_id AND id = @id;
 -- LockGroups locks Alert Groups for a change, with the main Alert Group of each attached one among them, in one order,
 -- so that two transactions never wait for each other: each main Alert Group right before the Alert Groups attached to
 -- it, those by id, and every other Alert Group by id (C-37.FR-3) — the order of a Command on a main Alert Group, which
--- locks it and then, through following, its attached ones by id. The order is that of the statement's snapshot; an
+-- locks it and then, through following, its attached ones by id. Only when both a main Alert Group and one attached
+-- to it are requested, look up the other attached ones below the highest requested id on alert_groups_attached_to_idx.
+-- Otherwise following could first lock a lower id after a higher one. The order is that of the statement's snapshot; an
 -- attachment committed while it waits for a lock is the caller's to check (lock). The lock is FOR NO KEY UPDATE, as a
 -- change never deletes an Alert Group or changes its id: it excludes every other change, but not the FOR KEY SHARE
 -- that a foreign-key check of a row referencing the Alert Group takes, such as a delivery row its transaction updates
@@ -120,9 +122,21 @@ WHERE g.org_id = @org_id AND g.id = ANY(ARRAY(
     SELECT x.id
     FROM unnest(@ids::bigint[]) AS x(id)
     UNION
-    SELECT a.attached_to_id
-    FROM alert_groups a
-    WHERE a.org_id = @org_id AND a.id = ANY(@ids::bigint[]) AND a.attached_to_id IS NOT NULL))
+    SELECT extra.id
+    FROM (
+        SELECT a.attached_to_id AS main_id, max(a.id) AS last_id
+        FROM alert_groups a
+        WHERE a.org_id = @org_id AND a.id = ANY(@ids::bigint[]) AND a.attached_to_id IS NOT NULL
+        GROUP BY a.attached_to_id
+    ) m
+    CROSS JOIN LATERAL (
+        SELECT m.main_id AS id
+        UNION ALL
+        SELECT s.id
+        FROM alert_groups s
+        WHERE m.main_id = ANY(@ids::bigint[]) AND s.org_id = @org_id
+          AND s.attached_to_id = m.main_id AND s.id < m.last_id
+    ) extra))
 ORDER BY coalesce(g.attached_to_id, g.id), g.attached_to_id IS NOT NULL, g.id
 FOR NO KEY UPDATE OF g;
 

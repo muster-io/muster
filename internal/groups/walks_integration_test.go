@@ -48,7 +48,28 @@ func TestIntegrationWalkLocksMainsFirst(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		batch, err := dbgen.New(e.d.Pool).ListOpenGroupsOfRouteAfter(ctx, dbgen.ListOpenGroupsOfRouteAfterParams{
+		checkLocks := func(q *dbgen.Queries, ids, want []int64) {
+			t.Helper()
+			locked, err := q.LockGroups(ctx, dbgen.LockGroupsParams{OrgID: e.orgID, Ids: ids})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var order []int64
+			for _, r := range locked {
+				order = append(order, r.ID)
+			}
+			if !slices.Equal(order, want) {
+				t.Fatalf("requested %v, locked %v, want %v", ids, order, want)
+			}
+		}
+		// A batch that changes m and c2 can make c follow m. Lock c before c2 in that case only.
+		q := dbgen.New(e.d.Pool)
+		m, low, high := rows["m"].id, rows["c"].id, rows["c2"].id
+		checkLocks(q, []int64{m, high}, []int64{m, low, high})
+		checkLocks(q, []int64{m, low}, []int64{m, low})
+		checkLocks(q, []int64{high}, []int64{m, high})
+		checkLocks(q, []int64{m}, []int64{m})
+		batch, err := q.ListOpenGroupsOfRouteAfter(ctx, dbgen.ListOpenGroupsOfRouteAfterParams{
 			OrgID: e.orgID, RouteID: r1, Lim: 2})
 		if err != nil || !slices.Equal(batch, []int64{rows["c"].id, rows["x"].id}) {
 			t.Fatalf("the first batch %v, %v", batch, err)
@@ -58,17 +79,7 @@ func TestIntegrationWalkLocksMainsFirst(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		locked, err := dbgen.New(tx).LockGroups(ctx, dbgen.LockGroupsParams{OrgID: e.orgID, Ids: batch})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var order []int64
-		for _, r := range locked {
-			order = append(order, r.ID)
-		}
-		if !slices.Equal(order, []int64{rows["x"].id, rows["m"].id, rows["c"].id}) {
-			t.Fatalf("locked %v, want x, m, c", order)
-		}
+		checkLocks(dbgen.New(tx), batch, []int64{rows["x"].id, m, low})
 		_, err = e.d.Pool.Exec(ctx, `SELECT id FROM alert_groups WHERE id = $1 FOR NO KEY UPDATE NOWAIT`, rows["m"].id)
 		if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.Code != "55P03" {
 			t.Fatalf("the main alert group is not locked: %v", err)

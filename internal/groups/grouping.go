@@ -252,7 +252,6 @@ type engine struct {
 	groups   map[int64]*Group
 	batches  map[int64]*batch
 	members  map[int64][]dbgen.ListGroupFiringAlertsRow
-	touched  []int64
 	after    committed
 	restamps bool
 	// source is the person-resolved Alert Group whose Grace period ends, and tails the memberships of the Alerts
@@ -726,7 +725,6 @@ func (e *engine) apply(ctx context.Context) error {
 	}
 	for _, id := range e.dispatchOrder(targets) {
 		g := e.groups[id]
-		before := g.EventSeq
 		policy, err := e.policy(ctx, g.RouteID)
 		if err != nil {
 			return err
@@ -734,9 +732,6 @@ func (e *engine) apply(ctx context.Context) error {
 		if err := e.s.d.dispatch(ctx, e.q, g, System, &snapshotChange{e: e, b: e.batches[id], route: policy},
 			&e.after); err != nil {
 			return err
-		}
-		if g.EventSeq != before {
-			e.touched = append(e.touched, g.Number)
 		}
 	}
 	for _, s := range e.slots {
@@ -897,7 +892,6 @@ func (e *engine) create(ctx context.Context, s *slot) error {
 	if err := e.s.d.dispatch(ctx, e.q, g, System, &creation{e: e, slot: s}, &e.after); err != nil {
 		return err
 	}
-	e.touched = append(e.touched, g.Number)
 	return nil
 }
 
@@ -940,9 +934,14 @@ func (e *engine) routed() ingest.Routed {
 	if e.restamps {
 		out.IDs, out.PublicIDs = []int64{e.defaultRoute.ID}, []string{e.defaultRoute.PublicID}
 	}
-	touched := slices.Clone(e.touched)
-	slices.Sort(touched)
-	out.AlertGroups = slices.Compact(touched)
+	// Include changes that were not direct targets: following a main Alert Group, or recording the end
+	// of an attachment on it. Each Alert Group occurs once in the transaction's registry.
+	for _, g := range e.groups {
+		if g.EventSeq != g.loadedEventSeq {
+			out.AlertGroups = append(out.AlertGroups, g.Number)
+		}
+	}
+	slices.Sort(out.AlertGroups)
 	if len(e.after) > 0 {
 		after := e.after
 		out.Committed = func(ctx context.Context) { after.run(ctx) }

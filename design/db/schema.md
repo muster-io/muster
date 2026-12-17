@@ -1428,15 +1428,16 @@ Serves C-09, C-10, C-17; [ADR-0004](../adr/0004-alert-group-state-machine.md),
 the dispatcher; every command and system transition locks the Alert Group row (`SELECT ... FOR NO KEY UPDATE`), which
 serializes commands on one Alert Group (C-10.FR-10). Rows are locked in one order: the Route's row and its membership
 advisory lock, `alert_groups` by id — each main Alert Group right before the Alert Groups attached to it, those by id,
-in the one statement `LockGroups`, which locks the main Alert Group of every attached one asked for, and following
-locks a main Alert Group's attached ones after it (C-37.FR-3) — the membership advisory locks of its Teams by id and
+in one statement (`LockGroups`, C-37.FR-3) — the membership advisory locks of its Teams by id and
 the Route's `storms` row, then `deliveries`, then `thread_replies`; an attachment that commits while a statement waits
 for its locks can still cross two transactions, one of which PostgreSQL ends and the caller retries. A Snapshot shares up
 front the Storms of the Routes of the Alert Groups it changes and of the main Alert Group of an attached one among them;
-the attached Alert Groups that following changes are known only once their main one changed, so the re-render shares
+following lists all attached Alert Groups after their main one changes, so the re-render shares
 their Routes' Storms after the others, and a Snapshot caught that way is ended by PostgreSQL and retried in its lane.
-How the
-Alert Group locks interleave with the Route and Storm locks differs between the dispatcher and a change of a Route's
+When a statement requests both an attached Alert Group and its main one, it also locks the other Alert Groups
+attached to that main one with lower ids. Following can then lock the remaining ones without reversing the order.
+A request for just an attached Alert Group also locks its main one first.
+How the Alert Group locks interleave with the Route and Storm locks differs between the dispatcher and a change of a Route's
 Destinations, as `internal/delivery/worker.go` describes. PostgreSQL re-checks the foreign keys of a row that its own
 transaction updates a second time (or updates after inserting it), taking `FOR KEY SHARE` on each referenced row, which
 runs against that order; so explicit locks on `alert_groups`, `deliveries`, `storms` and `destinations` are `FOR NO KEY

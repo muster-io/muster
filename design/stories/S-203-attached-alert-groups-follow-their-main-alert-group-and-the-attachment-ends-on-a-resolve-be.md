@@ -10,6 +10,7 @@ files_touched:
   - api/openapi.yaml
   - design/db/schema.md
   - web/src/test/fixtures/alert-groups.ts
+  - web/src/components/timeline.tsx
   - internal/groups/follow.go
   - internal/groups/follow_test.go
   - internal/groups/attach.go
@@ -105,7 +106,9 @@ issue: 810
   after it and the Owner it lost, the main Alert Group, the person behind the change — the User or the Service account of
   the Command on the main Alert Group, in `caused_by_user_id` or `caused_by_service_account_id`, the API's `caused_by` —
   and, for a change the system made, which names nobody there, its reason (`owner_disabled`, `reminders_unanswered`,
-  `new_alerts`, …); the entry's actor is Muster and its Transport `system`. The same code runs for every source of a change, as they are
+  `new_alerts`, `snooze_ended` or `urgency_raised`, for example). The reason belongs to the entry that changed
+  the status, even when a Quiet rise follows it. The Timeline translates both new codes with its existing texts.
+  The actor is Muster and its Transport `system`. The same code runs for every source of a change, as they are
   named in `master`: the Commands `acknowledge` (a Takeover included), `unacknowledge`, `snooze` and `unsnooze`
   (`commands.go`), `endSnooze` (`snooze.go`), the auto-unacknowledge of `reminderDue` (`timers.go`),
   `snapshotChange.rise` and `snapshotChange.removeAck` (`transitions.go`, C-09.FR-9 and S-199's
@@ -128,6 +131,7 @@ issue: 810
   resolved by the system through the existing path, the attachment ends and the main Alert Group records
   `alert_group_detached`. When a Snapshot resolves both by their own Alerts, the attached Alert Group's own change
   takes effect first, in either id order. It does not go through an intermediate Detach or restart its timers.
+  The numbers in `snapshot_processed.alert_groups` include groups changed by following or the end of an attachment.
   The unresolved or reopened Alert Group never attaches again, since `attached_to_id` is cleared
   when the attachment ends; an Unresolve also clears `resolved_with_id`, so that a later resolve of its own counts it on
   its own (C-37.FR-14).
@@ -151,8 +155,9 @@ issue: 810
   `callback.go` and the three `presses.go`).
 - **Lock order** (`dispatcher.go`, `query.sql`): the one function that locks Alert Groups, `lock` with the query
   `LockGroups`, locks in one statement the Alert Groups asked for and the main Alert Group of each attached one among
-  them, in the order (main id, the main one first, id) — each main Alert Group right before its attached ones, any
-  other by id — so that a transaction that sees the attachments as committed never takes them in another order than a
+  them. When both are requested, it also locks the other Alert Groups attached to that main one up to the largest
+  attached id requested. This preserves the order even if following later needs all of them. Each main Alert Group
+  comes right before its attached ones, those by id, and any other by id. The transaction takes the same order as a
   Command on the main Alert Group, which locks it and then, through following, its attached ones by id. Every path
   already locks through it: the Commands, Attach and Detach, grouping's `lockAll` and `EndGracePeriod`, the timers,
   `release.go`, the walks of `updates.go`, the Maintenance window batches (`maintenance.go`), the move and the Teams.
@@ -164,8 +169,8 @@ issue: 810
   Owner (`release.go`) runs in the same transaction as the account change. On a deadlock, Disable or Delete repeats
   the whole transaction, for up to three attempts, as does Move (S-202). A Snapshot shares up front the Storm of the Route of
   the main Alert Group of an attached one it changes (`grouping.go`, `lockStorms`), which records `alert_group_detached`
-  when that one resolves by its own Alerts; the attached Alert Groups that following changes are read only once their
-  main one changed, and the re-render shares their Routes' Storms then (`schema.md` §4.9). The tests of
+  when that one resolves by its own Alerts. Following lists all the attached Alert Groups after their main one changes.
+  The re-render shares their Routes' Storms then (`schema.md` §4.9). The tests of
   `walks_integration_test.go` and `groups_integration_test.go` lock a main Alert Group with attached ones of lower and
   higher ids and run an Acknowledge of it, a Detach of one and a system resolve at once.
 - **Settings**: none.

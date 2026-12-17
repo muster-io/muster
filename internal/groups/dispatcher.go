@@ -283,9 +283,10 @@ type Group struct {
 	GraceDeadline      *time.Time
 	FiringAgainAfterID *int64
 
-	EventSeq      int64
-	CreatedAt     time.Time
-	LastChangedAt time.Time
+	EventSeq       int64
+	loadedEventSeq int64 // EventSeq at the first lock, zero for a creation (engine.routed)
+	CreatedAt      time.Time
+	LastChangedAt  time.Time
 
 	// FirstPublishedAt is the first Publication, where the ack timeout starts (C-17.FR-1); AckTimeoutStartedAt and
 	// AckTimeoutNoticesSent the ack timeout that runs and its notices sent; Unclaimed is set after its last notice.
@@ -335,7 +336,7 @@ func groupOf(r dbgen.LockGroupsRow) (*Group, error) {
 		ResolvedByServiceAccount: int8Of(r.ResolvedByServiceAccountID), ResolveReason: textOf(r.ResolveReason),
 		ResolveReasonText: textOf(r.ResolveReasonText), ReopenDeadline: timeOf(r.ReopenDeadline),
 		GraceDeadline: timeOf(r.GraceDeadline), FiringAgainAfterID: int8Of(r.FiringAgainAfterID),
-		EventSeq: r.EventSeq, CreatedAt: r.CreatedAt, LastChangedAt: r.LastChangedAt,
+		EventSeq: r.EventSeq, loadedEventSeq: r.EventSeq, CreatedAt: r.CreatedAt, LastChangedAt: r.LastChangedAt,
 		FirstAcknowledgedAt: timeOf(r.FirstAcknowledgedAt), FirstAcknowledgedBy: int8Of(r.FirstAcknowledgedByUserID),
 		FirstPublishedAt: timeOf(r.FirstPublishedAt), AckTimeoutStartedAt: timeOf(r.AckTimeoutStartedAt),
 		AckTimeoutNoticesSent: r.AckTimeoutNoticesSent,
@@ -1198,13 +1199,13 @@ func heldIn(ctx context.Context) map[int64]*Group {
 }
 
 // lock locks the Alert Groups ids and returns them by id: the one way Alert Groups are locked (C-37.FR-3). LockGroups
-// locks, in one statement, those not held yet with the main Alert Group of each attached one among them, each main
-// Alert Group before its attached ones, which a Command on a main Alert Group locks after it by id (following), and
-// every other Alert Group by id. An attachment that committed while the statement waited — its order came from the
+// locks those not held yet, each main Alert Group before its attached ones, those by id. When both are requested,
+// the statement also locks the other Alert Groups attached to that main one with lower ids. Following can then take
+// the rest in order. An attachment that committed while the statement waited — its order came from the
 // statement's snapshot — leaves an attached Alert Group locked without its main one, which is then locked after it:
 // two transactions may then take a pair in opposite orders, and PostgreSQL ends one of them, which runs again
-// (Snapshot processing, run for the Commands, the timers' and the walks' leases). The main Alert Groups locked
-// besides are held in the transaction's registry (withHeld), not returned.
+// (Snapshot processing, run for the Commands, the timers' and the walks' leases). The extra rows locked are
+// held in the transaction's registry (withHeld), not returned.
 func lock(ctx context.Context, q Queries, orgID int64, ids []int64) (map[int64]*Group, error) {
 	held := heldIn(ctx)
 	out := make(map[int64]*Group, len(ids))

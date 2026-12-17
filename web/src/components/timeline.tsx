@@ -155,6 +155,10 @@ function changeReason(
       return t("timeline.reasons.minimumSeverity");
     case "new_alerts":
       return t("timeline.reasons.newAlerts");
+    case "snooze_ended":
+      return t("timeline.events.snoozeEnded");
+    case "urgency_raised":
+      return t("timeline.events.urgencyRaised");
     case null:
     case undefined:
       return reason ? reason : null;

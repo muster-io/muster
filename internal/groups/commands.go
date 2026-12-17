@@ -460,6 +460,9 @@ func (s *Service) run(ctx context.Context, c Caller, cmd Command, publicID strin
 		return "", 0, err
 	}
 	if err != nil {
+		if deadlocked(err) {
+			count("failed")
+		}
 		return "", number, err
 	}
 	after.run(ctx)
