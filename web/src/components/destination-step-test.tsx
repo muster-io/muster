@@ -16,13 +16,12 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
   getGetDestinationQueryKey,
   getGetDestinationTestRunQueryKey,
-  getGetDestinationTestRunQueryOptions,
   getListDestinationsQueryKey,
   useCreateDestinationTestRun,
   useCreateDestinationTestRunStep,
@@ -71,6 +70,7 @@ interface ShownRun {
   /** The presses its answer carried, until the first read of the run. */
   presses: DestinationTestPress[];
   end: RunEnd | null;
+  checking: boolean;
 }
 
 /** The run after a step's result: a successful last step ends it. */
@@ -174,6 +174,7 @@ export function DestinationStepTest({
           steps: [],
           presses: created.presses,
           end: null,
+          checking: false,
         };
         setRun(created.steps.reduce(withResult, shown));
         readHealth();
@@ -196,26 +197,11 @@ export function DestinationStepTest({
           return;
         }
         if (isApiError(err) && err.status === 409) {
-          // Another call made a step of this run: the page reads the run again, through the cache that the reading
-          // for presses shares, and shows its steps.
+          // A GET can still see the step before the other transaction commits. Keep reading, even for
+          // webhooks, and don't let a click on the old step send the one after it.
           setProblem(t("destinationTest.run.inProgress"));
-          queryClient
-            .fetchQuery({
-              ...getGetDestinationTestRunQueryOptions(destination.id, stepRunId),
-              staleTime: 0,
-            })
-            .then((read) =>
-              setRun((r) =>
-                r === null || r.id !== read.id
-                  ? r
-                  : read.steps.reduce(withResult, { ...r, steps: [], presses: read.presses }),
-              ),
-            )
-            .catch((readErr: unknown) => {
-              if (isGone(readErr)) {
-                endRun("expired");
-              }
-            });
+          setRun((r) => (r?.id === stepRunId ? { ...r, checking: true } : r));
+          void poll.refetch();
           return;
         }
         setProblem(problemText(t, err));
@@ -237,19 +223,58 @@ export function DestinationStepTest({
     },
   });
 
-  // An open messenger run is read every few seconds for its presses; reading it does not keep it from expiring, and
-  // a read that answers 404 ends the polling: the run has expired.
+  const checking = run?.checking === true && run.end === null;
   const poll = useGetDestinationTestRun(destination.id, runId, {
     query: {
-      enabled: run !== null && run.end === null && destination.type !== "webhook",
-      refetchInterval: (query) => (isGone(query.state.error) ? false : PRESS_POLL_MS),
+      enabled: run !== null && run.end === null && (destination.type !== "webhook" || checking),
+      refetchInterval: PRESS_POLL_MS,
       retry: false,
     },
   });
-  const busy = step.isPending || ending.isPending;
-  // A step or the end under way says itself how the run ended.
-  const expiredByRead = poll.isError && isGone(poll.error) && !busy;
-  const end: RunEnd | null = run === null ? null : (run.end ?? (expiredByRead ? "expired" : null));
+  const sending = step.isPending || ending.isPending;
+  const busy = sending || checking;
+  const end = run?.end ?? null;
+
+  // Reconcile only committed progress. A poll started before a POST must never roll that POST back.
+  // While a step or the end is in flight, its own answer says how the run ended.
+  if (!sending && run !== null && end === null) {
+    const read = poll.data;
+    if (isGone(poll.error)) {
+      setRun({ ...run, end: "expired", checking: false });
+    } else if (read?.id === runId) {
+      const last = run.steps.at(-1);
+      const latest = read.steps.at(-1);
+      const retried =
+        last &&
+        latest &&
+        last.name === latest.name &&
+        stepFailed(last) &&
+        (!stepFailed(latest) || Date.parse(latest.made_at) > Date.parse(last.made_at));
+      if (read.steps.length > run.steps.length || retried) {
+        setRun({ ...run, steps: read.steps, presses: read.presses, checking: false });
+      }
+    }
+  }
+
+  // A rolled-back step leaves no new result. Read once more after the other transaction's budget
+  // (testRunTxTimeout), then allow a retry even if the step did not change. Keep polling on a read error.
+  const { refetch } = poll;
+  useEffect(() => {
+    if (!checking) return undefined;
+    let done = false;
+    const timer = window.setInterval(() => {
+      void refetch().then(({ isSuccess }) => {
+        if (isSuccess && !done) {
+          setRun((r) => (r?.id === runId ? { ...r, checking: false } : r));
+        }
+      });
+    }, 20_000);
+    return () => {
+      done = true;
+      window.clearInterval(timer);
+    };
+  }, [checking, refetch, runId]);
+
   const alive = run !== null && end === null;
 
   const presses = poll.data?.id === runId ? poll.data.presses : (run?.presses ?? []);
@@ -313,7 +338,7 @@ export function DestinationStepTest({
               level: severityLabel(t, run.severity),
             })}
           </p>
-          <ol className="flex min-w-0 flex-col gap-3" data-testid="test-run-steps">
+          <ol key={run.id} className="flex min-w-0 flex-col gap-3" data-testid="test-run-steps">
             {run.steps.map((s, index) => (
               <li key={`${s.name}-${index}`} className="min-w-0">
                 <DestinationTestStep

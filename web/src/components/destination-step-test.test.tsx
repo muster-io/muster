@@ -89,10 +89,10 @@ function isRead(c: Call, run = RUN): boolean {
 function providers(
   children: ReactNode,
   permissions: Permission[] = ["destinations:read", "destinations:test"],
-) {
-  const queryClient = new QueryClient({
+  queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
+  }),
+) {
   const read: SessionRead = {
     session: {
       state: "active",
@@ -310,6 +310,7 @@ describe("DestinationStepTest", () => {
         return stepCalls === 1 ? problem(409, "test_step_in_progress") : problem(404);
       }
       if (isRead(c)) {
+        if (stepCalls === 0) return json(200, testRun());
         return json(200, testRun({ steps: [stepResult("created"), stepResult("new_alert")] }));
       }
       return undefined;
@@ -341,6 +342,79 @@ describe("DestinationStepTest", () => {
     expect(calls.filter((c) => c.method === "POST" && c.url === RUNS)).toHaveLength(runs + 1);
   });
 
+  for (const destination of [MM, webhookDestination({ id: ID })]) {
+    test(`a conflict waits for the committed step on ${destination.type}`, async () => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      let conflict = false;
+      let reads = 0;
+      const calls = fakeApi((c) => {
+        if (c.method === "POST" && c.url === RUNS) return json(201, testRun());
+        if (isStep(c)) {
+          conflict = true;
+          return problem(409, "test_step_in_progress");
+        }
+        if (isRead(c)) {
+          if (conflict && ++reads > 1) {
+            return json(200, testRun({ steps: [stepResult("created"), stepResult("new_alert")] }));
+          }
+          return json(200, testRun());
+        }
+        return undefined;
+      });
+      await render(providers(<StepTest destination={destination} />));
+      await start();
+      const next = page.getByRole("button", { name: "Next: New Alert" });
+      await next.click();
+      await expect.poll(() => reads).toBe(1);
+      await expect.element(next).toBeDisabled();
+      await vi.advanceTimersByTimeAsync(PRESS_POLL_MS);
+      await expect.element(page.getByRole("button", { name: "Next: Acknowledge" })).toBeEnabled();
+      expect(titles()).toEqual(["Created: Sent", "New Alert: Sent"]);
+      expect(calls.filter((c) => isStep(c))).toHaveLength(1);
+    });
+  }
+
+  test("an unchanged step can be retried after a conflict rolls back", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const calls = fakeApi((c) => {
+      if (c.method === "POST" && c.url === RUNS) return json(201, testRun());
+      if (isStep(c)) return problem(409, "test_step_in_progress");
+      if (isRead(c)) return json(200, testRun());
+      return undefined;
+    });
+    await render(providers(<StepTest />));
+    await start();
+    const next = page.getByRole("button", { name: "Next: New Alert" });
+    await next.click();
+    await expect.element(page.getByTestId("test-run-error")).toBeVisible();
+    await expect.element(next).toBeDisabled();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect.element(next).toBeEnabled();
+    expect(calls.filter((c) => isStep(c))).toHaveLength(1);
+  });
+
+  test("a second run has its own folded requests and answers", async () => {
+    let starts = 0;
+    fakeApi((c) => {
+      if (c.method === "POST" && c.url === RUNS) {
+        starts++;
+        return json(201, testRun({ id: starts === 1 ? RUN : "DT0000000000R2" }));
+      }
+      if (c.method === "DELETE") return new Response(null, { status: 204 });
+      return undefined;
+    });
+    await render(providers(<StepTest />));
+    await start();
+    const request = page.getByTestId("test-run-request").first();
+    await request.getByText("Request", { exact: true }).click();
+    await request.getByText("Answer", { exact: true }).click();
+    expect(document.querySelectorAll("details[open]")).toHaveLength(2);
+    await page.getByRole("button", { name: "End the test" }).click();
+    await start();
+    await expect.element(page.getByRole("button", { name: "Next: New Alert" })).toBeVisible();
+    expect(document.querySelectorAll("details[open]")).toHaveLength(0);
+  });
+
   test("lists the presses that reached Muster while the run is open, and a read that answers 404 ends it", async () => {
     // The polling interval is fake, so that each read comes when the test moves the clock; setTimeout stays real for
     // the browser's assertions.
@@ -362,7 +436,8 @@ describe("DestinationStepTest", () => {
       }
       return undefined;
     });
-    await render(providers(<StepTest />));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await render(providers(<StepTest />, undefined, client));
     await start();
     await expect
       .element(page.getByTestId("test-run-press-text").first())
@@ -397,7 +472,9 @@ describe("DestinationStepTest", () => {
         "The test ended after an hour without a step. Its Test messages stay in the Destination.",
       );
     expect(reads).toBe(3);
-    // An ended run is read no more, however long the page stays open.
+    // An ended run is read no more, even when reconnecting invalidates every query.
+    await client.invalidateQueries({ queryKey: [`${RUNS}/${RUN}`] });
+    expect(reads).toBe(3);
     await vi.advanceTimersByTimeAsync(10 * PRESS_POLL_MS);
     expect(reads).toBe(3);
   });

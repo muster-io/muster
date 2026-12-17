@@ -84,10 +84,13 @@ issue: 844
   request of the step ("Root message", "Edit of the Root message", "Thread reply", "Link to the new Root message",
   "Button press", and an outgoing webhook's "Event", "Create", "Update", "Open thread", "Reply in thread"), each with
   its own outcome and folds; the presses of the run, read every 3 s while a messenger's run is open (an outgoing
-  webhook's run has no buttons and is not read), stand under the step whose message was pressed, and the run says how
+  webhook's run has no buttons and is not polled for presses), stand under the step whose message was pressed, and the run says how
   many reached Muster, with the Russian plurals; the run ends in the page when "Next:", "Try again", "End the test" or
   its reading answers `404`, and after a `409` the page reads the run again through the same Query cache as the
-  reading for presses. `web/src/lib/destination-test.ts` holds what the one-message test, the Preview and the
+  reading for presses. A first read can precede the other step's commit. While it is outstanding the page checks
+  again, including for webhooks, with step actions disabled until the step changes or the transaction budget passes.
+  An expired run stays ended across reconnects. Each new run starts with its own folded requests and answers.
+  `web/src/lib/destination-test.ts` holds what the one-message test, the Preview and the
   step-by-step test share — the text of an error class, whether a test's Alert Group is no longer offered, and
   `unreachable` —, moved out of `destination-test-panel.tsx`, which still exports them for its other importers, so
   that the panel and the step-by-step test's components do not import each other.
