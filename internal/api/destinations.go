@@ -38,7 +38,7 @@ type Destinations interface {
 	Test(ctx context.Context, r destinations.Requester, publicID string, src destinations.Source) (
 		destinations.TestResult, error)
 	Preview(ctx context.Context, publicID string, src destinations.Source) ([]delivery.PreviewItem, error)
-	PlaySource(ctx context.Context, publicID string, src destinations.Source, severity string) (
+	PlaySource(ctx context.Context, tx destinations.DBTX, publicID string, src destinations.Source, severity string) (
 		destinations.PlaySource, error)
 }
 
@@ -68,7 +68,7 @@ type DestinationTestRuns interface {
 // DestinationChainPlays is what the API needs of the plays of Escalation chains (C-42.FR-7 to FR-10): the chains a
 // Destination would Page in, and the timeline of the chains played, computed and stored nowhere; (*escalation.Player).
 type DestinationChainPlays interface {
-	Offers(ctx context.Context, in escalation.OffersInput) ([]escalation.PlayOffer, error)
+	Offers(ctx context.Context, in escalation.OffersInput) (escalation.PlayOffers, error)
 	Play(ctx context.Context, in escalation.PlayInput) (escalation.Play, error)
 }
 
@@ -386,6 +386,14 @@ func (s *Server) CreateDestinationTestRunStep(ctx context.Context, req gen.Creat
 	return gen.CreateDestinationTestRunStep201JSONResponse(testRunStepOf(st)), nil
 }
 
+// playSource lets the play read the source in the same snapshot as the chains it selects.
+func (s *Server) playSource(id string, src destinations.Source, severity string) escalation.PlaySource {
+	return func(ctx context.Context, tx escalation.DBTX) (string, string, error) {
+		resolved, err := s.destinations.PlaySource(ctx, tx, id, src, severity)
+		return resolved.Level, resolved.Route, err
+	}
+}
+
 // ListDestinationChainPlayOffers is listDestinationChainPlayOffers (C-42.FR-7, FR-10): the Destination resolves the
 // source of the query and the Severity level as for a play (destinations.PlaySource), the refusals of the source
 // pointing at the query, and escalation lists the chains that would run on such an Alert Group and Page in the
@@ -397,19 +405,15 @@ func (s *Server) ListDestinationChainPlayOffers(ctx context.Context,
 	if p.SeverityLevel != nil {
 		severity = string(*p.SeverityLevel)
 	}
-	src, err := s.destinations.PlaySource(ctx, req.DestinationId, destinations.Source{Kind: string(p.SourceKind),
-		AlertGroupID: deref(p.SourceAlertGroupId)}, severity)
+	src := destinations.Source{Kind: string(p.SourceKind), AlertGroupID: deref(p.SourceAlertGroupId)}
+	offers, err := s.chainPlays.Offers(ctx, escalation.OffersInput{Destination: req.DestinationId,
+		Source: s.playSource(req.DestinationId, src, severity)})
 	if err != nil {
 		return nil, inQuery(err)
 	}
-	offers, err := s.chainPlays.Offers(ctx, escalation.OffersInput{Destination: req.DestinationId, Level: src.Level,
-		Route: src.Route})
-	if err != nil {
-		return nil, err
-	}
-	out := gen.ChainPlayOffers{SeverityLevel: gen.SeverityLevel(src.Level),
-		Items: make([]gen.ChainPlayOffer, 0, len(offers))}
-	for _, o := range offers {
+	out := gen.ChainPlayOffers{SeverityLevel: gen.SeverityLevel(offers.Level),
+		Items: make([]gen.ChainPlayOffer, 0, len(offers.Items))}
+	for _, o := range offers.Items {
 		offer := gen.ChainPlayOffer{Chain: gen.EntityRef{Id: o.Chain.PublicID, Name: o.Chain.Name},
 			Origin: gen.ChainPlayOrigin{Kind: gen.ChainPlayOriginKind(o.Origin.Kind), Id: o.Origin.PublicID,
 				Name: o.Origin.Name}, Destinations: make([]gen.ChainPlayDestination, 0, len(o.Destinations))}
@@ -455,11 +459,7 @@ func (s *Server) CreateDestinationChainPlay(ctx context.Context, req gen.CreateD
 	if req.Body.SeverityLevel != nil {
 		severity = string(*req.Body.SeverityLevel)
 	}
-	src, err := s.destinations.PlaySource(ctx, req.DestinationId, sourceOf(req.Body.Source), severity)
-	if err != nil {
-		return nil, err
-	}
-	in := escalation.PlayInput{Level: src.Level, Route: src.Route}
+	in := escalation.PlayInput{Source: s.playSource(req.DestinationId, sourceOf(req.Body.Source), severity)}
 	if req.Body.Start != nil {
 		in.Start = *req.Body.Start
 	}

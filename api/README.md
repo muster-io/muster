@@ -252,4 +252,4 @@ them when a story touches the operation.
   `TestSource` flattened into the query parameters `source_kind` and `source_alert_group_id`, since a GET has no body
   and an object in a query has no single serialisation; its refusals point at `/query/…`. Each offer names its origin,
   the Route or the Team, which a play takes as `route_id` or `team_id`; a play with `plays` left out plays every offer
-  for the same source and Severity level ("All chains"), at most 50.
+  for the same source and Severity level ("All chains"), at most 50 distinct chains.

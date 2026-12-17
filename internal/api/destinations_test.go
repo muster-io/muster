@@ -223,8 +223,8 @@ func (f *fakeDestinations) Test(_ context.Context, r destinations.Requester, id 
 
 // PlaySource answers the source of a play of a Destination of the list: the Severity level given, else warning, and
 // the Route RT…RA; it records the source.
-func (f *fakeDestinations) PlaySource(_ context.Context, id string, src destinations.Source, severity string) (
-	destinations.PlaySource, error) {
+func (f *fakeDestinations) PlaySource(_ context.Context, _ destinations.DBTX, id string, src destinations.Source,
+	severity string) (destinations.PlaySource, error) {
 	f.sources = append(f.sources, src)
 	if !slices.ContainsFunc(f.list, func(d destinations.Destination) bool { return d.PublicID == id }) {
 		return destinations.PlaySource{}, destinations.ErrNotFound
@@ -2024,14 +2024,24 @@ type fakeChainPlays struct {
 	asked  []escalation.OffersInput
 }
 
-func (f *fakeChainPlays) Play(_ context.Context, in escalation.PlayInput) (escalation.Play, error) {
+func (f *fakeChainPlays) Play(ctx context.Context, in escalation.PlayInput) (escalation.Play, error) {
+	var err error
+	in.Level, in.Route, err = in.Source(ctx, nil)
+	if err != nil {
+		return escalation.Play{}, err
+	}
 	f.ins = append(f.ins, in)
 	return f.play, f.err
 }
 
-func (f *fakeChainPlays) Offers(_ context.Context, in escalation.OffersInput) ([]escalation.PlayOffer, error) {
+func (f *fakeChainPlays) Offers(ctx context.Context, in escalation.OffersInput) (escalation.PlayOffers, error) {
+	var err error
+	in.Level, in.Route, err = in.Source(ctx, nil)
+	if err != nil {
+		return escalation.PlayOffers{}, err
+	}
 	f.asked = append(f.asked, in)
-	return f.offers, f.err
+	return escalation.PlayOffers{Level: in.Level, Items: f.offers}, f.err
 }
 
 // TestDestinationChainPlayOffersAPI is C-42.FR-7, FR-10 and C-42.AC-8 at the API: listDestinationChainPlayOffers with
@@ -2081,8 +2091,8 @@ func TestDestinationChainPlayOffersAPI(t *testing.T) {
 		t.Errorf("offers %s", a.body)
 	}
 	src := fd.sources[len(fd.sources)-1]
-	if src.Kind != "alert_group" || src.AlertGroupID != groupID || !slices.Equal(fp.asked,
-		[]escalation.OffersInput{{Destination: mattermostID, Level: "critical", Route: "RT0000000000RA"}}) {
+	if src.Kind != "alert_group" || src.AlertGroupID != groupID || len(fp.asked) != 1 ||
+		fp.asked[0].Destination != mattermostID || fp.asked[0].Level != "critical" || fp.asked[0].Route != "RT0000000000RA" {
 		t.Errorf("reached %+v from %+v", fp.asked, src)
 	}
 	// Without a Severity level, the source's; no chain offered is an empty list. Nothing is played.

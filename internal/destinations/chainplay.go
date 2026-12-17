@@ -23,6 +23,9 @@ import (
 // counts nothing. This package does not import escalation, which imports gateways, whose tests import connections,
 // which imports this package: the API handler hands the source on to the play.
 
+// DBTX is the transaction a play uses for its reads.
+type DBTX = dbgen.DBTX
+
 // PlaySource is what a play of Escalation chains takes from its Destination: the Severity level of the Alert Group —
 // the request's, else the source's — and Route, the public_id of the source's Route, whose Destinations a Team's chain
 // Pages in where the Team's reach none, empty for none.
@@ -35,9 +38,13 @@ type PlaySource struct {
 // Destination publicID (C-42.FR-8): an unknown Destination is ErrNotFound; a source that is not an Alert Group of one
 // of its Routes, or a Severity level that is none, a FieldError, as for a test run. The level is the source's when
 // severity is empty; the Route is the Alert Group's, and for the example the first Route by name that names the
-// Destination, as a test run takes its Route (C-42.FR-11). It reads only.
-func (s *Service) PlaySource(ctx context.Context, publicID string, src Source, severity string) (PlaySource,
-	error) {
+// Destination, as a test run takes its Route (C-42.FR-11). All reads use the play's snapshot.
+func (s *Service) PlaySource(ctx context.Context, tx DBTX, publicID string, src Source, severity string) (
+	PlaySource, error) {
+	return New(s.orgID, dbgen.New(tx)).playSource(ctx, publicID, src, severity)
+}
+
+func (s *Service) playSource(ctx context.Context, publicID string, src Source, severity string) (PlaySource, error) {
 	d, err := s.Get(ctx, publicID)
 	if err != nil {
 		return PlaySource{}, err

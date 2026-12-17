@@ -483,6 +483,8 @@ func TestDestinationChainPlayOffers(t *testing.T) {
 	payments := chain("payments", tp, `[{"kind":"page_on_call","schedule_id":"`+weekdays+`","working_hours_only":true},`+
 		`{"kind":"wait","wait_seconds":600},{"kind":"page_people","user_ids":["`+petr.id+`"],"importance":"important"}]`)
 	phone := chain("phone", td, `[{"kind":"call","call_target":"people","user_ids":["`+ivan.id+`"]}]`)
+	// Ivan's important rule only calls. The step cannot Page by Mention here.
+	calls := chain("calls", td, `[{"kind":"page_people","user_ids":["`+ivan.id+`"],"importance":"important"}]`)
 	quiet := chain("quiet", td, `[{"kind":"page_people","user_ids":["`+ivan.id+`"],"importance":"normal"}]`)
 	search := chain("search", td, `[{"kind":"page_people","user_ids":["`+ivan.id+`"],"importance":"normal"}]`)
 	var profiles struct {
@@ -508,7 +510,8 @@ func TestDestinationChainPlayOffers(t *testing.T) {
 	route("Infrastructure", true, []map[string]string{
 		{"destination_id": d, "severity_condition": "any"},
 		{"destination_id": dests["infra-notice"], "severity_condition": "any"}}, []map[string]string{
-		{"chain_id": devops}, {"chain_id": phone}, {"chain_id": quiet, "severity_condition": "below_critical"}})
+		{"chain_id": devops}, {"chain_id": phone}, {"chain_id": calls},
+		{"chain_id": quiet, "severity_condition": "below_critical"}})
 	route("Search", false, []map[string]string{{"destination_id": d, "severity_condition": "below_critical"},
 		{"destination_id": dests["search-notice"], "severity_condition": "any"}},
 		[]map[string]string{{"chain_id": search, "severity_condition": "critical"}})

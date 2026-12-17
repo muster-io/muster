@@ -1417,7 +1417,7 @@ func (e *playEnv) offers(t *testing.T, level, route string) []string {
 		t.Fatal(err)
 	}
 	out := []string{}
-	for _, o := range offers {
+	for _, o := range offers.Items {
 		var names []string
 		for _, d := range o.Destinations {
 			names = append(names, d.Name)
@@ -1494,13 +1494,31 @@ func TestPlayOffers(t *testing.T) {
 	e.pq.offers.asked = nil
 	for _, d := range []string{"nope", destTG} {
 		got, err := e.player.Offers(t.Context(), OffersInput{Destination: d, Level: "warning"})
-		if err != nil || got == nil || len(got) != 0 {
+		if err != nil || got.Items == nil || len(got.Items) != 0 {
 			t.Errorf("%s: %v %v", d, got, err)
 		}
 	}
 	if len(e.pq.offers.asked) != 1 || e.pq.offers.asked[0].Destination != destTG {
 		t.Errorf("offers asked %+v", e.pq.offers.asked)
 	}
+}
+
+// TestPlayOfferMentions checks the reachable steps and the actual rules of named people. A later Mention
+// counts even when the first action is a wait. An unreachable step and a rule of only calls do not count.
+func TestPlayOfferMentions(t *testing.T) {
+	e := newPlayEnv(t)
+	one := e.playable(1, "one", false, people(22))
+	two := e.playable(2, "two", false, wait(60), wait(60), repeat(1, 10), repeat(1, 10), repeat(1, 10), people(21))
+	e.offered(OriginRoute, routeInfra, "Infrastructure", one, "one", ConditionAny)
+	e.offered(OriginRoute, routeInfra, "Infrastructure", two, "two", ConditionAny)
+	e.rules.sets[22] = notificationrules.Set{Important: []notificationrules.Action{
+		{Kind: notificationrules.KindCall, GatewayID: gatewayOne}}}
+	diff(t, e.offers(t, "warning", routeInfra), nil)
+	e.rules.sets[22] = notificationrules.Set{Important: []notificationrules.Action{
+		{Kind: notificationrules.KindWait, WaitSeconds: 300}, {Kind: notificationrules.KindMention}}}
+	diff(t, e.offers(t, "warning", routeInfra), []string{"one route Infrastructure in payments-critical"})
+	delete(e.q.people, 22)
+	diff(t, e.offers(t, "warning", routeInfra), nil)
 }
 
 // TestPlayAll is C-42.FR-8 and C-42.AC-6: a play without chains plays every offer of its Destination, read in the
@@ -1604,6 +1622,9 @@ func TestPlayAllLimit(t *testing.T) {
 		t.Errorf("%s %s", f.Pointer, f.Code)
 	}
 	e.pq.offers.rows[destMM] = e.pq.offers.rows[destMM][:MaxPlays]
+	// The first chain also runs from the Team. Both origins count as one chain.
+	e.store.teamRefs = append(e.store.teamRefs, fakeTeamRef{chain: 100, team: 1, condition: ConditionAny})
+	e.offered(OriginTeam, teamPay, "payments", e.q.chains[100].PublicID, "chain 00", ConditionAny)
 	p, err := e.player.Play(t.Context(), PlayInput{Level: "warning", Start: t0, Destination: destMM})
 	if err != nil || len(p.Moments) != 1 || len(p.Moments[0].Entries) != 2*MaxPlays {
 		t.Errorf("%d chains: %v", MaxPlays, err)
@@ -1632,7 +1653,7 @@ func TestPlayOffersFailures(t *testing.T) {
 		}
 		delete(e.store.fail, name)
 	}
-	for _, name := range []string{"SnapshotSteps", "GetStepDestination"} {
+	for _, name := range []string{"SnapshotSteps", "GetStepDestination", "ListPeopleStates"} {
 		e.q.fail[name] = errBoom
 		if err, again := offers(), play(); !errors.Is(err, errBoom) || !errors.Is(again, errBoom) {
 			t.Errorf("%s: %v, %v", name, err, again)
@@ -1644,13 +1665,18 @@ func TestPlayOffersFailures(t *testing.T) {
 		t.Errorf("targets: %v, %v", err, again)
 	}
 	e.targets.err = nil
+	e.rules.err = errBoom
+	if err, again := offers(), play(); !errors.Is(err, errBoom) || !errors.Is(again, errBoom) {
+		t.Errorf("rules: %v, %v", err, again)
+	}
+	e.rules.err = nil
 	e.offered(OriginRoute, routeInfra, "Infrastructure", "EC000000000099", "gone", ConditionAny)
 	e.offered(OriginTeam, teamDev, "devops", chain, "devops", ConditionAny)
 	diff(t, e.offers(t, "warning", routeInfra), []string{"devops route Infrastructure in payments-critical"})
 	read := e.player.read
 	e.player.read = func(context.Context, func(DBTX, playQueries) error) error { return errBoom }
 	if got, err := e.player.Offers(t.Context(), OffersInput{Destination: destMM}); !errors.Is(err, errBoom) ||
-		got != nil {
+		got.Items != nil {
 		t.Errorf("no transaction: %v %v", got, err)
 	}
 	e.player.read = read

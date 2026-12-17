@@ -19,6 +19,7 @@ import (
 	"github.com/muster-io/muster/internal/bridge"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/delivery"
+	"github.com/muster-io/muster/internal/destinations"
 	"github.com/muster-io/muster/internal/escalation"
 	"github.com/muster-io/muster/internal/gateways"
 	"github.com/muster-io/muster/internal/groups"
@@ -326,7 +327,7 @@ func TestIntegrationPlayOffers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return offerLines(got)
+			return offerLines(got.Items)
 		}
 		offers := func(level, route string) []string {
 			t.Helper()
@@ -380,5 +381,50 @@ func TestIntegrationPlayOffers(t *testing.T) {
 		// The configuration is read as it is when asked: the Route no longer runs the Teams' chains.
 		exec(`UPDATE routes SET run_team_chains = false WHERE id = $1`, e.route.ID)
 		check("the Teams' chains no longer run", offers("warning", e.route.PublicID), warning[:2])
+
+		// The source's Route runs the Teams' chains. The Route naming payments does not even deliver to Teams.
+		// The Route and Team share alerts-mm, but only the Team names alerts-tg.
+		source := e.newRoute(t, "another", true)
+		names(source.ID, d.mm, "any")
+		exec(`UPDATE routes SET deliver_to_teams = false WHERE id = $1`, e.route.ID)
+		exec(`DELETE FROM route_destinations WHERE route_id = $1 AND destination_id = $2`, e.route.ID, d.tg)
+		exec(`INSERT INTO team_destinations (org_id, team_id, destination_id, added_at) VALUES ($1, $2, $3, $4)`,
+			e.orgID, e.env.payments.ID, d.tg, t0)
+		const dest = "DSAAAAAAAAAAM1"
+		dests := destinations.New(e.orgID, destinations.NewStore(e.d.Pool))
+		// Commit a change on another connection after resolving the source. The listing and the play each
+		// keep their snapshot. A later request sees the change.
+		readSource := func(ctx context.Context, tx escalation.DBTX) (string, string, error) {
+			src, err := dests.PlaySource(ctx, tx, dest, destinations.Source{Kind: destinations.SourceExample}, "")
+			if err != nil {
+				return "", "", err
+			}
+			if src.Route != source.PublicID {
+				t.Fatalf("example Route %s, want %s", src.Route, source.PublicID)
+			}
+			exec(`UPDATE routes SET run_team_chains = false WHERE id = $1`, source.ID)
+			return src.Level, src.Route, nil
+		}
+		got, err := player.Offers(ctx, escalation.OffersInput{Destination: dest, Source: readSource})
+		if err != nil || got.Level != "warning" {
+			t.Fatalf("offers level %q, err %v", got.Level, err)
+		}
+		mixed := []string{"devops route infra in alerts-mm", "payments route infra in alerts-mm",
+			"payments team payments in alerts-mm,alerts-tg"}
+		check("same snapshot as the source", offerLines(got.Items), mixed)
+		check("a later request", offers("warning", source.PublicID), mixed[:2])
+		exec(`UPDATE routes SET run_team_chains = true WHERE id = $1`, source.ID)
+		all, err := player.Play(ctx, escalation.PlayInput{Destination: dest, Start: t0, Source: readSource})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pages []string
+		for _, line := range playLines(all) {
+			if strings.HasPrefix(line, "+0 payments page ") {
+				pages = append(pages, line)
+			}
+		}
+		check("both origins once", pages, []string{
+			"+0 payments page 1 normal on_call(payments Main)@petr in alerts-mm,alerts-tg"})
 	})
 }

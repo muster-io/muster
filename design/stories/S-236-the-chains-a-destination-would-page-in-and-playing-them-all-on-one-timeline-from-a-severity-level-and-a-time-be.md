@@ -9,6 +9,8 @@ covers: [C-42.FR-7, C-42.FR-8, C-42.FR-9, C-42.FR-10, C-42.AC-6, C-42.AC-8, C-42
 files_touched:
   - api/openapi.yaml
   - api/README.md
+  - internal/destinations/chainplay.go
+  - internal/destinations/chainplay_test.go
   - internal/escalation/play.go
   - internal/escalation/play_test.go
   - internal/escalation/play_integration_test.go
@@ -188,10 +190,17 @@ make lint-arch
   where its play would be nothing but skips (first written as left to the play; changed in review, since such an offer
   Pages nobody). Working hours depend on the start, which the offers do not take, and stay left to the play, which
   shows them as skips.
-- The cost: a play of every offer takes at most 50 chains (`MaxPlays`, the limit of `plays`), more being refused with
+- Both operations resolve the source inside their read-only snapshot. For named people, a reachable step needs a
+  person who can be Paged and whose effective rule includes a Mention, even after a wait. The On-call depends on the
+  chosen start. Steps beyond the run limit do not count. Listing reads the states of named people and caches their
+  rules by person and importance. See `TestPlayOfferMentions` and `TestIntegrationPlayOffers`.
+- "All chains" counts distinct chains (P-70). If an offered Route differs from the source's Route, each Team keeps
+  the Destinations of its own offer, including any fallback to the source's Route. The play combines these with the
+  offered Route's Destinations once each. See `TestPlayAllLimit` and `TestIntegrationPlayOffers`.
+- The cost: a play of every offer takes at most 50 distinct chains (`MaxPlays`), more being refused with
   `422` `too_long` at `/plays` rather than cut, so that the timeline never silently leaves a chain out; the offers are
   as many as the Routes and Teams naming the Destination name chains, each resolved with a few short reads by `org_id`
-  and one read of where its Pages go per kind of Page, in one read-only transaction and only for a holder of
+  and one read of where its Pages go per kind of Page and origin, in a read-only transaction and only for a holder of
   `destinations:test`; the description of `listDestinationChainPlayOffers` says so.
 
 ## Coverage

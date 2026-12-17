@@ -92,11 +92,16 @@ type PlayChain struct {
 	Team  string
 }
 
+// PlaySource resolves the Severity level and Route of the source in the snapshot of the play or its offers.
+// When set, it supplies Level and Route instead of the values on the input.
+type PlaySource func(ctx context.Context, tx DBTX) (level, route string, err error)
+
 // PlayInput is a play: its chains, the Severity level of the Alert Group, the start — the zero time for the business
 // clock's now —, Route, the public_id of the Route of the source's Alert Group, whose Destinations a Team's chain
 // Pages in where the Team's reach none (C-32.FR-8), empty for none, and Destination, the public_id of the Destination
 // whose every offer a play without chains plays ("All chains", C-42.FR-8).
 type PlayInput struct {
+	Source      PlaySource
 	Plays       []PlayChain
 	Level       string
 	Start       time.Time
@@ -107,9 +112,16 @@ type PlayInput struct {
 // OffersInput asks for the offers of the Destination, by public_id, at the Severity level, with Route, the public_id
 // of the source's Route as PlayInput takes it, which decides whether the Teams' chains would run.
 type OffersInput struct {
+	Source      PlaySource
 	Destination string
 	Level       string
 	Route       string
+}
+
+// PlayOffers lists the chains offered at the resolved Severity level.
+type PlayOffers struct {
+	Level string
+	Items []PlayOffer
 }
 
 // PlayOffer is a chain offered (ChainPlayOffer): the chain, its origin, and every Destination whose Threads its Pages
@@ -272,6 +284,13 @@ func (p *Player) Play(ctx context.Context, in PlayInput) (Play, error) {
 	var entries []timed
 	var last *time.Time
 	err := p.read(ctx, func(tx DBTX, q playQueries) error {
+		if in.Source != nil {
+			var err error
+			in.Level, in.Route, err = in.Source(ctx, tx)
+			if err != nil {
+				return err
+			}
+		}
 		r := &playReads{p: p, tx: tx, q: q, dests: map[int64]PlayDestination{}}
 		if len(in.Plays) == 0 && in.Destination != "" {
 			offers, err := r.offers(ctx, OffersInput{Destination: in.Destination, Level: in.Level, Route: in.Route})
@@ -311,15 +330,22 @@ func (p *Player) Play(ctx context.Context, in PlayInput) (Play, error) {
 // Offers are the chains that would run on an Alert Group of the Severity level in.Level and Page in the Destination
 // in.Destination (C-42.FR-7), read in a read-only transaction that writes nothing (offers); an unknown Destination has
 // none.
-func (p *Player) Offers(ctx context.Context, in OffersInput) ([]PlayOffer, error) {
-	var out []PlayOffer
+func (p *Player) Offers(ctx context.Context, in OffersInput) (PlayOffers, error) {
+	var out PlayOffers
 	err := p.read(ctx, func(tx DBTX, q playQueries) error {
 		var err error
-		out, err = (&playReads{p: p, tx: tx, q: q, dests: map[int64]PlayDestination{}}).offers(ctx, in)
+		if in.Source != nil {
+			in.Level, in.Route, err = in.Source(ctx, tx)
+			if err != nil {
+				return err
+			}
+		}
+		out.Level = in.Level
+		out.Items, err = (&playReads{p: p, tx: tx, q: q, dests: map[int64]PlayDestination{}}).offers(ctx, in)
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return PlayOffers{}, err
 	}
 	return out, nil
 }
@@ -382,13 +408,22 @@ func (r *playReads) pagedIn(ctx context.Context, c *playChain, level string) ([]
 	}
 	var asked []groups.PageRequest
 	var targets []groups.PageTarget
-	for _, st := range c.steps {
+	for _, st := range reachableSteps(c.steps) {
 		if !routing.SeverityCondition(st.Condition).Meets(level) {
 			continue
 		}
 		var req groups.PageRequest
 		switch st.Kind {
-		case KindPageOnCall, KindPagePeople:
+		case KindPageOnCall:
+			// The On-call depends on the start of the play.
+		case KindPagePeople:
+			ok, err := cp.mentionsPeople(ctx, st)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
 		case KindPageTeam:
 			team, everyone, ok := teamOf(StepRef{TeamID: st.TeamID, Everyone: st.Everyone}, owner, c.sources)
 			if !ok {
@@ -418,12 +453,53 @@ func (r *playReads) pagedIn(ctx context.Context, c *playChain, level string) ([]
 	return cp.destinations(ctx, targets)
 }
 
+// reachableSteps is the prefix a run visits before its step limit. A repeat only goes back, so each newly
+// reached step extends that prefix by one. Count folded passes as run does.
+func reachableSteps(steps []runStep) []runStep {
+	repeats := map[string]int{}
+	last := 0
+	for idx, made := 0, 0; idx < len(steps) && made < MaxStepsPerRun; made++ {
+		last = max(last, idx+1)
+		st := steps[idx]
+		if st.Kind == KindRepeat {
+			idx = repeatTo(steps, repeats, st, idx)
+		} else {
+			idx++
+		}
+	}
+	return steps[:last]
+}
+
+// mentionsPeople reports whether any person a step can Page has a Mention in their rule, even after a wait.
+func (c *chainPlay) mentionsPeople(ctx context.Context, st runStep) (bool, error) {
+	if c.r.p.rules == nil {
+		return false, nil
+	}
+	rows, err := c.peopleStates(ctx, st)
+	if err != nil {
+		return false, err
+	}
+	ids, _ := pageable(st.UserIDs, rows)
+	for _, id := range ids {
+		actions, err := c.r.rule(ctx, id, st.Importance)
+		if err != nil {
+			return false, err
+		}
+		if slices.ContainsFunc(actions, func(a notificationrules.Action) bool { return a.Kind == ActionMention }) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // playsOf are the plays of every offer ("All chains", C-42.FR-8): a chain offered from several Routes is played once,
 // from the Route route — the source's — where it is one of them, else from the first, since an Alert Group has one
 // Route and a play refuses one chain from two Routes; more than MaxPlays is too_long at /plays.
 func playsOf(offers []PlayOffer, route string) ([]PlayChain, error) {
 	from := map[string]string{}
+	distinct := map[string]bool{}
 	for _, o := range offers {
+		distinct[o.Chain.PublicID] = true
 		if o.Origin.Kind != OriginRoute {
 			continue
 		}
@@ -440,9 +516,9 @@ func playsOf(offers []PlayOffer, route string) ([]PlayChain, error) {
 			out = append(out, PlayChain{Chain: o.Chain.PublicID, Route: o.Origin.PublicID})
 		}
 	}
-	if len(out) > MaxPlays {
+	if len(distinct) > MaxPlays {
 		return nil, &FieldError{Pointer: "/plays", Code: CodeTooLong, Detail: fmt.Sprintf(
-			"%d Escalation chains would be played; name at most %d in plays.", len(out), MaxPlays)}
+			"%d Escalation chains would be played; name at most %d in plays.", len(distinct), MaxPlays)}
 	}
 	return out, nil
 }
@@ -482,6 +558,8 @@ type playChain struct {
 	teams    []int64
 	refs     map[int64]TeamRef
 	hasRoute bool
+	// teamRoute is the source's Route for Team offers combined with a different Route in "All chains".
+	teamRoute *int64
 }
 
 // field is the field error of the play at index i.
@@ -551,6 +629,8 @@ func (p *Player) resolve(ctx context.Context, q playQueries, in PlayInput) ([]*p
 	for i, c := range order {
 		if !c.hasRoute {
 			c.routeID = fallback
+		} else if in.Destination != "" && len(c.teams) > 0 && c.routeID != fallback {
+			c.teamRoute = &fallback
 		}
 		sortSources(c)
 		list[i], ids[i] = c.chain, c.chain.ID
@@ -847,10 +927,9 @@ func (c *chainPlay) people(ctx context.Context, st runStep, at time.Time) ([]per
 	if len(st.UserIDs) == 0 {
 		return nil, nil
 	}
-	rows, err := c.r.q.ListPeopleStates(ctx, dbgen.ListPeopleStatesParams{OrgID: c.r.p.s.orgID, Ids: st.UserIDs})
+	rows, err := c.peopleStates(ctx, st)
 	if err != nil {
-		return nil, fmt.Errorf("read the people of step %d of the escalation chain %s: %w", st.Number,
-			c.c.chain.PublicID, err)
+		return nil, err
 	}
 	ok, skips := pageable(st.UserIDs, rows)
 	for _, s := range skips {
@@ -869,6 +948,15 @@ func (c *chainPlay) people(ctx context.Context, st runStep, at time.Time) ([]per
 	return out, nil
 }
 
+func (c *chainPlay) peopleStates(ctx context.Context, st runStep) ([]dbgen.ListPeopleStatesRow, error) {
+	rows, err := c.r.q.ListPeopleStates(ctx, dbgen.ListPeopleStatesParams{OrgID: c.r.p.s.orgID, Ids: st.UserIDs})
+	if err != nil {
+		return nil, fmt.Errorf("read the people of step %d of the escalation chain %s: %w", st.Number,
+			c.c.chain.PublicID, err)
+	}
+	return rows, nil
+}
+
 func userRefOf(r dbgen.ListPeopleStatesRow) UserRef {
 	return UserRef{PublicID: r.PublicID, Name: r.Name, Login: r.Login, Role: r.Role, Status: r.Status}
 }
@@ -878,8 +966,32 @@ func (c *chainPlay) targets(ctx context.Context, r groups.PageRequest) (groups.P
 	if c.r.p.targets == nil {
 		return func([]int64) []groups.PageTarget { return nil }, nil
 	}
-	r.Sources = c.c.sources
-	return c.r.p.targets.PlayTargets(ctx, c.r.tx, c.c.routeID, c.c.teams, c.level, r)
+	read := func(route int64, teams []int64, sources []groups.PageSource) (groups.PlayTargets, error) {
+		r.Sources = sources
+		return c.r.p.targets.PlayTargets(ctx, c.r.tx, route, teams, c.level, r)
+	}
+	if c.c.teamRoute == nil {
+		return read(c.c.routeID, c.c.teams, c.c.sources)
+	}
+	// The two offers were made under different Routes. Keep the Team delivery setting and fallback of the
+	// source's Route. sortSources puts the one Route first. A shared Destination gets a single reply (P-70).
+	route, err := read(c.c.routeID, nil, c.c.sources[:1])
+	if err != nil {
+		return nil, err
+	}
+	teams, err := read(*c.c.teamRoute, c.c.teams, c.c.sources[1:])
+	if err != nil {
+		return nil, err
+	}
+	return func(people []int64) []groups.PageTarget {
+		out := slices.Clone(route(people))
+		for _, t := range teams(people) {
+			if !slices.ContainsFunc(out, func(x groups.PageTarget) bool { return x.DestinationID == t.DestinationID }) {
+				out = append(out, t)
+			}
+		}
+		return out
+	}, nil
 }
 
 // destinations name the Destinations of targets, by name.
