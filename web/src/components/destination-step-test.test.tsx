@@ -419,7 +419,9 @@ describe("DestinationStepTest", () => {
 
     test(`a conflict waits for the committed step on ${destination.type}`, async () => {
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      const client = new QueryClient();
       let conflict = false;
+      let committed = false;
       let reads = 0;
       const calls = fakeApi((c) => {
         if (c.method === "POST" && c.url === RUNS) return json(201, testRun());
@@ -428,19 +430,26 @@ describe("DestinationStepTest", () => {
           return problem(409, "test_step_in_progress");
         }
         if (isRead(c)) {
-          if (conflict && ++reads > 1) {
+          // Enabling a webhook's query after a 409 can itself read the run as well as refetch().
+          // Every read sees the same old step until the other transaction commits.
+          if (conflict) reads++;
+          if (committed) {
             return json(200, testRun({ steps: [stepResult("created"), stepResult("new_alert")] }));
           }
           return json(200, testRun());
         }
         return undefined;
       });
-      await render(providers(<StepTest destination={destination} />));
+      await render(providers(<StepTest destination={destination} />, undefined, client));
       await start();
       const next = page.getByRole("button", { name: "Next: New Alert" });
       await next.click();
-      await expect.poll(() => reads).toBe(1);
+      await expect.element(page.getByTestId("test-run-error")).toBeVisible();
+      await expect.poll(() => reads).toBeGreaterThan(0);
+      await expect.poll(() => client.isMutating() + client.isFetching()).toBe(0);
       await expect.element(next).toBeDisabled();
+      expect(titles()).toEqual(["Created: Sent"]);
+      committed = true;
       await vi.advanceTimersByTimeAsync(PRESS_POLL_MS);
       await expect.element(page.getByRole("button", { name: "Next: Acknowledge" })).toBeEnabled();
       expect(titles()).toEqual(["Created: Sent", "New Alert: Sent"]);

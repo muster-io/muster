@@ -12,6 +12,7 @@ files_touched:
   - design/stories/S-237-the-step-by-step-test-on-the-destination-page-with-its-steps-requests-the-people-a-step-would-mention-and-the-presses-fe.md
   - web/src/components/destination-test-step.tsx
   - web/src/components/destination-test-step.test.tsx
+  - web/src/components/destination-step-test.test.tsx
   - design/prd/l2/C-42-destination-test.md
   - design/stories/S-231-test-runs-of-a-destination-with-their-steps-the-people-a-step-would-mention-expiry-and-the-audit-log-for-mattermost-be.md
   - docs/concepts/testing-a-destination.md
