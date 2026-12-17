@@ -11,6 +11,9 @@ files_touched:
   - design/db/schema.md
   - web/src/test/fixtures/alert-groups.ts
   - web/src/components/timeline.tsx
+  - web/src/components/timeline.test.tsx
+  - web/src/locales/en.json
+  - web/src/locales/ru.json
   - internal/groups/follow.go
   - internal/groups/follow_test.go
   - internal/groups/attach.go
@@ -199,29 +202,51 @@ issue: 810
 ```sh
 make dev > dev.log 2>&1 &
 API=localhost:8080/api/v1; CLK=localhost:8082/_dev/clock   # A: Admin; I: Ivan; #1288 and #1290 attached to #1287 as in S-202 (AG1287, AG1288, AG1290)
-curl -s -H "$I" -X POST $API/alert-groups/$AG1287/acknowledge > /dev/null
-curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=status" | jq -c '[.items[] | select(.event=="status_followed") | {to: .to_status, o: .owner.login, main: .main_alert_group.number, l: .loudness}] | last'
+JSON='Content-Type: application/json'
+# Start with fresh groups and no acknowledgement. The fake Alertmanager group live uses the receiver live,
+# the Route for team pay groups by alertname and cluster, and #1288 is CheckoutLatencyHigh, cluster c1.
+curl -fsS -H "$I" -X POST $API/alert-groups/$AG1287/acknowledge > /dev/null
+curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=status&order=asc&limit=200" | jq -c '[.items[] | select(.event=="status_followed") | {to: .to_status, o: .owner.login, main: .main_alert_group.number, l: .loudness}] | last'
 # {"to":"acknowledged","o":"ivan","main":1287,"l":"quiet"}
-curl -s -H "$A" "$API/audit-log?limit=5" | jq -c '[.items[] | .details.alert_group // empty] | map(select(. == 1288)) | length'   # 0: no entry for #1288
+for id in "$AG1287" "$AG1288"; do
+  expected=0
+  if [ "$id" = "$AG1287" ]; then expected=1; fi
+  curl -fsS -H "$A" "$API/audit-log?resource_id=$id&action=alert_group.acknowledged" |
+    jq -e --argjson n "$expected" '(.items | length) == $n' || exit 1
+done
 # the other Commands on an attached Alert Group are refused; a note and Detach are not
-curl -s -H "$I" -X POST $API/alert-groups/$AG1288/resolve -d '{}' | jq -c '{status, code, detail, m: .related_alert_group.number}'
+curl -s -H "$I" -H "$JSON" -X POST $API/alert-groups/$AG1288/resolve -d '{}' | jq -c '{status, code, detail, m: .related_alert_group.number}'
 # {"status":409,"code":"alert_group_attached","detail":"#1288 follows #1287; act on #1287, or detach it first.","m":1287}
-curl -s -o /dev/null -w '%{http_code}\n' -H "$I" -X POST $API/alert-groups/$AG1288/notes -d '{"body":"same cause"}'   # 201
+curl -s -o /dev/null -w '%{http_code}\n' -H "$I" -H "$JSON" -X POST $API/alert-groups/$AG1288/notes -d '{"body":"same cause"}'   # 201
 # Snooze and Unsnooze of the main Alert Group, and the end of a Snooze, are followed
-curl -s -H "$I" -X POST $API/alert-groups/$AG1287/snooze -d "{\"until\":\"$(date -u -d "$(curl -s $CLK | jq -r .now) + 1 hour" +%FT%TZ)\"}" > /dev/null
+curl -s -H "$I" -H "$JSON" -X POST $API/alert-groups/$AG1287/snooze -d "{\"until\":\"$(date -u -d "$(curl -s $CLK | jq -r .now) + 1 hour" +%FT%TZ)\"}" > /dev/null
 curl -s -H "$A" $API/alert-groups/$AG1288 | jq -c '{status, snooze_until}'                         # {"status":"snoozed", ...}
-curl -s -X POST $CLK -d '{"advance_seconds": 3700}' > /dev/null; sleep 2
+curl -fsS -H "$JSON" -X POST "$CLK" -d '{"advance_seconds": 3700}' > /dev/null
+for i in $(seq 1 100); do
+  curl -fsS -H "$A" "$API/alert-groups/$AG1288" | jq -e '.status=="firing"' >/dev/null && break
+  test "$i" -lt 100 || exit 1
+done
 curl -s -H "$A" $API/alert-groups/$AG1288 | jq -r .status                                         # firing
 # a new critical Alert in the attached Alert Group is Quiet and changes no status
-PUTA e1 c '{"labels":{"alertname":"CheckoutLatencyHigh","severity":"critical"}}'; NOTIFY e1 '{"reason":"critical joins"}'; sleep 2
-curl -s -H "$A" "$API/alert-groups/$AG1288/timeline" | jq -c '[.items[-3:][] | {e: .event, l: .loudness, m: .mentions}]'   # every item quiet, mentions []
+FAM=http://127.0.0.1:19093/_fake/groups/live
+TL="$API/alert-groups/$AG1288/timeline?order=asc&limit=200"
+before=$(curl -fsS -H "$A" "$TL" | jq '.items | length')
+curl -fsS -H "$JSON" -X PUT "$FAM/alerts/checkout-critical" -d '{"labels":{"alertname":"CheckoutLatencyHigh","team":"pay","cluster":"c1","severity":"critical","service":"api"},"status":"firing"}'
+curl -fsS -H "$JSON" -X POST "$FAM/notify" -d '{"reason":"critical joins"}'
+for i in $(seq 1 100); do
+  curl -fsS -H "$A" "$TL" | jq -ec --argjson n "$before" '
+    [.items[$n:][] | select(.event=="alerts_added" or .event=="urgency_raised")] |
+    select((map(.event) | sort) == ["alerts_added","urgency_raised"] and all(.[]; .loudness=="quiet" and .mentions==[])) |
+    map({event,loudness,mentions})' && break
+  test "$i" -lt 100 || exit 1
+done
 # the main Alert Group is resolved by hand: #1288 resolves with it, #1290 too
-curl -s -H "$I" -X POST $API/alert-groups/$AG1287/resolve -d '{}' > /dev/null
+curl -s -H "$I" -H "$JSON" -X POST $API/alert-groups/$AG1287/resolve -d '{}' > /dev/null
 curl -s -H "$A" $API/alert-groups/$AG1288 | jq -c '{status, with: .resolved_with.number, by: .resolution.actor.name, a: .attached_to}'   # {"status":"resolved","with":1287,"by":"Ivan","a":null}
 # the system resolves a main Alert Group while an attached one still has an Alert: detached by the system
 # (a second main #1295 with #1296 attached; PUTA resolves of #1295's alerts only)
-curl -s -H "$A" "$API/alert-groups/$AG1296/timeline?kind=status" | jq -c '[.items[] | select(.event=="detached") | .reason] | last'   # "#1295 resolved by itself"
-psql "$MUSTER_DB" -c "select number, status, attached_to_id is not null as attached, resolved_with_id is not null as with from alert_groups order by number"
+curl -s -H "$A" "$API/alert-groups/$AG1296/timeline?kind=status&order=asc&limit=200" | jq -c '[.items[] | select(.event=="detached") | .reason] | last'   # "#1295 resolved by itself"
+psql "$MUSTER_DATABASE_URL" -c "select number, status, attached_to_id is not null as attached, resolved_with_id is not null as resolved_with from alert_groups order by number"
 ```
 
 `test/e2e/attach_follow_test.go` repeats these checks and adds the table of the sources of FR-5 (the end of a Snooze,

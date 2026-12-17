@@ -668,6 +668,30 @@ describe("entryText", () => {
         "Приняла статус #1287: Подтверждена",
       ],
       [
+        status("status_followed", {
+          main_alert_group: main,
+          to_status: "firing",
+          reason_code: "snooze_ended",
+          reason: "Snooze ended",
+        }),
+        "Took the status of #1287: Firing (Snooze ended while alerts still fire)",
+        "Приняла статус #1287: Горит (Откладывание закончилось, а алерты ещё горят)",
+      ],
+      [
+        status("status_followed", {
+          main_alert_group: main,
+          to_status: "firing",
+          reason_code: "urgency_raised",
+        }),
+        "Took the status of #1287: Firing (Became Urgent)",
+        "Приняла статус #1287: Горит (Стала срочной)",
+      ],
+      [
+        status("status_followed", { to_status: "firing", reason_code: "new_alerts" }),
+        "Took the status of its main Alert Group: Firing (New Alerts arrived)",
+        "Приняла статус основной группы алертов: Горит (Пришли новые алерты)",
+      ],
+      [
         status("status_followed", { to_status: "snoozed" }),
         "Took the status of its main Alert Group: Snoozed",
         "Приняла статус основной группы алертов: Отложена",
