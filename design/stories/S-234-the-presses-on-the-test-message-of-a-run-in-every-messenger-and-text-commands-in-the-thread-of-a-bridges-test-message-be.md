@@ -31,6 +31,7 @@ files_touched:
   - internal/mattermost/callback_test.go
   - internal/mattermost/testmsg.go
   - internal/mattermost/testmsg_test.go
+  - internal/mattermost/testmsg_internal_test.go
   - internal/mattermost/teststeps.go
   - internal/mattermost/teststeps_test.go
   - internal/telegram/presses.go
@@ -153,7 +154,8 @@ issue: 841
 3. Wire the four messengers' handlers and the Bridge's Text commands. Check: `presses_test.go` of each,
    `callback_test.go`, `commands_test.go` of `bridge`, `teststeps_test.go` of each (the reply refs).
 4. Add the bot's press to the Mattermost stepper. Check: its test (reached, "Action integration error", the bot
-   unknown, client cancellation and a concurrent human press). Extend the lint-5 probe through the bot action.
+   unknown, client cancellation, a concurrent human press and a delayed notification after losing the action
+   response). Extend the lint-5 probe through the bot action.
 5. Write `test/e2e/destination_test_presses_test.go`. Check: the Verification below; `make lint-arch`.
 
 ## Verification

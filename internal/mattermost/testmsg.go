@@ -212,31 +212,19 @@ func (t *Tester) press(ctx context.Context, d delivery.Destination, tg Target, p
 	defer cancel()
 	path := "/api/v4/posts/" + postID + "/actions/" + actionID
 	var r Result
+	attempted := false
 	start := t.real().Now()
 	out, err := t.Path.Do(ctx, delivery.Subject{Destination: &d}, delivery.TestOp(
 		func(ctx context.Context, c delivery.Call) delivery.Outcome {
+			attempted = true
 			r = tg.Client.doAction(ctx, c.Class, postID, actionID)
 			return r.Outcome
 		}))
-	var at time.Time
-	reached := false
-	if err == nil && out.Kind == delivery.OutcomeOK {
-		select {
-		case at = <-arrived:
-			reached = true
-		case <-ctx.Done():
-		}
-	}
-	// Stop accepting notifications before checking the buffer. The callback may already have arrived
-	// when the POST failed, or at the same time as cancellation.
-	if !reached {
-		forget()
-		select {
-		case at = <-arrived:
-			reached = true
-		default:
-		}
-	}
+	// A refusal from Mattermost is conclusive. A lost response is not: a different replica may have
+	// received the callback and sent its notification before the response was lost.
+	refused := r.Status == http.StatusBadRequest && r.ErrorID == errorActionIntegration
+	run := attempted && strings.Contains(nonce, ".") && !refused
+	at := awaitPress(ctx, arrived, forget, out.Kind, run)
 	duration := t.real().Now().Sub(start)
 	st, err := delivery.Step(StepPress, out, err, duration)
 	if err != nil {
@@ -245,15 +233,42 @@ func (t *Tester) press(ctx context.Context, d delivery.Destination, tg Target, p
 	}
 	st.Request = postRequest(tg, http.MethodPost, path, struct{}{})
 	st.ResponseStatus, st.ResponseBody = r.Status, delivery.ResponseText(r.Body, tg.mask)
-	if reached {
-		return st, &at, err
+	if at != nil {
+		return st, at, err
 	}
-	if (err == nil && out.Kind == delivery.OutcomeOK) ||
-		(r.Status == http.StatusBadRequest && r.ErrorID == errorActionIntegration) {
+	if (err == nil && out.Kind == delivery.OutcomeOK) || refused {
 		st.ErrorClass, st.ErrorCode = string(delivery.OutcomeUnknown), delivery.CodePressNotReached
 		st.Error = fmt.Sprintf(pressNotReached, strings.TrimSuffix(t.Adapter.IngestURL, "/"))
 	}
 	return st, nil, err
+}
+
+// awaitPress waits for a run's callback within the original budget even when the request is cancelled
+// after sending. An older replica sends only the nonce, represented by a non-nil, zero time.
+func awaitPress(ctx context.Context, arrived <-chan time.Time, forget func(), kind delivery.OutcomeKind,
+	run bool) *time.Time {
+	if run {
+		deadline, _ := ctx.Deadline() // press always sets the budget before sending
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(context.WithoutCancel(ctx), deadline)
+		defer cancel()
+	}
+	uncertain := kind == delivery.OutcomeTransient || kind == delivery.OutcomeUnknown || kind == ""
+	if kind == delivery.OutcomeOK || (run && uncertain) {
+		select {
+		case at := <-arrived:
+			return &at
+		case <-ctx.Done():
+		}
+	}
+	// If the deadline and the notification coincided, take a receipt already in the buffer.
+	forget()
+	select {
+	case at := <-arrived:
+		return &at
+	default:
+		return nil
+	}
 }
 
 // do makes op on the interactive path, limited by d, within the budget.
