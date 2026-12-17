@@ -44,6 +44,13 @@ WHERE d.org_id = @org_id AND d.deleted_at IS NULL
 ORDER BY d.id
 LIMIT @page_size;
 
+-- GetPlaySource reads just the two facts a play takes from an Alert Group. A play renders no Link rules.
+-- name: GetPlaySource :one
+SELECT g.severity_level, r.public_id AS route_public_id
+FROM alert_groups g
+JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
+WHERE g.org_id = @org_id AND g.public_id = @public_id;
+
 -- GetDestination reads a Destination that is not deleted.
 -- name: GetDestination :one
 SELECT d.id, d.public_id, d.type, d.name, c.public_id AS connection_public_id, d.mattermost_team_id,

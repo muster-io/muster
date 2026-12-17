@@ -11,6 +11,7 @@ import type {
 } from 'msw';
 
 import type {
+  ChainPlay,
   Destination,
   DestinationCheckResult,
   DestinationCreated,
@@ -27,6 +28,7 @@ import type {
 
 import {
   getCheckDestinationResponseMock,
+  getCreateDestinationChainPlayResponseMock,
   getCreateDestinationResponseMock,
   getCreateDestinationTestRunResponseMock,
   getCreateDestinationTestRunStepResponseMock,
@@ -42,7 +44,7 @@ import {
   getUpdateDestinationResponseMock
 } from './destinations.faker';
 
-export { getListDestinationsResponseMock, getCreateDestinationResponseMock, getGetDestinationResponseMock, getUpdateDestinationResponseMock, getCheckDestinationResponseMock, getTestDestinationResponseMock, getPreviewDestinationResponseMock, getCreateDestinationTestRunResponseMock, getGetDestinationTestRunResponseMock, getCreateDestinationTestRunStepResponseMock, getListDestinationSecretsResponseMock, getSetDestinationSecretResponseMock, getGetSigningSecretResponseMock, getGenerateSigningSecretResponseMock } from './destinations.faker';
+export { getListDestinationsResponseMock, getCreateDestinationResponseMock, getGetDestinationResponseMock, getUpdateDestinationResponseMock, getCheckDestinationResponseMock, getTestDestinationResponseMock, getPreviewDestinationResponseMock, getCreateDestinationTestRunResponseMock, getGetDestinationTestRunResponseMock, getCreateDestinationTestRunStepResponseMock, getCreateDestinationChainPlayResponseMock, getListDestinationSecretsResponseMock, getSetDestinationSecretResponseMock, getGetSigningSecretResponseMock, getGenerateSigningSecretResponseMock } from './destinations.faker';
 
 
 export const getListDestinationsMockHandler = (overrideResponse?: DestinationList | ((info: Parameters<Parameters<typeof http.get>[1]>[0]) => Promise<DestinationList> | DestinationList), options?: RequestHandlerOptions) => {
@@ -185,6 +187,18 @@ export const getCreateDestinationTestRunStepMockHandler = (overrideResponse?: De
   }, options)
 }
 
+export const getCreateDestinationChainPlayMockHandler = (overrideResponse?: ChainPlay | ((info: Parameters<Parameters<typeof http.post>[1]>[0]) => Promise<ChainPlay> | ChainPlay), options?: RequestHandlerOptions) => {
+  return http.post('*/destinations/:destinationId/chain-plays', async (info: Parameters<Parameters<typeof http.post>[1]>[0]) => {
+
+
+    return HttpResponse.json(overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getCreateDestinationChainPlayResponseMock(),
+      { status: 200
+      })
+  }, options)
+}
+
 export const getListDestinationSecretsMockHandler = (overrideResponse?: DestinationSecretList | ((info: Parameters<Parameters<typeof http.get>[1]>[0]) => Promise<DestinationSecretList> | DestinationSecretList), options?: RequestHandlerOptions) => {
   return http.get('*/destinations/:destinationId/secrets', async (info: Parameters<Parameters<typeof http.get>[1]>[0]) => {
 
@@ -265,6 +279,7 @@ export const getDestinationsMock = () => [
   getGetDestinationTestRunMockHandler(),
   getDeleteDestinationTestRunMockHandler(),
   getCreateDestinationTestRunStepMockHandler(),
+  getCreateDestinationChainPlayMockHandler(),
   getListDestinationSecretsMockHandler(),
   getSetDestinationSecretMockHandler(),
   getDeleteDestinationSecretMockHandler(),

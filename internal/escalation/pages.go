@@ -125,19 +125,8 @@ func (p *Pages) makeStep(ctx context.Context, tx groups.DBTX, g *groups.Group, r
 		OwningTeam: run.OwningTeamID, RunStepSeq: step.Seq}
 	switch step.Kind {
 	case KindPageTeam:
-		page.Team, page.Everyone = step.TeamID, step.Everyone
-		if page.Team == 0 && page.Everyone == "" {
-			page.Team = page.OwningTeam
-		}
-		if page.Team == 0 && page.Everyone == "" {
-			for _, s := range page.Sources {
-				if s.Kind == groups.PageSourceTeam {
-					page.Team = s.TeamID
-					break
-				}
-			}
-		}
-		if page.Team == 0 && page.Everyone == "" {
+		var ok bool
+		if page.Team, page.Everyone, ok = teamOf(step, page.OwningTeam, page.Sources); !ok {
 			return StepMade{Skip: groups.SkipNoMentionPossible}, nil
 		}
 		if p.targets != nil {
@@ -190,6 +179,26 @@ func (p *Pages) makeStep(ctx context.Context, tx groups.DBTX, g *groups.Group, r
 		}
 	}
 	return made, nil
+}
+
+// teamOf is whom a page_team step Pages (C-32.FR-3): the Team it names, or everyone in the chat by its word, else the
+// owning Team its chain had when its run started, else the first Team among the sources of the run that named the
+// chain; false for none, which skips the step with no_mention_possible. The running engine (makeStep) and the play
+// (play.go) both take it.
+func teamOf(step StepRef, owningTeam int64, sources []groups.PageSource) (int64, string, bool) {
+	team, everyone := step.TeamID, step.Everyone
+	if team == 0 && everyone == "" {
+		team = owningTeam
+	}
+	if team == 0 && everyone == "" {
+		for _, s := range sources {
+			if s.Kind == groups.PageSourceTeam {
+				team = s.TeamID
+				break
+			}
+		}
+	}
+	return team, everyone, team != 0 || everyone != ""
 }
 
 // StopRules stops the rule runs of the Alert Group groupID that still run (StepPages): its chains stopped or started

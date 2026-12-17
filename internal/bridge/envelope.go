@@ -257,6 +257,17 @@ func mentionsOf(c delivery.Call, i Info) ([]string, []gen.Mention) {
 	return []string{line}, marked(list, line)
 }
 
+// PageOmissions are the public ids a Page reply would leave out for length or name without a marker (C-32.FR-10,
+// FR-11). A play uses the stored body limit and the reply's targets in their sending order. It needs no live info,
+// template or footer to fit the Mention line of a Page.
+func PageOmissions(maxBodyLength int, targets []mentions.Target) []string {
+	var i Info
+	i.Limits.MaxBodyLength = maxBodyLength
+	c := delivery.Call{Loudness: groups.Loud, Targets: targets}
+	_, sent := mentionsOf(c, i)
+	return append(leftOut(c, sent), plainNamed(c)...)
+}
+
 // leftOut are the public ids of the people of the Loud call c who have a marker and whom sent, the Mentions the
 // message carries, lacks: the Mention line left them out for the body's length (C-12.FR-11), and no marker of the
 // footer mentions them. Delivery records them as not delivered (C-28.FR-3); a Quiet call has none. The people without

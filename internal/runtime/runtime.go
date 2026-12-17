@@ -578,6 +578,7 @@ type process struct {
 	mentions     *mentions.Service
 	destinations *destinations.Service
 	testRuns     *destinations.TestRuns
+	chainPlays   *escalation.Player
 	webhooks     *webhooks.Service
 	// requests sends the requests of outgoing webhooks in both modes, renders the Desired state of the template mode
 	// and previews request templates.
@@ -1074,7 +1075,7 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	p.delivery = delivery.New(delivery.Config{OrgID: orgID, Store: p.db.DeliveryStore(), Business: p.clocks.Business,
 		Renderer: delivery.MessageRenderer{Renderer: p.renderer}, Log: p.log,
 		RunbookBase: p.cfg.RunbookBaseURL.String(), Real: p.clocks.Real, Bodies: p.webhooks, Mentions: p.mentions,
-		Requests: p.requests, TeamMentions: p.teams})
+		Requests: p.requests, TeamMentions: p.teams, BridgePageOmissions: bridge.PageOmissions})
 	p.groups.SetRerender(p.delivery.Enqueue)
 	// The dispatcher asks the Maintenance windows whether they keep an Alert Group back after its creation, a move, a
 	// joining Alert or Team and a rise, in its transaction (C-34.FR-6 to FR-9); groups declares the interface and imports
@@ -1236,6 +1237,11 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 			destinations.TypeWebhook: &webhooks.Tester{Adapter: p.requests, Path: interactive, Data: p.renderer,
 				DB: pool},
 		})
+	// Playing the Escalation chains from a Destination reads the chains, Schedules, Notification rules, Account links
+	// and gateway contacts in one read-only transaction of the main pool, by the decisions of the running engine, and
+	// writes, sends and counts nothing (C-42.FR-8, FR-9).
+	p.chainPlays = p.chains.Player(escalation.PlayerConfig{DB: p.db.AccountLinksDB(), OnCalls: p.schedules,
+		Calls: p.calls, Targets: p.delivery, Rules: p.ruleRuns})
 	if p.opts.Development {
 		if err := conns.EnsureDemo(ctx, devmode.ConnectionDemo()); err != nil {
 			return nil, fmt.Errorf("the demo connection: %w", err)
@@ -1327,8 +1333,9 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 		Log:                p.log,
 		Real:               p.clocks.Real,
 		PublicURL:          p.cfg.PublicURL.String(),
-		// The step-by-step tests of the Destinations (C-42).
-		DestinationTestRuns: p.testRuns,
+		// The step-by-step tests of the Destinations and the plays of the Escalation chains from them (C-42).
+		DestinationTestRuns:   p.testRuns,
+		DestinationChainPlays: p.chainPlays,
 	})
 }
 

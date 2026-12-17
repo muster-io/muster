@@ -788,6 +788,9 @@ func TestMentionsLeftOut(t *testing.T) {
 	if o.Kind != delivery.OutcomeOK || !slices.Equal(o.LeftOut, []string{"SRBOB000000001"}) {
 		t.Fatalf("reply %+v", o)
 	}
+	if got := PageOmissions(500, c.Targets); !slices.Equal(got, slices.Concat(o.LeftOut, o.Plain)) {
+		t.Errorf("the play omits %v, the reply leaves out %v and names %v as text", got, o.LeftOut, o.Plain)
+	}
 
 	// The footer's marker mentions Bob, whom the line leaves out.
 	m := rootMessage(t, messages.ColourAcknowledged)
@@ -846,6 +849,9 @@ func TestMentionsPlain(t *testing.T) {
 	o = e.adapter.Reply(t.Context(), c, delivery.Root{MessageID: "m1"}, replyMessage("New Alert: pod i3"))
 	if o.Kind != delivery.OutcomeOK || !slices.Equal(o.Plain, want) || len(o.LeftOut) != 0 {
 		t.Fatalf("reply %+v", o)
+	}
+	if got := PageOmissions(500, c.Targets); !slices.Equal(got, o.Plain) {
+		t.Errorf("the play omits %v, the reply names %v as text", got, o.Plain)
 	}
 
 	c.Loudness, c.Key = groups.Quiet, "pub-"+destPublicID+"-2-1"

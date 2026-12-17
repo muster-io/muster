@@ -31,9 +31,15 @@ import (
 // Calls queues the calls of Pages through Notification gateways, in the dispatcher's transaction:
 // (*gateways.Calls).
 type Calls interface {
+	CallTargets
+	Queue(ctx context.Context, tx gateways.DBTX, p gateways.PageCall) (int64, func(context.Context), error)
+}
+
+// CallTargets reads, in the transaction of its caller, a Notification gateway and the people with a confirmed contact
+// there, without queueing anything: (*gateways.Calls).Target.
+type CallTargets interface {
 	Target(ctx context.Context, tx gateways.DBTX, gatewayID int64, gatewayPublicID string, users []int64) (
 		gateways.CallTarget, error)
-	Queue(ctx context.Context, tx gateways.DBTX, p gateways.PageCall) (int64, func(context.Context), error)
 }
 
 // callStep makes the call step of page on g: its people, the On-call of its Schedule or those it names who may still
@@ -60,8 +66,8 @@ func (p *Pages) callStep(ctx context.Context, tx groups.DBTX, g *groups.Group, p
 	if err != nil {
 		return StepMade{}, err
 	}
-	if !t.Live {
-		return StepMade{Skip: groups.SkipGatewayDeleted}, nil
+	if reason := gatewaySkip(t); reason != "" {
+		return StepMade{Skip: reason}, nil
 	}
 	var made StepMade
 	p.callPages(g, page, t, people, 0, &made)
@@ -84,8 +90,8 @@ func (p *Pages) ruleCall(ctx context.Context, tx groups.DBTX, g *groups.Group, p
 	}
 	// A call is no Mention: it says no "again". Its rule run names the run step it belongs to (C-32.FR-12).
 	page.AgainSeconds, page.Again = 0, false
-	if !t.Live {
-		made.Skips = append(made.Skips, groups.StepSkip{ChainEntry: page.ChainEntry, Reason: groups.SkipGatewayDeleted,
+	if reason := gatewaySkip(t); reason != "" {
+		made.Skips = append(made.Skips, groups.StepSkip{ChainEntry: page.ChainEntry, Reason: reason,
 			Person: &groups.PagedUser{ID: c.User}})
 		return nil
 	}
@@ -100,9 +106,9 @@ func (p *Pages) ruleCall(ctx context.Context, tx groups.DBTX, g *groups.Group, p
 func (p *Pages) callPages(g *groups.Group, page groups.StepPage, t gateways.CallTarget, people []int64, ruleRun int64,
 	made *StepMade) {
 	for _, u := range people {
-		if !slices.Contains(t.Callable, u) {
+		if reason := contactSkip(t, u); reason != "" {
 			made.Skips = append(made.Skips, groups.StepSkip{ChainEntry: page.ChainEntry,
-				Reason: groups.SkipNoConfirmedContact, Person: &groups.PagedUser{ID: u}})
+				Reason: reason, Person: &groups.PagedUser{ID: u}})
 			continue
 		}
 		call := page
@@ -110,6 +116,24 @@ func (p *Pages) callPages(g *groups.Group, page groups.StepPage, t gateways.Call
 		call.Call = &groups.StepCall{Gateway: t.Gateway, Queue: p.queue(g.ID, u, t.Gateway.ID, page.Run, ruleRun)}
 		made.Pages = append(made.Pages, call)
 	}
+}
+
+// gatewaySkip is why no call goes through the gateway of t: deleted, or no Notification gateway any more
+// (gateway_deleted); empty while it is one. contactSkip is why the person user is not called through it: no confirmed
+// contact there (no_confirmed_contact). The running engine (callStep, ruleCall, callPages) and the play (play.go) both
+// take them (C-32.FR-14, C-31.FR-3).
+func gatewaySkip(t gateways.CallTarget) string {
+	if !t.Live {
+		return groups.SkipGatewayDeleted
+	}
+	return ""
+}
+
+func contactSkip(t gateways.CallTarget, user int64) string {
+	if !slices.Contains(t.Callable, user) {
+		return groups.SkipNoConfirmedContact
+	}
+	return ""
 }
 
 // queue is the StepCall.Queue of a call of the person user through the gateway on the Alert Group group, with the stop
