@@ -51,7 +51,7 @@ func TestPlaySource(t *testing.T) {
 		{"a Destination without a Route", "DSAAAAAAAAAAA3", Source{Kind: SourceExample}, "critical",
 			PlaySource{Level: "critical"}},
 	} {
-		got, err := e.s.PlaySource(t.Context(), c.id, c.src, c.severity)
+		got, err := e.s.playSource(t.Context(), c.id, c.src, c.severity)
 		if err != nil || got != c.want {
 			t.Errorf("%s: %+v %v, want %+v", c.name, got, err, c.want)
 		}
@@ -66,29 +66,29 @@ func TestPlaySource(t *testing.T) {
 func TestPlaySourceRefusals(t *testing.T) {
 	e := newTestEnv(t)
 	example := Source{Kind: SourceExample}
-	if _, err := e.s.PlaySource(t.Context(), "DSAAAAAAAAAAZZ", example, ""); !errors.Is(err, ErrNotFound) {
+	if _, err := e.s.playSource(t.Context(), "DSAAAAAAAAAAZZ", example, ""); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown destination: %v", err)
 	}
-	if _, err := e.s.PlaySource(t.Context(), "DSAAAAAAAAAAA1", example, "major"); fieldPointer(err) !=
+	if _, err := e.s.playSource(t.Context(), "DSAAAAAAAAAAA1", example, "major"); fieldPointer(err) !=
 		pointerSeverity {
 		t.Errorf("severity: %v", err)
 	}
 	other := Source{Kind: SourceAlertGroup, AlertGroupID: "AGAAAAAAAAAA22"}
-	if _, err := e.s.PlaySource(t.Context(), "DSAAAAAAAAAAA1", other, ""); fieldPointer(err) != pointerSourceGroup {
+	if _, err := e.s.playSource(t.Context(), "DSAAAAAAAAAAA1", other, ""); fieldPointer(err) != pointerSourceGroup {
 		t.Errorf("an Alert Group of another Route: %v", err)
 	}
-	if _, err := e.s.PlaySource(t.Context(), "DSAAAAAAAAAAA1", Source{Kind: "nope"}, ""); fieldPointer(err) !=
+	if _, err := e.s.playSource(t.Context(), "DSAAAAAAAAAAA1", Source{Kind: "nope"}, ""); fieldPointer(err) !=
 		pointerSourceKind {
 		t.Errorf("a kind: %v", err)
 	}
 	for _, id := range []string{"", "invalid", "AGAAAAAAAAAA23"} {
 		src := Source{Kind: SourceAlertGroup, AlertGroupID: id}
-		if _, err := e.s.PlaySource(t.Context(), "DSAAAAAAAAAAA1", src, ""); fieldPointer(err) != pointerSourceGroup {
+		if _, err := e.s.playSource(t.Context(), "DSAAAAAAAAAAA1", src, ""); fieldPointer(err) != pointerSourceGroup {
 			t.Errorf("source %q: %v", id, err)
 		}
 	}
 	e.store.fail["GetPlaySource"] = errBoom
-	if _, err := e.s.PlaySource(t.Context(), "DSAAAAAAAAAAA1", other, ""); !errors.Is(err, errBoom) {
+	if _, err := e.s.playSource(t.Context(), "DSAAAAAAAAAAA1", other, ""); !errors.Is(err, errBoom) {
 		t.Errorf("source query: %v", err)
 	}
 }
