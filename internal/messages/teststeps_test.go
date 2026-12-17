@@ -253,3 +253,33 @@ func TestWouldMentionLine(t *testing.T) {
 		t.Errorf("nobody %q", got)
 	}
 }
+
+func TestTestStepWithoutAttachments(t *testing.T) {
+	for _, kind := range []string{"attached", "main", "resolved with"} {
+		t.Run(kind, func(t *testing.T) {
+			base := source("firing", 2)
+			switch kind {
+			case "attached":
+				base.AttachedTo = &MainRef{Number: 12, Title: "Latency"}
+			case "main":
+				base.AttachedNumbers, base.AttachedCount = []int64{21}, 1
+			case "resolved with":
+				base.Status, base.ResolvedWith = ColourResolved, 12
+			}
+			original := *base
+			for _, step := range TestRunSteps {
+				src, err := TestStepSource(base, step, TestPeople{Runner: "Anna"}, "warning", t0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if src.AttachedTo != nil || src.AttachedNumbers != nil || src.AttachedCount != 0 || src.ResolvedWith != 0 {
+					t.Fatalf("%s inherited the source's attachment", step)
+				}
+			}
+			if base.AttachedTo != original.AttachedTo || !slices.Equal(base.AttachedNumbers, original.AttachedNumbers) ||
+				base.AttachedCount != original.AttachedCount || base.ResolvedWith != original.ResolvedWith {
+				t.Error("the source changed")
+			}
+		})
+	}
+}

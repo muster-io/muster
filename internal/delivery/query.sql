@@ -869,6 +869,21 @@ UPDATE thread_replies
 SET state = 'dropped', lease_owner = NULL, lease_until = NULL
 WHERE org_id = @org_id AND delivery_id = @delivery_id AND state IN ('collecting', 'pending');
 
+-- DropOnAttach runs after EnsureDelivery locked the delivery. End its batching window and drop its waiting replies
+-- in the transaction of Attach, before a Detach could make them eligible again (C-37.FR-7, FR-10). Earlier replies
+-- of Attach and Detach still go out unless a Maintenance window keeps it back (C-34.FR-11). The worker settles
+-- Pages whose last reply this drops through ListEndedPages.
+-- name: DropOnAttach :exec
+WITH reset AS (
+    UPDATE deliveries d
+    SET thread_batch_until = NULL
+    WHERE d.org_id = @org_id AND d.id = @delivery_id AND d.thread_batch_until IS NOT NULL
+)
+UPDATE thread_replies r
+SET state = 'dropped', lease_owner = NULL, lease_until = NULL
+WHERE r.org_id = @org_id AND r.delivery_id = @delivery_id AND r.state IN ('collecting', 'pending')
+  AND (@kept_back::boolean OR r.event NOT IN ('attached', 'detached'));
+
 -- DropPageReplies drops the Thread replies of Pages of a delivery that are still to be sent, which wait for a Root
 -- message whose Publication ended Not delivered (C-32.FR-10), and returns their Pages; the other replies keep waiting
 -- for a later Publication (C-11.FR-10).

@@ -96,6 +96,8 @@ func TestStepSource(base *Source, step string, p TestPeople, severity string, no
 	lang := language(src.Route.Language)
 	src.SeverityLevel = severity
 	src.FooterUsers, src.Assignees, src.ChainsStopped, src.Unclaimed = nil, nil, false, false
+	// Each step simulates a group living on its own. An attachment of the source would hide its buttons.
+	src.AttachedTo, src.AttachedNumbers, src.AttachedCount, src.ResolvedWith = nil, nil, 0, 0
 	src.ReopenCount, src.ResolveReason, src.ResolvedByKind = 0, "", ""
 	src.Owner, src.SnoozedBy, src.ResolvedBy, src.SnoozeUntil, src.SnoozeNoEnd = "", "", "", nil, false
 	first, second := testAlerts(base, now)

@@ -396,6 +396,29 @@ func TestAttachMessages(t *testing.T) {
 		t.Logf("mattermost line: %q / %q", a.Title, a.Text)
 	})
 
+	t.Run("a test run from the attached alert group", func(t *testing.T) {
+		e := e.on(t)
+		a := e.api.do(http.MethodPost, "/api/v1/destinations/"+e.mmDest+"/test-runs",
+			fmt.Sprintf(`{"source":{"kind":"alert_group","alert_group_id":%q}}`, ga))
+		if a.status != http.StatusCreated {
+			t.Fatalf("start a test run: HTTP %d", a.status)
+		}
+		var run testRun
+		decode(t, a, &run)
+		if len(run.Steps) != 1 || len(run.Steps[0].Buttons) == 0 {
+			t.Fatal("the simulated firing message has no buttons")
+		}
+		if !slices.ContainsFunc(e.posts(), func(p mmPost) bool {
+			return p.RootID == "" && p.ChannelID == fakemattermost.ChannelAlerts && len(p.Attachments) == 1 &&
+				strings.HasPrefix(p.Attachments[0].Title, "🧪 Test message · ") && len(p.Attachments[0].Actions) != 0
+		}) {
+			t.Error("no Mattermost Test message with buttons")
+		}
+		if a := e.mmPost(attRoot.ID, linked(line, gm)); len(a.Actions) != 0 {
+			t.Error("a test run added buttons to the attached line")
+		}
+	})
+
 	t.Run("presses on the main alert group", func(t *testing.T) {
 		e := e.on(t)
 		edits := len(e.calls(http.MethodPut, "/api/v4/posts/"+attRoot.ID+"/patch"))

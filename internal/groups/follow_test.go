@@ -839,3 +839,32 @@ func TestFollowLeavesTheMainAlertGroup(t *testing.T) {
 		t.Errorf("the main alert group rose: %v", h.events(p.m))
 	}
 }
+
+// A second alertname can change the main Alert Group's title without a status change (C-37.FR-7).
+func TestAttachedLineFollowsTitle(t *testing.T) {
+	h := newHarness(t)
+	h.people()
+	first := h.alert(3, "info", map[string]string{"alertname": "Latency", "cluster": "main"})
+	other := h.alert(2, "warning", map[string]string{"alertname": "Error", "cluster": "g"})
+	h.changes(t, ingest.ChangeFired, first, other)
+	m, g := h.groupOf(t, first), h.groupOf(t, other)
+	h.publish(t, m, t0)
+	h.publish(t, g, t0)
+	h.ok(t)(h.svc.Attach(t.Context(), bobAttacher, g.PublicID, m.PublicID))
+	var lines int
+	h.svc.SetRerender(func(_ context.Context, _ DBTX, r Rendering) error {
+		if r.Group.ID == g.ID {
+			lines++
+			if !r.Attached || !r.Configuration || len(r.Events) != 0 || r.Releases {
+				t.Error("the change of title did more than refresh the attached line")
+			}
+		}
+		return nil
+	})
+	for _, name := range []string{"Other", "Third"} {
+		h.changes(t, ingest.ChangeFired, h.alert(3, "info", map[string]string{"alertname": name, "cluster": "main"}))
+		if m.Title != "cluster=main" || lines != 1 {
+			t.Fatalf("after %s: title %q, %d attached line renders", name, m.Title, lines)
+		}
+	}
+}

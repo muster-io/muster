@@ -1942,6 +1942,19 @@ func (f *fakeDB) MarkDeletedInMessenger(_ context.Context, arg dbgen.MarkDeleted
 	return 1, nil
 }
 
+func (f *fakeDB) DropOnAttach(_ context.Context, arg dbgen.DropOnAttachParams) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("DropOnAttach"); err != nil {
+		return err
+	}
+	f.delivery(arg.DeliveryID).batchUntil = nil
+	f.dropReplies(func(r *fakeReply) bool {
+		return r.delivery == arg.DeliveryID && (arg.KeptBack || r.event != "attached" && r.event != "detached")
+	})
+	return nil
+}
+
 func (f *fakeDB) DropPendingReplies(_ context.Context, arg dbgen.DropPendingRepliesParams) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

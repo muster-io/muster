@@ -702,11 +702,11 @@ func heldBack(r groups.Rendering, created bool, t target) bool {
 	return t.had == nil || !t.had.Delivered || ended(t.had.State)
 }
 
-// startsMaintenance reports whether the rendering records maintenance_started: Maintenance windows start to keep the
-// Alert Group back with it, so that the Thread replies queued before and still to be sent are dropped (C-34.FR-11).
-func startsMaintenance(r groups.Rendering) bool {
+// records reports whether this change records the event, as distinct from a later change while the Alert Group
+// stays attached or kept back.
+func records(r groups.Rendering, event groups.Event) bool {
 	return slices.ContainsFunc(r.Events, func(e groups.Recorded) bool {
-		return e.Event == groups.EventMaintenanceStarted
+		return e.Event == event
 	})
 }
 
@@ -910,7 +910,12 @@ func (s *Service) enqueue(ctx context.Context, q queries, r groups.Rendering, d 
 	if err != nil {
 		return fmt.Errorf("create the delivery of alert group #%d to %s: %w", g.Number, d.PublicID, err)
 	}
-	if r.KeptBack && !row.Inserted && startsMaintenance(r) {
+	if !row.Inserted && r.Attached && records(r, groups.EventAttached) {
+		if err := q.DropOnAttach(ctx, dbgen.DropOnAttachParams{OrgID: s.orgID, DeliveryID: row.ID,
+			KeptBack: r.KeptBack && !r.Releases}); err != nil {
+			return fmt.Errorf("drop the thread replies on attaching alert group #%d in %s: %w", g.Number, d.PublicID, err)
+		}
+	} else if !row.Inserted && r.KeptBack && records(r, groups.EventMaintenanceStarted) {
 		if err := q.DropDeliveryReplies(ctx, dbgen.DropDeliveryRepliesParams{OrgID: s.orgID,
 			DeliveryIds: []int64{row.ID}}); err != nil {
 			return fmt.Errorf("drop the thread replies of the kept-back alert group #%d in %s: %w", g.Number,

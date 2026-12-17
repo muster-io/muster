@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
@@ -1144,7 +1143,7 @@ func (w *Worker) prepare(ctx context.Context, org, id int64, win *editWindow) (a
 					return err
 				}
 			}
-			loud, ms := publicationLoudness(a.row.PublicationLoud, row.StormID.Valid)
+			loud, ms := a.publicationLoudness()
 			if a.resolved, err = w.targets(ctx, tx, org, d, row.AlertGroupID, row.StormID.Int64, 0, loud,
 				ms); err != nil {
 				return err
@@ -1201,17 +1200,20 @@ func unpublished(row dbgen.GetLeasedDeliveryRow) bool {
 // new_alert_group, and with storm_started when it is a Storm summary whose Route lists storm_started as it is made
 // (C-28.FR-7, C-36.FR-2 to FR-4, prepare); Quiet otherwise — in a Destination added to the Route, after a Storm, late,
 // published again after a deletion, recovered while not firing, or made Quiet by the Route's Loud events
-// (C-11.FR-6, FR-11, FR-13, FR-14, FR-19, C-36.FR-3).
-func publicationLoudness(loud pgtype.Bool, summary bool) (groups.Loudness, []groups.Mention) {
+// (C-11.FR-6, FR-11, FR-13, FR-14, FR-19, C-36.FR-3). The line of an attached Alert Group is always Quiet (C-37.FR-7).
+// Use the very message about to be sent, both when resolving Mentions and when calling the adapter: an Attach can
+// overtake a Loud Publication and a recovery can set publication_loud again while it is attached.
+func (a attempt) publicationLoudness() (groups.Loudness, []groups.Mention) {
+	loud := a.row.PublicationLoud
 	switch {
-	case summary && loud.Valid && loud.Bool:
+	case a.message.Attached || !loud.Valid || !loud.Bool:
+		return groups.Quiet, nil
+	case a.row.StormID.Valid:
 		r := deliveryEvent(DeliveryStormSummary)
 		return r.Loudness, r.Mentions
-	case loud.Valid && loud.Bool:
-		r := deliveryEvent(DeliveryAfterRecovery)
-		return r.Loudness, r.Mentions
 	}
-	return groups.Quiet, nil
+	r := deliveryEvent(DeliveryAfterRecovery)
+	return r.Loudness, r.Mentions
 }
 
 // call makes the adapter call of a prepared delivery outside any transaction and records its outcome; a markup the
@@ -1229,7 +1231,7 @@ func (w *Worker) call(ctx context.Context, org int64, a attempt) error {
 	c := Call{Class: outbound.ClassDelivery, Destination: a.destination, Loudness: groups.Quiet}
 	kind := a.kind()
 	if a.publication && !a.row.DesiredRetire {
-		c.Loudness, c.Mentions = publicationLoudness(a.row.PublicationLoud, a.row.StormID.Valid)
+		c.Loudness, c.Mentions = a.publicationLoudness()
 		c.Targets = a.resolved.Targets
 	}
 	if a.republish {

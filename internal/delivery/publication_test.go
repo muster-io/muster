@@ -638,6 +638,44 @@ func TestReleaseStatus(t *testing.T) {
 	}
 }
 
+// TestAttachedPublication is C-37.FR-7 when the creation was Loud and the Attach overtakes the first Publication.
+// Neither the original decision nor the recovery of a Broken Destination may give the line Mentions.
+func TestAttachedPublication(t *testing.T) {
+	for _, name := range []string{"pending", "recovery", "urgent during a storm"} {
+		t.Run(name, func(t *testing.T) {
+			e, d := pending(t)
+			m := &fakeMentioner{}
+			e.w.Mentions = m
+			if !d.loud.Bool {
+				t.Fatal("the creation was not Loud")
+			}
+			switch name {
+			case "recovery":
+				e.breakDest(destMM, "503")
+			case "urgent during a storm":
+				d.heldBy = 1
+			}
+			g := e.group(groups.StatusFiring, "Attached to #1 main")
+			e.renderAttach(t, g, true, false, false, attachEvent(2, groups.EventAttached))
+			if name == "urgent during a storm" {
+				e.round(t)
+				if len(e.rec.Calls()) != 0 {
+					t.Fatal("published during the Storm")
+				}
+				g.Urgent = true
+				e.renderAttach(t, g, true, false, false, groups.Recorded{Seq: 3, Event: groups.EventUrgencyRaised,
+					Variant: groups.VariantRemovesNone, Loudness: groups.Quiet})
+			}
+			e.business.Advance(delivery.BrokenProbeInterval)
+			e.round(t)
+			if p := e.publications(); len(p) != 1 || !p[0].Message.Attached || p[0].Loudness != groups.Quiet ||
+				len(p[0].Mentions) != 0 || len(p[0].Targets) != 0 || len(m.reqs) != 0 {
+				t.Errorf("the line was not published Quietly: %+v, requests %+v", p, m.reqs)
+			}
+		})
+	}
+}
+
 // TestReleaseOfAnAttachedAlertGroup is C-37.FR-7 and C-37.AC-13 at the release: an attached Alert Group kept back with
 // its main Alert Group and never published is published, when its main Alert Group stops being kept back, as its line,
 // Quietly — its maintenance_ended is Quiet as every event of an attached Alert Group — while the line of one published

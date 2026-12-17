@@ -74,6 +74,40 @@ func (l *live) replyOf(t *testing.T, public, event string) string {
 	return loudness + "/" + strings.Join(ms, ",")
 }
 
+// TestIntegrationAttachedPublication is C-37.FR-7 when an Attach overtakes a Loud first Publication. Both the
+// Destination ready to publish and the one that recovers later publish the line Quietly.
+func TestIntegrationAttachedPublication(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupLive(t, s)
+		l.attach(t, l.dests[0], l.dests[1])
+		l.fire(t, "main", "Main/a")
+		l.round(t, l.a)
+		l.rec.Reset()
+		l.brk(t, l.dests[1])
+		l.fire(t, "waiting", "Waiting/a")
+		waiting := l.group(t, "Waiting")
+		if got := l.entryOf(t, waiting, "created"); got != "loud/new_alert_group" {
+			t.Fatalf("created %s", got)
+		}
+		caller := l.alice
+		caller.Permissions = append(caller.Permissions, groups.PermissionAttach)
+		if _, err := l.groups.Attach(t.Context(), caller, waiting, l.group(t, "Main")); err != nil {
+			t.Fatal(err)
+		}
+		l.round(t, l.a)
+		l.probe(t)
+		pubs := only(l.rec.Calls(), deliverytest.MethodPublish)
+		if len(pubs) != 2 || pubs[0].Destination.ID != l.dests[0] || pubs[1].Destination.ID != l.dests[1] {
+			t.Fatalf("publications %+v, log %s", pubs, l.log)
+		}
+		for _, p := range pubs {
+			if !p.Message.Attached || p.Loudness != groups.Quiet || len(p.Mentions) != 0 || len(p.Targets) != 0 {
+				t.Errorf("the line in %s %+v", p.Destination.PublicID, p)
+			}
+		}
+	})
+}
+
 // TestIntegrationLoudAndQuiet is C-36.FR-2 to FR-5, C-36.AC-2, AC-4 and AC-9 through the dispatcher and delivery on
 // PostgreSQL, the Loud events read with the Route's policy (GetRoutePolicy, LockRoutes, GetRouteDelivery,
 // GetStormLoudEvents, RecoverUnpublished):

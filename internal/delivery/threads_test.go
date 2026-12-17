@@ -474,10 +474,9 @@ func (f *fakeDB) ReminderReached(_ context.Context, arg dbgen.ReminderReachedPar
 	return sent || delivered, nil
 }
 
-// TestRepliesOfAnAttachedAlertGroup is C-37.FR-7, FR-10 and C-37.AC-7 in the worker: a Reminder, an ack timeout notice
-// and new Alerts batched before an Attach, still to be sent when it commits, are dropped when the worker finds the
-// Alert Group attached and never sent, while the reply of the Attach is; once it is detached, its replies are sent
-// again. A failed drop is the reply's failure, attempted again.
+// TestRepliesOfAnAttachedAlertGroup is C-37.FR-7, FR-10 and C-37.AC-7 in the worker. A Reminder and an ack timeout
+// notice still waiting at Attach are dropped without a call, while the reply of the Attach goes out. The worker also
+// drops a reply it finds still queued on an attached Alert Group, retrying a failed drop.
 func TestRepliesOfAnAttachedAlertGroup(t *testing.T) {
 	e := published(t)
 	tokens := e.db.calls["TakeTokens"]
@@ -487,10 +486,7 @@ func TestRepliesOfAnAttachedAlertGroup(t *testing.T) {
 		Mentions: []groups.Mention{groups.MentionAckTimeout}})
 	e.renderAttach(t, e.group(groups.StatusAcknowledged, "Attached to #1 main"), true, false, false,
 		attachEvent(4, groups.EventAttached))
-	// The replies of a delivery are claimed one after another, one per round.
-	for range 3 {
-		e.round(t)
-	}
+	e.round(t)
 	if r := e.replies(); len(r) != 1 || textOf(r[0]) != "#7 attached" {
 		t.Fatalf("replies of the attached alert group %+v, %s", r, callMethods(e.rec.Calls()))
 	}
@@ -500,8 +496,8 @@ func TestRepliesOfAnAttachedAlertGroup(t *testing.T) {
 		}
 	}
 	// The dropped replies took no token: the edit of the Root message and the reply of the Attach did.
-	if e.db.calls["DropLeasedReply"] != 2 || e.db.calls["TakeTokens"]-tokens != 2 {
-		t.Errorf("dropped %d, tokens taken %d", e.db.calls["DropLeasedReply"], e.db.calls["TakeTokens"]-tokens)
+	if e.db.calls["DropLeasedReply"] != 0 || e.db.calls["TakeTokens"]-tokens != 2 {
+		t.Errorf("dropped by the worker %d, tokens taken %d", e.db.calls["DropLeasedReply"], e.db.calls["TakeTokens"]-tokens)
 	}
 	e.rec.Reset()
 	e.renderAttach(t, e.group(groups.StatusAcknowledged, "a"), true, false, false, attachEvent(5, groups.EventDetached))
@@ -520,6 +516,12 @@ func TestRepliesOfAnAttachedAlertGroup(t *testing.T) {
 	last := e.db.replies[len(e.db.replies)-1]
 	if len(e.replies()) != 0 || last.state != "pending" || !strings.Contains(e.log.String(), "boom") {
 		t.Errorf("a failed drop: %+v, %s", last, callMethods(e.rec.Calls()))
+	}
+	delete(e.db.fail, "DropLeasedReply")
+	e.real.Advance(delivery.Lease)
+	e.round(t)
+	if len(e.replies()) != 0 || last.state != "dropped" || last.owner != "" {
+		t.Errorf("the retried drop: %+v, %s", last, callMethods(e.rec.Calls()))
 	}
 }
 

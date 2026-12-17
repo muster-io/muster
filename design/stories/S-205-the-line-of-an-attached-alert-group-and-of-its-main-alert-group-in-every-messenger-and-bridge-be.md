@@ -8,6 +8,8 @@ depends_on: [S-203, S-126, S-168, S-113, S-081, S-075, S-100, S-067, S-204, S-24
 covers: [C-37.FR-1, C-37.FR-7, C-37.FR-8, C-37.FR-10, C-37.FR-11, C-37.FR-15, C-37.AC-1, C-37.AC-5, C-37.AC-6, C-37.AC-7, C-37.AC-8, C-37.AC-13, C-09.FR-14, C-09.FR-22]
 files_touched:
   - internal/messages/message.go
+  - internal/messages/teststeps.go
+  - internal/messages/teststeps_test.go
   - internal/messages/default.go
   - internal/messages/render.go
   - internal/messages/render_test.go
@@ -20,12 +22,15 @@ files_touched:
   - internal/groups/follow_test.go
   - internal/groups/commands.go
   - internal/groups/commands_test.go
+  - internal/groups/maintenance.go
   - internal/groups/maintenance_test.go
   - internal/delivery/delivery.go
   - internal/delivery/enqueue.go
   - internal/delivery/enqueue_test.go
   - internal/delivery/render_test.go
   - internal/delivery/publication_test.go
+  - internal/delivery/loudness_integration_test.go
+  - internal/delivery/pages_integration_test.go
   - internal/delivery/threads.go
   - internal/delivery/threads_test.go
   - internal/delivery/worker.go
@@ -127,7 +132,10 @@ issue: 812
   (`maintenance_ended`) follows the change in the same transaction (S-204's `keepBackAfter`). The dispatcher already
   re-renders both Alert Groups of `attached`, `detached`, `alert_group_attached` and `alert_group_detached`;
   `status_followed` changes only the line of the attached Alert Group, since the main Alert Group's line names
-  numbers only, and its resolve ends every attachment, so no other re-render is added. `Table` in `enqueue.go` takes
+  numbers only, and its resolve ends every attachment. When the title of a main Alert Group switches to its Group key
+  (C-09.FR-23), refresh its attached lines Quietly without recording a status change. On the working copy of a
+  Destination test step (`TestStepSource`, C-42.FR-4), clear the references to other Alert Groups and the counts so
+  that the step still shows its own layout and buttons. Leave the real Alert Group unchanged. `Table` in `enqueue.go` takes
   the forms of FR-15 (`FormReplyAndUpdate` for `attached` and `detached`, `FormUpdate` for the other three, whose
   `status_followed` on a resolve renders the Root message of the resolved status) in place of S-202's `FormNothing`. A
   Root message in a Destination reached meanwhile is a Quiet Publication of the line (C-26.FR-5 with C-37.FR-7): its
@@ -138,7 +146,9 @@ issue: 812
   and a Thread reply due for an Alert Group found attached when the worker prepares it — a Reminder, an ack timeout
   notice, an earlier Page, new Alerts batched before the Attach — is dropped there (`GetLeasedReply` reads whether its
   Alert Group is attached; `DropLeasedReply`) and never sent; the replies of `attached` and `detached` are never dropped
-  for that reason.
+  for that reason. An Attach also drops obsolete replies waiting or collecting in the same transaction. A quick
+  Detach before a worker claims one cannot bring it back. A first Publication waiting when the Attach happens, and
+  a Publication on recovery from Broken, deliver the line Quietly even if the original creation was Loud.
 - **Kept back with the main Alert Group** (`enqueue.go`): an attached Alert Group that S-204 keeps back is held as S-192
   holds any kept-back Alert Group, so its line is not published in a Destination where it never was and is edited
   Quietly where it was; at its release, which S-243 makes from the `groups.Rendering` of `maintenance_ended`, the
@@ -241,9 +251,12 @@ attaches `#1288`, which a rise to critical makes reach a critical Destination me
 posted there and no Thread reply "The Maintenance window ended" is sent for `#1288` when the window ends, while its line
 is published Quietly in that Destination then. `TestBridgeAttachedLine` in `test/e2e/bridge_layout_test.go` adds the
 bridge: the `layout` of the line, a press and a Text command on the main Alert Group, `attach` in a Thread, which is no
-Text command, and the Bridge Root message republished past its edit window by the Detach. A Reminder queued before an
-Attach and dropped by the worker is `TestRepliesOfAnAttachedAlertGroup` and `TestIntegrationAttachedLine`, which the
-live check repeats with a queued Reminder row.
+Text command, and the Bridge Root message republished past its edit window by the Detach. The worker drops a Reminder found on an attached Alert Group in `TestRepliesOfAnAttachedAlertGroup`
+and `TestIntegrationAttachedLine`, which the live check repeats with a queued Reminder row. In
+`TestIntegrationAttachDropsReplies`, Attach itself drops the old replies even when Detach comes before the worker.
+`TestIntegrationAttachedPublication` checks the Quiet line of a first Publication still waiting at Attach.
+`TestAttachedLineFollowsTitle` checks a title change alone. In `TestAttachMessages`, a test run from the attached
+Alert Group has buttons while the line in the same channel keeps none.
 
 ## Open questions
 

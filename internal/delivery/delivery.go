@@ -422,6 +422,7 @@ type queries interface {
 	GetRouteDelivery(ctx context.Context, arg dbgen.GetRouteDeliveryParams) (dbgen.GetRouteDeliveryRow, error)
 	ShareRouteMembership(ctx context.Context, arg dbgen.ShareRouteMembershipParams) error
 	EnsureDelivery(ctx context.Context, arg dbgen.EnsureDeliveryParams) (dbgen.EnsureDeliveryRow, error)
+	DropOnAttach(ctx context.Context, arg dbgen.DropOnAttachParams) error
 	SetDesired(ctx context.Context, arg dbgen.SetDesiredParams) (string, error)
 	GetDesiredMessage(ctx context.Context, arg dbgen.GetDesiredMessageParams) (dbgen.GetDesiredMessageRow, error)
 	RefreshDesiredMessage(ctx context.Context, arg dbgen.RefreshDesiredMessageParams) error

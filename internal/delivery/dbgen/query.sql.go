@@ -1344,6 +1344,33 @@ func (q *Queries) DropLeasedReply(ctx context.Context, arg DropLeasedReplyParams
 	return err
 }
 
+const dropOnAttach = `-- name: DropOnAttach :exec
+WITH reset AS (
+    UPDATE deliveries d
+    SET thread_batch_until = NULL
+    WHERE d.org_id = $1 AND d.id = $2 AND d.thread_batch_until IS NOT NULL
+)
+UPDATE thread_replies r
+SET state = 'dropped', lease_owner = NULL, lease_until = NULL
+WHERE r.org_id = $1 AND r.delivery_id = $2 AND r.state IN ('collecting', 'pending')
+  AND ($3::boolean OR r.event NOT IN ('attached', 'detached'))
+`
+
+type DropOnAttachParams struct {
+	OrgID      int64
+	DeliveryID int64
+	KeptBack   bool
+}
+
+// DropOnAttach runs after EnsureDelivery locked the delivery. End its batching window and drop its waiting replies
+// in the transaction of Attach, before a Detach could make them eligible again (C-37.FR-7, FR-10). Earlier replies
+// of Attach and Detach still go out unless a Maintenance window keeps it back (C-34.FR-11). The worker settles
+// Pages whose last reply this drops through ListEndedPages.
+func (q *Queries) DropOnAttach(ctx context.Context, arg DropOnAttachParams) error {
+	_, err := q.db.Exec(ctx, dropOnAttach, arg.OrgID, arg.DeliveryID, arg.KeptBack)
+	return err
+}
+
 const dropPageReplies = `-- name: DropPageReplies :many
 UPDATE thread_replies
 SET state = 'dropped', lease_owner = NULL, lease_until = NULL

@@ -2396,7 +2396,7 @@ func TestEnqueueDetachUnreached(t *testing.T) {
 			}
 			calls := 0
 			if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: c.actor, Events: events,
-				KeptBack: g.KeptBack, Unreached: func() { calls++ }}); err != nil {
+				KeptBack: g.KeptBack, Attached: c.event == groups.EventDetached, Unreached: func() { calls++ }}); err != nil {
 				t.Fatal(err)
 			}
 			if calls != c.want {
@@ -3285,6 +3285,79 @@ func TestEnqueueAttachedReplies(t *testing.T) {
 	}
 }
 
+// TestAttachDropsWaitingReplies is C-37.FR-7 and FR-10 when a Detach follows an Attach before the worker runs.
+// Its Page ends without reaching anyone and the first new Alerts after the Detach open their own batching window.
+func TestAttachDropsWaitingReplies(t *testing.T) {
+	e, settler := pageEnv(t)
+	e.addPage(pageID, dbgen.GetPageReplyRow{StepNumber: 1, Importance: "normal"}, ivanID)
+	g := e.group(groups.StatusFiring, "a")
+	e.enqueue(t, g, groups.System, reminder(2), groups.Recorded{Seq: 3, Event: groups.EventAckTimeout,
+		Loudness: groups.Loud, Mentions: []groups.Mention{groups.MentionAckTimeout}},
+		pagedEvent(4, pageID, groups.PageTarget{DestinationID: destMM, Source: groups.PageSourceRoute,
+			Linked: []int64{ivanID}}),
+		alertsAdded(5, groups.StatusFiring, "first"), alertsAdded(6, groups.StatusFiring, "batch"))
+	old := e.db.replies
+	if len(old) != 5 || old[4].state != "collecting" || e.only(t).batchUntil == nil {
+		t.Fatalf("the replies before Attach %+v", old)
+	}
+	old[0].owner, old[0].until = "r2", e.real.Now().Add(delivery.Lease)
+	e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+		attachEvent(7, groups.EventAttached))
+	for _, r := range old {
+		if r.state != "dropped" || r.owner != "" || !r.until.IsZero() {
+			t.Errorf("after Attach: %s %s by %q", r.event, r.state, r.owner)
+		}
+	}
+	e.renderAttach(t, g, true, false, false, attachEvent(8, groups.EventDetached))
+	e.enqueue(t, g, groups.System, alertsAdded(9, groups.StatusFiring, "after"))
+	e.rounds(t)
+	if got := e.replies(); len(got) != 3 || textOf(got[0]) != "#7 attached" || textOf(got[1]) != "#7 detached" ||
+		textOf(got[2]) != "#7 alerts_added\nafter" {
+		t.Errorf("replies after Detach %+v", got)
+	}
+	if o := settler.outcomes; len(o) != 1 || o[0].Page != pageID || !o[0].Ended || o[0].Delivered ||
+		len(o[0].Reached) != 0 {
+		t.Errorf("the outcome of the dropped Page %+v", o)
+	}
+}
+
+// TestReattachBeforeDelivery keeps the earlier replies of Attach and Detach unless the new main Alert Group is
+// kept back, in which case its Maintenance window drops every reply (C-34.FR-11).
+func TestReattachBeforeDelivery(t *testing.T) {
+	for _, kept := range []bool{false, true} {
+		e := published(t)
+		e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+			attachEvent(2, groups.EventAttached))
+		e.renderAttach(t, e.group(groups.StatusFiring, "a"), true, false, false, attachEvent(3, groups.EventDetached))
+		events := []groups.Recorded{attachEvent(4, groups.EventAttached)}
+		if kept {
+			events = append(events, maintenanceStarted(5))
+		}
+		e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #2 other"), true, kept, false, events...)
+		e.rounds(t)
+		var got, want []string
+		for _, c := range e.replies() {
+			got = append(got, textOf(c))
+		}
+		if !kept {
+			want = []string{"#7 attached", "#7 detached", "#7 attached"}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("kept back %t: replies %v, want %v", kept, got, want)
+		}
+	}
+}
+
+func TestAttachFailsWhenDropFails(t *testing.T) {
+	e := published(t)
+	e.db.fail["DropOnAttach"] = errBoom
+	err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: e.group(groups.StatusFiring, "Attached to #1 main"),
+		Actor: person, Attached: true, Events: []groups.Recorded{attachEvent(2, groups.EventAttached)}})
+	if !errors.Is(err, errBoom) || len(e.db.replies) != 0 {
+		t.Errorf("a failed drop: %v, replies %+v", err, e.db.replies)
+	}
+}
+
 // TestEnqueueAttachReleases is C-37.FR-7 and FR-8 with C-34.FR-11 in Enqueue: while Maintenance windows keep the Alert
 // Group back, the replies of attached and detached are created dropped; a change whose release follows it queues them
 // where the Alert Group has a Root message, which the worker sends, and drops them where it has none, whose first
@@ -3312,9 +3385,17 @@ func TestEnqueueAttachReleases(t *testing.T) {
 	t.Run("never published", func(t *testing.T) {
 		e := newEnv(t)
 		e.renderKeptBack(t, e.group(groups.StatusFiring, "a"), nil, created(), maintenanceStarted(2))
-		e.renderAttach(t, e.group(groups.StatusFiring, "a"), true, true, true, attachEvent(3, groups.EventDetached))
+		g := e.group(groups.StatusFiring, "a")
+		e.renderAttach(t, g, true, true, true, attachEvent(3, groups.EventDetached))
 		if r := e.db.replies; len(r) != 1 || r[0].state != "dropped" {
 			t.Errorf("the detached reply of an alert group never published %+v", r)
+		}
+		e.releaseKeptBack(g)
+		e.enqueue(t, g, groups.System, endedEvent(4, groups.StatusFiring, groups.CauseDetached))
+		e.round(t)
+		if p := e.publications(); len(p) != 1 || p[0].Message.Attached || p[0].Loudness != groups.Loud ||
+			!slices.Equal(p[0].Mentions, []groups.Mention{groups.MentionNewAlertGroup}) {
+			t.Errorf("the first Publication on Detach %+v", p)
 		}
 	})
 }

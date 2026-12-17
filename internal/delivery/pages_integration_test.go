@@ -197,6 +197,69 @@ func TestIntegrationEndedPages(t *testing.T) {
 	})
 }
 
+// TestIntegrationAttachDropsReplies is C-37.FR-7 and FR-10 on PostgreSQL. Attach and Detach twice before the worker
+// can claim a reply. Only their own replies survive and the worker settles the earlier Page through the dispatcher.
+func TestIntegrationAttachDropsReplies(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupLive(t, s)
+		ctx := t.Context()
+		l.fire(t, "main", "Main/a")
+		l.fire(t, "waiting", "Waiting/a")
+		l.round(t, l.a)
+		l.rec.Reset()
+		waiting, main := l.group(t, "Waiting"), l.group(t, "Main")
+		l.fire(t, "waiting", "Waiting/a", "Waiting/b")
+		l.fire(t, "waiting", "Waiting/a", "Waiting/b", "Waiting/c")
+		group := l.enqueueEvent(t, "Waiting", groups.StatusFiring, reminder(90))
+		l.enqueueEvent(t, "Waiting", groups.StatusFiring, groups.Recorded{Seq: 91, Event: groups.EventAckTimeout,
+			Loudness: groups.Loud, Mentions: []groups.Mention{groups.MentionAckTimeout}})
+		alice := l.count(t, `SELECT id FROM users WHERE login = 'alice'`)
+		var page int64
+		if err := l.d.Pool.QueryRow(ctx, `INSERT INTO pages (org_id, alert_group_id, step_number, kind, state,
+			importance, created_at) VALUES ($1, $2, 1, 'mention', 'pending', 'normal', $3) RETURNING id`, l.orgID,
+			group, l.business.Now()).Scan(&page); err != nil {
+			t.Fatal(err)
+		}
+		l.exec(t, `INSERT INTO page_users (org_id, page_id, user_id, outcome) VALUES ($1, $2, $3, 'pending')`,
+			l.orgID, page, alice)
+		l.enqueueEvent(t, "Waiting", groups.StatusFiring, pagedEvent(92, page, groups.PageTarget{
+			DestinationID: l.dests[0], Source: groups.PageSourceRoute, Linked: []int64{alice}}))
+		if l.count(t, `SELECT count(*) FROM thread_replies WHERE alert_group_id = $1 AND state = 'collecting'`,
+			group) != 1 {
+			t.Fatal("no batch of new Alerts waiting for publication")
+		}
+		caller := l.alice
+		caller.Permissions = append(caller.Permissions, groups.PermissionAttach)
+		for range 2 {
+			if _, err := l.groups.Attach(ctx, caller, waiting, main); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := l.groups.Detach(ctx, caller, waiting); err != nil {
+				t.Fatal(err)
+			}
+			if n := l.count(t, `SELECT count(*) FROM thread_replies WHERE alert_group_id = $1
+				AND state = 'dropped' AND lease_owner IS NULL AND lease_until IS NULL`, group); n != 5 {
+				t.Fatalf("%d replies dropped, want the Page, Reminder, ack timeout notice and both replies of new Alerts", n)
+			}
+		}
+		if l.count(t, `SELECT count(*) FROM deliveries WHERE alert_group_id = $1 AND thread_batch_until IS NOT NULL`,
+			group) != 0 {
+			t.Error("the old batching window is still open")
+		}
+		l.a.Pages = l.groups
+		for range 4 {
+			l.round(t, l.a)
+		}
+		if replies := only(l.rec.Calls(), deliverytest.MethodReply); len(replies) != 4 {
+			t.Errorf("replies %+v, want two of Attach and two of Detach", replies)
+		}
+		if n := l.count(t, `SELECT count(*) FROM pages p JOIN page_users u ON u.page_id = p.id WHERE p.id = $1
+			AND p.state = 'not_delivered' AND u.outcome = 'not_delivered'`, page); n != 1 {
+			t.Errorf("the dropped Page did not end as not delivered: %s", l.log)
+		}
+	})
+}
+
 // TestIntegrationDropPageReplies is C-32.FR-10 for DropPageReplies on PostgreSQL (#603): the Page replies of the
 // delivery still to be sent are dropped and their Pages returned, so that ListEndedPages lists them; a reply of no
 // Page keeps waiting, and a Page reply that ended is left as it is.
