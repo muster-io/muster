@@ -714,6 +714,7 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 		return err
 	}
 	from, snoozeEnd, timersBefore := g.Status, snoozeDeadline(g), timerStateOf(g)
+	hadFirstAck := g.FirstAcknowledgedAt != nil
 	kept, followed := keepBackStateOf(g), followStateOf(g)
 	var c change
 	now := d.clock.Now().UTC()
@@ -797,8 +798,9 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 	if err := d.hintUnclaimed(ctx, q, g, timersBefore); err != nil {
 		return err
 	}
-	if from != g.Status {
-		if err := d.statusChanged(ctx, q, g, from, c.reason, actor, after); err != nil {
+	firstAck := !hadFirstAck && g.FirstAcknowledgedAt != nil
+	if from != g.Status || firstAck {
+		if err := d.observeStatus(ctx, q, g, from, c.reason, actor, firstAck, after); err != nil {
 			return err
 		}
 	}
@@ -1135,12 +1137,20 @@ func shareTeams(ctx context.Context, q Queries, ids []int64) error {
 	return nil
 }
 
-// statusChanged counts a status change and logs it once the transaction committed.
-func (d *dispatcher) statusChanged(ctx context.Context, q Queries, g *Group, from Status, reason string, actor Actor,
-	after *committed) error {
+// observeStatus counts and logs a status change once the transaction committed. Acknowledge, Attach and following
+// each observe time to acknowledge on this Alert Group's own Route only when they set its first acknowledgement.
+func (d *dispatcher) observeStatus(ctx context.Context, q Queries, g *Group, from Status, reason string, actor Actor,
+	firstAck bool, after *committed) error {
 	route, err := d.routeIDs(ctx, q, g.RouteID)
 	if err != nil {
 		return err
+	}
+	if firstAck {
+		seconds := max(g.FirstAcknowledgedAt.Sub(g.CreatedAt).Seconds(), 0)
+		after.add(func(context.Context) { metrics.AlertGroupTimeToAck.With(route).Update(seconds) })
+	}
+	if from == g.Status {
+		return nil
 	}
 	number, to, started := g.Number, g.Status, g.CreatedAt
 	resolvedAt := g.LastChangedAt

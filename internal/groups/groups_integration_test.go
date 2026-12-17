@@ -3765,6 +3765,29 @@ func TestIntegrationFollow(t *testing.T) {
 			AND resolved_by_kind = 'system' AND attached_to_id IS NULL`, c3); n != 1 {
 			t.Error("the attached alert group whose alerts resolved is not resolved on its own")
 		}
+		// In one Snapshot all three resolve by their own Alerts. The two attached Alert Groups, one on either
+		// side of the main one's id, each end their attachment before the main one resolves.
+		before := fire("pay", "before", "warning")
+		m4 := fire("db", "m4", "warning")
+		after := fire("pay", "after", "warning")
+		for _, id := range []string{before, after} {
+			if _, err := e.groups.Attach(ctx, ivan, id, m4); err != nil {
+				t.Fatal(err)
+			}
+		}
+		resolved := func(team, pod string) string {
+			return alert("resolved", s1, "alertname", "DiskFull", "team", team, "pod", pod, "severity", "warning")
+		}
+		e.process(t, gk, resolved("db", "m4"), resolved("pay", "after"), resolved("pay", "before"))
+		for _, id := range []string{before, after} {
+			if got := e.events(t, id); !slices.Equal(got, []string{"created", "attached", "resolved"}) {
+				t.Errorf("attached alert group %s recorded %v", id, got)
+			}
+		}
+		if got := e.events(t, m4); !slices.Equal(got, []string{"created", "alert_group_attached",
+			"alert_group_attached", "alert_group_detached", "alert_group_detached", "resolved"}) {
+			t.Errorf("main alert group recorded %v", got)
+		}
 		if n := e.count(t, `SELECT count(*) FROM alert_groups a JOIN alert_groups m ON m.id = a.attached_to_id
 			WHERE m.status = 'resolved' OR a.status = 'resolved'`); n != 0 {
 			t.Errorf("%d attachments outlived a resolve", n)

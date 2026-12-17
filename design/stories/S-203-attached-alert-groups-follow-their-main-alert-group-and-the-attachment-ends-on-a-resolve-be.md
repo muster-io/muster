@@ -60,7 +60,8 @@ issue: 810
 
 - Following: every change of a main Alert Group's status applied to each attached Alert Group in the same transaction as
   a system transition recording `status_followed`, with the first acknowledgement and the guard that following starts no
-  chain, ack timeout or Reminder of its own (C-37.FR-5).
+  chain, ack timeout or Reminder of its own (C-37.FR-5). A first acknowledgement taken by following records
+  `muster_alert_group_time_to_ack_seconds` once after commit on the attached Alert Group's Route.
 - The end of an attachment when either Alert Group resolves, in its three cases, with `resolved_with_id`
   (C-37.FR-6).
 - What an Alert Group does with its own Alerts while attached, and the rule that every event recorded on it is Quiet and
@@ -125,7 +126,9 @@ issue: 810
   Group records `alert_group_detached` for each, since C-37.FR-15 records it whenever an attached Alert Group is
   detached; an attached Alert Group whose own Alerts all resolve is
   resolved by the system through the existing path, the attachment ends and the main Alert Group records
-  `alert_group_detached`. The unresolved or reopened Alert Group never attaches again, since `attached_to_id` is cleared
+  `alert_group_detached`. When a Snapshot resolves both by their own Alerts, the attached Alert Group's own change
+  takes effect first, in either id order. It does not go through an intermediate Detach or restart its timers.
+  The unresolved or reopened Alert Group never attaches again, since `attached_to_id` is cleared
   when the attachment ends; an Unresolve also clears `resolved_with_id`, so that a later resolve of its own counts it on
   its own (C-37.FR-14).
 - **Own Alerts of an attached Alert Group** (`grouping.go`, `transitions.go`): it still takes Alerts by its Route and
@@ -157,9 +160,9 @@ issue: 810
   change the very `Group` that grouping or a walk holds. An Attach or a Detach that commits between the statement's
   snapshot and its locks can still make two transactions take a pair in opposite orders: PostgreSQL ends one of them,
   and it runs again — Snapshot processing in its lane, the Commands up to three times (`commands.go`, as Attach and
-  Detach do), the timers and the walks of `open_group_updates` after their lease; the release of a disabled or deleted
-  Owner (`release.go`) runs in the Admin's transaction of the disable or the delete, which such a deadlock fails with
-  `500` for the Admin to repeat, as any failure of that request. A Snapshot shares up front the Storm of the Route of
+  Detach do), the timers and the walks of `open_group_updates` after their lease. The release of a disabled or deleted
+  Owner (`release.go`) runs in the same transaction as the account change. On a deadlock, Disable or Delete repeats
+  the whole transaction, for up to three attempts, as does Move (S-202). A Snapshot shares up front the Storm of the Route of
   the main Alert Group of an attached one it changes (`grouping.go`, `lockStorms`), which records `alert_group_detached`
   when that one resolves by its own Alerts; the attached Alert Groups that following changes are read only once their
   main one changed, and the re-render shares their Routes' Storms then (`schema.md` §4.9). The tests of

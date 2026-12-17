@@ -706,7 +706,7 @@ func (e *engine) member(c ingest.AlertChange) {
 	}
 }
 
-// apply changes the existing Alert Groups in id order, then creates the new ones.
+// apply changes the existing Alert Groups in dispatchOrder, then creates the new ones.
 func (e *engine) apply(ctx context.Context) error {
 	for _, s := range e.slots {
 		if s.target != 0 {
@@ -724,7 +724,7 @@ func (e *engine) apply(ctx context.Context) error {
 	if err := e.loadMembers(ctx, targets); err != nil {
 		return err
 	}
-	for _, id := range targets {
+	for _, id := range e.dispatchOrder(targets) {
 		g := e.groups[id]
 		before := g.EventSeq
 		policy, err := e.policy(ctx, g.RouteID)
@@ -747,6 +747,36 @@ func (e *engine) apply(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// dispatchOrder keeps id order except that a main Alert Group waits for the last of its attached Alert Groups
+// changed by this Snapshot. Each must process its own Alerts while attached, so that one whose Alerts all resolve
+// ends the attachment itself before the main one can detach it (C-37.FR-6, FR-7). All locks are already held.
+func (e *engine) dispatchOrder(ids []int64) []int64 {
+	if len(ids) < 2 {
+		return ids
+	}
+	last := map[int64]int64{}
+	for _, id := range ids {
+		if m := e.groups[id].AttachedToID; m != nil && *m < id && e.batches[*m] != nil {
+			last[*m] = id
+		}
+	}
+	if len(last) == 0 {
+		return ids
+	}
+	// Attachments are one level deep. Only a main id skipped earlier can be added after an attached one.
+	ordered := ids[:0]
+	for _, id := range ids {
+		if _, waits := last[id]; waits {
+			continue
+		}
+		ordered = append(ordered, id)
+		if m := e.groups[id].AttachedToID; m != nil && last[*m] == id {
+			ordered = append(ordered, *m)
+		}
+	}
+	return ordered
 }
 
 // lockStorms locks the active Storm of every Route whose Alert Groups the transaction changes or creates, in Route id

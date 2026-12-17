@@ -537,28 +537,12 @@ func (s *Service) transact(ctx context.Context, c Caller, cmd Command, publicID 
 				metrics.Commands.With(string(CommandAddNote), transport, string(OutcomeDone)).Inc()
 			})
 		}
-		if a, ok := t.(*acknowledge); ok {
-			if a.unchanged {
-				outcome = OutcomeUnchanged
-			}
-			if a.first {
-				return s.observeTimeToAck(ctx, q, g, &after)
-			}
+		if a, ok := t.(*acknowledge); ok && a.unchanged {
+			outcome = OutcomeUnchanged
 		}
 		return nil
 	})
 	return outcome, after, err
-}
-
-// observeTimeToAck observes muster_alert_group_time_to_ack_seconds once the first acknowledgement committed.
-func (s *Service) observeTimeToAck(ctx context.Context, q Queries, g *Group, after *committed) error {
-	route, err := s.routePublicID(ctx, q, g.RouteID)
-	if err != nil {
-		return err
-	}
-	seconds := max(g.FirstAcknowledgedAt.Sub(g.CreatedAt).Seconds(), 0)
-	after.add(func(context.Context) { metrics.AlertGroupTimeToAck.With(route).Update(seconds) })
-	return nil
 }
 
 // transition is the transition of a Command on the locked Alert Group g, with what it needs to know.
@@ -716,17 +700,16 @@ func clearSnooze(g *Group) {
 		nil, false, false, nil, nil
 }
 
-// acknowledge is Acknowledge by the User user, 0 for a Service account; first is set at the first acknowledgement of
-// the Alert Group and unchanged when the current Owner acknowledges again. Through a Notification gateway (gateway)
-// it has the precondition of C-30.FR-6: an Alert Group that someone owns, the same person included, is refused with
-// owned_by_other and its Owner, so that a call never makes a Takeover.
+// acknowledge is Acknowledge by the User user, 0 for a Service account. It sets unchanged when the current Owner
+// acknowledges again. Through a Notification gateway (gateway) it has the precondition of C-30.FR-6: an Alert Group
+// that someone owns, the same person included, is refused with owned_by_other and its Owner, so that a call never
+// makes a Takeover.
 type acknowledge struct {
 	user      int64
 	bulk      bool
 	gateway   bool
 	now       time.Time
 	orgID     int64
-	first     bool
 	unchanged bool
 }
 
@@ -767,7 +750,7 @@ func (t *acknowledge) apply(ctx context.Context, q Queries, g *Group, c *change)
 	clearSnooze(g)
 	g.Status, g.OwnerUserID, g.AcknowledgedAt = StatusAcknowledged, ptr(t.user), ptr(t.now)
 	if g.FirstAcknowledgedAt == nil {
-		g.FirstAcknowledgedAt, g.FirstAcknowledgedBy, t.first = ptr(t.now), ptr(t.user), true
+		g.FirstAcknowledgedAt, g.FirstAcknowledgedBy = ptr(t.now), ptr(t.user)
 	}
 	c.action = ActionAcknowledged
 	c.add(entry{Event: EventAcknowledged, From: from, To: StatusAcknowledged, OwnerUserID: g.OwnerUserID})

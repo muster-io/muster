@@ -14,6 +14,7 @@ import (
 	auditdb "github.com/muster-io/muster/internal/audit/dbgen"
 	"github.com/muster-io/muster/internal/groups/dbgen"
 	"github.com/muster-io/muster/internal/ingest"
+	"github.com/muster-io/muster/internal/metrics"
 )
 
 func (f *fakeDB) ListAttachedGroups(_ context.Context, arg dbgen.ListAttachedGroupsParams) ([]int64, error) {
@@ -233,6 +234,50 @@ func ackedByBob(t *testing.T, h *harness, p pair) {
 	h.ok(t)(h.svc.Acknowledge(t.Context(), bob, p.m.PublicID))
 }
 
+// TestFollowTimeToAck: the main Alert Group and the one that follows it each observe their first acknowledgement
+// after commit, with their own Route and start time. A Takeover and a later acknowledgement count neither again.
+func TestFollowTimeToAck(t *testing.T) {
+	h := newHarness(t)
+	h.people()
+	const mainRoute, route = "RTFOLLOWAAAAA1", "RTFOLLOWAAAAA2"
+	h.db.routes[2].PublicID, h.db.routes[3].PublicID = mainRoute, route
+	metrics.AlertGroupTimeToAck.With(mainRoute).Reset()
+	metrics.AlertGroupTimeToAck.With(route).Reset()
+	m := h.firing(t, "main")
+	h.clock.Advance(time.Minute)
+	a := h.alert(3, "warning", map[string]string{"cluster": "attached"})
+	h.changes(t, ingest.ChangeFired, a)
+	g := h.groupOf(t, a)
+	h.ok(t)(h.svc.Attach(t.Context(), bobAttacher, g.PublicID, m.PublicID))
+	h.clock.Advance(75 * time.Second)
+	check := func(count, mainSum, sum string) {
+		t.Helper()
+		body := metricsText(t)
+		for _, sample := range []string{`count{route="` + mainRoute + `"} ` + count, `sum{route="` + mainRoute + `"} ` + mainSum,
+			`count{route="` + route + `"} ` + count, `sum{route="` + route + `"} ` + sum} {
+			if !strings.Contains(body, "muster_alert_group_time_to_ack_seconds_"+sample+"\n") {
+				t.Errorf("missing time to ack sample %s", sample)
+			}
+		}
+	}
+	var number int64
+	_, after, err := h.svc.transact(t.Context(), bob, CommandAcknowledge, m.PublicID, args{}, &number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("0", "0", "0")
+	after.run(t.Context())
+	check("1", "135", "75")
+	h.clock.Advance(time.Minute)
+	h.ok(t)(h.svc.Acknowledge(t.Context(), alice, m.PublicID))
+	h.ok(t)(h.svc.Unacknowledge(t.Context(), alice, m.PublicID))
+	h.ok(t)(h.svc.Acknowledge(t.Context(), alice, m.PublicID))
+	if g.FirstAcknowledgedByUserID != i8(bobID) || g.OwnerUserID != i8(owner) || len(h.followed(g)) != 4 {
+		t.Errorf("first by %v, owner %v, events %v", g.FirstAcknowledgedByUserID, g.OwnerUserID, h.events(g))
+	}
+	check("1", "135", "75")
+}
+
 // snoozeFor snoozes g by Bob for d from the clock.
 func (h *harness) snoozeFor(t *testing.T, g *dbgen.LockGroupsRow, d time.Duration) {
 	t.Helper()
@@ -448,6 +493,80 @@ func TestOwnAlertsResolve(t *testing.T) {
 	h.refire(t, ga)
 	if g.Status == "resolved" || g.AttachedToID.Valid {
 		t.Errorf("after the reopen %s attached %v", g.Status, g.AttachedToID)
+	}
+}
+
+// TestOwnAlertsResolveTogether: when a Snapshot resolves both Alert Groups, the attached one resolves by its own
+// Alerts before the main one resolves (C-37.FR-6). Neither id order gives it a Detach or starts its timers over.
+func TestOwnAlertsResolveTogether(t *testing.T) {
+	for _, first := range []string{"main", "attached"} {
+		t.Run(first+" created first", func(t *testing.T) {
+			h := newHarness(t)
+			h.people()
+			h.paging()
+			ma := h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "main"})
+			ga := h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "attached"})
+			if first == "attached" {
+				h.changes(t, ingest.ChangeFired, ga, ma)
+			} else {
+				h.changes(t, ingest.ChangeFired, ma, ga)
+			}
+			m, g := h.groupOf(t, ma), h.groupOf(t, ga)
+			if (m.ID < g.ID) != (first == "main") {
+				t.Fatalf("main id %d, attached id %d", m.ID, g.ID)
+			}
+			h.publish(t, g, t0)
+			h.ok(t)(h.svc.Attach(t.Context(), bobAttacher, g.PublicID, m.PublicID))
+			h.ok(t)(h.svc.Acknowledge(t.Context(), bob, m.PublicID))
+			locked, me, ge := len(h.db.lockOrder), len(h.events(m)), len(h.events(g))
+			clear(h.db.upserts)
+			h.resolve(t, ma, ga)
+			if order := h.db.lockOrder[locked:]; len(order) != 1 || !slices.Equal(order[0], []int64{m.ID, g.ID}) {
+				t.Errorf("locked %v, want the main alert group first", order)
+			}
+			for _, row := range []*dbgen.LockGroupsRow{m, g} {
+				if row.Status != "resolved" || row.ResolvedByKind.String != ResolvedBySystem || row.AttachedToID.Valid ||
+					row.ResolvedWithID.Valid || row.PriorOwnerUserID != i8(bobID) || row.FiringAlertCount != 0 {
+					t.Errorf("#%d: status %s by %s, attached %v with %v, prior owner %v, firing %d", row.Number,
+						row.Status, row.ResolvedByKind.String, row.AttachedToID, row.ResolvedWithID, row.PriorOwnerUserID,
+						row.FiringAlertCount)
+				}
+			}
+			if got := h.events(g)[ge:]; !slices.Equal(got, []string{"resolved"}) {
+				t.Errorf("attached alert group recorded %v", got)
+			}
+			if r := h.only(t, g, EventResolved); r.Loudness.String != "quiet" || len(r.Mentions) != 0 {
+				t.Errorf("resolved %+v", r.InsertTimelineEntryParams)
+			}
+			if got := h.events(m)[me:]; !slices.Equal(got, []string{"alert_group_detached", "resolved"}) {
+				t.Errorf("main alert group recorded %v", got)
+			}
+			if d := h.only(t, m, EventAlertGroupDetached); d.OtherAlertGroupID != i8(g.ID) || d.ActorKind != "system" {
+				t.Errorf("alert_group_detached %+v", d.InsertTimelineEntryParams)
+			}
+			if len(h.db.upserts) != 2 || h.db.upserts[timerKey(m.ID, TimerReopenWindowEnd)] != 1 ||
+				h.db.upserts[timerKey(g.ID, TimerReopenWindowEnd)] != 1 {
+				t.Errorf("timers set %v, want only the two Reopen windows", h.db.upserts)
+			}
+		})
+	}
+}
+
+// TestSnapshotDispatchOrder: only a main Alert Group whose attached ones still have changes moves in the order.
+// An attached Alert Group whose main one has no changes keeps its place.
+func TestSnapshotDispatchOrder(t *testing.T) {
+	e := &engine{groups: map[int64]*Group{}, batches: map[int64]*batch{}}
+	ids := []int64{1, 2, 3, 4, 5, 6, 7}
+	for _, id := range ids {
+		e.groups[id] = &Group{ID: id}
+		e.batchOf(id)
+	}
+	e.groups[3].AttachedToID = ptr(int64(1))
+	e.groups[4].AttachedToID = ptr(int64(2))
+	e.groups[5].AttachedToID = ptr(int64(9))
+	e.groups[7].AttachedToID = ptr(int64(1))
+	if got := e.dispatchOrder(ids); !slices.Equal(got, []int64{3, 4, 2, 5, 6, 7, 1}) {
+		t.Errorf("dispatch order %v", got)
 	}
 }
 

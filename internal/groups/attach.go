@@ -229,14 +229,8 @@ func (s *Service) attach(ctx context.Context, q Queries, c Caller, id int64, mai
 		}
 		t.mainOfMain = &GroupRef{PublicID: r.PublicID, Number: r.Number}
 	}
-	hadFirstAck := g.FirstAcknowledgedAt != nil
 	if err := s.d.dispatch(ctx, q, g, c.actor(), t, after); err != nil {
 		return err
-	}
-	if !hadFirstAck && g.FirstAcknowledgedAt != nil {
-		if err := s.observeTimeToAck(ctx, q, g, after); err != nil {
-			return err
-		}
 	}
 	return s.d.dispatch(ctx, q, m, c.actor(), pairEntry{event: EventAlertGroupAttached,
 		system: SystemAlertGroupAttached, others: []int64{g.ID}}, after)
