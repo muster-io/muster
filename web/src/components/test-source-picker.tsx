@@ -6,15 +6,18 @@
 // Groups by #N or text; the list covers the Alert Groups of the last 7 days (alert_group.list_range) of every status.
 // Without alert-groups:read, or without a Route, only the example is offered. When a test or a preview was refused
 // because the chosen Alert Group is no longer offered, the selector says so under it until another source is chosen.
+// The step-by-step test takes a Severity level beside the source (C-42.FR-1): the source's by default, or one chosen.
 
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import type { TFunction } from "i18next";
 import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { listAlertGroups } from "../api/gen/endpoints/alert-groups/alert-groups";
-import type { AlertGroupStatus, TestSource } from "../api/gen/model";
+import type { AlertGroupStatus, SeverityLevel, TestSource } from "../api/gen/model";
 import { problemText } from "../lib/api";
 import { useCan } from "./app-shell";
+import { severityLabel } from "./integration-alerts";
 import { useDebounced } from "./template-preview";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -44,6 +47,57 @@ const SEARCH_DELAY_MS = 300;
 
 function optionText(g: { number: number; title: string }): string {
   return `#${g.number} ${g.title}`;
+}
+
+/** How a source picked for a run or a play is named once it started: "Example" or "#12 DiskFull". */
+export function sourceText(t: TFunction, source: PickedSource): string {
+  return source.kind === "example" ? t("destinationTest.source.example") : optionText(source);
+}
+
+/** The Severity level of a step-by-step test; "" for the source's own. */
+export type PickedSeverity = SeverityLevel | "";
+
+const SEVERITY_LEVELS: readonly SeverityLevel[] = ["critical", "warning", "info"];
+
+/** The Severity level beside the source: the source's by default, or critical, warning or info. */
+export function SeverityLevelPicker({
+  value,
+  onChange,
+  disabled = false,
+}: {
+  value: PickedSeverity;
+  onChange: (level: PickedSeverity) => void;
+  disabled?: boolean;
+}) {
+  const { t } = useTranslation();
+  const id = useId();
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <Label htmlFor={id}>{t("destinationTest.severity.label")}</Label>
+      <NativeSelect
+        id={id}
+        className="w-full max-w-sm min-w-0"
+        aria-describedby={`${id}-hint`}
+        value={value}
+        disabled={disabled}
+        onChange={(e) => {
+          const picked = SEVERITY_LEVELS.find((level) => level === e.target.value);
+          onChange(picked ?? "");
+        }}
+        data-testid="test-severity-select"
+      >
+        <NativeSelectOption value="">{t("destinationTest.severity.source")}</NativeSelectOption>
+        {SEVERITY_LEVELS.map((level) => (
+          <NativeSelectOption key={level} value={level}>
+            {severityLabel(t, level)}
+          </NativeSelectOption>
+        ))}
+      </NativeSelect>
+      <p id={`${id}-hint`} className="text-sm text-muted-foreground">
+        {t("destinationTest.severity.hint")}
+      </p>
+    </div>
+  );
 }
 
 export function TestSourcePicker({

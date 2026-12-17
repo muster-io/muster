@@ -1321,8 +1321,92 @@
     },
     "responseBody": "Response body",
     "responseStatus": "Response status: {{status}}",
+    "run": {
+      "answer": "Answer",
+      "botCannotPress": {
+        "bridge": "The bridge's bot cannot press its own button: press a button of a Test message in the messenger, or write a Text command in its Thread, to check that presses reach Muster.",
+        "slack": "Slack does not let a bot press its own button: press a button of a Test message in Slack to check that presses reach Muster.",
+        "telegram": "Telegram does not let a bot press its own button: press a button of a Test message in Telegram to check that presses reach Muster."
+      },
+      "buttons": "Buttons: {{labels}}",
+      "end": "End the test",
+      "ending": "Ending…",
+      "ends": {
+        "ended": "The test is ended. Its Test messages stay in the Destination.",
+        "expired": "The test ended after an hour without a step. Its Test messages stay in the Destination.",
+        "finished": "Every step was made, so the test has ended. Its Test messages stay in the Destination."
+      },
+      "failed": "This step failed, so the test stops here: try the step again or end the test.",
+      "hints": {
+        "bridge": "Walks one Test message, marked 🧪, through the life of an Alert Group, one step each time you press “Next”: each step edits the message through the bridge, replies in its Thread, or both, as delivery would, with the saved settings and without sound. No Alert Group changes.",
+        "mattermost": "Walks one Test message, marked 🧪, through the life of an Alert Group, one step each time you press “Next”: each step edits the Root message, replies in its Thread, or both, as delivery would, with the saved settings. The first step also presses the first button of the Test message through the bot. No Alert Group changes.",
+        "slack": "Walks one Test message, marked 🧪, through the life of an Alert Group, one step each time you press “Next”: each step edits the message, replies in its thread, or both, as delivery would, with the saved settings. No Alert Group changes.",
+        "telegram": "Walks one Test message, marked 🧪, through the life of an Alert Group, one step each time you press “Next”: each step edits the channel post, comments in the discussion group, or both, as delivery would, with the saved settings and without sound. No Alert Group changes.",
+        "webhook": "Sends what each step in the life of an Alert Group sends to this outgoing webhook, one step each time you press “Next”, with the saved settings: the event marked as a test in the events mode, the requests its templates build in the template mode. No Alert Group changes."
+      },
+      "inProgress": "Another call was making a step of this test, so nothing was sent. The page read the test again.",
+      "kinds": {
+        "onCall": "On-call",
+        "onCallOf": "On-call of {{team}}",
+        "owner": "Owner",
+        "previousOwner": "previous Owner",
+        "team": "Team {{team}}"
+      },
+      "making": "Making the step…",
+      "mentionsNobody": "A Test message mentions nobody, so that a test notifies nobody's devices: whom a step would mention is written after “Would mention:” as plain text.",
+      "next": "Next: {{step}}",
+      "nobody": "nobody",
+      "nothingSent": "Nothing to send",
+      "notSent": "Not sent",
+      "presses": {
+        "count_one": "{{count}} press has reached Muster.",
+        "count_other": "{{count}} presses have reached Muster.",
+        "item": "A press reached Muster: {{person}}, {{button}}",
+        "none": "No press has reached Muster yet.",
+        "title": "Presses that reached Muster"
+      },
+      "pressNote": "A press on a button of a Test message changes nothing: Muster answers the person that it is a test message, and the press shows under the step whose message was pressed.",
+      "reasons": {
+        "deleted": "deleted",
+        "examplePerson": "an example person of the test",
+        "mentionUnavailable": "this Connection cannot mention it now",
+        "noAccountLink": "has no linked {{messenger}} account",
+        "noOnCall": "nobody is on call now",
+        "noTeamMention": "the Team has no Team mention for this Connection",
+        "noTeams": "the source has no Teams",
+        "notInDiscussionGroup": "is not in the discussion group of the channel"
+      },
+      "replyButtons": "Buttons of the Thread reply: {{labels}}",
+      "requests": {
+        "message": "Root message",
+        "pointerReply": "Link to the new Root message",
+        "replyInThread": "Thread reply",
+        "update": "Edit of the Root message"
+      },
+      "source": "Based on: {{source}} · Severity level: {{level}}",
+      "start": "Start",
+      "starting": "Starting…",
+      "steps": {
+        "acknowledge": "Acknowledge",
+        "created": "Created",
+        "newAlert": "New Alert",
+        "reminder": "Reminder",
+        "resolve": "Resolve",
+        "snooze": "Snooze",
+        "takeover": "Takeover",
+        "unresolve": "Unresolve"
+      },
+      "title": "Step-by-step test",
+      "tryAgain": "Try again",
+      "wouldMention": "Would mention:"
+    },
     "send": "Send test message",
     "sending": "Sending…",
+    "severity": {
+      "hint": "The Severity level of the Test message: the source's, or another one to see how it looks.",
+      "label": "Severity level",
+      "source": "The source's"
+    },
     "slackPressNote": "Slack does not let a bot press its own button, so this test does not check presses. Press a button on the test message: once the press reaches Muster, it answers that nothing was changed.",
     "source": {
       "alertGroups": "Recent Alert Groups",
