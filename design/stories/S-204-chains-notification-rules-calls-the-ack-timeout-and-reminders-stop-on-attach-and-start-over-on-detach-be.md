@@ -295,18 +295,33 @@ window() {
     '{object:{type:"route", id:$id}, start:$start, end:($start | fromdateiso8601 + 1800 | todateiso8601)}')
   curl -fsS -H "$A" "$API/maintenance-windows" --json "$data" | jq -er '.id'
 }
+wait_window() {
+  for _ in $(seq 1 60); do
+    if curl -fsS -H "$A" "$API/alert-groups/$1" | jq -e --arg id "$2" '
+      if $id == "" then .kept_back == false and (.maintenance_windows | length) == 0
+      else .kept_back == true and any(.maintenance_windows[]; .id == $id) end' > /dev/null; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  return 1
+}
 W=$(window "$RDB")
+wait_window "$AG1287" "$W"
 curl -fsS -H "$I" -X POST $API/alert-groups/$AG1288/attach --json "{\"main_alert_group_id\":\"$AG1287\"}" > /dev/null
 curl -fsS -H "$A" $API/alert-groups/$AG1288 | jq -c '{kept_back, w: ([.maintenance_windows[].id] == ["'$W'"])}'   # {"kept_back":true,"w":true}
 curl -fsS -H "$A" "$API/alert-groups/$AG1288/timeline?kind=system&order=asc" | jq -c '[.items[] | {e: .event, l: .loudness, m: .mentions}] | last'
 # {"e":"maintenance_started","l":"quiet","m":[]}
-curl -fsS -X POST $CLK --json '{"advance_seconds": 1860}' > /dev/null; sleep 3                     # the window ends
+curl -fsS -X POST $CLK --json '{"advance_seconds": 1860}' > /dev/null
+wait_window "$AG1287" ""
+wait_window "$AG1288" ""
 curl -fsS -H "$A" $API/alert-groups/$AG1288 | jq -c '{kept_back, chains: [.escalation_chains[] | .state]}'   # {"kept_back":false,"chains":["stopped"]}
 curl -fsS -H "$A" "$API/alert-groups/$AG1288/timeline?kind=system&order=asc" | jq -c '[.items[] | {e: .event, c: .cause, l: .loudness}] | last'
 # {"e":"maintenance_ended","c":"window_ended","l":"quiet"}
 # a window on "payments" only: attached, #1288 stays released; detached, it is kept back by its own Route's window;
 # attached again to #1287, which no window keeps back, it is released with the cause attached
-window "$RPAY" > /dev/null
+P=$(window "$RPAY")
+wait_window "$AG1290" "$P"
 curl -fsS -H "$A" $API/alert-groups/$AG1288 | jq -r .kept_back                                     # false
 curl -fsS -H "$I" -X POST $API/alert-groups/$AG1288/detach > /dev/null
 curl -fsS -H "$A" "$API/alert-groups/$AG1288/timeline?kind=system&order=asc" | jq -c '[.items[] | .event] | last'          # "maintenance_started" (its own window)

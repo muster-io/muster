@@ -1079,6 +1079,12 @@ func assigneesAfterDetach(t *testing.T, s dbtest.Server, deleted bool) {
 		}
 	}
 	reach(pending, petr)
+	// A deleted chain has no public link. The names alone cannot tell which run still has Ivan.
+	if n := e.count(t, `SELECT count(*) FROM alert_group_assignees WHERE org_id = $1 AND alert_group_id = $2
+		AND ((escalation_run_id = $3 AND user_id = $4) OR (escalation_run_id = $5 AND user_id = $6))`,
+		e.orgID, group, dev, ivan, next, petr); n != 2 {
+		t.Fatalf("found %d of the two expected run and user pairs", n)
+	}
 	v, err := e.groups.Get(ctx, g)
 	if err != nil || len(v.Assignees) != 2 || v.Assignees[0].User.Login != "ivan" || v.Assignees[1].User.Login != "petr" {
 		t.Fatalf("after the first reach of the new run %+v, %v", v.Assignees, err)
