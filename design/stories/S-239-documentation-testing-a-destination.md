@@ -33,6 +33,7 @@ files_touched:
   - web/src/components/destination-test-panel.test.tsx
   - web/e2e/screenshots/destination-test.spec.ts
   - web/e2e/docs-links.spec.ts
+  - web/e2e/destination-chain-play.spec.ts
 acceptance:
   - "[C-42.FR-12] Concepts → Testing a Destination, a new page in `mkdocs.yml` after Broken Destinations, describes the Test message of C-16 — what \"Send test message\" sends to each Destination type — and the step-by-step test: how to start it, the eight steps in order and why the Reminder comes right after Acknowledge, that \"Next: {step}\" makes a step only when pressed, and what each step sends to a Mattermost, a Telegram, a Slack, a Bridge and an outgoing webhook Destination in events mode and in template mode."
   - "[C-42.FR-12] The page explains that a Test message sends no Mention and writes names as plain text after \"Would mention:\". The result gives the reason for each entry that would mention nobody. A messenger may still notify people of a Quiet message. A test changes no Alert Group, statistic, metric of Pages or Assignee. Muster never deletes Test messages. The page describes when a run ends (last step, manual end or an hour without a step, `destination_test.idle_timeout`), what a webhook receiver gets marked `test: true` and the Audit log entry for each step that sends."
