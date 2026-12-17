@@ -2159,13 +2159,17 @@ WHERE org_id = @org_id AND id = @id AND state = 'pending';
 -- people by name reached; only the dispatcher writes them, and only while the Alert Group is firing.
 
 -- ListChainAssignees includes previous runs of the same chain on this Alert Group. Once a chain is deleted, its
--- chain_id is null and only the Page's own run matches.
+-- chain_id is null. Use the identity kept at deletion, never a name or two null references.
 -- name: ListChainAssignees :many
 SELECT a.escalation_run_id, a.user_id, a.run_step_seq, a.team_id, a.since
 FROM alert_group_assignees a
 JOIN escalation_runs r ON r.org_id = a.org_id AND r.alert_group_id = a.alert_group_id AND r.id = a.escalation_run_id
 WHERE a.org_id = @org_id AND a.alert_group_id = @alert_group_id
-  AND (a.escalation_run_id = @escalation_run_id OR r.chain_id = sqlc.narg('chain_id'))
+  AND (a.escalation_run_id = @escalation_run_id OR r.chain_id = sqlc.narg('chain_id')
+       OR (r.chain_id IS NULL AND r.sources->0->>'deleted_chain_id' = (
+           SELECT current_run.sources->0->>'deleted_chain_id' FROM escalation_runs current_run
+           WHERE current_run.org_id = @org_id AND current_run.alert_group_id = @alert_group_id
+             AND current_run.id = @escalation_run_id)))
 ORDER BY r.generation, a.user_id;
 
 -- UpsertAssignee makes a person an Assignee of a run, or moves an Assignee to the step that reached them again,

@@ -86,9 +86,17 @@ SET name = @name, description = @description, owning_team_id = sqlc.narg('owning
 WHERE org_id = @org_id AND id = @id;
 
 -- DeleteChain deletes a chain; its steps, their people and the entries of deleted Routes go with it.
+-- Runs keep their sources and steps. Before the foreign key loses the chain, keep its id in the first
+-- source so that a delayed Page can still replace the Assignees of just this chain (C-32.FR-12).
+-- LockChainForDeletion excludes new runs. Clear the reference here so the FK need not update the rows again.
 -- name: DeleteChain :exec
-DELETE FROM escalation_chains
-WHERE org_id = @org_id AND id = @id;
+WITH forgotten AS (
+    UPDATE escalation_runs r
+    SET sources = jsonb_set(r.sources, '{0,deleted_chain_id}', to_jsonb(r.chain_id)), chain_id = NULL
+    WHERE r.org_id = @org_id AND r.chain_id = @id
+)
+DELETE FROM escalation_chains c
+WHERE c.org_id = @org_id AND c.id = @id;
 
 -- ListSteps lists the steps of the chains in their order with what they name: the Schedule with its Team, the Team,
 -- the gateway's Connection with whether it is a Notification gateway now — not deleted, its info declaring the role
@@ -322,7 +330,7 @@ RETURNING id;
 -- name: SetRunSources :exec
 UPDATE escalation_runs
 SET sources = @sources
-WHERE org_id = @org_id AND id = @id;
+WHERE org_id = @org_id AND id = @id AND chain_id IS NOT NULL;
 
 -- StopRuns stops the running runs of an Alert Group with what stopped them; runs that ran out stay as they are.
 -- name: StopRuns :many

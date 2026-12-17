@@ -8,6 +8,8 @@ depends_on: [S-203, S-169, S-155, S-157, S-168, S-242, S-193]
 covers: [C-37.FR-4, C-37.FR-5, C-37.FR-6, C-37.FR-7, C-37.FR-8, C-37.AC-2, C-37.AC-5, C-37.AC-6, C-37.AC-13, C-34.FR-8, C-34.FR-13, C-32.FR-5, C-17.FR-1]
 files_touched:
   - api/openapi.yaml
+  - design/db/schema.md
+  - internal/escalation/query.sql
   - internal/delivery/enqueue.go
   - internal/delivery/enqueue_test.go
   - internal/delivery/footer_integration_test.go
@@ -185,7 +187,9 @@ issue: 811
   Reminder from before Attach. S-205 sends the messages of the same Detach.
 - **Assignees** (C-32.FR-12, C-37.FR-4): an Attach that leaves the Alert Group firing keeps the Assignees. A late
   delivery of the previous run cannot change them while attached or after a restart. The first successful Page of
-  people in a new run replaces the previous Assignees of that chain only.
+  people in a new run replaces the previous Assignees of that chain only. A chain deleted while the Page is in
+  flight leaves its id in the run's sources so that its runs still match each other after the deletion clears
+  their foreign key. This id stays internal and does not restore a link to a deleted chain.
 - **Actor** (`dispatcher.go`, `maintenance.go`): every `maintenance_started` is recorded with Muster as its actor through
   the Transport `system` (`entry.BySystem`, set by `maintenanceStarted.apply`), as C-34.FR-13 says of both events,
   whatever change records it: one that an Attach or a Detach by a person, or a person's move of an Alert Group to
@@ -236,25 +240,29 @@ issue: 811
 
 ```sh
 make dev > dev.log 2>&1 &
-API=localhost:8080/api/v1; CLK=localhost:8082/_dev/clock   # A: Admin; I: Ivan; the Route "payments" has a chain (page ivan, wait 5 min, page the Team) and the fake gateway; #1287 on "databases"
+set -e
+API=localhost:8080/api/v1; CLK=localhost:8082/_dev/clock
+# A and I are the authorization headers of the Admin and Ivan. AG1287, AG1288 and AG1290 hold public ids.
+# Use #1287 on "databases" and #1288 and #1290 on "payments", with a chain that Pages Ivan and waits 5 minutes.
 # #1288 (firing, chain step 1 made, a call queued) is attached to #1287 (firing)
-curl -s -H "$I" -X POST $API/alert-groups/$AG1288/attach -d "{\"main_alert_group_id\":\"$AG1287\"}" > /dev/null
-curl -s -H "$A" "$API/alert-groups/$AG1288" | jq -c '{chains: [.escalation_chains[] | .state], unclaimed}'   # {"chains":["stopped"],"unclaimed":false}
-curl -s -X POST $CLK -d '{"advance_seconds": 3600}' > /dev/null; sleep 3
-curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=escalation&kind=timers&order=asc" | jq -c '[.items[].event]'   # no step, no ack_timeout after the attach
-curl -s 127.0.0.1:18094/_fake/notifications | jq 'length'                                        # the calls made before the attach only (the fake bridge)
+curl -fsS -H "$I" -X POST $API/alert-groups/$AG1288/attach --json "{\"main_alert_group_id\":\"$AG1287\"}" > /dev/null
+curl -fsS -H "$I" -X POST $API/alert-groups/$AG1290/attach --json "{\"main_alert_group_id\":\"$AG1287\"}" > /dev/null
+curl -fsS -H "$A" "$API/alert-groups/$AG1288" | jq -c '{chains: [.escalation_chains[] | .state], unclaimed}'   # {"chains":["stopped"],"unclaimed":false}
+curl -fsS -X POST $CLK --json '{"advance_seconds": 3600}' > /dev/null; sleep 3
+curl -fsS -H "$A" "$API/alert-groups/$AG1288/timeline?kind=escalation&kind=timers&order=asc" | jq -c '[.items[].event]'   # no step, no ack_timeout after the attach
+curl -fsS 127.0.0.1:18094/_fake/notifications | jq 'length'                                        # the calls made before the attach only (the fake bridge)
 psql "$MUSTER_DB" -c "select kind from timers where alert_group_id = (select id from alert_groups where number = 1288)"   # no ack_timeout, reminder or snooze_end row
 # the main Alert Group is acknowledged: the Assignees of #1288 are cleared
-curl -s -H "$I" -X POST $API/alert-groups/$AG1287/acknowledge > /dev/null
-curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=escalation&order=asc" | jq -c '[.items[].event] | last'   # "assignees_changed"
+curl -fsS -H "$I" -X POST $API/alert-groups/$AG1287/acknowledge > /dev/null
+curl -fsS -H "$A" "$API/alert-groups/$AG1288/timeline?kind=escalation&order=asc" | jq -c '[.items[].event] | last'   # "assignees_changed"
 # Unacknowledge of the main Alert Group starts none of #1288's chains
-curl -s -H "$I" -X POST $API/alert-groups/$AG1287/unacknowledge > /dev/null; sleep 1
-curl -s -H "$A" "$API/alert-groups/$AG1288" | jq -c '{status, chains: [.escalation_chains[] | .state]}'   # {"status":"firing","chains":["stopped"]}
+curl -fsS -H "$I" -X POST $API/alert-groups/$AG1287/unacknowledge > /dev/null; sleep 1
+curl -fsS -H "$A" "$API/alert-groups/$AG1288" | jq -c '{status, chains: [.escalation_chains[] | .state]}'   # {"status":"firing","chains":["stopped"]}
 # Detach while the main one is acknowledged: kept acknowledged, Reminders from the Detach
-curl -s -H "$I" -X POST $API/alert-groups/$AG1287/acknowledge > /dev/null
-curl -s -H "$I" -X POST $API/alert-groups/$AG1290/detach | jq -c '{status: .alert_group.status, owner: .alert_group.owner.login}'   # {"status":"acknowledged","owner":"ivan"}
-curl -s -X POST $CLK -d '{"advance_seconds": 14500}' > /dev/null; sleep 3
-curl -s -H "$A" "$API/alert-groups/$AG1290/timeline?kind=timers&order=asc" | jq -c '[.items[].event]'        # ["reminder"]  (first, 4 hours after the Detach)
+curl -fsS -H "$I" -X POST $API/alert-groups/$AG1287/acknowledge > /dev/null
+curl -fsS -H "$I" -X POST $API/alert-groups/$AG1290/detach | jq -c '{status: .alert_group.status, owner: .alert_group.owner.login}'   # {"status":"acknowledged","owner":"ivan"}
+curl -fsS -X POST $CLK --json '{"advance_seconds": 14500}' > /dev/null; sleep 3
+curl -fsS -H "$A" "$API/alert-groups/$AG1290/timeline?kind=timers&order=asc" | jq -c '[.items[].event]'        # ["reminder"]  (first, 4 hours after the Detach)
 # Detach of a firing Alert Group: the first new Page is at step 1
 curl -fsS -H "$I" -X POST $API/alert-groups/$AG1287/unacknowledge > /dev/null
 pages() {
@@ -263,8 +271,13 @@ pages() {
 }
 before=$(pages | jq length)
 curl -fsS -H "$I" -X POST $API/alert-groups/$AG1288/detach | jq -e '.alert_group.status == "firing"'
-# Once the chain worker has run, check the first Page after the previous ones.
-pages | jq -e --argjson before "$before" '.[$before] == 1'
+# Wait for the worker to record a new Page. Never accept a Page from before the Detach.
+for _ in $(seq 1 30); do
+  steps=$(pages)
+  if printf '%s\n' "$steps" | jq -e --argjson n "$before" 'length > $n' >/dev/null; then break; fi
+  sleep 0.2
+done
+printf '%s\n' "$steps" | jq -e --argjson n "$before" '.[$n] == 1'
 ```
 
 `test/e2e/attach_chains_test.go` repeats these checks and adds the Notification rule run and the waiting call dropped on
@@ -275,23 +288,30 @@ Keeping back with the main Alert Group (C-37.AC-13): a window on the Route "data
 minutes; `#1288` of "payments", firing, is attached to it.
 
 ```sh
-W=$(curl -s -H "$A" -X POST $API/maintenance-windows -d '{...the Route "databases", now, +30 min...}' | jq -r .id)
-curl -s -H "$I" -X POST $API/alert-groups/$AG1288/attach -d "{\"main_alert_group_id\":\"$AG1287\"}" > /dev/null
-curl -s -H "$A" $API/alert-groups/$AG1288 | jq -c '{kept_back, w: ([.maintenance_windows[].id] == ["'$W'"])}'   # {"kept_back":true,"w":true}
-curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=system&order=asc" | jq -c '[.items[] | {e: .event, l: .loudness, m: .mentions}] | last'
+# RDB and RPAY are the public ids of the two Routes. Use the development clock for both windows.
+window() {
+  start=$(curl -fsS "$CLK" | jq -r '.now | split(".")[0] | sub("Z$"; "") + "Z"')
+  data=$(jq -n --arg id "$1" --arg start "$start" \
+    '{object:{type:"route", id:$id}, start:$start, end:($start | fromdateiso8601 + 1800 | todateiso8601)}')
+  curl -fsS -H "$A" "$API/maintenance-windows" --json "$data" | jq -er '.id'
+}
+W=$(window "$RDB")
+curl -fsS -H "$I" -X POST $API/alert-groups/$AG1288/attach --json "{\"main_alert_group_id\":\"$AG1287\"}" > /dev/null
+curl -fsS -H "$A" $API/alert-groups/$AG1288 | jq -c '{kept_back, w: ([.maintenance_windows[].id] == ["'$W'"])}'   # {"kept_back":true,"w":true}
+curl -fsS -H "$A" "$API/alert-groups/$AG1288/timeline?kind=system&order=asc" | jq -c '[.items[] | {e: .event, l: .loudness, m: .mentions}] | last'
 # {"e":"maintenance_started","l":"quiet","m":[]}
-curl -s -X POST $CLK -d '{"advance_seconds": 1860}' > /dev/null; sleep 3                     # the window ends
-curl -s -H "$A" $API/alert-groups/$AG1288 | jq -c '{kept_back, chains: [.escalation_chains[] | .state]}'   # {"kept_back":false,"chains":["stopped"]}
-curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=system&order=asc" | jq -c '[.items[] | {e: .event, c: .cause, l: .loudness}] | last'
+curl -fsS -X POST $CLK --json '{"advance_seconds": 1860}' > /dev/null; sleep 3                     # the window ends
+curl -fsS -H "$A" $API/alert-groups/$AG1288 | jq -c '{kept_back, chains: [.escalation_chains[] | .state]}'   # {"kept_back":false,"chains":["stopped"]}
+curl -fsS -H "$A" "$API/alert-groups/$AG1288/timeline?kind=system&order=asc" | jq -c '[.items[] | {e: .event, c: .cause, l: .loudness}] | last'
 # {"e":"maintenance_ended","c":"window_ended","l":"quiet"}
 # a window on "payments" only: attached, #1288 stays released; detached, it is kept back by its own Route's window;
 # attached again to #1287, which no window keeps back, it is released with the cause attached
-curl -s -H "$A" -X POST $API/maintenance-windows -d '{...the Route "payments", now, +30 min...}' > /dev/null
-curl -s -H "$A" $API/alert-groups/$AG1288 | jq -r .kept_back                                     # false
-curl -s -H "$I" -X POST $API/alert-groups/$AG1288/detach > /dev/null
-curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=system&order=asc" | jq -c '[.items[] | .event] | last'          # "maintenance_started" (its own window)
-curl -s -H "$I" -X POST $API/alert-groups/$AG1288/attach -d "{\"main_alert_group_id\":\"$AG1287\"}" > /dev/null
-curl -s -H "$A" "$API/alert-groups/$AG1288/timeline?kind=system&order=asc" | jq -c '[.items[] | {e: .event, c: .cause}] | last'
+window "$RPAY" > /dev/null
+curl -fsS -H "$A" $API/alert-groups/$AG1288 | jq -r .kept_back                                     # false
+curl -fsS -H "$I" -X POST $API/alert-groups/$AG1288/detach > /dev/null
+curl -fsS -H "$A" "$API/alert-groups/$AG1288/timeline?kind=system&order=asc" | jq -c '[.items[] | .event] | last'          # "maintenance_started" (its own window)
+curl -fsS -H "$I" -X POST $API/alert-groups/$AG1288/attach --json "{\"main_alert_group_id\":\"$AG1287\"}" > /dev/null
+curl -fsS -H "$A" "$API/alert-groups/$AG1288/timeline?kind=system&order=asc" | jq -c '[.items[] | {e: .event, c: .cause}] | last'
 # {"e":"maintenance_ended","c":"attached"}
 ```
 

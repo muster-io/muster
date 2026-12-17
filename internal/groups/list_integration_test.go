@@ -990,83 +990,107 @@ func (e *env) settlePage(t *testing.T, group int64, o groups.PageOutcome) {
 
 // TestIntegrationAssigneesAfterDetach is C-32.FR-12 and C-37.FR-4, FR-8 on PostgreSQL. Two chains reached Ivan.
 // A late delivery from a run that ran out before Attach changes neither. Only when its new run reaches Petr
-// does that chain replace Ivan, leaving him an Assignee of the other chain.
+// does that chain replace Ivan, leaving him an Assignee of the other chain, even if both chains were deleted.
 func TestIntegrationAssigneesAfterDetach(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
-		e := setup(t, s)
-		ctx := t.Context()
-		route := e.route(t, "db", "db", "alertname", "pod")
-		const start = "2026-10-07T11:00:00Z"
-		e.process(t, gk, alert("firing", start, "alertname", "DiskFull", "team", "db", "pod", "main"),
-			alert("firing", start, "alertname", "DiskFull", "team", "db", "pod", "a"))
-		g, main := e.groupOf(t, "a"), e.groupOf(t, "main")
-		group := e.groupID(t, g)
-		ivan, petr := e.user(t, "SR0000000000JV", "ivan"), e.user(t, "SR0000000000PE", "petr")
-		caller := groups.Caller{Actor: audit.User(ivan, "SR0000000000JV"), Transport: audit.TransportUI,
-			Permissions: []auth.Permission{groups.PermissionAttach}}
-		chains := escalation.New(escalation.Config{OrgID: e.orgID, Business: e.clock})
-		e.groups.SetChainRuns(chains.Runs(escalation.RunsConfig{DB: e.d.Pool, Groups: e.groups,
-			Log: logging.New(e.log, logging.LevelInfo)}))
-		if _, err := e.d.Pool.Exec(ctx, `WITH chains AS (
+		t.Run("active", func(t *testing.T) { assigneesAfterDetach(t, s, false) })
+		t.Run("both deleted", func(t *testing.T) { assigneesAfterDetach(t, s, true) })
+	})
+}
+
+func assigneesAfterDetach(t *testing.T, s dbtest.Server, deleted bool) {
+	t.Helper()
+	e := setup(t, s)
+	ctx := t.Context()
+	route := e.route(t, "db", "db", "alertname", "pod")
+	const start = "2026-10-07T11:00:00Z"
+	e.process(t, gk, alert("firing", start, "alertname", "DiskFull", "team", "db", "pod", "main"),
+		alert("firing", start, "alertname", "DiskFull", "team", "db", "pod", "a"))
+	g, main := e.groupOf(t, "a"), e.groupOf(t, "main")
+	group := e.groupID(t, g)
+	ivan, petr := e.user(t, "SR0000000000JV", "ivan"), e.user(t, "SR0000000000PE", "petr")
+	caller := groups.Caller{Actor: audit.User(ivan, "SR0000000000JV"), Transport: audit.TransportUI,
+		Permissions: []auth.Permission{groups.PermissionAttach}}
+	chains := escalation.New(escalation.Config{OrgID: e.orgID, Business: e.clock, Store: escalation.NewStore(e.d.Pool),
+		Audit: audit.NewWriter(logging.New(e.log, logging.LevelInfo), e.clock)})
+	e.groups.SetChainRuns(chains.Runs(escalation.RunsConfig{DB: e.d.Pool, Groups: e.groups,
+		Log: logging.New(e.log, logging.LevelInfo)}))
+	if _, err := e.d.Pool.Exec(ctx, `WITH chains AS (
 			INSERT INTO escalation_chains (org_id, public_id, name, created_at, updated_at)
 			VALUES ($1, 'EC0000000000DV', 'devops', $3, $3), ($1, 'EC0000000000PA', 'payments', $3, $3)
 			RETURNING org_id, id)
 			INSERT INTO route_escalation_chains (org_id, route_id, chain_id, added_at)
 			SELECT org_id, $2, id, $3 FROM chains`, e.orgID, route.ID, t0); err != nil {
-			t.Fatal(err)
-		}
-		if err := e.groups.MarkPublished(ctx, group, t0, true); err != nil {
-			t.Fatal(err)
-		}
-		run := func(name string, generation int) int64 {
-			t.Helper()
-			return e.count(t, `SELECT id FROM escalation_runs WHERE org_id = $1 AND alert_group_id = $2
+		t.Fatal(err)
+	}
+	if err := e.groups.MarkPublished(ctx, group, t0, true); err != nil {
+		t.Fatal(err)
+	}
+	run := func(name string, generation int) int64 {
+		t.Helper()
+		return e.count(t, `SELECT id FROM escalation_runs WHERE org_id = $1 AND alert_group_id = $2
 				AND chain_name = $3 AND generation = $4`, e.orgID, group, name, generation)
-		}
-		page := func(run int64, step int, person int64) int64 {
-			t.Helper()
-			return e.count(t, `WITH p AS (
+	}
+	page := func(run int64, step int, person int64) int64 {
+		t.Helper()
+		return e.count(t, `WITH p AS (
 				INSERT INTO pages (org_id, alert_group_id, escalation_run_id, step_number, run_step_seq, kind,
 					importance, state, created_at)
 				VALUES ($1, $2, $3, $4, $4, 'mention', 'normal', 'pending', $5) RETURNING org_id, id)
 				INSERT INTO page_users (org_id, page_id, user_id, outcome)
 				SELECT org_id, id, $6, 'pending' FROM p RETURNING page_id`, e.orgID, group, run, step, e.clock.Now(), person)
-		}
-		reach := func(id, person int64) {
-			t.Helper()
-			e.settlePage(t, group, groups.PageOutcome{Page: id, Reached: []int64{person}, Delivered: true, Ended: true})
-		}
-		dev, pay := run("devops", 1), run("payments", 1)
-		reach(page(dev, 3, ivan), ivan)
-		reach(page(pay, 3, ivan), ivan)
-		late := page(pay, 4, petr)
-		if _, err := e.d.Pool.Exec(ctx, `UPDATE escalation_runs SET state = 'ran_out', ended_at = $3
+	}
+	reach := func(id, person int64) {
+		t.Helper()
+		e.settlePage(t, group, groups.PageOutcome{Page: id, Reached: []int64{person}, Delivered: true, Ended: true})
+	}
+	dev, pay := run("devops", 1), run("payments", 1)
+	reach(page(dev, 3, ivan), ivan)
+	reach(page(pay, 3, ivan), ivan)
+	late := page(pay, 4, petr)
+	if _, err := e.d.Pool.Exec(ctx, `UPDATE escalation_runs SET state = 'ran_out', ended_at = $3
 			WHERE org_id = $1 AND id = $2`, e.orgID, pay, e.clock.Now()); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := e.groups.Attach(ctx, caller, g, main); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := e.groups.Detach(ctx, caller, g); err != nil {
-			t.Fatal(err)
-		}
-		reach(late, petr)
-		next := run("payments", 2)
-		e.settlePage(t, group, groups.PageOutcome{Page: page(next, 1, petr), Ended: true})
-		if n := e.count(t, `SELECT count(*) FROM alert_group_assignees WHERE org_id = $1 AND alert_group_id = $2
+		t.Fatal(err)
+	}
+	if _, err := e.groups.Attach(ctx, caller, g, main); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.groups.Detach(ctx, caller, g); err != nil {
+		t.Fatal(err)
+	}
+	reach(late, petr)
+	next := run("payments", 2)
+	e.settlePage(t, group, groups.PageOutcome{Page: page(next, 1, petr), Ended: true})
+	if n := e.count(t, `SELECT count(*) FROM alert_group_assignees WHERE org_id = $1 AND alert_group_id = $2
 			AND user_id = $3 AND escalation_run_id IN ($4, $5)`, e.orgID, group, ivan, dev, pay); n != 2 {
-			t.Fatalf("after a late reply and a failed Page, Ivan has %d of his two chains", n)
+		t.Fatalf("after a late reply and a failed Page, Ivan has %d of his two chains", n)
+	}
+	pending := page(next, 2, petr)
+	if deleted {
+		if _, err := e.d.Pool.Exec(ctx, `DELETE FROM route_escalation_chains WHERE org_id = $1 AND route_id = $2`,
+			e.orgID, route.ID); err != nil {
+			t.Fatal(err)
 		}
-		reach(page(next, 2, petr), petr)
-		v, err := e.groups.Get(ctx, g)
-		if err != nil || len(v.Assignees) != 2 || v.Assignees[0].User.Login != "ivan" || v.Assignees[0].Chain == nil ||
-			v.Assignees[0].Chain.Name != "devops" || v.Assignees[1].User.Login != "petr" ||
-			v.Assignees[1].Chain == nil || v.Assignees[1].Chain.Name != "payments" {
-			t.Errorf("after the first reach of the new run %+v, %v", v.Assignees, err)
+		admin := escalation.Requester{Actor: audit.System, Transport: audit.TransportSystem}
+		for _, id := range []string{"EC0000000000DV", "EC0000000000PA"} {
+			if err := chains.Delete(ctx, admin, id, nil); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if n := e.count(t, `SELECT count(*) FROM timeline_entries WHERE org_id = $1 AND alert_group_id = $2
+	}
+	reach(pending, petr)
+	v, err := e.groups.Get(ctx, g)
+	if err != nil || len(v.Assignees) != 2 || v.Assignees[0].User.Login != "ivan" || v.Assignees[1].User.Login != "petr" {
+		t.Fatalf("after the first reach of the new run %+v, %v", v.Assignees, err)
+	}
+	for i, name := range []string{"devops", "payments"} {
+		ref := v.Assignees[i].Chain
+		if deleted && ref != nil || !deleted && (ref == nil || ref.Name != name) {
+			t.Errorf("chain %s, deleted %v: %+v", name, deleted, ref)
+		}
+	}
+	if n := e.count(t, `SELECT count(*) FROM timeline_entries WHERE org_id = $1 AND alert_group_id = $2
 			AND event = 'assignees_changed'`, e.orgID, group); n != 3 {
-			t.Errorf("%d changes, want two before Attach and one after Detach", n)
-		}
-	})
+		t.Errorf("%d changes, want two before Attach and one after Detach", n)
+	}
 }
