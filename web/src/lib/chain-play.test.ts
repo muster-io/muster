@@ -264,6 +264,36 @@ describe("the timeline", () => {
     );
   });
 
+  test("a call for one person does not separate the next person's first Mention from the Page", () => {
+    const ivan = person("ivan");
+    const petr = person("petr");
+    const play = chainPlay({
+      moments: [
+        playMoment(0, [
+          playEntry("page", {
+            importance: "normal",
+            target: playTarget({ people: [ivan, petr] }),
+            destinations: [INFRA_CRITICAL],
+          }),
+          mention(ivan),
+          playEntry("call", {
+            person: ivan,
+            action: "call",
+            gateway: GATEWAY,
+            importance: "normal",
+          }),
+          mention(petr),
+          notReached(petr, "no_account_link"),
+        ]),
+      ],
+    });
+    expect(rowsText(play)[0]).toEqual([
+      "+0 min",
+      "devops · Step 1 · would Page @ivan and @petr normally in the Threads of infra-critical: Page not delivered, @petr has no linked Mattermost account",
+      "devops · Step 1 · would call @ivan through Phone gateway by their normal Notification rule",
+    ]);
+  });
+
   test("places Unclaimed by its time, before the actions of a rule that come after it", () => {
     const play = chainPlay({
       moments: [

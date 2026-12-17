@@ -104,7 +104,6 @@ export function DestinationChainPlay({
   const [startValue, setStartValue] = useState("");
   const [shown, setShown] = useState<ShownPlay | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const playedFrom = useRef<Omit<ShownPlay, "play">>({ source, level: null });
 
   const offers = useListDestinationChainPlayOffers(destination.id, offersParams(source, severity), {
     query: { placeholderData: keepPreviousData, retry: false },
@@ -119,6 +118,11 @@ export function DestinationChainPlay({
 
   // A problem belongs to the source and the Severity level it was met with: another of either clears it.
   const formKey = `${source.kind === "example" ? "example" : source.id}:${severity}`;
+  const playedFrom = useRef<Omit<ShownPlay, "play"> & { formKey: string }>({
+    source,
+    level: null,
+    formKey,
+  });
   const problemFor = useRef(formKey);
   useEffect(() => {
     if (problemFor.current !== formKey) {
@@ -132,6 +136,8 @@ export function DestinationChainPlay({
       onMutate: () => setProblem(null),
       onSuccess: (answer) => setShown({ ...playedFrom.current, play: answer }),
       onError: (err) => {
+        // A rejection of an earlier selection must not reset the shared source picker.
+        if (playedFrom.current.formKey !== problemFor.current) return;
         if (isSourceGone(err)) {
           void queryClient.invalidateQueries({ queryKey: [TEST_SOURCE_QUERY] });
           onSourceGone();
@@ -165,20 +171,23 @@ export function DestinationChainPlay({
   const start = startChosen ? startFromLocal(startValue, timeZone) : null;
   const startInvalid = startChosen && start === null;
   // While the offers are read, those shown may be stale — another source's, or a chain's that changed — so Play waits.
-  const reading = offers.isFetching || offers.isPlaceholderData;
+  // A failed refetch retains the previous data in the query cache.
+  const reading = offers.isFetching || offers.isPlaceholderData || offers.isError;
   const canPlay = someChecked && !startInvalid && !reading && !play.isPending;
   const offersRefusal = offers.isError && !gone ? problemText(t, offers.error) : null;
 
   const onPlay = () => {
-    playedFrom.current = {
-      source,
-      level: severity === "" ? (offers.data?.severity_level ?? null) : severity,
-    };
+    // An Alert Group can change level between listing and playing. Use the level of the offers
+    // both for the computation and for the timeline caption.
+    const level = severity === "" ? (offers.data?.severity_level ?? null) : severity;
+    playedFrom.current = { source, level, formKey };
     play.mutate({
       destinationId: destination.id,
       data: {
         source: testSource(source),
-        ...(severity === "" ? {} : { severity_level: severity }),
+        ...(level !== null && (severity !== "" || source.kind === "alert_group")
+          ? { severity_level: level }
+          : {}),
         // "All chains" leaves the plays out, so that the server plays every offer, a chain offered from two Routes once.
         ...(allChecked ? {} : { plays: items.filter(isChecked).map(playChoice) }),
         ...(start === null ? {} : { start }),
@@ -220,7 +229,7 @@ export function DestinationChainPlay({
             {t("destinationTest.chains.offers.reading")}
           </p>
         )}
-        {offers.data !== undefined && items.length === 0 && !gone && (
+        {offers.data !== undefined && items.length === 0 && !offers.isError && (
           <div className="flex min-w-0 flex-col gap-1" data-testid="chain-play-none">
             <p className="text-sm wrap-anywhere" data-testid="chain-play-none-text">
               {t("destinationTest.chains.offers.none")}

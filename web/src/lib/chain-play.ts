@@ -469,23 +469,21 @@ function sameStep(page: ChainPlayEntry, entry: ChainPlayEntry): boolean {
  * Page's line instead of standing on a line of its own.
  */
 function momentLines(entries: readonly ChainPlayEntry[]): EntryLine[] {
-  const pages = entries.filter((e) => e.kind === "page");
+  const pages = new Map<string, EntryLine>();
   const mentioned = new Set<string>();
-  const kept = entries.filter((entry) => {
-    if (entry.kind !== "rule_action" || entry.action !== "mention" || entry.person === null) {
-      return true;
-    }
-    const page = pages.findIndex((p) => sameStep(p, entry) && pageNames(p, entry.person));
-    const key = `${page}:${entry.person.id}`;
-    if (page === -1 || mentioned.has(key)) {
-      return true;
-    }
-    mentioned.add(key);
-    return false;
-  });
   const lines: EntryLine[] = [];
   let page: EntryLine | null = null;
-  for (const entry of kept) {
+  for (const entry of entries) {
+    if (entry.kind === "rule_action" && entry.action === "mention" && entry.person !== null) {
+      const origin = pages.get(stepKey(entry));
+      const key = `${stepKey(entry)}:${entry.person.id}`;
+      if (origin && pageNames(origin.entry, entry.person) && !mentioned.has(key)) {
+        // A call from the preceding person's rule can separate this first Mention from its Page.
+        mentioned.add(key);
+        page = origin;
+        continue;
+      }
+    }
     if (
       page !== null &&
       entry.kind === "not_reached" &&
@@ -498,6 +496,7 @@ function momentLines(entries: readonly ChainPlayEntry[]): EntryLine[] {
     const line: EntryLine = { kind: "entry", entry, notReached: [] };
     lines.push(line);
     page = entry.kind === "page" ? line : null;
+    if (page) pages.set(stepKey(entry), page);
   }
   return lines;
 }

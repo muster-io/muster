@@ -440,6 +440,78 @@ describe("Play", () => {
     await expect.element(page.getByTestId("chain-play-error")).not.toBeInTheDocument();
   });
 
+  test("a failed refresh cannot make the old offers playable again", async () => {
+    let reads = 0;
+    fakeApi((c) => {
+      if (c.url.startsWith(OFFERS)) return ++reads === 1 ? json(200, offersOf(c)) : problem(500);
+      return isPlay(c)
+        ? problem(422, [{ pointer: "/plays/0/chain_id", code: "unknown_id" }])
+        : undefined;
+    });
+    await render(app(<Part />));
+    const play = page.getByRole("button", { name: "Play" });
+    await play.click();
+    await expect.element(page.getByTestId("chain-play-offers-error")).toBeVisible();
+    await expect.element(play).toBeDisabled();
+    await expect.element(page.getByLabelText("All chains")).toBeDisabled();
+  });
+
+  test("a play keeps the level of an Alert Group's offers if its severity has changed", async () => {
+    const calls = fakeApi((c) => {
+      if (c.url.startsWith(OFFERS)) return json(200, scenarioOffers("warning"));
+      return isPlay(c) ? json(200, scenarioPlay()) : undefined;
+    });
+    await render(app(<Part source={DISK_FULL} />));
+    await page.getByRole("button", { name: "Play" }).click();
+    await expect
+      .poll(() => bodies(calls))
+      .toEqual([
+        {
+          source: { kind: "alert_group", alert_group_id: DISK_FULL.id },
+          severity_level: "warning",
+        },
+      ]);
+  });
+
+  test("a late refusal cannot reset a different source or report a problem for a different level", async () => {
+    const gone = vi.fn();
+    const held: { release?: (answer: Response) => void } = {};
+    fakeApi((c) => {
+      if (c.url.startsWith(OFFERS)) return json(200, offersOf(c));
+      return isPlay(c)
+        ? new Promise<Response>((resolve) => {
+            held.release = resolve;
+          })
+        : undefined;
+    });
+    function ChangingSource() {
+      const [source, setSource] = useState<PickedSource>(DISK_FULL);
+      return (
+        <>
+          <button type="button" onClick={() => setSource(EXAMPLE)}>
+            Choose example
+          </button>
+          <Part source={source} onSourceGone={gone} />
+        </>
+      );
+    }
+    await render(app(<ChangingSource />));
+    const play = page.getByRole("button", { name: "Play", exact: true });
+    await play.click();
+    await expect.poll(() => typeof held.release).toBe("function");
+    await page.getByRole("button", { name: "Choose example" }).click();
+    held.release?.(problem(422, [{ pointer: "/source/alert_group_id", code: "unknown_id" }]));
+    await expect.element(play).toBeEnabled();
+    expect(gone).not.toHaveBeenCalled();
+    const first = held.release;
+    await play.click();
+    await expect.poll(() => held.release !== first).toBe(true);
+    await userEvent.selectOptions(page.getByLabelText("Severity level"), "critical");
+    held.release?.(problem(403));
+    await expect.element(play).toBeEnabled();
+    await expect.element(page.getByTestId("chain-play-error")).not.toBeInTheDocument();
+  });
+
   test("a problem goes when the source or the Severity level changes", async () => {
     fakeApi((c) => {
       if (c.url.startsWith(OFFERS)) {

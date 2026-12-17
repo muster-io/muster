@@ -68,7 +68,8 @@ issue: 845
   `duplicate`, and a chain or origin that changed with `unknown_id` at `/plays/{i}/…`. A `page` entry names only the
   people whose rules Mention them at once, so the page writes, as C-42 scenario 5 does, one line for the Page: the
   first `rule_action` `mention` of a person it names at the same moment, chain and step is the Page's own Mention and
-  gets no line, and the `not_reached` of a person it names that directly follows it ends the Page's line ("…: Page not
+  gets no line. A `not_reached` following that Mention ends the Page's line, even if a call for another person
+  separated the Mention from the Page ("…: Page not
   delivered, @petr has no linked Mattermost account"); a later Mention and its `not_reached` have lines of their own. A
   step all of whose people are skipped has only the skips of its people.
 - **Components**: `destination-chain-play.tsx` — the part: the Severity level of its own beside the source chosen above
@@ -76,7 +77,9 @@ issue: 845
   chains" (checked when every offer is, then the plays are left out), "Start from" ("Now" or "A date and time" in a
   `datetime-local` field, refused at the form when that time does not exist in the person's time zone) and "Play"; a
   refusal shows its problem at the form and keeps the last timeline, a chain changed since the offers were read reads
-  them again, and Play waits while the offers are read; a problem goes when the source or the Severity level changes;
+  them again. Play waits for a successful read, including after a failed refresh. For an Alert Group the play sends
+  the Severity level resolved for the offers, so that a later change to the group cannot change the level played.
+  A refusal belongs to its source and Severity level, even when the selection changes before the response arrives;
   an Alert Group no longer offered sends the selector back to the example; a refused read of the offers is shown and
   announced by a live region (a status, since the selector's alert announces an Alert Group no longer offered).
   `chain-play-timeline.tsx` — what it was played from and the number of moments, then the moments as a list, each "+N
