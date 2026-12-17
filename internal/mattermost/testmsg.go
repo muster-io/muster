@@ -220,10 +220,9 @@ func (t *Tester) press(ctx context.Context, d delivery.Destination, tg Target, p
 			r = tg.Client.doAction(ctx, c.Class, postID, actionID)
 			return r.Outcome
 		}))
-	// A refusal from Mattermost is conclusive. A lost response is not: a different replica may have
-	// received the callback and sent its notification before the response was lost.
-	refused := r.Status == http.StatusBadRequest && r.ErrorID == errorActionIntegration
-	run := attempted && strings.Contains(nonce, ".") && !refused
+	// Even "Action integration error" can mean that Mattermost lost the response to a callback another
+	// replica has received. For every attempted run action, allow its notification the remaining budget.
+	run := attempted && strings.Contains(nonce, ".")
 	at := awaitPress(ctx, arrived, forget, out.Kind, run)
 	duration := t.real().Now().Sub(start)
 	st, err := delivery.Step(StepPress, out, err, duration)
@@ -236,7 +235,8 @@ func (t *Tester) press(ctx context.Context, d delivery.Destination, tg Target, p
 	if at != nil {
 		return st, at, err
 	}
-	if (err == nil && out.Kind == delivery.OutcomeOK) || refused {
+	if (err == nil && out.Kind == delivery.OutcomeOK) ||
+		(r.Status == http.StatusBadRequest && r.ErrorID == errorActionIntegration) {
 		st.ErrorClass, st.ErrorCode = string(delivery.OutcomeUnknown), delivery.CodePressNotReached
 		st.Error = fmt.Sprintf(pressNotReached, strings.TrimSuffix(t.Adapter.IngestURL, "/"))
 	}
@@ -253,8 +253,7 @@ func awaitPress(ctx context.Context, arrived <-chan time.Time, forget func(), ki
 		ctx, cancel = context.WithDeadline(context.WithoutCancel(ctx), deadline)
 		defer cancel()
 	}
-	uncertain := kind == delivery.OutcomeTransient || kind == delivery.OutcomeUnknown || kind == ""
-	if kind == delivery.OutcomeOK || (run && uncertain) {
+	if run || kind == delivery.OutcomeOK {
 		select {
 		case at := <-arrived:
 			return &at
