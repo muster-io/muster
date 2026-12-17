@@ -7,7 +7,14 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/muster-io/muster/internal/destinations/dbgen"
+	"github.com/muster-io/muster/internal/publicid"
 )
 
 // The play of Escalation chains from a Destination (C-42.FR-8 to FR-10): the Destination resolves the source and the
@@ -24,9 +31,6 @@ type PlaySource struct {
 	Route string
 }
 
-// errNoSamples is a Service without the reads of the sources of tests.
-var errNoSamples = errors.New("no samples for the play of the escalation chains")
-
 // PlaySource resolves the source src and the Severity level severity of a play of Escalation chains from the
 // Destination publicID (C-42.FR-8): an unknown Destination is ErrNotFound; a source that is not an Alert Group of one
 // of its Routes, or a Severity level that is none, a FieldError, as for a test run. The level is the source's when
@@ -42,20 +46,39 @@ func (s *Service) PlaySource(ctx context.Context, publicID string, src Source, s
 		return PlaySource{}, &FieldError{Pointer: pointerSeverity, Code: CodeInvalidFormat,
 			Detail: "The Severity level is critical, warning or info."}
 	}
-	if s.writer.Samples == nil {
-		return PlaySource{}, errNoSamples
-	}
-	src.Layout, src.RouteID = nil, ""
-	in, err := s.input(ctx, d, src)
-	if err != nil {
-		return PlaySource{}, err
-	}
-	out := PlaySource{Level: cmp.Or(severity, in.Source.SeverityLevel, "warning"), Route: in.Source.Route.PublicID}
-	if src.Kind == SourceExample {
-		out.Route = ""
+	// TestExample and TestSample render Link rules and count template evaluations. A play needs neither.
+	switch src.Kind {
+	case SourceExample:
+		out := PlaySource{Level: cmp.Or(severity, "warning")}
 		if len(d.Routes) > 0 {
 			out.Route = d.Routes[0].PublicID
 		}
+		return out, nil
+	case SourceAlertGroup:
+		id := strings.TrimSpace(src.AlertGroupID)
+		if id == "" {
+			return PlaySource{}, &FieldError{Pointer: pointerSourceGroup, Code: CodeRequired,
+				Detail: "The source alert_group needs an alert_group_id."}
+		}
+		unknown := &FieldError{Pointer: pointerSourceGroup, Code: CodeUnknownID,
+			Detail: "No such Alert Group of a Route of this Destination."}
+		id, err = publicid.Parse(publicid.AlertGroup, id)
+		if err != nil {
+			return PlaySource{}, unknown
+		}
+		g, err := s.store.GetPlaySource(ctx, dbgen.GetPlaySourceParams{OrgID: s.orgID, PublicID: id})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return PlaySource{}, unknown
+		}
+		if err != nil {
+			return PlaySource{}, fmt.Errorf("read the source of the play: %w", err)
+		}
+		if !slices.ContainsFunc(d.Routes, func(r RouteRef) bool { return r.PublicID == g.RoutePublicID }) {
+			return PlaySource{}, unknown
+		}
+		return PlaySource{Level: cmp.Or(severity, g.SeverityLevel, "warning"), Route: g.RoutePublicID}, nil
+	default:
+		return PlaySource{}, &FieldError{Pointer: pointerSourceKind, Code: CodeInvalidFormat,
+			Detail: "The source is alert_group or example."}
 	}
-	return out, nil
 }

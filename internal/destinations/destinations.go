@@ -167,6 +167,7 @@ type ListFilter struct {
 
 // Store are the queries of the package.
 type Store interface {
+	GetPlaySource(ctx context.Context, arg dbgen.GetPlaySourceParams) (dbgen.GetPlaySourceRow, error)
 	ListDestinations(ctx context.Context, arg dbgen.ListDestinationsParams) ([]dbgen.ListDestinationsRow, error)
 	GetDestination(ctx context.Context, arg dbgen.GetDestinationParams) (dbgen.GetDestinationRow, error)
 	ListDestinationRoutes(ctx context.Context, arg dbgen.ListDestinationRoutesParams) (

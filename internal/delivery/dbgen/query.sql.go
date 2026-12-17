@@ -4209,8 +4209,61 @@ func (q *Queries) ListPendingGroups(ctx context.Context, arg ListPendingGroupsPa
 	return items, nil
 }
 
+const listPlayBridgeLinks = `-- name: ListPlayBridgeLinks :many
+SELECT u.id, u.public_id, u.name, al.identity_space, al.external_id, coalesce(al.display_name, '')::text AS display_name
+FROM account_links al
+JOIN users u ON u.org_id = al.org_id AND u.id = al.user_id
+WHERE al.org_id = $1 AND al.user_id = ANY($2::bigint[]) AND al.identity_space = ANY($3::text[])
+ORDER BY u.id
+`
+
+type ListPlayBridgeLinksParams struct {
+	OrgID   int64
+	UserIds []int64
+	Spaces  []string
+}
+
+type ListPlayBridgeLinksRow struct {
+	ID            int64
+	PublicID      string
+	Name          string
+	IdentitySpace string
+	ExternalID    string
+	DisplayName   string
+}
+
+// ListPlayBridgeLinks reads the people a Page would mention through a Bridge, with the names and ids of their
+// markers, in the order the reply takes them (ListPageReplyUsers). A play has no page_users to read.
+func (q *Queries) ListPlayBridgeLinks(ctx context.Context, arg ListPlayBridgeLinksParams) ([]ListPlayBridgeLinksRow, error) {
+	rows, err := q.db.Query(ctx, listPlayBridgeLinks, arg.OrgID, arg.UserIds, arg.Spaces)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPlayBridgeLinksRow{}
+	for rows.Next() {
+		var i ListPlayBridgeLinksRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PublicID,
+			&i.Name,
+			&i.IdentitySpace,
+			&i.ExternalID,
+			&i.DisplayName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPlayRoots = `-- name: ListPlayRoots :many
 SELECT d.id, d.type, d.connection_id, d.health,
+       coalesce((c.bridge_info->'limits'->>'max_body_length')::bigint, 0)::bigint AS max_body_length,
        coalesce(jsonb_typeof(d.webhook_template_config -> 'reply_in_thread') = 'object', false)::boolean AS webhook_replies,
        coalesce(c.slack_usergroups_read, false)::boolean AS usergroups_read,
        coalesce(c.bridge_info->'capabilities'->'group_mentions' = 'true'::jsonb, false)::boolean AS group_mentions,
@@ -4235,6 +4288,7 @@ type ListPlayRootsRow struct {
 	Type             string
 	ConnectionID     pgtype.Int8
 	Health           string
+	MaxBodyLength    int64
 	WebhookReplies   bool
 	UsergroupsRead   bool
 	GroupMentions    bool
@@ -4245,7 +4299,8 @@ type ListPlayRootsRow struct {
 
 // ListPlayRoots reads the Destinations among @ids that are not deleted as ListPageRoots does, without a delivery: the
 // Destinations an Alert Group played from a chain would reach (C-42.FR-8), with the type, the Connection and the
-// health of each, whether an outgoing webhook has a "reply in thread" request, and what the Connection can mention.
+// health of each, whether an outgoing webhook has a "reply in thread" request, what the Connection can mention
+// and the body limit a Bridge declares, for the line of Mentions (C-12.FR-11).
 func (q *Queries) ListPlayRoots(ctx context.Context, arg ListPlayRootsParams) ([]ListPlayRootsRow, error) {
 	rows, err := q.db.Query(ctx, listPlayRoots, arg.OrgID, arg.Ids)
 	if err != nil {
@@ -4260,6 +4315,7 @@ func (q *Queries) ListPlayRoots(ctx context.Context, arg ListPlayRootsParams) ([
 			&i.Type,
 			&i.ConnectionID,
 			&i.Health,
+			&i.MaxBodyLength,
 			&i.WebhookReplies,
 			&i.UsergroupsRead,
 			&i.GroupMentions,

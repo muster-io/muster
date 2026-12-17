@@ -20,16 +20,22 @@ files_touched:
   - internal/notificationrules/runs.go
   - internal/notificationrules/runs_test.go
   - internal/delivery/where.go
+  - internal/delivery/delivery.go
+  - internal/bridge/envelope.go
+  - internal/bridge/envelope_test.go
   - internal/delivery/query.sql
   - internal/delivery/pages_test.go
   - internal/groups/pages.go
   - internal/groups/pages_test.go
   - internal/destinations/chainplay.go
   - internal/destinations/chainplay_test.go
+  - internal/destinations/destinations.go
+  - internal/destinations/query.sql
   - internal/api/destinations.go
   - internal/api/destinations_test.go
   - internal/api/server.go
   - internal/runtime/runtime.go
+  - internal/runtime/runtime_test.go
   - test/e2e/destination_chain_play_test.go
 acceptance:
   - "[C-42.FR-8, C-42.AC-6] `createDestinationChainPlay` (`POST /destinations/{id}/chain-plays`) with one chain of three steps — Page the On-call normally, wait 10 minutes, Page them importantly — and the important rule of a Mention, a wait of 5 minutes and a call, answers a timeline with moments \"+0 min\" (the step 1 Page and its normal rule's Mention), \"+10 min\" (step 3's Page and the Mention of the important rule) and \"+15 min\" (the call, \"would call @{login} through {gateway}\" without the contact), the Page of each step naming the On-call of the Schedule at that moment from its Result, normally or importantly, and the Destinations of the chain whose Threads it would Page in, every Destination named and not only this one (`play_test.go`, `play_integration_test.go`, `test/e2e/destination_chain_play_test.go`)."
@@ -114,10 +120,15 @@ issue: 842
   reads it (`GetRouteDelivery`), each taken to have its Root message where it has Root messages at all, then
   `PageTargets`' own choice by the sources, types that reply, what the Connection can mention, Broken and Account
   links (one function, `targetsOf`, for both); `query.sql` gains `ListPlayRoots`. `groups.MentionOutcome` is the
-  outcome of a person of a new Page (`outcomeOf`), which says why a Page would not reach them.
+  outcome of a person of a new Page (`outcomeOf`), which says why a Page would not reach them. For each Page
+  through a Bridge, apply the same Mention line limit and marker selection as the adapter using the stored
+  Connection info. A person omitted from all replies is not reached (C-32.FR-10). A later Mention of just
+  that person has its own limit.
 - **Destinations** (`internal/destinations/chainplay.go`): `PlaySource` resolves the Destination, the source and the
   Severity level as `Test` does, and the Route a Team's chain falls back to — the source's Route, the Alert Group's,
-  or for the example the first Route by name that names the Destination, as a test run takes its Route. The handler
+  or for the example the first Route by name that names the Destination, as a test run takes its Route. Read
+  only the Route and Severity level of an Alert Group. Neither source renders Link rules or counts a template
+  render or error (C-42.FR-9). The handler
   then calls `(*escalation.Player).Play`, which checks the chains and their origins, and maps the timeline:
   `destinations` cannot import `escalation`, which imports `gateways`, whose tests import `connections`, which imports
   `destinations` (an import cycle in the tests). A play without a start starts at the business clock's now, read by
@@ -133,7 +144,8 @@ issue: 842
    Check: `engine_test.go` unchanged and green; `make lint-arch`.
 2. Write `EffectiveAt` and `Plan` (`OnCallAtIn` exists), `PlayTargets` and `MentionOutcome`. Check: `runs_test.go`
    (`TestPlan`, `TestEffectiveAt`), `pages_test.go` of delivery (`TestPlayTargets`,
-   `TestPlayTargetsAsPageTargets`) and of groups (`TestMentionOutcome`).
+   `TestPlayTargetsAsPageTargets`) and of groups (`TestMentionOutcome`). Check a Bridge that omits the last
+   person for length, a later solo Mention and another Destination that reaches them.
 3. Write `play.go`. Check: `play_test.go` (the three-step chain of AC-6, skips, not reached, a Page only with the
    Mentions due at once, repeats folded, the 4,020 limit, Unclaimed, the same decisions as the engine with its Pages,
    rule runs and gateways wired), `play_integration_test.go` (read-only, no rows, no timers, the same clock).

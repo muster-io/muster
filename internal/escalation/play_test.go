@@ -138,7 +138,7 @@ type fakePlayTargets struct {
 }
 
 func (f *fakePlayTargets) PlayTargets(_ context.Context, _ groups.DBTX, routeID int64, teams []int64, level string,
-	r groups.PageRequest) ([]groups.PageTarget, error) {
+	r groups.PageRequest) (groups.PlayTargets, error) {
 	var sources []string
 	for _, s := range r.Sources {
 		sources = append(sources, s.Kind+strconv.FormatInt(s.TeamID, 10))
@@ -147,19 +147,22 @@ func (f *fakePlayTargets) PlayTargets(_ context.Context, _ groups.DBTX, routeID 
 	if f.err != nil {
 		return nil, f.err
 	}
-	if f.answer != nil {
-		return f.answer(r), nil
-	}
-	if r.Team != 0 && r.Team != 2 {
-		return nil, nil
-	}
-	t := groups.PageTarget{DestinationID: 43, Type: "mattermost", Source: groups.PageSourceRoute}
-	for _, u := range r.People {
-		if u != 21 {
-			t.Linked = append(t.Linked, u)
+	return func(people []int64) []groups.PageTarget {
+		r.People = people
+		if f.answer != nil {
+			return f.answer(r)
 		}
-	}
-	return []groups.PageTarget{t}, nil
+		if r.Team != 0 && r.Team != 2 {
+			return nil
+		}
+		t := groups.PageTarget{DestinationID: 43, Type: "mattermost", Source: groups.PageSourceRoute}
+		for _, u := range r.People {
+			if u != 21 {
+				t.Linked = append(t.Linked, u)
+			}
+		}
+		return []groups.PageTarget{t}
+	}, nil
 }
 
 // fakeRuleSets are the Notification rules of the people, the default ones for any other, and how many times they were
@@ -561,6 +564,37 @@ func TestPlayPageOnlyWithMentionsAtOnce(t *testing.T) {
 	}
 	e.player.rules = nil
 	diff(t, play(), nil)
+}
+
+// TestPlayMentionLines is C-42.FR-8. Only the first Mentions due at once share a line. Later Mentions are separate,
+// even those due at the same moment. A rule beginning with a wait takes no room in the first reply.
+func TestPlayMentionLines(t *testing.T) {
+	e := newPlayEnv(t)
+	chain := e.playable(1, "devops", false, people(21, 22))
+	e.targets.answer = func(r groups.PageRequest) []groups.PageTarget {
+		target := groups.PageTarget{DestinationID: 43, Linked: r.People}
+		if len(r.People) > 1 {
+			target.Omitted = r.People[1:]
+		}
+		return []groups.PageTarget{target}
+	}
+	play := func() []string { return lines(e.play(t, "warning", t0, PlayChain{Chain: chain, Route: routeInfra})) }
+	diff(t, play(), []string{
+		"+0 devops page 1 important people@petr@ivan in payments-critical",
+		"+0 devops rule_action 1 important @petr mention in payments-critical",
+		"+0 devops rule_action 1 important @ivan mention in payments-critical",
+		"+0 devops not_reached 1 important @ivan not_delivered",
+		"+5 devops rule_action 1 important @petr mention in payments-critical",
+		"+5 devops rule_action 1 important @ivan mention in payments-critical",
+	})
+	e.rules.sets[21] = notificationrules.Set{Important: []notificationrules.Action{
+		{Kind: notificationrules.KindWait, WaitSeconds: 300}, {Kind: notificationrules.KindMention}}}
+	diff(t, play(), []string{
+		"+0 devops page 1 important people@ivan in payments-critical",
+		"+0 devops rule_action 1 important @ivan mention in payments-critical",
+		"+5 devops rule_action 1 important @petr mention in payments-critical",
+		"+5 devops rule_action 1 important @ivan mention in payments-critical",
+	})
 }
 
 // TestPlayReadsOnce: a play reads the rule of a person for an importance, and the gateway of a call with its people,

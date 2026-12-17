@@ -1075,7 +1075,7 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	p.delivery = delivery.New(delivery.Config{OrgID: orgID, Store: p.db.DeliveryStore(), Business: p.clocks.Business,
 		Renderer: delivery.MessageRenderer{Renderer: p.renderer}, Log: p.log,
 		RunbookBase: p.cfg.RunbookBaseURL.String(), Real: p.clocks.Real, Bodies: p.webhooks, Mentions: p.mentions,
-		Requests: p.requests, TeamMentions: p.teams})
+		Requests: p.requests, TeamMentions: p.teams, BridgePageOmissions: bridge.PageOmissions})
 	p.groups.SetRerender(p.delivery.Enqueue)
 	// The dispatcher asks the Maintenance windows whether they keep an Alert Group back after its creation, a move, a
 	// joining Alert or Team and a rise, in its transaction (C-34.FR-6 to FR-9); groups declares the interface and imports

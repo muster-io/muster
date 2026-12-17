@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/muster-io/muster/internal/bridge"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
@@ -42,14 +43,16 @@ const (
 // each Page, which the settler ends, how many times the Pages to settle were listed, what the Connection of each
 // Destination can mention, as ListPageRoots reads it, and the reason each person's Page recorded when it was queued.
 type fakePageDB struct {
-	pages   map[int64]dbgen.GetPageReplyRow
-	people  map[int64][]int64
-	links   []dbgen.ListPageLinksRow
-	state   map[int64]string
-	group   map[int64]int64
-	lists   int
-	caps    map[int64]dbgen.ListPageRootsRow
-	reasons map[int64]string
+	pages       map[int64]dbgen.GetPageReplyRow
+	people      map[int64][]int64
+	links       []dbgen.ListPageLinksRow
+	bridgeLinks []dbgen.ListPlayBridgeLinksRow
+	bodyLimit   int64
+	state       map[int64]string
+	group       map[int64]int64
+	lists       int
+	caps        map[int64]dbgen.ListPageRootsRow
+	reasons     map[int64]string
 }
 
 func (p *fakePageDB) init() {
@@ -113,11 +116,29 @@ func (f *fakeDB) ListPlayRoots(_ context.Context, arg dbgen.ListPlayRootsParams)
 		}
 		c := f.pageDB.caps[ds.id]
 		out = append(out, dbgen.ListPlayRootsRow{ID: ds.id, Type: ds.typ, ConnectionID: nullInt(ds.connection),
-			Health: ds.health, WebhookReplies: ds.typ == delivery.TypeWebhook && !ds.noReplies,
+			MaxBodyLength: f.pageDB.bodyLimit,
+			Health:        ds.health, WebhookReplies: ds.typ == delivery.TypeWebhook && !ds.noReplies,
 			UsergroupsRead: c.UsergroupsRead, GroupMentions: c.GroupMentions, NativeMentions: c.NativeMentions,
 			Messenger: c.Messenger || ds.typ != delivery.TypeBridge, EveryoneMentions: c.EveryoneMentions})
 	}
 	slices.SortFunc(out, func(a, b dbgen.ListPlayRootsRow) int { return int(a.ID - b.ID) })
+	return out, nil
+}
+
+func (f *fakeDB) ListPlayBridgeLinks(_ context.Context, arg dbgen.ListPlayBridgeLinksParams) (
+	[]dbgen.ListPlayBridgeLinksRow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("ListPlayBridgeLinks"); err != nil {
+		return nil, err
+	}
+	var out []dbgen.ListPlayBridgeLinksRow
+	for _, l := range f.pageDB.bridgeLinks {
+		if slices.Contains(arg.UserIds, l.ID) && slices.Contains(arg.Spaces, l.IdentitySpace) {
+			out = append(out, l)
+		}
+	}
+	slices.SortFunc(out, func(a, b dbgen.ListPlayBridgeLinksRow) int { return cmp.Compare(a.ID, b.ID) })
 	return out, nil
 }
 
@@ -1340,10 +1361,11 @@ func TestPlayTargetsAsPageTargets(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				play, err := e.svc.PlayTargets(t.Context(), nil, routeID, c.teams, c.level, r)
+				replies, err := e.svc.PlayTargets(t.Context(), nil, routeID, c.teams, c.level, r)
 				if err != nil {
 					t.Fatal(err)
 				}
+				play := replies(r.People)
 				if !slices.Equal(targetLines(play), targetLines(page)) {
 					t.Errorf("%s, teams %v, %+v: the play %v, the Alert Group %v", c.level, c.teams, r,
 						targetLines(play), targetLines(page))
@@ -1372,11 +1394,11 @@ func TestPlayTargets(t *testing.T) {
 	route := []groups.PageSource{{Kind: groups.PageSourceRoute}}
 	targets := func(routeID int64, teams []int64, level string, r groups.PageRequest) []string {
 		t.Helper()
-		got, err := e.svc.PlayTargets(t.Context(), nil, routeID, teams, level, r)
+		replies, err := e.svc.PlayTargets(t.Context(), nil, routeID, teams, level, r)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return targetLines(got)
+		return targetLines(replies(r.People))
 	}
 	team := func(id int64) []groups.PageSource {
 		return []groups.PageSource{{Kind: groups.PageSourceTeam, TeamID: id}}
@@ -1438,6 +1460,67 @@ func TestPlayTargets(t *testing.T) {
 	if got := targets(routeID, nil, "warning", groups.PageRequest{Sources: route, People: people}); !slices.Equal(got,
 		[]string{"11/route/mattermost/41"}) || e.db.calls["GetRouteDelivery"] != reads {
 		t.Errorf("the Route's chain: %v, %d reads of the Route", got, e.db.calls["GetRouteDelivery"]-reads)
+	}
+}
+
+// TestPlayBridgeMentions fits the same line as a Page reply (C-42.FR-8, C-32.FR-10, FR-11). The step names petr
+// first, but the reply takes ivan first by user id. Both fit separately and another reply can still reach petr.
+func TestPlayBridgeMentions(t *testing.T) {
+	e, _ := pageEnvOfAll(t)
+	e.db.routeDests[routeID] = []int64{destPageBridge}
+	e.db.pageDB.bodyLimit = 500
+	e.db.pageDB.links = append(e.db.pageDB.links, dbgen.ListPageLinksRow{UserID: petrID, IdentitySpace: spacePageBridge})
+	e.db.pageDB.bridgeLinks = []dbgen.ListPlayBridgeLinksRow{
+		{ID: petrID, PublicID: pagePeople[petrID].PublicID, IdentitySpace: spacePageBridge,
+			ExternalID: "petr", DisplayName: strings.Repeat("p", 200)},
+		{ID: ivanID, PublicID: pagePeople[ivanID].PublicID, IdentitySpace: spacePageBridge,
+			ExternalID: "ivan", Name: strings.Repeat("i", 150)},
+	}
+	r := groups.PageRequest{Sources: []groups.PageSource{{Kind: groups.PageSourceRoute}}, People: []int64{petrID, ivanID}}
+	play := func() (groups.PlayTargets, error) {
+		return e.svc.PlayTargets(t.Context(), nil, routeID, nil, "warning", r)
+	}
+	if _, err := play(); err == nil {
+		t.Fatal("played a Bridge reply without its marker selection")
+	}
+	e.svc = delivery.New(delivery.Config{OrgID: orgID, Store: e.store, Business: e.business,
+		BridgePageOmissions: bridge.PageOmissions})
+	targets := func() groups.PlayTargets {
+		t.Helper()
+		replies, err := play()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return replies
+	}
+	check := func(page []groups.PageTarget, id int64, want string) {
+		t.Helper()
+		if _, reason := groups.MentionOutcome(id, page); reason != want {
+			t.Errorf("person %d in %+v: %q, want %q", id, page, reason, want)
+		}
+	}
+	replies := targets()
+	together := replies(r.People)
+	check(together, ivanID, "")
+	check(together, petrID, groups.PageRepliesFailed)
+	check(replies([]int64{petrID}), petrID, "")
+	check(replies([]int64{ivanID}), ivanID, "")
+	if n := e.db.calls["ListPlayBridgeLinks"]; n != 1 {
+		t.Errorf("read the links %d times", n)
+	}
+	e.db.pageDB.bodyLimit = 1000
+	check(targets()(r.People), petrID, "")
+	e.db.pageDB.bodyLimit = 500
+	e.db.routeDests[routeID] = append(e.db.routeDests[routeID], destMM)
+	e.db.pageDB.links = append(e.db.pageDB.links, dbgen.ListPageLinksRow{UserID: petrID,
+		IdentitySpace: "mattermost:" + strconv.Itoa(connID)})
+	check(targets()(r.People), petrID, "")
+	e.db.pageDB.bridgeLinks[1].ExternalID = strings.Repeat("i", 513)
+	e.db.routeDests[routeID] = []int64{destPageBridge}
+	check(targets()([]int64{ivanID}), ivanID, groups.PageRepliesFailed)
+	e.db.fail["ListPlayBridgeLinks"] = errors.New("boom")
+	if _, err := play(); !errors.Is(err, e.db.fail["ListPlayBridgeLinks"]) {
+		t.Errorf("read the links: %v", err)
 	}
 }
 

@@ -145,10 +145,10 @@ type PlayDestination struct {
 
 // PlayTargets finds where the Pages of a play would go, with no Alert Group, read through tx: the Destinations of the
 // Route routeID and the Teams teams at the Severity level level that would carry the Page r, each with whom it reaches
-// (*delivery.Service).PlayTargets, the targets PageTargets finds for an Alert Group.
+// (*delivery.Service).PlayTargets, the targets PageTargets finds for an Alert Group, fitted to each reply.
 type PlayTargets interface {
 	PlayTargets(ctx context.Context, tx groups.DBTX, routeID int64, teams []int64, level string,
-		r groups.PageRequest) ([]groups.PageTarget, error)
+		r groups.PageRequest) (groups.PlayTargets, error)
 }
 
 // RuleSets read the Notification rule a person has for an importance, as a run of it would take it, without starting
@@ -680,9 +680,9 @@ func userRefOf(r dbgen.ListPeopleStatesRow) UserRef {
 }
 
 // targets are where a Page of the chain would go (PlayTargets): none without them.
-func (c *chainPlay) targets(ctx context.Context, r groups.PageRequest) ([]groups.PageTarget, error) {
+func (c *chainPlay) targets(ctx context.Context, r groups.PageRequest) (groups.PlayTargets, error) {
 	if c.r.p.targets == nil {
-		return nil, nil
+		return func([]int64) []groups.PageTarget { return nil }, nil
 	}
 	r.Sources = c.c.sources
 	return c.r.p.targets.PlayTargets(ctx, c.r.tx, c.c.routeID, c.c.teams, c.level, r)
@@ -730,29 +730,34 @@ func (c *chainPlay) page(ctx context.Context, st runStep, target *PlayTarget, pe
 		return nil
 	}
 	plans := make([][]notificationrules.Moment, len(people))
-	ids := make([]int64, len(people))
+	var ids, immediate []int64
 	var mentioned []UserRef
-	mentions := false
 	for i, x := range people {
 		actions, err := c.r.rule(ctx, x.id, st.Importance)
 		if err != nil {
 			return err
 		}
-		plans[i], ids[i] = notificationrules.Plan(actions, at), x.id
+		plans[i] = notificationrules.Plan(actions, at)
 		for _, m := range plans[i] {
-			mentions = mentions || m.Mentions > 0
-		}
-		if len(plans[i]) > 0 && plans[i][0].At.Equal(at) && plans[i][0].Mentions > 0 {
-			mentioned = append(mentioned, x.ref)
+			if m.Mentions > 0 {
+				ids = append(ids, x.id)
+				if m.At.Equal(at) {
+					immediate = append(immediate, x.id)
+					mentioned = append(mentioned, x.ref)
+				}
+				break
+			}
 		}
 	}
+	var replies groups.PlayTargets
 	var targets []groups.PageTarget
 	var dests []PlayDestination
-	if mentions {
+	if len(ids) > 0 {
 		var err error
-		if targets, err = c.targets(ctx, groups.PageRequest{People: ids}); err != nil {
+		if replies, err = c.targets(ctx, groups.PageRequest{People: ids}); err != nil {
 			return err
 		}
+		targets = replies(immediate)
 		if dests, err = c.destinations(ctx, targets); err != nil {
 			return err
 		}
@@ -764,9 +769,18 @@ func (c *chainPlay) page(ctx context.Context, st runStep, target *PlayTarget, pe
 		c.add(at, e)
 	}
 	for i, x := range people {
+		var solo []groups.PageTarget
 		for _, m := range plans[i] {
 			if m.Mentions > 0 {
-				c.mention(st, x, dests, targets, m.At)
+				// FireRule makes each later Mention a Page of its own, even when two rules fire together.
+				page := targets
+				if !m.At.Equal(at) {
+					if solo == nil {
+						solo = replies([]int64{x.id})
+					}
+					page = solo
+				}
+				c.mention(st, x, dests, page, m.At)
 			}
 			for _, gw := range m.Calls {
 				if err := c.ruleCall(ctx, st, x, gw, m.At); err != nil {
@@ -885,10 +899,11 @@ func (c *chainPlay) pageTeam(ctx context.Context, st runStep, named *Step, at ti
 		c.skipped(at, st, groups.SkipNoMentionPossible, nil)
 		return nil
 	}
-	targets, err := c.targets(ctx, groups.PageRequest{Team: team, Everyone: everyone})
+	replies, err := c.targets(ctx, groups.PageRequest{Team: team, Everyone: everyone})
 	if err != nil {
 		return err
 	}
+	targets := replies(nil)
 	if len(targets) == 0 {
 		c.skipped(at, st, groups.SkipNoMentionPossible, nil)
 		return nil

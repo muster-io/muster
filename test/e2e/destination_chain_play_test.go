@@ -208,11 +208,14 @@ func TestDestinationChainPlay(t *testing.T) {
 		(SELECT count(*) FROM notification_rule_runs) + (SELECT count(*) FROM pages) + (SELECT count(*) FROM page_users) +
 		(SELECT count(*) FROM gateway_calls) + (SELECT count(*) FROM timers) + (SELECT count(*) FROM alert_groups) +
 		(SELECT count(*) FROM timeline_entries)`
-	pagesTotal := func() string {
+	playMetrics := func() string {
 		var out []string
 		for _, x := range h.Replicas {
 			for _, l := range strings.Split(string(call(t, http.MethodGet, x.Internal+"/metrics", "").body), "\n") {
-				if strings.HasPrefix(l, "muster_pages_total") {
+				linkRule := strings.Contains(l, `template="link_rule"`) &&
+					(strings.HasPrefix(l, "muster_template_render_duration_seconds_count") ||
+						strings.HasPrefix(l, "muster_template_errors_total"))
+				if strings.HasPrefix(l, "muster_pages_total") || linkRule {
 					out = append(out, l)
 				}
 			}
@@ -221,7 +224,7 @@ func TestDestinationChainPlay(t *testing.T) {
 	}
 	beforeRows, beforeAudit, beforeSent := h.count(t, rows), h.count(t, `SELECT count(*) FROM audit_log`),
 		len(e.notifications())
-	beforeClock, beforePages := readClock(t, rep), pagesTotal()
+	beforeClock, beforeMetrics := readClock(t, rep), playMetrics()
 	play := func(c *apiclient.ClientWithResponses, body apiclient.DestinationChainPlayRequest) *apiclient.
 		CreateDestinationChainPlayResponse {
 		t.Helper()
@@ -312,8 +315,8 @@ func TestDestinationChainPlay(t *testing.T) {
 	if got := readClock(t, rep); got.OffsetSeconds != beforeClock.OffsetSeconds {
 		t.Errorf("the development clock moved: %+v → %+v", beforeClock, got)
 	}
-	if got := pagesTotal(); got != beforePages {
-		t.Errorf("muster_pages_total %q → %q", beforePages, got)
+	if got := playMetrics(); got != beforeMetrics {
+		t.Errorf("metrics for the example %q → %q", beforeMetrics, got)
 	}
 
 	// C-42.FR-10, C-42.AC-8: the Permission and the refusals.
@@ -344,5 +347,28 @@ func TestDestinationChainPlay(t *testing.T) {
 	}
 	if n := h.count(t, `SELECT count(*) FROM audit_log`); n != beforeAudit {
 		t.Errorf("audit log %d → %d after the refusals", beforeAudit, n)
+	}
+
+	// The real message renders the built-in Explore link. Using its Alert Group as the source of a play must
+	// not render that link again. The Route has no chain of its own, so the Snapshot starts no run.
+	e.route("Source", "source", []string{dests["infra-critical"]}, nil)
+	e.group("source", "DiskFull")
+	e.alert("source", "disk", `{"team":"source","cluster":"play","pod":"disk"}`, "")
+	e.notify("source", "first notification")
+	group := e.groupOf("play")
+	e.root(e.number(group))
+	// The configuration above may have queued a separate re-render of the new Root message.
+	(&compact{mm: e.mm}).settled()
+	beforeMetrics = playMetrics()
+	if !strings.Contains(beforeMetrics, "muster_template_render_duration_seconds_count") {
+		t.Fatal("the real Root message did not exercise the Link rule")
+	}
+	ok.Source.Kind = apiclient.TestSourceKindAlertGroup
+	ok.Source.AlertGroupId.Set(group)
+	if res := play(a, ok); res.JSON200 == nil {
+		t.Fatalf("play from an Alert Group = %d %s", res.StatusCode(), res.Body)
+	}
+	if got := playMetrics(); got != beforeMetrics {
+		t.Errorf("metrics for an Alert Group %q → %q", beforeMetrics, got)
 	}
 }

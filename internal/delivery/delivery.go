@@ -569,6 +569,8 @@ type Config struct {
 	// TeamMentions are the Team mentions of the Teams, which tell where a page_team step can Page (C-28.FR-2); nil
 	// mentions no Team.
 	TeamMentions mentions.TeamMentions
+	// BridgePageOmissions fits the Mention line of a played Page with the stored body limit (bridge.PageOmissions).
+	BridgePageOmissions func(maxBodyLength int, targets []mentions.Target) []string
 }
 
 // Service is the delivery of an Organization: Enqueue for the dispatcher, the delivery state of Alert Groups, the
@@ -586,7 +588,8 @@ type Service struct {
 	mentions Mentioner
 	requests Requests
 	// teamMentions are the Team mentions a page_team step Pages by.
-	teamMentions mentions.TeamMentions
+	teamMentions        mentions.TeamMentions
+	bridgePageOmissions func(int, []mentions.Target) []string
 }
 
 // New returns the Service of the Organization in cfg.
@@ -597,7 +600,8 @@ func New(cfg Config) *Service {
 	}
 	return &Service{orgID: cfg.OrgID, store: cfg.Store, clock: cfg.Business, renderer: cfg.Renderer, log: cfg.Log,
 		internal: internalalerts.NewRaiser(cfg.OrgID, cfg.RunbookBase), real: realClock, bodies: cfg.Bodies,
-		mentions: cfg.Mentions, requests: cfg.Requests, teamMentions: cfg.TeamMentions}
+		mentions: cfg.Mentions, requests: cfg.Requests, teamMentions: cfg.TeamMentions,
+		bridgePageOmissions: cfg.BridgePageOmissions}
 }
 
 // ErrNotFound is an Alert Group that does not exist in the Organization.

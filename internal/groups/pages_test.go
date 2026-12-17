@@ -650,6 +650,8 @@ func TestMentionOutcome(t *testing.T) {
 		{[]PageTarget{{DestinationID: 1, Linked: []int64{6}}}, PageNotDelivered, PageNoAccountLink},
 		{[]PageTarget{{DestinationID: 1, Linked: []int64{5}, Withheld: true}}, PageNotDelivered, PageRepliesFailed},
 		{[]PageTarget{{DestinationID: 1, Named: []int64{5}}}, PageNotDelivered, PageRepliesFailed},
+		{[]PageTarget{{DestinationID: 1, Linked: []int64{5}, Omitted: []int64{5}}}, PageNotDelivered, PageRepliesFailed},
+		{[]PageTarget{{DestinationID: 2, Linked: []int64{5}, Omitted: []int64{5}}, open}, PagePending, ""},
 		{[]PageTarget{{DestinationID: 2, Named: []int64{5}}, open}, PagePending, ""},
 	} {
 		if outcome, reason := MentionOutcome(5, c.targets); outcome != c.outcome || reason != c.reason {

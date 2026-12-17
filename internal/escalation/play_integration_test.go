@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/muster-io/muster/internal/bridge"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/escalation"
@@ -92,6 +93,65 @@ func playLines(p escalation.Play) []string {
 		}
 	}
 	return out
+}
+
+// TestIntegrationPlayBridge is C-42.FR-8 and C-32.FR-10 on PostgreSQL. The step names ivan first but petr has the
+// lower id. The Bridge reply fits only petr's marker. Each later Mention fits on its own, even at the same time.
+func TestIntegrationPlayBridge(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setupRuns(t, s)
+		ctx := t.Context()
+		ivan := e.id(t, `INSERT INTO users (org_id, public_id, login, name, role, source, status, created_at, updated_at)
+			VALUES ($1, 'SR0000000000JV', 'ivan', 'Ivan', 'responder', 'local', 'active', $2, $2) RETURNING id`, e.orgID, t0)
+		petr := e.id(t, `SELECT id FROM users WHERE org_id = $1 AND public_id = $2`, e.orgID, e.people["petr"])
+		chain, err := e.svc.Create(ctx, by, escalation.Input{Name: "two", Steps: []escalation.StepInput{
+			{Kind: escalation.KindPagePeople, UserIDs: &[]string{"SR0000000000JV", e.people["petr"]},
+				Importance: ptr("important")}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		route := e.newRoute(t, "two", false, chain.PublicID)
+		conn := e.id(t, `INSERT INTO connections (org_id, public_id, type, name, bridge_base_url, bridge_event_delivery,
+			bot_token_ciphertext, bot_token_key_id, bot_token_updated_at, limiter_limit, limiter_per_seconds,
+			bridge_info, created_at, updated_at)
+			VALUES ($1, 'CN0000000000B1', 'bridge', 'chat', 'http://chat', 'poll', '\x00', 'k1', $2, 1, 1,
+			'{"capabilities":{"native_mentions":true},"limits":{"max_body_length":500}}', $2, $2) RETURNING id`, e.orgID, t0)
+		dest := e.id(t, `INSERT INTO destinations (org_id, public_id, type, name, connection_id, bridge_channel_id,
+			mentions, limiter_limit, limiter_per_seconds, health, created_at, updated_at)
+			VALUES ($1, 'DS0000000000B1', 'bridge', 'chat', $2, 'alerts', '{}', 1, 1, 'healthy', $3, $3) RETURNING id`,
+			e.orgID, conn, t0)
+		if _, err := e.d.Pool.Exec(ctx, `INSERT INTO route_destinations (org_id, route_id, destination_id, added_at)
+			VALUES ($1, $2, $3, $4)`, e.orgID, route.ID, dest, t0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.d.Pool.Exec(ctx, `INSERT INTO account_links (org_id, public_id, user_id, messenger, connection_id,
+			external_id, display_name, created_at) VALUES
+			($1, 'AK0000000000B1', $2, 'bridge', $4, 'ivan', repeat('i', 200), $5),
+			($1, 'AK0000000000B2', $3, 'bridge', $4, 'petr', repeat('p', 150), $5)`, e.orgID, ivan, petr, conn, t0); err != nil {
+			t.Fatal(err)
+		}
+		rules := notificationrules.New(notificationrules.Config{OrgID: e.orgID, Store: notificationrules.NewStore(e.d.Pool),
+			Business: e.clock}).Runs(notificationrules.RunsConfig{Business: e.clock, TimersChannel: groups.TimersChannel})
+		player := e.svc.Player(escalation.PlayerConfig{DB: e.d.Pool, Rules: rules,
+			Targets: delivery.New(delivery.Config{OrgID: e.orgID, Store: delivery.NewStore(e.d.Pool, e.d.Pool),
+				Business: e.clock, BridgePageOmissions: bridge.PageOmissions})})
+		p, err := player.Play(ctx, escalation.PlayInput{Level: "critical", Start: t0,
+			Plays: []escalation.PlayChain{{Chain: chain.PublicID, Route: route.PublicID}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{
+			"+0 two page 1 important people@ivan@petr in chat",
+			"+0 two rule_action 1 important @ivan mention in chat",
+			"+0 two not_reached 1 important @ivan not_delivered",
+			"+0 two rule_action 1 important @petr mention in chat",
+			"+5 two rule_action 1 important @ivan mention in chat",
+			"+5 two rule_action 1 important @petr mention in chat",
+		}
+		if got := playLines(p); !slices.Equal(got, want) {
+			t.Errorf("the timeline:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	})
 }
 
 // TestIntegrationPlay is C-42.FR-8, FR-9 and C-42.AC-6 on PostgreSQL, with the real reads of every part: the chain

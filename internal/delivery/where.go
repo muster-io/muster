@@ -43,6 +43,7 @@ type pageQueries interface {
 	ListGroupTeams(ctx context.Context, arg dbgen.ListGroupTeamsParams) ([]int64, error)
 	ListPageRoots(ctx context.Context, arg dbgen.ListPageRootsParams) ([]dbgen.ListPageRootsRow, error)
 	ListPlayRoots(ctx context.Context, arg dbgen.ListPlayRootsParams) ([]dbgen.ListPlayRootsRow, error)
+	ListPlayBridgeLinks(ctx context.Context, arg dbgen.ListPlayBridgeLinksParams) ([]dbgen.ListPlayBridgeLinksRow, error)
 	ListPageLinks(ctx context.Context, arg dbgen.ListPageLinksParams) ([]dbgen.ListPageLinksRow, error)
 	GetPageReply(ctx context.Context, arg dbgen.GetPageReplyParams) (dbgen.GetPageReplyRow, error)
 	ListPageReplyUsers(ctx context.Context, arg dbgen.ListPageReplyUsersParams) ([]dbgen.ListPageReplyUsersRow, error)
@@ -55,12 +56,13 @@ type pageQueries interface {
 // pageRoot is a Destination where the Alert Group has its Root message: its type, its Connection and what that can
 // mention (C-28.FR-2), whether it is Broken and, for an outgoing webhook, whether it has a "reply in thread" request.
 type pageRoot struct {
-	id         int64
-	typ        string
-	connection *int64
-	conn       mentions.Connection
-	broken     bool
-	replies    bool
+	id            int64
+	typ           string
+	connection    *int64
+	conn          mentions.Connection
+	broken        bool
+	replies       bool
+	maxBodyLength int
 }
 
 // pageRootOf is the pageRoot of a row of ListPageRoots.
@@ -139,9 +141,10 @@ func (s *Service) PageTargets(ctx context.Context, tx groups.DBTX, g *groups.Gro
 // Alert Group that arrives), each owned by the entries that reach it, count as having its Root message where they
 // have Root messages at all (hasRoot), so an outgoing webhook in the events mode has none; the rest is PageTargets':
 // the Destinations chosen by the sources of r, those that reply with Pages, what their Connections can mention,
-// whether they are Broken, and whom their replies reach. Reads only, through tx, such as a read-only transaction.
+// whether they are Broken, and whom their replies reach. Read the links once for the people of the step, then fit
+// the markers of each Page separately (C-12.FR-11). Reads only, through tx, such as a read-only transaction.
 func (s *Service) PlayTargets(ctx context.Context, tx groups.DBTX, routeID int64, teams []int64, level string,
-	r groups.PageRequest) ([]groups.PageTarget, error) {
+	r groups.PageRequest) (groups.PlayTargets, error) {
 	q := s.store.queries(tx)
 	toTeams := len(teams) > 0
 	if toTeams && routeID != 0 {
@@ -169,13 +172,66 @@ func (s *Service) PlayTargets(ctx context.Context, tx groups.DBTX, routeID int64
 			return nil, fmt.Errorf("read the destinations of the play: %w", err)
 		}
 		for _, x := range rows {
-			byID[x.ID] = pageRootOf(dbgen.ListPageRootsRow{ID: x.ID, Type: x.Type, ConnectionID: x.ConnectionID,
+			root := pageRootOf(dbgen.ListPageRootsRow{ID: x.ID, Type: x.Type, ConnectionID: x.ConnectionID,
 				Health: x.Health, WebhookReplies: x.WebhookReplies, UsergroupsRead: x.UsergroupsRead,
 				GroupMentions: x.GroupMentions, NativeMentions: x.NativeMentions, Messenger: x.Messenger,
 				EveryoneMentions: x.EveryoneMentions})
+			root.maxBodyLength = int(x.MaxBodyLength)
+			byID[x.ID] = root
 		}
 	}
-	return s.targetsOf(ctx, tx, q, byID, reached, r)
+	targets, err := s.targetsOf(ctx, tx, q, byID, reached, r)
+	if err != nil {
+		return nil, err
+	}
+	return s.playReplies(ctx, q, byID, targets, r.People)
+}
+
+// playReplies fits the Mention line of each Bridge reply as the adapter would, using the stored limit and the links
+// in user id order as pageReply reads them. Only a reply that would mention someone can lose a marker (C-32.FR-11).
+func (s *Service) playReplies(ctx context.Context, q queries, roots map[int64]pageRoot, targets []groups.PageTarget,
+	people []int64) (groups.PlayTargets, error) {
+	spaces := map[int]string{}
+	for i, t := range targets {
+		if t.Type == TypeBridge && !t.Withheld && len(t.Linked) > 0 {
+			spaces[i] = mentions.IdentitySpace(t.Type, roots[t.DestinationID].connection)
+		}
+	}
+	if len(spaces) == 0 {
+		return func([]int64) []groups.PageTarget { return targets }, nil
+	}
+	if s.bridgePageOmissions == nil {
+		return nil, fmt.Errorf("fit the mentions of the play: no Bridge marker selection")
+	}
+	links, err := q.ListPlayBridgeLinks(ctx, dbgen.ListPlayBridgeLinksParams{OrgID: s.orgID, UserIds: people,
+		Spaces: slices.Collect(maps.Values(spaces))})
+	if err != nil {
+		return nil, fmt.Errorf("read the account links of the play through bridges: %w", err)
+	}
+	bySpace := map[string][]dbgen.ListPlayBridgeLinksRow{}
+	for _, l := range links {
+		bySpace[l.IdentitySpace] = append(bySpace[l.IdentitySpace], l)
+	}
+	return func(page []int64) []groups.PageTarget {
+		out := slices.Clone(targets)
+		for i, space := range spaces {
+			t := &out[i]
+			var line []mentions.Target
+			for _, l := range bySpace[space] {
+				if slices.Contains(page, l.ID) {
+					line = append(line, mentions.Target{Kind: mentions.TargetUser, User: &mentions.User{
+						PublicID: l.PublicID, Name: l.Name, ExternalID: l.ExternalID, DisplayName: l.DisplayName}})
+				}
+			}
+			omitted := s.bridgePageOmissions(roots[t.DestinationID].maxBodyLength, line)
+			for _, l := range bySpace[space] {
+				if slices.Contains(omitted, l.PublicID) {
+					t.Omitted = append(t.Omitted, l.ID)
+				}
+			}
+		}
+		return out
+	}, nil
 }
 
 // targetsOf are the targets of a Page among the Destinations owned, by their entries, with the Root messages of byID

@@ -137,7 +137,8 @@ type PageRequest struct {
 // Account link in its Identity space, whom its reply mentions — every person for an outgoing webhook, which takes them
 // as data —, those with an Account link whom its reply names by the plain name, which reaches none of them, as a
 // bridge without native_mentions does (C-32.FR-11, C-22.FR-16), and whether its reply is withheld, as while it is
-// Broken (C-11.FR-19).
+// Broken (C-11.FR-19). Omitted lists the linked people a play knows the reply would leave out for length or name
+// without a marker. A run learns that only when the adapter replies and settles the Page (C-32.FR-10).
 type PageTarget struct {
 	DestinationID int64
 	Type          string
@@ -145,7 +146,12 @@ type PageTarget struct {
 	Linked        []int64
 	Named         []int64
 	Withheld      bool
+	Omitted       []int64
 }
+
+// PlayTargets gives the targets of one Page of a played step, with that Page's Mentions fitted to each reply:
+// together for the people Mentioned at once, separately for each later Mention. All use the same Account links.
+type PlayTargets func(people []int64) []PageTarget
 
 // destinationTypes are the types of the targets of a Page, each once in alphabetical order, empty and not nil for
 // none, which the Page keeps (pages.destination_types): delivery writes one Thread reply of its paged in each target
@@ -311,7 +317,7 @@ func MentionOutcome(id int64, targets []PageTarget) (string, string) {
 // outcomeOf is the outcome of a person of a new Page and its reason: not delivered for no_root_message without a
 // Destination, for no_account_link when no Destination's Identity space has their Account link, and for
 // not_delivered when every reply that would mention them is withheld or names them by the plain name, which reaches
-// nobody (PageTarget.Named); pending otherwise, until the replies end.
+// nobody (PageTarget.Named), or a play knows it would omit their marker; pending otherwise, until the replies end.
 func outcomeOf(id int64, targets []PageTarget) (string, string) {
 	if len(targets) == 0 {
 		return PageNotDelivered, PageNoRootMessage
@@ -321,7 +327,7 @@ func outcomeOf(id int64, targets []PageTarget) (string, string) {
 		switch {
 		case slices.Contains(t.Linked, id):
 			linked = true
-			open = open || !t.Withheld
+			open = open || !t.Withheld && !slices.Contains(t.Omitted, id)
 		case slices.Contains(t.Named, id):
 			linked = true
 		}

@@ -638,6 +638,10 @@ func (fakeDestinationsStore) GetDestination(context.Context, destdb.GetDestinati
 	return destdb.GetDestinationRow{}, pgx.ErrNoRows
 }
 
+func (fakeDestinationsStore) GetPlaySource(context.Context, destdb.GetPlaySourceParams) (destdb.GetPlaySourceRow, error) {
+	return destdb.GetPlaySourceRow{}, pgx.ErrNoRows
+}
+
 func (fakeDestinationsStore) ListDestinationRoutes(context.Context, destdb.ListDestinationRoutesParams) (
 	[]destdb.ListDestinationRoutesRow, error) {
 	return nil, nil

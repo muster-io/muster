@@ -267,6 +267,31 @@ func (q *Queries) GetDestinationTestRun(ctx context.Context, arg GetDestinationT
 	return i, err
 }
 
+const getPlaySource = `-- name: GetPlaySource :one
+SELECT g.severity_level, r.public_id AS route_public_id
+FROM alert_groups g
+JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
+WHERE g.org_id = $1 AND g.public_id = $2
+`
+
+type GetPlaySourceParams struct {
+	OrgID    int64
+	PublicID string
+}
+
+type GetPlaySourceRow struct {
+	SeverityLevel string
+	RoutePublicID string
+}
+
+// GetPlaySource reads just the two facts a play takes from an Alert Group. A play renders no Link rules.
+func (q *Queries) GetPlaySource(ctx context.Context, arg GetPlaySourceParams) (GetPlaySourceRow, error) {
+	row := q.db.QueryRow(ctx, getPlaySource, arg.OrgID, arg.PublicID)
+	var i GetPlaySourceRow
+	err := row.Scan(&i.SeverityLevel, &i.RoutePublicID)
+	return i, err
+}
+
 const getTestPressRun = `-- name: GetTestPressRun :one
 SELECT r.id, r.public_id, d.public_id AS destination_public_id, r.step_number, r.results,
        coalesce(r.message_ref = $1::text

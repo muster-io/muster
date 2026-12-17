@@ -4,9 +4,28 @@
 package destinations
 
 import (
+	"context"
 	"errors"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/muster-io/muster/internal/destinations/dbgen"
 )
+
+func (f *fakeStore) GetPlaySource(_ context.Context, arg dbgen.GetPlaySourceParams) (dbgen.GetPlaySourceRow, error) {
+	if err := f.fail["GetPlaySource"]; err != nil {
+		return dbgen.GetPlaySourceRow{}, err
+	}
+	switch arg.PublicID {
+	case "AGAAAAAAAAAA21":
+		return dbgen.GetPlaySourceRow{SeverityLevel: "critical", RoutePublicID: "RTAAAAAAAAAAA1"}, nil
+	case "AGAAAAAAAAAA22":
+		return dbgen.GetPlaySourceRow{SeverityLevel: "warning", RoutePublicID: "RTAAAAAAAAAAA9"}, nil
+	default:
+		return dbgen.GetPlaySourceRow{}, pgx.ErrNoRows
+	}
+}
 
 // TestPlaySource is C-42.FR-8 at the service: the source and the Severity level of a play are taken as a test run
 // takes them, the level the source's when the request has none, else warning; the Route of a Team's chain's fallback
@@ -14,7 +33,7 @@ import (
 // unsaved layout is ignored. Resolving it records nothing in the Audit log and logs nothing.
 func TestPlaySource(t *testing.T) {
 	e := newTestEnv(t)
-	e.samples.groups["AGAAAAAAAAAA21"].SeverityLevel = "critical"
+	e.s.writer.Samples = nil // neither source must call the message renderer
 	for _, c := range []struct {
 		name     string
 		id       string
@@ -62,13 +81,15 @@ func TestPlaySourceRefusals(t *testing.T) {
 		pointerSourceKind {
 		t.Errorf("a kind: %v", err)
 	}
-	e.samples.err = errBoom
-	if _, err := e.s.PlaySource(t.Context(), "DSAAAAAAAAAAA1", example, ""); !errors.Is(err, errBoom) {
-		t.Errorf("samples: %v", err)
+	for _, id := range []string{"", "invalid", "AGAAAAAAAAAA23"} {
+		src := Source{Kind: SourceAlertGroup, AlertGroupID: id}
+		if _, err := e.s.PlaySource(t.Context(), "DSAAAAAAAAAAA1", src, ""); fieldPointer(err) != pointerSourceGroup {
+			t.Errorf("source %q: %v", id, err)
+		}
 	}
-	e.s.writer.Samples = nil
-	if _, err := e.s.PlaySource(t.Context(), "DSAAAAAAAAAAA1", example, ""); !errors.Is(err, errNoSamples) {
-		t.Errorf("without samples: %v", err)
+	e.store.fail["GetPlaySource"] = errBoom
+	if _, err := e.s.PlaySource(t.Context(), "DSAAAAAAAAAAA1", other, ""); !errors.Is(err, errBoom) {
+		t.Errorf("source query: %v", err)
 	}
 }
 
