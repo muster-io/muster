@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/groups/dbgen"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/metrics"
@@ -186,6 +187,12 @@ func (s *Service) attach(ctx context.Context, q Queries, c Caller, id int64, mai
 	after *committed) error {
 	if id == main.ID {
 		return refusal(CodeAttachToItself)
+	}
+	// A Snooze can name a User or Service account in the footer. As in SettlePage, a rename or an Account link
+	// change must list the newly attached Alert Group or finish its batch before we render it (C-12.FR-12).
+	if err := q.ShareTeamEvaluation(ctx, dbgen.ShareTeamEvaluationParams{LockClass: db.TeamEvaluationLockClass,
+		OrgID: s.orgID}); err != nil {
+		return fmt.Errorf("wait for the open alert group updates in flight: %w", err)
 	}
 	// Disable and Delete lock the User before listing the Alert Groups they own. They must either find the new
 	// acknowledgement or release the Owner before we take the main Alert Group's status (C-03.FR-13).

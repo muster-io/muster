@@ -21,8 +21,6 @@ import (
 // listQueries are the queries of the list, the counts, the related Alert Groups, the statistics and the open count of
 // the Integrations.
 type listQueries interface {
-	ListAttachedGroupsOf(ctx context.Context, arg dbgen.ListAttachedGroupsOfParams) (
-		[]dbgen.ListAttachedGroupsOfRow, error)
 	ListGroupsStartedDesc(ctx context.Context, arg dbgen.ListGroupsStartedDescParams) (
 		[]dbgen.ListGroupsStartedDescRow, error)
 	ListGroupsStartedAsc(ctx context.Context, arg dbgen.ListGroupsStartedAscParams) (
@@ -157,29 +155,23 @@ func (s *Service) List(ctx context.Context, r ListRequest) (ListPage, error) {
 	return ListPage{Groups: views, Next: next}, nil
 }
 
-// listAttachments are the attachments of the Alert Groups of a page of the list (C-37.FR-13): the main Alert Groups
-// that they are attached to, by id, and how many Alert Groups are attached to each of them.
-type listAttachments struct {
-	groups map[int64]GroupRef
-	counts map[int64]int64
-}
+// listAttachments names the main Alert Groups of a page of the list (C-37.FR-13).
+type listAttachments map[int64]GroupRef
 
 // ref is the Alert Group id names, with its title, nil for none and for one that summary retention deleted.
 func (a listAttachments) ref(id pgtype.Int8) *GroupRef {
-	if r, ok := a.groups[id.Int64]; ok && id.Valid {
+	if r, ok := a[id.Int64]; ok && id.Valid {
 		return &r
 	}
 	return nil
 }
 
-// attachments reads the attachments of the rows of a page in two reads, as getAlertGroup reads them for one: the main
-// Alert Groups they name, and the Alert Groups attached to each row, from alert_groups_attached_to_idx.
+// attachments reads the titles of the main Alert Groups named on the page in one query. Each batch reads the
+// attachment and count together so that a concurrent Detach cannot change the count between the two reads.
 func (s *Service) attachments(ctx context.Context, rows []listRow) (listAttachments, error) {
-	out := listAttachments{groups: map[int64]GroupRef{}, counts: map[int64]int64{}}
-	ids := make([]int64, 0, len(rows))
+	out := make(listAttachments)
 	var named []int64
 	for _, r := range rows {
-		ids = append(ids, r.ID)
 		if r.AttachedToID.Valid {
 			named = append(named, r.AttachedToID.Int64)
 		}
@@ -190,15 +182,8 @@ func (s *Service) attachments(ctx context.Context, rows []listRow) (listAttachme
 			return out, fmt.Errorf("read the main alert groups of the list: %w", err)
 		}
 		for _, r := range refs {
-			out.groups[r.ID] = GroupRef{PublicID: r.PublicID, Number: r.Number, Title: r.Title}
+			out[r.ID] = GroupRef{PublicID: r.PublicID, Number: r.Number, Title: r.Title}
 		}
-	}
-	attached, err := s.store.ListAttachedGroupsOf(ctx, dbgen.ListAttachedGroupsOfParams{OrgID: s.orgID, Ids: ids})
-	if err != nil {
-		return out, fmt.Errorf("count the alert groups attached to the list: %w", err)
-	}
-	for _, a := range attached {
-		out.counts[a.AttachedToID]++
 	}
 	return out, nil
 }
@@ -333,7 +318,7 @@ func (s *Service) views(ctx context.Context, rows []listRow, retentionDays int64
 			NextNotice: nextNoticeOf(r.NextNoticeKind, r.NextNoticeAt), Teams: orNoTeams(teams[r.ID]),
 			Assignees: orNoTeams(assignees[r.ID]), KeptBack: r.KeptBack,
 			MaintenanceWindows: orNoTeams(windows[r.ID]), AttachedTo: att.ref(r.AttachedToID),
-			AttachedCount: att.counts[r.ID]}
+			AttachedCount: r.AttachedCount}
 		for _, id := range r.IntegrationIds {
 			if ref, ok := names[id]; ok {
 				v.Integrations = append(v.Integrations, ref)

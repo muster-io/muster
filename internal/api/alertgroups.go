@@ -552,10 +552,9 @@ func alertGroupRefOf(r groups.GroupRef) gen.AlertGroupRef {
 	return out
 }
 
-// otherAlertGroupOf is the other Alert Group of a Timeline entry of Attach and Detach, null once it is gone.
+// otherAlertGroupOf is the other Alert Group of a Timeline entry of Attach and Detach, omitted once it is gone.
 func otherAlertGroupOf(r *groups.GroupRef) nullable.Nullable[gen.AlertGroupRef] {
 	var out nullable.Nullable[gen.AlertGroupRef]
-	out.SetNull()
 	if r != nil {
 		out.Set(alertGroupRefOf(*r))
 	}

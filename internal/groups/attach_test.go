@@ -561,8 +561,8 @@ func TestAttachRunsAgainAfterADeadlock(t *testing.T) {
 // TestAttachFailures: a query of Attach or Detach that fails fails the Command, which is neither counted as done nor
 // logged as executed; a read of the Alert Group after a committed Attach that fails returns its error.
 func TestAttachFailures(t *testing.T) {
-	for _, q := range []string{"GetGroupID", "LockGroups", "CountAttachedGroups", "GetGroupRef", "PeekAttachedTo",
-		"InsertTimelineEntry", "SaveGroup"} {
+	for _, q := range []string{"GetGroupID", "ShareTeamEvaluation", "LockGroups", "CountAttachedGroups", "GetGroupRef",
+		"PeekAttachedTo", "InsertTimelineEntry", "SaveGroup"} {
 		t.Run(q, func(t *testing.T) {
 			h := newHarness(t)
 			h.people()

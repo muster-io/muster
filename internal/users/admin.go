@@ -486,12 +486,25 @@ func (a *Admin) Enable(ctx context.Context, r Requester, id string) (User, error
 	return a.setStatus(ctx, r, id, StatusActive)
 }
 
+// statusTx runs a change of account status or a deletion. Releasing the User's acknowledgements can lock a pair
+// in the opposite order to Attach or Detach (C-37.FR-3). If PostgreSQL rolls this transaction back to break the
+// deadlock, repeat the whole change including the check of the active Admins. Only the committed attempt counts.
+func (a *Admin) statusTx(ctx context.Context, f func(AdminQueries) error) error {
+	const attempts = 3
+	for attempt := 1; ; attempt++ {
+		err := a.store.InTx(ctx, f)
+		if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.Code != "40P01" || attempt == attempts {
+			return err
+		}
+	}
+}
+
 func (a *Admin) setStatus(ctx context.Context, r Requester, id, status string) (User, error) {
 	var (
 		changed   User
 		committed []func(context.Context)
 	)
-	err := a.store.InTx(ctx, func(q AdminQueries) error {
+	err := a.statusTx(ctx, func(q AdminQueries) error {
 		committed = nil
 		admins, before, err := a.lock(ctx, q, id, status == StatusDisabled)
 		if err != nil {
@@ -551,7 +564,7 @@ func (a *Admin) setStatus(ctx context.Context, r Requester, id, status string) (
 // Admin is ErrLastAdmin.
 func (a *Admin) Delete(ctx context.Context, r Requester, id string, version *int64) error {
 	var committed []func(context.Context)
-	err := a.store.InTx(ctx, func(q AdminQueries) error {
+	err := a.statusTx(ctx, func(q AdminQueries) error {
 		committed = nil
 		admins, before, err := a.lock(ctx, q, id, true)
 		if err != nil {

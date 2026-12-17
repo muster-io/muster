@@ -17,6 +17,8 @@ files_touched:
   - internal/auth/auth_integration_test.go
   - internal/groups/attach.go
   - internal/groups/move.go
+  - internal/users/admin.go
+  - internal/users/admin_test.go
   - internal/groups/list.go
   - internal/groups/list_test.go
   - internal/groups/attach_test.go
@@ -151,8 +153,10 @@ issue: 809
   the pair in opposite orders, so PostgreSQL ends one of them to break the deadlock (`40P01`); that one runs again, up to
   three times, as the deletion of a Destination does, and is then refused by the check the first one's commit fails.
   Attach locks the candidate Owner for share before locking the pair and verifies the Owner under the main Alert
-  Group's lock. A concurrent change of Owner causes a retry. Moving open Alert Groups also retries the transaction
-  if PostgreSQL breaks a deadlock with a Command on the pair. An Attach that sets the first acknowledgement observes
+  Group's lock. A concurrent change of Owner causes a retry. Attach shares the lock of Team evaluation until commit
+  so that a batch of name or Account link changes also sees the Alert Group that took a Snooze. Moving open Alert
+  Groups and disabling or deleting a User retry the transaction if PostgreSQL breaks a deadlock with a Command
+  on the pair. An Attach that sets the first acknowledgement observes
   `muster_alert_group_time_to_ack_seconds` once, after commit, on the attached Alert Group's Route.
   The limit counts the Alert Groups with `attached_to_id` set to the main one against `AttachMax`
   (`alert_group.attach_max`), which the Service reads inside the transaction of each Attach. `allowed.go` offers

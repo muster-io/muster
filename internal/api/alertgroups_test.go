@@ -823,7 +823,7 @@ func TestAttachedToAPI(t *testing.T) {
 }
 
 // TestTimelineAttachAPI is C-37.FR-15 and C-09.FR-22 on the API: attached, status_followed and detached are status
-// entries naming their main Alert Group with its title in main_alert_group, null once it is gone;
+// entries naming their main Alert Group with its title in main_alert_group, omitted once it is gone;
 // alert_group_attached and alert_group_detached are system entries with their event naming the attached Alert Group in
 // attached_alert_group; the other entries carry neither field.
 func TestTimelineAttachAPI(t *testing.T) {
@@ -854,7 +854,7 @@ func TestTimelineAttachAPI(t *testing.T) {
 				t.Errorf("%s lacks %s: %s", event, want, got)
 			}
 		}
-		if gone := entry(groups.KindStatus, event, nil); !strings.Contains(gone, `"main_alert_group":null`) {
+		if gone := entry(groups.KindStatus, event, nil); strings.Contains(gone, `"main_alert_group"`) {
 			t.Errorf("%s of a main alert group gone: %s", event, gone)
 		}
 	}
@@ -865,6 +865,9 @@ func TestTimelineAttachAPI(t *testing.T) {
 			if !strings.Contains(got, want) {
 				t.Errorf("%s lacks %s: %s", event, want, got)
 			}
+		}
+		if gone := entry(groups.KindSystem, event, nil); strings.Contains(gone, `"attached_alert_group"`) {
+			t.Errorf("%s of an attached alert group gone: %s", event, gone)
 		}
 		if strings.Contains(got, "main_alert_group") {
 			t.Errorf("%s names a main alert group: %s", event, got)

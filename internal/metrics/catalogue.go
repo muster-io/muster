@@ -342,7 +342,8 @@ var Commands = newCounter(Definition{
 			"slack", "gateway", "system"),
 		closed("outcome", "done changed the Alert Group, unchanged was an idempotent repeat, refused a refusal or a "+
 			"missing Permission, skipped an Alert Group a bulk Acknowledge left to its Owner, failed an Alert Group "+
-			"that was not found", "done", "unchanged", "refused", "skipped", "failed"),
+			"that was not found or a Command that exhausted its retries",
+			"done", "unchanged", "refused", "skipped", "failed"),
 	},
 	Capability: "C-10",
 })

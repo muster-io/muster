@@ -153,7 +153,7 @@ func (f *fakeDB) listRow(g *dbgen.LockGroupsRow) listRow {
 		SnoozeUntil: g.SnoozeUntil, SnoozedByUserID: g.SnoozedByUserID,
 		SnoozedByServiceAccountID: g.SnoozedByServiceAccountID, NewerPublicID: newerID, NewerNumber: newerNumber,
 		RouteDeleted: r.deleted, DeliveryProblem: f.problems[g.ID], Unclaimed: g.Unclaimed,
-		ReminderPending: rowReminderPending(g), KeptBack: g.KeptBack, AttachedToID: g.AttachedToID}
+		ReminderPending: rowReminderPending(g), KeptBack: g.KeptBack, AttachedToID: g.AttachedToID, AttachedCount: f.attachedTo(g.ID)}
 	r2.NextNoticeKind, r2.NextNoticeAt = f.nextNotice(g.ID)
 	return r2
 }
@@ -1220,23 +1220,6 @@ func TestKeptBackFilter(t *testing.T) {
 	}
 }
 
-func (f *fakeDB) ListAttachedGroupsOf(_ context.Context, arg dbgen.ListAttachedGroupsOfParams) (
-	[]dbgen.ListAttachedGroupsOfRow, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if err := f.call("ListAttachedGroupsOf"); err != nil || arg.OrgID != orgID {
-		return nil, err
-	}
-	var out []dbgen.ListAttachedGroupsOfRow
-	for _, g := range f.groups {
-		if g.AttachedToID.Valid && slices.Contains(arg.Ids, g.AttachedToID.Int64) {
-			out = append(out, dbgen.ListAttachedGroupsOfRow{ID: g.ID, AttachedToID: g.AttachedToID.Int64})
-		}
-	}
-	slices.SortFunc(out, func(a, b dbgen.ListAttachedGroupsOfRow) int { return cmp.Compare(a.ID, b.ID) })
-	return out, nil
-}
-
 func TestListAttachments(t *testing.T) {
 	h := newHarness(t)
 	at := func(m int) time.Time { return t0.Add(-time.Hour + time.Duration(m)*time.Minute) }
@@ -1247,12 +1230,12 @@ func TestListAttachments(t *testing.T) {
 	c := h.summary(5, 2, at(5), time.Time{}, "Elsewhere", nil)
 	a.AttachedToID, b.AttachedToID, c.AttachedToID = i8(main.ID), i8(main.ID), i8(other.ID)
 	b.Status, b.OwnerUserID = string(StatusAcknowledged), i8(bobID)
-	// The items carry the attachments, read once each for the page.
-	names, counted := h.db.calls["ListTimelineGroups"], h.db.calls["ListAttachedGroupsOf"]
+	// The batch already carries both sides of each attachment. A Detach before reading the titles cannot split them.
+	names := h.db.calls["ListTimelineGroups"]
+	h.db.before["ListTimelineGroups"] = func() { a.AttachedToID = pgtype.Int8{} }
 	page := h.list(t, ListRequest{Filter: Filter{Statuses: allStatuses}})
-	if h.db.calls["ListTimelineGroups"] != names+1 || h.db.calls["ListAttachedGroupsOf"] != counted+1 {
-		t.Errorf("read the attachments %d and %d times for a page", h.db.calls["ListTimelineGroups"]-names,
-			h.db.calls["ListAttachedGroupsOf"]-counted)
+	if h.db.calls["ListTimelineGroups"] != names+1 || a.AttachedToID.Valid {
+		t.Error("expected one read of the titles after a concurrent Detach")
 	}
 	ref := &GroupRef{PublicID: main.PublicID, Number: 1, Title: "PostgresPrimaryDown"}
 	for _, v := range page.Groups {
@@ -1282,12 +1265,9 @@ func TestListAttachments(t *testing.T) {
 			t.Errorf("#%d after the deletion of #1: %+v", v.Number, v.AttachedTo)
 		}
 	}
-	for _, q := range []string{"ListTimelineGroups", "ListAttachedGroupsOf"} {
-		h.db.fail[q] = errBoom
-		if _, err := h.svc.List(t.Context(), ListRequest{Limit: 10}); !errors.Is(err, errBoom) {
-			t.Errorf("a failed %s = %v", q, err)
-		}
-		delete(h.db.fail, q)
+	h.db.fail["ListTimelineGroups"] = errBoom
+	if _, err := h.svc.List(t.Context(), ListRequest{Limit: 10}); !errors.Is(err, errBoom) {
+		t.Errorf("a failed read of the titles = %v", err)
 	}
 }
 

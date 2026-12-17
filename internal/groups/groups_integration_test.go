@@ -3680,6 +3680,26 @@ func (s *abortFirstTx) InTx(ctx context.Context, f func(groups.Queries) error) e
 	})
 }
 
+// abortFirstDisable forces the same rollback when the transaction releasing both Owners is the victim.
+type abortFirstDisable struct {
+	users.AdminStore
+	attempts int
+}
+
+func (s *abortFirstDisable) InTx(ctx context.Context, f func(users.AdminQueries) error) error {
+	s.attempts++
+	return s.AdminStore.InTx(ctx, func(q users.AdminQueries) error {
+		if err := f(q); err != nil {
+			return err
+		}
+		if s.attempts == 1 {
+			_, err := q.Tx().Exec(ctx, `DO $$ BEGIN RAISE SQLSTATE '40P01'; END $$`)
+			return err
+		}
+		return nil
+	})
+}
+
 // TestIntegrationAttachAndMove gives the main Alert Group the larger id. An Attach and a move of the Route can
 // then lock the pair in opposite orders. Each retries a 40P01 with just one Audit log entry and one set of effects.
 // The Owner is locked against Disable until Attach commits, so Disable then releases both acknowledgements.
@@ -3711,6 +3731,15 @@ func TestIntegrationAttachAndMove(t *testing.T) {
 		service.SetRerender(func(ctx context.Context, _ groups.DBTX, r groups.Rendering) error {
 			r.After(func(context.Context) { committed++ })
 			if r.Group.PublicID == main {
+				// The updates worker cannot start a batch of name or Account link changes before Attach commits.
+				var acquired bool
+				if err := e.d.Pool.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1::int, hashint8($2::bigint))`,
+					db.TeamEvaluationLockClass, e.orgID).Scan(&acquired); err != nil {
+					return fmt.Errorf("check the team evaluation lock: %w", err)
+				}
+				if acquired {
+					return errors.New("the updates worker could list the alert groups before Attach committed")
+				}
 				// FOR NO KEY UPDATE conflicts with FOR SHARE, but not the foreign key's FOR KEY SHARE.
 				_, err := e.d.Pool.Exec(ctx, `SELECT id FROM users WHERE org_id = $1 AND id = $2
 					FOR NO KEY UPDATE NOWAIT`, e.orgID, ivan.Actor.ID)
@@ -3726,12 +3755,12 @@ func TestIntegrationAttachAndMove(t *testing.T) {
 		if _, err := service.Attach(ctx, bob, g, main); err != nil || store.attempts != 2 || committed != 2 {
 			t.Fatalf("attach: %v, %d attempts, %d committed renderings", err, store.attempts, committed)
 		}
-		admin := users.NewAdmin(e.orgID, users.NewAdminStore(e.d.Pool), writer, e.clock, &url.URL{Scheme: "http",
-			Host: "localhost"})
+		status := &abortFirstDisable{AdminStore: users.NewAdminStore(e.d.Pool)}
+		admin := users.NewAdmin(e.orgID, status, writer, e.clock, &url.URL{Scheme: "http", Host: "localhost"})
 		admin.SetOwnerReleaser(e.groups)
 		if _, err := admin.Disable(ctx, users.Requester{Actor: audit.System, Transport: audit.TransportSystem},
-			ivan.Actor.PublicID); err != nil {
-			t.Fatal(err)
+			ivan.Actor.PublicID); err != nil || status.attempts != 2 {
+			t.Fatalf("disable: %v, %d attempts", err, status.attempts)
 		}
 		if n := e.count(t, `SELECT count(*) FROM alert_groups WHERE public_id IN ($1, $2)
 			AND status = 'firing' AND owner_user_id IS NULL AND first_acknowledged_by_user_id = $3`,
@@ -3749,7 +3778,7 @@ func TestIntegrationAttachAndMove(t *testing.T) {
 		if err != nil || n != 2 || store.attempts != 2 || committed != 2 {
 			t.Fatalf("moved %d: %v, %d attempts, %d committed renderings", n, err, store.attempts, committed)
 		}
-		for _, action := range []string{groups.ActionAttached, groups.ActionOpenAlertGroupsMoved} {
+		for _, action := range []string{groups.ActionAttached, groups.ActionOpenAlertGroupsMoved, audit.ActionUserDisabled} {
 			if n := e.count(t, `SELECT count(*) FROM audit_log WHERE action = $1`, action); n != 1 {
 				t.Errorf("%s: %d audit entries", action, n)
 			}

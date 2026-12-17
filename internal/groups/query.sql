@@ -651,7 +651,9 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
         AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending,
-       g.attached_to_id
+       g.attached_to_id,
+       (SELECT count(*) FROM alert_groups a
+        WHERE a.org_id = g.org_id AND a.attached_to_id = g.id)::bigint AS attached_count
 FROM alert_groups g
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 LEFT JOIN LATERAL (SELECT n.public_id, n.number
@@ -724,7 +726,9 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
         AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending,
-       g.attached_to_id
+       g.attached_to_id,
+       (SELECT count(*) FROM alert_groups a
+        WHERE a.org_id = g.org_id AND a.attached_to_id = g.id)::bigint AS attached_count
 FROM alert_groups g
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 LEFT JOIN LATERAL (SELECT n.public_id, n.number
@@ -797,7 +801,9 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
         AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending,
-       g.attached_to_id
+       g.attached_to_id,
+       (SELECT count(*) FROM alert_groups a
+        WHERE a.org_id = g.org_id AND a.attached_to_id = g.id)::bigint AS attached_count
 FROM alert_groups g
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 LEFT JOIN LATERAL (SELECT n.public_id, n.number
@@ -870,7 +876,9 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
         AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending,
-       g.attached_to_id
+       g.attached_to_id,
+       (SELECT count(*) FROM alert_groups a
+        WHERE a.org_id = g.org_id AND a.attached_to_id = g.id)::bigint AS attached_count
 FROM alert_groups g
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 LEFT JOIN LATERAL (SELECT n.public_id, n.number
@@ -2278,13 +2286,6 @@ SELECT EXISTS (
 SELECT count(*)::bigint
 FROM alert_groups
 WHERE org_id = @org_id AND attached_to_id = @id::bigint;
-
--- ListAttachedGroupsOf reads the attachments to all main Alert Groups of a page at once.
--- name: ListAttachedGroupsOf :many
-SELECT id, attached_to_id::bigint AS attached_to_id
-FROM alert_groups
-WHERE org_id = @org_id AND attached_to_id = ANY(@ids::bigint[])
-ORDER BY id;
 
 -- PeekAttachedTo reads, without a lock, the main Alert Group an Alert Group is attached to, 0 for none: a Detach locks
 -- that main Alert Group first and then the Alert Group, and checks again (C-37.FR-3).

@@ -890,6 +890,8 @@ func TestLive(t *testing.T) {
 		t.Run("reads_and_retention", func(t *testing.T) {
 			// C-11.FR-18, C-08.FR-1: Destinations with health and Routes; muster_destination_info; the queue gauge;
 			// the retention of sent Thread replies.
+			l.fresh(t, 1000, 1)
+			l.fire(t, "retention", "Retention/a")
 			dsvc := destinations.New(l.orgID, destinations.NewStore(l.d.Pool))
 			page, err := dsvc.List(t.Context(), destinations.ListFilter{Limit: 10})
 			if err != nil || len(page.Destinations) != 2 || len(page.Destinations[0].Routes) != 1 {
@@ -912,17 +914,7 @@ func TestLive(t *testing.T) {
 				`muster_delivery_queue{destination="DSAAAAAAAAAAA1"}`) {
 				t.Errorf("queue %v", err)
 			}
-			// The Thread reply that the retention prunes, of a delivery of its own, whatever the subtests before left:
-			// lifecycle_rows deletes the replies before each row of delivery.Table, so whether its last row leaves
-			// one depends on the order of the table.
-			l.exec(t, `INSERT INTO deliveries (org_id, destination_id, alert_group_id, state, next_attempt_at,
-				created_at, updated_at)
-				SELECT g.org_id, (SELECT min(d.id) FROM destinations d WHERE d.org_id = g.org_id), g.id, 'delivered',
-				       $1, $1, $1
-				FROM alert_groups g
-				WHERE NOT EXISTS (SELECT 1 FROM deliveries)
-				ORDER BY g.id
-				LIMIT 1`, t0)
+			// Give the delivery above a sent Thread reply for retention to prune.
 			l.exec(t, `INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event,
 				event_seqs, loudness, state, next_attempt_at, created_at)
 				SELECT org_id, id, alert_group_id, destination_id, 'alerts_added', '{1}', 'quiet', 'sent', $1, $1
