@@ -34,6 +34,6 @@ export type TimelineStatusEntry = TimelineEntryBase & TimelineLifecycleFields & 
   label_conflicts?: string[];
   /** The Notification gateway of the call that an acknowledgement through the Transport `gateway` came from, as the `gateway` of an entry of the kind `escalation`; null for any other entry, and for one that a version without it recorded. */
   gateway?: EntityRef | null;
-  /** The main Alert Group of `attached`, `status_followed` and `detached` (C-37.FR-15), with its title; null once retention deleted it, and for the other entries. */
+  /** The main Alert Group of `attached`, `status_followed` and `detached` (C-37.FR-15), with its title. Omitted after summary retention deletes it and for other entries. */
   main_alert_group?: AlertGroupRef | null;
 });

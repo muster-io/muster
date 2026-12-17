@@ -775,7 +775,7 @@ func (f *fakeDB) GetGroupID(_ context.Context, arg dbgen.GetGroupIDParams) (dbge
 		return dbgen.GetGroupIDRow{}, err
 	}
 	if g := f.byPublicID(arg.PublicID); g != nil {
-		return dbgen.GetGroupIDRow{ID: g.ID, ResolvedAt: g.ResolvedAt, RetentionAlertDetailsDays: f.details}, nil
+		return dbgen.GetGroupIDRow{ID: g.ID, ResolvedAt: g.ResolvedAt, OwnerUserID: g.OwnerUserID, RetentionAlertDetailsDays: f.details}, nil
 	}
 	return dbgen.GetGroupIDRow{}, pgx.ErrNoRows
 }

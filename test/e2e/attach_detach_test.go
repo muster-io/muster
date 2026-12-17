@@ -11,9 +11,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/muster-io/muster/internal/devmode"
 )
@@ -74,16 +76,21 @@ func TestAttachDetach(t *testing.T) {
 	robot, viewer := account("robot", "responder"), account("watcher", "viewer")
 
 	// The Integration, the Routes databases and payments, and the Alerts of scenario 1.
-	in := admin.json(http.MethodPost, "/api/v1/integrations", `{"name":"attach","connection_mode":"webhook_only",
-		"static_labels":{},"duplicate_window_seconds":45,"heartbeat":{"enabled":false}}`, http.StatusCreated)
-	intID := in["id"].(string)
-	intToken := admin.json(http.MethodPost, "/api/v1/integrations/"+intID+"/tokens", `{"name":"attach"}`,
-		http.StatusCreated)["value"].(string)
 	fam := h.Fakes.Alertmanager + "/_fake"
-	if a := call(t, http.MethodPost, fam+"/receivers", `{"name":"attach","url":"`+r.Ingest+`/api/v1/ingest",`+
-		`"token":"`+intToken+`"}`); a.status != http.StatusNoContent {
-		t.Fatalf("register = %d %s", a.status, a.body)
+	register := func(name string) string {
+		t.Helper()
+		in := admin.json(http.MethodPost, "/api/v1/integrations", `{"name":"`+name+`","connection_mode":"webhook_only",
+			"static_labels":{},"duplicate_window_seconds":45,"heartbeat":{"enabled":false}}`, http.StatusCreated)
+		intID := in["id"].(string)
+		intToken := admin.json(http.MethodPost, "/api/v1/integrations/"+intID+"/tokens", `{"name":"attach"}`,
+			http.StatusCreated)["value"].(string)
+		if a := call(t, http.MethodPost, fam+"/receivers", `{"name":"`+name+`","url":"`+r.Ingest+`/api/v1/ingest",`+
+			`"token":"`+intToken+`"}`); a.status != http.StatusNoContent {
+			t.Fatalf("register %s = %d", name, a.status)
+		}
+		return intID
 	}
+	intID := register("attach")
 	var profiles struct {
 		Items []struct {
 			Policy json.RawMessage `json:"policy"`
@@ -125,7 +132,7 @@ func TestAttachDetach(t *testing.T) {
 		alert("Spare", "pay", c)
 	}
 	notify()
-	groupOf := func(name, cluster string) (string, float64) {
+	findIn := func(intID, name, cluster string) (string, float64) {
 		t.Helper()
 		items := adminPAT.json(http.MethodGet, "/api/v1/integrations/"+intID+"/alerts?"+url.Values{"label": {
 			`alertname="` + name + `"`, `cluster="` + cluster + `"`}}.Encode(), "", http.StatusOK)["items"].([]any)
@@ -135,6 +142,7 @@ func TestAttachDetach(t *testing.T) {
 		g := items[0].(map[string]any)["alert_group"].(map[string]any)
 		return g["id"].(string), g["number"].(float64)
 	}
+	groupOf := func(name, cluster string) (string, float64) { return findIn(intID, name, cluster) }
 	a, na := groupOf("PostgresPrimaryDown", "db1")
 	b, nb := groupOf("CheckoutLatencyHigh", "c1")
 	c, _ := groupOf("PaymentsErrorRate", "c1")
@@ -159,6 +167,25 @@ func TestAttachDetach(t *testing.T) {
 			t.Fatalf("no %s entry of %s", kind, id)
 		}
 		return items[0].(map[string]any)
+	}
+
+	checkList := func(ids ...string) {
+		t.Helper()
+		items := adminPAT.json(http.MethodGet, "/api/v1/alert-groups?limit=100", "", http.StatusOK)["items"].([]any)
+		rows := map[string]map[string]any{}
+		for _, item := range items {
+			row := item.(map[string]any)
+			rows[row["id"].(string)] = row
+		}
+		for _, id := range ids {
+			want := read(id)
+			for _, field := range []string{"attached_to", "attached_count", "allowed_commands"} {
+				got, ok := rows[id][field]
+				if !ok || !reflect.DeepEqual(got, want[field]) {
+					t.Errorf("list %s.%s = %v, want %v", id, field, got, want[field])
+				}
+			}
+		}
 	}
 
 	// C-37.AC-1: #B attached to #A across Routes.
@@ -190,6 +217,8 @@ func TestAttachDetach(t *testing.T) {
 	if len(entries) != 1 || !strings.Contains(fmt.Sprint(entries[0]), a) || !strings.Contains(fmt.Sprint(entries[0]), b) {
 		t.Errorf("audit log = %v", entries)
 	}
+
+	checkList(a, b)
 
 	// C-37.AC-4 and C-37.FR-2: the refusals, one check and pairs of checks, the first in the order of FR-2.
 	adminPAT.json(http.MethodPost, "/api/v1/alert-groups/"+r1+"/resolve", `{}`, http.StatusOK)
@@ -252,6 +281,38 @@ func TestAttachDetach(t *testing.T) {
 	if e := last(a, "system"); e["event"] != "alert_group_detached" {
 		t.Errorf("alert_group_detached = %v", e)
 	}
+
+	checkList(a, b, c)
+
+	// A different Integration and Route: after Detach the Alert Group keeps the Snooze end and its own Alert.
+	otherID := register("attach-other")
+	put("/groups/a2", `{"receiver":"attach-other","route":"{}","labels":{}}`)
+	put("/groups/a2/alerts/other", `{"labels":{"alertname":"OtherDatabase","team":"db","cluster":"other","severity":"warning"}}`)
+	before := processed()
+	if a := call(t, http.MethodPost, fam+"/groups/a2/notify", `{"reason":"attach"}`); a.status != http.StatusOK {
+		t.Fatalf("notify the other Integration = %d", a.status)
+	}
+	eventually(t, "the other Integration's Snapshot", func() bool { return processed() > before })
+	other, _ := findIn(otherID, "OtherDatabase", "other")
+	until := readClock(t, r).Now.Add(time.Hour).UTC().Format(time.RFC3339)
+	ivan.json(http.MethodPost, "/api/v1/alert-groups/"+other+"/snooze", `{"until":"`+until+`"}`, http.StatusOK)
+	ownAlerts := func() []any {
+		return adminPAT.json(http.MethodGet, "/api/v1/alert-groups/"+d+"/alerts", "", http.StatusOK)["items"].([]any)
+	}
+	own := ownAlerts()
+	attached := attach(ivan, d, other, http.StatusOK)["alert_group"].(map[string]any)
+	checkList(other, d)
+	detached := ivan.json(http.MethodPost, "/api/v1/alert-groups/"+d+"/detach", "", http.StatusOK)["alert_group"].(map[string]any)
+	for _, group := range []map[string]any{attached, detached} {
+		if group["status"] != "snoozed" || group["snooze_until"] != until {
+			t.Errorf("status %v, snooze_until %v, want snoozed until %s", group["status"], group["snooze_until"], until)
+		}
+	}
+	if left := ownAlerts(); detached["attached_to"] != nil || len(own) != 1 || len(left) != 1 ||
+		own[0].(map[string]any)["fingerprint"] != left[0].(map[string]any)["fingerprint"] {
+		t.Errorf("detach of %s: attached to %v, Alerts before %v and after %v", d, detached["attached_to"], own, left)
+	}
+	checkList(other, d)
 
 	// A Service account attaches and detaches.
 	attach(robot, x1, a, http.StatusOK)

@@ -460,8 +460,12 @@ func (s *Service) transact(ctx context.Context, c Caller, cmd Command, publicID 
 			return fmt.Errorf("read alert group %s: %w", id, err)
 		}
 		if cmd == CommandAcknowledge && c.user() != 0 {
-			if err := s.lockActive(ctx, q, c); err != nil {
+			active, err := s.lockActive(ctx, q, c.user())
+			if err != nil {
 				return err
+			}
+			if !active {
+				return &ForbiddenError{Permission: PermissionAcknowledge}
 			}
 		}
 		if cmd == CommandSnooze || cmd == CommandResolve {
@@ -576,18 +580,15 @@ func (s *Service) transition(ctx context.Context, q Queries, c Caller, cmd Comma
 	return nil, fmt.Errorf("unknown command %q", cmd)
 }
 
-// lockActive locks the row of the User who acknowledges, FOR SHARE, before the Alert Group, as the release of a
-// disabled or deleted Owner holds it before the Alert Groups (C-03.FR-13): an Acknowledge never leaves a User that is
-// no longer active as the Owner. A User disabled or deleted meanwhile holds no Permission any more.
-func (s *Service) lockActive(ctx context.Context, q Queries, c Caller) error {
-	ids, err := q.LockActiveUser(ctx, dbgen.LockActiveUserParams{OrgID: s.orgID, ID: c.user()})
+// lockActive locks a prospective Owner FOR SHARE before the Alert Group, in the order that the release of a
+// disabled or deleted Owner takes the locks (C-03.FR-13). An inactive User can neither acknowledge nor become
+// the Owner of an Alert Group through Attach.
+func (s *Service) lockActive(ctx context.Context, q Queries, userID int64) (bool, error) {
+	ids, err := q.LockActiveUser(ctx, dbgen.LockActiveUserParams{OrgID: s.orgID, ID: userID})
 	if err != nil {
-		return fmt.Errorf("lock the user: %w", err)
+		return false, fmt.Errorf("lock the user: %w", err)
 	}
-	if len(ids) == 0 {
-		return &ForbiddenError{Permission: PermissionAcknowledge}
-	}
-	return nil
+	return len(ids) > 0, nil
 }
 
 // sharePerson locks the row of the User or the Service account who snoozes or resolves, FOR SHARE, before the Alert

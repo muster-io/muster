@@ -16195,15 +16195,13 @@ components:
             $ref: '#/components/schemas/MaintenanceWindowRef'
         attached_to:
           description: 'The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1);
-            null while it lives on its own. The items of `listAlertGroups` carry null until a later version of 0.2.x
-            reads it there. Changes arrive as the `alert-group` hint.'
+            null while it lives on its own. Changes arrive as the `alert-group` hint.'
           oneOf:
           - $ref: '#/components/schemas/AlertGroupRef'
           - type: 'null'
         attached_count:
           type: integer
-          description: How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16); 0 in the
-            items of `listAlertGroups` until a later version of 0.2.x reads it there.
+          description: How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16).
         next_notice:
           description: The next scheduled ack timeout notice or Reminder.
           $ref: '#/components/schemas/NextNotice'
@@ -17317,7 +17315,7 @@ components:
             - type: 'null'
           main_alert_group:
             description: The main Alert Group of `attached`, `status_followed` and `detached` (C-37.FR-15), with its
-              title; null once retention deleted it, and for the other entries.
+              title. Omitted after summary retention deletes it and for other entries.
             oneOf:
             - $ref: '#/components/schemas/AlertGroupRef'
             - type: 'null'
@@ -17545,8 +17543,8 @@ components:
             - type: 'null'
           attached_alert_group:
             description: The Alert Group attached to this one of `alert_group_attached`, or detached from it of
-              `alert_group_detached` (C-37.FR-15), with its title; null once retention deleted it, and for the other
-              entries.
+              `alert_group_detached` (C-37.FR-15), with its title. Omitted after summary retention deletes it and
+              for other entries.
             oneOf:
             - $ref: '#/components/schemas/AlertGroupRef'
             - type: 'null'

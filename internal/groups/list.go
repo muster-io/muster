@@ -21,6 +21,8 @@ import (
 // listQueries are the queries of the list, the counts, the related Alert Groups, the statistics and the open count of
 // the Integrations.
 type listQueries interface {
+	ListAttachedGroupsOf(ctx context.Context, arg dbgen.ListAttachedGroupsOfParams) (
+		[]dbgen.ListAttachedGroupsOfRow, error)
 	ListGroupsStartedDesc(ctx context.Context, arg dbgen.ListGroupsStartedDescParams) (
 		[]dbgen.ListGroupsStartedDescRow, error)
 	ListGroupsStartedAsc(ctx context.Context, arg dbgen.ListGroupsStartedAscParams) (
@@ -155,6 +157,52 @@ func (s *Service) List(ctx context.Context, r ListRequest) (ListPage, error) {
 	return ListPage{Groups: views, Next: next}, nil
 }
 
+// listAttachments are the attachments of the Alert Groups of a page of the list (C-37.FR-13): the main Alert Groups
+// that they are attached to, by id, and how many Alert Groups are attached to each of them.
+type listAttachments struct {
+	groups map[int64]GroupRef
+	counts map[int64]int64
+}
+
+// ref is the Alert Group id names, with its title, nil for none and for one that summary retention deleted.
+func (a listAttachments) ref(id pgtype.Int8) *GroupRef {
+	if r, ok := a.groups[id.Int64]; ok && id.Valid {
+		return &r
+	}
+	return nil
+}
+
+// attachments reads the attachments of the rows of a page in two reads, as getAlertGroup reads them for one: the main
+// Alert Groups they name, and the Alert Groups attached to each row, from alert_groups_attached_to_idx.
+func (s *Service) attachments(ctx context.Context, rows []listRow) (listAttachments, error) {
+	out := listAttachments{groups: map[int64]GroupRef{}, counts: map[int64]int64{}}
+	ids := make([]int64, 0, len(rows))
+	var named []int64
+	for _, r := range rows {
+		ids = append(ids, r.ID)
+		if r.AttachedToID.Valid {
+			named = append(named, r.AttachedToID.Int64)
+		}
+	}
+	if len(named) > 0 {
+		refs, err := s.store.ListTimelineGroups(ctx, dbgen.ListTimelineGroupsParams{OrgID: s.orgID, Ids: named})
+		if err != nil {
+			return out, fmt.Errorf("read the main alert groups of the list: %w", err)
+		}
+		for _, r := range refs {
+			out.groups[r.ID] = GroupRef{PublicID: r.PublicID, Number: r.Number, Title: r.Title}
+		}
+	}
+	attached, err := s.store.ListAttachedGroupsOf(ctx, dbgen.ListAttachedGroupsOfParams{OrgID: s.orgID, Ids: ids})
+	if err != nil {
+		return out, fmt.Errorf("count the alert groups attached to the list: %w", err)
+	}
+	for _, a := range attached {
+		out.counts[a.AttachedToID]++
+	}
+	return out, nil
+}
+
 // matchesLabels reports whether the common labels, as JSON, match every Matcher.
 func matchesLabels(ms []matchers.Matcher, raw []byte) (bool, error) {
 	if len(ms) == 0 {
@@ -271,6 +319,10 @@ func (s *Service) views(ctx context.Context, rows []listRow, retentionDays int64
 	if err != nil {
 		return nil, err
 	}
+	att, err := s.attachments(ctx, rows)
+	if err != nil {
+		return nil, err
+	}
 	for _, r := range rows {
 		v := View{PublicID: r.PublicID, Number: r.Number, Title: r.Title, Summary: textOf(r.Summary),
 			Status: Status(r.Status), Severity: organization.SeverityLevel(r.SeverityLevel), Urgent: r.Urgent,
@@ -280,7 +332,8 @@ func (s *Service) views(ctx context.Context, rows []listRow, retentionDays int64
 			DetailsRemoved: detailsRemoved(r.ResolvedAt, retentionDays, now), Unclaimed: r.Unclaimed,
 			NextNotice: nextNoticeOf(r.NextNoticeKind, r.NextNoticeAt), Teams: orNoTeams(teams[r.ID]),
 			Assignees: orNoTeams(assignees[r.ID]), KeptBack: r.KeptBack,
-			MaintenanceWindows: orNoTeams(windows[r.ID])}
+			MaintenanceWindows: orNoTeams(windows[r.ID]), AttachedTo: att.ref(r.AttachedToID),
+			AttachedCount: att.counts[r.ID]}
 		for _, id := range r.IntegrationIds {
 			if ref, ok := names[id]; ok {
 				v.Integrations = append(v.Integrations, ref)

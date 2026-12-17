@@ -16,6 +16,9 @@ files_touched:
   - internal/db/db_test.go
   - internal/auth/auth_integration_test.go
   - internal/groups/attach.go
+  - internal/groups/move.go
+  - internal/groups/list.go
+  - internal/groups/list_test.go
   - internal/groups/attach_test.go
   - internal/groups/commands.go
   - internal/groups/commands_test.go
@@ -51,7 +54,7 @@ files_touched:
   - test/e2e/attach_detach_test.go
 acceptance:
   - "[C-37.FR-1, C-37.FR-15, C-37.AC-1] On the setup of scenario 1, attaching `#1288` to `#1287` with `attachAlertGroup` records `attached` on `#1288` and `alert_group_attached` on `#1287`, each Quiet without Mentions with the person and the Transport, one Audit log entry `alert_group.attached` naming both Alert Groups, the actor and the Transport, and `detachAlertGroup` records `detached` and `alert_group_detached` and the entry `alert_group.detached` (`attach_test.go`, `groups_integration_test.go`, `test/e2e/attach_detach_test.go`)."
-  - "[C-37.FR-1, C-37.AC-4, C-10.FR-1, C-10.FR-2, C-10.FR-16] The Permission `alert-groups:attach` is held by Admins and Responders and not by Viewers, a Service account may attach, and a Viewer gets `403` on both operations; `allowed_commands` lists `attach` and `detach` where they are allowed, and `muster_commands_total{command}` counts `attach` and `detach` (`allowed_test.go`, `commands_test.go`, `metrics_test.go`, `auth_integration_test.go`)."
+  - "[C-37.FR-1, C-37.AC-4, C-10.FR-1, C-10.FR-2, C-10.FR-16] The Permission `alert-groups:attach` is held by Admins and Responders and not by Viewers, a Service account may attach, and a Viewer gets `403` on both operations; `allowed_commands` lists `attach` and `detach` where they are allowed on the list and the detail page, and `muster_commands_total{command}` counts `attach` and `detach` (`allowed_test.go`, `list_test.go`, `commands_test.go`, `metrics_test.go`, `auth_integration_test.go`, `test/e2e/attach_detach_test.go`)."
   - "[C-37.FR-2, C-37.AC-4] Each refusal of FR-2 returns `409` with its code — `attach_to_itself`, `already_resolved`, `already_attached`, `has_attached_alert_groups`, `main_resolved`, `main_is_attached` (naming its main Alert Group) and `attach_limit_reached` — a request that fails two checks gets the first in that order, a main Alert Group that does not exist in the Organization gets `404`, and Detach of an Alert Group that is not attached gets `409` `not_attached` (`attach_test.go`, `commands_test.go`, `test/e2e/attach_detach_test.go`)."
   - "[C-37.FR-2] An Alert Group may be attached to one of any Route and Integration of the Organization, and the attachment is one level deep with no cycle: `#1291` attached to `#1288`, which is attached to `#1287`, is refused with `main_is_attached` naming `#1287` (`attach_test.go`, `test/e2e/attach_detach_test.go`)."
   - "[C-37.FR-3] Attach and Detach lock the main Alert Group first and then the Alert Group, and two Attaches that cross — `#A` to `#B` and `#B` to `#A` — end with exactly one succeeding, never both (`groups_integration_test.go`)."
@@ -78,8 +81,8 @@ issue: 809
 - The five lifecycle events of C-37.FR-15 as rows of the closed table, and the recording of `attached`,
   `alert_group_attached`, `detached` and `alert_group_detached` for a person's Command.
 - `allowed_commands`, `attach` and `detach` in `muster_commands_total{command}`, and `attached_to` and the count of
-  attached Alert Groups in the read of an Alert Group. The items of the list carry `attached_to` null and
-  `attached_count` 0 until S-206 reads them in the list's queries, which it owns.
+  attached Alert Groups both in the list and in the read of an Alert Group. Each list item needs the same attachment
+  data to offer the same Commands. S-206 adds the filters.
 
 **OUT**
 
@@ -105,12 +108,12 @@ issue: 809
   `LifecycleEvent` gains the five events of FR-15 (`x-event-kinds`: `attached`, `status_followed`, `detached` are
   `status`; `alert_group_attached`, `alert_group_detached` are `system`, and `TimelineSystemEntry.system_event` gains
   the two) and `WebhookEventName` gains them; the Timeline entries of the three of the kind `status` carry the other
-  Alert Group as `main_alert_group` and the two of the kind `system` as `attached_alert_group` (an `AlertGroupRef`, null
-  once that Alert Group is gone from view, and for the other entries); the refusal codes join the `command-refused`
+  Alert Group as `main_alert_group` and the two of the kind `system` as `attached_alert_group` (an `AlertGroupRef`,
+  omitted once that Alert Group is gone from view and for the other entries); the refusal codes join the `command-refused`
   codes of `x-problem-codes`, which `internal/api/problem.go` already answers from `groups.RefusedError` with
   `related_alert_group` (the main Alert Group of `main_is_attached`), with `alert_group_attached` left to S-203.
   `HintEvent` `alert-group` already covers any change of an Alert Group.
-- **Schema** (`0070_alert_group_attachments`, expand only; the number is the orchestrator's, provisional; `schema.md`
+- **Schema** (`0070_alert_group_attachments`, expand only, after 0069; `schema.md`
   §4.9): `alert_groups.attached_to_id bigint REFERENCES alert_groups (id) ON DELETE SET NULL` with
   `alert_groups_attached_to_check CHECK (attached_to_id <> id)`, and `alert_groups.resolved_with_id bigint REFERENCES
   alert_groups (id) ON DELETE SET NULL` — the main Alert Group that resolved this one with it (C-37.FR-6, FR-14), filled
@@ -147,6 +150,10 @@ issue: 809
   and checks again, running again when the Alert Group was attached elsewhere meanwhile. Two Attaches that cross lock
   the pair in opposite orders, so PostgreSQL ends one of them to break the deadlock (`40P01`); that one runs again, up to
   three times, as the deletion of a Destination does, and is then refused by the check the first one's commit fails.
+  Attach locks the candidate Owner for share before locking the pair and verifies the Owner under the main Alert
+  Group's lock. A concurrent change of Owner causes a retry. Moving open Alert Groups also retries the transaction
+  if PostgreSQL breaks a deadlock with a Command on the pair. An Attach that sets the first acknowledgement observes
+  `muster_alert_group_time_to_ack_seconds` once, after commit, on the attached Alert Group's Route.
   The limit counts the Alert Groups with `attached_to_id` set to the main one against `AttachMax`
   (`alert_group.attach_max`), which the Service reads inside the transaction of each Attach. `allowed.go` offers
   `attach` where the status is not resolved and the Alert Group is not attached and has no attached Alert Groups, and
@@ -247,9 +254,8 @@ setting read at the moment of the Attach.
 
 - Suggested commit: `feat(groups): add the attach and detach commands for alert groups`.
 - Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. The migration number,
-  0070, is the orchestrator's and provisional: master has 0067, so until 0068 and 0069 merge, or the migration is
-  renumbered at merge, `TestMigrationsContiguous` and `TestIntegrationUpDownUp` report the gap; the migration's own test
-  runs it from 0067. It replaces the six CHECKs named above at the versions C-34 left (its migrations 0065 and 0067
+  0070, follows the two Destination test migrations. The migration test starts at 0069 and checks down and up again.
+  It replaces the six CHECKs named above at the versions C-34 left (its migrations 0065 and 0067
   replaced the same event CHECKs). The indexes on `alert_groups` take the two timeouts of `0053` to `0055` (finding M6).
 - Interim on `edge` between this story and S-204: an attached Alert Group still runs its chains and timers and the
   messengers show nothing of the attachment; S-203 to S-205 close these in order.

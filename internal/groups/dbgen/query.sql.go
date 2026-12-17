@@ -1289,7 +1289,7 @@ func (q *Queries) GetGroup(ctx context.Context, arg GetGroupParams) (GetGroupRow
 }
 
 const getGroupID = `-- name: GetGroupID :one
-SELECT g.id, g.resolved_at, o.retention_alert_details_days
+SELECT g.id, g.resolved_at, g.owner_user_id, o.retention_alert_details_days
 FROM alert_groups g
 JOIN organizations o ON o.id = g.org_id
 WHERE g.org_id = $1 AND g.public_id = $2
@@ -1303,6 +1303,7 @@ type GetGroupIDParams struct {
 type GetGroupIDRow struct {
 	ID                        int64
 	ResolvedAt                pgtype.Timestamptz
+	OwnerUserID               pgtype.Int8
 	RetentionAlertDetailsDays int64
 }
 
@@ -1311,7 +1312,12 @@ type GetGroupIDRow struct {
 func (q *Queries) GetGroupID(ctx context.Context, arg GetGroupIDParams) (GetGroupIDRow, error) {
 	row := q.db.QueryRow(ctx, getGroupID, arg.OrgID, arg.PublicID)
 	var i GetGroupIDRow
-	err := row.Scan(&i.ID, &i.ResolvedAt, &i.RetentionAlertDetailsDays)
+	err := row.Scan(
+		&i.ID,
+		&i.ResolvedAt,
+		&i.OwnerUserID,
+		&i.RetentionAlertDetailsDays,
+	)
 	return i, err
 }
 
@@ -2274,6 +2280,44 @@ func (q *Queries) ListAlertTeams(ctx context.Context, arg ListAlertTeamsParams) 
 	return items, nil
 }
 
+const listAttachedGroupsOf = `-- name: ListAttachedGroupsOf :many
+SELECT id, attached_to_id::bigint AS attached_to_id
+FROM alert_groups
+WHERE org_id = $1 AND attached_to_id = ANY($2::bigint[])
+ORDER BY id
+`
+
+type ListAttachedGroupsOfParams struct {
+	OrgID int64
+	Ids   []int64
+}
+
+type ListAttachedGroupsOfRow struct {
+	ID           int64
+	AttachedToID int64
+}
+
+// ListAttachedGroupsOf reads the attachments to all main Alert Groups of a page at once.
+func (q *Queries) ListAttachedGroupsOf(ctx context.Context, arg ListAttachedGroupsOfParams) ([]ListAttachedGroupsOfRow, error) {
+	rows, err := q.db.Query(ctx, listAttachedGroupsOf, arg.OrgID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAttachedGroupsOfRow{}
+	for rows.Next() {
+		var i ListAttachedGroupsOfRow
+		if err := rows.Scan(&i.ID, &i.AttachedToID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCallPages = `-- name: ListCallPages :many
 SELECT id, alert_group_id
 FROM pages
@@ -3020,7 +3064,8 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
-        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
+        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending,
+       g.attached_to_id
 FROM alert_groups g
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 LEFT JOIN LATERAL (SELECT n.public_id, n.number
@@ -3146,6 +3191,7 @@ type ListGroupsChangedAscRow struct {
 	NextNoticeKind             string
 	NextNoticeAt               time.Time
 	ReminderPending            bool
+	AttachedToID               pgtype.Int8
 }
 
 // ListGroupsChangedAsc reads a batch of the Alert Group list, earliest change first, after the cursor when given.
@@ -3222,6 +3268,7 @@ func (q *Queries) ListGroupsChangedAsc(ctx context.Context, arg ListGroupsChange
 			&i.NextNoticeKind,
 			&i.NextNoticeAt,
 			&i.ReminderPending,
+			&i.AttachedToID,
 		); err != nil {
 			return nil, err
 		}
@@ -3245,7 +3292,8 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
-        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
+        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending,
+       g.attached_to_id
 FROM alert_groups g
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 LEFT JOIN LATERAL (SELECT n.public_id, n.number
@@ -3371,6 +3419,7 @@ type ListGroupsChangedDescRow struct {
 	NextNoticeKind             string
 	NextNoticeAt               time.Time
 	ReminderPending            bool
+	AttachedToID               pgtype.Int8
 }
 
 // ListGroupsChangedDesc reads a batch of the Alert Group list, latest change first, after the cursor when given.
@@ -3447,6 +3496,7 @@ func (q *Queries) ListGroupsChangedDesc(ctx context.Context, arg ListGroupsChang
 			&i.NextNoticeKind,
 			&i.NextNoticeAt,
 			&i.ReminderPending,
+			&i.AttachedToID,
 		); err != nil {
 			return nil, err
 		}
@@ -3530,7 +3580,8 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
-        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
+        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending,
+       g.attached_to_id
 FROM alert_groups g
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 LEFT JOIN LATERAL (SELECT n.public_id, n.number
@@ -3656,6 +3707,7 @@ type ListGroupsStartedAscRow struct {
 	NextNoticeKind             string
 	NextNoticeAt               time.Time
 	ReminderPending            bool
+	AttachedToID               pgtype.Int8
 }
 
 // ListGroupsStartedAsc reads a batch of the Alert Group list, oldest start first, after the cursor when given.
@@ -3732,6 +3784,7 @@ func (q *Queries) ListGroupsStartedAsc(ctx context.Context, arg ListGroupsStarte
 			&i.NextNoticeKind,
 			&i.NextNoticeAt,
 			&i.ReminderPending,
+			&i.AttachedToID,
 		); err != nil {
 			return nil, err
 		}
@@ -3756,7 +3809,8 @@ SELECT g.id, g.public_id, g.number, g.title, g.summary, g.status, g.severity_lev
        g.unclaimed, g.kept_back, coalesce(nn.kind, '')::text AS next_notice_kind,
        coalesce(nn.deadline, '0001-01-01 00:00:00+00')::timestamptz AS next_notice_at,
        (g.status = 'acknowledged' AND g.reminders_sent > 0
-        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending
+        AND (g.owner_answered_at IS NULL OR g.owner_answered_at < g.last_reminder_at))::boolean AS reminder_pending,
+       g.attached_to_id
 FROM alert_groups g
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 LEFT JOIN LATERAL (SELECT n.public_id, n.number
@@ -3882,6 +3936,7 @@ type ListGroupsStartedDescRow struct {
 	NextNoticeKind             string
 	NextNoticeAt               time.Time
 	ReminderPending            bool
+	AttachedToID               pgtype.Int8
 }
 
 // The Alert Group list (C-09.FR-13) reads the summary rows in one of four orders. Every query runs with the plan of its
@@ -3972,6 +4027,7 @@ func (q *Queries) ListGroupsStartedDesc(ctx context.Context, arg ListGroupsStart
 			&i.NextNoticeKind,
 			&i.NextNoticeAt,
 			&i.ReminderPending,
+			&i.AttachedToID,
 		); err != nil {
 			return nil, err
 		}

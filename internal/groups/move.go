@@ -69,7 +69,7 @@ func (s *Service) MoveOpenAlertGroups(ctx context.Context, r Requester, publicID
 	}
 	var moved int
 	var after committed
-	err = s.store.InTx(ctx, func(q Queries) error {
+	move := func(q Queries) error {
 		moved, after = 0, nil
 		// The Default route is locked FOR SHARE first, as grouping locks it, so that its Minimum severity holds
 		// meanwhile: Routes are locked in id order elsewhere (BumpRoutesOfDestination), and the Default route usually
@@ -120,10 +120,18 @@ func (s *Service) MoveOpenAlertGroups(ctx context.Context, r Requester, publicID
 		return s.audit.Record(ctx, q, audit.Entry{OrgID: s.orgID, Actor: r.Actor, Transport: r.Transport,
 			Action: ActionOpenAlertGroupsMoved, Resource: audit.Resource{Type: "route", PublicID: route.PublicID,
 				Name: route.Name}, Details: map[string]any{"count": moved}, SourceAddress: r.Address})
-	})
-	if err != nil {
-		return 0, err
 	}
-	after.run(ctx)
-	return moved, nil
+	// An Attach or Detach locks the main Alert Group first, even when it has the larger id. If PostgreSQL ends
+	// this move to break a deadlock with it, read and lock the Routes and Alert Groups again in a new transaction.
+	for attempt := 1; ; attempt++ {
+		err := s.store.InTx(ctx, move)
+		if deadlocked(err) && attempt < pairAttempts {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		after.run(ctx)
+		return moved, nil
+	}
 }

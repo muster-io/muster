@@ -3658,3 +3658,107 @@ func groupsCode(err error) string {
 	}
 	return ""
 }
+
+// abortFirstTx makes PostgreSQL abort the first transaction after all writes, including the Audit log. This
+// exercises the rollback and retry for either victim of a deadlock without depending on which one PostgreSQL picks.
+type abortFirstTx struct {
+	groups.Store
+	attempts int
+}
+
+func (s *abortFirstTx) InTx(ctx context.Context, f func(groups.Queries) error) error {
+	s.attempts++
+	return s.Store.InTx(ctx, func(q groups.Queries) error {
+		if err := f(q); err != nil {
+			return err
+		}
+		if s.attempts == 1 {
+			_, err := q.DB().Exec(ctx, `DO $$ BEGIN RAISE SQLSTATE '40P01'; END $$`)
+			return err
+		}
+		return nil
+	})
+}
+
+// TestIntegrationAttachAndMove gives the main Alert Group the larger id. An Attach and a move of the Route can
+// then lock the pair in opposite orders. Each retries a 40P01 with just one Audit log entry and one set of effects.
+// The Owner is locked against Disable until Attach commits, so Disable then releases both acknowledgements.
+func TestIntegrationAttachAndMove(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		route := e.route(t, "db", "db", "alertname", "pod")
+		const start = "2026-10-07T11:00:00Z"
+		e.process(t, gk, alert("firing", start, "alertname", "DiskFull", "team", "db", "pod", "a"),
+			alert("firing", start, "alertname", "DiskFull", "team", "db", "pod", "b"))
+		g, main := e.groupOf(t, "a"), e.groupOf(t, "b")
+		if e.groupID(t, g) > e.groupID(t, main) {
+			main, g = g, main
+		}
+		ivan := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAJ1", "ivan"), "SRAAAAAAAAAAJ1"),
+			Transport: audit.TransportUI, Permissions: []auth.Permission{groups.PermissionAcknowledge}}
+		bob := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAB0", "bob"), "SRAAAAAAAAAAB0"),
+			Transport: audit.TransportUI, Permissions: []auth.Permission{groups.PermissionAttach}}
+		if _, err := e.groups.Acknowledge(ctx, ivan, main); err != nil {
+			t.Fatal(err)
+		}
+
+		store := &abortFirstTx{Store: groups.NewStore(e.d.Pool)}
+		log := logging.New(e.log, logging.LevelInfo)
+		writer := audit.NewWriter(log, e.clock)
+		service := groups.New(groups.Config{OrgID: e.orgID, Store: store, Audit: writer, Business: e.clock, Log: log})
+		var committed int
+		service.SetRerender(func(ctx context.Context, _ groups.DBTX, r groups.Rendering) error {
+			r.After(func(context.Context) { committed++ })
+			if r.Group.PublicID == main {
+				// FOR NO KEY UPDATE conflicts with FOR SHARE, but not the foreign key's FOR KEY SHARE.
+				_, err := e.d.Pool.Exec(ctx, `SELECT id FROM users WHERE org_id = $1 AND id = $2
+					FOR NO KEY UPDATE NOWAIT`, e.orgID, ivan.Actor.ID)
+				if err == nil {
+					return errors.New("the prospective owner was not locked")
+				}
+				if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.Code != "55P03" {
+					return fmt.Errorf("check the prospective owner's lock: %w", err)
+				}
+			}
+			return nil
+		})
+		if _, err := service.Attach(ctx, bob, g, main); err != nil || store.attempts != 2 || committed != 2 {
+			t.Fatalf("attach: %v, %d attempts, %d committed renderings", err, store.attempts, committed)
+		}
+		admin := users.NewAdmin(e.orgID, users.NewAdminStore(e.d.Pool), writer, e.clock, &url.URL{Scheme: "http",
+			Host: "localhost"})
+		admin.SetOwnerReleaser(e.groups)
+		if _, err := admin.Disable(ctx, users.Requester{Actor: audit.System, Transport: audit.TransportSystem},
+			ivan.Actor.PublicID); err != nil {
+			t.Fatal(err)
+		}
+		if n := e.count(t, `SELECT count(*) FROM alert_groups WHERE public_id IN ($1, $2)
+			AND status = 'firing' AND owner_user_id IS NULL AND first_acknowledged_by_user_id = $3`,
+			g, main, ivan.Actor.ID); n != 2 {
+			t.Fatalf("Disable released %d of the two acknowledgements", n)
+		}
+
+		store.attempts, committed = 0, 0
+		service.SetRerender(func(_ context.Context, _ groups.DBTX, r groups.Rendering) error {
+			r.After(func(context.Context) { committed++ })
+			return nil
+		})
+		n, err := service.MoveOpenAlertGroups(ctx, groups.Requester{Actor: audit.System,
+			Transport: audit.TransportSystem}, route.PublicID)
+		if err != nil || n != 2 || store.attempts != 2 || committed != 2 {
+			t.Fatalf("moved %d: %v, %d attempts, %d committed renderings", n, err, store.attempts, committed)
+		}
+		for _, action := range []string{groups.ActionAttached, groups.ActionOpenAlertGroupsMoved} {
+			if n := e.count(t, `SELECT count(*) FROM audit_log WHERE action = $1`, action); n != 1 {
+				t.Errorf("%s: %d audit entries", action, n)
+			}
+		}
+		for _, id := range []string{main, g} {
+			if n := e.count(t, `SELECT count(*) FROM timeline_entries t JOIN alert_groups g ON g.id = t.alert_group_id
+				WHERE g.public_id = $1 AND t.event = 'moved_to_default_route'`, id); n != 1 {
+				t.Errorf("%s: %d entries for the move", id, n)
+			}
+		}
+	})
+}

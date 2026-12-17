@@ -59,9 +59,9 @@ export interface AlertGroup {
   kept_back: boolean;
   /** The Maintenance windows that keep it back, by id; empty while it is not kept back. */
   maintenance_windows: MaintenanceWindowRef[];
-  /** The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1); null while it lives on its own. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there. Changes arrive as the `alert-group` hint. */
+  /** The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1); null while it lives on its own. Changes arrive as the `alert-group` hint. */
   attached_to: AlertGroupRef | null;
-  /** How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16); 0 in the items of `listAlertGroups` until a later version of 0.2.x reads it there. */
+  /** How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16). */
   attached_count: number;
   /** The next scheduled ack timeout notice or Reminder. */
   next_notice?: NextNotice;

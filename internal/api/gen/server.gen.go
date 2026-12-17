@@ -5574,10 +5574,10 @@ type AlertGroup struct {
 	// Assignees The Assignees of the Alert Group (C-32.FR-12): for each chain started on it, running or run out, the people its latest step Paging people by name reached, each with the owning Team of the chain; in the order they became Assignees, by chain. Empty before the chains reach anyone and once acknowledged, snoozed or resolved. Changes arrive as the `alert-group` hint.
 	Assignees []Assignee `json:"assignees"`
 
-	// AttachedCount How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16); 0 in the items of `listAlertGroups` until a later version of 0.2.x reads it there.
+	// AttachedCount How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16).
 	AttachedCount int `json:"attached_count"`
 
-	// AttachedTo The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1); null while it lives on its own. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there. Changes arrive as the `alert-group` hint.
+	// AttachedTo The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1); null while it lives on its own. Changes arrive as the `alert-group` hint.
 	AttachedTo nullable.Nullable[AlertGroupRef] `json:"attached_to"`
 
 	// CommonAnnotations Label names and values.
@@ -12237,7 +12237,7 @@ type TimelineStatusEntry struct {
 	LabelConflicts *[]string `json:"label_conflicts,omitempty"`
 	Loudness       Loudness  `json:"loudness"`
 
-	// MainAlertGroup The main Alert Group of `attached`, `status_followed` and `detached` (C-37.FR-15), with its title; null once retention deleted it, and for the other entries.
+	// MainAlertGroup The main Alert Group of `attached`, `status_followed` and `detached` (C-37.FR-15), with its title. Omitted after summary retention deletes it and for other entries.
 	MainAlertGroup nullable.Nullable[AlertGroupRef] `json:"main_alert_group,omitempty"`
 	Mentions       []MentionName                    `json:"mentions"`
 
@@ -12265,7 +12265,7 @@ type TimelineSystemEntry struct {
 	Actor TimelineActor `json:"actor"`
 	At    time.Time     `json:"at"`
 
-	// AttachedAlertGroup The Alert Group attached to this one of `alert_group_attached`, or detached from it of `alert_group_detached` (C-37.FR-15), with its title; null once retention deleted it, and for the other entries.
+	// AttachedAlertGroup The Alert Group attached to this one of `alert_group_attached`, or detached from it of `alert_group_detached` (C-37.FR-15), with its title. Omitted after summary retention deletes it and for other entries.
 	AttachedAlertGroup nullable.Nullable[AlertGroupRef] `json:"attached_alert_group,omitempty"`
 
 	// Cause Why a `maintenance_ended` released the Alert Group; null for the other entries.

@@ -100,23 +100,43 @@ while the schema is still dirty.
     CHECKs. It runs in four transactions under a `lock_timeout` of 5 seconds: the first adds the columns, the foreign
     keys and the new CHECKs, the second builds two small partial indexes on `alert_groups` under a `statement_timeout`
     of 5 minutes, the third validates the foreign keys and the CHECKs, the fourth drops the CHECKs they replace. A
-    failure leaves the schema recorded as dirty at version 70. To recover, with the same database role as Muster:
+    failure leaves the schema recorded as dirty at version 70. Stop the replicas and any migration process before
+    recovering. Use the same database role as Muster.
 
-    1. Check whether the first transaction took effect:
+    1. In `psql`, confirm that the version is 70 and dirty, then check whether the first transaction took effect.
+
+        ```sql
+        SELECT version, dirty FROM schema_migrations;
+        ```
 
         ```sql
         SELECT count(*) FROM information_schema.columns
          WHERE table_schema = current_schema() AND table_name = 'alert_groups' AND column_name = 'attached_to_id';
         ```
 
-    2. If it returns 0, clear the failed attempt: `UPDATE schema_migrations SET version = 69, dirty = false WHERE version = 70 AND dirty;`.
-    3. If it returns 1, finish the other transactions and clear the mark:
+    2. If the count is 0, transaction one rolled back. Restore the version that includes the Destination tests.
 
         ```sql
+        UPDATE schema_migrations SET version = 69, dirty = false WHERE version = 70 AND dirty;
+        ```
+
+    3. If the count is 1, run the following as a script with `psql -X -v ON_ERROR_STOP=1 -f recovery.sql`.
+       If a statement fails, stop, correct the error and repeat from step 1. The last transaction clears the dirty
+       mark only after the constraints have been validated and the old ones dropped.
+
+        ```sql
+        BEGIN;
+        SET LOCAL lock_timeout = '5s';
+        SET LOCAL statement_timeout = '5min';
         CREATE INDEX IF NOT EXISTS alert_groups_attached_to_idx
             ON alert_groups (org_id, attached_to_id) WHERE attached_to_id IS NOT NULL;
         CREATE INDEX IF NOT EXISTS alert_groups_resolved_with_idx
             ON alert_groups (resolved_with_id) WHERE resolved_with_id IS NOT NULL;
+        COMMIT;
+
+        BEGIN;
+        SET LOCAL lock_timeout = '5s';
+        SET LOCAL statement_timeout = '5min';
         ALTER TABLE alert_groups VALIDATE CONSTRAINT alert_groups_attached_to_id_fkey;
         ALTER TABLE alert_groups VALIDATE CONSTRAINT alert_groups_resolved_with_id_fkey;
         ALTER TABLE alert_groups VALIDATE CONSTRAINT alert_groups_attached_to_check;
@@ -126,13 +146,19 @@ while the schema is still dirty.
         ALTER TABLE timeline_entries VALIDATE CONSTRAINT timeline_entries_system_v5_check;
         ALTER TABLE webhook_events VALIDATE CONSTRAINT webhook_events_event_v6_check;
         ALTER TABLE thread_replies VALIDATE CONSTRAINT thread_replies_event_v4_check;
+        COMMIT;
+
+        BEGIN;
+        SET LOCAL lock_timeout = '5s';
+        SET LOCAL statement_timeout = '5min';
         ALTER TABLE timeline_entries DROP CONSTRAINT IF EXISTS timeline_entries_event_v5_check,
             DROP CONSTRAINT IF EXISTS timeline_entries_event_kind_v5_check,
             DROP CONSTRAINT IF EXISTS timeline_entries_system_event_v4_check,
             DROP CONSTRAINT IF EXISTS timeline_entries_system_v4_check;
         ALTER TABLE webhook_events DROP CONSTRAINT IF EXISTS webhook_events_event_v5_check;
         ALTER TABLE thread_replies DROP CONSTRAINT IF EXISTS thread_replies_event_v3_check;
-        UPDATE schema_migrations SET dirty = false;
+        UPDATE schema_migrations SET dirty = false WHERE version = 70 AND dirty;
+        COMMIT;
         ```
 
     4. Start the 0.2.4 replica again, or run `muster migrate`.

@@ -17,6 +17,7 @@ import (
 
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/groups/dbgen"
+	"github.com/muster-io/muster/internal/ingest"
 	"github.com/muster-io/muster/internal/metrics"
 )
 
@@ -648,4 +649,145 @@ func mustJSON(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// TestAttachLocksOwner covers the order of C-03.FR-13 and C-37.FR-3. The prospective Owner is locked before the
+// pair, and a Takeover or first acknowledgement between lookup and lock starts the transaction over.
+func TestAttachLocksOwner(t *testing.T) {
+	for _, takeover := range []bool{true, false} {
+		h := newHarness(t)
+		h.people()
+		g, m := h.firing(t, "g"), h.firing(t, "main")
+		wantLocks := 1
+		if takeover {
+			h.acknowledge(m)
+			wantLocks++
+		}
+		locks := len(h.db.locked)
+		h.db.before["LockGroups"] = func() {
+			if got := h.db.calls["LockActiveUser"]; got != wantLocks-1 {
+				t.Errorf("takeover %v: %d user locks before the main alert group", takeover, got)
+			}
+			m.Status, m.OwnerUserID, m.AcknowledgedAt = "acknowledged", i8(bobID), ts(t0)
+			h.db.before["LockActiveUser"] = func() {
+				h.db.before["LockGroups"] = func() {
+					if len(h.db.locked) != locks+2 {
+						t.Error("the second owner was locked out of order")
+					}
+				}
+			}
+		}
+		if _, err := h.svc.Attach(t.Context(), robotAttacher, g.PublicID, m.PublicID); err != nil {
+			t.Fatal(err)
+		}
+		if h.db.calls["LockActiveUser"] != wantLocks || len(h.db.locked) != locks+4 ||
+			g.OwnerUserID != i8(bobID) || g.FirstAcknowledgedByUserID != i8(bobID) || len(h.db.audit) != 1 {
+			t.Fatalf("takeover %v: %d user locks, locked %v, owner %v, first by %v, %d audit entries",
+				takeover, h.db.calls["LockActiveUser"], h.db.locked[locks:], g.OwnerUserID,
+				g.FirstAcknowledgedByUserID, len(h.db.audit))
+		}
+	}
+}
+
+// An inactive candidate is never copied to the attached Alert Group, even if every attempt finds the same Owner.
+// A refusal on the locked pair takes precedence over a retry (C-37.FR-2).
+func TestAttachInactiveOwner(t *testing.T) {
+	h := newHarness(t)
+	h.people()
+	g, m := h.firing(t, "g"), h.firing(t, "main")
+	h.acknowledge(m)
+	u := h.db.users[owner]
+	u.Status = "disabled"
+	h.db.users[owner] = u
+	attach := func() error {
+		_, err := h.svc.Attach(t.Context(), bobAttacher, g.PublicID, m.PublicID)
+		return err
+	}
+	if err := attach(); !errors.Is(err, errOwnerChanged) || h.db.calls["LockActiveUser"] != 3 ||
+		g.AttachedToID.Valid || g.OwnerUserID.Valid || len(h.db.audit) != 0 {
+		t.Fatalf("attach with disabled owner: %v, %d locks, owner %v, %d audit entries", err,
+			h.db.calls["LockActiveUser"], g.OwnerUserID, len(h.db.audit))
+	}
+	h.db.fail["LockActiveUser"] = errBoom
+	if err := attach(); !errors.Is(err, errBoom) || h.db.calls["LockActiveUser"] != 4 {
+		t.Fatalf("owner lock failure: %v, %d locks", err, h.db.calls["LockActiveUser"])
+	}
+	delete(h.db.fail, "LockActiveUser")
+	resolveRow(g)
+	if err := attach(); code(err) != CodeAlreadyResolved || h.db.calls["LockActiveUser"] != 5 {
+		t.Fatalf("attach of a resolved alert group: %v, %d locks", err, h.db.calls["LockActiveUser"])
+	}
+}
+
+// TestAttachTimeToAck checks that only the first acknowledgement contributes to the histogram, once both changes
+// commit, on the Route of the attached Alert Group even when the main Alert Group has another Route.
+func TestAttachTimeToAck(t *testing.T) {
+	h := newHarness(t)
+	h.people()
+	const mainRoute, route = "RTATTACHAAAAA1", "RTATTACHAAAAA2"
+	h.db.routes[2].PublicID, h.db.routes[3].PublicID = route, mainRoute
+	metrics.AlertGroupTimeToAck.With(mainRoute).Reset()
+	metrics.AlertGroupTimeToAck.With(route).Reset()
+	a := h.alert(3, "warning", map[string]string{"alertname": "A", "cluster": "main"})
+	h.changes(t, ingest.ChangeFired, a)
+	m := h.groupOf(t, a)
+	h.acknowledge(m)
+	g, other := h.firing(t, "g"), h.firing(t, "other")
+	h.clock.Advance(75 * time.Second)
+	check := func(count, sum string) {
+		t.Helper()
+		body := metricsText(t)
+		for _, sample := range []string{`count{route="` + mainRoute + `"} 0`, `count{route="` + route + `"} ` + count,
+			`sum{route="` + route + `"} ` + sum} {
+			if !strings.Contains(body, "muster_alert_group_time_to_ack_seconds_"+sample+"\n") {
+				t.Errorf("missing time to ack sample %s", sample)
+			}
+		}
+	}
+	// The main Alert Group fails to save after the first acknowledgement has been queued.
+	h.db.before["SaveGroup"] = func() {
+		h.db.before["SaveGroup"] = func() { h.db.fail["SaveGroup"] = errBoom }
+	}
+	if _, err := h.svc.Attach(t.Context(), bobAttacher, other.PublicID, m.PublicID); !errors.Is(err, errBoom) {
+		t.Fatal(err)
+	}
+	check("0", "0")
+	delete(h.db.fail, "SaveGroup")
+	if _, err := h.svc.Attach(t.Context(), bobAttacher, g.PublicID, m.PublicID); err != nil {
+		t.Fatal(err)
+	}
+	check("1", "75")
+	h.clock.Advance(time.Minute)
+	if _, err := h.svc.Detach(t.Context(), bobAttacher, g.PublicID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.Attach(t.Context(), bobAttacher, g.PublicID, m.PublicID); err != nil {
+		t.Fatal(err)
+	}
+	check("1", "75")
+}
+
+// TestMoveRetriesDeadlocks checks that a move that loses a deadlock with Attach repeats the whole transaction,
+// including the Route locks. Other errors are returned immediately.
+func TestMoveRetriesDeadlocks(t *testing.T) {
+	h := newHarness(t)
+	g := h.firing(t, "g")
+	by := Requester{Actor: audit.System, Transport: audit.TransportSystem}
+	move := func() (int, error) { return h.svc.MoveOpenAlertGroups(t.Context(), by, "RTDBAAAAAAAAAA") }
+	h.db.fail["LockGroups"] = errBoom
+	if _, err := move(); !errors.Is(err, errBoom) || h.db.calls["LockDefaultRoute"] != 1 {
+		t.Fatalf("move: %v, %d attempts", err, h.db.calls["LockDefaultRoute"])
+	}
+	h.db.fail["LockGroups"] = deadlock
+	if n, err := move(); !errors.Is(err, deadlock) || n != 0 || h.db.calls["LockDefaultRoute"] != 4 ||
+		g.RouteID != 2 || len(h.db.audit) != 0 {
+		t.Fatalf("move: %d, %v, %d attempts, route %d", n, err, h.db.calls["LockDefaultRoute"]-1, g.RouteID)
+	}
+	h.db.before["LockGroups"] = func() {
+		h.db.before["LockDefaultRoute"] = func() { delete(h.db.fail, "LockGroups") }
+	}
+	if n, err := move(); err != nil || n != 1 || h.db.calls["LockDefaultRoute"] != 6 ||
+		g.RouteID != 1 || len(h.db.audit) != 1 {
+		t.Fatalf("move: %d, %v, %d attempts, route %d", n, err, h.db.calls["LockDefaultRoute"]-4, g.RouteID)
+	}
 }

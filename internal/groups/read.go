@@ -152,7 +152,7 @@ type View struct {
 	KeptBack           bool
 	MaintenanceWindows []WindowRef
 	// AttachedTo is the main Alert Group it is attached to, with its title, nil while it lives on its own, and
-	// AttachedCount how many Alert Groups are attached to it (C-37.FR-1); the list reads neither yet (S-206).
+	// AttachedCount how many Alert Groups are attached to it (C-37.FR-1, FR-13).
 	AttachedTo    *GroupRef
 	AttachedCount int64
 	// ownerID is the Owner's id, stillFiring the Alerts still firing in it, routeDeleted whether its Route was

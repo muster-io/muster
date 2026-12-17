@@ -193,14 +193,17 @@
   before, which the mark of its Root messages names, `deliveries.withheld_reason` with
   `deliveries_withheld_reason_check`, `alert_groups.created_kept_back`, which keeps an Alert Group created kept back
   out of every Storm count once released, and the Thread reply event `maintenance_ended` through
-  `thread_replies_event_v3_check`, C-34.FR-12, FR-17 to FR-19, [4.11](#411-delivery)) and
+  `thread_replies_event_v3_check`, C-34.FR-12, FR-17 to FR-19, [4.11](#411-delivery)),
+  [`0068_destination_test_runs`](../../internal/db/migrations/0068_destination_test_runs.up.sql) and
+  [`0069_destination_test_presses`](../../internal/db/migrations/0069_destination_test_presses.up.sql)
+  (the step-by-step tests of Destinations and the presses on their Test messages, C-42.FR-1, FR-5), and
   [`0070_alert_group_attachments`](../../internal/db/migrations/0070_alert_group_attachments.up.sql)
   (`alert_groups.attached_to_id` and `resolved_with_id`, the main Alert Group an Alert Group is attached to and the one
   it resolved with, their partial indexes, `timeline_entries.other_alert_group_id`, `caused_by_user_id` and
   `caused_by_service_account_id`, the Permission
   `alert-groups:attach`, and the lifecycle events of Attach and Detach through the `_v6` and `_v5` CHECKs of the
   Timeline, `webhook_events_event_v6_check` and `thread_replies_event_v4_check`, C-37.FR-1 to FR-4, FR-15, FR-16,
-  [4.9](#49-alert-groups-alerts-inside-them-and-the-timeline); provisional number, after 0067), in
+  [4.9](#49-alert-groups-alerts-inside-them-and-the-timeline)), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -1625,7 +1628,7 @@ Attach and Detach (C-37.FR-15) — `attached`, `status_followed` and `detached` 
 `alert_group_attached` and `alert_group_detached` of the kind `system` with the `system_event` of the same name — in
 the same three transactions, and added `other_alert_group_id`, the other Alert Group of those events: the main one of
 the three of the kind `status`, the attached one of the two of the kind `system`, which the API names as
-`main_alert_group` and `attached_alert_group`, null once that Alert Group is gone; without a foreign key, as the
+`main_alert_group` and `attached_alert_group`, omitted once that Alert Group is gone; without a foreign key, as the
 Timeline outlives the summary row. It also added `caused_by_user_id` and `caused_by_service_account_id`, at most one of
 them set: the User or the Service account whose Command on the main Alert Group a `status_followed` follows — the
 person behind it, and on a resolve its resolver (C-37.FR-5, FR-6), as the entry's actor is Muster — null for a change

@@ -28,8 +28,8 @@ type attachQueries interface {
 	PeekAttachedTo(ctx context.Context, arg dbgen.PeekAttachedToParams) (int64, error)
 }
 
-// The SQLSTATE of a transaction PostgreSQL ended to break a deadlock, and how often Attach or Detach runs before such an
-// end, or a main Alert Group that changed under a Detach, is returned.
+// The SQLSTATE of a transaction PostgreSQL ended to break a deadlock and the bound on attempts for transactions
+// that can deadlock on a pair of Alert Groups (C-37.FR-3).
 const (
 	deadlockDetected = "40P01"
 	pairAttempts     = 3
@@ -38,6 +38,9 @@ const (
 // errMainChanged is a Detach that found the Alert Group attached to another main Alert Group than the one it locked
 // first: it runs again from its unlocked read.
 var errMainChanged = errors.New("the alert group was attached to another main alert group meanwhile")
+
+// errOwnerChanged makes Attach read the main Alert Group again to lock its new Owner before either Alert Group.
+var errOwnerChanged = errors.New("the owner of the main alert group changed meanwhile")
 
 // Attach is the Command Attach (C-37.FR-1 to FR-4, FR-16): the Alert Group publicID is attached to the main Alert Group
 // mainPublicID and takes its status with its Owner and Snooze end. A main Alert Group that does not exist in the
@@ -97,11 +100,13 @@ func (s *Service) pair(ctx context.Context, c Caller, cmd Command, publicID, mai
 }
 
 // runsAgain reports an end of the transaction of Attach or Detach that a new run may get past: a deadlock PostgreSQL
-// broke, or a main Alert Group that changed under a Detach.
+// broke, a change of Owner during Attach or a change of main Alert Group during Detach.
 func runsAgain(err error) bool {
-	if errors.Is(err, errMainChanged) {
-		return true
-	}
+	return errors.Is(err, errMainChanged) || errors.Is(err, errOwnerChanged) || deadlocked(err)
+}
+
+// deadlocked reports a transaction PostgreSQL ended to break a deadlock (C-37.FR-3).
+func deadlocked(err error) bool {
 	pe, ok := errors.AsType[*pgconn.PgError](err)
 	return ok && pe.Code == deadlockDetected
 }
@@ -123,32 +128,32 @@ func (s *Service) transactPair(ctx context.Context, c Caller, cmd Command, publi
 	var after committed
 	err = s.store.InTx(ctx, func(q Queries) error {
 		after = nil
-		id, err := s.idOf(ctx, q, key)
+		row, err := s.lookupGroup(ctx, q, key)
 		if err != nil {
 			return err
 		}
 		if cmd == CommandDetach {
-			return s.detach(ctx, q, c, id, &after)
+			return s.detach(ctx, q, c, row.ID, &after)
 		}
-		mainID, err := s.idOf(ctx, q, mainKey)
+		main, err := s.lookupGroup(ctx, q, mainKey)
 		if err != nil {
 			return err
 		}
-		return s.attach(ctx, q, c, id, mainID, &after)
+		return s.attach(ctx, q, c, row.ID, main, &after)
 	})
 	return after, err
 }
 
-// idOf is the id of the Alert Group key of the Organization, ErrNotFound when there is none.
-func (s *Service) idOf(ctx context.Context, q Queries, key string) (int64, error) {
+// lookupGroup reads an Alert Group's id and candidate Owner without a lock, ErrNotFound when there is none.
+func (s *Service) lookupGroup(ctx context.Context, q Queries, key string) (dbgen.GetGroupIDRow, error) {
 	row, err := q.GetGroupID(ctx, dbgen.GetGroupIDParams{OrgID: s.orgID, PublicID: key})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, ErrNotFound
+		return row, ErrNotFound
 	}
 	if err != nil {
-		return 0, fmt.Errorf("read alert group %s: %w", key, err)
+		return row, fmt.Errorf("read alert group %s: %w", key, err)
 	}
-	return row.ID, nil
+	return row, nil
 }
 
 // lockOne locks the Alert Group id, ErrNotFound when it is gone.
@@ -173,15 +178,26 @@ func (s *Service) attached(ctx context.Context, q Queries, id int64) (int64, err
 	return n, nil
 }
 
-// attach attaches the Alert Group id to the main Alert Group mainID: the main Alert Group locked first, then the Alert
+// attach attaches the Alert Group id to the main Alert Group main: the main Alert Group locked first, then the Alert
 // Group, the refusals checked on both, then attached recorded on the Alert Group, with the Audit log entry, and
 // alert_group_attached on the main Alert Group, both by the caller. The limit is the Service's alert_group.attach_max
 // as it is when the Attach runs.
-func (s *Service) attach(ctx context.Context, q Queries, c Caller, id, mainID int64, after *committed) error {
-	if id == mainID {
+func (s *Service) attach(ctx context.Context, q Queries, c Caller, id int64, main dbgen.GetGroupIDRow,
+	after *committed) error {
+	if id == main.ID {
 		return refusal(CodeAttachToItself)
 	}
-	m, err := s.lockOne(ctx, q, mainID)
+	// Disable and Delete lock the User before listing the Alert Groups they own. They must either find the new
+	// acknowledgement or release the Owner before we take the main Alert Group's status (C-03.FR-13).
+	active := true
+	if main.OwnerUserID.Valid {
+		var err error
+		active, err = s.lockActive(ctx, q, main.OwnerUserID.Int64)
+		if err != nil {
+			return err
+		}
+	}
+	m, err := s.lockOne(ctx, q, main.ID)
 	if err != nil {
 		return err
 	}
@@ -189,7 +205,8 @@ func (s *Service) attach(ctx context.Context, q Queries, c Caller, id, mainID in
 	if err != nil {
 		return err
 	}
-	t := &attachTo{main: m, limit: s.attachMax, now: s.clock.Now().UTC()}
+	t := &attachTo{main: m, limit: s.attachMax, now: s.clock.Now().UTC(),
+		ownerChanged: !active || main.OwnerUserID != nullInt(m.OwnerUserID)}
 	if t.attachedToGroup, err = s.attached(ctx, q, g.ID); err != nil {
 		return err
 	}
@@ -203,8 +220,14 @@ func (s *Service) attach(ctx context.Context, q Queries, c Caller, id, mainID in
 		}
 		t.mainOfMain = &GroupRef{PublicID: r.PublicID, Number: r.Number}
 	}
+	hadFirstAck := g.FirstAcknowledgedAt != nil
 	if err := s.d.dispatch(ctx, q, g, c.actor(), t, after); err != nil {
 		return err
+	}
+	if !hadFirstAck && g.FirstAcknowledgedAt != nil {
+		if err := s.observeTimeToAck(ctx, q, g, after); err != nil {
+			return err
+		}
 	}
 	return s.d.dispatch(ctx, q, m, c.actor(), pairEntry{event: EventAlertGroupAttached,
 		system: SystemAlertGroupAttached, other: g.ID}, after)
@@ -249,6 +272,7 @@ func (s *Service) detach(ctx context.Context, q Queries, c Caller, id int64, aft
 // transition, which takes the main Alert Group's status at now.
 type attachTo struct {
 	main            *Group
+	ownerChanged    bool
 	attachedToGroup int64
 	attachedToMain  int64
 	limit           int64
@@ -279,6 +303,9 @@ func (t *attachTo) precondition(g *Group) error {
 		return &RefusedError{Code: CodeAttachLimitReached,
 			Message: fmt.Sprintf("#%d has %d attached Alert Groups, as many as alert_group.attach_max allows",
 				m.Number, t.attachedToMain)}
+	case t.ownerChanged:
+		// Only an Attach that would otherwise succeed needs the Owner. Preserve the refusals of C-37.FR-2.
+		return errOwnerChanged
 	}
 	return nil
 }
