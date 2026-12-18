@@ -1359,7 +1359,7 @@ func (w *Worker) deliveryTurn(ctx context.Context, org int64, a attempt, first b
 			at := w.Lease.Clocks.Business.Now().UTC()
 			n, err := q.StartPublication(ctx, dbgen.StartPublicationParams{OrgID: org, ID: a.row.ID,
 				Owner: w.Lease.Owner, Keep: a.idempotent, Now: at, Waiting: true, RealNow: now,
-				PublishedAfter: a.row.PublishedAfterMaintenanceAt, Loud: a.row.PublicationLoud, LateNote: a.row.LateNote})
+				PublishedAfter: a.row.PublishedAfterMaintenanceAt})
 			if err != nil {
 				return fmt.Errorf("record the start of the publication: %w", err)
 			}
@@ -1380,7 +1380,12 @@ func (w *Worker) checkPublication(ctx context.Context, q queries, org int64, a a
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, fmt.Errorf("check the alert group before publication: %w", err)
 	}
-	if err == nil && !state.KeptBack && state.AttachedToID == a.row.AttachedToID {
+	// A Resolve can overtake either preparation or a resend, including a Bridge retry
+	// with the same key. Compare the note actually rendered: GetLeasedDelivery can have
+	// seen the new late_note on the delivery but the old status of the Alert Group.
+	current := !a.publication || a.row.DesiredRetire ||
+		(state.LateNote == a.late && state.PublicationLoud == a.row.PublicationLoud)
+	if err == nil && current && !state.KeptBack && state.AttachedToID == a.row.AttachedToID {
 		return true, nil
 	}
 	at := w.Lease.Clocks.Business.Now().UTC()

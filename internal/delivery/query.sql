@@ -527,10 +527,10 @@ LEFT JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 WHERE d.org_id = @org_id AND d.id = @id AND d.lease_owner = @owner::text AND d.lease_until > @now::timestamptz
 FOR NO KEY UPDATE OF d;
 
--- GetPublicationState checks the lease and the two decisions that can stop a new message at its turn. Read the
+-- GetPublicationState checks the lease, the loudness, the late note and whether to stop a new message. Read the
 -- Alert Group itself: a template-mode request need not change at all on Attach (C-15.FR-3, C-37.FR-7).
 -- name: GetPublicationState :one
-SELECT g.attached_to_id, (g.kept_back OR d.held_by_maintenance)::boolean AS kept_back
+SELECT g.attached_to_id, (g.kept_back OR d.held_by_maintenance)::boolean AS kept_back, d.publication_loud, d.late_note
 FROM deliveries d
 JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 WHERE d.org_id = @org_id AND d.id = @id AND d.lease_owner = @owner::text AND d.lease_until > @now::timestamptz;
@@ -579,10 +579,10 @@ SELECT pg_try_advisory_xact_lock_shared(@lock_class::int, hashint8(@connection_i
 -- for an adapter whose messenger keeps idempotency keys (C-22.FR-6), the start of an earlier attempt of the same
 -- Publication is kept: it dates a Publication the messenger replays, and its retry records a possible duplicate only
 -- when the answer is not replayed.
--- On its first turn (@waiting), start only if the release and late note still agree with preparation. A window
+-- On its first turn (@waiting), start only if the release mark still agrees with preparation. A window
 -- may have both started and ended in the meantime. The release must still recognize a Publication that has not
 -- started and set its mark and loudness (C-34.FR-18). Guard on the delivery row that release updates. Check
--- attachment in a separate statement after this UPDATE has acquired its lock (GetPublicationState).
+-- attachment, loudness and the late note in a separate statement after this UPDATE has acquired its lock (GetPublicationState).
 -- name: StartPublication :execrows
 UPDATE deliveries
 SET publication_started_at = CASE
@@ -594,9 +594,7 @@ WHERE deliveries.org_id = @org_id AND deliveries.id = @id AND deliveries.lease_o
   AND (NOT @waiting::boolean OR
        (lease_until > @real_now::timestamptz AND state = 'pending' AND NOT desired_retire
         AND NOT held_by_maintenance AND held_by_storm_id IS NULL
-        AND published_after_maintenance_at IS NOT DISTINCT FROM sqlc.narg('published_after')::timestamptz
-        AND publication_loud IS NOT DISTINCT FROM sqlc.narg('loud')::boolean
-        AND late_note = @late_note::boolean));
+        AND published_after_maintenance_at IS NOT DISTINCT FROM sqlc.narg('published_after')::timestamptz));
 
 -- StartRepublication records, before the call, that a republication past a bridge's edit window started (C-22.FR-6,
 -- FR-9), as StartPublication does with @keep for a first Publication: the start of an earlier attempt of the same

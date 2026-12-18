@@ -864,7 +864,7 @@ func (f *fakeDB) GetPublicationState(_ context.Context, arg dbgen.GetPublication
 	}
 	g := f.groups[d.group]
 	return dbgen.GetPublicationStateRow{AttachedToID: pgtype.Int8{Int64: 1, Valid: g.attached},
-		KeptBack: g.keptBack || d.heldMaintenance}, nil
+		KeptBack: g.keptBack || d.heldMaintenance, PublicationLoud: d.loud, LateNote: d.lateNote}, nil
 }
 
 // HoldLeased reads kept_back of the Alert Group as it is when it runs, as the query does under its lock, and holds the
@@ -1007,8 +1007,7 @@ func (f *fakeDB) StartPublication(_ context.Context, arg dbgen.StartPublicationP
 	}
 	if arg.Waiting {
 		if !d.until.After(arg.RealNow) || d.state != "pending" || d.desiredRetire || d.heldMaintenance ||
-			d.heldBy != 0 || d.publishedAfter != arg.PublishedAfter || d.loud != arg.Loud ||
-			d.lateNote != arg.LateNote {
+			d.heldBy != 0 || d.publishedAfter != arg.PublishedAfter {
 			return 0, nil
 		}
 	}

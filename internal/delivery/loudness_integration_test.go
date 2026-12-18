@@ -311,3 +311,46 @@ func TestIntegrationLoudAndQuiet(t *testing.T) {
 		})
 	})
 }
+
+// TestIntegrationLoudRetryAgainstResolve holds the Resolve after Enqueue so GetLeasedDelivery
+// waits for the delivery while its snapshot of the Alert Group still shows it firing.
+func TestIntegrationLoudRetryAgainstResolve(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupLive(t, s)
+		l.fresh(t, 1000, 1)
+		l.rec.Script(deliverytest.MethodPublish, deliverytest.RetryAfter(30*time.Second, delivery.ScopeDestination))
+		l.fire(t, "late", "LateTurn/a")
+		gid := l.group(t, "LateTurn")
+		l.round(t, l.a)
+		l.business.Advance(31 * time.Second)
+		prepare := l.a.ClaimCall(t, l.orgID, false)
+		gate := newTxGate()
+		l.groups.SetRerender(func(ctx context.Context, tx groups.DBTX, r groups.Rendering) error {
+			if err := l.svc.Enqueue(ctx, tx, r); err != nil {
+				return err
+			}
+			return gate.hold(ctx, tx)
+		})
+		waited, resolveErr, callErr := l.against(t, gate, func(ctx context.Context) error {
+			_, err := l.groups.Resolve(ctx, l.alice, gid, nil)
+			return err
+		}, func(context.Context) error {
+			finish := prepare()
+			if finish == nil {
+				return fmt.Errorf("no publication prepared")
+			}
+			finish()
+			return nil
+		})
+		if !waited || resolveErr != nil || callErr != nil {
+			t.Fatalf("publication waited %t, Resolve %v, turn %v", waited, resolveErr, callErr)
+		}
+		l.noDeadlock(t)
+		l.round(t, l.a)
+		p := only(l.rec.Calls(), deliverytest.MethodPublish)
+		if len(p) != 2 || p[1].Loudness != groups.Quiet || !strings.Contains(p[1].Message.Text(), "Delivered late") ||
+			l.count(t, `SELECT count(*) FROM delivery_events WHERE kind = 'delivered_late'`) != 1 {
+			t.Fatalf("expected one late publication, calls %s", methods(l.rec.Calls()))
+		}
+	})
+}

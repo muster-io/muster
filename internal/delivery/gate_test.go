@@ -27,6 +27,16 @@ var gate0 = time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
 // PrepareCall claims and prepares the one due reply or delivery. Its turn comes only when the test calls finish.
 func (w *Worker) PrepareCall(t *testing.T, org int64, reply bool) func() {
 	t.Helper()
+	finish := w.ClaimCall(t, org, reply)()
+	if finish == nil {
+		t.Fatal("no call prepared")
+	}
+	return finish
+}
+
+// ClaimCall leaves preparation and the call to the caller, for tests of a lock wait at preparation.
+func (w *Worker) ClaimCall(t *testing.T, org int64, reply bool) func() func() {
+	t.Helper()
 	ctx := withGate(t.Context(), newGate())
 	claim, start := w.claimDeliveries(false, false, time.Time{}, time.Time{}), w.startDelivery
 	if reply {
@@ -36,11 +46,13 @@ func (w *Worker) PrepareCall(t *testing.T, org int64, reply bool) func() {
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("claim: %v, %v", rows, err)
 	}
-	finish := start(ctx, org, rows[0].id)
-	if finish == nil {
-		t.Fatalf("no call prepared for %d", rows[0].id)
+	return func() func() {
+		finish := start(ctx, org, rows[0].id)
+		if finish == nil {
+			return nil
+		}
+		return func() { finish(ctx) }
 	}
-	return func() { finish(ctx) }
 }
 
 // tooMany is a RetryAfter of 3 s scoped to scope.

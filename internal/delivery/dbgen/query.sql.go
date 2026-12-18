@@ -2485,7 +2485,7 @@ func (q *Queries) GetPressBinding(ctx context.Context, arg GetPressBindingParams
 }
 
 const getPublicationState = `-- name: GetPublicationState :one
-SELECT g.attached_to_id, (g.kept_back OR d.held_by_maintenance)::boolean AS kept_back
+SELECT g.attached_to_id, (g.kept_back OR d.held_by_maintenance)::boolean AS kept_back, d.publication_loud, d.late_note
 FROM deliveries d
 JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 WHERE d.org_id = $1 AND d.id = $2 AND d.lease_owner = $3::text AND d.lease_until > $4::timestamptz
@@ -2499,11 +2499,13 @@ type GetPublicationStateParams struct {
 }
 
 type GetPublicationStateRow struct {
-	AttachedToID pgtype.Int8
-	KeptBack     bool
+	AttachedToID    pgtype.Int8
+	KeptBack        bool
+	PublicationLoud pgtype.Bool
+	LateNote        bool
 }
 
-// GetPublicationState checks the lease and the two decisions that can stop a new message at its turn. Read the
+// GetPublicationState checks the lease, the loudness, the late note and whether to stop a new message. Read the
 // Alert Group itself: a template-mode request need not change at all on Attach (C-15.FR-3, C-37.FR-7).
 func (q *Queries) GetPublicationState(ctx context.Context, arg GetPublicationStateParams) (GetPublicationStateRow, error) {
 	row := q.db.QueryRow(ctx, getPublicationState,
@@ -2513,7 +2515,12 @@ func (q *Queries) GetPublicationState(ctx context.Context, arg GetPublicationSta
 		arg.Now,
 	)
 	var i GetPublicationStateRow
-	err := row.Scan(&i.AttachedToID, &i.KeptBack)
+	err := row.Scan(
+		&i.AttachedToID,
+		&i.KeptBack,
+		&i.PublicationLoud,
+		&i.LateNote,
+	)
 	return i, err
 }
 
@@ -7635,9 +7642,7 @@ WHERE deliveries.org_id = $3 AND deliveries.id = $4 AND deliveries.lease_owner =
   AND (NOT $6::boolean OR
        (lease_until > $7::timestamptz AND state = 'pending' AND NOT desired_retire
         AND NOT held_by_maintenance AND held_by_storm_id IS NULL
-        AND published_after_maintenance_at IS NOT DISTINCT FROM $8::timestamptz
-        AND publication_loud IS NOT DISTINCT FROM $9::boolean
-        AND late_note = $10::boolean))
+        AND published_after_maintenance_at IS NOT DISTINCT FROM $8::timestamptz))
 `
 
 type StartPublicationParams struct {
@@ -7649,18 +7654,16 @@ type StartPublicationParams struct {
 	Waiting        bool
 	RealNow        time.Time
 	PublishedAfter pgtype.Timestamptz
-	Loud           pgtype.Bool
-	LateNote       bool
 }
 
 // StartPublication records, before the call, that a Publication started; a retry after it publishes again. With @keep,
 // for an adapter whose messenger keeps idempotency keys (C-22.FR-6), the start of an earlier attempt of the same
 // Publication is kept: it dates a Publication the messenger replays, and its retry records a possible duplicate only
 // when the answer is not replayed.
-// On its first turn (@waiting), start only if the release and late note still agree with preparation. A window
+// On its first turn (@waiting), start only if the release mark still agrees with preparation. A window
 // may have both started and ended in the meantime. The release must still recognize a Publication that has not
 // started and set its mark and loudness (C-34.FR-18). Guard on the delivery row that release updates. Check
-// attachment in a separate statement after this UPDATE has acquired its lock (GetPublicationState).
+// attachment, loudness and the late note in a separate statement after this UPDATE has acquired its lock (GetPublicationState).
 func (q *Queries) StartPublication(ctx context.Context, arg StartPublicationParams) (int64, error) {
 	result, err := q.db.Exec(ctx, startPublication,
 		arg.Keep,
@@ -7671,8 +7674,6 @@ func (q *Queries) StartPublication(ctx context.Context, arg StartPublicationPara
 		arg.Waiting,
 		arg.RealNow,
 		arg.PublishedAfter,
-		arg.Loud,
-		arg.LateNote,
 	)
 	if err != nil {
 		return 0, err

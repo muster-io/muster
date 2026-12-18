@@ -897,3 +897,44 @@ func TestQuietRetryOvertakenByResolve(t *testing.T) {
 		t.Fatalf("missing the late note or event: %v", e.eventKinds())
 	}
 }
+
+func TestResolveBeforePublicationResend(t *testing.T) {
+	t.Run("unanswered", func(t *testing.T) {
+		e, d, idem := pendingBridge(t)
+		e.rec.Script(deliverytest.MethodPublish, timedOut())
+		e.round(t)
+		first := *d.started
+		e.business.Set(d.next)
+		finish := e.w.PrepareCall(t, orgID, false)
+		e.resolve(t)
+		finish()
+		if len(e.publications()) != 1 || d.started == nil || !d.started.Equal(first) {
+			t.Fatal("sent a stale publication or forgot its first start")
+		}
+		e.waitPublished(t, d)
+		p := e.publications()
+		keys := slices.DeleteFunc(idem.Keys(), func(k string) bool { return !strings.HasPrefix(k, "pub-") })
+		if len(p) != 2 || p[1].Loudness != groups.Quiet || len(p[1].Mentions) != 0 ||
+			!slices.Contains(e.eventKinds(), "delivered_late") || len(keys) != 2 || keys[0] != keys[1] {
+			t.Fatalf("retry: %v, events %v", keys, e.eventKinds())
+		}
+	})
+	t.Run("plain", func(t *testing.T) {
+		e, d := pending(t)
+		e.rec.Script(deliverytest.MethodPublish, deliverytest.Failure(delivery.OutcomeTransient, "HTTP 503"))
+		e.round(t)
+		e.business.Set(d.next)
+		refusal := deliverytest.Failure(delivery.OutcomeMarkupRejected, "refused")
+		refusal.Then = func() { e.resolve(t) }
+		e.rec.Script(deliverytest.MethodPublish, refusal)
+		e.w.PrepareCall(t, orgID, false)()
+		if len(e.publications()) != 2 {
+			t.Fatal("resent the firing publication without markup after Resolve")
+		}
+		e.waitPublished(t, d)
+		p := e.publications()
+		if len(p) != 3 || p[2].Loudness != groups.Quiet || !slices.Contains(e.eventKinds(), "delivered_late") {
+			t.Fatalf("events %v", e.eventKinds())
+		}
+	})
+}
