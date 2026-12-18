@@ -11,7 +11,7 @@
 // one that is not. A refusal shows at the field and the dialog stays open. A phone shows it as a full-screen sheet.
 // Titles come from alerts: text only.
 
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { hashKey, useInfiniteQuery } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
 import { TriangleAlertIcon } from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
@@ -229,8 +229,9 @@ function AttachForm({
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
   const params = attachSearchParams(search);
+  const queryKey = [...getListAlertGroupsQueryKey(params), "attach-search"];
   const query = useInfiniteQuery({
-    queryKey: [...getListAlertGroupsQueryKey(params), "attach-search"],
+    queryKey,
     queryFn: ({ pageParam, signal }) =>
       listAlertGroups({ ...params, cursor: pageParam }, { signal }),
     initialPageParam: undefined as string | undefined,
@@ -253,10 +254,12 @@ function AttachForm({
   const chosen = candidates.find((g) => g.id === selectedId) ?? null;
   // The main list updates its rows in place. The dialog has its own paged search.
   const { data, refetch, isFetching } = query;
+  // "1287" and "#1287" address the same request, even while it is in flight.
+  const searchKey = hashKey(queryKey);
   const refreshAfterRead = useRef<string | null>(null);
   const enabled = params !== undefined;
   useEffect(() => {
-    if (refreshAfterRead.current !== search) {
+    if (refreshAfterRead.current !== searchKey) {
       refreshAfterRead.current = null;
     }
     if (!enabled) {
@@ -266,10 +269,10 @@ function AttachForm({
     // read finishes, including when it returned no candidates.
     if (isFetching) {
       return onHint("alert-group", () => {
-        refreshAfterRead.current = search;
+        refreshAfterRead.current = searchKey;
       });
     }
-    if (refreshAfterRead.current === search) {
+    if (refreshAfterRead.current === searchKey) {
       refreshAfterRead.current = null;
       void refetch();
     }
@@ -295,7 +298,7 @@ function AttachForm({
       clearTimeout(delayed);
       stop();
     };
-  }, [enabled, data, isFetching, refetch, search]);
+  }, [enabled, data, isFetching, refetch, searchKey]);
   // A fast rejection can arrive before React renders the pending state.
   useEffect(() => {
     if (refusal) {
