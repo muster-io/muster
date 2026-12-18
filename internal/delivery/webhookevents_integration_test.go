@@ -385,7 +385,12 @@ func TestTeamWebhookUpgradeOnPostgreSQL(t *testing.T) {
 		tl.round(t, tl.a)
 		tl.saveEntries(t, teams.DestinationEntry{DestinationID: critical, Condition: teams.ConditionCritical},
 			teams.DestinationEntry{DestinationID: below, Condition: teams.ConditionBelowCritical})
+		if tl.count(t, `SELECT count(*) FROM open_group_updates WHERE kind = 'team_destinations'
+			AND webhook_reach_checked`) != 2 {
+			t.Fatal("the save did not mark both checks")
+		}
 		tl.exec(t, `DELETE FROM webhook_reach WHERE destination_id IN ($1, $2)`, high, low)
+		tl.exec(t, `UPDATE open_group_updates SET webhook_reach_checked = false WHERE kind = 'team_destinations'`)
 		tl.drainUpdates(t)
 		user := tl.alice
 		user.Permissions = append(slices.Clone(user.Permissions), groups.PermissionAttach)
@@ -414,6 +419,65 @@ func TestTeamWebhookUpgradeOnPostgreSQL(t *testing.T) {
 	})
 }
 
+// An unmet Team condition must leave an unconditional Route entry alone, even when 0.2.3
+// pruned the last event. Nor may it hide a later Publication by a replica that writes no pair.
+func TestTeamWebhookUnmatchedOnPostgreSQL(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		tl := setupTeamLive(t, s)
+		tl.webhookDelivery(t)
+		const route, team = "DSAAAAAAAAAAWA", "DSAAAAAAAAAAWB"
+		always := tl.eventsHook(t, route, "unconditional Route", false)
+		high := tl.eventsHook(t, team, "critical", false)
+		tl.templateHook(t, high, "both")
+		tl.attach(t, tl.dests[0], always)
+		warning := alert{name: "TL2/a", team: "db", severity: "warning"}
+		tl.fire(t, "tl1", "TL1/a")
+		tl.fireAlerts(t, "tl2", warning)
+		tl.fire(t, "main", "Main/a")
+		tl.round(t, tl.a)
+		first, second, main := tl.group(t, "TL1"), tl.group(t, "TL2"), tl.group(t, "Main")
+		pruned, raised := tl.groupID(t, first), tl.groupID(t, second)
+		if tl.count(t, `SELECT count(*) FROM webhook_events WHERE alert_group_id = $1 AND destination_id = $2
+			AND event = 'created' AND state = 'delivered'`, pruned, always) != 1 {
+			t.Fatal("the Route's webhook missed created")
+		}
+		tl.exec(t, `DELETE FROM webhook_events WHERE alert_group_id = $1`, pruned)
+		tl.exec(t, `DELETE FROM webhook_reach WHERE alert_group_id = $1`, pruned)
+		tl.saveEntries(t, teams.DestinationEntry{DestinationID: route, Condition: teams.ConditionCritical},
+			teams.DestinationEntry{DestinationID: team, Condition: teams.ConditionCritical})
+		if tl.count(t, `SELECT count(*) FROM webhook_reach WHERE alert_group_id IN ($1, $2) AND NOT active`,
+			pruned, raised) != 0 {
+			t.Error("the unmet conditions recorded a removal")
+		}
+
+		// Keep the delivery and events of the rise, as an earlier replica would, without a new pair.
+		tl.fireAlerts(t, "tl2", warning, alert{name: "TL2/b", team: "db", severity: "critical"})
+		tl.round(t, tl.a)
+		tl.exec(t, `DELETE FROM webhook_reach WHERE alert_group_id = $1 AND destination_id = $2 AND active`, raised, high)
+		if tl.state(t, second, high) != "delivered" || tl.count(t, `SELECT count(*) FROM webhook_events
+			WHERE alert_group_id = $1 AND destination_id = $2 AND event = 'urgency_raised'`, raised, high) != 1 {
+			t.Fatal("the rise did not reach the Team webhook")
+		}
+		user := tl.alice
+		user.Permissions = append(slices.Clone(user.Permissions), groups.PermissionAttach)
+		for public, dest := range map[string]int64{first: always, second: high} {
+			if _, err := tl.groups.Attach(t.Context(), user, public, main); err != nil {
+				t.Fatal(err)
+			}
+			if tl.count(t, `SELECT count(*) FROM webhook_events WHERE alert_group_id = $1 AND destination_id = $2
+				AND event = 'attached'`, tl.groupID(t, public), dest) != 1 {
+				t.Errorf("the webhook missed Attach for %s", public)
+			}
+		}
+		tl.resolve(t, main)
+		tl.drainUpdates(t)
+		tl.round(t, tl.a)
+		if r := tl.row(t, second, high); r.state != "delivered" || r.retire {
+			t.Errorf("Resolve retired the reached webhook: %+v", r)
+		}
+	})
+}
+
 // A new save knows that the entry missed the level. Its pending worker must not use a later
 // fall to publish the Root message or start sending events (C-26.FR-4).
 func TestTeamWebhookFallBeforeWorkerOnPostgreSQL(t *testing.T) {
@@ -428,7 +492,15 @@ func TestTeamWebhookFallBeforeWorkerOnPostgreSQL(t *testing.T) {
 		tl.round(t, tl.a)
 		public := tl.group(t, "TL1")
 		id := tl.groupID(t, public)
+		// The new save coalesces with an unclaimed change from an earlier replica.
+		tl.exec(t, `INSERT INTO open_group_updates (org_id, kind, team_id, destination_id, requested_at)
+			VALUES ($1, 'team_destinations', $2, $3, $4)`, tl.orgID, tl.team.ID, dest, tl.business.Now())
 		tl.saveEntries(t, teams.DestinationEntry{DestinationID: hook, Condition: teams.ConditionBelowCritical})
+		if tl.count(t, `SELECT count(*) FROM open_group_updates WHERE kind = 'team_destinations'`) != 1 ||
+			tl.count(t, `SELECT count(*) FROM open_group_updates WHERE kind = 'team_destinations'
+				AND webhook_reach_checked`) != 1 {
+			t.Fatal("the new save did not mark the pending update")
+		}
 		// The critical Alert is Gone after two Snapshots five minutes apart (C-06.FR-5).
 		tl.business.Advance(time.Minute)
 		tl.fireAlerts(t, "tl", warning)

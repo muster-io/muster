@@ -1152,13 +1152,15 @@ func (q *Queries) PruneReplicas(ctx context.Context, refreshedBefore time.Time) 
 
 const recordReplica = `-- name: RecordReplica :exec
 WITH initial_drain AS (
-    INSERT INTO attachment_drain (refreshed_at)
+    INSERT INTO attachment_drain (refreshed_at, registered)
     SELECT CASE WHEN EXISTS (
         SELECT 1 FROM organizations o
         WHERE EXISTS (SELECT 1 FROM alert_groups g WHERE g.org_id = o.id)
-    ) THEN $6::timestamptz ELSE '-infinity'::timestamptz END
-    WHERE NOT EXISTS (SELECT 1 FROM attachment_drain)
-    ON CONFLICT (singleton) DO NOTHING
+    ) THEN $6::timestamptz ELSE '-infinity'::timestamptz END, true
+    WHERE NOT EXISTS (SELECT 1 FROM attachment_drain WHERE registered)
+    ON CONFLICT (singleton) DO UPDATE
+    SET registered = true, refreshed_at = greatest(attachment_drain.refreshed_at, excluded.refreshed_at)
+    WHERE NOT attachment_drain.registered
 )
 INSERT INTO replicas (replica_id, hostname, version, key_ids, started_at, refreshed_at, supports_attachments)
 VALUES ($1, $2, $3, $4, $5, $6, true)

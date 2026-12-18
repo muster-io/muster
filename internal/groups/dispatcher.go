@@ -585,6 +585,8 @@ type Rendering struct {
 // Team (C-26.FR-6): the Team's entry of the Destination it added or changed, by internal ids.
 type Growth struct {
 	Team, Destination int64
+	// WebhookReachChecked is true when the Team save already evaluated the webhook's Severity condition.
+	WebhookReachChecked bool
 }
 
 // Joined are the Destinations the change joined by its Alerts, each with its destination_joined event.

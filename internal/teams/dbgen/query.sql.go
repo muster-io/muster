@@ -560,14 +560,13 @@ func (q *Queries) InsertTeam(ctx context.Context, arg InsertTeamParams) (int64, 
 
 const insertTeamDestinationsUpdate = `-- name: InsertTeamDestinationsUpdate :exec
 WITH pending AS (
-    SELECT u.id
-    FROM open_group_updates u
+    UPDATE open_group_updates u SET webhook_reach_checked = true
     WHERE u.org_id = $1 AND u.kind = 'team_destinations' AND u.leased_by IS NULL AND u.team_id = $2
       AND u.destination_id IS NOT DISTINCT FROM $3::bigint
-    FOR UPDATE
+    RETURNING u.id
 )
-INSERT INTO open_group_updates (org_id, kind, team_id, destination_id, requested_at)
-SELECT $1, 'team_destinations', $2, $3::bigint, $4::timestamptz
+INSERT INTO open_group_updates (org_id, kind, team_id, destination_id, requested_at, webhook_reach_checked)
+SELECT $1, 'team_destinations', $2, $3::bigint, $4::timestamptz, true
 WHERE NOT EXISTS (SELECT 1 FROM pending)
 `
 
@@ -580,7 +579,8 @@ type InsertTeamDestinationsUpdateParams struct {
 
 // InsertTeamDestinationsUpdate inserts the open_group_updates row team_destinations of a Team and, when the change
 // added or changed the Team's entry of a Destination, of that Destination, unless such a row is still unclaimed, which
-// it locks so that no worker claims it before the change commits: the run then reads the entries as they are.
+// it locks so that no worker claims it before the change commits. This save checked the current entry even
+// when the pending row came from an earlier replica.
 func (q *Queries) InsertTeamDestinationsUpdate(ctx context.Context, arg InsertTeamDestinationsUpdateParams) error {
 	_, err := q.db.Exec(ctx, insertTeamDestinationsUpdate,
 		arg.OrgID,
@@ -2071,37 +2071,31 @@ WITH changed AS (
     LEFT JOIN team_destinations td ON td.org_id = d.org_id AND td.team_id = $2 AND td.destination_id = d.id
     WHERE d.org_id = $1 AND d.type = 'webhook' AND d.deleted_at IS NULL
       AND (d.id = ANY($3::bigint[]) OR (td.destination_id IS NULL AND d.public_id = ANY($4::text[])))
-), pairs AS (
-    SELECT g.org_id, g.id AS alert_group_id, g.route_id, c.id AS destination_id,
-           c.severity_condition = 'any' OR (c.severity_condition = 'critical') = (g.severity_level = 'critical') AS matches,
-           coalesce(h.active, EXISTS (SELECT 1 FROM webhook_events e
-                                      WHERE e.org_id = g.org_id AND e.alert_group_id = g.id AND e.destination_id = c.id
-                                        AND e.event <> 'escalation_webhook')
-                              OR EXISTS (SELECT 1 FROM deliveries x
-                                         WHERE x.org_id = g.org_id AND x.alert_group_id = g.id AND x.destination_id = c.id))
-               AS reached
-    FROM alert_group_teams t
-    JOIN alert_groups g ON g.org_id = t.org_id AND g.id = t.alert_group_id
-    JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id AND r.deliver_to_teams
-    CROSS JOIN changed c
-    LEFT JOIN webhook_reach h ON h.org_id = g.org_id AND h.alert_group_id = g.id AND h.destination_id = c.id
-    WHERE t.org_id = $1 AND t.team_id = $2
-      AND (c.severity_condition IS NULL OR (g.status <> 'resolved' AND h.active IS NOT TRUE))
 )
 INSERT INTO webhook_reach (org_id, alert_group_id, destination_id, active)
-SELECT p.org_id, p.alert_group_id, p.destination_id, coalesce(p.matches, false)
-FROM pairs p
-WHERE CASE WHEN p.matches IS NOT NULL THEN p.matches OR NOT p.reached
+SELECT g.org_id, g.id, c.id, c.severity_condition IS NOT NULL
+FROM alert_group_teams t
+JOIN alert_groups g ON g.org_id = t.org_id AND g.id = t.alert_group_id
+JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id AND r.deliver_to_teams
+CROSS JOIN changed c
+LEFT JOIN webhook_reach h ON h.org_id = g.org_id AND h.alert_group_id = g.id AND h.destination_id = c.id
+WHERE t.org_id = $1 AND t.team_id = $2
+  AND CASE WHEN c.severity_condition IS NOT NULL THEN
+          g.status <> 'resolved' AND h.active IS NOT TRUE
+          AND (c.severity_condition = 'any' OR (c.severity_condition = 'critical') = (g.severity_level = 'critical'))
       ELSE
-          p.reached
+          coalesce(h.active, EXISTS (SELECT 1 FROM webhook_events e
+                                     WHERE e.org_id = g.org_id AND e.alert_group_id = g.id AND e.destination_id = c.id
+                                       AND e.event <> 'escalation_webhook')
+                             OR EXISTS (SELECT 1 FROM deliveries x
+                                        WHERE x.org_id = g.org_id AND x.alert_group_id = g.id AND x.destination_id = c.id))
           AND NOT EXISTS (SELECT 1 FROM route_destinations rd
-                          WHERE rd.org_id = p.org_id AND rd.route_id = p.route_id AND rd.destination_id = p.destination_id)
+                          WHERE rd.org_id = g.org_id AND rd.route_id = g.route_id AND rd.destination_id = c.id)
           AND NOT EXISTS (SELECT 1 FROM alert_group_teams a
                           JOIN team_destinations td ON td.org_id = a.org_id AND td.team_id = a.team_id
-                          WHERE a.org_id = p.org_id AND a.alert_group_id = p.alert_group_id
-                            AND td.destination_id = p.destination_id)
+                          WHERE a.org_id = g.org_id AND a.alert_group_id = g.id AND td.destination_id = c.id)
       END
-ORDER BY p.alert_group_id, p.destination_id
+ORDER BY g.id, c.id
 ON CONFLICT (alert_group_id, org_id, destination_id) DO UPDATE
 SET active = excluded.active
 WHERE webhook_reach.org_id = $1 AND webhook_reach.active <> excluded.active
@@ -2114,10 +2108,10 @@ type SyncTeamWebhookReachParams struct {
 	BeforeIds []string
 }
 
-// SyncTeamWebhookReach records a Team entry's effect in every webhook mode, under the Team's
-// membership lock. Record even a new entry that missed the level, so its worker cannot add the
-// Destination after a fall. Preserve any earlier reach until the last entry is removed, including
-// on resolved Alert Groups and after a change of webhook mode.
+// SyncTeamWebhookReach records reach in every webhook mode under the Team's membership lock, before the
+// next Command can record an event. Only a new or changed entry
+// meeting the level adds open Alert Groups. Removal also applies to resolved ones, but only to pairs
+// already reached (possibly before retention kept ids) that no Route or other Team entry still names.
 func (q *Queries) SyncTeamWebhookReach(ctx context.Context, arg SyncTeamWebhookReachParams) error {
 	_, err := q.db.Exec(ctx, syncTeamWebhookReach,
 		arg.OrgID,

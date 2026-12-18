@@ -6807,7 +6807,7 @@ func (q *Queries) LockGroups(ctx context.Context, arg LockGroupsParams) ([]LockG
 
 const lockOpenGroupUpdate = `-- name: LockOpenGroupUpdate :one
 SELECT id, kind, route_id, destination_id, team_id, user_id, service_account_id, after_alert_group_id,
-       maintenance_window_id, cause, affected_count, requested_at
+       maintenance_window_id, cause, affected_count, requested_at, webhook_reach_checked
 FROM open_group_updates
 WHERE org_id = $1 AND id = $2 AND leased_by = $3::text AND lease_until > $4::timestamptz
 FOR NO KEY UPDATE
@@ -6833,6 +6833,7 @@ type LockOpenGroupUpdateRow struct {
 	Cause               pgtype.Text
 	AffectedCount       int32
 	RequestedAt         time.Time
+	WebhookReachChecked bool
 }
 
 // LockOpenGroupUpdate locks a claimed row in the transaction of a batch while its lease is still this replica's at
@@ -6859,6 +6860,7 @@ func (q *Queries) LockOpenGroupUpdate(ctx context.Context, arg LockOpenGroupUpda
 		&i.Cause,
 		&i.AffectedCount,
 		&i.RequestedAt,
+		&i.WebhookReachChecked,
 	)
 	return i, err
 }

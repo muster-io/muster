@@ -20,6 +20,8 @@ files_touched:
   - internal/db/migrations/0074_attachment_writes.down.sql
   - internal/db/migrations/0075_attachment_drain.up.sql
   - internal/db/migrations/0075_attachment_drain.down.sql
+  - internal/db/migrations/0076_attachment_upgrade.up.sql
+  - internal/db/migrations/0076_attachment_upgrade.down.sql
   - internal/db/db_test.go
   - internal/db/migrate_test.go
   - internal/keyring/query.sql
@@ -37,6 +39,7 @@ files_touched:
   - internal/groups/counts.go
   - internal/groups/read.go
   - internal/groups/dispatcher.go
+  - internal/groups/updates.go
   - internal/groups/dispatcher_test.go
   - internal/groups/statistics.go
   - internal/groups/statistics_integration_test.go
@@ -136,6 +139,7 @@ issue: 813
   refresh time of earlier replicas after removal, so Attach still waits for that same deadline while an earlier
   replica finishes requests, including a change of Route entries. If it removed its record before migration
   0075, the first registration on a database with Alert Groups allows one live interval for those requests.
+  Mark this first registration separately from deletions of replica records (0076).
   Test both forms of Attach and a restart at the boundary. Other Commands and ingestion continue.
   Test with an earlier replica record, its last refresh and removal, a new record, and up, down and up again.
   Keep the Keyring status query of `muster doctor` usable before migration 0071 by reading the replica id and
@@ -194,7 +198,8 @@ issue: 813
   runs cannot miss it. Removing the last entry also stops events on a resolved Alert Group. Re-adding under
   an unmet condition cannot revive a withheld Root message. Keep an unconditional events webhook reachable
   after a previous version removed its last event. A pending change from an earlier replica still reaches a
-  matching webhook. Test removing an entry before and after a change of webhook mode, and Resolve after a Team
+  matching webhook. Mark a Team save that already checked the webhook conditions in the queued update (0076).
+  An unmet condition is distinct from a removal. Test removing an entry before and after a change of webhook mode, and Resolve after a Team
   removes a published webhook but before the worker runs. Exclude `escalation_webhook` and keep no event body
   beyond retention.
 - **Web**: the TypeScript check stays green without a change of `web/src/test/fixtures/alert-groups.ts`: its builder
@@ -260,7 +265,7 @@ list, the statistics and the events.
 ## Notes
 
 - Suggested commit: `feat(groups): filter the alert group list by attachment, attach in bulk and leave resolved-with alert groups out of the statistics`.
-- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. Migrations 0071, 0072, 0074 and 0075 guard
+- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. Migrations 0071, 0072, 0074, 0075 and 0076 guard
   the rolling update. Migrations 0073 and 0074 keep track of which webhooks still receive events after retention.
   `attached_to_id` and `resolved_with_id` are S-202's.
 - `alert_groups.attached_to_id` is indexed by S-202 with `org_id` first, so lint 1 holds for every new query.

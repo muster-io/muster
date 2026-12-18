@@ -661,9 +661,17 @@ func withReached(reached []target, had []dbgen.ListGroupDestinationsRow, grow bo
 	return out
 }
 
-// grownBy reports whether the target is the Destination of the growth g and an entry of its Team reaches it now.
+// grownBy requires the changed Team entry to reach this Destination now. A Team save that
+// evaluated the webhook condition has already recorded its reach in every mode. Only earlier
+// replicas leave that decision to the worker.
 func grownBy(t target, g *groups.Growth) bool {
-	return g != nil && t.dest.ID == g.Destination && slices.ContainsFunc(t.entries, func(e routing.Reaching) bool {
+	if g == nil || t.dest.ID != g.Destination || t.inactive {
+		return false
+	}
+	if g.WebhookReachChecked && t.dest.Type == TypeWebhook && !t.receivesEvents {
+		return false
+	}
+	return slices.ContainsFunc(t.entries, func(e routing.Reaching) bool {
 		return e.Kind == routing.EntryTeam && e.TeamID == g.Team
 	})
 }
@@ -750,11 +758,9 @@ type growth struct {
 	grows  *groups.Growth
 }
 
-// adds reports whether the growth adds the target. A Team save records even an unmet webhook
-// condition as inactive. A worker processing a save from before migration 0073 has no such record
-// and must still publish the Destination when the saved entry reaches it.
+// adds reports whether the growth adds the target.
 func (a growth) adds(t target) bool {
-	if _, ok := a.joined[t.dest.ID]; ok || (grownBy(t, a.grows) && !t.inactive) {
+	if _, ok := a.joined[t.dest.ID]; ok || grownBy(t, a.grows) {
 		return true
 	}
 	return slices.ContainsFunc(t.entries, func(e routing.Reaching) bool {

@@ -211,9 +211,11 @@
   [`0073_webhook_reach`](../../internal/db/migrations/0073_webhook_reach.up.sql)
   (the Destinations reached before retention, C-15.FR-2),
   [`0074_attachment_writes`](../../internal/db/migrations/0074_attachment_writes.up.sql)
-  (a previous replica's writes and the membership of reached webhooks, C-37.FR-15, C-26.FR-6), and
+  (a previous replica's writes and the membership of reached webhooks, C-37.FR-15, C-26.FR-6),
   [`0075_attachment_drain`](../../internal/db/migrations/0075_attachment_drain.up.sql)
-  (the last refresh of an earlier replica, NFR-11), in
+  (the last refresh of an earlier replica, NFR-11), and
+  [`0076_attachment_upgrade`](../../internal/db/migrations/0076_attachment_upgrade.up.sql)
+  (first registration and pending Team updates during an upgrade, NFR-11, C-26.FR-6), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -829,9 +831,11 @@ Serves C-02, C-03.FR-2, C-20.FR-6–7; [ADR-0007](../adr/0007-active-replicas-wi
   On deletion, `replicas_attachment_drain` keeps the latest `refreshed_at` of replicas without attachment support.
   This preserves their original real-clock expiry for Attach without keeping their keys or showing them as live.
   A stale row or a capable replica shutting down cannot restart the wait.
-  If no row exists yet, the first capable replica records its own real-clock refresh on a database with Alert
-  Groups. This covers requests still finishing after a removal just before migration 0075. On an empty database
-  it records an expired cutoff (`-infinity`) so later restarts do not delay Attach.
+  Migration 0076 adds `registered`, false until the first capable replica registers. On a database with Alert
+  Groups, registration keeps the later of the saved timestamp and its own real-clock refresh. This covers requests
+  still finishing after a removal just before migration 0075, even if a second removal already created the row.
+  On an empty database without a recorded refresh it stores an expired cutoff (`-infinity`).
+  Later registrations do not delay Attach.
 - **`runtime_state`** (singleton) — the Leader's alive mark (`alive_at`, every `leader.alive_mark_interval`), who leads,
   and `recovery_until`, the end of the "recovering after downtime" notice. The "no replica is leading" notice is derived
   from `alive_at` older than `leader.absence_notice`. `dev_clock_offset_seconds` is the offset of the development clock
@@ -1993,9 +1997,10 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
   Since migration 0074, `active` defaults to true. Removing the last entry for a webhook makes the pair inactive.
   The queued events can still finish, but neither the queue nor its cleanup can add that webhook again.
   A new entry that reaches the Alert Group makes the pair active. Removing a webhook in mode `template`
-  also ends any earlier subscription to events. When a Team adds a webhook whose condition does not match
-  and which the Alert Group has not reached, the save records an inactive pair. This distinguishes a missed
-  condition from a change queued by a replica that did not record the outcome.
+  also ends any earlier subscription to events. A new Team entry whose condition does not match cannot
+  revoke an existing subscription. Migration 0076 adds `open_group_updates.webhook_reach_checked`, true for
+  a Team save that checked the conditions itself. It defaults to false so a worker can check a pending change
+  from an older replica.
 - **`webhook_events`** — the events-mode queue of outgoing webhooks: one row per lifecycle event and Destination, with
   `sequence` (the Alert Group's `event_seq`: it grows with every lifecycle event, may have gaps on one Destination and
   does not start at 1 for a Destination added to the Route later), `webhook_id` (unique, kept across retries), `notify`,

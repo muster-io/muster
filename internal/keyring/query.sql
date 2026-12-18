@@ -22,13 +22,15 @@ FROM keyring_state;
 -- Record an expired cutoff on a fresh installation so its later restarts do not delay Attach.
 -- name: RecordReplica :exec
 WITH initial_drain AS (
-    INSERT INTO attachment_drain (refreshed_at)
+    INSERT INTO attachment_drain (refreshed_at, registered)
     SELECT CASE WHEN EXISTS (
         SELECT 1 FROM organizations o
         WHERE EXISTS (SELECT 1 FROM alert_groups g WHERE g.org_id = o.id)
-    ) THEN @refreshed_at::timestamptz ELSE '-infinity'::timestamptz END
-    WHERE NOT EXISTS (SELECT 1 FROM attachment_drain)
-    ON CONFLICT (singleton) DO NOTHING
+    ) THEN @refreshed_at::timestamptz ELSE '-infinity'::timestamptz END, true
+    WHERE NOT EXISTS (SELECT 1 FROM attachment_drain WHERE registered)
+    ON CONFLICT (singleton) DO UPDATE
+    SET registered = true, refreshed_at = greatest(attachment_drain.refreshed_at, excluded.refreshed_at)
+    WHERE NOT attachment_drain.registered
 )
 INSERT INTO replicas (replica_id, hostname, version, key_ids, started_at, refreshed_at, supports_attachments)
 VALUES (@replica_id, @hostname, @version, @key_ids, @started_at, @refreshed_at, true)

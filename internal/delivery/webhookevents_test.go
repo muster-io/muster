@@ -1339,6 +1339,50 @@ func TestWebhookEventsJoin(t *testing.T) {
 	}
 }
 
+// A Team save saw the Alert Group at critical. When the worker runs, its level has fallen.
+// Only a save by an older replica still needs to evaluate the condition then.
+func TestTeamWebhookGrowth(t *testing.T) {
+	for _, c := range []struct {
+		name, mode                 string
+		checked, reached           bool
+		wantDeliveries, wantEvents int
+	}{
+		{"earlier replica", "both", false, false, 2, 1},
+		{"unmet condition", "both", true, false, 1, 0},
+		{"unmet events", "events", true, false, 1, 0},
+		{"unmet template", "template", true, false, 1, 0},
+		{"already reached", "both", true, true, 2, 1},
+		{"template reached", "template", true, true, 2, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEventsEnv(t, nil)
+			e.db.dests[destWH].mode = c.mode
+			e.db.routeDests[routeID] = []int64{destMM}
+			e.setToTeams(true)
+			teams := []int64{teamPayments}
+			e.db.groups[groupID].teams = teams
+			e.render(t, e.leveled(groups.StatusFiring, "critical", false), groups.System, false, teams, created())
+			e.drain(t)
+			e.db.teamDests = map[int64][]routing.Entry{teamPayments: {
+				{DestinationID: destWH, Condition: routing.ConditionBelowCritical},
+			}}
+			if c.reached {
+				e.db.webhookReach = map[[2]int64]bool{{groupID, destWH}: true}
+			}
+			g := e.leveled(groups.StatusFiring, "warning", true)
+			if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System, Teams: teams,
+				Configuration: true, Grows: &groups.Growth{Team: teamPayments, Destination: destWH,
+					WebhookReachChecked: c.checked}}); err != nil {
+				t.Fatal(err)
+			}
+			e.render(t, g, webUser, false, teams, event(2, groups.EventNoteAdded, groups.VariantAny))
+			if len(e.db.deliveries) != c.wantDeliveries || len(e.db.webhookEvents) != c.wantEvents {
+				t.Errorf("deliveries %d, events %d", len(e.db.deliveries), len(e.db.webhookEvents))
+			}
+		})
+	}
+}
+
 // The move starts from the Default route's reach. A hook of the previous Route receives only
 // its still-pending creation, even if the Default route names it for a different Severity.
 func TestWebhookEventsMove(t *testing.T) {

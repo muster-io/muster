@@ -1577,7 +1577,7 @@ RETURNING u.id, u.kind, u.route_id, u.requested_at, u.after_alert_group_id,
 -- and the change of the window that its walk covers (requested_at) — no row when the lease was lost.
 -- name: LockOpenGroupUpdate :one
 SELECT id, kind, route_id, destination_id, team_id, user_id, service_account_id, after_alert_group_id,
-       maintenance_window_id, cause, affected_count, requested_at
+       maintenance_window_id, cause, affected_count, requested_at, webhook_reach_checked
 FROM open_group_updates
 WHERE org_id = @org_id AND id = @id AND leased_by = @owner::text AND lease_until > @now::timestamptz
 FOR NO KEY UPDATE;

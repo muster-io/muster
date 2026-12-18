@@ -3574,6 +3574,15 @@ func TestIntegrationAttachAfterUpgrade(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		// Another earlier replica removed a stale record after 0075 installed its trigger.
+		// That removal must not count as a registration or suppress the first interval.
+		if _, err := e.d.Pool.Exec(ctx, `INSERT INTO replicas (replica_id, version, key_ids, started_at, refreshed_at)
+			VALUES ('stale', 'dev', '{key}', $1, $1)`, e.real.Now().Add(-keyring.LiveExpiry)); err != nil {
+			t.Fatal(err)
+		}
+		if err := replicas.DeleteReplica(ctx, "stale"); err != nil {
+			t.Fatal(err)
+		}
 		register("first")
 		e.clock.Advance(time.Hour)
 		if _, err := e.groups.Attach(ctx, ivan, a, main); !errors.Is(err, groups.ErrAttachmentUpgradeInProgress) {

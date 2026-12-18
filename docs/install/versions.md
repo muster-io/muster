@@ -187,7 +187,11 @@ while the schema is still dirty.
     protects the Alert Group if an older replica finishes a Command such as Add Note that leaves the status
     unchanged. If it returns `500`, check for the Note and retry on the upgraded replica if needed.
 
-    Migrations 0071 to 0075 each run in a single transaction with a `lock_timeout` of 5 seconds and a
+    Migration 0076 records the first registration separately from earlier replicas leaving. A change of a
+    Team's Destinations also records whether the save checked the webhook conditions. A worker can still
+    process changes queued by 0.2.3.
+
+    Migrations 0071 to 0076 each run in a single transaction with a `lock_timeout` of 5 seconds and a
     `statement_timeout` of 5 minutes. If the version is dirty, stop the replicas and any migration process.
     Use the same database role and schema as Muster. Check `SELECT version, dirty FROM schema_migrations;`
     and inspect only the objects of the dirty version in `psql` against its migration file.
@@ -202,11 +206,13 @@ while the schema is still dirty.
       `alert_groups_attachment_writer_check`.
     - **75**. Check `\d attachment_drain`, `\df+ remember_attachment_drain` and `\d replicas` for the table,
       the function and the trigger `replicas_attachment_drain`.
+    - **76**. Check `\d attachment_drain` for `registered` and `\d open_group_updates` for `webhook_reach_checked`.
+      Both columns have type `boolean`, `NOT NULL` and default `false`.
 
     If **none** of that migration's objects exist, correct the cause of the failure and roll the version back one.
     If **all** exist and match the migration, the transaction committed before the flag cleared. Keep the version.
     If the objects are incomplete or differ, stop and investigate before changing the version. For example, for
-    dirty version 71, run **only one** of the following statements. Substitute 72, 73, 74 or 75 for 71 in the condition
+    dirty version 71, run **only one** of the following statements. Substitute 72, 73, 74, 75 or 76 for 71 in the condition
     when recovering those versions.
 
     If no objects exist, run
@@ -221,9 +227,9 @@ while the schema is still dirty.
     UPDATE schema_migrations SET dirty = false WHERE version = 71 AND dirty;
     ```
 
-    Confirm one row changed. Run `muster migrate` and check that the version is 75 and clean before restarting.
+    Confirm one row changed. Run `muster migrate` and check that the version is 76 and clean before restarting.
 
-    A 0.2.3 replica that starts after these migrations refuses schema 75 with `schema_too_new`, so going back to 0.2.3
+    A 0.2.3 replica that starts after these migrations refuses schema 76 with `schema_too_new`, so going back to 0.2.3
     needs the database backup taken before the upgrade, as [Upgrades](../operations/upgrades.md) describes.
 
 0.2.3
