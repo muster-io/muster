@@ -113,6 +113,8 @@ type fakeDB struct {
 	actorArgs  dbgen.ActorStatisticsParams
 	// received are the receipt times of the Stored Snapshots, by id.
 	received map[int64]time.Time
+	// olderReplicaRefresh is the last refresh by a replica without support for Attach.
+	olderReplicaRefresh time.Time
 	// problems are the Alert Groups with a Delivery problem, by id.
 	problems map[int64]bool
 	// updates are the open_group_updates rows (updates_test.go), delivered the Destinations each Alert Group has a
@@ -1113,7 +1115,7 @@ func newHarness(t *testing.T) *harness {
 	h := &harness{db: newDB(), clock: clock.NewManual(t0), log: &bytes.Buffer{}}
 	logger := logging.New(h.log, logging.LevelInfo)
 	h.svc = New(Config{OrgID: orgID, Store: h.db, Audit: audit.NewWriter(logger, h.clock), Business: h.clock,
-		Log: logger, Restamp: func(_ context.Context, _ DBTX, ids []int64, _ int64) error {
+		Real: clock.NewManual(t0), Log: logger, Restamp: func(_ context.Context, _ DBTX, ids []int64, _ int64) error {
 			h.restamps = append(h.restamps, ids)
 			return h.db.fail["Restamp"]
 		}})

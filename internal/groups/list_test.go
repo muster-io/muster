@@ -42,7 +42,7 @@ func (f *fakeDB) Notify(_ context.Context, h db.Hint) error {
 
 func (f *fakeDB) CustomPlans() Queries { return f }
 
-func (f *fakeDB) ListSnapshot(_ context.Context, read func(Queries) error) error {
+func (f *fakeDB) ListSnapshot(_ context.Context, read func(Store) error) error {
 	return read(f)
 }
 

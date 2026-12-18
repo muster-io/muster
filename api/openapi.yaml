@@ -5730,7 +5730,8 @@ paths:
         `404`; otherwise refused with `409` `command-refused` and the code of the first of these checks that fails, in this
         order: `attach_to_itself`, `already_resolved`, `already_attached`, `has_attached_alert_groups`, `main_resolved`,
         `main_is_attached` (`related_alert_group` names the main Alert Group to attach to instead) and
-        `attach_limit_reached` (`alert_group.attach_max`). A Service account may attach.'
+        `attach_limit_reached` (`alert_group.attach_max`). A Service account may attach. During a rolling update, a live
+        replica without support for Attach causes a `409` conflict (`attachment_upgrade_in_progress`).'
       x-permission: alert-groups:attach
       x-permission-check: dispatcher
       x-listener: app
@@ -5818,7 +5819,9 @@ paths:
         Group. A bulk Snooze with a `preset` computes its end once, so every Alert Group gets the same end; the pointers
         of its problems start with `/snooze`. A bulk Attach attaches every Alert Group to the main Alert Group
         `main_alert_group_id` (C-37.FR-13), each refused with the code of the first check of `attachAlertGroup` that
-        fails, `attach_limit_reached` included once the main Alert Group has `alert_group.attach_max`.'
+        fails, `attach_limit_reached` included once the main Alert Group has `alert_group.attach_max`.
+        During a rolling update, a live replica without support for Attach causes a `409` conflict
+        (`attachment_upgrade_in_progress`) before bulk Attach processes its first item.'
       x-permission:
       - alert-groups:acknowledge
       - alert-groups:resolve
@@ -5910,6 +5913,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
         '429':
@@ -11203,6 +11208,9 @@ components:
         - code: last_admin
           description: The change would leave the Organization without an active Admin; the last active Admin cannot be
             disabled, deleted or given a lower Role.
+        - code: attachment_upgrade_in_progress
+          description: An earlier replica still processes Alert Groups without handling Attach. Retry Attach or
+            bulk Attach once all live replicas support it.
         - code: test_step_in_progress
           description: Another call is making a step of the same step-by-step test (`createDestinationTestRunStep`);
             nothing was sent. Read the run, then make its next step.
@@ -23640,7 +23648,6 @@ components:
       - teams
       - assignees
       - kept_back
-      - attached_to
       properties:
         number:
           type: integer
@@ -23662,7 +23669,8 @@ components:
             C-15.FR-2): set on `attached` and on a `status_followed` that keeps it attached, and on every other event
             recorded while it is attached; null on `detached`, on the `status_followed` of a resolve that ends the
             attachment, on `alert_group_attached` and `alert_group_detached`, which the main Alert Group records, and
-            whenever it lives on its own.'
+            whenever it lives on its own. Events queued by an earlier version can omit this field. Retries keep
+            the original body.'
           oneOf:
           - $ref: '#/components/schemas/AlertGroupRef'
           - type: 'null'

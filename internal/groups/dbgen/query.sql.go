@@ -438,6 +438,23 @@ func (q *Queries) AllStatistics(ctx context.Context, arg AllStatisticsParams) ([
 	return items, nil
 }
 
+const attachmentUpgradeInProgress = `-- name: AttachmentUpgradeInProgress :one
+SELECT EXISTS (
+    SELECT 1
+    FROM replicas
+    WHERE refreshed_at > $1 AND NOT supports_attachments
+)::boolean
+`
+
+// AttachmentUpgradeInProgress checks the installation's replica records before a single or bulk Attach.
+// As in the Keyring's ListLiveReplicas, @live_since is on the real clock.
+func (q *Queries) AttachmentUpgradeInProgress(ctx context.Context, liveSince time.Time) (bool, error) {
+	row := q.db.QueryRow(ctx, attachmentUpgradeInProgress, liveSince)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const claimOpenGroupUpdate = `-- name: ClaimOpenGroupUpdate :many
 
 WITH due AS MATERIALIZED (

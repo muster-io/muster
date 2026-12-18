@@ -603,12 +603,16 @@ func (s *Service) withJoined(ctx context.Context, q queries, r groups.Rendering,
 // withReached are the Destinations of a rendering in id order: those reached, with the delivery each had, and those
 // the Alert Group reached before and reaches no longer, whose delivery has not ended and waits for no final edit, and
 // the outgoing webhooks in the events mode it sent events to (C-26.FR-4). A rendering that cannot grow the
-// Destinations (grow false) keeps of the reached ones only those the Alert Group had.
+// Destinations (grow false) keeps of the reached ones only those the Alert Group had, plus
+// events-mode webhooks: those have no Root message, and retention can remove their last
+// event while the Alert Group stays open. Every lifecycle event still goes to them (C-15.FR-2).
 func withReached(reached []target, had []dbgen.ListGroupDestinationsRow, grow bool) []target {
 	out := slices.Clone(reached)
 	if !grow {
 		out = slices.DeleteFunc(out, func(t target) bool {
-			return !slices.ContainsFunc(had, func(h dbgen.ListGroupDestinationsRow) bool { return h.ID == t.dest.ID })
+			return hasRoot(t.dest) && !slices.ContainsFunc(had, func(h dbgen.ListGroupDestinationsRow) bool {
+				return h.ID == t.dest.ID
+			})
 		})
 	}
 	index := make(map[int64]int, len(out))

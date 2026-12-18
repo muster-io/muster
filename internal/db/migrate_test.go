@@ -27,6 +27,7 @@ import (
 
 	"github.com/muster-io/muster/internal/config"
 	"github.com/muster-io/muster/internal/db/dbtest"
+	keyringdb "github.com/muster-io/muster/internal/keyring/dbgen"
 	"github.com/muster-io/muster/internal/logging"
 )
 
@@ -2765,18 +2766,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (70)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (71)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":70`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":71`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":70`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":71`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2792,10 +2793,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (70)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (71)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":70`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":71`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -7422,6 +7423,51 @@ func TestIntegrationAlertGroupAttachments(t *testing.T) {
 		e.step(t, 1)
 		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 70 {
 			t.Errorf("up again: version %d, dirty %v, %v", v, dirty, err)
+		}
+	})
+}
+
+// TestIntegrationReplicaAttachments checks that earlier replicas can keep recording their keys through 0071
+// and that neither the migration nor a refresh by such a replica advertises support for Attach.
+func TestIntegrationReplicaAttachments(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, versionBefore(t, 71))
+		const oldRecord = `INSERT INTO replicas (replica_id, version, key_ids, started_at, refreshed_at)
+			VALUES ('old', 'dev', '{key}', '2026-12-01', '2026-12-01')
+			ON CONFLICT (replica_id) DO UPDATE SET key_ids = EXCLUDED.key_ids,
+				started_at = EXCLUDED.started_at, refreshed_at = '2026-12-02'`
+		e.exec(t, oldRecord)
+		// The Keyring status in muster doctor must still work before the upgrade.
+		since := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+		keys, err := keyringdb.New(e.d.Pool).ListLiveReplicaKeys(t.Context(), since)
+		if err != nil || len(keys) != 1 || keys[0].ReplicaID != "old" || !slices.Equal(keys[0].KeyIds, []string{"key"}) {
+			t.Fatalf("replica keys before 0071: %+v, %v", keys, err)
+		}
+		e.step(t, 1)
+		if got := e.count(t, `SELECT count(*) FROM replicas WHERE NOT supports_attachments`); got != 1 {
+			t.Fatalf("after up: %d earlier replicas, want 1", got)
+		}
+		e.exec(t, oldRecord)
+		e.exec(t, `INSERT INTO replicas (replica_id, version, key_ids, started_at, refreshed_at)
+			VALUES ('other', 'dev', '{key}', '2026-12-02', '2026-12-02')`)
+		if got := e.count(t, `SELECT count(*) FROM replicas
+			WHERE NOT supports_attachments AND refreshed_at = '2026-12-02'`); got != 2 {
+			t.Fatalf("after an earlier replica refreshed and another registered: %d earlier replicas, want 2", got)
+		}
+		e.exec(t, `UPDATE replicas SET supports_attachments = true WHERE replica_id = 'other'`)
+		e.step(t, -1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 70 {
+			t.Fatalf("after down: version %d, dirty %v, %v", v, dirty, err)
+		}
+		if e.count(t, `SELECT count(*) FROM replicas`) != 2 ||
+			e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
+				AND table_name = 'replicas' AND column_name = 'supports_attachments'`) != 0 {
+			t.Fatal("down lost a replica or kept supports_attachments")
+		}
+		e.step(t, 1)
+		if v, dirty, err := e.mm.Version(); err != nil || dirty || v != 71 ||
+			e.count(t, `SELECT count(*) FROM replicas WHERE NOT supports_attachments`) != 2 {
+			t.Errorf("up again: version %d, dirty %v, %v, want 71 and both replicas without support", v, dirty, err)
 		}
 	})
 }

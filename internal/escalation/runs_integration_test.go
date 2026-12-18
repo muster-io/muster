@@ -73,7 +73,7 @@ func setupRuns(t *testing.T, s dbtest.Server) *runsEnv {
 	e.routes = routing.New(routing.Config{OrgID: e.orgID, Store: store, Audit: w, Business: e.clock,
 		Real: clock.Real{}, Router: routing.NewRouter(e.orgID), Log: logger})
 	e.groups = groups.New(groups.Config{OrgID: e.orgID, Store: groups.NewStore(e.d.Pool), Audit: w,
-		Business: e.clock, Log: logger})
+		Business: e.clock, Real: clock.NewManual(t0), Log: logger})
 	chains := escalation.New(escalation.Config{OrgID: e.orgID, Store: escalation.NewStore(e.d.Pool), Audit: w,
 		Business: e.clock})
 	cfg := escalation.RunsConfig{DB: e.d.Pool, Groups: e.groups, OnCalls: e.schedules, Log: logger}

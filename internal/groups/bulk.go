@@ -91,6 +91,9 @@ func (s *Service) Bulk(ctx context.Context, c Caller, r BulkRequest) ([]BulkItem
 			return nil, &FieldError{Pointer: "/main_alert_group_id", Code: CodeRequired,
 				Detail: "A bulk Attach needs its main Alert Group."}
 		}
+		if err := s.checkAttachmentSupport(ctx, c, "", len(r.IDs)); err != nil {
+			return nil, err
+		}
 		row, err := s.mainGroup(ctx, *r.Main, "/main_alert_group_id")
 		if err != nil {
 			return nil, err

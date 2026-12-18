@@ -102,6 +102,20 @@ type listRow = dbgen.ListGroupsStartedDescRow
 // batch after batch, until the page is full; a page that has read maxScan rows returns what it found and the position
 // to go on from. Each item carries its Route, Integrations, resolution, urgency, details_removed and label_values.
 func (s *Service) List(ctx context.Context, r ListRequest) (ListPage, error) {
+	// The summary rows, commands, main Alert Group titles and Maintenance windows must
+	// describe the same instant, even when a label filter needs several batches.
+	var page ListPage
+	err := s.store.ListSnapshot(ctx, func(store Store) error {
+		reader := *s
+		reader.store = store
+		var err error
+		page, err = reader.listPage(ctx, r)
+		return err
+	})
+	return page, err
+}
+
+func (s *Service) listPage(ctx context.Context, r ListRequest) (ListPage, error) {
 	now := s.clock.Now().UTC()
 	q, err := s.resolve(ctx, r.Filter, now)
 	if err != nil {
@@ -111,55 +125,42 @@ func (s *Service) List(ctx context.Context, r ListRequest) (ListPage, error) {
 	if err != nil {
 		return ListPage{}, fmt.Errorf("read the list settings: %w", err)
 	}
+	limit := max(r.Limit, 1)
+	size := limit + 1
+	if len(q.rowwise) > 0 {
+		size = min(max(2*limit, minBatch), maxBatch)
+	}
 	var rows []listRow
 	var next *ListPosition
-	read := func(db Queries) error {
-		limit := max(r.Limit, 1)
-		size := limit + 1
-		if len(q.rowwise) > 0 {
-			size = min(max(2*limit, minBatch), maxBatch)
+	after, scanned := r.After, 0
+	for {
+		batch, err := s.listBatch(ctx, s.store, q, r.Sort, after, size)
+		if err != nil {
+			return ListPage{}, err
 		}
-		after, scanned := r.After, 0
-		for {
-			batch, err := s.listBatch(ctx, db, q, r.Sort, after, size)
-			if err != nil {
-				return err
+		full := false
+		for _, row := range batch {
+			if ok, err := matchesLabels(q.rowwise, row.CommonLabels); err != nil {
+				return ListPage{}, err
+			} else if !ok {
+				continue
 			}
-			full := false
-			for _, row := range batch {
-				if ok, err := matchesLabels(q.rowwise, row.CommonLabels); err != nil {
-					return err
-				} else if !ok {
-					continue
-				}
-				if len(rows) == limit {
-					p := positionOf(rows[limit-1], r.Sort)
-					next, full = &p, true
-					break
-				}
-				rows = append(rows, row)
-			}
-			if full || len(batch) < size {
+			if len(rows) == limit {
+				p := positionOf(rows[limit-1], r.Sort)
+				next, full = &p, true
 				break
 			}
-			p := positionOf(batch[len(batch)-1], r.Sort)
-			after = &p
-			if scanned += len(batch); scanned >= maxScan {
-				next = after
-				break
-			}
+			rows = append(rows, row)
 		}
-		return nil
-	}
-	// A concurrent Attach between batches must not leave the main Alert Group with a count of zero
-	// and another row on the same page naming it as its main Alert Group (C-37.FR-13).
-	if len(q.rowwise) == 0 {
-		err = read(s.store.CustomPlans())
-	} else {
-		err = s.store.ListSnapshot(ctx, read)
-	}
-	if err != nil {
-		return ListPage{}, err
+		if full || len(batch) < size {
+			break
+		}
+		p := positionOf(batch[len(batch)-1], r.Sort)
+		after = &p
+		if scanned += len(batch); scanned >= maxScan {
+			next = after
+			break
+		}
 	}
 	views, err := s.views(ctx, rows, settings.RetentionAlertDetailsDays, now, r.LabelColumns)
 	if err != nil {

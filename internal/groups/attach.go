@@ -14,6 +14,7 @@ import (
 
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/groups/dbgen"
+	"github.com/muster-io/muster/internal/keyring"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/metrics"
 	"github.com/muster-io/muster/internal/publicid"
@@ -23,8 +24,16 @@ import (
 // Command on it, which changes each attached one in its transaction, changes a bounded number of Alert Groups.
 const AttachMax = 100
 
+// ErrAttachmentUpgradeInProgress blocks Attach while a live replica can resolve a main Alert Group without
+// resolving its attached Alert Groups (NFR-11, C-37.FR-6).
+var ErrAttachmentUpgradeInProgress = errors.New("a live replica does not support attachments")
+
+// CodeAttachmentUpgradeInProgress is the conflict code for ErrAttachmentUpgradeInProgress.
+const CodeAttachmentUpgradeInProgress = "attachment_upgrade_in_progress"
+
 // attachQueries are the queries of Attach and Detach.
 type attachQueries interface {
+	AttachmentUpgradeInProgress(ctx context.Context, liveSince time.Time) (bool, error)
 	CountAttachedGroups(ctx context.Context, arg dbgen.CountAttachedGroupsParams) (int64, error)
 	PeekAttachedTo(ctx context.Context, arg dbgen.PeekAttachedToParams) (int64, error)
 	ListAttachedGroups(ctx context.Context, arg dbgen.ListAttachedGroupsParams) ([]int64, error)
@@ -68,6 +77,11 @@ func (s *Service) pair(ctx context.Context, c Caller, cmd Command, publicID, mai
 	if err := s.permit(ctx, c, cmd, publicID, 1); err != nil {
 		return Result{}, err
 	}
+	if cmd == CommandAttach {
+		if err := s.checkAttachmentSupport(ctx, c, publicID, 1); err != nil {
+			return Result{}, err
+		}
+	}
 	if _, err := s.runPair(ctx, c, cmd, publicID, attachMain{publicID: mainPublicID}); err != nil {
 		return Result{}, err
 	}
@@ -76,6 +90,19 @@ func (s *Service) pair(ctx context.Context, c Caller, cmd Command, publicID, mai
 		return Result{}, err
 	}
 	return Result{Outcome: OutcomeDone, Group: v}, nil
+}
+
+// checkAttachmentSupport runs once per request after the Permission check, before any item or retry.
+func (s *Service) checkAttachmentSupport(ctx context.Context, c Caller, group string, n int) error {
+	upgrading, err := s.store.AttachmentUpgradeInProgress(ctx, s.real.Now().Add(-keyring.LiveExpiry))
+	if err != nil {
+		return fmt.Errorf("check the live replicas for attachment support: %w", err)
+	}
+	if upgrading {
+		s.refused(ctx, c, CommandAttach, group, CodeAttachmentUpgradeInProgress, n)
+		return ErrAttachmentUpgradeInProgress
+	}
+	return nil
 }
 
 // attachMain names the main Alert Group by public_id for a single Attach. A bulk Attach resolves it once before

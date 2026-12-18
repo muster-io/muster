@@ -9,6 +9,16 @@ covers: [C-37.FR-9, C-37.FR-12, C-37.FR-13, C-37.FR-14, C-37.FR-15, C-37.AC-4, C
 files_touched:
   - api/openapi.yaml
   - design/db/schema.md
+  - docs/install/versions.md
+  - internal/db/migrations/0071_replica_attachments.up.sql
+  - internal/db/migrations/0071_replica_attachments.down.sql
+  - internal/db/db_test.go
+  - internal/db/migrate_test.go
+  - internal/keyring/query.sql
+  - internal/keyring/status.go
+  - internal/keyring/status_test.go
+  - internal/runtime/runtime.go
+  - internal/groups/grouping.go
   - internal/groups/bulk.go
   - internal/groups/bulk_test.go
   - internal/groups/attach.go
@@ -29,9 +39,14 @@ files_touched:
   - internal/api/alertgroups_test.go
   - internal/api/commands.go
   - internal/api/commands_test.go
+  - internal/webhooks/testevent.go
+  - internal/webhooks/testevent_test.go
   - internal/webhooks/body.go
   - internal/webhooks/body_test.go
   - internal/webhooks/query.sql
+  - internal/escalation/runs_integration_test.go
+  - internal/delivery/live_test.go
+  - internal/delivery/enqueue.go
   - internal/delivery/webhookevents_test.go
   - internal/delivery/webhookevents_integration_test.go
   - test/e2e/attach_api_test.go
@@ -88,7 +103,16 @@ issue: 813
   Label Matchers applied in Go may require several batches to fill one page. Read those batches in one read-only
   repeatable read transaction with custom plans (`Store.ListSnapshot` in `dispatcher.go`), so that a concurrent
   Attach cannot split the count on the main Alert Group from the attachment on the same page. Check with
-  `TestIntegrationListBetweenBatches`. The ordinary single-batch read needs no extra transaction.
+  `TestIntegrationListBetweenBatches`. Read the related names and Maintenance windows in that snapshot too,
+  even when the page fits in a single batch.
+- **Rolling updates** (NFR-11, ADR-0006). A replica from before Attach can still resolve the main Alert Group
+  without resolving the attached ones. Migration `0071_replica_attachments` adds `replicas.supports_attachments`,
+  false by default. Each capable replica sets it when recording its keys. While any live replica lacks support,
+  single and bulk Attach return `409` `attachment_upgrade_in_progress` after the Permission check and before writing
+  anything. Use the real clock and `replica.live_expiry` for this check. Other Commands and ingestion continue.
+  Test with an earlier replica record, its last refresh and removal, a new record, and up, down and up again.
+  Keep the Keyring status query of `muster doctor` usable before migration 0071 by reading the replica id and
+  key ids alone.
 - **Bulk** (`internal/groups/bulk.go`, `attach.go`): `BulkRequest` gains `Main`; the Permission of the command is
   checked once before the arguments and any Alert Group (`alert-groups:attach` for `attach`); `Main` is required with
   `attach` (`422` `required` at `/main_alert_group_id`), refused with any other command (`422` `unsupported`), and
@@ -127,6 +151,10 @@ issue: 813
   (`internal/delivery/webhookevents.go` already queues every lifecycle event of a rendering and needs no change);
   `WebhookEventName` and `webhook_events_event_v6_check` (S-202) hold the five. No Destination chooses events by name:
   an events-mode Destination receives every event (C-15.FR-2).
+- **Webhook compatibility**. A preview or test using a real Alert Group names the main one when attached.
+  Synthetic test steps keep their independent state. Events queued before the upgrade keep their original body
+  and may omit `attached_to`. Pruning delivered events must not stop a still-reached events-mode Destination
+  from receiving subsequent lifecycle events alongside a messenger.
 - **Web**: the TypeScript check stays green without a change of `web/src/test/fixtures/alert-groups.ts`: its builder
   of `AlertGroup` carries `attached_to`, `attached_count` and `resolved_with` since S-202, and no web test builds an
   `AlertGroupAlert` by its type; the generated client carries the new fields, which S-207 shows.
@@ -190,7 +218,7 @@ list, the statistics and the events.
 ## Notes
 
 - Suggested commit: `feat(groups): filter the alert group list by attachment, attach in bulk and leave resolved-with alert groups out of the statistics`.
-- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. No migration:
+- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. Migration 0071 adds the replica capability for the rolling update.
   `attached_to_id` and `resolved_with_id` are S-202's.
 - `alert_groups.attached_to_id` is indexed by S-202 with `org_id` first, so lint 1 holds for every new query.
 - `internal/groups/titlestatistics.go` and its test are S-223's files, and `pagestatistics.go` and its test S-224's;

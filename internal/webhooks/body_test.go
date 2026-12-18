@@ -345,7 +345,7 @@ func (f *fakeDB) GetBodyAlertGroup(_ context.Context, arg dbgen.GetBodyAlertGrou
 // attached_to, the state after the change — the public_id and number of the main Alert Group while the Alert Group is
 // attached (attached, a status_followed that keeps it attached, any other event meanwhile), null once it lives on its
 // own (detached, the status_followed of a resolve that ends the attachment) and on the events of a main Alert Group
-// (alert_group_attached, alert_group_detached) — valid against OutgoingWebhookEvent, which requires it; a failing read
+// (alert_group_attached, alert_group_detached) — valid against OutgoingWebhookEvent. A failing read
 // of the main Alert Group fails the body.
 func TestBodyAttachedTo(t *testing.T) {
 	schema := eventSchema(t)
@@ -386,13 +386,13 @@ func TestBodyAttachedTo(t *testing.T) {
 		}
 	}
 	var v any
-	_ = json.Unmarshal([]byte(`{"version":1,"event":"attached","notify":false,"mentions":[],"sequence":1,
+	_ = json.Unmarshal([]byte(`{"version":1,"event":"created","notify":false,"mentions":[],"sequence":1,
 		"occurred_at":"2026-10-04T14:05:00Z","actor":{"kind":"system","transport":"system"},"alert_group":{
 		"number":1,"id":"AGAAAAAAAAAA21","title":"t","status":"firing","route":{"id":"RTAAAAAAAAAAA1","name":"r"},
 		"urgent":false,"severity_level":"warning","started_at":"2026-10-04T14:05:00Z","url":"https://m/ag",
 		"teams":[],"assignees":[],"kept_back":false},"alerts":[]}`), &v)
-	if schema.VisitJSON(v) == nil {
-		t.Error("a body without attached_to is valid")
+	if err := schema.VisitJSON(v); err != nil {
+		t.Errorf("a v1 event queued before Attach was supported: %v", err)
 	}
 	in := bodyFixture(f)
 	in.Group.AttachedToID = &main

@@ -1236,20 +1236,20 @@ type betweenBatches struct {
 	afterFirst func()
 }
 
-func (s betweenBatches) ListSnapshot(ctx context.Context, read func(groups.Queries) error) error {
-	return s.Store.ListSnapshot(ctx, func(q groups.Queries) error {
-		return read(&listWithAttach{Queries: q, afterFirst: s.afterFirst})
+func (s betweenBatches) ListSnapshot(ctx context.Context, read func(groups.Store) error) error {
+	return s.Store.ListSnapshot(ctx, func(q groups.Store) error {
+		return read(&listWithAttach{Store: q, afterFirst: s.afterFirst})
 	})
 }
 
 type listWithAttach struct {
-	groups.Queries
+	groups.Store
 	afterFirst func()
 }
 
 func (q *listWithAttach) ListGroupsStartedDesc(ctx context.Context, arg dbgen.ListGroupsStartedDescParams) (
 	[]dbgen.ListGroupsStartedDescRow, error) {
-	rows, err := q.Queries.ListGroupsStartedDesc(ctx, arg)
+	rows, err := q.Store.ListGroupsStartedDesc(ctx, arg)
 	if err == nil && q.afterFirst != nil {
 		q.afterFirst()
 		q.afterFirst = nil
@@ -1299,6 +1299,25 @@ func TestIntegrationListBetweenBatches(t *testing.T) {
 		if err != nil || len(after.Groups) != 2 || after.Groups[0].AttachedCount != 1 ||
 			after.Groups[1].AttachedTo == nil || after.Groups[1].AttachedTo.PublicID != main {
 			t.Fatalf("page after the attach: %+v, %v", after, err)
+		}
+		// A title change on a second connection must not make the reference of the child
+		// disagree with the main Alert Group on the same page, even for a single batch.
+		store.afterFirst = func() {
+			if _, err := e.d.Pool.Exec(ctx, `UPDATE alert_groups SET title = 'Changed'
+				WHERE org_id = $1 AND public_id = $2`, e.orgID, main); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reader = groups.New(groups.Config{OrgID: e.orgID, Store: store, Business: e.clock})
+		page, err := reader.List(ctx, groups.ListRequest{Limit: 101})
+		if err != nil || len(page.Groups) != 101 || page.Groups[100].AttachedTo == nil ||
+			page.Groups[100].AttachedTo.Title != page.Groups[0].Title || page.Groups[0].Title != "Disk 0" {
+			t.Fatalf("inconsistent main Alert Group title after the read: %v", err)
+		}
+		var title string
+		if err := e.d.Pool.QueryRow(ctx, `SELECT title FROM alert_groups WHERE org_id = $1 AND public_id = $2`,
+			e.orgID, main).Scan(&title); err != nil || title != "Changed" {
+			t.Fatalf("second connection: title %q, %v", title, err)
 		}
 	})
 }

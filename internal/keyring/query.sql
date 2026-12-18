@@ -18,17 +18,26 @@ FROM keyring_state;
 -- RecordReplica writes the replica's record at start and refreshes it; a pruned record comes back. started_at moves
 -- when the replica re-registers after it lost the database.
 -- name: RecordReplica :exec
-INSERT INTO replicas (replica_id, hostname, version, key_ids, started_at, refreshed_at)
-VALUES (@replica_id, @hostname, @version, @key_ids, @started_at, @refreshed_at)
+INSERT INTO replicas (replica_id, hostname, version, key_ids, started_at, refreshed_at, supports_attachments)
+VALUES (@replica_id, @hostname, @version, @key_ids, @started_at, @refreshed_at, true)
 ON CONFLICT (replica_id) DO UPDATE
-SET key_ids = EXCLUDED.key_ids, started_at = EXCLUDED.started_at, refreshed_at = EXCLUDED.refreshed_at;
+SET key_ids = EXCLUDED.key_ids, started_at = EXCLUDED.started_at, refreshed_at = EXCLUDED.refreshed_at,
+    supports_attachments = EXCLUDED.supports_attachments;
 
 -- name: DeleteReplica :exec
 DELETE FROM replicas
 WHERE replica_id = @replica_id;
 
 -- name: ListLiveReplicas :many
-SELECT replica_id, hostname, version, key_ids, started_at, refreshed_at
+SELECT replica_id, hostname, version, key_ids, started_at, refreshed_at, supports_attachments
+FROM replicas
+WHERE refreshed_at > @live_since
+ORDER BY replica_id;
+
+-- ListLiveReplicaKeys reads only what the Keyring status needs. The status check of muster doctor also runs
+-- before migration 0071, when replicas has no supports_attachments column.
+-- name: ListLiveReplicaKeys :many
+SELECT replica_id, key_ids
 FROM replicas
 WHERE refreshed_at > @live_since
 ORDER BY replica_id;

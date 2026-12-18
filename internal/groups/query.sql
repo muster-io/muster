@@ -2357,6 +2357,15 @@ SELECT EXISTS (
     WHERE k.org_id = @org_id AND k.maintenance_window_id = @maintenance_window_id
 )::boolean;
 
+-- AttachmentUpgradeInProgress checks the installation's replica records before a single or bulk Attach.
+-- As in the Keyring's ListLiveReplicas, @live_since is on the real clock.
+-- name: AttachmentUpgradeInProgress :one
+SELECT EXISTS (
+    SELECT 1
+    FROM replicas
+    WHERE refreshed_at > @live_since AND NOT supports_attachments
+)::boolean;
+
 -- CountAttachedGroups counts the Alert Groups attached to the main Alert Group @id (C-37.FR-2, FR-16), from
 -- alert_groups_attached_to_idx: under the lock of the main Alert Group, which every Attach to it takes first, the count
 -- holds until the transaction ends.

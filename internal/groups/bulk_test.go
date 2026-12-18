@@ -247,6 +247,36 @@ func TestBulkAttach(t *testing.T) {
 	}
 }
 
+// TestBulkAttachDuringUpgrade checks the whole request once, before any item. Other bulk commands keep working.
+func TestBulkAttachDuringUpgrade(t *testing.T) {
+	h := newHarness(t)
+	h.people()
+	a, b, main := h.firing(t, "a"), h.firing(t, "b"), h.firing(t, "main")
+	h.db.olderReplicaRefresh = t0
+	r := BulkRequest{Command: CommandAttach, Main: &main.PublicID, IDs: []string{a.PublicID, b.PublicID}}
+	ctx := t.Context()
+	const query = "AttachmentUpgradeInProgress"
+	if _, err := h.svc.Bulk(ctx, carol, r); code(err) != CodeForbidden || h.db.calls[query] != 0 {
+		t.Fatalf("forbidden bulk attach: %v, %d replica checks", err, h.db.calls[query])
+	}
+	reads, entries := h.db.calls["GetGroupID"], len(h.db.entries)
+	items, err := h.svc.Bulk(ctx, bobAttacher, r)
+	if !errors.Is(err, ErrAttachmentUpgradeInProgress) || items != nil || h.db.calls[query] != 1 ||
+		h.db.calls["GetGroupID"] != reads || len(h.db.audit) != 0 || len(h.db.entries) != entries ||
+		a.AttachedToID.Valid || b.AttachedToID.Valid {
+		t.Fatalf("bulk attach during upgrade: %v, %+v, %d replica checks", err, items, h.db.calls[query])
+	}
+	items, err = h.svc.Bulk(ctx, bobAttacher, BulkRequest{Command: CommandAcknowledge, IDs: r.IDs})
+	if err != nil || !slices.Equal(outcomes(items), []string{"done  ", "done  "}) || h.db.calls[query] != 1 {
+		t.Fatalf("bulk acknowledge during upgrade: %v, %+v, %d replica checks", err, items, h.db.calls[query])
+	}
+	h.db.olderReplicaRefresh = time.Time{}
+	items, err = h.svc.Bulk(ctx, bobAttacher, r)
+	if err != nil || !slices.Equal(outcomes(items), []string{"done  ", "done  "}) || h.db.calls[query] != 2 {
+		t.Errorf("bulk attach after upgrade: %v, %+v, %d replica checks", err, items, h.db.calls[query])
+	}
+}
+
 // A retry locks the new Owner before the main Alert Group and the item. The next item uses that Owner as its
 // candidate without looking up the main Alert Group by public_id again (C-37.FR-3, FR-13).
 func TestBulkAttachOwnerChange(t *testing.T) {

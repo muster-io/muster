@@ -1797,3 +1797,46 @@ func TestWebhookEventsKeptBackBeforeCreatedDelivered(t *testing.T) {
 		t.Errorf("the first event after the release is the Publication, at %v: %+v", e.business.Now(), *calls)
 	}
 }
+
+// A messenger still has a delivery after retention has removed the last delivered
+// webhook event. The events-mode Destination still receives every new lifecycle event.
+func TestWebhookEventsAttachAfterRetention(t *testing.T) {
+	e := newEventsEnv(t, nil)
+	e.db.routeDests[routeID] = []int64{destMM, destWH}
+	e.db.details = 1
+	g := e.group(groups.StatusFiring, "t")
+	e.enqueue(t, g, groups.System, created())
+	e.drain(t)
+	e.business.Advance(25 * time.Hour)
+	if n, err := e.svc.PruneWebhookEvents(t.Context(), e.business.Now()); err != nil || n != 1 ||
+		len(e.db.webhookEvents) != 0 || len(e.db.deliveries) != 1 {
+		t.Fatalf("pruned %d, deliveries %d, %v", n, len(e.db.deliveries), err)
+	}
+	main := int64(1287)
+	g.AttachedToID = &main
+	e.renderAttach(t, g, true, false, false, attachEvent(2, groups.EventAttached))
+	e.drain(t)
+	g.AttachedToID = nil
+	e.renderAttach(t, g, true, false, false, attachEvent(3, groups.EventDetached))
+	e.drain(t)
+	if got := e.sender.sent(t); !slices.Equal(got, []string{"created@21", "attached@21", "detached@21"}) {
+		t.Errorf("events after retention: %v", got)
+	}
+}
+
+func TestWebhookEventsRetryBeforeAttachSupport(t *testing.T) {
+	e := newEventsEnv(t, nil)
+	e.enqueue(t, e.group(groups.StatusFiring, "t"), groups.System, created())
+	row := e.db.webhookEvents[0]
+	const previous = `{"version":1,"event":"created","alert_group":{"number":7,"id":"AGAAAAAAAAAA21"}}`
+	row.body = []byte(previous)
+	e.sender.answers = []delivery.Outcome{{Kind: delivery.OutcomeRetryAfter, RetryAfter: time.Minute}}
+	e.drain(t)
+	e.business.Advance(time.Minute)
+	e.drain(t)
+	calls := e.sender.calls
+	if len(calls) != 2 || calls[0].WebhookID != row.webhookID || calls[1].WebhookID != row.webhookID ||
+		string(calls[0].Body) != previous || string(calls[1].Body) != previous {
+		t.Error("retry changed an earlier event's body or webhook-id")
+	}
+}

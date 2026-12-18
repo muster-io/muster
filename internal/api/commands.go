@@ -5,6 +5,8 @@ package api
 
 import (
 	"context"
+	"errors"
+	"net/http"
 
 	"github.com/muster-io/muster/internal/api/gen"
 	"github.com/muster-io/muster/internal/groups"
@@ -146,6 +148,15 @@ func (s *Server) AnswerReminder(ctx context.Context, req gen.AnswerReminderReque
 	return gen.AnswerReminder200JSONResponse(out), nil
 }
 
+// attachProblem maps the rolling update conflict for both forms of Attach. It applies to the whole request.
+func attachProblem(err error) error {
+	if errors.Is(err, groups.ErrAttachmentUpgradeInProgress) {
+		return problem(http.StatusConflict, typeConflict, groups.CodeAttachmentUpgradeInProgress,
+			"Retry Attach once all live replicas support it.")
+	}
+	return err
+}
+
 // AttachAlertGroup is attachAlertGroup (C-37.FR-1, FR-2): the dispatcher checks the Permission, then answers a main
 // Alert Group that does not exist with 404 and refuses with the first check of C-37.FR-2 that fails.
 func (s *Server) AttachAlertGroup(ctx context.Context, req gen.AttachAlertGroupRequestObject) (
@@ -154,7 +165,7 @@ func (s *Server) AttachAlertGroup(ctx context.Context, req gen.AttachAlertGroupR
 		return s.commands.Attach(ctx, c, req.AlertGroupId, req.Body.MainAlertGroupId)
 	})
 	if err != nil {
-		return nil, err
+		return nil, attachProblem(err)
 	}
 	return gen.AttachAlertGroup200JSONResponse(out), nil
 }
@@ -199,7 +210,7 @@ func (s *Server) RunBulkCommand(ctx context.Context, req gen.RunBulkCommandReque
 	}
 	items, err := s.commands.Bulk(ctx, c, r)
 	if err != nil {
-		return nil, err
+		return nil, attachProblem(err)
 	}
 	out := gen.BulkCommandResult{Results: make([]gen.BulkCommandItem, 0, len(items))}
 	for _, it := range items {

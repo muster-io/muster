@@ -108,8 +108,18 @@ func TestTestEvent(t *testing.T) {
 	if err := json.Unmarshal(e.ep.bodies[0], &doc); err != nil {
 		t.Fatal(err)
 	}
-	if err := eventSchema(t).VisitJSON(doc); err != nil {
+	schema := eventSchema(t)
+	if err := schema.VisitJSON(doc); err != nil {
 		t.Errorf("the test event against OutgoingWebhookEvent: %v\n%s", err, e.ep.bodies[0])
+	}
+	obj, _ := doc.(map[string]any)
+	ag, _ := obj["alert_group"].(map[string]any)
+	if v, ok := ag["attached_to"]; !ok || v != nil {
+		t.Fatal("new event about a group on its own must carry attached_to: null")
+	}
+	delete(ag, "attached_to")
+	if err := schema.VisitJSON(doc); err != nil {
+		t.Errorf("an event queued before Attach was supported: %v", err)
 	}
 	v := steps[0].Request
 	if v.Method != http.MethodPost || !strings.HasSuffix(v.URL, "/hook/auto?k=[redacted]") ||
@@ -272,5 +282,23 @@ func TestRedactorJSONForm(t *testing.T) {
 	b, _ := json.Marshal(map[string]string{"echo": `a"b<c>\d`})
 	if got := red.redact(string(b)); got != `{"echo":"[redacted]"}` {
 		t.Errorf("redacted %s", got)
+	}
+}
+
+func TestAttachedWebhookSource(t *testing.T) {
+	e := newTesterEnv(t)
+	want := GroupRef{ID: "AGAAAAAAAAAA22", Number: 8}
+	e.in.Source.AttachedTo = &messages.MainRef{PublicID: want.ID, Number: want.Number, Title: "Main"}
+	items, err := e.tester.Preview(t.Context(), e.in)
+	if err != nil || len(items) != 1 || items[0].Request.Body == nil {
+		t.Fatalf("preview: %d items, %v", len(items), err)
+	}
+	e.run(t)
+	for _, raw := range [][]byte{[]byte(*items[0].Request.Body), e.ep.bodies[0]} {
+		var b Body
+		if err := json.Unmarshal(raw, &b); err != nil || b.AlertGroup.AttachedTo == nil ||
+			*b.AlertGroup.AttachedTo != want {
+			t.Errorf("%s: attached_to %v, %v", b.Event, b.AlertGroup.AttachedTo, err)
+		}
 	}
 }

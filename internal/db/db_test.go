@@ -341,8 +341,8 @@ func TestMigrationsContiguous(t *testing.T) {
 
 func TestKnownVersion(t *testing.T) {
 	v, err := KnownVersion()
-	if err != nil || v != 70 {
-		t.Errorf("KnownVersion = %d, %v; want 70", v, err)
+	if err != nil || v != 71 {
+		t.Errorf("KnownVersion = %d, %v; want 71", v, err)
 	}
 	fsys := fstest.MapFS{
 		"m/0001_init.up.sql":   {Data: []byte("SELECT 1;")},
@@ -787,12 +787,12 @@ func TestSchemaVersion(t *testing.T) {
 		})
 	}
 	d, pool, _ := fakeDB()
-	pool.rows["SELECT version, dirty"] = stubRow{values: []any{int64(71), false}}
+	pool.rows["SELECT version, dirty"] = stubRow{values: []any{int64(72), false}}
 	var out bytes.Buffer
 	err := d.CheckSchema(t.Context(), logging.New(&out, logging.LevelInfo))
-	if err == nil || !strings.Contains(err.Error(), "database schema version 71 is newer than this binary knows (70)") ||
+	if err == nil || !strings.Contains(err.Error(), "database schema version 72 is newer than this binary knows (71)") ||
 		!strings.Contains(out.String(), `"event":"schema_too_new"`) {
-		t.Errorf("CheckSchema on version 71: %v, logged %s", err, out.String())
+		t.Errorf("CheckSchema on version 72: %v, logged %s", err, out.String())
 	}
 }
 
@@ -841,7 +841,7 @@ func TestMigrate(t *testing.T) {
 		{name: "current", m: &fakeMigrator{versions: []uint{2, 2}, upErr: migrate.ErrNoChange}, wantUps: 1,
 			wantLine: `"event":"migrations_current","version":2`},
 		{name: "newer", m: &fakeMigrator{versions: []uint{999}},
-			wantErr: "database schema version 999 is newer than this binary knows (70)", wantLine: `"event":"schema_too_new"`},
+			wantErr: "database schema version 999 is newer than this binary knows (71)", wantLine: `"event":"schema_too_new"`},
 		{name: "dirty", m: &fakeMigrator{versions: []uint{1}, dirty: true},
 			wantErr: "the database schema is dirty at version 1", wantLine: `"event":"schema_dirty"`},
 		{name: "up fails", m: &fakeMigrator{versions: []uint{0}, upErr: errors.New("syntax error")}, wantUps: 1,
@@ -977,7 +977,7 @@ func TestDriver(t *testing.T) {
 		t.Fatalf("Up: %v", err)
 	}
 	_, _ = m.Close()
-	if len(c.execs) != 211 || !strings.HasPrefix(c.execs[0], "CREATE TABLE IF NOT EXISTS schema_migrations") ||
+	if len(c.execs) != 214 || !strings.HasPrefix(c.execs[0], "CREATE TABLE IF NOT EXISTS schema_migrations") ||
 		c.execs[1] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (1, true)" ||
 		!strings.Contains(c.execs[2], "CREATE EXTENSION IF NOT EXISTS pg_trgm") ||
 		c.execs[3] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (1, false)" ||
@@ -1195,7 +1195,10 @@ func TestDriver(t *testing.T) {
 		c.execs[208] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (70, true)" ||
 		!strings.Contains(c.execs[209], "ADD COLUMN attached_to_id bigint") ||
 		!strings.Contains(c.execs[209], "thread_replies_event_v4_check") ||
-		c.execs[210] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (70, false)" {
+		c.execs[210] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (70, false)" ||
+		c.execs[211] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (71, true)" ||
+		!strings.Contains(c.execs[212], "ADD COLUMN supports_attachments boolean NOT NULL DEFAULT false") ||
+		c.execs[213] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (71, false)" {
 		t.Errorf("statements %q", c.execs)
 	}
 

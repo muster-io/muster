@@ -12616,8 +12616,8 @@ type WebhookAlertGroup struct {
 	// Assignees The Assignees of the Alert Group (C-32.FR-12), each with the owning Team of their chain; empty once acknowledged, snoozed or resolved. The Owner is `owner`, named without a Team.
 	Assignees []WebhookAssignee `json:"assignees"`
 
-	// AttachedTo The main Alert Group it is attached to after the change, by `id` and `number` (C-37.FR-15, C-15.FR-2): set on `attached` and on a `status_followed` that keeps it attached, and on every other event recorded while it is attached; null on `detached`, on the `status_followed` of a resolve that ends the attachment, on `alert_group_attached` and `alert_group_detached`, which the main Alert Group records, and whenever it lives on its own.
-	AttachedTo nullable.Nullable[AlertGroupRef] `json:"attached_to"`
+	// AttachedTo The main Alert Group it is attached to after the change, by `id` and `number` (C-37.FR-15, C-15.FR-2): set on `attached` and on a `status_followed` that keeps it attached, and on every other event recorded while it is attached; null on `detached`, on the `status_followed` of a resolve that ends the attachment, on `alert_group_attached` and `alert_group_detached`, which the main Alert Group records, and whenever it lives on its own. Events queued by an earlier version can omit this field. Retries keep the original body.
+	AttachedTo nullable.Nullable[AlertGroupRef] `json:"attached_to,omitempty"`
 
 	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	Id PublicId `json:"id"`
@@ -26599,6 +26599,22 @@ func (response RunBulkCommand403ApplicationProblemPlusJSONResponse) VisitRunBulk
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RunBulkCommand409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response RunBulkCommand409ApplicationProblemPlusJSONResponse) VisitRunBulkCommandResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
 	_, err := buf.WriteTo(w)
 	return err
 }

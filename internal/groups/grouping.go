@@ -51,8 +51,10 @@ type Config struct {
 	Audit *audit.Writer
 	// Business is the business clock, which dates every change, window and deadline.
 	Business clock.Clock
-	Log      *logging.Logger
-	Restamp  Restamp
+	// Real dates the replica records checked by Attach during a rolling update.
+	Real    clock.Clock
+	Log     *logging.Logger
+	Restamp Restamp
 }
 
 // Service is the Alert Group lifecycle of an Organization: the grouping Sink of Snapshot processing, the system
@@ -62,6 +64,7 @@ type Service struct {
 	store   Store
 	audit   *audit.Writer
 	clock   clock.Clock
+	real    clock.Clock
 	log     *logging.Logger
 	restamp Restamp
 	queries func(dbgen.DBTX) Queries
@@ -79,7 +82,7 @@ type Service struct {
 
 // New returns the Service of the Organization in cfg.
 func New(cfg Config) *Service {
-	s := &Service{orgID: cfg.OrgID, store: cfg.Store, audit: cfg.Audit, clock: cfg.Business, log: cfg.Log,
+	s := &Service{orgID: cfg.OrgID, store: cfg.Store, audit: cfg.Audit, clock: cfg.Business, real: cfg.Real, log: cfg.Log,
 		restamp: cfg.Restamp, queries: newQueries, classifier: teams.NewClassifier(cfg.OrgID),
 		classify: classifyQueries, attachMax: AttachMax}
 	s.d = &dispatcher{orgID: cfg.OrgID, clock: cfg.Business, log: cfg.Log, audit: cfg.Audit,

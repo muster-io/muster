@@ -273,8 +273,42 @@ func (q *Queries) ListActivatedKeys(ctx context.Context, orgID int64) ([]ListAct
 	return items, nil
 }
 
+const listLiveReplicaKeys = `-- name: ListLiveReplicaKeys :many
+SELECT replica_id, key_ids
+FROM replicas
+WHERE refreshed_at > $1
+ORDER BY replica_id
+`
+
+type ListLiveReplicaKeysRow struct {
+	ReplicaID string
+	KeyIds    []string
+}
+
+// ListLiveReplicaKeys reads only what the Keyring status needs. The status check of muster doctor also runs
+// before migration 0071, when replicas has no supports_attachments column.
+func (q *Queries) ListLiveReplicaKeys(ctx context.Context, liveSince time.Time) ([]ListLiveReplicaKeysRow, error) {
+	rows, err := q.db.Query(ctx, listLiveReplicaKeys, liveSince)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListLiveReplicaKeysRow{}
+	for rows.Next() {
+		var i ListLiveReplicaKeysRow
+		if err := rows.Scan(&i.ReplicaID, &i.KeyIds); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLiveReplicas = `-- name: ListLiveReplicas :many
-SELECT replica_id, hostname, version, key_ids, started_at, refreshed_at
+SELECT replica_id, hostname, version, key_ids, started_at, refreshed_at, supports_attachments
 FROM replicas
 WHERE refreshed_at > $1
 ORDER BY replica_id
@@ -296,6 +330,7 @@ func (q *Queries) ListLiveReplicas(ctx context.Context, liveSince time.Time) ([]
 			&i.KeyIds,
 			&i.StartedAt,
 			&i.RefreshedAt,
+			&i.SupportsAttachments,
 		); err != nil {
 			return nil, err
 		}
@@ -1116,10 +1151,11 @@ func (q *Queries) PruneReplicas(ctx context.Context, refreshedBefore time.Time) 
 }
 
 const recordReplica = `-- name: RecordReplica :exec
-INSERT INTO replicas (replica_id, hostname, version, key_ids, started_at, refreshed_at)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO replicas (replica_id, hostname, version, key_ids, started_at, refreshed_at, supports_attachments)
+VALUES ($1, $2, $3, $4, $5, $6, true)
 ON CONFLICT (replica_id) DO UPDATE
-SET key_ids = EXCLUDED.key_ids, started_at = EXCLUDED.started_at, refreshed_at = EXCLUDED.refreshed_at
+SET key_ids = EXCLUDED.key_ids, started_at = EXCLUDED.started_at, refreshed_at = EXCLUDED.refreshed_at,
+    supports_attachments = EXCLUDED.supports_attachments
 `
 
 type RecordReplicaParams struct {

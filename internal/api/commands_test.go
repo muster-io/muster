@@ -279,6 +279,25 @@ func TestAttachAPI(t *testing.T) {
 	}
 }
 
+// A rolling update is a conflict for the whole request, including a bulk Attach with several items.
+func TestAttachDuringUpgradeAPI(t *testing.T) {
+	x, fc := newCommandsAPI(t)
+	fc.err = groups.ErrAttachmentUpgradeInProgress
+	for _, req := range []struct{ path, body string }{
+		{groupID + "/attach", `{"main_alert_group_id":"AGBBBBBBBBBBBB"}`},
+		{"bulk-commands", `{"command":"attach","main_alert_group_id":"AGBBBBBBBBBBBB","alert_group_ids":["` +
+			groupID + `","AGCCCCCCCCCCCC"]}`},
+	} {
+		a := x.as(t, fullToken, http.MethodPost, "/api/v1/alert-groups/"+req.path, req.body)
+		var p gen.Problem
+		decodeInto(t, a, &p)
+		if a.status != http.StatusConflict || p.Type != problemBase+"conflict" || p.Code == nil ||
+			*p.Code != "attachment_upgrade_in_progress" || p.Detail == nil || !strings.Contains(*p.Detail, "Retry Attach") {
+			t.Errorf("%s during upgrade = %d %s", req.path, a.status, a.body)
+		}
+	}
+}
+
 // TestCommandProblems is C-10.FR-2 and C-10.AC-4 on the API: a refusal is 409 command-refused with its code, message
 // and the newer Alert Group; a missing Permission, which the dispatcher reports, is the 403 the middleware answers.
 func TestCommandProblems(t *testing.T) {

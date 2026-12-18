@@ -163,7 +163,19 @@ while the schema is still dirty.
 
     4. Start the 0.2.4 replica again, or run `muster migrate`.
 
-    A 0.2.3 replica that starts after these migrations refuses schema 70 with `schema_too_new`, so going back to 0.2.3
+    Migration 0071 lets each replica record whether it can handle attachments. During a rolling update, a 0.2.3
+    replica could resolve a main Alert Group and leave its attached Alert Groups open. While any such replica is live,
+    0.2.4 returns `409` `attachment_upgrade_in_progress` for Attach, including bulk Attach, without changing any
+    Alert Group. Other Commands and ingestion continue. Retry after the last older replica shuts down. If it did
+    not shut down cleanly, its record expires two minutes after its last refresh.
+
+    Migration 0071 adds one column in one transaction with a `lock_timeout` of 5 seconds and a `statement_timeout` of
+    5 minutes. If the transaction fails, stop the replicas and any migration process. As the same database role,
+    confirm that `replicas` has no `supports_attachments` column, run
+    `UPDATE schema_migrations SET version = 70, dirty = false WHERE version = 71 AND dirty;` and start the 0.2.4
+    replica again, or run `muster migrate`.
+
+    A 0.2.3 replica that starts after these migrations refuses schema 71 with `schema_too_new`, so going back to 0.2.3
     needs the database backup taken before the upgrade, as [Upgrades](../operations/upgrades.md) describes.
 
 0.2.3

@@ -196,14 +196,16 @@
   `thread_replies_event_v3_check`, C-34.FR-12, FR-17 to FR-19, [4.11](#411-delivery)),
   [`0068_destination_test_runs`](../../internal/db/migrations/0068_destination_test_runs.up.sql) and
   [`0069_destination_test_presses`](../../internal/db/migrations/0069_destination_test_presses.up.sql)
-  (the step-by-step tests of Destinations and the presses on their Test messages, C-42.FR-1, FR-5), and
+  (the step-by-step tests of Destinations and the presses on their Test messages, C-42.FR-1, FR-5),
   [`0070_alert_group_attachments`](../../internal/db/migrations/0070_alert_group_attachments.up.sql)
   (`alert_groups.attached_to_id` and `resolved_with_id`, the main Alert Group an Alert Group is attached to and the one
   it resolved with, their partial indexes, `timeline_entries.other_alert_group_id`, `caused_by_user_id` and
   `caused_by_service_account_id`, the Permission
   `alert-groups:attach`, and the lifecycle events of Attach and Detach through the `_v6` and `_v5` CHECKs of the
   Timeline, `webhook_events_event_v6_check` and `thread_replies_event_v4_check`, C-37.FR-1 to FR-4, FR-15, FR-16,
-  [4.9](#49-alert-groups-alerts-inside-them-and-the-timeline)), in
+  [4.9](#49-alert-groups-alerts-inside-them-and-the-timeline)), and
+  [`0071_replica_attachments`](../../internal/db/migrations/0071_replica_attachments.up.sql)
+  (`replicas.supports_attachments` during a rolling update, NFR-11, [4.1](#41-reference-data-and-platform-state)), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -771,6 +773,7 @@ erDiagram
         text replica_id PK
         text_array key_ids
         timestamptz refreshed_at
+        boolean supports_attachments
     }
     runtime_state {
         boolean singleton PK
@@ -808,6 +811,11 @@ Serves C-02, C-03.FR-2, C-20.FR-6–7; [ADR-0007](../adr/0007-active-replicas-wi
   `replica.prune_after` are pruned by the Leader. `started_at` is the start of the replica, or of its latest
   registration: a replica that could not refresh its row for longer than `leader.absence_notice` (it lost the database)
   re-registers with a new `started_at` when it reaches the database again.
+  Migration 0071 adds `supports_attachments`, false for existing rows and by default for inserts by older replicas.
+  A replica that handles attachments sets it to true on registration and every refresh. During a rolling update,
+  single and bulk Attach check for a live replica with the flag still false, using `refreshed_at` on the real clock.
+  Such a replica could resolve a main Alert Group without resolving its attached Alert Groups (C-37.FR-6), so both
+  Commands return `409` `attachment_upgrade_in_progress` until the last such record expires or is removed.
 - **`runtime_state`** (singleton) — the Leader's alive mark (`alive_at`, every `leader.alive_mark_interval`), who leads,
   and `recovery_until`, the end of the "recovering after downtime" notice. The "no replica is leading" notice is derived
   from `alive_at` older than `leader.absence_notice`. `dev_clock_offset_seconds` is the offset of the development clock

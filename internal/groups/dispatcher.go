@@ -154,7 +154,7 @@ type Store interface {
 	// whose optional filters a generic plan of a prepared statement could not use the indexes of.
 	CustomPlans() Queries
 	// ListSnapshot reads all batches of one page with the same snapshot and custom plans.
-	ListSnapshot(ctx context.Context, read func(Queries) error) error
+	ListSnapshot(ctx context.Context, read func(Store) error) error
 }
 
 // NewStore is the Store over the main pool.
@@ -191,10 +191,12 @@ func (s pgStore) InTx(ctx context.Context, f func(Queries) error) error {
 
 func (s pgStore) CustomPlans() Queries { return s.custom }
 
-func (s pgStore) ListSnapshot(ctx context.Context, read func(Queries) error) error {
+func (s pgStore) ListSnapshot(ctx context.Context, read func(Store) error) error {
 	opts := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 	return pgx.BeginTxFunc(ctx, s.pool, opts, func(tx pgx.Tx) error {
-		return read(newQueries(customPlans{db: tx}))
+		s.Queries = newQueries(customPlans{db: tx})
+		s.custom = s.Queries
+		return read(s)
 	})
 }
 

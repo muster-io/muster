@@ -11,10 +11,11 @@ import (
 )
 
 type Replica struct {
-	ReplicaID   string
-	Hostname    pgtype.Text
-	Version     string
-	KeyIds      []string
-	StartedAt   time.Time
-	RefreshedAt time.Time
+	ReplicaID           string
+	Hostname            pgtype.Text
+	Version             string
+	KeyIds              []string
+	StartedAt           time.Time
+	RefreshedAt         time.Time
+	SupportsAttachments bool
 }
