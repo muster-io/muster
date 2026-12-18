@@ -239,6 +239,9 @@ are split in your time zone. Everyone who can read Alert Groups sees every view 
 An Alert Group that a Maintenance window kept back counts like any other: its time to acknowledge runs from its start,
 the window included ([Maintenance windows](maintenance-windows.md#statistics)).
 
+[Statistics leaves out an Alert Group resolved with its main Alert Group](attach-and-detach.md#statistics).
+An Alert Group that detached or resolved on its own still counts.
+
 The period counts the Alert Groups that **started** in it, not those that were open during it. Choose the **Period** —
 **Last 7 days**, **Last 30 days**, **Last 90 days** or **Custom**. The Home page sums up the same numbers in its
 [dashboard](#dashboard).

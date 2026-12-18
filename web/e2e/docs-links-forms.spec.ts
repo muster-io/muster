@@ -19,6 +19,8 @@ import {
   type Api,
   adminApi,
   advance,
+  attachThroughApi,
+  dropAttach,
   ensureGateway,
   ensureTeam,
   expectNoHorizontalScroll,
@@ -27,6 +29,7 @@ import {
   notify,
   removeIntegration,
   removeTeamsBySlug,
+  seedAttach,
   signIn,
   signInAdmin,
   watchCsp,
@@ -920,6 +923,37 @@ test("the page Maintenance windows and Let Urgent Alert Groups through link to M
   } finally {
     await removeTeamsBySlug(admin, [slug]);
     await admin.dispose();
+  }
+});
+
+test("the Attach dialog and the attached Alert Group notice link to Attach and Detach", async ({
+  page,
+}) => {
+  const prefix = "dlf-attach";
+  try {
+    const { PostgresPrimaryDown: main, CheckoutLatencyHigh: attached } = await seedAttach(prefix, [
+      { name: "PostgresPrimaryDown", route: "db", severity: "warning" },
+      { name: "CheckoutLatencyHigh", route: "pay", severity: "critical" },
+    ]);
+    if (main === undefined || attached === undefined) {
+      throw new Error("Both Alert Groups are required to check the Attach and Detach guide links");
+    }
+    await signInAdmin(page);
+    await page.goto(`/alert-groups/${attached.id}`);
+    await page.getByRole("button", { name: "Attach to #…" }).click();
+    const dialog = page.getByRole("dialog", {
+      name: `Attach #${attached.number} to the main Alert Group`,
+    });
+    const path = "concepts/attach-and-detach/";
+    await expectTarget(docsLink(dialog, "Learn more", "Attach and Detach"), path);
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+
+    await attachThroughApi(attached.id, main.id);
+    await page.reload();
+    const notice = page.getByTestId("notice-attached");
+    await expectTarget(docsLink(notice, "Learn more", "Attach and Detach"), path);
+  } finally {
+    await dropAttach(prefix);
   }
 });
 

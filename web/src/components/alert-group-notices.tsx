@@ -17,7 +17,7 @@ import { Trans, useTranslation } from "react-i18next";
 import type { AlertGroup, AlertGroupNotice } from "../api/gen/model";
 import { commandKey, useCommand } from "../lib/commands";
 import { RefusalMessage } from "./command-buttons";
-import { DocsLink } from "./docs-link";
+import { DocsLink, PageLearnMore } from "./docs-link";
 import { Alert, AlertDescription } from "./ui/alert";
 import { Button } from "./ui/button";
 
@@ -132,6 +132,7 @@ export function AttachedNotice({
             }}
           />
         </span>
+        <PageLearnMore to="page.attach_detach" />
         {canDetach && (
           <Button
             variant="outline"

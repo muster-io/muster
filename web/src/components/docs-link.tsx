@@ -73,6 +73,7 @@ export type PageDocsKey = Extract<DocsKey, `page.${string}`>;
 /** What the guide of each page is about, which its accessible name adds: "Guide: Telegram Connection". */
 const GUIDE_ABOUT = {
   "page.alert_groups": (t) => t("docs.guides.alertGroups"),
+  "page.attach_detach": (t) => t("docs.guides.attachDetach"),
   "page.alert_group": (t) => t("docs.guides.alertGroup"),
   "page.escalation_chain": (t) => t("docs.guides.escalationChain"),
   "page.integrations": (t) => t("docs.guides.integrations"),
@@ -115,6 +116,12 @@ const GUIDE_ABOUT = {
   "page.system_status": (t) => t("docs.guides.systemStatus"),
   "page.audit_log": (t) => t("docs.guides.auditLog"),
 } satisfies Record<PageDocsKey, (t: TFunction) => string>;
+
+/** A "Learn more" link to a guide, with the same accessible description as its Guide link. */
+export function PageLearnMore({ to }: { to: PageDocsKey }) {
+  const { t } = useTranslation();
+  return <DocsLink to={to} kind="learn_more" about={GUIDE_ABOUT[to](t)} />;
+}
 
 export interface PageTitleProps extends ComponentProps<"h1"> {
   /** The entry of docs-links.json of the page's guide; it also names what the guide is about. */
