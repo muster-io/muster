@@ -152,7 +152,7 @@ func (s *Server) AnswerReminder(ctx context.Context, req gen.AnswerReminderReque
 func attachProblem(err error) error {
 	if errors.Is(err, groups.ErrAttachmentUpgradeInProgress) {
 		return problem(http.StatusConflict, typeConflict, groups.CodeAttachmentUpgradeInProgress,
-			"Retry Attach two minutes after the last earlier replica stops.")
+			"Retry Attach two minutes after the upgrade finishes.")
 	}
 	return err
 }

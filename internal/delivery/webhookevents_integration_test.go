@@ -318,6 +318,214 @@ func TestTeamWebhookSaveOnPostgreSQL(t *testing.T) {
 	})
 }
 
+// The recorder handles the template requests while the event sender records lifecycle events independently.
+func (l *live) templateHook(t *testing.T, dest int64, mode string) {
+	t.Helper()
+	l.exec(t, `UPDATE destinations SET webhook_mode = $2, webhook_template_config =
+		'{"create":{"method":"POST","url":"http://127.0.0.1/m","headers":[],"extract":[]},
+		"update":{"method":"PUT","url":"http://127.0.0.1/m/{{ .AlertGroup.Status }}","headers":[],"extract":[]}}'
+		WHERE id = $1`, dest, mode)
+	l.a.Adapters[delivery.TypeWebhook] = l.rec
+	l.a.Events = &fakeSender{}
+}
+
+// Resolve takes the Alert Group out of the Team worker's walk. The last entry was removed while
+// it was still open, so its published Root message must get exactly one final edit (C-26.FR-6).
+func TestTeamWebhookResolveBeforeWorkerOnPostgreSQL(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		tl := setupTeamLive(t, s)
+		tl.webhookDelivery(t)
+		const hook = "DSAAAAAAAAAAWA"
+		dest := tl.eventsHook(t, hook, "removed before Resolve", false)
+		tl.templateHook(t, dest, "both")
+		tl.saveEntries(t, teams.DestinationEntry{DestinationID: hook})
+		tl.drainUpdates(t)
+		public := tl.published(t)
+		id := tl.groupID(t, public)
+		if r := tl.row(t, public, dest); r.state != "delivered" {
+			t.Fatalf("before removal: %+v", r)
+		}
+		events := func() int64 {
+			return tl.count(t, `SELECT count(*) FROM webhook_events WHERE alert_group_id = $1 AND destination_id = $2`,
+				id, dest)
+		}
+		before := events()
+		tl.saveEntries(t)
+		tl.resolve(t, public)
+		if r := tl.row(t, public, dest); r.state != "pending" || !r.retire {
+			t.Fatalf("Resolve left the delivery %+v", r)
+		}
+		tl.drainUpdates(t)
+		tl.round(t, tl.a)
+		calls := to(tl.rec.Calls(), hook)
+		if methods(calls) != "publish,update" || calls[1].Webhook == nil || calls[1].Webhook.Final != finalLink(public) ||
+			calls[1].Loudness != groups.Quiet || tl.state(t, public, dest) != "retired" {
+			t.Errorf("expected a single Quiet final edit, got %s, state %s", methods(calls), tl.state(t, public, dest))
+		}
+		if before == 0 || events() != before {
+			t.Errorf("events before removal %d, after Resolve %d", before, events())
+		}
+	})
+}
+
+// A team_destinations change saved by 0.2.3 has no webhook_reach rows. With no change of
+// Severity, the new worker must still publish the matching entries Quietly and keep sending events.
+func TestTeamWebhookUpgradeOnPostgreSQL(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		tl := setupTeamLive(t, s)
+		tl.webhookDelivery(t)
+		const critical, below = "DSAAAAAAAAAAWA", "DSAAAAAAAAAAWB"
+		high := tl.eventsHook(t, critical, "critical", false)
+		low := tl.eventsHook(t, below, "below critical", false)
+		tl.templateHook(t, high, "both")
+		tl.templateHook(t, low, "both")
+		tl.fireAlerts(t, "tl", alert{name: "TL1/a", team: "db", severity: "critical"},
+			alert{name: "TL2/a", team: "db", severity: "warning"})
+		tl.fire(t, "main", "Main/a")
+		tl.round(t, tl.a)
+		tl.saveEntries(t, teams.DestinationEntry{DestinationID: critical, Condition: teams.ConditionCritical},
+			teams.DestinationEntry{DestinationID: below, Condition: teams.ConditionBelowCritical})
+		tl.exec(t, `DELETE FROM webhook_reach WHERE destination_id IN ($1, $2)`, high, low)
+		tl.drainUpdates(t)
+		user := tl.alice
+		user.Permissions = append(slices.Clone(user.Permissions), groups.PermissionAttach)
+		for name, dest := range map[string]int64{"TL1": high, "TL2": low} {
+			public := tl.group(t, name)
+			id := tl.groupID(t, public)
+			if r := tl.row(t, public, dest); r.state != "pending" || r.loud ||
+				tl.count(t, `SELECT count(*) FROM deliveries WHERE alert_group_id = $1`, id) != 2 {
+				t.Fatalf("%s after the worker: %+v", name, r)
+			}
+			if _, err := tl.groups.Attach(t.Context(), user, public, tl.group(t, "Main")); err != nil {
+				t.Fatal(err)
+			}
+			if tl.count(t, `SELECT count(*) FROM webhook_events WHERE alert_group_id = $1`, id) != 1 ||
+				tl.count(t, `SELECT count(*) FROM webhook_events WHERE alert_group_id = $1 AND destination_id = $2
+					AND event = 'attached'`, id, dest) != 1 {
+				t.Errorf("%s did not send Attach to just its matching webhook", name)
+			}
+		}
+		tl.round(t, tl.a)
+		for _, hook := range []string{critical, below} {
+			if calls := to(tl.rec.Calls(), hook); methods(calls) != "publish" || calls[0].Loudness != groups.Quiet {
+				t.Errorf("after upgrade: %s got %s", hook, methods(calls))
+			}
+		}
+	})
+}
+
+// A new save knows that the entry missed the level. Its pending worker must not use a later
+// fall to publish the Root message or start sending events (C-26.FR-4).
+func TestTeamWebhookFallBeforeWorkerOnPostgreSQL(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		tl := setupTeamLive(t, s)
+		tl.webhookDelivery(t)
+		const hook = "DSAAAAAAAAAAWA"
+		dest := tl.eventsHook(t, hook, "below critical", false)
+		tl.templateHook(t, dest, "both")
+		warning := alert{name: "TL1/a", team: "db", severity: "warning"}
+		tl.fireAlerts(t, "tl", warning, alert{name: "TL1/b", team: "db", severity: "critical"})
+		tl.round(t, tl.a)
+		public := tl.group(t, "TL1")
+		id := tl.groupID(t, public)
+		tl.saveEntries(t, teams.DestinationEntry{DestinationID: hook, Condition: teams.ConditionBelowCritical})
+		// The critical Alert is Gone after two Snapshots five minutes apart (C-06.FR-5).
+		tl.business.Advance(time.Minute)
+		tl.fireAlerts(t, "tl", warning)
+		tl.business.Advance(5 * time.Minute)
+		tl.fireAlerts(t, "tl", warning)
+		if tl.count(t, `SELECT count(*) FROM alert_groups WHERE id = $1 AND severity_level = 'warning'`, id) != 1 {
+			t.Fatal("the Severity level did not fall")
+		}
+		tl.drainUpdates(t)
+		tl.ack(t, public)
+		if tl.count(t, `SELECT count(*) FROM deliveries WHERE destination_id = $1`, dest) != 0 ||
+			tl.count(t, `SELECT count(*) FROM webhook_events WHERE destination_id = $1`, dest) != 0 {
+			t.Error("the fall added the webhook")
+		}
+	})
+}
+
+// Removing the last reference must work in every mode. One webhook becomes a template before
+// removal, then returns for critical only. Another becomes a template after removal and joins again.
+func TestWebhookModeChangesOnPostgreSQL(t *testing.T) {
+	for _, source := range []string{"Route", "Team"} {
+		t.Run(source, func(t *testing.T) {
+			dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+				webhookModeChanges(t, setupTeamLive(t, s), source == "Team")
+			})
+		})
+	}
+}
+
+func webhookModeChanges(t *testing.T, tl *teamLive, team bool) {
+	t.Helper()
+	ctx := t.Context()
+	tl.webhookDelivery(t)
+	const messenger, before, after = "DSAAAAAAAAAAA1", "DSAAAAAAAAAAWA", "DSAAAAAAAAAAWB"
+	first := tl.eventsHook(t, before, "before removal", false)
+	second := tl.eventsHook(t, after, "after removal", false)
+	route := routePublicIDOf(t, tl.live)
+	if team {
+		tl.saveEntries(t, teams.DestinationEntry{DestinationID: before}, teams.DestinationEntry{DestinationID: after})
+		tl.drainUpdates(t)
+	} else {
+		tl.routeEdit(t, route, messenger, before, after)
+	}
+	tl.a.Events = &fakeSender{}
+	public := tl.published(t)
+	id := tl.groupID(t, public)
+	tl.templateHook(t, first, "template")
+	if team {
+		tl.saveEntries(t)
+		tl.drainUpdates(t)
+	} else {
+		tl.routeEdit(t, route, messenger)
+	}
+	tl.templateHook(t, second, "template")
+	tl.exec(t, `UPDATE destinations SET webhook_mode = 'events', webhook_template_config = NULL WHERE id = $1`, first)
+	if team {
+		tl.saveEntries(t, teams.DestinationEntry{DestinationID: before, Condition: teams.ConditionCritical},
+			teams.DestinationEntry{DestinationID: after})
+		tl.drainUpdates(t)
+	} else {
+		r, err := tl.routes.Get(ctx, route)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tl.routes.Update(ctx, system, route, nil, routing.Input{Name: r.Name, Matchers: r.Matchers,
+			GroupKey: r.GroupKey, Policy: r.Policy, DestinationEntries: &[]routing.DestinationEntry{
+				{DestinationID: messenger, Condition: routing.ConditionAny},
+				{DestinationID: before, Condition: routing.ConditionCritical},
+				{DestinationID: after, Condition: routing.ConditionAny},
+			}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tl.round(t, tl.a)
+	if calls := to(tl.rec.Calls(), after); methods(calls) != "publish" || calls[0].Loudness != groups.Quiet {
+		t.Fatalf("expected a Quiet Publication, got %s", methods(calls))
+	}
+	tl.fireAlerts(t, "main", alert{name: "Main/a", team: "other"})
+	main := tl.group(t, "Main")
+	tl.ack(t, main)
+	user := tl.alice
+	user.Permissions = append(slices.Clone(user.Permissions), groups.PermissionAttach)
+	if _, err := tl.groups.Attach(ctx, user, public, main); err != nil {
+		t.Fatal(err)
+	}
+	tl.round(t, tl.a)
+	tl.resolve(t, main)
+	tl.round(t, tl.a)
+	if calls := to(tl.rec.Calls(), after); methods(calls) != "publish,update,update" {
+		t.Errorf("template requests after Attach and Resolve: %s", methods(calls))
+	}
+	if n := tl.count(t, `SELECT count(*) FROM webhook_events WHERE alert_group_id = $1 AND destination_id IN ($2,$3)
+		AND event IN ('attached','status_followed')`, id, first, second); n != 0 {
+		t.Errorf("the webhooks received %d extra events", n)
+	}
+}
+
 // TestResolvedWebhookRemovalOnPostgreSQL covers both sources of an old membership. Only a
 // Destination another Team still names keeps receiving events while resolved and on Unresolve.
 func TestResolvedWebhookRemovalOnPostgreSQL(t *testing.T) {

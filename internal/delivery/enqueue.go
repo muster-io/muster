@@ -364,6 +364,25 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 			return fmt.Errorf("list the destinations alert group #%d reached: %w", g.Number, err)
 		}
 	}
+	// A Team save can remove a webhook before the worker gives its Root message the final edit.
+	// Once resolved, the Alert Group will no longer be among the open ones the worker visits.
+	if g.Status == groups.StatusResolved && (records(r, groups.EventResolved) || records(r, groups.EventStatusFollowed)) {
+		var ids, destinations []int64
+		for _, h := range had {
+			if h.Inactive && h.DeliveryID.Valid && !gone(&h) {
+				ids = append(ids, h.DeliveryID.Int64)
+				destinations = append(destinations, h.ID)
+			}
+		}
+		retired, err := s.retire(ctx, q, g.PublicID, ids, destinations, now)
+		if err != nil {
+			return err
+		}
+		if err := s.retireSummaries(ctx, q, g.RouteID, retired, n, now); err != nil {
+			return err
+		}
+		left += len(retired)
+	}
 	// Only before the first Publication can an empty list mean that no Destination has received the Alert Group.
 	// After it, deleting the last Destination cannot turn a fall in Severity into a first Publication.
 	// The whole reach is published by a creation, a move, a first Publication and a rise; a Team that joined adds its
@@ -393,7 +412,7 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 		added := (grow && len(t.entries) > 0) || adds.adds(t)
 		// Events survive a change of Severity and even a withheld Root message. They stop at the last
 		// removed entry. A move starts with the Default route's reach alone (C-15.FR-2, C-34.FR-12).
-		if t.receivesEvents || sendsEvents(t.dest) {
+		if t.dest.Type == TypeWebhook {
 			_, named := n.dests[t.dest.ID]
 			previous := t.receivesEvents || (t.had != nil && !gone(t.had))
 			active := named && (added || (!moved && previous))
@@ -534,6 +553,7 @@ type target struct {
 	entries        []routing.Reaching
 	had            *dbgen.ListGroupDestinationsRow
 	receivesEvents bool
+	inactive       bool
 }
 
 // targets are the Destinations the Alert Group reaches now. n.dests also includes those still named
@@ -598,8 +618,8 @@ func withReached(reached []target, had []dbgen.ListGroupDestinationsRow, grow bo
 		h := previous[t.dest.ID]
 		delete(previous, t.dest.ID)
 		if h != nil {
-			t.receivesEvents = h.ReceivesEvents
-			if h.Delivered {
+			t.receivesEvents, t.inactive = h.ReceivesEvents, h.Inactive
+			if h.DeliveryID.Valid {
 				t.had = h
 			}
 		}
@@ -632,7 +652,7 @@ func withReached(reached []target, had []dbgen.ListGroupDestinationsRow, grow bo
 			ConnectionID: h.ConnectionID, Health: h.Health, WebhookMode: h.WebhookMode, WebhookReplies: h.WebhookReplies,
 			Buttons: h.Buttons, OrganizationButtons: h.OrganizationButtons}, entries: []routing.Reaching{}}
 		t.receivesEvents = h.ReceivesEvents
-		if h.Delivered && !gone(h) {
+		if h.DeliveryID.Valid && !gone(h) {
 			t.had = h
 		}
 		out = append(out, t)
@@ -651,7 +671,7 @@ func grownBy(t target, g *groups.Growth) bool {
 // gone reports whether the delivery a target had left its Destination: its final edit is done or waits, or it was
 // withheld, so that publishing it again needs a Storm summary where a Storm holds it.
 func gone(had *dbgen.ListGroupDestinationsRow) bool {
-	return had != nil && had.Delivered && (ended(had.State) || had.Retiring)
+	return had != nil && had.DeliveryID.Valid && (ended(had.State) || had.Retiring)
 }
 
 // heldBy is the Storm that holds the Alert Group in a Destination it has a delivery in, nil when none does.
@@ -684,7 +704,7 @@ func heldBack(r groups.Rendering, created bool, t target) bool {
 	if !r.KeptBack || created || unpublishedGroup(r.Group) || configurationOnly(r) {
 		return false
 	}
-	return t.had == nil || !t.had.Delivered || ended(t.had.State)
+	return t.had == nil || !t.had.DeliveryID.Valid || ended(t.had.State)
 }
 
 // records reports whether this change records the event, as distinct from a later change while the Alert Group
@@ -730,9 +750,11 @@ type growth struct {
 	grows  *groups.Growth
 }
 
-// adds reports whether the growth adds the target.
+// adds reports whether the growth adds the target. A Team save records even an unmet webhook
+// condition as inactive. A worker processing a save from before migration 0073 has no such record
+// and must still publish the Destination when the saved entry reaches it.
 func (a growth) adds(t target) bool {
-	if _, ok := a.joined[t.dest.ID]; ok || (grownBy(t, a.grows) && (!sendsEvents(t.dest) || t.receivesEvents)) {
+	if _, ok := a.joined[t.dest.ID]; ok || (grownBy(t, a.grows) && !t.inactive) {
 		return true
 	}
 	return slices.ContainsFunc(t.entries, func(e routing.Reaching) bool {

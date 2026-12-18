@@ -168,8 +168,10 @@ while the schema is still dirty.
     returns `409` `attachment_upgrade_in_progress` for Attach, including bulk Attach, without changing any
     Alert Group. Other Commands and ingestion continue. Migration 0075 keeps the time of the last refresh by an
     older replica, even after it takes itself off the list of live replicas. This lets it finish requests such as
-    Route changes before the first Attach. The conflict ends two minutes after that refresh. To retry safely,
-    allow two minutes after the last older replica shuts down.
+    Route changes before the first Attach. An older replica might have removed its record before migration
+    0075. On an installation with Alert Groups, the first 0.2.4 replica therefore also allows two minutes for
+    those requests from its own start. Retry two minutes after the upgrade finishes. Later restarts of 0.2.4
+    do not start a new wait.
 
     Migration 0072 checks the status, Owner and Snooze end of both sides of an attachment at commit. An older
     replica may still be finishing a request after its record has gone. If it changes just one side, the transaction
@@ -177,8 +179,9 @@ while the schema is still dirty.
     an upgraded replica if still needed.
 
     Migration 0073 keeps the ids of the Alert Group and Destination when retention removes outgoing webhook events.
-    A webhook in mode `events` or `both` can then keep receiving the Alert Group's events. The migration cannot
-    recover a Destination whose only record was an event already removed before the upgrade.
+    A webhook in mode `events` or `both` can then keep receiving the Alert Group's events. An unconditional
+    Route or Team entry restores delivery even when retention removed the events before the upgrade. For a
+    conditional entry, Muster cannot recover earlier eligibility if those events were its only record.
 
     Migration 0074 marks a webhook that loses its last Route or Team entry inactive for the Alert Group. It also
     protects the Alert Group if an older replica finishes a Command such as Add Note that leaves the status

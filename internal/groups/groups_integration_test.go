@@ -3552,6 +3552,49 @@ func TestIntegrationWindowBatchDeletions(t *testing.T) {
 	}
 }
 
+// TestIntegrationAttachAfterUpgrade covers a replica that removed its record before migration 0075.
+// The first registration with existing Alert Groups starts the interval exactly once, even across restarts.
+func TestIntegrationAttachAfterUpgrade(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		e.route(t, "db", "db", "alertname", "pod")
+		const start = "2026-10-07T11:00:00Z"
+		e.process(t, gk, alert("firing", start, "alertname", "DiskFull", "team", "db", "pod", "main"),
+			alert("firing", start, "alertname", "DiskFull", "team", "db", "pod", "a"))
+		main, a := e.groupOf(t, "main"), e.groupOf(t, "a")
+		ivan := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAJ1", "ivan"), "SRAAAAAAAAAAJ1"),
+			Transport: audit.TransportUI, Permissions: []auth.Permission{groups.PermissionAttach}}
+		replicas := keyring.NewStore(e.d.Pool)
+		register := func(id string) {
+			t.Helper()
+			now := e.real.Now()
+			if err := replicas.RecordReplica(ctx, keyringdb.RecordReplicaParams{ReplicaID: id, Version: "dev",
+				KeyIds: []string{"key"}, StartedAt: now, RefreshedAt: now}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		register("first")
+		e.clock.Advance(time.Hour)
+		if _, err := e.groups.Attach(ctx, ivan, a, main); !errors.Is(err, groups.ErrAttachmentUpgradeInProgress) {
+			t.Fatalf("attach with an earlier replica possibly draining: %v", err)
+		}
+		if err := replicas.DeleteReplica(ctx, "first"); err != nil {
+			t.Fatal(err)
+		}
+		e.real.Advance(keyring.LiveExpiry - time.Second)
+		register("second")
+		bulk := groups.BulkRequest{Command: groups.CommandAttach, Main: &main, IDs: []string{a}}
+		if items, err := e.groups.Bulk(ctx, ivan, bulk); !errors.Is(err, groups.ErrAttachmentUpgradeInProgress) || items != nil {
+			t.Fatalf("bulk attach just before expiry: %v, %+v", err, items)
+		}
+		e.real.Advance(time.Second)
+		if _, err := e.groups.Attach(ctx, ivan, a, main); err != nil {
+			t.Fatalf("attach at expiry after restart: %v", err)
+		}
+	})
+}
+
 // TestIntegrationAttachDuringUpgrade uses two replica records with the same version string. The earlier replica
 // refreshes without setting supports_attachments. Its last refresh and removal govern Attach on the real clock.
 func TestIntegrationAttachDuringUpgrade(t *testing.T) {

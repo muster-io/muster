@@ -17,7 +17,19 @@ FROM keyring_state;
 
 -- RecordReplica writes the replica's record at start and refreshes it; a pruned record comes back. started_at moves
 -- when the replica re-registers after it lost the database.
+-- The first registration after 0075 may miss a replica that deleted its record just before the trigger was
+-- installed. On an installation with Alert Groups, give those requests one live interval from registration.
+-- Record an expired cutoff on a fresh installation so its later restarts do not delay Attach.
 -- name: RecordReplica :exec
+WITH initial_drain AS (
+    INSERT INTO attachment_drain (refreshed_at)
+    SELECT CASE WHEN EXISTS (
+        SELECT 1 FROM organizations o
+        WHERE EXISTS (SELECT 1 FROM alert_groups g WHERE g.org_id = o.id)
+    ) THEN @refreshed_at::timestamptz ELSE '-infinity'::timestamptz END
+    WHERE NOT EXISTS (SELECT 1 FROM attachment_drain)
+    ON CONFLICT (singleton) DO NOTHING
+)
 INSERT INTO replicas (replica_id, hostname, version, key_ids, started_at, refreshed_at, supports_attachments)
 VALUES (@replica_id, @hostname, @version, @key_ids, @started_at, @refreshed_at, true)
 ON CONFLICT (replica_id) DO UPDATE

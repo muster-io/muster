@@ -134,7 +134,9 @@ issue: 813
   single and bulk Attach return `409` `attachment_upgrade_in_progress` after the Permission check and before writing
   anything. Use the real clock and `replica.live_expiry` for this check. Migration 0075 keeps the latest
   refresh time of earlier replicas after removal, so Attach still waits for that same deadline while an earlier
-  replica finishes requests, including a change of Route entries. Other Commands and ingestion continue.
+  replica finishes requests, including a change of Route entries. If it removed its record before migration
+  0075, the first registration on a database with Alert Groups allows one live interval for those requests.
+  Test both forms of Attach and a restart at the boundary. Other Commands and ingestion continue.
   Test with an earlier replica record, its last refresh and removal, a new record, and up, down and up again.
   Keep the Keyring status query of `muster doctor` usable before migration 0071 by reading the replica id and
   key ids alone. A stopped replica can finish a request after removing its record. Migration 0072 checks at
@@ -191,7 +193,10 @@ issue: 813
   Record a Team entry's effect on event recipients in the save transaction so an Attach before the worker
   runs cannot miss it. Removing the last entry also stops events on a resolved Alert Group. Re-adding under
   an unmet condition cannot revive a withheld Root message. Keep an unconditional events webhook reachable
-  after a previous version removed its last event. Exclude `escalation_webhook` and keep no event body beyond retention.
+  after a previous version removed its last event. A pending change from an earlier replica still reaches a
+  matching webhook. Test removing an entry before and after a change of webhook mode, and Resolve after a Team
+  removes a published webhook but before the worker runs. Exclude `escalation_webhook` and keep no event body
+  beyond retention.
 - **Web**: the TypeScript check stays green without a change of `web/src/test/fixtures/alert-groups.ts`: its builder
   of `AlertGroup` carries `attached_to`, `attached_count` and `resolved_with` since S-202, and no web test builds an
   `AlertGroupAlert` by its type; the generated client carries the new fields, which S-207 shows.

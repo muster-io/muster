@@ -488,7 +488,8 @@ func (f *fakeDB) ListGroupDestinations(_ context.Context, arg dbgen.ListGroupDes
 			ConnectionID: r.ConnectionID, Health: r.Health, WebhookMode: r.WebhookMode,
 			WebhookReplies: r.WebhookReplies, Buttons: r.Buttons, OrganizationButtons: r.OrganizationButtons}
 		if had != nil {
-			row.Delivered, row.State, row.HeldByStormID, row.Retiring = true, had.state, heldOf(had), had.desiredRetire
+			row.DeliveryID = pgtype.Int8{Int64: had.id, Valid: true}
+			row.State, row.HeldByStormID, row.Retiring = had.state, heldOf(had), had.desiredRetire
 		}
 		out = append(out, row)
 	}

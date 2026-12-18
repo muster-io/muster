@@ -2003,6 +2003,35 @@ func TestWebhookEventsKeptBackBeforeCreatedDelivered(t *testing.T) {
 	}
 }
 
+// Following the main Alert Group's resolve can also overtake the Team worker. Even when this
+// was the only Destination, the final edit must wake delivery and drop a queued Thread reply.
+func TestWebhookFollowedResolveBeforeWorker(t *testing.T) {
+	e := newEventsEnv(t, nil)
+	e.db.dests[destWH].mode = "both"
+	e.w.Adapters[delivery.TypeWebhook] = e.rec
+	e.db.routeDests[routeID] = nil
+	e.setToTeams(true)
+	teams := []int64{teamPayments}
+	e.db.groups[groupID].teams = teams
+	e.db.teamDests = map[int64][]routing.Entry{teamPayments: {{DestinationID: destWH}}}
+	e.render(t, e.leveled(groups.StatusFiring, "warning", false), groups.System, false, teams, created())
+	e.drain(t)
+	d := e.only(t)
+	e.db.replies = []*fakeReply{{delivery: d.id, group: groupID, dest: destWH, state: "pending"}}
+	delete(e.db.teamDests, teamPayments)
+	e.db.webhookReach = map[[2]int64]bool{{groupID, destWH}: false}
+	wakes := e.db.notified
+	e.render(t, e.leveled(groups.StatusResolved, "warning", true), groups.System, false, teams,
+		attachEvent(2, groups.EventStatusFollowed))
+	if !d.desiredRetire || e.db.notified != wakes+1 || e.db.replies[0].state != "dropped" {
+		t.Fatalf("retire %t, wakes %d, reply %s", d.desiredRetire, e.db.notified-wakes, e.db.replies[0].state)
+	}
+	e.drain(t)
+	if got := e.sender.sentTo(t, destWH); !slices.Equal(got, []string{"created#1"}) || d.state != "retired" {
+		t.Errorf("events %v, delivery %s", got, d.state)
+	}
+}
+
 // A fall and the Command that follows it cannot add an events-mode Destination (C-26.FR-4).
 func TestWebhookEventsFallAddsNothing(t *testing.T) {
 	e := newEventsEnv(t, nil)

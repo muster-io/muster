@@ -51,7 +51,7 @@ ORDER BY d.id;
 -- name: ListGroupDestinations :many
 SELECT d.id, d.public_id, d.name, d.type, d.connection_id, d.health, d.webhook_mode,
        coalesce(jsonb_typeof(d.webhook_template_config -> 'reply_in_thread') = 'object', false)::boolean AS webhook_replies,
-       d.buttons, o.buttons AS organization_buttons, (x.id IS NOT NULL)::boolean AS delivered,
+       d.buttons, o.buttons AS organization_buttons, x.id AS delivery_id,
        coalesce(x.state, '')::text AS state, x.held_by_storm_id, coalesce(x.desired_retire, false)::boolean AS retiring,
        coalesce(r.active, e.found, false)::boolean AS receives_events, (r.active IS FALSE)::boolean AS inactive
 FROM destinations d
@@ -2164,7 +2164,7 @@ JOIN LATERAL (
 JOIN destinations d ON d.org_id = g.org_id AND d.id = removed.destination_id
 LEFT JOIN webhook_reach h ON h.org_id = g.org_id AND h.alert_group_id = g.id AND h.destination_id = d.id
 WHERE g.org_id = @org_id AND g.route_id = @route_id
-  AND d.type = 'webhook' AND d.webhook_mode IN ('events', 'both') AND d.deleted_at IS NULL
+  AND d.type = 'webhook' AND d.deleted_at IS NULL
   AND coalesce(h.active, EXISTS (SELECT 1 FROM webhook_events e
                                WHERE e.org_id = g.org_id AND e.alert_group_id = g.id AND e.destination_id = d.id
                                  AND e.event <> 'escalation_webhook')

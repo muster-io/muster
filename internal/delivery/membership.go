@@ -267,6 +267,11 @@ func (s *Service) settle(ctx context.Context, q queries, group string, cands []e
 		ids = append(ids, d.ID)
 		dests = append(dests, d.DestinationID)
 	}
+	return s.retire(ctx, q, group, ids, dests, now)
+}
+
+// retire gives the deliveries ids their final edit, drops pending replies and returns the Destinations they left.
+func (s *Service) retire(ctx context.Context, q queries, group string, ids, dests []int64, now time.Time) ([]int64, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -493,7 +498,7 @@ func (s *Service) gain(ctx context.Context, tx dbgen.DBTX, q queries, g GroupVie
 		}) {
 			continue
 		}
-		if sendsEvents(d) {
+		if d.Type == TypeWebhook {
 			changes.set(g.ID, d.ID, true)
 		}
 		if !hasRoot(d) {
