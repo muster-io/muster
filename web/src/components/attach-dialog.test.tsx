@@ -242,6 +242,22 @@ describe("AttachDialog", () => {
       .toBeVisible();
   });
 
+  test("remembers a Detach while the first search is still in flight", async () => {
+    let release!: (value: Response) => void;
+    const held = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(window.fetch).mockReturnValueOnce(held);
+    const { queryClient } = await renderDialog();
+    await vi.waitFor(() => expect(queryClient.isFetching()).toBe(1));
+    applyHint(queryClient, { type: "alert-group", id: MAIN.id });
+    release(searchPage([], null));
+    await expect
+      .element(page.getByRole("radio", { name: /#1287 PostgresPrimaryDown/ }))
+      .toBeVisible();
+    expect(window.fetch).toHaveBeenCalledTimes(2);
+  });
+
   test("offers a newly detached target without changing an empty search result", async () => {
     vi.mocked(window.fetch).mockResolvedValueOnce(searchPage([], null));
     const { queryClient } = await renderDialog();

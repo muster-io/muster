@@ -252,11 +252,26 @@ function AttachForm({
   // A refresh can change the preview or make the chosen Alert Group ineligible.
   const chosen = candidates.find((g) => g.id === selectedId) ?? null;
   // The main list updates its rows in place. The dialog has its own paged search.
-  const { data, refetch } = query;
+  const { data, refetch, isFetching } = query;
+  const refreshAfterRead = useRef<string | null>(null);
   const enabled = params !== undefined;
   useEffect(() => {
+    if (refreshAfterRead.current !== search) {
+      refreshAfterRead.current = null;
+    }
     if (!enabled) {
       return undefined;
+    }
+    // A refetch during the first read shares the same request. Repeat once when that
+    // read finishes, including when it returned no candidates.
+    if (isFetching) {
+      return onHint("alert-group", () => {
+        refreshAfterRead.current = search;
+      });
+    }
+    if (refreshAfterRead.current === search) {
+      refreshAfterRead.current = null;
+      void refetch();
     }
     // A Detach can make a previously absent candidate eligible. Coalesce hints for
     // other rows while refreshing a visible candidate immediately.
@@ -280,7 +295,7 @@ function AttachForm({
       clearTimeout(delayed);
       stop();
     };
-  }, [enabled, data, refetch]);
+  }, [enabled, data, isFetching, refetch, search]);
   // A fast rejection can arrive before React renders the pending state.
   useEffect(() => {
     if (refusal) {
