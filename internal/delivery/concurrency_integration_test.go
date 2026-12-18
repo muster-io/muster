@@ -480,7 +480,13 @@ func TestIntegrationConcurrentAttempts(t *testing.T) {
 			l.fireMany(t, "Ends", 6)
 			done := make(chan struct{})
 			var marks int64
-			ctx, events := hooked(t.Context())
+			var prepared atomic.Int64
+			full := make(chan struct{})
+			ctx := delivery.WithRoundHook(t.Context(), func(event string, _ int64) {
+				if event == delivery.RoundPrepared && prepared.Add(1) == int64(delivery.Concurrency) {
+					close(full)
+				}
+			})
 			go func() {
 				defer close(done)
 				if _, err := w.Round(ctx); err != nil {
@@ -489,8 +495,9 @@ func TestIntegrationConcurrentAttempts(t *testing.T) {
 				marks = marked.Load()
 			}()
 			<-wa.entered
-			awaitPrepared(events, delivery.Concurrency)
+			<-full
 			started := l.count(t, `SELECT count(*) FROM deliveries WHERE publication_started_at IS NOT NULL`)
+			ready := prepared.Load()
 			select {
 			case <-done:
 				t.Fatal("the round returned with its attempts in flight")
@@ -498,9 +505,10 @@ func TestIntegrationConcurrentAttempts(t *testing.T) {
 			}
 			close(wa.hold)
 			<-done
-			if most, _ := wa.seen(); started != delivery.Concurrency || most != 1 || marks != 6 || l.settled(t) != 0 {
-				t.Errorf("%d prepared and at most %d calls while the first hung, %d marked published when the round "+
-					"returned, %d not settled", started, most, marks, l.settled(t))
+			most, _ := wa.seen()
+			if ready != int64(delivery.Concurrency) || started != 1 || most != 1 || marks != 6 || l.settled(t) != 0 {
+				t.Fatalf("%d prepared and %d started while the first hung, at most %d calls at once, %d marked "+
+					"published when the round returned, %d not settled", ready, started, most, marks, l.settled(t))
 			}
 			t.Logf("%d attempts at once while the first call hung, the others waiting for their turn, and no other "+
 				"delivery prepared; the round returned after all 6 publications were recorded and marked",

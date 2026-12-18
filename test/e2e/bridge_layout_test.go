@@ -243,6 +243,119 @@ func TestBridgeLayout(t *testing.T) {
 	}
 }
 
+// lastContent is the latest content of the message id of the fake bridge — its last edit, or what was posted — with
+// its replies.
+func (e *brd) lastContent(id string) (gen.MessageContent, []fakebridge.Reply) {
+	e.t.Helper()
+	for _, m := range e.all() {
+		if m.ID != id {
+			continue
+		}
+		if len(m.Edits) > 0 {
+			return m.Edits[len(m.Edits)-1], m.Replies
+		}
+		c := m.Envelope
+		return gen.MessageContent{Status: c.Status, Color: c.Color, Emoji: c.Emoji, Title: c.Title, Link: c.Link,
+			Body: c.Body, Buttons: c.Buttons, Layout: c.Layout}, m.Replies
+	}
+	e.t.Fatalf("no message %s", id)
+	return gen.MessageContent{}, nil
+}
+
+// TestBridgeAttachedLine is C-37.FR-10, FR-11, C-37.AC-1, AC-6 and AC-8 through a bridge (journal D764), against `muster
+// dev` and the fake bridge with an edit window of 600 s: attaching CheckoutLatencyHigh to PostgresPrimaryDown edits its
+// Root message to its line, without buttons, whose `layout` carries "Attached to #M PostgresPrimaryDown" as its one
+// notice and the link to the main Alert Group as its one link, with no fields, labels, Alerts or people, and replies
+// "Attached to #M by @…" in its Thread; the main Root message's layout names "Attached: #A" and its Thread gets nothing.
+// `attach` in a Thread is no Text command: neither answered nor run (C-37.FR-1). bob's Ack on the main Root message
+// acknowledges both and is answered "Acknowledged #M and 1 attached Alert Group", and his Text command `unack` in its
+// Thread "Unacknowledged #M and 1 attached Alert Group". Past the edit window, the Detach publishes the Root message of
+// its status again, Quietly, with its buttons, a pointer reply under the line and the reply "Detached from #M by @…"
+// under the new one (C-22.FR-9).
+func TestBridgeAttachedLine(t *testing.T) {
+	h := Start(t, DevProcess)
+	r := h.Replicas[0]
+	e := newBRD(t, h, r)
+	e.people()
+	dest, _ := e.windowed("att")
+	e.route("attm", "attm", []string{dest}, calm)
+	gm := e.start("m1", "PostgresPrimaryDown", "attm", "m1")
+	ga := e.start("a1", "CheckoutLatencyHigh", "att", "a1")
+	nm, na := e.number(gm), e.number(ga)
+	main := e.waitPosted("PostgresPrimaryDown", 1)[0]
+	att := e.waitPosted("CheckoutLatencyHigh", 1)[0]
+	e.settled()
+
+	e.api.json(http.MethodPost, "/api/v1/alert-groups/"+ga+"/attach", `{"main_alert_group_id":"`+gm+`"}`,
+		http.StatusOK)
+	line := fmt.Sprintf("Attached to #%d PostgresPrimaryDown", nm)
+	var edit gen.MessageContent
+	var replies []fakebridge.Reply
+	eventually(t, "the line of the attached alert group", func() bool {
+		edit, replies = e.lastContent(att.ID)
+		return edit.Layout != nil && slices.Equal(edit.Layout.Notices, []string{line}) && len(replies) == 1
+	})
+	l := edit.Layout
+	if l.Number != na || l.Title != "CheckoutLatencyHigh" || len(l.Links) != 1 ||
+		l.Links[0].Url != devmode.PublicURL+"/alert-groups/"+gm || len(l.Fields) != 0 || len(l.Labels) != 0 ||
+		!l.Alerts.IsNull() || !l.Owner.IsNull() || len(l.Assignees) != 0 || l.Summary != "" || len(edit.Buttons) != 0 {
+		t.Errorf("the layout of the line %+v, buttons %+v", l, edit.Buttons)
+	}
+	if body := replies[0].Input.Body; !strings.Contains(body, fmt.Sprintf("Attached to #%d by @", nm)) ||
+		!strings.Contains(body, fmt.Sprintf("it follows the status of #%d.", nm)) || replies[0].Input.Notify {
+		t.Errorf("the attached reply %+v", replies[0].Input)
+	}
+	eventually(t, "the line of the main alert group", func() bool {
+		c, _ := e.lastContent(main.ID)
+		return c.Layout != nil && slices.Contains(c.Layout.Notices, fmt.Sprintf("Attached: #%d", na))
+	})
+	if _, r := e.lastContent(main.ID); len(r) != 0 {
+		t.Errorf("the thread of the main alert group %+v", r)
+	}
+	t.Logf("the line: %q, links %+v", l.Notices, l.Links)
+
+	// attach in a Thread is no Text command.
+	e.unanswered(e.say(att.ID, fakebridge.BobID, "attach #1"))
+	if got := e.lines("bridge_text_command", map[string]any{"group": ga}); len(got) != 0 {
+		t.Errorf("attach ran as a Text command %v", got)
+	}
+
+	// bob's Ack on the main Root message, then his unack in its Thread.
+	if a := e.answer(e.press(main.ID, fakebridge.BobID, "Ack")); a.Text != fmt.Sprintf(
+		"Acknowledged #%d and 1 attached Alert Group", nm) {
+		t.Errorf("the answer to the press %+v", a)
+	}
+	eventually(t, "the attached alert group acknowledged", func() bool { return e.status(ga) == "acknowledged" })
+	e.settled()
+	if a := e.answer(e.say(main.ID, fakebridge.BobID, "unack")); a.Text != fmt.Sprintf(
+		"Unacknowledged #%d and 1 attached Alert Group", nm) {
+		t.Errorf("the answer to the Text command %+v", a)
+	}
+	eventually(t, "the attached alert group firing", func() bool { return e.status(ga) == "firing" })
+	e.settled()
+
+	// Past the edit window, the Detach publishes its Root message again.
+	advance(t, r, 660)
+	e.api.json(http.MethodPost, "/api/v1/alert-groups/"+ga+"/detach", "", http.StatusOK)
+	got := e.waitPosted("CheckoutLatencyHigh", 2)
+	e.settled()
+	cur := got[1]
+	if cur.Envelope.Notify || cur.Envelope.Status != "firing" || len(cur.Envelope.Buttons) == 0 ||
+		cur.Envelope.Layout == nil || slices.Contains(cur.Envelope.Layout.Notices, line) {
+		t.Errorf("the Root message published again %+v", cur.Envelope)
+	}
+	eventually(t, "the detached reply", func() bool {
+		_, r := e.lastContent(cur.ID)
+		return len(r) == 1
+	})
+	if _, r := e.lastContent(cur.ID); !strings.Contains(r[0].Input.Body, fmt.Sprintf("Detached from #%d by @", nm)) {
+		t.Errorf("the detached reply %+v", r[0].Input)
+	}
+	if _, r := e.lastContent(att.ID); len(r) != 2 || !strings.Contains(r[1].Input.Body, "no longer updated") {
+		t.Errorf("the replies under the line %+v", r)
+	}
+}
+
 // byBobPress presses Ack on the message as bob through the fake bridge and waits until the Alert Group g is
 // acknowledged by him.
 func (e *brd) byBobPress(message, g string) {

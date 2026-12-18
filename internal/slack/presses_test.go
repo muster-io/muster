@@ -210,12 +210,14 @@ type pressCommands struct {
 	err       error
 	unchanged bool
 	hook      func(ctx context.Context)
+	// attached is how many attached Alert Groups follow a Command that ran (C-37.FR-11).
+	attached int
 }
 
 func (f *pressCommands) run(ctx context.Context, r ran) (groups.Result, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, r)
-	err, hook, unchanged := f.err, f.hook, f.unchanged
+	err, hook, unchanged, attached := f.err, f.hook, f.unchanged, f.attached
 	f.mu.Unlock()
 	if hook != nil {
 		hook(ctx)
@@ -232,7 +234,8 @@ func (f *pressCommands) run(ctx context.Context, r ran) (groups.Result, error) {
 	if unchanged {
 		return groups.Result{Outcome: groups.OutcomeUnchanged}, nil
 	}
-	return groups.Result{Outcome: groups.OutcomeDone, Group: groups.View{PublicID: r.group, Number: 1}}, nil
+	return groups.Result{Outcome: groups.OutcomeDone, Group: groups.View{PublicID: r.group, Number: 1},
+		Attached: attached}, nil
 }
 
 func (f *pressCommands) ran() []ran {
@@ -511,6 +514,38 @@ func TestPressRunsTheCommand(t *testing.T) {
 	for _, s := range e.links.spaces {
 		if s != accountlinks.SpaceSlack(pressConnID) {
 			t.Errorf("looked up in %s", s)
+		}
+	}
+}
+
+// TestPressAnswersTheFollowers is C-37.FR-11 and C-37.AC-8 in Slack: a press whose Command attached Alert Groups
+// followed is answered privately with how many, in the person's language — English for Bob, Russian with its plural for
+// Ivan (C-24.FR-11) — and a refusal of an attached Alert Group with its text in that language (C-37.FR-9).
+func TestPressAnswersTheFollowers(t *testing.T) {
+	e := newPressEnv(t)
+	e.commands.attached = 1
+	ack := e.act(t, buttons.CommandAcknowledge, 0)
+	if line := e.press(t, pressIn{value: ack}); field(line, "outcome") != "done" ||
+		field(line, "answer") != answeredEphemeral {
+		t.Errorf("bob: %v", line)
+	}
+	e.commands.attached = 2
+	e.press(t, pressIn{user: "U0IVAN", value: ack})
+	e.commands.err = &groups.RefusedError{Code: groups.CodeAlertGroupAttached, Number: 1288,
+		Related: &groups.GroupRef{Number: 1287}, Message: "#1288 follows #1287"}
+	if line := e.press(t, pressIn{user: "U0IVAN", value: ack}); field(line, "outcome") != outcomeRefused {
+		t.Errorf("ivan refused: %v", line)
+	}
+	got := e.ephemerals(t)
+	want := []string{"Acknowledged #1 and 1 attached Alert Group",
+		"Подтверждены: #1 и 2 присоединённые группы алертов",
+		"#1288 следует за #1287: действуйте в #1287 или сначала отсоедините её"}
+	if len(got) != len(want) {
+		t.Fatalf("answers %v", got)
+	}
+	for i, w := range want {
+		if got[i]["text"] != w {
+			t.Errorf("answer %d %v, want %q", i, got[i], w)
 		}
 	}
 }

@@ -515,7 +515,7 @@ func (d *dispatcher) followKeptBack(ctx context.Context, q Queries, m *Group, fr
 		if err != nil {
 			return 0, err
 		}
-		return 0, d.rerenderKept(ctx, q, changed, after)
+		return 0, d.rerenderQuietly(ctx, q, changed, after)
 	}
 	locked, err := lock(ctx, q, d.orgID, ids)
 	if err != nil {
@@ -559,7 +559,7 @@ func (d *dispatcher) followKeptBack(ctx context.Context, q Queries, m *Group, fr
 }
 
 // followWindows makes windows the windows that keep back the Alert Groups ids attached to m, which m's keep it back by
-// (C-37.FR-7), and returns them, locked after m, for the re-render of the time on their Root messages (rerenderKept).
+// (C-37.FR-7), and returns them, locked after m, for the re-render of the time on their Root messages (rerenderQuietly).
 // A window's end can change without its id changing. Also, attachedListed may already have set the new windows.
 func (d *dispatcher) followWindows(ctx context.Context, q Queries, m *Group, ids, windows []int64) ([]*Group, error) {
 	locked, err := lock(ctx, q, d.orgID, ids)
@@ -745,7 +745,7 @@ func causeOf(recorded []Recorded) MaintenanceCause {
 //   - the changes, as system transitions of the dispatcher with Muster as the actor;
 //   - the Alert Groups that stay kept back while the windows that keep them back changed — a window that started or
 //     stopped among them, or the end of one moved — rendered again without a lifecycle event, so that the time their
-//     Root messages show while kept back follows (rerenderKept), with the live-update hint of each.
+//     Root messages show while kept back follows (rerenderQuietly), with the live-update hint of each.
 //
 // An Alert Group already as decided is skipped, so a batch that runs twice records nothing more (ADR-0007).
 
@@ -938,7 +938,7 @@ func (s *Service) decideAll(ctx context.Context, q Queries, ids []int64, keep fu
 // that the rules now keep back by w, among others, records the Quiet maintenance_started naming w, as a system
 // transition, and is counted in muster_maintenance_kept_back_total by its Route once the transaction committed
 // (after); one that other windows already keep back takes the windows that keep it back now, without an entry, and
-// when they changed is rendered again with its live-update hint (rerenderKept). One that the rules would keep back only
+// when they changed is rendered again with its live-update hint (rerenderQuietly). One that the rules would keep back only
 // by other windows, those it passed while Urgent, say, since the rule of w does not hold for it, is left as it is:
 // only the start of a window that covers it makes it kept back. An attached Alert Group is not decided: the start of a
 // window on its own Route, Integrations or Teams keeps nothing back, and it follows its main Alert Group, which the
@@ -985,7 +985,7 @@ func (s *Service) startWindow(ctx context.Context, q Queries, w MaintenanceWindo
 			return 0, err
 		}
 	}
-	return len(starts) + batchOf(ctx).followed, s.d.rerenderKept(ctx, q, rerendered, after)
+	return len(starts) + batchOf(ctx).followed, s.d.rerenderQuietly(ctx, q, rerendered, after)
 }
 
 // followBatch prepares the following of the main Alert Groups of a batch (C-37.FR-3, FR-7): those that the batch
@@ -993,7 +993,7 @@ func (s *Service) startWindow(ctx context.Context, q Queries, w MaintenanceWindo
 // their windows now (followWindows). It reads and locks their attached Alert Groups once (attachedOfBatch), takes the
 // membership locks of all of them, shared, up front, the Routes' then the Teams' in id order, and returns ctx for the
 // changes, which carries the attached Alert Groups for following, with the Alert Groups to render again for their
-// windows (rerenderKept): the kept ones and their attached ones.
+// windows (rerenderQuietly): the kept ones and their attached ones.
 func (s *Service) followBatch(ctx context.Context, q Queries, changed []*Group, kept []decided) (context.Context,
 	[]*Group, error) {
 	mains := slices.Clone(changed)
@@ -1030,7 +1030,7 @@ func (s *Service) followBatch(ctx context.Context, q Queries, changed []*Group, 
 // it. A change of w, which stays active, releases only an Urgent Alert Group that every window keeping it back lets
 // through: one that the decision no longer keeps back for want of another window that stopped is left as it is, with
 // its windows, for the release row of that window, so that its maintenance_ended names that window and its cause. One
-// that stays kept back is rendered again with its live-update hint (rerenderKept) when its windows changed or the row
+// that stays kept back is rendered again with its live-update hint (rerenderQuietly) when its windows changed or the row
 // is window_changed, whose change of w's end the time on its Root messages follows. A row of the window left on an
 // Alert Group that is no longer kept back is removed, so that the walk ends. An attached Alert Group is not decided: it
 // follows its main Alert Group, released with it in its transaction (followKeptBack), and one listed here takes its
@@ -1089,7 +1089,7 @@ func (s *Service) releaseWindow(ctx context.Context, q Queries, w MaintenanceWin
 			return 0, err
 		}
 	}
-	return len(releases) + len(orphans) + batchOf(ctx).followed, s.d.rerenderKept(ctx, q, rerendered, after)
+	return len(releases) + len(orphans) + batchOf(ctx).followed, s.d.rerenderQuietly(ctx, q, rerendered, after)
 }
 
 // attachedListed makes each kept-back attached Alert Group that the release of a window lists take the windows of its
@@ -1120,17 +1120,13 @@ func (s *Service) attachedListed(ctx context.Context, q Queries, attached []*Gro
 	return orphans, nil
 }
 
-// rerenderKept runs the re-render step, without a lifecycle event and as a change of configuration, on the Alert
-// Groups kept, locked by the batch with their membership locks taken, which windows still keep back while the windows
-// that keep them back or the end of one changed (C-34.FR-11): delivery edits, Quietly, each Root message whose Desired
-// state the change changed — the time of the mark "In a Maintenance window until {time}" — and publishes nothing, as
-// for any change of a kept-back Alert Group, and leaves the others, whose hashes are unchanged. Nothing of the Alert
-// Groups changes, so nothing is saved and nothing is recorded in their Timelines but a Route template that failed for a
-// Root message it changed (recordFallbacks); each gets its live-update hint, whose page names its windows and their
-// ends. The attached Alert Groups that take their main Alert Group's windows are rendered so too (followWindows).
-func (d *dispatcher) rerenderKept(ctx context.Context, q Queries, kept []*Group, after *committed) error {
+// rerenderQuietly refreshes locked Alert Groups without a lifecycle event. A change of a Maintenance window
+// can change the time on a kept-back Root message (C-34.FR-11). A change of a main Alert Group's title changes
+// the lines of the Alert Groups attached to it (C-37.FR-10). Delivery edits only changed messages, Quietly.
+// Only a template failure on a changed message can add a Timeline entry. Each group gets a live-update hint.
+func (d *dispatcher) rerenderQuietly(ctx context.Context, q Queries, groups []*Group, after *committed) error {
 	now := d.clock.Now().UTC()
-	for _, g := range kept {
+	for _, g := range groups {
 		if d.rerender != nil {
 			failures, changed, err := d.render(ctx, q, g, System, nil, rendering{configuration: true}, after)
 			if err != nil {

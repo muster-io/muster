@@ -3515,6 +3515,9 @@ func (l *live) telegramThreads(t *testing.T) {
 	if n, err := l.svc.PrunePostCopies(ctx, l.business.Now().Add(48*time.Hour), 1000); err != nil || n != 0 {
 		t.Fatalf("pruned again %d %v", n, err)
 	}
+	t.Run("waiting reply against Attach", func(t *testing.T) {
+		l.waitingReplyAgainstAttach(t, w, dest)
+	})
 	t.Log("copy before, after and at once with the Publication, and found by the reply; the chain after " +
 		"telegram.copy_wait; the comment's copy; the lost Thread; the copies pruned after a day")
 }
@@ -3714,6 +3717,59 @@ func (l *live) templateMode(t *testing.T) {
 	if n := l.count(t, `SELECT count(*) FROM alerts WHERE labels->>'alertname' = 'MusterTemplateError'
 		AND labels->>'destination' = 'DSAAAAAAAAAATM' AND status = 'firing'`); n != 0 {
 		t.Errorf("MusterTemplateError still firing %d", n)
+	}
+
+	// Attach before the worker sees the Loud creation. In template mode the payload carries no line and the
+	// update template only reads the status, which does not change. The create request still has to be Quiet
+	// (.Notify false, .Mentions empty), including on recovery from Broken (C-37.FR-7, C-15.FR-3).
+	caller := l.alice
+	caller.Permissions = append(caller.Permissions, groups.PermissionAttach)
+	for _, name := range []string{"Pending", "Recovery"} {
+		l.rec.Reset()
+		if name == "Recovery" {
+			l.brk(t, dest)
+		}
+		l.fire(t, "tm-"+name, "Tm"+name+"/a")
+		waiting := l.group(t, "Tm"+name)
+		if got := l.entryOf(t, waiting, "created"); got != "loud/new_alert_group" {
+			t.Fatalf("%s creation %s", name, got)
+		}
+		if _, err := l.groups.Attach(ctx, caller, waiting, beta); err != nil {
+			t.Fatal(err)
+		}
+		if name == "Recovery" {
+			l.business.Advance(delivery.BrokenProbeInterval)
+		}
+		l.round(t, w)
+		creates := only(to(l.rec.Calls(), "DSAAAAAAAAAATM"), deliverytest.MethodPublish)
+		if len(creates) != 1 || creates[0].Webhook == nil || creates[0].Loudness != groups.Quiet ||
+			len(creates[0].Mentions) != 0 || len(creates[0].Targets) != 0 || l.state(t, waiting, dest) != "delivered" {
+			t.Errorf("%s: expected one Quiet template create without Mentions, got %d creates", name, len(creates))
+		}
+	}
+	// A status-independent update has the same hash on Resolve and Unresolve. The retry
+	// of create must still lose the late note and pick up the Route's loudness again.
+	l.exec(t, `UPDATE destinations SET webhook_template_config = $2 WHERE id = $1`, dest,
+		strings.Replace(cfg, ".AlertGroup.Status", ".AlertGroup.Number", 1))
+	l.rec.Reset()
+	l.rec.Script(deliverytest.MethodPublish, deliverytest.RetryAfter(30*time.Second, delivery.ScopeDestination))
+	l.fire(t, "tm-late", "TmLate/a")
+	reopened := l.group(t, "TmLate")
+	l.round(t, w)
+	l.resolve(t, reopened)
+	if !l.row(t, reopened, dest).late {
+		t.Fatal("no late note after Resolve")
+	}
+	if _, err := l.groups.Unresolve(ctx, l.alice, reopened); err != nil {
+		t.Fatal(err)
+	}
+	l.business.Advance(31 * time.Second)
+	l.round(t, w)
+	l.round(t, w)
+	creates := only(to(l.rec.Calls(), "DSAAAAAAAAAATM"), deliverytest.MethodPublish)
+	if len(creates) != 2 || creates[1].Loudness != groups.Loud || l.state(t, reopened, dest) != "delivered" ||
+		l.count(t, `SELECT count(*) FROM delivery_events WHERE destination_id = $1 AND kind = 'delivered_late'`, dest) != 0 {
+		t.Fatalf("expected one Loud retry after Unresolve, got %d creates", len(creates))
 	}
 	l.exec(t, `DELETE FROM route_destinations WHERE destination_id = $1`, dest)
 }

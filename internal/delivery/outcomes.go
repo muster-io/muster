@@ -142,10 +142,8 @@ func (w *Worker) raiser(org int64) *internalalerts.Raiser {
 	return internalalerts.NewRaiser(org, w.RunbookBase)
 }
 
-// plain completes a call whose markup the messenger rejected: resend makes the same call without markup, and a second
-// rejection is an unknown response.
-func plain(resend func() Outcome) Outcome {
-	out := resend()
+// plain handles the outcome of a resend without markup. A second rejection is an unknown response.
+func plain(out Outcome) Outcome {
 	if out.Kind == OutcomeMarkupRejected {
 		return Outcome{Kind: OutcomeUnknown, Error: outbound.Untrusted(failure(out, plainRejected)), Status: out.Status}
 	}
@@ -170,14 +168,19 @@ func (w *Worker) record(ctx context.Context, q queries, org int64, a attempt, c 
 			return true, err
 		}
 	}
-	if rejected != nil {
-		if err := RecordEvent(ctx, q, org, Event{At: w.Lease.Clocks.Business.Now().UTC(),
-			DestinationID: a.destination.ID, AlertGroupID: a.group(), StormID: a.storm(), Kind: EventMarkupRejected,
-			Error: rejected.Error}); err != nil {
-			return true, err
-		}
+	if err := w.recordMarkup(ctx, q, org, a, rejected); err != nil {
+		return true, err
 	}
 	return true, wipeSecrets(ctx, q, org, a.destination.ID, w.Lease.Clocks.Real.Now().UTC())
+}
+
+func (w *Worker) recordMarkup(ctx context.Context, q queries, org int64, a attempt, rejected *Outcome) error {
+	if rejected == nil {
+		return nil
+	}
+	return RecordEvent(ctx, q, org, Event{At: w.Lease.Clocks.Business.Now().UTC(),
+		DestinationID: a.destination.ID, AlertGroupID: a.group(), StormID: a.storm(), Kind: EventMarkupRejected,
+		Error: rejected.Error})
 }
 
 func (w *Worker) recordOutcome(ctx context.Context, q queries, org int64, a attempt, c Call, out Outcome,
@@ -195,7 +198,7 @@ func (w *Worker) recordOutcome(ctx context.Context, q queries, org int64, a atte
 		return w.delivered(ctx, q, org, a, c, out, now, logs)
 	case OutcomeRetryAfter:
 		until := retryAfterEnd(out, now)
-		ok, err := w.retry(ctx, q, org, a, until.Add(TokenMargin), false, out, now)
+		ok, err := w.retry(ctx, q, org, a, until.Add(TokenMargin), out, now)
 		if err != nil || !ok {
 			return ok, err
 		}
@@ -213,7 +216,7 @@ func (w *Worker) recordOutcome(ctx context.Context, q queries, org int64, a atte
 		return true, w.transient(ctx, q, org, a.destination, a.row.DestinationHealth == healthBroken, r.Attempts,
 			r.FirstFailedAt, out, now, logs)
 	case OutcomeFatal:
-		ok, err := w.retry(ctx, q, org, a, now, false, out, now)
+		ok, err := w.retry(ctx, q, org, a, now, out, now)
 		if err != nil || !ok {
 			return ok, err
 		}
@@ -231,7 +234,7 @@ func (w *Worker) recordOutcome(ctx context.Context, q queries, org int64, a atte
 			resolved:    a.row.GroupStatus == string(groups.StatusResolved),
 			republished: a.row.RepublishedAfterDelete}, now)
 	case OutcomeThreadLost:
-		return w.retry(ctx, q, org, a, now.Add(TransientFirstStep), false, out, now)
+		return w.retry(ctx, q, org, a, now.Add(TransientFirstStep), out, now)
 	case OutcomeEditWindowClosed:
 		if a.publication || a.republish || a.finalReply {
 			return w.notDelivered(ctx, q, org, a, out, now, logs)
@@ -312,7 +315,7 @@ func (w *Worker) delivered(ctx context.Context, q queries, org int64, a attempt,
 		Version: a.row.DesiredVersion, Hash: a.row.DesiredHash, MessageID: nonEmpty(out.MessageID),
 		MessageUrl: nonEmpty(out.MessageURL), ThreadRef: nonEmpty(out.ThreadRef), Published: a.publication,
 		Replayed: a.replayed(out), PossibleDuplicate: duplicate, ResponseValues: valuesJSON(out.Values),
-		ButtonKeyID: nonEmpty(key), ActualStatus: nonEmpty(a.message.Colour), Now: now})
+		ButtonKeyID: nonEmpty(key), ActualStatus: nonEmpty(shownStatus(a.message)), Now: now})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -416,11 +419,12 @@ func (w *Worker) markPublished(groupID int64, at time.Time, startsChains bool) f
 	}
 }
 
-// retry records an outcome of the attempt a retried at at; ok is false when the lease went to another replica.
-func (w *Worker) retry(ctx context.Context, q queries, org int64, a attempt, at time.Time, counted bool, out Outcome,
+// retry schedules another attempt without charging the retry budget. An empty outcome cancels a prepared call
+// and preserves any previous failure, so a later resolve still sees it. It returns false on lease loss.
+func (w *Worker) retry(ctx context.Context, q queries, org int64, a attempt, at time.Time, out Outcome,
 	now time.Time) (bool, error) {
 	_, err := q.RecordDeliveryRetry(ctx, dbgen.RecordDeliveryRetryParams{OrgID: org, ID: a.row.ID,
-		Owner: w.Lease.Owner, At: at, Counted: counted, KeepStarted: a.keepStarted(out),
+		Owner: w.Lease.Owner, At: at, Cancelled: out.Kind == "", KeepStarted: a.keepStarted(out),
 		ErrorClass: nonEmpty(errorClass(out.Kind)), Error: nonEmpty(string(out.Error)), Now: now})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -616,10 +620,36 @@ func (w *Worker) recordReply(ctx context.Context, q queries, org int64, a replyA
 			return false, err
 		}
 	}
-	if rejected == nil {
-		return ended, nil
+	return ended, w.replyMarkup(ctx, q, org, a, rejected)
+}
+
+// A dropped reply cannot be sent again, but the messenger already reported these refusals.
+// Leave the reply alone and only invalidate the target that actually disappeared.
+func (w *Worker) recordRefusals(ctx context.Context, org int64, a replyAttempt, rejected, lost *Outcome) error {
+	if lost == nil && rejected == nil {
+		return nil
 	}
-	return ended, RecordEvent(ctx, q, org, Event{At: w.Lease.Clocks.Business.Now().UTC(),
+	return w.Store.inTx(ctx, func(q queries) error {
+		if lost != nil {
+			th, err := lockThread(ctx, q, org, a)
+			if err != nil {
+				return err
+			}
+			if th.ThreadState == threadAttached || th.ThreadChainLastID.String == a.row.ThreadChainLastID.String {
+				if err := w.recordThread(ctx, q, org, a, th, *lost, lost, w.Lease.Clocks.Business.Now().UTC()); err != nil {
+					return err
+				}
+			}
+		}
+		return w.replyMarkup(ctx, q, org, a, rejected)
+	})
+}
+
+func (w *Worker) replyMarkup(ctx context.Context, q queries, org int64, a replyAttempt, rejected *Outcome) error {
+	if rejected == nil {
+		return nil
+	}
+	return RecordEvent(ctx, q, org, Event{At: w.Lease.Clocks.Business.Now().UTC(),
 		DestinationID: a.destination.ID, AlertGroupID: &a.row.AlertGroupID, Kind: EventMarkupRejected,
 		Error: rejected.Error, Detail: map[string]any{"kind": kindReply}})
 }

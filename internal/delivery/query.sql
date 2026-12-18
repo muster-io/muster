@@ -127,7 +127,7 @@ DO UPDATE SET updated_at = deliveries.updated_at,
                                         FROM jsonb_array_elements(excluded.entries) AS e
                                         WHERE NOT deliveries.entries @> jsonb_build_array(e.value - 'severity_condition')),
                                        '[]'::jsonb)
-RETURNING id, desired_version, desired_hash, thread_batch_until, state, held_by_storm_id,
+RETURNING id, desired_version, desired_hash, thread_batch_until, state, held_by_storm_id, late_note,
           (xmax = 0)::boolean AS inserted, (published_at IS NULL)::boolean AS unpublished;
 
 -- SetDesired stores a new Desired state: the next version, its text, payload and hash, the key that signed its
@@ -497,7 +497,8 @@ RETURNING d.id, d.next_attempt_at, d.last_delivered_at;
 -- webhook in the template mode the values extracted from its responses — its notes, its Destination with its health
 -- and, for Telegram, its channel and discussion group, and its Alert Group, or its Storm for a Storm summary, whose
 -- Alert Group fields are empty, with whether the Alert Group still waits for its first Publication to be marked
--- (C-17.FR-1) and whether a Maintenance window keeps it back (C-34.FR-11) — read from the Alert Group without a lock,
+-- (C-17.FR-1), whether it is attached (C-37.FR-7) and whether a Maintenance window keeps it back (C-34.FR-11) —
+-- read from the Alert Group without a lock,
 -- so possibly from before a change that committed while this waited for the delivery's lock — and whether one holds
 -- the delivery (held_by_maintenance), read as locked. A bridge's Root message also brings its
 -- Thread anchor, the status it shows, whether it is past its edit window and the start of a republication past it
@@ -519,12 +520,22 @@ SELECT d.id, coalesce(d.alert_group_id, 0)::bigint AS alert_group_id, d.storm_id
        coalesce(g.public_id, '')::text AS alert_group_public_id, coalesce(g.number, 0)::bigint AS number,
        coalesce(g.status, '')::text AS group_status, coalesce(g.created_at, d.created_at)::timestamptz AS group_created_at,
        g.resolved_at AS group_resolved_at, (g.id IS NOT NULL AND g.first_published_at IS NULL)::boolean AS group_unpublished,
-       coalesce(g.kept_back, false)::boolean AS group_kept_back
+       coalesce(g.kept_back, false)::boolean AS group_kept_back, g.attached_to_id
 FROM deliveries d
 JOIN destinations ds ON ds.org_id = d.org_id AND ds.id = d.destination_id
 LEFT JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 WHERE d.org_id = @org_id AND d.id = @id AND d.lease_owner = @owner::text AND d.lease_until > @now::timestamptz
 FOR NO KEY UPDATE OF d;
+
+-- GetPublicationState checks the lease, the loudness, the effective late note and whether to stop a new message.
+-- Apply the same condition as publicationNotes, including on old rows with a stale late_note after Reopen. Read the
+-- Alert Group itself: a template-mode request need not change at all on Attach (C-15.FR-3, C-37.FR-7).
+-- name: GetPublicationState :one
+SELECT g.attached_to_id, (g.kept_back OR d.held_by_maintenance)::boolean AS kept_back, d.publication_loud,
+       (d.late_note AND g.status = 'resolved' AND g.resolved_at IS NOT NULL)::boolean AS late_note
+FROM deliveries d
+JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
+WHERE d.org_id = @org_id AND d.id = @id AND d.lease_owner = @owner::text AND d.lease_until > @now::timestamptz;
 
 -- RenewDeliveryLease extends the lease of a delivery this replica holds before its call, so that the call is made
 -- under a whole lease.
@@ -570,14 +581,22 @@ SELECT pg_try_advisory_xact_lock_shared(@lock_class::int, hashint8(@connection_i
 -- for an adapter whose messenger keeps idempotency keys (C-22.FR-6), the start of an earlier attempt of the same
 -- Publication is kept: it dates a Publication the messenger replays, and its retry records a possible duplicate only
 -- when the answer is not replayed.
--- name: StartPublication :exec
+-- On its first turn (@waiting), start only if the release mark still agrees with preparation. A window
+-- may have both started and ended in the meantime. The release must still recognize a Publication that has not
+-- started and set its mark and loudness (C-34.FR-18). Guard on the delivery row that release updates. Check
+-- attachment, loudness and the late note in a separate statement after this UPDATE has acquired its lock (GetPublicationState).
+-- name: StartPublication :execrows
 UPDATE deliveries
 SET publication_started_at = CASE
                                  WHEN @keep::boolean THEN coalesce(publication_started_at, @now::timestamptz)
                                  ELSE @now::timestamptz
                              END,
     updated_at             = @now::timestamptz
-WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text;
+WHERE deliveries.org_id = @org_id AND deliveries.id = @id AND deliveries.lease_owner = @owner::text
+  AND (NOT @waiting::boolean OR
+       (lease_until > @real_now::timestamptz AND state = 'pending' AND NOT desired_retire
+        AND NOT held_by_maintenance AND held_by_storm_id IS NULL
+        AND published_after_maintenance_at IS NOT DISTINCT FROM sqlc.narg('published_after')::timestamptz));
 
 -- StartRepublication records, before the call, that a republication past a bridge's edit window started (C-22.FR-6,
 -- FR-9), as StartPublication does with @keep for a first Publication: the start of an earlier attempt of the same
@@ -762,6 +781,7 @@ WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text;
 -- edit window is kept by @keep_started alone (C-22.FR-9): unlike publication_started_at, it is not kept for a published
 -- row, since only the attempts of a republication set it. A Publication that a Maintenance window held while it was in
 -- flight stays held, due at 'infinity', until the release (C-34.FR-11). No row when the lease went to another replica.
+-- Cancelling a prepared call (@cancelled) leaves the previous error for SettleResolvedPublication (C-11.FR-11).
 -- name: RecordDeliveryRetry :one
 UPDATE deliveries
 SET next_attempt_at          = CASE WHEN held_by_maintenance THEN 'infinity'::timestamptz ELSE @at::timestamptz END,
@@ -775,8 +795,8 @@ SET next_attempt_at          = CASE WHEN held_by_maintenance THEN 'infinity'::ti
                                    ELSE publication_started_at
                                END,
     republication_started_at = CASE WHEN @keep_started::boolean THEN republication_started_at END,
-    last_error_class         = sqlc.narg('error_class')::text,
-    last_error               = sqlc.narg('error')::text,
+    last_error_class         = CASE WHEN @cancelled::boolean THEN last_error_class ELSE sqlc.narg('error_class')::text END,
+    last_error               = CASE WHEN @cancelled::boolean THEN last_error ELSE sqlc.narg('error')::text END,
     lease_owner              = NULL,
     lease_until              = NULL,
     updated_at               = @now
@@ -868,6 +888,21 @@ WHERE org_id = @org_id AND id = @id AND state NOT IN ('withheld', 'deleted_in_me
 UPDATE thread_replies
 SET state = 'dropped', lease_owner = NULL, lease_until = NULL
 WHERE org_id = @org_id AND delivery_id = @delivery_id AND state IN ('collecting', 'pending');
+
+-- DropOnAttach runs after EnsureDelivery locked the delivery. End its batching window and drop its waiting replies
+-- in the transaction of Attach, before a Detach could make them eligible again (C-37.FR-7, FR-10). Earlier replies
+-- of Attach and Detach still go out unless a Maintenance window keeps it back (C-34.FR-11). The worker settles
+-- Pages whose last reply this drops through ListEndedPages.
+-- name: DropOnAttach :exec
+WITH reset AS (
+    UPDATE deliveries d
+    SET thread_batch_until = NULL
+    WHERE d.org_id = @org_id AND d.id = @delivery_id AND d.thread_batch_until IS NOT NULL
+)
+UPDATE thread_replies r
+SET state = 'dropped', lease_owner = NULL, lease_until = NULL
+WHERE r.org_id = @org_id AND r.delivery_id = @delivery_id AND r.state IN ('collecting', 'pending')
+  AND (@kept_back::boolean OR r.event NOT IN ('attached', 'detached'));
 
 -- DropPageReplies drops the Thread replies of Pages of a delivery that are still to be sent, which wait for a Root
 -- message whose Publication ended Not delivered (C-32.FR-10), and returns their Pages; the other replies keep waiting
@@ -1091,10 +1126,11 @@ JOIN thread_replies r ON r.org_id = d.org_id AND r.delivery_id = d.id
 WHERE r.org_id = @org_id AND r.id = @id AND d.org_id = @org_id
 FOR NO KEY UPDATE OF d;
 
--- GetLeasedReply reads, and locks, a Thread reply whose lease this replica still holds at the real time now, with its
+-- GetLeasedReply reads without locking a Thread reply whose lease this replica still holds at the real time now, with its
 -- delivery's Root message, its Thread and the start of its Publication, for an outgoing webhook in the template mode
 -- the latest Desired state, the values extracted so far and whether "open thread" ran, its Destination with, for
--- Telegram, its channel and discussion group, its Alert Group and the language of its Route.
+-- Telegram, its channel and discussion group, its Alert Group, whether that is attached to a main Alert Group, whose
+-- Thread replies but those of Attach and Detach are dropped (C-37.FR-7, FR-10), and the language of its Route.
 -- name: GetLeasedReply :one
 SELECT r.id, r.delivery_id, r.alert_group_id, r.event, r.event_seqs, r.loudness, r.mentions, r.fingerprints,
        r.attempts, d.message_id, d.thread_state, d.thread_anchor_id, d.thread_chain_last_id, d.republished_after_delete,
@@ -1102,27 +1138,34 @@ SELECT r.id, r.delivery_id, r.alert_group_id, r.event, r.event_seqs, r.loudness,
        ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name AS destination_name,
        ds.type AS destination_type, ds.connection_id, ds.telegram_channel_chat_id, ds.telegram_discussion_chat_id,
        g.public_id AS alert_group_public_id, g.number, g.title, g.status, g.urgent,
-       rt.language, r.page_id, r.paged_user_ids, r.page_source
+       rt.language, r.page_id, r.paged_user_ids, r.page_source,
+       (g.attached_to_id IS NOT NULL)::boolean AS attached
 FROM thread_replies r
 JOIN deliveries d ON d.org_id = r.org_id AND d.id = r.delivery_id
 JOIN destinations ds ON ds.org_id = r.org_id AND ds.id = r.destination_id
 JOIN alert_groups g ON g.org_id = r.org_id AND g.id = r.alert_group_id
 JOIN routes rt ON rt.org_id = r.org_id AND rt.id = g.route_id
-WHERE r.org_id = @org_id AND r.id = @id AND r.lease_owner = @owner::text AND r.lease_until > @now::timestamptz
-FOR UPDATE OF r;
+WHERE r.org_id = @org_id AND r.id = @id AND r.lease_owner = @owner::text AND r.lease_until > @now::timestamptz;
 
--- RenewReplyLease extends the lease of a Thread reply this replica holds before its call.
--- name: RenewReplyLease :exec
+-- RenewReplyLease locks and rechecks the reply after any Telegram copy and delivery locks, before taking tokens.
+-- name: RenewReplyLease :execrows
 UPDATE thread_replies
 SET lease_until = @lease_until::timestamptz
-WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text;
+WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text AND lease_until > @now::timestamptz;
 
--- RenewHeldReplyLease renews the lease of a prepared Thread reply whose call gets its turn late in a round, as
--- RenewHeldDeliveryLease does; no row when it ran out meanwhile, and the reply is then not sent.
+-- RenewHeldReplyLease checks and renews a prepared Thread reply's lease on every turn. Attach or a Maintenance
+-- window can drop a reply and end its lease even when it had plenty of time left.
 -- name: RenewHeldReplyLease :execrows
 UPDATE thread_replies
 SET lease_until = @lease_until::timestamptz
 WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text AND lease_until > @now::timestamptz;
+
+-- DropLeasedReply drops a Thread reply this replica leased and will not send: its Alert Group was attached meanwhile
+-- (C-37.FR-7, FR-10).
+-- name: DropLeasedReply :exec
+UPDATE thread_replies
+SET state = 'dropped', lease_owner = NULL, lease_until = NULL
+WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text;
 
 -- RescheduleReply releases a Thread reply that waits for its limiter tokens until @at.
 -- name: RescheduleReply :exec
@@ -1739,12 +1782,12 @@ WHERE d.org_id = @org_id AND d.destination_id = @destination_id AND d.state = 'p
   AND g.status <> 'resolved';
 
 -- RecoverPublished makes the published Root messages of a recovered Destination due now: one edit to the current
--- state each (C-11.FR-19).
+-- state each (C-11.FR-19), except a new Publication past an edit window that Maintenance holds (C-34.FR-11).
 -- name: RecoverPublished :exec
 UPDATE deliveries
 SET next_attempt_at = @now, updated_at = @now
 WHERE org_id = @org_id AND destination_id = @destination_id AND state = 'pending' AND published_at IS NOT NULL
-  AND held_by_storm_id IS NULL;
+  AND held_by_storm_id IS NULL AND NOT held_by_maintenance;
 
 -- ListDestinationHealth lists the health of each Destination that is not deleted, for muster_destination_broken.
 -- name: ListDestinationHealth :many
@@ -2313,8 +2356,9 @@ UPDATE deliveries
 SET state = 'withheld', desired_retire = false, lease_owner = NULL, lease_until = NULL, updated_at = @now
 WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text;
 
--- HoldLeased holds a leased delivery without a Root message whose Alert Group @alert_group_id a Maintenance window
--- keeps back, so that its Publication waits, pending and due at 'infinity', for the release (C-34.FR-11): a delivery
+-- HoldLeased holds a new message whose Alert Group @alert_group_id a Maintenance window keeps back, pending and
+-- due at 'infinity', for the release (C-34.FR-11). A published Root message past its bridge's edit window keeps
+-- that flag, so the release follows the same rule even if the bridge's info is unavailable. It also holds a delivery
 -- that no change of its Desired state held, such as one published afresh in a Destination its Route joined, or one the
 -- worker read as kept back. It reads kept_back again, under a lock of the Alert Group FOR SHARE taken before the
 -- delivery's (the materialized CTE, which the update of the delivery waits for), in a transaction of its own that
@@ -2335,6 +2379,7 @@ WITH g AS MATERIALIZED (
 )
 UPDATE deliveries d
 SET held_by_maintenance = k.kept,
+    past_edit_window    = d.past_edit_window OR @past_edit_window::boolean,
     next_attempt_at     = CASE
                               WHEN k.kept THEN 'infinity'::timestamptz
                               ELSE least(d.next_attempt_at, @now::timestamptz)

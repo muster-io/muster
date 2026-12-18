@@ -328,6 +328,28 @@ func TestForStatus(t *testing.T) {
 	}
 }
 
+// TestNoAttachButton is C-37.FR-1 for the buttons: a messenger has no button for Attach or Detach — no status offers
+// one, whatever its Snooze durations, and neither Command has a code an action id could carry, so no action id names
+// one.
+func TestNoAttachButton(t *testing.T) {
+	for _, status := range []string{"firing", "acknowledged", "snoozed", "resolved"} {
+		for _, n := range []int{0, 3} {
+			for _, b := range buttons.ForStatus(status, n) {
+				if b.Command == "attach" || b.Command == "detach" {
+					t.Errorf("%s offers %s", status, b.Command)
+				}
+			}
+		}
+	}
+	k := active(t, 'a')
+	for _, cmd := range []string{"attach", "detach"} {
+		if id, _, err := buttons.Sign(k, buttons.Action{Subject: buttons.SubjectRoot,
+			PublicID: "AGAAAAAAAAAAAA", Command: cmd}); err == nil || id != "" {
+			t.Errorf("an action id of %s: %q, %v", cmd, id, err)
+		}
+	}
+}
+
 // TestPresetActionIDs: the action id of a preset button of a Root message and of a test message keeps the layout and
 // the 64-byte bound, and verifies to the same Snooze with the preset's argument; the action ids of the two presets
 // and of a duration differ.

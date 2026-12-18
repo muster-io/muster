@@ -15,8 +15,10 @@ import (
 )
 
 // followState is what following compares before and after a change of an Alert Group: its status, Owner and Snooze
-// end, which its attached Alert Groups take (C-37.FR-5), and the main Alert Group it is attached to itself, 0 for none.
+// end, which its attached Alert Groups take (C-37.FR-5), the title their Root messages name (FR-10) and the main
+// Alert Group it is attached to itself, 0 for none.
 type followState struct {
+	title      string
 	status     Status
 	owner      int64
 	until      time.Time
@@ -25,7 +27,7 @@ type followState struct {
 }
 
 func followStateOf(g *Group) followState {
-	s := followState{status: g.Status, noEnd: g.SnoozeNoEnd}
+	s := followState{title: g.Title, status: g.Status, noEnd: g.SnoozeNoEnd}
 	if g.OwnerUserID != nil {
 		s.owner = *g.OwnerUserID
 	}
@@ -58,7 +60,7 @@ func endsAttachment(g *Group, before followState) int64 {
 
 // follow applies the change of the main Alert Group m, whose state before it was before, to the Alert Groups attached
 // to it, after the change was recorded and saved, in its transaction (C-37.FR-3, FR-5, FR-6), when it changed m's
-// status, Owner or Snooze end. They are read under m's lock, which every Attach and Detach of one of them takes first,
+// status, Owner, Snooze end or title. They are read under m's lock, which every Attach and Detach of one takes first,
 // and locked after it by id. While m is not resolved each takes its new status (followChange); resolved by a person,
 // each is resolved with it (resolvedWith); resolved by the system, each, which still has firing Alerts, is detached
 // (detachedBySystem) and m records alert_group_detached for them. The entries of following name the person behind the
@@ -67,8 +69,9 @@ func endsAttachment(g *Group, before followState) int64 {
 // was have nothing to follow, and read nothing.
 func (d *dispatcher) follow(ctx context.Context, q Queries, m *Group, before followState, c *change, actor Actor,
 	after *committed) error {
+	same := before.same(followStateOf(m))
 	if before.attachedTo != 0 || m.AttachedToID != nil || before.status == "" || before.status == StatusResolved ||
-		before.same(followStateOf(m)) {
+		(same && before.title == m.Title) {
 		return nil
 	}
 	ids, err := q.ListAttachedGroups(ctx, dbgen.ListAttachedGroupsParams{OrgID: d.orgID, ID: m.ID})
@@ -81,6 +84,16 @@ func (d *dispatcher) follow(ctx context.Context, q Queries, m *Group, before fol
 	locked, err := lock(ctx, q, d.orgID, ids)
 	if err != nil {
 		return err
+	}
+	if same {
+		// Only the title changed. Refresh the lines without recording a status change (C-37.FR-10).
+		var lines []*Group
+		for _, id := range ids {
+			if g := locked[id]; g != nil && followsMain(g, m) == nil {
+				lines = append(lines, g)
+			}
+		}
+		return d.rerenderQuietly(ctx, q, lines, after)
 	}
 	reason, now, cause := mainReason(c, m), d.clock.Now().UTC(), causedBy(actor)
 	var detached []int64
@@ -103,12 +116,17 @@ func (d *dispatcher) follow(ctx context.Context, q Queries, m *Group, before fol
 		default:
 			t = detachedBySystem{main: m, now: now}
 		}
+		seq := g.EventSeq
 		err := d.dispatch(ctx, q, g, System, t, after)
 		if errors.Is(err, errNotDue) {
 			continue
 		}
 		if err != nil {
 			return err
+		}
+		if g.EventSeq != seq {
+			// It took the change: the answer to the press of a Command says so (C-37.FR-11).
+			followedOne(ctx)
 		}
 		if _, ok := t.(detachedBySystem); ok {
 			detached = append(detached, g.ID)

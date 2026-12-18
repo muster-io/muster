@@ -76,6 +76,29 @@ func (r *Renderer) frame(src *Source, lang string, sign bool, layout LayoutSetti
 	return m, keyID
 }
 
+// attachedLine is the Root message of the attached Alert Group src in markup (C-37.FR-10), without fields, text,
+// labels, Alerts, footer or buttons, whatever its status, and without its Route's templates or layout. In a messenger
+// it is one line, "Attached to #{M} {title}" in lang, linked to the main Alert Group's page, with neither its own
+// heading nor its status nor a colour of one, so that the status it follows changes nothing there and edits nothing
+// (C-37.FR-7). In CommonMark, a bridge's, it also has what the `layout` of the Bridge protocol requires — its number,
+// title and status, as its heading, colour and word — with the line as its one notice and "Open #{M} in Muster" as its
+// one link (HasLayout, C-29.FR-8, journal D764), so a bridge's Root message follows the status.
+func (r *Renderer) attachedLine(src *Source, lang string, markup Markup) Message {
+	m := src.AttachedTo
+	number := strconv.FormatInt(m.Number, 10)
+	title := strings.Join(strings.Fields(Value(m.Title)), " ")
+	line := T(lang, "notice.attachedTo", Args{"number": number, "title": title})
+	if markup != MarkupCommonMark {
+		return Message{Kind: KindRoot, Language: lang, TimeZone: src.TimeZone,
+			Links: []Link{{Text: line, URL: r.GroupURL(m.PublicID)}}, Buttons: []Button{}, Attached: true}
+	}
+	return Message{Kind: KindRoot, Language: lang, TimeZone: src.TimeZone, Colour: src.Status,
+		Heading:    &Heading{Number: src.Number, Title: Value(src.Title), URL: r.GroupURL(src.PublicID)},
+		StatusWord: T(lang, "status."+src.Status, nil), Notices: []string{line},
+		Links:   []Link{{Text: T(lang, "link.openMain", Args{"number": number}), URL: r.GroupURL(m.PublicID)}},
+		Buttons: []Button{}, Attached: true}
+}
+
 // messageLinks are the links of the Root message of src (C-12.FR-9): "Open in Muster", then with others the links of
 // the Alert Group, which a layout may hide (C-38.FR-2).
 func (r *Renderer) messageLinks(src *Source, lang string, others bool) []Link {
@@ -125,10 +148,14 @@ func PresetLabel(lang string, argument int, workdayStart, weekStart string) stri
 	return ""
 }
 
-// notices are the notices of reference.md that apply to src (item 6): still firing after a manual resolve,
-// Unclaimed and the Reopen count. Delivery adds the late, deleted and final notes at call time.
+// notices are the notices of reference.md that apply to src (item 6): resolved with its main Alert Group
+// (C-37.FR-6), still firing after a manual resolve, Unclaimed, the Reopen count and, on an open main Alert Group, the
+// Alert Groups attached to it (C-37.FR-11). Delivery adds the late, deleted and final notes at call time.
 func notices(src *Source, lang string) []string {
 	var out []string
+	if src.Status == ColourResolved && src.ResolvedWith != 0 {
+		out = append(out, T(lang, "notice.resolvedWith", Args{"number": strconv.FormatInt(src.ResolvedWith, 10)}))
+	}
 	if src.Status == ColourResolved && src.ResolvedByKind == "user" && src.FiringCount > 0 {
 		out = append(out, N(lang, "notice.stillFiring", src.FiringCount, nil))
 	}
@@ -138,7 +165,32 @@ func notices(src *Source, lang string) []string {
 	if src.ReopenCount > 0 {
 		out = append(out, T(lang, "notice.reopened", Args{"count": strconv.FormatInt(src.ReopenCount, 10)}))
 	}
+	if line := attachedGroups(src, lang); line != "" {
+		out = append(out, line)
+	}
 	return out
+}
+
+// AttachedListed is how many numbers the line of a main Alert Group lists before "+{K} more" (C-37.FR-11).
+const AttachedListed = 5
+
+// attachedGroups is the line of the open main Alert Group src, "Attached: #1288, #1290", with at most AttachedListed
+// numbers and then "+{K} more", without links (C-37.FR-11); empty when nothing is attached to it, and for a resolved
+// one, whose resolve ended every attachment in its transaction (C-37.FR-6).
+func attachedGroups(src *Source, lang string) string {
+	if src.Status == ColourResolved || src.AttachedCount == 0 || len(src.AttachedNumbers) == 0 {
+		return ""
+	}
+	listed := src.AttachedNumbers[:min(len(src.AttachedNumbers), AttachedListed)]
+	numbers := make([]string, len(listed))
+	for i, n := range listed {
+		numbers[i] = "#" + strconv.FormatInt(n, 10)
+	}
+	joined := strings.Join(numbers, ", ")
+	if more := src.AttachedCount - int64(len(listed)); more > 0 {
+		return N(lang, "notice.attachedGroupsMore", more, Args{"numbers": joined})
+	}
+	return T(lang, "notice.attachedGroups", Args{"numbers": joined})
 }
 
 // footer is item 7 (C-29.FR-1): before an acknowledgement the Assignees, each with the owning Team of their chain —

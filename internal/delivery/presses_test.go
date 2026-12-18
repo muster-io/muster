@@ -1096,3 +1096,40 @@ func TestSlackTestDestination(t *testing.T) {
 		t.Errorf("a failed read = %v, %v", ok, err)
 	}
 }
+
+// TestPressTexts are the answers to a press that the four adapters share: with attached Alert Groups that followed the
+// Command, "Acknowledged #1287 and 1 attached Alert Group", a Takeover's own word, in the language given; without, "Done:
+// {command}" (C-37.FR-11); a refusal alert_group_attached in that language, any other refusal by its detail
+// (C-37.FR-9).
+func TestPressTexts(t *testing.T) {
+	res := groups.Result{Group: groups.View{Number: 1287}, Attached: 1}
+	for _, c := range []struct {
+		lang, command string
+		res           groups.Result
+		want          string
+	}{
+		{"en", buttons.CommandAcknowledge, res, "Acknowledged #1287 and 1 attached Alert Group"},
+		{"ru", buttons.CommandAcknowledge, res, "Подтверждены: #1287 и 1 присоединённая группа алертов"},
+		{"en", buttons.CommandAcknowledge, groups.Result{Group: groups.View{Number: 1287}, Attached: 2,
+			Takeover: true}, "Took over #1287 and 2 attached Alert Groups"},
+		{"en", buttons.CommandResolve, groups.Result{Group: groups.View{Number: 1287}}, "Done: Resolve"},
+	} {
+		if got := delivery.DoneText(c.lang, c.command, c.res); got != c.want {
+			t.Errorf("%s %s %+v = %q", c.lang, c.command, c.res, got)
+		}
+	}
+	attached := &groups.RefusedError{Code: groups.CodeAlertGroupAttached, Number: 1288,
+		Related: &groups.GroupRef{Number: 1287}, Message: "#1288 follows #1287; act on #1287, or detach it first"}
+	for lang, want := range map[string]string{
+		"en": "#1288 follows #1287; act on #1287, or detach it first",
+		"ru": "#1288 следует за #1287: действуйте в #1287 или сначала отсоедините её",
+	} {
+		if got := delivery.RefusalText(lang, attached); got != want {
+			t.Errorf("%s = %q", lang, got)
+		}
+	}
+	if got := delivery.RefusalText("ru", &groups.RefusedError{Code: groups.CodeAlreadyResolved,
+		Message: "already resolved"}); got != "Already resolved." {
+		t.Errorf("another refusal = %q", got)
+	}
+}

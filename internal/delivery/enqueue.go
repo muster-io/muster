@@ -67,10 +67,13 @@ type Row struct {
 // back (publication.go, C-34.FR-17 to FR-19): firing, it is the Thread reply "The Maintenance window ended: still
 // firing, {N} alerts" of an Alert Group published before the window, whose Root messages are updated, and the
 // Publication of one never published, which is no row of this table; acknowledged, snoozed or resolved, its Root
-// messages are updated or it is published Quietly. The five events of Attach and Detach (C-37.FR-15) show nothing of
-// their own until the line of an attached Alert Group and its Thread replies come (S-205); the Root messages still
-// follow the status an Attach changes, as they follow any Desired state. Whether a Publication or a Thread reply of a
-// row is Loud is the event's (Row).
+// messages are updated or it is published Quietly. The five events of Attach and Detach are those of C-37.FR-15:
+// attached edits the Root messages of the Alert Group to its line and replies in its Thread, detached edits them back
+// to its status and replies, status_followed updates its line — on a resolve, the Root message of its resolved status
+// — and alert_group_attached and alert_group_detached update the line "Attached: …" of the main Alert Group, whose
+// Thread stays for the problem itself (C-37.FR-10, FR-11). Every other event of an Alert Group attached before or after
+// its change (Rendering.Attached) shows only as an update of its line, its Thread replies dropped (C-37.FR-7). Whether
+// a Publication or a Thread reply of a row is Loud is the event's (Row).
 var Table = []Row{
 	{groups.EventCreated, groups.VariantAny, FormPublication},
 	{groups.EventAlertsAdded, groups.VariantFiring, FormReply},
@@ -121,11 +124,11 @@ var Table = []Row{
 	{groups.EventReminderAnswered, groups.VariantAny, FormNothing},
 	{groups.EventAutoUnacknowledged, groups.VariantAny, FormReply},
 	{groups.EventNoticesMissed, groups.VariantAny, FormReply},
-	{groups.EventAttached, groups.VariantAny, FormNothing},
-	{groups.EventAlertGroupAttached, groups.VariantAny, FormNothing},
-	{groups.EventStatusFollowed, groups.VariantAny, FormNothing},
-	{groups.EventDetached, groups.VariantAny, FormNothing},
-	{groups.EventAlertGroupDetached, groups.VariantAny, FormNothing},
+	{groups.EventAttached, groups.VariantAny, FormReplyAndUpdate},
+	{groups.EventAlertGroupAttached, groups.VariantAny, FormUpdate},
+	{groups.EventStatusFollowed, groups.VariantAny, FormUpdate},
+	{groups.EventDetached, groups.VariantAny, FormReplyAndUpdate},
+	{groups.EventAlertGroupDetached, groups.VariantAny, FormUpdate},
 }
 
 // EventRow is a row of the Loud/Quiet table of delivery events (reference.md, Loud and Quiet): what delivery
@@ -699,11 +702,11 @@ func heldBack(r groups.Rendering, created bool, t target) bool {
 	return t.had == nil || !t.had.Delivered || ended(t.had.State)
 }
 
-// startsMaintenance reports whether the rendering records maintenance_started: Maintenance windows start to keep the
-// Alert Group back with it, so that the Thread replies queued before and still to be sent are dropped (C-34.FR-11).
-func startsMaintenance(r groups.Rendering) bool {
+// records reports whether this change records the event, as distinct from a later change while the Alert Group
+// stays attached or kept back.
+func records(r groups.Rendering, event groups.Event) bool {
 	return slices.ContainsFunc(r.Events, func(e groups.Recorded) bool {
-		return e.Event == groups.EventMaintenanceStarted
+		return e.Event == event
 	})
 }
 
@@ -881,7 +884,9 @@ type enqueueing struct {
 // enqueue sets the Desired state of the Alert Group in one Destination and queues its Thread replies; while the
 // Destination is Broken, while a Storm holds the delivery, while Maintenance windows keep the Alert Group back, or once
 // the delivery ended, they are created dropped (C-11.FR-6, FR-13, FR-19, C-34.FR-11): a reply due while it is kept
-// back is dropped, not delayed, and its Timeline has the story. A delivery the rendering creates outside the creation
+// back is dropped, not delayed, and its Timeline has the story; so is each reply of an attached Alert Group but those of
+// Attach and Detach, and those are queued for a change its release follows (splitReplies). A delivery the rendering
+// creates outside the creation
 // of the Alert Group has none, nor has one without a Root message the Thread reply of a release: its Publication
 // shows the current state. An Urgent Alert Group that a Storm holds is
 // released at once. While it is kept back, a delivery without a Root message is held (held_by_maintenance), created so
@@ -905,7 +910,12 @@ func (s *Service) enqueue(ctx context.Context, q queries, r groups.Rendering, d 
 	if err != nil {
 		return fmt.Errorf("create the delivery of alert group #%d to %s: %w", g.Number, d.PublicID, err)
 	}
-	if r.KeptBack && !row.Inserted && startsMaintenance(r) {
+	if !row.Inserted && r.Attached && records(r, groups.EventAttached) {
+		if err := q.DropOnAttach(ctx, dbgen.DropOnAttachParams{OrgID: s.orgID, DeliveryID: row.ID,
+			KeptBack: r.KeptBack && !r.Releases}); err != nil {
+			return fmt.Errorf("drop the thread replies on attaching alert group #%d in %s: %w", g.Number, d.PublicID, err)
+		}
+	} else if !row.Inserted && r.KeptBack && records(r, groups.EventMaintenanceStarted) {
 		if err := q.DropDeliveryReplies(ctx, dbgen.DropDeliveryRepliesParams{OrgID: s.orgID,
 			DeliveryIds: []int64{row.ID}}); err != nil {
 			return fmt.Errorf("drop the thread replies of the kept-back alert group #%d in %s: %w", g.Number,
@@ -959,7 +969,10 @@ func (s *Service) enqueue(ctx context.Context, q queries, r groups.Rendering, d 
 	if err != nil {
 		return fmt.Errorf("render the request of alert group #%d in %s: %w", g.Number, d.PublicID, err)
 	}
-	same := sameHash(row.DesiredHash, msg.hash, row.DesiredVersion)
+	// A template-mode webhook can render the same update on Resolve and Reopen. Its
+	// pending create still needs the new loudness and its late note cleared (C-11.FR-11).
+	reopened := row.Unpublished && state == statePending && row.LateNote && g.Status != groups.StatusResolved
+	same := !reopened && sameHash(row.DesiredHash, msg.hash, row.DesiredVersion)
 	due, refresh := false, false
 	if same {
 		if due, refresh, err = s.storedNeeds(ctx, q, row.ID, d, msg); err != nil {
@@ -1003,21 +1016,22 @@ func (s *Service) enqueue(ctx context.Context, q queries, r groups.Rendering, d 
 			return fmt.Errorf("settle the publication of alert group #%d in %s: %w", g.Number, d.PublicID, err)
 		}
 	}
-	if broken || held || r.KeptBack || ended(state) {
-		for _, rp := range how.replies {
-			if err := q.InsertThreadReply(ctx, s.replyParams(row.ID, g.ID, d, rp, replyDropped, now)); err != nil {
-				return fmt.Errorf("drop the %s reply of alert group #%d in %s: %w", rp.event.Event, g.Number,
-					d.PublicID, err)
-			}
+	queued, dropped := splitReplies(r, how.replies, row.Unpublished)
+	if broken || held || ended(state) {
+		queued, dropped = nil, how.replies
+	}
+	for _, rp := range dropped {
+		if err := q.InsertThreadReply(ctx, s.replyParams(row.ID, g.ID, d, rp, replyDropped, now)); err != nil {
+			return fmt.Errorf("drop the %s reply of alert group #%d in %s: %w", rp.event.Event, g.Number,
+				d.PublicID, err)
 		}
-		return nil
 	}
 	// A Page reply waits for no Root message whose Publication ended Not delivered, as after the worker recorded it
 	// since the Page chose its Destinations: it is queued dropped and the round settles its Page (C-32.FR-10); the
 	// other replies wait for a later Publication (C-11.FR-10).
 	rootless := state == stateNotDelivered && row.Unpublished
 	until := timeOf(row.ThreadBatchUntil)
-	for _, rp := range how.replies {
+	for _, rp := range queued {
 		if rootless && rp.event.Event == groups.EventPaged {
 			if err := q.InsertThreadReply(ctx, s.replyParams(row.ID, g.ID, d, rp, replyDropped, now)); err != nil {
 				return fmt.Errorf("drop the paged reply of alert group #%d in %s: %w", g.Number, d.PublicID, err)
@@ -1031,6 +1045,32 @@ func (s *Service) enqueue(ctx context.Context, q queries, r groups.Rendering, d 
 		}
 	}
 	return nil
+}
+
+// splitReplies splits the Thread replies of the rendering r in a Destination where the Alert Group has a Root message
+// unless unpublished into those it queues and those it creates dropped, whose Timeline has the story: while
+// Maintenance windows keep the Alert Group back, every reply is dropped (C-34.FR-11), but for the attached and detached
+// of a change whose release follows it in the transaction, which are queued where it has a Root message, since it is
+// no longer kept back once the transaction commits (C-37.FR-7, FR-8); on an Alert Group attached before or after the
+// change every reply but attached and detached is dropped, since its Root message shows only its line (C-37.FR-7,
+// FR-10). A Destination that is Broken, a Storm that holds the delivery or a delivery that ended drops them all.
+func splitReplies(r groups.Rendering, replies []reply, unpublished bool) (queued, dropped []reply) {
+	for _, rp := range replies {
+		attach := attachReply(rp.event.Event)
+		switch {
+		case r.Attached && !attach, r.KeptBack && (!attach || !r.Releases || unpublished):
+			dropped = append(dropped, rp)
+		default:
+			queued = append(queued, rp)
+		}
+	}
+	return queued, dropped
+}
+
+// attachReply reports whether a Thread reply is one of Attach or Detach, the only replies an attached Alert Group gets
+// (C-37.FR-10).
+func attachReply(e groups.Event) bool {
+	return e == groups.EventAttached || e == groups.EventDetached
 }
 
 // storedNeeds reads the stored message of the delivery id, locked, and tells what it needs from msg, whose hash is its

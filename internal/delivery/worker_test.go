@@ -112,6 +112,8 @@ type (
 		keptBack         bool
 		maintenanceUntil time.Time
 		createdKeptBack  bool
+		// attached is whether it is attached to a main Alert Group (alert_groups.attached_to_id, C-37.FR-1).
+		attached bool
 	}
 	fakeDelivery struct {
 		id, dest, group                     int64
@@ -246,7 +248,7 @@ type fakeDB struct {
 	busyConns   map[int64]bool
 	updateLocks []int64
 	// replyLocks are the rows the transactions of Thread replies locked, in order: "delivery" for LockReplyDelivery,
-	// "reply" for GetLeasedReply, "sent" for RecordReplySent.
+	// "reply" for RenewReplyLease, "sent" for RecordReplySent.
 	replyLocks []string
 	// The reach (enqueue_test.go): the Severity conditions of the Route Destinations by Route and Destination, any when
 	// missing, the Destinations of each Team and the Teams by id.
@@ -477,7 +479,7 @@ func (f *fakeDB) EnsureDelivery(_ context.Context, arg dbgen.EnsureDeliveryParam
 			d.entries = entries
 			return dbgen.EnsureDeliveryRow{ID: d.id, DesiredVersion: d.version, DesiredHash: d.hash,
 				ThreadBatchUntil: tz(d.batchUntil), State: d.state, HeldByStormID: heldOf(d),
-				Unpublished: d.publishedAt == nil}, nil
+				Unpublished: d.publishedAt == nil, LateNote: d.lateNote}, nil
 		}
 	}
 	d := &fakeDelivery{id: f.id(), dest: arg.DestinationID, group: arg.AlertGroupID.Int64, state: "pending",
@@ -845,7 +847,25 @@ func (f *fakeDB) GetLeasedDelivery(_ context.Context, arg dbgen.GetLeasedDeliver
 	out.AlertGroupPublicID, out.Number, out.GroupStatus, out.GroupCreatedAt, out.GroupResolvedAt = g.publicID,
 		g.number, g.status, g.created, tz(g.resolvedAt)
 	out.GroupUnpublished, out.GroupKeptBack = !g.published, g.keptBack
+	out.AttachedToID = pgtype.Int8{Int64: 1, Valid: g.attached}
 	return out, nil
+}
+
+func (f *fakeDB) GetPublicationState(_ context.Context, arg dbgen.GetPublicationStateParams) (
+	dbgen.GetPublicationStateRow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("GetPublicationState"); err != nil {
+		return dbgen.GetPublicationStateRow{}, err
+	}
+	d := f.delivery(arg.ID)
+	if d == nil || d.owner != arg.Owner || !d.until.After(arg.Now) {
+		return dbgen.GetPublicationStateRow{}, pgx.ErrNoRows
+	}
+	g := f.groups[d.group]
+	return dbgen.GetPublicationStateRow{AttachedToID: pgtype.Int8{Int64: 1, Valid: g.attached},
+		KeptBack: g.keptBack || d.heldMaintenance, PublicationLoud: d.loud,
+		LateNote: d.lateNote && g.status == "resolved" && g.resolvedAt != nil}, nil
 }
 
 // HoldLeased reads kept_back of the Alert Group as it is when it runs, as the query does under its lock, and holds the
@@ -863,6 +883,7 @@ func (f *fakeDB) HoldLeased(_ context.Context, arg dbgen.HoldLeasedParams) (bool
 	g := f.groups[arg.AlertGroupID]
 	kept := g != nil && g.keptBack
 	d.heldMaintenance, d.owner, d.until, d.updated = kept, "", time.Time{}, arg.Now
+	d.pastEditWindow = d.pastEditWindow || arg.PastEditWindow
 	switch {
 	case kept:
 		d.next = infinity
@@ -922,16 +943,18 @@ func (f *fakeDB) RenewHeldReplyLease(_ context.Context, arg dbgen.RenewHeldReply
 	return 0, nil
 }
 
-func (f *fakeDB) RenewReplyLease(_ context.Context, arg dbgen.RenewReplyLeaseParams) error {
+func (f *fakeDB) RenewReplyLease(_ context.Context, arg dbgen.RenewReplyLeaseParams) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.call("RenewReplyLease"); err != nil {
-		return err
+		return 0, err
 	}
-	if r := f.reply(arg.ID); r.owner == arg.Owner {
+	f.replyLocks = append(f.replyLocks, "reply")
+	if r := f.reply(arg.ID); r.owner == arg.Owner && r.until.After(arg.Now) {
 		r.until = arg.LeaseUntil
+		return 1, nil
 	}
-	return nil
+	return 0, nil
 }
 
 func (f *fakeDB) MarkDelivered(_ context.Context, arg dbgen.MarkDeliveredParams) error {
@@ -973,17 +996,26 @@ func (f *fakeDB) TryShareUpdateLock(_ context.Context, arg dbgen.TryShareUpdateL
 	return !f.busyConns[arg.ConnectionID], nil
 }
 
-func (f *fakeDB) StartPublication(_ context.Context, arg dbgen.StartPublicationParams) error {
+func (f *fakeDB) StartPublication(_ context.Context, arg dbgen.StartPublicationParams) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.call("StartPublication"); err != nil {
-		return err
+		return 0, err
 	}
-	// publication_started_at = CASE WHEN @keep THEN coalesce(publication_started_at, @now) ELSE @now END
-	if d := f.delivery(arg.ID); d.owner == arg.Owner && (!arg.Keep || d.started == nil) {
+	d := f.delivery(arg.ID)
+	if d.owner != arg.Owner {
+		return 0, nil
+	}
+	if arg.Waiting {
+		if !d.until.After(arg.RealNow) || d.state != "pending" || d.desiredRetire || d.heldMaintenance ||
+			d.heldBy != 0 || d.publishedAfter != arg.PublishedAfter {
+			return 0, nil
+		}
+	}
+	if !arg.Keep || d.started == nil {
 		d.started = at(arg.Now)
 	}
-	return nil
+	return 1, nil
 }
 
 func (f *fakeDB) StartRepublication(_ context.Context, arg dbgen.StartRepublicationParams) error {
@@ -1160,8 +1192,10 @@ func (f *fakeDB) RecordDeliveryRetry(_ context.Context, arg dbgen.RecordDelivery
 	if !arg.KeepStarted {
 		d.restarted = nil
 	}
-	d.next, d.errorClass, d.lastError, d.owner, d.until = arg.At, strOf(arg.ErrorClass), strOf(arg.Error), "",
-		time.Time{}
+	d.next, d.owner, d.until = arg.At, "", time.Time{}
+	if !arg.Cancelled {
+		d.errorClass, d.lastError = strOf(arg.ErrorClass), strOf(arg.Error)
+	}
 	if d.heldMaintenance {
 		d.next = infinity
 	}
@@ -1353,7 +1387,6 @@ func (f *fakeDB) GetLeasedReply(_ context.Context, arg dbgen.GetLeasedReplyParam
 	if err := f.call("GetLeasedReply"); err != nil {
 		return dbgen.GetLeasedReplyRow{}, err
 	}
-	f.replyLocks = append(f.replyLocks, "reply")
 	r := f.reply(arg.ID)
 	if r == nil || r.owner != arg.Owner || !r.until.After(arg.Now) {
 		return dbgen.GetLeasedReplyRow{}, pgx.ErrNoRows
@@ -1371,7 +1404,19 @@ func (f *fakeDB) GetLeasedReply(_ context.Context, arg dbgen.GetLeasedReplyParam
 		PublishedAt:    tz(d.publishedAt),
 		ResponseValues: valuesOf(d.responseValues), ThreadOpened: d.threadOpened,
 		PageID: pgtype.Int8{Int64: r.page, Valid: r.page != 0}, PagedUserIds: r.pagedUsers,
-		PageSource: pgtype.Text{String: r.pageSource, Valid: r.pageSource != ""}}, nil
+		PageSource: pgtype.Text{String: r.pageSource, Valid: r.pageSource != ""}, Attached: g.attached}, nil
+}
+
+func (f *fakeDB) DropLeasedReply(_ context.Context, arg dbgen.DropLeasedReplyParams) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("DropLeasedReply"); err != nil {
+		return err
+	}
+	if r := f.reply(arg.ID); r.owner == arg.Owner {
+		r.state, r.owner, r.until = "dropped", "", time.Time{}
+	}
+	return nil
 }
 
 // valuesOf is the JSON object of extracted values as a column holds it.
@@ -1928,6 +1973,19 @@ func (f *fakeDB) MarkDeletedInMessenger(_ context.Context, arg dbgen.MarkDeleted
 	return 1, nil
 }
 
+func (f *fakeDB) DropOnAttach(_ context.Context, arg dbgen.DropOnAttachParams) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("DropOnAttach"); err != nil {
+		return err
+	}
+	f.delivery(arg.DeliveryID).batchUntil = nil
+	f.dropReplies(func(r *fakeReply) bool {
+		return r.delivery == arg.DeliveryID && (arg.KeptBack || r.event != "attached" && r.event != "detached")
+	})
+	return nil
+}
+
 func (f *fakeDB) DropPendingReplies(_ context.Context, arg dbgen.DropPendingRepliesParams) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -2203,7 +2261,8 @@ func (f *fakeDB) RecoverPublished(_ context.Context, arg dbgen.RecoverPublishedP
 		return err
 	}
 	for _, d := range f.deliveries {
-		if d.dest == arg.DestinationID && d.state == "pending" && d.publishedAt != nil && d.heldBy == 0 {
+		if d.dest == arg.DestinationID && d.state == "pending" && d.publishedAt != nil && d.heldBy == 0 &&
+			!d.heldMaintenance {
 			d.next, d.updated = arg.Now, arg.Now
 		}
 	}
@@ -3091,12 +3150,14 @@ func TestLeaseLost(t *testing.T) {
 func TestWorkerFailures(t *testing.T) {
 	for _, q := range []string{"GetLeasedDelivery", "MarkDelivered", "TakeTokens", "EnsureBuckets", "RenewDeliveryLease",
 		"RescheduleDelivery", "StartPublication", "RecordDelivered", "InsertDeliveryEvent", "RecordDeliveryRetry",
-		"HoldBucket"} {
+		"HoldBucket", "GetPublicationState"} {
 		t.Run(q, func(t *testing.T) {
 			e := newEnv(t)
 			e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
 			d := e.only(t)
 			switch q {
+			case "GetPublicationState":
+				d.started = at(business0)
 			case "MarkDelivered":
 				d.actualHash = d.hash
 			case "RescheduleDelivery":

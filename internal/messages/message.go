@@ -130,6 +130,13 @@ type Message struct {
 	// Desired state of a Root message in that order keeps its hash. In CommonMark it names every block, hidden ones
 	// included; in any other markup only those its messenger shows in that order (orderFor). BlockOrder reads it.
 	Order []string `json:"order,omitempty"`
+	// Attached marks the Root message of an attached Alert Group, its line that names its main Alert Group
+	// (C-37.FR-10): one line linked to the main Alert Group, without buttons, and in CommonMark also the heading and
+	// status a bridge's layout requires. Delivery counts the status such a message shows as unknown, so that past a
+	// bridge's edit window a change to, of or from the line requires a new Root message once no Maintenance window
+	// keeps the Alert Group back (C-22.FR-9, C-34.FR-11). Unset for
+	// any other message, whose hash it keeps.
+	Attached bool `json:"attached,omitempty"`
 }
 
 // Lead is the text before and after the Mentions of a message whose Mentions stand in its text, neutral and in the

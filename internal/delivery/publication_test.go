@@ -638,6 +638,161 @@ func TestReleaseStatus(t *testing.T) {
 	}
 }
 
+// TestAttachedPublication is C-37.FR-7 when the creation was Loud and the Attach overtakes the first Publication.
+// Neither the original decision nor the recovery of a Broken Destination may give the line Mentions.
+func TestAttachedPublication(t *testing.T) {
+	for _, name := range []string{"pending", "recovery", "urgent during a storm"} {
+		t.Run(name, func(t *testing.T) {
+			e, d := pending(t)
+			m := &fakeMentioner{}
+			e.w.Mentions = m
+			if !d.loud.Bool {
+				t.Fatal("the creation was not Loud")
+			}
+			switch name {
+			case "recovery":
+				e.breakDest(destMM, "503")
+			case "urgent during a storm":
+				d.heldBy = 1
+			}
+			g := e.group(groups.StatusFiring, "Attached to #1 main")
+			e.renderAttach(t, g, true, false, false, attachEvent(2, groups.EventAttached))
+			if name == "urgent during a storm" {
+				e.round(t)
+				if len(e.rec.Calls()) != 0 {
+					t.Fatal("published during the Storm")
+				}
+				g.Urgent = true
+				e.renderAttach(t, g, true, false, false, groups.Recorded{Seq: 3, Event: groups.EventUrgencyRaised,
+					Variant: groups.VariantRemovesNone, Loudness: groups.Quiet})
+			}
+			e.business.Advance(delivery.BrokenProbeInterval)
+			e.round(t)
+			if p := e.publications(); len(p) != 1 || !p[0].Message.Attached || p[0].Loudness != groups.Quiet ||
+				len(p[0].Mentions) != 0 || len(p[0].Targets) != 0 || len(m.reqs) != 0 {
+				t.Errorf("the line was not published Quietly: %+v, requests %+v", p, m.reqs)
+			}
+		})
+	}
+}
+
+// TestAttachedTemplatePublication is C-37.FR-7 and C-15.FR-3. A template request has no rendered line that could
+// tell the worker its Alert Group is attached. The Loud creation and a recovery must both leave it Quiet.
+func TestAttachedTemplatePublication(t *testing.T) {
+	for _, name := range []string{"pending", "recovery", "prepared"} {
+		t.Run(name, func(t *testing.T) {
+			e := webhookEnv(t)
+			m := &fakeMentioner{}
+			e.w.Mentions = m
+			e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
+			d := e.only(t)
+			var finish func()
+			switch name {
+			case "recovery":
+				e.breakDest(destWH, "503")
+			case "prepared":
+				finish = e.w.PrepareCall(t, orgID, false)
+				m.reqs = nil
+			}
+			e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+				attachEvent(2, groups.EventAttached))
+			if finish != nil {
+				finish()
+				if len(e.rec.Calls()) != 0 || d.started != nil || d.owner != "" {
+					t.Fatalf("the prepared Publication: %s, %+v", callMethods(e.rec.Calls()), d)
+				}
+			}
+			e.business.Advance(delivery.BrokenProbeInterval)
+			e.round(t)
+			if p := e.publications(); len(p) != 1 || p[0].Webhook == nil || p[0].Loudness != groups.Quiet ||
+				len(p[0].Mentions) != 0 || len(p[0].Targets) != 0 || len(m.reqs) != 0 {
+				t.Errorf("the create request %+v, Mention requests %+v", p, m.reqs)
+			}
+		})
+	}
+}
+
+// A Publication prepared before the window never reached the messenger, so the release can still mark it
+// (C-34.FR-18). A started Publication would instead be treated as in flight.
+func TestWindowAfterPublicationPreparation(t *testing.T) {
+	e, d := pending(t)
+	finish := e.w.PrepareCall(t, orgID, false)
+	g := e.group(groups.StatusFiring, "a")
+	e.renderKeptBack(t, g, nil, maintenanceStarted(2))
+	finish()
+	if len(e.rec.Calls()) != 0 || d.started != nil || d.owner != "" || !d.heldMaintenance || !d.next.Equal(infinity) {
+		t.Fatalf("the prepared Publication: %s, %+v", callMethods(e.rec.Calls()), d)
+	}
+	e.releaseKeptBack(g)
+	e.enqueue(t, g, groups.System, endedEvent(3, g.Status, groups.CauseWindowEnded))
+	e.round(t)
+	if calls := e.rec.Calls(); callMethods(calls) != "publish" || d.possibleDuplicate ||
+		!strings.Contains(textOf(calls[0]), releasedMarkText(groups.CauseWindowEnded)) {
+		t.Errorf("at release: %s, %+v", callMethods(calls), d)
+	}
+}
+
+// TestReleaseOfAnAttachedAlertGroup is C-37.FR-7 and C-37.AC-13 at the release: an attached Alert Group kept back with
+// its main Alert Group and never published is published, when its main Alert Group stops being kept back, as its line,
+// Quietly — its maintenance_ended is Quiet as every event of an attached Alert Group — while the line of one published
+// before is brought to date without the mark of the window and without the Thread reply "The Maintenance window
+// ended".
+func TestReleaseOfAnAttachedAlertGroup(t *testing.T) {
+	ended := func(seq int64) groups.Recorded {
+		r := endedEvent(seq, groups.StatusFiring, groups.CauseWindowEnded)
+		r.Loudness, r.Mentions = groups.Quiet, nil
+		return r
+	}
+	release := func(t *testing.T, e *env, g *groups.Group, ev groups.Recorded) {
+		t.Helper()
+		e.releaseKeptBack(g)
+		if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System,
+			Events: []groups.Recorded{ev}, Attached: true,
+			Released: releasedOf(g, []groups.Recorded{ev})}); err != nil {
+			t.Fatal(err)
+		}
+		e.round(t)
+	}
+	t.Run("never published", func(t *testing.T) {
+		e := newEnv(t)
+		e.renderKeptBack(t, e.group(groups.StatusFiring, "Attached to #1 main"), nil, created(),
+			maintenanceStarted(2))
+		e.db.groups[groupID].attached = true
+		e.round(t)
+		if len(e.rec.Calls()) != 0 {
+			t.Fatalf("published while kept back %+v", e.rec.Calls())
+		}
+		release(t, e, e.group(groups.StatusFiring, "Attached to #1 main"), ended(3))
+		calls := e.rec.Calls()
+		if len(calls) != 1 || calls[0].Method != deliverytest.MethodPublish || calls[0].Loudness != groups.Quiet ||
+			len(calls[0].Mentions) != 0 || !calls[0].Message.Attached || len(calls[0].Message.Buttons) != 0 {
+			t.Errorf("the line at the release %+v", calls)
+		}
+	})
+	t.Run("published before", func(t *testing.T) {
+		e := published(t)
+		g := e.group(groups.StatusFiring, "Attached to #1 main")
+		g.FirstPublishedAt = at(business0)
+		e.renderAttach(t, g, true, true, false, attachEvent(2, groups.EventAttached), maintenanceStarted(3))
+		e.round(t)
+		if calls := e.rec.Calls(); callMethods(calls) != "update" || !strings.Contains(textOf(calls[0]), markText) {
+			t.Fatalf("the line kept back %s %+v", callMethods(calls), calls)
+		}
+		e.rec.Reset()
+		release(t, e, g, ended(4))
+		calls := e.rec.Calls()
+		if callMethods(calls) != "update" || calls[0].Loudness != groups.Quiet ||
+			strings.Contains(textOf(calls[0]), "Maintenance window") || !calls[0].Message.Attached {
+			t.Errorf("the line at the release %s %+v", callMethods(calls), calls)
+		}
+		for _, r := range e.db.replies {
+			if r.state != "dropped" {
+				t.Errorf("a reply %s %s", r.event, r.state)
+			}
+		}
+	})
+}
+
 // TestReleasedMarkOnlyOnRootMessages is C-34.FR-18 for the worker: the mark of a first Publication at a release is
 // added at the call to a Root message, never to an outgoing webhook's request, which its templates render, and never
 // changes the stored Desired state, so it causes no edit of its own.
@@ -665,5 +820,134 @@ func TestReleasedMarkOnlyOnRootMessages(t *testing.T) {
 	e.round(t)
 	if len(e.rec.Calls()) != 0 {
 		t.Errorf("the mark made an edit %+v", e.rec.Calls())
+	}
+}
+
+func TestAttachDuringPublication(t *testing.T) {
+	e, d := pending(t)
+	refusal := deliverytest.Failure(delivery.OutcomeMarkupRejected, "refused")
+	refusal.Then = func() {
+		e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+			attachEvent(2, groups.EventAttached))
+	}
+	e.rec.Script(deliverytest.MethodPublish, refusal)
+	e.w.PrepareCall(t, orgID, false)()
+	if len(e.publications()) != 1 || d.owner != "" || d.started != nil {
+		t.Fatalf("obsolete Publication: %s", callMethods(e.rec.Calls()))
+	}
+	if !slices.Contains(e.eventKinds(), "markup_rejected") {
+		t.Fatal("lost the rejection when Attach cancelled the plain resend")
+	}
+	e.waitPublished(t, d)
+	p := e.publications()
+	if len(p) != 2 || p[1].Loudness != groups.Quiet || !p[1].Message.Attached {
+		t.Error("expected a Quiet publication of the line")
+	}
+}
+
+func TestDetachBeforePublicationTurn(t *testing.T) {
+	e, d := pending(t)
+	finish := e.w.PrepareCall(t, orgID, false)
+	g := e.group(groups.StatusAcknowledged, "a")
+	e.renderAttach(t, g, true, true, false, attachEvent(2, groups.EventAttached), maintenanceStarted(3))
+	e.renderAttach(t, g, true, true, true, attachEvent(4, groups.EventDetached))
+	e.releaseKeptBack(g)
+	e.enqueue(t, g, groups.System, endedEvent(5, groups.StatusAcknowledged, groups.CauseDetached))
+	finish()
+	e.waitPublished(t, d)
+	p := e.publications()
+	if len(p) != 1 || p[0].Loudness != groups.Quiet || len(p[0].Mentions) != 0 ||
+		!strings.Contains(textOf(p[0]), releasedMarkText(groups.CauseDetached)) {
+		t.Errorf("expected the Quiet first Publication marked on release: %+v", p)
+	}
+}
+
+func TestAttachCancelsLateRetry(t *testing.T) {
+	e, d := pending(t)
+	e.rec.Script(deliverytest.MethodPublish, deliverytest.Failure(delivery.OutcomeTransient, "HTTP 503"))
+	e.round(t)
+	e.business.Set(d.next)
+	finish := e.w.PrepareCall(t, orgID, false)
+	e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+		attachEvent(2, groups.EventAttached))
+	finish()
+	e.db.groups[groupID].attached = false
+	e.resolve(t)
+	if !d.lateNote || d.loud.Bool {
+		t.Error("cancelling a prepared retry lost the previous Transient failure")
+	}
+}
+
+func TestQuietRetryOvertakenByResolve(t *testing.T) {
+	e, d := pending(t)
+	d.loud.Bool = false
+	e.rec.Script(deliverytest.MethodPublish, deliverytest.Failure(delivery.OutcomeTransient, "HTTP 503"))
+	e.round(t)
+	e.business.Set(d.next)
+	finish := e.w.PrepareCall(t, orgID, false)
+	e.resolve(t)
+	finish()
+	if len(e.publications()) != 1 {
+		t.Fatal("sent the obsolete firing message without the late note")
+	}
+	e.waitPublished(t, d)
+	p := e.publications()
+	if len(p) != 2 || !strings.Contains(textOf(p[1]), "Delivered late") ||
+		!slices.Contains(e.eventKinds(), "delivered_late") {
+		t.Fatalf("missing the late note or event: %v", e.eventKinds())
+	}
+}
+
+func TestResolveBeforePublicationResend(t *testing.T) {
+	t.Run("unanswered", func(t *testing.T) {
+		e, d, idem := pendingBridge(t)
+		e.rec.Script(deliverytest.MethodPublish, timedOut())
+		e.round(t)
+		first := *d.started
+		e.business.Set(d.next)
+		finish := e.w.PrepareCall(t, orgID, false)
+		e.resolve(t)
+		finish()
+		if len(e.publications()) != 1 || d.started == nil || !d.started.Equal(first) {
+			t.Fatal("sent a stale publication or forgot its first start")
+		}
+		e.waitPublished(t, d)
+		p := e.publications()
+		keys := slices.DeleteFunc(idem.Keys(), func(k string) bool { return !strings.HasPrefix(k, "pub-") })
+		if len(p) != 2 || p[1].Loudness != groups.Quiet || len(p[1].Mentions) != 0 ||
+			!slices.Contains(e.eventKinds(), "delivered_late") || len(keys) != 2 || keys[0] != keys[1] {
+			t.Fatalf("retry: %v, events %v", keys, e.eventKinds())
+		}
+	})
+	t.Run("plain", func(t *testing.T) {
+		e, d := pending(t)
+		e.rec.Script(deliverytest.MethodPublish, deliverytest.Failure(delivery.OutcomeTransient, "HTTP 503"))
+		e.round(t)
+		e.business.Set(d.next)
+		refusal := deliverytest.Failure(delivery.OutcomeMarkupRejected, "refused")
+		refusal.Then = func() { e.resolve(t) }
+		e.rec.Script(deliverytest.MethodPublish, refusal)
+		e.w.PrepareCall(t, orgID, false)()
+		if len(e.publications()) != 2 {
+			t.Fatal("resent the firing publication without markup after Resolve")
+		}
+		e.waitPublished(t, d)
+		p := e.publications()
+		if len(p) != 3 || p[2].Loudness != groups.Quiet || !slices.Contains(e.eventKinds(), "delivered_late") {
+			t.Fatalf("events %v", e.eventKinds())
+		}
+	})
+}
+
+// A template-mode webhook whose update did not change on Reopen can still have a late note
+// stored for its previous resolution. Do not keep cancelling its create on every turn.
+func TestReopenedPublicationWithStaleNote(t *testing.T) {
+	e := webhookEnv(t)
+	e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
+	d := e.only(t)
+	d.lateNote, d.loud.Bool = true, false
+	e.round(t)
+	if d.publishedAt == nil || len(e.publications()) != 1 || slices.Contains(e.eventKinds(), "delivered_late") {
+		t.Fatalf("reopened delivery: %s, events %v", d.state, e.eventKinds())
 	}
 }

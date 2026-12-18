@@ -422,6 +422,7 @@ type queries interface {
 	GetRouteDelivery(ctx context.Context, arg dbgen.GetRouteDeliveryParams) (dbgen.GetRouteDeliveryRow, error)
 	ShareRouteMembership(ctx context.Context, arg dbgen.ShareRouteMembershipParams) error
 	EnsureDelivery(ctx context.Context, arg dbgen.EnsureDeliveryParams) (dbgen.EnsureDeliveryRow, error)
+	DropOnAttach(ctx context.Context, arg dbgen.DropOnAttachParams) error
 	SetDesired(ctx context.Context, arg dbgen.SetDesiredParams) (string, error)
 	GetDesiredMessage(ctx context.Context, arg dbgen.GetDesiredMessageParams) (dbgen.GetDesiredMessageRow, error)
 	RefreshDesiredMessage(ctx context.Context, arg dbgen.RefreshDesiredMessageParams) error
@@ -435,12 +436,13 @@ type queries interface {
 	ClaimDueDeliveriesPastBroken(ctx context.Context, arg dbgen.ClaimDueDeliveriesPastBrokenParams) (
 		[]dbgen.ClaimDueDeliveriesPastBrokenRow, error)
 	GetLeasedDelivery(ctx context.Context, arg dbgen.GetLeasedDeliveryParams) (dbgen.GetLeasedDeliveryRow, error)
+	GetPublicationState(ctx context.Context, arg dbgen.GetPublicationStateParams) (dbgen.GetPublicationStateRow, error)
 	RenewDeliveryLease(ctx context.Context, arg dbgen.RenewDeliveryLeaseParams) error
 	RenewHeldDeliveryLease(ctx context.Context, arg dbgen.RenewHeldDeliveryLeaseParams) (int64, error)
 	MarkDelivered(ctx context.Context, arg dbgen.MarkDeliveredParams) error
 	RescheduleDelivery(ctx context.Context, arg dbgen.RescheduleDeliveryParams) error
 	TryShareUpdateLock(ctx context.Context, arg dbgen.TryShareUpdateLockParams) (bool, error)
-	StartPublication(ctx context.Context, arg dbgen.StartPublicationParams) error
+	StartPublication(ctx context.Context, arg dbgen.StartPublicationParams) (int64, error)
 	RecordDelivered(ctx context.Context, arg dbgen.RecordDeliveredParams) (dbgen.RecordDeliveredRow, error)
 	RecordDeliveryRetry(ctx context.Context, arg dbgen.RecordDeliveryRetryParams) (dbgen.RecordDeliveryRetryRow, error)
 	EnsureBuckets(ctx context.Context, arg dbgen.EnsureBucketsParams) error
@@ -449,9 +451,10 @@ type queries interface {
 	ClaimDueReplies(ctx context.Context, arg dbgen.ClaimDueRepliesParams) ([]dbgen.ClaimDueRepliesRow, error)
 	LockReplyDelivery(ctx context.Context, arg dbgen.LockReplyDeliveryParams) error
 	GetLeasedReply(ctx context.Context, arg dbgen.GetLeasedReplyParams) (dbgen.GetLeasedReplyRow, error)
-	RenewReplyLease(ctx context.Context, arg dbgen.RenewReplyLeaseParams) error
+	RenewReplyLease(ctx context.Context, arg dbgen.RenewReplyLeaseParams) (int64, error)
 	RenewHeldReplyLease(ctx context.Context, arg dbgen.RenewHeldReplyLeaseParams) (int64, error)
 	RescheduleReply(ctx context.Context, arg dbgen.RescheduleReplyParams) error
+	DropLeasedReply(ctx context.Context, arg dbgen.DropLeasedReplyParams) error
 	RecordReplySent(ctx context.Context, arg dbgen.RecordReplySentParams) (int64, error)
 	RecordReplyRetry(ctx context.Context, arg dbgen.RecordReplyRetryParams) (dbgen.RecordReplyRetryRow, error)
 	NextDeliveryWork(ctx context.Context, arg dbgen.NextDeliveryWorkParams) (dbgen.NextDeliveryWorkRow, error)

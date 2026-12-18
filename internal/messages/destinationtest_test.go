@@ -331,3 +331,18 @@ func TestTestRootButtonSet(t *testing.T) {
 		t.Errorf("a reply lost its buttons: %+v", got)
 	}
 }
+
+func TestTestRootFromAttachedGroup(t *testing.T) {
+	r := newRenderer(t)
+	src := source("firing", 2)
+	src.AttachedTo = &MainRef{PublicID: "AGMAIN00000001", Number: 1287, Title: "Main"}
+	for _, markup := range []Markup{MarkupMarkdown, MarkupHTML, MarkupMrkdwn, MarkupCommonMark} {
+		m := r.TestRoot(src, markup, "DSAAAAAAAAAAA1").Message
+		if m.Attached || m.Heading == nil || m.Heading.Title != src.Title || len(m.Buttons) == 0 {
+			t.Fatalf("%s: missing test heading or buttons", markup)
+		}
+		if !r.Root(src, markup).Message.Attached {
+			t.Fatal("testing changed the real Root message")
+		}
+	}
+}

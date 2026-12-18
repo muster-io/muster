@@ -95,10 +95,8 @@ type replyAttempt struct {
 	page MentionPage
 	// after is what its render left to run once the transaction that prepared it committed.
 	after []func(context.Context)
-	// leaseUntil is the end of the lease its preparation renewed (real clock), and turn its place on the line of its
-	// Connection in the round (gate).
-	leaseUntil time.Time
-	turn       ticket
+	// turn is its place on the line of its Connection in the round (gate).
+	turn ticket
 }
 
 // startReply prepares one claimed Thread reply and returns the rest of its attempt, nil when there is nothing to send:
@@ -151,6 +149,16 @@ func (w *Worker) prepareReply(ctx context.Context, org, id int64) (replyAttempt,
 		if err != nil {
 			return fmt.Errorf("read the thread reply: %w", err)
 		}
+		if row.Attached && !attachReply(groups.Event(row.Event)) {
+			// Its Alert Group was attached since the reply was queued — a Reminder, an ack timeout notice, an earlier
+			// Page, a batch of new Alerts: its Root messages show only its line, and its Thread takes no reply but those
+			// of Attach and Detach (C-37.FR-7, FR-10). A Page's is settled by the round, as any dropped one.
+			if err := q.DropLeasedReply(ctx, dbgen.DropLeasedReplyParams{OrgID: org, ID: id,
+				Owner: w.Lease.Owner}); err != nil {
+				return fmt.Errorf("drop the thread reply of the attached alert group: %w", err)
+			}
+			return nil
+		}
 		now := w.Lease.Clocks.Business.Now().UTC()
 		d := Destination{ID: row.DestinationID, PublicID: row.DestinationPublicID, Name: row.DestinationName,
 			Type: row.DestinationType, Connection: int8Of(row.ConnectionID)}
@@ -168,6 +176,17 @@ func (w *Worker) prepareReply(ctx context.Context, org, id int64) (replyAttempt,
 				return nil
 			}
 		}
+		// Take the reply lock only after telegramThread took any copy and delivery locks. Attach can
+		// cancel the reply in between, so check the lease before spending the limiter tokens.
+		realNow = w.Lease.Clocks.Real.Now().UTC()
+		n, err := q.RenewReplyLease(ctx, dbgen.RenewReplyLeaseParams{OrgID: org, ID: id, Owner: w.Lease.Owner,
+			Now: realNow, LeaseUntil: realNow.Add(w.Lease.Duration)})
+		if err != nil {
+			return fmt.Errorf("renew the lease of the thread reply: %w", err)
+		}
+		if n == 0 {
+			return nil
+		}
 		t, err := takeTokens(ctx, q, org, subjectOf(d), now)
 		if err != nil {
 			return err
@@ -179,10 +198,6 @@ func (w *Worker) prepareReply(ctx context.Context, org, id int64) (replyAttempt,
 			}
 			noteRefused(ctx, d, t, false)
 			return nil
-		}
-		if err := q.RenewReplyLease(ctx, dbgen.RenewReplyLeaseParams{OrgID: org, ID: id, Owner: w.Lease.Owner,
-			LeaseUntil: realNow.Add(w.Lease.Duration)}); err != nil {
-			return fmt.Errorf("renew the lease of the thread reply: %w", err)
 		}
 		g := GroupView{ID: row.AlertGroupID, PublicID: row.AlertGroupPublicID, Number: row.Number, Title: row.Title,
 			Status: groups.Status(row.Status), Urgent: row.Urgent}
@@ -234,7 +249,7 @@ func (w *Worker) prepareReply(ctx context.Context, org, id int64) (replyAttempt,
 			call: Call{Class: outbound.ClassDelivery, Destination: d, Loudness: groups.Loudness(row.Loudness),
 				Mentions: ms, Targets: resolved.Targets, Webhook: webhook},
 			message: msg, root: root, chain: chain, anchor: root.ThreadAnchorID, resolved: resolved, paged: pr.paged,
-			page: pr.page, after: pending, leaseUntil: realNow.Add(w.Lease.Duration)}
+			page: pr.page, after: pending}
 		if idem, ok := w.idempotent(d.Type); ok {
 			a.call.Key = idem.ReplyKey(d, row.ID)
 		}
@@ -256,44 +271,44 @@ func (w *Worker) sendReply(ctx context.Context, org int64, a replyAttempt) (ende
 	if err != nil {
 		return false, err
 	}
-	if held == nil {
-		lost, err := w.renewLate(a.leaseUntil, func(now, until time.Time) (int64, error) {
-			return w.Store.q().RenewHeldReplyLease(ctx, dbgen.RenewHeldReplyLeaseParams{OrgID: org, ID: a.row.ID,
-				Owner: w.Lease.Owner, Now: now, LeaseUntil: until})
-		})
-		if lost || err != nil {
-			leave()
-			return false, err
-		}
-	}
 	start := w.Lease.Clocks.Real.Now()
 	c := a.call
-	var lost *Outcome
-	send := func(c Call) Outcome {
-		out := w.sendReplyCall(ctx, a, c)
-		if out.Kind != OutcomeThreadLost || (a.root.ThreadAnchorID == "" && a.root.ChainLastID == "") {
-			return out
-		}
-		first := out
-		lost = &first
-		w.attempted(ctx, a.destination, a.row.Number, kindReply, out, a.row.Attempts+1,
-			w.Lease.Clocks.Real.Now().Sub(start))
-		a.root, a.chain = Root{MessageID: a.root.MessageID}, true
-		return w.sendReplyCall(ctx, a, c)
-	}
 	var out Outcome
-	var rejected *Outcome
+	var rejected, lost *Outcome
 	if held != nil {
 		out = *held
 	} else {
-		out = send(c)
-		if out.Kind == OutcomeMarkupRejected {
+	send:
+		for {
+			// Attach can drop the reply while it waits for its turn or during a refused request. A
+			// subsequent Detach leaves the Alert Group free again but the lease gone (C-37.FR-7).
+			now := w.Lease.Clocks.Real.Now().UTC()
+			n, err := w.Store.q().RenewHeldReplyLease(ctx, dbgen.RenewHeldReplyLeaseParams{OrgID: org, ID: a.row.ID,
+				Owner: w.Lease.Owner, Now: now, LeaseUntil: now.Add(w.Lease.Duration)})
+			if err != nil {
+				leave()
+				return false, fmt.Errorf("renew the lease of the thread reply at its turn: %w", err)
+			}
+			if n == 0 {
+				leave()
+				return false, w.recordRefusals(ctx, org, a, rejected, lost)
+			}
+			out = w.sendReplyCall(ctx, a, c)
+			if c.Plain {
+				out = plain(out)
+			}
 			first := out
-			rejected = &first
+			switch {
+			case out.Kind == OutcomeThreadLost && (a.root.ThreadAnchorID != "" || a.root.ChainLastID != ""):
+				lost = &first
+				a.root, a.chain = Root{MessageID: a.root.MessageID}, true
+			case out.Kind == OutcomeMarkupRejected:
+				rejected, c.Plain = &first, true
+			default:
+				break send
+			}
 			w.attempted(ctx, a.destination, a.row.Number, kindReply, out, a.row.Attempts+1,
 				w.Lease.Clocks.Real.Now().Sub(start))
-			c.Plain = true
-			out = plain(func() Outcome { return send(c) })
 		}
 		out.heldUntil = g.answered(a.destination, out, w.Lease.Clocks.Business.Now())
 	}

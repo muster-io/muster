@@ -6,6 +6,7 @@
 package delivery_test
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -72,6 +73,65 @@ func (l *live) replyOf(t *testing.T, public, event string) string {
 		t.Fatalf("the %s reply of %s: %v", event, public, err)
 	}
 	return loudness + "/" + strings.Join(ms, ",")
+}
+
+// TestIntegrationAttachedPublication is C-37.FR-7 when an Attach overtakes a Loud first Publication. Both the
+// Destination ready to publish and the one that recovers later publish the line Quietly.
+func TestIntegrationAttachedPublication(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupLive(t, s)
+		l.attach(t, l.dests[0], l.dests[1])
+		l.fire(t, "main", "Main/a")
+		l.round(t, l.a)
+		l.rec.Reset()
+		l.brk(t, l.dests[1])
+		l.fire(t, "waiting", "Waiting/a")
+		waiting := l.group(t, "Waiting")
+		if got := l.entryOf(t, waiting, "created"); got != "loud/new_alert_group" {
+			t.Fatalf("created %s", got)
+		}
+		finish := l.a.PrepareCall(t, l.orgID, false)
+		caller := l.alice
+		caller.Permissions = append(caller.Permissions, groups.PermissionAttach)
+		// StartPublication takes its snapshot while Attach holds the delivery. Its view of the
+		// attachment must come from after that lock wait, even when publication_loud stays true.
+		gate := newTxGate()
+		main := l.group(t, "Main")
+		l.groups.SetRerender(func(ctx context.Context, tx groups.DBTX, r groups.Rendering) error {
+			if err := l.svc.Enqueue(ctx, tx, r); err != nil || !r.Attached {
+				return err
+			}
+			return gate.hold(ctx, tx)
+		})
+		waited, attachErr, callErr := l.against(t, gate, func(ctx context.Context) error {
+			_, err := l.groups.Attach(ctx, caller, waiting, main)
+			return err
+		}, func(context.Context) error {
+			finish()
+			return nil
+		})
+		l.groups.SetRerender(l.svc.Enqueue)
+		if !waited || attachErr != nil || callErr != nil {
+			t.Fatalf("publication waited %t, Attach %v, turn %v", waited, attachErr, callErr)
+		}
+		l.noDeadlock(t)
+		if calls := l.rec.Calls(); len(calls) != 0 || l.count(t, `SELECT count(*) FROM deliveries
+			WHERE alert_group_id = $1 AND (publication_started_at IS NOT NULL OR lease_owner IS NOT NULL)`,
+			l.groupID(t, waiting)) != 0 {
+			t.Fatalf("the overtaken Publication: %s, log %s", callMethods(calls), l.log)
+		}
+		l.round(t, l.a)
+		l.probe(t)
+		pubs := only(l.rec.Calls(), deliverytest.MethodPublish)
+		if len(pubs) != 2 || pubs[0].Destination.ID != l.dests[0] || pubs[1].Destination.ID != l.dests[1] {
+			t.Fatalf("publications %+v, log %s", pubs, l.log)
+		}
+		for _, p := range pubs {
+			if !p.Message.Attached || p.Loudness != groups.Quiet || len(p.Mentions) != 0 || len(p.Targets) != 0 {
+				t.Errorf("the line in %s %+v", p.Destination.PublicID, p)
+			}
+		}
+	})
 }
 
 // TestIntegrationLoudAndQuiet is C-36.FR-2 to FR-5, C-36.AC-2, AC-4 and AC-9 through the dispatcher and delivery on
@@ -249,5 +309,48 @@ func TestIntegrationLoudAndQuiet(t *testing.T) {
 				t.Errorf("the publication after the recovery %+v\n%s", pubs, l.log)
 			}
 		})
+	})
+}
+
+// TestIntegrationLoudRetryAgainstResolve holds the Resolve after Enqueue so GetLeasedDelivery
+// waits for the delivery while its snapshot of the Alert Group still shows it firing.
+func TestIntegrationLoudRetryAgainstResolve(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupLive(t, s)
+		l.fresh(t, 1000, 1)
+		l.rec.Script(deliverytest.MethodPublish, deliverytest.RetryAfter(30*time.Second, delivery.ScopeDestination))
+		l.fire(t, "late", "LateTurn/a")
+		gid := l.group(t, "LateTurn")
+		l.round(t, l.a)
+		l.business.Advance(31 * time.Second)
+		prepare := l.a.ClaimCall(t, l.orgID, false)
+		gate := newTxGate()
+		l.groups.SetRerender(func(ctx context.Context, tx groups.DBTX, r groups.Rendering) error {
+			if err := l.svc.Enqueue(ctx, tx, r); err != nil {
+				return err
+			}
+			return gate.hold(ctx, tx)
+		})
+		waited, resolveErr, callErr := l.against(t, gate, func(ctx context.Context) error {
+			_, err := l.groups.Resolve(ctx, l.alice, gid, nil)
+			return err
+		}, func(context.Context) error {
+			finish := prepare()
+			if finish == nil {
+				return fmt.Errorf("no publication prepared")
+			}
+			finish()
+			return nil
+		})
+		if !waited || resolveErr != nil || callErr != nil {
+			t.Fatalf("publication waited %t, Resolve %v, turn %v", waited, resolveErr, callErr)
+		}
+		l.noDeadlock(t)
+		l.round(t, l.a)
+		p := only(l.rec.Calls(), deliverytest.MethodPublish)
+		if len(p) != 2 || p[1].Loudness != groups.Quiet || !strings.Contains(p[1].Message.Text(), "Delivered late") ||
+			l.count(t, `SELECT count(*) FROM delivery_events WHERE kind = 'delivered_late'`) != 1 {
+			t.Fatalf("expected one late publication, calls %s", methods(l.rec.Calls()))
+		}
 	})
 }

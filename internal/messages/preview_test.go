@@ -382,3 +382,18 @@ func TestPreviewMaintenanceMark(t *testing.T) {
 		t.Errorf("the example = %s %q, %v", res.Sample, res.Output, err)
 	}
 }
+
+func TestPreviewAttachedSource(t *testing.T) {
+	f := &fakeQueries{group: source("firing", 3)}
+	f.group.AttachedTo = &MainRef{PublicID: "AGMAIN00000001", Number: 1287, Title: "Main"}
+	r := withFake(t, f)
+	l := acLayout()
+	for _, format := range []Markup{MarkupMarkdown, MarkupHTML, MarkupCommonMark, MarkupMrkdwn} {
+		res, err := r.Preview(t.Context(), PreviewRequest{Kind: TemplateRootMessage, Template: "BODY {{ .AlertGroup.Title }}",
+			AlertGroupID: "AGK7M3QX9P2RTA", Format: format, Layout: &l})
+		if err != nil || !res.Valid || res.Message == nil || res.Message.Attached || len(res.Message.Buttons) == 0 ||
+			!strings.Contains(res.Output, "BODY PodDown") || !strings.Contains(res.Output, "Firing / total") {
+			t.Errorf("%s: preview from an attached group: %s, %v", format, res.Output, err)
+		}
+	}
+}

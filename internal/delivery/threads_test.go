@@ -214,8 +214,8 @@ func TestReplyOutcomes(t *testing.T) {
 	}
 	e.w.Adapters[delivery.TypeMattermost] = e.rec
 	e.business.Set(rp.next)
-	for _, q := range []string{"GetLeasedReply", "TakeTokens", "RescheduleReply", "RenewReplyLease", "RecordReplySent",
-		"RecordReplyRetry", "HoldBucket"} {
+	for _, q := range []string{"GetLeasedReply", "TakeTokens", "RescheduleReply", "RenewReplyLease",
+		"RenewHeldReplyLease", "RecordReplySent", "RecordReplyRetry", "HoldBucket"} {
 		if q == "RescheduleReply" {
 			e.db.buckets[bucketKey{"destination", destMM}] = &fakeBucket{tokens: 0, refilled: e.business.Now()}
 			e.db.dests[destMM].limit = 1
@@ -472,6 +472,71 @@ func (f *fakeDB) ReminderReached(_ context.Context, arg dbgen.ReminderReachedPar
 			f.dests[e.dest].typ == delivery.TypeWebhook
 	})
 	return sent || delivered, nil
+}
+
+// TestRepliesOfAnAttachedAlertGroup is C-37.FR-7, FR-10 and C-37.AC-7 in the worker. A Reminder and an ack timeout
+// notice still waiting at Attach are dropped without a call, while the reply of the Attach goes out. The worker also
+// drops a reply it finds still queued on an attached Alert Group, retrying a failed drop.
+func TestRepliesOfAnAttachedAlertGroup(t *testing.T) {
+	e := published(t)
+	tokens := e.db.calls["TakeTokens"]
+	ack := e.group(groups.StatusAcknowledged, "a")
+	e.enqueue(t, ack, groups.System, reminder(2))
+	e.enqueue(t, ack, groups.System, groups.Recorded{Seq: 3, Event: groups.EventAckTimeout, Loudness: groups.Loud,
+		Mentions: []groups.Mention{groups.MentionAckTimeout}})
+	e.renderAttach(t, e.group(groups.StatusAcknowledged, "Attached to #1 main"), true, false, false,
+		attachEvent(4, groups.EventAttached))
+	e.round(t)
+	if r := e.replies(); len(r) != 1 || textOf(r[0]) != "#7 attached" {
+		t.Fatalf("replies of the attached alert group %+v, %s", r, callMethods(e.rec.Calls()))
+	}
+	for _, r := range e.db.replies[:2] {
+		if r.state != "dropped" || r.owner != "" {
+			t.Errorf("%s %s by %q", r.event, r.state, r.owner)
+		}
+	}
+	// The dropped replies took no token: the edit of the Root message and the reply of the Attach did.
+	if e.db.calls["DropLeasedReply"] != 0 || e.db.calls["TakeTokens"]-tokens != 2 {
+		t.Errorf("dropped by the worker %d, tokens taken %d", e.db.calls["DropLeasedReply"], e.db.calls["TakeTokens"]-tokens)
+	}
+	e.rec.Reset()
+	e.renderAttach(t, e.group(groups.StatusAcknowledged, "a"), true, false, false, attachEvent(5, groups.EventDetached))
+	e.enqueue(t, ack, groups.System, reminder(6))
+	e.round(t)
+	e.round(t)
+	if r := e.replies(); len(r) != 2 || textOf(r[0]) != "#7 detached" ||
+		!strings.HasPrefix(textOf(r[1]), "#7 reminder") {
+		t.Errorf("replies after the detach %+v", r)
+	}
+	e.rec.Reset()
+	e.db.groups[groupID].attached = true
+	e.enqueue(t, ack, groups.System, reminder(7))
+	e.db.fail["DropLeasedReply"] = errBoom
+	e.round(t)
+	last := e.db.replies[len(e.db.replies)-1]
+	if len(e.replies()) != 0 || last.state != "pending" || !strings.Contains(e.log.String(), "boom") {
+		t.Errorf("a failed drop: %+v, %s", last, callMethods(e.rec.Calls()))
+	}
+	delete(e.db.fail, "DropLeasedReply")
+	e.real.Advance(delivery.Lease)
+	e.round(t)
+	if len(e.replies()) != 0 || last.state != "dropped" || last.owner != "" {
+		t.Errorf("the retried drop: %+v, %s", last, callMethods(e.rec.Calls()))
+	}
+}
+
+// TestAttachAfterReplyPreparation is C-37.FR-7 even when a Detach follows the Attach before the call's turn.
+func TestAttachAfterReplyPreparation(t *testing.T) {
+	e := published(t)
+	e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, reminder(2))
+	finish := e.w.PrepareCall(t, orgID, true)
+	e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+		attachEvent(3, groups.EventAttached))
+	e.renderAttach(t, e.group(groups.StatusFiring, "a"), true, false, false, attachEvent(4, groups.EventDetached))
+	finish()
+	if r := e.db.replies[0]; r.state != "dropped" || len(e.rec.Calls()) != 0 {
+		t.Fatalf("the prepared Reminder after a Detach: %s, %s", r.state, callMethods(e.rec.Calls()))
+	}
 }
 
 // reminder is the reminder lifecycle event seq of the Owner.
@@ -762,5 +827,39 @@ func TestReleaseThreadReply(t *testing.T) {
 	if callMethods(e.rec.Calls()) != "update" || len(e.db.replies) != 0 {
 		t.Errorf("the release of the acknowledged alert group %s, %d replies", callMethods(e.rec.Calls()),
 			len(e.db.replies))
+	}
+}
+
+func TestAttachDuringReply(t *testing.T) {
+	for _, kind := range []delivery.OutcomeKind{delivery.OutcomeThreadLost, delivery.OutcomeMarkupRejected} {
+		t.Run(string(kind), func(t *testing.T) {
+			e := telegramEnv(t)
+			e.learn(t, tgCopy, delivery.LearnedFromAutomaticForward)
+			d := e.publish(t)
+			e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, reminder(2))
+			refusal := deliverytest.Failure(kind, "refused")
+			refusal.Then = func() {
+				e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+					attachEvent(3, groups.EventAttached))
+			}
+			e.rec.Script(deliverytest.MethodReply, refusal)
+			e.w.PrepareCall(t, orgID, true)()
+			if len(e.replies()) != 1 || e.db.replies[0].state != "dropped" {
+				t.Fatalf("a dropped Reminder retried: %s", callMethods(e.rec.Calls()))
+			}
+			anchor := "9001"
+			if kind == delivery.OutcomeThreadLost {
+				anchor = ""
+				if d.threadState != "unattached" || e.threadEvents() != 1 {
+					t.Fatalf("lost copy: state %s, events %v", d.threadState, e.eventKinds())
+				}
+			} else if !slices.Contains(e.eventKinds(), "markup_rejected") {
+				t.Fatal("lost the rejection when Attach cancelled the plain resend")
+			}
+			e.round(t)
+			if r := e.replies(); len(r) != 2 || r[1].Root.ThreadAnchorID != anchor {
+				t.Fatalf("the attached reply should target %q: %+v", anchor, r)
+			}
+		})
 	}
 }

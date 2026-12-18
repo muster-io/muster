@@ -38,6 +38,8 @@ const (
 	EventAutoUnacknowledged = "auto_unacknowledged"
 	EventNoticesMissed      = "notices_missed"
 	EventMaintenanceEnded   = "maintenance_ended"
+	EventAttached           = "attached"
+	EventDetached           = "detached"
 )
 
 // The causes of a maintenance_ended by which a window ended — its end, its early close or the deletion of its object —
@@ -149,6 +151,12 @@ func (r *Renderer) Reply(ctx context.Context, db DBTX, groupID int64, in ReplyIn
 		}
 		m.Lines = []string{T(lang, "reply.reminder", Args{"user": Value(cmp.Or(e.OwnerName, src.Owner))})}
 		m.Buttons = r.reminderButtons(src.PublicID, lang)
+	case EventAttached, EventDetached:
+		e, err := entry()
+		if err != nil {
+			return Message{}, err
+		}
+		m.Lines = []string{attachReply(lang, in.Event, e)}
 	default:
 		m.Lines = []string{replyText(src, lang, in.Event)}
 	}
@@ -175,10 +183,45 @@ func (r *Renderer) reminderButtons(publicID, lang string) []Button {
 	return out
 }
 
+// attachReply is the Thread reply of attached or detached from its entry e (C-37.FR-10): "Attached to #1287 by @ivan;
+// it follows the status of #1287.", "Detached from #1287 by @ivan", or for the Detach the system made when the main
+// Alert Group resolved by itself "Detached from #1287: #1287 resolved by itself" (C-37.FR-6); one whose main Alert
+// Group is gone from the summary rows names none.
+func attachReply(lang, event string, e dbgen.GetReplyEntryRow) string {
+	if e.OtherNumber == 0 {
+		return T(lang, "reply."+event+"Unknown", nil)
+	}
+	number := strconv.FormatInt(e.OtherNumber, 10)
+	if event == EventDetached && e.ActorLogin == "" {
+		return T(lang, "reply.detachedBySystem", Args{"number": number})
+	}
+	actor := e.ActorLogin
+	if e.ActorKind == "user" {
+		actor = "@" + actor
+	}
+	return T(lang, "reply."+event, Args{"number": number, "actor": Value(actor)})
+}
+
 // Done is the answer to a press whose Command ran: "Done: {command}", the Command named in lang.
 func Done(lang, command string) string {
 	key := map[string]string{buttons.CommandStillOnIt: "stillOnIt"}[command]
 	return T(lang, "press.done", Args{"command": T(lang, "command."+cmp.Or(key, command), nil)})
+}
+
+// DoneFor is the answer to a press or a Text command whose Command ran on the Alert Group #number and was followed by
+// attached Alert Groups attached to it (C-37.FR-11): "Acknowledged #1287 and 2 attached Alert Groups" in lang, with
+// "Took over" for an Acknowledge that was a Takeover and the Command's own word for the others (journal D764); with
+// none attached, Done.
+func DoneFor(lang, command string, takeover bool, number int64, attached int) string {
+	if attached <= 0 {
+		return Done(lang, command)
+	}
+	did := command
+	if takeover && command == buttons.CommandAcknowledge {
+		did = "takeover"
+	}
+	return N(lang, "press.withAttached", int64(attached), Args{"did": T(lang, "press.did."+did, nil),
+		"number": strconv.FormatInt(number, 10)})
 }
 
 // replyText is the text of a Thread reply that needs nothing but the Alert Group.
