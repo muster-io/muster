@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.2.4](https://github.com/muster-io/muster/compare/v0.2.3...v0.2.4) (2026-12-18)
+
+
+### Features
+
+* **delivery:** show an attached alert group as a line naming its main alert group in every messenger ([#960](https://github.com/muster-io/muster/issues/960)) ([d8f38a9](https://github.com/muster-io/muster/commit/d8f38a9462c5f5fc562f576e049044996918209b))
+* **destinations:** add step-by-step test runs for bridge and outgoing webhook destinations ([#947](https://github.com/muster-io/muster/issues/947)) ([5afc74c](https://github.com/muster-io/muster/commit/5afc74c859e20591c0201797293c9ba65ffd6f37))
+* **destinations:** add step-by-step test runs for telegram and slack destinations ([#946](https://github.com/muster-io/muster/issues/946)) ([d8e47e1](https://github.com/muster-io/muster/commit/d8e47e167020dfd8fbc23bff8a7d0f113069edbf))
+* **destinations:** add step-by-step test runs of a destination with the people each step would mention ([#895](https://github.com/muster-io/muster/issues/895)) ([05f0c49](https://github.com/muster-io/muster/commit/05f0c4953faebc552065eec92b6a0fbd955ba92a))
+* **destinations:** offer the chains a destination would page in and play them together on one timeline ([#954](https://github.com/muster-io/muster/issues/954)) ([fe1f9b3](https://github.com/muster-io/muster/commit/fe1f9b3dc1098941b72c56cd63f60a25d2b13429))
+* **destinations:** record and answer presses on the test message of a step-by-step run ([#952](https://github.com/muster-io/muster/issues/952)) ([347b8ed](https://github.com/muster-io/muster/commit/347b8edc80446e37eba5b3ca61af14bb8a27fa4a))
+* **escalation:** add the accelerated run of an escalation chain as a computation without effects ([#953](https://github.com/muster-io/muster/issues/953)) ([c9754cc](https://github.com/muster-io/muster/commit/c9754cc853ccb0c2bc668b8b3f6204b00d402981))
+* **groups:** add the attach and detach commands for alert groups ([#929](https://github.com/muster-io/muster/issues/929)) ([7b9b399](https://github.com/muster-io/muster/commit/7b9b3991c757a79db094850398d1055d5b0c5a42))
+* **groups:** filter the alert group list by attachment, attach in bulk and leave resolved-with alert groups out of the statistics ([#961](https://github.com/muster-io/muster/issues/961)) ([c661f27](https://github.com/muster-io/muster/commit/c661f27403698453ff29580da019c98f4f9a0b54))
+* **groups:** let attached alert groups follow their main alert group and end the attachment on a resolve ([#958](https://github.com/muster-io/muster/issues/958)) ([3b61d8a](https://github.com/muster-io/muster/commit/3b61d8af6d549e9d5e54cbfeb89681f7495803fa))
+* **groups:** stop the chains and timers of an attached alert group and start them over on detach ([#959](https://github.com/muster-io/muster/issues/959)) ([5293dcc](https://github.com/muster-io/muster/commit/5293dccd8d6ac53cdff33fb1a5773fa0daef433f))
+* **web:** add attach and detach to the alert group page and list ([#962](https://github.com/muster-io/muster/issues/962)) ([335fdb9](https://github.com/muster-io/muster/commit/335fdb9b1b17d31ce08285f053120c21623f7751))
+* **web:** add the escalation chains timeline to the destination test ([#956](https://github.com/muster-io/muster/issues/956)) ([eccf0f7](https://github.com/muster-io/muster/commit/eccf0f7a4aa12eef880deaa6a0630d4f3a1d1db1))
+* **web:** add the step-by-step test of a destination with its steps and presses ([#955](https://github.com/muster-io/muster/issues/955)) ([fb7e3a4](https://github.com/muster-io/muster/commit/fb7e3a4d318bbd855179ebf15a679860747fe688))
+
+
+### Dependencies
+
+* **deps:** update go toolchain directive to v1.27.5 ([#949](https://github.com/muster-io/muster/issues/949)) ([6eb355a](https://github.com/muster-io/muster/commit/6eb355adcda571934966abe11781947aeb14cb22))
+
 ## [0.2.3](https://github.com/muster-io/muster/compare/v0.2.2...v0.2.3) (2026-12-09)
 
 
