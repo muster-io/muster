@@ -3626,6 +3626,30 @@ func TestIntegrationAttachDuringUpgrade(t *testing.T) {
 		if err := replicas.DeleteReplica(ctx, "old"); err != nil {
 			t.Fatal(err)
 		}
+		// An earlier replica drains HTTP requests after deleting its key record. Pruning an older
+		// stale row or shutting down a capable replica cannot shorten or extend the cutoff.
+		if _, err := e.d.Pool.Exec(ctx, `INSERT INTO replicas (replica_id, version, key_ids, started_at, refreshed_at)
+			VALUES ('stale', 'dev', '{key}', $1, $1)`, t0); err != nil {
+			t.Fatal(err)
+		}
+		if err := replicas.DeleteReplica(ctx, "stale"); err != nil {
+			t.Fatal(err)
+		}
+		e.real.Advance(keyring.LiveExpiry - time.Second)
+		record.RefreshedAt = e.real.Now()
+		if err := replicas.RecordReplica(ctx, record); err != nil {
+			t.Fatal(err)
+		}
+		if err := replicas.DeleteReplica(ctx, "new"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.groups.Attach(ctx, ivan, b, main); !errors.Is(err, groups.ErrAttachmentUpgradeInProgress) {
+			t.Fatalf("single attach during shutdown: %v", err)
+		}
+		if _, err := e.groups.Bulk(ctx, ivan, bulk); !errors.Is(err, groups.ErrAttachmentUpgradeInProgress) {
+			t.Fatalf("bulk attach during shutdown: %v", err)
+		}
+		e.real.Advance(time.Second)
 		if items, err := e.groups.Bulk(ctx, ivan, bulk); err != nil || len(items) != 1 || items[0].Outcome != groups.BulkDone {
 			t.Fatalf("bulk attach after shutdown: %v, %+v", err, items)
 		}

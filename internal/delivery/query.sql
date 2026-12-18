@@ -53,7 +53,7 @@ SELECT d.id, d.public_id, d.name, d.type, d.connection_id, d.health, d.webhook_m
        coalesce(jsonb_typeof(d.webhook_template_config -> 'reply_in_thread') = 'object', false)::boolean AS webhook_replies,
        d.buttons, o.buttons AS organization_buttons, (x.id IS NOT NULL)::boolean AS delivered,
        coalesce(x.state, '')::text AS state, x.held_by_storm_id, coalesce(x.desired_retire, false)::boolean AS retiring,
-       coalesce(r.active, e.found, false)::boolean AS receives_events
+       coalesce(r.active, e.found, false)::boolean AS receives_events, (r.active IS FALSE)::boolean AS inactive
 FROM destinations d
 JOIN organizations o ON o.id = d.org_id
 LEFT JOIN deliveries x ON x.org_id = @org_id AND x.alert_group_id = @alert_group_id::bigint AND x.destination_id = d.id
@@ -63,7 +63,7 @@ LEFT JOIN LATERAL (SELECT true AS found
                    WHERE w.org_id = @org_id AND w.alert_group_id = @alert_group_id::bigint AND w.destination_id = d.id
                      AND d.type = 'webhook' AND r.active IS NULL AND w.event <> 'escalation_webhook'
                    LIMIT 1) e ON true
-WHERE d.org_id = @org_id AND d.deleted_at IS NULL AND (x.id IS NOT NULL OR r.active OR e.found)
+WHERE d.org_id = @org_id AND d.deleted_at IS NULL AND (x.id IS NOT NULL OR r.active IS NOT NULL OR e.found)
 ORDER BY d.id;
 
 -- SetWebhookReach records only changes of membership, including those without a lifecycle event. An inactive
@@ -2133,27 +2133,61 @@ WHERE r.org_id = @org_id AND r.deleted_at IS NULL;
 
 -- Destinations joining and leaving Routes, and deleted Destinations (C-11.FR-14, C-09.FR-19, C-11.FR-20).
 
+-- ListWebhookTeams lists the Teams whose entries could keep a removed webhook on a resolved Alert
+-- Group. Share their membership locks too before checking the remaining entries, in the same order.
+-- name: ListWebhookTeams :many
+SELECT DISTINCT td.team_id
+FROM team_destinations td
+JOIN destinations d ON d.org_id = td.org_id AND d.id = td.destination_id
+WHERE td.org_id = @org_id AND td.destination_id = ANY(@removed::bigint[])
+  AND d.type = 'webhook' AND d.deleted_at IS NULL
+  AND EXISTS (SELECT 1 FROM alert_group_teams t
+              JOIN alert_groups g ON g.org_id = t.org_id AND g.id = t.alert_group_id
+              WHERE t.org_id = td.org_id AND t.team_id = td.team_id AND g.route_id = @route_id AND g.status = 'resolved')
+ORDER BY td.team_id;
+
+-- RemoveRouteWebhookReach stops events even on resolved Alert Groups. Restrict the check to removed
+-- entries and, when delivery to Teams stops, entries of those Teams. A different entry still naming
+-- a Destination keeps it regardless of condition. An old event or delivery can be the only evidence
+-- of membership until retention records the pair.
+-- name: RemoveRouteWebhookReach :exec
+INSERT INTO webhook_reach (org_id, alert_group_id, destination_id, active)
+SELECT g.org_id, g.id, d.id, false
+FROM alert_groups g
+JOIN LATERAL (
+    SELECT unnest(@removed::bigint[]) AS destination_id
+    UNION
+    SELECT td.destination_id FROM alert_group_teams t
+    JOIN team_destinations td ON td.org_id = t.org_id AND td.team_id = t.team_id
+    WHERE @teams_off::boolean AND t.org_id = g.org_id AND t.alert_group_id = g.id
+) removed ON true
+JOIN destinations d ON d.org_id = g.org_id AND d.id = removed.destination_id
+LEFT JOIN webhook_reach h ON h.org_id = g.org_id AND h.alert_group_id = g.id AND h.destination_id = d.id
+WHERE g.org_id = @org_id AND g.route_id = @route_id
+  AND d.type = 'webhook' AND d.webhook_mode IN ('events', 'both') AND d.deleted_at IS NULL
+  AND coalesce(h.active, EXISTS (SELECT 1 FROM webhook_events e
+                               WHERE e.org_id = g.org_id AND e.alert_group_id = g.id AND e.destination_id = d.id
+                                 AND e.event <> 'escalation_webhook')
+                          OR EXISTS (SELECT 1 FROM deliveries x
+                                     WHERE x.org_id = g.org_id AND x.alert_group_id = g.id AND x.destination_id = d.id))
+  AND NOT EXISTS (SELECT 1 FROM route_destinations rd
+                  WHERE rd.org_id = g.org_id AND rd.route_id = g.route_id AND rd.destination_id = d.id)
+  AND NOT EXISTS (SELECT 1 FROM alert_group_teams a
+                  JOIN team_destinations td ON td.org_id = a.org_id AND td.team_id = a.team_id
+                  WHERE @to_teams::boolean AND a.org_id = g.org_id AND a.alert_group_id = g.id AND td.destination_id = d.id)
+ORDER BY g.id, d.id
+ON CONFLICT (alert_group_id, org_id, destination_id) DO UPDATE
+SET active = false
+WHERE webhook_reach.org_id = @org_id AND webhook_reach.active;
+
 -- ListOpenGroupsOfRoute lists the open Alert Groups of a Route, as delivery renders them, in id order, with their
 -- Severity level, their Teams by id, deleted ones included, and whether the active Storm @storm_id of the Route,
 -- started at @storm_started, holds it: not Urgent, and created since the Storm started or held by it in another
 -- Destination. held is false when there is no Storm. kept_back is whether a Maintenance window keeps it back and
--- unpublished whether its first Publication is still to come (C-34.FR-11). Only on removal, list the webhook
--- recipients that may have lost their last entry, as in ListGroupDestinations. When delivery to Teams stops,
--- any webhook may have lost its last entry, otherwise only the Destinations taken off the Route can have.
+-- unpublished whether its first Publication is still to come (C-34.FR-11).
 -- name: ListOpenGroupsOfRoute :many
 SELECT g.id, g.public_id, g.number, g.title, g.status, g.urgent, g.severity_level, g.kept_back,
        (g.first_published_at IS NULL)::boolean AS unpublished,
-       CASE WHEN @teams_off::boolean OR cardinality(@removed::bigint[]) > 0 THEN
-           ARRAY(SELECT d.id
-                 FROM destinations d
-                 LEFT JOIN webhook_reach r ON r.org_id = d.org_id AND r.alert_group_id = g.id AND r.destination_id = d.id
-                 WHERE d.org_id = g.org_id AND d.type = 'webhook' AND d.deleted_at IS NULL
-                   AND (@teams_off OR d.id = ANY(@removed::bigint[]))
-                   AND coalesce(r.active, EXISTS (SELECT 1 FROM webhook_events w
-                                                 WHERE w.org_id = g.org_id AND w.alert_group_id = g.id
-                                                   AND w.destination_id = d.id AND w.event <> 'escalation_webhook'))
-                 ORDER BY d.id)
-       ELSE '{}' END::bigint[] AS webhooks,
        coalesce((SELECT array_agg(t.team_id ORDER BY t.team_id)
                  FROM alert_group_teams t
                  WHERE t.org_id = g.org_id AND t.alert_group_id = g.id), '{}')::bigint[] AS team_ids,

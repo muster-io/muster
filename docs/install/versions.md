@@ -164,10 +164,12 @@ while the schema is still dirty.
     4. Start the 0.2.4 replica again, or run `muster migrate`.
 
     Migration 0071 lets each replica record whether it can handle attachments. During a rolling update, a 0.2.3
-    replica could resolve a main Alert Group and leave its attached Alert Groups open. While any such replica is live,
-    0.2.4 returns `409` `attachment_upgrade_in_progress` for Attach, including bulk Attach, without changing any
-    Alert Group. Other Commands and ingestion continue. Retry after the last older replica shuts down. If it did
-    not shut down cleanly, its record expires two minutes after its last refresh.
+    replica could resolve a main Alert Group and leave its attached Alert Groups open. During the update, 0.2.4
+    returns `409` `attachment_upgrade_in_progress` for Attach, including bulk Attach, without changing any
+    Alert Group. Other Commands and ingestion continue. Migration 0075 keeps the time of the last refresh by an
+    older replica, even after it takes itself off the list of live replicas. This lets it finish requests such as
+    Route changes before the first Attach. The conflict ends two minutes after that refresh. To retry safely,
+    allow two minutes after the last older replica shuts down.
 
     Migration 0072 checks the status, Owner and Snooze end of both sides of an attachment at commit. An older
     replica may still be finishing a request after its record has gone. If it changes just one side, the transaction
@@ -182,7 +184,7 @@ while the schema is still dirty.
     protects the Alert Group if an older replica finishes a Command such as Add Note that leaves the status
     unchanged. If it returns `500`, check for the Note and retry on the upgraded replica if needed.
 
-    Migrations 0071 to 0074 each run in a single transaction with a `lock_timeout` of 5 seconds and a
+    Migrations 0071 to 0075 each run in a single transaction with a `lock_timeout` of 5 seconds and a
     `statement_timeout` of 5 minutes. If the version is dirty, stop the replicas and any migration process.
     Use the same database role and schema as Muster. Check `SELECT version, dirty FROM schema_migrations;`
     and inspect only the objects of the dirty version in `psql` against its migration file.
@@ -195,11 +197,13 @@ while the schema is still dirty.
     - **74**. Check `\d webhook_reach` for `active` of type boolean, not null, default true. Check
       `\df+ check_attachment_writer` and `\d alert_groups` for the function and the trigger
       `alert_groups_attachment_writer_check`.
+    - **75**. Check `\d attachment_drain`, `\df+ remember_attachment_drain` and `\d replicas` for the table,
+      the function and the trigger `replicas_attachment_drain`.
 
     If **none** of that migration's objects exist, correct the cause of the failure and roll the version back one.
     If **all** exist and match the migration, the transaction committed before the flag cleared. Keep the version.
     If the objects are incomplete or differ, stop and investigate before changing the version. For example, for
-    dirty version 71, run **only one** of the following statements. Substitute 72, 73 or 74 for 71 in the condition
+    dirty version 71, run **only one** of the following statements. Substitute 72, 73, 74 or 75 for 71 in the condition
     when recovering those versions.
 
     If no objects exist, run
@@ -214,9 +218,9 @@ while the schema is still dirty.
     UPDATE schema_migrations SET dirty = false WHERE version = 71 AND dirty;
     ```
 
-    Confirm one row changed. Run `muster migrate` and check that the version is 74 and clean before restarting.
+    Confirm one row changed. Run `muster migrate` and check that the version is 75 and clean before restarting.
 
-    A 0.2.3 replica that starts after these migrations refuses schema 74 with `schema_too_new`, so going back to 0.2.3
+    A 0.2.3 replica that starts after these migrations refuses schema 75 with `schema_too_new`, so going back to 0.2.3
     needs the database backup taken before the upgrade, as [Upgrades](../operations/upgrades.md) describes.
 
 0.2.3

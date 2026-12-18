@@ -1458,11 +1458,17 @@ func TestWebhookMembershipFailures(t *testing.T) {
 	e := newEventsEnv(t, nil)
 	e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
 	e.db.routeDests[routeID] = nil
-	e.db.fail["SetWebhookReach"] = errBoom
+	e.db.fail["RemoveRouteWebhookReach"] = errBoom
 	change := e.changeOf(routeID, nil, []int64{destWH})
 	if err := e.svc.RouteDestinationsChanged(t.Context(), nil, change); !errors.Is(err, errBoom) {
 		t.Errorf("Route removal: %v", err)
 	}
+	e.db.fail["ListWebhookTeams"] = errBoom
+	change.ToTeamsAfter = true
+	if err := e.svc.RouteDestinationsChanged(t.Context(), nil, change); !errors.Is(err, errBoom) {
+		t.Errorf("Teams of a removed Destination: %v", err)
+	}
+	e.db.fail["SetWebhookReach"] = errBoom
 	if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: e.group(groups.StatusFiring, "a"),
 		Configuration: true, Actor: groups.System}); !errors.Is(err, errBoom) {
 		t.Errorf("re-render: %v", err)
@@ -2032,6 +2038,61 @@ func TestWebhookEventsEmptyAfterDeletion(t *testing.T) {
 		if published && len(got) != 0 || !published && !slices.Equal(got, []string{"alert_resolved#2"}) {
 			t.Errorf("already published %t: %v", published, got)
 		}
+	}
+}
+
+// Retention before migration 0073 left no pair. A published Alert Group keeps sending to an
+// unconditional entry even with no other delivery. Its fall still adds no conditional entry.
+func TestWebhookEventsBeforeReachMigration(t *testing.T) {
+	for _, dests := range [][]int64{{destWH, destOps}, {destMM, destWH, destOps}} {
+		e := newEventsEnv(t, nil)
+		e.withOps()
+		e.db.routeDests[routeID] = dests
+		e.db.conditions = map[int64]map[int64]string{routeID: {destOps: "below_critical"}}
+		e.enqueue(t, e.leveled(groups.StatusFiring, "critical", false), groups.System, created())
+		e.drain(t)
+		e.db.webhookEvents = nil // the old retention removed the event without keeping its ids
+		g := e.leveled(groups.StatusFiring, "warning", true)
+		e.enqueue(t, g, groups.System, event(2, groups.EventAlertResolved, groups.VariantAny))
+		e.renderAttach(t, g, true, false, false, attachEvent(3, groups.EventAttached))
+		e.drain(t)
+		if got := e.sender.sentTo(t, destWH); !slices.Equal(got, []string{"created#1", "alert_resolved#2", "attached#3"}) {
+			t.Errorf("Destinations %v: unconditional webhook got %v", dests, got)
+		}
+		if got := e.sender.sentTo(t, destOps); len(got) != 0 {
+			t.Errorf("Destinations %v: below critical got %v", dests, got)
+		}
+	}
+}
+
+// A removed webhook in the mode both still has a delivery, withheld before its first Publication.
+// Neither a new rendering after a fall nor Attach may revive it or use it as proof of event reach.
+func TestWebhookEventsInactiveWithheld(t *testing.T) {
+	e := newEventsEnv(t, nil)
+	e.db.dests[destWH].mode = "both"
+	e.w.Adapters[delivery.TypeWebhook] = e.rec
+	e.db.conditions = map[int64]map[int64]string{routeID: {}}
+	e.db.groups[groupID].severity = "critical"
+	e.enqueue(t, e.leveled(groups.StatusFiring, "critical", false), groups.System, created())
+	e.route(t, e.setCondition(destWH, ""))
+	d := e.only(t)
+	if d.state != "withheld" {
+		t.Fatalf("on removal: %s", d.state)
+	}
+	e.route(t, e.setCondition(destWH, "below_critical"))
+	e.db.groups[groupID].severity = "warning"
+	g := e.leveled(groups.StatusFiring, "warning", false)
+	e.enqueue(t, g, groups.System, event(2, groups.EventAlertResolved, groups.VariantAny))
+	g.Title = "Attached to #1287"
+	e.renderAttach(t, g, true, false, false, attachEvent(3, groups.EventAttached))
+	e.drain(t)
+	active, recorded := e.db.webhookReach[[2]int64{groupID, destWH}]
+	if !recorded || active || d.state != "withheld" || d.version != 1 || len(e.rec.Calls()) != 0 {
+		t.Errorf("recorded %t, active %t, state %s, version %d, calls %d", recorded, active, d.state,
+			d.version, len(e.rec.Calls()))
+	}
+	if got := e.sender.sentTo(t, destWH); !slices.Equal(got, []string{"created#1"}) {
+		t.Errorf("after the unmatched return: %v", got)
 	}
 }
 

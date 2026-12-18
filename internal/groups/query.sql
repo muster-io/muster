@@ -2365,7 +2365,9 @@ SELECT EXISTS (
 SELECT EXISTS (
     SELECT 1
     FROM replicas
-    WHERE refreshed_at > @live_since AND NOT supports_attachments
+    WHERE replicas.refreshed_at > @live_since AND NOT supports_attachments
+    UNION ALL
+    SELECT 1 FROM attachment_drain WHERE attachment_drain.refreshed_at > @live_since
 )::boolean;
 
 -- CountAttachedGroups counts the Alert Groups attached to the main Alert Group @id (C-37.FR-2, FR-16), from

@@ -18,6 +18,8 @@ files_touched:
   - internal/db/migrations/0073_webhook_reach.down.sql
   - internal/db/migrations/0074_attachment_writes.up.sql
   - internal/db/migrations/0074_attachment_writes.down.sql
+  - internal/db/migrations/0075_attachment_drain.up.sql
+  - internal/db/migrations/0075_attachment_drain.down.sql
   - internal/db/db_test.go
   - internal/db/migrate_test.go
   - internal/keyring/query.sql
@@ -56,8 +58,13 @@ files_touched:
   - internal/publicid/publicid.go
   - internal/delivery/membership.go
   - internal/delivery/membership_test.go
+  - internal/teams/query.sql
+  - internal/teams/teams.go
+  - internal/teams/teams_test.go
+  - internal/delivery/reach_integration_test.go
   - internal/delivery/query.sql
   - internal/delivery/enqueue_test.go
+  - internal/delivery/worker.go
   - internal/delivery/worker_test.go
   - internal/escalation/runs_integration_test.go
   - internal/delivery/live_test.go
@@ -125,7 +132,9 @@ issue: 813
   without resolving the attached ones. Migration `0071_replica_attachments` adds `replicas.supports_attachments`,
   false by default. Each capable replica sets it when recording its keys. While any live replica lacks support,
   single and bulk Attach return `409` `attachment_upgrade_in_progress` after the Permission check and before writing
-  anything. Use the real clock and `replica.live_expiry` for this check. Other Commands and ingestion continue.
+  anything. Use the real clock and `replica.live_expiry` for this check. Migration 0075 keeps the latest
+  refresh time of earlier replicas after removal, so Attach still waits for that same deadline while an earlier
+  replica finishes requests, including a change of Route entries. Other Commands and ingestion continue.
   Test with an earlier replica record, its last refresh and removal, a new record, and up, down and up again.
   Keep the Keyring status query of `muster doctor` usable before migration 0071 by reading the replica id and
   key ids alone. A stopped replica can finish a request after removing its record. Migration 0072 checks at
@@ -179,7 +188,10 @@ issue: 813
   Severity cannot add a Destination. A webhook must still be named by the Route or one of its Teams. A move
   sends to the Default route only. Migration 0074 marks removed webhook pairs inactive so events queued
   before removal cannot restore them. Cover changes to Route and Team entries, withheld Root messages and pruning.
-  Exclude escalation_webhook and keep no event body beyond retention.
+  Record a Team entry's effect on event recipients in the save transaction so an Attach before the worker
+  runs cannot miss it. Removing the last entry also stops events on a resolved Alert Group. Re-adding under
+  an unmet condition cannot revive a withheld Root message. Keep an unconditional events webhook reachable
+  after a previous version removed its last event. Exclude `escalation_webhook` and keep no event body beyond retention.
 - **Web**: the TypeScript check stays green without a change of `web/src/test/fixtures/alert-groups.ts`: its builder
   of `AlertGroup` carries `attached_to`, `attached_count` and `resolved_with` since S-202, and no web test builds an
   `AlertGroupAlert` by its type; the generated client carries the new fields, which S-207 shows.
@@ -243,8 +255,8 @@ list, the statistics and the events.
 ## Notes
 
 - Suggested commit: `feat(groups): filter the alert group list by attachment, attach in bulk and leave resolved-with alert groups out of the statistics`.
-- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. Migrations 0071 and 0072 guard the rolling update.
-  Migration 0073 retains the ids of reached webhooks when events expire.
+- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. Migrations 0071, 0072, 0074 and 0075 guard
+  the rolling update. Migrations 0073 and 0074 keep track of which webhooks still receive events after retention.
   `attached_to_id` and `resolved_with_id` are S-202's.
 - `alert_groups.attached_to_id` is indexed by S-202 with `org_id` first, so lint 1 holds for every new query.
 - `internal/groups/titlestatistics.go` and its test are S-223's files, and `pagestatistics.go` and its test S-224's;

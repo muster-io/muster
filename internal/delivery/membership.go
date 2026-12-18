@@ -38,6 +38,8 @@ const connectionDeleted = "the Connection was deleted"
 
 // membershipQueries are the queries of Destinations joining and leaving Routes and Teams.
 type membershipQueries interface {
+	ListWebhookTeams(ctx context.Context, arg dbgen.ListWebhookTeamsParams) ([]int64, error)
+	RemoveRouteWebhookReach(ctx context.Context, arg dbgen.RemoveRouteWebhookReachParams) error
 	SetWebhookReach(ctx context.Context, arg dbgen.SetWebhookReachParams) error
 	ListOpenGroupsOfRoute(ctx context.Context, arg dbgen.ListOpenGroupsOfRouteParams) (
 		[]dbgen.ListOpenGroupsOfRouteRow, error)
@@ -314,9 +316,10 @@ func (s *Service) retireSummaries(ctx context.Context, q queries, routeID int64,
 // Destination held by the windows instead of a Storm, with no Storm summary (C-34.FR-11, FR-12): before its first
 // Publication, as part of that Publication at their release; after it, as a Quiet Publication that their release
 // publishes with no destination_joined, which a Destination with a delivery does not record (C-26.FR-5, FR-6,
-// C-34.FR-19). Locks: after the Route's membership lock,
-// the membership locks of the Teams of its open Alert Groups shared, by Team id, when the Route delivers to the Teams,
-// so that no Team save commits between the read of its entries and the deliveries; then the Route's active Storm FOR
+// C-34.FR-19). Removal stops events on resolved Alert Groups too. After the Route's membership lock, take
+// the shared locks of the Teams of its open Alert Groups when delivery to Teams is on or is turning off, and
+// of Teams still naming a removed webhook on a resolved Alert Group, together by Team id. No Team save commits
+// between the read of its entries and the deliveries. Then take the Route's active Storm FOR
 // SHARE (LockActiveStorm), before any delivery is written, as in the lock order of worker.go: a calm check waits until
 // the deliveries this change holds for the Storm are committed, or ends the Storm before this change reads it. It wakes
 // the delivery workers once tx commits.
@@ -326,13 +329,20 @@ func (s *Service) RouteDestinationsChanged(ctx context.Context, tx dbgen.DBTX, c
 	}
 	q := s.store.queries(tx)
 	routeID := c.RouteID
-	list := dbgen.ListOpenGroupsOfRouteParams{OrgID: s.orgID, RouteID: routeID, Removed: c.Removed(),
-		TeamsOff: c.ToTeamsBefore && !c.ToTeamsAfter}
+	removed, teamsOff := c.Removed(), c.ToTeamsBefore && !c.ToTeamsAfter
+	list := dbgen.ListOpenGroupsOfRouteParams{OrgID: s.orgID, RouteID: routeID}
 	open, err := q.ListOpenGroupsOfRoute(ctx, list)
 	if err != nil {
 		return fmt.Errorf("list the open alert groups of route %d: %w", routeID, err)
 	}
 	var teams []int64
+	if c.ToTeamsAfter && len(removed) != 0 {
+		teams, err = q.ListWebhookTeams(ctx, dbgen.ListWebhookTeamsParams{OrgID: s.orgID, RouteID: routeID,
+			Removed: removed})
+		if err != nil {
+			return fmt.Errorf("list the teams that still name a webhook of route %d: %w", routeID, err)
+		}
+	}
 	for _, g := range open {
 		for _, t := range g.TeamIds {
 			if !slices.Contains(teams, t) {
@@ -340,9 +350,15 @@ func (s *Service) RouteDestinationsChanged(ctx context.Context, tx dbgen.DBTX, c
 			}
 		}
 	}
-	if c.ToTeamsAfter {
+	if c.ToTeamsAfter || teamsOff {
 		if err := s.shareTeams(ctx, q, teams); err != nil {
 			return err
+		}
+	}
+	if len(removed) != 0 || teamsOff {
+		if err := q.RemoveRouteWebhookReach(ctx, dbgen.RemoveRouteWebhookReachParams{OrgID: s.orgID,
+			RouteID: routeID, Removed: removed, TeamsOff: teamsOff, ToTeams: c.ToTeamsAfter}); err != nil {
+			return fmt.Errorf("stop outgoing webhook events of route %d: %w", routeID, err)
 		}
 	}
 	var st *storm
@@ -383,15 +399,10 @@ func (s *Service) RouteDestinationsChanged(ctx context.Context, tx dbgen.DBTX, c
 	for _, g := range open {
 		view := GroupView{ID: g.ID, PublicID: g.PublicID, Number: g.Number, Title: g.Title,
 			Status: groups.Status(g.Status), Urgent: g.Urgent, KeptBack: g.KeptBack}
-		for _, d := range g.Webhooks {
-			if len(n.names(d, g.TeamIds)) == 0 {
-				changes.set(g.ID, d, false)
-			}
-		}
 		var cands []entryDelivery
 		for _, d := range had[g.ID] {
-			if d.live() && ((slices.Contains(list.Removed, d.DestinationID) && d.holds(routing.EntryRoute, 0)) ||
-				(list.TeamsOff && d.holds(routing.EntryTeam, 0))) {
+			if d.live() && ((slices.Contains(removed, d.DestinationID) && d.holds(routing.EntryRoute, 0)) ||
+				(teamsOff && d.holds(routing.EntryTeam, 0))) {
 				cands = append(cands, d)
 			}
 		}
@@ -419,7 +430,7 @@ func (s *Service) RouteDestinationsChanged(ctx context.Context, tx dbgen.DBTX, c
 		return err
 	}
 	if st != nil {
-		left = append(left, list.Removed...)
+		left = append(left, removed...)
 		if err := s.retireSummaries(ctx, q, routeID, left, n, now); err != nil {
 			return err
 		}

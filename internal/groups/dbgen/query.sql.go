@@ -442,7 +442,9 @@ const attachmentUpgradeInProgress = `-- name: AttachmentUpgradeInProgress :one
 SELECT EXISTS (
     SELECT 1
     FROM replicas
-    WHERE refreshed_at > $1 AND NOT supports_attachments
+    WHERE replicas.refreshed_at > $1 AND NOT supports_attachments
+    UNION ALL
+    SELECT 1 FROM attachment_drain WHERE attachment_drain.refreshed_at > $1
 )::boolean
 `
 

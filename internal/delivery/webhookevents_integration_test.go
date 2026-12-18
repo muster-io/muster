@@ -20,6 +20,8 @@ import (
 	"github.com/muster-io/muster/internal/delivery"
 	deliverydb "github.com/muster-io/muster/internal/delivery/dbgen"
 	"github.com/muster-io/muster/internal/groups"
+	"github.com/muster-io/muster/internal/routing"
+	"github.com/muster-io/muster/internal/teams"
 	"github.com/muster-io/muster/internal/webhooks"
 )
 
@@ -251,6 +253,160 @@ func TestWebhookMembershipOnPostgreSQL(t *testing.T) {
 			t.Errorf("move and Attach: %d for the Default route, %d for the old Route", n, count(old))
 		}
 	})
+}
+
+func (tl *teamLive) saveEntries(t *testing.T, entries ...teams.DestinationEntry) {
+	t.Helper()
+	if _, err := tl.teams.Update(t.Context(), teamSystem, tl.team.PublicID, nil, teams.Input{
+		Name: tl.team.Name, Slug: tl.team.Slug, DestinationEntries: &entries}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestTeamWebhookSaveOnPostgreSQL is C-15.FR-2 and C-26.FR-6. A Command committed between
+// the save and its worker must reach the new webhook once, even as Root messages wait for the worker.
+func TestTeamWebhookSaveOnPostgreSQL(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		tl := setupTeamLive(t, s)
+		tl.webhookDelivery(t)
+		const hook = "DSAAAAAAAAAAWA"
+		dest := tl.eventsHook(t, hook, "before the worker", false)
+		tl.fireAlerts(t, "tl", alert{name: "TL1/a", team: "db", severity: "warning"})
+		tl.fire(t, "main", "Main/a")
+		tl.round(t, tl.a)
+		public, main := tl.group(t, "TL1"), tl.group(t, "Main")
+		id := tl.groupID(t, public)
+		if tl.count(t, `SELECT count(*) FROM alert_groups WHERE id = $1 AND severity_level = 'warning'
+			AND first_published_at IS NOT NULL`, id) != 1 {
+			t.Fatal("the warning Alert Group was not published")
+		}
+		user := tl.alice
+		user.Permissions = append(slices.Clone(user.Permissions), groups.PermissionAttach, groups.PermissionNote)
+		tl.saveEntries(t, teams.DestinationEntry{DestinationID: hook, Condition: teams.ConditionBelowCritical}, secondEntry())
+		count := func() int64 {
+			return tl.count(t, `SELECT count(*) FROM webhook_events WHERE alert_group_id = $1 AND destination_id = $2`,
+				id, dest)
+		}
+		if count() != 0 || tl.count(t, `SELECT count(*) FROM deliveries WHERE alert_group_id = $1`, id) != 1 {
+			t.Fatal("saving the Team created an event or published the second Root message")
+		}
+		if _, err := tl.groups.Attach(t.Context(), user, public, main); err != nil {
+			t.Fatal(err)
+		}
+		if count() != 1 || tl.count(t, `SELECT count(*) FROM webhook_events WHERE alert_group_id = $1
+			AND destination_id = $2 AND event = 'attached' AND body -> 'alert_group' -> 'attached_to' ->> 'id' = $3`,
+			id, dest, main) != 1 {
+			t.Fatal("the webhook missed Attach before the worker")
+		}
+		tl.drainUpdates(t)
+		if r := tl.row(t, public, tl.dests[1]); r.loud || r.state != "pending" || count() != 1 {
+			t.Fatalf("after the worker: delivery %+v, events %d", r, count())
+		}
+		// Neither the old event nor a pending worker can restore membership on an unmatched return.
+		tl.saveEntries(t, secondEntry())
+		tl.saveEntries(t, secondEntry(), teams.DestinationEntry{DestinationID: hook, Condition: teams.ConditionCritical})
+		if _, err := tl.groups.Detach(t.Context(), user, public); err != nil {
+			t.Fatal(err)
+		}
+		tl.drainUpdates(t)
+		if _, err := tl.groups.AddNote(t.Context(), user, public, "after the worker"); err != nil {
+			t.Fatal(err)
+		}
+		if count() != 1 {
+			t.Errorf("the webhook received %d events after removal", count()-1)
+		}
+	})
+}
+
+// TestResolvedWebhookRemovalOnPostgreSQL covers both sources of an old membership. Only a
+// Destination another Team still names keeps receiving events while resolved and on Unresolve.
+func TestResolvedWebhookRemovalOnPostgreSQL(t *testing.T) {
+	for _, history := range []string{"pending", "pruned"} {
+		t.Run(history, func(t *testing.T) {
+			dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+				resolvedWebhookRemoval(t, setupTeamLive(t, s), history == "pruned")
+			})
+		})
+	}
+}
+
+func resolvedWebhookRemoval(t *testing.T, tl *teamLive, prune bool) {
+	t.Helper()
+	ctx := t.Context()
+	svc := tl.webhookDelivery(t)
+	tl.a.Events = &fakeSender{}
+	const messenger, route, team = "DSAAAAAAAAAAA1", "DSAAAAAAAAAAWA", "DSAAAAAAAAAAWB"
+	const fromRoute, fromTeam = "DSAAAAAAAAAAWC", "DSAAAAAAAAAAWD"
+	hooks := make(map[string]int64)
+	for _, public := range []string{route, team, fromRoute, fromTeam} {
+		hooks[public] = tl.eventsHook(t, public, public, false)
+	}
+	rt := routePublicIDOf(t, tl.live)
+	tl.routeEdit(t, rt, messenger, route, fromRoute)
+	tl.saveEntries(t, teams.DestinationEntry{DestinationID: team}, teams.DestinationEntry{DestinationID: fromTeam})
+	if _, err := tl.teams.Create(ctx, teamSystem, teams.Input{Name: "other", Slug: "other",
+		Matchers: &[]teams.Matcher{{Label: "disk", Op: "=", Value: "TL1/a"}},
+		DestinationEntries: &[]teams.DestinationEntry{
+			{DestinationID: fromRoute, Condition: teams.ConditionCritical},
+			{DestinationID: fromTeam, Condition: teams.ConditionCritical},
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	tl.drainUpdates(t)
+	tl.fireAlerts(t, "tl", alert{name: "TL1/a", team: "db", severity: "warning"})
+	public := tl.group(t, "TL1")
+	id := tl.groupID(t, public)
+	tl.resolve(t, public)
+	if n := tl.count(t, `SELECT count(DISTINCT destination_id) FROM webhook_events
+		WHERE alert_group_id = $1 AND event = 'resolved' AND state = 'pending'`, id); n != 4 {
+		t.Fatalf("resolved reached %d webhooks", n)
+	}
+	if prune {
+		tl.exec(t, `UPDATE organizations SET retention_alert_details_days = 1 WHERE id = $1`, tl.orgID)
+		for range 6 {
+			tl.round(t, tl.a)
+		}
+		tl.business.Advance(25 * time.Hour)
+		if _, err := svc.PruneWebhookEvents(ctx, tl.business.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if tl.count(t, `SELECT count(*) FROM webhook_events WHERE alert_group_id = $1`, id) != 0 ||
+			tl.count(t, `SELECT count(*) FROM webhook_reach WHERE alert_group_id = $1 AND active`, id) != 4 {
+			t.Fatal("retention did not leave just the four pairs")
+		}
+	}
+	r := tl.routeEdit(t, rt, messenger)
+	tl.saveEntries(t)
+	tl.saveEntries(t, teams.DestinationEntry{DestinationID: team, Condition: teams.ConditionCritical})
+	if _, err := tl.routes.Update(ctx, system, rt, nil, routing.Input{Name: r.Name, Matchers: r.Matchers,
+		GroupKey: r.GroupKey, Policy: r.Policy, DestinationEntries: &[]routing.DestinationEntry{
+			{DestinationID: messenger, Condition: routing.ConditionAny},
+			{DestinationID: route, Condition: routing.ConditionCritical},
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	user := tl.alice
+	user.Permissions = append(slices.Clone(user.Permissions), groups.PermissionAttach, groups.PermissionNote)
+	if _, err := tl.groups.AddNote(ctx, user, public, "while resolved"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tl.groups.Unresolve(ctx, user, public); err != nil {
+		t.Fatal(err)
+	}
+	tl.fire(t, "main", "Main/a")
+	if _, err := tl.groups.Attach(ctx, user, public, tl.group(t, "Main")); err != nil {
+		t.Fatal(err)
+	}
+	for name, dest := range hooks {
+		want := int64(0)
+		if name == fromRoute || name == fromTeam {
+			want = 3
+		}
+		if got := tl.count(t, `SELECT count(*) FROM webhook_events WHERE alert_group_id = $1 AND destination_id = $2
+			AND event IN ('note_added', 'unresolved', 'attached')`, id, dest); got != want {
+			t.Errorf("events after removal in %s: got %d, want %d", name, got, want)
+		}
+	}
 }
 
 // TestAttachWebhookEventsOnPostgreSQL is C-37.FR-15, C-37.AC-9 and C-15.FR-2 revised for L2 on PostgreSQL, with the

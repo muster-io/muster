@@ -2064,6 +2064,64 @@ func (q *Queries) SetIdpMatches(ctx context.Context, arg SetIdpMatchesParams) er
 	return err
 }
 
+const syncTeamWebhookReach = `-- name: SyncTeamWebhookReach :exec
+WITH changed AS (
+    SELECT d.id, td.severity_condition
+    FROM destinations d
+    LEFT JOIN team_destinations td ON td.org_id = d.org_id AND td.team_id = $2 AND td.destination_id = d.id
+    WHERE d.org_id = $1 AND d.type = 'webhook' AND d.webhook_mode IN ('events', 'both') AND d.deleted_at IS NULL
+      AND (d.id = ANY($3::bigint[]) OR (td.destination_id IS NULL AND d.public_id = ANY($4::text[])))
+)
+INSERT INTO webhook_reach (org_id, alert_group_id, destination_id, active)
+SELECT g.org_id, g.id, c.id, c.severity_condition IS NOT NULL
+FROM alert_group_teams t
+JOIN alert_groups g ON g.org_id = t.org_id AND g.id = t.alert_group_id
+JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id AND r.deliver_to_teams
+CROSS JOIN changed c
+LEFT JOIN webhook_reach h ON h.org_id = g.org_id AND h.alert_group_id = g.id AND h.destination_id = c.id
+WHERE t.org_id = $1 AND t.team_id = $2
+  AND CASE WHEN c.severity_condition IS NOT NULL THEN
+          g.status <> 'resolved' AND h.active IS NOT TRUE
+          AND (c.severity_condition = 'any' OR (c.severity_condition = 'critical') = (g.severity_level = 'critical'))
+      ELSE
+          coalesce(h.active, EXISTS (SELECT 1 FROM webhook_events e
+                                     WHERE e.org_id = g.org_id AND e.alert_group_id = g.id AND e.destination_id = c.id
+                                       AND e.event <> 'escalation_webhook')
+                             OR EXISTS (SELECT 1 FROM deliveries x
+                                        WHERE x.org_id = g.org_id AND x.alert_group_id = g.id AND x.destination_id = c.id))
+          AND NOT EXISTS (SELECT 1 FROM route_destinations rd
+                          WHERE rd.org_id = g.org_id AND rd.route_id = g.route_id AND rd.destination_id = c.id)
+          AND NOT EXISTS (SELECT 1 FROM alert_group_teams a
+                          JOIN team_destinations td ON td.org_id = a.org_id AND td.team_id = a.team_id
+                          WHERE a.org_id = g.org_id AND a.alert_group_id = g.id AND td.destination_id = c.id)
+      END
+ORDER BY g.id, c.id
+ON CONFLICT (alert_group_id, org_id, destination_id) DO UPDATE
+SET active = excluded.active
+WHERE webhook_reach.org_id = $1 AND webhook_reach.active <> excluded.active
+`
+
+type SyncTeamWebhookReachParams struct {
+	OrgID     int64
+	TeamID    int64
+	Touched   []int64
+	BeforeIds []string
+}
+
+// SyncTeamWebhookReach changes event recipients under the Team's membership lock, before the next
+// Command can record an event. The worker still handles Root messages. Only a new or changed entry
+// meeting the level adds open Alert Groups. Removal also applies to resolved ones, but only to pairs
+// already reached (possibly before retention kept ids) that no Route or other Team entry still names.
+func (q *Queries) SyncTeamWebhookReach(ctx context.Context, arg SyncTeamWebhookReachParams) error {
+	_, err := q.db.Exec(ctx, syncTeamWebhookReach,
+		arg.OrgID,
+		arg.TeamID,
+		arg.Touched,
+		arg.BeforeIds,
+	)
+	return err
+}
+
 const updateTeam = `-- name: UpdateTeam :exec
 UPDATE teams
 SET name = $1, slug = $2, description = $3, own_working_hours = $4,

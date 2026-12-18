@@ -209,9 +209,11 @@
   [`0072_attachment_state`](../../internal/db/migrations/0072_attachment_state.up.sql)
   (the state of both sides at commit, C-37.FR-5 and FR-6),
   [`0073_webhook_reach`](../../internal/db/migrations/0073_webhook_reach.up.sql)
-  (the Destinations reached before retention, C-15.FR-2), and
+  (the Destinations reached before retention, C-15.FR-2),
   [`0074_attachment_writes`](../../internal/db/migrations/0074_attachment_writes.up.sql)
-  (a previous replica's writes and the membership of reached webhooks, C-37.FR-15, C-26.FR-6), in
+  (a previous replica's writes and the membership of reached webhooks, C-37.FR-15, C-26.FR-6), and
+  [`0075_attachment_drain`](../../internal/db/migrations/0075_attachment_drain.up.sql)
+  (the last refresh of an earlier replica, NFR-11), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -821,7 +823,12 @@ Serves C-02, C-03.FR-2, C-20.FR-6–7; [ADR-0007](../adr/0007-active-replicas-wi
   A replica that handles attachments sets it to true on registration and every refresh. During a rolling update,
   single and bulk Attach check for a live replica with the flag still false, using `refreshed_at` on the real clock.
   Such a replica could resolve a main Alert Group without resolving its attached Alert Groups (C-37.FR-6), so both
-  Commands return `409` `attachment_upgrade_in_progress` until the last such record expires or is removed.
+  Commands return `409` `attachment_upgrade_in_progress` until two minutes after the last such refresh.
+- **`attachment_drain`** (migration 0075) — at most one row. An earlier replica removes its record before
+  finishing requests, including Route saves that can publish a Root message without saving an Alert Group.
+  On deletion, `replicas_attachment_drain` keeps the latest `refreshed_at` of replicas without attachment support.
+  This preserves their original real-clock expiry for Attach without keeping their keys or showing them as live.
+  A stale row or a capable replica shutting down cannot restart the wait.
 - **`runtime_state`** (singleton) — the Leader's alive mark (`alive_at`, every `leader.alive_mark_interval`), who leads,
   and `recovery_until`, the end of the "recovering after downtime" notice. The "no replica is leading" notice is derived
   from `alive_at` older than `leader.absence_notice`. `dev_clock_offset_seconds` is the offset of the development clock

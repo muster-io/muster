@@ -375,7 +375,7 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 	if r.Released != nil && r.Released.Resolved {
 		grow = false
 	}
-	targets := withAdded(withReached(reached, had, grow), reached, adds)
+	targets := withReached(reached, had, grow, adds)
 	if finalEditsOnly(r) {
 		targets = slices.DeleteFunc(slices.Clone(targets), func(t target) bool {
 			return t.had == nil || t.had.State != statePending
@@ -583,33 +583,49 @@ func (s *Service) withJoined(ctx context.Context, q queries, r groups.Rendering,
 	return reached, nil
 }
 
-// withReached are the Destinations of a rendering in id order: those reached, with the delivery each had, and those
-// the Alert Group reached before and reaches no longer, whose delivery has not ended and waits for no final edit, and
-// the outgoing webhooks it sent events to (C-26.FR-4). A rendering that cannot grow the Destinations (grow false)
-// keeps only those the Alert Group had. The reach of a webhook survives retention of its last event (C-15.FR-2).
-func withReached(reached []target, had []dbgen.ListGroupDestinationsRow, grow bool) []target {
-	out := slices.Clone(reached)
-	if !grow {
-		out = slices.DeleteFunc(out, func(t target) bool {
-			return !slices.ContainsFunc(had, func(h dbgen.ListGroupDestinationsRow) bool {
-				return h.ID == t.dest.ID
-			})
-		})
-	}
-	index := make(map[int64]int, len(out))
-	for i, t := range out {
-		index[t.dest.ID] = i
-	}
+// withReached combines the Destinations the Alert Group reaches now with the deliveries and event
+// recipients it already had (C-26.FR-4). An explicit removal overrides a retained delivery, even a
+// withheld one: SetDesired would otherwise publish it again when the level falls. Only growth can
+// bring it back. A Team save records event recipients itself, so its delayed worker must not add one
+// based on a level the Alert Group fell to after the save.
+func withReached(reached []target, had []dbgen.ListGroupDestinationsRow, grow bool, adds growth) []target {
+	previous := make(map[int64]*dbgen.ListGroupDestinationsRow, len(had))
 	for i := range had {
-		h := &had[i]
-		if j, ok := index[h.ID]; ok {
-			out[j].receivesEvents = h.ReceivesEvents
+		previous[had[i].ID] = &had[i]
+	}
+	out := make([]target, 0, len(reached))
+	for _, t := range reached {
+		h := previous[t.dest.ID]
+		delete(previous, t.dest.ID)
+		if h != nil {
+			t.receivesEvents = h.ReceivesEvents
 			if h.Delivered {
-				out[j].had = h
+				t.had = h
 			}
-			continue
 		}
-		if gone(h) && !h.ReceivesEvents {
+		if !grow && !adds.adds(t) {
+			switch {
+			case h == nil:
+				// Before migration 0073 retention could delete the only record of a webhook.
+				// An unconditional entry always reached it. Never infer a conditional one from
+				// today's level, or create a Root message from this inference in the mode both.
+				if !sendsEvents(t.dest) || !slices.ContainsFunc(t.entries, func(e routing.Reaching) bool {
+					return e.Condition == routing.ConditionAny
+				}) {
+					continue
+				}
+				t.receivesEvents = true
+			case h.Inactive:
+				continue
+			}
+		}
+		if t.entries == nil {
+			t.entries = []routing.Reaching{}
+		}
+		out = append(out, t)
+	}
+	for _, h := range previous {
+		if h.Inactive || (gone(h) && !h.ReceivesEvents) {
 			continue
 		}
 		t := target{dest: dbgen.ListRouteDestinationsRow{ID: h.ID, PublicID: h.PublicID, Name: h.Name, Type: h.Type,
@@ -621,27 +637,7 @@ func withReached(reached []target, had []dbgen.ListGroupDestinationsRow, grow bo
 		}
 		out = append(out, t)
 	}
-	for i := range out {
-		if out[i].entries == nil {
-			out[i].entries = []routing.Reaching{}
-		}
-	}
 	slices.SortFunc(out, func(a, b target) int { return cmp.Compare(a.dest.ID, b.dest.ID) })
-	return out
-}
-
-// withAdded adds to the targets the Destinations of the reach the growth a adds that are not among them (growth),
-// in id order.
-func withAdded(targets, reached []target, a growth) []target {
-	out := targets
-	for _, t := range reached {
-		if a.adds(t) && !slices.ContainsFunc(out, func(x target) bool { return x.dest.ID == t.dest.ID }) {
-			out = append(slices.Clone(out), t)
-		}
-	}
-	if len(out) != len(targets) {
-		slices.SortFunc(out, func(a, b target) int { return cmp.Compare(a.dest.ID, b.dest.ID) })
-	}
 	return out
 }
 
@@ -703,7 +699,7 @@ func records(r groups.Rendering, event groups.Event) bool {
 // one (C-26.FR-4, FR-9): a rise of its level, by an Alert or by the Route's Minimum severity, after which it reaches
 // what its level now meets. A Team that joined it, by its Alerts or by the evaluation of the Teams on a save, adds only
 // the Destinations of its own entries, destination_joined only its Destination, and a change of a Team's Destination
-// entries only the Destination of the entry it added or changed (withAdded), so that none brings back a Destination
+// entries only the Destination of the entry it added or changed (withReached), so that none brings back a Destination
 // below critical that a fall of the level did not bring. Any other rendering — a fall of the level, a resolution, a
 // Command, Alerts that bring neither a Team nor a rise, or the re-render of a change of configuration such as a
 // renamed Team or a button set — updates the deliveries the Alert Group has and creates none; only an Alert Group
@@ -736,7 +732,7 @@ type growth struct {
 
 // adds reports whether the growth adds the target.
 func (a growth) adds(t target) bool {
-	if _, ok := a.joined[t.dest.ID]; ok || grownBy(t, a.grows) {
+	if _, ok := a.joined[t.dest.ID]; ok || (grownBy(t, a.grows) && (!sendsEvents(t.dest) || t.receivesEvents)) {
 		return true
 	}
 	return slices.ContainsFunc(t.entries, func(e routing.Reaching) bool {

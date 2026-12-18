@@ -339,6 +339,7 @@ type Queries interface {
 	DropDeletedTeamDestinations(ctx context.Context, arg dbgen.DropDeletedTeamDestinationsParams) error
 	UpsertTeamDestinations(ctx context.Context, arg dbgen.UpsertTeamDestinationsParams) error
 	DeleteAllTeamDestinations(ctx context.Context, arg dbgen.DeleteAllTeamDestinationsParams) error
+	SyncTeamWebhookReach(ctx context.Context, arg dbgen.SyncTeamWebhookReachParams) error
 	InsertTeamDestinationsUpdate(ctx context.Context, arg dbgen.InsertTeamDestinationsUpdateParams) error
 	LockTeamMembership(ctx context.Context, arg dbgen.LockTeamMembershipParams) error
 	ListTeamMentions(ctx context.Context, arg dbgen.ListTeamMentionsParams) ([]dbgen.ListTeamMentionsRow, error)
@@ -749,16 +750,18 @@ func (s *Service) requestRename(ctx context.Context, q Queries, id int64, now ti
 	return nil
 }
 
-// changeDestinations takes the membership lock of the Team id exclusively, after the Team's row, and then runs write,
+// changeDestinations takes the membership lock of the Team exclusively after locking its row and then runs write,
 // which changes the Team's Destination entries and returns the Destinations whose entry it added or changed, and asks
 // the workers of internal/groups to apply the change to the open Alert Groups that have the Team (C-26.FR-6,
 // C-25.FR-10): one open_group_updates row team_destinations with the Team and each such Destination, which may add
 // that entry to their reach, or one with the Team alone when there is none, which only gives the final edits, each
 // requested at the business time of the change, and a notification that wakes the workers once the transaction
 // commits. An Enqueue that reads the Team's entries takes the lock shared, so it either commits before the change,
-// and the rows then reach its Alert Group, or reads the entries the change wrote.
-func (s *Service) changeDestinations(ctx context.Context, q Queries, id int64, now time.Time,
+// and the rows then reach its Alert Group, or reads the entries the change wrote. Events cannot wait for
+// the worker, which re-renders without a lifecycle event. Record their recipients in this save (C-15.FR-2).
+func (s *Service) changeDestinations(ctx context.Context, q Queries, before Team, now time.Time,
 	write func() ([]int64, error)) error {
+	id := before.ID
 	if err := q.LockTeamMembership(ctx, dbgen.LockTeamMembershipParams{LockClass: db.TeamMembershipLockClass,
 		TeamID: id}); err != nil {
 		return fmt.Errorf("lock the destinations of the team: %w", err)
@@ -766,6 +769,13 @@ func (s *Service) changeDestinations(ctx context.Context, q Queries, id int64, n
 	touched, err := write()
 	if err != nil {
 		return err
+	}
+	p := dbgen.SyncTeamWebhookReachParams{OrgID: s.orgID, TeamID: id, Touched: touched}
+	for _, e := range before.DestinationEntries {
+		p.BeforeIds = append(p.BeforeIds, e.DestinationID)
+	}
+	if err := q.SyncTeamWebhookReach(ctx, p); err != nil {
+		return fmt.Errorf("record the outgoing webhook event recipients of the team: %w", err)
 	}
 	scopes := []pgtype.Int8{{}}
 	if len(touched) > 0 {
@@ -1025,7 +1035,7 @@ func (s *Service) Update(ctx context.Context, r Requester, publicID string, vers
 				now); err != nil {
 				return err
 			}
-			if err := s.changeDestinations(ctx, q, before.ID, now, func() ([]int64, error) {
+			if err := s.changeDestinations(ctx, q, before, now, func() ([]int64, error) {
 				return s.writeDestinations(ctx, q, before.ID, before.DestinationEntries, dests, now)
 			}); err != nil {
 				return err
@@ -1183,7 +1193,7 @@ func (s *Service) delete(ctx context.Context, r Requester, publicID string, vers
 		// Route's row FOR SHARE before it takes the Team's membership lock shared, so taking the lock before the
 		// Routes' rows would close a cycle with it.
 		if len(before.DestinationEntries) > 0 {
-			if err := s.changeDestinations(ctx, q, before.ID, now, func() ([]int64, error) {
+			if err := s.changeDestinations(ctx, q, before, now, func() ([]int64, error) {
 				if err := q.DeleteAllTeamDestinations(ctx, dbgen.DeleteAllTeamDestinationsParams{OrgID: s.orgID,
 					TeamID: before.ID}); err != nil {
 					return nil, fmt.Errorf("remove the destinations of the team %s: %w", before.PublicID, err)

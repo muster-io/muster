@@ -53,6 +53,55 @@ func (f *fakeDB) open(group int64) bool {
 	return g != nil && g.status != "resolved"
 }
 
+func (f *fakeDB) ListWebhookTeams(_ context.Context, arg dbgen.ListWebhookTeamsParams) ([]int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("ListWebhookTeams"); err != nil {
+		return nil, err
+	}
+	var ids []int64
+	for _, g := range f.groups {
+		if g.route != arg.RouteID || g.status != "resolved" {
+			continue
+		}
+		for _, team := range g.teams {
+			for _, entry := range f.teamDests[team] {
+				id := entry.DestinationID
+				if slices.Contains(arg.Removed, id) && f.dests[id].typ == delivery.TypeWebhook {
+					ids = append(ids, team)
+				}
+			}
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids), nil
+}
+
+func (f *fakeDB) RemoveRouteWebhookReach(_ context.Context, arg dbgen.RemoveRouteWebhookReachParams) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("RemoveRouteWebhookReach"); err != nil {
+		return err
+	}
+	for _, g := range f.groups {
+		if g.route != arg.RouteID {
+			continue
+		}
+		for id, d := range f.dests {
+			if (!arg.TeamsOff && !slices.Contains(arg.Removed, id)) || d.typ != delivery.TypeWebhook ||
+				d.deleted || !f.receivesEvents(g.id, id) || slices.Contains(f.routeDests[g.route], id) ||
+				f.teamReaches(g, id) {
+				continue
+			}
+			if f.webhookReach == nil {
+				f.webhookReach = make(map[[2]int64]bool)
+			}
+			f.webhookReach[[2]int64{g.id, id}] = false
+		}
+	}
+	return nil
+}
+
 func (f *fakeDB) ListOpenGroupsOfRoute(_ context.Context, arg dbgen.ListOpenGroupsOfRouteParams) (
 	[]dbgen.ListOpenGroupsOfRouteRow, error) {
 	f.mu.Lock()
@@ -67,17 +116,8 @@ func (f *fakeDB) ListOpenGroupsOfRoute(_ context.Context, arg dbgen.ListOpenGrou
 				slices.ContainsFunc(f.deliveries, func(d *fakeDelivery) bool {
 					return d.group == g.id && d.heldBy == arg.StormID.Int64
 				}))
-			var hooks []int64
-			for id, d := range f.dests {
-				if (arg.TeamsOff || slices.Contains(arg.Removed, id)) && d.typ == delivery.TypeWebhook &&
-					!d.deleted && f.receivesEvents(g.id, id) {
-					hooks = append(hooks, id)
-				}
-			}
-			slices.Sort(hooks)
 			out = append(out, dbgen.ListOpenGroupsOfRouteRow{ID: g.id, PublicID: g.publicID, Number: g.number,
-				Webhooks: hooks,
-				Title:    g.title, Status: g.status, Urgent: g.urgent, SeverityLevel: cmp.Or(g.severity, "warning"),
+				Title: g.title, Status: g.status, Urgent: g.urgent, SeverityLevel: cmp.Or(g.severity, "warning"),
 				TeamIds: append([]int64{}, slices.Sorted(slices.Values(g.teams))...), Held: held,
 				KeptBack: g.keptBack, Unpublished: !g.published})
 		}

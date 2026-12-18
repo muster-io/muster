@@ -481,6 +481,14 @@ func (s *fakeStore) InsertTeamUpdate(_ context.Context, arg dbgen.InsertTeamUpda
 	return nil
 }
 
+func (s *fakeStore) SyncTeamWebhookReach(_ context.Context, arg dbgen.SyncTeamWebhookReachParams) error {
+	if arg.OrgID != orgID || arg.TeamID == 0 {
+		return errors.New("missing organization or team")
+	}
+	s.seq = append(s.seq, fmt.Sprintf("events %v %v", arg.BeforeIds, arg.Touched))
+	return s.fail["SyncTeamWebhookReach"]
+}
+
 func (s *fakeStore) InsertTeamDestinationsUpdate(_ context.Context, arg dbgen.InsertTeamDestinationsUpdateParams) error {
 	if err := s.fail["InsertTeamDestinationsUpdate"]; err != nil {
 		return err
@@ -2062,13 +2070,13 @@ func TestTeamDestinationsRows(t *testing.T) {
 	}{
 		{"an entry added", []DestinationEntry{{DestinationID: "DS0000000000PN", Condition: ConditionBelowCritical},
 			{DestinationID: "DS0000000000PC", Condition: ConditionCritical}}, []string{"entry 51", lock, "upsert",
-			"row team_destinations 51"}},
+			"events [DS0000000000PN] [51]", "row team_destinations 51"}},
 		{"a condition changed and an entry added", []DestinationEntry{{DestinationID: "DS0000000000PN",
 			Condition: ConditionAny}, {DestinationID: "DS0000000000PC", Condition: ConditionCritical},
 			{DestinationID: "DS0000000000SN", Condition: ConditionAny}}, []string{"entry 53", lock,
-			"upsert", "row team_destinations 52", "row team_destinations 53"}},
+			"upsert", "events [DS0000000000PC DS0000000000PN] [52 53]", "row team_destinations 52", "row team_destinations 53"}},
 		{"entries removed", []DestinationEntry{{DestinationID: "DS0000000000PC", Condition: ConditionCritical}},
-			[]string{lock, "delete", "row team_destinations -"}},
+			[]string{lock, "delete", "events [DS0000000000PC DS0000000000PN DS0000000000SN] []", "row team_destinations -"}},
 		{"the same entries", []DestinationEntry{{DestinationID: "DS0000000000PC", Condition: ConditionCritical}}, nil},
 	} {
 		s.seq, s.destinationRows, s.wakes = nil, nil, nil
@@ -2089,11 +2097,12 @@ func TestTeamDestinationsRows(t *testing.T) {
 		}
 	}
 	// The fake does not roll a failed save back: each one names other entries than the last.
-	for i, q := range []string{"LockTeamMembership", "InsertTeamDestinationsUpdate", "NotifyOpenGroupUpdates"} {
+	for i, q := range []string{"LockTeamMembership", "SyncTeamWebhookReach", "InsertTeamDestinationsUpdate",
+		"NotifyOpenGroupUpdates"} {
 		s.fail[q] = errBoom
 		if _, err := svc.Update(t.Context(), by, created.PublicID, nil, Input{Name: "Payments", Slug: "payments",
 			DestinationEntries: &[]DestinationEntry{{DestinationID: []string{"DS0000000000PN", "DS0000000000SN",
-				"DS0000000000PN"}[i]}}}); !errors.Is(err, errBoom) {
+				"DS0000000000PN", "DS0000000000SN"}[i]}}}); !errors.Is(err, errBoom) {
 			t.Errorf("%s: %v", q, err)
 		}
 		delete(s.fail, q)
@@ -2104,7 +2113,7 @@ func TestTeamDestinationsRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	if want := []string{"release destinations", "release routes", lock, "delete all",
-		"row team_destinations -"}; !slices.Equal(s.seq, want) {
+		"events [DS0000000000SN] []", "row team_destinations -"}; !slices.Equal(s.seq, want) {
 		t.Errorf("the deletion: %v, want %v", s.seq, want)
 	}
 	if len(s.teamDests[created.ID]) != 0 {

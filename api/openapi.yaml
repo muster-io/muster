@@ -5730,7 +5730,7 @@ paths:
         `404`; otherwise refused with `409` `command-refused` and the code of the first of these checks that fails, in this
         order: `attach_to_itself`, `already_resolved`, `already_attached`, `has_attached_alert_groups`, `main_resolved`,
         `main_is_attached` (`related_alert_group` names the main Alert Group to attach to instead) and
-        `attach_limit_reached` (`alert_group.attach_max`). A Service account may attach. During a rolling update, a live
+        `attach_limit_reached` (`alert_group.attach_max`). A Service account may attach. During a rolling update, a live or draining
         replica without support for Attach causes a `409` conflict (`attachment_upgrade_in_progress`).'
       x-permission: alert-groups:attach
       x-permission-check: dispatcher
@@ -5820,7 +5820,7 @@ paths:
         of its problems start with `/snooze`. A bulk Attach attaches every Alert Group to the main Alert Group
         `main_alert_group_id` (C-37.FR-13), each refused with the code of the first check of `attachAlertGroup` that
         fails, `attach_limit_reached` included once the main Alert Group has `alert_group.attach_max`.
-        During a rolling update, a live replica without support for Attach causes a `409` conflict
+        During a rolling update, a live or draining replica without support for Attach causes a `409` conflict
         (`attachment_upgrade_in_progress`) before bulk Attach processes its first item.'
       x-permission:
       - alert-groups:acknowledge
@@ -11209,8 +11209,8 @@ components:
           description: The change would leave the Organization without an active Admin; the last active Admin cannot be
             disabled, deleted or given a lower Role.
         - code: attachment_upgrade_in_progress
-          description: An earlier replica still processes Alert Groups without handling Attach. Retry Attach or
-            bulk Attach once all live replicas support it.
+          description: An earlier replica can still process Alert Groups without handling Attach. Retry Attach or
+            bulk Attach two minutes after the last earlier replica stops.
         - code: test_step_in_progress
           description: Another call is making a step of the same step-by-step test (`createDestinationTestRunStep`);
             nothing was sent. Read the run, then make its next step.

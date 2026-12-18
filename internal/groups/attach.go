@@ -24,9 +24,9 @@ import (
 // Command on it, which changes each attached one in its transaction, changes a bounded number of Alert Groups.
 const AttachMax = 100
 
-// ErrAttachmentUpgradeInProgress blocks Attach while a live replica can resolve a main Alert Group without
+// ErrAttachmentUpgradeInProgress blocks Attach while a live or draining replica can resolve a main Alert Group without
 // resolving its attached Alert Groups (NFR-11, C-37.FR-6).
-var ErrAttachmentUpgradeInProgress = errors.New("a live replica does not support attachments")
+var ErrAttachmentUpgradeInProgress = errors.New("a live or draining replica does not support attachments")
 
 // CodeAttachmentUpgradeInProgress is the conflict code for ErrAttachmentUpgradeInProgress.
 const CodeAttachmentUpgradeInProgress = "attachment_upgrade_in_progress"

@@ -478,13 +478,14 @@ func (f *fakeDB) ListGroupDestinations(_ context.Context, arg dbgen.ListGroupDes
 			}
 		}
 		events := f.receivesEvents(arg.AlertGroupID, id)
-		if had == nil && !events {
+		_, recorded := f.webhookReach[[2]int64{arg.AlertGroupID, id}]
+		if had == nil && !events && !recorded {
 			continue
 		}
 		r := f.routeRow(d)
 		row := dbgen.ListGroupDestinationsRow{ID: r.ID, PublicID: r.PublicID, Name: r.Name, Type: r.Type,
-			ReceivesEvents: events,
-			ConnectionID:   r.ConnectionID, Health: r.Health, WebhookMode: r.WebhookMode,
+			ReceivesEvents: events, Inactive: recorded && !events,
+			ConnectionID: r.ConnectionID, Health: r.Health, WebhookMode: r.WebhookMode,
 			WebhookReplies: r.WebhookReplies, Buttons: r.Buttons, OrganizationButtons: r.OrganizationButtons}
 		if had != nil {
 			row.Delivered, row.State, row.HeldByStormID, row.Retiring = true, had.state, heldOf(had), had.desiredRetire
