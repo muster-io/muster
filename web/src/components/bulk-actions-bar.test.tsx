@@ -251,6 +251,46 @@ describe("BulkActionsBar Attach (C-37.FR-13)", () => {
     ).toHaveLength(0);
   });
 
+  test("keeps the selection when an upgrade blocks the whole bulk Attach", async () => {
+    vi.mocked(window.fetch).mockImplementation((_input, init) => {
+      if (typeof init?.body === "string") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              type: "https://x/problems/conflict",
+              title: "Conflict",
+              status: 409,
+              code: "attachment_upgrade_in_progress",
+            }),
+            { status: 409, headers: { "Content-Type": "application/problem+json" } },
+          ),
+        );
+      }
+      return Promise.resolve(json({ items: [MAIN], next_cursor: null }));
+    });
+    const { done } = await renderBar(
+      [ONE.id, TWO.id],
+      ["alert-groups:attach"],
+      new Map([
+        [ONE.id, ONE],
+        [TWO.id, TWO],
+      ]),
+    );
+    await page.getByRole("button", { name: "Attach to #…" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("radio", { name: /#1287 PostgresPrimaryDown/ }).click();
+    await dialog.getByRole("button", { name: "Attach", exact: true }).click();
+    await expect
+      .element(dialog.getByRole("alert"))
+      .toHaveTextContent(
+        "Muster is being upgraded. Try attaching again two minutes after the upgrade finishes.",
+      );
+    expect(done).not.toHaveBeenCalled();
+    await expect
+      .element(dialog.getByRole("radio", { name: /#1287 PostgresPrimaryDown/ }))
+      .toBeChecked();
+  });
+
   test("attaches the selection to the chosen main Alert Group, each with its own outcome", async () => {
     reads = (url) =>
       url.pathname === "/api/v1/alert-groups"

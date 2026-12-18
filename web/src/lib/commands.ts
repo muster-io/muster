@@ -214,6 +214,8 @@ export function refusalCodeText(
       return related === undefined
         ? t("commands.refusals.mainIsAttachedUnknown")
         : t("commands.refusals.mainIsAttached", { number: related.number });
+    case "attachment_upgrade_in_progress":
+      return t("commands.refusals.attachmentUpgrade");
     case "attach_limit_reached":
       return t("commands.refusals.attachLimit", { max: ATTACH_MAX });
     case "not_attached":

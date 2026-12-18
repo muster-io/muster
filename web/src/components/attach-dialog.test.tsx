@@ -60,6 +60,12 @@ const LISTED: AlertGroup[] = [
   }),
 ];
 
+function searchPage(items: AlertGroup[], next_cursor: string | null): Response {
+  return new Response(JSON.stringify({ items, next_cursor }), {
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
 let reads: URLSearchParams[] = [];
 
 beforeEach(async () => {
@@ -73,12 +79,7 @@ beforeEach(async () => {
     if (url.pathname === "/api/v1/alert-groups") {
       reads.push(url.searchParams);
     }
-    return Promise.resolve(
-      new Response(JSON.stringify({ items: LISTED, next_cursor: null }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
+    return Promise.resolve(searchPage(LISTED, null));
   });
 });
 
@@ -128,7 +129,7 @@ async function renderDialog(
       </QueryClientProvider>
     </I18nextProvider>,
   );
-  return { onAttach };
+  return { onAttach, queryClient };
 }
 
 const dialog = () => page.getByRole("dialog");
@@ -220,6 +221,40 @@ describe("AttachDialog", () => {
     } finally {
       LISTED[0] = MAIN;
     }
+  });
+
+  test("offers the next page when every result on the first page is excluded", async () => {
+    vi.mocked(window.fetch)
+      .mockResolvedValueOnce(searchPage([ATTACHING, { ...MAIN, attached_count: 100 }], "more"))
+      .mockResolvedValueOnce(searchPage([{ ...MAIN, id: "AG000000001295", number: 1295 }], null));
+    await renderDialog();
+    await page.getByRole("button", { name: "Load more" }).click();
+    await expect
+      .element(page.getByRole("radio", { name: /#1295 PostgresPrimaryDown/ }))
+      .toBeVisible();
+    expect(candidates().elements()).toHaveLength(1);
+  });
+
+  test("drops a selection that fills up on refresh and clears it when another search starts", async () => {
+    const { onAttach, queryClient } = await renderDialog();
+    const submit = dialog().getByRole("button", { name: "Attach", exact: true });
+    const radio = page.getByRole("radio", { name: /#1287 PostgresPrimaryDown/ });
+    await radio.click();
+    await expect.element(submit).toBeEnabled();
+    try {
+      LISTED[0] = { ...MAIN, attached_count: 100 };
+      await queryClient.refetchQueries({ type: "active" });
+      await expect.element(submit).toBeDisabled();
+      expect(candidates().elements()).toHaveLength(0);
+      expect(page.getByTestId("attach-preview").elements()).toHaveLength(0);
+    } finally {
+      LISTED[0] = MAIN;
+    }
+    await page.getByLabelText("Number or title").fill("1287");
+    await radio.click();
+    await page.getByLabelText("Number or title").fill("0");
+    await expect.element(submit).toBeDisabled();
+    expect(onAttach).not.toHaveBeenCalled();
   });
 
   test("shows a refusal at the search field", async () => {

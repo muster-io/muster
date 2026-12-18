@@ -3,7 +3,7 @@
 
 // The dialog "Attach #{N} to the main Alert Group" (C-37.FR-1, FR-12, FR-13): for one Alert Group from its page or its
 // list row, and for the selected rows of the list. The search "Number or title" offers only open Alert Groups that may
-// be a main one: not attached (`attached=none`), not resolved and none of those being attached. A number typed alone,
+// be a main one: open, below the limit, not attached (`attached=none`) and outside the selection. A number typed alone,
 // "1287" or "#1287", is looked up as that number among the open ones; other text searches titles and summaries; an
 // empty field lists the newest open ones. Once one is chosen, the dialog says what changes before "Attach": the status
 // it takes with its Owner or Snooze end, its running Escalation chains that stop, its ack timeout and Reminders, and
@@ -11,7 +11,7 @@
 // one that is not. A refusal shows at the field and the dialog stays open. A phone shows it as a full-screen sheet.
 // Titles come from alerts: text only.
 
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
 import { TriangleAlertIcon } from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
@@ -23,7 +23,7 @@ import {
 } from "../api/gen/endpoints/alert-groups/alert-groups";
 import type { AlertGroup, AlertGroupStatus, ListAlertGroupsParams } from "../api/gen/model";
 import { problemText } from "../lib/api";
-import { SHEET } from "../lib/commands";
+import { ATTACH_MAX, SHEET } from "../lib/commands";
 import { useTimeFormat } from "../lib/time";
 import { StatusBadge, statusLabel } from "./alert-group-header";
 import { Alert, AlertDescription } from "./ui/alert";
@@ -204,26 +204,32 @@ function AttachForm({
   const id = useId();
   const [text, setText] = useState("");
   const [search, setSearch] = useState("");
-  const [chosen, setChosen] = useState<AlertGroup | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
   const params = attachSearchParams(search);
-  const query = useQuery({
+  const query = useInfiniteQuery({
     queryKey: [...getListAlertGroupsQueryKey(params), "attach-search"],
-    queryFn: ({ signal }) => listAlertGroups(params, { signal }),
+    queryFn: ({ pageParam, signal }) =>
+      listAlertGroups({ ...params, cursor: pageParam }, { signal }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
     enabled: params !== undefined,
-    placeholderData: keepPreviousData,
     staleTime: 0,
   });
-  const found =
-    params === undefined
-      ? []
-      : (query.data?.items ?? []).filter(
-          (g) => !ids.has(g.id) && g.status !== "resolved" && g.attached_to === null,
-        );
-  // The chosen one stays offered while another search does not find it.
+  const typing = text !== search;
   const candidates =
-    chosen !== null && !found.some((g) => g.id === chosen.id) ? [chosen, ...found] : found;
+    typing || params === undefined || query.isError
+      ? []
+      : (query.data?.pages.flatMap((part) => part.items) ?? []).filter(
+          (g) =>
+            !ids.has(g.id) &&
+            g.status !== "resolved" &&
+            g.attached_to === null &&
+            g.attached_count < ATTACH_MAX,
+        );
+  // A refresh can change the preview or make the chosen Alert Group ineligible.
+  const chosen = candidates.find((g) => g.id === selectedId) ?? null;
   const errorId = `${id}-error`;
   return (
     <form
@@ -248,6 +254,7 @@ function AttachForm({
           onChange={(e) => {
             const next = e.target.value;
             setText(next);
+            setSelectedId(null);
             clearTimeout(timer.current);
             timer.current = setTimeout(() => setSearch(next), SEARCH_DELAY_MS);
           }}
@@ -258,11 +265,13 @@ function AttachForm({
         <legend className="mb-1.5 text-sm font-medium">{t("commands.attach.candidates")}</legend>
         {candidates.length === 0 ? (
           <p className="text-sm text-muted-foreground" role="status">
-            {query.isError
-              ? problemText(t, query.error)
-              : query.isPending && params !== undefined
-                ? t("common.loading")
-                : t("commands.attach.noCandidates")}
+            {typing || (query.isPending && params !== undefined)
+              ? t("common.loading")
+              : query.isError
+                ? problemText(t, query.error)
+                : query.hasNextPage
+                  ? null
+                  : t("commands.attach.noCandidates")}
           </p>
         ) : (
           <ul className="flex max-h-64 min-w-0 flex-col gap-1.5 overflow-y-auto max-sm:max-h-none">
@@ -272,10 +281,22 @@ function AttachForm({
                 group={g}
                 name={`${id}-main`}
                 checked={chosen?.id === g.id}
-                onChoose={() => setChosen(g)}
+                onChoose={() => setSelectedId(g.id)}
               />
             ))}
           </ul>
+        )}
+        {!typing && params !== undefined && query.hasNextPage && (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={query.isFetching}
+            onClick={() => {
+              void query.fetchNextPage();
+            }}
+          >
+            {query.isFetchingNextPage ? t("common.loading") : t("table.loadMore")}
+          </Button>
         )}
       </fieldset>
       {chosen !== null && <AttachPreview groups={groups} count={ids.size} main={chosen} />}

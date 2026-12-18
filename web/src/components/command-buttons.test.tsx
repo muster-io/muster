@@ -588,6 +588,29 @@ describe("CommandButtons of Attach and Detach", () => {
     expect(JSON.parse(posted()?.body ?? "{}")).toEqual({ main_alert_group_id: MAIN.id });
   });
 
+  test("explains when to retry Attach during a rolling update", async () => {
+    answer = (path) =>
+      path === "/api/v1/alert-groups"
+        ? { status: 200, body: { items: [OTHER], next_cursor: null } }
+        : refusal("attachment_upgrade_in_progress", { type: "https://x/problems/conflict" });
+    await renderWith(<CommandButtons group={group("firing", ["attach"], { number: 1291 })} />);
+    await page.getByRole("button", { name: "Attach to #…" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("radio", { name: /#1286 PostgresReplicaLag/ }).click();
+    await dialog.getByRole("button", { name: "Attach", exact: true }).click();
+    await expect
+      .element(dialog.getByTestId("command-refusal"))
+      .toHaveTextContent(
+        "Muster is being upgraded. Try attaching again two minutes after the upgrade finishes.",
+      );
+    await i18n.changeLanguage("ru");
+    await expect
+      .element(dialog.getByTestId("command-refusal"))
+      .toHaveTextContent(
+        "Muster обновляется. Повторите присоединение через две минуты после завершения обновления.",
+      );
+  });
+
   test("a refused Attach says why at the search field, and the dialog stays open", async () => {
     const g = group("firing", ["attach"], { number: 1291 });
     answer = (path) =>

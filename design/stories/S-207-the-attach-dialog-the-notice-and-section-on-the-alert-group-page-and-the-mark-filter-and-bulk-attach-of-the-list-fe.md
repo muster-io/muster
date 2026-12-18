@@ -78,11 +78,14 @@ issue: 814
   `listAlertGroupTimeline`.
 - **Components**: `attach-dialog.tsx` — the dialog for one Alert Group and, with the selected rows, for the bulk bar:
   the search by number or title over `listAlertGroups` limited to open, not attached Alert Groups (`attached=none`)
-  other than the ones being attached — a number typed alone, `1287` or `#1287`, is sent as `number` with the three
+  other than the ones being attached and those already at `alert_group.attach_max` — a number typed alone, `1287` or `#1287`, is sent as `number` with the three
   open statuses, since `q` takes only `#N` for a number and `number` alone ignores the default status, and other text as
   `q` —, the preview of what changes (the main Alert Group's status, the running chains of the Alert Group from its
   read, and the critical warning when its `severity_level` is critical and the main one's is not), and the refusals of
-  S-202 shown at the field; `attached-alert-groups.tsx` — the section with Detach per row; `alert-group-notices.tsx` —
+  S-202 shown at the field. Offer the next page even if the selection excludes the whole first page. Clear
+  the choice on a new search and use only a still eligible choice after a refresh. On
+  `attachment_upgrade_in_progress` (S-206), explain when to retry single or bulk Attach and keep the selection.
+  The section in `attached-alert-groups.tsx` offers Detach per row; `alert-group-notices.tsx` —
   the notice of an attached Alert Group, with the link and Detach; `alert-group-header.tsx` — "Resolved with #{M}" and
   the mark; `command-buttons.tsx` — "Attach to #…" by `allowed_commands` in the bar of the page and in the "…" menu of
   a list row, and "Detach" in that menu; on an attached Alert Group's page the bar offers no button, since its only

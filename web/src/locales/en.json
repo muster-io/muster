@@ -686,6 +686,7 @@
       "attached": "This Alert Group follows #{{number}}; act on #{{number}}, or detach it first.",
       "attachedUnknown": "This Alert Group follows its main Alert Group; act on that one, or detach it first.",
       "attachLimit": "The main Alert Group has {{max}} attached Alert Groups already, the most it may have.",
+      "attachmentUpgrade": "Muster is being upgraded. Try attaching again two minutes after the upgrade finishes.",
       "attachToItself": "An Alert Group cannot be attached to itself.",
       "forbidden": "You are not permitted to do this.",
       "hasAttached": "Other Alert Groups are attached to this one, so it cannot be attached itself.",
