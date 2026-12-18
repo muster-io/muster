@@ -723,7 +723,101 @@ while the schema is still dirty.
 
     4. Start the 0.2.4 replica again, or run `muster migrate`.
 
-    A 0.2.3 replica that starts after these migrations refuses schema 70 with `schema_too_new`, so going back to 0.2.3
+    Migration 0071 lets each replica record whether it can handle attachments. During a rolling update, a 0.2.3
+    replica could resolve a main Alert Group and leave its attached Alert Groups open. During the update, 0.2.4
+    returns `409` `attachment_upgrade_in_progress` for Attach, including bulk Attach, without changing any
+    Alert Group. Other Commands and ingestion continue. Migration 0075 keeps the time of the last refresh by an
+    older replica, even after it takes itself off the list of live replicas. This lets it finish requests such as
+    Route changes before the first Attach. An older replica might have removed its record before migration
+    0075. On an installation with Alert Groups, the first 0.2.4 replica therefore also allows two minutes for
+    those requests from its own start. Retry two minutes after the upgrade finishes. Later restarts of 0.2.4
+    do not start a new wait.
+
+    Migration 0072 checks the status, Owner and Snooze end of both sides of an attachment at commit. An older
+    replica may still be finishing a request after its record has gone. If it changes just one side, the transaction
+    rolls back. An HTTP Command on that replica can return `500`. Check the Alert Group and retry the Command on
+    an upgraded replica if still needed.
+
+    Migration 0073 keeps the ids of the Alert Group and Destination when retention removes outgoing webhook events.
+    A webhook in mode `events` or `both` can then keep receiving the Alert Group's events. An unconditional
+    Route or Team entry restores delivery even when retention removed the events before the upgrade. For a
+    conditional entry, Muster cannot recover earlier eligibility if those events were its only record.
+
+    Migration 0074 marks a webhook that loses its last Route or Team entry inactive for the Alert Group. It also
+    protects the Alert Group if an older replica finishes a Command such as Add Note that leaves the status
+    unchanged. If it returns `500`, check for the Note and retry on the upgraded replica if needed.
+
+    Migration 0076 records the first registration separately from earlier replicas leaving. A change of a
+    Team's Destinations also records whether the save checked the webhook conditions. A worker can still
+    process changes queued by 0.2.3.
+
+    Migration 0077 also records the check on the Team entry. If the condition changes while an update is
+    waiting or a worker holds its lease, the worker reads the result for the current entry.
+
+    Migration 0078 checks the condition in the same transaction on both 0.2.3 and 0.2.4. The 0.2.4 worker
+    respects this check even if Severity falls before it runs. A 0.2.3 worker still tests the current level
+    when it runs and can publish a Root message after a fall. To avoid this, change Team webhook entries
+    after all replicas have upgraded.
+
+    Migration 0079 keeps an outgoing webhook eligible for subsequent events if an earlier replica queues
+    a rise to critical after the webhook was removed and added back with the critical condition.
+
+    Migration 0080 checks existing webhook recipients again at commit when either version changes a Route
+    entry. Removing the last entry stops new events. Returning with an unmet condition does not resume them.
+
+    Migration 0081 checks existing pairs when a Team joins an Alert Group or delivery to its Teams
+    changes on the Route. A matching Team entry can restore the webhook even on an earlier replica.
+
+    Migrations 0071 to 0081 each run in a single transaction with a `lock_timeout` of 5 seconds and a
+    `statement_timeout` of 5 minutes. If the version is dirty, stop the replicas and any migration process.
+    Use the same database role and schema as Muster. Check `SELECT version, dirty FROM schema_migrations;`
+    and inspect only the objects of the dirty version in `psql` against its migration file.
+
+    - **71**. Check `\d replicas` for `supports_attachments` of type boolean, not null, default false.
+    - **72**. Check `\df+ check_attachment_state` and `\d alert_groups` for the function and the constraint
+      trigger `alert_groups_attachment_state_check`, deferrable and initially deferred.
+    - **73**. Check `\d webhook_reach`, `\df+ keep_webhook_reach` and `\d webhook_events` for the table with
+      its keys, the function and the statement trigger `webhook_events_keep_reach`.
+    - **74**. Check `\d webhook_reach` for `active` of type boolean, not null, default true. Check
+      `\df+ check_attachment_writer` and `\d alert_groups` for the function and the trigger
+      `alert_groups_attachment_writer_check`.
+    - **75**. Check `\d attachment_drain`, `\df+ remember_attachment_drain` and `\d replicas` for the table,
+      the function and the trigger `replicas_attachment_drain`.
+    - **76**. Check `\d attachment_drain` for `registered` and `\d open_group_updates` for `webhook_reach_checked`.
+      Both columns have type `boolean`, `NOT NULL` and default `false`.
+    - **77**. Check `\d team_destinations` for the nullable boolean `webhook_reach_checked` with default
+      `false` and the trigger `team_webhook_condition`. Check `\df+ reset_team_webhook_condition` for its function.
+    - **78**. Check `\d team_destinations` for the trigger `team_webhook_reach` and
+      `\df+ sync_team_webhook_reach` for its function.
+    - **79**. Check `\d webhook_events` for the trigger `webhook_events_legacy_rise` and
+      `\df+ remember_legacy_webhook_rise` for its function.
+    - **80**. Check `\d route_destinations` for the trigger `route_webhook_reach` with
+      `DEFERRABLE INITIALLY DEFERRED` and `\df+ sync_route_webhook_reach` for its function.
+    - **81**. Check `\d routes` for `route_team_webhook_membership` and `\d alert_group_teams` for
+      `joined_team_webhook_membership`, both `DEFERRABLE INITIALLY DEFERRED`. Check
+      `\df+ sync_team_webhook_membership` for their function.
+
+    If **none** of that migration's objects exist, correct the cause of the failure and roll the version back one.
+    If **all** exist and match the migration, the transaction committed before the flag cleared. Keep the version.
+    If the objects are incomplete or differ, stop and investigate before changing the version. For example, for
+    dirty version 71, run **only one** of the following statements. Substitute 72 to 81 for 71 in the condition
+    when recovering those versions.
+
+    If no objects exist, run
+
+    ```sql
+    UPDATE schema_migrations SET version = version - 1, dirty = false WHERE version = 71 AND dirty;
+    ```
+
+    If all objects match, run
+
+    ```sql
+    UPDATE schema_migrations SET dirty = false WHERE version = 71 AND dirty;
+    ```
+
+    Confirm one row changed. Run `muster migrate` and check that the version is 81 and clean before restarting.
+
+    A 0.2.3 replica that starts after these migrations refuses schema 81 with `schema_too_new`, so going back to 0.2.3
     needs the database backup taken before the upgrade, as [Upgrades](https://muster-io.github.io/muster/latest/operations/upgrades.md) describes.
 
 0.2.3
