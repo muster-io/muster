@@ -596,6 +596,61 @@ func TestTeamWebhookLegacyRiseOnPostgreSQL(t *testing.T) {
 	})
 }
 
+// A Route edit on 0.2.3 can remove the last entry of a reached webhook and add it back
+// under an unmet condition. A second webhook still named by a Team keeps receiving events.
+func TestLegacyRouteWebhookOnPostgreSQL(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		tl := setupTeamLive(t, s)
+		tl.webhookDelivery(t)
+		tl.a.Events = &fakeSender{}
+		const shared = "DSAAAAAAAAAAWB"
+		route := tl.eventsHook(t, "DSAAAAAAAAAAWA", "Route only", false)
+		team := tl.eventsHook(t, shared, "Route and Team", false)
+		tl.attach(t, tl.dests[0], route, team)
+		tl.saveEntries(t, teams.DestinationEntry{DestinationID: shared, Condition: teams.ConditionBelowCritical})
+		tl.fireAlerts(t, "tl", alert{name: "TL1/a", team: "db", severity: "critical"})
+		tl.fire(t, "main", "Main/a")
+		tl.round(t, tl.a)
+		public, main := tl.group(t, "TL1"), tl.group(t, "Main")
+		id := tl.groupID(t, public)
+		tl.exec(t, `DELETE FROM webhook_events WHERE org_id = $1 AND alert_group_id = $2 AND state = 'delivered'`,
+			tl.orgID, id)
+		if tl.count(t, `SELECT count(*) FROM webhook_reach WHERE org_id = $1 AND alert_group_id = $2 AND active`,
+			tl.orgID, id) != 2 {
+			t.Fatal("expected both webhooks to remain active after pruning")
+		}
+
+		// Two separate saves by the earlier replica, without the new Route membership hook.
+		tl.exec(t, `DELETE FROM route_destinations WHERE org_id = $1 AND route_id = $2 AND destination_id IN ($3, $4)`,
+			tl.orgID, tl.routeID, route, team)
+		tl.exec(t, `INSERT INTO route_destinations (org_id, route_id, destination_id, severity_condition, added_at)
+			VALUES ($1, $2, $3, 'below_critical', $4)`, tl.orgID, tl.routeID, route, tl.business.Now())
+		tl.ack(t, public)
+		user := tl.alice
+		user.Permissions = append(slices.Clone(user.Permissions), groups.PermissionAttach)
+		if _, err := tl.groups.Attach(t.Context(), user, public, main); err != nil {
+			t.Fatal(err)
+		}
+		events := func(dest int64, event string) int64 {
+			return tl.count(t, `SELECT count(*) FROM webhook_events WHERE org_id = $1 AND alert_group_id = $2
+				AND destination_id = $3 AND event = $4`, tl.orgID, id, dest, event)
+		}
+		for _, event := range []string{"acknowledged", "attached"} {
+			if a, b := events(route, event), events(team, event); a != 0 || b != 1 {
+				t.Errorf("%s after the Route edits: Route only %d, still on the Team %d", event, a, b)
+			}
+		}
+		tl.exec(t, `UPDATE route_destinations SET severity_condition = 'critical'
+			WHERE org_id = $1 AND route_id = $2 AND destination_id = $3`, tl.orgID, tl.routeID, route)
+		if _, err := tl.groups.Detach(t.Context(), user, public); err != nil {
+			t.Fatal(err)
+		}
+		if events(route, "detached") != 1 {
+			t.Error("the Route webhook missed Detach after its condition matched again")
+		}
+	})
+}
+
 // An unmet Team condition must leave an unconditional Route entry alone, even when 0.2.3
 // pruned the last event. Nor may it hide a later Publication by a replica that writes no pair.
 func TestTeamWebhookUnmatchedOnPostgreSQL(t *testing.T) {

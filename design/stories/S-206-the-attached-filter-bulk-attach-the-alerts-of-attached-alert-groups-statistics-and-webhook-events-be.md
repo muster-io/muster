@@ -28,6 +28,8 @@ files_touched:
   - internal/db/migrations/0078_team_webhook_reach.down.sql
   - internal/db/migrations/0079_legacy_webhook_rise.up.sql
   - internal/db/migrations/0079_legacy_webhook_rise.down.sql
+  - internal/db/migrations/0080_route_webhook_reach.up.sql
+  - internal/db/migrations/0080_route_webhook_reach.down.sql
   - internal/db/db_test.go
   - internal/db/migrate_test.go
   - internal/keyring/query.sql
@@ -207,7 +209,9 @@ issue: 813
   already claimed the change or the save reused a pending row. Check the condition in the database on writes
   by either version (0078). The new worker cannot add a webhook on a fall even after a save on the earlier
   version. If an earlier replica queues a rise to critical for a webhook added back with that condition,
-  reactivate the pair for subsequent events (0079). Check with Acknowledge and Attach.
+  reactivate the pair for subsequent events (0079). Recheck that pair when either version changes a Route
+  entry (0080). Removing the last entry and adding one with an unmet condition must stop events even if
+  the earlier replica made both changes. Check with Acknowledge and Attach.
   An unmet condition is distinct from a removal.
   Test removing an entry before and after a change of webhook mode, and Resolve after a Team
   removes a published webhook but before the worker runs. Exclude `escalation_webhook` and keep no event body
@@ -275,7 +279,7 @@ list, the statistics and the events.
 ## Notes
 
 - Suggested commit: `feat(groups): filter the alert group list by attachment, attach in bulk and leave resolved-with alert groups out of the statistics`.
-- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. Migrations 0071, 0072, 0074, 0075, 0076, 0077, 0078 and 0079 guard
+- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. Migrations 0071, 0072, 0074, 0075, 0076, 0077, 0078, 0079 and 0080 guard
   the rolling update. Migrations 0073 and 0074 keep track of which webhooks still receive events after retention.
   `attached_to_id` and `resolved_with_id` are S-202's.
 - `alert_groups.attached_to_id` is indexed by S-202 with `org_id` first, so lint 1 holds for every new query.

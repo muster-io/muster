@@ -219,9 +219,11 @@
   [`0077_team_webhook_condition`](../../internal/db/migrations/0077_team_webhook_condition.up.sql)
   (the check of the current Team entry, C-26.FR-4 and FR-6),
   [`0078_team_webhook_reach`](../../internal/db/migrations/0078_team_webhook_reach.up.sql)
-  (webhook recipients on Team saves by either version, C-15.FR-2, C-26.FR-4 and FR-6), and
+  (webhook recipients on Team saves by either version, C-15.FR-2, C-26.FR-4 and FR-6),
   [`0079_legacy_webhook_rise`](../../internal/db/migrations/0079_legacy_webhook_rise.up.sql)
-  (a webhook reached again by an earlier replica, C-26.FR-4), in
+  (a webhook reached again by an earlier replica, C-26.FR-4), and
+  [`0080_route_webhook_reach`](../../internal/db/migrations/0080_route_webhook_reach.up.sql)
+  (Route entry changes on existing webhook pairs, C-26.FR-6), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -2019,6 +2021,9 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
   Migration 0079 handles an earlier replica queuing a rise to critical after a webhook was added back with
   that condition. The trigger `webhook_events_legacy_rise` reactivates an inactive pair only on a new rise
   event and a matching critical entry. Retention and a retry of an existing event cannot do so.
+  On a change of a Route entry, the deferred trigger `route_webhook_reach` (migration 0080) checks existing
+  pairs at commit even for an earlier replica. It respects a remaining Team entry, deactivates a pair on the
+  last removal and reactivates it on a matching addition or condition change for an open Alert Group.
 - **`webhook_events`** — the events-mode queue of outgoing webhooks: one row per lifecycle event and Destination, with
   `sequence` (the Alert Group's `event_seq`: it grows with every lifecycle event, may have gaps on one Destination and
   does not start at 1 for a Destination added to the Route later), `webhook_id` (unique, kept across retries), `notify`,
