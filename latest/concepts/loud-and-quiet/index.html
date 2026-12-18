@@ -1429,6 +1429,8 @@
       
         
       
+        
+      
     
     
     
@@ -1870,6 +1872,33 @@
     
   
   Statuses and commands
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../attach-and-detach/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Attach and Detach
 
     
   </span>
@@ -3709,6 +3738,8 @@ just lost the Alert Group.</p>
 <p>The tables above give the loudness of a Route that keeps all seven Loud events and has <strong>New Alerts remove the
 acknowledgement</strong> off, which is what every Route did before the settings below existed. A Route can make some of these
 changes Quiet (<a href="#set-per-route">Set per Route</a>); no Route can make an edit Loud. Whom a Loud change Mentions is set on each Destination.</p>
+<p>Every lifecycle event on an <a href="../attach-and-detach/#what-an-attached-alert-group-does">attached Alert Group</a> is Quiet
+and carries no Mentions regardless of the Route settings.</p>
 <h2 id="set-per-route">Set per Route<a class="headerlink" href="#set-per-route" title="Permanent link">&para;</a></h2>
 <p>A Route has two Loud and Quiet settings. In the web UI they are the section <strong>Loud and Quiet</strong> of the Route form, which
 has a <strong>Learn more</strong> link to this page.</p>
@@ -3848,7 +3879,9 @@ critical changes</a>.</p>
 <ul>
 <li>an Alert that <strong>replaces</strong> another one, or that <strong>continues</strong> an Alert that resolved: they are not new Alerts;</li>
 <li>new Alerts in a <strong>snoozed</strong> Alert Group: the Snooze stays;</li>
-<li>a <strong>Reopen</strong>: the Alert Group keeps its Owner, whatever the Route says.</li>
+<li>a <strong>Reopen</strong>: the Alert Group keeps its Owner, whatever the Route says;</li>
+<li>new Alerts in an <a href="../attach-and-detach/">attached Alert Group</a>: it follows its main Alert Group and new Alerts
+  never remove its acknowledgement.</li>
 </ul>
 <h3 id="what-it-starts-over">What it starts over<a class="headerlink" href="#what-it-starts-over" title="Permanent link">&para;</a></h3>
 <p>It is a point at which the Alert Group becomes Firing again, like an Unacknowledge:</p>

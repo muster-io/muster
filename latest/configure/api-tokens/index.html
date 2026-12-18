@@ -1559,6 +1559,8 @@
       
         
       
+        
+      
     
     
     
@@ -1726,6 +1728,33 @@
     
   
   Statuses and commands
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/attach-and-detach/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Attach and Detach
 
     
   </span>
@@ -3393,6 +3422,32 @@ curl<span class="w"> </span>-sS<span class="w"> </span>-H<span class="w"> </span
 </code></pre></div>
 <p>The answer is JSON: <code>items</code> and <code>next_cursor</code>. A request with no token, or a wrong one, gets <code>401</code>; one with a token
 that lacks the Permission gets <code>403</code>. Every operation in the reference names the Permission it needs.</p>
+<table>
+<thead>
+<tr>
+<th>What the script does</th>
+<th>Permission</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Read Alert Groups</td>
+<td><code>alert-groups:read</code></td>
+</tr>
+<tr>
+<td>Acknowledge Alert Groups</td>
+<td><code>alert-groups:acknowledge</code></td>
+</tr>
+<tr>
+<td>Snooze Alert Groups</td>
+<td><code>alert-groups:snooze</code></td>
+</tr>
+<tr>
+<td><a href="../../concepts/attach-and-detach/#from-the-api">Attach or detach Alert Groups</a></td>
+<td><code>alert-groups:attach</code></td>
+</tr>
+</tbody>
+</table>
 <p>Snooze the Alert Group <code>AGK7M3QX9P2RTA</code> until a time (the token needs <code>alert-groups:snooze</code>):</p>
 <div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-sS<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Authorization: Bearer </span><span class="nv">$TOKEN</span><span class="s2">"</span><span class="w"> </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-d<span class="w"> </span><span class="s1">'{"until": "2026-10-20T08:00:00Z"}'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$MUSTER</span><span class="s2">/api/v1/alert-groups/AGK7M3QX9P2RTA/snooze"</span>

@@ -80,6 +80,13 @@ curl -sS -H "Authorization: Bearer $TOKEN" "$MUSTER/api/v1/alert-groups?status=f
 The answer is JSON: `items` and `next_cursor`. A request with no token, or a wrong one, gets `401`; one with a token
 that lacks the Permission gets `403`. Every operation in the reference names the Permission it needs.
 
+| What the script does | Permission |
+|---|---|
+| Read Alert Groups | `alert-groups:read` |
+| Acknowledge Alert Groups | `alert-groups:acknowledge` |
+| Snooze Alert Groups | `alert-groups:snooze` |
+| [Attach or detach Alert Groups](../concepts/attach-and-detach.md#from-the-api) | `alert-groups:attach` |
+
 Snooze the Alert Group `AGK7M3QX9P2RTA` until a time (the token needs `alert-groups:snooze`):
 
 ```sh

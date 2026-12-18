@@ -130,7 +130,8 @@ One `POST` per lifecycle event, with the version 1 body as `application/json`:
     "url": "https://muster.example.org/alert-groups/AGK7M3QX9P2RTA",
     "teams": [{ "id": "TM4D7K2Q9X1VBN", "name": "Payments", "slug": "payments" }],
     "assignees": [],
-    "kept_back": false
+    "kept_back": false,
+    "attached_to": null
   },
   "alerts": [
     {
@@ -195,7 +196,10 @@ One `POST` per lifecycle event, with the version 1 body as `application/json`:
     `true` while a Maintenance window keeps the Alert Group back: nothing else is delivered for it then — no Root
     message is published, no Thread reply is sent, an outgoing webhook in the template mode is held like a messenger —
     but the events mode is not held back and receives every event, as it does during a Storm. See
-    [Maintenance windows](https://muster-io.github.io/muster/latest/outgoing-webhooks/events.md#maintenance-windows).
+    [Maintenance windows](https://muster-io.github.io/muster/latest/outgoing-webhooks/events.md#maintenance-windows). `attached_to` contains the main Alert Group's `id` (its public ID)
+    and number as of the event, after the change. It is null for an independent Alert Group, including after
+    Detach or a resolution that ends the attachment. Events queued by an earlier version can omit the field.
+    See [Attach and Detach](https://muster-io.github.io/muster/latest/concepts/attach-and-detach.md).
 
 `alerts`
 :   One element per Alert, by fingerprint, with its status, labels, annotations, times and the resolve reason.
@@ -225,7 +229,8 @@ The body is rendered when the event is recorded, so a retry hours later still ca
 
 Every row of the lifecycle event tables is one event, Quiet ones and those with nothing to show in a messenger
 included. What delivery itself does — a Publication, a Storm summary, a final edit — is not a lifecycle event and is
-never sent.
+never sent. Events recorded while an Alert Group is [attached](https://muster-io.github.io/muster/latest/concepts/attach-and-detach.md) carry
+`notify: false` and no Mentions regardless of the defaults below.
 
 `created`
 :   `notify`: true
@@ -363,6 +368,21 @@ never sent.
     or was deleted with its object, the Alert Group became Urgent, a Team or an Alert of another Integration joined it,
     or it moved to another Route — and `alert_group.kept_back` is `false` from this event on; see
     [What happens at the end](https://muster-io.github.io/muster/latest/concepts/maintenance-windows.md#what-happens-at-the-end).
+
+`attached`
+:   `notify`: false. The Alert Group attached to a main Alert Group.
+
+`alert_group_attached`
+:   `notify`: false. Another Alert Group attached to this Alert Group.
+
+`status_followed`
+:   `notify`: false. The attached Alert Group followed its main Alert Group's status, Owner or Snooze end.
+
+`detached`
+:   `notify`: false. A person or Muster detached the Alert Group.
+
+`alert_group_detached`
+:   `notify`: false. An Alert Group attached to this one was detached or resolved on its own.
 
 The event `test` is sent only by a Destination test: it carries `test: true` and `sequence` 0 and belongs to no Alert
 Group's order.
