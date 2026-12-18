@@ -15,4 +15,6 @@ export const TimelineSystemEntrySystemEvent = {
   destination_joined: 'destination_joined',
   maintenance_started: 'maintenance_started',
   maintenance_ended: 'maintenance_ended',
+  alert_group_attached: 'alert_group_attached',
+  alert_group_detached: 'alert_group_detached',
 } as const;

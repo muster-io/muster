@@ -6,6 +6,7 @@ import type { ActorRef } from './actorRef';
 import type { AlertGroupChain } from './alertGroupChain';
 import type { AlertGroupLink } from './alertGroupLink';
 import type { AlertGroupNotice } from './alertGroupNotice';
+import type { AlertGroupRef } from './alertGroupRef';
 import type { AlertGroupStatus } from './alertGroupStatus';
 import type { AlertGroupTeam } from './alertGroupTeam';
 import type { Assignee } from './assignee';
@@ -58,6 +59,10 @@ export interface AlertGroup {
   kept_back: boolean;
   /** The Maintenance windows that keep it back, by id; empty while it is not kept back. */
   maintenance_windows: MaintenanceWindowRef[];
+  /** The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1); null while it lives on its own. Changes arrive as the `alert-group` hint. */
+  attached_to: AlertGroupRef | null;
+  /** How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16). */
+  attached_count: number;
   /** The next scheduled ack timeout notice or Reminder. */
   next_notice?: NextNotice;
   /** Any Destination is Not delivered, waiting for a Broken Destination, deleted in the messenger or has a Thread not attached. */

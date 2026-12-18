@@ -58,6 +58,7 @@ export * from './alertState';
 export * from './alertTitleStatistics';
 export * from './alertTitleStatisticsItem';
 export * from './assignee';
+export * from './attachRequest';
 export * from './auditActor';
 export * from './auditActorKind';
 export * from './auditDiffEntry';

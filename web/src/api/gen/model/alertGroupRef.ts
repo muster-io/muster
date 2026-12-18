@@ -8,4 +8,6 @@ export interface AlertGroupRef {
   id: PublicId;
   /** The `#N` of the Alert Group. */
   number: number;
+  /** The title of the Alert Group, where the reference shows it, such as the main Alert Group of an attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach. */
+  title?: string;
 }

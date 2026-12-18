@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -152,7 +153,7 @@ func (f *fakeDB) listRow(g *dbgen.LockGroupsRow) listRow {
 		SnoozeUntil: g.SnoozeUntil, SnoozedByUserID: g.SnoozedByUserID,
 		SnoozedByServiceAccountID: g.SnoozedByServiceAccountID, NewerPublicID: newerID, NewerNumber: newerNumber,
 		RouteDeleted: r.deleted, DeliveryProblem: f.problems[g.ID], Unclaimed: g.Unclaimed,
-		ReminderPending: rowReminderPending(g), KeptBack: g.KeptBack}
+		ReminderPending: rowReminderPending(g), KeptBack: g.KeptBack, AttachedToID: g.AttachedToID, AttachedCount: f.attachedTo(g.ID)}
 	r2.NextNoticeKind, r2.NextNoticeAt = f.nextNotice(g.ID)
 	return r2
 }
@@ -1216,6 +1217,57 @@ func TestKeptBackFilter(t *testing.T) {
 	h.db.fail["ListGroupsMaintenanceWindows"] = errBoom
 	if _, err := h.svc.List(t.Context(), ListRequest{Limit: 10}); !errors.Is(err, errBoom) {
 		t.Errorf("a failed read of the windows = %v", err)
+	}
+}
+
+func TestListAttachments(t *testing.T) {
+	h := newHarness(t)
+	at := func(m int) time.Time { return t0.Add(-time.Hour + time.Duration(m)*time.Minute) }
+	main := h.summary(1, 2, at(1), time.Time{}, "PostgresPrimaryDown", map[string]string{"team": "db"})
+	a := h.summary(2, 2, at(2), time.Time{}, "CheckoutLatencyHigh", map[string]string{"team": "pay"})
+	b := h.summary(3, 3, at(3), time.Time{}, "PaymentsErrorRate", map[string]string{"team": "pay"})
+	other := h.summary(4, 2, at(4), time.Time{}, "Spare", map[string]string{"team": "pay"})
+	c := h.summary(5, 2, at(5), time.Time{}, "Elsewhere", nil)
+	a.AttachedToID, b.AttachedToID, c.AttachedToID = i8(main.ID), i8(main.ID), i8(other.ID)
+	b.Status, b.OwnerUserID = string(StatusAcknowledged), i8(bobID)
+	// The batch already carries both sides of each attachment. A Detach before reading the titles cannot split them.
+	names := h.db.calls["ListTimelineGroups"]
+	h.db.before["ListTimelineGroups"] = func() { a.AttachedToID = pgtype.Int8{} }
+	page := h.list(t, ListRequest{Filter: Filter{Statuses: allStatuses}})
+	if h.db.calls["ListTimelineGroups"] != names+1 || a.AttachedToID.Valid {
+		t.Error("expected one read of the titles after a concurrent Detach")
+	}
+	ref := &GroupRef{PublicID: main.PublicID, Number: 1, Title: "PostgresPrimaryDown"}
+	for _, v := range page.Groups {
+		var to *GroupRef
+		count := map[int64]int64{1: 2, 4: 1}[v.Number]
+		allowed := "[acknowledge resolve snooze add_note attach]"
+		switch v.Number {
+		case 1:
+			allowed = "[acknowledge resolve snooze add_note]"
+		case 2, 3:
+			to, allowed = ref, "[add_note detach]"
+		case 4:
+			allowed = "[acknowledge resolve snooze add_note]"
+		case 5:
+			to, allowed = &GroupRef{PublicID: other.PublicID, Number: 4, Title: "Spare"}, "[add_note detach]"
+		}
+		if !reflect.DeepEqual(v.AttachedTo, to) || v.AttachedCount != count ||
+			fmt.Sprint(v.Allowed(bobAttacher)) != allowed {
+			t.Errorf("#%d: attached to %+v, %d attached, allowed %v", v.Number, v.AttachedTo,
+				v.AttachedCount, v.Allowed(bobAttacher))
+		}
+	}
+	// A main Alert Group that summary retention deleted names nothing.
+	delete(h.db.groups, main.ID)
+	for _, v := range h.list(t, ListRequest{Filter: Filter{Statuses: allStatuses}}).Groups {
+		if v.AttachedTo != nil && v.Number != 5 {
+			t.Errorf("#%d after the deletion of #1: %+v", v.Number, v.AttachedTo)
+		}
+	}
+	h.db.fail["ListTimelineGroups"] = errBoom
+	if _, err := h.svc.List(t.Context(), ListRequest{Limit: 10}); !errors.Is(err, errBoom) {
+		t.Errorf("a failed read of the titles = %v", err)
 	}
 }
 

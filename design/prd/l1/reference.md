@@ -376,6 +376,7 @@ with the C-03 sign-in story (P-42).
 | `alert-groups:resolve` | Resolve and Unresolve | ✓ | ✓ | — |
 | `alert-groups:snooze` | Snooze and Unsnooze, and read the ends of the Snooze presets | ✓ | ✓ | — |
 | `alert-groups:note` | Add Notes | ✓ | ✓ | — |
+| `alert-groups:attach` | Attach an Alert Group to a main Alert Group and Detach it (from 0.2.x, C-37.FR-1) | ✓ | ✓ | — |
 | `integrations:read`, `routes:read`, `connections:read`, `destinations:read`, `link-rules:read`, `lookup-tables:read` | Read them, secret values masked (see below); `routes:read` also covers Route profiles, suggestions and dismissing one; picking a Connection to link an account through does not need `connections:read` (see below) | ✓ | ✓ | ✓ |
 | `integrations:write`, `routes:write`, `connections:write`, `destinations:write`, `link-rules:write`, `lookup-tables:write` | Create, edit and delete them; `connections:write` also lists a Connection's channels, which calls out with the bot token | ✓ | — | — |
 | `destinations:test` | Check, test and preview Destinations | ✓ | — | — |
@@ -417,10 +418,10 @@ by everyone who can read Destinations because they contain only references (`{{ 
 
 The capabilities of L2 add Permissions with the same rules. Each joins the table above, the `Permission` schema and
 the allocation that the migrations seed in the story that implements it; until then this section holds them, in prose,
-since the checks read every table with the columns above. Held here: `alert-groups:attach` — Attach and Detach Alert
-Groups (C-37.FR-1) — for Admins and Responders, not Viewers. `escalation-chains:read` and `escalation-chains:write`
-joined the table above with the story of the Escalation chains (S-154), and `maintenance:read` and `maintenance:write`
-with the story of the Maintenance windows (S-190). Naming an Escalation chain on a Route needs `routes:write`, and on a
+since the checks read every table with the columns above. None is held here now: `escalation-chains:read` and
+`escalation-chains:write` joined the table above with the story of the Escalation chains (S-154), `maintenance:read`
+and `maintenance:write` with the story of the Maintenance windows (S-190), and `alert-groups:attach` with the story of
+the Commands Attach and Detach (S-202). Naming an Escalation chain on a Route needs `routes:write`, and on a
 Team `teams:write`; seeing and changing another User's Notification rules and removing their gateway contacts need
 `users:read` and `users:write`.
 
@@ -496,7 +497,7 @@ Unacknowledge and Reopen do not observe it again, and an Alert Group closed with
 | `muster_alert_groups_resolved_total` | counter | `route`, `by` (`user`, `system`) | C-09 |
 | `muster_alert_group_time_to_resolve_seconds` | histogram | `route` | C-09 |
 | `muster_alert_group_time_to_ack_seconds` | histogram | `route` | C-10 |
-| `muster_commands_total` | counter | `command` (`acknowledge`, `unacknowledge`, `resolve`, `unresolve`, `snooze`, `unsnooze`, `add_note`, `still_on_it`), `transport` (`ui`, `api`, `mattermost`, `telegram`, `bridge`, `slack`, `gateway`, `system`), `outcome` (`done`, `unchanged`, `refused`, `skipped`, `failed`) | C-10 |
+| `muster_commands_total` | counter | `command` (`acknowledge`, `unacknowledge`, `resolve`, `unresolve`, `snooze`, `unsnooze`, `add_note`, `still_on_it`, `attach`, `detach`), `transport` (`ui`, `api`, `mattermost`, `telegram`, `bridge`, `slack`, `gateway`, `system`), `outcome` (`done`, `unchanged`, `refused`, `skipped`, `failed`) | C-10 |
 | `muster_delivery_attempts_total` | counter | `destination`; `kind` (`publication`, `update`, `thread_reply`, `storm_summary`, `final_edit`, `webhook_event`); `outcome` (`delivered`, `markup_rejected`, `retry_after`, `transient`, `fatal`, `unknown`, `template_error`) | C-11 |
 | `muster_delivery_latency_seconds` | histogram | `destination` | C-11 |
 | `muster_delivery_queue` | gauge (Leader) | `destination` | C-11 |

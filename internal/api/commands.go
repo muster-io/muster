@@ -20,6 +20,8 @@ type Commands interface {
 	Snooze(ctx context.Context, c groups.Caller, publicID string, end groups.SnoozeEnd) (groups.Result, error)
 	Unsnooze(ctx context.Context, c groups.Caller, publicID string) (groups.Result, error)
 	AnswerReminder(ctx context.Context, c groups.Caller, publicID string) (groups.Result, error)
+	Attach(ctx context.Context, c groups.Caller, publicID, mainPublicID string) (groups.Result, error)
+	Detach(ctx context.Context, c groups.Caller, publicID string) (groups.Result, error)
 	AddNote(ctx context.Context, c groups.Caller, publicID, body string) (groups.NoteView, error)
 	Bulk(ctx context.Context, c groups.Caller, r groups.BulkRequest) ([]groups.BulkItem, error)
 }
@@ -142,6 +144,31 @@ func (s *Server) AnswerReminder(ctx context.Context, req gen.AnswerReminderReque
 		return nil, err
 	}
 	return gen.AnswerReminder200JSONResponse(out), nil
+}
+
+// AttachAlertGroup is attachAlertGroup (C-37.FR-1, FR-2): the dispatcher checks the Permission, then answers a main
+// Alert Group that does not exist with 404 and refuses with the first check of C-37.FR-2 that fails.
+func (s *Server) AttachAlertGroup(ctx context.Context, req gen.AttachAlertGroupRequestObject) (
+	gen.AttachAlertGroupResponseObject, error) {
+	out, err := s.command(ctx, func(c groups.Caller) (groups.Result, error) {
+		return s.commands.Attach(ctx, c, req.AlertGroupId, req.Body.MainAlertGroupId)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return gen.AttachAlertGroup200JSONResponse(out), nil
+}
+
+// DetachAlertGroup is detachAlertGroup (C-37.FR-8): refused with not_attached for an Alert Group that is not attached.
+func (s *Server) DetachAlertGroup(ctx context.Context, req gen.DetachAlertGroupRequestObject) (
+	gen.DetachAlertGroupResponseObject, error) {
+	out, err := s.command(ctx, func(c groups.Caller) (groups.Result, error) {
+		return s.commands.Detach(ctx, c, req.AlertGroupId)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return gen.DetachAlertGroup200JSONResponse(out), nil
 }
 
 // snoozeEndOf is the end of a Snooze as the request gives it.

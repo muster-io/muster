@@ -658,6 +658,23 @@ func TestCommandRefusals(t *testing.T) {
 	}
 }
 
+// TestCommandPermissions is C-10.FR-2 and C-37.FR-1: each kind of Command needs its own Permission, Attach and
+// Detach alert-groups:attach, which no other Command needs.
+func TestCommandPermissions(t *testing.T) {
+	for cmd, want := range map[Command]auth.Permission{CommandAcknowledge: PermissionAcknowledge,
+		CommandUnacknowledge: PermissionAcknowledge, CommandStillOnIt: PermissionAcknowledge,
+		CommandResolve: PermissionResolve, CommandUnresolve: PermissionResolve, CommandSnooze: PermissionSnooze,
+		CommandUnsnooze: PermissionSnooze, CommandAddNote: PermissionNote, CommandAttach: PermissionAttach,
+		CommandDetach: PermissionAttach} {
+		if cmd.Permission() != want {
+			t.Errorf("%s needs %s, want %s", cmd, cmd.Permission(), want)
+		}
+	}
+	if PermissionAttach != "alert-groups:attach" || slices.Contains(responder, PermissionAttach) {
+		t.Errorf("the permission %s", PermissionAttach)
+	}
+}
+
 // TestCommandFailures: a query that fails fails the Command, which changes nothing that commits.
 func TestCommandFailures(t *testing.T) {
 	for _, c := range []struct {

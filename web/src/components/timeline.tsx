@@ -21,6 +21,8 @@ import {
   getGetAlertGroupTimelineQueryKey,
 } from "../api/gen/endpoints/alert-groups/alert-groups";
 import {
+  type AlertGroupRef,
+  type AlertGroupStatus,
   type GetAlertGroupTimelineParams,
   type MaintenanceWindowRef,
   type NullableStatusChangeReason,
@@ -36,7 +38,7 @@ import { problemText } from "../lib/api";
 import { objectTypeText, windowSpan } from "../lib/maintenance";
 import { eventName, notDeliveredReasonText, targetLabel } from "../lib/mention-entries";
 import { useTimeFormat } from "../lib/time";
-import { assigneesText } from "./alert-group-header";
+import { assigneesText, statusLabel } from "./alert-group-header";
 import { notDeliveredText, skipText, type UndeliveredPage } from "./escalation-chain-runs";
 import { reasonLabel } from "./integration-alerts";
 import { useDestinationLabels } from "./destination-label";
@@ -307,6 +309,10 @@ export function entryText(
           return reason === null
             ? t("timeline.events.autoUnacknowledged")
             : t("timeline.events.autoUnacknowledgedWith", { reason });
+        case "attached":
+        case "status_followed":
+        case "detached":
+          return attachedText(t, entry.event, entry.main_alert_group ?? null, entry.to_status);
         default:
           return t("timeline.events.other");
       }
@@ -432,9 +438,45 @@ export function entryText(
           return t("timeline.maintenance.started");
         case "maintenance_ended":
           return maintenanceEndedText(t, entry);
+        case "alert_group_attached":
+          return entry.attached_alert_group
+            ? t("timeline.attach.alertGroupAttached", { number: entry.attached_alert_group.number })
+            : t("timeline.attach.alertGroupAttachedUnknown");
+        case "alert_group_detached":
+          return entry.attached_alert_group
+            ? t("timeline.attach.alertGroupDetached", { number: entry.attached_alert_group.number })
+            : t("timeline.attach.alertGroupDetachedUnknown");
         default:
           return t("timeline.events.other");
       }
+  }
+}
+
+/**
+ * The status entries of Attach and Detach (C-37.FR-15): "Attached to #1287", "Took the status of #1287:
+ * Acknowledged", "Detached from #1287"; once the main Alert Group is gone, the same without its number.
+ */
+function attachedText(
+  t: TFunction,
+  event: "attached" | "status_followed" | "detached",
+  main: AlertGroupRef | null,
+  to: AlertGroupStatus | undefined,
+): string {
+  switch (event) {
+    case "attached":
+      return main === null
+        ? t("timeline.attach.attachedUnknown")
+        : t("timeline.attach.attached", { number: main.number });
+    case "detached":
+      return main === null
+        ? t("timeline.attach.detachedUnknown")
+        : t("timeline.attach.detached", { number: main.number });
+    default: {
+      const status = to === undefined ? "" : statusLabel(t, to);
+      return main === null
+        ? t("timeline.attach.statusFollowedUnknown", { status })
+        : t("timeline.attach.statusFollowed", { number: main.number, status });
+    }
   }
 }
 

@@ -652,6 +652,75 @@ describe("entryText", () => {
     expect(ended(null)).toBe("Больше не удерживается окном обслуживания");
   });
 
+  test("says that an Alert Group was attached, took its main Alert Group's status and was detached, in English and Russian", async () => {
+    const main = { id: "AG000000001287", number: 1287, title: "PostgresPrimaryDown" };
+    const attached = { id: "AG000000001288", number: 1288, title: "CheckoutLatencyHigh" };
+    const cases: [TimelineEntry, string, string][] = [
+      [status("attached", { main_alert_group: main }), "Attached to #1287", "Присоединена к #1287"],
+      [
+        status("attached", { main_alert_group: null }),
+        "Attached to a main Alert Group",
+        "Присоединена к основной группе алертов",
+      ],
+      [
+        status("status_followed", { main_alert_group: main, to_status: "acknowledged" }),
+        "Took the status of #1287: Acknowledged",
+        "Приняла статус #1287: Подтверждена",
+      ],
+      [
+        status("status_followed", { to_status: "snoozed" }),
+        "Took the status of its main Alert Group: Snoozed",
+        "Приняла статус основной группы алертов: Отложена",
+      ],
+      [
+        status("detached", { main_alert_group: main }),
+        "Detached from #1287",
+        "Отсоединена от #1287",
+      ],
+      [
+        status("detached"),
+        "Detached from its main Alert Group",
+        "Отсоединена от основной группы алертов",
+      ],
+      [
+        system("alert_group_attached", {
+          event: "alert_group_attached",
+          attached_alert_group: attached,
+        }),
+        "#1288 was attached to this Alert Group",
+        "К этой группе алертов присоединена #1288",
+      ],
+      [
+        system("alert_group_attached", {
+          event: "alert_group_attached",
+          attached_alert_group: null,
+        }),
+        "An Alert Group was attached to this one",
+        "К этой группе алертов присоединена другая",
+      ],
+      [
+        system("alert_group_detached", {
+          event: "alert_group_detached",
+          attached_alert_group: attached,
+        }),
+        "#1288 was detached from this Alert Group",
+        "От этой группы алертов отсоединена #1288",
+      ],
+      [
+        system("alert_group_detached", { event: "alert_group_detached" }),
+        "An Alert Group was detached from this one",
+        "От этой группы алертов отсоединена другая",
+      ],
+    ];
+    for (const [entry, english] of cases) {
+      expect(text(entry)).toBe(english);
+    }
+    await i18n.changeLanguage("ru");
+    for (const [entry, , russian] of cases) {
+      expect(text(entry)).toBe(russian);
+    }
+  });
+
   test("names a Mention not delivered, in English and Russian", async () => {
     expect(text(delivery("mention_not_delivered"))).toBe("Mention not delivered in ops");
     await i18n.changeLanguage("ru");

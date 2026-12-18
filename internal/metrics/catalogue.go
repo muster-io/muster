@@ -326,9 +326,10 @@ var AlertGroupTimeToResolve = newHistogram(Definition{
 	Capability: "C-09",
 })
 
-// CommandNames are the command values of muster_commands_total: the Commands of C-10 and "Still on it".
+// CommandNames are the command values of muster_commands_total: the Commands of C-10, "Still on it", and Attach and
+// Detach (C-37.FR-1).
 var CommandNames = []string{"acknowledge", "unacknowledge", "resolve", "unresolve", "snooze", "unsnooze", "add_note",
-	"still_on_it"}
+	"still_on_it", "attach", "detach"}
 
 // Commands counts the Commands run on Alert Groups, by command, Transport and outcome; a bulk command counts each
 // Alert Group.
@@ -341,7 +342,8 @@ var Commands = newCounter(Definition{
 			"slack", "gateway", "system"),
 		closed("outcome", "done changed the Alert Group, unchanged was an idempotent repeat, refused a refusal or a "+
 			"missing Permission, skipped an Alert Group a bulk Acknowledge left to its Owner, failed an Alert Group "+
-			"that was not found", "done", "unchanged", "refused", "skipped", "failed"),
+			"that was not found or a Command that exhausted its retries",
+			"done", "unchanged", "refused", "skipped", "failed"),
 	},
 	Capability: "C-10",
 })

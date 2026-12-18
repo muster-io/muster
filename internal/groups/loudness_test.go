@@ -519,3 +519,45 @@ func TestMaintenanceEndedLoudOnEveryRoute(t *testing.T) {
 		t.Errorf("entries %v, want %v", got, want)
 	}
 }
+
+// TestAttachEventsQuiet is C-37.FR-15 and C-36.FR-2: the five rows of Attach and Detach are Quiet rows, which no Loud
+// event governs, so they are in none of the lists of loudness.go (TestEveryLoudRowSaysWhichItIs fails a listed Quiet
+// row); Attach and Detach record theirs Quiet without Mentions both on a Route with all seven Loud events and on one
+// with none, without reading the Route's Loud events.
+func TestAttachEventsQuiet(t *testing.T) {
+	for _, e := range []Event{EventAttached, EventAlertGroupAttached, EventStatusFollowed, EventDetached,
+		EventAlertGroupDetached} {
+		if governs(entry{Event: e}) || rowOf(e, VariantAny).Loudness != Quiet {
+			t.Errorf("%s is governed or loud", e)
+		}
+		for _, loud := range []*loudSettings{nil, loudOf(nil), loudOf(allLoud)} {
+			if l, ms := loudnessOf(rowOf(e, VariantAny), entry{Event: e}, loud); l != Quiet || ms != nil {
+				t.Errorf("%s on %+v: %s %v", e, loud, l, ms)
+			}
+		}
+	}
+	for _, events := range [][]string{allLoud, {}} {
+		h := newHarness(t)
+		h.people()
+		h.db.routes[2].LoudEvents = events
+		m, g := h.firing(t, "main"), h.firing(t, "g")
+		reads := h.db.calls["GetRoutePolicy"]
+		if _, err := h.svc.Attach(t.Context(), bobAttacher, g.PublicID, m.PublicID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.svc.Detach(t.Context(), bobAttacher, g.PublicID); err != nil {
+			t.Fatal(err)
+		}
+		if h.db.calls["GetRoutePolicy"] != reads {
+			t.Errorf("attach and detach read the route's loud events %d times", h.db.calls["GetRoutePolicy"]-reads)
+		}
+		for _, c := range []struct {
+			g     *dbgen.LockGroupsRow
+			event Event
+		}{{g, EventAttached}, {m, EventAlertGroupAttached}, {g, EventDetached}, {m, EventAlertGroupDetached}} {
+			if e := h.only(t, c.g, c.event); e.Loudness.String != "quiet" || len(e.Mentions) != 0 {
+				t.Errorf("%s on a route with %v: %s %v", c.event, events, e.Loudness.String, e.Mentions)
+			}
+		}
+	}
+}

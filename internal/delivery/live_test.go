@@ -890,6 +890,8 @@ func TestLive(t *testing.T) {
 		t.Run("reads_and_retention", func(t *testing.T) {
 			// C-11.FR-18, C-08.FR-1: Destinations with health and Routes; muster_destination_info; the queue gauge;
 			// the retention of sent Thread replies.
+			l.fresh(t, 1000, 1)
+			l.fire(t, "retention", "Retention/a")
 			dsvc := destinations.New(l.orgID, destinations.NewStore(l.d.Pool))
 			page, err := dsvc.List(t.Context(), destinations.ListFilter{Limit: 10})
 			if err != nil || len(page.Destinations) != 2 || len(page.Destinations[0].Routes) != 1 {
@@ -912,6 +914,14 @@ func TestLive(t *testing.T) {
 				`muster_delivery_queue{destination="DSAAAAAAAAAAA1"}`) {
 				t.Errorf("queue %v", err)
 			}
+			// Give the delivery above a sent Thread reply for retention to prune.
+			l.exec(t, `INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event,
+				event_seqs, loudness, state, next_attempt_at, created_at)
+				SELECT org_id, id, alert_group_id, destination_id, 'alerts_added', '{1}', 'quiet', 'sent', $1, $1
+				FROM deliveries
+				WHERE alert_group_id IS NOT NULL
+				ORDER BY id
+				LIMIT 1`, t0)
 			l.exec(t, `UPDATE thread_replies SET state = 'sent', created_at = $1`, t0.AddDate(0, -6, 0))
 			before := l.count(t, `SELECT count(*) FROM thread_replies`)
 			n, err := l.svc.PruneReplies(t.Context(), l.business.Now())

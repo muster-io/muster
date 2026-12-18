@@ -155,6 +155,39 @@ func (s *Service) List(ctx context.Context, r ListRequest) (ListPage, error) {
 	return ListPage{Groups: views, Next: next}, nil
 }
 
+// listAttachments names the main Alert Groups of a page of the list (C-37.FR-13).
+type listAttachments map[int64]GroupRef
+
+// ref is the Alert Group id names, with its title, nil for none and for one that summary retention deleted.
+func (a listAttachments) ref(id pgtype.Int8) *GroupRef {
+	if r, ok := a[id.Int64]; ok && id.Valid {
+		return &r
+	}
+	return nil
+}
+
+// attachments reads the titles of the main Alert Groups named on the page in one query. Each batch reads the
+// attachment and count together so that a concurrent Detach cannot change the count between the two reads.
+func (s *Service) attachments(ctx context.Context, rows []listRow) (listAttachments, error) {
+	out := make(listAttachments)
+	var named []int64
+	for _, r := range rows {
+		if r.AttachedToID.Valid {
+			named = append(named, r.AttachedToID.Int64)
+		}
+	}
+	if len(named) > 0 {
+		refs, err := s.store.ListTimelineGroups(ctx, dbgen.ListTimelineGroupsParams{OrgID: s.orgID, Ids: named})
+		if err != nil {
+			return out, fmt.Errorf("read the main alert groups of the list: %w", err)
+		}
+		for _, r := range refs {
+			out[r.ID] = GroupRef{PublicID: r.PublicID, Number: r.Number, Title: r.Title}
+		}
+	}
+	return out, nil
+}
+
 // matchesLabels reports whether the common labels, as JSON, match every Matcher.
 func matchesLabels(ms []matchers.Matcher, raw []byte) (bool, error) {
 	if len(ms) == 0 {
@@ -271,6 +304,10 @@ func (s *Service) views(ctx context.Context, rows []listRow, retentionDays int64
 	if err != nil {
 		return nil, err
 	}
+	att, err := s.attachments(ctx, rows)
+	if err != nil {
+		return nil, err
+	}
 	for _, r := range rows {
 		v := View{PublicID: r.PublicID, Number: r.Number, Title: r.Title, Summary: textOf(r.Summary),
 			Status: Status(r.Status), Severity: organization.SeverityLevel(r.SeverityLevel), Urgent: r.Urgent,
@@ -280,7 +317,8 @@ func (s *Service) views(ctx context.Context, rows []listRow, retentionDays int64
 			DetailsRemoved: detailsRemoved(r.ResolvedAt, retentionDays, now), Unclaimed: r.Unclaimed,
 			NextNotice: nextNoticeOf(r.NextNoticeKind, r.NextNoticeAt), Teams: orNoTeams(teams[r.ID]),
 			Assignees: orNoTeams(assignees[r.ID]), KeptBack: r.KeptBack,
-			MaintenanceWindows: orNoTeams(windows[r.ID])}
+			MaintenanceWindows: orNoTeams(windows[r.ID]), AttachedTo: att.ref(r.AttachedToID),
+			AttachedCount: r.AttachedCount}
 		for _, id := range r.IntegrationIds {
 			if ref, ok := names[id]; ok {
 				v.Integrations = append(v.Integrations, ref)

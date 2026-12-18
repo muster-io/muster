@@ -91,6 +91,21 @@ const (
 // the gateway in gateway_connection_id.
 const EventPaged Event = "paged"
 
+// The lifecycle events of Attach and Detach (C-37.FR-15, revised C-09.FR-22), all Quiet without Mentions, whose
+// entries name the other Alert Group (entry.Other): attached, of the kind status, when the Alert Group is attached to a
+// main Alert Group and takes its status (C-37.FR-4); alert_group_attached, of the kind system with the system entry of
+// the same name, on the main Alert Group; status_followed, of the kind status, when an attached Alert Group takes a new
+// status of its main Alert Group (C-37.FR-5, FR-6, recorded from S-203); detached, of the kind status, when it is
+// detached by a person or by the system (C-37.FR-6, FR-8); alert_group_detached, of the kind system, on the main Alert
+// Group.
+const (
+	EventAttached           Event = "attached"
+	EventAlertGroupAttached Event = "alert_group_attached"
+	EventStatusFollowed     Event = "status_followed"
+	EventDetached           Event = "detached"
+	EventAlertGroupDetached Event = "alert_group_detached"
+)
+
 // ReachEvents are the lifecycle events by which the Destinations an Alert Group reaches can grow (C-26.FR-4, FR-5): a
 // Team that joins it, which adds the Team's Destinations, and a rise of its Severity level, which adds the Destinations
 // whose condition it now meets. The dispatcher records destination_joined only after one of them that Alerts made, and
@@ -172,8 +187,8 @@ type Row struct {
 	Mentions []Mention
 }
 
-// Table is the lifecycle event table of C-09.FR-22 with the rows of C-10.FR-15, C-17.FR-11, C-25, C-26, C-30, C-32 and
-// C-34, a closed list:
+// Table is the lifecycle event table of C-09.FR-22 with the rows of C-10.FR-15, C-17.FR-11, C-25, C-26, C-30, C-32,
+// C-34 and C-37, a closed list:
 // every transition and change of an Alert Group records exactly one entry of one of its rows. The CHECKs of
 // timeline_entries back the kinds and Mentions. notices_missed has no Mentions of its own: its entry carries those of
 // the notices it stands for (ack_timeout or owner). The loudness and Mentions are those of L1, which a Route that lists
@@ -228,6 +243,11 @@ var Table = []Row{
 	{EventMaintenanceEnded, VariantAcknowledged, KindSystem, Quiet, nil},
 	{EventMaintenanceEnded, VariantSnoozed, KindSystem, Quiet, nil},
 	{EventMaintenanceEnded, VariantResolved, KindSystem, Quiet, nil},
+	{EventAttached, VariantAny, KindStatus, Quiet, nil},
+	{EventAlertGroupAttached, VariantAny, KindSystem, Quiet, nil},
+	{EventStatusFollowed, VariantAny, KindStatus, Quiet, nil},
+	{EventDetached, VariantAny, KindStatus, Quiet, nil},
+	{EventAlertGroupDetached, VariantAny, KindSystem, Quiet, nil},
 }
 
 // rowOf is the row of the event and variant; an event outside the table is a programming error.
@@ -276,6 +296,8 @@ const (
 	SystemDestinationJoined    SystemEvent = "destination_joined"
 	SystemMaintenanceStarted   SystemEvent = "maintenance_started"
 	SystemMaintenanceEnded     SystemEvent = "maintenance_ended"
+	SystemAlertGroupAttached   SystemEvent = "alert_group_attached"
+	SystemAlertGroupDetached   SystemEvent = "alert_group_detached"
 )
 
 // ReasonMinimumSeverity is the reason of a severity_raised, or of the Quiet urgency_raised that removes nothing, that

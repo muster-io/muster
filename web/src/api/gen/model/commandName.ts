@@ -4,7 +4,7 @@
  */
 
 /**
- * The Commands a caller may run on an Alert Group now (`allowed_commands`). `still_on_it` appears while a Reminder is pending and the caller is the Owner; `add_note` while the caller holds `alert-groups:note`. A Service account is never offered `acknowledge` or `still_on_it`.
+ * The Commands a caller may run on an Alert Group now (`allowed_commands`). `still_on_it` appears while a Reminder is pending and the caller is the Owner; `add_note` while the caller holds `alert-groups:note`; `attach` on an open Alert Group that is not attached and has none attached to it, and `detach` on an attached one, while the caller holds `alert-groups:attach`. An attached Alert Group offers only `add_note` and `detach`. A Service account is never offered `acknowledge` or `still_on_it`.
  */
 export type CommandName = typeof CommandName[keyof typeof CommandName];
 
@@ -18,4 +18,6 @@ export const CommandName = {
   unsnooze: 'unsnooze',
   still_on_it: 'still_on_it',
   add_note: 'add_note',
+  attach: 'attach',
+  detach: 'detach',
 } as const;

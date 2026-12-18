@@ -1343,3 +1343,58 @@ func TestDirectory(t *testing.T) {
 		t.Error("a failing directory")
 	}
 }
+
+// deadlockedStatus simulates PostgreSQL rolling back an attempt after the release scheduled its callbacks.
+type deadlockedStatus struct {
+	*adminStore
+	attempts int
+	failures int
+}
+
+func (s *deadlockedStatus) InTx(ctx context.Context, f func(AdminQueries) error) error {
+	s.attempts++
+	return s.adminStore.InTx(ctx, func(q AdminQueries) error {
+		if err := f(q); err != nil {
+			return err
+		}
+		if s.attempts <= s.failures {
+			return fmt.Errorf("release owner: %w", &pgconn.PgError{Code: "40P01"})
+		}
+		return nil
+	})
+}
+
+func TestOwnerReleaseDeadlocks(t *testing.T) {
+	for _, remove := range []bool{false, true} {
+		for _, failures := range []int{2, 3} {
+			s := &adminStore{users: []dbgen.GetUserRow{adminRow(1, adminID, "admin"), adminRow(2, bobID, "bob")}}
+			s.users[1].Role = auth.RoleResponder
+			a, _ := newAdmin(t, s)
+			store := &deadlockedStatus{adminStore: s, failures: failures}
+			a.store = store
+			r := &releaser{}
+			a.SetOwnerReleaser(r)
+			var err error
+			want := StatusDisabled
+			if remove {
+				want = StatusDeleted
+				err = a.Delete(t.Context(), byAdmin, bobID, nil)
+			} else {
+				_, err = a.Disable(t.Context(), byAdmin, bobID)
+			}
+			if store.attempts != 3 || len(r.calls) != 3 {
+				t.Fatalf("delete %t, failures %d: %d attempts, releases %v", remove, failures, store.attempts, r.calls)
+			}
+			if failures == 3 {
+				if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.Code != "40P01" ||
+					s.user(2).Status != StatusActive || len(s.audit) != 0 || r.committed != 0 {
+					t.Errorf("exhausted retries: delete %t, status %s, %d audits, %d callbacks, %v",
+						remove, s.user(2).Status, len(s.audit), r.committed, err)
+				}
+			} else if err != nil || s.user(2).Status != want || len(s.audit) != 1 || r.committed != 1 {
+				t.Errorf("retried: delete %t, status %s, %d audits, %d callbacks, %v",
+					remove, s.user(2).Status, len(s.audit), r.committed, err)
+			}
+		}
+	}
+}

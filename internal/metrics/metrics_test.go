@@ -400,6 +400,31 @@ func TestCommandsTransports(t *testing.T) {
 	}
 }
 
+// TestCommandsNames is C-37.FR-1: the command values of muster_commands_total are the Commands of C-10, "Still on it",
+// and Attach and Detach, as the row of reference.md lists them (TestCatalogueConstructed), and a series of attach and
+// of detach is counted.
+func TestCommandsNames(t *testing.T) {
+	var values []string
+	for _, l := range Commands.def.Labels {
+		if l.Name == "command" {
+			values = l.Values
+		}
+	}
+	want := []string{"acknowledge", "unacknowledge", "resolve", "unresolve", "snooze", "unsnooze", "add_note",
+		"still_on_it", "attach", "detach"}
+	if !slices.Equal(values, want) || !slices.Equal(CommandNames, want) {
+		t.Errorf("command values %v, want %v", values, want)
+	}
+	for _, cmd := range []string{"attach", "detach"} {
+		c := Commands.With(cmd, "api", "refused")
+		before := c.Get()
+		c.Inc()
+		if c.Get() != before+1 {
+			t.Errorf("%s not counted", cmd)
+		}
+	}
+}
+
 // TestMaintenanceKeptBack is C-34.FR-22 and C-34.AC-17: muster_maintenance_kept_back_total counts by Route alone, by
 // its public_id, the Alert Groups kept back at their creation, a move and the start of a window, which its help says,
 // on every replica, since the batches of a window's start run on any; its row has moved from "Metrics added in L2" of
