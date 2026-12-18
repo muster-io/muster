@@ -1493,7 +1493,7 @@ DO UPDATE SET updated_at = deliveries.updated_at,
                                         FROM jsonb_array_elements(excluded.entries) AS e
                                         WHERE NOT deliveries.entries @> jsonb_build_array(e.value - 'severity_condition')),
                                        '[]'::jsonb)
-RETURNING id, desired_version, desired_hash, thread_batch_until, state, held_by_storm_id,
+RETURNING id, desired_version, desired_hash, thread_batch_until, state, held_by_storm_id, late_note,
           (xmax = 0)::boolean AS inserted, (published_at IS NULL)::boolean AS unpublished
 `
 
@@ -1517,6 +1517,7 @@ type EnsureDeliveryRow struct {
 	ThreadBatchUntil pgtype.Timestamptz
 	State            string
 	HeldByStormID    pgtype.Int8
+	LateNote         bool
 	Inserted         bool
 	Unpublished      bool
 }
@@ -1550,6 +1551,7 @@ func (q *Queries) EnsureDelivery(ctx context.Context, arg EnsureDeliveryParams) 
 		&i.ThreadBatchUntil,
 		&i.State,
 		&i.HeldByStormID,
+		&i.LateNote,
 		&i.Inserted,
 		&i.Unpublished,
 	)
@@ -2485,7 +2487,8 @@ func (q *Queries) GetPressBinding(ctx context.Context, arg GetPressBindingParams
 }
 
 const getPublicationState = `-- name: GetPublicationState :one
-SELECT g.attached_to_id, (g.kept_back OR d.held_by_maintenance)::boolean AS kept_back, d.publication_loud, d.late_note
+SELECT g.attached_to_id, (g.kept_back OR d.held_by_maintenance)::boolean AS kept_back, d.publication_loud,
+       (d.late_note AND g.status = 'resolved' AND g.resolved_at IS NOT NULL)::boolean AS late_note
 FROM deliveries d
 JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 WHERE d.org_id = $1 AND d.id = $2 AND d.lease_owner = $3::text AND d.lease_until > $4::timestamptz
@@ -2505,7 +2508,8 @@ type GetPublicationStateRow struct {
 	LateNote        bool
 }
 
-// GetPublicationState checks the lease, the loudness, the late note and whether to stop a new message. Read the
+// GetPublicationState checks the lease, the loudness, the effective late note and whether to stop a new message.
+// Apply the same condition as publicationNotes, including on old rows with a stale late_note after Reopen. Read the
 // Alert Group itself: a template-mode request need not change at all on Attach (C-15.FR-3, C-37.FR-7).
 func (q *Queries) GetPublicationState(ctx context.Context, arg GetPublicationStateParams) (GetPublicationStateRow, error) {
 	row := q.db.QueryRow(ctx, getPublicationState,

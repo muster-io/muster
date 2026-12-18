@@ -938,3 +938,16 @@ func TestResolveBeforePublicationResend(t *testing.T) {
 		}
 	})
 }
+
+// A template-mode webhook whose update did not change on Reopen can still have a late note
+// stored for its previous resolution. Do not keep cancelling its create on every turn.
+func TestReopenedPublicationWithStaleNote(t *testing.T) {
+	e := webhookEnv(t)
+	e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
+	d := e.only(t)
+	d.lateNote, d.loud.Bool = true, false
+	e.round(t)
+	if d.publishedAt == nil || len(e.publications()) != 1 || slices.Contains(e.eventKinds(), "delivered_late") {
+		t.Fatalf("reopened delivery: %s, events %v", d.state, e.eventKinds())
+	}
+}

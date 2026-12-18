@@ -969,7 +969,10 @@ func (s *Service) enqueue(ctx context.Context, q queries, r groups.Rendering, d 
 	if err != nil {
 		return fmt.Errorf("render the request of alert group #%d in %s: %w", g.Number, d.PublicID, err)
 	}
-	same := sameHash(row.DesiredHash, msg.hash, row.DesiredVersion)
+	// A template-mode webhook can render the same update on Resolve and Reopen. Its
+	// pending create still needs the new loudness and its late note cleared (C-11.FR-11).
+	reopened := row.Unpublished && state == statePending && row.LateNote && g.Status != groups.StatusResolved
+	same := !reopened && sameHash(row.DesiredHash, msg.hash, row.DesiredVersion)
 	due, refresh := false, false
 	if same {
 		if due, refresh, err = s.storedNeeds(ctx, q, row.ID, d, msg); err != nil {

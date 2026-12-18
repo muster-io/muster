@@ -3747,6 +3747,30 @@ func (l *live) templateMode(t *testing.T) {
 			t.Errorf("%s: expected one Quiet template create without Mentions, got %d creates", name, len(creates))
 		}
 	}
+	// A status-independent update has the same hash on Resolve and Unresolve. The retry
+	// of create must still lose the late note and pick up the Route's loudness again.
+	l.exec(t, `UPDATE destinations SET webhook_template_config = $2 WHERE id = $1`, dest,
+		strings.Replace(cfg, ".AlertGroup.Status", ".AlertGroup.Number", 1))
+	l.rec.Reset()
+	l.rec.Script(deliverytest.MethodPublish, deliverytest.RetryAfter(30*time.Second, delivery.ScopeDestination))
+	l.fire(t, "tm-late", "TmLate/a")
+	reopened := l.group(t, "TmLate")
+	l.round(t, w)
+	l.resolve(t, reopened)
+	if !l.row(t, reopened, dest).late {
+		t.Fatal("no late note after Resolve")
+	}
+	if _, err := l.groups.Unresolve(ctx, l.alice, reopened); err != nil {
+		t.Fatal(err)
+	}
+	l.business.Advance(31 * time.Second)
+	l.round(t, w)
+	l.round(t, w)
+	creates := only(to(l.rec.Calls(), "DSAAAAAAAAAATM"), deliverytest.MethodPublish)
+	if len(creates) != 2 || creates[1].Loudness != groups.Loud || l.state(t, reopened, dest) != "delivered" ||
+		l.count(t, `SELECT count(*) FROM delivery_events WHERE destination_id = $1 AND kind = 'delivered_late'`, dest) != 0 {
+		t.Fatalf("expected one Loud retry after Unresolve, got %d creates", len(creates))
+	}
 	l.exec(t, `DELETE FROM route_destinations WHERE destination_id = $1`, dest)
 }
 

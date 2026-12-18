@@ -479,7 +479,7 @@ func (f *fakeDB) EnsureDelivery(_ context.Context, arg dbgen.EnsureDeliveryParam
 			d.entries = entries
 			return dbgen.EnsureDeliveryRow{ID: d.id, DesiredVersion: d.version, DesiredHash: d.hash,
 				ThreadBatchUntil: tz(d.batchUntil), State: d.state, HeldByStormID: heldOf(d),
-				Unpublished: d.publishedAt == nil}, nil
+				Unpublished: d.publishedAt == nil, LateNote: d.lateNote}, nil
 		}
 	}
 	d := &fakeDelivery{id: f.id(), dest: arg.DestinationID, group: arg.AlertGroupID.Int64, state: "pending",
@@ -864,7 +864,8 @@ func (f *fakeDB) GetPublicationState(_ context.Context, arg dbgen.GetPublication
 	}
 	g := f.groups[d.group]
 	return dbgen.GetPublicationStateRow{AttachedToID: pgtype.Int8{Int64: 1, Valid: g.attached},
-		KeptBack: g.keptBack || d.heldMaintenance, PublicationLoud: d.loud, LateNote: d.lateNote}, nil
+		KeptBack: g.keptBack || d.heldMaintenance, PublicationLoud: d.loud,
+		LateNote: d.lateNote && g.status == "resolved" && g.resolvedAt != nil}, nil
 }
 
 // HoldLeased reads kept_back of the Alert Group as it is when it runs, as the query does under its lock, and holds the
