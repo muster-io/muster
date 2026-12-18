@@ -176,6 +176,17 @@ func (w *Worker) prepareReply(ctx context.Context, org, id int64) (replyAttempt,
 				return nil
 			}
 		}
+		// Take the reply lock only after telegramThread took any copy and delivery locks. Attach can
+		// cancel the reply in between, so check the lease before spending the limiter tokens.
+		realNow = w.Lease.Clocks.Real.Now().UTC()
+		n, err := q.RenewReplyLease(ctx, dbgen.RenewReplyLeaseParams{OrgID: org, ID: id, Owner: w.Lease.Owner,
+			Now: realNow, LeaseUntil: realNow.Add(w.Lease.Duration)})
+		if err != nil {
+			return fmt.Errorf("renew the lease of the thread reply: %w", err)
+		}
+		if n == 0 {
+			return nil
+		}
 		t, err := takeTokens(ctx, q, org, subjectOf(d), now)
 		if err != nil {
 			return err
@@ -187,10 +198,6 @@ func (w *Worker) prepareReply(ctx context.Context, org, id int64) (replyAttempt,
 			}
 			noteRefused(ctx, d, t, false)
 			return nil
-		}
-		if err := q.RenewReplyLease(ctx, dbgen.RenewReplyLeaseParams{OrgID: org, ID: id, Owner: w.Lease.Owner,
-			LeaseUntil: realNow.Add(w.Lease.Duration)}); err != nil {
-			return fmt.Errorf("renew the lease of the thread reply: %w", err)
 		}
 		g := GroupView{ID: row.AlertGroupID, PublicID: row.AlertGroupPublicID, Number: row.Number, Title: row.Title,
 			Status: groups.Status(row.Status), Urgent: row.Urgent}
@@ -264,49 +271,44 @@ func (w *Worker) sendReply(ctx context.Context, org int64, a replyAttempt) (ende
 	if err != nil {
 		return false, err
 	}
-	if held == nil {
-		// Check even an early turn. An Attach can drop this reply while it waits, and a Detach before its turn
-		// leaves the Alert Group free again but the reply's lease gone (C-37.FR-7).
-		now := w.Lease.Clocks.Real.Now().UTC()
-		n, err := w.Store.q().RenewHeldReplyLease(ctx, dbgen.RenewHeldReplyLeaseParams{OrgID: org, ID: a.row.ID,
-			Owner: w.Lease.Owner, Now: now, LeaseUntil: now.Add(w.Lease.Duration)})
-		if err != nil {
-			leave()
-			return false, fmt.Errorf("renew the lease of the thread reply at its turn: %w", err)
-		}
-		if n == 0 {
-			leave()
-			return false, nil
-		}
-	}
 	start := w.Lease.Clocks.Real.Now()
 	c := a.call
-	var lost *Outcome
-	send := func(c Call) Outcome {
-		out := w.sendReplyCall(ctx, a, c)
-		if out.Kind != OutcomeThreadLost || (a.root.ThreadAnchorID == "" && a.root.ChainLastID == "") {
-			return out
-		}
-		first := out
-		lost = &first
-		w.attempted(ctx, a.destination, a.row.Number, kindReply, out, a.row.Attempts+1,
-			w.Lease.Clocks.Real.Now().Sub(start))
-		a.root, a.chain = Root{MessageID: a.root.MessageID}, true
-		return w.sendReplyCall(ctx, a, c)
-	}
 	var out Outcome
-	var rejected *Outcome
+	var rejected, lost *Outcome
 	if held != nil {
 		out = *held
 	} else {
-		out = send(c)
-		if out.Kind == OutcomeMarkupRejected {
+	send:
+		for {
+			// Attach can drop the reply while it waits for its turn or during a refused request. A
+			// subsequent Detach leaves the Alert Group free again but the lease gone (C-37.FR-7).
+			now := w.Lease.Clocks.Real.Now().UTC()
+			n, err := w.Store.q().RenewHeldReplyLease(ctx, dbgen.RenewHeldReplyLeaseParams{OrgID: org, ID: a.row.ID,
+				Owner: w.Lease.Owner, Now: now, LeaseUntil: now.Add(w.Lease.Duration)})
+			if err != nil {
+				leave()
+				return false, fmt.Errorf("renew the lease of the thread reply at its turn: %w", err)
+			}
+			if n == 0 {
+				leave()
+				return false, nil
+			}
+			out = w.sendReplyCall(ctx, a, c)
+			if c.Plain {
+				out = plain(out)
+			}
 			first := out
-			rejected = &first
+			switch {
+			case out.Kind == OutcomeThreadLost && (a.root.ThreadAnchorID != "" || a.root.ChainLastID != ""):
+				lost = &first
+				a.root, a.chain = Root{MessageID: a.root.MessageID}, true
+			case out.Kind == OutcomeMarkupRejected:
+				rejected, c.Plain = &first, true
+			default:
+				break send
+			}
 			w.attempted(ctx, a.destination, a.row.Number, kindReply, out, a.row.Attempts+1,
 				w.Lease.Clocks.Real.Now().Sub(start))
-			c.Plain = true
-			out = plain(func() Outcome { return send(c) })
 		}
 		out.heldUntil = g.answered(a.destination, out, w.Lease.Clocks.Business.Now())
 	}

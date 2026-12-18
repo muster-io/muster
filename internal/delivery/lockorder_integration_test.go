@@ -45,7 +45,7 @@ import (
 // the worker runs; neither may end in a deadlock.
 
 // TestPrepareAgainstDispatcherLockOrder: the worker prepares a first Publication — GetLeasedDelivery,
-// RenewDeliveryLease, StartPublication — while an acknowledgement holds the Alert Group and then waits for the
+// RenewDeliveryLease — while an acknowledgement holds the Alert Group and then waits for the
 // delivery row in Enqueue.
 func TestPrepareAgainstDispatcherLockOrder(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
@@ -1633,4 +1633,52 @@ func TestDestinationDeletionAgainstTeamEnqueueLockOrder(t *testing.T) {
 		}
 		tl.noDeadlock(t)
 	})
+}
+
+// waitingReplyAgainstAttach holds the delivery as Attach does. A worker waiting for the delivery to look up
+// the Telegram copy must leave the Thread reply free for DropOnAttach (C-37.FR-7).
+func (l *live) waitingReplyAgainstAttach(t *testing.T, w *delivery.Worker, dest int64) {
+	ctx := t.Context()
+	l.fresh(t, 1000, 1)
+	l.attach(t, dest)
+	l.rec.Script(deliverytest.MethodPublish, deliverytest.Answer{Outcome: delivery.Outcome{
+		Kind: delivery.OutcomeOK, MessageID: "2301"}})
+	l.fire(t, "tg-wait", "CopyWait/a")
+	l.round(t, w)
+	l.rec.Reset()
+	group := l.enqueueEvent(t, "CopyWait", groups.StatusFiring, reminder(2))
+	tx, err := l.d.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	var held int32
+	var id int64
+	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid(), id FROM deliveries
+		WHERE org_id = $1 AND alert_group_id = $2 AND destination_id = $3 AND thread_state = 'waiting_for_copy'
+		FOR NO KEY UPDATE`, l.orgID, group, dest).Scan(&held, &id); err != nil {
+		t.Fatal(err)
+	}
+	var roundErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, roundErr = w.Round(ctx)
+	}()
+	blocked := l.blockedOrDone(t, done, held)
+	dropErr := deliverydb.New(tx).DropOnAttach(ctx, deliverydb.DropOnAttachParams{OrgID: l.orgID, DeliveryID: id})
+	if dropErr == nil {
+		dropErr = tx.Commit(ctx)
+	} else {
+		_ = tx.Rollback(ctx)
+	}
+	<-done
+	if !blocked || dropErr != nil || roundErr != nil {
+		t.Fatalf("worker blocked %t, drop %v, round %v", blocked, dropErr, roundErr)
+	}
+	l.noDeadlock(t)
+	if l.count(t, `SELECT count(*) FROM thread_replies WHERE delivery_id = $1 AND state = 'dropped'`, id) != 1 ||
+		len(only(l.rec.Calls(), deliverytest.MethodReply)) != 0 {
+		t.Error("a Telegram reply escaped the Attach")
+	}
 }

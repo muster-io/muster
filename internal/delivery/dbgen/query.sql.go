@@ -2091,7 +2091,6 @@ JOIN destinations ds ON ds.org_id = r.org_id AND ds.id = r.destination_id
 JOIN alert_groups g ON g.org_id = r.org_id AND g.id = r.alert_group_id
 JOIN routes rt ON rt.org_id = r.org_id AND rt.id = g.route_id
 WHERE r.org_id = $1 AND r.id = $2 AND r.lease_owner = $3::text AND r.lease_until > $4::timestamptz
-FOR UPDATE OF r
 `
 
 type GetLeasedReplyParams struct {
@@ -2140,7 +2139,7 @@ type GetLeasedReplyRow struct {
 	Attached                 bool
 }
 
-// GetLeasedReply reads, and locks, a Thread reply whose lease this replica still holds at the real time now, with its
+// GetLeasedReply reads without locking a Thread reply whose lease this replica still holds at the real time now, with its
 // delivery's Root message, its Thread and the start of its Publication, for an outgoing webhook in the template mode
 // the latest Desired state, the values extracted so far and whether "open thread" ran, its Destination with, for
 // Telegram, its channel and discussion group, its Alert Group, whether that is attached to a main Alert Group, whose
@@ -5805,12 +5804,12 @@ SET next_attempt_at          = CASE WHEN held_by_maintenance THEN 'infinity'::ti
                                    ELSE publication_started_at
                                END,
     republication_started_at = CASE WHEN $4::boolean THEN republication_started_at END,
-    last_error_class         = $5::text,
-    last_error               = $6::text,
+    last_error_class         = CASE WHEN $5::boolean THEN last_error_class ELSE $6::text END,
+    last_error               = CASE WHEN $5::boolean THEN last_error ELSE $7::text END,
     lease_owner              = NULL,
     lease_until              = NULL,
     updated_at               = $3
-WHERE org_id = $7 AND id = $8 AND lease_owner = $9::text
+WHERE org_id = $8 AND id = $9 AND lease_owner = $10::text
 RETURNING attempts, first_failed_at
 `
 
@@ -5819,6 +5818,7 @@ type RecordDeliveryRetryParams struct {
 	Counted     bool
 	Now         time.Time
 	KeepStarted bool
+	Cancelled   bool
 	ErrorClass  pgtype.Text
 	Error       pgtype.Text
 	OrgID       int64
@@ -5839,12 +5839,14 @@ type RecordDeliveryRetryRow struct {
 // edit window is kept by @keep_started alone (C-22.FR-9): unlike publication_started_at, it is not kept for a published
 // row, since only the attempts of a republication set it. A Publication that a Maintenance window held while it was in
 // flight stays held, due at 'infinity', until the release (C-34.FR-11). No row when the lease went to another replica.
+// Cancelling a prepared call (@cancelled) leaves the previous error for SettleResolvedPublication (C-11.FR-11).
 func (q *Queries) RecordDeliveryRetry(ctx context.Context, arg RecordDeliveryRetryParams) (RecordDeliveryRetryRow, error) {
 	row := q.db.QueryRow(ctx, recordDeliveryRetry,
 		arg.At,
 		arg.Counted,
 		arg.Now,
 		arg.KeepStarted,
+		arg.Cancelled,
 		arg.ErrorClass,
 		arg.Error,
 		arg.OrgID,
@@ -6789,10 +6791,10 @@ func (q *Queries) RenewHeldReplyLease(ctx context.Context, arg RenewHeldReplyLea
 	return result.RowsAffected(), nil
 }
 
-const renewReplyLease = `-- name: RenewReplyLease :exec
+const renewReplyLease = `-- name: RenewReplyLease :execrows
 UPDATE thread_replies
 SET lease_until = $1::timestamptz
-WHERE org_id = $2 AND id = $3 AND lease_owner = $4::text
+WHERE org_id = $2 AND id = $3 AND lease_owner = $4::text AND lease_until > $5::timestamptz
 `
 
 type RenewReplyLeaseParams struct {
@@ -6800,17 +6802,22 @@ type RenewReplyLeaseParams struct {
 	OrgID      int64
 	ID         int64
 	Owner      string
+	Now        time.Time
 }
 
-// RenewReplyLease extends the lease of a Thread reply this replica holds before its call.
-func (q *Queries) RenewReplyLease(ctx context.Context, arg RenewReplyLeaseParams) error {
-	_, err := q.db.Exec(ctx, renewReplyLease,
+// RenewReplyLease locks and rechecks the reply after any Telegram copy and delivery locks, before taking tokens.
+func (q *Queries) RenewReplyLease(ctx context.Context, arg RenewReplyLeaseParams) (int64, error) {
+	result, err := q.db.Exec(ctx, renewReplyLease,
 		arg.LeaseUntil,
 		arg.OrgID,
 		arg.ID,
 		arg.Owner,
+		arg.Now,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const renewWebhookEventLease = `-- name: RenewWebhookEventLease :exec
@@ -7617,37 +7624,61 @@ func (q *Queries) ShareTeamMembership(ctx context.Context, arg ShareTeamMembersh
 	return err
 }
 
-const startPublication = `-- name: StartPublication :exec
+const startPublication = `-- name: StartPublication :execrows
 UPDATE deliveries
 SET publication_started_at = CASE
                                  WHEN $1::boolean THEN coalesce(publication_started_at, $2::timestamptz)
                                  ELSE $2::timestamptz
                              END,
     updated_at             = $2::timestamptz
-WHERE org_id = $3 AND id = $4 AND lease_owner = $5::text
+WHERE deliveries.org_id = $3 AND deliveries.id = $4 AND deliveries.lease_owner = $5::text
+  AND (NOT $6::boolean OR
+       (lease_until > $7::timestamptz AND state = 'pending' AND NOT desired_retire
+        AND NOT held_by_maintenance AND held_by_storm_id IS NULL
+        AND published_after_maintenance_at IS NOT DISTINCT FROM $8::timestamptz
+        AND publication_loud IS NOT DISTINCT FROM $9::boolean
+        AND EXISTS (SELECT 1 FROM alert_groups g
+                    WHERE g.org_id = $3 AND g.id = deliveries.alert_group_id AND NOT g.kept_back
+                      AND g.attached_to_id IS NOT DISTINCT FROM $10::bigint)))
 `
 
 type StartPublicationParams struct {
-	Keep  bool
-	Now   time.Time
-	OrgID int64
-	ID    int64
-	Owner string
+	Keep           bool
+	Now            time.Time
+	OrgID          int64
+	ID             int64
+	Owner          string
+	Waiting        bool
+	RealNow        time.Time
+	PublishedAfter pgtype.Timestamptz
+	Loud           pgtype.Bool
+	AttachedTo     pgtype.Int8
 }
 
 // StartPublication records, before the call, that a Publication started; a retry after it publishes again. With @keep,
 // for an adapter whose messenger keeps idempotency keys (C-22.FR-6), the start of an earlier attempt of the same
 // Publication is kept: it dates a Publication the messenger replays, and its retry records a possible duplicate only
 // when the answer is not replayed.
-func (q *Queries) StartPublication(ctx context.Context, arg StartPublicationParams) error {
-	_, err := q.db.Exec(ctx, startPublication,
+// On its first turn (@waiting), start only if the release and attachment still agree with preparation. A window
+// may have both started and ended in the meantime. The release must still recognize a Publication that has not
+// started and set its mark and loudness (C-34.FR-18). Guard on the delivery row that release updates.
+func (q *Queries) StartPublication(ctx context.Context, arg StartPublicationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, startPublication,
 		arg.Keep,
 		arg.Now,
 		arg.OrgID,
 		arg.ID,
 		arg.Owner,
+		arg.Waiting,
+		arg.RealNow,
+		arg.PublishedAfter,
+		arg.Loud,
+		arg.AttachedTo,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const startRepublication = `-- name: StartRepublication :exec

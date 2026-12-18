@@ -142,10 +142,8 @@ func (w *Worker) raiser(org int64) *internalalerts.Raiser {
 	return internalalerts.NewRaiser(org, w.RunbookBase)
 }
 
-// plain completes a call whose markup the messenger rejected: resend makes the same call without markup, and a second
-// rejection is an unknown response.
-func plain(resend func() Outcome) Outcome {
-	out := resend()
+// plain handles the outcome of a resend without markup. A second rejection is an unknown response.
+func plain(out Outcome) Outcome {
 	if out.Kind == OutcomeMarkupRejected {
 		return Outcome{Kind: OutcomeUnknown, Error: outbound.Untrusted(failure(out, plainRejected)), Status: out.Status}
 	}
@@ -416,11 +414,12 @@ func (w *Worker) markPublished(groupID int64, at time.Time, startsChains bool) f
 	}
 }
 
-// retry schedules another attempt without charging the retry budget. It returns false on lease loss.
+// retry schedules another attempt without charging the retry budget. An empty outcome cancels a prepared call
+// and preserves any previous failure, so a later resolve still sees it. It returns false on lease loss.
 func (w *Worker) retry(ctx context.Context, q queries, org int64, a attempt, at time.Time, out Outcome,
 	now time.Time) (bool, error) {
 	_, err := q.RecordDeliveryRetry(ctx, dbgen.RecordDeliveryRetryParams{OrgID: org, ID: a.row.ID,
-		Owner: w.Lease.Owner, At: at, Counted: false, KeepStarted: a.keepStarted(out),
+		Owner: w.Lease.Owner, At: at, Cancelled: out.Kind == "", KeepStarted: a.keepStarted(out),
 		ErrorClass: nonEmpty(errorClass(out.Kind)), Error: nonEmpty(string(out.Error)), Now: now})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil

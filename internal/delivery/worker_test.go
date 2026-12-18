@@ -248,7 +248,7 @@ type fakeDB struct {
 	busyConns   map[int64]bool
 	updateLocks []int64
 	// replyLocks are the rows the transactions of Thread replies locked, in order: "delivery" for LockReplyDelivery,
-	// "reply" for GetLeasedReply, "sent" for RecordReplySent.
+	// "reply" for RenewReplyLease, "sent" for RecordReplySent.
 	replyLocks []string
 	// The reach (enqueue_test.go): the Severity conditions of the Route Destinations by Route and Destination, any when
 	// missing, the Destinations of each Team and the Teams by id.
@@ -942,16 +942,18 @@ func (f *fakeDB) RenewHeldReplyLease(_ context.Context, arg dbgen.RenewHeldReply
 	return 0, nil
 }
 
-func (f *fakeDB) RenewReplyLease(_ context.Context, arg dbgen.RenewReplyLeaseParams) error {
+func (f *fakeDB) RenewReplyLease(_ context.Context, arg dbgen.RenewReplyLeaseParams) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.call("RenewReplyLease"); err != nil {
-		return err
+		return 0, err
 	}
-	if r := f.reply(arg.ID); r.owner == arg.Owner {
+	f.replyLocks = append(f.replyLocks, "reply")
+	if r := f.reply(arg.ID); r.owner == arg.Owner && r.until.After(arg.Now) {
 		r.until = arg.LeaseUntil
+		return 1, nil
 	}
-	return nil
+	return 0, nil
 }
 
 func (f *fakeDB) MarkDelivered(_ context.Context, arg dbgen.MarkDeliveredParams) error {
@@ -993,17 +995,28 @@ func (f *fakeDB) TryShareUpdateLock(_ context.Context, arg dbgen.TryShareUpdateL
 	return !f.busyConns[arg.ConnectionID], nil
 }
 
-func (f *fakeDB) StartPublication(_ context.Context, arg dbgen.StartPublicationParams) error {
+func (f *fakeDB) StartPublication(_ context.Context, arg dbgen.StartPublicationParams) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.call("StartPublication"); err != nil {
-		return err
+		return 0, err
 	}
-	// publication_started_at = CASE WHEN @keep THEN coalesce(publication_started_at, @now) ELSE @now END
-	if d := f.delivery(arg.ID); d.owner == arg.Owner && (!arg.Keep || d.started == nil) {
+	d := f.delivery(arg.ID)
+	if d.owner != arg.Owner {
+		return 0, nil
+	}
+	if arg.Waiting {
+		g := f.groups[d.group]
+		if !d.until.After(arg.RealNow) || d.state != "pending" || d.desiredRetire || d.heldMaintenance ||
+			d.heldBy != 0 || d.publishedAfter != arg.PublishedAfter || d.loud != arg.Loud ||
+			g.keptBack || g.attached != arg.AttachedTo.Valid {
+			return 0, nil
+		}
+	}
+	if !arg.Keep || d.started == nil {
 		d.started = at(arg.Now)
 	}
-	return nil
+	return 1, nil
 }
 
 func (f *fakeDB) StartRepublication(_ context.Context, arg dbgen.StartRepublicationParams) error {
@@ -1180,8 +1193,10 @@ func (f *fakeDB) RecordDeliveryRetry(_ context.Context, arg dbgen.RecordDelivery
 	if !arg.KeepStarted {
 		d.restarted = nil
 	}
-	d.next, d.errorClass, d.lastError, d.owner, d.until = arg.At, strOf(arg.ErrorClass), strOf(arg.Error), "",
-		time.Time{}
+	d.next, d.owner, d.until = arg.At, "", time.Time{}
+	if !arg.Cancelled {
+		d.errorClass, d.lastError = strOf(arg.ErrorClass), strOf(arg.Error)
+	}
 	if d.heldMaintenance {
 		d.next = infinity
 	}
@@ -1373,7 +1388,6 @@ func (f *fakeDB) GetLeasedReply(_ context.Context, arg dbgen.GetLeasedReplyParam
 	if err := f.call("GetLeasedReply"); err != nil {
 		return dbgen.GetLeasedReplyRow{}, err
 	}
-	f.replyLocks = append(f.replyLocks, "reply")
 	r := f.reply(arg.ID)
 	if r == nil || r.owner != arg.Owner || !r.until.After(arg.Now) {
 		return dbgen.GetLeasedReplyRow{}, pgx.ErrNoRows
@@ -3143,6 +3157,8 @@ func TestWorkerFailures(t *testing.T) {
 			e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
 			d := e.only(t)
 			switch q {
+			case "GetPublicationState":
+				d.started = at(business0)
 			case "MarkDelivered":
 				d.actualHash = d.hash
 			case "RescheduleDelivery":

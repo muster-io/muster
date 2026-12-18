@@ -579,14 +579,25 @@ SELECT pg_try_advisory_xact_lock_shared(@lock_class::int, hashint8(@connection_i
 -- for an adapter whose messenger keeps idempotency keys (C-22.FR-6), the start of an earlier attempt of the same
 -- Publication is kept: it dates a Publication the messenger replays, and its retry records a possible duplicate only
 -- when the answer is not replayed.
--- name: StartPublication :exec
+-- On its first turn (@waiting), start only if the release and attachment still agree with preparation. A window
+-- may have both started and ended in the meantime. The release must still recognize a Publication that has not
+-- started and set its mark and loudness (C-34.FR-18). Guard on the delivery row that release updates.
+-- name: StartPublication :execrows
 UPDATE deliveries
 SET publication_started_at = CASE
                                  WHEN @keep::boolean THEN coalesce(publication_started_at, @now::timestamptz)
                                  ELSE @now::timestamptz
                              END,
     updated_at             = @now::timestamptz
-WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text;
+WHERE deliveries.org_id = @org_id AND deliveries.id = @id AND deliveries.lease_owner = @owner::text
+  AND (NOT @waiting::boolean OR
+       (lease_until > @real_now::timestamptz AND state = 'pending' AND NOT desired_retire
+        AND NOT held_by_maintenance AND held_by_storm_id IS NULL
+        AND published_after_maintenance_at IS NOT DISTINCT FROM sqlc.narg('published_after')::timestamptz
+        AND publication_loud IS NOT DISTINCT FROM sqlc.narg('loud')::boolean
+        AND EXISTS (SELECT 1 FROM alert_groups g
+                    WHERE g.org_id = @org_id AND g.id = deliveries.alert_group_id AND NOT g.kept_back
+                      AND g.attached_to_id IS NOT DISTINCT FROM sqlc.narg('attached_to')::bigint)));
 
 -- StartRepublication records, before the call, that a republication past a bridge's edit window started (C-22.FR-6,
 -- FR-9), as StartPublication does with @keep for a first Publication: the start of an earlier attempt of the same
@@ -771,6 +782,7 @@ WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text;
 -- edit window is kept by @keep_started alone (C-22.FR-9): unlike publication_started_at, it is not kept for a published
 -- row, since only the attempts of a republication set it. A Publication that a Maintenance window held while it was in
 -- flight stays held, due at 'infinity', until the release (C-34.FR-11). No row when the lease went to another replica.
+-- Cancelling a prepared call (@cancelled) leaves the previous error for SettleResolvedPublication (C-11.FR-11).
 -- name: RecordDeliveryRetry :one
 UPDATE deliveries
 SET next_attempt_at          = CASE WHEN held_by_maintenance THEN 'infinity'::timestamptz ELSE @at::timestamptz END,
@@ -784,8 +796,8 @@ SET next_attempt_at          = CASE WHEN held_by_maintenance THEN 'infinity'::ti
                                    ELSE publication_started_at
                                END,
     republication_started_at = CASE WHEN @keep_started::boolean THEN republication_started_at END,
-    last_error_class         = sqlc.narg('error_class')::text,
-    last_error               = sqlc.narg('error')::text,
+    last_error_class         = CASE WHEN @cancelled::boolean THEN last_error_class ELSE sqlc.narg('error_class')::text END,
+    last_error               = CASE WHEN @cancelled::boolean THEN last_error ELSE sqlc.narg('error')::text END,
     lease_owner              = NULL,
     lease_until              = NULL,
     updated_at               = @now
@@ -1115,7 +1127,7 @@ JOIN thread_replies r ON r.org_id = d.org_id AND r.delivery_id = d.id
 WHERE r.org_id = @org_id AND r.id = @id AND d.org_id = @org_id
 FOR NO KEY UPDATE OF d;
 
--- GetLeasedReply reads, and locks, a Thread reply whose lease this replica still holds at the real time now, with its
+-- GetLeasedReply reads without locking a Thread reply whose lease this replica still holds at the real time now, with its
 -- delivery's Root message, its Thread and the start of its Publication, for an outgoing webhook in the template mode
 -- the latest Desired state, the values extracted so far and whether "open thread" ran, its Destination with, for
 -- Telegram, its channel and discussion group, its Alert Group, whether that is attached to a main Alert Group, whose
@@ -1134,14 +1146,13 @@ JOIN deliveries d ON d.org_id = r.org_id AND d.id = r.delivery_id
 JOIN destinations ds ON ds.org_id = r.org_id AND ds.id = r.destination_id
 JOIN alert_groups g ON g.org_id = r.org_id AND g.id = r.alert_group_id
 JOIN routes rt ON rt.org_id = r.org_id AND rt.id = g.route_id
-WHERE r.org_id = @org_id AND r.id = @id AND r.lease_owner = @owner::text AND r.lease_until > @now::timestamptz
-FOR UPDATE OF r;
+WHERE r.org_id = @org_id AND r.id = @id AND r.lease_owner = @owner::text AND r.lease_until > @now::timestamptz;
 
--- RenewReplyLease extends the lease of a Thread reply this replica holds before its call.
--- name: RenewReplyLease :exec
+-- RenewReplyLease locks and rechecks the reply after any Telegram copy and delivery locks, before taking tokens.
+-- name: RenewReplyLease :execrows
 UPDATE thread_replies
 SET lease_until = @lease_until::timestamptz
-WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text;
+WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text AND lease_until > @now::timestamptz;
 
 -- RenewHeldReplyLease checks and renews a prepared Thread reply's lease on every turn. Attach or a Maintenance
 -- window can drop a reply and end its lease even when it had plenty of time left.

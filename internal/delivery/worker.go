@@ -92,9 +92,8 @@ const (
 // Publication a bridge replayed is no exception: its outcome and the edit that follows lock the delivery row only, as
 // every outcome and every edit does, never its Alert Group before it; nor is a republication past a bridge's edit
 // window (editwindow.go), whose preparation updates the delivery row only — its lease and its start, as a Publication's
-// does — and whose outcome locks it only. The preparation of a Telegram reply that waits for its copy is the one
-// exception: it holds the reply, then takes the post's copy lock and the delivery, the order of the learning of a copy
-// and of the record of a Publication (copies.go). The re-render after a key rotation (rerender.go) takes the
+// does — and whose outcome locks it only. A Telegram reply waiting for its copy takes the post's copy lock and the
+// delivery before locking the reply, as learning the copy does (copies.go). The re-render after a key rotation takes the
 // dispatcher's order — the Alert Group, SKIP LOCKED, then the Route's membership lock shared, then its deliveries by
 // Destination — and never a Storm. A key's advisory lock (LockButtonKey) is taken only by the outcome that replaces the
 // key of a Root message's buttons (released), after its delivery; after it, that outcome still updates the delivery's
@@ -985,7 +984,8 @@ func (w *Worker) deliveryFailed(ctx context.Context, err error) {
 // message already shows the Desired state is delivered with no call; an edit of a Telegram Root message while a press
 // of its Connection is being handled waits TelegramPressEditDelay, taking no token; one without tokens waits until they
 // are due plus TokenMargin; otherwise the tokens are taken, the lease is renewed for the call and, before a
-// Publication, a possible duplicate and the start of the Publication are recorded and its notes added. For an
+// Publication, a possible duplicate is recorded and its notes added. An Alert Group's new Publication starts at
+// its turn, so the release of a Maintenance window can still change its mark and loudness while it waits. For an
 // Idempotent adapter the start of an earlier attempt is kept and no possible duplicate is recorded here: the outcome
 // decides it (C-22.FR-6). A final edit due before its Root message was published withholds the delivery, except after
 // a started Publication of an Idempotent adapter, which may have reached the messenger: the Publication is made again
@@ -1131,9 +1131,11 @@ func (w *Worker) prepare(ctx context.Context, org, id int64, win *editWindow) (a
 					return err
 				}
 			}
-			if err := q.StartPublication(ctx, dbgen.StartPublicationParams{OrgID: org, ID: id, Owner: w.Lease.Owner,
-				Keep: a.idempotent, Now: now}); err != nil {
-				return fmt.Errorf("record the start of the publication: %w", err)
+			if a.started || row.StormID.Valid {
+				if _, err := q.StartPublication(ctx, dbgen.StartPublicationParams{OrgID: org, ID: id, Owner: w.Lease.Owner,
+					Keep: a.idempotent, Now: now}); err != nil {
+					return fmt.Errorf("record the start of the publication: %w", err)
+				}
 			}
 			if row.DesiredRetire {
 				ok = true
@@ -1265,7 +1267,7 @@ func (w *Worker) call(ctx context.Context, org int64, a attempt) error {
 		return err
 	}
 	if held == nil {
-		if send, err := w.deliveryTurn(ctx, org, a); !send || err != nil {
+		if send, err := w.deliveryTurn(ctx, org, a, true); !send || err != nil {
 			leave()
 			return err
 		}
@@ -1283,7 +1285,11 @@ func (w *Worker) call(ctx context.Context, org int64, a attempt) error {
 			w.attempted(ctx, a.destination, a.row.Number, kind, out, a.row.Attempts+1,
 				w.Lease.Clocks.Real.Now().Sub(start))
 			c.Plain = true
-			out = plain(func() Outcome { return w.send(ctx, a, c) })
+			if send, err := w.deliveryTurn(ctx, org, a, false); !send || err != nil {
+				leave()
+				return err
+			}
+			out = plain(w.send(ctx, a, c))
 		}
 		out.heldUntil = g.answered(a.destination, out, w.Lease.Clocks.Business.Now())
 	}
@@ -1328,7 +1334,8 @@ const (
 // deliveryTurn renews a lease with less than turnBudget left. New messages also check the Alert Group at their turn:
 // a change of attachment or the start of a Maintenance window can overtake their preparation (C-37.FR-7, C-34.FR-11).
 // Leave those for a fresh preparation, undoing the start of this call but keeping one whose answer was lost.
-func (w *Worker) deliveryTurn(ctx context.Context, org int64, a attempt) (bool, error) {
+// Only the first call starts a new Publication. A resend without markup checks the state again.
+func (w *Worker) deliveryTurn(ctx context.Context, org int64, a attempt, first bool) (bool, error) {
 	now := w.Lease.Clocks.Real.Now().UTC()
 	if a.leaseUntil.Sub(now) < turnBudget {
 		n, err := w.Store.q().RenewHeldDeliveryLease(ctx, dbgen.RenewHeldDeliveryLeaseParams{OrgID: org,
@@ -1342,6 +1349,22 @@ func (w *Worker) deliveryTurn(ctx context.Context, org int64, a attempt) (bool, 
 	}
 	if a.row.StormID.Valid || (!a.publication && !a.republish && !a.finalReply) {
 		return true, nil
+	}
+	if first && a.publication && !a.started {
+		// The release may have committed while the call waited for its Connection. Atomically compare
+		// its decision and record the start under the same row lock that ReleaseMaintenance takes.
+		at := w.Lease.Clocks.Business.Now().UTC()
+		n, err := w.Store.q().StartPublication(ctx, dbgen.StartPublicationParams{OrgID: org, ID: a.row.ID,
+			Owner: w.Lease.Owner, Keep: a.idempotent, Now: at, Waiting: true, RealNow: now,
+			PublishedAfter: a.row.PublishedAfterMaintenanceAt, Loud: a.row.PublicationLoud, AttachedTo: a.row.AttachedToID})
+		if err != nil {
+			return false, fmt.Errorf("record the start of the publication: %w", err)
+		}
+		if n != 0 {
+			return true, nil
+		}
+		_, err = w.retry(ctx, w.Store.q(), org, a, at, Outcome{}, at)
+		return false, err
 	}
 	state, err := w.publicationState(ctx, org, a.row.ID)
 	if errors.Is(err, pgx.ErrNoRows) {

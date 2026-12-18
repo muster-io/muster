@@ -3515,6 +3515,9 @@ func (l *live) telegramThreads(t *testing.T) {
 	if n, err := l.svc.PrunePostCopies(ctx, l.business.Now().Add(48*time.Hour), 1000); err != nil || n != 0 {
 		t.Fatalf("pruned again %d %v", n, err)
 	}
+	t.Run("waiting reply against Attach", func(t *testing.T) {
+		l.waitingReplyAgainstAttach(t, w, dest)
+	})
 	t.Log("copy before, after and at once with the Publication, and found by the reply; the chain after " +
 		"telegram.copy_wait; the comment's copy; the lost Thread; the copies pruned after a day")
 }

@@ -35,6 +35,7 @@ files_touched:
   - internal/delivery/enqueue_test.go
   - internal/delivery/render_test.go
   - internal/delivery/publication_test.go
+  - internal/delivery/lockorder_integration_test.go
   - internal/delivery/live_test.go
   - internal/delivery/loudness_integration_test.go
   - internal/delivery/pages_integration_test.go
@@ -162,7 +163,9 @@ issue: 812
   a Publication on recovery from Broken, deliver the line Quietly even if the original creation was Loud. At
   the turn of the call the worker checks the lease of a reply again. For a new Publication it checks the state of
   the Alert Group. For a webhook in template mode it reads the attachment from the Alert Group itself, since the
-  template need not change on Attach.
+  template need not change on Attach. Check again before resending without markup or a Thread link. Mark a new
+  Publication started only at its turn, so a release while it waits can still set its loudness and mark. A cancelled
+  attempt preserves any prior failure for the late note. A Telegram reply waits for its copy before locking the reply.
 - **Kept back with the main Alert Group** (`enqueue.go`): an attached Alert Group that S-204 keeps back is held as S-192
   holds any kept-back Alert Group, so its line is not published in a Destination where it never was and is edited
   Quietly where it was; at its release, which S-243 makes from the `groups.Rendering` of `maintenance_ended`, the

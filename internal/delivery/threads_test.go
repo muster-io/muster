@@ -829,3 +829,24 @@ func TestReleaseThreadReply(t *testing.T) {
 			len(e.db.replies))
 	}
 }
+
+func TestAttachDuringReply(t *testing.T) {
+	for _, kind := range []delivery.OutcomeKind{delivery.OutcomeThreadLost, delivery.OutcomeMarkupRejected} {
+		t.Run(string(kind), func(t *testing.T) {
+			e := telegramEnv(t)
+			e.learn(t, tgCopy, delivery.LearnedFromAutomaticForward)
+			e.publish(t)
+			e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, reminder(2))
+			refusal := deliverytest.Failure(kind, "refused")
+			refusal.Then = func() {
+				e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+					attachEvent(3, groups.EventAttached))
+			}
+			e.rec.Script(deliverytest.MethodReply, refusal)
+			e.w.PrepareCall(t, orgID, true)()
+			if len(e.replies()) != 1 || e.db.replies[0].state != "dropped" {
+				t.Fatalf("a dropped Reminder retried: %s", callMethods(e.rec.Calls()))
+			}
+		})
+	}
+}

@@ -822,3 +822,55 @@ func TestReleasedMarkOnlyOnRootMessages(t *testing.T) {
 		t.Errorf("the mark made an edit %+v", e.rec.Calls())
 	}
 }
+
+func TestAttachDuringPublication(t *testing.T) {
+	e, d := pending(t)
+	refusal := deliverytest.Failure(delivery.OutcomeMarkupRejected, "refused")
+	refusal.Then = func() {
+		e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+			attachEvent(2, groups.EventAttached))
+	}
+	e.rec.Script(deliverytest.MethodPublish, refusal)
+	e.w.PrepareCall(t, orgID, false)()
+	if len(e.publications()) != 1 || d.owner != "" || d.started != nil {
+		t.Fatalf("obsolete Publication: %s", callMethods(e.rec.Calls()))
+	}
+	e.waitPublished(t, d)
+	p := e.publications()
+	if len(p) != 2 || p[1].Loudness != groups.Quiet || !p[1].Message.Attached {
+		t.Error("expected a Quiet publication of the line")
+	}
+}
+
+func TestDetachBeforePublicationTurn(t *testing.T) {
+	e, d := pending(t)
+	finish := e.w.PrepareCall(t, orgID, false)
+	g := e.group(groups.StatusAcknowledged, "a")
+	e.renderAttach(t, g, true, true, false, attachEvent(2, groups.EventAttached), maintenanceStarted(3))
+	e.renderAttach(t, g, true, true, true, attachEvent(4, groups.EventDetached))
+	e.releaseKeptBack(g)
+	e.enqueue(t, g, groups.System, endedEvent(5, groups.StatusAcknowledged, groups.CauseDetached))
+	finish()
+	e.waitPublished(t, d)
+	p := e.publications()
+	if len(p) != 1 || p[0].Loudness != groups.Quiet || len(p[0].Mentions) != 0 ||
+		!strings.Contains(textOf(p[0]), releasedMarkText(groups.CauseDetached)) {
+		t.Errorf("expected the Quiet first Publication marked on release: %+v", p)
+	}
+}
+
+func TestAttachCancelsLateRetry(t *testing.T) {
+	e, d := pending(t)
+	e.rec.Script(deliverytest.MethodPublish, deliverytest.Failure(delivery.OutcomeTransient, "HTTP 503"))
+	e.round(t)
+	e.business.Set(d.next)
+	finish := e.w.PrepareCall(t, orgID, false)
+	e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+		attachEvent(2, groups.EventAttached))
+	finish()
+	e.db.groups[groupID].attached = false
+	e.resolve(t)
+	if !d.lateNote || d.loud.Bool {
+		t.Error("cancelling a prepared retry lost the previous Transient failure")
+	}
+}
