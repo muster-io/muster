@@ -38,6 +38,10 @@ func (f *fakeChainRuns) GroupChains(_ context.Context, ids []string) (map[string
 	return out, f.err
 }
 
+func (f *fakeChainRuns) GroupChainsIn(ctx context.Context, _ escalation.DBTX, ids []string) (map[string][]escalation.GroupChain, error) {
+	return f.GroupChains(ctx, ids)
+}
+
 func (f *fakeChainRuns) ChainRuns(_ context.Context, id string, after *escalation.RunPosition, _ int) (
 	escalation.RunPage, error) {
 	f.after = append(f.after, after)

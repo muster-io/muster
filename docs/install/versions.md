@@ -169,13 +169,47 @@ while the schema is still dirty.
     Alert Group. Other Commands and ingestion continue. Retry after the last older replica shuts down. If it did
     not shut down cleanly, its record expires two minutes after its last refresh.
 
-    Migration 0071 adds one column in one transaction with a `lock_timeout` of 5 seconds and a `statement_timeout` of
-    5 minutes. If the transaction fails, stop the replicas and any migration process. As the same database role,
-    confirm that `replicas` has no `supports_attachments` column, run
-    `UPDATE schema_migrations SET version = 70, dirty = false WHERE version = 71 AND dirty;` and start the 0.2.4
-    replica again, or run `muster migrate`.
+    Migration 0072 checks the status, Owner and Snooze end of both sides of an attachment at commit. An older
+    replica may still be finishing a request after its record has gone. If it changes just one side, the transaction
+    rolls back. An HTTP Command on that replica can return `500`. Check the Alert Group and retry the Command on
+    an upgraded replica if still needed.
 
-    A 0.2.3 replica that starts after these migrations refuses schema 71 with `schema_too_new`, so going back to 0.2.3
+    Migration 0073 keeps the ids of the Alert Group and Destination when retention removes outgoing webhook events.
+    A webhook in mode `events` or `both` can then keep receiving the Alert Group's events. The migration cannot
+    recover a Destination whose only record was an event already removed before the upgrade.
+
+    Migrations 0071 to 0073 each run in a single transaction with a `lock_timeout` of 5 seconds and a
+    `statement_timeout` of 5 minutes. If the version is dirty, stop the replicas and any migration process.
+    Use the same database role and schema as Muster. Check `SELECT version, dirty FROM schema_migrations;`
+    and inspect only the objects of the dirty version in `psql` against its migration file.
+
+    - **71**. Check `\d replicas` for `supports_attachments` of type boolean, not null, default false.
+    - **72**. Check `\df+ check_attachment_state` and `\d alert_groups` for the function and the constraint
+      trigger `alert_groups_attachment_state_check`, deferrable and initially deferred.
+    - **73**. Check `\d webhook_reach`, `\df+ keep_webhook_reach` and `\d webhook_events` for the table with
+      its keys, the function and the statement trigger `webhook_events_keep_reach`.
+
+    If **none** of that migration's objects exist, correct the cause of the failure and roll the version back one.
+    If **all** exist and match the migration, the transaction committed before the flag cleared. Keep the version.
+    If the objects are incomplete or differ, stop and investigate before changing the version. For example, for
+    dirty version 71, run **only one** of the following statements. Substitute 72 or 73 for 71 in the condition
+    when recovering those versions.
+
+    If no objects exist, run
+
+    ```sql
+    UPDATE schema_migrations SET version = version - 1, dirty = false WHERE version = 71 AND dirty;
+    ```
+
+    If all objects match, run
+
+    ```sql
+    UPDATE schema_migrations SET dirty = false WHERE version = 71 AND dirty;
+    ```
+
+    Confirm one row changed. Run `muster migrate` and check that the version is 73 and clean before restarting.
+
+    A 0.2.3 replica that starts after these migrations refuses schema 73 with `schema_too_new`, so going back to 0.2.3
     needs the database backup taken before the upgrade, as [Upgrades](../operations/upgrades.md) describes.
 
 0.2.3

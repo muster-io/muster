@@ -3629,6 +3629,23 @@ func TestIntegrationAttachDuringUpgrade(t *testing.T) {
 		if items, err := e.groups.Bulk(ctx, ivan, bulk); err != nil || len(items) != 1 || items[0].Outcome != groups.BulkDone {
 			t.Fatalf("bulk attach after shutdown: %v, %+v", err, items)
 		}
+		// An earlier version can still finish a request after deleting its record.
+		// Its Unacknowledge changes only the row of the addressed Alert Group.
+		for _, target := range []string{main, a} {
+			err := pgx.BeginFunc(ctx, e.d.Pool, func(tx pgx.Tx) error {
+				tag, err := tx.Exec(ctx, `UPDATE alert_groups
+					SET status = 'firing', owner_user_id = NULL, acknowledged_at = NULL
+					WHERE org_id = $1 AND public_id = $2 AND status = 'acknowledged'`, e.orgID, target)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("expected the single-row update to succeed before commit: %v, %v", tag, err)
+				}
+				return nil
+			})
+			if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.Code != "23514" ||
+				pe.ConstraintName != "alert_groups_attachment_state_check" {
+				t.Fatalf("earlier replica changed %s alone: %v", target, err)
+			}
+		}
 	})
 }
 

@@ -398,7 +398,10 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 		if sendsEvents(t.dest) {
 			eventDests = append(eventDests, t.dest)
 		}
-		if hasRoot(t.dest) && !heldBack(r, created, t) {
+		// In the mode both, a webhook can have events but no delivery yet (C-34.FR-12). Only a
+		// change that adds this Destination can then create its first Root message.
+		if hasRoot(t.dest) && !heldBack(r, created, t) &&
+			(t.had != nil || (grow && len(t.entries) > 0) || adds.adds(t)) {
 			dests = append(dests, t)
 		}
 	}
@@ -602,15 +605,13 @@ func (s *Service) withJoined(ctx context.Context, q queries, r groups.Rendering,
 
 // withReached are the Destinations of a rendering in id order: those reached, with the delivery each had, and those
 // the Alert Group reached before and reaches no longer, whose delivery has not ended and waits for no final edit, and
-// the outgoing webhooks in the events mode it sent events to (C-26.FR-4). A rendering that cannot grow the
-// Destinations (grow false) keeps of the reached ones only those the Alert Group had, plus
-// events-mode webhooks: those have no Root message, and retention can remove their last
-// event while the Alert Group stays open. Every lifecycle event still goes to them (C-15.FR-2).
+// the outgoing webhooks it sent events to (C-26.FR-4). A rendering that cannot grow the Destinations (grow false)
+// keeps only those the Alert Group had. The reach of a webhook survives retention of its last event (C-15.FR-2).
 func withReached(reached []target, had []dbgen.ListGroupDestinationsRow, grow bool) []target {
 	out := slices.Clone(reached)
 	if !grow {
 		out = slices.DeleteFunc(out, func(t target) bool {
-			return hasRoot(t.dest) && !slices.ContainsFunc(had, func(h dbgen.ListGroupDestinationsRow) bool {
+			return !slices.ContainsFunc(had, func(h dbgen.ListGroupDestinationsRow) bool {
 				return h.ID == t.dest.ID
 			})
 		})
@@ -622,7 +623,9 @@ func withReached(reached []target, had []dbgen.ListGroupDestinationsRow, grow bo
 	for i := range had {
 		h := &had[i]
 		if j, ok := index[h.ID]; ok {
-			out[j].had = h
+			if h.Delivered {
+				out[j].had = h
+			}
 			continue
 		}
 		if h.Delivered && (ended(h.State) || h.Retiring) {

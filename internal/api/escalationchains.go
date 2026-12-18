@@ -28,6 +28,7 @@ type EscalationChains interface {
 // the chains of Alert Groups, and the recent runs of a chain.
 type ChainRuns interface {
 	GroupChains(ctx context.Context, publicIDs []string) (map[string][]escalation.GroupChain, error)
+	GroupChainsIn(ctx context.Context, tx escalation.DBTX, publicIDs []string) (map[string][]escalation.GroupChain, error)
 	ChainRuns(ctx context.Context, publicID string, after *escalation.RunPosition, limit int) (escalation.RunPage,
 		error)
 }

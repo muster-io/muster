@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -83,6 +84,93 @@ func TestInsertWebhookEventOnPostgreSQL(t *testing.T) {
 	})
 }
 
+// webhookDelivery renders the outgoing webhook events of the dispatcher with their real bodies.
+func (l *live) webhookDelivery(t *testing.T) *delivery.Service {
+	t.Helper()
+	svc := delivery.New(delivery.Config{OrgID: l.orgID, Store: delivery.NewStore(l.d.Pool, l.d.Pool),
+		Business: l.business, Real: l.real, Log: l.logger, Renderer: delivery.MessageRenderer{Renderer: l.renderer},
+		Bodies: webhooks.New(l.orgID, webhooks.Config{PublicURL: "http://localhost:8080"})})
+	l.groups.SetRerender(svc.Enqueue)
+	t.Cleanup(func() { l.groups.SetRerender(l.svc.Enqueue) })
+	return svc
+}
+
+// TestWebhookReachOnPostgreSQL is C-26.FR-4 and C-15.FR-2. A webhook reached below critical still receives
+// attached after a rise and retention of every delivered event. A webhook reached by a step alone receives none.
+func TestWebhookReachOnPostgreSQL(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		ctx := t.Context()
+		l := setupLive(t, s)
+		l.fresh(t, 1000, 1)
+		hook := l.eventsHook(t, "DSAAAAAAAAAAWA", "below-critical", false)
+		step := l.eventsHook(t, "DSAAAAAAAAAAWB", "step", false)
+		l.attach(t, l.dests[0], hook)
+		l.exec(t, `UPDATE route_destinations SET severity_condition = 'below_critical' WHERE destination_id = $1`, hook)
+		l.exec(t, `UPDATE organizations SET retention_alert_details_days = 1 WHERE id = $1`, l.orgID)
+		svc := l.webhookDelivery(t)
+		l.a.Events = &fakeSender{}
+		warning := alert{name: "Reach/a", team: "db", severity: "warning"}
+		l.fireAlerts(t, "reach", warning)
+		l.round(t, l.a)
+		public := l.group(t, "Reach")
+		g := l.groupID(t, public)
+		l.fireAlerts(t, "reach", warning, alert{name: "Reach/b", team: "db", severity: "critical"})
+		if err := deliverydb.New(l.d.Pool).InsertWebhookEvent(ctx, deliverydb.InsertWebhookEventParams{OrgID: l.orgID,
+			DestinationID: step, AlertGroupID: g, Sequence: 4, WebhookID: "msg_step", Event: "escalation_webhook",
+			Now: l.business.Now(), Body: []byte(`{"version":1}`)}); err != nil {
+			t.Fatal(err)
+		}
+		for range 3 {
+			l.round(t, l.a)
+		}
+		if n := l.count(t, `SELECT count(*) FROM webhook_events WHERE alert_group_id = $1 AND destination_id = $2
+			AND event IN ('created','urgency_raised') AND state = 'delivered'`, g, hook); n != 2 {
+			t.Fatalf("delivered %d of created and urgency_raised", n)
+		}
+		events := func() int64 {
+			return l.count(t, `SELECT count(*) FROM webhook_events WHERE alert_group_id = $1`, g)
+		}
+		before := events()
+		l.business.Advance(25 * time.Hour)
+		// A concurrent deletion of the summary locks it first. Skip its events until the lock is released.
+		if err := pgxTx(t, l, func(tx groups.DBTX) error {
+			if _, err := tx.Exec(ctx, `SELECT id FROM alert_groups WHERE id = $1 FOR UPDATE`, g); err != nil {
+				return err
+			}
+			n, err := svc.PruneWebhookEvents(ctx, l.business.Now())
+			if n != 0 {
+				t.Errorf("pruned %d under the summary lock", n)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := svc.PruneWebhookEvents(ctx, l.business.Now()); err != nil || n != before || events() != 0 {
+			t.Fatalf("pruned %d of %d, %v", n, before, err)
+		}
+		if n := l.count(t, `SELECT count(*) FROM webhook_reach WHERE alert_group_id = $1`, g); n != 1 {
+			t.Fatalf("kept %d destinations", n)
+		}
+		l.fireAlerts(t, "main", alert{name: "Main/a", team: "db", severity: "critical"})
+		main := l.group(t, "Main")
+		ivan := l.alice
+		ivan.Permissions = append(slices.Clone(ivan.Permissions), groups.PermissionAttach)
+		if _, err := l.groups.Attach(ctx, ivan, public, main); err != nil {
+			t.Fatal(err)
+		}
+		if n := l.count(t, `SELECT count(*) FROM webhook_events WHERE alert_group_id = $1 AND destination_id = $2
+			AND event = 'attached' AND body -> 'alert_group' -> 'attached_to' ->> 'id' = $3`, g, hook, main); n != 1 ||
+			events() != 1 {
+			t.Errorf("attached to the webhook below critical %d, total events %d", n, events())
+		}
+		// The cascade of the new event must not recreate the reach of a deleted Alert Group.
+		l.exec(t, `DELETE FROM alert_groups WHERE id = $1`, g)
+		if n := l.count(t, `SELECT count(*) FROM webhook_reach WHERE alert_group_id = $1`, g); n != 0 || events() != 0 {
+			t.Errorf("after the cascade: %d destinations, %d events", n, events())
+		}
+	})
+}
+
 // TestAttachWebhookEventsOnPostgreSQL is C-37.FR-15, C-37.AC-9 and C-15.FR-2 revised for L2 on PostgreSQL, with the
 // bodies of internal/webhooks: an events-mode Destination of the Route receives each event of Attach and Detach one to
 // one, Quiet, through webhook_events_event_v6_check — attached and alert_group_attached, status_followed of an
@@ -96,11 +184,7 @@ func TestAttachWebhookEventsOnPostgreSQL(t *testing.T) {
 		l.fresh(t, 1000, 1)
 		hook := l.eventsHook(t, "DSAAAAAAAAAAWA", "events-bot", false)
 		l.attach(t, hook)
-		svc := delivery.New(delivery.Config{OrgID: l.orgID, Store: delivery.NewStore(l.d.Pool, l.d.Pool),
-			Business: l.business, Real: l.real, Log: l.logger, Renderer: delivery.MessageRenderer{Renderer: l.renderer},
-			Bodies: webhooks.New(l.orgID, webhooks.Config{PublicURL: "http://localhost:8080"})})
-		l.groups.SetRerender(svc.Enqueue)
-		defer l.groups.SetRerender(l.svc.Enqueue)
+		l.webhookDelivery(t)
 		ivan := l.alice
 		ivan.Permissions = append(slices.Clone(ivan.Permissions), groups.PermissionAttach)
 		l.fire(t, "attach-main", "Main")

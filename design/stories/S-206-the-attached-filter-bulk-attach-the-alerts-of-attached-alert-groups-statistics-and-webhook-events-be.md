@@ -12,6 +12,10 @@ files_touched:
   - docs/install/versions.md
   - internal/db/migrations/0071_replica_attachments.up.sql
   - internal/db/migrations/0071_replica_attachments.down.sql
+  - internal/db/migrations/0072_attachment_state.up.sql
+  - internal/db/migrations/0072_attachment_state.down.sql
+  - internal/db/migrations/0073_webhook_reach.up.sql
+  - internal/db/migrations/0073_webhook_reach.down.sql
   - internal/db/db_test.go
   - internal/db/migrate_test.go
   - internal/keyring/query.sql
@@ -44,6 +48,12 @@ files_touched:
   - internal/webhooks/body.go
   - internal/webhooks/body_test.go
   - internal/webhooks/query.sql
+  - internal/api/escalationchains.go
+  - internal/api/escalationruns_test.go
+  - internal/escalation/runs.go
+  - internal/delivery/query.sql
+  - internal/delivery/enqueue_test.go
+  - internal/delivery/worker_test.go
   - internal/escalation/runs_integration_test.go
   - internal/delivery/live_test.go
   - internal/delivery/enqueue.go
@@ -104,7 +114,8 @@ issue: 813
   repeatable read transaction with custom plans (`Store.ListSnapshot` in `dispatcher.go`), so that a concurrent
   Attach cannot split the count on the main Alert Group from the attachment on the same page. Check with
   `TestIntegrationListBetweenBatches`. Read the related names and Maintenance windows in that snapshot too,
-  even when the page fits in a single batch.
+  even when the page fits in a single batch. Read the runs of Escalation chains in the same transaction.
+  A Detach between those reads must not show a new start on the attached Alert Group.
 - **Rolling updates** (NFR-11, ADR-0006). A replica from before Attach can still resolve the main Alert Group
   without resolving the attached ones. Migration `0071_replica_attachments` adds `replicas.supports_attachments`,
   false by default. Each capable replica sets it when recording its keys. While any live replica lacks support,
@@ -112,7 +123,10 @@ issue: 813
   anything. Use the real clock and `replica.live_expiry` for this check. Other Commands and ingestion continue.
   Test with an earlier replica record, its last refresh and removal, a new record, and up, down and up again.
   Keep the Keyring status query of `muster doctor` usable before migration 0071 by reading the replica id and
-  key ids alone.
+  key ids alone. A stopped replica can finish a request after removing its record. Migration 0072 checks at
+  commit that a change of status, Owner or Snooze end leaves both sides of every affected attachment open and
+  in the same state. Test writes on both sides and recovery with and without committed DDL.
+- Return canonical public ids for bulk items, including a repeated Attach that is refused.
 - **Bulk** (`internal/groups/bulk.go`, `attach.go`): `BulkRequest` gains `Main`; the Permission of the command is
   checked once before the arguments and any Alert Group (`alert-groups:attach` for `attach`); `Main` is required with
   `attach` (`422` `required` at `/main_alert_group_id`), refused with any other command (`422` `unsupported`), and
@@ -154,7 +168,9 @@ issue: 813
 - **Webhook compatibility**. A preview or test using a real Alert Group names the main one when attached.
   Synthetic test steps keep their independent state. Events queued before the upgrade keep their original body
   and may omit `attached_to`. Pruning delivered events must not stop a still-reached events-mode Destination
-  from receiving subsequent lifecycle events alongside a messenger.
+  from receiving subsequent lifecycle events alongside a messenger. Keep the reached Destination ids for both
+  webhook modes that send events (migration 0073), even when the first Root message is held back. A fall in
+  Severity cannot add a Destination. Exclude escalation_webhook and keep no event body beyond retention.
 - **Web**: the TypeScript check stays green without a change of `web/src/test/fixtures/alert-groups.ts`: its builder
   of `AlertGroup` carries `attached_to`, `attached_count` and `resolved_with` since S-202, and no web test builds an
   `AlertGroupAlert` by its type; the generated client carries the new fields, which S-207 shows.
@@ -218,7 +234,8 @@ list, the statistics and the events.
 ## Notes
 
 - Suggested commit: `feat(groups): filter the alert group list by attachment, attach in bulk and leave resolved-with alert groups out of the statistics`.
-- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. Migration 0071 adds the replica capability for the rolling update.
+- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. Migrations 0071 and 0072 guard the rolling update.
+  Migration 0073 retains the ids of reached webhooks when events expire.
   `attached_to_id` and `resolved_with_id` are S-202's.
 - `alert_groups.attached_to_id` is indexed by S-202 with `org_id` first, so lint 1 holds for every new query.
 - `internal/groups/titlestatistics.go` and its test are S-223's files, and `pagestatistics.go` and its test S-224's;

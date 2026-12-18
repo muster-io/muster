@@ -503,3 +503,16 @@ func TestBulkSnoozePreset(t *testing.T) {
 		t.Errorf("week_start = %v %v %v", err, a.SnoozeUntil, b.SnoozeUntil)
 	}
 }
+
+func TestBulkAttachCanonicalIDs(t *testing.T) {
+	h := newHarness(t)
+	h.people()
+	main, child := h.firing(t, "main"), h.firing(t, "child")
+	id := strings.ToLower(child.PublicID)
+	items, err := h.svc.Bulk(t.Context(), bobAttacher, BulkRequest{Command: CommandAttach,
+		Main: ptr(strings.ToLower(main.PublicID)), IDs: []string{id, id}})
+	if err != nil || len(items) != 2 || items[0].Outcome != BulkDone || items[1].Outcome != BulkRefused ||
+		items[0].PublicID != child.PublicID || items[1].PublicID != child.PublicID {
+		t.Fatalf("bulk attach with lower-case ids: %+v, %v", items, err)
+	}
+}

@@ -203,9 +203,13 @@
   `caused_by_service_account_id`, the Permission
   `alert-groups:attach`, and the lifecycle events of Attach and Detach through the `_v6` and `_v5` CHECKs of the
   Timeline, `webhook_events_event_v6_check` and `thread_replies_event_v4_check`, C-37.FR-1 to FR-4, FR-15, FR-16,
-  [4.9](#49-alert-groups-alerts-inside-them-and-the-timeline)), and
+  [4.9](#49-alert-groups-alerts-inside-them-and-the-timeline)),
   [`0071_replica_attachments`](../../internal/db/migrations/0071_replica_attachments.up.sql)
-  (`replicas.supports_attachments` during a rolling update, NFR-11, [4.1](#41-reference-data-and-platform-state)), in
+  (`replicas.supports_attachments` during a rolling update, NFR-11, [4.1](#41-reference-data-and-platform-state)),
+  [`0072_attachment_state`](../../internal/db/migrations/0072_attachment_state.up.sql)
+  (the state of both sides at commit, C-37.FR-5 and FR-6), and
+  [`0073_webhook_reach`](../../internal/db/migrations/0073_webhook_reach.up.sql)
+  (the Destinations reached before retention, C-15.FR-2), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -1488,6 +1492,10 @@ Invariants, enforced by `CHECK`:
   level deep, with no cycle, and at most `alert_group.attach_max` per main Alert Group, is the dispatcher's
   precondition (C-37.FR-2, FR-16), checked with the main Alert Group and then the Alert Group locked: the main Alert
   Group's lock serializes every Attach to it, which counts its attached Alert Groups on `alert_groups_attached_to_idx`.
+  An earlier replica can finish a Command after removing its record or losing contact. Migration 0072 adds the
+  deferred constraint trigger `alert_groups_attachment_state_check`. When the attachment, status, Owner or
+  Snooze end changes, it checks the final rows of both sides at commit. While attached, both must be open and
+  agree on the status, Owner and Snooze end. The dispatcher can update them one at a time in the same transaction.
 
 `first_acknowledged_at` is set by the first acknowledgement and never changed afterwards — Takeover, Unacknowledge and
 Reopen leave it — and gives the time to acknowledge of the statistics (C-09.FR-15); an Alert Group that was never
@@ -1960,6 +1968,12 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
   replies first. Migration 0070 adds `attached` and `detached` (`thread_replies_event_v4_check` in place of
   `thread_replies_event_v3_check`, in the same three transactions), the two lifecycle events of Attach and Detach with
   a Thread reply (C-37.FR-10, FR-15).
+- **`webhook_reach`** (migration 0073) — the ids of the Organization, Alert Group and Destination, with primary
+  key `(alert_group_id, org_id, destination_id)`. The statement trigger `webhook_events_keep_reach` records
+  each pair for a surviving Alert Group when retention deletes an event other than `escalation_webhook`.
+  No event body is kept here. The queue and these pairs together tell which webhooks have received lifecycle
+  events, even when a Maintenance window delays the first Root message in mode `both`. Deleting the Alert Group
+  or Destination deletes the pair. No event removed before the migration can supply a missing pair.
 - **`webhook_events`** — the events-mode queue of outgoing webhooks: one row per lifecycle event and Destination, with
   `sequence` (the Alert Group's `event_seq`: it grows with every lifecycle event, may have gaps on one Destination and
   does not start at 1 for a Destination added to the Route later), `webhook_id` (unique, kept across retries), `notify`,

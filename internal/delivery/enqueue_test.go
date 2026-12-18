@@ -480,7 +480,7 @@ func (f *fakeDB) ListGroupDestinations(_ context.Context, arg dbgen.ListGroupDes
 		events := slices.ContainsFunc(f.webhookEvents, func(e *fakeEvent) bool {
 			return e.group == arg.AlertGroupID && e.dest == id && e.event != string(groups.EventEscalationWebhook)
 		})
-		if had == nil && !events {
+		if had == nil && !events && !f.webhookReach[[2]int64{arg.AlertGroupID, id}] {
 			continue
 		}
 		r := f.routeRow(d)

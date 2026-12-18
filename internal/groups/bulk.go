@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"github.com/muster-io/muster/internal/groups/dbgen"
+	"github.com/muster-io/muster/internal/publicid"
 )
 
 // BulkMax is alert_group.bulk_max: the most Alert Groups of one bulk command.
@@ -122,6 +123,9 @@ func (s *Service) Bulk(ctx context.Context, c Caller, r BulkRequest) ([]BulkItem
 			}
 		} else {
 			outcome, number, err = s.run(ctx, c, r.Command, id, a)
+		}
+		if canonical, parseErr := publicid.Parse(publicid.AlertGroup, id); parseErr == nil {
+			id = canonical
 		}
 		item := BulkItem{PublicID: id, Outcome: BulkOutcome(outcome)}
 		if number != 0 {

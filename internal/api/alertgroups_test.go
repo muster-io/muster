@@ -188,12 +188,17 @@ func (f *fakeAlertGroups) Timeline(_ context.Context, id string, fl groups.Timel
 	return page, f.err
 }
 
-func (f *fakeAlertGroups) List(_ context.Context, r groups.ListRequest) (groups.ListPage, error) {
+func (f *fakeAlertGroups) ListWith(_ context.Context, r groups.ListRequest, read func(groups.DBTX, []groups.View) error) (groups.ListPage, error) {
 	f.lists = append(f.lists, r)
 	item := f.view
 	item.Notices, item.GroupLabels, item.CommonLabels, item.CommonAnnotations = nil, nil, nil, nil
 	item.LabelValues = map[string]string{"namespace": "payments"}
 	page := groups.ListPage{Groups: []groups.View{item}}
+	if f.err == nil && read != nil {
+		if err := read(nil, page.Groups); err != nil {
+			return groups.ListPage{}, err
+		}
+	}
 	if r.After == nil {
 		page.Next = &groups.ListPosition{At: t0, ID: 7}
 	}

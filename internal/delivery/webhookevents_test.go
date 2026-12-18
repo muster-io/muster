@@ -381,6 +381,12 @@ func (f *fakeDB) DeleteExpiredWebhookEvents(_ context.Context, arg dbgen.DeleteE
 	var n int64
 	f.webhookEvents = slices.DeleteFunc(f.webhookEvents, func(e *fakeEvent) bool {
 		if n < int64(arg.BatchSize) && e.state != "pending" && e.created.Before(arg.Cutoff) {
+			if e.event != string(groups.EventEscalationWebhook) {
+				if f.webhookReach == nil {
+					f.webhookReach = make(map[[2]int64]bool)
+				}
+				f.webhookReach[[2]int64{e.group, e.dest}] = true
+			}
 			n++
 			return true
 		}
@@ -1795,6 +1801,84 @@ func TestWebhookEventsKeptBackBeforeCreatedDelivered(t *testing.T) {
 	e.drain(t)
 	if len(*calls) != 1 || (*calls)[0].group != groupID || !(*calls)[0].at.Equal(e.business.Now()) {
 		t.Errorf("the first event after the release is the Publication, at %v: %+v", e.business.Now(), *calls)
+	}
+}
+
+// A fall and the Command that follows it cannot add an events-mode Destination (C-26.FR-4).
+func TestWebhookEventsFallAddsNothing(t *testing.T) {
+	e := newEventsEnv(t, nil)
+	e.db.routeDests[routeID] = []int64{destMM, destWH}
+	e.db.conditions = map[int64]map[int64]string{routeID: {destWH: "below_critical"}}
+	e.enqueue(t, e.leveled(groups.StatusFiring, "critical", false), groups.System, created())
+	e.drain(t)
+	e.enqueue(t, e.leveled(groups.StatusFiring, "warning", true), groups.System,
+		event(2, groups.EventAlertResolved, groups.VariantAny))
+	e.enqueue(t, e.leveled(groups.StatusAcknowledged, "warning", true), webUser,
+		event(3, groups.EventAcknowledged, groups.VariantAny))
+	if len(e.db.webhookEvents) != 0 {
+		t.Errorf("a fall added the webhook below critical: %d events", len(e.db.webhookEvents))
+	}
+}
+
+// Once the only events of a Route have expired, a fall still sends to its critical Destination alone.
+// An escalation_webhook to its other Destination gave that one no reach (C-15.FR-2, C-32.FR-13).
+func TestWebhookEventsOnlyAfterRetention(t *testing.T) {
+	e := newEventsEnv(t, nil)
+	ops := e.withOps()
+	e.db.routeDests[routeID] = []int64{destWH, destOps}
+	e.db.conditions = map[int64]map[int64]string{routeID: {destWH: "critical", destOps: "below_critical"}}
+	e.db.details = 1
+	g := e.leveled(groups.StatusFiring, "critical", false)
+	e.enqueue(t, g, groups.System, created())
+	e.enqueue(t, g, groups.System, stepEvent(2, ops))
+	e.drain(t)
+	e.business.Advance(25 * time.Hour)
+	if n, err := e.svc.PruneWebhookEvents(t.Context(), e.business.Now()); err != nil || n != 2 ||
+		len(e.db.webhookEvents) != 0 || len(e.db.deliveries) != 0 {
+		t.Fatalf("pruned %d, deliveries %d, %v", n, len(e.db.deliveries), err)
+	}
+	e.enqueue(t, e.leveled(groups.StatusFiring, "warning", true), groups.System,
+		event(3, groups.EventAlertResolved, groups.VariantAny))
+	e.drain(t)
+	if got := e.sender.sentTo(t, destWH); !slices.Equal(got, []string{"created#1", "alert_resolved#3"}) {
+		t.Errorf("critical: %v", got)
+	}
+	if got := e.sender.sentTo(t, destOps); !slices.Equal(got, []string{"escalation_webhook#2"}) {
+		t.Errorf("below critical: %v", got)
+	}
+}
+
+// In the mode both, a rise during a Maintenance window sends events without a Root message (C-34.FR-12).
+// If the level falls again before release, only the events continue, even across retention.
+func TestWebhookEventsBothAfterRetention(t *testing.T) {
+	e := newEventsEnv(t, nil)
+	e.db.dests[destWH].mode = "both"
+	e.db.routeDests[routeID] = []int64{destMM, destWH}
+	e.db.conditions = map[int64]map[int64]string{routeID: {destWH: "critical"}}
+	e.db.details = 1
+	e.business.Set(business0.Add(-25 * time.Hour))
+	e.enqueue(t, e.leveled(groups.StatusFiring, "warning", false), groups.System, created())
+	e.drain(t)
+	g := e.leveled(groups.StatusFiring, "critical", true)
+	e.renderKeptBack(t, g, nil, maintenanceStarted(2))
+	e.renderKeptBack(t, g, nil, event(3, groups.EventUrgencyRaised, groups.VariantRemovesNone))
+	e.drain(t)
+	e.business.Advance(25 * time.Hour)
+	if n, err := e.svc.PruneWebhookEvents(t.Context(), e.business.Now()); err != nil || n != 1 ||
+		len(e.db.webhookEvents) != 0 || e.deliveryOf(groupID, destWH) != nil {
+		t.Fatalf("pruned %d, delivery %+v, %v", n, e.deliveryOf(groupID, destWH), err)
+	}
+	g = e.leveled(groups.StatusFiring, "warning", true)
+	e.renderKeptBack(t, g, nil, event(4, groups.EventAlertResolved, groups.VariantAny))
+	e.releaseKeptBack(g)
+	e.enqueue(t, g, groups.System, endedEvent(5, groups.StatusFiring, groups.CauseWindowEnded))
+	if d := e.deliveryOf(groupID, destWH); d != nil {
+		t.Fatalf("event history created a Root message: %+v", d)
+	}
+	e.drain(t)
+	if got := e.sender.sentTo(t, destWH); !slices.Equal(got,
+		[]string{"urgency_raised#3", "alert_resolved#4", "maintenance_ended#5"}) {
+		t.Errorf("mode both: %v", got)
 	}
 }
 

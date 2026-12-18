@@ -237,8 +237,10 @@ type fakeDB struct {
 	// membershipLocks are the Routes whose membership lock Enqueue took shared, in order, and teamLocks the Teams'.
 	membershipLocks []int64
 	teamLocks       []int64
-	// webhookEvents are the events of outgoing webhooks, and system the system entries delivery recorded.
+	// webhookEvents are the events of outgoing webhooks, webhookReach the pairs of Alert Group and Destination
+	// kept by retention, and system the system entries delivery recorded.
 	webhookEvents []*fakeEvent
+	webhookReach  map[[2]int64]bool
 	system        []groups.SystemEntry
 	// copies is the Telegram copy buffer, and postLocks the posts whose copy lock was taken, in order.
 	copies    map[copyKey]*fakeCopy

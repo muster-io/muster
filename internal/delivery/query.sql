@@ -46,7 +46,7 @@ ORDER BY d.id;
 
 -- ListGroupDestinations lists the Destinations that are not deleted that an Alert Group reached before: those it has a
 -- delivery in, with its state, the Storm that holds it and whether its final edit waits, and the outgoing webhooks in
--- the events mode that have an event of it, with what ListRouteDestinations reads of them, in id order (C-26.FR-4).
+-- the events mode that have an event of it or kept its reach after retention, in id order (C-26.FR-4).
 -- An escalation_webhook does not make its step's Destination one the Alert Group reached (C-32.FR-13).
 -- name: ListGroupDestinations :many
 SELECT d.id, d.public_id, d.name, d.type, d.connection_id, d.health, d.webhook_mode,
@@ -58,6 +58,9 @@ JOIN organizations o ON o.id = d.org_id
 LEFT JOIN deliveries x ON x.org_id = @org_id AND x.alert_group_id = @alert_group_id::bigint AND x.destination_id = d.id
 WHERE d.org_id = @org_id AND d.deleted_at IS NULL
   AND (x.id IS NOT NULL
+       OR EXISTS (SELECT 1
+                  FROM webhook_reach r
+                  WHERE r.org_id = @org_id AND r.alert_group_id = @alert_group_id::bigint AND r.destination_id = d.id)
        OR EXISTS (SELECT 1
                   FROM webhook_events w
                   WHERE w.org_id = @org_id AND w.alert_group_id = @alert_group_id::bigint
@@ -3033,15 +3036,18 @@ WHERE org_id = @org_id AND destination_id = @destination_id AND state = 'pending
 
 -- DeleteExpiredWebhookEvents deletes at most @batch_size events that are delivered or Not delivered and were created
 -- before @cutoff, skipping rows another transaction holds. The batch is chosen once, in a materialized CTE, as
--- PruneLinkRequests does.
+-- PruneLinkRequests does. Take the key share the webhook_events_keep_reach trigger needs for its foreign key
+-- here, skipping Alert Groups whose deletion could otherwise wait for the very events we lock.
 -- name: DeleteExpiredWebhookEvents :execrows
 WITH doomed AS MATERIALIZED (
     SELECT e.id
     FROM webhook_events e
+    JOIN alert_groups g ON g.org_id = e.org_id AND g.id = e.alert_group_id
     WHERE e.org_id = @org_id AND e.state <> 'pending' AND e.created_at < @cutoff
     ORDER BY e.created_at, e.id
     LIMIT @batch_size
-    FOR UPDATE SKIP LOCKED
+    FOR UPDATE OF e SKIP LOCKED
+    FOR KEY SHARE OF g SKIP LOCKED
 )
 DELETE FROM webhook_events t
 USING doomed d

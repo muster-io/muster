@@ -102,6 +102,12 @@ type listRow = dbgen.ListGroupsStartedDescRow
 // batch after batch, until the page is full; a page that has read maxScan rows returns what it found and the position
 // to go on from. Each item carries its Route, Integrations, resolution, urgency, details_removed and label_values.
 func (s *Service) List(ctx context.Context, r ListRequest) (ListPage, error) {
+	return s.ListWith(ctx, r, nil)
+}
+
+// ListWith reads a page as List does and lets the caller read related data, such as runs of
+// Escalation chains, in the same snapshot. The transaction is valid only during read.
+func (s *Service) ListWith(ctx context.Context, r ListRequest, read func(DBTX, []View) error) (ListPage, error) {
 	// The summary rows, commands, main Alert Group titles and Maintenance windows must
 	// describe the same instant, even when a label filter needs several batches.
 	var page ListPage
@@ -110,7 +116,10 @@ func (s *Service) List(ctx context.Context, r ListRequest) (ListPage, error) {
 		reader.store = store
 		var err error
 		page, err = reader.listPage(ctx, r)
-		return err
+		if err != nil || read == nil {
+			return err
+		}
+		return read(store.DB(), page.Groups)
 	})
 	return page, err
 }

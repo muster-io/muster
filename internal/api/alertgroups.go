@@ -27,7 +27,7 @@ import (
 // Paged, the open count of Integrations, the move of a Route's open Alert Groups to the Default route, and the ends of
 // the Snooze presets.
 type AlertGroups interface {
-	List(ctx context.Context, r groups.ListRequest) (groups.ListPage, error)
+	ListWith(ctx context.Context, r groups.ListRequest, read func(groups.DBTX, []groups.View) error) (groups.ListPage, error)
 	Counts(ctx context.Context, f groups.Filter) (groups.Counts, error)
 	Get(ctx context.Context, publicID string) (groups.View, error)
 	Alerts(ctx context.Context, publicID string, f groups.AlertFilter) (groups.AlertPage, error)
@@ -195,15 +195,19 @@ func (s *Server) ListAlertGroups(ctx context.Context, req gen.ListAlertGroupsReq
 	} else if ok {
 		r.After = &groups.ListPosition{At: key.At, ID: key.ID}
 	}
-	page, err := s.alertGroups.List(ctx, r)
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]string, len(page.Groups))
-	for i, v := range page.Groups {
-		ids[i] = v.PublicID
-	}
-	chains, err := s.groupChains(ctx, ids...)
+	var chains map[string][]escalation.GroupChain
+	page, err := s.alertGroups.ListWith(ctx, r, func(tx groups.DBTX, views []groups.View) error {
+		if s.chainRuns == nil {
+			return nil
+		}
+		ids := make([]string, len(views))
+		for i, v := range views {
+			ids[i] = v.PublicID
+		}
+		runs, err := s.chainRuns.GroupChainsIn(ctx, tx, ids)
+		chains = runs
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
