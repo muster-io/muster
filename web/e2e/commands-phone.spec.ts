@@ -97,6 +97,7 @@ test("the Commands, the sheets, the Note box and the bulk bar at 360 px", async 
     "Acknowledge",
     "Resolve",
     "Snooze",
+    "Attach to #…",
   ]);
   await expectNoHorizontalScroll(page);
   await shot(page, "commands-phone");
@@ -162,6 +163,7 @@ test("the Commands and the Snooze sheet in Russian, 360 px wide", async ({ page 
     "Подтвердить",
     "Закрыть",
     "Отложить",
+    "Присоединить к #…",
   ]);
   await expectNoHorizontalScroll(page);
   await shot(page, "commands-phone-ru");

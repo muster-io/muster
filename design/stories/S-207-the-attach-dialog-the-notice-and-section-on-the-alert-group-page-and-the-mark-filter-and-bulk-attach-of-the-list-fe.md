@@ -37,6 +37,8 @@ files_touched:
   - web/e2e/support.ts
   - web/e2e/attach-detach.spec.ts
   - web/e2e/alert-group-list.spec.ts
+  - web/e2e/commands.spec.ts
+  - web/e2e/commands-phone.spec.ts
   - web/e2e/phone-width.spec.ts
   - design/prd/l1/reference.md
 acceptance:
@@ -135,7 +137,8 @@ issue: 814
 ## Verification
 
 Playwright against `make dev` (as `web/e2e/support.ts` sets it up), in English and then Russian; the 360 px runs use
-`phone-width.spec.ts`'s viewport.
+`phone-width.spec.ts`'s viewport. Check the full command bar in `commands.spec.ts` and `commands-phone.spec.ts`
+in both languages. Include Attach after the other buttons on an eligible open Alert Group.
 
 1. Sign in as Ivan (Responder). Webhooks create `#1287 PostgresPrimaryDown` (warning) and `#1288 CheckoutLatencyHigh`
    (critical) with a chain on the Route of `#1288`. Open `#1288`. Expect the command "Attach to #…".
