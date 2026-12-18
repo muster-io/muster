@@ -6,6 +6,7 @@
 package delivery_test
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -92,10 +93,28 @@ func TestIntegrationAttachedPublication(t *testing.T) {
 		finish := l.a.PrepareCall(t, l.orgID, false)
 		caller := l.alice
 		caller.Permissions = append(caller.Permissions, groups.PermissionAttach)
-		if _, err := l.groups.Attach(t.Context(), caller, waiting, l.group(t, "Main")); err != nil {
-			t.Fatal(err)
+		// StartPublication takes its snapshot while Attach holds the delivery. Its view of the
+		// attachment must come from after that lock wait, even when publication_loud stays true.
+		gate := newTxGate()
+		main := l.group(t, "Main")
+		l.groups.SetRerender(func(ctx context.Context, tx groups.DBTX, r groups.Rendering) error {
+			if err := l.svc.Enqueue(ctx, tx, r); err != nil || !r.Attached {
+				return err
+			}
+			return gate.hold(ctx, tx)
+		})
+		waited, attachErr, callErr := l.against(t, gate, func(ctx context.Context) error {
+			_, err := l.groups.Attach(ctx, caller, waiting, main)
+			return err
+		}, func(context.Context) error {
+			finish()
+			return nil
+		})
+		l.groups.SetRerender(l.svc.Enqueue)
+		if !waited || attachErr != nil || callErr != nil {
+			t.Fatalf("publication waited %t, Attach %v, turn %v", waited, attachErr, callErr)
 		}
-		finish()
+		l.noDeadlock(t)
 		if calls := l.rec.Calls(); len(calls) != 0 || l.count(t, `SELECT count(*) FROM deliveries
 			WHERE alert_group_id = $1 AND (publication_started_at IS NOT NULL OR lease_owner IS NOT NULL)`,
 			l.groupID(t, waiting)) != 0 {

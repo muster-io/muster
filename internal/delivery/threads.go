@@ -291,7 +291,7 @@ func (w *Worker) sendReply(ctx context.Context, org int64, a replyAttempt) (ende
 			}
 			if n == 0 {
 				leave()
-				return false, nil
+				return false, w.recordRefusals(ctx, org, a, rejected, lost)
 			}
 			out = w.sendReplyCall(ctx, a, c)
 			if c.Plain {

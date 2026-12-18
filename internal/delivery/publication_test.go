@@ -835,6 +835,9 @@ func TestAttachDuringPublication(t *testing.T) {
 	if len(e.publications()) != 1 || d.owner != "" || d.started != nil {
 		t.Fatalf("obsolete Publication: %s", callMethods(e.rec.Calls()))
 	}
+	if !slices.Contains(e.eventKinds(), "markup_rejected") {
+		t.Fatal("lost the rejection when Attach cancelled the plain resend")
+	}
 	e.waitPublished(t, d)
 	p := e.publications()
 	if len(p) != 2 || p[1].Loudness != groups.Quiet || !p[1].Message.Attached {
@@ -872,5 +875,25 @@ func TestAttachCancelsLateRetry(t *testing.T) {
 	e.resolve(t)
 	if !d.lateNote || d.loud.Bool {
 		t.Error("cancelling a prepared retry lost the previous Transient failure")
+	}
+}
+
+func TestQuietRetryOvertakenByResolve(t *testing.T) {
+	e, d := pending(t)
+	d.loud.Bool = false
+	e.rec.Script(deliverytest.MethodPublish, deliverytest.Failure(delivery.OutcomeTransient, "HTTP 503"))
+	e.round(t)
+	e.business.Set(d.next)
+	finish := e.w.PrepareCall(t, orgID, false)
+	e.resolve(t)
+	finish()
+	if len(e.publications()) != 1 {
+		t.Fatal("sent the obsolete firing message without the late note")
+	}
+	e.waitPublished(t, d)
+	p := e.publications()
+	if len(p) != 2 || !strings.Contains(textOf(p[1]), "Delivered late") ||
+		!slices.Contains(e.eventKinds(), "delivered_late") {
+		t.Fatalf("missing the late note or event: %v", e.eventKinds())
 	}
 }

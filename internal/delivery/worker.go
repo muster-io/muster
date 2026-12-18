@@ -1287,7 +1287,7 @@ func (w *Worker) call(ctx context.Context, org int64, a attempt) error {
 			c.Plain = true
 			if send, err := w.deliveryTurn(ctx, org, a, false); !send || err != nil {
 				leave()
-				return err
+				return errors.Join(err, w.recordMarkup(ctx, w.Store.q(), org, a, rejected))
 			}
 			out = plain(w.send(ctx, a, c))
 		}
@@ -1351,38 +1351,45 @@ func (w *Worker) deliveryTurn(ctx context.Context, org int64, a attempt, first b
 		return true, nil
 	}
 	if first && a.publication && !a.started {
-		// The release may have committed while the call waited for its Connection. Atomically compare
-		// its decision and record the start under the same row lock that ReleaseMaintenance takes.
-		at := w.Lease.Clocks.Business.Now().UTC()
-		n, err := w.Store.q().StartPublication(ctx, dbgen.StartPublicationParams{OrgID: org, ID: a.row.ID,
-			Owner: w.Lease.Owner, Keep: a.idempotent, Now: at, Waiting: true, RealNow: now,
-			PublishedAfter: a.row.PublishedAfterMaintenanceAt, Loud: a.row.PublicationLoud, AttachedTo: a.row.AttachedToID})
-		if err != nil {
-			return false, fmt.Errorf("record the start of the publication: %w", err)
-		}
-		if n != 0 {
-			return true, nil
-		}
-		_, err = w.retry(ctx, w.Store.q(), org, a, at, Outcome{}, at)
-		return false, err
+		// A release or Attach may commit while the UPDATE waits. Check the release on the
+		// updated delivery, then read the Alert Group with a fresh READ COMMITTED snapshot
+		// while still holding the delivery. A cancelled start never becomes visible.
+		var send bool
+		err := w.Store.inTx(ctx, func(q queries) error {
+			at := w.Lease.Clocks.Business.Now().UTC()
+			n, err := q.StartPublication(ctx, dbgen.StartPublicationParams{OrgID: org, ID: a.row.ID,
+				Owner: w.Lease.Owner, Keep: a.idempotent, Now: at, Waiting: true, RealNow: now,
+				PublishedAfter: a.row.PublishedAfterMaintenanceAt, Loud: a.row.PublicationLoud, LateNote: a.row.LateNote})
+			if err != nil {
+				return fmt.Errorf("record the start of the publication: %w", err)
+			}
+			if n == 0 {
+				_, err = w.retry(ctx, q, org, a, at, Outcome{}, at)
+				return err
+			}
+			send, err = w.checkPublication(ctx, q, org, a)
+			return err
+		})
+		return send, err
 	}
-	state, err := w.publicationState(ctx, org, a.row.ID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
+	return w.checkPublication(ctx, w.Store.q(), org, a)
+}
+
+func (w *Worker) checkPublication(ctx context.Context, q queries, org int64, a attempt) (bool, error) {
+	state, err := w.publicationState(ctx, q, org, a.row.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, fmt.Errorf("check the alert group before publication: %w", err)
 	}
-	if !state.KeptBack && state.AttachedToID == a.row.AttachedToID {
+	if err == nil && !state.KeptBack && state.AttachedToID == a.row.AttachedToID {
 		return true, nil
 	}
 	at := w.Lease.Clocks.Business.Now().UTC()
-	_, err = w.retry(ctx, w.Store.q(), org, a, at, Outcome{}, at)
+	_, err = w.retry(ctx, q, org, a, at, Outcome{}, at)
 	return false, err
 }
 
-func (w *Worker) publicationState(ctx context.Context, org, id int64) (dbgen.GetPublicationStateRow, error) {
-	return w.Store.q().GetPublicationState(ctx, dbgen.GetPublicationStateParams{OrgID: org, ID: id,
+func (w *Worker) publicationState(ctx context.Context, q queries, org, id int64) (dbgen.GetPublicationStateRow, error) {
+	return q.GetPublicationState(ctx, dbgen.GetPublicationStateParams{OrgID: org, ID: id,
 		Owner: w.Lease.Owner, Now: w.Lease.Clocks.Real.Now().UTC()})
 }
 
@@ -1408,7 +1415,7 @@ func (w *Worker) send(ctx context.Context, a attempt, c Call) Outcome {
 // recorded with the republication's delivery event.
 func (w *Worker) pointer(ctx context.Context, org int64, a attempt, out Outcome) *Outcome {
 	// A window may have started during Publish. Keep the new message and suppress the pointer (C-34.FR-11).
-	state, err := w.publicationState(ctx, org, a.row.ID)
+	state, err := w.publicationState(ctx, w.Store.q(), org, a.row.ID)
 	if err != nil {
 		return &Outcome{Kind: OutcomeUnknown, Error: "could not check the delivery before the pointer reply"}
 	}

@@ -835,7 +835,7 @@ func TestAttachDuringReply(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			e := telegramEnv(t)
 			e.learn(t, tgCopy, delivery.LearnedFromAutomaticForward)
-			e.publish(t)
+			d := e.publish(t)
 			e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, reminder(2))
 			refusal := deliverytest.Failure(kind, "refused")
 			refusal.Then = func() {
@@ -846,6 +846,19 @@ func TestAttachDuringReply(t *testing.T) {
 			e.w.PrepareCall(t, orgID, true)()
 			if len(e.replies()) != 1 || e.db.replies[0].state != "dropped" {
 				t.Fatalf("a dropped Reminder retried: %s", callMethods(e.rec.Calls()))
+			}
+			anchor := "9001"
+			if kind == delivery.OutcomeThreadLost {
+				anchor = ""
+				if d.threadState != "unattached" || e.threadEvents() != 1 {
+					t.Fatalf("lost copy: state %s, events %v", d.threadState, e.eventKinds())
+				}
+			} else if !slices.Contains(e.eventKinds(), "markup_rejected") {
+				t.Fatal("lost the rejection when Attach cancelled the plain resend")
+			}
+			e.round(t)
+			if r := e.replies(); len(r) != 2 || r[1].Root.ThreadAnchorID != anchor {
+				t.Fatalf("the attached reply should target %q: %+v", anchor, r)
 			}
 		})
 	}

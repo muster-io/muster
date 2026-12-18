@@ -1006,10 +1006,9 @@ func (f *fakeDB) StartPublication(_ context.Context, arg dbgen.StartPublicationP
 		return 0, nil
 	}
 	if arg.Waiting {
-		g := f.groups[d.group]
 		if !d.until.After(arg.RealNow) || d.state != "pending" || d.desiredRetire || d.heldMaintenance ||
 			d.heldBy != 0 || d.publishedAfter != arg.PublishedAfter || d.loud != arg.Loud ||
-			g.keptBack || g.attached != arg.AttachedTo.Valid {
+			d.lateNote != arg.LateNote {
 			return 0, nil
 		}
 	}

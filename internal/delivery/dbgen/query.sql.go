@@ -7637,9 +7637,7 @@ WHERE deliveries.org_id = $3 AND deliveries.id = $4 AND deliveries.lease_owner =
         AND NOT held_by_maintenance AND held_by_storm_id IS NULL
         AND published_after_maintenance_at IS NOT DISTINCT FROM $8::timestamptz
         AND publication_loud IS NOT DISTINCT FROM $9::boolean
-        AND EXISTS (SELECT 1 FROM alert_groups g
-                    WHERE g.org_id = $3 AND g.id = deliveries.alert_group_id AND NOT g.kept_back
-                      AND g.attached_to_id IS NOT DISTINCT FROM $10::bigint)))
+        AND late_note = $10::boolean))
 `
 
 type StartPublicationParams struct {
@@ -7652,16 +7650,17 @@ type StartPublicationParams struct {
 	RealNow        time.Time
 	PublishedAfter pgtype.Timestamptz
 	Loud           pgtype.Bool
-	AttachedTo     pgtype.Int8
+	LateNote       bool
 }
 
 // StartPublication records, before the call, that a Publication started; a retry after it publishes again. With @keep,
 // for an adapter whose messenger keeps idempotency keys (C-22.FR-6), the start of an earlier attempt of the same
 // Publication is kept: it dates a Publication the messenger replays, and its retry records a possible duplicate only
 // when the answer is not replayed.
-// On its first turn (@waiting), start only if the release and attachment still agree with preparation. A window
+// On its first turn (@waiting), start only if the release and late note still agree with preparation. A window
 // may have both started and ended in the meantime. The release must still recognize a Publication that has not
-// started and set its mark and loudness (C-34.FR-18). Guard on the delivery row that release updates.
+// started and set its mark and loudness (C-34.FR-18). Guard on the delivery row that release updates. Check
+// attachment in a separate statement after this UPDATE has acquired its lock (GetPublicationState).
 func (q *Queries) StartPublication(ctx context.Context, arg StartPublicationParams) (int64, error) {
 	result, err := q.db.Exec(ctx, startPublication,
 		arg.Keep,
@@ -7673,7 +7672,7 @@ func (q *Queries) StartPublication(ctx context.Context, arg StartPublicationPara
 		arg.RealNow,
 		arg.PublishedAfter,
 		arg.Loud,
-		arg.AttachedTo,
+		arg.LateNote,
 	)
 	if err != nil {
 		return 0, err

@@ -168,14 +168,19 @@ func (w *Worker) record(ctx context.Context, q queries, org int64, a attempt, c 
 			return true, err
 		}
 	}
-	if rejected != nil {
-		if err := RecordEvent(ctx, q, org, Event{At: w.Lease.Clocks.Business.Now().UTC(),
-			DestinationID: a.destination.ID, AlertGroupID: a.group(), StormID: a.storm(), Kind: EventMarkupRejected,
-			Error: rejected.Error}); err != nil {
-			return true, err
-		}
+	if err := w.recordMarkup(ctx, q, org, a, rejected); err != nil {
+		return true, err
 	}
 	return true, wipeSecrets(ctx, q, org, a.destination.ID, w.Lease.Clocks.Real.Now().UTC())
+}
+
+func (w *Worker) recordMarkup(ctx context.Context, q queries, org int64, a attempt, rejected *Outcome) error {
+	if rejected == nil {
+		return nil
+	}
+	return RecordEvent(ctx, q, org, Event{At: w.Lease.Clocks.Business.Now().UTC(),
+		DestinationID: a.destination.ID, AlertGroupID: a.group(), StormID: a.storm(), Kind: EventMarkupRejected,
+		Error: rejected.Error})
 }
 
 func (w *Worker) recordOutcome(ctx context.Context, q queries, org int64, a attempt, c Call, out Outcome,
@@ -615,10 +620,36 @@ func (w *Worker) recordReply(ctx context.Context, q queries, org int64, a replyA
 			return false, err
 		}
 	}
-	if rejected == nil {
-		return ended, nil
+	return ended, w.replyMarkup(ctx, q, org, a, rejected)
+}
+
+// A dropped reply cannot be sent again, but the messenger already reported these refusals.
+// Leave the reply alone and only invalidate the target that actually disappeared.
+func (w *Worker) recordRefusals(ctx context.Context, org int64, a replyAttempt, rejected, lost *Outcome) error {
+	if lost == nil && rejected == nil {
+		return nil
 	}
-	return ended, RecordEvent(ctx, q, org, Event{At: w.Lease.Clocks.Business.Now().UTC(),
+	return w.Store.inTx(ctx, func(q queries) error {
+		if lost != nil {
+			th, err := lockThread(ctx, q, org, a)
+			if err != nil {
+				return err
+			}
+			if th.ThreadState == threadAttached || th.ThreadChainLastID.String == a.row.ThreadChainLastID.String {
+				if err := w.recordThread(ctx, q, org, a, th, *lost, lost, w.Lease.Clocks.Business.Now().UTC()); err != nil {
+					return err
+				}
+			}
+		}
+		return w.replyMarkup(ctx, q, org, a, rejected)
+	})
+}
+
+func (w *Worker) replyMarkup(ctx context.Context, q queries, org int64, a replyAttempt, rejected *Outcome) error {
+	if rejected == nil {
+		return nil
+	}
+	return RecordEvent(ctx, q, org, Event{At: w.Lease.Clocks.Business.Now().UTC(),
 		DestinationID: a.destination.ID, AlertGroupID: &a.row.AlertGroupID, Kind: EventMarkupRejected,
 		Error: rejected.Error, Detail: map[string]any{"kind": kindReply}})
 }
