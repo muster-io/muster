@@ -41,8 +41,13 @@ func (q *Queries) CountGenerationRuns(ctx context.Context, arg CountGenerationRu
 }
 
 const deleteChain = `-- name: DeleteChain :exec
-DELETE FROM escalation_chains
-WHERE org_id = $1 AND id = $2
+WITH forgotten AS (
+    UPDATE escalation_runs r
+    SET sources = jsonb_set(r.sources, '{0,deleted_chain_id}', to_jsonb(r.chain_id)), chain_id = NULL
+    WHERE r.org_id = $1 AND r.chain_id = $2
+)
+DELETE FROM escalation_chains c
+WHERE c.org_id = $1 AND c.id = $2
 `
 
 type DeleteChainParams struct {
@@ -51,6 +56,9 @@ type DeleteChainParams struct {
 }
 
 // DeleteChain deletes a chain; its steps, their people and the entries of deleted Routes go with it.
+// Runs keep their sources and steps. Before the foreign key loses the chain, keep its id in the first
+// source so that a delayed Page can still replace the Assignees of just this chain (C-32.FR-12).
+// LockChainForDeletion excludes new runs. Clear the reference here so the FK need not update the rows again.
 func (q *Queries) DeleteChain(ctx context.Context, arg DeleteChainParams) error {
 	_, err := q.db.Exec(ctx, deleteChain, arg.OrgID, arg.ID)
 	return err
@@ -2040,7 +2048,7 @@ func (q *Queries) SaveRun(ctx context.Context, arg SaveRunParams) error {
 const setRunSources = `-- name: SetRunSources :exec
 UPDATE escalation_runs
 SET sources = $1
-WHERE org_id = $2 AND id = $3
+WHERE org_id = $2 AND id = $3 AND chain_id IS NOT NULL
 `
 
 type SetRunSourcesParams struct {

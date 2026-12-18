@@ -3866,6 +3866,171 @@ func TestIntegrationFollowConcurrently(t *testing.T) {
 	})
 }
 
+// TestIntegrationAttachedWalk changes a main Alert Group and its attached one in a single batch. The first
+// releases the second, whose own change must preserve the release and advance its Timeline sequence again.
+func TestIntegrationAttachedWalk(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, walk := range []string{"move", "minimum severity"} {
+			t.Run(walk, func(t *testing.T) {
+				e := setup(t, s)
+				ctx := t.Context()
+				w := e.withWindows(t)
+				r := e.route(t, "db", "db", "alertname", "pod")
+				for _, pod := range []string{"main", "later"} {
+					e.process(t, gk, alert("firing", "2026-10-07T11:00:00Z", "alertname", "DiskFull", "pod", pod,
+						"team", "db", "severity", "warning"))
+				}
+				main, later := e.groupOf(t, "main"), e.groupOf(t, "later")
+				ivan := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAJ1", "ivan"), "SRAAAAAAAAAAJ1"),
+					Transport: audit.TransportAPI, Permissions: []auth.Permission{groups.PermissionAttach}}
+				if _, err := e.groups.Attach(ctx, ivan, later, main); err != nil {
+					t.Fatal(err)
+				}
+				w.open(t, maintenance.ObjectRoute, r.PublicID, e.clock.Now(), e.clock.Now().Add(time.Hour), true)
+				w.fire(t)
+				w.walk(t)
+				if len(w.keptBy(t, later)) != 1 {
+					t.Fatal("the attached alert group is not kept back")
+				}
+				seq := e.count(t, `SELECT event_seq FROM alert_groups WHERE public_id = $1`, later)
+				e.clock.Advance(time.Minute)
+				if walk == "move" {
+					n, err := e.groups.MoveOpenAlertGroups(ctx, groups.Requester{Actor: audit.System,
+						Transport: audit.TransportSystem}, r.PublicID)
+					if err != nil || n != 2 {
+						t.Fatalf("moved %d: %v", n, err)
+					}
+				} else {
+					in := routing.Input{Name: r.Name, GroupKey: r.GroupKey, Policy: r.Policy, Matchers: r.Matchers,
+						MinimumSeverity: new(routing.MinimumCritical)}
+					if _, err := e.routes.Update(ctx, by, r.PublicID, nil, in); err != nil {
+						t.Fatal(err)
+					}
+					w.walk(t)
+				}
+				if len(w.keptBy(t, later)) != 0 || len(w.keptBy(t, main)) != 0 ||
+					e.count(t, `SELECT count(*) FROM alert_groups WHERE public_id IN ($1, $2) AND kept_back`, main, later) != 0 ||
+					e.count(t, `SELECT event_seq FROM alert_groups WHERE public_id = $1`, later) != seq+2 ||
+					e.count(t, `SELECT count(DISTINCT x.event_seq) FROM timeline_entries x JOIN alert_groups g
+						ON g.id = x.alert_group_id WHERE g.public_id = $1 AND x.event_seq > $2`, later, seq) != 2 {
+					t.Errorf("the walk lost the release: %v, %v", w.keptBy(t, later), e.events(t, later))
+				}
+			})
+		}
+	})
+}
+
+// TestIntegrationAttachedKeptBack is C-34.FR-8 and FR-13 as revised (journal D768, D770), C-37.FR-3, FR-7, FR-8 and
+// C-37.AC-13 on PostgreSQL, through the timers of the windows and the batches of their work rows, two Alert Groups a
+// batch: pay, of the Route payments, created first, is attached to main, of the Route db, which three Alert Groups of
+// db follow by id, so that the release of main's window lists pay in its first batch and main in its second. The
+// window W on db keeps main back and pay with it, Quietly, naming W; a window P on payments keeps nothing more back
+// while pay is attached; W closed early releases pay with main, in the same transaction, Quietly, with window_closed;
+// pay detached while P is active is kept back by P; attached again to main, which nothing keeps back, it is released
+// with the cause attached; detached again, it is kept back by P, and the close of P releases it Loudly.
+func TestIntegrationAttachedKeptBack(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		w := e.withWindows(t)
+		db := e.route(t, "db", "db", "alertname", "pod")
+		payments := e.route(t, "payments", "pay", "alertname", "pod")
+		ivan := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAJ1", "ivan"), "SRAAAAAAAAAAJ1"),
+			Transport: audit.TransportAPI, Permissions: []auth.Permission{groups.PermissionAttach}}
+		const s1 = "2026-10-07T11:00:00Z"
+		fire := func(team, pod string) string {
+			e.process(t, gk, alert("firing", s1, "alertname", "DiskFull", "team", team, "pod", pod))
+			return e.groupOf(t, pod)
+		}
+		pay := fire("pay", "pay")
+		for _, pod := range []string{"d1", "d2"} {
+			fire("db", pod)
+		}
+		main := fire("db", "main")
+		if _, err := e.d.Pool.Exec(ctx, `UPDATE alert_groups SET first_published_at = $1`, e.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.groups.Attach(ctx, ivan, pay, main); err != nil {
+			t.Fatal(err)
+		}
+		minutes := func(n int) time.Time { return e.clock.Now().Add(time.Duration(n) * time.Minute) }
+		win := w.open(t, maintenance.ObjectRoute, db.PublicID, e.clock.Now(), minutes(30), false)
+		w.fire(t)
+		w.walk(t)
+		if got := w.system(t, pay); !slices.Equal(got, []string{"maintenance_started/quiet//" + win.PublicID}) ||
+			!slices.Equal(w.keptBy(t, pay), []string{win.PublicID}) {
+			t.Errorf("pay with the main alert group kept back: %v", got)
+		}
+		e.clock.Advance(time.Minute)
+		p := w.open(t, maintenance.ObjectRoute, payments.PublicID, e.clock.Now(), minutes(60), false)
+		w.fire(t)
+		w.walk(t)
+		if got := w.system(t, pay); len(got) != 1 || !slices.Equal(w.keptBy(t, pay), []string{win.PublicID}) {
+			t.Errorf("pay after the start of its own route's window: %v", got)
+		}
+
+		e.clock.Advance(time.Minute)
+		if _, err := w.windows.End(ctx, w.by, win.PublicID); err != nil {
+			t.Fatal(err)
+		}
+		w.walk(t)
+		if got := w.system(t, pay); !slices.Equal(got[1:], []string{"maintenance_ended/quiet/window_closed/" +
+			win.PublicID}) || len(w.keptBy(t, pay)) != 0 || len(w.keptBy(t, main)) != 0 {
+			t.Errorf("pay after the close: %v", got)
+		}
+		if n := e.count(t, `SELECT count(DISTINCT x.xmin::text) FROM timeline_entries x
+			JOIN alert_groups g ON g.id = x.alert_group_id
+			WHERE g.public_id IN ($1, $2) AND x.event = 'maintenance_ended'`, pay, main); n != 1 {
+			t.Errorf("released in %d transactions", n)
+		}
+		if n := e.count(t, `SELECT count(*) FROM open_group_updates`); n != 0 {
+			t.Errorf("%d rows left after the close", n)
+		}
+		// The three of db and pay, which followed main, are counted at the start and at the close.
+		if got := w.logged("maintenance_window_started", win.PublicID); len(got) != 1 ||
+			!strings.Contains(got[0], `"affected_count":4`) {
+			t.Errorf("logged the start %v", got)
+		}
+		if got := w.logged("maintenance_window_ended", win.PublicID); len(got) != 1 ||
+			!strings.Contains(got[0], `"cause":"window_closed","affected_count":4`) {
+			t.Errorf("logged the close %v", got)
+		}
+
+		// Detached while P is active, pay is kept back by it; attached to main, which nothing keeps back, released.
+		if _, err := e.groups.Detach(ctx, ivan, pay); err != nil {
+			t.Fatal(err)
+		}
+		if got := w.system(t, pay); got[len(got)-1] != "maintenance_started/quiet//"+p.PublicID ||
+			!slices.Equal(w.keptBy(t, pay), []string{p.PublicID}) {
+			t.Errorf("pay detached: %v", got)
+		}
+		if _, err := e.groups.Attach(ctx, ivan, pay, main); err != nil {
+			t.Fatal(err)
+		}
+		if got := w.system(t, pay); got[len(got)-1] != "maintenance_ended/quiet/attached/"+p.PublicID ||
+			len(w.keptBy(t, pay)) != 0 {
+			t.Errorf("pay attached again: %v", got)
+		}
+		if _, err := e.groups.Detach(ctx, ivan, pay); err != nil {
+			t.Fatal(err)
+		}
+		e.clock.Advance(time.Minute)
+		if _, err := w.windows.End(ctx, w.by, p.PublicID); err != nil {
+			t.Fatal(err)
+		}
+		w.walk(t)
+		if got := w.system(t, pay); got[len(got)-1] != "maintenance_ended/loud/window_closed/"+p.PublicID ||
+			len(w.keptBy(t, pay)) != 0 {
+			t.Errorf("pay after the close of its own window: %v", got)
+		}
+		if n := e.count(t, `SELECT count(*) FROM timeline_entries x JOIN alert_groups g ON g.id = x.alert_group_id
+			WHERE g.public_id = $1 AND x.event = 'maintenance_started' AND x.actor_kind = 'system'
+			AND x.transport = 'system'`, pay); n != 3 {
+			t.Errorf("%d maintenance_started by Muster", n)
+		}
+	})
+}
+
 // groupsCode is the code of a refusal of the dispatcher, empty for none, and the error otherwise.
 func groupsCode(err error) string {
 	if r, ok := errors.AsType[*groups.RefusedError](err); ok {

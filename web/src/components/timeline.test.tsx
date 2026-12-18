@@ -598,6 +598,14 @@ describe("entryText", () => {
         "No longer kept back: an Alert joined from an Integration that is in no Maintenance window",
       ],
       ["moved", "No longer kept back: it moved to another Route"],
+      [
+        "attached",
+        "No longer kept back: it was attached to a main Alert Group that no Maintenance window keeps back",
+      ],
+      [
+        "detached",
+        "No longer kept back: it was detached, and no Maintenance window of its own keeps it back",
+      ],
     ];
     // Every cause of the API has its text.
     expect(english.map(([c]) => c)).toEqual(
@@ -612,9 +620,7 @@ describe("entryText", () => {
     expect(ended(null)).toBe("No longer kept back by a Maintenance window");
     // A cause of a later version of the server shows as it is.
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a value the generated type does not have yet
-    expect(ended("attached" as string as MaintenanceEndedCause)).toBe(
-      "No longer kept back: attached",
-    );
+    expect(ended("merged" as string as MaintenanceEndedCause)).toBe("No longer kept back: merged");
 
     await i18n.changeLanguage("ru");
     expect(text(started)).toBe("Удержана окном обслуживания");
@@ -642,7 +648,16 @@ describe("entryText", () => {
         "Больше не удерживается: пришёл алерт интеграции, которая не в окне обслуживания",
       ],
       ["moved", "Больше не удерживается: группа перенесена в другой маршрут"],
+      [
+        "attached",
+        "Больше не удерживается: группа присоединена к основной, которую не удерживает ни одно окно обслуживания",
+      ],
+      [
+        "detached",
+        "Больше не удерживается: группа отсоединена, и её не удерживает ни одно её окно обслуживания",
+      ],
     ];
+    expect(russian.map(([c]) => c)).toEqual(english.map(([c]) => c));
     for (const [cause, words] of russian) {
       expect(ended(cause, cause === "team_joined" ? { team } : {})).toBe(words);
     }

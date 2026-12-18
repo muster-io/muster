@@ -70,6 +70,8 @@ func (s *Service) MoveOpenAlertGroups(ctx context.Context, r Requester, publicID
 	var moved int
 	var after committed
 	move := func(q Queries) error {
+		// The move and a change of keeping back through a main Alert Group must change the same locked copy.
+		ctx := withHeld(ctx, nil)
 		moved, after = 0, nil
 		// The Default route is locked FOR SHARE first, as grouping locks it, so that its Minimum severity holds
 		// meanwhile: Routes are locked in id order elsewhere (BumpRoutesOfDestination), and the Default route usually

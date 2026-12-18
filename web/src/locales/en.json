@@ -4338,6 +4338,8 @@
     "loud": "Loud",
     "maintenance": {
       "causes": {
+        "attached": "it was attached to a main Alert Group that no Maintenance window keeps back",
+        "detached": "it was detached, and no Maintenance window of its own keeps it back",
         "integrationJoined": "an Alert joined from an Integration that is in no Maintenance window",
         "moved": "it moved to another Route",
         "teamJoined": "{{team}} joined, which is in no Maintenance window",

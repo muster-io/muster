@@ -451,6 +451,10 @@ type entry struct {
 	// person behind it and the resolver of a resolve, as its actor is Muster (C-37.FR-5, FR-6); empty for a change the
 	// system made, whose reason the entry carries.
 	CausedBy audit.Actor
+	// BySystem records the entry with Muster as its actor through the Transport system whoever made the change: a
+	// maintenance_started that an Attach or a Detach by a person records in its change is a system transition
+	// (C-34.FR-13).
+	BySystem bool
 }
 
 // change is what one transition does to a locked Alert Group: the entries it records and, for a status change, the
@@ -473,6 +477,16 @@ type change struct {
 	// besides its chains, it starts no ack timeout, Reminder or end of a Snooze of its own, while what leaving a status
 	// stops still stops (C-37.FR-5).
 	follows bool
+	// keepBackWith is the main Alert Group of an Attach, whose keeping back the Alert Group takes (keepBackAfter,
+	// C-37.FR-7); detached marks a Detach, by a person or the system, which decides it again by its own windows
+	// (C-37.FR-8, C-34.FR-8).
+	keepBackWith *Group
+	detached     bool
+	// windows are the Maintenance windows that keep the Alert Group back after a change that set them, by id, and
+	// windowsChanged whether the change set others than it had while it stays kept back: what its attached Alert Groups
+	// take with it (followKeptBack).
+	windows        []int64
+	windowsChanged bool
 	// loud are the Loud events of the Alert Group's Route that the transition read with the rest of its policy in this
 	// transaction, nil when it read none: the dispatcher then reads them once, only when an entry needs them
 	// (loudness.go).
@@ -536,10 +550,9 @@ type Rendering struct {
 	Configuration bool
 	Grows         *Growth
 	Teams         []int64
-	// Unreached, when set, is called by the re-render of the creation of the Alert Group when no Destination reaches
-	// it, or only Broken ones, so that its chains start at once (C-32.FR-5), and by the re-render of the release of an
-	// open Alert Group never published, whose chains then start when it stops being kept back (C-34.FR-18); the
-	// dispatcher starts none while Maintenance windows keep it back (C-34.FR-14).
+	// Unreached, when set, reports that no Destination reaches the Alert Group, or only Broken ones, at creation,
+	// release, Detach or a return to firing before Publication (C-32.FR-5, C-34.FR-18, C-37.FR-8). Its chains start at
+	// once if it is firing, no window keeps it back and it is attached to no main Alert Group.
 	Unreached func()
 	// KeptBack is whether Maintenance windows keep the Alert Group back after the change (C-34.FR-6 to FR-9): the
 	// creation and the move that make it kept back render it so, and the release renders it no longer kept back with
@@ -586,6 +599,7 @@ type Recorded struct {
 	Mentions     []Mention
 	Fingerprints []string
 	Reason       string
+	BySystem     bool // this event has Muster as its actor, even in a change by a person
 	// Destination is the Destination a destination_joined joined, or the only one an escalation_webhook is sent to;
 	// Team is the Team a team_joined joined, 0 for none.
 	Destination *JoinedDestination
@@ -687,7 +701,9 @@ func (d *dispatcher) receivedAt(ctx context.Context, q Queries) (*time.Time, err
 // them, and any change by its Owner answers a Reminder (timers.go). After a transition that can change whether
 // Maintenance windows keep it back — its creation, a move, Alerts or a Team that join it, a rise to Urgent — it asks
 // KeepBack, records maintenance_started in the same change or runs maintenance_ended as a system transition of its own
-// right after it (maintenance.go).
+// right after it (maintenance.go); an Attach takes the main Alert Group's keeping back, a Detach decides it again, and
+// a change of a main Alert Group's keeping back reaches its attached Alert Groups in the same transaction
+// (followKeptBack).
 type dispatcher struct {
 	orgID int64
 	clock clock.Clock
@@ -714,7 +730,7 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 	if err := t.precondition(g); err != nil {
 		return err
 	}
-	from, snoozeEnd, timersBefore := g.Status, snoozeDeadline(g), timerStateOf(g)
+	from, snoozeEnd, timersBefore := g.Status, snoozeTimerDeadline(g), timerStateOf(g)
 	hadFirstAck := g.FirstAcknowledgedAt != nil
 	kept, followed := keepBackStateOf(g), followStateOf(g)
 	var c change
@@ -776,11 +792,15 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 		return err
 	}
 	if d.rerender != nil {
-		// The creation, and the release of an open Alert Group never published, start its chains at once when no
-		// Destination can publish it (C-32.FR-5, C-34.FR-14, FR-18).
-		unreached, startsUnreached := false, from == "" || releasedUnpublished(g, recorded)
-		failures, _, err := d.render(ctx, q, g, actor, recorded, rendering{configuration: c.configuration,
-			unreached: func() { unreached = startsUnreached }}, after)
+		// A Detach can leave an unpublished Alert Group acknowledged or snoozed. It needs the same check of
+		// its Destinations when it becomes firing again as at creation or release (C-32.FR-5, C-37.FR-8).
+		how := rendering{configuration: c.configuration}
+		unreached := false
+		if g.Escalates() && g.FirstPublishedAt == nil && g.ChainGeneration == 0 && !c.noChains && !c.configuration &&
+			(from != StatusFiring || c.detached || releasedUnpublished(g, recorded)) {
+			how.unreached = func() { unreached = true }
+		}
+		failures, _, err := d.render(ctx, q, g, actor, recorded, how, after)
 		if err != nil {
 			return err
 		}
@@ -812,6 +832,13 @@ func (d *dispatcher) dispatch(ctx context.Context, q Queries, g *Group, actor Ac
 	}
 	if err := d.follow(ctx, q, g, followed, &c, actor, after); err != nil {
 		return err
+	}
+	n, err := d.followKeptBack(ctx, q, g, from, kept, followed, &c, after)
+	if err != nil {
+		return err
+	}
+	if b := batchOf(ctx); b != nil {
+		b.followed += n
 	}
 	if release != nil {
 		// The release is a system transition of its own after the change that caused it, so that it records and renders
@@ -915,9 +942,13 @@ func (d *dispatcher) record(ctx context.Context, q Queries, g *Group, actor Acto
 			out = append(out, Recorded{Seq: g.EventSeq, Event: EventNoteAdded, Variant: VariantAny, Loudness: Quiet})
 			continue
 		}
+		by := actor
+		if e.BySystem {
+			by = System
+		}
 		p := dbgen.InsertTimelineEntryParams{
 			OrgID: d.orgID, PublicID: publicid.New(publicid.TimelineEntry), AlertGroupID: g.ID, At: at,
-			Mentions: []string{}, ActorKind: string(actor.Kind), Transport: string(actor.Transport),
+			Mentions: []string{}, ActorKind: string(by.Kind), Transport: string(by.Transport),
 			Reason: nonEmpty(e.Reason), FromStatus: nonEmpty(string(e.From)), ToStatus: nonEmpty(string(e.To)),
 			OwnerUserID: nullInt(e.OwnerUserID), PreviousOwnerUserID: nullInt(e.PreviousOwner),
 			SnoozeUntil: timestamptz(e.SnoozeUntil), Fingerprints: e.Fingerprints,
@@ -954,16 +985,16 @@ func (d *dispatcher) record(ctx context.Context, q Queries, g *Group, actor Acto
 		if actor.Gateway != 0 && e.Page == nil && e.Event != "" && rowOf(e.Event, e.Variant).Kind == KindStatus {
 			p.GatewayConnectionID = pgtype.Int8{Int64: actor.Gateway, Valid: true}
 		}
-		switch person := actor.Person; person.Kind {
+		switch person := by.Person; person.Kind {
 		case audit.ActorUser:
 			p.ActorUserID = pgtype.Int8{Int64: person.ID, Valid: true}
 		case audit.ActorServiceAccount:
 			p.ActorServiceAccountID = pgtype.Int8{Int64: person.ID, Valid: true}
 		case audit.ActorSystem, audit.ActorBootstrap, audit.ActorCLI:
 		}
-		if actor.Person.TokenID != 0 {
-			p.ApiTokenID = pgtype.Int8{Int64: actor.Person.TokenID, Valid: true}
-			p.TokenName = nonEmpty(actor.Person.TokenName)
+		if by.Person.TokenID != 0 {
+			p.ApiTokenID = pgtype.Int8{Int64: by.Person.TokenID, Valid: true}
+			p.TokenName = nonEmpty(by.Person.TokenName)
 		}
 		if e.Event != "" {
 			row := rowOf(e.Event, e.Variant)
@@ -978,7 +1009,7 @@ func (d *dispatcher) record(ctx context.Context, q Queries, g *Group, actor Acto
 			}
 			rec := Recorded{Seq: g.EventSeq, Event: row.Event, Variant: row.Variant, Loudness: loudness,
 				Mentions: mentions, Fingerprints: e.Fingerprints, Reason: e.Reason, Destination: e.Destination,
-				Page: e.Page, Chain: e.Chain, Cause: e.Cause, End: e.WindowEnd}
+				Page: e.Page, Chain: e.Chain, Cause: e.Cause, End: e.WindowEnd, BySystem: e.BySystem}
 			if e.TeamID != nil {
 				rec.Team = *e.TeamID
 			}

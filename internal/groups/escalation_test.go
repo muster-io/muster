@@ -79,8 +79,16 @@ func (h *harness) withChains() *fakeChains {
 
 // since are the calls made from index from on, as "op gen" strings with what they started or stopped.
 func (f *fakeChains) since(from int) []string {
+	return f.sinceOf(from, 0)
+}
+
+// sinceOf are the calls of since made for the Alert Group group, every Alert Group's for 0.
+func (f *fakeChains) sinceOf(from int, group int64) []string {
 	var out []string
 	for _, c := range f.calls[from:] {
+		if group != 0 && c.group != group {
+			continue
+		}
 		switch {
 		case c.op == "stop":
 			out = append(out, "stop "+c.stop.Command)
@@ -136,7 +144,8 @@ func (h *harness) windowMoment(t *testing.T, kind string, cause MaintenanceCause
 // every point of the table of C-32.FR-5 starts, starts over or stops the chains as its row says, opening a new start
 // of the chains (chain_generation) only where they start or start over; a Maintenance window that keeps the Alert Group
 // back stops them as at a start-over, and its end starts them over only while it is firing and nobody owns it, at its
-// first Publication for one never published, at once for one that no Destination can publish.
+// first Publication for one never published, at once for one that no Destination can publish; the rows of an
+// attachment are attachmentPoints. Only the calls for the Alert Group of the row are compared.
 func TestChainPoints(t *testing.T) {
 	published := func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
 		g := h.firing(t, "x")
@@ -527,12 +536,13 @@ func TestChainPoints(t *testing.T) {
 				return g
 			}, []string{"start all", "stop started_over", "start all"}, 2},
 	}
+	cases = append(cases, attachmentPoints...)
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
 			f := h.withChains()
 			g := c.run(t, h)
-			if got := f.since(0); !slices.Equal(got, c.want) {
+			if got := f.sinceOf(0, g.ID); !slices.Equal(got, c.want) {
 				t.Errorf("calls %q, want %q", got, c.want)
 			}
 			if g.ChainGeneration != c.gen {
@@ -544,6 +554,179 @@ func TestChainPoints(t *testing.T) {
 					t.Errorf("a start in generation %d", call.gen)
 				}
 			}
+		})
+	}
+}
+
+// attachmentPoints are the rows of an attachment in the table of TestChainPoints (C-32.FR-5, C-37.FR-4, FR-5, FR-6,
+// FR-8): the Alert Group x, published and firing with its chains running, is attached by Bob to the main Alert Group
+// m, published too, which is firing unless the row changes it first. An Attach stops its chains as at a start-over,
+// whatever status it takes; following starts none; a Detach of a firing one, by a person or by the system after m
+// resolved by itself, starts them over at their first step in a new start; a Detach of an acknowledged or snoozed one
+// starts none. Where no Destination reaches x, its chains start at creation and restart only once on Detach.
+var attachmentPoints = []struct {
+	name string
+	run  func(t *testing.T, h *harness) *dbgen.LockGroupsRow
+	want []string
+	gen  int64
+}{
+	{"an attach stops them as at a start-over", func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+		_, g := h.attachedPoint(t, nil)
+		return g
+	}, []string{"start all", "stop started_over"}, 1},
+	{"an attach to an acknowledged main alert group stops them as at a start-over",
+		func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+			_, g := h.attachedPoint(t, func(m *dbgen.LockGroupsRow) { h.ok(t)(h.do(alice, CommandAcknowledge, m)) })
+			return g
+		}, []string{"start all", "stop started_over"}, 1},
+	{"following an unacknowledge into firing starts none", func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+		m, g := h.attachedPoint(t, nil)
+		h.ok(t)(h.do(alice, CommandAcknowledge, m))
+		h.ok(t)(h.do(alice, CommandUnacknowledge, m))
+		if g.Status != "firing" {
+			t.Fatalf("followed into %s", g.Status)
+		}
+		return g
+	}, []string{"start all", "stop started_over"}, 1},
+	{"a detach of a firing alert group starts them over", func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+		_, g := h.attachedPoint(t, nil)
+		h.detach(t, g)
+		return g
+	}, []string{"start all", "stop started_over", "start all"}, 2},
+	{"a detach after an unreached creation starts them over only once",
+		func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+			h.people()
+			m := h.firing(t, "m")
+			h.publish(t, m, t0)
+			h.svc.SetRerender(func(_ context.Context, _ DBTX, r Rendering) error {
+				if r.Unreached != nil {
+					r.Unreached()
+				}
+				return nil
+			})
+			g := h.firing(t, "x")
+			h.attach(t, g, m)
+			h.detach(t, g)
+			return g
+		}, []string{"start all", "stop started_over", "start all"}, 2},
+	{"a detach of an acknowledged alert group starts none", func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+		_, g := h.attachedPoint(t, func(m *dbgen.LockGroupsRow) { h.ok(t)(h.do(alice, CommandAcknowledge, m)) })
+		h.detach(t, g)
+		return g
+	}, []string{"start all", "stop started_over"}, 1},
+	{"a detach of a snoozed alert group starts none", func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+		_, g := h.attachedPoint(t, func(m *dbgen.LockGroupsRow) { h.ok(t)(h.do(alice, CommandSnooze, m)) })
+		h.detach(t, g)
+		return g
+	}, []string{"start all", "stop started_over"}, 1},
+	{"a detach by the system after the main alert group resolved by itself starts them over",
+		func(t *testing.T, h *harness) *dbgen.LockGroupsRow {
+			m, g := h.attachedPoint(t, nil)
+			h.resolve(t, 1)
+			if m.Status != "resolved" || g.AttachedToID.Valid || g.Status != "firing" {
+				t.Fatalf("main %s, attached %v %s", m.Status, g.AttachedToID, g.Status)
+			}
+			return g
+		}, []string{"start all", "stop started_over", "start all"}, 2},
+}
+
+// attachedPoint is the setup of attachmentPoints: m, with the Alert 1, and x, with the Alert 2, both published at t0,
+// m changed by main when set, then x attached to m by Bob.
+func (h *harness) attachedPoint(t *testing.T, main func(m *dbgen.LockGroupsRow)) (m, g *dbgen.LockGroupsRow) {
+	t.Helper()
+	h.people()
+	m, g = h.firing(t, "m"), h.firing(t, "x")
+	h.publish(t, m, t0)
+	h.publish(t, g, t0)
+	if main != nil {
+		main(m)
+	}
+	h.attach(t, g, m)
+	return m, g
+}
+
+// TestDetachBeforeFirstPublication is C-37.FR-6 to FR-8 and C-34.FR-18: an Attach releases an Alert Group kept
+// back since creation. If no Destination can publish it, its chains start on Detach, unless its own window keeps
+// it back again. A later first Publication starts them only if they waited for it.
+func TestDetachBeforeFirstPublication(t *testing.T) {
+	for _, c := range []struct {
+		name                    string
+		system, reachable, kept bool
+		acked, snoozed          bool
+	}{
+		{name: "by a person"},
+		{name: "unacknowledged after detach", acked: true},
+		{name: "snooze ends after detach", snoozed: true},
+		{name: "snooze ends waiting for publication", snoozed: true, reachable: true},
+		{name: "by the system", system: true},
+		{name: "waiting for publication", reachable: true},
+		{name: "kept back again", kept: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.people()
+			h.paging()
+			f := h.withChains()
+			m := h.firingOn(t, 3, "m")
+			switch {
+			case c.acked:
+				ackedByBob(t, h, pair{m: m})
+			case c.snoozed:
+				h.snoozeFor(t, m, time.Hour)
+			}
+			h.windowStarts(t)
+			h.svc.SetRerender(func(_ context.Context, _ DBTX, r Rendering) error {
+				if r.Group.ID == m.ID && r.Unreached != nil {
+					t.Error("a change of the attachment asked for the reach of the main alert group")
+				}
+				if r.Group.RouteID == 2 && !c.reachable && r.Unreached != nil {
+					r.Unreached()
+				}
+				return nil
+			})
+			g := h.firing(t, "x")
+			h.attach(t, g, m)
+			if g.KeptBack || g.ChainGeneration != 0 ||
+				!slices.Equal(h.maintenanceEntries(g), []string{started("71"), endedBy(false, "71", CauseAttached)}) {
+				t.Fatalf("after attach: %v, generation %d", h.maintenanceEntries(g), g.ChainGeneration)
+			}
+			if !c.kept {
+				h.windowEnds(t)
+			}
+			if c.system {
+				h.resolve(t, 1)
+			} else {
+				h.detach(t, g)
+			}
+			if g.AttachedToID.Valid || g.KeptBack != c.kept || g.AckTimeoutStartedAt.Valid {
+				t.Fatalf("after detach: attached %v, kept back %v, ack timeout %v", g.AttachedToID, g.KeptBack,
+					g.AckTimeoutStartedAt)
+			}
+			check := func(want ...string) {
+				t.Helper()
+				if got := f.sinceOf(0, g.ID); !slices.Equal(got, want) || g.ChainGeneration != int64(len(want)) {
+					t.Fatalf("calls %q, generation %d, want %q", got, g.ChainGeneration, want)
+				}
+			}
+			if c.kept {
+				check()
+				h.windowEnds(t)
+			}
+			switch {
+			case c.acked:
+				check()
+				h.ok(t)(h.svc.Unacknowledge(t.Context(), bob, g.PublicID))
+			case c.snoozed:
+				check()
+				h.runUntil(t, g, t0.Add(time.Hour))
+			}
+			if c.reachable {
+				check()
+			} else {
+				check("start all")
+			}
+			h.publish(t, g, h.clock.Now())
+			check("start all")
 		})
 	}
 }
@@ -592,6 +775,58 @@ func TestKeptBackStopsChains(t *testing.T) {
 	if got := f.since(from); !slices.Equal(got, []string{"stop started_over", "start all"}) ||
 		g.ChainGeneration != 2 || g.Unclaimed {
 		t.Errorf("after the window: calls %q, generation %d, unclaimed %v", got, g.ChainGeneration, g.Unclaimed)
+	}
+}
+
+// TestAttachStopsChains is C-37.FR-4 and C-37.AC-2 in the dispatcher: a firing Alert Group whose chain Paged and
+// reached alice, Unclaimed, attached to a firing main Alert Group, has its runs stopped as at a start-over,
+// started_over naming its attached, at its time, logged once committed; its Assignees and Unclaimed stay as they are,
+// with no assignees_changed, and its ack timeout is not started instead. A step of a run made after the Attach is no
+// longer the dispatcher's to refuse — the runs are stopped — but the Alert Group no longer escalates
+// (Group.Escalates), which the engine checks before each step. Once the main Alert Group is acknowledged, the Alert
+// Group follows into acknowledged and its Assignees are cleared with assignees_changed.
+func TestAttachStopsChains(t *testing.T) {
+	h, g, _ := assigneeHarness(t)
+	h.paging()
+	f, ok := h.svc.d.chains.(*fakeChains)
+	if !ok {
+		t.Fatal("no fake chains")
+	}
+	h.reach(t, g, h.page(t, g, runID, 1, 0, owner), owner)
+	g.Unclaimed = true
+	changes, assignees := h.assigneeChanges(t, g), h.assignees(g)
+	m := h.firing(t, "m")
+	h.publish(t, m, t0)
+	h.clock.Advance(time.Minute)
+	from := len(f.calls)
+	h.attach(t, g, m)
+	a := h.only(t, g, EventAttached)
+	if got := f.sinceOf(from, g.ID); !slices.Equal(got, []string{"stop started_over"}) {
+		t.Fatalf("calls %q", got)
+	}
+	stop := f.calls[slices.IndexFunc(f.calls[from:], func(c chainCall) bool { return c.group == g.ID })+from].stop
+	if stop.EventSeq != a.EventSeq.Int64 || !stop.At.Equal(h.clock.Now()) || stop.After == nil {
+		t.Errorf("stop %+v, attached at %d", stop, a.EventSeq.Int64)
+	}
+	if !g.Unclaimed || !slices.Equal(h.assignees(g), assignees) || !slices.Equal(h.assigneeChanges(t, g), changes) {
+		t.Errorf("attached: unclaimed %v, assignees %v, changes %v", g.Unclaimed, h.assignees(g),
+			h.assigneeChanges(t, g))
+	}
+	if d, _ := h.ackTimer(g); d != nil || g.AckTimeoutStartedAt.Valid {
+		t.Errorf("an ack timeout instead: %v", d)
+	}
+	locked, err := lock(t.Context(), h.db, orgID, []int64{g.ID})
+	if err != nil || locked[g.ID].Escalates() {
+		t.Errorf("an attached alert group escalates: %v", err)
+	}
+	h.ok(t)(h.do(bob, CommandAcknowledge, m))
+	if got := h.assigneeChanges(t, g); g.Status != "acknowledged" || len(h.assignees(g)) != 0 ||
+		len(got) != len(changes)+1 || got[len(got)-1] != "" {
+		t.Errorf("after the main alert group's acknowledge: %s, assignees %v, changes %q", g.Status, h.assignees(g),
+			got)
+	}
+	if got := f.sinceOf(from, g.ID); !slices.Equal(got, []string{"stop started_over"}) {
+		t.Errorf("calls after following %q", got)
 	}
 }
 

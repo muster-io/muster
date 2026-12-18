@@ -263,6 +263,12 @@ func TestFireRule(t *testing.T) {
 		rules.firing[2] {
 		t.Errorf("kept back %+v %v", d.progress, err)
 	}
+	// Nor does a firing Alert Group attached to a main Alert Group, whose chains run for it (C-37.FR-4).
+	d.group.KeptBack, d.group.AttachedToID = false, new(int64(99))
+	if _, err := p.FireRule(t.Context(), d, nil, 70, t0); err != nil || len(d.progress[3].Pages) != 0 ||
+		rules.firing[3] {
+		t.Errorf("attached %+v %v", d.progress, err)
+	}
 	rules.group = 0
 	if after, err := p.FireRule(t.Context(), d, nil, 70, t0); err != nil || after != nil {
 		t.Errorf("a rule run that is gone: %v", err)

@@ -2294,7 +2294,7 @@ func TestFooterRepairDuringStalePublication(t *testing.T) {
 // TestEnqueueUnreached is C-32.FR-5, C-34.FR-14 and FR-18: the creation of an Alert Group that no Destination reaches,
 // or only Broken ones, reports it unreached, so that its Escalation chains start at once, and so does the release of
 // an open Alert Group never published, whose chains then start when it stops being kept back; one that a healthy
-// Destination reaches, the release of one published before, and every other rendering report nothing.
+// Destination reaches and the release of one published before report nothing. Detach is in TestEnqueueDetachUnreached.
 func TestEnqueueUnreached(t *testing.T) {
 	render := func(e *env, g *groups.Group, events ...groups.Recorded) bool {
 		got := false
@@ -2351,6 +2351,56 @@ func TestEnqueueUnreached(t *testing.T) {
 	e.breakDest(destMM, "503")
 	if !unreached(e, "warning", created()) {
 		t.Error("no destination reaches it: not reported")
+	}
+}
+
+// TestEnqueueDetachUnreached is C-37.FR-6 and FR-8: a Detach of an Alert Group first released on Attach reports
+// it unreached once if it still has no Destination that can publish it, as does a later return to firing.
+func TestEnqueueDetachUnreached(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		actor     groups.Actor
+		event     groups.Event
+		health    string
+		published bool
+		kept      bool
+		want      int
+	}{
+		{"no destination", person, groups.EventDetached, "", false, false, 1},
+		{"only broken", groups.System, groups.EventDetached, "broken", false, false, 1},
+		{"waiting for publication", person, groups.EventDetached, "healthy", false, false, 0},
+		{"kept back again", person, groups.EventDetached, "", false, true, 0},
+		{"published before", groups.System, groups.EventDetached, "broken", true, false, 0},
+		{"snooze ended", groups.System, groups.EventSnoozeEnded, "broken", false, false, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			switch c.health {
+			case "":
+				e.db.routeDests[routeID] = nil
+			case "broken":
+				e.breakDest(destMM, "503")
+			}
+			g := e.leveled(groups.StatusFiring, "warning", c.published)
+			if !c.published && c.event == groups.EventDetached {
+				e.renderKeptBack(t, g, nil, created(), maintenanceStarted(2))
+				e.releaseKeptBack(g)
+				e.enqueue(t, g, groups.System, quiet(endedEvent(4, g.Status, groups.CauseAttached)))
+			}
+			events := []groups.Recorded{{Seq: 5, Event: c.event, Loudness: groups.Quiet}}
+			if c.kept {
+				g.KeptBack = true
+				events = append(events, maintenanceStarted(6))
+			}
+			calls := 0
+			if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: c.actor, Events: events,
+				KeptBack: g.KeptBack, Unreached: func() { calls++ }}); err != nil {
+				t.Fatal(err)
+			}
+			if calls != c.want {
+				t.Errorf("Unreached called %d times, want %d", calls, c.want)
+			}
+		})
 	}
 }
 

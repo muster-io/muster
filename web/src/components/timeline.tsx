@@ -526,6 +526,10 @@ function maintenanceEndedText(
       return why(t("timeline.maintenance.causes.integrationJoined"));
     case "moved":
       return why(t("timeline.maintenance.causes.moved"));
+    case "attached":
+      return why(t("timeline.maintenance.causes.attached"));
+    case "detached":
+      return why(t("timeline.maintenance.causes.detached"));
     default:
       return why(String(cause));
   }

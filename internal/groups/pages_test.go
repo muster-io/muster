@@ -24,9 +24,10 @@ import (
 // fakePage is a pages row with its people and, for a call, the call it joined.
 type fakePage struct {
 	dbgen.InsertPageParams
-	id    int64
-	users []*fakePageUser
-	call  int64
+	id         int64
+	generation int64
+	users      []*fakePageUser
+	call       int64
 }
 
 // fakePageUser is a page_users row.
@@ -104,7 +105,7 @@ func (f *fakeDB) InsertPage(_ context.Context, arg dbgen.InsertPageParams) (int6
 	if err := f.call("InsertPage"); err != nil {
 		return 0, err
 	}
-	p := &fakePage{InsertPageParams: arg, id: f.id()}
+	p := &fakePage{InsertPageParams: arg, id: f.id(), generation: f.groups[arg.AlertGroupID].ChainGeneration}
 	f.pages.list = append(f.pages.list, p)
 	return p.id, nil
 }
@@ -143,7 +144,8 @@ func (f *fakeDB) LockPage(_ context.Context, arg dbgen.LockPageParams) (dbgen.Lo
 	}
 	return dbgen.LockPageRow{ID: p.id, AlertGroupID: p.AlertGroupID, Kind: p.Kind, State: p.State, StepNumber: p.StepNumber,
 		Team: p.TeamID.Valid || p.Everyone.Valid, Importance: p.Importance.String, EscalationRunID: p.EscalationRunID,
-		ChainID: pgtype.Int8{Int64: 5, Valid: true}, ChainPublicID: "EC0000000000PA", ChainName: "payments",
+		RunGeneration: p.generation, ChainID: pageChain(p.EscalationRunID.Int64),
+		ChainPublicID: "EC0000000000PA", ChainName: "payments",
 		RunState: state, OwningTeamID: pgtype.Int8{Int64: team, Valid: ok}, RunStepSeq: f.pages.runStep(p),
 		RuleRunState: f.pages.ruleStates[p.NotificationRuleRunID.Int64],
 		RunEndedAt:   ended(f.pages.runEnded, p.EscalationRunID.Int64), RunSupersededAt: superseded,

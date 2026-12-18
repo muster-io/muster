@@ -29,17 +29,31 @@ type fakeAssignee struct {
 	since            time.Time
 }
 
-func (f *fakeDB) ListRunAssignees(_ context.Context, arg dbgen.ListRunAssigneesParams) ([]dbgen.ListRunAssigneesRow,
-	error) {
+// pageChain names the chain of a run in the Page tests. The payments chain is the default.
+func pageChain(run int64) pgtype.Int8 {
+	switch run {
+	case devopsRun:
+		return i8(6)
+	case deletedRunID:
+		return pgtype.Int8{}
+	default:
+		return i8(5)
+	}
+}
+
+func (f *fakeDB) ListChainAssignees(_ context.Context, arg dbgen.ListChainAssigneesParams) (
+	[]dbgen.ListChainAssigneesRow, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.call("ListRunAssignees"); err != nil {
+	if err := f.call("ListChainAssignees"); err != nil {
 		return nil, err
 	}
-	var out []dbgen.ListRunAssigneesRow
+	var out []dbgen.ListChainAssigneesRow
 	for _, a := range f.pages.assignees {
-		if a.group == arg.AlertGroupID && a.run == arg.EscalationRunID && arg.OrgID == orgID {
-			out = append(out, dbgen.ListRunAssigneesRow{UserID: a.user, RunStepSeq: a.seq})
+		if a.group == arg.AlertGroupID && arg.OrgID == orgID &&
+			(a.run == arg.EscalationRunID || (arg.ChainID.Valid && arg.ChainID == pageChain(a.run))) {
+			out = append(out, dbgen.ListChainAssigneesRow{EscalationRunID: a.run, UserID: a.user,
+				RunStepSeq: a.seq, TeamID: a.team, Since: a.since})
 		}
 	}
 	return out, nil
@@ -74,10 +88,12 @@ func (f *fakeDB) deleteAssignees(name string, drop func(a *fakeAssignee) bool) (
 	return int64(n - len(f.pages.assignees)), nil
 }
 
-func (f *fakeDB) DeleteRunAssigneesExcept(_ context.Context, arg dbgen.DeleteRunAssigneesExceptParams) (int64, error) {
-	return f.deleteAssignees("DeleteRunAssigneesExcept", func(a *fakeAssignee) bool {
-		return a.group == arg.AlertGroupID && a.run == arg.EscalationRunID && !slices.Contains(arg.Keep, a.user)
+func (f *fakeDB) DeleteRunAssigneesExcept(_ context.Context, arg dbgen.DeleteRunAssigneesExceptParams) error {
+	_, err := f.deleteAssignees("DeleteRunAssigneesExcept", func(a *fakeAssignee) bool {
+		return a.group == arg.AlertGroupID && arg.OrgID == orgID && (slices.Contains(arg.PreviousRuns, a.run) ||
+			(a.run == arg.EscalationRunID && !slices.Contains(arg.Keep, a.user)))
 	})
+	return err
 }
 
 func (f *fakeDB) DeleteGroupAssignees(_ context.Context, arg dbgen.DeleteGroupAssigneesParams) (int64, error) {
@@ -293,6 +309,71 @@ func TestAssigneesByPages(t *testing.T) {
 	// them after an acknowledgement.
 	if v, err := h.svc.Get(t.Context(), g.PublicID); err != nil || len(v.Assignees) != 0 {
 		t.Errorf("the read of a snoozed alert group: %+v %v", v.Assignees, err)
+	}
+}
+
+// TestAssigneesAcrossAttach is C-37.FR-4, FR-8 and C-32.FR-12. A run that ran out before Attach still receives the
+// outcomes of a Mention and a call already in flight. Neither can change the Assignees, even after Detach.
+func TestAssigneesAcrossAttach(t *testing.T) {
+	for _, detached := range []bool{false, true} {
+		t.Run(map[bool]string{false: "attached", true: "detached"}[detached], func(t *testing.T) {
+			h, g, _ := assigneeHarness(t)
+			main := h.firing(t, "main")
+			h.reach(t, g, h.page(t, g, runID, 1, 0, owner), owner)
+			late := h.page(t, g, runID, 2, 0, bobID)
+			call := h.callStep(t, g, 3, &fakeQueue{call: 501}, carolID)
+			first := h.clock.Now()
+			h.db.pages.runStates = map[int64]string{runID: "ran_out"}
+			h.clock.Advance(time.Minute)
+			h.attach(t, g, main)
+			if detached {
+				h.detach(t, g)
+			}
+			h.reach(t, g, late, bobID)
+			h.settleCall(t, CallOutcome{Call: 501, Accepted: true, FirstAttempt: first, Groups: []int64{g.ID},
+				User: PagedUser{ID: carolID}, Gateway: PageGateway{ID: gatewayID}})
+			if h.db.pages.byID(late).users[0].outcome != PageDelivered || h.db.pages.byID(call).State != PageDelivered {
+				t.Error("the late deliveries were lost")
+			}
+			if got := h.assignees(g); !slices.Equal(got, []string{"pay:alice"}) || len(h.assigneeChanges(t, g)) != 1 {
+				t.Errorf("after the late deliveries %v, assignees_changed %v", got, h.assigneeChanges(t, g))
+			}
+		})
+	}
+}
+
+// TestAssigneesAfterDetach checks that the restarted chain replaces only its own Assignees, when it reaches
+// someone. The same person remains an Assignee since their first Page, and a second reply of the new step adds.
+func TestAssigneesAfterDetach(t *testing.T) {
+	h, g, _ := assigneeHarness(t)
+	main := h.firing(t, "main")
+	h.reach(t, g, h.page(t, g, runID, 5, 0, owner, bobID), owner, bobID)
+	since := h.clock.Now()
+	h.reach(t, g, h.page(t, g, devopsRun, 1, 0, bobID), bobID)
+	h.attach(t, g, main)
+	h.detach(t, g)
+	const restarted = 91
+	h.db.pages.owningTeams[restarted] = payTeam
+	failed := h.page(t, g, restarted, 1, 0, carolID)
+	after, err := h.svc.SettlePage(t.Context(), nil, g.ID, PageOutcome{Page: failed, Ended: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after(t.Context())
+	if got := h.assignees(g); !slices.Equal(got, []string{"dev:bob", "pay:alice", "pay:bob"}) {
+		t.Fatalf("after a failed Page %v", got)
+	}
+	next := h.page(t, g, restarted, 2, 0, owner, carolID)
+	h.reach(t, g, next, owner)
+	h.reach(t, g, next, carolID)
+	want := []string{"alice,bob", "alice,bob,bob", "bob,alice", "bob,alice,carol"}
+	if got := h.assigneeChanges(t, g); !slices.Equal(got, want) {
+		t.Errorf("assignees_changed %v", got)
+	}
+	for _, a := range h.db.pages.assignees {
+		if a.run == runID || (a.user == owner && (a.run != restarted || !a.since.Equal(since))) {
+			t.Errorf("after the restart %+v", a)
+		}
 	}
 }
 
@@ -647,7 +728,7 @@ func TestSettlePageSharesTheEvaluation(t *testing.T) {
 func TestAssigneeFailures(t *testing.T) {
 	h, g, _ := assigneeHarness(t)
 	errBoom := errors.New("boom")
-	for _, name := range []string{"ListRunAssignees", "DeleteRunAssigneesExcept", "UpsertAssignee",
+	for _, name := range []string{"ListChainAssignees", "DeleteRunAssigneesExcept", "UpsertAssignee",
 		"ListGroupAssignees"} {
 		id := h.page(t, g, runID, len(h.db.pages.list)+1, 0, owner)
 		h.db.fail[name] = errBoom

@@ -2103,7 +2103,7 @@ INSERT INTO page_users (org_id, page_id, user_id, outcome, reason)
 VALUES (@org_id, @page_id, @user_id, @outcome, sqlc.narg('reason'));
 
 -- LockPage locks a Page whose outcome its Thread replies settle, after its Alert Group, with the run, the chain and the
--- step that made it, the importance of a Page of people, empty for none, the state and the owning Team of the run,
+-- step that made it, the importance of a Page of people, empty for none, the generation, state and owning Team of the run,
 -- which its Assignees take, and run_step_seq, the run step whose Page it is (C-32.FR-12): that of the rule run of a
 -- later Mention of a rule, which the step that started it made, else the Page's own; null for a Page or a rule run
 -- written before migration 0050. The state of the rule run, when the run and the rule run ended and when a later
@@ -2112,7 +2112,8 @@ VALUES (@org_id, @page_id, @user_id, @outcome, sqlc.narg('reason'));
 -- name: LockPage :one
 SELECT p.id, p.alert_group_id, p.kind, p.state, p.step_number, (p.team_id IS NOT NULL OR p.everyone IS NOT NULL)::boolean AS team,
        coalesce(p.importance, '')::text AS importance,
-       p.escalation_run_id, r.chain_id, coalesce(c.public_id, '')::text AS chain_public_id,
+       p.escalation_run_id, coalesce(r.generation, 0)::bigint AS run_generation,
+       r.chain_id, coalesce(c.public_id, '')::text AS chain_public_id,
        coalesce(r.chain_name, '')::text AS chain_name, coalesce(r.state, '')::text AS run_state, r.owning_team_id,
        coalesce(rr.run_step_seq, p.run_step_seq) AS run_step_seq,
        coalesce(rr.state, '')::text AS rule_run_state,
@@ -2157,12 +2158,19 @@ WHERE org_id = @org_id AND id = @id AND state = 'pending';
 -- The Assignees of Alert Groups (C-32.FR-12, schema.md §4.9): per run of a chain, the people its latest step Paging
 -- people by name reached; only the dispatcher writes them, and only while the Alert Group is firing.
 
--- ListRunAssignees lists the Assignees of a run with the run step that made them.
--- name: ListRunAssignees :many
-SELECT user_id, run_step_seq
-FROM alert_group_assignees
-WHERE org_id = @org_id AND alert_group_id = @alert_group_id AND escalation_run_id = @escalation_run_id
-ORDER BY user_id;
+-- ListChainAssignees includes previous runs of the same chain on this Alert Group. Once a chain is deleted, its
+-- chain_id is null. Use the identity kept at deletion, never a name or two null references.
+-- name: ListChainAssignees :many
+SELECT a.escalation_run_id, a.user_id, a.run_step_seq, a.team_id, a.since
+FROM alert_group_assignees a
+JOIN escalation_runs r ON r.org_id = a.org_id AND r.alert_group_id = a.alert_group_id AND r.id = a.escalation_run_id
+WHERE a.org_id = @org_id AND a.alert_group_id = @alert_group_id
+  AND (a.escalation_run_id = @escalation_run_id OR r.chain_id = sqlc.narg('chain_id')
+       OR (r.chain_id IS NULL AND r.sources->0->>'deleted_chain_id' = (
+           SELECT current_run.sources->0->>'deleted_chain_id' FROM escalation_runs current_run
+           WHERE current_run.org_id = @org_id AND current_run.alert_group_id = @alert_group_id
+             AND current_run.id = @escalation_run_id)))
+ORDER BY r.generation, a.user_id;
 
 -- UpsertAssignee makes a person an Assignee of a run, or moves an Assignee to the step that reached them again,
 -- keeping since when they are one.
@@ -2174,11 +2182,13 @@ VALUES (@org_id, @alert_group_id, @escalation_run_id, @step_number, sqlc.narg('r
 ON CONFLICT (alert_group_id, escalation_run_id, user_id)
 DO UPDATE SET step_number = EXCLUDED.step_number, run_step_seq = EXCLUDED.run_step_seq;
 
--- DeleteRunAssigneesExcept removes the Assignees of a run other than @keep, whom a later step replaces.
--- name: DeleteRunAssigneesExcept :execrows
+-- DeleteRunAssigneesExcept removes the Assignees of the current run other than @keep and those of earlier runs
+-- of its chain. The people reached again in this run get rows of the new run with their original since.
+-- name: DeleteRunAssigneesExcept :exec
 DELETE FROM alert_group_assignees
-WHERE org_id = @org_id AND alert_group_id = @alert_group_id AND escalation_run_id = @escalation_run_id
-  AND NOT (user_id = ANY(@keep::bigint[]));
+WHERE org_id = @org_id AND alert_group_id = @alert_group_id
+  AND ((escalation_run_id = @escalation_run_id AND NOT (user_id = ANY(@keep::bigint[])))
+       OR escalation_run_id = ANY(@previous_runs::bigint[]));
 
 -- DeleteGroupAssignees removes every Assignee of an Alert Group: Acknowledge, Snooze and Resolve clear them.
 -- name: DeleteGroupAssignees :execrows
@@ -2327,6 +2337,16 @@ WHERE org_id = @org_id AND attached_to_id = @id::bigint;
 SELECT id
 FROM alert_groups
 WHERE org_id = @org_id AND attached_to_id = @id::bigint
+ORDER BY id;
+
+-- ListAttachedGroupsOf lists the Alert Groups attached to any of the main Alert Groups @ids, by id, each with its main
+-- Alert Group, from alert_groups_attached_to_idx: a batch of a window's moments reads them once for the main Alert
+-- Groups it changes, under their locks, which every Attach and Detach of one of them takes first, so that the list
+-- holds until the transaction ends (C-37.FR-3, FR-7).
+-- name: ListAttachedGroupsOf :many
+SELECT id, attached_to_id::bigint AS attached_to_id
+FROM alert_groups
+WHERE org_id = @org_id AND attached_to_id = ANY(@ids::bigint[])
 ORDER BY id;
 
 -- PeekAttachedTo reads, without a lock, the main Alert Group an Alert Group is attached to, 0 for none: a Detach locks

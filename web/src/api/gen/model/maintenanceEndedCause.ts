@@ -4,7 +4,7 @@
  */
 
 /**
- * Why an Alert Group stopped being kept back (C-34.FR-13): a window that kept it back ended (`window_ended`), was closed early (`window_closed`), was changed to let Urgent Alert Groups through (`window_changed`) or was closed with its deleted object (`window_deleted`); it became Urgent and every window that kept it back lets Urgent Alert Groups through (`urgent`); a Team outside every window joined it (`team_joined`); an Alert of an Integration outside every window joined an Alert Group kept back by the windows of its Integrations (`integration_joined`); or it moved to another Route (`moved`). Later versions add causes; clients show an unknown one as it is.
+ * Why an Alert Group stopped being kept back (C-34.FR-13): a window that kept it back ended (`window_ended`), was closed early (`window_closed`), was changed to let Urgent Alert Groups through (`window_changed`) or was closed with its deleted object (`window_deleted`); it became Urgent and every window that kept it back lets Urgent Alert Groups through (`urgent`); a Team outside every window joined it (`team_joined`); an Alert of an Integration outside every window joined an Alert Group kept back by the windows of its Integrations (`integration_joined`); it moved to another Route (`moved`); it was attached to a main Alert Group that no window keeps back (`attached`, C-37.FR-7); or it was detached and no window of its own Route, Integrations or Teams keeps it back (`detached`, C-37.FR-8). An attached Alert Group records the cause of its main Alert Group's release when it is released with it. Later versions add causes; clients show an unknown one as it is.
  * @nullable
  */
 export type MaintenanceEndedCause = typeof MaintenanceEndedCause[keyof typeof MaintenanceEndedCause] | null;
@@ -19,4 +19,6 @@ export const MaintenanceEndedCause = {
   team_joined: 'team_joined',
   integration_joined: 'integration_joined',
   moved: 'moved',
+  attached: 'attached',
+  detached: 'detached',
 } as const;

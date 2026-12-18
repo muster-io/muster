@@ -289,7 +289,7 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 		later = func(f func(ctx context.Context)) { f(ctx) }
 	}
 	var replies []reply
-	created, moved, createdLoud := false, false, false
+	var created, moved, createdLoud bool
 	for _, e := range r.Events {
 		row, ok := rowOf(e, r.Actor)
 		if !ok {
@@ -376,9 +376,9 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 			return t.had == nil || t.had.State != statePending
 		})
 	}
-	// No Destination that can publish the Alert Group at its creation, or at the release of one never published: its
-	// chains start at once (C-32.FR-5), the dispatcher starting none while windows keep it back (C-34.FR-14, FR-18).
-	if (created || firstRelease(r)) && r.Unreached != nil && !reachable(targets) {
+	// The dispatcher asks at creation, release, Detach and a return to firing before the first Publication.
+	// A healthy Destination held by a Storm still counts as reachable (C-32.FR-5, C-37.FR-8).
+	if r.Unreached != nil && !kept && g.FirstPublishedAt == nil && len(r.Events) > 0 && !reachable(targets) {
 		r.Unreached()
 	}
 	if len(targets) == 0 && !created {
@@ -488,8 +488,8 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 	return s.wake(ctx, q, true)
 }
 
-// reachable reports whether a Destination that is not Broken reaches the Alert Group among the targets of its creation:
-// one without, or with only Broken ones, starts its Escalation chains at once (C-32.FR-5).
+// reachable reports whether a Destination that is not Broken reaches the Alert Group among the targets of this
+// rendering (C-32.FR-5).
 func reachable(targets []target) bool {
 	for _, t := range targets {
 		if len(t.entries) > 0 && t.dest.Health != healthBroken {

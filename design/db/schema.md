@@ -2401,7 +2401,10 @@ Serves C-31 (from 0.2.0, migration 0037), C-32 (migration 0046) and C-40.FR-6 (m
   start of its chains, with its `ER` `public_id`: `alert_group_id` (`ON DELETE CASCADE`), `chain_id` (`ON DELETE SET
   NULL`, the run keeping `chain_name`), `owning_team_id`, the owning Team the chain had when the run started, whose
   Working hours its steps use (P-73; Teams are only soft-deleted, so its `ON DELETE SET NULL` never acts), `sources`, the Route and the Teams that named the chain as a JSON array of
-  `{kind, team_id}` — one run however many name it (P-70, `escalation_runs_chain_key` on `(alert_group_id, generation,
+  `{kind, team_id}`. When the chain is deleted, `DeleteChain` saves its internal id as `deleted_chain_id` on the first
+  source and clears `chain_id` in the same statement. A Page still in flight can then replace Assignees of earlier
+  runs of that chain alone (C-32.FR-12). The key is absent from older deletions and never denotes a live link. There
+  is one run however many sources name it (P-70, `escalation_runs_chain_key` on `(alert_group_id, generation,
   chain_id)`) —, `steps`, the steps the chain had when the run started, kept until it stops or starts over (P-73),
   `step_index`, the next step from 0, `repeats`, the passes of each `repeat` step by its number, `state` `running`,
   `ran_out` once it passed its last step or `stopped` (`escalation_runs_ended_check`: `ended_at` exactly when it no
