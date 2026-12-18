@@ -493,6 +493,10 @@ func alertGroupOf(v groups.View, c groups.Caller, chains []escalation.GroupChain
 	if v.AttachedTo != nil {
 		out.AttachedTo.Set(alertGroupRefOf(*v.AttachedTo))
 	}
+	out.ResolvedWith.SetNull()
+	if v.ResolvedWith != nil {
+		out.ResolvedWith.Set(alertGroupRefOf(*v.ResolvedWith))
+	}
 	if v.NextNotice != nil {
 		out.NextNotice = &gen.NextNotice{Kind: gen.NextNoticeKind(v.NextNotice.Kind), At: v.NextNotice.At}
 	}
@@ -848,6 +852,12 @@ func timelineEntryOf(e groups.TimelineEntry) (gen.TimelineEntry, error) {
 		case groups.EventAttached, groups.EventStatusFollowed, groups.EventDetached:
 			v.MainAlertGroup = otherAlertGroupOf(e.Other)
 		default:
+		}
+		if groups.Event(e.Event) == groups.EventStatusFollowed {
+			v.CausedBy.SetNull()
+			if e.CausedBy != nil {
+				v.CausedBy.Set(actorRefOf(*e.CausedBy))
+			}
 		}
 		err = out.FromTimelineStatusEntry(v)
 	case groups.KindAlerts:

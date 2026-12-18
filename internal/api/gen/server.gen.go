@@ -3115,7 +3115,9 @@ const (
 	NullableStatusChangeReasonOwnerDisabled       NullableStatusChangeReason = "owner_disabled"
 	NullableStatusChangeReasonRemindersUnanswered NullableStatusChangeReason = "reminders_unanswered"
 	NullableStatusChangeReasonResolved            NullableStatusChangeReason = "resolved"
+	NullableStatusChangeReasonSnoozeEnded         NullableStatusChangeReason = "snooze_ended"
 	NullableStatusChangeReasonStale               NullableStatusChangeReason = "stale"
+	NullableStatusChangeReasonUrgencyRaised       NullableStatusChangeReason = "urgency_raised"
 )
 
 // Valid indicates whether the value is a known member of the NullableStatusChangeReason enum.
@@ -3139,7 +3141,11 @@ func (e NullableStatusChangeReason) Valid() bool {
 		return true
 	case NullableStatusChangeReasonResolved:
 		return true
+	case NullableStatusChangeReasonSnoozeEnded:
+		return true
 	case NullableStatusChangeReasonStale:
+		return true
+	case NullableStatusChangeReasonUrgencyRaised:
 		return true
 	default:
 		return false
@@ -5629,7 +5635,10 @@ type AlertGroup struct {
 	Resolution         *ResolvedBy                  `json:"resolution,omitempty"`
 	ResolvedAlertCount int                          `json:"resolved_alert_count"`
 	ResolvedAt         nullable.Nullable[time.Time] `json:"resolved_at,omitempty"`
-	Route              EntityRef                    `json:"route"`
+
+	// ResolvedWith The main Alert Group, with its title, whose resolve by a person resolved it while it was attached ("Resolved with #{M}", C-37.FR-6, FR-14); null otherwise, once an Unresolve lets it live on its own, and once retention deleted that Alert Group. The items of `listAlertGroups` carry null until a later version of 0.2.x reads it there.
+	ResolvedWith nullable.Nullable[AlertGroupRef] `json:"resolved_with"`
+	Route        EntityRef                        `json:"route"`
 
 	// SeverityLevel The highest Severity level of the firing Alerts, raised to the Route's Minimum severity (`minimum_severity`); each Alert keeps its own level.
 	SeverityLevel SeverityLevel `json:"severity_level"`
@@ -9048,7 +9057,7 @@ type NullableResolveReason string
 // NullableSeverityCondition The Severity condition of a step of a run (C-32.FR-3) as the run's own copy of the chain's steps has it (C-32.FR-16, P-73), whatever the chain says since, which a `severity` skip did not meet; null for a `wait` or a `repeat` step, which take no condition, and for an event of no step of a chain.
 type NullableSeverityCondition string
 
-// NullableStatusChangeReason The stable code of the reason of an automatic status change: why the Alert that resolved the Alert Group resolved (`resolved`, `gone`, `stale`, `integration_deleted`), why the Owner was released (`owner_disabled`, `owner_deleted`), `reminders_unanswered` when nobody answered the last two Reminders and the Alert Group was unacknowledged automatically, `minimum_severity` when the Severity level was raised by the Minimum severity of the Route, or `new_alerts` ("New Alerts arrived") when new Alerts removed the acknowledgement where the Route says so. Null when the entry has no reason or its reason has no code.
+// NullableStatusChangeReason The stable code of the reason of an automatic status change: why the Alert that resolved the Alert Group resolved (`resolved`, `gone`, `stale`, `integration_deleted`), why the Owner was released (`owner_disabled`, `owner_deleted`), `reminders_unanswered` when nobody answered the last two Reminders and the Alert Group was unacknowledged automatically, `minimum_severity` when the Severity level was raised by the Minimum severity of the Route, or `new_alerts` ("New Alerts arrived") when new Alerts removed the acknowledgement where the Route says so. On `status_followed`, `snooze_ended` names the end of the main Alert Group's Snooze and `urgency_raised` a rise to Urgent that ended its Snooze or removed its acknowledgement. Null when the entry has no reason or its reason has no code.
 type NullableStatusChangeReason string
 
 // NullableTestStepErrorCode What failed in a step where `error_class` does not tell it, for the `press` step of a Mattermost Destination, and the `press` request of a Mattermost run's first step: `press_not_reached` — the bot pressed the button, but the press did not reach Muster's callback; `error` names the host of `MUSTER_INGEST_URL` to add to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server; `bot_unknown` — no Connection check has learned the bot yet, so it did not press; run the Connection check, then test again. Null otherwise.
@@ -12042,7 +12051,7 @@ type TimelineAlertsEntry struct {
 	// Reason Why the Severity level rose, as text, for a `severity_raised` that no Alert caused, or why the acknowledgement was removed, for an `alerts_added` that removed it; clients translate `reason_code` and show this text only when there is no code.
 	Reason nullable.Nullable[string] `json:"reason,omitempty"`
 
-	// ReasonCode The stable code of the reason of an automatic status change: why the Alert that resolved the Alert Group resolved (`resolved`, `gone`, `stale`, `integration_deleted`), why the Owner was released (`owner_disabled`, `owner_deleted`), `reminders_unanswered` when nobody answered the last two Reminders and the Alert Group was unacknowledged automatically, `minimum_severity` when the Severity level was raised by the Minimum severity of the Route, or `new_alerts` ("New Alerts arrived") when new Alerts removed the acknowledgement where the Route says so. Null when the entry has no reason or its reason has no code.
+	// ReasonCode The stable code of the reason of an automatic status change: why the Alert that resolved the Alert Group resolved (`resolved`, `gone`, `stale`, `integration_deleted`), why the Owner was released (`owner_disabled`, `owner_deleted`), `reminders_unanswered` when nobody answered the last two Reminders and the Alert Group was unacknowledged automatically, `minimum_severity` when the Severity level was raised by the Minimum severity of the Route, or `new_alerts` ("New Alerts arrived") when new Alerts removed the acknowledgement where the Route says so. On `status_followed`, `snooze_ended` names the end of the main Alert Group's Snooze and `urgency_raised` a rise to Urgent that ended its Snooze or removed its acknowledgement. Null when the entry has no reason or its reason has no code.
 	ReasonCode nullable.Nullable[NullableStatusChangeReason] `json:"reason_code,omitempty"`
 
 	// ReplacedLabel The Instance label that differs, for `alert_replaced`.
@@ -12218,6 +12227,9 @@ type TimelineStatusEntry struct {
 	Actor TimelineActor `json:"actor"`
 	At    time.Time     `json:"at"`
 
+	// CausedBy The User or Service account whose Command on the main Alert Group a `status_followed` follows, the person behind it, and on a resolve its resolver (C-37.FR-5, FR-6): the entry's `actor` is the system. Null for a change the system made, whose reason `reason` gives, and for the other entries.
+	CausedBy nullable.Nullable[ActorRef] `json:"caused_by,omitempty"`
+
 	// Event Lifecycle event names, exactly as in the lifecycle event tables (every row is one Timeline entry with the row's kind, loudness and Mentions).
 	// The Timeline kind of each event is given in `x-event-kinds`.
 	Event LifecycleEvent `json:"event"`
@@ -12250,7 +12262,7 @@ type TimelineStatusEntry struct {
 	// Reason Reason of an automatic status change, as text; clients translate `reason_code` and show this text only when there is no code.
 	Reason nullable.Nullable[string] `json:"reason,omitempty"`
 
-	// ReasonCode The stable code of the reason of an automatic status change: why the Alert that resolved the Alert Group resolved (`resolved`, `gone`, `stale`, `integration_deleted`), why the Owner was released (`owner_disabled`, `owner_deleted`), `reminders_unanswered` when nobody answered the last two Reminders and the Alert Group was unacknowledged automatically, `minimum_severity` when the Severity level was raised by the Minimum severity of the Route, or `new_alerts` ("New Alerts arrived") when new Alerts removed the acknowledgement where the Route says so. Null when the entry has no reason or its reason has no code.
+	// ReasonCode The stable code of the reason of an automatic status change: why the Alert that resolved the Alert Group resolved (`resolved`, `gone`, `stale`, `integration_deleted`), why the Owner was released (`owner_disabled`, `owner_deleted`), `reminders_unanswered` when nobody answered the last two Reminders and the Alert Group was unacknowledged automatically, `minimum_severity` when the Severity level was raised by the Minimum severity of the Route, or `new_alerts` ("New Alerts arrived") when new Alerts removed the acknowledgement where the Route says so. On `status_followed`, `snooze_ended` names the end of the main Alert Group's Snooze and `urgency_raised` a rise to Urgent that ended its Snooze or removed its acknowledgement. Null when the entry has no reason or its reason has no code.
 	ReasonCode  nullable.Nullable[NullableStatusChangeReason] `json:"reason_code,omitempty"`
 	SnoozeUntil nullable.Nullable[time.Time]                  `json:"snooze_until,omitempty"`
 	ToStatus    *AlertGroupStatus                             `json:"to_status,omitempty"`

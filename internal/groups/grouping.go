@@ -116,14 +116,17 @@ func (s *Service) AlertChanges(ctx context.Context, tx ingestdb.DBTX, changes []
 	q := s.queries(tx)
 	e := s.newEngine(q, tx)
 	e.tryJoin = true
-	err := e.changes(ctx, changes)
+	// The engine's Alert Groups are the transaction's registry of lock, so that following and the endings of an
+	// attachment change the Groups it holds (C-37.FR-3); the rollback to the savepoint releases the locks taken since,
+	// and the redo starts with a registry of its own.
+	err := e.changes(withHeld(ctx, e.groups), changes)
 	if errors.Is(err, errNeedsCounter) {
 		if err := q.RollbackGrouping(ctx); err != nil {
 			return ingest.Routed{}, fmt.Errorf("roll grouping back: %w", err)
 		}
 		first := e
 		e = s.newEngine(q, tx)
-		err = e.changes(ctx, changes)
+		err = e.changes(withHeld(ctx, e.groups), changes)
 		// The restamp before the savepoint stays: the Alerts it moved are now on the Default route, which the redo
 		// finds without moving them, so the Default route is still reported as having taken Alerts.
 		if first.restamps && !e.restamps {
@@ -249,7 +252,6 @@ type engine struct {
 	groups   map[int64]*Group
 	batches  map[int64]*batch
 	members  map[int64][]dbgen.ListGroupFiringAlertsRow
-	touched  []int64
 	after    committed
 	restamps bool
 	// source is the person-resolved Alert Group whose Grace period ends, and tails the memberships of the Alerts
@@ -703,7 +705,7 @@ func (e *engine) member(c ingest.AlertChange) {
 	}
 }
 
-// apply changes the existing Alert Groups in id order, then creates the new ones.
+// apply changes the existing Alert Groups in dispatchOrder, then creates the new ones.
 func (e *engine) apply(ctx context.Context) error {
 	for _, s := range e.slots {
 		if s.target != 0 {
@@ -721,9 +723,8 @@ func (e *engine) apply(ctx context.Context) error {
 	if err := e.loadMembers(ctx, targets); err != nil {
 		return err
 	}
-	for _, id := range targets {
+	for _, id := range e.dispatchOrder(targets) {
 		g := e.groups[id]
-		before := g.EventSeq
 		policy, err := e.policy(ctx, g.RouteID)
 		if err != nil {
 			return err
@@ -731,9 +732,6 @@ func (e *engine) apply(ctx context.Context) error {
 		if err := e.s.d.dispatch(ctx, e.q, g, System, &snapshotChange{e: e, b: e.batches[id], route: policy},
 			&e.after); err != nil {
 			return err
-		}
-		if g.EventSeq != before {
-			e.touched = append(e.touched, g.Number)
 		}
 	}
 	for _, s := range e.slots {
@@ -744,6 +742,36 @@ func (e *engine) apply(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// dispatchOrder keeps id order except that a main Alert Group waits for the last of its attached Alert Groups
+// changed by this Snapshot. Each must process its own Alerts while attached, so that one whose Alerts all resolve
+// ends the attachment itself before the main one can detach it (C-37.FR-6, FR-7). All locks are already held.
+func (e *engine) dispatchOrder(ids []int64) []int64 {
+	if len(ids) < 2 {
+		return ids
+	}
+	last := map[int64]int64{}
+	for _, id := range ids {
+		if m := e.groups[id].AttachedToID; m != nil && *m < id && e.batches[*m] != nil {
+			last[*m] = id
+		}
+	}
+	if len(last) == 0 {
+		return ids
+	}
+	// Attachments are one level deep. Only a main id skipped earlier can be added after an attached one.
+	ordered := ids[:0]
+	for _, id := range ids {
+		if _, waits := last[id]; waits {
+			continue
+		}
+		ordered = append(ordered, id)
+		if m := e.groups[id].AttachedToID; m != nil && last[*m] == id {
+			ordered = append(ordered, *m)
+		}
+	}
+	return ordered
 }
 
 // lockStorms locks the active Storm of every Route whose Alert Groups the transaction changes or creates, in Route id
@@ -760,6 +788,15 @@ func (e *engine) lockStorms(ctx context.Context, targets []int64) error {
 	for _, id := range targets {
 		if g := e.groups[id]; g != nil {
 			add(g.RouteID, false)
+			// An attached Alert Group that resolves by its own Alerts makes its main Alert Group, which lock held with
+			// it, record alert_group_detached and render (C-37.FR-6): its Route's Storm is shared here too. The
+			// attached Alert Groups that following changes are read only once their main one changed; their Routes'
+			// Storms are shared by the re-render then (schema.md §4.9).
+			if g.AttachedToID != nil {
+				if m := e.groups[*g.AttachedToID]; m != nil {
+					add(m.RouteID, false)
+				}
+			}
 		}
 	}
 	if e.source != nil {
@@ -855,7 +892,6 @@ func (e *engine) create(ctx context.Context, s *slot) error {
 	if err := e.s.d.dispatch(ctx, e.q, g, System, &creation{e: e, slot: s}, &e.after); err != nil {
 		return err
 	}
-	e.touched = append(e.touched, g.Number)
 	return nil
 }
 
@@ -898,9 +934,14 @@ func (e *engine) routed() ingest.Routed {
 	if e.restamps {
 		out.IDs, out.PublicIDs = []int64{e.defaultRoute.ID}, []string{e.defaultRoute.PublicID}
 	}
-	touched := slices.Clone(e.touched)
-	slices.Sort(touched)
-	out.AlertGroups = slices.Compact(touched)
+	// Include changes that were not direct targets: following a main Alert Group, or recording the end
+	// of an attachment on it. Each Alert Group occurs once in the transaction's registry.
+	for _, g := range e.groups {
+		if g.EventSeq != g.loadedEventSeq {
+			out.AlertGroups = append(out.AlertGroups, g.Number)
+		}
+	}
+	slices.Sort(out.AlertGroups)
 	if len(e.after) > 0 {
 		after := e.after
 		out.Committed = func(ctx context.Context) { after.run(ctx) }

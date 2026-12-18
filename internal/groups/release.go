@@ -50,13 +50,15 @@ func (t release) apply(_ context.Context, _ Queries, g *Group, c *change) error 
 // deleted (ReasonOwnerDeleted), in the transaction tx of that change (C-03.FR-13): each Alert Group they own goes
 // through the dispatcher as a system transition — actor and Transport system, no Permission and no Audit log entry of
 // its own, since the user's own entry records the cause. It locks as grouping does: the counter row, then the Alert
-// Groups in id order. It returns what to run once tx committed.
+// Groups through lock, each main Alert Group before its attached ones (C-37.FR-3). An attached Alert Group is skipped:
+// its main Alert Group carries the release, which it follows (C-37.FR-5). It returns what to run once tx committed.
 func (s *Service) ReleaseOwner(ctx context.Context, tx usersdb.DBTX, userID int64, reason string) (
 	func(context.Context), error) {
 	if reason != ReasonOwnerDisabled && reason != ReasonOwnerDeleted {
 		return nil, fmt.Errorf("release the owner: unknown reason %q", reason)
 	}
 	q := s.queries(tx)
+	ctx = withHeld(ctx, nil)
 	ids, err := q.ListOwnedGroups(ctx, dbgen.ListOwnedGroupsParams{OrgID: s.orgID, UserID: userID})
 	if err != nil {
 		return nil, fmt.Errorf("list the alert groups of user %d: %w", userID, err)
@@ -76,7 +78,11 @@ func (s *Service) ReleaseOwner(ctx context.Context, tx usersdb.DBTX, userID int6
 	}
 	var after committed
 	for _, id := range slices.Sorted(maps.Keys(locked)) {
-		if err := s.d.dispatch(ctx, q, locked[id], System, release{user: userID, reason: reason}, &after); err != nil {
+		g := locked[id]
+		if g.AttachedToID != nil {
+			continue
+		}
+		if err := s.d.dispatch(ctx, q, g, System, release{user: userID, reason: reason}, &after); err != nil {
 			return nil, err
 		}
 	}

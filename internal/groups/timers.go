@@ -96,10 +96,10 @@ func (d *dispatcher) syncTimers(ctx context.Context, q Queries, g *Group, b time
 	if g.Status != StatusFiring {
 		g.Unclaimed = false
 	}
-	if err := d.syncAckTimeout(ctx, q, g, b, chains, now); err != nil {
+	if err := d.syncAckTimeout(ctx, q, g, b, chains, now, !c.follows); err != nil {
 		return err
 	}
-	return d.syncReminders(ctx, q, g, b, now)
+	return d.syncReminders(ctx, q, g, b, now, !c.follows)
 }
 
 // syncAckTimeout keeps the ack timeout of g with its status (C-17.FR-1, FR-3): every change that makes a published
@@ -109,10 +109,13 @@ func (d *dispatcher) syncTimers(ctx context.Context, q Queries, g *Group, b time
 // Escalation chains run in the current start of g; every change that stops it being firing — Acknowledge, Snooze,
 // Resolve by a person or the system — stops it and ends Unclaimed (syncTimers), and so does becoming kept back, which
 // leaves Unclaimed as it is (C-34.FR-15). A chain that starts while it runs stops it: no notice follows (C-32.FR-6).
+// Without starts — an attached Alert Group that follows its main Alert Group into firing (C-37.FR-5) — it starts none.
 func (d *dispatcher) syncAckTimeout(ctx context.Context, q Queries, g *Group, b timerState, chains chainSync,
-	now time.Time) error {
+	now time.Time, starts bool) error {
 	before, after := b.ackTimeoutRuns(), timerStateOf(g).ackTimeoutRuns()
 	switch {
+	case after && !before && !starts:
+		return nil
 	case after && !before:
 		running, err := d.chainsRunning(ctx, q, g, chains)
 		if err != nil {
@@ -163,9 +166,14 @@ func (d *dispatcher) startAckTimeout(ctx context.Context, q Queries, g *Group, s
 // Reminder 1 one first interval later; a Reopen into acknowledged continues them, the next Reminder one interval of
 // its step after the Reopen; every change that ends the acknowledgement — Unacknowledge, Snooze, Resolve, a rise to
 // Urgent, auto-unacknowledge, the release of a disabled or deleted Owner — stops them, its counters kept for a Reopen.
-func (d *dispatcher) syncReminders(ctx context.Context, q Queries, g *Group, b timerState, now time.Time) error {
+// Without starts — an attached Alert Group that follows its main Alert Group's acknowledgement (C-37.FR-5) — it starts
+// none, and stops them all the same.
+func (d *dispatcher) syncReminders(ctx context.Context, q Queries, g *Group, b timerState, now time.Time,
+	starts bool) error {
 	acknowledged, was := g.Status == StatusAcknowledged, b.status == StatusAcknowledged
 	switch {
+	case acknowledged && !starts:
+		return nil
 	case acknowledged && b.status == StatusResolved:
 		return d.scheduleReminder(ctx, q, g, now, g.RemindersSent+1)
 	case acknowledged && (!was || b.owner != *g.OwnerUserID):
@@ -366,9 +374,13 @@ const (
 // StatusReasonCode is the code of the reason of an automatic status change, as the API gives it beside the reason
 // (reason_code): the reason itself where it is one already — why an Alert resolved, why an Owner was released — and
 // ReasonCodeNoAnswer for ReasonNoAnswer, ReasonCodeMinimumSeverity for ReasonMinimumSeverity, ReasonCodeNewAlerts for
-// ReasonNewAlerts; "" for any other reason.
+// ReasonNewAlerts, and the event behind a followed Snooze end or rise to Urgent. Other reasons have no code.
 func StatusReasonCode(reason string) string {
 	switch {
+	case reason == reasonSnoozeEnded:
+		return string(EventSnoozeEnded)
+	case reason == reasonUrgencyRaised:
+		return string(EventUrgencyRaised)
 	case reason == ReasonNoAnswer:
 		return ReasonCodeNoAnswer
 	case reason == ReasonMinimumSeverity:

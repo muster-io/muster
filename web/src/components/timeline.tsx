@@ -155,6 +155,10 @@ function changeReason(
       return t("timeline.reasons.minimumSeverity");
     case "new_alerts":
       return t("timeline.reasons.newAlerts");
+    case "snooze_ended":
+      return t("timeline.events.snoozeEnded");
+    case "urgency_raised":
+      return t("timeline.events.urgencyRaised");
     case null:
     case undefined:
       return reason ? reason : null;
@@ -312,7 +316,13 @@ export function entryText(
         case "attached":
         case "status_followed":
         case "detached":
-          return attachedText(t, entry.event, entry.main_alert_group ?? null, entry.to_status);
+          return attachedText(
+            t,
+            entry.event,
+            entry.main_alert_group ?? null,
+            entry.to_status,
+            reason,
+          );
         default:
           return t("timeline.events.other");
       }
@@ -461,6 +471,7 @@ function attachedText(
   event: "attached" | "status_followed" | "detached",
   main: AlertGroupRef | null,
   to: AlertGroupStatus | undefined,
+  reason: string | null,
 ): string {
   switch (event) {
     case "attached":
@@ -472,7 +483,9 @@ function attachedText(
         ? t("timeline.attach.detachedUnknown")
         : t("timeline.attach.detached", { number: main.number });
     default: {
-      const status = to === undefined ? "" : statusLabel(t, to);
+      const label = to === undefined ? "" : statusLabel(t, to);
+      const status =
+        reason === null ? label : t("timeline.attach.statusWithReason", { status: label, reason });
       return main === null
         ? t("timeline.attach.statusFollowedUnknown", { status })
         : t("timeline.attach.statusFollowed", { number: main.number, status });

@@ -4408,7 +4408,8 @@
       "detached": "Отсоединена от #{{number}}",
       "detachedUnknown": "Отсоединена от основной группы алертов",
       "statusFollowed": "Приняла статус #{{number}}: {{status}}",
-      "statusFollowedUnknown": "Приняла статус основной группы алертов: {{status}}"
+      "statusFollowedUnknown": "Приняла статус основной группы алертов: {{status}}",
+      "statusWithReason": "{{status}} ({{reason}})"
     },
     "deletedActor": "Удалённая учётная запись",
     "delivery": {

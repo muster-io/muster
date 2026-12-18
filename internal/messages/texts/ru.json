@@ -150,6 +150,7 @@
   "reason.integration_deleted": "интеграция удалена",
   "reason.resolved": "все алерты закрыты",
   "reason.stale": "алерты устарели (Stale)",
+  "refused.alertGroupAttached": "#{number} следует за #{main}: действуйте в #{main} или сначала отсоедините её",
   "reply.alertsAdded": "Новые алерты ({count}):",
   "reply.autoUnacknowledged": "Подтверждение снято: на напоминания никто не ответил.",
   "reply.maintenanceEnded_one": "Окно обслуживания закончилось: ещё горит {count} алерт",

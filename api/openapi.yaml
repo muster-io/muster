@@ -5362,7 +5362,8 @@ paths:
       description: 'From firing or snoozed: the caller becomes the Owner and a Snooze ends. By the current Owner it changes
         nothing (`outcome` `unchanged`). By another user it is a Takeover: ownership moves, a Loud event mentions the previous
         Owner. A Personal access token acts as its User and may; a Service account token cannot become an Owner and is refused
-        with `409` `command-refused` and the code `owner_must_be_user`. Other refusals: `already_resolved`.'
+        with `409` `command-refused` and the code `owner_must_be_user`. Other refusals: `already_resolved`, and
+        `alert_group_attached` on an attached Alert Group, which follows its main Alert Group.'
       x-permission: alert-groups:acknowledge
       x-permission-check: dispatcher
       x-listener: app
@@ -5396,7 +5397,7 @@ paths:
       - Alert groups
       summary: Unacknowledge
       description: Allowed to every user with the Permission, not only the Owner. The Alert Group becomes firing without an
-        Owner. Refused with the code `not_acknowledged`.
+        Owner. Refused with the code `not_acknowledged`, and `alert_group_attached` on an attached Alert Group.
       x-permission: alert-groups:acknowledge
       x-permission-check: dispatcher
       x-listener: app
@@ -5429,7 +5430,9 @@ paths:
       tags:
       - Alert groups
       summary: Resolve
-      description: Resolves by the user, with an optional Note recorded in the same request. Refused with the code `already_resolved`.
+      description: Resolves by the user, with an optional Note recorded in the same request. Refused with the code
+        `already_resolved`, and `alert_group_attached` on an attached Alert Group. The Alert Groups attached to it are
+        resolved with it by the same person (`resolved_with`).
       x-permission: alert-groups:resolve
       x-permission-check: dispatcher
       x-listener: app
@@ -5509,7 +5512,7 @@ paths:
       summary: Snooze
       description: 'A Snooze until a future time (`until`), with no end (`no_end: true`) or until a Snooze preset
         (`preset`), chosen explicitly. A preset''s end is computed when the Command runs and stored as an instant. Allowed
-        from firing, acknowledged and snoozed.'
+        from firing, acknowledged and snoozed; refused with the code `alert_group_attached` on an attached Alert Group.'
       x-permission: alert-groups:snooze
       x-permission-check: dispatcher
       x-listener: app
@@ -5563,7 +5566,8 @@ paths:
       tags:
       - Alert groups
       summary: Unsnooze
-      description: The Alert Group becomes firing without an Owner. Refused with the code `not_snoozed`.
+      description: The Alert Group becomes firing without an Owner. Refused with the code `not_snoozed`, and
+        `alert_group_attached` on an attached Alert Group.
       x-permission: alert-groups:snooze
       x-permission-check: dispatcher
       x-listener: app
@@ -11171,6 +11175,10 @@ components:
           description: Attach to a main Alert Group that has `alert_group.attach_max` attached Alert Groups already.
         - code: not_attached
           description: Detach of an Alert Group that is not attached.
+        - code: alert_group_attached
+          description: 'Acknowledge, Unacknowledge, Resolve, Snooze or Unsnooze of an attached Alert Group, which follows
+            the status of its main Alert Group (C-37.FR-9): "#{N} follows #{M}; act on #{M}, or detach it first";
+            `related_alert_group` names the main Alert Group.'
       - type: rate-limited
         in: code
         codes:
@@ -11532,7 +11540,9 @@ components:
         `owner_deleted`), `reminders_unanswered` when nobody answered the last two Reminders and the Alert Group was
         unacknowledged automatically, `minimum_severity` when the Severity level was raised by the Minimum severity of
         the Route, or `new_alerts` ("New Alerts arrived") when new Alerts removed the acknowledgement where the Route
-        says so. Null when the entry has no reason or its reason has no code.'
+        says so. On `status_followed`, `snooze_ended` names the end of the main Alert Group''s Snooze and
+        `urgency_raised` a rise to Urgent that ended its Snooze or removed its acknowledgement.
+        Null when the entry has no reason or its reason has no code.'
       enum:
       - resolved
       - gone
@@ -11543,6 +11553,8 @@ components:
       - reminders_unanswered
       - minimum_severity
       - new_alerts
+      - snooze_ended
+      - urgency_raised
       - null
     Language:
       type: string
@@ -16113,6 +16125,7 @@ components:
       - maintenance_windows
       - attached_to
       - attached_count
+      - resolved_with
       properties:
         id:
           $ref: '#/components/schemas/PublicId'
@@ -16202,6 +16215,14 @@ components:
         attached_count:
           type: integer
           description: How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16).
+        resolved_with:
+          description: 'The main Alert Group, with its title, whose resolve by a person resolved it while it was attached
+            ("Resolved with #{M}", C-37.FR-6, FR-14); null otherwise, once an Unresolve lets it live on its own, and once
+            retention deleted that Alert Group. The items of `listAlertGroups` carry null until a later version of 0.2.x
+            reads it there.'
+          oneOf:
+          - $ref: '#/components/schemas/AlertGroupRef'
+          - type: 'null'
         next_notice:
           description: The next scheduled ack timeout notice or Reminder.
           $ref: '#/components/schemas/NextNotice'
@@ -17318,6 +17339,13 @@ components:
               title. Omitted after summary retention deletes it and for other entries.
             oneOf:
             - $ref: '#/components/schemas/AlertGroupRef'
+            - type: 'null'
+          caused_by:
+            description: 'The User or Service account whose Command on the main Alert Group a `status_followed`
+              follows, the person behind it, and on a resolve its resolver (C-37.FR-5, FR-6): the entry''s `actor` is
+              the system. Null for a change the system made, whose reason `reason` gives, and for the other entries.'
+            oneOf:
+            - $ref: '#/components/schemas/ActorRef'
             - type: 'null'
     TimelineAlertsEntry:
       allOf:

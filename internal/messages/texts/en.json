@@ -130,6 +130,7 @@
   "reason.integration_deleted": "the Integration was deleted",
   "reason.resolved": "all alerts resolved",
   "reason.stale": "the alerts are Stale",
+  "refused.alertGroupAttached": "#{number} follows #{main}; act on #{main}, or detach it first",
   "reply.alertsAdded": "New alerts ({count}):",
   "reply.autoUnacknowledged": "The acknowledgement was released: nobody answered the Reminders.",
   "reply.maintenanceEnded_one": "The Maintenance window ended: still firing, {count} alert",

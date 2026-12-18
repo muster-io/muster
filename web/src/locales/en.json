@@ -4228,7 +4228,8 @@
       "detached": "Detached from #{{number}}",
       "detachedUnknown": "Detached from its main Alert Group",
       "statusFollowed": "Took the status of #{{number}}: {{status}}",
-      "statusFollowedUnknown": "Took the status of its main Alert Group: {{status}}"
+      "statusFollowedUnknown": "Took the status of its main Alert Group: {{status}}",
+      "statusWithReason": "{{status}} ({{reason}})"
     },
     "deletedActor": "A deleted account",
     "delivery": {
