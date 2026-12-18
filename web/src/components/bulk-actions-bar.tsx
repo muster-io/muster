@@ -275,6 +275,7 @@ export function BulkActionsBar({
         excluded={ids}
         pending={run.isPending}
         error={error}
+        refusal={run.error}
         onAttach={(main) =>
           send(
             { command: "attach", main_alert_group_id: main.id },

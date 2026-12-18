@@ -210,6 +210,7 @@ function AttachForm({
   ids,
   pending,
   error,
+  refusal,
   onAttach,
 }: {
   groups: readonly AlertGroup[];
@@ -217,6 +218,7 @@ function AttachForm({
   ids: ReadonlySet<string>;
   pending: boolean;
   error?: ReactNode;
+  refusal?: Error | null;
   onAttach: (main: AlertGroup) => void;
 }) {
   const { t } = useTranslation();
@@ -251,26 +253,40 @@ function AttachForm({
   const chosen = candidates.find((g) => g.id === selectedId) ?? null;
   // The main list updates its rows in place. The dialog has its own paged search.
   const { data, refetch } = query;
+  const enabled = params !== undefined;
   useEffect(() => {
-    if (params === undefined) {
+    if (!enabled) {
       return undefined;
     }
-    return onHint("alert-group", (changed) => {
+    // A Detach can make a previously absent candidate eligible. Coalesce hints for
+    // other rows while refreshing a visible candidate immediately.
+    let delayed: ReturnType<typeof setTimeout> | undefined;
+    const refresh = () => {
+      clearTimeout(delayed);
+      delayed = undefined;
+      void refetch();
+    };
+    const stop = onHint("alert-group", (changed) => {
       if (
         changed === null ||
         data?.pages.some((part) => part.items.some((g) => g.id === changed))
       ) {
-        void refetch();
+        refresh();
+      } else {
+        delayed ??= setTimeout(refresh, SEARCH_DELAY_MS);
       }
     });
-  }, [params, data, refetch]);
-  const wasPending = useRef(false);
+    return () => {
+      clearTimeout(delayed);
+      stop();
+    };
+  }, [enabled, data, refetch]);
+  // A fast rejection can arrive before React renders the pending state.
   useEffect(() => {
-    if (wasPending.current && !pending && error !== undefined) {
+    if (refusal) {
       void refetch();
     }
-    wasPending.current = pending;
-  }, [pending, error, refetch]);
+  }, [refusal, refetch]);
   const errorId = `${id}-error`;
   return (
     <form
@@ -365,6 +381,8 @@ export interface AttachDialogProps {
   pending: boolean;
   /** The refusal of the last attempt, shown at the search field. */
   error?: ReactNode;
+  /** The mutation error, stable across renders of its translated message. */
+  refusal?: Error | null;
   onAttach: (main: AlertGroup) => void;
 }
 
@@ -376,6 +394,7 @@ export function AttachDialog({
   excluded = [],
   pending,
   error,
+  refusal,
   onAttach,
 }: AttachDialogProps) {
   const { t } = useTranslation();
@@ -400,6 +419,7 @@ export function AttachDialog({
             ids={ids}
             pending={pending}
             error={error}
+            refusal={refusal}
             onAttach={onAttach}
           />
         )}

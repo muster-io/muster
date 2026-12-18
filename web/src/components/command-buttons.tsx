@@ -244,6 +244,7 @@ function CommandDialog({
           groups={[group]}
           pending={busy}
           error={error}
+          refusal={command.error}
           onAttach={(main) => run({ command: "attach", main: main.id }, true)}
         />
       );

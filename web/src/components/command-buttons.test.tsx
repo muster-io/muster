@@ -644,6 +644,28 @@ describe("CommandButtons of Attach and Detach", () => {
       );
   });
 
+  test("a fast refusal removes the ineligible target even before a live hint", async () => {
+    let searches = 0;
+    answer = (path) => {
+      if (path === "/api/v1/alert-groups") {
+        searches += 1;
+        return { status: 200, body: { items: searches === 1 ? [OTHER] : [], next_cursor: null } };
+      }
+      return path.endsWith("/attach") ? refusal("main_is_attached") : { status: 200, body: OTHER };
+    };
+    await renderWith(<CommandButtons group={group("firing", ["attach"], { number: 1291 })} />);
+    await page.getByRole("button", { name: "Attach to #…" }).click();
+    const dialog = page.getByRole("dialog");
+    const radio = dialog.getByRole("radio", { name: /#1286 PostgresReplicaLag/ });
+    await radio.click();
+    const submit = dialog.getByRole("button", { name: "Attach", exact: true });
+    await submit.click();
+    await expect.element(dialog.getByTestId("command-refusal")).toBeVisible();
+    await expect.element(radio).not.toBeInTheDocument();
+    await expect.element(submit).toBeDisabled();
+    expect(searches).toBe(2);
+  });
+
   test("a refused Attach says why at the search field, and the dialog stays open", async () => {
     const g = group("firing", ["attach"], { number: 1291 });
     answer = (path) =>

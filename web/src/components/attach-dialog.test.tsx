@@ -242,6 +242,16 @@ describe("AttachDialog", () => {
       .toBeVisible();
   });
 
+  test("offers a newly detached target without changing an empty search result", async () => {
+    vi.mocked(window.fetch).mockResolvedValueOnce(searchPage([], null));
+    const { queryClient } = await renderDialog();
+    await expect.element(page.getByText(i18n.t("commands.attach.noCandidates"))).toBeVisible();
+    applyHint(queryClient, { type: "alert-group", id: MAIN.id });
+    await expect
+      .element(page.getByRole("radio", { name: /#1287 PostgresPrimaryDown/ }))
+      .toBeVisible();
+  });
+
   test("updates the warning when the main Alert Group stops being critical", async () => {
     try {
       LISTED[0] = { ...MAIN, severity_level: "critical" };
