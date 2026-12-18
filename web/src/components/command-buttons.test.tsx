@@ -588,6 +588,39 @@ describe("CommandButtons of Attach and Detach", () => {
     expect(JSON.parse(posted()?.body ?? "{}")).toEqual({ main_alert_group_id: MAIN.id });
   });
 
+  test("keeps a pending Attach open on Escape and accepts a retry after a conflict", async () => {
+    const held = deferred<Answer>();
+    let attempts = 0;
+    answer = (path) => {
+      if (path === "/api/v1/alert-groups") {
+        return { status: 200, body: { items: [OTHER], next_cursor: null } };
+      }
+      if (!path.endsWith("/attach")) {
+        return { status: 200, body: OTHER };
+      }
+      attempts += 1;
+      return held.promise;
+    };
+    await renderWith(<CommandButtons group={group("firing", ["attach"], { number: 1291 })} />);
+    await page.getByRole("button", { name: "Attach to #…" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("radio", { name: /#1286 PostgresReplicaLag/ }).click();
+    const submit = dialog.getByRole("button", { name: "Attach", exact: true });
+    await submit.click();
+    try {
+      await expect.element(submit).toBeDisabled();
+      await userEvent.keyboard("{Escape}");
+      await expect.element(dialog).toBeVisible();
+    } finally {
+      held.resolve(
+        refusal("attachment_upgrade_in_progress", { type: "https://x/problems/conflict" }),
+      );
+    }
+    await expect.element(dialog.getByTestId("command-refusal")).toBeVisible();
+    await submit.click();
+    await vi.waitFor(() => expect(attempts).toBe(2));
+  });
+
   test("explains when to retry Attach during a rolling update", async () => {
     answer = (path) =>
       path === "/api/v1/alert-groups"

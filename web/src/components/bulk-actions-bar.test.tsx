@@ -251,6 +251,52 @@ describe("BulkActionsBar Attach (C-37.FR-13)", () => {
     ).toHaveLength(0);
   });
 
+  test("reads the chosen target once when it became attached before a bulk command", async () => {
+    let lookups = 0;
+    reads = (url) => {
+      if (url.pathname === "/api/v1/alert-groups") {
+        return { items: [MAIN], next_cursor: null };
+      }
+      if (url.pathname.endsWith("/" + MAIN.id)) {
+        lookups += 1;
+        return { ...MAIN, attached_to: { id: "AG000000001299", number: 1299 } };
+      }
+      return undefined;
+    };
+    results = [ONE, TWO].map((g) => ({
+      alert_group_id: g.id,
+      number: g.number,
+      outcome: "refused",
+      code: "main_is_attached",
+      message: "attached",
+    }));
+    await renderBar(
+      [ONE.id, TWO.id],
+      ["alert-groups:attach"],
+      new Map([
+        [ONE.id, ONE],
+        [TWO.id, TWO],
+      ]),
+    );
+    await page.getByRole("button", { name: "Attach to #…" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("radio", { name: /#1287 PostgresPrimaryDown/ }).click();
+    await dialog.getByRole("button", { name: "Attach", exact: true }).click();
+    const items = page.getByTestId("bulk-result-item");
+    await expect
+      .element(items.first())
+      .toHaveTextContent(
+        "#1291: That Alert Group is attached itself: attach to its main Alert Group #1299 instead.",
+      );
+    await i18n.changeLanguage("ru");
+    await expect
+      .element(items.last())
+      .toHaveTextContent(
+        "#1292: Та группа алертов сама присоединена: присоедините к её основной группе #1299.",
+      );
+    expect(lookups).toBe(1);
+  });
+
   test("keeps the selection when an upgrade blocks the whole bulk Attach", async () => {
     vi.mocked(window.fetch).mockImplementation((_input, init) => {
       if (typeof init?.body === "string") {

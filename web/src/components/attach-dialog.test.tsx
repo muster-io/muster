@@ -17,6 +17,7 @@ import { render } from "vitest-browser-react";
 import type { AlertGroup, Session } from "../api/gen/model";
 import i18n from "../i18n";
 import { SESSION_QUERY_KEY, type SessionRead } from "../lib/api";
+import { applyHint } from "../lib/live";
 import { alertGroup, alertGroupChain, attachedAlertGroup } from "../test/fixtures/alert-groups";
 // oxlint-disable-next-line import/no-unassigned-import -- the stylesheet is imported for its side effect
 import "../styles.css";
@@ -223,6 +224,63 @@ describe("AttachDialog", () => {
     }
   });
 
+  test("offers open candidates from a replica without attachment fields", async () => {
+    const legacy = {
+      ...MAIN,
+      attached_count: undefined,
+      attached_to: undefined,
+      resolved_with: undefined,
+    };
+    vi.mocked(window.fetch).mockResolvedValueOnce(
+      new Response(JSON.stringify({ items: [legacy], next_cursor: null }), {
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await renderDialog();
+    await expect
+      .element(page.getByRole("radio", { name: /#1287 PostgresPrimaryDown/ }))
+      .toBeVisible();
+  });
+
+  test("updates the warning when the main Alert Group stops being critical", async () => {
+    try {
+      LISTED[0] = { ...MAIN, severity_level: "critical" };
+      const { queryClient } = await renderDialog();
+      await page.getByRole("radio", { name: /#1287 PostgresPrimaryDown/ }).click();
+      expect(page.getByTestId("attach-critical-warning").elements()).toHaveLength(0);
+      LISTED[0] = MAIN;
+      applyHint(queryClient, { type: "alert-group", id: MAIN.id });
+      await expect.element(page.getByTestId("attach-critical-warning")).toBeVisible();
+    } finally {
+      LISTED[0] = MAIN;
+    }
+  });
+
+  test("limits a mixed preview to open, independent Alert Groups that fit", async () => {
+    vi.mocked(window.fetch).mockResolvedValueOnce(
+      searchPage([{ ...MAIN, attached_count: 99 }], null),
+    );
+    const groups = [
+      alertGroup({ id: "AG000000001292", status: "resolved" }),
+      alertGroup({ id: "AG000000001293", attached_count: 1 }),
+      ATTACHING,
+      alertGroup({ id: "AG000000001294", escalation_chains: [alertGroupChain()] }),
+    ];
+    await renderDialog({ groups });
+    await page.getByRole("radio", { name: /#1287 PostgresPrimaryDown/ }).click();
+    await expect
+      .element(page.getByTestId("attach-preview-status"))
+      .toHaveTextContent("1 Alert Group takes the status of #1287: Firing.");
+    await expect
+      .element(page.getByTestId("attach-preview-chains"))
+      .toHaveTextContent("Their running Escalation chain stops: payments.");
+    await expect
+      .element(page.getByTestId("attach-preview-partial"))
+      .toHaveTextContent(
+        "This preview covers only Alert Groups that can be attached now, up to the limit. Each selected Alert Group gets its own result.",
+      );
+  });
+
   test("offers the next page when every result on the first page is excluded", async () => {
     vi.mocked(window.fetch)
       .mockResolvedValueOnce(searchPage([ATTACHING, { ...MAIN, attached_count: 100 }], "more"))
@@ -243,7 +301,7 @@ describe("AttachDialog", () => {
     await expect.element(submit).toBeEnabled();
     try {
       LISTED[0] = { ...MAIN, attached_count: 100 };
-      await queryClient.refetchQueries({ type: "active" });
+      applyHint(queryClient, { type: "alert-group", id: MAIN.id });
       await expect.element(submit).toBeDisabled();
       expect(candidates().elements()).toHaveLength(0);
       expect(page.getByTestId("attach-preview").elements()).toHaveLength(0);

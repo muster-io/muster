@@ -619,6 +619,7 @@
       "noCandidates": "No open Alert Group that may be a main one matches.",
       "noChains": "#{{number}} has no running Escalation chain.",
       "noChainsBulk": "None of them has a running Escalation chain.",
+      "partial": "This preview covers only Alert Groups that can be attached now, up to the limit. Each selected Alert Group gets its own result.",
       "resultCommand": "Attach to #{{number}}",
       "search": "Number or title",
       "status": "#{{number}} takes the status of #{{main}}: {{status}}.",

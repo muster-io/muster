@@ -16,7 +16,7 @@ import {
   createRouter,
 } from "@tanstack/react-router";
 import { I18nextProvider } from "react-i18next";
-import { beforeEach, describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, onTestFinished, test } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
@@ -27,7 +27,7 @@ import { formatDateTime } from "../lib/time";
 import { alertGroup, alertGroupChain, assignee } from "../test/fixtures/alert-groups";
 import { teamRef } from "../test/fixtures/teams";
 import { AlertGroupHeader } from "./alert-group-header";
-import { AlertGroupTable } from "./alert-group-table";
+import { AlertGroupTable, useWideLayout } from "./alert-group-table";
 import type { CursorList } from "./data-table";
 
 const ZONE = "Europe/Berlin";
@@ -35,6 +35,15 @@ const AT = "2026-10-12T14:45:00Z";
 
 function group(extra: Partial<AlertGroup> = {}): AlertGroup {
   return alertGroup({ route: { id: "RT0000000000OP", name: "ops" }, ...extra });
+}
+
+/** During a rolling update an older replica omits the attachment fields altogether. */
+function groupFromOlderReplica(extra: Partial<AlertGroup> = {}): AlertGroup {
+  const g = group(extra);
+  Reflect.deleteProperty(g, "attached_to");
+  Reflect.deleteProperty(g, "attached_count");
+  Reflect.deleteProperty(g, "resolved_with");
+  return g;
 }
 
 const SESSION: SessionRead = {
@@ -305,8 +314,10 @@ describe("AlertGroupHeader", () => {
   });
 });
 
-/** The rows of the list as a phone shows them. */
-async function renderList(rows: AlertGroup[]) {
+async function renderList(rows: AlertGroup[], width = 360) {
+  const { innerWidth, innerHeight } = window;
+  onTestFinished(() => page.viewport(innerWidth, innerHeight));
+  await page.viewport(width, 740);
   const list: CursorList<AlertGroup> = {
     items: rows,
     hasMore: false,
@@ -315,9 +326,10 @@ async function renderList(rows: AlertGroup[]) {
     isLoadingMore: false,
     error: null,
   };
-  const rootRoute = createRootRoute({
-    component: () => <AlertGroupTable list={list} labelColumns={[]} empty="" wide={false} />,
-  });
+  function List() {
+    return <AlertGroupTable list={list} labelColumns={[]} empty="" wide={useWideLayout()} />;
+  }
+  const rootRoute = createRootRoute({ component: List });
   const router = createRouter({
     routeTree: rootRoute,
     history: createMemoryHistory({ initialEntries: ["/"] }),
@@ -335,6 +347,30 @@ async function renderList(rows: AlertGroup[]) {
 
 describe("AlertGroupHeader and the list of attached and main Alert Groups (C-37.FR-12, FR-13, FR-14)", () => {
   const MAIN = { id: "AG000000001287", number: 1287, title: "PostgresPrimaryDown" };
+
+  test("shows the resolution from an older replica without attachment information", async () => {
+    await renderHeader(
+      groupFromOlderReplica({
+        status: "resolved",
+        resolved_at: "2026-10-12T10:00:00Z",
+        resolution: { by: "system", reason_code: "resolved" },
+      }),
+    );
+    await expect.element(page.getByTestId("alert-group-resolution")).toBeVisible();
+    expect(page.getByTestId("alert-group-resolved-with").elements()).toHaveLength(0);
+    expect(page.getByTestId("attached-mark").elements()).toHaveLength(0);
+    expect(page.getByTestId("attached-count").elements()).toHaveLength(0);
+  });
+
+  test.each([1280, 360])("shows a row from an older replica at %i px", async (width) => {
+    await renderList([groupFromOlderReplica(MAIN)], width);
+    const name = width === 360 ? /^PostgresPrimaryDown, #1287, Firing,/ : /^#1287$/;
+    await expect
+      .element(page.getByRole("link", { name }))
+      .toHaveAttribute("href", "/alert-groups/AG000000001287");
+    expect(page.getByTestId("attached-mark").elements()).toHaveLength(0);
+    expect(page.getByTestId("attached-count").elements()).toHaveLength(0);
+  });
 
   test("marks an attached Alert Group with → #M and a main one with how many are attached, in English and Russian", async () => {
     await renderHeader(group({ number: 1288, attached_to: MAIN }));

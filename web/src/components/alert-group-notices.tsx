@@ -109,7 +109,7 @@ export function AttachedNotice({
   // The button waits while any Command of the Alert Group is under way, so that nothing is sent twice.
   const busy = useIsMutating({ mutationKey: commandKey(group.id) }) > 0;
   const main = group.attached_to;
-  if (main === null) {
+  if (!main) {
     return null;
   }
   const canDetach = group.allowed_commands.includes("detach");

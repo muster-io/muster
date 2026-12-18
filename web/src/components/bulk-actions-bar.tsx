@@ -90,6 +90,19 @@ export function BulkActionsBar({
       // attached one with its main Alert Group, which a bulk result does not name.
       const now = new Map(owners);
       const mains = new Map<string, AlertGroupRef>();
+      if (
+        request.main_alert_group_id &&
+        answer.results.some((item) => item.code === "main_is_attached")
+      ) {
+        const target = await getAlertGroup(request.main_alert_group_id).catch(() => undefined);
+        if (target?.attached_to) {
+          for (const item of answer.results) {
+            if (item.code === "main_is_attached") {
+              mains.set(item.alert_group_id, target.attached_to);
+            }
+          }
+        }
+      }
       await Promise.all(
         answer.results
           .filter(

@@ -206,7 +206,7 @@ test("the list marks the attached one, and a bulk Attach gives each Alert Group 
   await expect(rowOf(page, attached).getByTestId("attached-mark")).toHaveText(`→ #${main.number}`);
   await expect(rowOf(page, main).getByTestId("attached-count")).toHaveText("1 attached");
 
-  // 6. Two others and a resolved one attached in bulk: an outcome each, the resolved one refused.
+  // 6. Preview two eligible rows. Send both and a resolved one in bulk: an outcome each, the resolved one refused.
   await page.getByRole("button", { name: "Select", exact: true }).click();
   for (const x of [cart, search, old]) {
     await page.getByRole("checkbox", { name: `Select #${x.number}`, exact: true }).check();
@@ -220,7 +220,7 @@ test("the list marks the attached one, and a bulk Attach gives each Alert Group 
   await dialog.getByLabel("Number or title").fill(`#${main.number}`);
   await dialog.getByRole("radio", { name: new RegExp(`#${main.number} ${main.title}`) }).check();
   await expect(dialog.getByTestId("attach-preview-status")).toHaveText(
-    `3 Alert Groups take the status of #${main.number}: Acknowledged by ${IVAN}.`,
+    `2 Alert Groups take the status of #${main.number}: Acknowledged by ${IVAN}.`,
   );
   await dialog.getByRole("button", { name: "Attach", exact: true }).click();
   const result = page.getByRole("dialog", { name: `Result: Attach to #${main.number}` });

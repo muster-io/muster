@@ -24,6 +24,7 @@ import {
 import type { AlertGroup, AlertGroupStatus, ListAlertGroupsParams } from "../api/gen/model";
 import { problemText } from "../lib/api";
 import { ATTACH_MAX, SHEET } from "../lib/commands";
+import { onHint } from "../lib/live";
 import { useTimeFormat } from "../lib/time";
 import { StatusBadge, statusLabel } from "./alert-group-header";
 import { Alert, AlertDescription } from "./ui/alert";
@@ -106,31 +107,49 @@ function AttachPreview({
   const { dateTime } = useTimeFormat();
   const one = count === 1 && groups.length === 1 ? groups[0] : undefined;
   const status = mainStatusText(t, main, dateTime);
-  const chains = runningChains(groups);
+  // The dispatcher visits the submitted ids in order. Keep sending every id for its own
+  // outcome, but only preview the effects on the rows that can currently fit (C-37.FR-2).
+  const eligible = groups
+    .filter((g) => g.status !== "resolved" && !g.attached_to && !(g.attached_count > 0))
+    .slice(0, ATTACH_MAX - (main.attached_count ?? 0));
+  const chains = runningChains(eligible);
   const critical =
-    main.severity_level === "critical" ? [] : groups.filter((g) => g.severity_level === "critical");
+    main.severity_level === "critical"
+      ? []
+      : eligible.filter((g) => g.severity_level === "critical");
   return (
     <div className="flex min-w-0 flex-col gap-2" data-testid="attach-preview">
       <p className="text-sm font-medium">{t("commands.attach.changes")}</p>
-      <ul className="flex list-disc flex-col gap-1 pl-5 text-sm">
-        <li className="wrap-anywhere" data-testid="attach-preview-status">
-          {one === undefined
-            ? t("commands.attach.statusBulk", { count, main: main.number, status })
-            : t("commands.attach.status", { number: one.number, main: main.number, status })}
-        </li>
-        <li className="wrap-anywhere" data-testid="attach-preview-chains">
-          {chains.count === 0
-            ? one === undefined
-              ? t("commands.attach.noChainsBulk")
-              : t("commands.attach.noChains", { number: one.number })
-            : one === undefined
-              ? t("commands.attach.chainsStopBulk", { count: chains.count, names: chains.names })
-              : t("commands.attach.chainsStop", { count: chains.count, names: chains.names })}
-        </li>
-        <li className="wrap-anywhere">
-          {one === undefined ? t("commands.attach.timersBulk") : t("commands.attach.timers")}
-        </li>
-      </ul>
+      {eligible.length < count && (
+        <p className="text-sm" data-testid="attach-preview-partial">
+          {t("commands.attach.partial")}
+        </p>
+      )}
+      {eligible.length > 0 && (
+        <ul className="flex list-disc flex-col gap-1 pl-5 text-sm">
+          <li className="wrap-anywhere" data-testid="attach-preview-status">
+            {one === undefined
+              ? t("commands.attach.statusBulk", {
+                  count: eligible.length,
+                  main: main.number,
+                  status,
+                })
+              : t("commands.attach.status", { number: one.number, main: main.number, status })}
+          </li>
+          <li className="wrap-anywhere" data-testid="attach-preview-chains">
+            {chains.count === 0
+              ? one === undefined
+                ? t("commands.attach.noChainsBulk")
+                : t("commands.attach.noChains", { number: one.number })
+              : one === undefined
+                ? t("commands.attach.chainsStopBulk", { count: chains.count, names: chains.names })
+                : t("commands.attach.chainsStop", { count: chains.count, names: chains.names })}
+          </li>
+          <li className="wrap-anywhere">
+            {one === undefined ? t("commands.attach.timersBulk") : t("commands.attach.timers")}
+          </li>
+        </ul>
+      )}
       {critical.map((g) => (
         <Alert key={g.id} role="note" data-testid="attach-critical-warning">
           <TriangleAlertIcon aria-hidden="true" className="text-amber-700 dark:text-warning" />
@@ -225,11 +244,33 @@ function AttachForm({
           (g) =>
             !ids.has(g.id) &&
             g.status !== "resolved" &&
-            g.attached_to === null &&
-            g.attached_count < ATTACH_MAX,
+            !g.attached_to &&
+            (g.attached_count ?? 0) < ATTACH_MAX,
         );
   // A refresh can change the preview or make the chosen Alert Group ineligible.
   const chosen = candidates.find((g) => g.id === selectedId) ?? null;
+  // The main list updates its rows in place. The dialog has its own paged search.
+  const { data, refetch } = query;
+  useEffect(() => {
+    if (params === undefined) {
+      return undefined;
+    }
+    return onHint("alert-group", (changed) => {
+      if (
+        changed === null ||
+        data?.pages.some((part) => part.items.some((g) => g.id === changed))
+      ) {
+        void refetch();
+      }
+    });
+  }, [params, data, refetch]);
+  const wasPending = useRef(false);
+  useEffect(() => {
+    if (wasPending.current && !pending && error !== undefined) {
+      void refetch();
+    }
+    wasPending.current = pending;
+  }, [pending, error, refetch]);
   const errorId = `${id}-error`;
   return (
     <form
@@ -248,6 +289,7 @@ function AttachForm({
           id={`${id}-search`}
           type="search"
           value={text}
+          disabled={pending}
           autoComplete="off"
           aria-describedby={error === undefined ? undefined : errorId}
           aria-invalid={error === undefined ? undefined : true}
@@ -261,7 +303,7 @@ function AttachForm({
         />
         {error !== undefined && <div id={errorId}>{error}</div>}
       </div>
-      <fieldset className="flex min-w-0 flex-col gap-2">
+      <fieldset disabled={pending} className="flex min-w-0 flex-col gap-2">
         <legend className="mb-1.5 text-sm font-medium">{t("commands.attach.candidates")}</legend>
         {candidates.length === 0 ? (
           <p className="text-sm text-muted-foreground" role="status">
@@ -301,7 +343,7 @@ function AttachForm({
       </fieldset>
       {chosen !== null && <AttachPreview groups={groups} count={ids.size} main={chosen} />}
       <DialogFooter>
-        <DialogClose render={<Button variant="outline" type="button" />}>
+        <DialogClose render={<Button disabled={pending} variant="outline" type="button" />}>
           {t("common.cancel")}
         </DialogClose>
         <Button type="submit" disabled={chosen === null || pending} aria-busy={pending}>
@@ -339,7 +381,14 @@ export function AttachDialog({
   const { t } = useTranslation();
   const ids = new Set([...groups.map((g) => g.id), ...excluded]);
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!pending) {
+          onOpenChange(next);
+        }
+      }}
+    >
       <DialogContent closeLabel={t("common.close")} className={SHEET} data-testid="attach-dialog">
         <DialogHeader>
           <DialogTitle className="pr-8 wrap-anywhere">{title}</DialogTitle>

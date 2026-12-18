@@ -21,7 +21,7 @@ import { commands, page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import i18n from "../i18n";
-import { attachedAlertGroup } from "../test/fixtures/alert-groups";
+import { alertGroup, attachedAlertGroup } from "../test/fixtures/alert-groups";
 import { AlertGroupNotices, AttachedNotice } from "./alert-group-notices";
 
 let posts: string[] = [];
@@ -113,6 +113,18 @@ describe("AlertGroupNotices", () => {
 });
 
 describe("AttachedNotice", () => {
+  test("shows no notice when an older replica omits attached_to", async () => {
+    const group = alertGroup();
+    Reflect.deleteProperty(group, "attached_to");
+    await renderRouted(
+      <div data-testid="page">
+        <AttachedNotice group={group} />
+      </div>,
+    );
+    await expect.element(page.getByTestId("page")).toBeInTheDocument();
+    expect(page.getByTestId("notice-attached").elements()).toHaveLength(0);
+  });
+
   test("reads as its row of reference.md, links the main Alert Group and detaches it", async () => {
     const [notice, detach] = await referenceTexts(
       "Alert Group page",

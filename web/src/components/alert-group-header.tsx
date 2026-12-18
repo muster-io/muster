@@ -319,7 +319,7 @@ export function AlertGroupHeader({ group }: { group: AlertGroup }) {
           >
             #{group.number}
           </span>
-          {group.attached_to !== null && <AttachedMark main={group.attached_to} />}
+          {group.attached_to && <AttachedMark main={group.attached_to} />}
           {group.attached_count > 0 && <AttachedCount count={group.attached_count} />}
           {group.urgent && <UrgentMark />}
           {group.reopen_count > 0 && (
@@ -342,7 +342,7 @@ export function AlertGroupHeader({ group }: { group: AlertGroup }) {
             {resolutionText(t, group.resolution)}
           </p>
         )}
-        {group.status === "resolved" && group.resolved_with !== null && (
+        {group.status === "resolved" && group.resolved_with && (
           <p className="text-sm wrap-anywhere" data-testid="alert-group-resolved-with">
             <Trans
               i18nKey="alertGroups.resolution.with"

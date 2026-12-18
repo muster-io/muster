@@ -85,6 +85,10 @@ issue: 814
   S-202 shown at the field. Offer the next page even if the selection excludes the whole first page. Clear
   the choice on a new search and use only a still eligible choice after a refresh. On
   `attachment_upgrade_in_progress` (S-206), explain when to retry single or bulk Attach and keep the selection.
+  Read missing attachment fields from older replicas as no attachment. Refresh candidates on live changes and
+  after a refusal. Keep the dialog open during submission. For bulk Attach show the effects on eligible rows
+  in request order up to the limit, and send the whole selection. On `main_is_attached` read the chosen
+  Alert Group again once to name its main Alert Group in each refusal.
   The section in `attached-alert-groups.tsx` offers Detach per row; `alert-group-notices.tsx` —
   the notice of an attached Alert Group, with the link and Detach; `alert-group-header.tsx` — "Resolved with #{M}" and
   the mark; `command-buttons.tsx` — "Attach to #…" by `allowed_commands` in the bar of the page and in the "…" menu of

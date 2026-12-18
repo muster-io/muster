@@ -155,7 +155,7 @@ function NumberCell({ row }: { row: AlertGroup }) {
       >
         #{row.number}
       </Link>
-      {row.attached_to !== null && <AttachedMark main={row.attached_to} className="text-xs" />}
+      {row.attached_to && <AttachedMark main={row.attached_to} className="text-xs" />}
       {row.attached_count > 0 && <AttachedCount count={row.attached_count} />}
     </span>
   );
@@ -340,12 +340,11 @@ function CompactRow({ row }: { row: AlertGroup }) {
   const withKeptBack = row.kept_back
     ? t("alertGroups.keptBack.rowLabel", { label: withUnclaimed })
     : withUnclaimed;
-  const withAttached =
-    row.attached_to !== null
-      ? t("alertGroups.attach.rowLabel", { label: withKeptBack, number: row.attached_to.number })
-      : row.attached_count > 0
-        ? t("alertGroups.attach.rowLabelMain", { label: withKeptBack, count: row.attached_count })
-        : withKeptBack;
+  const withAttached = row.attached_to
+    ? t("alertGroups.attach.rowLabel", { label: withKeptBack, number: row.attached_to.number })
+    : row.attached_count > 0
+      ? t("alertGroups.attach.rowLabelMain", { label: withKeptBack, count: row.attached_count })
+      : withKeptBack;
   const label = row.delivery_problem
     ? t("alertGroups.rowLabelDeliveryProblem", { label: withAttached })
     : withAttached;
@@ -370,7 +369,7 @@ function CompactRow({ row }: { row: AlertGroup }) {
           {row.unclaimed && <UnclaimedBadge />}
           {row.kept_back && <KeptBackBadge />}
           <span className="font-mono text-sm text-muted-foreground">#{row.number}</span>
-          {row.attached_to !== null && <AttachedMark main={row.attached_to} />}
+          {row.attached_to && <AttachedMark main={row.attached_to} />}
           {row.attached_count > 0 && <AttachedCount count={row.attached_count} />}
           {row.urgent && <UrgentMark />}
           <Duration
