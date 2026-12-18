@@ -1702,6 +1702,7 @@
     "guides": {
       "alertGroup": "Alert Group statuses and commands",
       "alertGroups": "Alert Groups",
+      "attachDetach": "Attach and Detach",
       "auditLog": "Audit log",
       "connection": {
         "bridge": "Bridge Connection",

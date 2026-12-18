@@ -27,6 +27,7 @@ import { ATTACH_MAX, SHEET } from "../lib/commands";
 import { onHint } from "../lib/live";
 import { useTimeFormat } from "../lib/time";
 import { StatusBadge, statusLabel } from "./alert-group-header";
+import { PageLearnMore } from "./docs-link";
 import { Alert, AlertDescription } from "./ui/alert";
 import { Button } from "./ui/button";
 import {
@@ -430,6 +431,7 @@ export function AttachDialog({
         <DialogHeader>
           <DialogTitle className="pr-8 wrap-anywhere">{title}</DialogTitle>
           <DialogDescription>{t("commands.attach.description")}</DialogDescription>
+          <PageLearnMore to="page.attach_detach" />
         </DialogHeader>
         {open && (
           <AttachForm

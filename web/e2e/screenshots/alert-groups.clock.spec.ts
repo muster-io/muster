@@ -19,6 +19,7 @@
 // so the Pages on the second count as outside them; Alertmanager resolves it without an acknowledgement. Meanwhile the
 // Alerts that still fire after the Alert Groups resolved by hand start new ones once the Grace period ends, so "Noisy
 // alerts" lists their titles beside KubePodCrashLooping.
+// Finally the Attach dialog and the main Alert Group: CheckoutLatencyHigh attaches to PostgresPrimaryDown.
 // The times the images show keep their distance from the business time at the start, so that the real time the steps
 // take does not move them; the ends of the Snooze presets are shown for that fixed start, a Wednesday 09:40.
 
@@ -43,6 +44,7 @@ import {
   NO_MENTIONS,
   notify,
   removeNamed,
+  seedAttach,
   signInAdmin,
   TEAM_SPEC_PASSWORD,
   teamIdOf,
@@ -701,4 +703,42 @@ test("the dashboard on the Home page", async ({ page }) => {
   );
   await page.setViewportSize({ width: 1280, height: Math.max(800, bottom + 32) });
   await shoot(page, GROUPS, "10-dashboard", { locator: dashboard, padding: 16 });
+});
+
+test("the Attach dialog and the main Alert Group", async ({ page }) => {
+  const { PostgresPrimaryDown: main, CheckoutLatencyHigh: attached } = await seedAttach("docs", [
+    { name: "PostgresPrimaryDown", route: "db", severity: "warning" },
+    { name: "CheckoutLatencyHigh", route: "pay", severity: "critical" },
+  ]);
+  if (main === undefined || attached === undefined) {
+    throw new Error("Both Alert Groups are required for the Attach and Detach screenshots");
+  }
+  await move(page, 2);
+
+  await page.goto(`/alert-groups/${attached.id}`);
+  await page.getByRole("button", { name: "Attach to #…" }).click();
+  const dialog = page.getByRole("dialog", {
+    name: `Attach #${attached.number} to the main Alert Group`,
+  });
+  await dialog.getByLabel("Number or title").fill(String(main.number));
+  await expect(dialog.getByRole("radio")).toHaveCount(1);
+  await dialog.getByRole("radio", { name: new RegExp(`#${main.number} ${main.title}`) }).check();
+  await expect(dialog.getByTestId("attach-preview-chains")).toContainText("docs-payments");
+  await expect(dialog.getByTestId("attach-critical-warning")).toBeVisible();
+  await shoot(page, GROUPS, "11-attach-dialog", { locator: dialog });
+
+  await dialog.getByRole("button", { name: "Attach", exact: true }).click();
+  await expect(page.getByTestId("notice-attached")).toBeVisible();
+  await page.goto(`/alert-groups/${main.id}`);
+  const section = page.getByTestId("attached-alert-groups");
+  await expect(section.getByRole("heading", { name: "Attached Alert Groups" })).toBeVisible();
+  await expect(section.getByTestId("attached-alert-group")).toContainText(attached.title);
+  await expect(page.getByTestId("alert-group-header").getByTestId("attached-count")).toHaveText(
+    "1 attached",
+  );
+  const bottom = await section.evaluate((el) =>
+    Math.ceil(el.getBoundingClientRect().bottom + window.scrollY),
+  );
+  await page.setViewportSize({ width: 1280, height: Math.max(800, bottom + 32) });
+  await shoot(page, GROUPS, "12-main-alert-group", { waitFor: section });
 });

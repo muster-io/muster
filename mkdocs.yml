@@ -122,6 +122,7 @@ nav:
       - concepts/snapshot-semantics.md
       - concepts/loud-and-quiet.md
       - concepts/statuses-and-commands.md
+      - concepts/attach-and-detach.md
       - concepts/broken-destinations.md
       - concepts/testing-a-destination.md
       - concepts/teams.md

@@ -95,6 +95,7 @@
   "fix.webhook_signing_secret": "outgoing-webhooks/events.md#regenerate-and-retire-the-signing-secret",
   "page.alert_group": "concepts/statuses-and-commands.md",
   "page.alert_groups": "concepts/alert-groups.md",
+  "page.attach_detach": "concepts/attach-and-detach.md",
   "page.audit_log": "configure/organization.md#audit-log",
   "page.connection.bridge": "messengers/bridge.md",
   "page.connection.mattermost": "messengers/mattermost.md",
