@@ -198,6 +198,7 @@ A chain runs only while the Alert Group is firing, and only Alerts and Commands 
 | A change of configuration: saving a Team, turning on "Also to the Teams from the label" or "Run the Teams' Escalation chains", naming a chain on a Route or a Team or changing its condition, changing the Severity condition of a Destination, changing the Minimum severity | No chain starts, and the running chains go on |
 | Acknowledge, Snooze, Resolve | Every chain stops |
 | A [Maintenance window](maintenance-windows.md): it starts to keep the Alert Group back, it stops keeping it back, or a Team joins it | Becoming kept back stops every chain, as at a start-over; when it stops being kept back while firing and nobody owns it, the chains that apply start over at their first step; a Team that joins, in a window or not, stops none |
+| An attached Alert Group: it is attached to a main Alert Group, follows it, or is detached, by a person or because its main Alert Group resolved by itself | The Attach stops every chain, as at a start-over, with the runs of its Notification rules and its waiting calls, and its ack timeout and Reminders stop; following the main Alert Group starts none, whatever status it takes, since the main Alert Group's chains run for it; a Detach of a firing Alert Group starts the chains that apply over at their first step, or its ack timeout where none applies, and a Detach of an acknowledged one starts its Reminders from the Detach |
 
 A chain whose condition the Alert Group no longer meets after its Severity level falls goes on. A chain that a change of
 configuration would apply to starts at the next point that starts or starts over the chains, such as an Unacknowledge.
@@ -236,7 +237,7 @@ steps 3 to the repeat three times in all, then goes on. Outgoing webhooks in the
 Steps are timer rows that any replica claims, and each step is a change of its Alert Group made by Muster, so a replica
 that stops never stops a chain. `getAlertGroup` gives the runs of the chains since they last started in
 `escalation_chains`: each with its chain, its sources, its state — `running`, `ran_out` once it passed its last step,
-`stopped` by Acknowledge, Snooze or Resolve, or by a start-over or a Maintenance window —, the step it is at and
+`stopped` by Acknowledge, Snooze or Resolve, or by a start-over, a Maintenance window or an Attach —, the step it is at and
 `next_step_at`, when its next step is due.
 `listEscalationChainRuns` (`GET /api/v1/escalation-chains/{escalation_chain_id}/runs`) lists the recent runs of a chain,
 newest first: each with its Alert Group, the steps it made and skipped with their reasons, and what stopped it — the
