@@ -386,11 +386,13 @@ func TestTeamWebhookUpgradeOnPostgreSQL(t *testing.T) {
 		tl.saveEntries(t, teams.DestinationEntry{DestinationID: critical, Condition: teams.ConditionCritical},
 			teams.DestinationEntry{DestinationID: below, Condition: teams.ConditionBelowCritical})
 		if tl.count(t, `SELECT count(*) FROM open_group_updates WHERE kind = 'team_destinations'
-			AND webhook_reach_checked`) != 2 {
+			AND webhook_reach_checked`) != 2 || tl.count(t, `SELECT count(*) FROM team_destinations
+			WHERE team_id = $1 AND webhook_reach_checked`, tl.team.ID) != 2 {
 			t.Fatal("the save did not mark both checks")
 		}
 		tl.exec(t, `DELETE FROM webhook_reach WHERE destination_id IN ($1, $2)`, high, low)
 		tl.exec(t, `UPDATE open_group_updates SET webhook_reach_checked = false WHERE kind = 'team_destinations'`)
+		tl.exec(t, `UPDATE team_destinations SET webhook_reach_checked = NULL WHERE team_id = $1`, tl.team.ID)
 		tl.drainUpdates(t)
 		user := tl.alice
 		user.Permissions = append(slices.Clone(user.Permissions), groups.PermissionAttach)
@@ -414,6 +416,68 @@ func TestTeamWebhookUpgradeOnPostgreSQL(t *testing.T) {
 		for _, hook := range []string{critical, below} {
 			if calls := to(tl.rec.Calls(), hook); methods(calls) != "publish" || calls[0].Loudness != groups.Quiet {
 				t.Errorf("after upgrade: %s got %s", hook, methods(calls))
+			}
+		}
+	})
+}
+
+// A save by 0.2.3 reuses the unclaimed updates of a newer replica without changing their flags.
+// The worker must evaluate both the changed condition and a re-added entry after removal.
+func TestTeamWebhookLegacySaveOnPostgreSQL(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		tl := setupTeamLive(t, s)
+		tl.webhookDelivery(t)
+		const changed, readded = "DSAAAAAAAAAAWA", "DSAAAAAAAAAAWB"
+		first := tl.eventsHook(t, changed, "condition changed", false)
+		second := tl.eventsHook(t, readded, "re-added", false)
+		tl.templateHook(t, first, "both")
+		tl.templateHook(t, second, "both")
+		critical := teams.DestinationEntry{DestinationID: changed, Condition: teams.ConditionCritical}
+		tl.saveEntries(t, critical)
+		tl.fireAlerts(t, "tl", alert{name: "TL1/a", team: "db", severity: "warning"})
+		tl.fire(t, "main", "Main/a")
+		tl.round(t, tl.a)
+		public, main := tl.group(t, "TL1"), tl.group(t, "Main")
+		id := tl.groupID(t, public)
+		tl.saveEntries(t, critical, teams.DestinationEntry{DestinationID: readded})
+		tl.saveEntries(t, critical)
+		if tl.count(t, `SELECT count(*) FROM webhook_reach WHERE alert_group_id = $1
+			AND destination_id = $2 AND NOT active`, id, second) != 1 ||
+			tl.count(t, `SELECT count(*) FROM team_destinations WHERE team_id = $1 AND destination_id = $2
+				AND webhook_reach_checked`, tl.team.ID, first) != 1 {
+			t.Fatal("expected the first condition still checked and the second webhook removed")
+		}
+		// UpsertTeamDestinations on 0.2.3 writes only the condition on conflict.
+		tl.exec(t, `INSERT INTO team_destinations (org_id, team_id, destination_id, severity_condition, added_at)
+			VALUES ($1, $2, $3, 'below_critical', $5), ($1, $2, $4, 'below_critical', $5)
+			ON CONFLICT (team_id, destination_id) DO UPDATE SET severity_condition = excluded.severity_condition`,
+			tl.orgID, tl.team.ID, first, second, tl.business.Now())
+		if tl.count(t, `SELECT count(*) FROM team_destinations WHERE team_id = $1
+			AND NOT webhook_reach_checked`, tl.team.ID) != 2 ||
+			tl.count(t, `SELECT count(*) FROM open_group_updates WHERE team_id = $1 AND destination_id IN ($2, $3)
+				AND kind = 'team_destinations' AND webhook_reach_checked AND leased_by IS NULL`,
+				tl.team.ID, first, second) != 2 {
+			t.Fatal("the earlier save must leave both checks to the worker despite the pending updates")
+		}
+
+		tl.drainUpdates(t)
+		if tl.count(t, `SELECT count(*) FROM deliveries WHERE alert_group_id = $1 AND destination_id IN ($2, $3)
+			AND state = 'pending' AND NOT publication_loud`, id, first, second) != 2 {
+			t.Fatal("the worker did not queue both Quiet Publications")
+		}
+		user := tl.alice
+		user.Permissions = append(slices.Clone(user.Permissions), groups.PermissionAttach)
+		if _, err := tl.groups.Attach(t.Context(), user, public, main); err != nil {
+			t.Fatal(err)
+		}
+		tl.round(t, tl.a)
+		for hook, dest := range map[string]int64{changed: first, readded: second} {
+			if calls := to(tl.rec.Calls(), hook); methods(calls) != "publish" || calls[0].Loudness != groups.Quiet {
+				t.Errorf("after the earlier save: %s got %s", hook, methods(calls))
+			}
+			if tl.count(t, `SELECT count(*) FROM webhook_events WHERE alert_group_id = $1 AND destination_id = $2
+				AND event = 'attached' AND body -> 'alert_group' -> 'attached_to' ->> 'id' = $3`, id, dest, main) != 1 {
+				t.Errorf("%s missed Attach after the earlier save", hook)
 			}
 		}
 	})
@@ -492,14 +556,20 @@ func TestTeamWebhookFallBeforeWorkerOnPostgreSQL(t *testing.T) {
 		tl.round(t, tl.a)
 		public := tl.group(t, "TL1")
 		id := tl.groupID(t, public)
-		// The new save coalesces with an unclaimed change from an earlier replica.
-		tl.exec(t, `INSERT INTO open_group_updates (org_id, kind, team_id, destination_id, requested_at)
-			VALUES ($1, 'team_destinations', $2, $3, $4)`, tl.orgID, tl.team.ID, dest, tl.business.Now())
+		// The new save can mark the unclaimed update, but the earlier replica already claimed
+		// another one. Its expired lease lets the worker resume it with the old flag.
+		tl.exec(t, `INSERT INTO open_group_updates
+			(org_id, kind, team_id, destination_id, requested_at, leased_by, lease_until)
+			VALUES ($1, 'team_destinations', $2, $3, $4, 'earlier', $5),
+			       ($1, 'team_destinations', $2, $3, $4, NULL, NULL)`, tl.orgID, tl.team.ID, dest,
+			tl.business.Now(), tl.updates.Lease.Clocks.Real.Now().Add(-time.Second))
 		tl.saveEntries(t, teams.DestinationEntry{DestinationID: hook, Condition: teams.ConditionBelowCritical})
-		if tl.count(t, `SELECT count(*) FROM open_group_updates WHERE kind = 'team_destinations'`) != 1 ||
+		if tl.count(t, `SELECT count(*) FROM open_group_updates WHERE kind = 'team_destinations'`) != 2 ||
 			tl.count(t, `SELECT count(*) FROM open_group_updates WHERE kind = 'team_destinations'
-				AND webhook_reach_checked`) != 1 {
-			t.Fatal("the new save did not mark the pending update")
+				AND webhook_reach_checked AND leased_by IS NULL`) != 1 ||
+			tl.count(t, `SELECT count(*) FROM open_group_updates WHERE kind = 'team_destinations'
+				AND NOT webhook_reach_checked AND leased_by = 'earlier'`) != 1 {
+			t.Fatal("the new save did not mark just the unclaimed update")
 		}
 		// The critical Alert is Gone after two Snapshots five minutes apart (C-06.FR-5).
 		tl.business.Advance(time.Minute)

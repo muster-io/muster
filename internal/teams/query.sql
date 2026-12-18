@@ -455,6 +455,12 @@ WITH changed AS (
     LEFT JOIN team_destinations td ON td.org_id = d.org_id AND td.team_id = @team_id AND td.destination_id = d.id
     WHERE d.org_id = @org_id AND d.type = 'webhook' AND d.deleted_at IS NULL
       AND (d.id = ANY(@touched::bigint[]) OR (td.destination_id IS NULL AND d.public_id = ANY(@before_ids::text[])))
+), checked AS (
+    -- Even with no open Alert Groups, this save evaluated the current condition. A worker may
+    -- still hold an earlier update for this entry, or an earlier replica may reuse this one.
+    UPDATE team_destinations td SET webhook_reach_checked = true
+    FROM changed c
+    WHERE td.org_id = @org_id AND td.team_id = @team_id AND td.destination_id = c.id
 )
 INSERT INTO webhook_reach (org_id, alert_group_id, destination_id, active)
 SELECT g.org_id, g.id, c.id, c.severity_condition IS NOT NULL

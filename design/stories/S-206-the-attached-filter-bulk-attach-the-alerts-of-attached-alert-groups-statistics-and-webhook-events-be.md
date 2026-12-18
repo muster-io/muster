@@ -22,6 +22,8 @@ files_touched:
   - internal/db/migrations/0075_attachment_drain.down.sql
   - internal/db/migrations/0076_attachment_upgrade.up.sql
   - internal/db/migrations/0076_attachment_upgrade.down.sql
+  - internal/db/migrations/0077_team_webhook_condition.up.sql
+  - internal/db/migrations/0077_team_webhook_condition.down.sql
   - internal/db/db_test.go
   - internal/db/migrate_test.go
   - internal/keyring/query.sql
@@ -199,7 +201,9 @@ issue: 813
   an unmet condition cannot revive a withheld Root message. Keep an unconditional events webhook reachable
   after a previous version removed its last event. A pending change from an earlier replica still reaches a
   matching webhook. Mark a Team save that already checked the webhook conditions in the queued update (0076).
-  An unmet condition is distinct from a removal. Test removing an entry before and after a change of webhook mode, and Resolve after a Team
+  On a new or changed Team entry, read the result for its current condition (0077) even if an earlier worker
+  already claimed the change or the save reused a pending row. An unmet condition is distinct from a removal.
+  Test removing an entry before and after a change of webhook mode, and Resolve after a Team
   removes a published webhook but before the worker runs. Exclude `escalation_webhook` and keep no event body
   beyond retention.
 - **Web**: the TypeScript check stays green without a change of `web/src/test/fixtures/alert-groups.ts`: its builder
@@ -265,7 +269,7 @@ list, the statistics and the events.
 ## Notes
 
 - Suggested commit: `feat(groups): filter the alert group list by attachment, attach in bulk and leave resolved-with alert groups out of the statistics`.
-- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. Migrations 0071, 0072, 0074, 0075 and 0076 guard
+- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. Migrations 0071, 0072, 0074, 0075, 0076 and 0077 guard
   the rolling update. Migrations 0073 and 0074 keep track of which webhooks still receive events after retention.
   `attached_to_id` and `resolved_with_id` are S-202's.
 - `alert_groups.attached_to_id` is indexed by S-202 with `org_id` first, so lint 1 holds for every new query.

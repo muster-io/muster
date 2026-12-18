@@ -1383,6 +1383,54 @@ func TestTeamWebhookGrowth(t *testing.T) {
 	}
 }
 
+// The worker shares one update across the batch. Only the check of its exact Team and
+// Destination overrides the update, even when another Team reaches the same webhook.
+func TestTeamWebhookCurrentEntry(t *testing.T) {
+	for _, c := range []struct {
+		name                       string
+		checked, removed           bool
+		wantDeliveries, wantEvents int
+	}{
+		{"new save after claim", true, false, 1, 0},
+		{"new save after removal", true, true, 1, 0},
+		{"earlier replica changes condition", false, false, 2, 1},
+		{"earlier replica restores entry", false, true, 2, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEventsEnv(t, nil)
+			e.db.dests[destWH].mode = "both"
+			e.db.routeDests[routeID] = []int64{destMM}
+			e.setToTeams(true)
+			const other = teamPayments - 1
+			teams := []int64{other, teamPayments}
+			e.db.groups[groupID].teams = teams
+			e.render(t, e.leveled(groups.StatusFiring, "critical", false), groups.System, false, teams, created())
+			e.drain(t)
+			entry := routing.Entry{DestinationID: destWH, Condition: routing.ConditionBelowCritical}
+			e.db.teamDests = map[int64][]routing.Entry{other: {entry}, teamPayments: {{DestinationID: destMM}, entry}}
+			e.db.teamChecks = map[[2]int64]bool{
+				{other, destWH}: !c.checked, {teamPayments, destMM}: !c.checked, {teamPayments, destWH}: c.checked,
+			}
+			if c.removed {
+				e.db.webhookReach = map[[2]int64]bool{{groupID, destWH}: false}
+			}
+			update := groups.Growth{Team: teamPayments, Destination: destWH, WebhookReachChecked: !c.checked}
+			g := e.leveled(groups.StatusFiring, "warning", true)
+			if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System,
+				Teams: teams, Configuration: true, Grows: &update}); err != nil {
+				t.Fatal(err)
+			}
+			if update.WebhookReachChecked == c.checked {
+				t.Error("the rendering modified the shared update")
+			}
+			e.render(t, g, webUser, false, teams, event(2, groups.EventNoteAdded, groups.VariantAny))
+			if len(e.db.deliveries) != c.wantDeliveries || len(e.db.webhookEvents) != c.wantEvents {
+				t.Errorf("deliveries %d, events %d", len(e.db.deliveries), len(e.db.webhookEvents))
+			}
+		})
+	}
+}
+
 // The move starts from the Default route's reach. A hook of the previous Route receives only
 // its still-pending creation, even if the Default route names it for a different Severity.
 func TestWebhookEventsMove(t *testing.T) {

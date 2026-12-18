@@ -256,6 +256,7 @@ type fakeDB struct {
 	// missing, the Destinations of each Team and the Teams by id.
 	conditions map[int64]map[int64]string
 	teamDests  map[int64][]routing.Entry
+	teamChecks map[[2]int64]bool // webhook_reach_checked by Team and Destination, NULL when absent
 	teamRefs   map[int64]dbgen.ListEntryTeamsRow
 	// pageDB are the Pages by Mention (pages_test.go).
 	pageDB fakePageDB

@@ -107,10 +107,11 @@ func (s *Service) shareTeams(ctx context.Context, q queries, ids []int64) error 
 // naming is what names the Destinations of a Route's open Alert Groups after a change: the Route's entries and, while
 // it delivers to the Teams, the entries of each Team, with the rows of their Destinations.
 type naming struct {
-	route   []routing.Entry
-	toTeams bool
-	teams   map[int64][]routing.Entry
-	dests   map[int64]dbgen.ListRouteDestinationsRow
+	route    []routing.Entry
+	toTeams  bool
+	teams    map[int64][]routing.Entry
+	teamRows []dbgen.ListTeamDestinationsRow
+	dests    map[int64]dbgen.ListRouteDestinationsRow
 }
 
 // namingOf reads the entries of the Route routeID and, with toTeams, of the Teams teams, through q.
@@ -133,6 +134,7 @@ func (s *Service) namingOf(ctx context.Context, q queries, routeID int64, toTeam
 	if err != nil {
 		return naming{}, fmt.Errorf("list the destinations of the teams of route %d: %w", routeID, err)
 	}
+	n.teamRows = trs
 	for _, t := range trs {
 		if _, ok := n.dests[t.ID]; !ok {
 			n.dests[t.ID] = dbgen.ListRouteDestinationsRow{ID: t.ID, PublicID: t.PublicID, Name: t.Name, Type: t.Type,
@@ -143,6 +145,24 @@ func (s *Service) namingOf(ctx context.Context, q queries, routeID int64, toTeam
 			Condition: routing.SeverityCondition(t.SeverityCondition)})
 	}
 	return n, nil
+}
+
+// teamGrowth reads the check of this Team's current entry under its membership lock. An update
+// can outlive its entry or be reused by another replica. Only entries predating migration 0077
+// still rely on the update's flag. The worker shares the update across the Alert Groups of a batch.
+func (n naming) teamGrowth(update *groups.Growth) *groups.Growth {
+	if update == nil {
+		return nil
+	}
+	for i := range n.teamRows {
+		t := &n.teamRows[i]
+		if t.TeamID == update.Team && t.ID == update.Destination && t.WebhookReachChecked.Valid {
+			current := *update
+			current.WebhookReachChecked = t.WebhookReachChecked.Bool
+			return &current
+		}
+	}
+	return update
 }
 
 // reach is the reach of an open Alert Group of the Severity level and the Teams teams under n (routing.Reach).

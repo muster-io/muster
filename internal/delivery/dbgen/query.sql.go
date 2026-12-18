@@ -4654,7 +4654,7 @@ func (q *Queries) ListStormSummaries(ctx context.Context, arg ListStormSummaries
 const listTeamDestinations = `-- name: ListTeamDestinations :many
 SELECT td.team_id, d.id, d.public_id, d.name, d.type, d.connection_id, d.health, d.webhook_mode,
        coalesce(jsonb_typeof(d.webhook_template_config -> 'reply_in_thread') = 'object', false)::boolean AS webhook_replies,
-       d.buttons, o.buttons AS organization_buttons, td.severity_condition
+       d.buttons, o.buttons AS organization_buttons, td.severity_condition, td.webhook_reach_checked
 FROM team_destinations td
 JOIN destinations d ON d.org_id = td.org_id AND d.id = td.destination_id
 JOIN organizations o ON o.id = d.org_id
@@ -4680,6 +4680,7 @@ type ListTeamDestinationsRow struct {
 	Buttons             []byte
 	OrganizationButtons []byte
 	SeverityCondition   string
+	WebhookReachChecked pgtype.Bool
 }
 
 // ListTeamDestinations lists the Destinations of the Teams that are not deleted, with the Team and the Severity
@@ -4706,6 +4707,7 @@ func (q *Queries) ListTeamDestinations(ctx context.Context, arg ListTeamDestinat
 			&i.Buttons,
 			&i.OrganizationButtons,
 			&i.SeverityCondition,
+			&i.WebhookReachChecked,
 		); err != nil {
 			return nil, err
 		}

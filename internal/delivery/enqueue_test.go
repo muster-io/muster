@@ -448,8 +448,10 @@ func (f *fakeDB) ListTeamDestinations(_ context.Context, arg dbgen.ListTeamDesti
 		for _, e := range f.teamDests[team] {
 			if d := f.dests[e.DestinationID]; d != nil && !d.deleted {
 				r := f.routeRow(d)
+				checked, valid := f.teamChecks[[2]int64{team, r.ID}]
 				out = append(out, dbgen.ListTeamDestinationsRow{TeamID: team, ID: r.ID, PublicID: r.PublicID,
-					Name: r.Name, Type: r.Type, ConnectionID: r.ConnectionID, Health: r.Health,
+					WebhookReachChecked: pgtype.Bool{Bool: checked, Valid: valid},
+					Name:                r.Name, Type: r.Type, ConnectionID: r.ConnectionID, Health: r.Health,
 					WebhookMode: r.WebhookMode, WebhookReplies: r.WebhookReplies, Buttons: r.Buttons,
 					OrganizationButtons: r.OrganizationButtons, SeverityCondition: string(e.Condition)})
 			}

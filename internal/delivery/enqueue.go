@@ -389,7 +389,7 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 	// own entries, destination_joined its Destination and a change of a Team's entries the Destination it touched.
 	// The release of an Alert Group never published publishes it wherever it reaches now (C-34.FR-18), and that of
 	// one that resolved while kept back publishes it nowhere new (C-34.FR-17).
-	adds := growth{joined: r.Joined(), teams: joinedTeams(r), grows: r.Grows}
+	adds := growth{joined: r.Joined(), teams: joinedTeams(r), grows: n.teamGrowth(r.Grows)}
 	grow := created || moved || (len(had) == 0 && g.FirstPublishedAt == nil) || grows(r) || firstRelease(r)
 	if r.Released != nil && r.Released.Resolved {
 		grow = false
@@ -553,7 +553,6 @@ type target struct {
 	entries        []routing.Reaching
 	had            *dbgen.ListGroupDestinationsRow
 	receivesEvents bool
-	inactive       bool
 }
 
 // targets are the Destinations the Alert Group reaches now. n.dests also includes those still named
@@ -618,7 +617,7 @@ func withReached(reached []target, had []dbgen.ListGroupDestinationsRow, grow bo
 		h := previous[t.dest.ID]
 		delete(previous, t.dest.ID)
 		if h != nil {
-			t.receivesEvents, t.inactive = h.ReceivesEvents, h.Inactive
+			t.receivesEvents = h.ReceivesEvents
 			if h.DeliveryID.Valid {
 				t.had = h
 			}
@@ -663,9 +662,9 @@ func withReached(reached []target, had []dbgen.ListGroupDestinationsRow, grow bo
 
 // grownBy requires the changed Team entry to reach this Destination now. A Team save that
 // evaluated the webhook condition has already recorded its reach in every mode. Only earlier
-// replicas leave that decision to the worker.
+// replicas leave that decision to the worker, including on re-adding a removed entry.
 func grownBy(t target, g *groups.Growth) bool {
-	if g == nil || t.dest.ID != g.Destination || t.inactive {
+	if g == nil || t.dest.ID != g.Destination {
 		return false
 	}
 	if g.WebhookReachChecked && t.dest.Type == TypeWebhook && !t.receivesEvents {
