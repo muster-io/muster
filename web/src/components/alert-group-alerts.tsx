@@ -5,19 +5,21 @@
 // by firing or resolved. Each shows its labels and, in its expandable details, the full reason of a resolved Alert —
 // readable by touch, not only on hover (D261a) — the Teams it belongs to with their rule (C-25.FR-5), its annotations, startsAt, the time last seen, the Alertmanager groups
 // listing it and its source link. Labels, annotations and the link come from Alertmanager: text only, and the link
-// only when it is http or https.
+// only when it is http or https. A main Alert Group lists its own Alerts first and then those of each Alert Group
+// attached to it, under its number and title linked to its page (C-37.FR-12, C-09.FR-14), in the order the API gives.
 
 import { useInfiniteQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import type { TFunction } from "i18next";
 import { ExternalLinkIcon } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
   getListAlertGroupAlertsQueryKey,
   listAlertGroupAlerts,
 } from "../api/gen/endpoints/alert-groups/alert-groups";
-import type { AlertGroupAlert, ListAlertGroupAlertsParams } from "../api/gen/model";
+import type { AlertGroupAlert, AlertGroupRef, ListAlertGroupAlertsParams } from "../api/gen/model";
 import { problemText } from "../lib/api";
 import { orderedLabels, reasonLabel, reasonText } from "./integration-alerts";
 import { DateTime } from "./relative-time";
@@ -195,6 +197,60 @@ function AlertItem({ alert }: { alert: AlertGroupAlert }) {
   );
 }
 
+/** A run of Alerts of one Alert Group: its own (no ref) or of one attached to it. */
+interface AlertRun {
+  attached: AlertGroupRef | null;
+  alerts: AlertGroupAlert[];
+}
+
+/** The Alerts split where the Alert Group they belong to changes, keeping their order. */
+export function alertRuns(alerts: readonly AlertGroupAlert[]): AlertRun[] {
+  const runs: AlertRun[] = [];
+  for (const alert of alerts) {
+    const attached = alert.alert_group ?? null;
+    const last = runs.at(-1);
+    if (last !== undefined && (last.attached?.id ?? null) === (attached?.id ?? null)) {
+      last.alerts.push(alert);
+    } else {
+      runs.push({ attached, alerts: [alert] });
+    }
+  }
+  return runs;
+}
+
+function alertKey(a: AlertGroupAlert): string {
+  return `${a.alert_group?.id ?? ""}:${a.integration?.id ?? ""}:${a.fingerprint}:${a.starts_at}`;
+}
+
+/** The Alerts of an attached Alert Group under its number and title. */
+function AttachedRun({ attached, alerts }: { attached: AlertGroupRef; alerts: AlertGroupAlert[] }) {
+  const { t } = useTranslation();
+  const id = useId();
+  return (
+    <section
+      className="mt-2 flex min-w-0 flex-col border-t pt-3"
+      aria-labelledby={id}
+      data-testid="attached-alerts"
+    >
+      <h3 id={id} className="text-sm font-semibold wrap-anywhere">
+        <Link
+          to="/alert-groups/$alertGroupId"
+          params={{ alertGroupId: attached.id }}
+          className="text-primary underline-offset-4 hover:underline focus-visible:underline"
+        >
+          <span className="font-mono">#{attached.number}</span>
+          {attached.title !== undefined && attached.title !== "" && <> {attached.title}</>}
+        </Link>
+      </h3>
+      <ul aria-label={t("alertGroups.alerts.ofAttached", { number: attached.number })}>
+        {alerts.map((a) => (
+          <AlertItem key={alertKey(a)} alert={a} />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 export function AlertGroupAlerts({ alertGroupId }: { alertGroupId: string }) {
   const { t } = useTranslation();
   const [filter, setFilter] = useState<AlertFilter>("all");
@@ -240,14 +296,17 @@ export function AlertGroupAlerts({ alertGroupId }: { alertGroupId: string }) {
                   : empty}
             </p>
           ) : (
-            <ul aria-label={t("alerts.title")}>
-              {items.map((a) => (
-                <AlertItem
-                  key={`${a.integration?.id ?? ""}:${a.fingerprint}:${a.starts_at}`}
-                  alert={a}
-                />
-              ))}
-            </ul>
+            alertRuns(items).map((run) =>
+              run.attached === null ? (
+                <ul key="own" aria-label={t("alerts.title")}>
+                  {run.alerts.map((a) => (
+                    <AlertItem key={alertKey(a)} alert={a} />
+                  ))}
+                </ul>
+              ) : (
+                <AttachedRun key={run.attached.id} attached={run.attached} alerts={run.alerts} />
+              ),
+            )
           )}
           {query.hasNextPage && (
             <Button

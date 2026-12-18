@@ -4,10 +4,18 @@
 // The Timeline in a real browser, against a stubbed API: a text for every event and system entry (the timer entries of
 // C-17 among them), the actor with the Transport, the Loud or Quiet mark and the Mentions, the details, a Note with
 // markup shown as text, Russian plurals, the kind filter and the order sent to the API. maintenance_started and
-// maintenance_ended name their Maintenance window and every cause of a release (C-34.FR-13). A delivery entry names its
-// Destination and, with destinations:read, carries the Destination's full label as its tooltip and description.
+// maintenance_ended name their Maintenance window and every cause of a release (C-34.FR-13), an Attach and a Detach
+// among them (C-37.FR-7, FR-8). The entries of Attach and Detach link the other Alert Group they name (C-37.FR-12). A
+// delivery entry names its Destination and, with destinations:read, carries the Destination's full label as its
+// tooltip and description.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  RouterProvider,
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+} from "@tanstack/react-router";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -721,6 +729,41 @@ describe("entryText", () => {
         "Detached from its main Alert Group",
         "Отсоединена от основной группы алертов",
       ],
+      // The person whose Command on the main Alert Group it followed (C-37.FR-5), a deleted one marked.
+      [
+        status("status_followed", {
+          main_alert_group: main,
+          to_status: "acknowledged",
+          caused_by: { kind: "user", id: "SR0000000IVAN", name: "Ivan Petrov", deactivated: false },
+        }),
+        "Took the status of #1287: Acknowledged · by Ivan Petrov",
+        "Приняла статус #1287: Подтверждена · по команде Ivan Petrov",
+      ],
+      [
+        status("status_followed", {
+          to_status: "resolved",
+          caused_by: { kind: "user", id: "SR0000000IVAN", name: "Ivan Petrov", deactivated: true },
+        }),
+        "Took the status of its main Alert Group: Resolved · by Ivan Petrov (deactivated)",
+        "Приняла статус основной группы алертов: Закрыта · по команде Ivan Petrov (деактивирован)",
+      ],
+      // Detached by the system when its main Alert Group resolved by itself (C-37.FR-6), as the Thread reply says.
+      [
+        status("detached", { main_alert_group: main, reason: "#1287 resolved by itself" }),
+        "Detached from #1287: #1287 resolved by itself",
+        "Отсоединена от #1287: #1287 закрылась сама",
+      ],
+      [
+        status("detached", { main_alert_group: null, reason: "#1287 resolved by itself" }),
+        "Detached from its main Alert Group, which resolved by itself",
+        "Отсоединена от основной группы алертов, которая закрылась сама",
+      ],
+      // Detached by a person: no reason.
+      [
+        status("detached", { main_alert_group: main, actor: ALICE }),
+        "Detached from #1287",
+        "Отсоединена от #1287",
+      ],
       [
         system("alert_group_attached", {
           event: "alert_group_attached",
@@ -906,10 +949,18 @@ async function renderTimeline(permissions: Permission[] = []) {
           ended: false,
         };
   queryClient.setQueryData(SESSION_QUERY_KEY, read);
+  // A router, for the links of the entries of Attach and Detach to the Alert Group they name.
+  const rootRoute = createRootRoute({
+    component: () => <Timeline alertGroupId="AG0000000000AA" />,
+  });
+  const router = createRouter({
+    routeTree: rootRoute,
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
   return render(
     <I18nextProvider i18n={i18n}>
       <QueryClientProvider client={queryClient}>
-        <Timeline alertGroupId="AG0000000000AA" />
+        <RouterProvider router={router} />
       </QueryClientProvider>
     </I18nextProvider>,
   );
@@ -1149,6 +1200,78 @@ describe("Timeline", () => {
     const published = item("Published in ops");
     await expect.element(published).toBeVisible();
     expect(published.getByTestId("timeline-quiet").elements()).toHaveLength(0);
+  });
+
+  test("links the main Alert Group of attached, status_followed and detached, and the attached one on the main one, to their pages (C-37.FR-12)", async () => {
+    const main = { id: "AG000000001287", number: 1287, title: "PostgresPrimaryDown" };
+    const attached = { id: "AG000000001288", number: 1288, title: "CheckoutLatencyHigh" };
+    entries = [
+      status("attached", { id: "TE1", main_alert_group: main }),
+      status("status_followed", { id: "TE2", main_alert_group: main, to_status: "acknowledged" }),
+      status("detached", { id: "TE3", main_alert_group: main }),
+      status("detached", { id: "TE4", main_alert_group: null }),
+      system("alert_group_attached", {
+        id: "TS1",
+        event: "alert_group_attached",
+        attached_alert_group: attached,
+      }),
+    ];
+    await renderTimeline();
+    for (const words of [
+      "Attached to #1287",
+      "Took the status of #1287: Acknowledged",
+      "Detached from #1287",
+    ]) {
+      const entry = item(words);
+      await expect.element(entry.getByTestId("timeline-text")).toHaveTextContent(words);
+      await expect
+        .element(entry.getByRole("link", { name: "#1287" }))
+        .toHaveAttribute("href", "/alert-groups/AG000000001287");
+    }
+    // Once retention deleted the main Alert Group, the entry names it without a link.
+    const gone = item("Detached from its main Alert Group");
+    await expect.element(gone).toBeVisible();
+    expect(gone.getByRole("link").elements()).toHaveLength(0);
+    await expect
+      .element(item("#1288 was attached to this Alert Group").getByRole("link", { name: "#1288" }))
+      .toHaveAttribute("href", "/alert-groups/AG000000001288");
+
+    await i18n.changeLanguage("ru");
+    await expect
+      .element(item("Приняла статус #1287: Подтверждена").getByRole("link", { name: "#1287" }))
+      .toHaveAttribute("href", "/alert-groups/AG000000001287");
+  });
+
+  test("names the person behind a followed status and the system's reason of a Detach, linking the main Alert Group", async () => {
+    const main = { id: "AG000000001287", number: 1287, title: "PostgresPrimaryDown" };
+    entries = [
+      status("status_followed", {
+        id: "TE1",
+        main_alert_group: main,
+        to_status: "acknowledged",
+        caused_by: { kind: "user", id: "SR0000000IVAN", name: "Ivan Petrov", deactivated: false },
+      }),
+      status("detached", { id: "TE2", main_alert_group: main, reason: "#1287 resolved by itself" }),
+    ];
+    await renderTimeline();
+    const followed = item("Took the status of #1287: Acknowledged · by Ivan Petrov");
+    await expect
+      .element(followed.getByTestId("timeline-text"))
+      .toHaveTextContent("Took the status of #1287: Acknowledged · by Ivan Petrov");
+    await expect.element(followed.getByTestId("timeline-actor")).toHaveTextContent("Muster");
+    const detached = item("Detached from #1287: #1287 resolved by itself");
+    await expect
+      .element(detached.getByRole("link", { name: "#1287" }))
+      .toHaveAttribute("href", "/alert-groups/AG000000001287");
+    expect(detached.getByRole("link").elements()).toHaveLength(1);
+
+    await i18n.changeLanguage("ru");
+    await expect
+      .element(item("Отсоединена от #1287: #1287 закрылась сама").getByTestId("timeline-text"))
+      .toBeVisible();
+    await expect
+      .element(item("Приняла статус #1287: Подтверждена · по команде Ivan Petrov"))
+      .toBeVisible();
   });
 
   test("shows maintenance_started and maintenance_ended with their loudness, the window and the cause, in English and Russian", async () => {

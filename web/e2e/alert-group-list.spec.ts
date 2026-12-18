@@ -7,7 +7,8 @@
 // a view built from filters, a range, a label column and a search is reproduced from its URL in another browser, "#N"
 // finds an Alert Group outside the range, a new Alert Group appears as "1 new" without moving the rows, a changed one
 // updates in place, and a duration shows its absolute start on hover. The badge and the filter "Kept back" mark and
-// list the Alert Groups that a Maintenance window keeps back.
+// list the Alert Groups that a Maintenance window keeps back; the mark "→ #{M}", the count of attached ones and the
+// filter "Attached" mark and list attached and main Alert Groups.
 
 import { expect, test, type Page } from "@playwright/test";
 
@@ -17,11 +18,13 @@ import {
   TEAM_BOB,
   TEAM_SPEC_PASSWORD,
   adminApi,
+  attachThroughApi,
   clearWindows,
   createRoute,
   deleteRoute,
   devClockOffset,
   dropAssignees,
+  dropAttach,
   ensureTeam,
   expectNoHorizontalScroll,
   fakeIntegration,
@@ -31,6 +34,7 @@ import {
   removeIntegration,
   removeTeamsBySlug,
   seedAssignees,
+  seedAttach,
   seedTeamAlerts,
   teamSlugs,
   shot,
@@ -416,6 +420,80 @@ test("the filter Kept back lists only the kept-back Alert Groups, each with its 
     } finally {
       await cleanup.dispose();
     }
+  }
+  expect(csp).toEqual([]);
+});
+
+// Verification step 5 of the story of the Attach pages (C-37.FR-13, AC-12): CheckoutLatencyHigh is attached to
+// PostgresPrimaryDown. The list marks the first with "→ #{M}" and the second with "1 attached"; the filter "Attached"
+// lists with "Only attached" the first alone and with "None attached" the second alone, keeps `attached` in the URL
+// across a reload and in another browser, combines with the tab, and "All" brings both back.
+test("the filter Attached lists only attached or none attached Alert Groups, with the mark or the count, and keeps attached in the URL", async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(150_000);
+  const csp = watchCsp(page);
+  const run = Math.random().toString(36).slice(2, 7);
+  const mainName = `PostgresPrimaryDown${run}`;
+  const attachedName = `CheckoutLatencyHigh${run}`;
+  const seeded = await seedAttach("atl", [
+    { name: mainName, route: "db", severity: "warning" },
+    { name: attachedName, route: "pay", severity: "critical" },
+  ]);
+  const main = seeded[mainName];
+  const attached = seeded[attachedName];
+  expect(main && attached).toBeTruthy();
+  try {
+    await attachThroughApi(attached?.id ?? "", main?.id ?? "");
+    await signInAdmin(page);
+    await page.goto(`/alert-groups?q=${run}`);
+    await expect(groupRow(page, attachedName).getByTestId("attached-mark")).toHaveText(
+      `→ #${main?.number}`,
+    );
+    await expect(groupRow(page, mainName).getByTestId("attached-count")).toHaveText("1 attached");
+
+    const filter = page.getByLabel("Attached", { exact: true });
+    await expect(filter).toHaveValue("");
+    await filter.selectOption({ label: "Only attached" });
+    await expect(page).toHaveURL(/[?&]attached=only(&|$)/);
+    await expect(groupRow(page, attachedName)).toHaveCount(1);
+    await expect(groupRow(page, mainName)).toHaveCount(0);
+    await expect(groupRow(page, attachedName).getByTestId("attached-mark")).toHaveText(
+      `→ #${main?.number}`,
+    );
+    await shot(page, "alert-group-list-attached-only");
+
+    await filter.selectOption({ label: "None attached" });
+    await expect(page).toHaveURL(/[?&]attached=none(&|$)/);
+    await expect(groupRow(page, mainName)).toHaveCount(1);
+    await expect(groupRow(page, attachedName)).toHaveCount(0);
+    await expect(groupRow(page, mainName).getByTestId("attached-count")).toHaveText("1 attached");
+
+    // Kept across a reload, combined with the tab, and reproduced from the address in another browser.
+    await page.reload();
+    await expect(page.getByLabel("Attached", { exact: true })).toHaveValue("none");
+    await expect(groupRow(page, mainName)).toHaveCount(1);
+    await expect(groupRow(page, attachedName)).toHaveCount(0);
+    await page.goto(`/alert-groups?tab=all&attached=only&q=${run}`);
+    await expect(groupRow(page, attachedName)).toHaveCount(1);
+    await expect(groupRow(page, mainName)).toHaveCount(0);
+    const other = await browser.newContext();
+    const copy = await other.newPage();
+    await signInAdmin(copy);
+    await copy.goto(page.url());
+    await expect(copy.getByLabel("Attached", { exact: true })).toHaveValue("only");
+    await expect(groupRow(copy, attachedName)).toHaveCount(1);
+    await expect(groupRow(copy, mainName)).toHaveCount(0);
+    await other.close();
+
+    await page.getByLabel("Attached", { exact: true }).selectOption({ label: "All" });
+    await expect(page).not.toHaveURL(/attached=/);
+    await expect(groupRow(page, mainName)).toHaveCount(1);
+    await expect(groupRow(page, attachedName)).toHaveCount(1);
+    await expectNoHorizontalScroll(page);
+  } finally {
+    await dropAttach("atl");
   }
   expect(csp).toEqual([]);
 });

@@ -6,11 +6,14 @@
 // Unclaimed, Reminders and their answer of C-17 among them —, a "Loud" or, for a lifecycle event, "Quiet" mark and the
 // symbolic Mentions it asked for, and its details: fingerprints, the replaced label, Static label conflicts, the period
 // of Muster's downtime, a Note's text, a delivery error, the Maintenance window that kept the Alert Group back or
-// released it with the cause of its release (C-34.FR-13). Notes, names and errors are untrusted text and show as such.
+// released it with the cause of its release (C-34.FR-13), an Attach or a Detach among them (C-37.FR-7, FR-8). The
+// entries of Attach and Detach link the "#N" of the other Alert Group they name to its page (C-37.FR-12, FR-15).
+// Notes, names and errors are untrusted text and show as such.
 // A delivery entry names its Destination; the Destination's full label (D309) is the text's tooltip and accessible
 // description while the Destinations list shows it.
 
 import { useInfiniteQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import type { TFunction } from "i18next";
 import { BellRingIcon } from "lucide-react";
 import { type ReactNode, useId, useMemo, useState } from "react";
@@ -22,7 +25,6 @@ import {
 } from "../api/gen/endpoints/alert-groups/alert-groups";
 import {
   type AlertGroupRef,
-  type AlertGroupStatus,
   type GetAlertGroupTimelineParams,
   type MaintenanceWindowRef,
   type NullableStatusChangeReason,
@@ -30,6 +32,7 @@ import {
   type TimelineActor,
   type TimelineEntry,
   type TimelineEscalationEntry,
+  type TimelineStatusEntry,
   type TimelineSystemEntry,
   type Transport,
   type UserRef,
@@ -316,13 +319,7 @@ export function entryText(
         case "attached":
         case "status_followed":
         case "detached":
-          return attachedText(
-            t,
-            entry.event,
-            entry.main_alert_group ?? null,
-            entry.to_status,
-            reason,
-          );
+          return attachedText(t, { ...entry, event: entry.event }, reason);
         default:
           return t("timeline.events.other");
       }
@@ -463,32 +460,52 @@ export function entryText(
 }
 
 /**
- * The status entries of Attach and Detach (C-37.FR-15): "Attached to #1287", "Took the status of #1287:
- * Acknowledged", "Detached from #1287"; once the main Alert Group is gone, the same without its number.
+ * The status entries of Attach and Detach (C-37.FR-5, FR-6, FR-15): "Attached to #1287", "Took the status of #1287:
+ * Acknowledged · by Ivan Petrov", naming the person whose Command on the main Alert Group it followed, and "Detached
+ * from #1287", or "Detached from #1287: #1287 resolved by itself" when the system detached it with that reason, as the
+ * Thread reply says; once the main Alert Group is gone, the same without its number.
  */
 function attachedText(
   t: TFunction,
-  event: "attached" | "status_followed" | "detached",
-  main: AlertGroupRef | null,
-  to: AlertGroupStatus | undefined,
+  entry: Pick<
+    TimelineStatusEntry,
+    "main_alert_group" | "to_status" | "caused_by" | "actor" | "reason"
+  > & { event: "attached" | "status_followed" | "detached" },
   reason: string | null,
 ): string {
-  switch (event) {
+  const main = entry.main_alert_group ?? null;
+  switch (entry.event) {
     case "attached":
       return main === null
         ? t("timeline.attach.attachedUnknown")
         : t("timeline.attach.attached", { number: main.number });
-    case "detached":
-      return main === null
-        ? t("timeline.attach.detachedUnknown")
+    case "detached": {
+      const bySystem = entry.actor.kind === "system" && Boolean(entry.reason);
+      if (main === null) {
+        return bySystem
+          ? t("timeline.attach.detachedUnknownBySystem")
+          : t("timeline.attach.detachedUnknown");
+      }
+      return bySystem
+        ? t("timeline.attach.detachedBySystem", { number: main.number })
         : t("timeline.attach.detached", { number: main.number });
+    }
     default: {
-      const label = to === undefined ? "" : statusLabel(t, to);
+      const label = entry.to_status === undefined ? "" : statusLabel(t, entry.to_status);
       const status =
         reason === null ? label : t("timeline.attach.statusWithReason", { status: label, reason });
+      const cause = entry.caused_by ?? null;
+      if (cause === null) {
+        return main === null
+          ? t("timeline.attach.statusFollowedUnknown", { status })
+          : t("timeline.attach.statusFollowed", { number: main.number, status });
+      }
+      const name = cause.deactivated
+        ? t("alertGroups.deactivated", { name: cause.name })
+        : cause.name;
       return main === null
-        ? t("timeline.attach.statusFollowedUnknown", { status })
-        : t("timeline.attach.statusFollowed", { number: main.number, status });
+        ? t("timeline.attach.statusFollowedUnknownBy", { status, name })
+        : t("timeline.attach.statusFollowedBy", { number: main.number, status, name });
     }
   }
 }
@@ -533,6 +550,50 @@ function maintenanceEndedText(
     default:
       return why(String(cause));
   }
+}
+
+/**
+ * The other Alert Group an entry of Attach or Detach names (C-37.FR-15): the main Alert Group of attached,
+ * status_followed and detached, the attached one of alert_group_attached and alert_group_detached; none once retention
+ * deleted it.
+ */
+export function namedAlertGroup(entry: TimelineEntry): AlertGroupRef | undefined {
+  if (
+    entry.kind === "status" &&
+    (entry.event === "attached" || entry.event === "status_followed" || entry.event === "detached")
+  ) {
+    return entry.main_alert_group ?? undefined;
+  }
+  if (
+    entry.kind === "system" &&
+    (entry.system_event === "alert_group_attached" || entry.system_event === "alert_group_detached")
+  ) {
+    return entry.attached_alert_group ?? undefined;
+  }
+  return undefined;
+}
+
+/** The text of an entry with the "#N" of the Alert Group it names as a link to its page. */
+function LinkedText({ text, named }: { text: string; named: AlertGroupRef | undefined }) {
+  const mark = named === undefined ? "" : `#${named.number}`;
+  const at = mark === "" ? -1 : text.indexOf(mark);
+  if (named === undefined || at < 0) {
+    return <>{text}</>;
+  }
+  return (
+    <>
+      {text.slice(0, at)}
+      <Link
+        to="/alert-groups/$alertGroupId"
+        params={{ alertGroupId: named.id }}
+        className="text-primary underline-offset-4 hover:underline focus-visible:underline"
+        data-testid="timeline-alert-group-link"
+      >
+        {mark}
+      </Link>
+      {text.slice(at + mark.length)}
+    </>
+  );
 }
 
 /** The Maintenance window a maintenance_started or maintenance_ended names: "Team payments, 14:00 – 14:30". */
@@ -765,7 +826,10 @@ export function TimelineItem({
         title={label}
         aria-describedby={label === undefined ? undefined : descriptionId}
       >
-        {entryText(t, entry, dateTime, i18n.language)}
+        <LinkedText
+          text={entryText(t, entry, dateTime, i18n.language)}
+          named={namedAlertGroup(entry)}
+        />
       </p>
       {label !== undefined && (
         <span id={descriptionId} hidden>

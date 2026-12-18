@@ -31,11 +31,14 @@ files_touched:
   - web/src/lib/alert-group-search.ts
   - web/src/lib/commands.ts
   - web/src/test/fixtures/alert-groups.ts
+  - web/vitest.config.ts
   - web/src/locales/en.json
   - web/src/locales/ru.json
   - web/e2e/support.ts
   - web/e2e/attach-detach.spec.ts
   - web/e2e/alert-group-list.spec.ts
+  - web/e2e/commands.spec.ts
+  - web/e2e/commands-phone.spec.ts
   - web/e2e/phone-width.spec.ts
   - design/prd/l1/reference.md
 acceptance:
@@ -75,19 +78,33 @@ issue: 814
   `attached_to` and the text search, `getAlertGroup` (`attached_to`, `attached_count`, `resolved_with`,
   `allowed_commands`, `escalation_chains`, `severity_level`), `listAlertGroupAlerts` with `alert_group` on its items,
   `listAlertGroupTimeline`.
-- **Components**: `attach-dialog.tsx` — the dialog for one Alert Group and, with a list of ids, for the bulk bar: the
-  search by number or title over `listAlertGroups` limited to open, not attached Alert Groups other than the ones being
-  attached, the preview of what changes (the main Alert Group's status, the running chains of the Alert Group from its
-  read, and the critical warning when its `severity_level` is critical and the main one's is not), and the refusals of S-202
-  shown at the field; `attached-alert-groups.tsx` — the section with Detach per row; `alert-group-notices.tsx` — the
-  notice of an attached Alert Group, with the link and Detach; `alert-group-header.tsx` — "Resolved with #{M}" and the
-  mark; `command-buttons.tsx` — "Attach to #…" and "Detach" by `allowed_commands`, and on an attached Alert Group only
-  Add Note; `alert-group-alerts.tsx` — own Alerts then those of each attached one under its number;
-  `alert-group-table.tsx` — the mark and the count; `alert-group-filters.tsx` and `lib/alert-group-search.ts` — the
-  filter `attached` (`any`, `only`, `none`) in the URL; `bulk-actions-bar.tsx` and `bulk-result-dialog.tsx` — the
-  bulk Attach and its outcomes; `timeline.tsx` — the main Alert Group of an entry as a link, and the texts of the
-  causes `attached` and `detached` of `maintenance_ended` (S-204) beside the seven of S-195, in both locale files.
-- **Routes**: the two Alert Group routes gain the parts above; no new route.
+- **Components**: `attach-dialog.tsx` — the dialog for one Alert Group and, with the selected rows, for the bulk bar:
+  the search by number or title over `listAlertGroups` limited to open, not attached Alert Groups (`attached=none`)
+  other than the ones being attached and those already at `alert_group.attach_max` — a number typed alone, `1287` or `#1287`, is sent as `number` with the three
+  open statuses, since `q` takes only `#N` for a number and `number` alone ignores the default status, and other text as
+  `q` —, the preview of what changes (the main Alert Group's status, the running chains of the Alert Group from its
+  read, and the critical warning when its `severity_level` is critical and the main one's is not), and the refusals of
+  S-202 shown at the field. Offer the next page even if the selection excludes the whole first page. Clear
+  the choice on a new search and use only a still eligible choice after a refresh. On
+  `attachment_upgrade_in_progress` (S-206), explain when to retry single or bulk Attach and keep the selection.
+  Read missing attachment fields from older replicas as no attachment. Refresh candidates on live changes and
+  after a refusal. Keep the dialog open during submission. For bulk Attach show the effects on eligible rows
+  in request order up to the limit, and send the whole selection. On `main_is_attached` read the chosen
+  Alert Group again once to name its main Alert Group in each refusal.
+  The section in `attached-alert-groups.tsx` offers Detach per row; `alert-group-notices.tsx` —
+  the notice of an attached Alert Group, with the link and Detach; `alert-group-header.tsx` — "Resolved with #{M}" and
+  the mark; `command-buttons.tsx` — "Attach to #…" by `allowed_commands` in the bar of the page and in the "…" menu of
+  a list row, and "Detach" in that menu; on an attached Alert Group's page the bar offers no button, since its only
+  Commands are Detach, in the notice, and Add Note, in the Note box, so that the page has one "Detach";
+  `alert-group-alerts.tsx` — own Alerts then those of each attached one under its number; `alert-group-table.tsx` —
+  the mark and the count; `alert-group-filters.tsx` and `lib/alert-group-search.ts` — the filter `attached` (`any`,
+  `only`, `none`) in the URL; `bulk-actions-bar.tsx` and `bulk-result-dialog.tsx` — the bulk Attach and its outcomes;
+  a `BulkCommandItem` carries no `related_alert_group`, so a refusal `alert_group_attached` names the main Alert Group
+  of the refused one read again after the command, as a skipped Acknowledge names the Owner read again;
+  `timeline.tsx` — the main Alert Group of an entry as a link, and the texts of the causes `attached` and `detached`
+  of `maintenance_ended`, which S-204 shows as they are, beside those of C-34, in both locale files.
+- **Routes**: the two Alert Group routes gain the parts above; no new route. The list lets a person who holds
+  `alert-groups:attach` alone select rows, and gives the bar the selected rows for the dialog's preview.
 - **Documentation links**: none here; the page they name does not exist until S-208, and `docslinkcheck` fails on an
   entry whose page is missing, so S-208 adds `page.attach_detach` and the links from the dialog and the notice.
 - **Texts** (EN / RU; `en.json` and `ru.json` are the real files; a missing key fails CI): "Attach to #…" / «Присоединить
@@ -100,7 +117,9 @@ issue: 814
   stop." / «#{N} критическая, а #{M} нет: её цепочки эскалации для критических останавливаются.»; the preview lines for
   the status it will take and the chains that stop, with the Russian plurals.
 - **Reference** (`design/prd/l1/reference.md`): the notice joins "Banners, warnings and notices" with its texts, as the
-  PRD asks the implementing story to do.
+  PRD asks the implementing story to do. `alert-group-notices.test.tsx` reads the table through Vitest's `readFile`,
+  which may read only what `server.fs.allow` of `web/vitest.config.ts` names: the file is added there, as the SPA's
+  root, where Vitest reads by default, does not hold it.
 - **Permissions**: `alert-groups:attach` shows the command, the section's Detach and the bulk control; a Viewer sees none.
 - **Fixture** (`web/src/test/fixtures/alert-groups.ts`): builders for an attached Alert Group and a main one.
 
@@ -118,7 +137,8 @@ issue: 814
 ## Verification
 
 Playwright against `make dev` (as `web/e2e/support.ts` sets it up), in English and then Russian; the 360 px runs use
-`phone-width.spec.ts`'s viewport.
+`phone-width.spec.ts`'s viewport. Check the full command bar in `commands.spec.ts` and `commands-phone.spec.ts`
+in both languages. Include Attach after the other buttons on an eligible open Alert Group.
 
 1. Sign in as Ivan (Responder). Webhooks create `#1287 PostgresPrimaryDown` (warning) and `#1288 CheckoutLatencyHigh`
    (critical) with a chain on the Route of `#1288`. Open `#1288`. Expect the command "Attach to #…".

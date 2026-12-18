@@ -155,16 +155,16 @@ test("acknowledge, take over, snooze with no end, resolve with a Note and unreso
   const g1 = await groupOf("c1");
   await signInAdmin(page);
 
-  // 1. A firing Alert Group offers Acknowledge, Resolve and Snooze; Acknowledge makes the Admin its Owner.
+  // 1. A firing Alert Group offers Acknowledge, Resolve, Snooze and Attach. Acknowledge makes the Admin its Owner.
   await page.goto(`/alert-groups/${g1.id}`);
   await expect(page.getByTestId("alert-group-status")).toHaveText("Firing");
-  await expect(buttons(page)).toHaveText(["Acknowledge", "Resolve", "Snooze"]);
+  await expect(buttons(page)).toHaveText(["Acknowledge", "Resolve", "Snooze", "Attach to #…"]);
   await expect(page.getByTestId("note-box")).toBeVisible();
   await shot(page, "commands-firing");
   await page.getByRole("button", { name: "Acknowledge", exact: true }).click();
   await expect(page.getByTestId("alert-group-owner")).toHaveText("Owner: admin");
   await expect(page.getByTestId("alert-group-status")).toHaveText("Acknowledged");
-  await expect(buttons(page)).toHaveText(["Unacknowledge", "Resolve", "Snooze"]);
+  await expect(buttons(page)).toHaveText(["Unacknowledge", "Resolve", "Snooze", "Attach to #…"]);
   await shot(page, "commands-acknowledged");
 
   // 2. Bob sees "Take over from admin" and takes it over without a confirmation.
@@ -206,7 +206,13 @@ test("acknowledge, take over, snooze with no end, resolve with a Note and unreso
   await expect(dialog).toHaveCount(0);
   await expect(page.getByTestId("alert-group-snooze")).toHaveText("Snoozed with no end");
   await expect(page.getByTestId("alert-group-snoozed-by")).toHaveText("Snoozed by admin");
-  await expect(buttons(page)).toHaveText(["Acknowledge", "Resolve", "Snooze", "Unsnooze"]);
+  await expect(buttons(page)).toHaveText([
+    "Acknowledge",
+    "Resolve",
+    "Snooze",
+    "Unsnooze",
+    "Attach to #…",
+  ]);
   await shot(page, "commands-snoozed");
 
   // 4. Resolve with a Note: the Note shows in the Timeline with its author and Transport; then Unresolve.
@@ -520,7 +526,12 @@ test("the Commands, the dialogs and the Note box in Russian", async ({ page }) =
   await expect(page.getByRole("navigation", { name: "Основная" })).toBeVisible();
   const g1 = await groupOf("c1");
   await page.goto(`/alert-groups/${g1.id}`);
-  await expect(buttons(page)).toHaveText(["Подтвердить", "Закрыть", "Отложить"]);
+  await expect(buttons(page)).toHaveText([
+    "Подтвердить",
+    "Закрыть",
+    "Отложить",
+    "Присоединить к #…",
+  ]);
   await expect(page.getByRole("heading", { name: "Добавить заметку" })).toBeVisible();
   await page.getByRole("button", { name: "Отложить", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: `Отложить #${g1.number}` });
