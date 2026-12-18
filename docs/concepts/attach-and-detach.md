@@ -126,8 +126,9 @@ curl --fail-with-body -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: ap
   --data "{\"main_alert_group_id\":\"$MAIN\"}" "$MUSTER/api/v1/alert-groups/$ATTACHED/attach"
 
 curl --fail-with-body -sS -H "Authorization: Bearer $TOKEN" \
-  "$MUSTER/api/v1/alert-groups?attached_to=$MAIN"
+  "$MUSTER/api/v1/alert-groups?attached_to=$MAIN&limit=100"
 ```
 
 The first request (`attachAlertGroup`) returns `200` with `alert_group.attached_to.id` set to `MAIN`. The second
-(`listAlertGroups`) lists the Alert Groups currently attached to `MAIN` in `items`, including `ATTACHED`.
+(`listAlertGroups`) requests up to 100 items so the entire list of Alert Groups currently attached to `MAIN`
+fits on one page. Check `items` for `ATTACHED`.

@@ -125,7 +125,8 @@ One `POST` per lifecycle event, with the version 1 body as `application/json`:
     "url": "https://muster.example.org/alert-groups/AGK7M3QX9P2RTA",
     "teams": [{ "id": "TM4D7K2Q9X1VBN", "name": "Payments", "slug": "payments" }],
     "assignees": [],
-    "kept_back": false
+    "kept_back": false,
+    "attached_to": null
   },
   "alerts": [
     {
