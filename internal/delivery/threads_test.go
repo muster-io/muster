@@ -214,8 +214,8 @@ func TestReplyOutcomes(t *testing.T) {
 	}
 	e.w.Adapters[delivery.TypeMattermost] = e.rec
 	e.business.Set(rp.next)
-	for _, q := range []string{"GetLeasedReply", "TakeTokens", "RescheduleReply", "RenewReplyLease", "RecordReplySent",
-		"RecordReplyRetry", "HoldBucket"} {
+	for _, q := range []string{"GetLeasedReply", "TakeTokens", "RescheduleReply", "RenewReplyLease",
+		"RenewHeldReplyLease", "RecordReplySent", "RecordReplyRetry", "HoldBucket"} {
 		if q == "RescheduleReply" {
 			e.db.buckets[bucketKey{"destination", destMM}] = &fakeBucket{tokens: 0, refilled: e.business.Now()}
 			e.db.dests[destMM].limit = 1
@@ -522,6 +522,20 @@ func TestRepliesOfAnAttachedAlertGroup(t *testing.T) {
 	e.round(t)
 	if len(e.replies()) != 0 || last.state != "dropped" || last.owner != "" {
 		t.Errorf("the retried drop: %+v, %s", last, callMethods(e.rec.Calls()))
+	}
+}
+
+// TestAttachAfterReplyPreparation is C-37.FR-7 even when a Detach follows the Attach before the call's turn.
+func TestAttachAfterReplyPreparation(t *testing.T) {
+	e := published(t)
+	e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, reminder(2))
+	finish := e.w.PrepareCall(t, orgID, true)
+	e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+		attachEvent(3, groups.EventAttached))
+	e.renderAttach(t, e.group(groups.StatusFiring, "a"), true, false, false, attachEvent(4, groups.EventDetached))
+	finish()
+	if r := e.db.replies[0]; r.state != "dropped" || len(e.rec.Calls()) != 0 {
+		t.Fatalf("the prepared Reminder after a Detach: %s, %s", r.state, callMethods(e.rec.Calls()))
 	}
 }
 

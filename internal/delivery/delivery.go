@@ -436,6 +436,7 @@ type queries interface {
 	ClaimDueDeliveriesPastBroken(ctx context.Context, arg dbgen.ClaimDueDeliveriesPastBrokenParams) (
 		[]dbgen.ClaimDueDeliveriesPastBrokenRow, error)
 	GetLeasedDelivery(ctx context.Context, arg dbgen.GetLeasedDeliveryParams) (dbgen.GetLeasedDeliveryRow, error)
+	GetPublicationState(ctx context.Context, arg dbgen.GetPublicationStateParams) (dbgen.GetPublicationStateRow, error)
 	RenewDeliveryLease(ctx context.Context, arg dbgen.RenewDeliveryLeaseParams) error
 	RenewHeldDeliveryLease(ctx context.Context, arg dbgen.RenewHeldDeliveryLeaseParams) (int64, error)
 	MarkDelivered(ctx context.Context, arg dbgen.MarkDeliveredParams) error

@@ -419,6 +419,20 @@ func TestAttachMessages(t *testing.T) {
 		}
 	})
 
+	t.Run("a single test from the attached alert group", func(t *testing.T) {
+		e := e.on(t)
+		result := e.destTest(e.mmDest, fmt.Sprintf(`{"kind":"alert_group","alert_group_id":%q}`, ga))
+		if got := classes(result); got != "message:none,press:none" {
+			t.Fatalf("test steps %s", got)
+		}
+		posts := e.posts()
+		a := posts[len(posts)-1].attachment(t)
+		if !strings.HasPrefix(a.Title, "🧪 Test message · ") || len(a.Actions) == 0 {
+			t.Error("the single test lost the test mark or its buttons")
+		}
+		e.mmPost(attRoot.ID, linked(line, gm))
+	})
+
 	t.Run("presses on the main alert group", func(t *testing.T) {
 		e := e.on(t)
 		edits := len(e.calls(http.MethodPut, "/api/v4/posts/"+attRoot.ID+"/patch"))

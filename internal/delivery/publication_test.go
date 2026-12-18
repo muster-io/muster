@@ -676,6 +676,62 @@ func TestAttachedPublication(t *testing.T) {
 	}
 }
 
+// TestAttachedTemplatePublication is C-37.FR-7 and C-15.FR-3. A template request has no rendered line that could
+// tell the worker its Alert Group is attached. The Loud creation and a recovery must both leave it Quiet.
+func TestAttachedTemplatePublication(t *testing.T) {
+	for _, name := range []string{"pending", "recovery", "prepared"} {
+		t.Run(name, func(t *testing.T) {
+			e := webhookEnv(t)
+			m := &fakeMentioner{}
+			e.w.Mentions = m
+			e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
+			d := e.only(t)
+			var finish func()
+			switch name {
+			case "recovery":
+				e.breakDest(destWH, "503")
+			case "prepared":
+				finish = e.w.PrepareCall(t, orgID, false)
+				m.reqs = nil
+			}
+			e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+				attachEvent(2, groups.EventAttached))
+			if finish != nil {
+				finish()
+				if len(e.rec.Calls()) != 0 || d.started != nil || d.owner != "" {
+					t.Fatalf("the prepared Publication: %s, %+v", callMethods(e.rec.Calls()), d)
+				}
+			}
+			e.business.Advance(delivery.BrokenProbeInterval)
+			e.round(t)
+			if p := e.publications(); len(p) != 1 || p[0].Webhook == nil || p[0].Loudness != groups.Quiet ||
+				len(p[0].Mentions) != 0 || len(p[0].Targets) != 0 || len(m.reqs) != 0 {
+				t.Errorf("the create request %+v, Mention requests %+v", p, m.reqs)
+			}
+		})
+	}
+}
+
+// A Publication prepared before the window never reached the messenger, so the release can still mark it
+// (C-34.FR-18). A started Publication would instead be treated as in flight.
+func TestWindowAfterPublicationPreparation(t *testing.T) {
+	e, d := pending(t)
+	finish := e.w.PrepareCall(t, orgID, false)
+	g := e.group(groups.StatusFiring, "a")
+	e.renderKeptBack(t, g, nil, maintenanceStarted(2))
+	finish()
+	if len(e.rec.Calls()) != 0 || d.started != nil || d.owner != "" || !d.heldMaintenance || !d.next.Equal(infinity) {
+		t.Fatalf("the prepared Publication: %s, %+v", callMethods(e.rec.Calls()), d)
+	}
+	e.releaseKeptBack(g)
+	e.enqueue(t, g, groups.System, endedEvent(3, g.Status, groups.CauseWindowEnded))
+	e.round(t)
+	if calls := e.rec.Calls(); callMethods(calls) != "publish" || d.possibleDuplicate ||
+		!strings.Contains(textOf(calls[0]), releasedMarkText(groups.CauseWindowEnded)) {
+		t.Errorf("at release: %s, %+v", callMethods(calls), d)
+	}
+}
+
 // TestReleaseOfAnAttachedAlertGroup is C-37.FR-7 and C-37.AC-13 at the release: an attached Alert Group kept back with
 // its main Alert Group and never published is published, when its main Alert Group stops being kept back, as its line,
 // Quietly — its maintenance_ended is Quiet as every event of an attached Alert Group — while the line of one published

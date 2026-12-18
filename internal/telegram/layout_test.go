@@ -471,3 +471,14 @@ func TestCompactRootMessage(t *testing.T) {
 		t.Errorf("one alert\n%s", got)
 	}
 }
+
+func TestAttachedTitleLimit(t *testing.T) {
+	const url = "https://muster.example.org/alert-groups/AGMAIN00000001"
+	m := messages.Message{Kind: messages.KindRoot, Language: "en", Attached: true,
+		Links: []messages.Link{{Text: "Attached to #1287 " + strings.Repeat("<&", 1800), URL: url}}}
+	got := fit(m, writer{}, "", LengthLimit)
+	if length(got) > LengthLimit || !strings.HasPrefix(got, `<a href="`+url+`">Attached to #1287 &lt;&amp;`) ||
+		!strings.HasSuffix(got, "…</a>") {
+		t.Errorf("attached link: length %d, %.140s", length(got), got)
+	}
+}

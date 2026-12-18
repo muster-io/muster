@@ -45,11 +45,11 @@ func (*windowedRecorder) FinalKey(d delivery.Destination, deliveryID int64) stri
 	return fmt.Sprintf("final-%s-%d", d.PublicID, deliveryID)
 }
 
-// set declares the window: length, or none when ok is false (edits never expire, or info cannot be read).
-func (r *windowedRecorder) set(length time.Duration, ok bool) {
+// clearWindow simulates a bridge declaring no edit window or an unavailable info response.
+func (r *windowedRecorder) clearWindow() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.max, r.ok = length, ok
+	r.max, r.ok = 0, false
 }
 
 // Reads is how many times the window was read.
@@ -161,7 +161,7 @@ func TestEditWindowBoundary(t *testing.T) {
 // that cannot be read, an hour-old Root message is edited as usual.
 func TestEditWindowNever(t *testing.T) {
 	e, d, w := publishedWindowed(t)
-	w.set(0, false)
+	w.clearWindow()
 	e.business.Set(business0.Add(time.Hour))
 	e.acknowledged(t, 2)
 	e.round(t)
@@ -446,6 +446,125 @@ func TestAttachedLinePastWindow(t *testing.T) {
 	e.round(t)
 	if len(e.rec.Calls()) != 0 || !d.pastEditWindow {
 		t.Errorf("a change that keeps the status %s, %+v", callMethods(e.rec.Calls()), d)
+	}
+}
+
+// TestKeptBackLinePastWindow is C-37.FR-7 with FR-10. Past the window even the Quiet republication and its
+// pointer wait for release. The Attach leaves the status alone and the line can change while the hold lasts.
+func TestKeptBackLinePastWindow(t *testing.T) {
+	for _, name := range []string{"same status", "line changed", "prepared", "refused edit"} {
+		t.Run(name, func(t *testing.T) {
+			e, d, w := publishedWindowed(t)
+			e.business.Advance(11 * time.Minute)
+			var finish func()
+			switch name {
+			case "prepared":
+				e.acknowledged(t, 2)
+				finish = e.w.PrepareCall(t, orgID, false)
+			case "refused edit":
+				w.clearWindow()
+				e.rec.Script(deliverytest.MethodUpdate, deliverytest.Failure(delivery.OutcomeEditWindowClosed, ""))
+			}
+			g := e.group(groups.StatusFiring, "Attached to #1 main")
+			g.FirstPublishedAt = at(business0)
+			e.renderAttach(t, g, true, true, false, attachEvent(3, groups.EventAttached), maintenanceStarted(4))
+			if finish != nil {
+				finish()
+			}
+			if name == "refused edit" {
+				e.round(t)
+				if calls := e.rec.Calls(); callMethods(calls) != "update" {
+					t.Fatalf("the edit: %s", callMethods(calls))
+				}
+				e.rec.Reset()
+			}
+			e.round(t)
+			if name == "line changed" {
+				g = e.group(groups.StatusAcknowledged, "Attached to #1 renamed")
+				g.FirstPublishedAt = at(business0)
+				e.renderAttach(t, g, true, true, false, attachEvent(5, groups.EventStatusFollowed))
+				e.round(t)
+			}
+			if len(e.rec.Calls()) != 0 || !d.pastEditWindow || !d.heldMaintenance || !d.next.Equal(infinity) ||
+				d.restarted != nil || d.owner != "" {
+				t.Fatalf("kept back: %s, %+v", callMethods(e.rec.Calls()), d)
+			}
+			w.clearWindow() // The message stays past its window even when info becomes unavailable.
+			e.releaseKeptBack(g)
+			ev := endedEvent(6, g.Status, groups.CauseWindowEnded)
+			ev.Loudness, ev.Mentions = groups.Quiet, nil
+			if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System,
+				Events: []groups.Recorded{ev}, Attached: true, Released: releasedOf(g, []groups.Recorded{ev})}); err != nil {
+				t.Fatal(err)
+			}
+			e.rec.Script(deliverytest.MethodPublish, publishedAs("m2", "t-2"))
+			e.round(t)
+			calls := e.rec.Calls()
+			if callMethods(calls) != "publish,reply" || calls[0].Loudness != groups.Quiet ||
+				!strings.Contains(textOf(calls[0]), g.Title) || strings.Contains(textOf(calls[0]), markText) ||
+				calls[1].Root.MessageID != "m1" || d.state != "delivered" || d.pastEditWindow || d.heldMaintenance {
+				t.Errorf("at release: %s, %+v", callMethods(calls), d)
+			}
+		})
+	}
+}
+
+// The bridge has accepted the new message when the window starts. Record the Publication and drop its pointer.
+func TestWindowDuringRepublication(t *testing.T) {
+	e, d, _ := publishedWindowed(t)
+	e.business.Advance(11 * time.Minute)
+	e.acknowledged(t, 2)
+	answer := publishedAs("m2", "t-2")
+	answer.Then = func() {
+		if err := e.keepBackNow(t.Context(), e.group(groups.StatusAcknowledged, "a")); err != nil {
+			t.Error(err)
+		}
+	}
+	e.rec.Script(deliverytest.MethodPublish, answer)
+	e.round(t)
+	if calls := e.rec.Calls(); callMethods(calls) != "publish" || *d.messageID != "m2" || len(e.db.events) != 1 ||
+		!strings.Contains(string(e.db.events[0].Detail), `"pointer":"dropped"`) || e.db.events[0].ErrorClass.Valid {
+		t.Fatalf("the republication: %s, events %+v", callMethods(calls), e.db.events)
+	}
+	e.round(t)
+	if calls := e.rec.Calls(); callMethods(calls) != "publish,update" || !strings.Contains(textOf(calls[1]), markText) {
+		t.Errorf("the edit within the new window: %s", callMethods(calls))
+	}
+}
+
+// A final edit that needs a new message waits too. ReleaseMaintenance reaches every delivery even after the
+// Destination left the Route, including a republication whose answer was lost (C-22.FR-6, FR-9).
+func TestReleaseOfFinalReplyPastWindow(t *testing.T) {
+	for _, name := range []string{"final reply", "lost answer"} {
+		t.Run(name, func(t *testing.T) {
+			start := business0.Add(11 * time.Minute)
+			e, d, _ := publishedWindowed(t)
+			e.business.Set(start)
+			want := "reply"
+			if name == "lost answer" {
+				e, d, _ = startedRepublication(t, start, publishedAs("m2", "t-2"))
+				e.business.Set(d.next)
+				want = "publish,reply"
+			}
+			e.rec.Reset()
+			g := e.group(groups.StatusAcknowledged, "a")
+			g.FirstPublishedAt = at(business0)
+			e.renderKeptBack(t, g, nil, maintenanceStarted(3))
+			e.db.routeDests[routeID] = nil
+			e.changed(t, routeID, nil, []int64{destMM})
+			e.round(t)
+			if calls := e.rec.Calls(); len(calls) != 0 || !d.heldMaintenance || !d.desiredRetire ||
+				(name == "lost answer" && (d.restarted == nil || !d.restarted.Equal(start))) {
+				t.Fatalf("the final edit while kept back: %s, %+v", callMethods(calls), d)
+			}
+			e.releaseKeptBack(g)
+			e.enqueue(t, g, groups.System, endedEvent(4, g.Status, groups.CauseWindowEnded))
+			e.round(t)
+			if calls := e.rec.Calls(); callMethods(calls) != want || d.state != "retired" ||
+				d.heldMaintenance || d.restarted != nil {
+				t.Errorf("at release: %s, %+v", callMethods(calls), d)
+			}
+		})
 	}
 }
 
@@ -791,7 +910,7 @@ func TestRepublicationAnswerLost(t *testing.T) {
 
 	// A started republication is not edited or skipped when the window cannot be read: it is not read at all.
 	e, d, w = startedRepublication(t, start, replayedAs("m2"))
-	w.set(0, false)
+	w.clearWindow()
 	e.business.Set(d.next)
 	e.round(t)
 	if callMethods(e.rec.Calls()) != "publish,publish,reply" || w.Reads() != 1 {

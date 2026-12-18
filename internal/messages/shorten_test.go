@@ -228,3 +228,21 @@ func TestCuttable(t *testing.T) {
 		t.Errorf("fit %+v", f.Cut)
 	}
 }
+
+func TestShortenAttachedTitle(t *testing.T) {
+	r := newRenderer(t)
+	src := source("firing", 2)
+	src.AttachedTo = &MainRef{PublicID: "AGMAIN00000001", Number: 1287,
+		Title: "Down\r\nnow\u2028" + strings.Repeat("<&ёж", 600)}
+	for _, markup := range []Markup{MarkupMarkdown, MarkupHTML, MarkupMrkdwn, MarkupPlain, MarkupCommonMark} {
+		m := r.Root(src, markup).Message
+		original := Layout(m, markup)
+		short, changed := Shorten(m, 500, markup)
+		out := Layout(short, markup)
+		if !changed || Length(short, markup) > 500 || len(short.Links) != 1 || len(short.Buttons) != 0 ||
+			!strings.Contains(out, "1287 Down now ") || !strings.Contains(out, "…") ||
+			!strings.Contains(out, "/alert-groups/AGMAIN00000001") || Layout(m, markup) != original {
+			t.Errorf("%s: shortened to %d characters, %.150s", markup, Length(short, markup), out)
+		}
+	}
+}

@@ -847,7 +847,24 @@ func (f *fakeDB) GetLeasedDelivery(_ context.Context, arg dbgen.GetLeasedDeliver
 	out.AlertGroupPublicID, out.Number, out.GroupStatus, out.GroupCreatedAt, out.GroupResolvedAt = g.publicID,
 		g.number, g.status, g.created, tz(g.resolvedAt)
 	out.GroupUnpublished, out.GroupKeptBack = !g.published, g.keptBack
+	out.AttachedToID = pgtype.Int8{Int64: 1, Valid: g.attached}
 	return out, nil
+}
+
+func (f *fakeDB) GetPublicationState(_ context.Context, arg dbgen.GetPublicationStateParams) (
+	dbgen.GetPublicationStateRow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("GetPublicationState"); err != nil {
+		return dbgen.GetPublicationStateRow{}, err
+	}
+	d := f.delivery(arg.ID)
+	if d == nil || d.owner != arg.Owner || !d.until.After(arg.Now) {
+		return dbgen.GetPublicationStateRow{}, pgx.ErrNoRows
+	}
+	g := f.groups[d.group]
+	return dbgen.GetPublicationStateRow{AttachedToID: pgtype.Int8{Int64: 1, Valid: g.attached},
+		KeptBack: g.keptBack || d.heldMaintenance}, nil
 }
 
 // HoldLeased reads kept_back of the Alert Group as it is when it runs, as the query does under its lock, and holds the
@@ -865,6 +882,7 @@ func (f *fakeDB) HoldLeased(_ context.Context, arg dbgen.HoldLeasedParams) (bool
 	g := f.groups[arg.AlertGroupID]
 	kept := g != nil && g.keptBack
 	d.heldMaintenance, d.owner, d.until, d.updated = kept, "", time.Time{}, arg.Now
+	d.pastEditWindow = d.pastEditWindow || arg.PastEditWindow
 	switch {
 	case kept:
 		d.next = infinity
@@ -2230,7 +2248,8 @@ func (f *fakeDB) RecoverPublished(_ context.Context, arg dbgen.RecoverPublishedP
 		return err
 	}
 	for _, d := range f.deliveries {
-		if d.dest == arg.DestinationID && d.state == "pending" && d.publishedAt != nil && d.heldBy == 0 {
+		if d.dest == arg.DestinationID && d.state == "pending" && d.publishedAt != nil && d.heldBy == 0 &&
+			!d.heldMaintenance {
 			d.next, d.updated = arg.Now, arg.Now
 		}
 	}
@@ -3118,7 +3137,7 @@ func TestLeaseLost(t *testing.T) {
 func TestWorkerFailures(t *testing.T) {
 	for _, q := range []string{"GetLeasedDelivery", "MarkDelivered", "TakeTokens", "EnsureBuckets", "RenewDeliveryLease",
 		"RescheduleDelivery", "StartPublication", "RecordDelivered", "InsertDeliveryEvent", "RecordDeliveryRetry",
-		"HoldBucket"} {
+		"HoldBucket", "GetPublicationState"} {
 		t.Run(q, func(t *testing.T) {
 			e := newEnv(t)
 			e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())

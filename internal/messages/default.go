@@ -86,7 +86,8 @@ func (r *Renderer) frame(src *Source, lang string, sign bool, layout LayoutSetti
 func (r *Renderer) attachedLine(src *Source, lang string, markup Markup) Message {
 	m := src.AttachedTo
 	number := strconv.FormatInt(m.Number, 10)
-	line := T(lang, "notice.attachedTo", Args{"number": number, "title": Value(m.Title)})
+	title := strings.Join(strings.Fields(Value(m.Title)), " ")
+	line := T(lang, "notice.attachedTo", Args{"number": number, "title": title})
 	if markup != MarkupCommonMark {
 		return Message{Kind: KindRoot, Language: lang, TimeZone: src.TimeZone,
 			Links: []Link{{Text: line, URL: r.GroupURL(m.PublicID)}}, Buttons: []Button{}, Attached: true}

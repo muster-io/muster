@@ -197,8 +197,8 @@ func TestIntegrationEndedPages(t *testing.T) {
 	})
 }
 
-// TestIntegrationAttachDropsReplies is C-37.FR-7 and FR-10 on PostgreSQL. Attach and Detach twice before the worker
-// can claim a reply. Only their own replies survive and the worker settles the earlier Page through the dispatcher.
+// TestIntegrationAttachDropsReplies is C-37.FR-7 and FR-10 on PostgreSQL. Attach and Detach twice after preparing a
+// Reminder but before its turn. Only their own replies survive and the worker settles the earlier Page.
 func TestIntegrationAttachDropsReplies(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		l := setupLive(t, s)
@@ -208,9 +208,10 @@ func TestIntegrationAttachDropsReplies(t *testing.T) {
 		l.round(t, l.a)
 		l.rec.Reset()
 		waiting, main := l.group(t, "Waiting"), l.group(t, "Main")
+		group := l.enqueueEvent(t, "Waiting", groups.StatusFiring, reminder(90))
+		finish := l.a.PrepareCall(t, l.orgID, true)
 		l.fire(t, "waiting", "Waiting/a", "Waiting/b")
 		l.fire(t, "waiting", "Waiting/a", "Waiting/b", "Waiting/c")
-		group := l.enqueueEvent(t, "Waiting", groups.StatusFiring, reminder(90))
 		l.enqueueEvent(t, "Waiting", groups.StatusFiring, groups.Recorded{Seq: 91, Event: groups.EventAckTimeout,
 			Loudness: groups.Loud, Mentions: []groups.Mention{groups.MentionAckTimeout}})
 		alice := l.count(t, `SELECT id FROM users WHERE login = 'alice'`)
@@ -241,6 +242,10 @@ func TestIntegrationAttachDropsReplies(t *testing.T) {
 				AND state = 'dropped' AND lease_owner IS NULL AND lease_until IS NULL`, group); n != 5 {
 				t.Fatalf("%d replies dropped, want the Page, Reminder, ack timeout notice and both replies of new Alerts", n)
 			}
+		}
+		finish()
+		if calls := l.rec.Calls(); len(calls) != 0 {
+			t.Fatalf("sent the dropped Reminder: %s", callMethods(calls))
 		}
 		if l.count(t, `SELECT count(*) FROM deliveries WHERE alert_group_id = $1 AND thread_batch_until IS NOT NULL`,
 			group) != 0 {

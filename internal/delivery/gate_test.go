@@ -24,6 +24,25 @@ import (
 
 var gate0 = time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
 
+// PrepareCall claims and prepares the one due reply or delivery. Its turn comes only when the test calls finish.
+func (w *Worker) PrepareCall(t *testing.T, org int64, reply bool) func() {
+	t.Helper()
+	ctx := withGate(t.Context(), newGate())
+	claim, start := w.claimDeliveries(false, false, time.Time{}, time.Time{}), w.startDelivery
+	if reply {
+		claim, start = w.claimReplies(time.Time{}), w.startReply
+	}
+	rows, err := claim(ctx, org)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("claim: %v, %v", rows, err)
+	}
+	finish := start(ctx, org, rows[0].id)
+	if finish == nil {
+		t.Fatalf("no call prepared for %d", rows[0].id)
+	}
+	return func() { finish(ctx) }
+}
+
 // tooMany is a RetryAfter of 3 s scoped to scope.
 func tooMany(scope Scope) Outcome {
 	return Outcome{Kind: OutcomeRetryAfter, RetryAfter: 3 * time.Second, Scope: scope, Error: "Too Many Requests"}
@@ -246,6 +265,15 @@ func (s *heldStore) LockReplyDelivery(context.Context, dbgen.LockReplyDeliveryPa
 	return nil
 }
 
+func (s *heldStore) RenewHeldReplyLease(context.Context, dbgen.RenewHeldReplyLeaseParams) (int64, error) {
+	return 1, nil
+}
+
+func (s *heldStore) GetPublicationState(context.Context, dbgen.GetPublicationStateParams) (
+	dbgen.GetPublicationStateRow, error) {
+	return dbgen.GetPublicationStateRow{}, nil
+}
+
 func (s *heldStore) WipeDestinationSecrets(context.Context, dbgen.WipeDestinationSecretsParams) error {
 	return nil
 }
@@ -406,7 +434,7 @@ func TestOneHoldEndForEveryRowOfAHold(t *testing.T) {
 		{"thread reply", &answering{out: tooMany(ScopeConnection)}, gate0.Add(3 * time.Second),
 			func(ctx context.Context, w *Worker) error {
 				_, err := w.sendReply(ctx, 1, replyAttempt{row: dbgen.GetLeasedReplyRow{ID: 8, DeliveryID: 1},
-					destination: d, leaseUntil: gate0.Add(Lease)})
+					destination: d})
 				return err
 			}},
 		{"pointer reply", &answering{out: Outcome{Kind: OutcomeOK, MessageID: "m2"}, pointer: limited},
@@ -513,12 +541,13 @@ type noDatabase struct{}
 
 func (noDatabase) Begin(context.Context) (pgx.Tx, error) { return nil, errors.New("no database") }
 
-// TestLateTurnRenewsTheLease: a call whose turn comes with at least turnBudget of its lease left — its three requests
+// TestLateTurnRenewsTheLease: an edit whose turn comes with at least turnBudget of its lease left — its three requests
 // within outbound.CallTimeout and one more, 40 s of the 60 s Lease — is made without a statement; one whose turn comes
 // later, though more than half the lease is left, renews its lease first, guarded by it, and is made under the renewed
 // lease; and one whose lease ran out while it waited is neither made nor recorded, as another replica may hold the row
 // and send a newer state — a delivery and a Thread reply alike. Without the renewal, the call whose lease ran out would
-// send the state its preparation read, and one made with half a lease left could outlast it.
+// send the state its preparation read, and one made with half a lease left could outlast it. A Thread reply checks
+// its lease on every turn because an Attach can drop it even when its turn comes early.
 func TestLateTurnRenewsTheLease(t *testing.T) {
 	if turnBudget != 40*time.Second || turnBudget >= Lease {
 		t.Fatalf("the budget of a call at its turn is %v of a %v lease", turnBudget, Lease)
@@ -552,9 +581,8 @@ func TestLateTurnRenewsTheLease(t *testing.T) {
 			s.deliveries[0].Owner != "r1") {
 			t.Errorf("delivery, %s: renewed %+v", c.name, s.deliveries[0])
 		}
-		_, err = w.sendReply(ctx, 1, replyAttempt{row: dbgen.GetLeasedReplyRow{ID: 9}, destination: d,
-			leaseUntil: c.leaseUntil})
-		if (err == nil) == c.called || len(s.replies) > 0 != c.renewed || (adapter.calls > 1) != c.called {
+		_, err = w.sendReply(ctx, 1, replyAttempt{row: dbgen.GetLeasedReplyRow{ID: 9}, destination: d})
+		if (err == nil) == c.called || len(s.replies) != 1 || (adapter.calls > 1) != c.called {
 			t.Errorf("reply, %s: %v, renewed %+v, %d calls", c.name, err, s.replies, adapter.calls)
 		}
 	}
@@ -567,7 +595,7 @@ func TestPointerReplyRetryAfterHoldsTheGate(t *testing.T) {
 	clk, conn := clock.NewManual(gate0), int64(5)
 	d := Destination{ID: 11, PublicID: "DSAAAAAAAAAAP1", Type: TypeBridge, Connection: &conn}
 	other := Destination{ID: 12, PublicID: "DSAAAAAAAAAAP2", Type: TypeBridge, Connection: &conn}
-	w := &Worker{Store: &Store{begin: noDatabase{}},
+	w := &Worker{Store: &Store{begin: noDatabase{}, queries: func(dbgen.DBTX) queries { return &heldStore{} }},
 		Lease:    db.Lease{Owner: "r1", Duration: Lease, Clocks: clock.Clocks{Business: clk, Real: clk}},
 		Adapters: Adapters{TypeBridge: &counted{}}, Log: logging.New(&bytes.Buffer{}, logging.LevelInfo)}
 	g := newGate()

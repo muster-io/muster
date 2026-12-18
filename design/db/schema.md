@@ -1803,12 +1803,13 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
     `republished_after_delete` (a deleted Root message is republished once);
   - *edit window* (migration 0010, C-22.FR-9): `actual_status` — the status the Root message shows (`firing`,
     `acknowledged`, `snoozed`, `resolved`, or `storm` for a Storm summary), recorded by each delivered Publication and
-    edit from the Desired state's status, and null when unknown (before migration 0010, or after a replayed answer),
-    which counts as a change of status; `past_edit_window`, set once a Bridge Root message is past its bridge's edit
-    window — read lazily, by the first call due after the window ended, or at once by an edit refused as `gone` with
-    `edit_window_closed` — and cleared with every new Root message: a republication past the window, after a
-    deletion, or after the Destination rejoined the Route; `republication_started_at`, the start of a republication
-    past the window, recorded before its call and kept, as `publication_started_at` is for a first Publication, while
+    edit from the Desired state's status. A null value counts as a change of status, as before migration 0010, after a
+    replayed answer or for the line of an attached Alert Group (C-37.FR-10).
+    `past_edit_window` is set once a Bridge Root message is past its bridge's edit window, by the first call due
+    after the window ended or at once by an edit refused as `gone` with
+    `edit_window_closed`. It is cleared with every new Root message, including a republication past the window,
+    after a deletion, or after the Destination rejoined the Route. `republication_started_at` records the start of a republication
+    past the window before its call. It is kept, as `publication_started_at` is for a first Publication, while
     its answer was lost, so that the next call posts again with the same key whatever the status and dates a replayed
     answer from it; `publication_started_at` cannot carry it, as it stays set once a Root message is published
     (Telegram's copy wait reads it); cleared by the republication's record, by Not delivered, by a deleted Root
@@ -1833,16 +1834,18 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
     its Desired state that publishes it after all (`SetDesired`), a rejoin (`RejoinDelivery`) or the record of a
     Publication that raced its withholding (`RecordDelivered`) — clears it;
     `held_by_storm_id` names the Storm whose summary stands for the Alert Group; `held_by_maintenance` (migration
-    0066, default false) — a Maintenance window keeps the Alert Group back and the delivery has no Root message yet, so
-    its Publication waits, pending, for the release (C-34.FR-11): set at the creation of a kept-back Alert Group, by a
-    change of the Desired state of an unpublished delivery while it is kept back — the Quiet Publication of a
+    0066, default false) — a Maintenance window keeps the Alert Group back and a new Publication waits, pending, for
+    the release (C-34.FR-11). This includes the first Publication and, past a bridge's edit window, a republication
+    that would send a new Root message, for example the line of an attached Alert Group (C-37.FR-7, FR-10).
+    A final edit past the window that would require a new Thread reply waits too. Set at the creation of a kept-back
+    Alert Group, by a change of the Desired state of an unpublished delivery while it is kept back — the Quiet Publication of a
     Destination that a change of configuration adds to an Alert Group published before included, which the release
     publishes Quietly and for which the dispatcher records no `destination_joined` (C-26.FR-5, FR-6) — and by the
     worker for one it finds kept back, or held, when it would publish it; cleared when the delivery leaves its
     Destination (the final edits,
     which withhold it, and a rejoin) and by the record of a Publication (`RecordDelivered`): a window that starts while
-    the first Publication is in flight holds the delivery, and the Root message that Publication makes is never held,
-    so its edits, the mark among them, go out. The Alert Group's own `kept_back` decides; the column keeps the queue. A
+    the first Publication is in flight holds the delivery, and the Root message that Publication makes can still be
+    edited, including to show the mark. The Alert Group's own `kept_back` decides; the column keeps the queue. A
     held delivery is no work: the claims, the next due time, the Broken probe, the recovery of a Destination, the
     settling of a resolved Alert Group's first Publication, the Destinations of a Page and the queue depth leave it
     out, as they leave out the deliveries a Storm holds. While held, its `next_attempt_at` is `'infinity'` — set where

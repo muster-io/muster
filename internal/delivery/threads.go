@@ -95,10 +95,8 @@ type replyAttempt struct {
 	page MentionPage
 	// after is what its render left to run once the transaction that prepared it committed.
 	after []func(context.Context)
-	// leaseUntil is the end of the lease its preparation renewed (real clock), and turn its place on the line of its
-	// Connection in the round (gate).
-	leaseUntil time.Time
-	turn       ticket
+	// turn is its place on the line of its Connection in the round (gate).
+	turn ticket
 }
 
 // startReply prepares one claimed Thread reply and returns the rest of its attempt, nil when there is nothing to send:
@@ -244,7 +242,7 @@ func (w *Worker) prepareReply(ctx context.Context, org, id int64) (replyAttempt,
 			call: Call{Class: outbound.ClassDelivery, Destination: d, Loudness: groups.Loudness(row.Loudness),
 				Mentions: ms, Targets: resolved.Targets, Webhook: webhook},
 			message: msg, root: root, chain: chain, anchor: root.ThreadAnchorID, resolved: resolved, paged: pr.paged,
-			page: pr.page, after: pending, leaseUntil: realNow.Add(w.Lease.Duration)}
+			page: pr.page, after: pending}
 		if idem, ok := w.idempotent(d.Type); ok {
 			a.call.Key = idem.ReplyKey(d, row.ID)
 		}
@@ -267,13 +265,18 @@ func (w *Worker) sendReply(ctx context.Context, org int64, a replyAttempt) (ende
 		return false, err
 	}
 	if held == nil {
-		lost, err := w.renewLate(a.leaseUntil, func(now, until time.Time) (int64, error) {
-			return w.Store.q().RenewHeldReplyLease(ctx, dbgen.RenewHeldReplyLeaseParams{OrgID: org, ID: a.row.ID,
-				Owner: w.Lease.Owner, Now: now, LeaseUntil: until})
-		})
-		if lost || err != nil {
+		// Check even an early turn. An Attach can drop this reply while it waits, and a Detach before its turn
+		// leaves the Alert Group free again but the reply's lease gone (C-37.FR-7).
+		now := w.Lease.Clocks.Real.Now().UTC()
+		n, err := w.Store.q().RenewHeldReplyLease(ctx, dbgen.RenewHeldReplyLeaseParams{OrgID: org, ID: a.row.ID,
+			Owner: w.Lease.Owner, Now: now, LeaseUntil: now.Add(w.Lease.Duration)})
+		if err != nil {
 			leave()
-			return false, err
+			return false, fmt.Errorf("renew the lease of the thread reply at its turn: %w", err)
+		}
+		if n == 0 {
+			leave()
+			return false, nil
 		}
 	}
 	start := w.Lease.Clocks.Real.Now()

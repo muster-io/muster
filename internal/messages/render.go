@@ -442,6 +442,11 @@ type Rendered struct {
 // acknowledged Alert Group with whether its acknowledgement stopped chains, and the Assignees of a firing one, for the
 // `owner`, the notices and the `assignees` of a bridge's layout.
 func (r *Renderer) Root(src *Source, markup Markup) Rendered {
+	// Only delivery substitutes the attached line. A Destination test or layout preview uses the Alert Group
+	// as sample data for the layout being tested, including its heading and buttons (C-16.FR-4, C-38.FR-10).
+	if src.AttachedTo != nil {
+		return Rendered{Message: r.attachedLine(src, language(src.Route.Language), markup)}
+	}
 	return r.root(src, markup, true)
 }
 
@@ -451,10 +456,6 @@ func (r *Renderer) Root(src *Source, markup Markup) Rendered {
 // first of them in the layout's order (C-38.FR-8); the Fallback template ignores the layout.
 func (r *Renderer) root(src *Source, markup Markup, sign bool) Rendered {
 	lang := language(src.Route.Language)
-	if src.AttachedTo != nil {
-		// The line is Muster's, not the Route's: no template runs for it.
-		return Rendered{Message: r.attachedLine(src, lang, markup)}
-	}
 	start := r.real.Now()
 	defer func() { observe(TemplateRootMessage, r.real.Now().Sub(start)) }()
 	layout := src.Route.layout()

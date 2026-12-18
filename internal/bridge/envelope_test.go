@@ -1411,3 +1411,17 @@ func TestLayoutOrderEnvelope(t *testing.T) {
 		t.Errorf("a layout of an earlier version without order does not pass: %s", b)
 	}
 }
+
+func TestAttachedTitleLimit(t *testing.T) {
+	const url = "https://muster.example.org/alert-groups/AGMAIN00000001"
+	m := messages.Message{Kind: messages.KindRoot, Language: "en", Attached: true, Colour: messages.ColourFiring,
+		Heading: &messages.Heading{Title: "Child", Number: 1288, URL: groupPage}, StatusWord: "Firing",
+		Notices: []string{"Attached to #1287 " + strings.Repeat("a", 3100)},
+		Links:   []messages.Link{{Text: "Open #1287 in Muster", URL: url}}}
+	c := content(m, infoOf(t, set("limits", "max_body_length", 500)), nil)
+	if utf8.RuneCountInString(c.Body) > 500 || c.Layout == nil || len(c.Layout.Notices) != 1 ||
+		!strings.HasPrefix(c.Layout.Notices[0], "Attached to #1287 a") || !strings.HasSuffix(c.Layout.Notices[0], "…") ||
+		!strings.Contains(c.Body, c.Layout.Notices[0]) || !strings.Contains(c.Body, url) {
+		t.Errorf("the attached line in the body and layout: %.120s", c.Body)
+	}
+}

@@ -455,6 +455,12 @@ func bodyText(m messages.Message, l look, b bound) string {
 	tail := messages.Layout(messages.Message{Language: cp.Language, Links: cp.Links, Notices: cp.Notices,
 		Footer: cp.Footer, FooterMention: cp.FooterMention}, messages.MarkupMrkdwn)
 	if !b.fits(tail) {
+		if cp.Attached {
+			short := messages.FitAttached(cp, func(m messages.Message) bool {
+				return b.fits(messages.Layout(m, messages.MarkupMrkdwn))
+			})
+			tail = messages.Layout(short, messages.MarkupMrkdwn)
+		}
 		return cutText(tail, b)
 	}
 	cp.Links, cp.Notices, cp.Footer, cp.FooterMention = nil, nil, "", ""

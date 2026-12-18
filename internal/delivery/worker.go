@@ -377,7 +377,9 @@ func waitReal(ctx context.Context, d time.Duration, wake <-chan struct{}) {
 // its turn: at most the calls of Concurrency − 1 attempts before it on its line. A turn that comes with less left of
 // the lease than its call may take — callRequests requests within outbound.CallTimeout and one more, 40 s of the Lease
 // — renews it first, guarded by it, and an attempt whose lease ran out makes no call and records nothing, as another
-// replica may hold the row (renewLate). The events of outgoing webhooks take no turn: their own RetryAfter holds only
+// replica may hold the row. A Thread reply checks its lease at every turn (sendReply), and new messages for an Alert
+// Group check whether it is still attached to the same one and free of Maintenance windows (deliveryTurn).
+// The events of outgoing webhooks take no turn: their own RetryAfter holds only
 // the event, and they only look whether a request of their Destination's Root messages holds its limiter; so an event
 // of a Destination in the mode both may be on the wire beside a Root request. A failure that makes a Destination Broken
 // stops its claims, and the rows claimed before it are still prepared and called, as the rest of a claimed batch was
@@ -958,7 +960,7 @@ func (w *Worker) startDelivery(ctx context.Context, org, id int64) func(ctx cont
 		a, ok, logs, err = w.prepare(ctx, org, id, w.editWindow(ctx, a.destination))
 	}
 	if err == nil && a.hold {
-		err = w.hold(ctx, org, id, a.row.AlertGroupID)
+		err = w.hold(ctx, org, a.row)
 	}
 	if err != nil {
 		w.deliveryFailed(ctx, err)
@@ -1034,7 +1036,7 @@ func (w *Worker) prepare(ctx context.Context, org, id int64, win *editWindow) (a
 			}
 			return wipeSecrets(ctx, q, org, row.DestinationID, realNow)
 		}
-		if (row.GroupKeptBack || row.HeldByMaintenance) && unpublished(row) && !row.DesiredRetire {
+		if (row.GroupKeptBack || row.HeldByMaintenance) && unpublished(row) {
 			// Maintenance windows keep its Alert Group back: no Root message is published until their release, which
 			// a delivery that no change of its Desired state held — one published afresh by a rejoin, say — waits for
 			// as a held one does (C-34.FR-11). Its Root messages elsewhere are still edited. The hold of the row,
@@ -1078,7 +1080,12 @@ func (w *Worker) prepare(ctx context.Context, org, id int64, win *editWindow) (a
 			if win != nil {
 				known = *win
 			}
-			if rule = ruleOf(row, shownStatus(msg), known, now); rule == ruleNoCall {
+			rule = ruleOf(row, shownStatus(msg), known, now)
+			if rule == ruleHold {
+				a = attempt{row: row, hold: true}
+				return nil
+			}
+			if rule == ruleNoCall {
 				if err := q.MarkDelivered(ctx, dbgen.MarkDeliveredParams{OrgID: org, ID: id, Owner: w.Lease.Owner,
 					Version: row.DesiredVersion, PastEditWindow: true, Now: now}); err != nil {
 					return fmt.Errorf("mark the delivery delivered past its edit window: %w", err)
@@ -1155,15 +1162,15 @@ func (w *Worker) prepare(ctx context.Context, org, id int64, win *editWindow) (a
 	return a, ok, logs, err
 }
 
-// hold holds the leased delivery id, whose Publication prepare found kept back, until the release of the Maintenance
-// windows that keep its Alert Group, group, back (HoldLeased, C-34.FR-11), in a transaction of its own: HoldLeased locks
+// hold holds a new message, including one past a bridge's edit window, until the release of the Maintenance
+// windows that keep its Alert Group back (HoldLeased, C-34.FR-11), in a transaction of its own: HoldLeased locks
 // the Alert Group FOR SHARE before the delivery, the dispatcher's order, which prepare's transaction, holding the
 // delivery since GetLeasedDelivery, would invert. It reads kept_back again under that lock, so a release that
 // committed since prepare read it, or commits while this waits for it, leaves the delivery free for the next claim.
-func (w *Worker) hold(ctx context.Context, org, id, group int64) error {
+func (w *Worker) hold(ctx context.Context, org int64, row dbgen.GetLeasedDeliveryRow) error {
 	return w.Store.inTxWith(ctx, func(_ dbgen.DBTX, q queries) error {
-		_, err := q.HoldLeased(ctx, dbgen.HoldLeasedParams{OrgID: org, ID: id, AlertGroupID: group,
-			Owner: w.Lease.Owner, Now: w.Lease.Clocks.Business.Now().UTC()})
+		_, err := q.HoldLeased(ctx, dbgen.HoldLeasedParams{OrgID: org, ID: row.ID, AlertGroupID: row.AlertGroupID,
+			Owner: w.Lease.Owner, PastEditWindow: !unpublished(row), Now: w.Lease.Clocks.Business.Now().UTC()})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("hold the delivery of the kept-back alert group: %w", err)
 		}
@@ -1201,12 +1208,12 @@ func unpublished(row dbgen.GetLeasedDeliveryRow) bool {
 // (C-28.FR-7, C-36.FR-2 to FR-4, prepare); Quiet otherwise — in a Destination added to the Route, after a Storm, late,
 // published again after a deletion, recovered while not firing, or made Quiet by the Route's Loud events
 // (C-11.FR-6, FR-11, FR-13, FR-14, FR-19, C-36.FR-3). The line of an attached Alert Group is always Quiet (C-37.FR-7).
-// Use the very message about to be sent, both when resolving Mentions and when calling the adapter: an Attach can
-// overtake a Loud Publication and a recovery can set publication_loud again while it is attached.
+// Read the attachment as well as the message: a template-mode webhook has no rendered line, and a recovery can set
+// publication_loud again while the Alert Group is attached.
 func (a attempt) publicationLoudness() (groups.Loudness, []groups.Mention) {
 	loud := a.row.PublicationLoud
 	switch {
-	case a.message.Attached || !loud.Valid || !loud.Bool:
+	case a.row.AttachedToID.Valid || a.message.Attached || !loud.Valid || !loud.Bool:
 		return groups.Quiet, nil
 	case a.row.StormID.Valid:
 		r := deliveryEvent(DeliveryStormSummary)
@@ -1225,7 +1232,7 @@ func (a attempt) publicationLoudness() (groups.Loudness, []groups.Mention) {
 // its turn on the line of its Connection, and is not made while a RetryAfter holds its limiter (gate): the RetryAfter
 // of the hold is then its outcome, recorded as that answer, neither counted nor logged as an attempt. The call sends the
 // state its preparation read, which is as old as the wait for its turn; a change made meanwhile goes in the next call,
-// prepared once this attempt ended (C-11.FR-1). A turn that came late renews the lease first (renewLate).
+// prepared once this attempt ended (C-11.FR-1), unless Attach, Detach or Maintenance stops the call (deliveryTurn).
 func (w *Worker) call(ctx context.Context, org int64, a attempt) error {
 	ctx = outbound.WithLinks(ctx, linksOf(a.destination, a.group()))
 	c := Call{Class: outbound.ClassDelivery, Destination: a.destination, Loudness: groups.Quiet}
@@ -1258,11 +1265,7 @@ func (w *Worker) call(ctx context.Context, org int64, a attempt) error {
 		return err
 	}
 	if held == nil {
-		lost, err := w.renewLate(a.leaseUntil, func(now, until time.Time) (int64, error) {
-			return w.Store.q().RenewHeldDeliveryLease(ctx, dbgen.RenewHeldDeliveryLeaseParams{OrgID: org,
-				ID: a.row.ID, Owner: w.Lease.Owner, Now: now, LeaseUntil: until})
-		})
-		if lost || err != nil {
+		if send, err := w.deliveryTurn(ctx, org, a); !send || err != nil {
 			leave()
 			return err
 		}
@@ -1286,9 +1289,10 @@ func (w *Worker) call(ctx context.Context, org int64, a attempt) error {
 	}
 	took := w.Lease.Clocks.Real.Now().Sub(start)
 	if a.republish && out.Kind == OutcomeOK {
-		p := w.pointer(ctx, a, out)
-		p.heldUntil = g.answered(a.destination, p, w.Lease.Clocks.Business.Now())
-		a.pointer = &p
+		if p := w.pointer(ctx, org, a, out); p != nil {
+			p.heldUntil = g.answered(a.destination, *p, w.Lease.Clocks.Business.Now())
+			a.pointer = p
+		}
 	}
 	leave()
 	recorded := false
@@ -1321,22 +1325,42 @@ const (
 	turnBudget   = (callRequests + 1) * outbound.CallTimeout
 )
 
-// renewLate renews, with renew, the lease of an attempt whose preparation renewed it until leaseUntil when its turn came
-// with less than turnBudget left on the real clock — the wait behind the calls before it on its line was long — so that
-// its call, at most callRequests requests, is made under the lease. The statement is guarded by the lease: lost says
-// that it ran out meanwhile, so that another replica may hold the row and send a newer state, and the call is then not
-// made and nothing is recorded, as when a replica loses a lease during its call. A turn that came early renews nothing.
-func (w *Worker) renewLate(leaseUntil time.Time, renew func(now, until time.Time) (int64, error)) (lost bool,
-	err error) {
+// deliveryTurn renews a lease with less than turnBudget left. New messages also check the Alert Group at their turn:
+// a change of attachment or the start of a Maintenance window can overtake their preparation (C-37.FR-7, C-34.FR-11).
+// Leave those for a fresh preparation, undoing the start of this call but keeping one whose answer was lost.
+func (w *Worker) deliveryTurn(ctx context.Context, org int64, a attempt) (bool, error) {
 	now := w.Lease.Clocks.Real.Now().UTC()
-	if leaseUntil.Sub(now) >= turnBudget {
+	if a.leaseUntil.Sub(now) < turnBudget {
+		n, err := w.Store.q().RenewHeldDeliveryLease(ctx, dbgen.RenewHeldDeliveryLeaseParams{OrgID: org,
+			ID: a.row.ID, Owner: w.Lease.Owner, Now: now, LeaseUntil: now.Add(w.Lease.Duration)})
+		if err != nil {
+			return false, fmt.Errorf("renew the lease at the turn of the call: %w", err)
+		}
+		if n == 0 {
+			return false, nil
+		}
+	}
+	if a.row.StormID.Valid || (!a.publication && !a.republish && !a.finalReply) {
+		return true, nil
+	}
+	state, err := w.publicationState(ctx, org, a.row.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
-	n, err := renew(now, now.Add(w.Lease.Duration))
 	if err != nil {
-		return false, fmt.Errorf("renew the lease at the turn of the call: %w", err)
+		return false, fmt.Errorf("check the alert group before publication: %w", err)
 	}
-	return n == 0, nil
+	if !state.KeptBack && state.AttachedToID == a.row.AttachedToID {
+		return true, nil
+	}
+	at := w.Lease.Clocks.Business.Now().UTC()
+	_, err = w.retry(ctx, w.Store.q(), org, a, at, Outcome{}, at)
+	return false, err
+}
+
+func (w *Worker) publicationState(ctx context.Context, org, id int64) (dbgen.GetPublicationStateRow, error) {
+	return w.Store.q().GetPublicationState(ctx, dbgen.GetPublicationStateParams{OrgID: org, ID: id,
+		Owner: w.Lease.Owner, Now: w.Lease.Clocks.Real.Now().UTC()})
 }
 
 // send is one adapter call of a prepared delivery: a Publication, an edit, or the final edit of a Root message past
@@ -1359,7 +1383,15 @@ func (w *Worker) send(ctx context.Context, a attempt, c Call) Outcome {
 // replaced (C-22.FR-9): Quiet, with its own key, under the Publication's tokens, linking to the new message's url when
 // it is safe and to the Alert Group page otherwise. It is part of the republication, never retried; its outcome is
 // recorded with the republication's delivery event.
-func (w *Worker) pointer(ctx context.Context, a attempt, out Outcome) Outcome {
+func (w *Worker) pointer(ctx context.Context, org int64, a attempt, out Outcome) *Outcome {
+	// A window may have started during Publish. Keep the new message and suppress the pointer (C-34.FR-11).
+	state, err := w.publicationState(ctx, org, a.row.ID)
+	if err != nil {
+		return &Outcome{Kind: OutcomeUnknown, Error: "could not check the delivery before the pointer reply"}
+	}
+	if state.KeptBack {
+		return nil
+	}
 	e, _ := w.editWindowed(a.destination.Type)
 	link := messages.SafeURL(out.MessageURL)
 	if link == "" {
@@ -1370,7 +1402,7 @@ func (w *Worker) pointer(ctx context.Context, a attempt, out Outcome) Outcome {
 	start := w.Lease.Clocks.Real.Now()
 	p := w.Adapters[a.destination.Type].Reply(ctx, c, rootOfRow(a.row), pointerMessage(a.message, link))
 	w.attempted(ctx, a.destination, a.row.Number, kindReply, p, 1, w.Lease.Clocks.Real.Now().Sub(start))
-	return p
+	return &p
 }
 
 // rootOfRow is the Root message of a leased delivery, with its bridge's last `thread_ref`.

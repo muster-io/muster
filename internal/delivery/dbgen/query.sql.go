@@ -1937,7 +1937,7 @@ SELECT d.id, coalesce(d.alert_group_id, 0)::bigint AS alert_group_id, d.storm_id
        coalesce(g.public_id, '')::text AS alert_group_public_id, coalesce(g.number, 0)::bigint AS number,
        coalesce(g.status, '')::text AS group_status, coalesce(g.created_at, d.created_at)::timestamptz AS group_created_at,
        g.resolved_at AS group_resolved_at, (g.id IS NOT NULL AND g.first_published_at IS NULL)::boolean AS group_unpublished,
-       coalesce(g.kept_back, false)::boolean AS group_kept_back
+       coalesce(g.kept_back, false)::boolean AS group_kept_back, g.attached_to_id
 FROM deliveries d
 JOIN destinations ds ON ds.org_id = d.org_id AND ds.id = d.destination_id
 LEFT JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
@@ -1999,6 +1999,7 @@ type GetLeasedDeliveryRow struct {
 	GroupResolvedAt             pgtype.Timestamptz
 	GroupUnpublished            bool
 	GroupKeptBack               bool
+	AttachedToID                pgtype.Int8
 }
 
 // GetLeasedDelivery reads, and locks, a delivery whose lease this replica still holds at the real time now: its latest
@@ -2006,7 +2007,8 @@ type GetLeasedDeliveryRow struct {
 // webhook in the template mode the values extracted from its responses — its notes, its Destination with its health
 // and, for Telegram, its channel and discussion group, and its Alert Group, or its Storm for a Storm summary, whose
 // Alert Group fields are empty, with whether the Alert Group still waits for its first Publication to be marked
-// (C-17.FR-1) and whether a Maintenance window keeps it back (C-34.FR-11) — read from the Alert Group without a lock,
+// (C-17.FR-1), whether it is attached (C-37.FR-7) and whether a Maintenance window keeps it back (C-34.FR-11) —
+// read from the Alert Group without a lock,
 // so possibly from before a change that committed while this waited for the delivery's lock — and whether one holds
 // the delivery (held_by_maintenance), read as locked. A bridge's Root message also brings its
 // Thread anchor, the status it shows, whether it is past its edit window and the start of a republication past it
@@ -2069,6 +2071,7 @@ func (q *Queries) GetLeasedDelivery(ctx context.Context, arg GetLeasedDeliveryPa
 		&i.GroupResolvedAt,
 		&i.GroupUnpublished,
 		&i.GroupKeptBack,
+		&i.AttachedToID,
 	)
 	return i, err
 }
@@ -2479,6 +2482,39 @@ func (q *Queries) GetPressBinding(ctx context.Context, arg GetPressBindingParams
 		&i.SnoozeDurationsSeconds,
 		&i.AlertGroupID,
 	)
+	return i, err
+}
+
+const getPublicationState = `-- name: GetPublicationState :one
+SELECT g.attached_to_id, (g.kept_back OR d.held_by_maintenance)::boolean AS kept_back
+FROM deliveries d
+JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
+WHERE d.org_id = $1 AND d.id = $2 AND d.lease_owner = $3::text AND d.lease_until > $4::timestamptz
+`
+
+type GetPublicationStateParams struct {
+	OrgID int64
+	ID    int64
+	Owner string
+	Now   time.Time
+}
+
+type GetPublicationStateRow struct {
+	AttachedToID pgtype.Int8
+	KeptBack     bool
+}
+
+// GetPublicationState checks the lease and the two decisions that can stop a new message at its turn. Read the
+// Alert Group itself: a template-mode request need not change at all on Attach (C-15.FR-3, C-37.FR-7).
+func (q *Queries) GetPublicationState(ctx context.Context, arg GetPublicationStateParams) (GetPublicationStateRow, error) {
+	row := q.db.QueryRow(ctx, getPublicationState,
+		arg.OrgID,
+		arg.ID,
+		arg.Owner,
+		arg.Now,
+	)
+	var i GetPublicationStateRow
+	err := row.Scan(&i.AttachedToID, &i.KeptBack)
 	return i, err
 }
 
@@ -2963,35 +2999,38 @@ const holdLeased = `-- name: HoldLeased :one
 WITH g AS MATERIALIZED (
     SELECT x.kept_back
     FROM alert_groups x
-    WHERE x.org_id = $2 AND x.id = $5::bigint
+    WHERE x.org_id = $3 AND x.id = $6::bigint
     FOR SHARE
 ), k AS (
     SELECT coalesce((SELECT g.kept_back FROM g), false) AS kept
 )
 UPDATE deliveries d
 SET held_by_maintenance = k.kept,
+    past_edit_window    = d.past_edit_window OR $1::boolean,
     next_attempt_at     = CASE
                               WHEN k.kept THEN 'infinity'::timestamptz
-                              ELSE least(d.next_attempt_at, $1::timestamptz)
+                              ELSE least(d.next_attempt_at, $2::timestamptz)
                           END,
     lease_owner         = NULL,
     lease_until         = NULL,
-    updated_at          = $1::timestamptz
+    updated_at          = $2::timestamptz
 FROM k
-WHERE d.org_id = $2 AND d.id = $3 AND d.lease_owner = $4::text
+WHERE d.org_id = $3 AND d.id = $4 AND d.lease_owner = $5::text
 RETURNING d.held_by_maintenance AS held
 `
 
 type HoldLeasedParams struct {
-	Now          time.Time
-	OrgID        int64
-	ID           int64
-	Owner        string
-	AlertGroupID int64
+	PastEditWindow bool
+	Now            time.Time
+	OrgID          int64
+	ID             int64
+	Owner          string
+	AlertGroupID   int64
 }
 
-// HoldLeased holds a leased delivery without a Root message whose Alert Group @alert_group_id a Maintenance window
-// keeps back, so that its Publication waits, pending and due at 'infinity', for the release (C-34.FR-11): a delivery
+// HoldLeased holds a new message whose Alert Group @alert_group_id a Maintenance window keeps back, pending and
+// due at 'infinity', for the release (C-34.FR-11). A published Root message past its bridge's edit window keeps
+// that flag, so the release follows the same rule even if the bridge's info is unavailable. It also holds a delivery
 // that no change of its Desired state held, such as one published afresh in a Destination its Route joined, or one the
 // worker read as kept back. It reads kept_back again, under a lock of the Alert Group FOR SHARE taken before the
 // delivery's (the materialized CTE, which the update of the delivery waits for), in a transaction of its own that
@@ -3003,6 +3042,7 @@ type HoldLeasedParams struct {
 // holds it; no row when the lease went to another replica.
 func (q *Queries) HoldLeased(ctx context.Context, arg HoldLeasedParams) (bool, error) {
 	row := q.db.QueryRow(ctx, holdLeased,
+		arg.PastEditWindow,
 		arg.Now,
 		arg.OrgID,
 		arg.ID,
@@ -6320,7 +6360,7 @@ const recoverPublished = `-- name: RecoverPublished :exec
 UPDATE deliveries
 SET next_attempt_at = $1, updated_at = $1
 WHERE org_id = $2 AND destination_id = $3 AND state = 'pending' AND published_at IS NOT NULL
-  AND held_by_storm_id IS NULL
+  AND held_by_storm_id IS NULL AND NOT held_by_maintenance
 `
 
 type RecoverPublishedParams struct {
@@ -6330,7 +6370,7 @@ type RecoverPublishedParams struct {
 }
 
 // RecoverPublished makes the published Root messages of a recovered Destination due now: one edit to the current
-// state each (C-11.FR-19).
+// state each (C-11.FR-19), except a new Publication past an edit window that Maintenance holds (C-34.FR-11).
 func (q *Queries) RecoverPublished(ctx context.Context, arg RecoverPublishedParams) error {
 	_, err := q.db.Exec(ctx, recoverPublished, arg.Now, arg.OrgID, arg.DestinationID)
 	return err
@@ -6733,8 +6773,8 @@ type RenewHeldReplyLeaseParams struct {
 	Now        time.Time
 }
 
-// RenewHeldReplyLease renews the lease of a prepared Thread reply whose call gets its turn late in a round, as
-// RenewHeldDeliveryLease does; no row when it ran out meanwhile, and the reply is then not sent.
+// RenewHeldReplyLease checks and renews a prepared Thread reply's lease on every turn. Attach or a Maintenance
+// window can drop a reply and end its lease even when it had plenty of time left.
 func (q *Queries) RenewHeldReplyLease(ctx context.Context, arg RenewHeldReplyLeaseParams) (int64, error) {
 	result, err := q.db.Exec(ctx, renewHeldReplyLease,
 		arg.LeaseUntil,

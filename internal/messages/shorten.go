@@ -108,6 +108,12 @@ func shorten(m Message, limit int, markup Markup) (Message, bool, []string) {
 	if limit <= 0 || Length(m, markup) <= limit {
 		return m, false, nil
 	}
+	if m.Attached {
+		m = FitAttached(m, func(short Message) bool { return Length(short, markup) <= limit })
+		if Length(m, markup) <= limit {
+			return m, true, nil
+		}
+	}
 	m = cloneMessage(m)
 	fits := func() bool { return Length(m, markup) <= limit }
 	var cut []string
@@ -208,6 +214,51 @@ func clearText(s *string) bool {
 	had := *s != ""
 	*s = ""
 	return had
+}
+
+// FitAttached shortens just the title in an attached line that exceeds the adapter's limit (C-37.FR-10).
+// The line is the first notice of a bridge or the label of the link in a messenger. Fit the neutral text
+// before escaping it, measuring the finished message so that neither the link nor an entity is cut in two.
+func FitAttached(m Message, fits func(Message) bool) Message {
+	if !m.Attached || fits(m) {
+		return m
+	}
+	var line *string
+	switch {
+	case m.Heading != nil && len(m.Notices) > 0:
+		m.Notices = slices.Clone(m.Notices)
+		line = &m.Notices[0]
+	case len(m.Links) > 0:
+		m.Links = slices.Clone(m.Links)
+		line = &m.Links[0].Text
+	default:
+		return m
+	}
+	// Both translations put the title after "#N ". Keep the number even if no part of the title fits.
+	_, number, _ := strings.Cut(*line, "#")
+	_, title, ok := strings.Cut(number, " ")
+	if !ok || title == "" {
+		return m
+	}
+	prefix := strings.TrimSuffix(*line, title)
+	runes := []rune(title)
+	best := prefix + ellipsis
+	for lo, hi := 1, len(runes)-1; lo <= hi; {
+		mid := (lo + hi) / 2
+		// Keep the zero-width space that neutralizes an @ together with it.
+		n := mid
+		if runes[mid-1] == '@' && runes[mid] == '\u200b' {
+			n--
+		}
+		*line = prefix + string(runes[:n]) + ellipsis
+		if fits(m) {
+			best, lo = *line, mid+1
+		} else {
+			hi = mid - 1
+		}
+	}
+	*line = best
+	return m
 }
 
 // cutEnd removes at least over characters from the end of s, at a character boundary, ending it with "…".

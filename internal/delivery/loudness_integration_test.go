@@ -89,10 +89,17 @@ func TestIntegrationAttachedPublication(t *testing.T) {
 		if got := l.entryOf(t, waiting, "created"); got != "loud/new_alert_group" {
 			t.Fatalf("created %s", got)
 		}
+		finish := l.a.PrepareCall(t, l.orgID, false)
 		caller := l.alice
 		caller.Permissions = append(caller.Permissions, groups.PermissionAttach)
 		if _, err := l.groups.Attach(t.Context(), caller, waiting, l.group(t, "Main")); err != nil {
 			t.Fatal(err)
+		}
+		finish()
+		if calls := l.rec.Calls(); len(calls) != 0 || l.count(t, `SELECT count(*) FROM deliveries
+			WHERE alert_group_id = $1 AND (publication_started_at IS NOT NULL OR lease_owner IS NOT NULL)`,
+			l.groupID(t, waiting)) != 0 {
+			t.Fatalf("the overtaken Publication: %s, log %s", callMethods(calls), l.log)
 		}
 		l.round(t, l.a)
 		l.probe(t)

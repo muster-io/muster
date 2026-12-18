@@ -3715,6 +3715,35 @@ func (l *live) templateMode(t *testing.T) {
 		AND labels->>'destination' = 'DSAAAAAAAAAATM' AND status = 'firing'`); n != 0 {
 		t.Errorf("MusterTemplateError still firing %d", n)
 	}
+
+	// Attach before the worker sees the Loud creation. In template mode the payload carries no line and the
+	// update template only reads the status, which does not change. The create request still has to be Quiet
+	// (.Notify false, .Mentions empty), including on recovery from Broken (C-37.FR-7, C-15.FR-3).
+	caller := l.alice
+	caller.Permissions = append(caller.Permissions, groups.PermissionAttach)
+	for _, name := range []string{"Pending", "Recovery"} {
+		l.rec.Reset()
+		if name == "Recovery" {
+			l.brk(t, dest)
+		}
+		l.fire(t, "tm-"+name, "Tm"+name+"/a")
+		waiting := l.group(t, "Tm"+name)
+		if got := l.entryOf(t, waiting, "created"); got != "loud/new_alert_group" {
+			t.Fatalf("%s creation %s", name, got)
+		}
+		if _, err := l.groups.Attach(ctx, caller, waiting, beta); err != nil {
+			t.Fatal(err)
+		}
+		if name == "Recovery" {
+			l.business.Advance(delivery.BrokenProbeInterval)
+		}
+		l.round(t, w)
+		creates := only(to(l.rec.Calls(), "DSAAAAAAAAAATM"), deliverytest.MethodPublish)
+		if len(creates) != 1 || creates[0].Webhook == nil || creates[0].Loudness != groups.Quiet ||
+			len(creates[0].Mentions) != 0 || len(creates[0].Targets) != 0 || l.state(t, waiting, dest) != "delivered" {
+			t.Errorf("%s: expected one Quiet template create without Mentions, got %d creates", name, len(creates))
+		}
+	}
 	l.exec(t, `DELETE FROM route_destinations WHERE destination_id = $1`, dest)
 }
 

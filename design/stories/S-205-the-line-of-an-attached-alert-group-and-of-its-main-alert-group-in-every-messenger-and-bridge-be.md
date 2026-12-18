@@ -7,10 +7,15 @@ layer: L2
 depends_on: [S-203, S-126, S-168, S-113, S-081, S-075, S-100, S-067, S-204, S-243]
 covers: [C-37.FR-1, C-37.FR-7, C-37.FR-8, C-37.FR-10, C-37.FR-11, C-37.FR-15, C-37.AC-1, C-37.AC-5, C-37.AC-6, C-37.AC-7, C-37.AC-8, C-37.AC-13, C-09.FR-14, C-09.FR-22]
 files_touched:
+  - design/db/schema.md
   - internal/messages/message.go
   - internal/messages/teststeps.go
   - internal/messages/teststeps_test.go
   - internal/messages/default.go
+  - internal/messages/preview_test.go
+  - internal/messages/destinationtest_test.go
+  - internal/messages/shorten.go
+  - internal/messages/shorten_test.go
   - internal/messages/render.go
   - internal/messages/render_test.go
   - internal/messages/replies.go
@@ -25,10 +30,12 @@ files_touched:
   - internal/groups/maintenance.go
   - internal/groups/maintenance_test.go
   - internal/delivery/delivery.go
+  - internal/delivery/gate_test.go
   - internal/delivery/enqueue.go
   - internal/delivery/enqueue_test.go
   - internal/delivery/render_test.go
   - internal/delivery/publication_test.go
+  - internal/delivery/live_test.go
   - internal/delivery/loudness_integration_test.go
   - internal/delivery/pages_integration_test.go
   - internal/delivery/threads.go
@@ -50,6 +57,7 @@ files_touched:
   - internal/bridge/presses_test.go
   - internal/mattermost/callback.go
   - internal/mattermost/callback_test.go
+  - internal/telegram/layout_test.go
   - internal/telegram/presses.go
   - internal/telegram/presses_test.go
   - internal/slack/presses.go
@@ -135,7 +143,10 @@ issue: 812
   numbers only, and its resolve ends every attachment. When the title of a main Alert Group switches to its Group key
   (C-09.FR-23), refresh its attached lines Quietly without recording a status change. On the working copy of a
   Destination test step (`TestStepSource`, C-42.FR-4), clear the references to other Alert Groups and the counts so
-  that the step still shows its own layout and buttons. Leave the real Alert Group unchanged. `Table` in `enqueue.go` takes
+  that the step still shows its own layout and buttons. A single Destination test and the layout editor's preview
+  render the layout and buttons with the sample data too (C-16.FR-1, FR-4, C-38.FR-10, FR-17). Leave the real Alert
+  Group unchanged. A multiline title occupies one line. When a limit requires it, shorten the title within the link or
+  the bridge notice, keeping the main Alert Group's number and link. `Table` in `enqueue.go` takes
   the forms of FR-15 (`FormReplyAndUpdate` for `attached` and `detached`, `FormUpdate` for the other three, whose
   `status_followed` on a resolve renders the Root message of the resolved status) in place of S-202's `FormNothing`. A
   Root message in a Destination reached meanwhile is a Quiet Publication of the line (C-26.FR-5 with C-37.FR-7): its
@@ -148,7 +159,10 @@ issue: 812
   Alert Group is attached; `DropLeasedReply`) and never sent; the replies of `attached` and `detached` are never dropped
   for that reason. An Attach also drops obsolete replies waiting or collecting in the same transaction. A quick
   Detach before a worker claims one cannot bring it back. A first Publication waiting when the Attach happens, and
-  a Publication on recovery from Broken, deliver the line Quietly even if the original creation was Loud.
+  a Publication on recovery from Broken, deliver the line Quietly even if the original creation was Loud. At
+  the turn of the call the worker checks the lease of a reply again. For a new Publication it checks the state of
+  the Alert Group. For a webhook in template mode it reads the attachment from the Alert Group itself, since the
+  template need not change on Attach.
 - **Kept back with the main Alert Group** (`enqueue.go`): an attached Alert Group that S-204 keeps back is held as S-192
   holds any kept-back Alert Group, so its line is not published in a Destination where it never was and is edited
   Quietly where it was; at its release, which S-243 makes from the `groups.Rendering` of `maintenance_ended`, the
@@ -170,9 +184,8 @@ issue: 812
   a Root message is republished when the status it shows changes (C-22.FR-9), compared through
   `deliveries.actual_status`, whose CHECK allows only statuses. The status a line shows counts as unknown — recorded as
   null, and never equal to a desired one — so that past the window an Attach, a Detach and every change of the line
-  republish, as a change of status does, with no migration. The changes of a bridge's line are bounded: each status it
-  follows, which republishes any Root message past its window anyway, and the mark of a Maintenance window coming and
-  going, two more per window that keeps it back.
+  republish, as a change of status does, with no migration. While a Maintenance window keeps the Alert Group back,
+  make no new Publication or pointer reply (C-34.FR-11). Bring the message up to date on release.
 - **Buttons** (`internal/buttons`, `internal/messages/render.go`): an attached Alert Group's Root message has none,
   whatever its status was; the Root message of a main Alert Group keeps those of its status, and a press acts on the
   main Alert Group and, through S-203's following, on the attached ones. Attach and Detach have no code in
@@ -201,7 +214,8 @@ issue: 812
 2. Carry the attachment through the re-render and the forms of the table. Check: `enqueue_test.go` (row by row),
    `rerender_integration_test.go`.
 3. Drop the due replies of an attached Alert Group; remove the buttons; republish a line past a bridge's edit window.
-   Check: `threads_test.go`, `buttons_test.go`, `editwindow_test.go`.
+   Check the lease again at the turn of each reply. Defer new sends while kept back, including republications.
+   Check: `threads_test.go`, `buttons_test.go`, `editwindow_test.go`, `gate_test.go`.
 4. Make the four adapters answer a press with the count. Check: `delivery/presses_test.go`, `callback_test.go`,
    `presses_test.go` of the three adapters, `bridge/presses_test.go` and `bridge/commands_test.go`.
 5. Write `test/e2e/attach_messages_test.go` and extend `bridge_layout_test.go`. Check: the Verification below.
@@ -256,7 +270,9 @@ and `TestIntegrationAttachedLine`, which the live check repeats with a queued Re
 `TestIntegrationAttachDropsReplies`, Attach itself drops the old replies even when Detach comes before the worker.
 `TestIntegrationAttachedPublication` checks the Quiet line of a first Publication still waiting at Attach.
 `TestAttachedLineFollowsTitle` checks a title change alone. In `TestAttachMessages`, a test run from the attached
-Alert Group has buttons while the line in the same channel keeps none.
+Alert Group has buttons while the line in the same channel keeps none. The single test in the same scenario also
+keeps its test mark and checks the press. `TestPreviewAttachedSource` exercises an unsaved layout and template, and
+`TestAttachedTitleLimit` covers Slack, Telegram and a bridge with a 500-character limit.
 
 ## Open questions
 

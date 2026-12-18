@@ -195,7 +195,7 @@ func (w *Worker) recordOutcome(ctx context.Context, q queries, org int64, a atte
 		return w.delivered(ctx, q, org, a, c, out, now, logs)
 	case OutcomeRetryAfter:
 		until := retryAfterEnd(out, now)
-		ok, err := w.retry(ctx, q, org, a, until.Add(TokenMargin), false, out, now)
+		ok, err := w.retry(ctx, q, org, a, until.Add(TokenMargin), out, now)
 		if err != nil || !ok {
 			return ok, err
 		}
@@ -213,7 +213,7 @@ func (w *Worker) recordOutcome(ctx context.Context, q queries, org int64, a atte
 		return true, w.transient(ctx, q, org, a.destination, a.row.DestinationHealth == healthBroken, r.Attempts,
 			r.FirstFailedAt, out, now, logs)
 	case OutcomeFatal:
-		ok, err := w.retry(ctx, q, org, a, now, false, out, now)
+		ok, err := w.retry(ctx, q, org, a, now, out, now)
 		if err != nil || !ok {
 			return ok, err
 		}
@@ -231,7 +231,7 @@ func (w *Worker) recordOutcome(ctx context.Context, q queries, org int64, a atte
 			resolved:    a.row.GroupStatus == string(groups.StatusResolved),
 			republished: a.row.RepublishedAfterDelete}, now)
 	case OutcomeThreadLost:
-		return w.retry(ctx, q, org, a, now.Add(TransientFirstStep), false, out, now)
+		return w.retry(ctx, q, org, a, now.Add(TransientFirstStep), out, now)
 	case OutcomeEditWindowClosed:
 		if a.publication || a.republish || a.finalReply {
 			return w.notDelivered(ctx, q, org, a, out, now, logs)
@@ -416,11 +416,11 @@ func (w *Worker) markPublished(groupID int64, at time.Time, startsChains bool) f
 	}
 }
 
-// retry records an outcome of the attempt a retried at at; ok is false when the lease went to another replica.
-func (w *Worker) retry(ctx context.Context, q queries, org int64, a attempt, at time.Time, counted bool, out Outcome,
+// retry schedules another attempt without charging the retry budget. It returns false on lease loss.
+func (w *Worker) retry(ctx context.Context, q queries, org int64, a attempt, at time.Time, out Outcome,
 	now time.Time) (bool, error) {
 	_, err := q.RecordDeliveryRetry(ctx, dbgen.RecordDeliveryRetryParams{OrgID: org, ID: a.row.ID,
-		Owner: w.Lease.Owner, At: at, Counted: counted, KeepStarted: a.keepStarted(out),
+		Owner: w.Lease.Owner, At: at, Counted: false, KeepStarted: a.keepStarted(out),
 		ErrorClass: nonEmpty(errorClass(out.Kind)), Error: nonEmpty(string(out.Error)), Now: now})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil

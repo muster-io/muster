@@ -67,16 +67,21 @@ const (
 	ruleRepublish
 	// ruleFinalReply sends the final edit as a Thread reply.
 	ruleFinalReply
+	// ruleHold waits for the release of a Maintenance window before making any new message.
+	ruleHold
 )
 
 // ruleOf is the rule of the leased delivery row, published, whose Desired state shows the status desired (shownStatus),
 // at now under the window win: a republication again while one started, whatever the status and the window; an edit
 // within the window; past it — flagged so, or as old as the window says — the final edit as a Thread reply, no call for
 // a Storm summary or for a status the message shows already, and a republication otherwise, also when the status the
-// message shows, or the status desired, is unknown.
+// message shows, or the status desired, is unknown. While the Alert Group is kept back only edits go out:
+// a republication (even one already started) and a final Thread reply wait for release (C-34.FR-11, C-37.FR-7).
 func ruleOf(row dbgen.GetLeasedDeliveryRow, desired string, win editWindow, now time.Time) editRule {
 	past := row.PastEditWindow || (win.ok && pastWindow(row.PublishedAt.Time, now, win.max))
 	switch {
+	case row.GroupKeptBack && (past || republishing(row)):
+		return ruleHold
 	case republishing(row):
 		return ruleRepublish
 	case !past:
@@ -188,14 +193,12 @@ func (w *Worker) republication(ctx context.Context, q queries, org int64, a atte
 	e := Event{At: now, DestinationID: a.destination.ID, AlertGroupID: a.group(), Kind: EventRepublishedPastEditWindow,
 		Loudness: r.Loudness, Mentions: r.Mentions,
 		Detail: map[string]any{"old_message_id": old, "new_message_id": out.MessageID, "pointer": "sent"}}
-	if p := a.pointer; p == nil || p.Kind != OutcomeOK {
-		failed := Outcome{Kind: OutcomeUnknown}
-		if p != nil {
-			failed = *p
-		}
+	if p := a.pointer; p == nil {
+		e.Detail["pointer"] = "dropped"
+	} else if p.Kind != OutcomeOK {
 		e.Detail["pointer"] = "failed"
-		e.ErrorClass, e.Error = cmp.Or(errorClass(failed.Kind), string(OutcomeUnknown)),
-			outbound.Untrusted(failure(failed, unknownText))
+		e.ErrorClass, e.Error = cmp.Or(errorClass(p.Kind), string(OutcomeUnknown)),
+			outbound.Untrusted(failure(*p, unknownText))
 	}
 	if err := RecordEvent(ctx, q, org, e); err != nil {
 		return err

@@ -1278,3 +1278,15 @@ func TestArgs(t *testing.T) {
 		t.Errorf("heading = %q", h)
 	}
 }
+
+func TestAttachedTitleLimit(t *testing.T) {
+	const url = "https://muster.example.org/alert-groups/AGMAIN00000001"
+	m := messages.Message{Kind: messages.KindRoot, Language: "en", Attached: true,
+		Links: []messages.Link{{Text: "Attached to #1287 " + strings.Repeat("&", 3100), URL: url}}}
+	o := layout(m, testLook(), nil)
+	block, _ := json.Marshal(o.Blocks)
+	if len(o.Blocks) != 1 || !strings.Contains(string(block), url+"|Attached to #1287 ") ||
+		!strings.Contains(string(block), "…") || !strings.HasPrefix(o.Text, "Attached to #1287 ") {
+		t.Errorf("attached block %.140s, text %q", block, o.Text)
+	}
+}
