@@ -217,9 +217,11 @@
   [`0076_attachment_upgrade`](../../internal/db/migrations/0076_attachment_upgrade.up.sql)
   (first registration and pending Team updates during an upgrade, NFR-11, C-26.FR-6),
   [`0077_team_webhook_condition`](../../internal/db/migrations/0077_team_webhook_condition.up.sql)
-  (the check of the current Team entry, C-26.FR-4 and FR-6), and
+  (the check of the current Team entry, C-26.FR-4 and FR-6),
   [`0078_team_webhook_reach`](../../internal/db/migrations/0078_team_webhook_reach.up.sql)
-  (webhook recipients on Team saves by either version, C-15.FR-2, C-26.FR-4 and FR-6), in
+  (webhook recipients on Team saves by either version, C-15.FR-2, C-26.FR-4 and FR-6), and
+  [`0079_legacy_webhook_rise`](../../internal/db/migrations/0079_legacy_webhook_rise.up.sql)
+  (a webhook reached again by an earlier replica, C-26.FR-4), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -2014,6 +2016,9 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
   marks the check on the entry, including for writes by an earlier replica. It records the eligible open Alert
   Groups during the save, before a later fall in Severity. Deleting the last entry ends the subscription for
   resolved Alert Groups too.
+  Migration 0079 handles an earlier replica queuing a rise to critical after a webhook was added back with
+  that condition. The trigger `webhook_events_legacy_rise` reactivates an inactive pair only on a new rise
+  event and a matching critical entry. Retention and a retry of an existing event cannot do so.
 - **`webhook_events`** — the events-mode queue of outgoing webhooks: one row per lifecycle event and Destination, with
   `sequence` (the Alert Group's `event_seq`: it grows with every lifecycle event, may have gaps on one Destination and
   does not start at 1 for a Destination added to the Route later), `webhook_id` (unique, kept across retries), `notify`,

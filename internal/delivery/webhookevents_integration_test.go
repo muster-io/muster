@@ -527,6 +527,75 @@ func TestTeamWebhookLegacySaveOnPostgreSQL(t *testing.T) {
 	})
 }
 
+// A rise on 0.2.3 can reach a webhook that was removed and added back for critical only.
+// The next replica must keep sending events and updating its Root message (C-26.FR-4, C-15.FR-2).
+func TestTeamWebhookLegacyRiseOnPostgreSQL(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		tl := setupTeamLive(t, s)
+		tl.webhookDelivery(t)
+		const events, both, route, removed = "DSAAAAAAAAAAWA", "DSAAAAAAAAAAWB", "DSAAAAAAAAAAWC", "DSAAAAAAAAAAWD"
+		hooks := make(map[string]int64)
+		var entries []teams.DestinationEntry
+		for _, hook := range []string{events, both, route, removed} {
+			hooks[hook] = tl.eventsHook(t, hook, hook, false)
+			entries = append(entries, teams.DestinationEntry{DestinationID: hook})
+		}
+		tl.templateHook(t, hooks[both], "both")
+		tl.saveEntries(t, entries...)
+		warning := alert{name: "TL1/a", team: "db", severity: "warning"}
+		tl.fireAlerts(t, "tl", warning)
+		tl.fire(t, "main", "Main/a")
+		tl.round(t, tl.a)
+		public, main := tl.group(t, "TL1"), tl.group(t, "Main")
+		id := tl.groupID(t, public)
+		tl.saveEntries(t)
+		critical := func(hook string) teams.DestinationEntry {
+			return teams.DestinationEntry{DestinationID: hook, Condition: teams.ConditionCritical}
+		}
+		tl.saveEntries(t, critical(events), critical(both), critical(removed))
+		tl.exec(t, `INSERT INTO route_destinations (org_id, route_id, destination_id, severity_condition, added_at)
+			VALUES ($1, $2, $3, 'critical', $4)`, tl.orgID, tl.routeID, hooks[route], tl.business.Now())
+		if n := tl.count(t, `SELECT count(*) FROM webhook_reach WHERE alert_group_id = $1 AND NOT active`, id); n != 4 {
+			t.Fatalf("expected four inactive webhooks while warning, got %d", n)
+		}
+
+		// Replay the rise outside the dispatcher's transaction. The earlier replica queues the
+		// same events without changing the inactive pairs. One entry has since been removed.
+		tl.fireAlerts(t, "tl", warning, alert{name: "TL1/b", team: "db", severity: "critical"})
+		tl.saveEntries(t, critical(events), critical(both))
+		tl.exec(t, `UPDATE webhook_reach SET active = false WHERE alert_group_id = $1`, id)
+		tl.exec(t, `WITH saved AS (
+			DELETE FROM webhook_events WHERE alert_group_id = $1 AND event = 'urgency_raised' RETURNING *
+		) INSERT INTO webhook_events OVERRIDING USER VALUE SELECT * FROM saved`, id)
+		if tl.count(t, `SELECT count(*) FROM webhook_reach h JOIN webhook_events e USING (org_id, alert_group_id, destination_id)
+			WHERE h.alert_group_id = $1 AND h.destination_id = $2 AND NOT h.active AND e.event = 'urgency_raised'`,
+			id, hooks[removed]) != 1 {
+			t.Fatal("expected the removed webhook to remain inactive despite its queued rise")
+		}
+		tl.ack(t, public)
+		user := tl.alice
+		user.Permissions = append(slices.Clone(user.Permissions), groups.PermissionAttach)
+		if _, err := tl.groups.Attach(t.Context(), user, public, main); err != nil {
+			t.Fatal(err)
+		}
+		tl.resolve(t, main)
+		tl.drainUpdates(t)
+		for range tl.count(t, `SELECT event_seq FROM alert_groups WHERE id = $1`, id) {
+			tl.round(t, tl.a)
+		}
+		for _, hook := range []string{events, both, route} {
+			if n := tl.count(t, `SELECT count(DISTINCT event) FROM webhook_events WHERE alert_group_id = $1
+				AND destination_id = $2 AND event IN ('urgency_raised', 'acknowledged', 'attached')
+				AND state = 'delivered'`, id, hooks[hook]); n != 3 {
+				t.Errorf("%s delivered %d of the rise, Acknowledge and Attach", hook, n)
+			}
+		}
+		if r := tl.row(t, public, hooks[both]); r.state != "delivered" || r.retire {
+			t.Errorf("Resolve retired the reached webhook: %+v", r)
+		}
+	})
+}
+
 // An unmet Team condition must leave an unconditional Route entry alone, even when 0.2.3
 // pruned the last event. Nor may it hide a later Publication by a replica that writes no pair.
 func TestTeamWebhookUnmatchedOnPostgreSQL(t *testing.T) {

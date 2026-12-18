@@ -47,8 +47,9 @@ const (
 // commits between that reach and the one Enqueue applies under the same locks, which it takes again. A re-render of
 // several open Alert Groups (groups' rerenderIDs) and a batch of the evaluation of the Teams (evaluateTeams) take
 // every Route's lock and then every Team's lock up front, each in id order, the Teams the evaluation brings included.
-// A Team save takes the Team's lock exclusively after the Team's row, then writes its entries, the webhook_reach
-// pairs in Alert Group and Destination order and the open_group_updates rows. A new pair takes FOR KEY SHARE on the
+// A Team save takes the Team's lock exclusively after the Team's row, then writes its entries and the
+// open_group_updates rows. For each changed webhook entry the trigger writes webhook_reach in Alert Group
+// id order for that Destination. A new pair takes FOR KEY SHARE on the
 // Alert Group and Destination through its foreign keys, compatible with their FOR NO KEY UPDATE locks. Deleting a
 // Team takes the membership lock last, after the rows of the Destinations and Routes it owns, which grouping holds
 // FOR SHARE or locks before the Team's lock. A Route save holds its row and Route lock exclusively and takes the Teams' locks
