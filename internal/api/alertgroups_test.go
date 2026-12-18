@@ -191,7 +191,6 @@ func (f *fakeAlertGroups) Timeline(_ context.Context, id string, fl groups.Timel
 func (f *fakeAlertGroups) List(_ context.Context, r groups.ListRequest) (groups.ListPage, error) {
 	f.lists = append(f.lists, r)
 	item := f.view
-	item.ResolvedWith = nil // The list starts reading this field in S-206.
 	item.Notices, item.GroupLabels, item.CommonLabels, item.CommonAnnotations = nil, nil, nil, nil
 	item.LabelValues = map[string]string{"namespace": "payments"}
 	page := groups.ListPage{Groups: []groups.View{item}}
@@ -832,7 +831,7 @@ func TestAttachedToAPI(t *testing.T) {
 }
 
 // TestResolvedWithAPI is C-37.FR-6 and FR-14 on the API: an Alert Group carries resolved_with, null unless the resolve
-// of its main Alert Group by a person resolved it, and then that main Alert Group with its title on the detail page.
+// of its main Alert Group by a person resolved it, and then that main Alert Group with its title in both the list and the detail.
 func TestResolvedWithAPI(t *testing.T) {
 	x, fg, _ := newAlertGroupsAPI(t)
 	a := x.as(t, groupsReader, http.MethodGet, "/api/v1/alert-groups/"+groupID, "")
@@ -846,7 +845,7 @@ func TestResolvedWithAPI(t *testing.T) {
 		t.Errorf("resolved with its main alert group = %d %s", a.status, a.body)
 	}
 	a = x.as(t, groupsReader, http.MethodGet, "/api/v1/alert-groups", "")
-	if a.status != http.StatusOK || !strings.Contains(string(a.body), `"resolved_with":null`) {
+	if a.status != http.StatusOK || !strings.Contains(string(a.body), with) {
 		t.Errorf("list = %d %s", a.status, a.body)
 	}
 }

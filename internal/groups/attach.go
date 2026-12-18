@@ -68,7 +68,7 @@ func (s *Service) pair(ctx context.Context, c Caller, cmd Command, publicID, mai
 	if err := s.permit(ctx, c, cmd, publicID, 1); err != nil {
 		return Result{}, err
 	}
-	if _, err := s.runPair(ctx, c, cmd, publicID, mainPublicID); err != nil {
+	if _, err := s.runPair(ctx, c, cmd, publicID, attachMain{publicID: mainPublicID}); err != nil {
 		return Result{}, err
 	}
 	v, err := s.Get(ctx, publicID)
@@ -78,17 +78,24 @@ func (s *Service) pair(ctx context.Context, c Caller, cmd Command, publicID, mai
 	return Result{Outcome: OutcomeDone, Group: v}, nil
 }
 
+// attachMain names the main Alert Group by public_id for a single Attach. A bulk Attach resolves it once before
+// the items and keeps its id and candidate Owner across them. Detach discovers the main Alert Group itself.
+type attachMain struct {
+	publicID string
+	bulk     *dbgen.GetGroupIDRow
+}
+
 // runPair runs Attach or Detach after its Permission, for pair and for each item of a bulk Attach (C-37.FR-13): the
 // transaction, run again after a deadlock, then the counter and the log line. It returns the #N of the Alert Group,
 // 0 when there is none.
-func (s *Service) runPair(ctx context.Context, c Caller, cmd Command, publicID, mainPublicID string) (int64, error) {
+func (s *Service) runPair(ctx context.Context, c Caller, cmd Command, publicID string, main attachMain) (int64, error) {
 	var (
 		after  committed
 		number int64
 		err    error
 	)
 	for attempt := 1; ; attempt++ {
-		after, err = s.transactPair(ctx, c, cmd, publicID, mainPublicID, &number)
+		after, number, err = s.transactPair(ctx, c, cmd, publicID, main)
 		if !runsAgain(err) || attempt == pairAttempts {
 			break
 		}
@@ -101,10 +108,9 @@ func (s *Service) runPair(ctx context.Context, c Caller, cmd Command, publicID, 
 	// last attempt, count as failed; the latter stays an error of the server, as other failures of a Command do.
 	if errors.Is(err, ErrNotFound) || runsAgain(err) {
 		metrics.Commands.With(string(cmd), string(c.Transport), "failed").Inc()
-		return number, err
 	}
 	if err != nil {
-		return number, err
+		return 0, err
 	}
 	after.run(ctx)
 	metrics.Commands.With(string(cmd), string(c.Transport), string(OutcomeDone)).Inc()
@@ -126,38 +132,42 @@ func deadlocked(err error) bool {
 	return ok && pe.Code == deadlockDetected
 }
 
-// transactPair is the transaction of pair: it finds both Alert Groups by public_id, locks them in the order of
-// C-37.FR-3 and dispatches the change of each.
-func (s *Service) transactPair(ctx context.Context, c Caller, cmd Command, publicID, mainPublicID string,
-	number *int64) (committed, error) {
+// transactPair locks both Alert Groups in the order of C-37.FR-3 and dispatches the change of each. Each attempt
+// returns its own item number and work to run after commit.
+func (s *Service) transactPair(ctx context.Context, c Caller, cmd Command, publicID string, target attachMain) (
+	committed, int64, error) {
 	key, err := publicid.Parse(publicid.AlertGroup, publicID)
 	if err != nil {
-		return nil, ErrNotFound
+		return nil, 0, ErrNotFound
 	}
 	var mainKey string
-	if cmd == CommandAttach {
-		if mainKey, err = publicid.Parse(publicid.AlertGroup, mainPublicID); err != nil {
-			return nil, ErrNotFound
+	if cmd == CommandAttach && target.bulk == nil {
+		if mainKey, err = publicid.Parse(publicid.AlertGroup, target.publicID); err != nil {
+			return nil, 0, ErrNotFound
 		}
 	}
 	var after committed
+	var number int64
 	err = s.store.InTx(ctx, func(q Queries) error {
-		after = nil
+		after, number = nil, 0
 		ctx := withHeld(ctx, nil)
 		row, err := s.lookupGroup(ctx, q, key)
 		if err != nil {
 			return err
 		}
 		if cmd == CommandDetach {
-			return s.detach(ctx, q, c, row.ID, &after, number)
+			return s.detach(ctx, q, c, row.ID, &after, &number)
+		}
+		if target.bulk != nil {
+			return s.attach(ctx, q, c, row.ID, target.bulk, &after, &number)
 		}
 		main, err := s.lookupGroup(ctx, q, mainKey)
 		if err != nil {
 			return err
 		}
-		return s.attach(ctx, q, c, row.ID, main, &after, number)
+		return s.attach(ctx, q, c, row.ID, &main, &after, &number)
 	})
-	return after, err
+	return after, number, err
 }
 
 // lookupGroup reads an Alert Group's id and candidate Owner without a lock, ErrNotFound when there is none.
@@ -198,7 +208,7 @@ func (s *Service) attached(ctx context.Context, q Queries, id int64) (int64, err
 // Group, the refusals checked on both, then attached recorded on the Alert Group, with the Audit log entry, and
 // alert_group_attached on the main Alert Group, both by the caller. The limit is the Service's alert_group.attach_max
 // as it is when the Attach runs.
-func (s *Service) attach(ctx context.Context, q Queries, c Caller, id int64, main dbgen.GetGroupIDRow,
+func (s *Service) attach(ctx context.Context, q Queries, c Caller, id int64, main *dbgen.GetGroupIDRow,
 	after *committed, number *int64) error {
 	// A Snooze can name a User or Service account in the footer. As in SettlePage, a rename or an Account link
 	// change must list the newly attached Alert Group or finish its batch before we render it (C-12.FR-12).
@@ -220,6 +230,11 @@ func (s *Service) attach(ctx context.Context, q Queries, c Caller, id int64, mai
 	if err != nil {
 		return err
 	}
+	// Keep the Owner seen under the lock as the candidate for the next attempt or bulk item. Each transaction
+	// must still lock that User before the pair and check the Owner again.
+	owner := nullInt(m.OwnerUserID)
+	ownerChanged := !active || main.OwnerUserID != owner
+	main.OwnerUserID = owner
 	if id == main.ID {
 		*number = m.Number
 		return refusal(CodeAttachToItself)
@@ -229,8 +244,7 @@ func (s *Service) attach(ctx context.Context, q Queries, c Caller, id int64, mai
 		return err
 	}
 	*number = g.Number
-	t := &attachTo{main: m, limit: s.attachMax, now: s.clock.Now().UTC(),
-		ownerChanged: !active || main.OwnerUserID != nullInt(m.OwnerUserID)}
+	t := &attachTo{main: m, limit: s.attachMax, now: s.clock.Now().UTC(), ownerChanged: ownerChanged}
 	if t.attachedToGroup, err = s.attached(ctx, q, g.ID); err != nil {
 		return err
 	}

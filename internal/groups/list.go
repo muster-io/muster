@@ -111,42 +111,55 @@ func (s *Service) List(ctx context.Context, r ListRequest) (ListPage, error) {
 	if err != nil {
 		return ListPage{}, fmt.Errorf("read the list settings: %w", err)
 	}
-	limit := max(r.Limit, 1)
-	size := limit + 1
-	if len(q.rowwise) > 0 {
-		size = min(max(2*limit, minBatch), maxBatch)
-	}
 	var rows []listRow
 	var next *ListPosition
-	after, scanned := r.After, 0
-	for {
-		batch, err := s.listBatch(ctx, q, r.Sort, after, size)
-		if err != nil {
-			return ListPage{}, err
+	read := func(db Queries) error {
+		limit := max(r.Limit, 1)
+		size := limit + 1
+		if len(q.rowwise) > 0 {
+			size = min(max(2*limit, minBatch), maxBatch)
 		}
-		full := false
-		for _, row := range batch {
-			if ok, err := matchesLabels(q.rowwise, row.CommonLabels); err != nil {
-				return ListPage{}, err
-			} else if !ok {
-				continue
+		after, scanned := r.After, 0
+		for {
+			batch, err := s.listBatch(ctx, db, q, r.Sort, after, size)
+			if err != nil {
+				return err
 			}
-			if len(rows) == limit {
-				p := positionOf(rows[limit-1], r.Sort)
-				next, full = &p, true
+			full := false
+			for _, row := range batch {
+				if ok, err := matchesLabels(q.rowwise, row.CommonLabels); err != nil {
+					return err
+				} else if !ok {
+					continue
+				}
+				if len(rows) == limit {
+					p := positionOf(rows[limit-1], r.Sort)
+					next, full = &p, true
+					break
+				}
+				rows = append(rows, row)
+			}
+			if full || len(batch) < size {
 				break
 			}
-			rows = append(rows, row)
+			p := positionOf(batch[len(batch)-1], r.Sort)
+			after = &p
+			if scanned += len(batch); scanned >= maxScan {
+				next = after
+				break
+			}
 		}
-		if full || len(batch) < size {
-			break
-		}
-		p := positionOf(batch[len(batch)-1], r.Sort)
-		after = &p
-		if scanned += len(batch); scanned >= maxScan {
-			next = after
-			break
-		}
+		return nil
+	}
+	// A concurrent Attach between batches must not leave the main Alert Group with a count of zero
+	// and another row on the same page naming it as its main Alert Group (C-37.FR-13).
+	if len(q.rowwise) == 0 {
+		err = read(s.store.CustomPlans())
+	} else {
+		err = s.store.ListSnapshot(ctx, read)
+	}
+	if err != nil {
+		return ListPage{}, err
 	}
 	views, err := s.views(ctx, rows, settings.RetentionAlertDetailsDays, now, r.LabelColumns)
 	if err != nil {
@@ -211,7 +224,7 @@ func positionOf(r listRow, sort Sort) ListPosition {
 }
 
 // listBatch reads up to size rows of the list in the order, after the position when given.
-func (s *Service) listBatch(ctx context.Context, q query, sort Sort, after *ListPosition, size int) ([]listRow,
+func (s *Service) listBatch(ctx context.Context, db Queries, q query, sort Sort, after *ListPosition, size int) ([]listRow,
 	error) {
 	p := dbgen.ListGroupsStartedDescParams{OrgID: s.orgID, Statuses: q.statuses, Number: q.number, RangeTo: q.to,
 		RangeFrom: q.from, RouteIds: q.routes, IntegrationIds: q.integrations, Severities: q.severities,
@@ -224,7 +237,6 @@ func (s *Service) listBatch(ctx context.Context, q query, sort Sort, after *List
 		p.AfterAt = pgtype.Timestamptz{Time: after.At, Valid: true}
 		p.AfterID = pgtype.Int8{Int64: after.ID, Valid: true}
 	}
-	db := s.store.CustomPlans()
 	var out []listRow
 	var err error
 	switch sort {

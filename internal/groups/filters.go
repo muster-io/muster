@@ -216,9 +216,11 @@ func (s *Service) resolve(ctx context.Context, f Filter, now time.Time) (query, 
 		q.attached = pgtype.Bool{Bool: *f.Attached, Valid: true}
 	}
 	if f.AttachedTo != "" {
-		if q.attachedTo, err = s.mainGroup(ctx, f.AttachedTo, "/query/attached_to"); err != nil {
+		row, err := s.mainGroup(ctx, f.AttachedTo, "/query/attached_to")
+		if err != nil {
 			return q, err
 		}
+		q.attachedTo = pgtype.Int8{Int64: row.ID, Valid: true}
 	}
 	contains := map[string]string{}
 	for _, m := range f.Matchers {
@@ -277,20 +279,20 @@ func (s *Service) user(ctx context.Context, value string, me audit.Actor, pointe
 
 // mainGroup resolves a main Alert Group named by public_id at pointer: the filter attached_to and the argument of a
 // bulk Attach (C-37.FR-13). A malformed or unknown one is a FieldError.
-func (s *Service) mainGroup(ctx context.Context, value, pointer string) (pgtype.Int8, error) {
+func (s *Service) mainGroup(ctx context.Context, value, pointer string) (dbgen.GetGroupIDRow, error) {
 	unknown := &FieldError{Pointer: pointer, Code: CodeUnknownID, Detail: "No such Alert Group."}
 	id, err := publicid.Parse(publicid.AlertGroup, value)
 	if err != nil {
-		return pgtype.Int8{}, unknown
+		return dbgen.GetGroupIDRow{}, unknown
 	}
 	row, err := s.store.GetGroupID(ctx, dbgen.GetGroupIDParams{OrgID: s.orgID, PublicID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return pgtype.Int8{}, unknown
+		return dbgen.GetGroupIDRow{}, unknown
 	}
 	if err != nil {
-		return pgtype.Int8{}, fmt.Errorf("read alert group %s: %w", id, err)
+		return dbgen.GetGroupIDRow{}, fmt.Errorf("read alert group %s: %w", id, err)
 	}
-	return pgtype.Int8{Int64: row.ID, Valid: true}, nil
+	return row, nil
 }
 
 // orNone is ids, or an empty list for nil, which the queries read as no filter.

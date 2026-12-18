@@ -768,8 +768,11 @@ func (s *Server) ListAlertGroupAlerts(ctx context.Context, req gen.ListAlertGrou
 			Integration: &gen.EntityRef{Id: a.Integration.PublicID, Name: a.Integration.Name},
 			State:       gen.AlertStateResolved, StartsAt: a.StartsAt, ResolvedAt: nullableTime(a.ResolvedAt),
 			LastSeenAt: a.LastSeenAt, AlertmanagerGroups: a.GroupKeys, SourceUrl: nullableString(a.SourceURL),
-			ResolveReasonText: nullableString(a.ReasonText), Teams: teamMembershipsOf(a.Teams),
-			AlertGroup: otherAlertGroupOf(a.AlertGroup)}
+			ResolveReasonText: nullableString(a.ReasonText), Teams: teamMembershipsOf(a.Teams)}
+		item.AlertGroup.SetNull()
+		if a.AlertGroup != nil {
+			item.AlertGroup.Set(alertGroupRefOf(*a.AlertGroup))
+		}
 		if a.Firing {
 			item.State = gen.AlertStateFiring
 		}

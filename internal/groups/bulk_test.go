@@ -111,9 +111,8 @@ func TestBulkAcknowledge(t *testing.T) {
 	}
 }
 
-// TestBulkRequest is C-10.AC-17 and C-10.FR-14: the command and the number of ids are checked first, then the
-// Permission of the command once for the whole request, then its arguments: a Snooze needs its end; Unsnooze of
-// snoozed Alert Groups.
+// TestBulkRequest covers C-10.AC-17 and C-10.FR-14. The Permission of the command is checked once for the whole
+// request before the number of ids and the arguments. A Snooze needs its end.
 func TestBulkRequest(t *testing.T) {
 	h := newHarness(t)
 	h.people()
@@ -248,6 +247,80 @@ func TestBulkAttach(t *testing.T) {
 	}
 }
 
+// A retry locks the new Owner before the main Alert Group and the item. The next item uses that Owner as its
+// candidate without looking up the main Alert Group by public_id again (C-37.FR-3, FR-13).
+func TestBulkAttachOwnerChange(t *testing.T) {
+	h := newHarness(t)
+	h.people()
+	a, b, m := h.firing(t, "a"), h.firing(t, "b"), h.firing(t, "main")
+	reads, locks := h.db.calls["GetGroupID"], len(h.db.locked)
+	h.db.before["LockGroups"] = func() {
+		h.acknowledge(m)
+		h.db.before["LockActiveUser"] = func() {
+			if len(h.db.locked) != locks+2 {
+				t.Error("the retry did not lock the new owner before the pair")
+			}
+		}
+	}
+	items, err := h.svc.Bulk(t.Context(), bobAttacher, BulkRequest{Command: CommandAttach, Main: ptr(m.PublicID),
+		IDs: []string{a.PublicID, b.PublicID}})
+	if err != nil || strings.Join(outcomes(items), "|") != "done  |done  " || a.OwnerUserID != i8(owner) ||
+		b.OwnerUserID != i8(owner) || len(h.db.audit) != 2 {
+		t.Fatalf("bulk attach after an acknowledgement = %v %+v, owners %v %v, %d audit entries", err, items,
+			a.OwnerUserID, b.OwnerUserID, len(h.db.audit))
+	}
+	if got := h.db.calls["GetGroupID"] - reads; got != 4 || h.db.calls["LockActiveUser"] != 2 {
+		t.Errorf("%d lookups, %d owner locks", got, h.db.calls["LockActiveUser"])
+	}
+	got := h.db.locked[locks:]
+	want := []int64{m.ID, a.ID, m.ID, a.ID, m.ID, b.ID}
+	if len(got) != len(want) || !slices.Equal(slices.Concat(got...), want) {
+		t.Errorf("locked %v, want %v", got, want)
+	}
+}
+
+// PostgreSQL broke a deadlock after the item was locked. A retry that cannot find the item or the original main
+// Alert Group fails without the number of the rolled-back attempt, even if the main one's public_id is reused.
+func TestBulkAttachGoneAfterDeadlock(t *testing.T) {
+	for _, gone := range []string{"item", "main"} {
+		t.Run(gone, func(t *testing.T) {
+			h := newHarness(t)
+			h.people()
+			m, a, b := h.firing(t, "main"), h.firing(t, "a"), h.firing(t, "b")
+			other := h.firing(t, "other")
+			h.db.before["CountAttachedGroups"] = func() {
+				h.db.fail["CountAttachedGroups"] = deadlock
+				h.db.before["GetGroupID"] = func() {
+					delete(h.db.fail, "CountAttachedGroups")
+					if gone == "main" {
+						delete(h.db.groups, m.ID)
+						other.PublicID = m.PublicID
+					} else {
+						delete(h.db.groups, a.ID)
+					}
+				}
+			}
+			failed := metrics.Commands.With(string(CommandAttach), "ui", "failed")
+			before := failed.Get()
+			items, err := h.svc.Bulk(t.Context(), bobAttacher, BulkRequest{Command: CommandAttach, Main: ptr(m.PublicID),
+				IDs: []string{a.PublicID, b.PublicID}})
+			if err != nil || len(items) != 2 || items[0].Outcome != BulkFailed || items[0].Code != CodeNotFound ||
+				items[0].Number != nil || a.AttachedToID.Valid {
+				t.Fatalf("first item after a deadlock = %v %+v", err, items)
+			}
+			if gone == "main" {
+				if items[1].Outcome != BulkFailed || items[1].Number != nil || b.AttachedToID.Valid ||
+					len(h.db.audit) != 0 || failed.Get() != before+2 {
+					t.Errorf("a different main alert group was used: %+v, %d failures", items, failed.Get()-before)
+				}
+			} else if items[1].Outcome != BulkDone || b.AttachedToID != i8(m.ID) || len(h.db.audit) != 1 ||
+				failed.Get() != before+1 {
+				t.Errorf("next item = %+v, %d failures", items[1], failed.Get()-before)
+			}
+		})
+	}
+}
+
 // TestBulkAttachRequest is C-37.FR-13 and C-10.FR-14: the Permission alert-groups:attach is checked once for the whole
 // request, before its arguments and any Alert Group; the main Alert Group is required with attach, refused with any
 // other command, and found once before the items, an unknown or malformed one being a FieldError; Detach has no bulk
@@ -259,9 +332,11 @@ func TestBulkAttachRequest(t *testing.T) {
 	ids := []string{a.PublicID}
 	reads := h.db.calls["GetGroupID"]
 	for _, c := range []Caller{alice, carol} {
-		_, err := h.svc.Bulk(t.Context(), c, BulkRequest{Command: CommandAttach, IDs: ids})
-		if f, ok := errors.AsType[*ForbiddenError](err); !ok || f.Permission != PermissionAttach {
-			t.Errorf("a bulk attach without alert-groups:attach by %s = %v", c.Actor.PublicID, err)
+		for _, main := range []*string{nil, &m.PublicID} {
+			_, err := h.svc.Bulk(t.Context(), c, BulkRequest{Command: CommandAttach, IDs: ids, Main: main})
+			if f, ok := errors.AsType[*ForbiddenError](err); !ok || f.Permission != PermissionAttach {
+				t.Errorf("a bulk attach without alert-groups:attach by %s = %v", c.Actor.PublicID, err)
+			}
 		}
 	}
 	if h.db.calls["GetGroupID"] != reads {
@@ -273,7 +348,9 @@ func TestBulkAttachRequest(t *testing.T) {
 	}{
 		{BulkRequest{Command: CommandAttach, IDs: ids}, "/main_alert_group_id required"},
 		{BulkRequest{Command: CommandAttach, IDs: nil, Main: ptr(m.PublicID)}, "/alert_group_ids out_of_range"},
+		{BulkRequest{Command: CommandAttach, IDs: make([]string, BulkMax+1), Main: ptr(m.PublicID)}, "/alert_group_ids out_of_range"},
 		{BulkRequest{Command: CommandAcknowledge, IDs: ids, Main: ptr(m.PublicID)}, "/main_alert_group_id unsupported"},
+		{BulkRequest{Command: CommandSnooze, IDs: ids, Main: ptr(m.PublicID)}, "/main_alert_group_id unsupported"},
 		{BulkRequest{Command: CommandAttach, IDs: ids, Main: ptr("AGZZZZZZZZZZZZ")}, "/main_alert_group_id unknown_id"},
 		{BulkRequest{Command: CommandAttach, IDs: ids, Main: ptr("nonsense")}, "/main_alert_group_id unknown_id"},
 		{BulkRequest{Command: CommandDetach, IDs: ids}, "/command invalid_format"},
@@ -305,6 +382,8 @@ func TestBulkRefusesAttached(t *testing.T) {
 	h := newHarness(t)
 	h.people()
 	m := h.firing(t, "main")
+	// An attached Alert Group that Alice owns must be refused before a bulk Acknowledge by Bob can skip it.
+	h.acknowledge(m)
 	future := h.clock.Now().Add(time.Hour)
 	for _, c := range []BulkRequest{
 		{Command: CommandAcknowledge}, {Command: CommandResolve}, {Command: CommandSnooze,

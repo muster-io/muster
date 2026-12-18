@@ -72,7 +72,12 @@ func (s *Service) Bulk(ctx context.Context, c Caller, r BulkRequest) ([]BulkItem
 		return nil, &FieldError{Pointer: "/alert_group_ids", Code: CodeOutOfRange,
 			Detail: fmt.Sprintf("Give from 1 to %d Alert Groups.", BulkMax)}
 	}
+	if r.Main != nil && r.Command != CommandAttach {
+		return nil, &FieldError{Pointer: "/main_alert_group_id", Code: CodeUnsupported,
+			Detail: "Only a bulk Attach takes a main Alert Group."}
+	}
 	a := args{bulk: true, checked: true}
+	var main attachMain
 	switch r.Command {
 	case CommandSnooze:
 		if r.Snooze == nil {
@@ -86,12 +91,13 @@ func (s *Service) Bulk(ctx context.Context, c Caller, r BulkRequest) ([]BulkItem
 			return nil, &FieldError{Pointer: "/main_alert_group_id", Code: CodeRequired,
 				Detail: "A bulk Attach needs its main Alert Group."}
 		}
+		row, err := s.mainGroup(ctx, *r.Main, "/main_alert_group_id")
+		if err != nil {
+			return nil, err
+		}
+		main.bulk = &row
 	case CommandAcknowledge, CommandUnacknowledge, CommandUnresolve, CommandUnsnooze, CommandStillOnIt, CommandAddNote,
 		CommandDetach:
-	}
-	if r.Main != nil && r.Command != CommandAttach {
-		return nil, &FieldError{Pointer: "/main_alert_group_id", Code: CodeUnsupported,
-			Detail: "Only a bulk Attach takes a main Alert Group."}
 	}
 	if err := a.check("/snooze", s.clock.Now()); err != nil {
 		return nil, err
@@ -99,11 +105,6 @@ func (s *Service) Bulk(ctx context.Context, c Caller, r BulkRequest) ([]BulkItem
 	var err error
 	if a.end, err = s.resolveEnd(ctx, c, a.end); err != nil {
 		return nil, err
-	}
-	if r.Command == CommandAttach {
-		if _, err := s.mainGroup(ctx, *r.Main, "/main_alert_group_id"); err != nil {
-			return nil, err
-		}
 	}
 	out := make([]BulkItem, 0, len(r.IDs))
 	for _, id := range r.IDs {
@@ -113,7 +114,7 @@ func (s *Service) Bulk(ctx context.Context, c Caller, r BulkRequest) ([]BulkItem
 			err     error
 		)
 		if r.Command == CommandAttach {
-			if number, err = s.runPair(ctx, c, CommandAttach, id, *r.Main); err == nil {
+			if number, err = s.runPair(ctx, c, CommandAttach, id, main); err == nil {
 				outcome = OutcomeDone
 			}
 		} else {

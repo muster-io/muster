@@ -1229,3 +1229,76 @@ func assigneesAfterDetach(t *testing.T, s dbtest.Server, deleted bool) {
 		t.Errorf("%d changes, want two before Attach and one after Detach", n)
 	}
 }
+
+// betweenBatches lets a second connection commit a real Attach after the first batch of a page.
+type betweenBatches struct {
+	groups.Store
+	afterFirst func()
+}
+
+func (s betweenBatches) ListSnapshot(ctx context.Context, read func(groups.Queries) error) error {
+	return s.Store.ListSnapshot(ctx, func(q groups.Queries) error {
+		return read(&listWithAttach{Queries: q, afterFirst: s.afterFirst})
+	})
+}
+
+type listWithAttach struct {
+	groups.Queries
+	afterFirst func()
+}
+
+func (q *listWithAttach) ListGroupsStartedDesc(ctx context.Context, arg dbgen.ListGroupsStartedDescParams) (
+	[]dbgen.ListGroupsStartedDescRow, error) {
+	rows, err := q.Queries.ListGroupsStartedDesc(ctx, arg)
+	if err == nil && q.afterFirst != nil {
+		q.afterFirst()
+		q.afterFirst = nil
+	}
+	return rows, err
+}
+
+// TestIntegrationListBetweenBatches puts the main Alert Group first and its future attachment at position 101,
+// matching only those two in Go. A page must represent either side of the Attach consistently (C-37.FR-13).
+func TestIntegrationListBetweenBatches(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		route := e.route(t, "db", "db", "alertname")
+		var main, child string
+		for i := range 101 {
+			at := t0.Add(-time.Duration(i) * time.Second)
+			r := &row{number: int64(i + 1), route: route.ID, ints: []int64{e.intID}, severity: "warning",
+				status: string(groups.StatusFiring), created: at, changed: at, title: fmt.Sprintf("Disk %d", i),
+				labels: map[string]string{"pod": "other"}}
+			if i == 0 || i == 100 {
+				r.labels["pod"] = "api-1"
+			}
+			e.insert(t, r)
+			switch i {
+			case 0:
+				main = r.publicID
+			case 100:
+				child = r.publicID
+			}
+		}
+		ivan := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAJ1", "ivan"), "SRAAAAAAAAAAJ1"),
+			Transport: audit.TransportAPI, Permissions: []auth.Permission{groups.PermissionAttach}}
+		store := betweenBatches{Store: groups.NewStore(e.d.Pool), afterFirst: func() {
+			if _, err := e.groups.Attach(ctx, ivan, child, main); err != nil {
+				t.Fatal(err)
+			}
+		}}
+		reader := groups.New(groups.Config{OrgID: e.orgID, Store: store, Business: e.clock})
+		req := groups.ListRequest{Filter: groups.Filter{Matchers: []matchers.Matcher{m(t, `pod=~"api-.*"`)}}, Limit: 2}
+		before, err := reader.List(ctx, req)
+		if err != nil || len(before.Groups) != 2 || before.Groups[0].PublicID != main || before.Groups[1].PublicID != child ||
+			before.Groups[0].AttachedCount != 0 || before.Groups[1].AttachedTo != nil {
+			t.Fatalf("page spanning the attach: %+v, %v", before, err)
+		}
+		after, err := e.groups.List(ctx, req)
+		if err != nil || len(after.Groups) != 2 || after.Groups[0].AttachedCount != 1 ||
+			after.Groups[1].AttachedTo == nil || after.Groups[1].AttachedTo.PublicID != main {
+			t.Fatalf("page after the attach: %+v, %v", after, err)
+		}
+	})
+}

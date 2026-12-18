@@ -18,6 +18,7 @@ files_touched:
   - internal/groups/filters.go
   - internal/groups/counts.go
   - internal/groups/read.go
+  - internal/groups/dispatcher.go
   - internal/groups/dispatcher_test.go
   - internal/groups/statistics.go
   - internal/groups/statistics_integration_test.go
@@ -69,8 +70,7 @@ issue: 813
 
 - **Spec** (`api/openapi.yaml`, changed first, then generated): `listAlertGroups` and `getAlertGroupCounts`, whose
   tabs count the list's other filters (C-09.FR-13), gain `attached` (`any`, `only`, `none`) and `attached_to` (a
-  `PublicId`); the descriptions of `attached_to`, `attached_count` and `resolved_with` of `AlertGroup` no longer say
-  that the items of `listAlertGroups` carry null and 0; `BulkCommandRequest` gains `main_alert_group_id`, required with
+  `PublicId`); `listAlertGroups` adds `resolved_with` to the attachment fields and `allowed_commands` from S-202; `BulkCommandRequest` gains `main_alert_group_id`, required with
   `attach` and refused with `422` for any other command, and its `command` enum `attach`; `x-permission` of
   `runBulkCommand` names `alert-groups:attach` for it; `listAlertGroupAlerts` gains `include_attached` (default true)
   and its items the `alert_group` (an `AlertGroupRef`, null for an Alert of the Alert Group itself); `HintEvent`
@@ -83,10 +83,12 @@ issue: 813
   list and `CountGroups` take both, folded away when unset (`Store.CustomPlans`). The cursor of the list is a position
   in its order, as before: the client repeats the filters with it, as it does every other filter, and no `OFFSET`
   is used. The items of the list carry `attached_to`, `attached_count` and `resolved_with` as `getAlertGroup` reads
-  them — the list rows carry `attached_to_id` and `resolved_with_id`, and one read per page names those Alert Groups
-  (`ListTimelineGroups`) and one counts the Alert Groups attached to the page's ones (`ListAttachedGroupsOf`, on S-202's
-  index) — so that `allowed_commands` of an item follows from them as on the page (S-202 left the list items null and
-  0, offering `attach` and the ordinary commands on attached and main Alert Groups).
+  them. As in S-202 each batch reads the attachment and the count together, using `alert_groups_attached_to_idx`.
+  It also reads `resolved_with_id`. One query per page names the main Alert Groups (`ListTimelineGroups`).
+  Label Matchers applied in Go may require several batches to fill one page. Read those batches in one read-only
+  repeatable read transaction with custom plans (`Store.ListSnapshot` in `dispatcher.go`), so that a concurrent
+  Attach cannot split the count on the main Alert Group from the attachment on the same page. Check with
+  `TestIntegrationListBetweenBatches`. The ordinary single-batch read needs no extra transaction.
 - **Bulk** (`internal/groups/bulk.go`, `attach.go`): `BulkRequest` gains `Main`; the Permission of the command is
   checked once before the arguments and any Alert Group (`alert-groups:attach` for `attach`); `Main` is required with
   `attach` (`422` `required` at `/main_alert_group_id`), refused with any other command (`422` `unsupported`), and

@@ -42,6 +42,10 @@ func (f *fakeDB) Notify(_ context.Context, h db.Hint) error {
 
 func (f *fakeDB) CustomPlans() Queries { return f }
 
+func (f *fakeDB) ListSnapshot(_ context.Context, read func(Queries) error) error {
+	return read(f)
+}
+
 // fakeFilter are the filter parameters that the list and the counts share.
 type fakeFilter struct {
 	number        pgtype.Int8
