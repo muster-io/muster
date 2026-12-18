@@ -201,7 +201,8 @@ VALUES (
 RETURNING id;
 
 -- SaveGroup writes the state of an Alert Group after a change; @created_kept_back marks the one its creation made kept
--- back, which nothing clears (C-34.FR-12).
+-- back, which nothing clears (C-34.FR-12). Mark the transaction as attachment-aware for the guard
+-- of migration 0074. The setting is local to this transaction, including through a pooler.
 -- name: SaveGroup :exec
 UPDATE alert_groups
 SET route_id = @route_id, moved_from_route_id = sqlc.narg('moved_from_route_id'), title = @title,
@@ -233,6 +234,7 @@ SET route_id = @route_id, moved_from_route_id = sqlc.narg('moved_from_route_id')
     owner_answered_at = sqlc.narg('owner_answered_at'), chain_generation = @chain_generation, kept_back = @kept_back,
     created_kept_back = created_kept_back OR @created_kept_back::boolean,
     attached_to_id = sqlc.narg('attached_to_id'), resolved_with_id = sqlc.narg('resolved_with_id')
+FROM (SELECT set_config('muster.attachment_writer', 'on', true)) AS writer
 WHERE org_id = @org_id AND id = @id;
 
 -- IsActiveUser reports whether a User can still own an Alert Group: a disabled or deleted Owner has no

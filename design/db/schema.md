@@ -207,9 +207,11 @@
   [`0071_replica_attachments`](../../internal/db/migrations/0071_replica_attachments.up.sql)
   (`replicas.supports_attachments` during a rolling update, NFR-11, [4.1](#41-reference-data-and-platform-state)),
   [`0072_attachment_state`](../../internal/db/migrations/0072_attachment_state.up.sql)
-  (the state of both sides at commit, C-37.FR-5 and FR-6), and
+  (the state of both sides at commit, C-37.FR-5 and FR-6),
   [`0073_webhook_reach`](../../internal/db/migrations/0073_webhook_reach.up.sql)
-  (the Destinations reached before retention, C-15.FR-2), in
+  (the Destinations reached before retention, C-15.FR-2), and
+  [`0074_attachment_writes`](../../internal/db/migrations/0074_attachment_writes.up.sql)
+  (a previous replica's writes and the membership of reached webhooks, C-37.FR-15, C-26.FR-6), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -1496,6 +1498,10 @@ Invariants, enforced by `CHECK`:
   deferred constraint trigger `alert_groups_attachment_state_check`. When the attachment, status, Owner or
   Snooze end changes, it checks the final rows of both sides at commit. While attached, both must be open and
   agree on the status, Owner and Snooze end. The dispatcher can update them one at a time in the same transaction.
+  Migration 0074 also protects a change that leaves all those fields alone, such as Add Note. `SaveGroup` marks
+  the transaction with `muster.attachment_writer` using transaction-local `set_config`. The trigger
+  `alert_groups_attachment_writer_check` rejects an earlier writer's update of `event_seq` on either side or on
+  an Alert Group resolved with its main one. The marker does not survive the transaction or need a session pool.
 
 `first_acknowledged_at` is set by the first acknowledgement and never changed afterwards — Takeover, Unacknowledge and
 Reopen leave it — and gives the time to acknowledge of the statistics (C-09.FR-15); an Alert Group that was never
@@ -1974,6 +1980,9 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
   No event body is kept here. The queue and these pairs together tell which webhooks have received lifecycle
   events, even when a Maintenance window delays the first Root message in mode `both`. Deleting the Alert Group
   or Destination deletes the pair. No event removed before the migration can supply a missing pair.
+  Since migration 0074, `active` defaults to true. Removing the last entry for a webhook makes the pair inactive.
+  The queued events can still finish, but neither the queue nor its cleanup can add that webhook again.
+  A new entry that reaches the Alert Group makes the pair active.
 - **`webhook_events`** — the events-mode queue of outgoing webhooks: one row per lifecycle event and Destination, with
   `sequence` (the Alert Group's `event_seq`: it grows with every lifecycle event, may have gaps on one Destination and
   does not start at 1 for a Destination added to the Route later), `webhook_id` (unique, kept across retries), `notify`,

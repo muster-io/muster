@@ -16,6 +16,8 @@ files_touched:
   - internal/db/migrations/0072_attachment_state.down.sql
   - internal/db/migrations/0073_webhook_reach.up.sql
   - internal/db/migrations/0073_webhook_reach.down.sql
+  - internal/db/migrations/0074_attachment_writes.up.sql
+  - internal/db/migrations/0074_attachment_writes.down.sql
   - internal/db/db_test.go
   - internal/db/migrate_test.go
   - internal/keyring/query.sql
@@ -51,6 +53,9 @@ files_touched:
   - internal/api/escalationchains.go
   - internal/api/escalationruns_test.go
   - internal/escalation/runs.go
+  - internal/publicid/publicid.go
+  - internal/delivery/membership.go
+  - internal/delivery/membership_test.go
   - internal/delivery/query.sql
   - internal/delivery/enqueue_test.go
   - internal/delivery/worker_test.go
@@ -125,8 +130,9 @@ issue: 813
   Keep the Keyring status query of `muster doctor` usable before migration 0071 by reading the replica id and
   key ids alone. A stopped replica can finish a request after removing its record. Migration 0072 checks at
   commit that a change of status, Owner or Snooze end leaves both sides of every affected attachment open and
-  in the same state. Test writes on both sides and recovery with and without committed DDL.
-- Return canonical public ids for bulk items, including a repeated Attach that is refused.
+  in the same state. Migration 0074 also guards a SaveGroup by an earlier replica that changes no status,
+  such as a Note added during shutdown. Test writes on both sides and recovery with and without committed DDL.
+- Return canonical public ids for bulk items, including a repeated Attach that is refused and an id of the wrong type.
 - **Bulk** (`internal/groups/bulk.go`, `attach.go`): `BulkRequest` gains `Main`; the Permission of the command is
   checked once before the arguments and any Alert Group (`alert-groups:attach` for `attach`); `Main` is required with
   `attach` (`422` `required` at `/main_alert_group_id`), refused with any other command (`422` `unsupported`), and
@@ -170,7 +176,10 @@ issue: 813
   and may omit `attached_to`. Pruning delivered events must not stop a still-reached events-mode Destination
   from receiving subsequent lifecycle events alongside a messenger. Keep the reached Destination ids for both
   webhook modes that send events (migration 0073), even when the first Root message is held back. A fall in
-  Severity cannot add a Destination. Exclude escalation_webhook and keep no event body beyond retention.
+  Severity cannot add a Destination. A webhook must still be named by the Route or one of its Teams. A move
+  sends to the Default route only. Migration 0074 marks removed webhook pairs inactive so events queued
+  before removal cannot restore them. Cover changes to Route and Team entries, withheld Root messages and pruning.
+  Exclude escalation_webhook and keep no event body beyond retention.
 - **Web**: the TypeScript check stays green without a change of `web/src/test/fixtures/alert-groups.ts`: its builder
   of `AlertGroup` carries `attached_to`, `attached_count` and `resolved_with` since S-202, and no web test builds an
   `AlertGroupAlert` by its type; the generated client carries the new fields, which S-207 shows.

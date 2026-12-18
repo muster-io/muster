@@ -371,6 +371,30 @@ func (f *fakeDB) ResetWebhookEventBudgets(_ context.Context, arg dbgen.ResetWebh
 	return nil
 }
 
+func (f *fakeDB) receivesEvents(group, dest int64) bool {
+	if active, ok := f.webhookReach[[2]int64{group, dest}]; ok {
+		return active
+	}
+	return slices.ContainsFunc(f.webhookEvents, func(e *fakeEvent) bool {
+		return e.group == group && e.dest == dest && e.event != string(groups.EventEscalationWebhook)
+	})
+}
+
+func (f *fakeDB) SetWebhookReach(_ context.Context, arg dbgen.SetWebhookReachParams) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("SetWebhookReach"); err != nil {
+		return err
+	}
+	if f.webhookReach == nil {
+		f.webhookReach = make(map[[2]int64]bool)
+	}
+	for i, active := range arg.Active {
+		f.webhookReach[[2]int64{arg.AlertGroupIds[i], arg.DestinationIds[i]}] = active
+	}
+	return nil
+}
+
 func (f *fakeDB) DeleteExpiredWebhookEvents(_ context.Context, arg dbgen.DeleteExpiredWebhookEventsParams) (int64,
 	error) {
 	f.mu.Lock()
@@ -385,7 +409,10 @@ func (f *fakeDB) DeleteExpiredWebhookEvents(_ context.Context, arg dbgen.DeleteE
 				if f.webhookReach == nil {
 					f.webhookReach = make(map[[2]int64]bool)
 				}
-				f.webhookReach[[2]int64{e.group, e.dest}] = true
+				key := [2]int64{e.group, e.dest}
+				if _, ok := f.webhookReach[key]; !ok {
+					f.webhookReach[key] = true
+				}
 			}
 			n++
 			return true
@@ -1263,16 +1290,182 @@ func TestWebhookEventsStorm(t *testing.T) {
 	}
 }
 
-// TestWebhookEventsJoin is C-15.FR-2: an events-mode Destination added to a Route publishes nothing; it receives the
-// events from then on.
+// TestWebhookEventsJoin is C-15.FR-2 and C-26.FR-6. On an Alert Group published in a messenger,
+// a change of configuration can add an events-mode webhook without a lifecycle event of its own.
 func TestWebhookEventsJoin(t *testing.T) {
-	e := newEventsEnv(t, nil)
-	e.db.routeDests[routeID] = []int64{destWH}
-	if err := e.svc.RouteDestinationsChanged(t.Context(), nil, e.changeOf(routeID, []int64{destWH}, nil)); err != nil {
-		t.Fatal(err)
+	for _, change := range []string{"Route", "Team", "condition", "deliver to Teams"} {
+		t.Run(change, func(t *testing.T) {
+			e := newEventsEnv(t, nil)
+			e.db.routeDests[routeID] = []int64{destMM}
+			e.db.conditions = map[int64]map[int64]string{routeID: {}}
+			teams := []int64{teamPayments}
+			e.db.groups[groupID].teams = teams
+			if change == "condition" {
+				e.db.routeDests[routeID] = append(e.db.routeDests[routeID], destWH)
+				e.db.conditions[routeID][destWH] = "critical"
+			}
+			if change == "Team" {
+				e.setToTeams(true)
+			}
+			e.render(t, e.leveled(groups.StatusFiring, "warning", false), groups.System, false, teams, created())
+			e.drain(t)
+			g := e.leveled(groups.StatusFiring, "warning", true)
+			e.db.teamDests = map[int64][]routing.Entry{teamPayments: {{DestinationID: destWH}}}
+			switch change {
+			case "Team":
+				if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System, Teams: teams,
+					Configuration: true, Grows: &groups.Growth{Team: teamPayments, Destination: destWH}}); err != nil {
+					t.Fatal(err)
+				}
+			case "deliver to Teams":
+				e.route(t, e.setToTeams(true))
+			default:
+				e.route(t, e.setCondition(destWH, "any"))
+			}
+			if len(e.db.deliveries) != 1 || len(e.db.webhookEvents) != 0 {
+				t.Fatalf("deliveries %d, events %d", len(e.db.deliveries), len(e.db.webhookEvents))
+			}
+			main := int64(1287)
+			g.AttachedToID = &main
+			if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: webUser, Teams: teams,
+				Attached: true, Events: []groups.Recorded{attachEvent(2, groups.EventAttached)}}); err != nil {
+				t.Fatal(err)
+			}
+			e.drain(t)
+			if got := e.sender.sentTo(t, destWH); !slices.Equal(got, []string{"attached#2"}) {
+				t.Errorf("after adding the webhook: %v", got)
+			}
+		})
 	}
-	if len(e.db.deliveries) != 0 || len(e.db.webhookEvents) != 0 {
-		t.Fatalf("deliveries %d, events %d", len(e.db.deliveries), len(e.db.webhookEvents))
+}
+
+// The move starts from the Default route's reach. A hook of the previous Route receives only
+// its still-pending creation, even if the Default route names it for a different Severity.
+func TestWebhookEventsMove(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		condition string
+	}{
+		{"absent", ""}, {"named for critical", "critical"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEventsEnv(t, nil)
+			e.withOps()
+			e.db.routes[defaultID] = fakeRoute{language: "en", window: 60, name: "Default", threshold: 20}
+			e.db.routeDests[defaultID] = []int64{destOps}
+			if c.condition != "" {
+				e.db.routeDests[defaultID] = append(e.db.routeDests[defaultID], destWH)
+				e.db.conditions = map[int64]map[int64]string{defaultID: {destWH: c.condition}}
+			}
+			g := e.leveled(groups.StatusFiring, "warning", false)
+			e.enqueue(t, g, groups.System, created())
+			g.RouteID, e.db.groups[groupID].route = defaultID, defaultID
+			e.enqueue(t, g, groups.System, event(2, groups.EventMovedToDefaultRoute, groups.VariantAny))
+			e.enqueue(t, g, webUser, event(3, groups.EventNoteAdded, groups.VariantAny))
+			e.drain(t)
+			if got := e.sender.sentTo(t, destWH); !slices.Equal(got, []string{"created#1"}) {
+				t.Errorf("old Route: %v", got)
+			}
+			if got := e.sender.sentTo(t, destOps); !slices.Equal(got, []string{"moved_to_default_route#2", "note_added#3"}) {
+				t.Errorf("Default route: %v", got)
+			}
+		})
+	}
+}
+
+// Losing the last reference stops events, even after retention and a new reference whose condition
+// the Alert Group does not meet. A rise into that condition adds the Destination again.
+func TestWebhookEventsLeave(t *testing.T) {
+	for _, change := range []string{"Route", "Team", "deliver to Teams"} {
+		for _, history := range []string{"pending", "pruned"} {
+			t.Run(change+"/"+history, func(t *testing.T) {
+				e := newEventsEnv(t, nil)
+				e.db.details = 1
+				e.db.routeDests[routeID] = []int64{destMM}
+				e.db.conditions = map[int64]map[int64]string{routeID: {}}
+				e.db.teamDests = map[int64][]routing.Entry{teamPayments: {{DestinationID: destWH}}}
+				teams := []int64{teamPayments}
+				e.db.groups[groupID].teams = teams
+				if change == "Route" {
+					e.db.routeDests[routeID] = append(e.db.routeDests[routeID], destWH)
+				} else {
+					e.setToTeams(true)
+				}
+				e.render(t, e.leveled(groups.StatusFiring, "warning", false), groups.System, false, teams, created())
+				if history == "pruned" {
+					e.drain(t)
+					e.business.Advance(25 * time.Hour)
+					if n, err := e.svc.PruneWebhookEvents(t.Context(), e.business.Now()); err != nil || n != 1 {
+						t.Fatalf("pruned %d: %v", n, err)
+					}
+				}
+				g := e.leveled(groups.StatusFiring, "warning", true)
+				switch change {
+				case "Route":
+					e.route(t, e.setCondition(destWH, ""))
+				case "Team":
+					delete(e.db.teamDests, teamPayments)
+					e.render(t, g, groups.System, true, teams)
+				case "deliver to Teams":
+					e.route(t, e.setToTeams(false))
+				}
+				e.route(t, e.setCondition(destWH, "critical"))
+				e.render(t, g, webUser, false, teams, event(2, groups.EventNoteAdded, groups.VariantAny))
+				g = e.leveled(groups.StatusFiring, "critical", true)
+				e.render(t, g, groups.System, false, teams, event(3, groups.EventUrgencyRaised, groups.VariantRemovesNone))
+				e.render(t, g, webUser, false, teams, event(4, groups.EventNoteAdded, groups.VariantAny))
+				e.drain(t)
+				want := []string{"created#1", "urgency_raised#3", "note_added#4"}
+				if got := e.sender.sentTo(t, destWH); !slices.Equal(got, want) {
+					t.Errorf("events after removal and return: %v", got)
+				}
+			})
+		}
+	}
+}
+
+func TestWebhookEventsOtherEntryStillNames(t *testing.T) {
+	for _, removed := range []string{"Team", "Route"} {
+		t.Run(removed, func(t *testing.T) {
+			e := newEventsEnv(t, nil)
+			e.setToTeams(true)
+			e.db.conditions = map[int64]map[int64]string{routeID: {destWH: "below_critical"}}
+			e.db.teamDests = map[int64][]routing.Entry{teamPayments: {
+				{DestinationID: destWH, Condition: routing.ConditionBelowCritical}}}
+			teams := []int64{teamPayments}
+			e.db.groups[groupID].teams = teams
+			e.render(t, e.leveled(groups.StatusFiring, "warning", false), groups.System, false, teams, created())
+			g := e.leveled(groups.StatusFiring, "critical", true)
+			e.db.groups[groupID].severity = "critical"
+			e.render(t, g, groups.System, false, teams, event(2, groups.EventUrgencyRaised, groups.VariantRemovesNone))
+			if removed == "Route" {
+				e.route(t, e.setCondition(destWH, ""))
+			} else {
+				delete(e.db.teamDests, teamPayments)
+				e.render(t, g, groups.System, true, teams)
+			}
+			e.render(t, g, webUser, false, teams, event(3, groups.EventNoteAdded, groups.VariantAny))
+			e.drain(t)
+			want := []string{"created#1", "urgency_raised#2", "note_added#3"}
+			if got := e.sender.sentTo(t, destWH); !slices.Equal(got, want) {
+				t.Errorf("the other entry still names the webhook: %v", got)
+			}
+		})
+	}
+}
+
+func TestWebhookMembershipFailures(t *testing.T) {
+	e := newEventsEnv(t, nil)
+	e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
+	e.db.routeDests[routeID] = nil
+	e.db.fail["SetWebhookReach"] = errBoom
+	change := e.changeOf(routeID, nil, []int64{destWH})
+	if err := e.svc.RouteDestinationsChanged(t.Context(), nil, change); !errors.Is(err, errBoom) {
+		t.Errorf("Route removal: %v", err)
+	}
+	if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: e.group(groups.StatusFiring, "a"),
+		Configuration: true, Actor: groups.System}); !errors.Is(err, errBoom) {
+		t.Errorf("re-render: %v", err)
 	}
 }
 
@@ -1817,6 +2010,55 @@ func TestWebhookEventsFallAddsNothing(t *testing.T) {
 		event(3, groups.EventAcknowledged, groups.VariantAny))
 	if len(e.db.webhookEvents) != 0 {
 		t.Errorf("a fall added the webhook below critical: %d events", len(e.db.webhookEvents))
+	}
+}
+
+// The absence of delivery rows is a first Publication only if the Alert Group has never been published.
+func TestWebhookEventsEmptyAfterDeletion(t *testing.T) {
+	for _, published := range []bool{true, false} {
+		e := newEventsEnv(t, nil)
+		e.db.routeDests[routeID] = []int64{destMM, destWH}
+		e.db.conditions = map[int64]map[int64]string{routeID: {destWH: "below_critical"}}
+		e.enqueue(t, e.leveled(groups.StatusFiring, "critical", false), groups.System, created())
+		if published {
+			e.drain(t)
+		}
+		e.db.dests[destMM].deleted = true
+		e.db.routeDests[routeID] = []int64{destWH}
+		e.enqueue(t, e.leveled(groups.StatusFiring, "warning", published), groups.System,
+			event(2, groups.EventAlertResolved, groups.VariantAny))
+		e.drain(t)
+		got := e.sender.sentTo(t, destWH)
+		if published && len(got) != 0 || !published && !slices.Equal(got, []string{"alert_resolved#2"}) {
+			t.Errorf("already published %t: %v", published, got)
+		}
+	}
+}
+
+// In mode both, maintenance_ended is still due after the release withholds the Root message
+// of an Alert Group resolved while kept back, even above the condition it originally met.
+func TestWebhookEventsBothResolvedWhileKeptBack(t *testing.T) {
+	e := newEventsEnv(t, nil)
+	e.db.dests[destWH].mode = "both"
+	e.db.conditions = map[int64]map[int64]string{routeID: {destWH: "below_critical"}}
+	e.w.Adapters[delivery.TypeWebhook] = e.rec
+	e.renderKeptBack(t, e.leveled(groups.StatusFiring, "warning", false), nil, created(), maintenanceStarted(2))
+	e.renderKeptBack(t, e.leveled(groups.StatusFiring, "critical", false), nil,
+		event(3, groups.EventUrgencyRaised, groups.VariantRemovesNone))
+	g := e.leveled(groups.StatusResolved, "critical", false)
+	e.renderKeptBack(t, g, nil, event(4, groups.EventResolved, groups.VariantAny))
+	e.releaseKeptBack(g)
+	e.enqueue(t, g, groups.System, endedEvent(5, groups.StatusResolved, groups.CauseWindowEnded))
+	e.drain(t)
+	if got := e.sender.sentTo(t, destWH); !slices.Equal(got, []string{
+		"created#1", "maintenance_started#2", "urgency_raised#3", "resolved#4", "maintenance_ended#5",
+	}) {
+		t.Errorf("events: %v", got)
+	}
+	d := e.only(t)
+	if d.state != "withheld" || d.withheldReason == nil || *d.withheldReason != delivery.WithheldResolved ||
+		len(e.rec.Calls()) != 0 {
+		t.Errorf("delivery %+v, calls %+v", d, e.rec.Calls())
 	}
 }
 

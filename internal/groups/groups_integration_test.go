@@ -3645,6 +3645,18 @@ func TestIntegrationAttachDuringUpgrade(t *testing.T) {
 				pe.ConstraintName != "alert_groups_attachment_state_check" {
 				t.Fatalf("earlier replica changed %s alone: %v", target, err)
 			}
+			// The earlier SaveGroup also writes event_seq for a Note, with no status change.
+			_, err = e.d.Pool.Exec(ctx, `UPDATE alert_groups SET event_seq = event_seq + 1
+				WHERE org_id = $1 AND public_id = $2`, e.orgID, target)
+			if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.Code != "23514" ||
+				pe.ConstraintName != "alert_groups_attachment_writer_check" {
+				t.Fatalf("earlier replica added an event on %s: %v", target, err)
+			}
+			author := ivan
+			author.Permissions = []auth.Permission{groups.PermissionNote}
+			if _, err := e.groups.AddNote(ctx, author, target, "investigating"); err != nil {
+				t.Fatalf("note on %s from a capable replica: %v", target, err)
+			}
 		}
 	})
 }

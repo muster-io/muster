@@ -3811,19 +3811,18 @@ const listGroupDestinations = `-- name: ListGroupDestinations :many
 SELECT d.id, d.public_id, d.name, d.type, d.connection_id, d.health, d.webhook_mode,
        coalesce(jsonb_typeof(d.webhook_template_config -> 'reply_in_thread') = 'object', false)::boolean AS webhook_replies,
        d.buttons, o.buttons AS organization_buttons, (x.id IS NOT NULL)::boolean AS delivered,
-       coalesce(x.state, '')::text AS state, x.held_by_storm_id, coalesce(x.desired_retire, false)::boolean AS retiring
+       coalesce(x.state, '')::text AS state, x.held_by_storm_id, coalesce(x.desired_retire, false)::boolean AS retiring,
+       coalesce(r.active, e.found, false)::boolean AS receives_events
 FROM destinations d
 JOIN organizations o ON o.id = d.org_id
 LEFT JOIN deliveries x ON x.org_id = $1 AND x.alert_group_id = $2::bigint AND x.destination_id = d.id
-WHERE d.org_id = $1 AND d.deleted_at IS NULL
-  AND (x.id IS NOT NULL
-       OR EXISTS (SELECT 1
-                  FROM webhook_reach r
-                  WHERE r.org_id = $1 AND r.alert_group_id = $2::bigint AND r.destination_id = d.id)
-       OR EXISTS (SELECT 1
-                  FROM webhook_events w
-                  WHERE w.org_id = $1 AND w.alert_group_id = $2::bigint
-                    AND w.destination_id = d.id AND w.event <> 'escalation_webhook'))
+LEFT JOIN webhook_reach r ON r.org_id = $1 AND r.alert_group_id = $2::bigint AND r.destination_id = d.id
+LEFT JOIN LATERAL (SELECT true AS found
+                   FROM webhook_events w
+                   WHERE w.org_id = $1 AND w.alert_group_id = $2::bigint AND w.destination_id = d.id
+                     AND d.type = 'webhook' AND r.active IS NULL AND w.event <> 'escalation_webhook'
+                   LIMIT 1) e ON true
+WHERE d.org_id = $1 AND d.deleted_at IS NULL AND (x.id IS NOT NULL OR r.active OR e.found)
 ORDER BY d.id
 `
 
@@ -3847,12 +3846,13 @@ type ListGroupDestinationsRow struct {
 	State               string
 	HeldByStormID       pgtype.Int8
 	Retiring            bool
+	ReceivesEvents      bool
 }
 
-// ListGroupDestinations lists the Destinations that are not deleted that an Alert Group reached before: those it has a
-// delivery in, with its state, the Storm that holds it and whether its final edit waits, and the outgoing webhooks in
-// the events mode that have an event of it or kept its reach after retention, in id order (C-26.FR-4).
-// An escalation_webhook does not make its step's Destination one the Alert Group reached (C-32.FR-13).
+// ListGroupDestinations lists the deliveries of the Alert Group and its outgoing webhook recipients, in id order.
+// The latter are independent of Root messages (C-34.FR-12). Until a change of membership or retention records
+// the pair, the first event other than escalation_webhook gives the answer. A removed pair overrides old events,
+// pending or delivered, and the retention trigger never changes an existing pair (C-15.FR-2, C-26.FR-4 to FR-6).
 func (q *Queries) ListGroupDestinations(ctx context.Context, arg ListGroupDestinationsParams) ([]ListGroupDestinationsRow, error) {
 	rows, err := q.db.Query(ctx, listGroupDestinations, arg.OrgID, arg.AlertGroupID)
 	if err != nil {
@@ -3877,6 +3877,7 @@ func (q *Queries) ListGroupDestinations(ctx context.Context, arg ListGroupDestin
 			&i.State,
 			&i.HeldByStormID,
 			&i.Retiring,
+			&i.ReceivesEvents,
 		); err != nil {
 			return nil, err
 		}
@@ -3925,21 +3926,34 @@ const listOpenGroupsOfRoute = `-- name: ListOpenGroupsOfRoute :many
 
 SELECT g.id, g.public_id, g.number, g.title, g.status, g.urgent, g.severity_level, g.kept_back,
        (g.first_published_at IS NULL)::boolean AS unpublished,
+       CASE WHEN $1::boolean OR cardinality($2::bigint[]) > 0 THEN
+           ARRAY(SELECT d.id
+                 FROM destinations d
+                 LEFT JOIN webhook_reach r ON r.org_id = d.org_id AND r.alert_group_id = g.id AND r.destination_id = d.id
+                 WHERE d.org_id = g.org_id AND d.type = 'webhook' AND d.deleted_at IS NULL
+                   AND ($1 OR d.id = ANY($2::bigint[]))
+                   AND coalesce(r.active, EXISTS (SELECT 1 FROM webhook_events w
+                                                 WHERE w.org_id = g.org_id AND w.alert_group_id = g.id
+                                                   AND w.destination_id = d.id AND w.event <> 'escalation_webhook'))
+                 ORDER BY d.id)
+       ELSE '{}' END::bigint[] AS webhooks,
        coalesce((SELECT array_agg(t.team_id ORDER BY t.team_id)
                  FROM alert_group_teams t
                  WHERE t.org_id = g.org_id AND t.alert_group_id = g.id), '{}')::bigint[] AS team_ids,
-       coalesce(NOT g.urgent AND $1::bigint IS NOT NULL
-                AND (g.created_at >= $2::timestamptz
+       coalesce(NOT g.urgent AND $3::bigint IS NOT NULL
+                AND (g.created_at >= $4::timestamptz
                      OR EXISTS (SELECT 1
                                 FROM deliveries h
                                 WHERE h.org_id = g.org_id AND h.alert_group_id = g.id
-                                  AND h.held_by_storm_id = $1::bigint)), false)::boolean AS held
+                                  AND h.held_by_storm_id = $3::bigint)), false)::boolean AS held
 FROM alert_groups g
-WHERE g.org_id = $3 AND g.route_id = $4 AND g.status <> 'resolved'
+WHERE g.org_id = $5 AND g.route_id = $6 AND g.status <> 'resolved'
 ORDER BY g.id
 `
 
 type ListOpenGroupsOfRouteParams struct {
+	TeamsOff     bool
+	Removed      []int64
 	StormID      pgtype.Int8
 	StormStarted pgtype.Timestamptz
 	OrgID        int64
@@ -3956,6 +3970,7 @@ type ListOpenGroupsOfRouteRow struct {
 	SeverityLevel string
 	KeptBack      bool
 	Unpublished   bool
+	Webhooks      []int64
 	TeamIds       []int64
 	Held          bool
 }
@@ -3965,9 +3980,13 @@ type ListOpenGroupsOfRouteRow struct {
 // Severity level, their Teams by id, deleted ones included, and whether the active Storm @storm_id of the Route,
 // started at @storm_started, holds it: not Urgent, and created since the Storm started or held by it in another
 // Destination. held is false when there is no Storm. kept_back is whether a Maintenance window keeps it back and
-// unpublished whether its first Publication is still to come (C-34.FR-11).
+// unpublished whether its first Publication is still to come (C-34.FR-11). Only on removal, list the webhook
+// recipients that may have lost their last entry, as in ListGroupDestinations. When delivery to Teams stops,
+// any webhook may have lost its last entry, otherwise only the Destinations taken off the Route can have.
 func (q *Queries) ListOpenGroupsOfRoute(ctx context.Context, arg ListOpenGroupsOfRouteParams) ([]ListOpenGroupsOfRouteRow, error) {
 	rows, err := q.db.Query(ctx, listOpenGroupsOfRoute,
+		arg.TeamsOff,
+		arg.Removed,
 		arg.StormID,
 		arg.StormStarted,
 		arg.OrgID,
@@ -3990,6 +4009,7 @@ func (q *Queries) ListOpenGroupsOfRoute(ctx context.Context, arg ListOpenGroupsO
 			&i.SeverityLevel,
 			&i.KeptBack,
 			&i.Unpublished,
+			&i.Webhooks,
 			&i.TeamIds,
 			&i.Held,
 		); err != nil {
@@ -7538,6 +7558,33 @@ func (q *Queries) SetThreadBatchUntil(ctx context.Context, arg SetThreadBatchUnt
 		arg.Now,
 		arg.OrgID,
 		arg.ID,
+	)
+	return err
+}
+
+const setWebhookReach = `-- name: SetWebhookReach :exec
+INSERT INTO webhook_reach (org_id, alert_group_id, destination_id, active)
+SELECT $1::bigint, unnest($2::bigint[]), unnest($3::bigint[]), unnest($4::boolean[])
+ON CONFLICT (alert_group_id, org_id, destination_id) DO UPDATE
+SET active = excluded.active
+WHERE webhook_reach.org_id = $1 AND webhook_reach.active <> excluded.active
+`
+
+type SetWebhookReachParams struct {
+	OrgID          int64
+	AlertGroupIds  []int64
+	DestinationIds []int64
+	Active         []bool
+}
+
+// SetWebhookReach records only changes of membership, including those without a lifecycle event. An inactive
+// pair keeps the queued events of the old membership from making a removed Destination a recipient again.
+func (q *Queries) SetWebhookReach(ctx context.Context, arg SetWebhookReachParams) error {
+	_, err := q.db.Exec(ctx, setWebhookReach,
+		arg.OrgID,
+		arg.AlertGroupIds,
+		arg.DestinationIds,
+		arg.Active,
 	)
 	return err
 }

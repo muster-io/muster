@@ -7627,6 +7627,7 @@ SET route_id = $1, moved_from_route_id = $2, title = $3,
     owner_answered_at = $49, chain_generation = $50, kept_back = $51,
     created_kept_back = created_kept_back OR $52::boolean,
     attached_to_id = $53, resolved_with_id = $54
+FROM (SELECT set_config('muster.attachment_writer', 'on', true)) AS writer
 WHERE org_id = $55 AND id = $56
 `
 
@@ -7690,7 +7691,8 @@ type SaveGroupParams struct {
 }
 
 // SaveGroup writes the state of an Alert Group after a change; @created_kept_back marks the one its creation made kept
-// back, which nothing clears (C-34.FR-12).
+// back, which nothing clears (C-34.FR-12). Mark the transaction as attachment-aware for the guard
+// of migration 0074. The setting is local to this transaction, including through a pooler.
 func (q *Queries) SaveGroup(ctx context.Context, arg SaveGroupParams) error {
 	_, err := q.db.Exec(ctx, saveGroup,
 		arg.RouteID,

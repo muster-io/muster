@@ -67,8 +67,17 @@ func (f *fakeDB) ListOpenGroupsOfRoute(_ context.Context, arg dbgen.ListOpenGrou
 				slices.ContainsFunc(f.deliveries, func(d *fakeDelivery) bool {
 					return d.group == g.id && d.heldBy == arg.StormID.Int64
 				}))
+			var hooks []int64
+			for id, d := range f.dests {
+				if (arg.TeamsOff || slices.Contains(arg.Removed, id)) && d.typ == delivery.TypeWebhook &&
+					!d.deleted && f.receivesEvents(g.id, id) {
+					hooks = append(hooks, id)
+				}
+			}
+			slices.Sort(hooks)
 			out = append(out, dbgen.ListOpenGroupsOfRouteRow{ID: g.id, PublicID: g.publicID, Number: g.number,
-				Title: g.title, Status: g.status, Urgent: g.urgent, SeverityLevel: cmp.Or(g.severity, "warning"),
+				Webhooks: hooks,
+				Title:    g.title, Status: g.status, Urgent: g.urgent, SeverityLevel: cmp.Or(g.severity, "warning"),
 				TeamIds: append([]int64{}, slices.Sorted(slices.Values(g.teams))...), Held: held,
 				KeptBack: g.keptBack, Unpublished: !g.published})
 		}

@@ -238,7 +238,7 @@ type fakeDB struct {
 	membershipLocks []int64
 	teamLocks       []int64
 	// webhookEvents are the events of outgoing webhooks, webhookReach the pairs of Alert Group and Destination
-	// kept by retention, and system the system entries delivery recorded.
+	// recorded by retention or a membership change, and system the system entries delivery recorded.
 	webhookEvents []*fakeEvent
 	webhookReach  map[[2]int64]bool
 	system        []groups.SystemEntry

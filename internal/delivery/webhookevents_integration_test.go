@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/delivery"
 	deliverydb "github.com/muster-io/muster/internal/delivery/dbgen"
@@ -167,6 +168,87 @@ func TestWebhookReachOnPostgreSQL(t *testing.T) {
 		l.exec(t, `DELETE FROM alert_groups WHERE id = $1`, g)
 		if n := l.count(t, `SELECT count(*) FROM webhook_reach WHERE alert_group_id = $1`, g); n != 0 || events() != 0 {
 			t.Errorf("after the cascade: %d destinations, %d events", n, events())
+		}
+	})
+}
+
+// TestWebhookMembershipOnPostgreSQL exercises the Route hook, the move and the dispatcher's event queue
+// in one history. An earlier membership can still have pending events, or only the pair kept by retention.
+func TestWebhookMembershipOnPostgreSQL(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		ctx := t.Context()
+		l := setupLive(t, s)
+		l.fresh(t, 1000, 1)
+		svc := l.webhookDelivery(t)
+		l.a.Events, l.a.Published = &fakeSender{}, l.groups.MarkPublished
+		const messenger, hook = "DSAAAAAAAAAAA1", "DSAAAAAAAAAAWA"
+		old := l.eventsHook(t, hook, "original", false)
+		next := l.eventsHook(t, "DSAAAAAAAAAAWB", "default", false)
+		l.exec(t, `INSERT INTO route_destinations (route_id, destination_id, org_id, added_at)
+			VALUES ($1, $2, $3, $4)`, l.defaultID, next, l.orgID, l.business.Now())
+		l.exec(t, `UPDATE organizations SET retention_alert_details_days = 1 WHERE id = $1`, l.orgID)
+		_, source := l.newRoute(t, "members", 1_000_000, messenger)
+		l.fireAlerts(t, "member", alert{name: "Member/a", team: "members"})
+		l.fire(t, "main", "Main/a")
+		l.round(t, l.a)
+		public, main := l.group(t, "Member"), l.group(t, "Main")
+		id := l.groupID(t, public)
+		user := l.alice
+		user.Permissions = append(slices.Clone(user.Permissions), groups.PermissionAttach, groups.PermissionNote)
+		count := func(dest int64) int64 {
+			return l.count(t, `SELECT count(*) FROM webhook_events WHERE alert_group_id = $1 AND destination_id = $2`,
+				id, dest)
+		}
+		// The newly named webhook gets no synthetic event. Attach is its first event.
+		l.routeEdit(t, source, messenger, hook)
+		if n := count(old); n != 0 {
+			t.Fatalf("adding the Destination queued %d events", n)
+		}
+		if _, err := l.groups.Attach(ctx, user, public, main); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := l.groups.Detach(ctx, user, public); err != nil {
+			t.Fatal(err)
+		}
+		l.routeEdit(t, source, messenger)
+		if _, err := l.groups.AddNote(ctx, user, public, "after removal"); err != nil {
+			t.Fatal(err)
+		}
+		if n := l.count(t, `SELECT count(*) FROM webhook_events WHERE alert_group_id = $1 AND destination_id = $2
+			AND event IN ('attached', 'detached') AND state = 'pending'`, id, old); n != 2 || count(old) != 2 {
+			t.Fatalf("after removal: %d pending of %d events", n, count(old))
+		}
+		for range 2 {
+			l.round(t, l.a)
+		}
+		l.business.Advance(25 * time.Hour)
+		if n, err := svc.PruneWebhookEvents(ctx, l.business.Now()); err != nil || n != 2 || count(old) != 0 {
+			t.Fatalf("pruned %d, left %d, %v", n, count(old), err)
+		}
+		if n := l.count(t, `SELECT count(*) FROM webhook_reach WHERE alert_group_id = $1 AND destination_id = $2
+			AND NOT active`, id, old); n != 1 {
+			t.Fatalf("retention cleared the removal: %d inactive pairs", n)
+		}
+		// Name it again, then move the Alert Group. Only the Default route receives the move and Attach.
+		l.routeEdit(t, source, messenger, hook)
+		if _, err := l.groups.AddNote(ctx, user, public, "before the move"); err != nil {
+			t.Fatal(err)
+		}
+		l.round(t, l.a)
+		l.business.Advance(25 * time.Hour)
+		if n, err := svc.PruneWebhookEvents(ctx, l.business.Now()); err != nil || n != 1 || count(old) != 0 {
+			t.Fatalf("pruned %d after adding the Destination again, left %d, %v", n, count(old), err)
+		}
+		if n, err := l.groups.MoveOpenAlertGroups(ctx, groups.Requester{Actor: audit.System,
+			Transport: audit.TransportSystem}, source); err != nil || n != 1 {
+			t.Fatalf("moved %d: %v", n, err)
+		}
+		if _, err := l.groups.Attach(ctx, user, public, main); err != nil {
+			t.Fatal(err)
+		}
+		if n := l.count(t, `SELECT count(*) FROM webhook_events WHERE alert_group_id = $1 AND destination_id = $2
+			AND event IN ('moved_to_default_route', 'attached')`, id, next); n != 2 || count(old) != 0 {
+			t.Errorf("move and Attach: %d for the Default route, %d for the old Route", n, count(old))
 		}
 	})
 }

@@ -124,10 +124,7 @@ func (s *Service) Bulk(ctx context.Context, c Caller, r BulkRequest) ([]BulkItem
 		} else {
 			outcome, number, err = s.run(ctx, c, r.Command, id, a)
 		}
-		if canonical, parseErr := publicid.Parse(publicid.AlertGroup, id); parseErr == nil {
-			id = canonical
-		}
-		item := BulkItem{PublicID: id, Outcome: BulkOutcome(outcome)}
+		item := BulkItem{PublicID: publicid.Normalize(id), Outcome: BulkOutcome(outcome)}
 		if number != 0 {
 			item.Number = ptr(number)
 		}

@@ -38,6 +38,7 @@ const connectionDeleted = "the Connection was deleted"
 
 // membershipQueries are the queries of Destinations joining and leaving Routes and Teams.
 type membershipQueries interface {
+	SetWebhookReach(ctx context.Context, arg dbgen.SetWebhookReachParams) error
 	ListOpenGroupsOfRoute(ctx context.Context, arg dbgen.ListOpenGroupsOfRouteParams) (
 		[]dbgen.ListOpenGroupsOfRouteRow, error)
 	ListGroupTeams(ctx context.Context, arg dbgen.ListGroupTeamsParams) ([]int64, error)
@@ -61,6 +62,27 @@ type membershipQueries interface {
 		[]dbgen.AbandonConnectionDeliveriesRow, error)
 	ListDeletedDestinationsOfConnection(ctx context.Context, arg dbgen.ListDeletedDestinationsOfConnectionParams) (
 		[]int64, error)
+}
+
+// webhookChanges records the change of the recipients of lifecycle events in one write, even on
+// a Route save affecting many open Alert Groups. It never touches events already in the queue.
+type webhookChanges dbgen.SetWebhookReachParams
+
+func (c *webhookChanges) set(group, dest int64, active bool) {
+	c.AlertGroupIds = append(c.AlertGroupIds, group)
+	c.DestinationIds = append(c.DestinationIds, dest)
+	c.Active = append(c.Active, active)
+}
+
+func (c webhookChanges) save(ctx context.Context, q queries, org int64) error {
+	if len(c.Active) == 0 {
+		return nil
+	}
+	c.OrgID = org
+	if err := q.SetWebhookReach(ctx, dbgen.SetWebhookReachParams(c)); err != nil {
+		return fmt.Errorf("record the destinations of outgoing webhook events: %w", err)
+	}
+	return nil
 }
 
 // link is the page of the Alert Group publicID in Muster, under MUSTER_PUBLIC_URL.
@@ -304,7 +326,9 @@ func (s *Service) RouteDestinationsChanged(ctx context.Context, tx dbgen.DBTX, c
 	}
 	q := s.store.queries(tx)
 	routeID := c.RouteID
-	open, err := q.ListOpenGroupsOfRoute(ctx, dbgen.ListOpenGroupsOfRouteParams{OrgID: s.orgID, RouteID: routeID})
+	list := dbgen.ListOpenGroupsOfRouteParams{OrgID: s.orgID, RouteID: routeID, Removed: c.Removed(),
+		TeamsOff: c.ToTeamsBefore && !c.ToTeamsAfter}
+	open, err := q.ListOpenGroupsOfRoute(ctx, list)
 	if err != nil {
 		return fmt.Errorf("list the open alert groups of route %d: %w", routeID, err)
 	}
@@ -327,9 +351,9 @@ func (s *Service) RouteDestinationsChanged(ctx context.Context, tx dbgen.DBTX, c
 	case err == nil:
 		st = &storm{id: active.ID, started: active.StartedAt, count: active.AlertGroupCount,
 			urgent: active.UrgentCount}
-		if open, err = q.ListOpenGroupsOfRoute(ctx, dbgen.ListOpenGroupsOfRouteParams{OrgID: s.orgID,
-			RouteID: routeID, StormID: pgtype.Int8{Int64: st.id, Valid: true},
-			StormStarted: pgtype.Timestamptz{Time: st.started, Valid: true}}); err != nil {
+		list.StormID = pgtype.Int8{Int64: st.id, Valid: true}
+		list.StormStarted = pgtype.Timestamptz{Time: st.started, Valid: true}
+		if open, err = q.ListOpenGroupsOfRoute(ctx, list); err != nil {
 			return fmt.Errorf("list the open alert groups of route %d: %w", routeID, err)
 		}
 	case !errors.Is(err, pgx.ErrNoRows):
@@ -350,8 +374,7 @@ func (s *Service) RouteDestinationsChanged(ctx context.Context, tx dbgen.DBTX, c
 	if err != nil {
 		return err
 	}
-	removed := c.Removed()
-	teamsOff := c.ToTeamsBefore && !c.ToTeamsAfter
+	var changes webhookChanges
 	touched := touchedBy(c)
 	now := s.clock.Now().UTC()
 	changed := false
@@ -360,10 +383,15 @@ func (s *Service) RouteDestinationsChanged(ctx context.Context, tx dbgen.DBTX, c
 	for _, g := range open {
 		view := GroupView{ID: g.ID, PublicID: g.PublicID, Number: g.Number, Title: g.Title,
 			Status: groups.Status(g.Status), Urgent: g.Urgent, KeptBack: g.KeptBack}
+		for _, d := range g.Webhooks {
+			if len(n.names(d, g.TeamIds)) == 0 {
+				changes.set(g.ID, d, false)
+			}
+		}
 		var cands []entryDelivery
 		for _, d := range had[g.ID] {
-			if d.live() && ((slices.Contains(removed, d.DestinationID) && d.holds(routing.EntryRoute, 0)) ||
-				(teamsOff && d.holds(routing.EntryTeam, 0))) {
+			if d.live() && ((slices.Contains(list.Removed, d.DestinationID) && d.holds(routing.EntryRoute, 0)) ||
+				(list.TeamsOff && d.holds(routing.EntryTeam, 0))) {
 				cands = append(cands, d)
 			}
 		}
@@ -378,7 +406,7 @@ func (s *Service) RouteDestinationsChanged(ctx context.Context, tx dbgen.DBTX, c
 			heldBy = &st.id
 		}
 		gained, err := s.gain(ctx, tx, q, view, n.reach(g.SeverityLevel, g.TeamIds), touched, had[g.ID], n, heldBy,
-			now)
+			now, &changes)
 		if err != nil {
 			return err
 		}
@@ -387,8 +415,11 @@ func (s *Service) RouteDestinationsChanged(ctx context.Context, tx dbgen.DBTX, c
 			summaries = append(summaries, gained...)
 		}
 	}
+	if err := changes.save(ctx, q, s.orgID); err != nil {
+		return err
+	}
 	if st != nil {
-		left = append(left, removed...)
+		left = append(left, list.Removed...)
 		if err := s.retireSummaries(ctx, q, routeID, left, n, now); err != nil {
 			return err
 		}
@@ -441,14 +472,20 @@ func touchedBy(c routing.MembershipChange) func(dest int64, e routing.Reaching) 
 // published in.
 func (s *Service) gain(ctx context.Context, tx dbgen.DBTX, q queries, g GroupView, reached []routing.Reached,
 	touched func(dest int64, e routing.Reaching) bool, had []entryDelivery, n naming, heldBy *int64,
-	now time.Time) ([]stormDest, error) {
+	now time.Time, changes *webhookChanges) ([]stormDest, error) {
 	var dests []dbgen.ListRouteDestinationsRow
 	var entries [][]byte
 	for _, rc := range reached {
 		d, ok := n.dests[rc.DestinationID]
-		if !ok || !hasRoot(d) || !slices.ContainsFunc(rc.Entries, func(e routing.Reaching) bool {
+		if !ok || !slices.ContainsFunc(rc.Entries, func(e routing.Reaching) bool {
 			return touched(rc.DestinationID, e)
 		}) {
+			continue
+		}
+		if sendsEvents(d) {
+			changes.set(g.ID, d.ID, true)
+		}
+		if !hasRoot(d) {
 			continue
 		}
 		if i := slices.IndexFunc(had, func(x entryDelivery) bool { return x.DestinationID == d.ID }); i >= 0 &&
