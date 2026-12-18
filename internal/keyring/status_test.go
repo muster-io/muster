@@ -19,7 +19,7 @@ import (
 // fakeStatus answers the reads of the Keyring status per Organization.
 type fakeStatus struct {
 	active    string
-	replicas  []dbgen.Replica
+	replicas  []dbgen.ListLiveReplicaKeysRow
 	since     time.Time
 	orgs      []int64
 	encrypted map[int64][]dbgen.CountEncryptedValuesByKeyRow
@@ -43,9 +43,9 @@ func (f *fakeStatus) GetActiveKeyID(context.Context) (string, error) {
 	return f.active, f.err("GetActiveKeyID")
 }
 
-func (f *fakeStatus) ListLiveReplicas(_ context.Context, since time.Time) ([]dbgen.Replica, error) {
+func (f *fakeStatus) ListLiveReplicaKeys(_ context.Context, since time.Time) ([]dbgen.ListLiveReplicaKeysRow, error) {
 	f.since = since
-	return f.replicas, f.err("ListLiveReplicas")
+	return f.replicas, f.err("ListLiveReplicaKeys")
 }
 
 func (f *fakeStatus) ListOrganizationIDs(context.Context) ([]int64, error) {
@@ -78,7 +78,7 @@ func valuesOf(id string, n int64) dbgen.CountEncryptedValuesByKeyRow {
 func TestKeyringStatus(t *testing.T) {
 	now := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
 	f := &fakeStatus{active: "k-active", orgs: []int64{1, 2},
-		replicas: []dbgen.Replica{{ReplicaID: "r-a", KeyIds: []string{"k-active", "k-old", "k-new"}},
+		replicas: []dbgen.ListLiveReplicaKeysRow{{ReplicaID: "r-a", KeyIds: []string{"k-active", "k-old", "k-new"}},
 			{ReplicaID: "r-b", KeyIds: []string{"k-active", "k-old", "k-secret", "k-message"}}},
 		encrypted: map[int64][]dbgen.CountEncryptedValuesByKeyRow{
 			1: {valuesOf("k-active", 4), {Encrypted: 9}},
@@ -150,7 +150,7 @@ func TestKeyringStatus(t *testing.T) {
 
 // TestKeyringStatusErrors: a failed read is the status's error.
 func TestKeyringStatusErrors(t *testing.T) {
-	for _, q := range []string{"GetActiveKeyID", "ListLiveReplicas", "ListOrganizationIDs", "CountEncryptedValuesByKey",
+	for _, q := range []string{"GetActiveKeyID", "ListLiveReplicaKeys", "ListOrganizationIDs", "CountEncryptedValuesByKey",
 		"CountOpenButtonKeys", "ListActivatedKeys"} {
 		f := &fakeStatus{active: "k-a", orgs: []int64{1}, fail: q}
 		if _, err := ReadStatus(t.Context(), f, nil, time.Now()); !errors.Is(err, errStatus) {

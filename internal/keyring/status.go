@@ -64,7 +64,7 @@ func (s Status) Key(id string) (KeyStatus, bool) {
 // StatusQueries are the reads of the Keyring status; *dbgen.Queries implements them.
 type StatusQueries interface {
 	GetActiveKeyID(ctx context.Context) (string, error)
-	ListLiveReplicas(ctx context.Context, liveSince time.Time) ([]dbgen.Replica, error)
+	ListLiveReplicaKeys(ctx context.Context, liveSince time.Time) ([]dbgen.ListLiveReplicaKeysRow, error)
 	ListOrganizationIDs(ctx context.Context) ([]int64, error)
 	CountEncryptedValuesByKey(ctx context.Context, orgID int64) ([]dbgen.CountEncryptedValuesByKeyRow, error)
 	CountOpenButtonKeys(ctx context.Context, arg dbgen.CountOpenButtonKeysParams) ([]dbgen.CountOpenButtonKeysRow,
@@ -115,7 +115,7 @@ func ReadStatusAt(ctx context.Context, q StatusQueries, held []string, now, busi
 	if err != nil {
 		return Status{}, fmt.Errorf("read the active key: %w", err)
 	}
-	replicas, err := q.ListLiveReplicas(ctx, now.Add(-LiveExpiry))
+	replicas, err := q.ListLiveReplicaKeys(ctx, now.Add(-LiveExpiry))
 	if err != nil {
 		return Status{}, fmt.Errorf("list the live replicas: %w", err)
 	}
@@ -159,7 +159,7 @@ func ReadStatusAt(ctx context.Context, q StatusQueries, held []string, now, busi
 type statusInput struct {
 	active    string
 	held      []string
-	replicas  []dbgen.Replica
+	replicas  []dbgen.ListLiveReplicaKeysRow
 	encrypted map[string]int64
 	messages  map[string]int64
 	activated map[string]bool

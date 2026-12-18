@@ -273,8 +273,42 @@ func (q *Queries) ListActivatedKeys(ctx context.Context, orgID int64) ([]ListAct
 	return items, nil
 }
 
+const listLiveReplicaKeys = `-- name: ListLiveReplicaKeys :many
+SELECT replica_id, key_ids
+FROM replicas
+WHERE refreshed_at > $1
+ORDER BY replica_id
+`
+
+type ListLiveReplicaKeysRow struct {
+	ReplicaID string
+	KeyIds    []string
+}
+
+// ListLiveReplicaKeys reads only what the Keyring status needs. The status check of muster doctor also runs
+// before migration 0071, when replicas has no supports_attachments column.
+func (q *Queries) ListLiveReplicaKeys(ctx context.Context, liveSince time.Time) ([]ListLiveReplicaKeysRow, error) {
+	rows, err := q.db.Query(ctx, listLiveReplicaKeys, liveSince)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListLiveReplicaKeysRow{}
+	for rows.Next() {
+		var i ListLiveReplicaKeysRow
+		if err := rows.Scan(&i.ReplicaID, &i.KeyIds); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLiveReplicas = `-- name: ListLiveReplicas :many
-SELECT replica_id, hostname, version, key_ids, started_at, refreshed_at
+SELECT replica_id, hostname, version, key_ids, started_at, refreshed_at, supports_attachments
 FROM replicas
 WHERE refreshed_at > $1
 ORDER BY replica_id
@@ -296,6 +330,7 @@ func (q *Queries) ListLiveReplicas(ctx context.Context, liveSince time.Time) ([]
 			&i.KeyIds,
 			&i.StartedAt,
 			&i.RefreshedAt,
+			&i.SupportsAttachments,
 		); err != nil {
 			return nil, err
 		}
@@ -1116,10 +1151,22 @@ func (q *Queries) PruneReplicas(ctx context.Context, refreshedBefore time.Time) 
 }
 
 const recordReplica = `-- name: RecordReplica :exec
-INSERT INTO replicas (replica_id, hostname, version, key_ids, started_at, refreshed_at)
-VALUES ($1, $2, $3, $4, $5, $6)
+WITH initial_drain AS (
+    INSERT INTO attachment_drain (refreshed_at, registered)
+    SELECT CASE WHEN EXISTS (
+        SELECT 1 FROM organizations o
+        WHERE EXISTS (SELECT 1 FROM alert_groups g WHERE g.org_id = o.id)
+    ) THEN $6::timestamptz ELSE '-infinity'::timestamptz END, true
+    WHERE NOT EXISTS (SELECT 1 FROM attachment_drain WHERE registered)
+    ON CONFLICT (singleton) DO UPDATE
+    SET registered = true, refreshed_at = greatest(attachment_drain.refreshed_at, excluded.refreshed_at)
+    WHERE NOT attachment_drain.registered
+)
+INSERT INTO replicas (replica_id, hostname, version, key_ids, started_at, refreshed_at, supports_attachments)
+VALUES ($1, $2, $3, $4, $5, $6, true)
 ON CONFLICT (replica_id) DO UPDATE
-SET key_ids = EXCLUDED.key_ids, started_at = EXCLUDED.started_at, refreshed_at = EXCLUDED.refreshed_at
+SET key_ids = EXCLUDED.key_ids, started_at = EXCLUDED.started_at, refreshed_at = EXCLUDED.refreshed_at,
+    supports_attachments = EXCLUDED.supports_attachments
 `
 
 type RecordReplicaParams struct {
@@ -1133,6 +1180,9 @@ type RecordReplicaParams struct {
 
 // RecordReplica writes the replica's record at start and refreshes it; a pruned record comes back. started_at moves
 // when the replica re-registers after it lost the database.
+// The first registration after 0075 may miss a replica that deleted its record just before the trigger was
+// installed. On an installation with Alert Groups, give those requests one live interval from registration.
+// Record an expired cutoff on a fresh installation so its later restarts do not delay Attach.
 func (q *Queries) RecordReplica(ctx context.Context, arg RecordReplicaParams) error {
 	_, err := q.db.Exec(ctx, recordReplica,
 		arg.ReplicaID,

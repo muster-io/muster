@@ -1036,7 +1036,7 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	p.chains = escalation.New(escalation.Config{OrgID: orgID, Store: escalation.NewStore(p.db.AccountLinksDB()),
 		Audit: w, Business: p.clocks.Business})
 	p.groups = groups.New(groups.Config{OrgID: orgID, Store: p.db.GroupsStore(), Audit: w,
-		Business: p.clocks.Business, Log: p.log,
+		Business: p.clocks.Business, Real: p.clocks.Real, Log: p.log,
 		Restamp: func(ctx context.Context, tx groups.DBTX, alertIDs []int64, routeID int64) error {
 			return routing.RestampAlerts(ctx, tx, orgID, alertIDs, routeID)
 		}})

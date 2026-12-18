@@ -632,7 +632,8 @@ func (s *Service) updateBatch(ctx context.Context, l db.Lease, u update, limit i
 			// only removed entries or of the Team's deletion, only gives the final edits.
 			var grows *Growth
 			if row.DestinationID.Valid {
-				grows = &Growth{Team: row.TeamID.Int64, Destination: row.DestinationID.Int64}
+				grows = &Growth{Team: row.TeamID.Int64, Destination: row.DestinationID.Int64,
+					WebhookReachChecked: row.WebhookReachChecked}
 			}
 			if out.changed, err = s.teamDestinations(ctx, q, row.TeamID.Int64, grows, ids, &after); err != nil {
 				return err

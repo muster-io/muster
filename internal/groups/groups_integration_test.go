@@ -35,6 +35,8 @@ import (
 	ingestdb "github.com/muster-io/muster/internal/ingest/dbgen"
 	"github.com/muster-io/muster/internal/integrations"
 	integrationsdb "github.com/muster-io/muster/internal/integrations/dbgen"
+	"github.com/muster-io/muster/internal/keyring"
+	keyringdb "github.com/muster-io/muster/internal/keyring/dbgen"
 	"github.com/muster-io/muster/internal/leader"
 	leaderdb "github.com/muster-io/muster/internal/leader/dbgen"
 	"github.com/muster-io/muster/internal/logging"
@@ -59,6 +61,7 @@ var t0 = time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
 type env struct {
 	d      *db.DB
 	clock  *clock.Manual
+	real   *clock.Manual
 	orgID  int64
 	log    *bytes.Buffer
 	routes *routing.Service
@@ -133,11 +136,11 @@ func setup(t *testing.T, s dbtest.Server) *env {
 	}
 	c := clock.NewManual(t0)
 	w := audit.NewWriter(logger, c)
-	e := &env{d: d, clock: c, orgID: org.ID, log: &log, router: routing.NewRouter(org.ID)}
+	e := &env{d: d, clock: c, real: clock.NewManual(t0), orgID: org.ID, log: &log, router: routing.NewRouter(org.ID)}
 	e.routes = routing.New(routing.Config{OrgID: org.ID, Store: store, Audit: w, Business: c, Real: clock.Real{},
 		Router: e.router, Log: logger})
 	e.groups = groups.New(groups.Config{OrgID: org.ID, Store: groups.NewStore(d.Pool), Audit: w, Business: c,
-		Log: logger, Restamp: func(ctx context.Context, tx groups.DBTX, ids []int64, routeID int64) error {
+		Real: e.real, Log: logger, Restamp: func(ctx context.Context, tx groups.DBTX, ids []int64, routeID int64) error {
 			return routing.RestampAlerts(ctx, tx, org.ID, ids, routeID)
 		}})
 	e.sink = ingest.Chain(e.router, e.groups)
@@ -3549,6 +3552,191 @@ func TestIntegrationWindowBatchDeletions(t *testing.T) {
 	}
 }
 
+// TestIntegrationAttachAfterUpgrade covers a replica that removed its record before migration 0075.
+// The first registration with existing Alert Groups starts the interval exactly once, even across restarts.
+func TestIntegrationAttachAfterUpgrade(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		e.route(t, "db", "db", "alertname", "pod")
+		const start = "2026-10-07T11:00:00Z"
+		e.process(t, gk, alert("firing", start, "alertname", "DiskFull", "team", "db", "pod", "main"),
+			alert("firing", start, "alertname", "DiskFull", "team", "db", "pod", "a"))
+		main, a := e.groupOf(t, "main"), e.groupOf(t, "a")
+		ivan := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAJ1", "ivan"), "SRAAAAAAAAAAJ1"),
+			Transport: audit.TransportUI, Permissions: []auth.Permission{groups.PermissionAttach}}
+		replicas := keyring.NewStore(e.d.Pool)
+		register := func(id string) {
+			t.Helper()
+			now := e.real.Now()
+			if err := replicas.RecordReplica(ctx, keyringdb.RecordReplicaParams{ReplicaID: id, Version: "dev",
+				KeyIds: []string{"key"}, StartedAt: now, RefreshedAt: now}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Another earlier replica removed a stale record after 0075 installed its trigger.
+		// That removal must not count as a registration or suppress the first interval.
+		if _, err := e.d.Pool.Exec(ctx, `INSERT INTO replicas (replica_id, version, key_ids, started_at, refreshed_at)
+			VALUES ('stale', 'dev', '{key}', $1, $1)`, e.real.Now().Add(-keyring.LiveExpiry)); err != nil {
+			t.Fatal(err)
+		}
+		if err := replicas.DeleteReplica(ctx, "stale"); err != nil {
+			t.Fatal(err)
+		}
+		register("first")
+		e.clock.Advance(time.Hour)
+		if _, err := e.groups.Attach(ctx, ivan, a, main); !errors.Is(err, groups.ErrAttachmentUpgradeInProgress) {
+			t.Fatalf("attach with an earlier replica possibly draining: %v", err)
+		}
+		if err := replicas.DeleteReplica(ctx, "first"); err != nil {
+			t.Fatal(err)
+		}
+		e.real.Advance(keyring.LiveExpiry - time.Second)
+		register("second")
+		bulk := groups.BulkRequest{Command: groups.CommandAttach, Main: &main, IDs: []string{a}}
+		if items, err := e.groups.Bulk(ctx, ivan, bulk); !errors.Is(err, groups.ErrAttachmentUpgradeInProgress) || items != nil {
+			t.Fatalf("bulk attach just before expiry: %v, %+v", err, items)
+		}
+		e.real.Advance(time.Second)
+		if _, err := e.groups.Attach(ctx, ivan, a, main); err != nil {
+			t.Fatalf("attach at expiry after restart: %v", err)
+		}
+	})
+}
+
+// TestIntegrationAttachDuringUpgrade uses two replica records with the same version string. The earlier replica
+// refreshes without setting supports_attachments. Its last refresh and removal govern Attach on the real clock.
+func TestIntegrationAttachDuringUpgrade(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		replicas := keyring.NewStore(e.d.Pool)
+		record := keyringdb.RecordReplicaParams{ReplicaID: "new", Version: "dev", KeyIds: []string{"key"},
+			StartedAt: t0, RefreshedAt: t0}
+		if err := replicas.RecordReplica(ctx, record); err != nil {
+			t.Fatal(err)
+		}
+		if n := e.count(t, `SELECT count(*) FROM replicas WHERE replica_id = 'new' AND supports_attachments`); n != 1 {
+			t.Fatal("the new replica did not advertise support on registration")
+		}
+		refreshOld := func() {
+			t.Helper()
+			if _, err := e.d.Pool.Exec(ctx, `INSERT INTO replicas (replica_id, version, key_ids, started_at, refreshed_at)
+				VALUES ('old', 'dev', '{key}', $1, $2) ON CONFLICT (replica_id) DO UPDATE
+				SET refreshed_at = EXCLUDED.refreshed_at`, t0, e.real.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		refreshOld()
+		e.route(t, "db", "db", "alertname", "pod")
+		ivan := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAJ1", "ivan"), "SRAAAAAAAAAAJ1"),
+			Transport: audit.TransportUI, Permissions: []auth.Permission{groups.PermissionAcknowledge,
+				groups.PermissionAttach}}
+		const start = "2026-10-07T11:00:00Z"
+		e.process(t, gk, alert("firing", start, "alertname", "DiskFull", "team", "db", "pod", "main"),
+			alert("firing", start, "alertname", "DiskFull", "team", "db", "pod", "a"),
+			alert("firing", start, "alertname", "DiskFull", "team", "db", "pod", "b"))
+		main, a, b := e.groupOf(t, "main"), e.groupOf(t, "a"), e.groupOf(t, "b")
+		e.clock.Advance(time.Hour)
+		if _, err := e.groups.Acknowledge(ctx, ivan, main); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.groups.Attach(ctx, ivan, a, main); !errors.Is(err, groups.ErrAttachmentUpgradeInProgress) {
+			t.Fatalf("attach with a live earlier replica: %v", err)
+		}
+		e.real.Advance(keyring.KeyRecordRefresh)
+		refreshOld()
+		e.real.Advance(keyring.LiveExpiry - time.Second)
+		bulk := groups.BulkRequest{Command: groups.CommandAttach, Main: &main, IDs: []string{a, b}}
+		if items, err := e.groups.Bulk(ctx, ivan, bulk); !errors.Is(err, groups.ErrAttachmentUpgradeInProgress) ||
+			items != nil || e.count(t, `SELECT count(*) FROM alert_groups WHERE attached_to_id IS NOT NULL`) != 0 ||
+			e.count(t, `SELECT count(*) FROM audit_log WHERE action = 'alert_group.attached'`) != 0 {
+			t.Fatalf("bulk attach just before expiry: %v, %+v", err, items)
+		}
+
+		// A refresh must advertise support even when the row already exists with the default value.
+		if _, err := e.d.Pool.Exec(ctx, `UPDATE replicas SET supports_attachments = false WHERE replica_id = 'new'`); err != nil {
+			t.Fatal(err)
+		}
+		e.real.Advance(time.Second)
+		record.RefreshedAt = e.real.Now()
+		if err := replicas.RecordReplica(ctx, record); err != nil {
+			t.Fatal(err)
+		}
+		if n := e.count(t, `SELECT count(*) FROM replicas WHERE replica_id = 'new' AND supports_attachments
+			AND refreshed_at = $1`, record.RefreshedAt); n != 1 {
+			t.Fatal("the new replica did not advertise support on refresh")
+		}
+		if _, err := e.groups.Attach(ctx, ivan, a, main); err != nil {
+			t.Fatalf("attach at expiry: %v", err)
+		}
+		refreshOld()
+		bulk.IDs = []string{b}
+		if _, err := e.groups.Bulk(ctx, ivan, bulk); !errors.Is(err, groups.ErrAttachmentUpgradeInProgress) {
+			t.Fatalf("bulk attach after a refresh: %v", err)
+		}
+		if err := replicas.DeleteReplica(ctx, "old"); err != nil {
+			t.Fatal(err)
+		}
+		// An earlier replica drains HTTP requests after deleting its key record. Pruning an older
+		// stale row or shutting down a capable replica cannot shorten or extend the cutoff.
+		if _, err := e.d.Pool.Exec(ctx, `INSERT INTO replicas (replica_id, version, key_ids, started_at, refreshed_at)
+			VALUES ('stale', 'dev', '{key}', $1, $1)`, t0); err != nil {
+			t.Fatal(err)
+		}
+		if err := replicas.DeleteReplica(ctx, "stale"); err != nil {
+			t.Fatal(err)
+		}
+		e.real.Advance(keyring.LiveExpiry - time.Second)
+		record.RefreshedAt = e.real.Now()
+		if err := replicas.RecordReplica(ctx, record); err != nil {
+			t.Fatal(err)
+		}
+		if err := replicas.DeleteReplica(ctx, "new"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.groups.Attach(ctx, ivan, b, main); !errors.Is(err, groups.ErrAttachmentUpgradeInProgress) {
+			t.Fatalf("single attach during shutdown: %v", err)
+		}
+		if _, err := e.groups.Bulk(ctx, ivan, bulk); !errors.Is(err, groups.ErrAttachmentUpgradeInProgress) {
+			t.Fatalf("bulk attach during shutdown: %v", err)
+		}
+		e.real.Advance(time.Second)
+		if items, err := e.groups.Bulk(ctx, ivan, bulk); err != nil || len(items) != 1 || items[0].Outcome != groups.BulkDone {
+			t.Fatalf("bulk attach after shutdown: %v, %+v", err, items)
+		}
+		// An earlier version can still finish a request after deleting its record.
+		// Its Unacknowledge changes only the row of the addressed Alert Group.
+		for _, target := range []string{main, a} {
+			err := pgx.BeginFunc(ctx, e.d.Pool, func(tx pgx.Tx) error {
+				tag, err := tx.Exec(ctx, `UPDATE alert_groups
+					SET status = 'firing', owner_user_id = NULL, acknowledged_at = NULL
+					WHERE org_id = $1 AND public_id = $2 AND status = 'acknowledged'`, e.orgID, target)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("expected the single-row update to succeed before commit: %v, %v", tag, err)
+				}
+				return nil
+			})
+			if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.Code != "23514" ||
+				pe.ConstraintName != "alert_groups_attachment_state_check" {
+				t.Fatalf("earlier replica changed %s alone: %v", target, err)
+			}
+			// The earlier SaveGroup also writes event_seq for a Note, with no status change.
+			_, err = e.d.Pool.Exec(ctx, `UPDATE alert_groups SET event_seq = event_seq + 1
+				WHERE org_id = $1 AND public_id = $2`, e.orgID, target)
+			if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.Code != "23514" ||
+				pe.ConstraintName != "alert_groups_attachment_writer_check" {
+				t.Fatalf("earlier replica added an event on %s: %v", target, err)
+			}
+			author := ivan
+			author.Permissions = []auth.Permission{groups.PermissionNote}
+			if _, err := e.groups.AddNote(ctx, author, target, "investigating"); err != nil {
+				t.Fatalf("note on %s from a capable replica: %v", target, err)
+			}
+		}
+	})
+}
+
 // TestIntegrationAttach is S-202 on PostgreSQL: an Alert Group of the Route payments attached to one of the Route db
 // acknowledged by Ivan takes its status and Owner and its first acknowledgement, through the CHECKs of alert_groups, and
 // both record their entries naming each other with one Audit log entry (C-37.FR-1, FR-2, FR-4, FR-15); its Detach keeps
@@ -3644,6 +3832,88 @@ func TestIntegrationAttach(t *testing.T) {
 				AND attached_to_id IS NOT NULL`, ga, gb); n != 1 {
 				t.Fatalf("run %d: %d of the pair attached", run, n)
 			}
+		}
+	})
+}
+
+// TestIntegrationAlertsOfAttached is C-37.FR-12 and C-09.FR-14 revised for L2 on PostgreSQL: the Alerts of #main, a
+// warning Alert Group of the Route db with a firing and a resolved Alert, are its own, firing first, then those of
+// #high (critical, two Alerts) and #low (one Alert) attached to it, in the order of their numbers, each naming its
+// Alert Group with its title, paged across the Alert Groups; include_attached false reads its own only; the Severity
+// level, urgency and Teams of #main stay its own; once #low is detached its Alerts are no longer listed.
+func TestIntegrationAlertsOfAttached(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		e.route(t, "db", "db", "alertname", "pod")
+		e.route(t, "payments", "pay", "alertname", "pod")
+		ivan := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAJ1", "ivan"), "SRAAAAAAAAAAJ1"),
+			Transport: audit.TransportAPI, Permissions: []auth.Permission{groups.PermissionAttach}}
+		const s1 = "2026-10-07T11:00:00Z"
+		e.process(t, gk, alert("firing", s1, "alertname", "DiskFull", "team", "db", "pod", "main", "severity",
+			"warning", "n", "1"), alert("firing", s1, "alertname", "DiskFull", "team", "db", "pod", "main",
+			"severity", "warning", "n", "2"))
+		main := e.groupOf(t, "main")
+		e.process(t, gk, alert("firing", s1, "alertname", "DiskFull", "team", "pay", "pod", "high", "severity",
+			"critical", "n", "1"), alert("firing", s1, "alertname", "DiskFull", "team", "pay", "pod", "high",
+			"severity", "critical", "n", "2"))
+		high := e.groupOf(t, "high")
+		e.process(t, gk, alert("firing", s1, "alertname", "DiskFull", "team", "pay", "pod", "low", "severity",
+			"warning", "n", "1"))
+		low := e.groupOf(t, "low")
+		e.process(t, gk, alert("resolved", s1, "alertname", "DiskFull", "team", "db", "pod", "main", "severity",
+			"warning", "n", "1"))
+		// #low is attached first, #high second: the Alerts go by number, not by the order of the Attaches.
+		for _, g := range []string{low, high} {
+			if _, err := e.groups.Attach(ctx, ivan, g, main); err != nil {
+				t.Fatal(err)
+			}
+		}
+		read := func(f groups.AlertFilter) []string {
+			t.Helper()
+			var out []string
+			for {
+				page, err := e.groups.Alerts(ctx, main, f)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, a := range page.Alerts {
+					of := "own"
+					if a.AlertGroup != nil {
+						of = a.AlertGroup.PublicID + " " + a.AlertGroup.Title
+					}
+					out = append(out, fmt.Sprintf("%s/%s %t %s", a.Labels["pod"], a.Labels["n"], a.Firing, of))
+				}
+				if page.Next == nil {
+					return out
+				}
+				f.After = page.Next
+			}
+		}
+		want := []string{"main/2 true own", "main/1 false own", "high/1 true " + high + " DiskFull",
+			"high/2 true " + high + " DiskFull", "low/1 true " + low + " DiskFull"}
+		for _, limit := range []int{1, 2, 50} {
+			if got := read(groups.AlertFilter{Limit: limit}); !slices.Equal(got, want) {
+				t.Errorf("limit %d\n got %q\nwant %q", limit, got, want)
+			}
+		}
+		if got := read(groups.AlertFilter{Limit: 50, OwnOnly: true}); !slices.Equal(got, want[:2]) {
+			t.Errorf("own only %q", got)
+		}
+		if got := read(groups.AlertFilter{Limit: 50, State: "resolved"}); !slices.Equal(got, want[1:2]) {
+			t.Errorf("resolved %q", got)
+		}
+		v, err := e.groups.Get(ctx, main)
+		if err != nil || v.Severity != organization.SeverityWarning || v.Urgent || len(v.Teams) != 0 ||
+			v.FiringCount != 1 || v.AttachedCount != 2 {
+			t.Errorf("main %s urgent %v teams %v firing %d attached %d, %v", v.Severity, v.Urgent, v.Teams,
+				v.FiringCount, v.AttachedCount, err)
+		}
+		if _, err := e.groups.Detach(ctx, ivan, low); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(groups.AlertFilter{Limit: 50}); !slices.Equal(got, want[:4]) {
+			t.Errorf("after the detach of #low %q", got)
 		}
 	})
 }
@@ -4109,7 +4379,8 @@ func TestIntegrationAttachAndMove(t *testing.T) {
 		store := &abortFirstTx{Store: groups.NewStore(e.d.Pool)}
 		log := logging.New(e.log, logging.LevelInfo)
 		writer := audit.NewWriter(log, e.clock)
-		service := groups.New(groups.Config{OrgID: e.orgID, Store: store, Audit: writer, Business: e.clock, Log: log})
+		service := groups.New(groups.Config{OrgID: e.orgID, Store: store, Audit: writer, Business: e.clock,
+			Real: e.real, Log: log})
 		var committed int
 		service.SetRerender(func(ctx context.Context, _ groups.DBTX, r groups.Rendering) error {
 			r.After(func(context.Context) { committed++ })

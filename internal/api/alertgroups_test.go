@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -53,6 +54,10 @@ type fakeAlertGroups struct {
 	// Working hours, none when nil.
 	pages      []groups.Filter
 	pagesSince *time.Time
+	// alertGroup is the attached Alert Group the second Alert of a page belongs to, none when nil, and next the
+	// position of the next page of Alerts, {1, 9} when nil.
+	alertGroup *groups.GroupRef
+	next       *groups.AlertPosition
 }
 
 // PageStatistics answers Petr and Ivan with the moment of the record pagesSince, or the error of the fake.
@@ -133,10 +138,13 @@ func (f *fakeAlertGroups) Alerts(_ context.Context, id string, fl groups.AlertFi
 				Slug: "checkout-team", Deleted: true}, Rule: groups.TeamRuleMatcher, Matcher: ptr(`pod=~"i.*"`)}}},
 		{Fingerprint: "b", Integration: groups.Ref{PublicID: "NTAAAAAAAAAAAA", Name: "lab"},
 			Labels: map[string]string{"pod": "i2"}, StartsAt: t0, LastSeenAt: t0, ResolvedAt: ptr(t0),
-			Reason: &reason, ReasonText: &text, GroupKeys: []string{}},
+			Reason: &reason, ReasonText: &text, GroupKeys: []string{}, AlertGroup: f.alertGroup},
 	}}
 	if fl.After == nil {
 		page.Next = &groups.AlertPosition{Rank: 1, ID: 9}
+		if f.next != nil {
+			page.Next = f.next
+		}
 	}
 	return page, f.err
 }
@@ -180,13 +188,17 @@ func (f *fakeAlertGroups) Timeline(_ context.Context, id string, fl groups.Timel
 	return page, f.err
 }
 
-func (f *fakeAlertGroups) List(_ context.Context, r groups.ListRequest) (groups.ListPage, error) {
+func (f *fakeAlertGroups) ListWith(_ context.Context, r groups.ListRequest, read func(groups.DBTX, []groups.View) error) (groups.ListPage, error) {
 	f.lists = append(f.lists, r)
 	item := f.view
-	item.ResolvedWith = nil // The list starts reading this field in S-206.
 	item.Notices, item.GroupLabels, item.CommonLabels, item.CommonAnnotations = nil, nil, nil, nil
 	item.LabelValues = map[string]string{"namespace": "payments"}
 	page := groups.ListPage{Groups: []groups.View{item}}
+	if f.err == nil && read != nil {
+		if err := read(nil, page.Groups); err != nil {
+			return groups.ListPage{}, err
+		}
+	}
 	if r.After == nil {
 		page.Next = &groups.ListPosition{At: t0, ID: 7}
 	}
@@ -824,7 +836,7 @@ func TestAttachedToAPI(t *testing.T) {
 }
 
 // TestResolvedWithAPI is C-37.FR-6 and FR-14 on the API: an Alert Group carries resolved_with, null unless the resolve
-// of its main Alert Group by a person resolved it, and then that main Alert Group with its title on the detail page.
+// of its main Alert Group by a person resolved it, and then that main Alert Group with its title in both the list and the detail.
 func TestResolvedWithAPI(t *testing.T) {
 	x, fg, _ := newAlertGroupsAPI(t)
 	a := x.as(t, groupsReader, http.MethodGet, "/api/v1/alert-groups/"+groupID, "")
@@ -838,8 +850,115 @@ func TestResolvedWithAPI(t *testing.T) {
 		t.Errorf("resolved with its main alert group = %d %s", a.status, a.body)
 	}
 	a = x.as(t, groupsReader, http.MethodGet, "/api/v1/alert-groups", "")
-	if a.status != http.StatusOK || !strings.Contains(string(a.body), `"resolved_with":null`) {
+	if a.status != http.StatusOK || !strings.Contains(string(a.body), with) {
 		t.Errorf("list = %d %s", a.status, a.body)
+	}
+}
+
+// TestAttachedFilterAPI is C-37.FR-13 on the API: listAlertGroups and getAlertGroupCounts take attached — only and
+// none select, any (the default) does not — and attached_to, a main Alert Group's public_id, into the filter of the
+// list and of the counts; another value of attached or a malformed attached_to is 400; the list items carry
+// attached_to, attached_count and resolved_with, and the allowed_commands that follow from them, as the read does.
+func TestAttachedFilterAPI(t *testing.T) {
+	x, fg, _ := newAlertGroupsAPI(t)
+	const main = "AGBBBBBBBBBBBB"
+	for _, path := range []string{"/api/v1/alert-groups", "/api/v1/alert-group-counts"} {
+		for _, q := range []string{"attached=only", "attached=none", "attached=any", "", "attached_to=" + main,
+			"attached=none&attached_to=" + main} {
+			if a := x.as(t, groupsReader, http.MethodGet, path+"?"+q, ""); a.status != http.StatusOK {
+				t.Fatalf("%s?%s = %d %s", path, q, a.status, a.body)
+			}
+		}
+		for _, q := range []string{"attached=some", "attached_to=nonsense"} {
+			if a := x.as(t, groupsReader, http.MethodGet, path+"?"+q, ""); a.status != http.StatusBadRequest {
+				t.Errorf("%s?%s = %d %s", path, q, a.status, a.body)
+			}
+		}
+	}
+	yes, no := true, false
+	want := []struct {
+		attached   *bool
+		attachedTo string
+	}{{&yes, ""}, {&no, ""}, {nil, ""}, {nil, ""}, {nil, main}, {&no, main}}
+	for i, w := range want {
+		for _, f := range []groups.Filter{fg.lists[i].Filter, fg.counts[i]} {
+			if !reflect.DeepEqual(f.Attached, w.attached) || f.AttachedTo != w.attachedTo {
+				t.Errorf("filter %d: attached %v to %q", i, f.Attached, f.AttachedTo)
+			}
+		}
+	}
+	fg.err = &groups.FieldError{Pointer: "/query/attached_to", Code: groups.CodeUnknownID, Detail: "No such Alert Group."}
+	if a := x.as(t, groupsReader, http.MethodGet, "/api/v1/alert-groups?attached_to=AGZZZZZZZZZZZZ", ""); a.status !=
+		http.StatusUnprocessableEntity || !strings.Contains(string(a.body), "/query/attached_to") {
+		t.Errorf("an unknown main alert group = %d %s", a.status, a.body)
+	}
+	fg.err = nil
+
+	ft := x.srv.tokens.(*fakeTokens)
+	ft.idents["mstr_pat_attach"] = &auth.Identity{Session: ft.idents[fullToken].Session,
+		Permissions: []auth.Permission{"alert-groups:read", "alert-groups:note", "alert-groups:resolve",
+			"alert-groups:attach"}, Transport: audit.TransportAPI, Token: &auth.Token{ID: 44, Name: "attach"}}
+	fg.view.Status, fg.view.Resolution = groups.StatusFiring, nil
+	for _, c := range []struct {
+		to      *groups.GroupRef
+		count   int64
+		with    *groups.GroupRef
+		body    []string
+		allowed string
+	}{
+		{nil, 0, nil, []string{`"attached_to":null`, `"attached_count":0`, `"resolved_with":null`},
+			`"allowed_commands":["resolve","add_note","attach"]`},
+		{nil, 2, nil, []string{`"attached_to":null`, `"attached_count":2`}, `"allowed_commands":["resolve","add_note"]`},
+		{&groups.GroupRef{PublicID: main, Number: 1287, Title: "PostgresPrimaryDown"}, 0, nil,
+			[]string{`"attached_to":{"id":"AGBBBBBBBBBBBB","number":1287,"title":"PostgresPrimaryDown"}`},
+			`"allowed_commands":["add_note","detach"]`},
+	} {
+		fg.view.AttachedTo, fg.view.AttachedCount, fg.view.ResolvedWith = c.to, c.count, c.with
+		a := x.as(t, "mstr_pat_attach", http.MethodGet, "/api/v1/alert-groups", "")
+		for _, want := range append(c.body, c.allowed) {
+			if a.status != http.StatusOK || !strings.Contains(string(a.body), want) {
+				t.Errorf("the list item lacks %s: %d %s", want, a.status, a.body)
+			}
+		}
+	}
+}
+
+// TestAlertsOfAttachedAPI is C-37.FR-12 on the API: listAlertGroupAlerts lists the Alerts of the attached Alert Groups
+// after the Alert Group's own unless include_attached is false, each item naming its alert_group, null for its own,
+// and its cursor carries the place of the Alert Group; a cursor without it, of 0.2.0, reads the own Alerts.
+func TestAlertsOfAttachedAPI(t *testing.T) {
+	x, fg, _ := newAlertGroupsAPI(t)
+	for i, q := range []string{"", "?include_attached=true", "?include_attached=false"} {
+		if a := x.as(t, groupsReader, http.MethodGet, "/api/v1/alert-groups/"+groupID+"/alerts"+q, ""); a.status !=
+			http.StatusOK || !strings.Contains(string(a.body), `"alert_group":null`) {
+			t.Fatalf("%s = %d %s", q, a.status, a.body)
+		}
+		if fg.alerts[i].OwnOnly != (i == 2) {
+			t.Errorf("%s: own only %v", q, fg.alerts[i].OwnOnly)
+		}
+	}
+	fg.alertGroup = &groups.GroupRef{PublicID: "AGBBBBBBBBBBBB", Number: 1288, Title: "CheckoutLatencyHigh"}
+	fg.next = &groups.AlertPosition{Seq: 1288, Rank: 1, ID: 9}
+	a := x.as(t, groupsReader, http.MethodGet, "/api/v1/alert-groups/"+groupID+"/alerts?limit=2", "")
+	var list gen.AlertGroupAlertList
+	decodeInto(t, a, &list)
+	if a.status != http.StatusOK || !list.Items[0].AlertGroup.IsNull() ||
+		list.Items[1].AlertGroup.MustGet().Number != 1288 || *list.Items[1].AlertGroup.MustGet().Title !=
+		"CheckoutLatencyHigh" {
+		t.Fatalf("alerts = %d %s", a.status, a.body)
+	}
+	cursor := list.NextCursor.MustGet()
+	if a := x.as(t, groupsReader, http.MethodGet, "/api/v1/alert-groups/"+groupID+"/alerts?cursor="+cursor, ""); a.status !=
+		http.StatusOK || *fg.alerts[len(fg.alerts)-1].After != (groups.AlertPosition{Seq: 1288, Rank: 1, ID: 9}) {
+		t.Errorf("next page %d %+v", a.status, fg.alerts[len(fg.alerts)-1].After)
+	}
+	old := encodeCursor(alertGroupAlertsCursor, struct {
+		Rank int   `json:"r"`
+		ID   int64 `json:"i"`
+	}{1, 4})
+	if a := x.as(t, groupsReader, http.MethodGet, "/api/v1/alert-groups/"+groupID+"/alerts?cursor="+old, ""); a.status !=
+		http.StatusOK || *fg.alerts[len(fg.alerts)-1].After != (groups.AlertPosition{Rank: 1, ID: 4}) {
+		t.Errorf("a cursor of 0.2.0 = %d %+v", a.status, fg.alerts[len(fg.alerts)-1].After)
 	}
 }
 

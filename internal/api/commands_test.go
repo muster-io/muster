@@ -279,6 +279,25 @@ func TestAttachAPI(t *testing.T) {
 	}
 }
 
+// A rolling update is a conflict for the whole request, including a bulk Attach with several items.
+func TestAttachDuringUpgradeAPI(t *testing.T) {
+	x, fc := newCommandsAPI(t)
+	fc.err = groups.ErrAttachmentUpgradeInProgress
+	for _, req := range []struct{ path, body string }{
+		{groupID + "/attach", `{"main_alert_group_id":"AGBBBBBBBBBBBB"}`},
+		{"bulk-commands", `{"command":"attach","main_alert_group_id":"AGBBBBBBBBBBBB","alert_group_ids":["` +
+			groupID + `","AGCCCCCCCCCCCC"]}`},
+	} {
+		a := x.as(t, fullToken, http.MethodPost, "/api/v1/alert-groups/"+req.path, req.body)
+		var p gen.Problem
+		decodeInto(t, a, &p)
+		if a.status != http.StatusConflict || p.Type != problemBase+"conflict" || p.Code == nil ||
+			*p.Code != "attachment_upgrade_in_progress" || p.Detail == nil || !strings.Contains(*p.Detail, "Retry Attach") {
+			t.Errorf("%s during upgrade = %d %s", req.path, a.status, a.body)
+		}
+	}
+}
+
 // TestCommandProblems is C-10.FR-2 and C-10.AC-4 on the API: a refusal is 409 command-refused with its code, message
 // and the newer Alert Group; a missing Permission, which the dispatcher reports, is the 403 the middleware answers.
 func TestCommandProblems(t *testing.T) {
@@ -369,6 +388,72 @@ func TestBulkCommandAPI(t *testing.T) {
 	if a.status != http.StatusForbidden || len(fc.bulks) != 3 ||
 		a.json(t)["detail"] != "This needs the Permission alert-groups:resolve." {
 		t.Errorf("viewer = %d %s", a.status, a.body)
+	}
+}
+
+// TestBulkAttachAPI is C-37.FR-13 and C-37.AC-11 on the API: runBulkCommand takes attach with main_alert_group_id,
+// which reaches the command layer, and answers each item's outcome — done, or refused with the code of C-37.FR-2 and
+// the item's #N; the problems of the main Alert Group point at /main_alert_group_id; alert-groups:attach is the
+// dispatcher's to check, so a Viewer reaches it and gets 403; a refused bulk Acknowledge of an attached Alert Group
+// answers alert_group_attached for that item.
+func TestBulkAttachAPI(t *testing.T) {
+	x, fc := newCommandsAPI(t)
+	const main = "AGBBBBBBBBBBBB"
+	n, m := int64(1288), int64(1289)
+	fc.items = []groups.BulkItem{{PublicID: groupID, Number: &n, Outcome: groups.BulkDone},
+		{PublicID: "AGCCCCCCCCCCCC", Number: &m, Outcome: groups.BulkRefused, Code: groups.CodeAlreadyResolved,
+			Message: "already resolved"}}
+	a := x.as(t, fullToken, http.MethodPost, "/api/v1/alert-groups/bulk-commands",
+		`{"command":"attach","main_alert_group_id":"`+main+`","alert_group_ids":["`+groupID+`","AGCCCCCCCCCCCC"]}`)
+	var out gen.BulkCommandResult
+	decodeInto(t, a, &out)
+	if a.status != http.StatusOK || len(out.Results) != 2 || out.Results[0].Outcome != gen.BulkOutcomeDone ||
+		out.Results[1].Outcome != gen.BulkOutcomeRefused || out.Results[1].Code.MustGet() != "already_resolved" ||
+		out.Results[1].Number.MustGet() != 1289 {
+		t.Fatalf("bulk attach = %d %s", a.status, a.body)
+	}
+	if r := fc.bulks[0]; r.Command != groups.CommandAttach || r.Main == nil || *r.Main != main || len(r.IDs) != 2 {
+		t.Errorf("request %+v", r)
+	}
+	if a := x.as(t, fullToken, http.MethodPost, "/api/v1/alert-groups/bulk-commands",
+		`{"command":"attach","main_alert_group_id":"nonsense","alert_group_ids":["`+groupID+`"]}`); a.status !=
+		http.StatusBadRequest {
+		t.Errorf("a malformed main alert group = %d %s", a.status, a.body)
+	}
+	for _, c := range []struct {
+		err  *groups.FieldError
+		body string
+	}{
+		{&groups.FieldError{Pointer: "/main_alert_group_id", Code: groups.CodeRequired, Detail: "A bulk Attach needs its main Alert Group."},
+			`{"command":"attach","alert_group_ids":["` + groupID + `"]}`},
+		{&groups.FieldError{Pointer: "/main_alert_group_id", Code: groups.CodeUnsupported, Detail: "Only a bulk Attach takes a main Alert Group."},
+			`{"command":"acknowledge","main_alert_group_id":"` + main + `","alert_group_ids":["` + groupID + `"]}`},
+		{&groups.FieldError{Pointer: "/main_alert_group_id", Code: groups.CodeUnknownID, Detail: "No such Alert Group."},
+			`{"command":"attach","main_alert_group_id":"AGZZZZZZZZZZZZ","alert_group_ids":["` + groupID + `"]}`},
+	} {
+		fc.err = c.err
+		a := x.as(t, fullToken, http.MethodPost, "/api/v1/alert-groups/bulk-commands", c.body)
+		if a.status != http.StatusUnprocessableEntity || !strings.Contains(string(a.body), `"/main_alert_group_id"`) ||
+			!strings.Contains(string(a.body), c.err.Code) {
+			t.Errorf("%s = %d %s", c.err.Code, a.status, a.body)
+		}
+	}
+	fc.err = &groups.ForbiddenError{Permission: groups.PermissionAttach}
+	a = x.mutate(t, viewerCookie, http.MethodPost, "/api/v1/alert-groups/bulk-commands",
+		`{"command":"attach","main_alert_group_id":"`+main+`","alert_group_ids":["`+groupID+`"]}`)
+	if a.status != http.StatusForbidden || a.json(t)["detail"] != "This needs the Permission alert-groups:attach." {
+		t.Errorf("viewer = %d %s", a.status, a.body)
+	}
+	fc.err = nil
+	fc.items = []groups.BulkItem{{PublicID: groupID, Number: &n, Outcome: groups.BulkRefused,
+		Code: groups.CodeAlertGroupAttached, Message: "#1288 follows #1287; act on #1287, or detach it first"},
+		{PublicID: "AGCCCCCCCCCCCC", Number: &m, Outcome: groups.BulkDone}}
+	a = x.as(t, fullToken, http.MethodPost, "/api/v1/alert-groups/bulk-commands",
+		`{"command":"acknowledge","alert_group_ids":["`+groupID+`","AGCCCCCCCCCCCC"]}`)
+	decodeInto(t, a, &out)
+	if a.status != http.StatusOK || out.Results[0].Code.MustGet() != "alert_group_attached" ||
+		out.Results[1].Outcome != gen.BulkOutcomeDone {
+		t.Errorf("bulk acknowledge of an attached alert group = %d %s", a.status, a.body)
 	}
 }
 

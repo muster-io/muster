@@ -16,10 +16,18 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/muster-io/muster/internal/audit"
+	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/groups/dbgen"
 	"github.com/muster-io/muster/internal/ingest"
+	"github.com/muster-io/muster/internal/keyring"
 	"github.com/muster-io/muster/internal/metrics"
 )
+
+func (f *fakeDB) AttachmentUpgradeInProgress(_ context.Context, liveSince time.Time) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.olderReplicaRefresh.After(liveSince), f.call("AttachmentUpgradeInProgress")
+}
 
 func (f *fakeDB) CountAttachedGroups(_ context.Context, arg dbgen.CountAttachedGroupsParams) (int64, error) {
 	f.mu.Lock()
@@ -548,12 +556,52 @@ func TestAttachPermissionAndLookups(t *testing.T) {
 		`","actor":"SAAAAAAAAAAA20","transport":"api","outcome":"done"`) {
 		t.Errorf("log %s", h.log)
 	}
-	// Attach and Detach have no bulk form in this story: the bulk Attach is S-206's.
-	for _, cmd := range []Command{CommandAttach, CommandDetach} {
-		if _, err := h.svc.Bulk(t.Context(), robotAttacher, BulkRequest{Command: cmd, IDs: []string{g.PublicID}}); code(
-			err) != "/command invalid_format" {
-			t.Errorf("bulk %s = %v", cmd, err)
-		}
+	// Detach has no bulk form; the bulk Attach is TestBulkAttach's.
+	if _, err := h.svc.Bulk(t.Context(), robotAttacher, BulkRequest{Command: CommandDetach,
+		IDs: []string{g.PublicID}}); code(err) != "/command invalid_format" {
+		t.Errorf("bulk detach = %v", err)
+	}
+}
+
+// A rolling update blocks Attach after its Permission check. The replica's record expires on the real clock.
+func TestAttachDuringUpgrade(t *testing.T) {
+	h := newHarness(t)
+	h.people()
+	g, m := h.firing(t, "g"), h.firing(t, "main")
+	realClock := clock.NewManual(t0)
+	h.svc.real = realClock
+	h.db.olderReplicaRefresh = realClock.Now()
+	h.clock.Advance(time.Hour)
+	ctx := t.Context()
+	attach := func(c Caller) error {
+		_, err := h.svc.Attach(ctx, c, g.PublicID, m.PublicID)
+		return err
+	}
+	const query = "AttachmentUpgradeInProgress"
+	if err := attach(carol); code(err) != CodeForbidden || h.db.calls[query] != 0 {
+		t.Fatalf("forbidden attach: %v, %d replica checks", err, h.db.calls[query])
+	}
+	reads, entries := h.db.calls["GetGroupID"], len(h.db.entries)
+	realClock.Advance(keyring.LiveExpiry - time.Second)
+	if err := attach(bobAttacher); !errors.Is(err, ErrAttachmentUpgradeInProgress) || h.db.calls[query] != 1 ||
+		h.db.calls["GetGroupID"] != reads || len(h.db.audit) != 0 || len(h.db.entries) != entries || g.AttachedToID.Valid {
+		t.Fatalf("attach during upgrade: %v, %d replica checks, %v", err, h.db.calls[query], g.AttachedToID)
+	}
+	if _, err := h.svc.Acknowledge(ctx, bobAttacher, m.PublicID); err != nil || h.db.calls[query] != 1 {
+		t.Fatalf("acknowledge during upgrade: %v, %d replica checks", err, h.db.calls[query])
+	}
+	realClock.Advance(time.Second)
+	h.db.fail[query] = errBoom
+	if err := attach(bobAttacher); !errors.Is(err, errBoom) || g.AttachedToID.Valid {
+		t.Fatalf("failed replica check: %v, %v", err, g.AttachedToID)
+	}
+	delete(h.db.fail, query)
+	if err := attach(bobAttacher); err != nil || g.AttachedToID != i8(m.ID) {
+		t.Fatalf("attach at expiry: %v, %v", err, g.AttachedToID)
+	}
+	h.db.olderReplicaRefresh = realClock.Now()
+	if _, err := h.svc.Detach(ctx, bobAttacher, g.PublicID); err != nil || g.AttachedToID.Valid || h.db.calls[query] != 3 {
+		t.Errorf("detach during upgrade: %v, %v, %d replica checks", err, g.AttachedToID, h.db.calls[query])
 	}
 }
 

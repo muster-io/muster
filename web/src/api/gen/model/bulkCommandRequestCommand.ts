@@ -11,4 +11,5 @@ export const BulkCommandRequestCommand = {
   resolve: 'resolve',
   snooze: 'snooze',
   unsnooze: 'unsnooze',
+  attach: 'attach',
 } as const;

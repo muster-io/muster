@@ -196,14 +196,36 @@
   `thread_replies_event_v3_check`, C-34.FR-12, FR-17 to FR-19, [4.11](#411-delivery)),
   [`0068_destination_test_runs`](../../internal/db/migrations/0068_destination_test_runs.up.sql) and
   [`0069_destination_test_presses`](../../internal/db/migrations/0069_destination_test_presses.up.sql)
-  (the step-by-step tests of Destinations and the presses on their Test messages, C-42.FR-1, FR-5), and
+  (the step-by-step tests of Destinations and the presses on their Test messages, C-42.FR-1, FR-5),
   [`0070_alert_group_attachments`](../../internal/db/migrations/0070_alert_group_attachments.up.sql)
   (`alert_groups.attached_to_id` and `resolved_with_id`, the main Alert Group an Alert Group is attached to and the one
   it resolved with, their partial indexes, `timeline_entries.other_alert_group_id`, `caused_by_user_id` and
   `caused_by_service_account_id`, the Permission
   `alert-groups:attach`, and the lifecycle events of Attach and Detach through the `_v6` and `_v5` CHECKs of the
   Timeline, `webhook_events_event_v6_check` and `thread_replies_event_v4_check`, C-37.FR-1 to FR-4, FR-15, FR-16,
-  [4.9](#49-alert-groups-alerts-inside-them-and-the-timeline)), in
+  [4.9](#49-alert-groups-alerts-inside-them-and-the-timeline)),
+  [`0071_replica_attachments`](../../internal/db/migrations/0071_replica_attachments.up.sql)
+  (`replicas.supports_attachments` during a rolling update, NFR-11, [4.1](#41-reference-data-and-platform-state)),
+  [`0072_attachment_state`](../../internal/db/migrations/0072_attachment_state.up.sql)
+  (the state of both sides at commit, C-37.FR-5 and FR-6),
+  [`0073_webhook_reach`](../../internal/db/migrations/0073_webhook_reach.up.sql)
+  (the Destinations reached before retention, C-15.FR-2),
+  [`0074_attachment_writes`](../../internal/db/migrations/0074_attachment_writes.up.sql)
+  (a previous replica's writes and the membership of reached webhooks, C-37.FR-15, C-26.FR-6),
+  [`0075_attachment_drain`](../../internal/db/migrations/0075_attachment_drain.up.sql)
+  (the last refresh of an earlier replica, NFR-11),
+  [`0076_attachment_upgrade`](../../internal/db/migrations/0076_attachment_upgrade.up.sql)
+  (first registration and pending Team updates during an upgrade, NFR-11, C-26.FR-6),
+  [`0077_team_webhook_condition`](../../internal/db/migrations/0077_team_webhook_condition.up.sql)
+  (the check of the current Team entry, C-26.FR-4 and FR-6),
+  [`0078_team_webhook_reach`](../../internal/db/migrations/0078_team_webhook_reach.up.sql)
+  (webhook recipients on Team saves by either version, C-15.FR-2, C-26.FR-4 and FR-6),
+  [`0079_legacy_webhook_rise`](../../internal/db/migrations/0079_legacy_webhook_rise.up.sql)
+  (a webhook reached again by an earlier replica, C-26.FR-4),
+  [`0080_route_webhook_reach`](../../internal/db/migrations/0080_route_webhook_reach.up.sql)
+  (Route entry changes on existing webhook pairs, C-26.FR-6), and
+  [`0081_team_webhook_membership`](../../internal/db/migrations/0081_team_webhook_membership.up.sql)
+  (Team joins and delivery to Teams on existing webhook pairs, C-26.FR-4 and FR-6), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -771,6 +793,7 @@ erDiagram
         text replica_id PK
         text_array key_ids
         timestamptz refreshed_at
+        boolean supports_attachments
     }
     runtime_state {
         boolean singleton PK
@@ -808,6 +831,21 @@ Serves C-02, C-03.FR-2, C-20.FR-6–7; [ADR-0007](../adr/0007-active-replicas-wi
   `replica.prune_after` are pruned by the Leader. `started_at` is the start of the replica, or of its latest
   registration: a replica that could not refresh its row for longer than `leader.absence_notice` (it lost the database)
   re-registers with a new `started_at` when it reaches the database again.
+  Migration 0071 adds `supports_attachments`, false for existing rows and by default for inserts by older replicas.
+  A replica that handles attachments sets it to true on registration and every refresh. During a rolling update,
+  single and bulk Attach check for a live replica with the flag still false, using `refreshed_at` on the real clock.
+  Such a replica could resolve a main Alert Group without resolving its attached Alert Groups (C-37.FR-6), so both
+  Commands return `409` `attachment_upgrade_in_progress` until two minutes after the last such refresh.
+- **`attachment_drain`** (migration 0075) — at most one row. An earlier replica removes its record before
+  finishing requests, including Route saves that can publish a Root message without saving an Alert Group.
+  On deletion, `replicas_attachment_drain` keeps the latest `refreshed_at` of replicas without attachment support.
+  This preserves their original real-clock expiry for Attach without keeping their keys or showing them as live.
+  A stale row or a capable replica shutting down cannot restart the wait.
+  Migration 0076 adds `registered`, false until the first capable replica registers. On a database with Alert
+  Groups, registration keeps the later of the saved timestamp and its own real-clock refresh. This covers requests
+  still finishing after a removal just before migration 0075, even if a second removal already created the row.
+  On an empty database without a recorded refresh it stores an expired cutoff (`-infinity`).
+  Later registrations do not delay Attach.
 - **`runtime_state`** (singleton) — the Leader's alive mark (`alive_at`, every `leader.alive_mark_interval`), who leads,
   and `recovery_until`, the end of the "recovering after downtime" notice. The "no replica is leading" notice is derived
   from `alive_at` older than `leader.absence_notice`. `dev_clock_offset_seconds` is the offset of the development clock
@@ -1480,6 +1518,14 @@ Invariants, enforced by `CHECK`:
   level deep, with no cycle, and at most `alert_group.attach_max` per main Alert Group, is the dispatcher's
   precondition (C-37.FR-2, FR-16), checked with the main Alert Group and then the Alert Group locked: the main Alert
   Group's lock serializes every Attach to it, which counts its attached Alert Groups on `alert_groups_attached_to_idx`.
+  An earlier replica can finish a Command after removing its record or losing contact. Migration 0072 adds the
+  deferred constraint trigger `alert_groups_attachment_state_check`. When the attachment, status, Owner or
+  Snooze end changes, it checks the final rows of both sides at commit. While attached, both must be open and
+  agree on the status, Owner and Snooze end. The dispatcher can update them one at a time in the same transaction.
+  Migration 0074 also protects a change that leaves all those fields alone, such as Add Note. `SaveGroup` marks
+  the transaction with `muster.attachment_writer` using transaction-local `set_config`. The trigger
+  `alert_groups_attachment_writer_check` rejects an earlier writer's update of `event_seq` on either side or on
+  an Alert Group resolved with its main one. The marker does not survive the transaction or need a session pool.
 
 `first_acknowledged_at` is set by the first acknowledgement and never changed afterwards — Takeover, Unacknowledge and
 Reopen leave it — and gives the time to acknowledge of the statistics (C-09.FR-15); an Alert Group that was never
@@ -1492,7 +1538,9 @@ Timeline is still whole — the `created` entry is kept, and since retention dro
 every later entry; an Alert Group whose Timeline is gone or partly gone, and one first acknowledged by a replica of an
 earlier version during the rolling update, keeps it empty, which the statistics by people count as "Unknown"
 (C-09.FR-28). The statistics need no index of their own: every query of them starts from the period on
-`alert_groups_started_idx`. Who set the current Snooze ("Snoozed by" in the Root message,
+`alert_groups_started_idx`. Every read of the statistics, those of the dashboard included, leaves out an Alert Group
+resolved with its main one (`resolved_with_id IS NOT NULL`, C-37.FR-14) by a condition on each row that index reads,
+which changes no plan (`TestIntegrationStatisticsPlans`, `TestDashboardPlans`). Who set the current Snooze ("Snoozed by" in the Root message,
 `snoozed_by` in the API) is kept on the row: set by Snooze, restored with the Snooze by a Reopen into snoozed (from the
 `prior_snoozed_by_*` columns), and cleared when the Snooze ends, so it never depends on Timeline retention.
 
@@ -1546,7 +1594,7 @@ Indexes and the queries they serve:
 | trigram GIN on `title` and on `summary` | search by text, case-insensitive, parts of words (`ILIKE '%…%'`) |
 | GIN `jsonb_path_ops` on `common_labels` | label filters, which match the common labels (a label the Alerts do not share counts as absent), so they also work after the details are removed: `=` by containment; `!=`, `=~`, `!~` are filtered row-wise after the other conditions |
 | GIN on `integration_ids` | Integration filter, statistics per Integration (an Alert Group counts for each of its Integrations) |
-| `alert_groups_attached_to_idx` `(org_id, attached_to_id) WHERE attached_to_id IS NOT NULL` | the Alert Groups attached to a main one: the limit of Attach and `attached_count` (C-37.FR-16), the filter `attached_to` of the list (S-206); partial, so it holds only the attached Alert Groups (migration 0070). The `SET NULL` of a main Alert Group's deletion looks its attached Alert Groups up by `attached_to_id` alone, without `org_id`, the index's first column: the partial index still qualifies, since that equality implies its predicate, but is read whole with `attached_to_id` as the condition of each entry, which stays cheap as it holds only the attached Alert Groups; and summary retention deletes only resolved Alert Groups, which have none attached once S-203 ends an attachment on a resolve |
+| `alert_groups_attached_to_idx` `(org_id, attached_to_id) WHERE attached_to_id IS NOT NULL` | the Alert Groups attached to a main one: the limit of Attach and `attached_count` (C-37.FR-16) of the read and of the list's items, the filter `attached_to` of the list and its counts, and the Alerts of the Alert Groups attached to a main one (C-37.FR-12, FR-13); partial, so it holds only the attached Alert Groups (migration 0070). The `SET NULL` of a main Alert Group's deletion looks its attached Alert Groups up by `attached_to_id` alone, without `org_id`, the index's first column: the partial index still qualifies, since that equality implies its predicate, but is read whole with `attached_to_id` as the condition of each entry, which stays cheap as it holds only the attached Alert Groups; and summary retention deletes only resolved Alert Groups, which have none attached once S-203 ends an attachment on a resolve |
 | `alert_groups_resolved_with_idx` `(resolved_with_id) WHERE resolved_with_id IS NOT NULL` | the `SET NULL` of `resolved_with_id` when summary retention deletes the main Alert Group, as `alert_groups_firing_again_idx` serves `firing_again_after_id` (migration 0070) |
 
 The list's time range selects Alert Groups whose lifetime overlaps it: `created_at < $to AND (resolved_at IS NULL OR
@@ -1950,6 +1998,37 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
   replies first. Migration 0070 adds `attached` and `detached` (`thread_replies_event_v4_check` in place of
   `thread_replies_event_v3_check`, in the same three transactions), the two lifecycle events of Attach and Detach with
   a Thread reply (C-37.FR-10, FR-15).
+- **`webhook_reach`** (migration 0073) — the ids of the Organization, Alert Group and Destination, with primary
+  key `(alert_group_id, org_id, destination_id)`. The statement trigger `webhook_events_keep_reach` records
+  each pair for a surviving Alert Group when retention deletes an event other than `escalation_webhook`.
+  No event body is kept here. The queue and these pairs together tell which webhooks have received lifecycle
+  events, even when a Maintenance window delays the first Root message in mode `both`. Deleting the Alert Group
+  or Destination deletes the pair. No event removed before the migration can supply a missing pair.
+  Since migration 0074, `active` defaults to true. Removing the last entry for a webhook makes the pair inactive.
+  The queued events can still finish, but neither the queue nor its cleanup can add that webhook again.
+  A new entry that reaches the Alert Group makes the pair active. Removing a webhook in mode `template`
+  also ends any earlier subscription to events. A new Team entry whose condition does not match cannot
+  revoke an existing subscription. Migration 0076 adds `open_group_updates.webhook_reach_checked`, true for
+  a Team save that checked the conditions itself. It defaults to false so a worker can check a pending change
+  from an older replica.
+  Migration 0077 adds `team_destinations.webhook_reach_checked`. A worker reads the flag of the current Team
+  entry under the membership lock, falling back to the queued check for pre-existing entries (null).
+  A new entry defaults to false. The trigger `team_webhook_condition` resets it to false when the condition
+  changes. A save that checks the condition sets it to true in the same transaction. Even when a save reuses
+  an existing update or a lease expires, the worker sees whether the current condition was checked.
+  Since migration 0078 the trigger `team_webhook_reach` checks the condition for new and changed entries and
+  marks the check on the entry, including for writes by an earlier replica. It records the eligible open Alert
+  Groups during the save, before a later fall in Severity. Deleting the last entry ends the subscription for
+  resolved Alert Groups too.
+  Migration 0079 handles an earlier replica queuing a rise to critical after a webhook was added back with
+  that condition. The trigger `webhook_events_legacy_rise` reactivates an inactive pair only on a new rise
+  event and a matching critical entry. Retention and a retry of an existing event cannot do so.
+  On a change of a Route entry, the deferred trigger `route_webhook_reach` (migration 0080) checks existing
+  pairs at commit even for an earlier replica. It respects a remaining Team entry, deactivates a pair on the
+  last removal and reactivates it on a matching addition or condition change for an open Alert Group.
+  With migration 0081, `route_team_webhook_membership` checks existing pairs when delivery to Teams changes.
+  Turning it off retains a pair still named by a Route entry. Turning it on restores pairs for matching
+  Team entries on open Alert Groups. On a join, `joined_team_webhook_membership` checks only that Team.
 - **`webhook_events`** — the events-mode queue of outgoing webhooks: one row per lifecycle event and Destination, with
   `sequence` (the Alert Group's `event_seq`: it grows with every lifecycle event, may have gaps on one Destination and
   does not start at 1 for a Destination added to the Route later), `webhook_id` (unique, kept across retries), `notify`,

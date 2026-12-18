@@ -620,6 +620,14 @@ func TestIntegrationListPlans(t *testing.T) {
 			FROM generate_series(1, 200000) AS n`, e.orgID, route.ID, e.intID, t0); err != nil {
 			t.Fatal(err)
 		}
+		// 49 of the open Alert Groups are attached to the one numbered 100 (C-37.FR-13).
+		var mainID int64
+		if err := e.d.Pool.QueryRow(ctx, `UPDATE alert_groups SET attached_to_id = m.id
+			FROM alert_groups m WHERE m.org_id = alert_groups.org_id AND m.number = 100
+			AND alert_groups.number % 100 = 0 AND alert_groups.number BETWEEN 200 AND 5000 RETURNING m.id`).Scan(
+			&mainID); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := e.d.Pool.Exec(ctx, `ANALYZE alert_groups`); err != nil {
 			t.Fatal(err)
 		}
@@ -668,6 +676,27 @@ func TestIntegrationListPlans(t *testing.T) {
 					RangeFrom: p.RangeFrom, RouteIds: p.RouteIds, IntegrationIds: p.IntegrationIds,
 					Severities: p.Severities})
 			}, []string{"alert_groups_"}},
+			{"attached to a main alert group", func() {
+				p := base()
+				p.Statuses, p.AttachedTo = allStatuses, pgtype.Int8{Int64: mainID, Valid: true}
+				_, _ = q.ListGroupsStartedDesc(ctx, p)
+			}, []string{"alert_groups_attached_to_idx"}},
+			{"counts attached to a main alert group", func() {
+				p := base()
+				_, _ = q.CountGroups(ctx, dbgen.CountGroupsParams{OrgID: p.OrgID, RangeTo: p.RangeTo,
+					RangeFrom: p.RangeFrom, RouteIds: p.RouteIds, IntegrationIds: p.IntegrationIds,
+					Severities: p.Severities, AttachedTo: pgtype.Int8{Int64: mainID, Valid: true}})
+			}, []string{"alert_groups_attached_to_idx"}},
+			{"only attached", func() {
+				p := base()
+				p.Attached = pgtype.Bool{Bool: true, Valid: true}
+				_, _ = q.ListGroupsStartedDesc(ctx, p)
+			}, []string{"alert_groups_"}},
+			{"none attached, every status", func() {
+				p := base()
+				p.Statuses, p.Attached = allStatuses, pgtype.Bool{Bool: false, Valid: true}
+				_, _ = q.ListGroupsStartedDesc(ctx, p)
+			}, []string{"alert_groups_"}},
 			{"related", func() {
 				_, _ = q.ListRelatedGroups(ctx, dbgen.ListRelatedGroupsParams{OrgID: e.orgID, RouteID: route.ID,
 					GroupKeySha256: make([]byte, 32), ID: 1, Lim: 51})
@@ -687,6 +716,106 @@ func TestIntegrationListPlans(t *testing.T) {
 			}
 			if strings.Contains(plan, "Seq Scan on alert_groups") {
 				t.Errorf("%s scans alert_groups sequentially:\n%s", c.name, plan)
+			}
+		}
+	})
+}
+
+// TestIntegrationAttachedList is C-37.FR-13 on PostgreSQL: with #a and #b attached to #main, attached=only lists them
+// with attached_to naming #main and its title, attached=none lists the others, attached_to=#main its attached ones,
+// combined with the Route by AND and paged by the cursor, and the counts follow; #main carries attached_count 2 and
+// offers no attach, an attached one only add_note and detach; once #main resolves, #a and #b are no longer attached
+// and carry resolved_with.
+func TestIntegrationAttachedList(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		e.route(t, "db", "db", "alertname", "pod")
+		pay := e.route(t, "payments", "pay", "alertname", "pod")
+		ivan := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAJ1", "ivan"), "SRAAAAAAAAAAJ1"),
+			Transport: audit.TransportAPI, Permissions: []auth.Permission{groups.PermissionAcknowledge,
+				groups.PermissionResolve, groups.PermissionNote, groups.PermissionAttach}}
+		const s1 = "2026-10-07T11:00:00Z"
+		fire := func(team, pod string) string {
+			e.process(t, gk, alert("firing", s1, "alertname", "DiskFull", "team", team, "pod", pod))
+			return e.groupOf(t, pod)
+		}
+		main, a, b, other := fire("db", "main"), fire("pay", "a"), fire("pay", "b"), fire("pay", "other")
+		for _, g := range []string{a, b} {
+			if _, err := e.groups.Attach(ctx, ivan, g, main); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ids := func(page groups.ListPage) []string {
+			out := []string{}
+			for _, v := range page.Groups {
+				out = append(out, v.PublicID)
+			}
+			return out
+		}
+		list := func(f groups.Filter, limit int, after *groups.ListPosition) groups.ListPage {
+			t.Helper()
+			page, err := e.groups.List(ctx, groups.ListRequest{Filter: f, Limit: limit, After: after})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return page
+		}
+		yes, no := true, false
+		for name, c := range map[string]struct {
+			f    groups.Filter
+			want []string
+			all  int64
+		}{
+			"only attached":              {groups.Filter{Attached: &yes}, []string{b, a}, 2},
+			"none attached":              {groups.Filter{Attached: &no}, []string{other, main}, 2},
+			"attached to main":           {groups.Filter{AttachedTo: main}, []string{b, a}, 2},
+			"attached to main, by Route": {groups.Filter{AttachedTo: main, Routes: []string{pay.PublicID}}, []string{b, a}, 2},
+			"attached to main, none":     {groups.Filter{AttachedTo: main, Attached: &no}, []string{}, 0},
+			"attached to other":          {groups.Filter{AttachedTo: other}, []string{}, 0},
+			// The counts are per status tab and ignore the status, as the list's tabs count the other filters.
+			"attached to main, acknowledged": {groups.Filter{AttachedTo: main, Statuses: []groups.Status{groups.StatusAcknowledged}}, []string{}, 2},
+		} {
+			if got := ids(list(c.f, 50, nil)); !slices.Equal(got, c.want) {
+				t.Errorf("%s: %v, want %v", name, got, c.want)
+			}
+			if n, err := e.groups.Counts(ctx, c.f); err != nil || n.All != c.all {
+				t.Errorf("%s: counts %+v, %v", name, n, err)
+			}
+		}
+		first := list(groups.Filter{Attached: &yes}, 1, nil)
+		rest := list(groups.Filter{Attached: &yes}, 1, first.Next)
+		if !slices.Equal(ids(first), []string{b}) || !slices.Equal(ids(rest), []string{a}) {
+			t.Errorf("pages %v then %v", ids(first), ids(rest))
+		}
+		for _, v := range list(groups.Filter{}, 50, nil).Groups {
+			switch v.PublicID {
+			case main:
+				if v.AttachedCount != 2 || v.AttachedTo != nil || slices.Contains(v.Allowed(ivan), groups.CommandAttach) {
+					t.Errorf("main %d %+v %v", v.AttachedCount, v.AttachedTo, v.Allowed(ivan))
+				}
+			case a, b:
+				if v.AttachedTo == nil || v.AttachedTo.PublicID != main || v.AttachedTo.Title != "DiskFull" ||
+					!slices.Equal(v.Allowed(ivan), []groups.Command{groups.CommandAddNote, groups.CommandDetach}) {
+					t.Errorf("attached %s: %+v %v", v.PublicID, v.AttachedTo, v.Allowed(ivan))
+				}
+			case other:
+				if v.AttachedTo != nil || v.AttachedCount != 0 || !slices.Contains(v.Allowed(ivan),
+					groups.CommandAttach) {
+					t.Errorf("other %+v %v", v.AttachedTo, v.Allowed(ivan))
+				}
+			}
+		}
+		if _, err := e.groups.Resolve(ctx, ivan, main, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := ids(list(groups.Filter{Attached: &yes, Statuses: []groups.Status{groups.StatusResolved}}, 50,
+			nil)); len(got) != 0 {
+			t.Errorf("attached after the resolve %v", got)
+		}
+		for _, v := range list(groups.Filter{Statuses: []groups.Status{groups.StatusResolved}}, 50, nil).Groups {
+			if (v.PublicID == a || v.PublicID == b) && (v.ResolvedWith == nil || v.ResolvedWith.PublicID != main) {
+				t.Errorf("resolved with %s: %+v", v.PublicID, v.ResolvedWith)
 			}
 		}
 	})
@@ -1099,4 +1228,96 @@ func assigneesAfterDetach(t *testing.T, s dbtest.Server, deleted bool) {
 			AND event = 'assignees_changed'`, e.orgID, group); n != 3 {
 		t.Errorf("%d changes, want two before Attach and one after Detach", n)
 	}
+}
+
+// betweenBatches lets a second connection commit a real Attach after the first batch of a page.
+type betweenBatches struct {
+	groups.Store
+	afterFirst func()
+}
+
+func (s betweenBatches) ListSnapshot(ctx context.Context, read func(groups.Store) error) error {
+	return s.Store.ListSnapshot(ctx, func(q groups.Store) error {
+		return read(&listWithAttach{Store: q, afterFirst: s.afterFirst})
+	})
+}
+
+type listWithAttach struct {
+	groups.Store
+	afterFirst func()
+}
+
+func (q *listWithAttach) ListGroupsStartedDesc(ctx context.Context, arg dbgen.ListGroupsStartedDescParams) (
+	[]dbgen.ListGroupsStartedDescRow, error) {
+	rows, err := q.Store.ListGroupsStartedDesc(ctx, arg)
+	if err == nil && q.afterFirst != nil {
+		q.afterFirst()
+		q.afterFirst = nil
+	}
+	return rows, err
+}
+
+// TestIntegrationListBetweenBatches puts the main Alert Group first and its future attachment at position 101,
+// matching only those two in Go. A page must represent either side of the Attach consistently (C-37.FR-13).
+func TestIntegrationListBetweenBatches(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		route := e.route(t, "db", "db", "alertname")
+		var main, child string
+		for i := range 101 {
+			at := t0.Add(-time.Duration(i) * time.Second)
+			r := &row{number: int64(i + 1), route: route.ID, ints: []int64{e.intID}, severity: "warning",
+				status: string(groups.StatusFiring), created: at, changed: at, title: fmt.Sprintf("Disk %d", i),
+				labels: map[string]string{"pod": "other"}}
+			if i == 0 || i == 100 {
+				r.labels["pod"] = "api-1"
+			}
+			e.insert(t, r)
+			switch i {
+			case 0:
+				main = r.publicID
+			case 100:
+				child = r.publicID
+			}
+		}
+		ivan := groups.Caller{Actor: audit.User(e.user(t, "SRAAAAAAAAAAJ1", "ivan"), "SRAAAAAAAAAAJ1"),
+			Transport: audit.TransportAPI, Permissions: []auth.Permission{groups.PermissionAttach}}
+		store := betweenBatches{Store: groups.NewStore(e.d.Pool), afterFirst: func() {
+			if _, err := e.groups.Attach(ctx, ivan, child, main); err != nil {
+				t.Fatal(err)
+			}
+		}}
+		reader := groups.New(groups.Config{OrgID: e.orgID, Store: store, Business: e.clock})
+		req := groups.ListRequest{Filter: groups.Filter{Matchers: []matchers.Matcher{m(t, `pod=~"api-.*"`)}}, Limit: 2}
+		before, err := reader.List(ctx, req)
+		if err != nil || len(before.Groups) != 2 || before.Groups[0].PublicID != main || before.Groups[1].PublicID != child ||
+			before.Groups[0].AttachedCount != 0 || before.Groups[1].AttachedTo != nil {
+			t.Fatalf("page spanning the attach: %+v, %v", before, err)
+		}
+		after, err := e.groups.List(ctx, req)
+		if err != nil || len(after.Groups) != 2 || after.Groups[0].AttachedCount != 1 ||
+			after.Groups[1].AttachedTo == nil || after.Groups[1].AttachedTo.PublicID != main {
+			t.Fatalf("page after the attach: %+v, %v", after, err)
+		}
+		// A title change on a second connection must not make the reference of the child
+		// disagree with the main Alert Group on the same page, even for a single batch.
+		store.afterFirst = func() {
+			if _, err := e.d.Pool.Exec(ctx, `UPDATE alert_groups SET title = 'Changed'
+				WHERE org_id = $1 AND public_id = $2`, e.orgID, main); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reader = groups.New(groups.Config{OrgID: e.orgID, Store: store, Business: e.clock})
+		page, err := reader.List(ctx, groups.ListRequest{Limit: 101})
+		if err != nil || len(page.Groups) != 101 || page.Groups[100].AttachedTo == nil ||
+			page.Groups[100].AttachedTo.Title != page.Groups[0].Title || page.Groups[0].Title != "Disk 0" {
+			t.Fatalf("inconsistent main Alert Group title after the read: %v", err)
+		}
+		var title string
+		if err := e.d.Pool.QueryRow(ctx, `SELECT title FROM alert_groups WHERE org_id = $1 AND public_id = $2`,
+			e.orgID, main).Scan(&title); err != nil || title != "Changed" {
+			t.Fatalf("second connection: title %q, %v", title, err)
+		}
+	})
 }

@@ -519,11 +519,16 @@ func position(steps []runStep, index int, state string) *StepPosition {
 // GroupChains reads, for each of the Alert Groups publicIDs, the runs of the current start of its chains, in the
 // order they started (C-32.FR-18, C-09.FR-1): none before its chains first started.
 func (r *Runs) GroupChains(ctx context.Context, publicIDs []string) (map[string][]GroupChain, error) {
+	return r.GroupChainsIn(ctx, r.db, publicIDs)
+}
+
+// GroupChainsIn reads the same runs as GroupChains in the caller's snapshot.
+func (r *Runs) GroupChainsIn(ctx context.Context, tx DBTX, publicIDs []string) (map[string][]GroupChain, error) {
 	out := make(map[string][]GroupChain, len(publicIDs))
 	if len(publicIDs) == 0 {
 		return out, nil
 	}
-	q := r.queries(r.db)
+	q := r.queries(tx)
 	rows, err := q.ListGroupRuns(ctx, dbgen.ListGroupRunsParams{OrgID: r.s.orgID, PublicIds: publicIDs})
 	if err != nil {
 		return nil, fmt.Errorf("read the escalation chains of the alert groups: %w", err)

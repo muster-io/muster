@@ -560,14 +560,13 @@ func (q *Queries) InsertTeam(ctx context.Context, arg InsertTeamParams) (int64, 
 
 const insertTeamDestinationsUpdate = `-- name: InsertTeamDestinationsUpdate :exec
 WITH pending AS (
-    SELECT u.id
-    FROM open_group_updates u
+    UPDATE open_group_updates u SET webhook_reach_checked = true
     WHERE u.org_id = $1 AND u.kind = 'team_destinations' AND u.leased_by IS NULL AND u.team_id = $2
       AND u.destination_id IS NOT DISTINCT FROM $3::bigint
-    FOR UPDATE
+    RETURNING u.id
 )
-INSERT INTO open_group_updates (org_id, kind, team_id, destination_id, requested_at)
-SELECT $1, 'team_destinations', $2, $3::bigint, $4::timestamptz
+INSERT INTO open_group_updates (org_id, kind, team_id, destination_id, requested_at, webhook_reach_checked)
+SELECT $1, 'team_destinations', $2, $3::bigint, $4::timestamptz, true
 WHERE NOT EXISTS (SELECT 1 FROM pending)
 `
 
@@ -580,7 +579,8 @@ type InsertTeamDestinationsUpdateParams struct {
 
 // InsertTeamDestinationsUpdate inserts the open_group_updates row team_destinations of a Team and, when the change
 // added or changed the Team's entry of a Destination, of that Destination, unless such a row is still unclaimed, which
-// it locks so that no worker claims it before the change commits: the run then reads the entries as they are.
+// it locks so that no worker claims it before the change commits. This save checked the current entry even
+// when the pending row came from an earlier replica.
 func (q *Queries) InsertTeamDestinationsUpdate(ctx context.Context, arg InsertTeamDestinationsUpdateParams) error {
 	_, err := q.db.Exec(ctx, insertTeamDestinationsUpdate,
 		arg.OrgID,

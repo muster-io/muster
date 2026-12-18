@@ -153,6 +153,8 @@ type Store interface {
 	// CustomPlans are the queries over a connection that plans each statement with its parameters, for the list,
 	// whose optional filters a generic plan of a prepared statement could not use the indexes of.
 	CustomPlans() Queries
+	// ListSnapshot reads all batches of one page with the same snapshot and custom plans.
+	ListSnapshot(ctx context.Context, read func(Store) error) error
 }
 
 // NewStore is the Store over the main pool.
@@ -188,6 +190,15 @@ func (s pgStore) InTx(ctx context.Context, f func(Queries) error) error {
 }
 
 func (s pgStore) CustomPlans() Queries { return s.custom }
+
+func (s pgStore) ListSnapshot(ctx context.Context, read func(Store) error) error {
+	opts := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	return pgx.BeginTxFunc(ctx, s.pool, opts, func(tx pgx.Tx) error {
+		s.Queries = newQueries(customPlans{db: tx})
+		s.custom = s.Queries
+		return read(s)
+	})
+}
 
 // customPlans runs the statements of a pool as unnamed statements, which PostgreSQL plans with the parameters they
 // are bound to, instead of the cached prepared statements whose generic plan ignores them: pgx takes a QueryExecMode
@@ -574,6 +585,8 @@ type Rendering struct {
 // Team (C-26.FR-6): the Team's entry of the Destination it added or changed, by internal ids.
 type Growth struct {
 	Team, Destination int64
+	// WebhookReachChecked is true when the Team save already evaluated the webhook's Severity condition.
+	WebhookReachChecked bool
 }
 
 // Joined are the Destinations the change joined by its Alerts, each with its destination_joined event.

@@ -76,7 +76,7 @@ func New(p Prefix) string {
 // Parse normalizes s — upper case, O read as 0, I and L as 1 — and returns it when it is a public_id with prefix
 // want; the error says why not without repeating s.
 func Parse(want Prefix, s string) (string, error) {
-	norm := normalize(s)
+	norm := Normalize(s)
 	if len(norm) != len(want)+RandomLength {
 		return "", fmt.Errorf("%w: a %s id has %d characters", ErrInvalid, want, len(want)+RandomLength)
 	}
@@ -91,7 +91,9 @@ func Parse(want Prefix, s string) (string, error) {
 	return norm, nil
 }
 
-func normalize(s string) string {
+// Normalize returns the canonical spelling of an id, without checking its type or length.
+// Use Parse for lookups. Bulk results also echo ids of the wrong type for failed items.
+func Normalize(s string) string {
 	return strings.Map(func(r rune) rune {
 		switch r = toUpper(r); r {
 		case 'O':

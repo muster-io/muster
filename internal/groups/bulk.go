@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"github.com/muster-io/muster/internal/groups/dbgen"
+	"github.com/muster-io/muster/internal/publicid"
 )
 
 // BulkMax is alert_group.bulk_max: the most Alert Groups of one bulk command.
@@ -26,13 +27,15 @@ const (
 	BulkFailed    BulkOutcome = "failed"
 )
 
-// BulkRequest is a bulk command (C-10.FR-14): Acknowledge, Resolve, Snooze or Unsnooze on the Alert Groups IDs, with
-// the end of a Snooze, or the Note of a Resolve.
+// BulkRequest is a bulk command (C-10.FR-14): Acknowledge, Resolve, Snooze, Unsnooze or Attach on the Alert Groups
+// IDs, with the end of a Snooze, the Note of a Resolve, or the public_id of the main Alert Group of an Attach, Main
+// (C-37.FR-13).
 type BulkRequest struct {
 	Command Command
 	IDs     []string
 	Snooze  *SnoozeEnd
 	Note    *string
+	Main    *string
 }
 
 // BulkItem is the result of a bulk command for one Alert Group: its #N when it exists, the outcome and, for refused,
@@ -47,15 +50,15 @@ type BulkItem struct {
 
 // Bulk runs a bulk command (C-10.FR-14): the caller needs the Permission of the command, checked once before the
 // arguments and any Alert Group; the end of a Snooze preset is computed once, so every Alert Group gets the same end
-// (C-10.FR-18); then each Alert Group, in the order of the request, goes through the dispatcher in a transaction of its
-// own, with its own Audit log and Timeline entries, and a refusal of one never stops the others. A bulk Acknowledge
-// skips an Alert Group another user owns, so it never makes a Takeover; an id that names no Alert Group fails with
-// not found.
+// (C-10.FR-18), and the main Alert Group of an Attach is found once (C-37.FR-13); then each Alert Group, in the order
+// of the request, goes through the dispatcher in a transaction of its own, with its own Audit log and Timeline
+// entries, and a refusal of one never stops the others. A bulk Acknowledge skips an Alert Group another user owns, so
+// it never makes a Takeover; an Alert Group attached to a main one is refused with alert_group_attached by every
+// command but Attach (C-37.FR-9); an id that names no Alert Group fails with not found.
 func (s *Service) Bulk(ctx context.Context, c Caller, r BulkRequest) ([]BulkItem, error) {
 	switch r.Command {
-	case CommandAcknowledge, CommandResolve, CommandSnooze, CommandUnsnooze:
-	case CommandUnacknowledge, CommandUnresolve, CommandStillOnIt, CommandAddNote, CommandAttach, CommandDetach:
-		// The bulk Attach comes with S-206.
+	case CommandAcknowledge, CommandResolve, CommandSnooze, CommandUnsnooze, CommandAttach:
+	case CommandUnacknowledge, CommandUnresolve, CommandStillOnIt, CommandAddNote, CommandDetach:
 		return nil, &FieldError{Pointer: "/command", Code: CodeInvalid, Detail: "This command has no bulk form."}
 	default:
 		return nil, &FieldError{Pointer: "/command", Code: CodeInvalid, Detail: "No such command."}
@@ -70,7 +73,12 @@ func (s *Service) Bulk(ctx context.Context, c Caller, r BulkRequest) ([]BulkItem
 		return nil, &FieldError{Pointer: "/alert_group_ids", Code: CodeOutOfRange,
 			Detail: fmt.Sprintf("Give from 1 to %d Alert Groups.", BulkMax)}
 	}
+	if r.Main != nil && r.Command != CommandAttach {
+		return nil, &FieldError{Pointer: "/main_alert_group_id", Code: CodeUnsupported,
+			Detail: "Only a bulk Attach takes a main Alert Group."}
+	}
 	a := args{bulk: true, checked: true}
+	var main attachMain
 	switch r.Command {
 	case CommandSnooze:
 		if r.Snooze == nil {
@@ -79,8 +87,21 @@ func (s *Service) Bulk(ctx context.Context, c Caller, r BulkRequest) ([]BulkItem
 		a.end = r.Snooze
 	case CommandResolve:
 		a.note = r.Note
+	case CommandAttach:
+		if r.Main == nil {
+			return nil, &FieldError{Pointer: "/main_alert_group_id", Code: CodeRequired,
+				Detail: "A bulk Attach needs its main Alert Group."}
+		}
+		if err := s.checkAttachmentSupport(ctx, c, "", len(r.IDs)); err != nil {
+			return nil, err
+		}
+		row, err := s.mainGroup(ctx, *r.Main, "/main_alert_group_id")
+		if err != nil {
+			return nil, err
+		}
+		main.bulk = &row
 	case CommandAcknowledge, CommandUnacknowledge, CommandUnresolve, CommandUnsnooze, CommandStillOnIt, CommandAddNote,
-		CommandAttach, CommandDetach:
+		CommandDetach:
 	}
 	if err := a.check("/snooze", s.clock.Now()); err != nil {
 		return nil, err
@@ -91,8 +112,19 @@ func (s *Service) Bulk(ctx context.Context, c Caller, r BulkRequest) ([]BulkItem
 	}
 	out := make([]BulkItem, 0, len(r.IDs))
 	for _, id := range r.IDs {
-		outcome, number, err := s.run(ctx, c, r.Command, id, a)
-		item := BulkItem{PublicID: id, Outcome: BulkOutcome(outcome)}
+		var (
+			outcome Outcome
+			number  int64
+			err     error
+		)
+		if r.Command == CommandAttach {
+			if number, err = s.runPair(ctx, c, CommandAttach, id, main); err == nil {
+				outcome = OutcomeDone
+			}
+		} else {
+			outcome, number, err = s.run(ctx, c, r.Command, id, a)
+		}
+		item := BulkItem{PublicID: publicid.Normalize(id), Outcome: BulkOutcome(outcome)}
 		if number != 0 {
 			item.Number = ptr(number)
 		}

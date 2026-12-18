@@ -102,6 +102,29 @@ type listRow = dbgen.ListGroupsStartedDescRow
 // batch after batch, until the page is full; a page that has read maxScan rows returns what it found and the position
 // to go on from. Each item carries its Route, Integrations, resolution, urgency, details_removed and label_values.
 func (s *Service) List(ctx context.Context, r ListRequest) (ListPage, error) {
+	return s.ListWith(ctx, r, nil)
+}
+
+// ListWith reads a page as List does and lets the caller read related data, such as runs of
+// Escalation chains, in the same snapshot. The transaction is valid only during read.
+func (s *Service) ListWith(ctx context.Context, r ListRequest, read func(DBTX, []View) error) (ListPage, error) {
+	// The summary rows, commands, main Alert Group titles and Maintenance windows must
+	// describe the same instant, even when a label filter needs several batches.
+	var page ListPage
+	err := s.store.ListSnapshot(ctx, func(store Store) error {
+		reader := *s
+		reader.store = store
+		var err error
+		page, err = reader.listPage(ctx, r)
+		if err != nil || read == nil {
+			return err
+		}
+		return read(store.DB(), page.Groups)
+	})
+	return page, err
+}
+
+func (s *Service) listPage(ctx context.Context, r ListRequest) (ListPage, error) {
 	now := s.clock.Now().UTC()
 	q, err := s.resolve(ctx, r.Filter, now)
 	if err != nil {
@@ -120,7 +143,7 @@ func (s *Service) List(ctx context.Context, r ListRequest) (ListPage, error) {
 	var next *ListPosition
 	after, scanned := r.After, 0
 	for {
-		batch, err := s.listBatch(ctx, q, r.Sort, after, size)
+		batch, err := s.listBatch(ctx, s.store, q, r.Sort, after, size)
 		if err != nil {
 			return ListPage{}, err
 		}
@@ -172,8 +195,10 @@ func (s *Service) attachments(ctx context.Context, rows []listRow) (listAttachme
 	out := make(listAttachments)
 	var named []int64
 	for _, r := range rows {
-		if r.AttachedToID.Valid {
-			named = append(named, r.AttachedToID.Int64)
+		for _, id := range []pgtype.Int8{r.AttachedToID, r.ResolvedWithID} {
+			if id.Valid {
+				named = append(named, id.Int64)
+			}
 		}
 	}
 	if len(named) > 0 {
@@ -209,19 +234,19 @@ func positionOf(r listRow, sort Sort) ListPosition {
 }
 
 // listBatch reads up to size rows of the list in the order, after the position when given.
-func (s *Service) listBatch(ctx context.Context, q query, sort Sort, after *ListPosition, size int) ([]listRow,
+func (s *Service) listBatch(ctx context.Context, db Queries, q query, sort Sort, after *ListPosition, size int) ([]listRow,
 	error) {
 	p := dbgen.ListGroupsStartedDescParams{OrgID: s.orgID, Statuses: q.statuses, Number: q.number, RangeTo: q.to,
 		RangeFrom: q.from, RouteIds: q.routes, IntegrationIds: q.integrations, Severities: q.severities,
 		Urgent: q.urgent, ResolvedBy: q.resolvedBy, ResolveReason: q.reason, Reopened: q.reopened,
 		Contains: q.contains, Pattern: q.pattern, OwnerSet: q.ownerSet, OwnerID: q.owner, SnoozedNoEnd: q.snoozedNoEnd,
 		DeliveryProblem: q.problem, Unclaimed: q.unclaimed, TeamSet: q.teamSet, TeamIds: q.teamIDs,
-		Assignee: q.assignee, KeptBack: q.keptBack, Lim: int32(size)} //nolint:gosec // G115: size is at most maxBatch
+		Assignee: q.assignee, KeptBack: q.keptBack, Attached: q.attached, AttachedTo: q.attachedTo,
+		Lim: int32(size)} //nolint:gosec // G115: size is at most maxBatch
 	if after != nil {
 		p.AfterAt = pgtype.Timestamptz{Time: after.At, Valid: true}
 		p.AfterID = pgtype.Int8{Int64: after.ID, Valid: true}
 	}
-	db := s.store.CustomPlans()
 	var out []listRow
 	var err error
 	switch sort {
@@ -318,7 +343,7 @@ func (s *Service) views(ctx context.Context, rows []listRow, retentionDays int64
 			NextNotice: nextNoticeOf(r.NextNoticeKind, r.NextNoticeAt), Teams: orNoTeams(teams[r.ID]),
 			Assignees: orNoTeams(assignees[r.ID]), KeptBack: r.KeptBack,
 			MaintenanceWindows: orNoTeams(windows[r.ID]), AttachedTo: att.ref(r.AttachedToID),
-			AttachedCount: r.AttachedCount}
+			AttachedCount: r.AttachedCount, ResolvedWith: att.ref(r.ResolvedWithID)}
 		for _, id := range r.IntegrationIds {
 			if ref, ok := names[id]; ok {
 				v.Integrations = append(v.Integrations, ref)

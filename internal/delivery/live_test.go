@@ -167,7 +167,7 @@ func setupLive(t *testing.T, s dbtest.Server) *live {
 	l.routes = routing.New(routing.Config{OrgID: org.ID, Store: rstore, Audit: w, Business: l.business,
 		Real: clock.Real{}, Router: router, Log: logger})
 	l.groups = groups.New(groups.Config{OrgID: org.ID, Store: groups.NewStore(d.Pool), Audit: w, Business: l.business,
-		Log: logger, Restamp: func(ctx context.Context, tx groups.DBTX, ids []int64, routeID int64) error {
+		Real: l.real, Log: logger, Restamp: func(ctx context.Context, tx groups.DBTX, ids []int64, routeID int64) error {
 			return routing.RestampAlerts(ctx, tx, org.ID, ids, routeID)
 		}})
 	// Messages are rendered as the runtime renders them: the sandbox, the buttons signed by an opened Keyring, and the

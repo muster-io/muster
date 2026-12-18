@@ -318,10 +318,11 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 			return fmt.Errorf("alert group #%d: %w", g.Number, err)
 		}
 	}
-	reached, err := s.reachOf(ctx, q, r, route.DeliverToTeams)
+	n, err := s.namingOf(ctx, q, g.RouteID, route.DeliverToTeams, r.Teams)
 	if err != nil {
-		return err
+		return fmt.Errorf("read the destinations of alert group #%d: %w", g.Number, err)
 	}
+	reached := n.targets(string(g.Severity), r.Teams)
 	if reached, err = s.withJoined(ctx, q, r, reached); err != nil {
 		return err
 	}
@@ -363,17 +364,37 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 			return fmt.Errorf("list the destinations alert group #%d reached: %w", g.Number, err)
 		}
 	}
-	// An Alert Group that has no delivery anywhere yet is published wherever it reaches, as its first Publication.
+	// A Team save can remove a webhook before the worker gives its Root message the final edit.
+	// Once resolved, the Alert Group will no longer be among the open ones the worker visits.
+	if g.Status == groups.StatusResolved && (records(r, groups.EventResolved) || records(r, groups.EventStatusFollowed)) {
+		var ids, destinations []int64
+		for _, h := range had {
+			if h.Inactive && h.DeliveryID.Valid && !gone(&h) {
+				ids = append(ids, h.DeliveryID.Int64)
+				destinations = append(destinations, h.ID)
+			}
+		}
+		retired, err := s.retire(ctx, q, g.PublicID, ids, destinations, now)
+		if err != nil {
+			return err
+		}
+		if err := s.retireSummaries(ctx, q, g.RouteID, retired, n, now); err != nil {
+			return err
+		}
+		left += len(retired)
+	}
+	// Only before the first Publication can an empty list mean that no Destination has received the Alert Group.
+	// After it, deleting the last Destination cannot turn a fall in Severity into a first Publication.
 	// The whole reach is published by a creation, a move, a first Publication and a rise; a Team that joined adds its
 	// own entries, destination_joined its Destination and a change of a Team's entries the Destination it touched.
 	// The release of an Alert Group never published publishes it wherever it reaches now (C-34.FR-18), and that of
 	// one that resolved while kept back publishes it nowhere new (C-34.FR-17).
-	adds := growth{joined: r.Joined(), teams: joinedTeams(r), grows: r.Grows}
-	grow := created || moved || len(had) == 0 || grows(r) || firstRelease(r)
+	adds := growth{joined: r.Joined(), teams: joinedTeams(r), grows: n.teamGrowth(r.Grows)}
+	grow := created || moved || (len(had) == 0 && g.FirstPublishedAt == nil) || grows(r) || firstRelease(r)
 	if r.Released != nil && r.Released.Resolved {
 		grow = false
 	}
-	targets := withAdded(withReached(reached, had, grow), reached, adds)
+	targets := withReached(reached, had, grow, adds)
 	if finalEditsOnly(r) {
 		targets = slices.DeleteFunc(slices.Clone(targets), func(t target) bool {
 			return t.had == nil || t.had.State != statePending
@@ -384,24 +405,35 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 	if r.Unreached != nil && !kept && g.FirstPublishedAt == nil && len(r.Events) > 0 && !reachable(targets) {
 		r.Unreached()
 	}
-	if len(targets) == 0 && !created {
-		// An escalation_webhook still goes to its step's Destination, which the Alert Group need not reach.
-		queued, err := s.queueEvents(ctx, tx, q, r, nil, route, now)
-		if err != nil {
-			return err
-		}
-		return s.wake(ctx, q, left > 0 || queued)
-	}
 	var dests []target
 	var eventDests []dbgen.ListRouteDestinationsRow
+	var changes webhookChanges
 	for _, t := range targets {
-		if sendsEvents(t.dest) {
-			eventDests = append(eventDests, t.dest)
+		added := (grow && len(t.entries) > 0) || adds.adds(t)
+		// Events survive a change of Severity and even a withheld Root message. They stop at the last
+		// removed entry. A move starts with the Default route's reach alone (C-15.FR-2, C-34.FR-12).
+		if t.dest.Type == TypeWebhook {
+			_, named := n.dests[t.dest.ID]
+			previous := t.receivesEvents || (t.had != nil && !gone(t.had))
+			active := named && (added || (!moved && previous))
+			if active && sendsEvents(t.dest) {
+				eventDests = append(eventDests, t.dest)
+			}
+			// The created event itself records the initial reach. Later changes can be silent (a
+			// Team save) or override a removal even while old events are still queued.
+			if !created && active != t.receivesEvents {
+				changes.set(g.ID, t.dest.ID, active)
+			}
 		}
-		if hasRoot(t.dest) && !heldBack(r, created, t) {
+		// In the mode both, events alone neither create a Root message nor revive one that ended.
+		if hasRoot(t.dest) && !heldBack(r, created, t) && (t.had != nil || added) {
 			dests = append(dests, t)
 		}
 	}
+	if err := changes.save(ctx, q, s.orgID); err != nil {
+		return err
+	}
+	// An escalation_webhook still goes to its step's Destination, which the Alert Group need not reach.
 	queued, err := s.queueEvents(ctx, tx, q, r, eventDests, route, now)
 	if err != nil {
 		return err
@@ -517,51 +549,21 @@ type reachQueries interface {
 // target is a Destination of a rendering: its row, the entries that reach it now — none for a Destination the Alert
 // Group reached before and no longer reaches — and the delivery it had, nil when it had none.
 type target struct {
-	dest    dbgen.ListRouteDestinationsRow
-	entries []routing.Reaching
-	had     *dbgen.ListGroupDestinationsRow
+	dest           dbgen.ListRouteDestinationsRow
+	entries        []routing.Reaching
+	had            *dbgen.ListGroupDestinationsRow
+	receivesEvents bool
 }
 
-// reachOf is the reach of the rendered Alert Group (C-26.FR-2, FR-3): the entries of its Route and, with toTeams, of
-// its Teams, given by the dispatcher, whose Severity condition its level meets, by Destination in id order.
-func (s *Service) reachOf(ctx context.Context, q queries, r groups.Rendering, toTeams bool) ([]target, error) {
-	g := r.Group
-	rows, err := q.ListRouteDestinations(ctx, dbgen.ListRouteDestinationsParams{OrgID: s.orgID, RouteID: g.RouteID})
-	if err != nil {
-		return nil, fmt.Errorf("list the destinations of alert group #%d: %w", g.Number, err)
-	}
-	byID := make(map[int64]dbgen.ListRouteDestinationsRow, len(rows))
-	route := make([]routing.Entry, len(rows))
-	for i, d := range rows {
-		byID[d.ID] = d
-		route[i] = routing.Entry{DestinationID: d.ID, Condition: routing.SeverityCondition(d.SeverityCondition)}
-	}
-	var teams []routing.TeamEntries
-	if toTeams && len(r.Teams) > 0 {
-		trs, err := q.ListTeamDestinations(ctx, dbgen.ListTeamDestinationsParams{OrgID: s.orgID, TeamIds: r.Teams})
-		if err != nil {
-			return nil, fmt.Errorf("list the destinations of the teams of alert group #%d: %w", g.Number, err)
-		}
-		by := map[int64][]routing.Entry{}
-		for _, t := range trs {
-			if _, ok := byID[t.ID]; !ok {
-				byID[t.ID] = dbgen.ListRouteDestinationsRow{ID: t.ID, PublicID: t.PublicID, Name: t.Name, Type: t.Type,
-					ConnectionID: t.ConnectionID, Health: t.Health, WebhookMode: t.WebhookMode,
-					WebhookReplies: t.WebhookReplies, Buttons: t.Buttons, OrganizationButtons: t.OrganizationButtons}
-			}
-			by[t.TeamID] = append(by[t.TeamID], routing.Entry{DestinationID: t.ID,
-				Condition: routing.SeverityCondition(t.SeverityCondition)})
-		}
-		for id, es := range by {
-			teams = append(teams, routing.TeamEntries{TeamID: id, Entries: es})
-		}
-	}
-	reached := routing.Reach(string(g.Severity), route, toTeams, teams)
+// targets are the Destinations the Alert Group reaches now. n.dests also includes those still named
+// whose Severity conditions it no longer meets (C-26.FR-4).
+func (n naming) targets(level string, teams []int64) []target {
+	reached := n.reach(level, teams)
 	out := make([]target, len(reached))
 	for i, rc := range reached {
-		out[i] = target{dest: byID[rc.DestinationID], entries: rc.Entries}
+		out[i] = target{dest: n.dests[rc.DestinationID], entries: rc.Entries}
 	}
-	return out, nil
+	return out
 }
 
 // withJoined adds to the reach the Destinations the dispatcher recorded destination_joined for that the reach read
@@ -600,65 +602,75 @@ func (s *Service) withJoined(ctx context.Context, q queries, r groups.Rendering,
 	return reached, nil
 }
 
-// withReached are the Destinations of a rendering in id order: those reached, with the delivery each had, and those
-// the Alert Group reached before and reaches no longer, whose delivery has not ended and waits for no final edit, and
-// the outgoing webhooks in the events mode it sent events to (C-26.FR-4). A rendering that cannot grow the
-// Destinations (grow false) keeps of the reached ones only those the Alert Group had.
-func withReached(reached []target, had []dbgen.ListGroupDestinationsRow, grow bool) []target {
-	out := slices.Clone(reached)
-	if !grow {
-		out = slices.DeleteFunc(out, func(t target) bool {
-			return !slices.ContainsFunc(had, func(h dbgen.ListGroupDestinationsRow) bool { return h.ID == t.dest.ID })
-		})
-	}
-	index := make(map[int64]int, len(out))
-	for i, t := range out {
-		index[t.dest.ID] = i
-	}
+// withReached combines the Destinations the Alert Group reaches now with the deliveries and event
+// recipients it already had (C-26.FR-4). An explicit removal overrides a retained delivery, even a
+// withheld one: SetDesired would otherwise publish it again when the level falls. Only growth can
+// bring it back. A Team save records event recipients itself, so its delayed worker must not add one
+// based on a level the Alert Group fell to after the save.
+func withReached(reached []target, had []dbgen.ListGroupDestinationsRow, grow bool, adds growth) []target {
+	previous := make(map[int64]*dbgen.ListGroupDestinationsRow, len(had))
 	for i := range had {
-		h := &had[i]
-		if j, ok := index[h.ID]; ok {
-			out[j].had = h
-			continue
+		previous[had[i].ID] = &had[i]
+	}
+	out := make([]target, 0, len(reached))
+	for _, t := range reached {
+		h := previous[t.dest.ID]
+		delete(previous, t.dest.ID)
+		if h != nil {
+			t.receivesEvents = h.ReceivesEvents
+			if h.DeliveryID.Valid {
+				t.had = h
+			}
 		}
-		if h.Delivered && (ended(h.State) || h.Retiring) {
+		if !grow && !adds.adds(t) {
+			switch {
+			case h == nil:
+				// Before migration 0073 retention could delete the only record of a webhook.
+				// An unconditional entry always reached it. Never infer a conditional one from
+				// today's level, or create a Root message from this inference in the mode both.
+				if !sendsEvents(t.dest) || !slices.ContainsFunc(t.entries, func(e routing.Reaching) bool {
+					return e.Condition == routing.ConditionAny
+				}) {
+					continue
+				}
+				t.receivesEvents = true
+			case h.Inactive:
+				continue
+			}
+		}
+		if t.entries == nil {
+			t.entries = []routing.Reaching{}
+		}
+		out = append(out, t)
+	}
+	for _, h := range previous {
+		if h.Inactive || (gone(h) && !h.ReceivesEvents) {
 			continue
 		}
 		t := target{dest: dbgen.ListRouteDestinationsRow{ID: h.ID, PublicID: h.PublicID, Name: h.Name, Type: h.Type,
 			ConnectionID: h.ConnectionID, Health: h.Health, WebhookMode: h.WebhookMode, WebhookReplies: h.WebhookReplies,
 			Buttons: h.Buttons, OrganizationButtons: h.OrganizationButtons}, entries: []routing.Reaching{}}
-		if h.Delivered {
+		t.receivesEvents = h.ReceivesEvents
+		if h.DeliveryID.Valid && !gone(h) {
 			t.had = h
 		}
 		out = append(out, t)
-	}
-	for i := range out {
-		if out[i].entries == nil {
-			out[i].entries = []routing.Reaching{}
-		}
 	}
 	slices.SortFunc(out, func(a, b target) int { return cmp.Compare(a.dest.ID, b.dest.ID) })
 	return out
 }
 
-// withAdded adds to the targets the Destinations of the reach the growth a adds that are not among them (growth),
-// in id order.
-func withAdded(targets, reached []target, a growth) []target {
-	out := targets
-	for _, t := range reached {
-		if a.adds(t) && !slices.ContainsFunc(out, func(x target) bool { return x.dest.ID == t.dest.ID }) {
-			out = append(slices.Clone(out), t)
-		}
-	}
-	if len(out) != len(targets) {
-		slices.SortFunc(out, func(a, b target) int { return cmp.Compare(a.dest.ID, b.dest.ID) })
-	}
-	return out
-}
-
-// grownBy reports whether the target is the Destination of the growth g and an entry of its Team reaches it now.
+// grownBy requires the changed Team entry to reach this Destination now. A Team save that
+// evaluated the webhook condition has already recorded its reach in every mode. Only earlier
+// replicas leave that decision to the worker, including on re-adding a removed entry.
 func grownBy(t target, g *groups.Growth) bool {
-	return g != nil && t.dest.ID == g.Destination && slices.ContainsFunc(t.entries, func(e routing.Reaching) bool {
+	if g == nil || t.dest.ID != g.Destination {
+		return false
+	}
+	if g.WebhookReachChecked && t.dest.Type == TypeWebhook && !t.receivesEvents {
+		return false
+	}
+	return slices.ContainsFunc(t.entries, func(e routing.Reaching) bool {
 		return e.Kind == routing.EntryTeam && e.TeamID == g.Team
 	})
 }
@@ -666,7 +678,7 @@ func grownBy(t target, g *groups.Growth) bool {
 // gone reports whether the delivery a target had left its Destination: its final edit is done or waits, or it was
 // withheld, so that publishing it again needs a Storm summary where a Storm holds it.
 func gone(had *dbgen.ListGroupDestinationsRow) bool {
-	return had != nil && had.Delivered && (ended(had.State) || had.Retiring)
+	return had != nil && had.DeliveryID.Valid && (ended(had.State) || had.Retiring)
 }
 
 // heldBy is the Storm that holds the Alert Group in a Destination it has a delivery in, nil when none does.
@@ -699,7 +711,7 @@ func heldBack(r groups.Rendering, created bool, t target) bool {
 	if !r.KeptBack || created || unpublishedGroup(r.Group) || configurationOnly(r) {
 		return false
 	}
-	return t.had == nil || !t.had.Delivered || ended(t.had.State)
+	return t.had == nil || !t.had.DeliveryID.Valid || ended(t.had.State)
 }
 
 // records reports whether this change records the event, as distinct from a later change while the Alert Group
@@ -714,11 +726,11 @@ func records(r groups.Rendering, event groups.Event) bool {
 // one (C-26.FR-4, FR-9): a rise of its level, by an Alert or by the Route's Minimum severity, after which it reaches
 // what its level now meets. A Team that joined it, by its Alerts or by the evaluation of the Teams on a save, adds only
 // the Destinations of its own entries, destination_joined only its Destination, and a change of a Team's Destination
-// entries only the Destination of the entry it added or changed (withAdded), so that none brings back a Destination
+// entries only the Destination of the entry it added or changed (withReached), so that none brings back a Destination
 // below critical that a fall of the level did not bring. Any other rendering — a fall of the level, a resolution, a
 // Command, Alerts that bring neither a Team nor a rise, or the re-render of a change of configuration such as a
 // renamed Team or a button set — updates the deliveries the Alert Group has and creates none; only an Alert Group
-// without any delivery yet is published wherever it reaches, as its first Publication.
+// without any delivery yet and still awaiting its first Publication is published wherever it reaches.
 func grows(r groups.Rendering) bool {
 	return slices.ContainsFunc(r.Events, func(e groups.Recorded) bool {
 		return e.Event == groups.EventSeverityRaised || e.Event == groups.EventUrgencyRaised

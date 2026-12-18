@@ -448,8 +448,10 @@ func (f *fakeDB) ListTeamDestinations(_ context.Context, arg dbgen.ListTeamDesti
 		for _, e := range f.teamDests[team] {
 			if d := f.dests[e.DestinationID]; d != nil && !d.deleted {
 				r := f.routeRow(d)
+				checked, valid := f.teamChecks[[2]int64{team, r.ID}]
 				out = append(out, dbgen.ListTeamDestinationsRow{TeamID: team, ID: r.ID, PublicID: r.PublicID,
-					Name: r.Name, Type: r.Type, ConnectionID: r.ConnectionID, Health: r.Health,
+					WebhookReachChecked: pgtype.Bool{Bool: checked, Valid: valid},
+					Name:                r.Name, Type: r.Type, ConnectionID: r.ConnectionID, Health: r.Health,
 					WebhookMode: r.WebhookMode, WebhookReplies: r.WebhookReplies, Buttons: r.Buttons,
 					OrganizationButtons: r.OrganizationButtons, SeverityCondition: string(e.Condition)})
 			}
@@ -477,18 +479,19 @@ func (f *fakeDB) ListGroupDestinations(_ context.Context, arg dbgen.ListGroupDes
 				had = x
 			}
 		}
-		events := slices.ContainsFunc(f.webhookEvents, func(e *fakeEvent) bool {
-			return e.group == arg.AlertGroupID && e.dest == id && e.event != string(groups.EventEscalationWebhook)
-		})
-		if had == nil && !events {
+		events := f.receivesEvents(arg.AlertGroupID, id)
+		_, recorded := f.webhookReach[[2]int64{arg.AlertGroupID, id}]
+		if had == nil && !events && !recorded {
 			continue
 		}
 		r := f.routeRow(d)
 		row := dbgen.ListGroupDestinationsRow{ID: r.ID, PublicID: r.PublicID, Name: r.Name, Type: r.Type,
+			ReceivesEvents: events, Inactive: recorded && !events,
 			ConnectionID: r.ConnectionID, Health: r.Health, WebhookMode: r.WebhookMode,
 			WebhookReplies: r.WebhookReplies, Buttons: r.Buttons, OrganizationButtons: r.OrganizationButtons}
 		if had != nil {
-			row.Delivered, row.State, row.HeldByStormID, row.Retiring = true, had.state, heldOf(had), had.desiredRetire
+			row.DeliveryID = pgtype.Int8{Int64: had.id, Valid: true}
+			row.State, row.HeldByStormID, row.Retiring = had.state, heldOf(had), had.desiredRetire
 		}
 		out = append(out, row)
 	}

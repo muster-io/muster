@@ -314,6 +314,9 @@ func (t *Tester) eventBody(src *messages.Source, actor Actor, owner *User, event
 		Route: RouteRef{ID: src.Route.PublicID, Name: src.Route.Name}, Urgent: src.Urgent,
 		SeverityLevel: src.SeverityLevel, StartedAt: src.StartedAt.UTC(), SnoozeUntil: utc(src.SnoozeUntil),
 		ReopenCount: src.ReopenCount, URL: t.Data.GroupURL(src.PublicID), Teams: []Team{}, Assignees: []Assignee{}}
+	if src.AttachedTo != nil {
+		ag.AttachedTo = &GroupRef{ID: src.AttachedTo.PublicID, Number: src.AttachedTo.Number}
+	}
 	if src.Summary != "" {
 		summary := src.Summary
 		ag.Summary = &summary

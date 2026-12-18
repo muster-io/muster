@@ -73,7 +73,7 @@ func setupRuns(t *testing.T, s dbtest.Server) *runsEnv {
 	e.routes = routing.New(routing.Config{OrgID: e.orgID, Store: store, Audit: w, Business: e.clock,
 		Real: clock.Real{}, Router: routing.NewRouter(e.orgID), Log: logger})
 	e.groups = groups.New(groups.Config{OrgID: e.orgID, Store: groups.NewStore(e.d.Pool), Audit: w,
-		Business: e.clock, Log: logger})
+		Business: e.clock, Real: clock.NewManual(t0), Log: logger})
 	chains := escalation.New(escalation.Config{OrgID: e.orgID, Store: escalation.NewStore(e.d.Pool), Audit: w,
 		Business: e.clock})
 	cfg := escalation.RunsConfig{DB: e.d.Pool, Groups: e.groups, OnCalls: e.schedules, Log: logger}
@@ -1404,7 +1404,28 @@ func TestIntegrationAttachedRuns(t *testing.T) {
 		}
 
 		e.clock.Set(deadline.Add(time.Hour))
-		if _, err := e.groups.Detach(ctx, ivan, publicID); err != nil {
+		// Detach on another connection between the page read and the chain read.
+		// The new start must not appear on a page that still shows an attachment.
+		req := groups.ListRequest{Filter: groups.Filter{Attached: ptr(true)}, Limit: 2}
+		_, err = e.groups.ListWith(ctx, req, func(tx groups.DBTX, views []groups.View) error {
+			if len(views) != 1 || views[0].PublicID != publicID || views[0].AttachedTo == nil {
+				t.Fatalf("before the detach: %+v", views)
+			}
+			if _, err := e.groups.Detach(ctx, ivan, publicID); err != nil {
+				return err
+			}
+			snapshot, err := runs.GroupChainsIn(ctx, tx, []string{publicID})
+			if err != nil {
+				return err
+			}
+			for _, chain := range snapshot[publicID] {
+				if chain.State == escalation.RunRunning {
+					t.Errorf("new start on the attached page: %+v", chain)
+				}
+			}
+			return nil
+		})
+		if err != nil {
 			t.Fatal(err)
 		}
 		chainsOf, err := runs.GroupChains(ctx, []string{publicID})

@@ -899,6 +899,7 @@ export const getListAlertGroupAlertsUrl = (alertGroupId: string,
 }
 
 /**
+ * Its own Alerts, firing first, then, for a main Alert Group, those of each Alert Group attached to it in the order of their numbers, firing first within each, each naming its `alert_group` (C-37.FR-12). The Severity level, Urgent flag, Teams and Destinations of the main Alert Group take only its own Alerts into account.
  * @summary List the Alerts of an Alert Group
  */
 export const listAlertGroupAlerts = async (alertGroupId: string,
@@ -2100,7 +2101,7 @@ export const useAnswerReminder = <TError = UnauthorizedResponse | ForbiddenRespo
 }
 
 /**
- * Attaches the Alert Group to the main Alert Group `main_alert_group_id`, of any Route and Integration of the Organization (C-37.FR-1 to FR-4): it takes the main Alert Group's status with its Owner and Snooze end, even when that ends its own acknowledgement or Snooze, records `attached`, and the main Alert Group records `alert_group_attached`. Messengers never offer it. A main Alert Group that does not exist in the Organization is `404`; otherwise refused with `409` `command-refused` and the code of the first of these checks that fails, in this order: `attach_to_itself`, `already_resolved`, `already_attached`, `has_attached_alert_groups`, `main_resolved`, `main_is_attached` (`related_alert_group` names the main Alert Group to attach to instead) and `attach_limit_reached` (`alert_group.attach_max`). A Service account may attach.
+ * Attaches the Alert Group to the main Alert Group `main_alert_group_id`, of any Route and Integration of the Organization (C-37.FR-1 to FR-4): it takes the main Alert Group's status with its Owner and Snooze end, even when that ends its own acknowledgement or Snooze, records `attached`, and the main Alert Group records `alert_group_attached`. Messengers never offer it. A main Alert Group that does not exist in the Organization is `404`; otherwise refused with `409` `command-refused` and the code of the first of these checks that fails, in this order: `attach_to_itself`, `already_resolved`, `already_attached`, `has_attached_alert_groups`, `main_resolved`, `main_is_attached` (`related_alert_group` names the main Alert Group to attach to instead) and `attach_limit_reached` (`alert_group.attach_max`). A Service account may attach. During an upgrade, Attach returns `409` (`attachment_upgrade_in_progress`) while an earlier replica is live or finishing requests, including the first two minutes after the upgrade on an installation with Alert Groups.
  * @summary Attach to a main Alert Group
  */
 export const attachAlertGroup = async (alertGroupId: string,
@@ -2263,7 +2264,7 @@ export const useDetachAlertGroup = <TError = UnauthorizedResponse | ForbiddenRes
 }
 
 /**
- * Acknowledge, Resolve, Snooze or Unsnooze on up to `alert_group.bulk_max` Alert Groups. Each goes through the dispatcher on its own, with its own Audit log and Timeline entry; a refusal never stops the others. Bulk Acknowledge skips Alert Groups another user owns and never makes a Takeover. `x-permission` lists alternatives: the caller needs the Permission of the chosen command (`acknowledge` needs `alert-groups:acknowledge`, `resolve` needs `alert-groups:resolve`, `snooze` and `unsnooze` need `alert-groups:snooze`). A bulk Snooze with a `preset` computes its end once, so every Alert Group gets the same end; the pointers of its problems start with `/snooze`.
+ * Acknowledge, Resolve, Snooze, Unsnooze or Attach on up to `alert_group.bulk_max` Alert Groups. Each goes through the dispatcher on its own, with its own Audit log and Timeline entry; a refusal never stops the others. Bulk Acknowledge skips Alert Groups another user owns and never makes a Takeover. An Alert Group attached to a main Alert Group is refused with `alert_group_attached` by Acknowledge, Resolve, Snooze and Unsnooze (C-37.FR-9). `x-permission` lists alternatives: the caller needs the Permission of the chosen command (`acknowledge` needs `alert-groups:acknowledge`, `resolve` needs `alert-groups:resolve`, `snooze` and `unsnooze` need `alert-groups:snooze`, `attach` needs `alert-groups:attach`), checked once before the arguments and any Alert Group. A bulk Snooze with a `preset` computes its end once, so every Alert Group gets the same end; the pointers of its problems start with `/snooze`. A bulk Attach attaches every Alert Group to the main Alert Group `main_alert_group_id` (C-37.FR-13), each refused with the code of the first check of `attachAlertGroup` that fails, `attach_limit_reached` included once the main Alert Group has `alert_group.attach_max`. The upgrade conflict of `attachAlertGroup` (`409` `attachment_upgrade_in_progress`) applies to the whole request before bulk Attach processes its first item.
  * @summary Run a Command on several Alert Groups
  */
 export const runBulkCommand = async (bulkCommandRequest: BulkCommandRequest, options?: Parameters<typeof apiFetch>[1]): Promise<BulkCommandResult> => {
@@ -2297,7 +2298,7 @@ return apiFetch<BulkCommandResult>(getRunBulkCommandUrl(),
 
 export const getRunBulkCommandMutationKey = () => ['runBulkCommand'] as const;
 
-export const getRunBulkCommandMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnprocessableResponse | TooManyRequestsResponse,
+export const getRunBulkCommandMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse | UnprocessableResponse | TooManyRequestsResponse,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof runBulkCommand>>, TError,RunBulkCommandMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof runBulkCommand>>, TError,RunBulkCommandMutationVariables, TContext> => {
 
@@ -2326,13 +2327,13 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type RunBulkCommandMutationResult = NonNullable<Awaited<ReturnType<typeof runBulkCommand>>>
     export type RunBulkCommandMutationBody = BulkCommandRequest
-    export type RunBulkCommandMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnprocessableResponse | TooManyRequestsResponse
+    export type RunBulkCommandMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse | UnprocessableResponse | TooManyRequestsResponse
     export type RunBulkCommandMutationVariables = {data: BulkCommandRequest}
 
     /**
  * @summary Run a Command on several Alert Groups
  */
-export const useRunBulkCommand = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | UnprocessableResponse | TooManyRequestsResponse,
+export const useRunBulkCommand = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse | UnprocessableResponse | TooManyRequestsResponse,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof runBulkCommand>>, TError,RunBulkCommandMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof runBulkCommand>>,
