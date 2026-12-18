@@ -215,9 +215,11 @@
   [`0075_attachment_drain`](../../internal/db/migrations/0075_attachment_drain.up.sql)
   (the last refresh of an earlier replica, NFR-11),
   [`0076_attachment_upgrade`](../../internal/db/migrations/0076_attachment_upgrade.up.sql)
-  (first registration and pending Team updates during an upgrade, NFR-11, C-26.FR-6), and
+  (first registration and pending Team updates during an upgrade, NFR-11, C-26.FR-6),
   [`0077_team_webhook_condition`](../../internal/db/migrations/0077_team_webhook_condition.up.sql)
-  (the check of the current Team entry, C-26.FR-4 and FR-6), in
+  (the check of the current Team entry, C-26.FR-4 and FR-6), and
+  [`0078_team_webhook_reach`](../../internal/db/migrations/0078_team_webhook_reach.up.sql)
+  (webhook recipients on Team saves by either version, C-15.FR-2, C-26.FR-4 and FR-6), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -2008,6 +2010,10 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
   A new entry defaults to false. The trigger `team_webhook_condition` resets it to false when the condition
   changes. A save that checks the condition sets it to true in the same transaction. Even when a save reuses
   an existing update or a lease expires, the worker sees whether the current condition was checked.
+  Since migration 0078 the trigger `team_webhook_reach` checks the condition for new and changed entries and
+  marks the check on the entry, including for writes by an earlier replica. It records the eligible open Alert
+  Groups during the save, before a later fall in Severity. Deleting the last entry ends the subscription for
+  resolved Alert Groups too.
 - **`webhook_events`** — the events-mode queue of outgoing webhooks: one row per lifecycle event and Destination, with
   `sequence` (the Alert Group's `event_seq`: it grows with every lifecycle event, may have gaps on one Destination and
   does not start at 1 for a Destination added to the Route later), `webhook_id` (unique, kept across retries), `notify`,

@@ -19,6 +19,7 @@ import (
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/delivery"
 	deliverydb "github.com/muster-io/muster/internal/delivery/dbgen"
+	"github.com/muster-io/muster/internal/delivery/deliverytest"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/routing"
 	"github.com/muster-io/muster/internal/teams"
@@ -368,7 +369,7 @@ func TestTeamWebhookResolveBeforeWorkerOnPostgreSQL(t *testing.T) {
 	})
 }
 
-// A team_destinations change saved by 0.2.3 has no webhook_reach rows. With no change of
+// A team_destinations change saved before the schema upgrade has no webhook_reach rows. With no change of
 // Severity, the new worker must still publish the matching entries Quietly and keep sending events.
 func TestTeamWebhookUpgradeOnPostgreSQL(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
@@ -422,7 +423,7 @@ func TestTeamWebhookUpgradeOnPostgreSQL(t *testing.T) {
 }
 
 // A save by 0.2.3 reuses the unclaimed updates of a newer replica without changing their flags.
-// The worker must evaluate both the changed condition and a re-added entry after removal.
+// Both entries are checked at the save. A later fall adds neither webhook (C-26.FR-4, FR-6).
 func TestTeamWebhookLegacySaveOnPostgreSQL(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		tl := setupTeamLive(t, s)
@@ -435,10 +436,16 @@ func TestTeamWebhookLegacySaveOnPostgreSQL(t *testing.T) {
 		critical := teams.DestinationEntry{DestinationID: changed, Condition: teams.ConditionCritical}
 		tl.saveEntries(t, critical)
 		tl.fireAlerts(t, "tl", alert{name: "TL1/a", team: "db", severity: "warning"})
+		warning2 := alert{name: "TL2/a", team: "db", severity: "warning"}
+		tl.fireAlerts(t, "tl2", warning2, alert{name: "TL2/b", team: "db", severity: "critical"})
 		tl.fire(t, "main", "Main/a")
 		tl.round(t, tl.a)
 		public, main := tl.group(t, "TL1"), tl.group(t, "Main")
 		id := tl.groupID(t, public)
+		before := tl.group(t, "TL2")
+		if tl.state(t, before, first) != "delivered" {
+			t.Fatal("TL2 did not reach the first webhook while critical")
+		}
 		tl.saveEntries(t, critical, teams.DestinationEntry{DestinationID: readded})
 		tl.saveEntries(t, critical)
 		if tl.count(t, `SELECT count(*) FROM webhook_reach WHERE alert_group_id = $1
@@ -453,14 +460,48 @@ func TestTeamWebhookLegacySaveOnPostgreSQL(t *testing.T) {
 			ON CONFLICT (team_id, destination_id) DO UPDATE SET severity_condition = excluded.severity_condition`,
 			tl.orgID, tl.team.ID, first, second, tl.business.Now())
 		if tl.count(t, `SELECT count(*) FROM team_destinations WHERE team_id = $1
-			AND NOT webhook_reach_checked`, tl.team.ID) != 2 ||
+			AND webhook_reach_checked`, tl.team.ID) != 2 ||
+			tl.count(t, `SELECT count(*) FROM webhook_reach WHERE alert_group_id = $1
+				AND destination_id IN ($2, $3) AND active`, id, first, second) != 2 ||
 			tl.count(t, `SELECT count(*) FROM open_group_updates WHERE team_id = $1 AND destination_id IN ($2, $3)
 				AND kind = 'team_destinations' AND webhook_reach_checked AND leased_by IS NULL`,
 				tl.team.ID, first, second) != 2 {
-			t.Fatal("the earlier save must leave both checks to the worker despite the pending updates")
+			t.Fatal("the earlier replica's save did not check both entries for TL1 with the updates still pending")
 		}
 
+		// TL3 opens after the save. Both critical Alerts are Gone before the worker runs.
+		warning3 := alert{name: "TL3/a", team: "db", severity: "warning"}
+		tl.fireAlerts(t, "tl3", warning3, alert{name: "TL3/b", team: "db", severity: "critical"})
+		after := tl.group(t, "TL3")
+		oldID, newID := tl.groupID(t, before), tl.groupID(t, after)
+		if tl.count(t, `SELECT count(*) FROM alert_groups WHERE id IN ($1, $2) AND severity_level = 'critical'`,
+			oldID, newID) != 2 {
+			t.Fatal("expected TL2 and TL3 to be critical")
+		}
+		for _, elapsed := range []time.Duration{time.Minute, 5 * time.Minute} {
+			tl.business.Advance(elapsed)
+			tl.fireAlerts(t, "tl2", warning2)
+			tl.fireAlerts(t, "tl3", warning3)
+		}
+		if tl.count(t, `SELECT count(*) FROM alert_groups WHERE id IN ($1, $2) AND severity_level = 'warning'`,
+			oldID, newID) != 2 {
+			t.Fatal("the Severity levels of TL2 and TL3 did not fall")
+		}
 		tl.drainUpdates(t)
+		tl.ack(t, before)
+		tl.ack(t, after)
+		for _, pair := range [][2]int64{{oldID, second}, {newID, first}, {newID, second}} {
+			if tl.count(t, `SELECT count(*) FROM deliveries WHERE alert_group_id = $1 AND destination_id = $2`,
+				pair[0], pair[1]) != 0 ||
+				tl.count(t, `SELECT count(*) FROM webhook_events WHERE alert_group_id = $1 AND destination_id = $2`,
+					pair[0], pair[1]) != 0 {
+				t.Errorf("the fall added webhook %d to Alert Group %d", pair[1], pair[0])
+			}
+		}
+		if tl.count(t, `SELECT count(*) FROM webhook_events WHERE alert_group_id = $1 AND destination_id = $2
+			AND event = 'acknowledged'`, oldID, first) != 1 {
+			t.Error("TL2 lost the first webhook after the condition changed")
+		}
 		if tl.count(t, `SELECT count(*) FROM deliveries WHERE alert_group_id = $1 AND destination_id IN ($2, $3)
 			AND state = 'pending' AND NOT publication_loud`, id, first, second) != 2 {
 			t.Fatal("the worker did not queue both Quiet Publications")
@@ -472,7 +513,10 @@ func TestTeamWebhookLegacySaveOnPostgreSQL(t *testing.T) {
 		}
 		tl.round(t, tl.a)
 		for hook, dest := range map[string]int64{changed: first, readded: second} {
-			if calls := to(tl.rec.Calls(), hook); methods(calls) != "publish" || calls[0].Loudness != groups.Quiet {
+			calls := slices.DeleteFunc(to(tl.rec.Calls(), hook), func(c deliverytest.Call) bool {
+				return c.Links.AlertGroup != id
+			})
+			if methods(calls) != "publish" || calls[0].Loudness != groups.Quiet {
 				t.Errorf("after the earlier save: %s got %s", hook, methods(calls))
 			}
 			if tl.count(t, `SELECT count(*) FROM webhook_events WHERE alert_group_id = $1 AND destination_id = $2
