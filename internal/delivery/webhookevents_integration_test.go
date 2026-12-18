@@ -651,6 +651,104 @@ func TestLegacyRouteWebhookOnPostgreSQL(t *testing.T) {
 	})
 }
 
+// On 0.2.3 a Team can restore a removed webhook when the Route starts delivering to Teams
+// or when the Team joins an Alert Group without a rise (C-26.FR-4, C-26.FR-6).
+func TestLegacyTeamMembershipOnPostgreSQL(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		ctx := t.Context()
+		tl := setupTeamLive(t, s)
+		tl.webhookDelivery(t)
+		tl.a.Events = &fakeSender{}
+		const toggle = `UPDATE routes SET deliver_to_teams = $3 WHERE org_id = $1 AND id = $2`
+		const remove = `DELETE FROM route_destinations WHERE org_id = $1 AND route_id = $2 AND destination_id = $3`
+		tl.exec(t, toggle, tl.orgID, tl.routeID, false)
+		const hook = "DSAAAAAAAAAAWA"
+		dest := tl.eventsHook(t, hook, "Route and Team", false)
+		tl.attach(t, tl.dests[0], dest)
+		tl.saveEntries(t, teams.DestinationEntry{DestinationID: hook, Condition: teams.ConditionBelowCritical})
+		tl.fireAlerts(t, "warnings", alert{name: "TL1/a", team: "db", severity: "warning"},
+			alert{name: "Later/a", team: "db", severity: "warning"})
+		first, later := tl.group(t, "TL1"), tl.group(t, "Later")
+		a, b := tl.groupID(t, first), tl.groupID(t, later)
+		for range 2 {
+			tl.round(t, tl.a)
+		}
+		tl.exec(t, `DELETE FROM webhook_events WHERE org_id = $1 AND destination_id = $2 AND state = 'delivered'`,
+			tl.orgID, dest)
+		pairs := func(active bool) int64 {
+			return tl.count(t, `SELECT count(*) FROM webhook_reach WHERE org_id = $1 AND destination_id = $2
+				AND alert_group_id IN ($3, $4) AND active = $5`, tl.orgID, dest, a, b, active)
+		}
+		if pairs(true) != 2 || tl.count(t, `SELECT count(*) FROM webhook_events WHERE org_id = $1 AND destination_id = $2`,
+			tl.orgID, dest) != 0 {
+			t.Fatal("expected both pairs to remain active after pruning every event")
+		}
+
+		// The earlier replica removes the last entry, then enables delivery to Teams in the
+		// same save that adds the Route entry back for critical Alert Groups only.
+		tl.exec(t, remove, tl.orgID, tl.routeID, dest)
+		if pairs(false) != 2 {
+			t.Fatal("removing the Route entry did not deactivate both pairs")
+		}
+		if err := pgxTx(t, tl.live, func(tx groups.DBTX) error {
+			if _, err := tx.Exec(ctx, toggle, tl.orgID, tl.routeID, true); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO route_destinations
+				(org_id, route_id, destination_id, severity_condition, added_at) VALUES ($1, $2, $3, 'critical', $4)`,
+				tl.orgID, tl.routeID, dest, tl.business.Now())
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if pairs(true) != 1 || tl.count(t, `SELECT count(*) FROM webhook_reach WHERE org_id = $1
+			AND destination_id = $2 AND alert_group_id = $3 AND active`, tl.orgID, dest, a) != 1 {
+			t.Error("enabling delivery to Teams should restore the webhook for TL1 alone")
+		}
+		tl.exec(t, `INSERT INTO alert_group_teams (org_id, alert_group_id, team_id, rule, joined_at)
+			VALUES ($1, $2, $3, 'label', $4)`, tl.orgID, b, tl.team.ID, tl.business.Now())
+
+		// The new replica handles the next Commands before any worker runs.
+		tl.fire(t, "main", "Main/a")
+		main := tl.group(t, "Main")
+		user := tl.alice
+		user.Permissions = append(slices.Clone(user.Permissions), groups.PermissionAttach)
+		events := func(id int64, event string) int64 {
+			return tl.count(t, `SELECT count(*) FROM webhook_events WHERE org_id = $1 AND destination_id = $2
+				AND alert_group_id = $3 AND event = $4`, tl.orgID, dest, id, event)
+		}
+		for _, public := range []string{first, later} {
+			tl.ack(t, public)
+			if _, err := tl.groups.Attach(ctx, user, public, main); err != nil {
+				t.Fatal(err)
+			}
+			id := tl.groupID(t, public)
+			for _, event := range []string{"acknowledged", "attached"} {
+				if n := events(id, event); n != 1 {
+					t.Errorf("%s queued %d events for %s", public, n, event)
+				}
+			}
+		}
+
+		// Only the Team names the webhook now. Detach once with delivery off and once with it back on.
+		tl.exec(t, remove, tl.orgID, tl.routeID, dest)
+		tl.exec(t, toggle, tl.orgID, tl.routeID, false)
+		if pairs(false) != 2 {
+			t.Error("turning off delivery to Teams left the webhook active")
+		}
+		if _, err := tl.groups.Detach(ctx, user, first); err != nil {
+			t.Fatal(err)
+		}
+		tl.exec(t, toggle, tl.orgID, tl.routeID, true)
+		if _, err := tl.groups.Detach(ctx, user, later); err != nil {
+			t.Fatal(err)
+		}
+		if off, on := events(a, "detached"), events(b, "detached"); off != 0 || on != 1 {
+			t.Errorf("Detach with delivery to Teams off queued %d events, on queued %d", off, on)
+		}
+	})
+}
+
 // An unmet Team condition must leave an unconditional Route entry alone, even when 0.2.3
 // pruned the last event. Nor may it hide a later Publication by a replica that writes no pair.
 func TestTeamWebhookUnmatchedOnPostgreSQL(t *testing.T) {

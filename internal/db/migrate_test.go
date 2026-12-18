@@ -2766,18 +2766,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (80)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (81)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":80`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":81`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":80`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":81`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2793,10 +2793,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (80)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (81)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":80`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":81`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -7514,6 +7514,10 @@ func TestIntegrationAttachmentRecovery(t *testing.T) {
 			{80, `SELECT count(*) FROM pg_trigger WHERE tgrelid = 'route_destinations'::regclass
 				AND tgname = 'route_webhook_reach' AND tgfoid = to_regprocedure('sync_route_webhook_reach()')
 				AND tgdeferrable AND tginitdeferred`},
+			{81, `SELECT (count(*) = 2)::int FROM pg_trigger
+				WHERE ((tgrelid = 'routes'::regclass AND tgname = 'route_team_webhook_membership')
+				    OR (tgrelid = 'alert_group_teams'::regclass AND tgname = 'joined_team_webhook_membership'))
+				  AND tgfoid = to_regprocedure('sync_team_webhook_membership()') AND tgdeferrable AND tginitdeferred`},
 		} {
 			for _, committed := range []bool{false, true} {
 				e.exec(t, fmt.Sprintf("UPDATE schema_migrations SET version = %d, dirty = true", step.version))
