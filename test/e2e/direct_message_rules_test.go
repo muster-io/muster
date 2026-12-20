@@ -24,24 +24,28 @@ func TestDirectMessageRules(t *testing.T) {
 	e.mmConn = e.connection(50)
 	ivan := e.person("Ivan", "ivan", "responder")
 	ctx := t.Context()
-	client, err := apiclient.NewClientWithResponses(r.App + "/api/v1")
-	if err != nil {
-		t.Fatal(err)
+	client := func(editor apiclient.RequestEditorFn) *apiclient.ClientWithResponses {
+		t.Helper()
+		cl, err := apiclient.NewClientWithResponses(r.App+"/api/v1", apiclient.WithRequestEditorFn(editor))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cl
 	}
-	mine := func(_ context.Context, req *http.Request) error {
+	mine := client(func(_ context.Context, req *http.Request) error {
 		for name, value := range ivan.session.cookies {
 			req.AddCookie(&http.Cookie{Name: name, Value: value}) //nolint:gosec // G124: a request cookie carries no attributes
 		}
 		req.Header.Set("X-CSRF-Token", ivan.session.csrf)
 		return nil
-	}
-	admin := func(_ context.Context, req *http.Request) error {
+	})
+	admin := client(func(_ context.Context, req *http.Request) error {
 		req.Header.Set("Authorization", "Bearer "+e.api.token)
 		return nil
-	}
+	})
 	read := func() *apiclient.NotificationRules {
 		t.Helper()
-		res, err := client.GetMyNotificationRulesWithResponse(ctx, mine)
+		res, err := mine.GetMyNotificationRulesWithResponse(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -57,7 +61,7 @@ func TestDirectMessageRules(t *testing.T) {
 	save := func(wantError string, actions ...action) *apiclient.NotificationRules {
 		t.Helper()
 		params := &apiclient.UpdateMyNotificationRulesParams{IfMatch: *read().Etag}
-		res, err := client.UpdateMyNotificationRulesWithResponse(ctx, params, change(actions...), mine)
+		res, err := mine.UpdateMyNotificationRulesWithResponse(ctx, params, change(actions...))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -77,7 +81,7 @@ func TestDirectMessageRules(t *testing.T) {
 	if got := e.private(devmode.TelegramConnectionBotToken, 7001, "ivan_t", "/start "+token); got != "Linked to Muster user Ivan (ivan)" {
 		t.Fatalf("Telegram reply: %q", got)
 	}
-	links, err := client.ListMyAccountLinksWithResponse(ctx, mine)
+	links, err := mine.ListMyAccountLinksWithResponse(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +120,7 @@ func TestDirectMessageRules(t *testing.T) {
 	checkTelegram(read())
 	save("required /important/0/account_link_id", automatic)
 	params := &apiclient.UpdateUserNotificationRulesParams{IfMatch: *read().Etag}
-	both, err := client.UpdateUserNotificationRulesWithResponse(ctx, ivan.id, params, change(direct(mmLink.Id), direct(tg.Id)), admin)
+	both, err := admin.UpdateUserNotificationRulesWithResponse(ctx, ivan.id, params, change(direct(mmLink.Id), direct(tg.Id)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +131,7 @@ func TestDirectMessageRules(t *testing.T) {
 	save("", both.JSON200.Important...)
 
 	bridge := &bridgeLinksEnv{linksEnv: e, b: &brd{mm: e.mm, fb: h.Fakes.Bridge + "/_fake", conn: e.connectionNamed(devmode.BridgeConnectionName)}}
-	start, err := client.StartBridgeLinkWithResponse(ctx, apiclient.BridgeLinkRequest{ConnectionId: bridge.b.conn}, mine)
+	start, err := mine.StartBridgeLinkWithResponse(ctx, apiclient.BridgeLinkRequest{ConnectionId: bridge.b.conn})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +141,7 @@ func TestDirectMessageRules(t *testing.T) {
 	if got := bridge.sendToken(1, fakebridge.AliceID, start.JSON201.Token); got.Text != "Linked to Muster user Ivan (ivan)" {
 		t.Fatalf("Bridge reply: %q", got.Text)
 	}
-	all, err := client.ListUserAccountLinksWithResponse(ctx, ivan.id, admin)
+	all, err := admin.ListUserAccountLinksWithResponse(ctx, ivan.id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +188,7 @@ func TestDirectMessageRules(t *testing.T) {
 	if omitted.status != http.StatusOK || org.DirectMessages {
 		t.Fatalf("omitted: %d, direct messages %t", omitted.status, org.DirectMessages)
 	}
-	links, err = client.ListMyAccountLinksWithResponse(ctx, mine)
+	links, err = mine.ListMyAccountLinksWithResponse(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
