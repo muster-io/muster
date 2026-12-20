@@ -31,6 +31,7 @@ const PHONE = "+10000000005";
 
 const mention = () => newAction("mention");
 const call = (gatewayId = GW.id) => newAction("call", gatewayId);
+const direct = (id: string) => actionDraft({ kind: "direct_message", account_link_id: id });
 const wait = (minutes: number) => ({ ...newAction("wait"), minutes: String(minutes) });
 
 interface Setup {
@@ -98,7 +99,6 @@ afterEach(async () => {
 
 describe("the preview", () => {
   test("names a direct message by its kind, and distinguishes a later one through another link", async () => {
-    const direct = (id: string) => actionDraft({ kind: "direct_message", account_link_id: id });
     await renderPreview({ actions: [direct("AK0000000000A1"), wait(3), direct("AK0000000000A2")] });
     expect(moments()).toEqual(["At once: direct_message", "After 3 min: direct_message"]);
   });
