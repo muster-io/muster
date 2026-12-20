@@ -32,6 +32,7 @@ import (
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/messages"
+	"github.com/muster-io/muster/internal/notificationrules"
 	"github.com/muster-io/muster/internal/publicid"
 	usersdb "github.com/muster-io/muster/internal/users/dbgen"
 )
@@ -217,6 +218,7 @@ type Queries interface {
 	VoidPendingMattermostRequests(ctx context.Context, arg dbgen.VoidPendingMattermostRequestsParams) (int64, error)
 	GetBridgeTokenRequestByHash(ctx context.Context, arg dbgen.GetBridgeTokenRequestByHashParams) (
 		dbgen.GetBridgeTokenRequestByHashRow, error)
+	RememberBridgeBot(ctx context.Context, arg dbgen.RememberBridgeBotParams) error
 	VoidPendingBridgeCodeRequests(ctx context.Context, arg dbgen.VoidPendingBridgeCodeRequestsParams) (int64, error)
 	CountUserBridgeCodeRequests(ctx context.Context, arg dbgen.CountUserBridgeCodeRequestsParams) (
 		dbgen.CountUserBridgeCodeRequestsRow, error)
@@ -342,6 +344,8 @@ type Link struct {
 	DisplayName        *string
 	LastUsedAt         *time.Time
 	CreatedAt          time.Time
+	// DirectMessageReason is empty when the Account link can receive Pages by direct message.
+	DirectMessageReason string
 }
 
 // LinkableConnection is a Connection a link can be made through, as the profile sees it: no other field is shown.
@@ -385,7 +389,9 @@ func (s *Service) List(ctx context.Context, userID int64) ([]Link, error) {
 	for i, r := range rows {
 		out[i] = Link{PublicID: r.PublicID, Messenger: r.Messenger, ConnectionPublicID: r.ConnectionPublicID,
 			ConnectionName: r.ConnectionName, ExternalID: r.ExternalID, Username: textPtr(r.Username),
-			DisplayName: textPtr(r.DisplayName), LastUsedAt: timePtr(r.LastUsedAt), CreatedAt: r.CreatedAt}
+			DisplayName: textPtr(r.DisplayName), LastUsedAt: timePtr(r.LastUsedAt), CreatedAt: r.CreatedAt,
+			DirectMessageReason: notificationrules.Qualify(&notificationrules.DirectLink{Messenger: r.Messenger,
+				ConnectionDeleted: r.ConnectionDeleted}, r.DirectMessages)}
 	}
 	return out, nil
 }
@@ -607,7 +613,8 @@ func (s *Service) insertLink(ctx context.Context, q Queries, u dbgen.LockLinkUse
 	now := s.now()
 	l := Link{PublicID: publicid.New(publicid.AccountLink), Messenger: a.messenger,
 		ConnectionPublicID: a.conn.publicID, ConnectionName: a.conn.name, ExternalID: a.external, Username: a.username,
-		DisplayName: a.displayName, CreatedAt: now}
+		DisplayName: a.displayName, CreatedAt: now,
+		DirectMessageReason: notificationrules.Qualify(&notificationrules.DirectLink{Messenger: a.messenger}, u.DirectMessages)}
 	_, err := q.InsertAccountLink(ctx, dbgen.InsertAccountLinkParams{OrgID: s.cfg.OrgID, PublicID: l.PublicID,
 		UserID: u.ID, Messenger: a.messenger, ConnectionID: a.conn.id, ExternalID: a.external,
 		Username: optText(a.username), DisplayName: optText(a.displayName), CreatedAt: now})
@@ -649,7 +656,8 @@ func (s *Service) relink(ctx context.Context, q Queries, u dbgen.LockLinkUserRow
 	}
 	l := Link{PublicID: prev.PublicID, Messenger: a.messenger, ConnectionPublicID: a.conn.publicID,
 		ConnectionName: a.conn.name, ExternalID: a.external, Username: a.username, DisplayName: a.displayName,
-		LastUsedAt: timePtr(prev.LastUsedAt), CreatedAt: prev.CreatedAt.UTC()}
+		LastUsedAt: timePtr(prev.LastUsedAt), CreatedAt: prev.CreatedAt.UTC(),
+		DirectMessageReason: notificationrules.Qualify(&notificationrules.DirectLink{Messenger: a.messenger}, u.DirectMessages)}
 	return l, nil, q.Notify(ctx, s.hint(u.PublicID, l.PublicID))
 }
 

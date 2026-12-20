@@ -877,8 +877,8 @@ func TestLiveBridgeLinks(t *testing.T) {
 		if err != nil || st.LinkURL == nil || *st.LinkURL != "https://chat.example.org/bot?start="+st.Token {
 			t.Fatalf("StartBridge = %+v, %v", st, err)
 		}
-		b1 := accountlinks.BridgeConnection{ID: conns["CNAAAAAAAAAAB1"], PublicID: "CNAAAAAAAAAAB1"}
-		b2 := accountlinks.BridgeConnection{ID: conns["CNAAAAAAAAAAB2"], PublicID: "CNAAAAAAAAAAB2"}
+		b1 := accountlinks.BridgeConnection{Version: 1, ID: conns["CNAAAAAAAAAAB1"], PublicID: "CNAAAAAAAAAAB1"}
+		b2 := accountlinks.BridgeConnection{Version: 1, ID: conns["CNAAAAAAAAAAB2"], PublicID: "CNAAAAAAAAAAB2"}
 		answers := make([]string, 2)
 		var wg sync.WaitGroup
 		for i, ext := range []string{"u-alice", "u-mallory"} {
@@ -1369,7 +1369,7 @@ func TestLiveBridgeTokenLinkAgainstUserDeletionLockOrder(t *testing.T) {
 		}
 		var answer string
 		l.againstUserDeletion(t, func(ctx context.Context) error {
-			out, err := l.svc.LinkBridge(ctx, accountlinks.BridgeConnection{ID: l.conns["CNAAAAAAAAAAB1"],
+			out, err := l.svc.LinkBridge(ctx, accountlinks.BridgeConnection{Version: 1, ID: l.conns["CNAAAAAAAAAAB1"],
 				PublicID: "CNAAAAAAAAAAB1"}, st.Token, accountlinks.BridgeAccount{ExternalID: "u-bob",
 				DisplayName: "Bob Brown"})
 			if err != nil {
@@ -1536,4 +1536,71 @@ func (l *userDeletionLive) rejectedAsUsed(t *testing.T, messenger string) {
 	if strings.Contains(l.log.String(), "deadlock") {
 		t.Errorf("the log has a deadlock:\n%s", l.log)
 	}
+}
+
+// A successful token event proves that this bot received a message. An old event,
+// a token for another bot and a relink by code cannot provide the same evidence.
+func TestLiveBridgeInboundBot(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupUserDeletion(t, s)
+		ctx := t.Context()
+		bot := &liveBridgeBot{}
+		business := clock.NewManual(t0)
+		logger := logging.New(l.log, logging.LevelInfo)
+		svc := accountlinks.New(accountlinks.Config{OrgID: l.org, Store: accountlinks.NewStore(l.d.Pool),
+			Audit: audit.NewWriter(logger, business), Business: business, Log: logger, Bridge: bot})
+		const pid = "CNAAAAAAAAAAB1"
+		conn := accountlinks.BridgeConnection{ID: l.conns[pid], PublicID: pid, Version: 1}
+		from := accountlinks.BridgeAccount{ExternalID: "u-bob", DisplayName: "Bob Brown", Handle: "bob@example.org"}
+		start := func() string {
+			t.Helper()
+			st, err := svc.StartBridge(ctx, l.bob, pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return st.Token
+		}
+		check := func(want bool) {
+			t.Helper()
+			var got bool
+			err := l.d.Pool.QueryRow(ctx, `SELECT COALESCE(al.bridge_inbound_bot_version=c.bridge_bot_version,false)
+				FROM account_links al JOIN connections c ON c.org_id=al.org_id AND c.id=al.connection_id
+				WHERE al.org_id=$1 AND al.user_id=$2`, l.org, l.bobID).Scan(&got)
+			if err != nil || got != want {
+				t.Fatalf("inbound evidence = %t, %v, want %t", got, err, want)
+			}
+		}
+		receive := func(token string, want bool) {
+			t.Helper()
+			if _, err := svc.LinkBridge(ctx, conn, token, from); err != nil {
+				t.Fatal(err)
+			}
+			check(want)
+		}
+		token := start()
+		receive(token, true)
+		st, err := svc.StartBridgeCode(ctx, l.bob, pid, from.Handle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		link, err := svc.ConfirmBridge(ctx, l.bob, st.RequestPublicID, codeRe.FindString(bot.sent[0]))
+		if err != nil || link.DirectMessageReason != "bridge_no_direct_messages" {
+			t.Fatalf("code relink: %+v, %v", link, err)
+		}
+		check(false)
+		receive(token, false)
+		receive(start(), true)
+
+		old := start()
+		if _, err := l.d.Pool.Exec(ctx, `UPDATE connections SET bot_token_ciphertext='\x01', version=version+1
+			WHERE org_id=$1 AND id=$2`, l.org, conn.ID); err != nil {
+			t.Fatal(err)
+		}
+		check(false)
+		fresh := start()
+		receive(fresh, false) // stale event from the old bot
+		conn.Version++
+		receive(old, false)
+		receive(fresh, true)
+	})
 }

@@ -24,7 +24,7 @@ WHERE org_id = @org_id AND id = @id AND (last_used_at IS NULL OR last_used_at < 
 -- GetLinkConnection reads a Connection that is not deleted, for starting a link through it, with the
 -- link_url_template of a Bridge Connection's stored info, empty without one.
 -- name: GetLinkConnection :one
-SELECT id, public_id, type, name, bot_user_id, bot_username,
+SELECT id, public_id, type, name, bot_user_id, bot_username, version, bridge_bot_version,
        coalesce(bridge_info->>'link_url_template', '')::text AS link_url_template
 FROM connections
 WHERE org_id = @org_id AND public_id = @public_id AND deleted_at IS NULL;
@@ -45,10 +45,11 @@ ORDER BY type, lower(name), id;
 
 -- LockLinkUser locks the User a link is made for, so that the links of one User change one at a time.
 -- name: LockLinkUser :one
-SELECT id, public_id, login, name, language, status
-FROM users
-WHERE org_id = @org_id AND id = @id
-FOR NO KEY UPDATE;
+SELECT u.id, u.public_id, u.login, u.name, u.language, u.status, o.direct_messages
+FROM users u
+JOIN organizations o ON o.id = u.org_id
+WHERE u.org_id = @org_id AND u.id = @id
+FOR NO KEY UPDATE OF u;
 
 -- GetUserByPublicID reads a User named by an Admin, deleted ones included.
 -- name: GetUserByPublicID :one
@@ -59,8 +60,10 @@ WHERE org_id = @org_id AND public_id = @public_id;
 -- ListAccountLinksOfUser lists the links of a User with the Connection each was made through.
 -- name: ListAccountLinksOfUser :many
 SELECT al.public_id, al.messenger, al.external_id, al.username, al.display_name, al.last_used_at, al.created_at,
-       c.public_id AS connection_public_id, c.name AS connection_name
+       c.public_id AS connection_public_id, c.name AS connection_name, o.direct_messages,
+       (c.deleted_at IS NOT NULL)::boolean AS connection_deleted
 FROM account_links al
+JOIN organizations o ON o.id = al.org_id
 JOIN connections c ON c.org_id = al.org_id AND c.id = al.connection_id
 WHERE al.org_id = @org_id AND al.user_id = @user_id
 ORDER BY al.messenger, al.created_at, al.id;
@@ -111,9 +114,11 @@ RETURNING id;
 
 -- name: InsertLinkRequest :one
 INSERT INTO account_link_requests (org_id, public_id, user_id, messenger, connection_id, method, secret_hash,
-                                   target_external_id, target_username, target_display_name, created_at, expires_at)
+                                   target_external_id, target_username, target_display_name, created_at, expires_at,
+                                   bridge_bot_version)
 VALUES (@org_id, @public_id, @user_id, @messenger, @connection_id, @method, @secret_hash, @target_external_id,
-        @target_username, @target_display_name, @created_at::timestamptz, @expires_at::timestamptz)
+        @target_username, @target_display_name, @created_at::timestamptz, @expires_at::timestamptz,
+        sqlc.narg('bridge_bot_version'))
 RETURNING id;
 
 -- GetTelegramRequestByHash reads the Telegram link request of a token, which `/start` names by its hash alone, with
@@ -131,11 +136,23 @@ WHERE r.org_id = @org_id AND r.messenger = 'telegram' AND r.secret_hash = @secre
 -- the User and then the request (LockLinkRequest), as the deletion of the User does, and reads the request's state from
 -- that lock.
 -- name: GetBridgeTokenRequestByHash :one
-SELECT r.id, r.user_id, r.connection_id, u.public_id AS user_public_id, c.public_id AS connection_public_id
+SELECT r.id, r.user_id, r.connection_id, u.public_id AS user_public_id, c.public_id AS connection_public_id,
+       coalesce(r.bridge_bot_version <> c.bridge_bot_version, false)::boolean AS wrong_bot
 FROM account_link_requests r
 JOIN users u ON u.org_id = r.org_id AND u.id = r.user_id
 JOIN connections c ON c.org_id = r.org_id AND c.id = r.connection_id
 WHERE r.org_id = @org_id AND r.messenger = 'bridge' AND r.method = 'token' AND r.secret_hash = @secret_hash;
+
+-- RememberBridgeBot binds proof of an inbound token to the bot the request was issued for.
+-- A concurrent change of bot advances the Connection's bot version, invalidating this proof immediately.
+-- name: RememberBridgeBot :exec
+UPDATE account_links al
+SET bridge_inbound_bot_version = c.bridge_bot_version
+FROM connections c
+JOIN account_link_requests r ON r.org_id = c.org_id AND r.connection_id = c.id
+WHERE al.org_id = @org_id AND c.org_id = @org_id AND al.connection_id = c.id AND al.public_id = @public_id
+  AND r.id = @request_id AND r.user_id = al.user_id AND r.method = 'token' AND c.type = 'bridge'
+  AND c.version = @version AND c.deleted_at IS NULL AND r.bridge_bot_version = c.bridge_bot_version;
 
 -- GetLinkRequest reads a link request by its public_id, with its Connection and whether that is deleted.
 -- name: GetLinkRequest :one

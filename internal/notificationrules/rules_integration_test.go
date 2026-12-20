@@ -405,3 +405,62 @@ func TestIntegrationRulesRaces(t *testing.T) {
 		}
 	})
 }
+
+// A soft deletion keeps the Connection on the rule's link. Unlinking removes that
+// view, but keeps the id in the rule. Neither permits an extra action.
+func TestDirectMessageLink(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		ctx := t.Context()
+		id := e.ids["ivan"]
+		const link = "AK0000000000A1"
+		e.exec(t, `INSERT INTO connections (org_id, public_id, type, name, mattermost_server_url,
+			bot_token_ciphertext, bot_token_key_id, bot_token_updated_at, limiter_limit, limiter_per_seconds,
+			created_at, updated_at)
+			VALUES ($1,'CN0000000000M1','mattermost','Chat','https://chat.example.org','\x00','k1',$2,10,1,$2,$2)`, e.orgID, t0)
+		e.exec(t, `INSERT INTO account_links (org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
+			SELECT $1,$2,$3,type,id,'u-ivan',$4 FROM connections WHERE org_id=$1 AND type='mattermost'`, e.orgID, link, id, t0)
+		dm := notificationrules.ActionInput{Kind: "direct_message", AccountLinkID: new(link)}
+		mention := notificationrules.ActionInput{Kind: "mention"}
+		save := func(normal ...notificationrules.ActionInput) (notificationrules.Rules, error) {
+			return e.svc.Update(ctx, e.by, id, nil, notificationrules.Update{State: "custom", Rules: notificationrules.SetInput{
+				Normal: &normal, Important: &[]notificationrules.ActionInput{mention, dm, {Kind: "wait", WaitSeconds: new(60)}, mention}}})
+		}
+		got, err := save(dm)
+		if err != nil || !got.Rules.Normal[0].Available {
+			t.Fatalf("new link: %+v, %v", got, err)
+		}
+		effective, err := e.svc.Effective(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Plan walks the same actions as a run. Direct messages have no effect until delivery is implemented.
+		if plan := notificationrules.Plan(effective.Normal, t0); len(plan) != 0 {
+			t.Errorf("unexpected action: %+v", plan)
+		}
+		if plan := notificationrules.Plan(effective.Important, t0); len(plan) != 2 || plan[0].Mentions != 1 ||
+			plan[1].Mentions != 1 || !plan[1].Again || !plan[1].At.Equal(t0.Add(time.Minute)) {
+			t.Errorf("mixed actions: %+v", plan)
+		}
+		e.exec(t, `UPDATE connections SET deleted_at=$2 WHERE org_id=$1 AND type='mattermost'`, e.orgID, t0)
+		for _, reason := range []string{"connection_deleted", "account_link_deleted"} {
+			if reason == "account_link_deleted" {
+				e.exec(t, `DELETE FROM account_links WHERE org_id=$1 AND user_id=$2`, e.orgID, id)
+			}
+			read, err := e.svc.Get(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := read.Rules.Normal[0]
+			if a.AccountLinkID != link || a.Available || a.Reason != reason || (a.AccountLink == nil) != (reason == "account_link_deleted") {
+				t.Errorf("%s: %+v", reason, a)
+			}
+			if _, err := save(dm); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := save(dm, dm); err == nil {
+				t.Errorf("extra action saved after %s", reason)
+			}
+		}
+	})
+}

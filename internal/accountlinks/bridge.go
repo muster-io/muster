@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/accountlinks/dbgen"
 	"github.com/muster-io/muster/internal/audit"
@@ -162,7 +163,8 @@ func (s *Service) StartBridge(ctx context.Context, r Requester, connectionPublic
 	if _, err := s.cfg.Store.InsertLinkRequest(ctx, dbgen.InsertLinkRequestParams{OrgID: s.cfg.OrgID,
 		PublicID: publicid.New(publicid.AccountLinkRequest), UserID: r.UserID, Messenger: MessengerBridge,
 		ConnectionID: conn.ID, Method: optText(&method), SecretHash: hash(token), CreatedAt: now,
-		ExpiresAt: expires}); err != nil {
+		BridgeBotVersion: pgtype.Int8{Int64: conn.BridgeBotVersion, Valid: true},
+		ExpiresAt:        expires}); err != nil {
 		return BridgeStart{}, fmt.Errorf("store the link request: %w", err)
 	}
 	return BridgeStart{Token: token, LinkURL: bridgeLinkURL(conn.LinkUrlTemplate, token), ExpiresAt: expires}, nil
@@ -182,6 +184,7 @@ func bridgeLinkURL(template, token string) *string {
 
 // BridgeConnection is the Bridge Connection whose bot received a token.
 type BridgeConnection struct {
+	Version  int64
 	ID       int64
 	PublicID string
 }
@@ -235,6 +238,11 @@ func (s *Service) LinkBridge(ctx context.Context, conn BridgeConnection, token s
 			return fmt.Errorf("read the connection %s: %w", conn.PublicID, err)
 		}
 		a.conn.name = c.Name
+		if c.ID != conn.ID || c.Version != conn.Version {
+			out.reason = ReasonWrongConnection
+			out.answer = messages.T(messages.LanguageEnglish, "accountLink.invalid", nil)
+			return s.reject(ctx, q, audit.System, audit.TransportBridge, noAddress, a, out.reason, "")
+		}
 		return s.linkBridge(ctx, q, a, conn, token, &out)
 	})
 	if err != nil {
@@ -285,6 +293,8 @@ func (s *Service) linkBridge(ctx context.Context, q Queries, a account, conn Bri
 	lang := language(u.Language)
 	linked := messages.T(lang, "accountLink.linkedBridge", messages.Args{"name": u.Name, "login": u.Login})
 	switch {
+	case r.WrongBot:
+		out.reason = ReasonWrongConnection
 	case row.ConsumedAt.Valid && r.ConnectionID == conn.ID && u.Status != statusDeleted:
 		mine, err := q.GetUserLinkInSpace(ctx, dbgen.GetUserLinkInSpaceParams{OrgID: s.cfg.OrgID, UserID: u.ID,
 			IdentitySpace: a.space})
@@ -314,6 +324,10 @@ func (s *Service) linkBridge(ctx context.Context, q Queries, a account, conn Bri
 	}
 	if err != nil {
 		return err
+	}
+	if err := q.RememberBridgeBot(ctx, dbgen.RememberBridgeBotParams{OrgID: s.cfg.OrgID, PublicID: l.PublicID,
+		RequestID: r.ID, Version: conn.Version}); err != nil {
+		return fmt.Errorf("record the bot of the inbound Bridge link: %w", err)
 	}
 	if _, err := q.ConsumeLinkRequest(ctx, dbgen.ConsumeLinkRequestParams{Now: s.now(), OrgID: s.cfg.OrgID,
 		ID: r.ID}); err != nil {

@@ -77,7 +77,7 @@ SELECT id, public_id, name, time_zone, workday_start, week_start, severity_label
        outgoing_heartbeat_url_updated_at, outgoing_heartbeat_proxy,
        (outgoing_heartbeat_proxy_password_ciphertext IS NOT NULL)::boolean AS outgoing_heartbeat_proxy_password_set,
        outgoing_heartbeat_proxy_password_updated_at, version, working_days, workday_end, buttons, team_label,
-       notification_rules, managed_by
+       notification_rules, direct_messages, managed_by
 FROM organizations
 WHERE id = @org_id;
 
@@ -127,6 +127,7 @@ SET name                                         = @name,
     outgoing_heartbeat_proxy_password_updated_at = @proxy_password_updated_at,
     buttons                                      = coalesce(sqlc.narg('buttons')::jsonb, buttons),
     team_label                                   = coalesce(sqlc.narg('team_label')::text, team_label),
+    direct_messages = @direct_messages,
     notification_rules = coalesce(sqlc.narg('notification_rules')::jsonb, notification_rules),
     managed_by = sqlc.narg('managed_by')::text,
     teams_version = teams_version + CASE WHEN team_label <> coalesce(sqlc.narg('team_label')::text, team_label)

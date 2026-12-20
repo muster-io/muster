@@ -31,6 +31,7 @@ import { ProfileAccountLinks } from "./profile-account-links";
 const TELEGRAM: AccountLink = {
   id: "AL00000000TG01",
   messenger: "telegram",
+  direct_messages: { state: "available", reason: null, since: null },
   connection: { id: "CN000000000TGB", name: "tg-b" },
   external_id: "6901",
   username: "s069_t",
@@ -41,6 +42,7 @@ const TELEGRAM: AccountLink = {
 const MATTERMOST: AccountLink = {
   id: "AL00000000MM01",
   messenger: "mattermost",
+  direct_messages: { state: "available", reason: null, since: null },
   connection: { id: "CN000000000MMB", name: "mm-b" },
   external_id: "u-dana",
   username: "dana",
@@ -51,6 +53,7 @@ const MATTERMOST: AccountLink = {
 const BRIDGE: AccountLink = {
   id: "AL00000000BR01",
   messenger: "bridge",
+  direct_messages: { state: "unsupported", reason: "bridge_no_direct_messages", since: null },
   connection: { id: "CN000000000BRB", name: "br" },
   external_id: "u-bob",
   username: "bob@example.org",

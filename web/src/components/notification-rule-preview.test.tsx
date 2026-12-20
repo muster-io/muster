@@ -18,6 +18,7 @@ import {
   type ActionDraft,
   type RuleName,
   type RulesOwner,
+  actionDraft,
   checkDraft,
   newAction,
 } from "../lib/notification-rule-editor";
@@ -96,6 +97,12 @@ afterEach(async () => {
 });
 
 describe("the preview", () => {
+  test("names a direct message by its kind, and distinguishes a later one through another link", async () => {
+    const direct = (id: string) => actionDraft({ kind: "direct_message", account_link_id: id });
+    await renderPreview({ actions: [direct("AK0000000000A1"), wait(3), direct("AK0000000000A2")] });
+    expect(moments()).toEqual(["At once: direct_message", "After 3 min: direct_message"]);
+  });
+
   test("Mention, wait 3, call, wait 10, call reads three moments at once, after 3 and after 13 minutes", async () => {
     await renderPreview({ actions: [mention(), wait(3), call(), wait(10), call()] });
     await expect

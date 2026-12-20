@@ -113,8 +113,9 @@ type fReq struct {
 // fakeStore is the database of the package in memory; InTx rolls back what f changed when it fails, and fail makes
 // the named query fail.
 type fakeStore struct {
-	users []fUser
-	conns []fConn
+	directMessages bool
+	users          []fUser
+	conns          []fConn
 	// infos are the stored infos of the Bridge Connections, by id; none is an info never read.
 	infos map[int64]fInfo
 	links []fLink
@@ -165,7 +166,7 @@ func (s *fakeStore) NotifyOpenGroupUpdates(_ context.Context, channel string) er
 }
 
 func newStore() *fakeStore {
-	s := &fakeStore{fail: map[string]error{}, next: 100}
+	s := &fakeStore{directMessages: true, fail: map[string]error{}, next: 100}
 	s.users = []fUser{
 		{aliceID, alicePID, "alice", "Alice Smith", "responder", StatusActive, ""},
 		{bobID, bobPID, "bob", "Bob", "responder", StatusActive, "ru"},
@@ -306,7 +307,7 @@ func (s *fakeStore) LockLinkUser(_ context.Context, a dbgen.LockLinkUserParams) 
 		return dbgen.LockLinkUserRow{}, pgx.ErrNoRows
 	}
 	return dbgen.LockLinkUserRow{ID: u.id, PublicID: u.publicID, Login: u.login, Name: u.name,
-		Language: text(u.language), Status: u.status}, nil
+		Language: text(u.language), Status: u.status, DirectMessages: s.directMessages}, nil
 }
 
 func (s *fakeStore) GetUserByPublicID(_ context.Context, a dbgen.GetUserByPublicIDParams) (
@@ -333,7 +334,7 @@ func (s *fakeStore) ListAccountLinksOfUser(_ context.Context, a dbgen.ListAccoun
 			c := s.conn(l.connID)
 			r := dbgen.ListAccountLinksOfUserRow{PublicID: l.publicID, Messenger: l.messenger, ExternalID: l.external,
 				Username: ptrText(l.username), DisplayName: ptrText(l.displayName), CreatedAt: l.createdAt,
-				ConnectionPublicID: c.publicID, ConnectionName: c.name}
+				ConnectionDeleted: c.deleted, DirectMessages: s.directMessages, ConnectionPublicID: c.publicID, ConnectionName: c.name}
 			if l.lastUsed != nil {
 				r.LastUsedAt = pgtype.Timestamptz{Time: *l.lastUsed, Valid: true}
 			}
@@ -418,6 +419,13 @@ func (s *fakeStore) InsertAccountLink(_ context.Context, a dbgen.InsertAccountLi
 	}
 	s.links = append(s.links, l)
 	return l.id, nil
+}
+
+func (s *fakeStore) RememberBridgeBot(_ context.Context, a dbgen.RememberBridgeBotParams) error {
+	if a.OrgID != org || s.req(a.RequestID) == nil || a.PublicID == "" {
+		return errors.New("missing Bridge request or Account link")
+	}
+	return s.err("RememberBridgeBot")
 }
 
 func (s *fakeStore) UpdateAccountLink(_ context.Context, a dbgen.UpdateAccountLinkParams) error {
@@ -837,8 +845,20 @@ func TestLists(t *testing.T) {
 		links[2].DisplayName == nil || *links[2].DisplayName != "Bob Brown" || links[2].Messenger != MessengerBridge {
 		t.Fatalf("List = %+v, %v", links, err)
 	}
+	for i, want := range []string{"", "", "bridge_no_direct_messages", ""} {
+		if got := links[i].DirectMessageReason; got != want {
+			t.Errorf("%s reason %q, want %q", links[i].Messenger, got, want)
+		}
+	}
+	e.store.directMessages = false
 	if got, err := e.s.ListOfUser(t.Context(), strings.ToLower(bobPID)); err != nil || len(got) != 4 {
 		t.Errorf("ListOfUser = %+v, %v", got, err)
+	} else {
+		for _, link := range got {
+			if link.DirectMessageReason != "direct_messages_disabled" {
+				t.Errorf("disabled link = %+v", link)
+			}
+		}
 	}
 	if got, err := e.s.ListOfUser(t.Context(), davePID); err != nil || len(got) != 0 {
 		t.Errorf("a deleted User = %+v, %v", got, err)
@@ -1095,5 +1115,20 @@ func TestSavepoint(t *testing.T) {
 	if err := queriesOver(beginFail{}).Savepoint(t.Context(), func(Queries) error { ran = true; return nil }); !errors.Is(
 		err, errBoom) || ran {
 		t.Errorf("a savepoint that fails to start = %v, ran %v", err, ran)
+	}
+}
+
+func TestDirectMessagesOnConfirmation(t *testing.T) {
+	e := newEnv(t)
+	for _, enabled := range []bool{false, true} {
+		e.store.directMessages = enabled
+		st := e.startMM(t, bob, "bob")
+		l, err := e.s.ConfirmMattermost(t.Context(), bob, st.RequestPublicID, e.mm.code(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if enabled && l.DirectMessageReason != "" || !enabled && l.DirectMessageReason != "direct_messages_disabled" {
+			t.Errorf("confirmed with direct messages %t: %q", enabled, l.DirectMessageReason)
+		}
 	}
 }

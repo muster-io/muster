@@ -4,7 +4,7 @@
  */
 
 /**
- * `gateway_deleted`: the gateway of the call was deleted or is no Notification gateway any more; `no_confirmed_contact`: the person has no confirmed contact at it (never in the Organization's rules).
+ * `gateway_deleted`: the gateway of the call was deleted or is no Notification gateway any more; `no_confirmed_contact`: the person has no confirmed contact at it. A direct message may have lost its Account link or Connection, been disabled by the Organization, or lack Page support on its Bridge.
  */
 export type NotificationRuleUnavailableReason = typeof NotificationRuleUnavailableReason[keyof typeof NotificationRuleUnavailableReason];
 
@@ -12,4 +12,8 @@ export type NotificationRuleUnavailableReason = typeof NotificationRuleUnavailab
 export const NotificationRuleUnavailableReason = {
   gateway_deleted: 'gateway_deleted',
   no_confirmed_contact: 'no_confirmed_contact',
+  account_link_deleted: 'account_link_deleted',
+  connection_deleted: 'connection_deleted',
+  direct_messages_disabled: 'direct_messages_disabled',
+  bridge_no_direct_messages: 'bridge_no_direct_messages',
 } as const;

@@ -77,6 +77,9 @@ func (f *fakeOrganization) Update(_ context.Context, actor audit.Actor, _ audit.
 			Code: fieldInvalidFormat, Detail: "The URL is not an absolute http or https URL."}
 	}
 	f.org.TOTPRequired, f.org.Name = in.TOTPRequired, in.Name
+	if in.DirectMessages != nil {
+		f.org.DirectMessages = *in.DirectMessages
+	}
 	if in.TeamLabel != nil {
 		f.org.TeamLabel = *in.TeamLabel
 	}
@@ -615,5 +618,26 @@ func TestGetKeyring(t *testing.T) {
 	if a := x.call(t, http.MethodGet, "/api/v1/organization/keyring", "", "Cookie", adminCookie); a.status !=
 		http.StatusInternalServerError {
 		t.Errorf("a failed read = %d %s", a.status, a.body)
+	}
+}
+
+func TestOrganizationDirectMessages(t *testing.T) {
+	x, f := newOrganizationAPI(t)
+	f.org.DirectMessages = true
+	const path = "/api/v1/organization"
+	read := x.call(t, http.MethodGet, path, "", "Cookie", adminCookie)
+	if read.json(t)["direct_messages"] != true {
+		t.Fatalf("read = %s", read.body)
+	}
+	body := updateBody(t, read.body, func(m map[string]any) { m["direct_messages"] = false })
+	a := x.mutate(t, adminCookie, http.MethodPut, path, body, "If-Match", `"3"`)
+	if a.status != http.StatusOK || a.json(t)["direct_messages"] != false || f.inputs[0].DirectMessages == nil ||
+		*f.inputs[0].DirectMessages {
+		t.Fatalf("disabled = %d %s", a.status, a.body)
+	}
+	body = updateBody(t, a.body, func(m map[string]any) { delete(m, "direct_messages") })
+	a = x.mutate(t, adminCookie, http.MethodPut, path, body, "If-Match", `"4"`)
+	if a.status != http.StatusOK || a.json(t)["direct_messages"] != false || f.inputs[1].DirectMessages != nil {
+		t.Fatalf("omitted = %d %s", a.status, a.body)
 	}
 }

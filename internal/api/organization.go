@@ -91,7 +91,7 @@ func organizationOf(o organization.Organization) gen.Organization {
 		TotpRequired: gen.TotpPolicy(o.TOTPRequired), OidcTokenGraceSeconds: int(o.OIDCTokenGrace / time.Second),
 		Etag: &tag, WorkdayEnd: o.WorkdayEnd, WorkingDays: make([]gen.Weekday, 0, len(o.WorkingDays)),
 		Buttons: gen.OrganizationButtonSet{All: o.Buttons.All}, TeamLabel: o.TeamLabel,
-		NotificationRules: ruleSetOf(o.NotificationRuleViews), ManagedBy: managedByOf(o.ManagedBy),
+		DirectMessages: o.DirectMessages, NotificationRules: ruleSetOf(o.NotificationRuleViews), ManagedBy: managedByOf(o.ManagedBy),
 	}
 	if !o.Buttons.All {
 		items := buttonItemsOf(o.Buttons.Items)
@@ -154,8 +154,8 @@ func inputOf(b gen.UpdateOrganizationJSONRequestBody) organization.Input {
 			AuditLogDays:            int64(b.Retention.AuditLogDays),
 		},
 		HeartbeatURL:      secretInputOf(b.OutgoingHeartbeat.Url),
-		NotificationRules: ruleSetInputOf(b.NotificationRules),
-		ManagedBy:         managedByIn(b.ManagedBy),
+		NotificationRules: ruleSetInputOf(b.NotificationRules), DirectMessages: b.DirectMessages,
+		ManagedBy: managedByIn(b.ManagedBy),
 	}
 	if b.WorkingDays != nil {
 		days := make([]string, len(*b.WorkingDays))

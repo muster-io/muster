@@ -316,6 +316,11 @@ A call for attention made by an Escalation step: a Mention in the Alert Group's 
 or a call through a Notification gateway.
 _Avoid_: Alert (as a verb)
 
+**Direct message**:
+A message that Muster's bot sends to one person in a private chat of a messenger — to Page them, as their
+Notification rules say, or to answer an Account link. It is never a Root message or a Thread reply.
+_Avoid_: DM, Private message, Notification (on its own)
+
 **Notification rules**:
 A person's own two sequences, normal and important, that say how to Page them, such as a Mention in the Thread
 together with a direct message or a call through a Notification gateway, and the Mention again five minutes later. An

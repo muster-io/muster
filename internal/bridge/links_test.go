@@ -82,7 +82,7 @@ func TestAccountLinkEvent(t *testing.T) {
 		}
 	}
 	calls := e.linker.linked()
-	if len(calls) != 1 || calls[0].conn != (accountlinks.BridgeConnection{ID: e.conn.ID, PublicID: e.conn.PublicID}) ||
+	if len(calls) != 1 || calls[0].conn != (accountlinks.BridgeConnection{ID: e.conn.ID, PublicID: e.conn.PublicID, Version: e.conn.Version}) ||
 		calls[0].token != linkToken || calls[0].from != (accountlinks.BridgeAccount{ExternalID: "u-bob",
 		DisplayName: "Bob Brown", Handle: "bob"}) {
 		t.Fatalf("linked %+v", calls)

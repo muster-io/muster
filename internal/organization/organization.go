@@ -125,6 +125,7 @@ type Organization struct {
 	// whether each call's gateway still exists, set by Get and Update.
 	NotificationRules     notificationrules.Set
 	NotificationRuleViews notificationrules.SetView
+	DirectMessages        bool
 	Version               int64
 	// ManagedBy is the tool that keeps the Organization's settings as code, nil for none (C-33.FR-11): one mark for
 	// the one object, whichever page of the web UI edits it.
@@ -165,6 +166,8 @@ type Input struct {
 	HeartbeatProxy        ProxyInput
 	// NotificationRules are organization.notification_rules; nil keeps the stored ones.
 	NotificationRules *notificationrules.SetInput
+	// DirectMessages is organization.direct_messages. An omitted value keeps the stored setting.
+	DirectMessages *bool
 	// ManagedBy is the mark of the tool that keeps the settings as code (C-33.FR-11).
 	ManagedBy managedby.Input
 }
@@ -301,7 +304,7 @@ func (s *Service) describe(ctx context.Context, q SettingsQueries, o Organizatio
 	if err != nil {
 		return Organization{}, err
 	}
-	o.NotificationRuleViews = notificationrules.Describe(o.NotificationRules, gws, false)
+	o.NotificationRuleViews = notificationrules.Describe(o.NotificationRules, notificationrules.Check{Gateways: gws})
 	return o, nil
 }
 
@@ -327,7 +330,7 @@ func (s *Service) get(ctx context.Context, q SettingsQueries) (Organization, err
 		PublicID: row.PublicID, Name: row.Name, TimeZone: row.TimeZone, WorkdayStart: row.WorkdayStart,
 		WeekStart: row.WeekStart, WorkingDays: row.WorkingDays, WorkdayEnd: row.WorkdayEnd,
 		TeamLabel: row.TeamLabel, SeverityLabel: row.SeverityLabel, CriticalIsUrgent: true,
-		InstanceLabels: row.InstanceLabels,
+		InstanceLabels: row.InstanceLabels, DirectMessages: row.DirectMessages,
 		Retention: Retention{
 			StoredSnapshotsDays: row.RetentionStoredSnapshotsDays, AlertDetailsDays: row.RetentionAlertDetailsDays,
 			AlertGroupSummariesDays: row.RetentionAlertGroupSummariesDays, AuditLogDays: row.RetentionAuditLogDays,
@@ -486,6 +489,7 @@ func (s *Service) Update(ctx context.Context, r audit.Actor, t audit.Transport, 
 			Buttons:                          set,
 			TeamLabel:                        pgtype.Text{String: after.TeamLabel, Valid: true},
 			NotificationRules:                after.NotificationRules.JSON(),
+			DirectMessages:                   after.DirectMessages,
 			ManagedBy:                        managedby.Text(after.ManagedBy),
 			UrlChanged:                       urlChanged,
 			Now:                              now,
@@ -597,6 +601,9 @@ func applyInput(before Organization, in Input) (Organization, error) {
 	}
 	if in.WorkdayEnd != nil {
 		after.WorkdayEnd = *in.WorkdayEnd
+	}
+	if in.DirectMessages != nil {
+		after.DirectMessages = *in.DirectMessages
 	}
 	if in.TeamLabel != nil {
 		after.TeamLabel = *in.TeamLabel
@@ -720,6 +727,7 @@ type view struct {
 	OutgoingHeartbeat     heartbeatView     `json:"outgoing_heartbeat"`
 	// NotificationRules are diffed rule by rule: /notification_rules/normal and /notification_rules/important.
 	NotificationRules notificationrules.Set `json:"notification_rules"`
+	DirectMessages    bool                  `json:"direct_messages"`
 	ManagedBy         *string               `json:"managed_by"`
 }
 
@@ -750,6 +758,7 @@ func viewOf(o Organization) view {
 		TOTPRequired: string(o.TOTPRequired), OIDCTokenGraceSeconds: int64(o.OIDCTokenGrace / time.Second),
 		OutgoingHeartbeat: heartbeatView{Proxy: o.OutgoingHeartbeat.Proxy},
 		NotificationRules: o.NotificationRules,
+		DirectMessages:    o.DirectMessages,
 		ManagedBy:         o.ManagedBy,
 	}
 }

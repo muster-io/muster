@@ -71,8 +71,8 @@ func newNotificationRulesAPI(t *testing.T) (*testAPI, *fakeNotificationRules) {
 			Normal: []notificationrules.Action{{Kind: "mention"}},
 			Important: []notificationrules.Action{{Kind: "call", GatewayID: "CNAAAAAAAAAAG1"}, {Kind: "mention"},
 				{Kind: "wait", WaitSeconds: 300}, {Kind: "call", GatewayID: "CNAAAAAAAAAAG2"}}},
-			notificationrules.Gateways{{ID: 1, PublicID: "CNAAAAAAAAAAG1", Name: "Example Gateway", Live: true,
-				Contact: true}}, true)}}
+			notificationrules.Check{Gateways: notificationrules.Gateways{{ID: 1, PublicID: "CNAAAAAAAAAAG1", Name: "Example Gateway", Live: true,
+				Contact: true}}, Contacts: true})}}
 	x.srv.notificationRules = f
 	return x, f
 }
@@ -272,5 +272,33 @@ func TestNotificationRulesProblems(t *testing.T) {
 	if a := x.call(t, http.MethodPut, "/api/v1/me/notification-rules", `{"state":"sometimes"}`,
 		append(adminCSRF, "If-Match", `"1"`)...); a.status != http.StatusBadRequest {
 		t.Errorf("an unknown state = %d %s", a.status, a.body)
+	}
+}
+
+func TestDirectMessageActions(t *testing.T) {
+	x, f := newNotificationRulesAPI(t)
+	const first, second = "AK0000000000A1", "AK0000000000A2"
+	const path = "/api/v1/me/notification-rules"
+	f.rules.State, f.rules.Gateway = "custom", nil
+	f.rules.Rules = notificationrules.Describe(notificationrules.Set{
+		Normal:    []notificationrules.Action{{Kind: "direct_message", AccountLinkID: first}, {Kind: "direct_message", AccountLinkID: second}},
+		Important: []notificationrules.Action{{Kind: "mention"}},
+	}, notificationrules.Check{DirectMessages: true, DirectLinks: notificationrules.DirectLinks{
+		{PublicID: first, Messenger: "telegram", ConnectionPublicID: "CN0000000000T1", ConnectionName: "Chat"}}})
+	a := x.call(t, http.MethodGet, path, "", "Cookie", adminCookie)
+	if got := compact(t, a.json(t)["normal"]); got != `[{"account_link":{"connection":{"id":"CN0000000000T1","name":"Chat",`+
+		`"type":"telegram"},"id":"AK0000000000A1","messenger":"telegram"},"account_link_id":"AK0000000000A1",`+
+		`"available":true,"gateway":null,"kind":"direct_message","unavailable_reason":null},{"account_link":null,`+
+		`"account_link_id":"AK0000000000A2","available":false,"gateway":null,"kind":"direct_message",`+
+		`"unavailable_reason":"account_link_deleted"}]` {
+		t.Errorf("read = %s", got)
+	}
+	a = x.call(t, http.MethodPut, path, string(a.body), append(adminCSRF, "If-Match", `"4"`)...)
+	if a.status != http.StatusOK {
+		t.Fatalf("update = %d %s", a.status, a.body)
+	}
+	in := *f.updates[0].Rules.Normal
+	if len(in) != 2 || *in[0].AccountLinkID != first || *in[1].AccountLinkID != second {
+		t.Errorf("actions = %+v", in)
 	}
 }

@@ -92,6 +92,8 @@ function makes(
   moment.actions.forEach((action, j) => {
     if (action.kind === "call") {
       parts.push(callText(t, action, check.actions[moment.first + j], names, contacts));
+    } else if (action.kind !== "mention") {
+      parts.push(action.kind);
     }
   });
   return parts.join(` ${t("notificationRules.words.and")} `);

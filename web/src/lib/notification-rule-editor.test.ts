@@ -56,6 +56,27 @@ const kinds = (rule: readonly ActionDraft[]) =>
   rule.map((a) => (a.kind === "wait" ? `wait ${a.minutes}` : a.kind));
 
 describe("the draft and its conversion", () => {
+  test("keeps direct messages as read, distinguishes the links and counts each as a Page", () => {
+    const first: NotificationRuleAction = {
+      kind: "direct_message",
+      account_link_id: "AK0000000000A1",
+      account_link: null,
+      available: false,
+      unavailable_reason: "account_link_deleted",
+    };
+    const second: NotificationRuleAction = {
+      kind: "direct_message",
+      account_link_id: "AK0000000000A2",
+    };
+    const read = { normal: [first], important: [first, second] };
+    const d = draftOf(read);
+    expect(checkDraft(d, ctx()).ok).toBe(true);
+    expect(setOf(d)).toEqual(read);
+    const reordered = setOf({ ...d, important: move(d.important, 1, -1) });
+    expect(reordered.important).toEqual([second, first]);
+    expect(sameSet(read, reordered)).toBe(false);
+  });
+
   test("a read becomes a draft and goes back as only kind, gateway_id and wait_seconds", () => {
     const read: NotificationRuleAction[] = [
       { kind: "mention", available: true, gateway: null, unavailable_reason: null },

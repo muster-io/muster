@@ -7,22 +7,25 @@
 -- LockRulesUser locks the User whose rules change, so that the rules of one User change one at a time and never after
 -- the User's deletion, which locks the row first.
 -- name: LockRulesUser :one
-SELECT id, public_id, name, status
-FROM users
-WHERE org_id = @org_id AND id = @id
-FOR NO KEY UPDATE;
+SELECT u.id, u.public_id, u.name, u.status, o.direct_messages
+FROM users u
+JOIN organizations o ON o.id = u.org_id
+WHERE u.org_id = @org_id AND u.id = @id
+FOR NO KEY UPDATE OF u;
 
 -- GetRulesUser reads a User an Admin names, deleted ones included.
 -- name: GetRulesUser :one
-SELECT id, public_id, name, status
-FROM users
-WHERE org_id = @org_id AND public_id = @public_id;
+SELECT u.id, u.public_id, u.name, u.status, o.direct_messages
+FROM users u
+JOIN organizations o ON o.id = u.org_id
+WHERE u.org_id = @org_id AND u.public_id = @public_id;
 
 -- GetRulesUserByID reads the signed-in User.
 -- name: GetRulesUserByID :one
-SELECT id, public_id, name, status
-FROM users
-WHERE org_id = @org_id AND id = @id;
+SELECT u.id, u.public_id, u.name, u.status, o.direct_messages
+FROM users u
+JOIN organizations o ON o.id = u.org_id
+WHERE u.org_id = @org_id AND u.id = @id;
 
 -- GetOrganizationRules reads the Organization's default rules (organization.notification_rules) with the version of
 -- the organization resource, from which the ETag of the state organization comes.
@@ -50,6 +53,14 @@ SELECT c.id, c.public_id, c.name,
 FROM connections c
 WHERE c.org_id = @org_id AND c.type = 'bridge'
 ORDER BY lower(c.name), c.id;
+
+-- ListDirectLinks lists only the rule owner's Account links, even after a Connection was deleted.
+-- name: ListDirectLinks :many
+SELECT al.public_id, al.messenger, c.public_id AS connection_public_id, c.name AS connection_name,
+       (c.deleted_at IS NOT NULL)::boolean AS connection_deleted
+FROM account_links al
+JOIN connections c ON c.org_id = al.org_id AND c.id = al.connection_id
+WHERE al.org_id = @org_id AND al.user_id = @user_id;
 
 -- UpsertRules writes the rules of a User with a new version from the sequence.
 -- name: UpsertRules :one

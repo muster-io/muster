@@ -19,6 +19,7 @@ import {
   type ActionDraft,
   type ActionProblem,
   type RuleProblem,
+  actionDraft,
   checkDraft,
   newAction,
 } from "../lib/notification-rule-editor";
@@ -114,6 +115,17 @@ afterEach(async () => {
 });
 
 describe("the actions of a rule", () => {
+  test("a direct message can move and be removed but its kind cannot change", async () => {
+    const action = actionDraft({ kind: "direct_message", account_link_id: "AK0000000000A1" });
+    await renderList({ actions: [action, mention()] });
+    await expect.element(select(1)).toBeDisabled();
+    await expect.element(select(1)).toHaveValue("direct_message");
+    await userEvent.click(button("Move down: action 1"));
+    expect(current[1]).toEqual(action);
+    await userEvent.click(button("Remove: action 2"));
+    expect(kinds()).toEqual(["mention"]);
+  });
+
   test("show their kind, minutes and moment, actions without a wait between them as one moment", async () => {
     await renderList({ actions: [mention(), call(), wait(3), call(), wait(10), mention()] });
     await expect.poll(() => rows().elements().length).toBe(6);

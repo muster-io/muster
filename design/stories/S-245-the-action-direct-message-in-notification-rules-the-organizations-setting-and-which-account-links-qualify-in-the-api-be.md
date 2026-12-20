@@ -176,6 +176,7 @@ issue: 930
 make dev > dev.log 2>&1 &
 API=localhost:8080/api/v1
 # A: the Admin's header array; P: the web session and CSRF headers of ivan, a Responder, as in S-152.
+# Both arrays include -H "Content-Type: application/json".
 # ivan links his Telegram account through the demo bot as S-051's live check does (the fake Telegram's /start).
 curl -s "${P[@]}" $API/me/account-links | jq -c '.items[] | {messenger, dm: .direct_messages}'
 # {"messenger":"telegram","dm":{"state":"available","reason":null,"since":null}}
@@ -201,7 +202,7 @@ curl -s "${A[@]}" -H "If-Match: $OE" -X PUT $API/organization \
 # the setting off:
 curl -s "${A[@]}" -H "If-Match: $OE" -X PUT $API/organization -d "$(jq -c '.direct_messages = false' <<<"$O")" \
   | jq .direct_messages                                                                                   # false
-curl -s "${A[@]}" "$API/audit-log?limit=1" | jq -c '.items[0] | {action, d: .changes}'   # organization.updated, /direct_messages true → false
+curl -s "${A[@]}" "$API/audit-log?limit=1" | jq -c '.items[0] | {action, d: .diff}'   # organization.updated, /direct_messages true → false
 curl -s "${P[@]}" $API/me/notification-rules | jq -c '[.important[] | select(.kind=="direct_message") | .unavailable_reason]'
 # ["direct_messages_disabled","direct_messages_disabled"]
 ```

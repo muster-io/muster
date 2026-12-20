@@ -120,9 +120,10 @@ func (q *Queries) GetRules(ctx context.Context, arg GetRulesParams) (GetRulesRow
 }
 
 const getRulesUser = `-- name: GetRulesUser :one
-SELECT id, public_id, name, status
-FROM users
-WHERE org_id = $1 AND public_id = $2
+SELECT u.id, u.public_id, u.name, u.status, o.direct_messages
+FROM users u
+JOIN organizations o ON o.id = u.org_id
+WHERE u.org_id = $1 AND u.public_id = $2
 `
 
 type GetRulesUserParams struct {
@@ -131,10 +132,11 @@ type GetRulesUserParams struct {
 }
 
 type GetRulesUserRow struct {
-	ID       int64
-	PublicID string
-	Name     string
-	Status   string
+	ID             int64
+	PublicID       string
+	Name           string
+	Status         string
+	DirectMessages bool
 }
 
 // GetRulesUser reads a User an Admin names, deleted ones included.
@@ -146,14 +148,16 @@ func (q *Queries) GetRulesUser(ctx context.Context, arg GetRulesUserParams) (Get
 		&i.PublicID,
 		&i.Name,
 		&i.Status,
+		&i.DirectMessages,
 	)
 	return i, err
 }
 
 const getRulesUserByID = `-- name: GetRulesUserByID :one
-SELECT id, public_id, name, status
-FROM users
-WHERE org_id = $1 AND id = $2
+SELECT u.id, u.public_id, u.name, u.status, o.direct_messages
+FROM users u
+JOIN organizations o ON o.id = u.org_id
+WHERE u.org_id = $1 AND u.id = $2
 `
 
 type GetRulesUserByIDParams struct {
@@ -162,10 +166,11 @@ type GetRulesUserByIDParams struct {
 }
 
 type GetRulesUserByIDRow struct {
-	ID       int64
-	PublicID string
-	Name     string
-	Status   string
+	ID             int64
+	PublicID       string
+	Name           string
+	Status         string
+	DirectMessages bool
 }
 
 // GetRulesUserByID reads the signed-in User.
@@ -177,6 +182,7 @@ func (q *Queries) GetRulesUserByID(ctx context.Context, arg GetRulesUserByIDPara
 		&i.PublicID,
 		&i.Name,
 		&i.Status,
+		&i.DirectMessages,
 	)
 	return i, err
 }
@@ -225,6 +231,54 @@ func (q *Queries) InsertRuleRun(ctx context.Context, arg InsertRuleRunParams) (i
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const listDirectLinks = `-- name: ListDirectLinks :many
+SELECT al.public_id, al.messenger, c.public_id AS connection_public_id, c.name AS connection_name,
+       (c.deleted_at IS NOT NULL)::boolean AS connection_deleted
+FROM account_links al
+JOIN connections c ON c.org_id = al.org_id AND c.id = al.connection_id
+WHERE al.org_id = $1 AND al.user_id = $2
+`
+
+type ListDirectLinksParams struct {
+	OrgID  int64
+	UserID int64
+}
+
+type ListDirectLinksRow struct {
+	PublicID           string
+	Messenger          string
+	ConnectionPublicID string
+	ConnectionName     string
+	ConnectionDeleted  bool
+}
+
+// ListDirectLinks lists only the rule owner's Account links, even after a Connection was deleted.
+func (q *Queries) ListDirectLinks(ctx context.Context, arg ListDirectLinksParams) ([]ListDirectLinksRow, error) {
+	rows, err := q.db.Query(ctx, listDirectLinks, arg.OrgID, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDirectLinksRow{}
+	for rows.Next() {
+		var i ListDirectLinksRow
+		if err := rows.Scan(
+			&i.PublicID,
+			&i.Messenger,
+			&i.ConnectionPublicID,
+			&i.ConnectionName,
+			&i.ConnectionDeleted,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listRuleGateways = `-- name: ListRuleGateways :many
@@ -358,10 +412,11 @@ func (q *Queries) LockRuleRun(ctx context.Context, arg LockRuleRunParams) (LockR
 const lockRulesUser = `-- name: LockRulesUser :one
 
 
-SELECT id, public_id, name, status
-FROM users
-WHERE org_id = $1 AND id = $2
-FOR NO KEY UPDATE
+SELECT u.id, u.public_id, u.name, u.status, o.direct_messages
+FROM users u
+JOIN organizations o ON o.id = u.org_id
+WHERE u.org_id = $1 AND u.id = $2
+FOR NO KEY UPDATE OF u
 `
 
 type LockRulesUserParams struct {
@@ -370,10 +425,11 @@ type LockRulesUserParams struct {
 }
 
 type LockRulesUserRow struct {
-	ID       int64
-	PublicID string
-	Name     string
-	Status   string
+	ID             int64
+	PublicID       string
+	Name           string
+	Status         string
+	DirectMessages bool
 }
 
 // SPDX-License-Identifier: AGPL-3.0-only
@@ -390,6 +446,7 @@ func (q *Queries) LockRulesUser(ctx context.Context, arg LockRulesUserParams) (L
 		&i.PublicID,
 		&i.Name,
 		&i.Status,
+		&i.DirectMessages,
 	)
 	return i, err
 }

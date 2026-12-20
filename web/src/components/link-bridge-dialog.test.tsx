@@ -46,6 +46,7 @@ const DEVB: LinkableConnection = {
 const BRIDGE_LINK: AccountLink = {
   id: "AK0000000000B1",
   messenger: "bridge",
+  direct_messages: { state: "unsupported", reason: "bridge_no_direct_messages", since: null },
   connection: { id: BR.id, name: "br" },
   external_id: "u-bob",
   username: "bob",

@@ -365,7 +365,8 @@ func (q *Queries) GetAccountLinkOfUser(ctx context.Context, arg GetAccountLinkOf
 }
 
 const getBridgeTokenRequestByHash = `-- name: GetBridgeTokenRequestByHash :one
-SELECT r.id, r.user_id, r.connection_id, u.public_id AS user_public_id, c.public_id AS connection_public_id
+SELECT r.id, r.user_id, r.connection_id, u.public_id AS user_public_id, c.public_id AS connection_public_id,
+       coalesce(r.bridge_bot_version <> c.bridge_bot_version, false)::boolean AS wrong_bot
 FROM account_link_requests r
 JOIN users u ON u.org_id = r.org_id AND u.id = r.user_id
 JOIN connections c ON c.org_id = r.org_id AND c.id = r.connection_id
@@ -383,6 +384,7 @@ type GetBridgeTokenRequestByHashRow struct {
 	ConnectionID       int64
 	UserPublicID       string
 	ConnectionPublicID string
+	WrongBot           bool
 }
 
 // GetBridgeTokenRequestByHash reads the Bridge token request of a token, which an account_link event names by its hash
@@ -398,12 +400,13 @@ func (q *Queries) GetBridgeTokenRequestByHash(ctx context.Context, arg GetBridge
 		&i.ConnectionID,
 		&i.UserPublicID,
 		&i.ConnectionPublicID,
+		&i.WrongBot,
 	)
 	return i, err
 }
 
 const getLinkConnection = `-- name: GetLinkConnection :one
-SELECT id, public_id, type, name, bot_user_id, bot_username,
+SELECT id, public_id, type, name, bot_user_id, bot_username, version, bridge_bot_version,
        coalesce(bridge_info->>'link_url_template', '')::text AS link_url_template
 FROM connections
 WHERE org_id = $1 AND public_id = $2 AND deleted_at IS NULL
@@ -415,13 +418,15 @@ type GetLinkConnectionParams struct {
 }
 
 type GetLinkConnectionRow struct {
-	ID              int64
-	PublicID        string
-	Type            string
-	Name            string
-	BotUserID       pgtype.Text
-	BotUsername     pgtype.Text
-	LinkUrlTemplate string
+	ID               int64
+	PublicID         string
+	Type             string
+	Name             string
+	BotUserID        pgtype.Text
+	BotUsername      pgtype.Text
+	Version          int64
+	BridgeBotVersion int64
+	LinkUrlTemplate  string
 }
 
 // GetLinkConnection reads a Connection that is not deleted, for starting a link through it, with the
@@ -436,6 +441,8 @@ func (q *Queries) GetLinkConnection(ctx context.Context, arg GetLinkConnectionPa
 		&i.Name,
 		&i.BotUserID,
 		&i.BotUsername,
+		&i.Version,
+		&i.BridgeBotVersion,
 		&i.LinkUrlTemplate,
 	)
 	return i, err
@@ -673,9 +680,11 @@ func (q *Queries) InsertAccountLinksUpdate(ctx context.Context, arg InsertAccoun
 
 const insertLinkRequest = `-- name: InsertLinkRequest :one
 INSERT INTO account_link_requests (org_id, public_id, user_id, messenger, connection_id, method, secret_hash,
-                                   target_external_id, target_username, target_display_name, created_at, expires_at)
+                                   target_external_id, target_username, target_display_name, created_at, expires_at,
+                                   bridge_bot_version)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
-        $9, $10, $11::timestamptz, $12::timestamptz)
+        $9, $10, $11::timestamptz, $12::timestamptz,
+        $13)
 RETURNING id
 `
 
@@ -692,6 +701,7 @@ type InsertLinkRequestParams struct {
 	TargetDisplayName pgtype.Text
 	CreatedAt         time.Time
 	ExpiresAt         time.Time
+	BridgeBotVersion  pgtype.Int8
 }
 
 func (q *Queries) InsertLinkRequest(ctx context.Context, arg InsertLinkRequestParams) (int64, error) {
@@ -708,6 +718,7 @@ func (q *Queries) InsertLinkRequest(ctx context.Context, arg InsertLinkRequestPa
 		arg.TargetDisplayName,
 		arg.CreatedAt,
 		arg.ExpiresAt,
+		arg.BridgeBotVersion,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -716,8 +727,10 @@ func (q *Queries) InsertLinkRequest(ctx context.Context, arg InsertLinkRequestPa
 
 const listAccountLinksOfUser = `-- name: ListAccountLinksOfUser :many
 SELECT al.public_id, al.messenger, al.external_id, al.username, al.display_name, al.last_used_at, al.created_at,
-       c.public_id AS connection_public_id, c.name AS connection_name
+       c.public_id AS connection_public_id, c.name AS connection_name, o.direct_messages,
+       (c.deleted_at IS NOT NULL)::boolean AS connection_deleted
 FROM account_links al
+JOIN organizations o ON o.id = al.org_id
 JOIN connections c ON c.org_id = al.org_id AND c.id = al.connection_id
 WHERE al.org_id = $1 AND al.user_id = $2
 ORDER BY al.messenger, al.created_at, al.id
@@ -738,6 +751,8 @@ type ListAccountLinksOfUserRow struct {
 	CreatedAt          time.Time
 	ConnectionPublicID string
 	ConnectionName     string
+	DirectMessages     bool
+	ConnectionDeleted  bool
 }
 
 // ListAccountLinksOfUser lists the links of a User with the Connection each was made through.
@@ -760,6 +775,8 @@ func (q *Queries) ListAccountLinksOfUser(ctx context.Context, arg ListAccountLin
 			&i.CreatedAt,
 			&i.ConnectionPublicID,
 			&i.ConnectionName,
+			&i.DirectMessages,
+			&i.ConnectionDeleted,
 		); err != nil {
 			return nil, err
 		}
@@ -884,10 +901,11 @@ func (q *Queries) LockLinkRequest(ctx context.Context, arg LockLinkRequestParams
 }
 
 const lockLinkUser = `-- name: LockLinkUser :one
-SELECT id, public_id, login, name, language, status
-FROM users
-WHERE org_id = $1 AND id = $2
-FOR NO KEY UPDATE
+SELECT u.id, u.public_id, u.login, u.name, u.language, u.status, o.direct_messages
+FROM users u
+JOIN organizations o ON o.id = u.org_id
+WHERE u.org_id = $1 AND u.id = $2
+FOR NO KEY UPDATE OF u
 `
 
 type LockLinkUserParams struct {
@@ -896,12 +914,13 @@ type LockLinkUserParams struct {
 }
 
 type LockLinkUserRow struct {
-	ID       int64
-	PublicID string
-	Login    string
-	Name     string
-	Language pgtype.Text
-	Status   string
+	ID             int64
+	PublicID       string
+	Login          string
+	Name           string
+	Language       pgtype.Text
+	Status         string
+	DirectMessages bool
 }
 
 // LockLinkUser locks the User a link is made for, so that the links of one User change one at a time.
@@ -915,6 +934,7 @@ func (q *Queries) LockLinkUser(ctx context.Context, arg LockLinkUserParams) (Loc
 		&i.Name,
 		&i.Language,
 		&i.Status,
+		&i.DirectMessages,
 	)
 	return i, err
 }
@@ -1038,6 +1058,35 @@ func (q *Queries) RecordWrongCode(ctx context.Context, arg RecordWrongCodeParams
 	var attempts int64
 	err := row.Scan(&attempts)
 	return attempts, err
+}
+
+const rememberBridgeBot = `-- name: RememberBridgeBot :exec
+UPDATE account_links al
+SET bridge_inbound_bot_version = c.bridge_bot_version
+FROM connections c
+JOIN account_link_requests r ON r.org_id = c.org_id AND r.connection_id = c.id
+WHERE al.org_id = $1 AND c.org_id = $1 AND al.connection_id = c.id AND al.public_id = $2
+  AND r.id = $3 AND r.user_id = al.user_id AND r.method = 'token' AND c.type = 'bridge'
+  AND c.version = $4 AND c.deleted_at IS NULL AND r.bridge_bot_version = c.bridge_bot_version
+`
+
+type RememberBridgeBotParams struct {
+	OrgID     int64
+	PublicID  string
+	RequestID int64
+	Version   int64
+}
+
+// RememberBridgeBot binds proof of an inbound token to the bot the request was issued for.
+// A concurrent change of bot advances the Connection's bot version, invalidating this proof immediately.
+func (q *Queries) RememberBridgeBot(ctx context.Context, arg RememberBridgeBotParams) error {
+	_, err := q.db.Exec(ctx, rememberBridgeBot,
+		arg.OrgID,
+		arg.PublicID,
+		arg.RequestID,
+		arg.Version,
+	)
+	return err
 }
 
 const touchAccountLink = `-- name: TouchAccountLink :exec

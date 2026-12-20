@@ -249,7 +249,7 @@ func newFakeSettings(t *testing.T) *fakeSettings {
 		RetentionStoredSnapshotsDays: 14, RetentionAlertDetailsDays: 90, RetentionAlertGroupSummariesDays: 730,
 		RetentionAuditLogDays: 365, TotpRequired: "nobody", OidcTokenGraceSeconds: 7 * 24 * 3600,
 		OutgoingHeartbeatProxy: []byte(`{"enabled": false}`), Version: 1, TeamLabel: "team",
-		NotificationRules: notificationrules.Defaults().JSON(),
+		NotificationRules: notificationrules.Defaults().JSON(), DirectMessages: true,
 	}, policy: dbgen.GetOutboundPolicySettingsRow{Policy: "standard", Allowed: []string{"127.0.0.0/8"},
 		Denied: []string{}, Version: 1}, fail: map[string]error{}}
 }
@@ -300,6 +300,7 @@ func (s *fakeSettings) UpdateSettings(_ context.Context, arg dbgen.UpdateSetting
 	s.row.TotpRequired, s.row.Version = arg.TotpRequired, s.row.Version+1
 	s.row.OutgoingHeartbeatProxy, s.row.Buttons, s.row.TeamLabel = arg.Proxy, arg.Buttons, arg.TeamLabel.String
 	s.row.NotificationRules, s.row.ManagedBy = arg.NotificationRules, arg.ManagedBy
+	s.row.DirectMessages = arg.DirectMessages
 	s.row.OutgoingHeartbeatUrlSet, s.row.OutgoingHeartbeatUrlUpdatedAt = arg.UrlCiphertext != nil, arg.UrlUpdatedAt
 	s.row.OutgoingHeartbeatProxyPasswordSet = arg.ProxyPasswordCiphertext != nil
 	s.row.OutgoingHeartbeatProxyPasswordUpdatedAt = arg.ProxyPasswordUpdatedAt
@@ -1537,6 +1538,8 @@ func TestNotificationRules(t *testing.T) {
 		want      string
 	}{
 		{"11 actions", eleven, "/notification_rules/important out_of_range"},
+		{"direct message", []notificationrules.ActionInput{ruleInput("mention", nil, 0), {Kind: "direct_message"}},
+			"/notification_rules/important/1 direct_message_not_allowed"},
 		{"90 seconds", []notificationrules.ActionInput{ruleInput("mention", nil, 0), ruleInput("wait", nil, 90)},
 			"/notification_rules/important/1/wait_seconds out_of_range"},
 		{"only waits", []notificationrules.ActionInput{ruleInput("wait", nil, 60)},
@@ -1560,5 +1563,30 @@ func TestNotificationRules(t *testing.T) {
 	}
 	if _, err := svc.Update(t.Context(), actor, audit.TransportAPI, netip.Addr{}, nil, in); err == nil {
 		t.Error("Update without the gateways")
+	}
+}
+
+func TestDirectMessages(t *testing.T) {
+	s := newFakeSettings(t)
+	svc := NewService(7, s, audit.NewWriter(logging.New(&bytes.Buffer{}, logging.LevelInfo), clock.NewManual(t0)),
+		clock.NewManual(t0))
+	o, err := svc.Get(t.Context())
+	if err != nil || !o.DirectMessages {
+		t.Fatalf("default direct messages = %t, %v", o.DirectMessages, err)
+	}
+	in := inputOf(o)
+	in.DirectMessages = new(false)
+	got, err := svc.Update(t.Context(), actor, audit.TransportAPI, netip.Addr{}, &o.Version, in)
+	if err != nil || got.DirectMessages {
+		t.Fatalf("direct messages = %t, %v", got.DirectMessages, err)
+	}
+	if len(s.audit) != 1 || string(s.audit[0].Diff) != `[{"pointer":"/direct_messages","before":true,"after":false}]` {
+		t.Fatalf("audit = %+v", s.audit)
+	}
+	in = inputOf(got)
+	in.Name = "Renamed"
+	got, err = svc.Update(t.Context(), actor, audit.TransportAPI, netip.Addr{}, &got.Version, in)
+	if err != nil || got.DirectMessages {
+		t.Fatalf("omitted setting = %t, %v", got.DirectMessages, err)
 	}
 }
