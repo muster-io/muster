@@ -41,6 +41,7 @@ files_touched:
   - web/src/components/account-links-table.test.tsx
   - web/src/components/link-telegram-dialog.test.tsx
   - web/src/components/link-bridge-dialog.test.tsx
+  - web/src/lib/notification-rules.ts
   - web/src/lib/notification-rule-editor.ts
   - web/src/lib/notification-rule-editor.test.ts
   - web/src/components/notification-rules-editor.test.tsx
@@ -150,7 +151,8 @@ issue: 930
   `notification-rule-preview.tsx`): today `kindText` shows any kind it does not know as a Mention and `actionOf` sends
   only `{kind}`, so a rule saved from the web would lose the action's `account_link_id` — re-pointed to the only link or
   refused with `required`. The draft keeps such an action as it was read, the list shows it by its kind and lets it be
-  moved and removed but not edited, the preview names it by its kind, and `actionOf` sends it back with its fields.
+  moved and removed but not edited. The preview and the editor's current-rule summary (`notification-rules.ts`)
+  name it by its kind so a direct-message-only rule never reads as empty. `actionOf` sends it back with its fields.
   A direct message counts as a Page in local checks. Comparing the sequences and their moments includes the
   stored Account link ids. S-254 then offers and edits the action.
 - **Settings**: `organization.direct_messages` (P-97, decided), `notification_rule.limits`.
